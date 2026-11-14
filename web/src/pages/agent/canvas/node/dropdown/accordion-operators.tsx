@@ -102,6 +102,7 @@ export function AccordionOperators({
     Operator.SpecStreamExtract,
     Operator.AnySearchSearch,
     Operator.AnySearchExtract,
+    Operator.Datacircle,
     Operator.DocGenerator,
   ]);
 

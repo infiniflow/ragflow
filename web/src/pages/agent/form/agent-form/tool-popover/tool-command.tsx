@@ -40,6 +40,7 @@ const Menus = [
       Operator.AnySearchSearch,
       Operator.AnySearchDiscover,
       Operator.AnySearchExtract,
+      Operator.Datacircle,
       Operator.YahooFinance,
       Operator.PubMed,
       Operator.BGPT,
