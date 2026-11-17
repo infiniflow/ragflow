@@ -37,6 +37,8 @@ import (
 // modelTarget is the private result of resolving a model reference. Callers
 // should use ModelFactory to construct a typed model or request public metadata.
 type modelTarget struct {
+	TenantID      string
+	UserID        string
 	ModelID       string
 	ModelName     string
 	ModelType     entity.ModelType
@@ -340,7 +342,14 @@ func (f *ModelFactory) ResolveInfo(ctx context.Context, modelType entity.ModelTy
 	modelRef = strings.TrimSpace(modelRef)
 	if name, ok := builtinEmbeddingName(modelRef); ok && modelType == entity.ModelTypeEmbedding {
 		info, _ := dao.GetModelProviderManager().GetModelByName("Builtin", name)
-		return modelInfoFromTarget(&modelTarget{ModelName: name, ModelType: modelType, ProviderName: "Builtin", ModelInfo: info}), nil
+		return modelInfoFromTarget(&modelTarget{
+			TenantID:     strings.TrimSpace(permission.TenantIDFromContext(ctx)),
+			UserID:       strings.TrimSpace(permission.UserIDFromContext(ctx)),
+			ModelName:    name,
+			ModelType:    modelType,
+			ProviderName: "Builtin",
+			ModelInfo:    info,
+		}), nil
 	}
 	identity, err := f.resolveModelIdentity(ctx, modelType, modelRef)
 	if err != nil {
@@ -378,7 +387,13 @@ func modelInfoFromTarget(target *modelTarget) *modelModule.ModelInfo {
 	if target.ModelInfo != nil && len(target.ModelInfo.ModelTypes) > 0 {
 		modelTypes = append([]string(nil), target.ModelInfo.ModelTypes...)
 	}
+	productType := ""
+	if target.ModelType != 0 {
+		productType = target.ModelType.String()
+	}
 	info := &modelModule.ModelInfo{
+		TenantID:      target.TenantID,
+		UserID:        target.UserID,
 		ID:            target.ModelID,
 		Name:          target.ModelName,
 		ProviderName:  target.ProviderName,
@@ -386,10 +401,12 @@ func modelInfoFromTarget(target *modelTarget) *modelModule.ModelInfo {
 		InstanceName:  target.InstanceName,
 		GroupID:       target.GroupID,
 		ModelTypes:    modelTypes,
+		ProductType:   productType,
 		ContextLength: target.ContextLength,
 		MaxOutput:     target.MaxOutput,
 		SupportsTools: target.SupportsTools,
 		Catalog:       target.ModelInfo,
+		IsSavedConfig: target.InstanceID != "" || target.ModelID != "",
 	}
 	if target.ModelInfo != nil {
 		if target.ModelInfo.Class != nil {
@@ -800,6 +817,8 @@ func (s *ModelFactory) ResolveModelType(ctx context.Context, modelRef string) ([
 }
 
 type modelIdentity struct {
+	tenantID       string
+	userID         string
 	modelName      string
 	modelEntity    *entity.TenantModel
 	providerEntity *entity.TenantModelProvider
@@ -900,6 +919,11 @@ func (s *ModelFactory) resolveModelRecords(ctx context.Context, requestedType en
 	if err != nil {
 		return nil, err
 	}
+	if identity == nil {
+		identity = &modelIdentity{}
+	}
+	identity.tenantID = tenantID
+	identity.userID = userID
 	var candidates []*entity.TenantModel
 	model := identity.modelEntity
 	if model != nil {
@@ -1048,7 +1072,7 @@ func (s *ModelFactory) resolveModel(ctx context.Context, modelType entity.ModelT
 			baseURL := common.GetEnv(common.EnvTEIBaseURL)
 			config.BaseURL = &baseURL
 		}
-		return builtinModelTarget(modelType, name, driver, config, info), nil
+		return builtinModelTarget(ctx, modelType, name, driver, config, info), nil
 	}
 	identity, err := s.resolveModelIdentity(ctx, modelType, modelRef)
 	if err != nil {
@@ -1124,7 +1148,13 @@ func modelTargetFromIdentity(identity *modelIdentity, modelType entity.ModelType
 		modelExtra = modelEntity.Extra
 		modelID = modelEntity.ID
 	}
+	targetTenantID := identity.tenantID
+	if providerEntity != nil && providerEntity.TenantID != "" {
+		targetTenantID = providerEntity.TenantID
+	}
 	return &modelTarget{
+		TenantID:      targetTenantID,
+		UserID:        identity.userID,
 		ModelID:       modelID,
 		ModelName:     identity.modelName,
 		ModelType:     modelType,
@@ -1139,12 +1169,14 @@ func modelTargetFromIdentity(identity *modelIdentity, modelType entity.ModelType
 	}, nil
 }
 
-func builtinModelTarget(modelType entity.ModelType, modelName string, driver modelModule.ModelDriver, apiConfig *modelModule.APIConfig, modelInfo *modelModule.Model) *modelTarget {
+func builtinModelTarget(ctx context.Context, modelType entity.ModelType, modelName string, driver modelModule.ModelDriver, apiConfig *modelModule.APIConfig, modelInfo *modelModule.Model) *modelTarget {
 	var apiKey string
 	if apiConfig != nil && apiConfig.ApiKey != nil {
 		apiKey = *apiConfig.ApiKey
 	}
 	return &modelTarget{
+		TenantID:      strings.TrimSpace(permission.TenantIDFromContext(ctx)),
+		UserID:        strings.TrimSpace(permission.UserIDFromContext(ctx)),
 		ModelName:     modelName,
 		ModelType:     modelType,
 		ProviderName:  "Builtin",

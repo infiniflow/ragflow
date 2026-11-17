@@ -47,6 +47,7 @@ import (
 	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
+	"ragflow/internal/permission"
 	"ragflow/internal/rag/prompts"
 	"ragflow/internal/utility"
 
@@ -2923,8 +2924,11 @@ func dispatchPDFVision(
 	if err != nil {
 		return parser.ParseResult{}, fmt.Errorf("parser: pdf vision render: %w", err)
 	}
+	if tenantID != "" && permission.TenantIDFromContext(ctx) == "" {
+		ctx = permission.WithTenantID(ctx, tenantID)
+	}
 	// Readiness gate: fail fast on an unresolvable model before rendering.
-	if _, _, _, _, err := pdfVisionModelResolver(ctx, db, tenantID, modelID); err != nil {
+	if _, _, _, _, _, err := resolvePDFVisionModel(ctx, db, tenantID, modelID); err != nil {
 		return parser.ParseResult{}, fmt.Errorf("parser: pdf vision model %q: %w", modelID, err)
 	}
 	// Group failover: each page invocation re-resolves so a gp- reference
@@ -2935,15 +2939,16 @@ func dispatchPDFVision(
 		modelName string
 		modelID   string
 		apiConfig *modelModule.APIConfig
+		info      *modelModule.ModelInfo
 		fromGroup bool
 	}
 	_, refIsGroup := common.ParseGroupModelRef(modelID)
 	resolveTarget := func(ctx context.Context) (*pdfVisionTarget, error) {
-		driver, resolvedModelName, resolvedModelID, apiConfig, err := pdfVisionModelResolver(ctx, db, tenantID, modelID)
+		driver, resolvedModelName, resolvedModelID, apiConfig, info, err := resolvePDFVisionModel(ctx, db, tenantID, modelID)
 		if err != nil {
 			return nil, fmt.Errorf("parser: pdf vision model %q: %w", modelID, err)
 		}
-		return &pdfVisionTarget{driver: driver, modelName: resolvedModelName, modelID: resolvedModelID, apiConfig: apiConfig, fromGroup: refIsGroup}, nil
+		return &pdfVisionTarget{driver: driver, modelName: resolvedModelName, modelID: resolvedModelID, apiConfig: apiConfig, info: info, fromGroup: refIsGroup}, nil
 	}
 	promptTemplate, err := pdfVisionPromptLoader("vision_llm_describe_prompt")
 	if err != nil {
@@ -2962,7 +2967,11 @@ func dispatchPDFVision(
 			}, nil,
 			func(ctx context.Context, t *pdfVisionTarget) error {
 				target = t
-				r, invErr := pdfVisionChatInvoker(ctx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
+				invokeCtx := ctx
+				if t.info != nil {
+					invokeCtx = modelModule.WithModelInfo(invokeCtx, t.info)
+				}
+				r, invErr := pdfVisionChatInvoker(invokeCtx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
 				resp = r
 				return invErr
 			},
@@ -3006,6 +3015,19 @@ func buildPDFVisionMessages(prompt string, imageURL string) []modelModule.Messag
 	}}
 }
 
+func resolvePDFVisionModel(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, *modelModule.ModelInfo, error) {
+	if isHooked(pdfVisionModelResolver, defaultPDFVisionModelResolver) {
+		drv, name, memberID, cfg, err := pdfVisionModelResolver(ctx, db, tenantID, modelID)
+		return drv, name, memberID, cfg, nil, err
+	}
+	if strings.TrimSpace(modelID) == "" {
+		drv, name, memberID, cfg, info, _, err := resolveTenantModelFull(ctx, db, tenantID, entity.ModelTypeImage2Text)
+		return drv, name, memberID, cfg, info, err
+	}
+	drv, name, memberID, cfg, info, _, err := resolveModelConfigFull(ctx, db, tenantID, entity.ModelTypeImage2Text, modelID)
+	return drv, name, memberID, cfg, info, err
+}
+
 func defaultPDFVisionModelResolver(
 	ctx context.Context,
 	db *gorm.DB,
@@ -3028,7 +3050,8 @@ func defaultPDFVisionChatInvoker(
 	apiConfig *modelModule.APIConfig,
 ) (*modelModule.ChatResponse, error) {
 	vision := true
-	chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
+	info := modelModule.ModelInfoFromContext(ctx)
+	chatModel := modelModule.NewChatModelWithInfo(driver, &modelName, apiConfig, info, "")
 	finish := agentruntime.TrackIO(ctx, "Parser", "VLM", "media=pdf")
 	resp, err := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &vision}, nil)
 	finish()

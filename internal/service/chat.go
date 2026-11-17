@@ -542,46 +542,70 @@ func validateChatDatasetAccess(ctx context.Context, kbIDs entity.JSONSlice) erro
 	return nil
 }
 
-// imageCapableLLMSetting reports whether a persisted llm_setting marks the
-// model as vision-capable. Sessions saved before the rename carry
-// "image2text"; current ones carry "vlm". Both, and a comma-joined multi-type
-// value, resolve to the same bit.
-func imageCapableLLMSetting(llmSetting map[string]interface{}) bool {
-	raw, ok := llmSetting["model_type"]
-	if !ok {
-		return false
+func resolveChatModelTypeFromSetting(llmSetting map[string]interface{}) entity.ModelType {
+	if llmSetting == nil {
+		return entity.ModelTypeChat
 	}
-	var names []string
-	switch typed := raw.(type) {
-	case string:
-		names = append(names, typed)
-	case []interface{}:
-		for _, item := range typed {
-			names = append(names, fmt.Sprint(item))
-		}
-	case []string:
-		names = append(names, typed...)
-	}
-	for _, name := range names {
-		for _, part := range strings.Split(name, ",") {
-			if entity.ModelTypeFromString(strings.TrimSpace(part)).Has(entity.ModelTypeImage2Text) {
-				return true
+	for _, key := range []string{"product_model_type", "product_type"} {
+		if raw, ok := llmSetting[key]; ok {
+			mt := entity.ModelTypeFromString(strings.ToLower(strings.TrimSpace(fmt.Sprint(raw))))
+			if mt.Has(entity.ModelTypeImage2Text) {
+				return entity.ModelTypeImage2Text
+			}
+			if mt.Has(entity.ModelTypeChat) {
+				return entity.ModelTypeChat
 			}
 		}
 	}
-	return false
+	if raw, ok := llmSetting["model_type"]; ok {
+		var names []string
+		switch typed := raw.(type) {
+		case string:
+			names = append(names, typed)
+		case []interface{}:
+			for _, item := range typed {
+				names = append(names, fmt.Sprint(item))
+			}
+		case []string:
+			names = append(names, typed...)
+		}
+		hasChat := false
+		hasVision := false
+		for _, name := range names {
+			for _, part := range strings.Split(name, ",") {
+				mt := entity.ModelTypeFromString(strings.ToLower(strings.TrimSpace(part)))
+				if mt.Has(entity.ModelTypeChat) {
+					hasChat = true
+				}
+				if mt.Has(entity.ModelTypeImage2Text) {
+					hasVision = true
+				}
+			}
+		}
+		if hasChat {
+			return entity.ModelTypeChat
+		}
+		if hasVision {
+			return entity.ModelTypeImage2Text
+		}
+	}
+	return entity.ModelTypeChat
 }
 
 func resolveCreateLLMID(ctx context.Context, llmID, tenantID string, llmSetting map[string]interface{}) (string, error) {
 	if llmID == "" {
 		return "", nil
 	}
-	modelType := entity.ModelTypeChat
-	if imageCapableLLMSetting(llmSetting) {
-		modelType = entity.ModelTypeImage2Text
-	}
+	modelType := resolveChatModelTypeFromSetting(llmSetting)
 	modelFactory := NewModelFactory()
 	target, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), modelType, llmID)
+	if err != nil && modelType != entity.ModelTypeChat {
+		target, err = modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat, llmID)
+		if err == nil && llmSetting != nil {
+			llmSetting["product_model_type"] = "chat"
+			llmSetting["model_type"] = "chat"
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("`llm_id` %s doesn't exist", llmID)
 	}
@@ -1371,12 +1395,16 @@ func (s *ChatService) resolveRESTLLMID(ctx context.Context, llmID, tenantID stri
 	if llmID == "" {
 		return "", nil
 	}
-	modelType := entity.ModelTypeChat
-	if imageCapableLLMSetting(llmSetting) {
-		modelType = entity.ModelTypeImage2Text
-	}
+	modelType := resolveChatModelTypeFromSetting(llmSetting)
 	modelFactory := NewModelFactory()
 	target, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), modelType, llmID)
+	if err != nil && modelType != entity.ModelTypeChat {
+		target, err = modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat, llmID)
+		if err == nil && llmSetting != nil {
+			llmSetting["product_model_type"] = "chat"
+			llmSetting["model_type"] = "chat"
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("`llm_id` %s doesn't exist", llmID)
 	}
