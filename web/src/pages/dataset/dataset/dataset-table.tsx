@@ -24,11 +24,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { IngestionTaskStatus } from '@/constants/knowledge';
 import { IDocumentInfo } from '@/interfaces/database/document';
 import { UseRowSelectionType } from '@/hooks/logic-hooks/use-row-selection';
 import {
   useFetchDocumentList,
-  useGetDocumentFilter,
+  useFetchDocumentStatusCounts,
 } from '@/hooks/use-document-request';
 import dayjs from 'dayjs';
 import { pick } from 'lodash';
@@ -80,7 +81,9 @@ export function DatasetTable({
 }: DatasetTableProps) {
   const { t } = useTranslation();
   const { knowledgeBase } = useKnowledgeBaseContext();
-  const { parsingCount, pendingCount } = useGetDocumentFilter();
+  const statusCounts = useFetchDocumentStatusCounts();
+  const parsingCount = statusCounts[IngestionTaskStatus.RUNNING] ?? 0;
+  const pendingCount = statusCounts[IngestionTaskStatus.SCHEDULED] ?? 0;
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
     [],

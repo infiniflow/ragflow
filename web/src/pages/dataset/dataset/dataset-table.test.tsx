@@ -6,9 +6,9 @@ const mockKnowledgeBase = {
   size: 1610612736,
 };
 
-const mockDocumentCounts = {
-  parsingCount: 12,
-  pendingCount: 2,
+const mockStatusCounts = {
+  RUNNING: 12,
+  SCHEDULED: 2,
 };
 
 jest.mock('@/utils/file-util', () => ({
@@ -24,7 +24,7 @@ jest.mock('react-i18next', () => ({
 
 jest.mock('@/hooks/use-document-request', () => ({
   useFetchDocumentList: jest.fn(),
-  useGetDocumentFilter: () => mockDocumentCounts,
+  useFetchDocumentStatusCounts: () => mockStatusCounts,
 }));
 
 jest.mock('../contexts/knowledge-base-context', () => ({
