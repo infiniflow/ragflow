@@ -1143,6 +1143,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       processingTip:
         'Submitted. The chunk is being processed in the background.',
       type: 'Type',
+      copyChunkId: 'Copy chunk ID',
       docType: {
         image: 'Image',
         table: 'Table',
