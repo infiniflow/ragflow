@@ -63,11 +63,12 @@ func TestAssetFeedEmbed(t *testing.T) {
 			Model      string   `json:"model"`
 			Input      []string `json:"input"`
 			Dimensions int      `json:"dimensions"`
+			InputType  string   `json:"input_type"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
-		if body.Model != "assetfeed/assetfeed-embed-v1" || len(body.Input) != 2 || body.Dimensions != 512 {
+		if body.Model != "assetfeed/assetfeed-embed-v1" || len(body.Input) != 2 || body.Dimensions != 512 || body.InputType != "document" {
 			t.Errorf("unexpected request: %+v", body)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -227,5 +228,30 @@ func TestAssetFeedListModelsAndCheckConnection(t *testing.T) {
 	}
 	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &key}); err != nil {
 		t.Fatalf("CheckConnection: %v", err)
+	}
+}
+
+func TestAssetFeedEmbedQueryInputType(t *testing.T) {
+	withSSRFBypass(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			InputType string `json:"input_type"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if body.InputType != "query" {
+			t.Errorf("input_type=%q, want query", body.InputType)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{"index": 0, "embedding": []float64{0.1}}},
+		})
+	}))
+	defer srv.Close()
+
+	key := "sk-af-test"
+	name := "assetfeed/assetfeed-embed-v1"
+	if _, err := newAssetFeedForTest(srv.URL).Embed(t.Context(), &name, EmbedRequest{Texts: []string{"q"}, Query: true}, &APIConfig{ApiKey: &key}, nil, nil); err != nil {
+		t.Fatalf("Embed: %v", err)
 	}
 }
