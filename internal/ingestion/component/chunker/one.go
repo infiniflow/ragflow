@@ -163,6 +163,8 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 	var img string
 	var mediaRef *entity.MediaRef
 	mergePositions := pdfCandidate && !hasOneChunkSpreadsheetItems(src)
+	// Join in physical reading order so the single chunk is not scrambled.
+	src = sortedOneChunkSources(src, mergePositions)
 	pdfSources := make([]json.RawMessage, 0, len(src))
 	posSources := make([]json.RawMessage, 0, len(src))
 	for _, it := range src {
@@ -207,6 +209,19 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 	// Defer inline sub-item image fallback until PDF preview cropping has run,
 	// so a single embedded figure does not shadow the full-document PDF crop.
 	return out, img, true
+}
+
+// sortedOneChunkSources returns src in physical reading order when position
+// merging applies, and src unchanged otherwise. A PDF's blocks can arrive in
+// any order (multi-column layouts, layout models that emit per-region results):
+// Python's one.py sorts its sections by (page, top, left) before joining them,
+// and the general chunker applies the same sort, so the single chunk must not
+// be scrambled.
+func sortedOneChunkSources(src []schema.ChunkDoc, mergePositions bool) []schema.ChunkDoc {
+	if mergePositions {
+		return sortPDFUnits(src)
+	}
+	return src
 }
 
 func mergeRawPositionMatrix(sources ...json.RawMessage) json.RawMessage {
