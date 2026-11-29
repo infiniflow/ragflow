@@ -319,11 +319,11 @@ func maydayIDs(locale string, contentIDs ...string) []string {
 	return ids
 }
 
-func drainMaydaySync(t *testing.T, session SyncSession) []SourceDocument {
+func drainMaydaySync(t *testing.T, ctx context.Context, session SyncSession) []SourceDocument {
 	t.Helper()
 	var docs []SourceDocument
 	for {
-		batch, err := session.NextBatch(context.Background())
+		batch, err := session.NextBatch(ctx)
 		if errors.Is(err, io.EOF) {
 			return docs
 		}
@@ -337,11 +337,11 @@ func drainMaydaySync(t *testing.T, session SyncSession) []SourceDocument {
 	}
 }
 
-func drainMaydayPrune(t *testing.T, session PruneSession) []string {
+func drainMaydayPrune(t *testing.T, ctx context.Context, session PruneSession) []string {
 	t.Helper()
 	var ids []string
 	for {
-		batch, err := session.NextBatch(context.Background())
+		batch, err := session.NextBatch(ctx)
 		if errors.Is(err, io.EOF) {
 			return ids
 		}
@@ -361,7 +361,7 @@ func syncMaydayIDs(t *testing.T, conn *MaydayConnector, request SyncRequest) []s
 		t.Fatalf("OpenSync: %v", err)
 	}
 	defer session.Close()
-	return maydayDocIDs(drainMaydaySync(t, session))
+	return maydayDocIDs(drainMaydaySync(t, context.Background(), session))
 }
 
 func pruneMaydayIDs(t *testing.T, conn *MaydayConnector) []string {
@@ -371,7 +371,7 @@ func pruneMaydayIDs(t *testing.T, conn *MaydayConnector) []string {
 		t.Fatalf("OpenPrune: %v", err)
 	}
 	defer session.Close()
-	return drainMaydayPrune(t, session)
+	return drainMaydayPrune(t, context.Background(), session)
 }
 
 func maydayDocIDs(docs []SourceDocument) []string {
@@ -589,7 +589,7 @@ func TestMaydayConnectorSyncDocumentsAcrossLocales(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSync: %v", err)
 	}
-	docs := drainMaydaySync(t, session)
+	docs := drainMaydaySync(t, context.Background(), session)
 
 	want := append(maydayIDs("fr-fr", "a1", "a3", "a5"), maydayIDs("en-gb", "b1")...)
 	if got := maydayDocIDs(docs); !slices.Equal(got, want) {
@@ -629,7 +629,7 @@ func TestMaydayConnectorFingerprintTracksContent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenSync: %v", err)
 		}
-		return drainMaydaySync(t, session)[0].Fingerprint
+		return drainMaydaySync(t, context.Background(), session)[0].Fingerprint
 	}
 
 	first, second := fingerprint(), fingerprint()
@@ -1225,7 +1225,7 @@ func TestMaydayConnectorDocumentsCarryEveryMetadataKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSync: %v", err)
 	}
-	doc := drainMaydaySync(t, session)[0]
+	doc := drainMaydaySync(t, context.Background(), session)[0]
 	for _, key := range []string{"content_id", "locale", "content_type", "knowledge_id", "selfcare_id", "collection_ids", "is_outdated"} {
 		if _, ok := doc.Metadata[key]; !ok {
 			t.Fatalf("metadata %v lacks %q", doc.Metadata, key)
@@ -1418,7 +1418,7 @@ func TestMaydayConnectorMarksOutdatedArticles(t *testing.T) {
 			t.Fatalf("OpenSync: %v", err)
 		}
 		docs := map[string]SourceDocument{}
-		for _, doc := range drainMaydaySync(t, session) {
+		for _, doc := range drainMaydaySync(t, context.Background(), session) {
 			docs[doc.Metadata["content_id"].(string)] = doc
 		}
 		return docs
@@ -1443,10 +1443,64 @@ func TestMaydayConnectorMarksOutdatedArticles(t *testing.T) {
 }
 
 func TestSyncSourceFilenameKeepsUTF8Valid(t *testing.T) {
-	title := strings.Repeat("é", 200) // 400 bytes, cut inside a character
+	// ".md" leaves 252 bytes for the title; after the leading "a", byte 252
+	// falls inside a three-byte character.
+	title := "a" + strings.Repeat("界", 200)
 	name := syncSourceDocumentFilenameFromDocument(SourceDocument{SemanticIdentifier: title, Extension: ".md"})
 	if !utf8.ValidString(name) || len(name) > 255 || !strings.HasSuffix(name, ".md") {
 		t.Fatalf("filename = %q (%d bytes, valid UTF-8: %v)", name, len(name), utf8.ValidString(name))
+	}
+}
+
+func TestMaydayConnectorReadsTiedArticlesBehindUndisclosedPageCap(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.pageSize = 2
+	srv.hideCap = true
+	tie := maydayTestTime.Add(time.Minute)
+	srv.contents["fr-fr"] = append(
+		[]map[string]any{maydayTestContent("a", "a", "<p>a</p>", maydayTestTime, true)},
+		maydayTiedArticles("t", 3, tie)...,
+	)
+	conn := srv.connector(t, nil)
+
+	want := maydayIDs("fr-fr", "a", "t1", "t2", "t3")
+	if got := syncMaydayIDs(t, conn, SyncRequest{FromBeginning: true}); !slices.Equal(got, want) {
+		t.Fatalf("source IDs = %v, want %v", got, want)
+	}
+	if got := pruneMaydayIDs(t, conn); !slices.Equal(got, want) {
+		t.Fatalf("prune snapshot = %v, want %v", got, want)
+	}
+}
+
+func TestMaydayConnectorPruneFailsWhenAProbedScopeListsNothing(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.contents["fr-fr"] = maydayArticles("f", 2)
+	srv.contents["en-gb"] = maydayArticles("e", 1)
+	srv.onContents = func(query url.Values) {
+		if query.Get("locale") == "en-gb" && query.Get("limit") == "1" {
+			srv.contents["en-gb"] = nil
+		}
+	}
+	session, err := srv.connector(t, map[string]any{"languages": "fr-fr, en-gb"}).OpenPrune(context.Background(), PruneRequest{})
+	if err != nil {
+		t.Fatalf("OpenPrune: %v", err)
+	}
+	for {
+		_, err = session.NextBatch(context.Background())
+		if err != nil {
+			break
+		}
+	}
+	if errors.Is(err, io.EOF) || !strings.Contains(err.Error(), `"en-gb"`) {
+		t.Fatalf("NextBatch error = %v, want a failed snapshot naming en-gb", err)
+	}
+}
+
+func TestMaydayConnectorPruneRemovesArticlesThatAllLostText(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.contents["fr-fr"] = []map[string]any{maydayTestContent("c1", "c1", "<p> </p>", maydayTestTime, true)}
+	if got := pruneMaydayIDs(t, srv.connector(t, nil)); len(got) != 0 {
+		t.Fatalf("prune snapshot = %v, want empty so the textless article is removed", got)
 	}
 }
 

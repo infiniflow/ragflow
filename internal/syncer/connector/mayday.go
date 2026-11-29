@@ -706,15 +706,21 @@ func maydayFirstError(errs []error) error {
 // anyContent reports whether any scope lists at least one article.
 func (c *MaydayConnector) anyContent(ctx context.Context, scopes []maydayScope) (bool, error) {
 	for _, scope := range scopes {
-		var page maydayPage[maydayContent]
-		if err := c.getJSON(ctx, "contents", c.contentsQuery(scope, 1), &page); err != nil {
-			return false, err
-		}
-		if page.nonEmpty() {
-			return true, nil
+		listed, err := c.scopeHasContent(ctx, scope)
+		if err != nil || listed {
+			return listed, err
 		}
 	}
 	return false, nil
+}
+
+// scopeHasContent reports whether a scope lists at least one article.
+func (c *MaydayConnector) scopeHasContent(ctx context.Context, scope maydayScope) (bool, error) {
+	var page maydayPage[maydayContent]
+	if err := c.getJSON(ctx, "contents", c.contentsQuery(scope, 1), &page); err != nil {
+		return false, err
+	}
+	return page.nonEmpty(), nil
 }
 
 // collectionIDsByLabel lists one locale's collections, keyed by lower-cased
@@ -773,15 +779,25 @@ type maydayLister struct {
 }
 
 // maydayTiePass reads, by offset, the contents sharing the bound's updatedAt
-// when they fill a whole page and the bound cannot move. Offset pages can skip
-// items when the set changes or its order is unstable, so IDs are collected
-// across passes and the instant is left only once they reach the reported
-// total. A past instant can lose members but never gain any, so while the
-// total stays constant the collected IDs are exactly its members.
+// when a page ends on the bound, so the bound cannot move. Offset pages can
+// skip items when the set changes or its order is unstable, so IDs are
+// collected across passes and the instant is left only once they reach the
+// reported total. A past instant can lose members but never gain any, so while
+// the total stays constant the collected IDs are exactly its members.
+//
+// A pass entered on a short page reads at the size the server served, since a
+// short page whose total exceeds it is either a page capped without saying so
+// or an overstated total. There, a pass that reads every page from the first
+// under one total and ends on a short page has counted the instant's members,
+// so the instant is also left once the collected IDs reach that count.
 type maydayTiePass struct {
-	page  int
-	total int
-	ids   map[string]struct{}
+	page    int
+	limit   int // page size of the offset reads
+	total   int
+	ids     map[string]struct{}
+	short   bool // entered on a short page
+	clean   bool // every page of the current pass was read under one total
+	counted int  // members counted from a clean pass's short page, or -1
 }
 
 func newMaydayLister(connector *MaydayConnector, scope maydayScope) *maydayLister {
@@ -799,6 +815,7 @@ func (l *maydayLister) next(ctx context.Context) ([]maydayContent, error) {
 			query.Set("updatedAt[gte]", instant)
 			query.Set("updatedAt[lte]", instant)
 			query.Set("page", strconv.Itoa(l.tie.page))
+			query.Set("limit", strconv.Itoa(l.tie.limit))
 		case l.bounded && l.strict:
 			query.Set("updatedAt[gt]", maydayFormatMillis(l.lower))
 		case l.bounded:
@@ -809,12 +826,17 @@ func (l *maydayLister) next(ctx context.Context) ([]maydayContent, error) {
 		}
 		var resp maydayPage[maydayContent]
 		if err := l.connector.getJSON(ctx, "contents", query, &resp); err != nil {
-			if errors.Is(err, errMaydayResponseTooLarge) && l.limit > 1 {
-				l.limit /= 2
-				if l.tie != nil {
+			if errors.Is(err, errMaydayResponseTooLarge) {
+				if l.tie != nil && l.tie.limit > 1 {
+					l.tie.limit /= 2
 					l.tie.page = 1
+					l.limit = min(l.limit, l.tie.limit)
+					continue
 				}
-				continue
+				if l.tie == nil && l.limit > 1 {
+					l.limit /= 2
+					continue
+				}
 			}
 			return nil, err
 		}
@@ -842,16 +864,14 @@ func (l *maydayLister) next(ctx context.Context) ([]maydayContent, error) {
 				return nil, fmt.Errorf("Mayday returned a page of contents without updatedAt for language %q", l.scope.locale)
 			}
 			if l.bounded && last == l.lower {
+				// The page ends on the bound, so the bound cannot move;
+				// read that instant by offset instead.
 				l.remember(fresh)
+				pass := &maydayTiePass{page: 1, limit: l.limit, total: -1, counted: -1, ids: map[string]struct{}{}}
 				if !resp.full(l.limit) {
-					// A short page holds the whole instant; the total
-					// only overstated what follows it.
-					l.strict, l.atLower = true, nil
-					break
+					pass.limit, pass.short = len(resp.Data), true
 				}
-				// A full page sharing one updatedAt cannot move the
-				// bound; read that instant by offset instead.
-				l.tie = &maydayTiePass{page: 1, total: -1, ids: map[string]struct{}{}}
+				l.tie = pass
 				break
 			}
 			l.lower, l.bounded, l.strict = last, true, false
@@ -904,25 +924,37 @@ func (l *maydayLister) advanceTie(resp maydayPage[maydayContent]) error {
 	if resp.Total > maydayMaxTieTotal {
 		return fmt.Errorf("Mayday lists %d contents of language %q updated at the same instant, more than %d", resp.Total, l.scope.locale, maydayMaxTieTotal)
 	}
-	if pass.total >= 0 && resp.Total != pass.total {
+	startOfPass := pass.page == 1
+	changed := pass.total >= 0 && resp.Total != pass.total
+	if changed {
 		// Members left the instant: what was collected may no longer
 		// match the total, so collect again.
 		pass.ids = map[string]struct{}{}
+		pass.counted = -1
 		pass.page = 0
 		if err := l.countTiePass(); err != nil {
 			return err
 		}
 	}
+	pass.clean = !changed && (startOfPass || pass.clean)
 	pass.total = resp.Total
 	for _, content := range resp.Data {
 		pass.ids[content.ID] = struct{}{}
 	}
-	if len(pass.ids) >= pass.total {
+	shortPage := len(resp.Data) < pass.limit
+	if pass.short && pass.clean && shortPage {
+		pass.counted = (pass.page-1)*pass.limit + len(resp.Data)
+	}
+	if len(pass.ids) >= pass.total || (pass.counted >= 0 && len(pass.ids) >= pass.counted) {
 		l.tie, l.tiePasses = nil, 0
 		l.strict, l.atLower = true, nil
 		return nil
 	}
-	if len(resp.Data) > 0 && pass.page < pass.total {
+	more := len(resp.Data) > 0
+	if pass.short {
+		more = !shortPage
+	}
+	if more && pass.page < pass.total {
 		pass.page++
 		return nil
 	}
@@ -1234,8 +1266,9 @@ func (s *maydaySyncSession) checkpoint(last SourceDocument) *SyncCheckpoint {
 // configured collections, or left without text are removed.
 //
 // Detected locales are detected twice, so one transiently empty answer cannot
-// drop a language. When no scope lists an article the prune is skipped, so an
-// outage that returns empty listings cannot empty the dataset.
+// drop a language. Each scope is probed for an article; when none lists one the
+// prune is skipped, so an outage that returns empty listings cannot empty the
+// dataset.
 func (c *MaydayConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
 	if err := c.validateConfig(); err != nil {
 		return nil, err
@@ -1244,28 +1277,31 @@ func (c *MaydayConnector) OpenPrune(ctx context.Context, request PruneRequest) (
 	if err != nil {
 		return nil, err
 	}
-	found, err := c.anyContent(ctx, scopes)
-	if err != nil {
-		return nil, err
+	probed := make([]bool, len(scopes))
+	for i, scope := range scopes {
+		if probed[i], err = c.scopeHasContent(ctx, scope); err != nil {
+			return nil, err
+		}
 	}
-	if !found {
+	if !slices.Contains(probed, true) {
 		return nil, fmt.Errorf("Mayday lists no published articles for the configured languages and collections, so the prune is skipped: %w", ErrPruneUnsupported)
 	}
-	return &maydayPruneSession{connector: c, scopes: scopes}, nil
+	return &maydayPruneSession{connector: c, scopes: scopes, probed: probed}, nil
 }
 
 // maydayPruneSession lists every scope for the prune snapshot. A scope that
-// lists nothing is walked once more before its documents are given up, and a
-// snapshot that ends empty although OpenPrune found articles fails instead of
-// pruning everything.
+// lists nothing is walked once more; if it still lists nothing although its
+// probe found an article when the prune opened, the snapshot fails instead of
+// pruning that scope's documents. A scope that lists only articles without
+// text retains nothing, so their documents are removed.
 type maydayPruneSession struct {
 	connector  *MaydayConnector
 	scopes     []maydayScope
+	probed     []bool // scope listed an article when the prune opened
 	scopeIndex int
 	lister     *maydayLister
 	scopeItems int
 	rewalked   bool
-	listed     int
 }
 
 // NextBatch returns the next listed articles as a slim snapshot batch.
@@ -1281,9 +1317,14 @@ func (s *maydayPruneSession) NextBatch(ctx context.Context) (PruneBatch, error) 
 		}
 		if len(contents) == 0 {
 			s.lister = nil
-			if s.scopeItems == 0 && !s.rewalked {
-				s.rewalked = true
-				continue
+			if s.scopeItems == 0 {
+				if !s.rewalked {
+					s.rewalked = true
+					continue
+				}
+				if s.probed[s.scopeIndex] {
+					return PruneBatch{}, fmt.Errorf("Mayday listed no articles for language %q although it listed one when the prune began, so the prune snapshot is incomplete", scope.locale)
+				}
 			}
 			s.scopeIndex++
 			s.scopeItems, s.rewalked = 0, false
@@ -1298,12 +1339,8 @@ func (s *maydayPruneSession) NextBatch(ctx context.Context) (PruneBatch, error) 
 			documents = append(documents, SlimDocument{SourceID: maydaySourceID(scope.locale, content.ID)})
 		}
 		if len(documents) > 0 {
-			s.listed += len(documents)
 			return PruneBatch{Documents: documents}, nil
 		}
-	}
-	if s.listed == 0 {
-		return PruneBatch{}, fmt.Errorf("Mayday listed no articles with text for the prune snapshot although articles exist")
 	}
 	return PruneBatch{}, io.EOF
 }

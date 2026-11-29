@@ -62,7 +62,7 @@ func TestMaydayConnectorLiveAPI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first NextBatch: %v", err)
 	}
-	docs := append(slices.Clone(first.Documents), drainMaydaySync(t, session)...)
+	docs := append(slices.Clone(first.Documents), drainMaydaySync(t, ctx, session)...)
 	synced := map[string]struct{}{}
 	for _, doc := range docs {
 		if _, dup := synced[doc.SourceID]; dup {
@@ -84,7 +84,7 @@ func TestMaydayConnectorLiveAPI(t *testing.T) {
 			t.Fatalf("OpenSync with resume: %v", err)
 		}
 		defer resumed.Close()
-		resumedIDs := maydayDocIDs(drainMaydaySync(t, resumed))
+		resumedIDs := maydayDocIDs(drainMaydaySync(t, ctx, resumed))
 		if anchor := first.Documents[len(first.Documents)-1].SourceID; slices.Contains(resumedIDs, anchor) {
 			t.Fatalf("resume re-emitted the committed anchor %s", anchor)
 		}
@@ -100,7 +100,7 @@ func TestMaydayConnectorLiveAPI(t *testing.T) {
 		t.Fatalf("OpenPrune: %v", err)
 	}
 	defer prune.Close()
-	retained := drainMaydayPrune(t, prune)
+	retained := drainMaydayPrune(t, ctx, prune)
 	for sourceID := range synced {
 		if !slices.Contains(retained, sourceID) {
 			t.Fatalf("prune snapshot is missing synced document %s", sourceID)
