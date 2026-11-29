@@ -69,6 +69,10 @@ export function AgentTagEditor({ agent, open, onOpenChange }: IProps) {
   const commitDraft = () => addTag(draft);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // Keys pressed while an IME (e.g. Korean/Japanese/Chinese) is composing
+    // belong to the IME; the Enter that confirms a composition must not also
+    // commit the half-composed text as a tag.
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'Enter' || e.key === ',') {
       e.preventDefault();
       commitDraft();

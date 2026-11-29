@@ -71,7 +71,7 @@ export function TitleInput({ node, readOnly = false }: TitleInputProps) {
           onBlur={handleBlur}
           onKeyDown={(e) => {
             // Support committing the value changes by pressing Enter
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               handleBlur(e as unknown as React.FocusEvent<HTMLInputElement>);
             }
           }}
