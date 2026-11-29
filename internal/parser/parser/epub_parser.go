@@ -148,13 +148,16 @@ func readContainerXML(r *zip.Reader) (string, error) {
 
 // --- OPF parsing ---
 
+type opfManifestItem struct {
+	ID       string `xml:"id,attr"`
+	Href     string `xml:"href,attr"`
+	Type     string `xml:"media-type,attr"`
+	Fallback string `xml:"fallback,attr"`
+}
+
 type opfPackage struct {
 	Manifest struct {
-		Items []struct {
-			ID   string `xml:"id,attr"`
-			Href string `xml:"href,attr"`
-			Type string `xml:"media-type,attr"`
-		} `xml:"item"`
+		Items []opfManifestItem `xml:"item"`
 	} `xml:"manifest"`
 	Spine struct {
 		ItemRefs []struct {
@@ -185,28 +188,49 @@ func readOPFManifest(r *zip.Reader, opfPath string) (*opfManifest, error) {
 		return nil, fmt.Errorf("parse opf: %w", err)
 	}
 
-	// Build id → href lookup.
-	byID := make(map[string]string, len(pkg.Manifest.Items))
+	byID := make(map[string]opfManifestItem, len(pkg.Manifest.Items))
 	images := make(map[string]string)
 	for _, it := range pkg.Manifest.Items {
-		byID[it.ID] = it.Href
-		mime := strings.ToLower(strings.TrimSpace(it.Type))
-		if !strings.HasPrefix(mime, "image/") {
+		it.Type = strings.ToLower(strings.TrimSpace(it.Type))
+		byID[it.ID] = it
+		if !strings.HasPrefix(it.Type, "image/") {
 			continue
 		}
 		if entry, ok := resolveEPUBEntry(dir, it.Href); ok {
-			images[entry] = mime
+			images[entry] = it.Type
 		}
 	}
 
 	// Build spine item list (ordered hrefs).
 	var hrefs []string
 	for _, ref := range pkg.Spine.ItemRefs {
-		if href, ok := byID[ref.IDRef]; ok {
-			hrefs = append(hrefs, href)
+		if item, ok := byID[ref.IDRef]; ok {
+			hrefs = append(hrefs, epubSpineHref(item, byID))
 		}
 	}
 	return &opfManifest{Dir: dir, SpineHrefs: hrefs, Images: images}, nil
+}
+
+// epubSpineHref follows manifest fallbacks to a document the chapter walker
+// can read. If the chain is absent or broken, try the original item as usual.
+func epubSpineHref(item opfManifestItem, byID map[string]opfManifestItem) string {
+	if item.Fallback == "" {
+		return item.Href
+	}
+	seen := make(map[string]bool)
+	for id := item.ID; id != "" && !seen[id]; {
+		candidate, ok := byID[id]
+		if !ok {
+			break
+		}
+		switch candidate.Type {
+		case "application/xhtml+xml", "image/svg+xml", "text/html":
+			return candidate.Href
+		}
+		seen[id] = true
+		id = candidate.Fallback
+	}
+	return item.Href
 }
 
 // readOPFBytes reads the package document and returns its ZIP directory. Some
