@@ -24,14 +24,13 @@ import (
 	"strings"
 )
 
-// maxNameRetries bounds how many numbered suffixes UniqueName may try before
-// giving up on a free name.
+// maxNameRetries bounds how many candidates UniqueName checks before giving up.
 const maxNameRetries = 1000
 
 // splitNameCounter splits a name stem (already stripped of its file extension)
 // into its base and a trailing "(N)" counter. The boolean reports whether a
-// trailing counter was present. Counters of maxNameRetries or more are not
-// treated as counters, since UniqueName never generates them.
+// trailing counter was present. Values at or above maxNameRetries in the
+// original stem are kept as part of the name, including year-like suffixes.
 //
 // Example:
 //
@@ -45,8 +44,6 @@ func splitNameCounter(stem string) (string, int, bool) {
 	}
 	counter, err := strconv.Atoi(matches[2])
 	if err != nil || counter >= maxNameRetries {
-		// A number the generator could never have produced (e.g. a year such
-		// as "(2023)") belongs to the name, not to an upload counter.
 		return stem, 0, false
 	}
 	return strings.TrimRight(matches[1], " "), counter, true
@@ -91,6 +88,15 @@ func uniqueName(name string, maxLen int, keepExtension bool, exists func(candida
 	if err := ValidateNameRunes(current, maxLen); err != nil {
 		return "", err
 	}
+
+	stem := name
+	ext := ""
+	if keepExtension {
+		ext = path.Ext(name)
+		stem = strings.TrimSuffix(name, ext)
+	}
+	base, counter, _ := splitNameCounter(stem)
+
 	for i := 0; i < maxNameRetries; i++ {
 		taken, err := exists(current)
 		if err != nil {
@@ -100,17 +106,8 @@ func uniqueName(name string, maxLen int, keepExtension bool, exists func(candida
 			return current, nil
 		}
 
-		stem := current
-		ext := ""
-		if keepExtension {
-			ext = path.Ext(current)
-			stem = strings.TrimSuffix(current, ext)
-		}
-		base, counter, ok := splitNameCounter(stem)
-		if !ok {
-			base = stem
-		}
-		current = fmt.Sprintf("%s(%d)%s", base, counter+1, ext)
+		counter++
+		current = fmt.Sprintf("%s(%d)%s", base, counter, ext)
 		if err := ValidateNameRunes(current, maxLen); err != nil {
 			return "", err
 		}

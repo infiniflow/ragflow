@@ -121,6 +121,20 @@ func TestUniqueFileName_PreservesExtension(t *testing.T) {
 	}
 }
 
+func TestUniqueFileName_ContinuesPastCounterThreshold(t *testing.T) {
+	const name = "report(999).pdf"
+	const want = "report(1001).pdf"
+	got, err := UniqueFileName(name, len(want), func(candidate string) (bool, error) {
+		return candidate == name || candidate == "report(1000).pdf", nil
+	})
+	if err != nil {
+		t.Fatalf("UniqueFileName(%q) error: %v", name, err)
+	}
+	if got != want {
+		t.Fatalf("UniqueFileName(%q) = %q, want %q", name, got, want)
+	}
+}
+
 func TestUniqueName_PropagatesLookupError(t *testing.T) {
 	wantErr := errors.New("lookup failed")
 	_, err := UniqueName("topic", 0, func(string) (bool, error) { return false, wantErr })
