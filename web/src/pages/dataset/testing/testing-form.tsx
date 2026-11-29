@@ -133,7 +133,8 @@ export default function TestingForm({
                       if (
                         e.key === 'Enter' &&
                         !e.shiftKey &&
-                        !e.nativeEvent.isComposing
+                        !e.nativeEvent.isComposing &&
+                        e.keyCode !== 229
                       ) {
                         e.preventDefault();
                         form.handleSubmit(onSubmit)();

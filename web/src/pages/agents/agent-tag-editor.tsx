@@ -72,7 +72,7 @@ export function AgentTagEditor({ agent, open, onOpenChange }: IProps) {
     // Keys pressed while an IME (e.g. Korean/Japanese/Chinese) is composing
     // belong to the IME; the Enter that confirms a composition must not also
     // commit the half-composed text as a tag.
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' || e.key === ',') {
       e.preventDefault();
       commitDraft();

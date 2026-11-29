@@ -74,6 +74,7 @@ export const RenameSpaceDialog: React.FC<RenameSpaceDialogProps> = ({
               if (
                 e.key === 'Enter' &&
                 !e.nativeEvent.isComposing &&
+                e.keyCode !== 229 &&
                 renameSpaceInput.trim()
               ) {
                 onRename();
