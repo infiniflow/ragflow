@@ -198,3 +198,29 @@ func TestCohereListModelsFollowsPagination(t *testing.T) {
 		t.Fatalf("page tokens requested = %v", tokens)
 	}
 }
+
+func TestCohereListModelsRejectsRepeatedPageToken(t *testing.T) {
+	withSSRFBypass(t)
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"models":          []map[string]any{{"name": "command-a"}},
+			"next_page_token": "tok2",
+		})
+	}))
+	defer srv.Close()
+
+	m := NewCoHereModel(
+		map[string]string{"default": srv.URL},
+		URLSuffix{Chat: "v2/chat", Models: "v1/models"},
+	)
+	key := "k"
+	got, err := m.ListModels(context.Background(), &APIConfig{ApiKey: &key})
+	if err == nil || !strings.Contains(err.Error(), "repeated page token") {
+		t.Fatalf("got %v, err = %v; want repeated page token error", got, err)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2", requests)
+	}
+}

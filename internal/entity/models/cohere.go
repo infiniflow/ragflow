@@ -718,8 +718,11 @@ func (c *CoHereModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 				})
 			}
 		}
-		if page.NextPageToken == "" || page.NextPageToken == pageToken {
+		if page.NextPageToken == "" {
 			return ParseListModel(ModelList{Models: models}), nil
+		}
+		if page.NextPageToken == pageToken {
+			return nil, fmt.Errorf("models list returned a repeated page token")
 		}
 		pageToken = page.NextPageToken
 	}
