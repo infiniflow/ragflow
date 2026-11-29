@@ -1,3 +1,4 @@
+
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -43,9 +44,7 @@ func oneChunksOf(t *testing.T, inputs map[string]any) []map[string]any {
 }
 
 // TestNewChunkerByName_TokenChunkerOneMode pins the DSL-contract
-// translation: a TokenChunker component whose delimiter_mode is "one"
-// (what the web UI and the Python runtime emit) must build a
-// OneChunker, not fail schema validation.
+// translation: delimiter_mode "one" must build a OneChunker.
 func TestNewChunkerByName_TokenChunkerOneMode(t *testing.T) {
 	comp, err := newChunkerByName(ComponentNameTokenChunker, map[string]any{"delimiter_mode": "one"})
 	if err != nil {
@@ -56,8 +55,6 @@ func TestNewChunkerByName_TokenChunkerOneMode(t *testing.T) {
 	}
 }
 
-// TestOneChunker_Text emits exactly one chunk for a text payload,
-// faithful to rag/app/one.py (whole file = one chunk).
 func TestOneChunker_Text(t *testing.T) {
 	chunks := oneChunksOf(t, map[string]any{
 		"name":          "doc.txt",
@@ -72,8 +69,6 @@ func TestOneChunker_Text(t *testing.T) {
 	}
 }
 
-// TestOneChunker_JSONSingleItem carries the image/media context through
-// for the picture/audio methods, which TokenChunker in "one" mode drops.
 func TestOneChunker_JSONSingleItem(t *testing.T) {
 	chunks := oneChunksOf(t, map[string]any{
 		"name":          "pic.png",
@@ -93,9 +88,6 @@ func TestOneChunker_JSONSingleItem(t *testing.T) {
 	}
 }
 
-// TestOneChunker_JSONMultipleMerges collapses many upstream items into a
-// single chunk, preserving the first available image (picture/audio
-// one-chunk-per-file behavior).
 func TestOneChunker_JSONMultipleMerges(t *testing.T) {
 	chunks := oneChunksOf(t, map[string]any{
 		"name":          "clip.mp4",
@@ -116,9 +108,6 @@ func TestOneChunker_JSONMultipleMerges(t *testing.T) {
 	}
 }
 
-// TestOneChunker_PreservesPositions verifies that when a single upstream
-// item carries PDF coordinates, the OneChunker preserves both Positions
-// and PDFPositions (with their coordinate values) on the output chunk.
 func TestOneChunker_PreservesPositions(t *testing.T) {
 	chunks := oneChunksOf(t, map[string]any{
 		"name":          "page.pdf",
@@ -138,8 +127,6 @@ func TestOneChunker_PreservesPositions(t *testing.T) {
 	assertCoordTuple(t, "_pdf_positions", chunks[0]["_pdf_positions"], []float64{1.0, 2.0, 3.0, 4.0, 5.0})
 }
 
-// assertCoordTuple verifies a positions/_pdf_positions field round-tripped
-// as a [][]float64 with the expected single-row coordinate tuple.
 func assertCoordTuple(t *testing.T, key string, got any, want []float64) {
 	t.Helper()
 	rows, ok := got.([][]float64)
@@ -159,8 +146,6 @@ func assertCoordTuple(t *testing.T, key string, got any, want []float64) {
 	}
 }
 
-// TestOneChunkerKeepsImgIDForTextlessItem covers the single-item guard: an
-// item kept alive by ImgID must carry that ID into the output chunk.
 func TestOneChunkerKeepsImgIDForTextlessItem(t *testing.T) {
 	out := emitOneFromItems([]schema.ChunkDoc{{DocType: "image", ImgID: "kb-1-chunk-1"}}, nil)
 	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
@@ -193,6 +178,13 @@ func TestOneChunker_MultiItemMergesPDFPositions(t *testing.T) {
 	if len(chunks) != 1 {
 		t.Fatalf("want 1 chunk, got %d", len(chunks))
 	}
+
+	// The merged body text must follow the same physical reading order
+	// as the PDF positions: page 1 before page 2.
+	if got, want := chunks[0]["text"], "Page 1 header\nPage 2 experience"; got != want {
+		t.Fatalf("merged text = %q, want %q", got, want)
+	}
+
 	pdfRows, ok := chunks[0]["_pdf_positions"].([][]float64)
 	if !ok {
 		t.Fatalf("_pdf_positions type = %T, want [][]float64", chunks[0]["_pdf_positions"])
@@ -200,12 +192,48 @@ func TestOneChunker_MultiItemMergesPDFPositions(t *testing.T) {
 	if len(pdfRows) != 2 || pdfRows[0][0] != 1 || pdfRows[1][0] != 2 {
 		t.Fatalf("_pdf_positions = %v, want sorted deduplicated page 1 then page 2", pdfRows)
 	}
+
 	posRows, ok := chunks[0]["positions"].([][]float64)
 	if !ok {
 		t.Fatalf("positions type = %T, want [][]float64", chunks[0]["positions"])
 	}
 	if len(posRows) != 3 {
 		t.Fatalf("positions rows = %v, want 3 rows", posRows)
+	}
+}
+
+func TestOneChunker_PDFSortingRespectsPreserveOrderBarrier(t *testing.T) {
+	units := []schema.ChunkDoc{
+		{
+			Text:         "page 2",
+			DocType:      "text",
+			PDFPositions: json.RawMessage(`[[2,10,100,10,30]]`),
+		},
+		{
+			Text:         "explicit parser order",
+			DocType:      "text",
+			PreserveOrder: true,
+			PDFPositions: json.RawMessage(`[[1,10,100,10,30]]`),
+		},
+		{
+			Text:         "page 1",
+			DocType:      "text",
+			PDFPositions: json.RawMessage(`[[1,10,100,10,30]]`),
+		},
+	}
+
+	sorted := sortPDFUnits(units)
+	if len(sorted) != 3 {
+		t.Fatalf("sorted units = %d, want 3", len(sorted))
+	}
+
+	// The explicit-order item separates two positioned runs. Sorting must
+	// not move items across this barrier.
+	want := []string{"page 2", "explicit parser order", "page 1"}
+	for i := range want {
+		if sorted[i].Text != want[i] {
+			t.Fatalf("sorted[%d].Text = %q, want %q", i, sorted[i].Text, want[i])
+		}
 	}
 }
 

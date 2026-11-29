@@ -1,3 +1,4 @@
+
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,15 +16,13 @@
 //
 
 // OneChunker emits a single chunk per upstream document. It is the
-// faithful Go port of the `one` chunk method and also covers the `picture`
-// / `audio` methods, whose chunk() functions return exactly one chunk per
-// file — the latter additionally carrying the raw image / media context,
-// which this chunker preserves.
+// faithful Go port of the `one` chunk method and also covers the
+// `picture` / `audio` methods, whose chunk() functions return exactly
+// one chunk per file.
 //
-// Unlike TokenChunker in "one" mode (which drops per-item media
-// context), OneChunker carries the image attachment and doc_type of a
-// single upstream item through unchanged, so picture/audio pipelines
-// keep their media payload.
+// Unlike TokenChunker in "one" mode, OneChunker preserves media context,
+// coordinates, and doc_type. For multi-item PDFs, it uses the same
+// physical reading-order logic as GeneralChunker before merging items.
 package chunker
 
 import (
@@ -64,6 +63,7 @@ func NewOneChunker(params map[string]any) (runtime.Component, error) {
 		param: p,
 	}, nil
 }
+
 func (c *OneChunkerComponent) Inputs() map[string]string { return ChunkerInputs }
 
 func (c *OneChunkerComponent) Outputs() map[string]string { return ChunkerOutputs }
@@ -100,12 +100,18 @@ func (c *OneChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs ma
 		}
 		return emitOne(*upstream.HTMLResult, "text"), nil
 	default:
-		out, fallbackImg, ok := buildOneChunkFromItems(upstream.JSONResult, upstream.Chunks, isOneChunkPDFCandidate(upstream))
+		pdfCandidate := isOneChunkPDFCandidate(upstream)
+		out, fallbackImg, ok := buildOneChunkFromItems(
+			upstream.JSONResult,
+			upstream.Chunks,
+			pdfCandidate,
+		)
 		if !ok {
 			return emptyOutputs(), nil
 		}
+
 		chunks := []schema.ChunkDoc{out}
-		if isOneChunkPDFCandidate(upstream) && out.Image == "" && needsCrop(out) {
+		if pdfCandidate && out.Image == "" && needsCrop(out) {
 			engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
 			if engErr != nil {
 				common.Warn("OneChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
@@ -115,6 +121,7 @@ func (c *OneChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs ma
 				chunks = cropImageChunks(ctx, engine, chunks)
 			}
 		}
+
 		if chunks[0].Image == "" && chunks[0].ImgID == "" && fallbackImg != "" {
 			chunks[0].Image = fallbackImg
 		}
@@ -129,20 +136,15 @@ func emitOne(text, docType string) map[string]any {
 	}
 	return chunkOutputs([]schema.ChunkDoc{{
 		// Strip parser coordinate tags so they never reach embedding/index,
-		// matching the flow chunker's tag-free "one" output
-		// ( delimiter_mode one). The legacy
-		// predates tag stripping and is intentionally out of
-		// scope here.
+		// matching the flow chunker's tag-free "one" output.
 		Text:    removeTag(text),
 		DocType: docType,
 	}})
 }
 
 // emitOneFromItems collapses a structured upstream payload into a single
-// chunk. When the payload is a single item, its media context (image),
-// coordinates, and doc_type are preserved. When it is many items, their text is
-// concatenated, PDF coordinates are merged, and the first available image
-// attachment is carried over as a fallback when no PDF preview crop is produced.
+// chunk. When the payload is a single item, its media context, coordinates,
+// and doc_type are preserved.
 func emitOneFromItems(items, chunks []schema.ChunkDoc) map[string]any {
 	out, fallbackImg, ok := buildOneChunkFromItems(items, chunks, true)
 	if !ok {
@@ -162,6 +164,7 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 	if len(src) == 0 {
 		return schema.ChunkDoc{}, "", false
 	}
+
 	if len(src) == 1 {
 		it := src[0]
 		docType := itemDocType(it)
@@ -170,7 +173,7 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 			return schema.ChunkDoc{}, "", false
 		}
 		out := schema.ChunkDoc{
-			// Strip parser coordinate tags (see emitOne).
+			// Strip parser coordinate tags.
 			Text:         removeTag(text),
 			DocType:      docType,
 			Image:        it.Image,
@@ -184,15 +187,25 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 		return out, "", true
 	}
 
+	// PDF items must be merged in physical reading order, not parser arrival
+	// order. Reuse GeneralChunker's sorter so page/top/left ordering and
+	// PreserveOrder / missing-coordinate barriers have identical semantics.
+	//
+	// Spreadsheet coordinates describe rows and columns, not PDF page
+	// positions, so spreadsheet items must retain their original order.
+	if pdfCandidate && !hasOneChunkSpreadsheetItems(src) {
+		src = sortPDFUnits(src)
+	}
+
 	var parts []string
 	var img string
 	var mediaRef *entity.MediaRef
 	mergePositions := pdfCandidate && !hasOneChunkSpreadsheetItems(src)
 	pdfSources := make([]json.RawMessage, 0, len(src))
 	posSources := make([]json.RawMessage, 0, len(src))
+
 	for _, it := range src {
 		if t := itemTextOrFallback(it); t != "" {
-			// Strip parser coordinate tags before joining (see emitOne).
 			parts = append(parts, removeTag(t))
 		}
 		if img == "" && it.Image != "" {
@@ -210,10 +223,12 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 			}
 		}
 	}
+
 	merged := strings.Join(parts, "\n")
 	if strings.TrimSpace(merged) == "" && img == "" && mediaRef == nil {
 		return schema.ChunkDoc{}, "", false
 	}
+
 	out := schema.ChunkDoc{
 		Text:     merged,
 		DocType:  "text",
@@ -223,14 +238,15 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 		out.PDFPositions = mergeRawPositionMatrix(pdfSources...)
 		out.Positions = mergeRawPositionMatrix(posSources...)
 	}
+
 	if !pdfCandidate || !hasCropRegion(out) {
 		if img != "" {
 			out.Image = img
 		}
 		return out, "", true
 	}
-	// Defer inline sub-item image fallback until PDF preview cropping has run,
-	// so a single embedded figure does not shadow the full-document PDF crop.
+
+	// Defer inline sub-item image fallback until PDF preview cropping has run.
 	return out, img, true
 }
 
