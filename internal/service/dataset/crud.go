@@ -19,6 +19,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // resolvePipelineVersionID determines which canvas version to bind for a
@@ -485,7 +486,9 @@ func (d *DatasetService) DeleteDatasets(ctx context.Context, ids []string, delet
 	for _, kb := range kbs {
 		// Stop in-flight ingestion before removing the rows and objects it uses.
 		// This waits, so it stays outside the delete transaction.
-		d.stopDatasetIngestionTasks(ctx, kb, datasetNameAndID(kb))
+		if err := d.stopDatasetIngestionTasks(ctx, kb, datasetNameAndID(kb)); err != nil {
+			return nil, common.CodeServerError, err
+		}
 		plan, err := d.DeleteDatasetTx(ctx, dao.DB, kb)
 		if err != nil {
 			common.Warn("DeleteDatasetTx failed", zap.String("dataset", datasetNameAndID(kb)), zap.String("kb_id", kb.ID), zap.Error(err))
@@ -526,6 +529,7 @@ type DatasetCleanupPlan struct {
 // deferred so they cannot be observed by a rolled-back transaction.
 func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase) (DatasetCleanupPlan, error) {
 	var plan DatasetCleanupPlan
+	db = db.WithContext(ctx)
 	datasetNameID := datasetNameAndID(kb)
 
 	// Only the columns the cleanup loop reads (id, name, location) are fetched;
@@ -546,15 +550,20 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 	docIDs := plan.DocIDs
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		// Delete every ingestion task (and its log) belonging to this KB.
-		// Active tasks are asked to stop and waited for by the caller before
-		// the transaction (stopDatasetIngestionTasks), so none is left orphaned.
-		ingestionTaskIDs := tx.Model(&entity.IngestionTask{}).Select("id").Where("dataset_id = ?", kb.ID)
-		if err := tx.Where("task_id IN (?)", ingestionTaskIDs).Delete(&entity.IngestionTaskLog{}).Error; err != nil {
-			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+		// Serialize cleanup with event writers on the task rows before deleting logs.
+		var ingestionTaskIDs []string
+		if err := tx.Model(&entity.IngestionTask{}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("dataset_id = ?", kb.ID).Order("id").Pluck("id", &ingestionTaskIDs).Error; err != nil {
+			return fmt.Errorf("lock ingestion tasks for dataset %s: %w", kb.ID, err)
 		}
-		if err := tx.Where("dataset_id = ?", kb.ID).Delete(&entity.IngestionTask{}).Error; err != nil {
-			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+		if len(ingestionTaskIDs) > 0 {
+			if err := tx.Where("task_id IN ?", ingestionTaskIDs).Delete(&entity.IngestionTaskLog{}).Error; err != nil {
+				return fmt.Errorf("delete ingestion task logs for dataset %s: %w", kb.ID, err)
+			}
+			if err := tx.Where("id IN ?", ingestionTaskIDs).Delete(&entity.IngestionTask{}).Error; err != nil {
+				return fmt.Errorf("delete ingestion tasks for dataset %s: %w", kb.ID, err)
+			}
 		}
 
 		// Delete index tasks referencing this KB.
@@ -987,14 +996,14 @@ const defaultTaskStopWait = 30 * time.Second
 // taskStopWait for them to leave RUNNING/STOPPING. Tasks still active after the
 // wait are marked STOPPED and a warning is logged; DeleteDatasetTx then removes
 // every task row of the dataset.
-func (d *DatasetService) stopDatasetIngestionTasks(ctx context.Context, kb *entity.Knowledgebase, datasetNameID string) {
+func (d *DatasetService) stopDatasetIngestionTasks(ctx context.Context, kb *entity.Knowledgebase, datasetNameID string) error {
+	db := dao.DB.WithContext(ctx)
 	var tasks []entity.IngestionTask
-	if err := dao.DB.Where("dataset_id = ? AND status IN ?", kb.ID, common.ActiveTaskStatuses).Find(&tasks).Error; err != nil {
-		common.Warn("Failed to list active ingestion tasks", zap.String("dataset", datasetNameID), zap.Error(err))
-		return
+	if err := db.Where("dataset_id = ? AND status IN ?", kb.ID, common.ActiveTaskStatuses).Find(&tasks).Error; err != nil {
+		return fmt.Errorf("list active ingestion tasks for dataset %s: %w", kb.ID, err)
 	}
 	if len(tasks) == 0 {
-		return
+		return ctx.Err()
 	}
 	svc := d.ingestionTaskSvc
 	if svc == nil {
@@ -1012,24 +1021,27 @@ func (d *DatasetService) stopDatasetIngestionTasks(ctx context.Context, kb *enti
 	deadline := time.Now().Add(wait)
 	for {
 		var running int64
-		if err := dao.DB.Model(&entity.IngestionTask{}).
+		if err := db.Model(&entity.IngestionTask{}).
 			Where("dataset_id = ? AND status IN ?", kb.ID, []string{common.RUNNING, common.STOPPING}).
-			Count(&running).Error; err != nil || running == 0 {
-			return
+			Count(&running).Error; err != nil {
+			return fmt.Errorf("poll ingestion tasks for dataset %s: %w", kb.ID, err)
+		}
+		if running == 0 {
+			return ctx.Err()
 		}
 		if !time.Now().Before(deadline) {
-			common.Warn("Ingestion tasks did not stop in time; cancelling them and deleting the dataset anyway",
+			common.Warn("Ingestion tasks did not stop in time; marking them stopped before dataset cleanup",
 				zap.String("dataset", datasetNameID), zap.Int64("active_tasks", running), zap.Duration("waited", wait))
-			if err := dao.DB.Model(&entity.IngestionTask{}).
+			if err := db.Model(&entity.IngestionTask{}).
 				Where("dataset_id = ? AND status IN ?", kb.ID, []string{common.RUNNING, common.STOPPING}).
 				Update("status", common.STOPPED).Error; err != nil {
-				common.Warn("Failed to mark ingestion tasks stopped", zap.String("dataset", datasetNameID), zap.Error(err))
+				return fmt.Errorf("mark ingestion tasks stopped for dataset %s: %w", kb.ID, err)
 			}
-			return
+			return ctx.Err()
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
