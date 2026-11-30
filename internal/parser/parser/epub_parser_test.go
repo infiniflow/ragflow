@@ -227,7 +227,7 @@ func TestEPUBParserSpineFallbacks(t *testing.T) {
 		<item id="sheet" href="data/prices.xml" media-type="application/xml" fallback="chapter"/>
 		<item id="chapter" href="text/prices.xhtml" media-type="application/xhtml+xml"/>
 		<item id="chart" href="data/chart.csv" media-type="text/csv" fallback="diagram"/>
-		<item id="diagram" href="chart.svg" media-type="image/svg+xml"/>
+		<item id="diagram" href="chart.svg" media-type="image/svg+xml" fallback="chapter"/>
 		<item id="next" href="next.xhtml" media-type="application/xhtml+xml" fallback="chapter"/>`
 	const spine = `<itemref idref="prices"/><itemref idref="chart"/><itemref idref="next"/>`
 	book := buildTestEPUBWithManifest(t, manifest, spine, []epubTestChapter{
@@ -244,6 +244,31 @@ func TestEPUBParserSpineFallbacks(t *testing.T) {
 	}
 	if got, want := epubTestText(res), "Test Tea costs five dollars.\nMay sales\nTest Delivery is included."; got != want {
 		t.Errorf("spine text = %q, want %q", got, want)
+	}
+}
+
+func TestEPUBParserGraphicsOnlySVGFallback(t *testing.T) {
+	for _, tc := range []struct{ name, fallback, want string }{
+		{"next document", ` fallback="text"`, "Test Tea costs five."},
+		{"end of chain", "", "tea,5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := `<item id="prices" href="prices.csv" media-type="text/csv" fallback="plot"/>
+				<item id="plot" href="plot.svg" media-type="image/svg+xml"` + tc.fallback + `/>
+				<item id="text" href="prices.xhtml" media-type="application/xhtml+xml"/>`
+			book := buildTestEPUBWithManifest(t, manifest, `<itemref idref="prices"/>`, []epubTestChapter{
+				{name: "prices.csv", content: "tea,5"},
+				{name: "plot.svg", content: `<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>`},
+				{name: "prices.xhtml", content: epubTestHTML("<p>Tea costs five.</p>")},
+			}, nil)
+			res := NewEPUBParser().ParseWithResult(t.Context(), "prices.epub", book)
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			if got := epubTestText(res); got != tc.want {
+				t.Errorf("chapter text = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
