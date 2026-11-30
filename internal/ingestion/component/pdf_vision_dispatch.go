@@ -3077,9 +3077,26 @@ func dispatchPDFVision(
 	if err != nil {
 		return parser.ParseResult{}, fmt.Errorf("parser: pdf vision render: %w", err)
 	}
-	driver, resolvedModelName, apiConfig, err := pdfVisionModelResolver(ctx, db, tenantID, modelID)
-	if err != nil {
+	// Readiness gate: fail fast on an unresolvable model before rendering.
+	if _, _, _, err := pdfVisionModelResolver(ctx, db, tenantID, modelID); err != nil {
 		return parser.ParseResult{}, fmt.Errorf("parser: pdf vision model %q: %w", modelID, err)
+	}
+	// Group failover: each page invocation re-resolves so a gp- reference
+	// re-picks the current member; only a member-targeted invocation failure
+	// flips it inactive and replays.
+	type pdfVisionTarget struct {
+		driver    modelModule.ModelDriver
+		modelName string
+		apiConfig *modelModule.APIConfig
+		fromGroup bool
+	}
+	_, refIsGroup := common.ParseGroupModelRef(modelID)
+	resolveTarget := func(ctx context.Context) (*pdfVisionTarget, error) {
+		driver, resolvedModelName, apiConfig, err := pdfVisionModelResolver(ctx, db, tenantID, modelID)
+		if err != nil {
+			return nil, fmt.Errorf("parser: pdf vision model %q: %w", modelID, err)
+		}
+		return &pdfVisionTarget{driver: driver, modelName: resolvedModelName, apiConfig: apiConfig, fromGroup: refIsGroup}, nil
 	}
 	promptTemplate, err := pdfVisionPromptLoader("vision_llm_describe_prompt")
 	if err != nil {
@@ -3089,7 +3106,22 @@ func dispatchPDFVision(
 	items := make([]map[string]any, 0, len(renderedPages))
 	for _, page := range renderedPages {
 		prompt := renderPDFVisionPrompt(promptTemplate, page.PageNumber)
-		resp, err := pdfVisionChatInvoker(ctx, driver, resolvedModelName, buildPDFVisionMessages(prompt, page.ImageURL), apiConfig)
+		var target *pdfVisionTarget
+		var resp *modelModule.ChatResponse
+		err = dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeImage2Text, modelID,
+			func(ctx context.Context) (*pdfVisionTarget, error) {
+				target = nil
+				return resolveTarget(ctx)
+			}, nil,
+			func(ctx context.Context, t *pdfVisionTarget) error {
+				target = t
+				r, invErr := pdfVisionChatInvoker(ctx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
+				resp = r
+				return invErr
+			},
+			func(failErr error) bool {
+				return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
+			})
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: pdf vision page %d: %w", page.PageNumber, err)
 		}
