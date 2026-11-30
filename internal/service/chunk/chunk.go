@@ -1257,6 +1257,14 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 		return fmt.Errorf("chunk_id is required")
 	}
 
+	// Serialize concurrent edits to the same chunk: derivation includes DSL
+	// loading and LLM calls, so two overlapping writes could otherwise finish
+	// out of order and let the earlier one overwrite the later.
+	lock := acquireChunkEditLock(req.ChunkID)
+	defer releaseChunkEditLock(req.ChunkID)
+	lock.mu.Lock()
+	defer lock.mu.Unlock()
+
 	// Verify document belongs to dataset
 	docDAO := dao.NewDocumentDAO()
 	doc, err := docDAO.GetByID(ctx, dao.DB, req.DocumentID)
@@ -1675,12 +1683,91 @@ func (s *ChunkService) nextSourceChunkOrder(ctx context.Context, indexName, data
 	return 0
 }
 
-func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+// PrecheckAddChunk runs the synchronous, side-effect-free validation for an
+// add request. The handler calls it before dispatching the write to the
+// background so input/target errors reach the caller with their coded error
+// instead of being swallowed after the "processing" acknowledgment.
+func (s *ChunkService) PrecheckAddChunk(ctx context.Context, req *service.AddChunkRequest) error {
 	if s.docEngine == nil {
-		return nil, addChunkError{code: common.CodeServerError, message: "doc engine not initialized"}
+		return addChunkError{code: common.CodeServerError, message: "doc engine not initialized"}
 	}
 	if req == nil {
-		return nil, addChunkError{code: common.CodeDataError, message: "invalid request payload"}
+		return addChunkError{code: common.CodeDataError, message: "invalid request payload"}
+	}
+	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
+	if err != nil || kb == nil {
+		return addChunkError{code: common.CodeNotFound, message: "Resource not found"}
+	}
+	doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, dao.DB, req.DocumentID, req.DatasetID)
+	if err != nil || doc == nil {
+		return addChunkError{code: common.CodeDataError, message: fmt.Sprintf("you don't own the document %s", req.DocumentID)}
+	}
+	if err := service.CheckDocumentWrite(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return addChunkError{code: code, message: permissionErr.Error(), cause: permissionErr}
+	}
+	content := strings.TrimSpace(req.Content)
+	if content == "" {
+		return addChunkError{code: common.CodeDataError, message: "`content` is required"}
+	}
+	// A brand new chunk has no stored image reference to grandfather in, so any
+	// external image source in its text is an addition: like an edit, it has to
+	// upload the image through `image_base64`.
+	if err := validateEditedContent("", req.Content); err != nil {
+		return addChunkError{code: common.CodeArgumentError, message: err.Error()}
+	}
+	if len(content) > maxEditedChunkLength {
+		return addChunkError{
+			code:    common.CodeArgumentError,
+			message: fmt.Sprintf("`content` exceeds %d bytes; split it into several chunks", maxEditedChunkLength),
+		}
+	}
+	if req.TagFeas != nil {
+		if _, err := validateTagFeatures(req.TagFeas); err != nil {
+			return addChunkError{code: common.CodeDataError, message: "`tag_feas` " + err.Error()}
+		}
+	}
+	return nil
+}
+
+// PrecheckUpdateChunk validates an edit request synchronously. Content edits
+// are checked against the stored row so an already-present external image is
+// not rejected. Kept separate from the write so the handler can reject a bad
+// request before dispatching it.
+func (s *ChunkService) PrecheckUpdateChunk(ctx context.Context, req *service.UpdateChunkRequest) error {
+	if req == nil || req.ChunkID == "" {
+		return updateChunkError{code: common.CodeArgumentError, message: "chunk_id is required"}
+	}
+	docDAO := dao.NewDocumentDAO()
+	doc, err := docDAO.GetByID(ctx, dao.DB, req.DocumentID)
+	if err != nil || doc == nil {
+		return updateChunkError{code: common.CodeDataError, message: "document not found"}
+	}
+	if doc.KbID != req.DatasetID {
+		return updateChunkError{code: common.CodeDataError, message: "document does not belong to this dataset"}
+	}
+	if err := service.CheckDocumentWrite(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
+		return err
+	}
+	if req.Content != nil {
+		if err := validateEditedContent("", *req.Content); err != nil {
+			return updateChunkError{code: common.CodeArgumentError, message: err.Error()}
+		}
+		if err := validateChunkContentLength(*req.Content); err != nil {
+			return updateChunkError{code: common.CodeArgumentError, message: err.Error()}
+		}
+	}
+	if req.TagFeas != nil {
+		if _, err := validateTagFeatures(req.TagFeas); err != nil {
+			return updateChunkError{code: common.CodeArgumentError, message: "`tag_feas` " + err.Error()}
+		}
+	}
+	return nil
+}
+
+func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+	if err := s.PrecheckAddChunk(ctx, req); err != nil {
+		return nil, err
 	}
 	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
 	if err != nil || kb == nil {
@@ -1689,26 +1776,6 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, dao.DB, req.DocumentID, req.DatasetID)
 	if err != nil || doc == nil {
 		return nil, addChunkError{code: common.CodeDataError, message: fmt.Sprintf("you don't own the document %s", req.DocumentID)}
-	}
-	if err := service.CheckDocumentWrite(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
-		code, permissionErr := permissionresponse.Normalize(err)
-		return nil, addChunkError{code: code, message: permissionErr.Error(), cause: permissionErr}
-	}
-	content := strings.TrimSpace(req.Content)
-	if content == "" {
-		return nil, addChunkError{code: common.CodeDataError, message: "`content` is required"}
-	}
-	// A brand new chunk has no stored image reference to grandfather in, so any
-	// external image source in its text is an addition: like an edit, it has to
-	// upload the image through `image_base64`.
-	if err := validateEditedContent("", req.Content); err != nil {
-		return nil, addChunkError{code: common.CodeArgumentError, message: err.Error()}
-	}
-	if len(content) > maxEditedChunkLength {
-		return nil, addChunkError{
-			code:    common.CodeArgumentError,
-			message: fmt.Sprintf("`content` exceeds %d bytes; split it into several chunks", maxEditedChunkLength),
-		}
 	}
 
 	var tagFeas map[string]float64
@@ -1720,6 +1787,11 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	}
 
 	chunkID := common.ChunkID(req.DocumentID, req.Content)
+	// Serialize concurrent writes to the same chunk (see UpdateChunk).
+	lock := acquireChunkEditLock(chunkID)
+	defer releaseChunkEditLock(chunkID)
+	lock.mu.Lock()
+	defer lock.mu.Unlock()
 	indexName := fmt.Sprintf("ragflow_%s", kb.TenantID)
 	language := datasetLanguageOf(kb)
 	contentLtks, err := s.tokenize(req.Content, language)
@@ -2289,4 +2361,38 @@ func datasetLanguageOf(kb *entity.Knowledgebase) string {
 		return ""
 	}
 	return *kb.Language
+}
+
+// chunkEditLocks serializes async writes to the same chunk. Because add/edit
+// now run in background goroutines, two edits to one chunk can otherwise finish
+// out of order and the earlier one overwrites the later. The registry mirrors
+// chunkImageLocks: entries are removed when no writer holds them.
+var chunkEditLocks = struct {
+	sync.Mutex
+	locks map[string]*chunkImageLock
+}{locks: make(map[string]*chunkImageLock)}
+
+func acquireChunkEditLock(key string) *chunkImageLock {
+	chunkEditLocks.Lock()
+	defer chunkEditLocks.Unlock()
+	lock := chunkEditLocks.locks[key]
+	if lock == nil {
+		lock = &chunkImageLock{}
+		chunkEditLocks.locks[key] = lock
+	}
+	lock.refs++
+	return lock
+}
+
+func releaseChunkEditLock(key string) {
+	chunkEditLocks.Lock()
+	defer chunkEditLocks.Unlock()
+	lock := chunkEditLocks.locks[key]
+	if lock == nil {
+		return
+	}
+	lock.refs--
+	if lock.refs == 0 {
+		delete(chunkEditLocks.locks, key)
+	}
 }

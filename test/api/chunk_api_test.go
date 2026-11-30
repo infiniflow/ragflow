@@ -20,6 +20,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -147,6 +148,44 @@ func chunkData(t *testing.T, payload map[string]interface{}) map[string]interfac
 		t.Fatalf("response data is not an object: %v", payload)
 	}
 	return data
+}
+
+// waitForChunk polls the chunk list until a chunk whose stored body equals
+// content appears, then returns it. Add/edit are asynchronous: the POST/PATCH
+// response is a "processing" acknowledgment with no chunk body, so tests that
+// need the created chunk must wait for the write to land.
+func waitForChunk(t *testing.T, path, content string) map[string]interface{} {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		listed := callChunkAPI(t, TestConfig, http.MethodGet, path, nil, nil, http.StatusOK)
+		requireChunkCode(t, listed, 0)
+		data := chunkData(t, listed)
+		if chunks, ok := data["chunks"].([]interface{}); ok {
+			for _, raw := range chunks {
+				chunk, ok := raw.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				if body, _ := chunk["content_with_weight"].(string); body == content {
+					// The list maps the key to chunk_id; the detail/created forms
+					// use id. Carry both so callers can use either name.
+					if _, ok := chunk["id"]; !ok {
+						chunk["id"] = chunk["chunk_id"]
+					}
+					return chunk
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("chunk visibility timeout for content %q", content)
+		case <-ticker.C:
+		}
+	}
 }
 
 func chunkString(t *testing.T, object map[string]interface{}, key string) string {
@@ -459,10 +498,7 @@ func TestChunkLifecycle(t *testing.T) {
 			"questions": []string{"What must persist?"}, "tag_kwd": []string{"contract"},
 		}, nil, http.StatusOK)
 		requireChunkCode(t, added, 0)
-		chunk, ok := chunkData(t, added)["chunk"].(map[string]interface{})
-		if !ok {
-			t.Fatalf("created chunk is not an object: %v", added)
-		}
+		chunk := waitForChunk(t, path, content)
 		id := chunkString(t, chunk, "id")
 		if id == "" || slices.Contains(ids, id) {
 			t.Fatalf("created chunk ID is empty or reused: %q; previous IDs: %v", id, ids)
@@ -624,10 +660,7 @@ func TestChunkReadUpdateAndDeleteStayWithinDocument(t *testing.T) {
 	added := callChunkAPI(t, TestConfig, http.MethodPost, path,
 		map[string]interface{}{"content": content}, nil, http.StatusOK)
 	requireChunkCode(t, added, 0)
-	chunk, ok := chunkData(t, added)["chunk"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("created chunk is not an object: %v", added)
-	}
+	chunk := waitForChunk(t, path, content)
 	id := chunkString(t, chunk, "id")
 	assertChunkIDs(t, listChunkIDs(t, path, nil, 1), []string{id})
 	assertChunkIDs(t, listChunkIDs(t, otherPath, nil, 0), nil)
@@ -669,13 +702,11 @@ func TestChunkDeleteRejectsMismatchedDataset(t *testing.T) {
 	datasetID, documentID := createChunkTestDocument(t, "chunk_delete_dataset_source.txt")
 	otherDatasetID, _ := createChunkTestDocument(t, "chunk_delete_dataset_other.txt")
 	path := chunkPath(datasetID, documentID)
+	const deleteContent = "A mismatched dataset path must not delete this chunk."
 	added := callChunkAPI(t, TestConfig, http.MethodPost, path,
-		map[string]interface{}{"content": "A mismatched dataset path must not delete this chunk."}, nil, http.StatusOK)
+		map[string]interface{}{"content": deleteContent}, nil, http.StatusOK)
 	requireChunkCode(t, added, 0)
-	chunk, ok := chunkData(t, added)["chunk"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("created chunk is not an object: %v", added)
-	}
+	chunk := waitForChunk(t, path, deleteContent)
 	id := chunkString(t, chunk, "id")
 	assertChunkIDs(t, listChunkIDs(t, path, nil, 1), []string{id})
 	for _, tc := range []struct {

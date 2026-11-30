@@ -20,12 +20,14 @@ import (
 // mockChunkSvc implements chunkSvcIface for testing ChunkHandler.
 // Only the methods actually called by the test are set; others panic.
 type mockChunkSvc struct {
-	addChunkFn     func(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error)
-	listFn         func(ctx context.Context, req *service.ListChunksRequest) (*service.ListChunksResponse, error)
-	switchChunksFn func(ctx context.Context, datasetID, documentID string, availableInt int, chunkIDs []string) error
-	updateChunkFn  func(ctx context.Context, req *service.UpdateChunkRequest) error
-	stopParsingFn  func(ctx context.Context, datasetID string, req service.StopParsingRequest) (*service.StopParsingResponse, common.ErrorCode, error)
-	removeChunksFn func(context.Context, *service.RemoveChunksRequest) (int64, error)
+	addChunkFn       func(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error)
+	listFn           func(ctx context.Context, req *service.ListChunksRequest) (*service.ListChunksResponse, error)
+	switchChunksFn   func(ctx context.Context, datasetID, documentID string, availableInt int, chunkIDs []string) error
+	updateChunkFn    func(ctx context.Context, req *service.UpdateChunkRequest) error
+	precheckAddFn    func(ctx context.Context, req *service.AddChunkRequest) error
+	precheckUpdateFn func(ctx context.Context, req *service.UpdateChunkRequest) error
+	stopParsingFn    func(ctx context.Context, datasetID string, req service.StopParsingRequest) (*service.StopParsingResponse, common.ErrorCode, error)
+	removeChunksFn   func(context.Context, *service.RemoveChunksRequest) (int64, error)
 }
 
 type codedTestError struct {
@@ -67,6 +69,18 @@ func (m *mockChunkSvc) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		return m.removeChunksFn(ctx, req)
 	}
 	panic("not implemented")
+}
+func (m *mockChunkSvc) PrecheckAddChunk(ctx context.Context, req *service.AddChunkRequest) error {
+	if m.precheckAddFn != nil {
+		return m.precheckAddFn(ctx, req)
+	}
+	return nil
+}
+func (m *mockChunkSvc) PrecheckUpdateChunk(ctx context.Context, req *service.UpdateChunkRequest) error {
+	if m.precheckUpdateFn != nil {
+		return m.precheckUpdateFn(ctx, req)
+	}
+	return nil
 }
 
 func TestChunkRemoveUsesRouteIDs(t *testing.T) {

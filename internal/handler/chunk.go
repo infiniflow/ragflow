@@ -41,6 +41,8 @@ type chunkService interface {
 	List(ctx context.Context, req *service.ListChunksRequest) (*service.ListChunksResponse, error)
 	SwitchChunks(ctx context.Context, datasetID, documentID string, availableInt int, chunkIDs []string) error
 	UpdateChunk(ctx context.Context, req *service.UpdateChunkRequest) error
+	PrecheckAddChunk(ctx context.Context, req *service.AddChunkRequest) error
+	PrecheckUpdateChunk(ctx context.Context, req *service.UpdateChunkRequest) error
 	RemoveChunks(ctx context.Context, req *service.RemoveChunksRequest) (int64, error)
 	Parse(ctx context.Context, datasetID string, req *service.ParseFileRequest) (map[string]interface{}, common.ErrorCode, error)
 	AddChunk(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error)
@@ -588,6 +590,12 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 	req.ChunkID = chunkID
 
 	ctx := c.Request.Context()
+	// Validate synchronously so input/target errors reach the caller with their
+	// coded error; only a valid request is dispatched to the background.
+	if err := h.chunkService.PrecheckUpdateChunk(ctx, &req); err != nil {
+		respondCodedError(c, err)
+		return
+	}
 	h.dispatchChunkWork(ctx, func(asyncCtx context.Context) {
 		if err := h.chunkService.UpdateChunk(asyncCtx, &req); err != nil {
 			common.Error("async update chunk failed", err,
@@ -744,6 +752,13 @@ func (h *ChunkHandler) AddChunk(c *gin.Context) {
 		TagKwd:            tagKwd,
 		TagFeas:           tagFeas,
 		ImageBase64:       imageBase64,
+	}
+
+	// Validate synchronously so input/target errors reach the caller with their
+	// coded error; only a valid request is dispatched to the background.
+	if err := h.chunkService.PrecheckAddChunk(ctx, &req); err != nil {
+		respondCodedError(c, err)
+		return
 	}
 
 	// Pin the policy before writing so a missing dictionary cannot fail after insertion.

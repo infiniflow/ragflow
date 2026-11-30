@@ -18,12 +18,12 @@ package chunk
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
+	"ragflow/internal/ingestion/component/schema"
 )
 
 // builtinDSLJSON is a BuiltIn-shaped pipeline: it has a ParserID (no canvas)
@@ -164,21 +164,11 @@ func TestProjectEngineRowToChunk_SanitizesEngineOnlyFields(t *testing.T) {
 	}
 	projected := ProjectEngineRowToChunk(row)
 
-	// The projected map must round-trip through ChunkDoc decode without error.
-	raw, err := json.Marshal(projected)
-	if err != nil {
-		t.Fatalf("marshal projected: %v", err)
-	}
-	var check struct {
-		Chunks []entityJSONMap `json:"chunks"`
-	}
-	_ = check
-	// Decode via the same path the component uses.
-	var doc struct {
-		TopInt any `json:"top_int"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("projected map has undecodable engine fields: %v", err)
+	// The projected map must decode through the real ChunkDoc decoder the
+	// components use, not a lenient local struct that would accept scalar
+	// top_int which ChunkDoc rejects.
+	if _, err := schema.ChunkDocFromMap(projected); err != nil {
+		t.Fatalf("projected map fails real ChunkDoc decode: %v", err)
 	}
 	if _, ok := projected["top_int"]; ok {
 		t.Fatal("top_int (engine-only scalar) must be dropped from component input")
@@ -193,5 +183,3 @@ func TestProjectEngineRowToChunk_SanitizesEngineOnlyFields(t *testing.T) {
 		t.Fatalf("text = %v, want body", projected["text"])
 	}
 }
-
-type entityJSONMap = map[string]any

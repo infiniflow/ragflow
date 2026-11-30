@@ -372,3 +372,43 @@ func TestResolvePostChunkNodes_CompilerDownstreamWins(t *testing.T) {
 		t.Fatalf("chosen tokenizer params = %+v, want the compiler-downstream one (fields=summary)", nodes[0].Params)
 	}
 }
+
+// TestResolvePostChunkNodes_ExtractorBeforeTokenizer is the adversarial
+// fixture for node ordering: even if the chunker's Downstream lists the
+// Tokenizer first, the Extractor must be emitted before it so generated
+// keywords reach the Tokenizer.
+func TestResolvePostChunkNodes_ExtractorBeforeTokenizer(t *testing.T) {
+	dsl := dslFromJSON(t, `{
+	  "components": {
+	    "GeneralChunker:c": {"upstream": [], "downstream": ["Tokenizer:t", "Extractor:e"], "obj": {"component_name": "GeneralChunker", "params": {}}},
+	    "Tokenizer:t": {"upstream": ["GeneralChunker:c"], "downstream": [], "obj": {"component_name": "Tokenizer", "params": {}}},
+	    "Extractor:e": {"upstream": ["GeneralChunker:c"], "downstream": ["Tokenizer:t"], "obj": {"component_name": "Extractor", "params": {}}}
+	  }
+	}`)
+	nodes, err := ResolvePostChunkNodes(dsl)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("nodes = %+v, want 2", nodes)
+	}
+	if nodes[0].Name != "Extractor" || nodes[1].Name != "Tokenizer" {
+		t.Fatalf("order = [%s %s], want [Extractor Tokenizer]", nodes[0].Name, nodes[1].Name)
+	}
+}
+
+// TestResolvePostChunkNodes_UnconnectedTokenizerIgnored verifies the
+// map-iteration fallback is gone: a Tokenizer not reachable from the chunker
+// must not be run.
+func TestResolvePostChunkNodes_UnconnectedTokenizerIgnored(t *testing.T) {
+	dsl := dslFromJSON(t, `{
+	  "components": {
+	    "GeneralChunker:c": {"upstream": [], "downstream": ["Extractor:e"], "obj": {"component_name": "GeneralChunker", "params": {}}},
+	    "Extractor:e": {"upstream": ["GeneralChunker:c"], "downstream": [], "obj": {"component_name": "Extractor", "params": {}}},
+	    "Tokenizer:orphan": {"upstream": [], "downstream": [], "obj": {"component_name": "Tokenizer", "params": {}}}
+	  }
+	}`)
+	if _, err := ResolvePostChunkNodes(dsl); err == nil {
+		t.Fatal("unreachable Tokenizer must not be run via fallback; expected error")
+	}
+}

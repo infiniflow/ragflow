@@ -226,6 +226,39 @@ func restOK(t *testing.T, r restResult) map[string]any {
 	return r.JSON
 }
 
+// waitForRESTChunk polls a document's chunk list until a chunk whose stored
+// body equals content appears, then returns it. Add/edit are asynchronous, so
+// the POST/PATCH acknowledgment cannot be used to obtain the created chunk.
+func waitForRESTChunk(t *testing.T, path, content string) map[string]any {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		listed := object(t, restOK(t, restCallContext(t, ctx, TestConfig, http.MethodGet, path, nil, nil))["data"])
+		if chunks, ok := listed["chunks"].([]any); ok {
+			for _, raw := range chunks {
+				chunk, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if body, _ := chunk["content_with_weight"].(string); body == content {
+					if _, ok := chunk["id"]; !ok {
+						chunk["id"] = chunk["chunk_id"]
+					}
+					return chunk
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("chunk visibility timeout for content %q", content)
+		case <-ticker.C:
+		}
+	}
+}
+
 func cleanupResource(t *testing.T, c *ServerTestConfig, family, id string) {
 	t.Helper()
 	t.Cleanup(func() {
