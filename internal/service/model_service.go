@@ -1919,10 +1919,6 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
-	if len(providers) == 0 {
-		return []map[string]interface{}{}, common.CodeSuccess, nil
-	}
-
 	providerIDs := make([]string, 0, len(providers))
 	providerInfoByID := make(map[string]*entity.TenantModelProvider, len(providers))
 	for _, p := range providers {
@@ -1933,9 +1929,6 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	instances, err := m.modelInstanceDAO.ListSummariesByProviderIDs(ctx, dao.DB, providerIDs)
 	if err != nil {
 		return nil, common.CodeServerError, err
-	}
-	if len(instances) == 0 {
-		return []map[string]interface{}{}, common.CodeSuccess, nil
 	}
 
 	instanceInfoByID := make(map[string]*dao.TenantModelInstanceSummary, len(instances))
@@ -1955,11 +1948,14 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
-	modelRecords, err := m.modelDAO.ListByTenantIDAndModelType(ctx, dao.DB, tenantID, int(modelTypeFilterBin), func(query *gorm.DB) *gorm.DB {
-		return modelScope.Apply(query).Where("tenant_model.provider_id IN ?", providerIDs)
-	})
-	if err != nil {
-		return nil, common.CodeServerError, err
+	var modelRecords []*entity.TenantModel
+	if len(providerIDs) > 0 && len(instances) > 0 {
+		modelRecords, err = m.modelDAO.ListByTenantIDAndModelType(ctx, dao.DB, tenantID, int(modelTypeFilterBin), func(query *gorm.DB) *gorm.DB {
+			return modelScope.Apply(query).Where("tenant_model.provider_id IN ?", providerIDs)
+		})
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
 	}
 
 	// Derive model types for legacy zero-type rows in this response. Before the
@@ -2074,6 +2070,9 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 				})
 			}
 		}
+	}
+	if err := m.appendRoleDefaultModelsEE(ctx, tenantID, tenantName, tenant.RoleID, accessUserID, modelTypeFilter, modelRankMap, &added, providerInfoByID); err != nil {
+		return nil, common.CodeServerError, err
 	}
 	if err := m.setModelOwnerInfoEE(ctx, added, providerInfoByID); err != nil {
 		return nil, common.CodeServerError, err
