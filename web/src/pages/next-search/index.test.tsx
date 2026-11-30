@@ -1,5 +1,6 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes as RouterRoutes } from 'react-router';
 import SearchPage from './index';
 
 const mockShowEmbedModal = jest.fn();
@@ -76,11 +77,23 @@ jest.mock('./search-setting', () => ({
   SearchSetting: MockSearchSetting,
 }));
 
-function renderSearchPage() {
+function renderSearchPage(returnTo?: string) {
   return render(
-    <TooltipProvider>
-      <SearchPage />
-    </TooltipProvider>,
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: '/search/search-1',
+          state: returnTo ? { listReturnTo: returnTo } : null,
+        },
+      ]}
+    >
+      <TooltipProvider>
+        <RouterRoutes>
+          <Route path="/search/:id" element={<SearchPage />} />
+          <Route path="/searches" element={<div>Search list</div>} />
+        </RouterRoutes>
+      </TooltipProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -139,6 +152,14 @@ describe('Search detail layout', () => {
     fireEvent.click(screen.getByTestId('search-detail-embed-open'));
 
     expect(mockShowEmbedModal).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns to the search list from the secondary sidebar header', () => {
+    renderSearchPage('/searches');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Search list')).toBeInTheDocument();
   });
 
   it('collapses both sidebars from the secondary sidebar header', () => {

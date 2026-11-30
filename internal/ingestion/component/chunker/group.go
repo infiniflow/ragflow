@@ -51,13 +51,18 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
-// MIN_GROUP_TOKENS / MAX_GROUP_TOKENS mirror the constants in
-// . They drive the merge heuristic for adjacent
-// text records.
-const (
-	minGroupTokens = 32
-	maxGroupTokens = 1024
-)
+// minGroupTokens mirrors MIN_GROUP_TOKENS in group_chunker.py: a chunk smaller
+// than this is allowed to absorb the next record even across a section change.
+// The merge ceiling is NOT a constant here: group_chunker.build_chunks uses
+// `cap = self.param.chunk_token_cap or 0`, so the configured chunk_token_cap is
+// the ceiling and a non-positive value means no ceiling.
+const minGroupTokens = 32
+
+// manualMergeCeiling is the grouping ceiling ManualChunker keeps: the value the
+// shared body used before the ceiling became the configured chunk_token_cap.
+// ManualChunker has no cap configuration of its own (it strips the field), so it
+// keeps this fixed value instead of inheriting the schema default.
+const manualMergeCeiling = 1024
 
 // resolveTargetLevel picks the n-th smallest heading level from the
 // per-line `levels` vector (n = hierarchy).
@@ -243,9 +248,14 @@ func groupRecords(records []lineRecord, secIDs []int, p *titleChunkerParam) [][]
 			continue
 		}
 		tokenCount := tokenizer.NumTokensFromString(text)
+		// group_chunker.build_chunks: `cap = self.param.chunk_token_cap or 0`,
+		// then `merge_ceiling_ok = cap <= 0 or tk_cnt < cap`. A non-positive cap
+		// therefore disables the ceiling instead of falling back to some default.
+		cap := p.ChunkTokenCap
+		mergeCeilingOK := cap <= 0 || tkCnt < cap
 		shouldMerge := len(currentGroup) > 0 &&
 			currentGroup[0].isText() &&
-			(tkCnt < minGroupTokens || (tkCnt < maxGroupTokens && secID == lastSID))
+			(tkCnt < minGroupTokens || (mergeCeilingOK && secID == lastSID))
 		if shouldMerge {
 			currentGroup = append(currentGroup, rec)
 			tkCnt += tokenCount

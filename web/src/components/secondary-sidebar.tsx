@@ -1,6 +1,6 @@
 import { cn } from '@/lib/utils';
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
-import type { To } from 'react-router';
+import type { LinkProps, To } from 'react-router';
 import { SecondarySidebarHeader } from './sidebar-header';
 import { Button } from './ui/button';
 
@@ -13,7 +13,10 @@ type SecondarySidebarMenuItemBase = {
 };
 
 export type SecondarySidebarMenuItem = SecondarySidebarMenuItemBase &
-  ({ to: To; onSelect?: () => void } | { to?: never; onSelect: () => void });
+  (
+    | { to: To; state?: LinkProps['state']; onSelect?: () => void }
+    | { to?: never; state?: never; onSelect: () => void }
+  );
 
 type SecondarySidebarMenuProps = {
   items: SecondarySidebarMenuItem[];
@@ -44,6 +47,7 @@ function SecondarySidebarMenuButton({
         block
         variant="ghost"
         to={item.to}
+        state={item.state}
         aria-current={item.active ? 'page' : undefined}
         className={className}
         onClick={item.onSelect}
@@ -92,11 +96,13 @@ export function SecondarySidebarMenu({
 
 type SecondarySidebarProps = ComponentPropsWithoutRef<'aside'> & {
   title?: string;
+  onBack?: () => void;
   onCollapse?: () => void;
 };
 
 export function SecondarySidebar({
   title,
+  onBack,
   onCollapse,
   className,
   children,
@@ -108,7 +114,11 @@ export function SecondarySidebar({
       {...props}
     >
       {title !== undefined && (
-        <SecondarySidebarHeader title={title} onCollapse={onCollapse} />
+        <SecondarySidebarHeader
+          title={title}
+          onBack={onBack}
+          onCollapse={onCollapse}
+        />
       )}
       {children}
     </aside>

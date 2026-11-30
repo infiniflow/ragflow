@@ -17,6 +17,7 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { useForm } from 'react-hook-form';
+import { MemoryRouter, Route, Routes as RouterRoutes } from 'react-router';
 import { CompilationTemplateGroupEditor } from '.';
 
 const mockUseForm = jest.fn();
@@ -62,20 +63,39 @@ jest.mock('@/components/json-edit', () => ({
 function renderEditor({
   sidebarCollapsed,
   onSidebarCollapse,
+  returnTo,
 }: {
   sidebarCollapsed?: boolean;
   onSidebarCollapse?: () => void;
+  returnTo?: string;
 } = {}) {
   return render(
-    <TooltipProvider>
-      <CompilationTemplateGroupEditor
-        onSuccess={mockSuccess}
-        onCancel={mockCancel}
-        cancelText="common.back"
-        sidebarCollapsed={sidebarCollapsed}
-        onSidebarCollapse={onSidebarCollapse}
-      />
-    </TooltipProvider>,
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: '/compilation-templates/edit-next',
+          state: returnTo ? { listReturnTo: returnTo } : null,
+        },
+      ]}
+    >
+      <TooltipProvider>
+        <RouterRoutes>
+          <Route
+            path="/compilation-templates/edit-next"
+            element={
+              <CompilationTemplateGroupEditor
+                onSuccess={mockSuccess}
+                onCancel={mockCancel}
+                cancelText="common.back"
+                sidebarCollapsed={sidebarCollapsed}
+                onSidebarCollapse={onSidebarCollapse}
+              />
+            }
+          />
+          <Route path="/agents" element={<div>Agent list</div>} />
+        </RouterRoutes>
+      </TooltipProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -115,6 +135,24 @@ describe('CompilationTemplateGroupEditor', () => {
     expect(screen.getByRole('heading', { name: 'Updated name' })).toBeVisible();
   });
 
+  it('returns to the originating compilation template list from the sidebar', () => {
+    renderEditor({
+      onSidebarCollapse: jest.fn(),
+      returnTo: '/agents?canvas_category=compilation_template_group',
+    });
+
+    const backButton = screen.getAllByRole('button', {
+      name: 'common.back',
+    })[0];
+    expect(backButton).toHaveAttribute('type', 'button');
+
+    fireEvent.click(backButton);
+
+    expect(screen.getByText('Agent list')).toBeInTheDocument();
+    expect(mockCancel).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
   it('forwards cancel from the shared footer', () => {
     renderEditor();
 
@@ -127,11 +165,15 @@ describe('CompilationTemplateGroupEditor', () => {
     const onSidebarCollapse = jest.fn();
     renderEditor({ onSidebarCollapse });
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'sidebar.collapseSidebar' }),
-    );
+    const collapseButton = screen.getByRole('button', {
+      name: 'sidebar.collapseSidebar',
+    });
+    expect(collapseButton).toHaveAttribute('type', 'button');
+
+    fireEvent.click(collapseButton);
 
     expect(onSidebarCollapse).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).not.toHaveBeenCalled();
   });
 
   it('hides the secondary sidebar but keeps the active content when collapsed', () => {

@@ -39,6 +39,8 @@ func filterDifyRecords(context.Context, []difyRecord) error { return nil }
 
 func filterChunkResponse(_ context.Context, data any) (any, error) { return data, nil }
 
+func allowAPIKeyCreation(_ *gin.Context) bool { return true }
+
 // billingQuotaUser resolves the caller that the plan quota applies to.
 func billingQuotaUser(c *gin.Context) (*entity.User, common.ErrorCode, error) {
 	user, code, message := GetUser(c)
@@ -129,4 +131,11 @@ func (h *AgentHandler) mergePipelinePreviewResult(context.Context, string, strin
 
 func filterLicensedPipelines(catalog *pipelinepkg.BuiltinPipelineListResponse) *pipelinepkg.BuiltinPipelineListResponse {
 	return catalog
+}
+
+// parserConfigDefaultsFromRequest returns none: the community edition keeps no
+// version history, so there is nothing to compare the saved settings against
+// and the request body is not read at all.
+func parserConfigDefaultsFromRequest(_ *gin.Context) (entity.JSONMap, error) {
+	return nil, nil
 }

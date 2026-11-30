@@ -180,6 +180,7 @@ func projectEntity(row map[string]interface{}) StructureGraphNode {
 		"mention_count":    1,
 		"name":             name,
 		"source_chunk_ids": chunkIDs,
+		"source_doc_ids":   graphSourceDocIDs(payload, row),
 		"type":             typ,
 		"description":      desc,
 	}
@@ -277,11 +278,36 @@ func projectRelation(row map[string]interface{}) StructureGraphRelation {
 		fallbackSrc := strings.TrimSpace(common.FirstEngineString(row["from_entity_kwd"]))
 		fallbackTgt := strings.TrimSpace(common.FirstEngineString(row["to_entity_kwd"]))
 		if fallbackSrc != "" && fallbackTgt != "" {
-			return StructureGraphRelation{"from": fallbackSrc, "to": fallbackTgt, "type": typ}
+			return StructureGraphRelation{"from": fallbackSrc, "to": fallbackTgt, "type": typ, "source_doc_ids": graphSourceDocIDs(payload, row)}
 		}
 		return nil
 	}
-	return StructureGraphRelation{"from": src, "to": tgt, "type": typ}
+	return StructureGraphRelation{"from": src, "to": tgt, "type": typ, "source_doc_ids": graphSourceDocIDs(payload, row)}
+}
+
+func graphSourceDocIDs(payload, row map[string]interface{}) []string {
+	var values []string
+	add := func(value interface{}) {
+		switch v := value.(type) {
+		case []string:
+			values = append(values, v...)
+		case []interface{}:
+			for _, item := range v {
+				if id, ok := item.(string); ok {
+					values = append(values, id)
+				}
+			}
+		case string:
+			values = append(values, v)
+		}
+	}
+	if payload != nil {
+		add(payload["source_doc_ids"])
+	}
+	if len(values) == 0 && row != nil {
+		add(row["source_doc_ids"])
+	}
+	return common.Deduplicate(values)
 }
 
 // dedupEntities preserves the first entity for each lowercased name.
@@ -1195,6 +1221,10 @@ func nameMatchesQuery(node StructureGraphNode, query string) bool {
 
 // keywordSubgraph mirrors sgc.keyword_subgraph (lexical lookup and ancestor
 // walk).
+//
+// The returned entities are the matched ones plus the neighbours/ancestors that
+// make the subgraph readable; the matched ones carry "matched": true so a caller
+// can tell a hit from its context (the nav tree highlights the former).
 func (s *DatasetArtifactService) keywordSubgraph(ctx context.Context, tenantID, datasetID, documentID, keywords string, templateMeta map[string]map[string]interface{}, baseEntityCond map[string]interface{}) (map[string]interface{}, []StructureGraphNode, []StructureGraphRelation, error) {
 	if baseEntityCond == nil {
 		baseEntityCond = map[string]interface{}{
@@ -1340,6 +1370,12 @@ func (s *DatasetArtifactService) keywordSubgraph(ctx context.Context, tenantID, 
 	for _, c := range candidates {
 		cMeta, _ := scopeForTemplate(c.row)
 		if graphStr(cMeta["template_id"]) == bucketID {
+			// Mark the entity the keywords actually matched. The response also
+			// carries the neighbours/ancestors a keyword subgraph needs to be
+			// readable as a tree, and only this flag tells the two apart: the nav
+			// tree highlights the rows a search found, not the context around
+			// them.
+			c.node["matched"] = true
 			matchedNodes = append(matchedNodes, c.node)
 		}
 	}

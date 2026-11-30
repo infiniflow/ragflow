@@ -642,3 +642,24 @@ export function buildParserConfigFromNodes(
     ]),
   );
 }
+
+/**
+ * Converts a whole operator-keyed config from the form's shape to the API's.
+ * Entries without a ":" are not operators (a flat key left over from an older
+ * form) and are dropped, because the Go backend requires component-scoped keys.
+ */
+export function transformOperatorConfig(
+  config: Record<string, any>,
+): Record<string, any> {
+  const transformed: Record<string, any> = {};
+  for (const [operatorId, operatorConfig] of Object.entries(config)) {
+    if (!operatorId.includes(':')) {
+      continue;
+    }
+    transformed[operatorId] = transformFormConfigToApi(
+      getOperatorType(operatorId),
+      operatorConfig as Record<string, any>,
+    );
+  }
+  return transformed;
+}

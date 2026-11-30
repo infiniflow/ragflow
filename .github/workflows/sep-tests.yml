@@ -552,10 +552,10 @@ jobs:
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
                # outbound connection from the host can transiently squat on a port
                # inside that range, and `docker compose up` then fails with
-               # "address already in use" even though the reservation succeeded —
-               # the reservation cannot see it because `docker ps` only lists
-               # container-published ports. Largest base is 23820, so offsets must
-               # stay under 8948 for the ceiling to clear 32768.
+               # "address already in use" if a socket appears after the reservation
+               # scan. Host-bound ports are now scanned too, but a bind between the
+               # scan and `docker compose up` remains a race. Largest base is 23820,
+               # so offsets must stay under 8948 for the ceiling to clear 32768.
                case "${DOC_ENGINE}" in
                  elasticsearch) PARTITION_BASE=1000 ;;   # offsets 1000-3999 -> ports <= 27819
                  infinity) PARTITION_BASE=4000 ;;        # offsets 4000-6999 -> ports <= 30819
@@ -572,14 +572,36 @@ jobs:
                #     can claim a given port. This is per-PORT, not per-offset, because different
                #     (base, offset) pairs can produce the same host port (e.g. 6380+5999 ==
                #     9380+2999 == 12379); a per-offset guard cannot prevent that collision.
-               #   - port availability = docker ps published ports (sees every container on the
-               #     shared daemon regardless of which runner started it).
-               # No file-system sharing required, no host netns required.
+               #   - port availability = docker ps published ports PLUS a --network host
+               #     helper that reads the host's /proc/net/tcp{,6}. docker ps cannot see
+               #     host processes, host-network containers or leftover docker-proxy binds,
+               #     all of which still make `docker compose up` fail with "address already in use".
+
+               # The runner itself is a container with its own netns, so `ss` here
+               # cannot see the ports Docker binds on the host. Read the host's
+               # /proc/net/tcp{,6} from a short-lived --network host container.
+               host_bound_ports() {
+                 local hex hex_ports
+                 if ! sudo docker image inspect busybox:1.36 >/dev/null 2>&1; then
+                   sudo docker pull busybox:1.36 >/dev/null 2>&1 || {
+                     echo "  WARNING: cannot pull busybox:1.36; host-port scan disabled" >&2
+                     return 0
+                   }
+                 fi
+                 hex_ports=$(sudo docker run --rm --network host --entrypoint cat busybox:1.36 \
+                   /proc/net/tcp /proc/net/tcp6 2>/dev/null \
+                   | awk '$1 ~ /^[0-9]+:$/ {split($2,a,":"); print a[2]}' | sort -u || true)
+                 for hex in ${hex_ports}; do
+                   printf '%d\n' "$((16#${hex}))"
+                 done
+               }
 
                cleanup_stale_port_locks() {
                  local now stale_after net ts before after
                  now=$(date -u +%s)
-                 stale_after=$((60 * 60))
+                 # Outlive the longest job (Go API tests alone allow 60m); a guard
+                 # deleted mid-job lets another runner claim still-bound ports.
+                 stale_after=$((8 * 60 * 60))
                  before=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' | wc -l)
                  for net in $(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}'); do
                    ts=$(sudo docker network inspect --format '{{ index .Labels "ragflow-ci-created" }}' "${net}" 2>/dev/null || true)
@@ -614,7 +636,7 @@ jobs:
                    candidate=$(( PARTITION_BASE + ((GITHUB_RUN_ID + RUNNER_NUM * 1000 + attempt * 97) % PARTITION_SIZE) ))
                    # Refresh snapshots on first attempt and after a failed reservation.
                    if [[ ${need_refresh} -eq 1 ]]; then
-                     used=$(sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-' | sort -u || true)
+                     used=$( { sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-'; host_bound_ports; } | sort -u || true)
                      # Strip both ragflow-ci-port- (current) and ragflow-ci-portguard- (legacy) prefixes.
                      guarded=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' 2>/dev/null | sed 's/^ragflow-ci-port\(guard\)\?-//' | sort -u || true)
                      used_n=$(echo "${used}" | grep -c . 2>/dev/null || true)
@@ -1068,10 +1090,10 @@ jobs:
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
                # outbound connection from the host can transiently squat on a port
                # inside that range, and `docker compose up` then fails with
-               # "address already in use" even though the reservation succeeded —
-               # the reservation cannot see it because `docker ps` only lists
-               # container-published ports. Largest base is 23820, so offsets must
-               # stay under 8948 for the ceiling to clear 32768.
+               # "address already in use" if a socket appears after the reservation
+               # scan. Host-bound ports are now scanned too, but a bind between the
+               # scan and `docker compose up` remains a race. Largest base is 23820,
+               # so offsets must stay under 8948 for the ceiling to clear 32768.
                case "${DOC_ENGINE}" in
                  elasticsearch) PARTITION_BASE=1000 ;;   # offsets 1000-3999 -> ports <= 27819
                  infinity) PARTITION_BASE=4000 ;;        # offsets 4000-6999 -> ports <= 30819
@@ -1088,14 +1110,36 @@ jobs:
                #     can claim a given port. This is per-PORT, not per-offset, because different
                #     (base, offset) pairs can produce the same host port (e.g. 6380+5999 ==
                #     9380+2999 == 12379); a per-offset guard cannot prevent that collision.
-               #   - port availability = docker ps published ports (sees every container on the
-               #     shared daemon regardless of which runner started it).
-               # No file-system sharing required, no host netns required.
+               #   - port availability = docker ps published ports PLUS a --network host
+               #     helper that reads the host's /proc/net/tcp{,6}. docker ps cannot see
+               #     host processes, host-network containers or leftover docker-proxy binds,
+               #     all of which still make `docker compose up` fail with "address already in use".
+
+               # The runner itself is a container with its own netns, so `ss` here
+               # cannot see the ports Docker binds on the host. Read the host's
+               # /proc/net/tcp{,6} from a short-lived --network host container.
+               host_bound_ports() {
+                 local hex hex_ports
+                 if ! sudo docker image inspect busybox:1.36 >/dev/null 2>&1; then
+                   sudo docker pull busybox:1.36 >/dev/null 2>&1 || {
+                     echo "  WARNING: cannot pull busybox:1.36; host-port scan disabled" >&2
+                     return 0
+                   }
+                 fi
+                 hex_ports=$(sudo docker run --rm --network host --entrypoint cat busybox:1.36 \
+                   /proc/net/tcp /proc/net/tcp6 2>/dev/null \
+                   | awk '$1 ~ /^[0-9]+:$/ {split($2,a,":"); print a[2]}' | sort -u || true)
+                 for hex in ${hex_ports}; do
+                   printf '%d\n' "$((16#${hex}))"
+                 done
+               }
 
                cleanup_stale_port_locks() {
                  local now stale_after net ts before after
                  now=$(date -u +%s)
-                 stale_after=$((60 * 60))
+                 # Outlive the longest job (Go API tests alone allow 60m); a guard
+                 # deleted mid-job lets another runner claim still-bound ports.
+                 stale_after=$((8 * 60 * 60))
                  before=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' | wc -l)
                  for net in $(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}'); do
                    ts=$(sudo docker network inspect --format '{{ index .Labels "ragflow-ci-created" }}' "${net}" 2>/dev/null || true)
@@ -1130,7 +1174,7 @@ jobs:
                    candidate=$(( PARTITION_BASE + ((GITHUB_RUN_ID + RUNNER_NUM * 1000 + attempt * 97) % PARTITION_SIZE) ))
                    # Refresh snapshots on first attempt and after a failed reservation.
                    if [[ ${need_refresh} -eq 1 ]]; then
-                     used=$(sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-' | sort -u || true)
+                     used=$( { sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-'; host_bound_ports; } | sort -u || true)
                      # Strip both ragflow-ci-port- (current) and ragflow-ci-portguard- (legacy) prefixes.
                      guarded=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' 2>/dev/null | sed 's/^ragflow-ci-port\(guard\)\?-//' | sort -u || true)
                      used_n=$(echo "${used}" | grep -c . 2>/dev/null || true)
@@ -1614,10 +1658,10 @@ jobs:
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
                # outbound connection from the host can transiently squat on a port
                # inside that range, and `docker compose up` then fails with
-               # "address already in use" even though the reservation succeeded —
-               # the reservation cannot see it because `docker ps` only lists
-               # container-published ports. Largest base is 23820, so offsets must
-               # stay under 8948 for the ceiling to clear 32768.
+               # "address already in use" if a socket appears after the reservation
+               # scan. Host-bound ports are now scanned too, but a bind between the
+               # scan and `docker compose up` remains a race. Largest base is 23820,
+               # so offsets must stay under 8948 for the ceiling to clear 32768.
                case "${DOC_ENGINE}" in
                  elasticsearch) PARTITION_BASE=1000 ;;   # offsets 1000-3999 -> ports <= 27819
                  infinity) PARTITION_BASE=4000 ;;        # offsets 4000-6999 -> ports <= 30819
@@ -1634,14 +1678,36 @@ jobs:
                #     can claim a given port. This is per-PORT, not per-offset, because different
                #     (base, offset) pairs can produce the same host port (e.g. 6380+5999 ==
                #     9380+2999 == 12379); a per-offset guard cannot prevent that collision.
-               #   - port availability = docker ps published ports (sees every container on the
-               #     shared daemon regardless of which runner started it).
-               # No file-system sharing required, no host netns required.
+               #   - port availability = docker ps published ports PLUS a --network host
+               #     helper that reads the host's /proc/net/tcp{,6}. docker ps cannot see
+               #     host processes, host-network containers or leftover docker-proxy binds,
+               #     all of which still make `docker compose up` fail with "address already in use".
+
+               # The runner itself is a container with its own netns, so `ss` here
+               # cannot see the ports Docker binds on the host. Read the host's
+               # /proc/net/tcp{,6} from a short-lived --network host container.
+               host_bound_ports() {
+                 local hex hex_ports
+                 if ! sudo docker image inspect busybox:1.36 >/dev/null 2>&1; then
+                   sudo docker pull busybox:1.36 >/dev/null 2>&1 || {
+                     echo "  WARNING: cannot pull busybox:1.36; host-port scan disabled" >&2
+                     return 0
+                   }
+                 fi
+                 hex_ports=$(sudo docker run --rm --network host --entrypoint cat busybox:1.36 \
+                   /proc/net/tcp /proc/net/tcp6 2>/dev/null \
+                   | awk '$1 ~ /^[0-9]+:$/ {split($2,a,":"); print a[2]}' | sort -u || true)
+                 for hex in ${hex_ports}; do
+                   printf '%d\n' "$((16#${hex}))"
+                 done
+               }
 
                cleanup_stale_port_locks() {
                  local now stale_after net ts before after
                  now=$(date -u +%s)
-                 stale_after=$((60 * 60))
+                 # Outlive the longest job (Go API tests alone allow 60m); a guard
+                 # deleted mid-job lets another runner claim still-bound ports.
+                 stale_after=$((8 * 60 * 60))
                  before=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' | wc -l)
                  for net in $(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}'); do
                    ts=$(sudo docker network inspect --format '{{ index .Labels "ragflow-ci-created" }}' "${net}" 2>/dev/null || true)
@@ -1676,7 +1742,7 @@ jobs:
                    candidate=$(( PARTITION_BASE + ((GITHUB_RUN_ID + RUNNER_NUM * 1000 + attempt * 97) % PARTITION_SIZE) ))
                    # Refresh snapshots on first attempt and after a failed reservation.
                    if [[ ${need_refresh} -eq 1 ]]; then
-                     used=$(sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-' | sort -u || true)
+                     used=$( { sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-'; host_bound_ports; } | sort -u || true)
                      # Strip both ragflow-ci-port- (current) and ragflow-ci-portguard- (legacy) prefixes.
                      guarded=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' 2>/dev/null | sed 's/^ragflow-ci-port\(guard\)\?-//' | sort -u || true)
                      used_n=$(echo "${used}" | grep -c . 2>/dev/null || true)

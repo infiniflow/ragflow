@@ -29,7 +29,13 @@ type ApplyDatasetParserConfigResponse struct {
 
 // ApplyDatasetParserConfig resets document parser settings without changing
 // parsed content or scheduling ingestion. Dataset grants cover its documents.
-func (s *DocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetID string) (*ApplyDatasetParserConfigResponse, common.ErrorCode, error) {
+//
+// parserConfigDefaults is what the settings form started from, in the shape the
+// configuration is stored in. The version diff is computed on write and never
+// stored, so the values have to travel with the request: without them the state's
+// diff has to be guessed from the new source alone, and a switch the form fills
+// in as "off" reads as a change the user made.
+func (s *DocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetID string, parserConfigDefaults entity.JSONMap) (*ApplyDatasetParserConfigResponse, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
 	if datasetID == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("dataset_id is required")
@@ -178,20 +184,26 @@ func (s *DocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetI
 			}
 			lastID = docs[len(docs)-1].ID
 		}
+		// The history is an enterprise capability: with no recorder behind it the
+		// change set would be built, name every document through a lookup, and be
+		// dropped, so the open-source build skips both.
+		if documentHistoryEnabled && len(changedIDs) > 0 {
+			// The version and the documents it names commit together: a history
+			// that could not take them rolls the settings back, instead of leaving
+			// documents that moved with no state a replay can read - and no second
+			// chance to write it, since a retry finds them already equal.
+			changes := documentVersionChanges(entity.DatasetVersionChangeActionUpdate,
+				documentNamesByID(ctx, tx, changedIDs))
+			if err := recordDocumentVersionSettingsTx(ctx, tx, datasetID, changes,
+				changedDocs, parserConfigDefaults); err != nil {
+				code = common.CodeServerError
+				return fmt.Errorf("failed to record the settings history: %w", err)
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, code, err
-	}
-	if len(changedIDs) > 0 {
-		// The version and the settings it names are one write: a history that
-		// could not take them fails the request rather than leaving documents
-		// that moved with no state a replay can read.
-		if err := recordDocumentVersionSettingsTx(ctx, datasetID,
-			documentVersionChanges(entity.DatasetVersionChangeActionUpdate, documentNamesByID(ctx, changedIDs)),
-			changedDocs); err != nil {
-			return nil, common.CodeServerError, fmt.Errorf("failed to record the settings history: %w", err)
-		}
 	}
 	return result, common.CodeSuccess, nil
 }

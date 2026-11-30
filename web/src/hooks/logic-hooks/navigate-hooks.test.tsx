@@ -105,6 +105,9 @@ describe('useNavigatePage', () => {
     });
 
     expect(result.current.location.pathname).toBe('/dataset/files/dataset-1');
+    expect(result.current.location.state).toEqual({
+      listReturnTo: '/datasets',
+    });
 
     act(() => {
       result.current.navigation.navigateToDatasetSection(
@@ -119,6 +122,85 @@ describe('useNavigatePage', () => {
     );
     expect(result.current.location.state).toEqual({ from: 'logs' });
   });
+
+  it('does not mark dataset navigation from other pages as list navigation', () => {
+    const { result } = renderNavigatePage('/');
+
+    act(() => {
+      result.current.navigation.navigateToDataset('dataset-1')();
+    });
+
+    expect(result.current.location.pathname).toBe('/dataset/files/dataset-1');
+    expect(result.current.location.state).toBeNull();
+  });
+
+  const DetailNavigationCases = [
+    {
+      name: 'chat',
+      initialPath: '/chats',
+      expectedPath: '/chat/chat-1',
+      navigate: (navigation: ReturnType<typeof useNavigatePage>) =>
+        navigation.navigateToChat('chat-1')(),
+    },
+    {
+      name: 'search',
+      initialPath: '/searches',
+      expectedPath: '/search/search-1',
+      navigate: (navigation: ReturnType<typeof useNavigatePage>) =>
+        navigation.navigateToSearch('search-1')(),
+    },
+    {
+      name: 'memory',
+      initialPath: '/memories',
+      expectedPath: '/memory/memory-message/memory-1',
+      navigate: (navigation: ReturnType<typeof useNavigatePage>) =>
+        navigation.navigateToMemory('memory-1')(),
+    },
+    {
+      name: 'workflow',
+      initialPath: '/agents?canvas_category=agent',
+      expectedPath: '/agent/agent-1',
+      navigate: (navigation: ReturnType<typeof useNavigatePage>) =>
+        navigation.navigateToAgent('agent-1')(),
+    },
+    {
+      name: 'pipeline',
+      initialPath: '/agents?canvas_category=dataflow_canvas',
+      expectedPath: '/agent/pipeline-1',
+      navigate: (navigation: ReturnType<typeof useNavigatePage>) =>
+        navigation.navigateToAgent('pipeline-1')(),
+    },
+    {
+      name: 'built-in pipeline',
+      initialPath: '/agents?canvas_category=dataflow_canvas',
+      expectedPath: '/pipeline/general',
+      navigate: (navigation: ReturnType<typeof useNavigatePage>) =>
+        navigation.navigateToBuiltinPipeline('general')(),
+    },
+    {
+      name: 'compilation template',
+      initialPath: '/agents?canvas_category=compilation_template_group',
+      expectedPath: '/compilation-templates/edit-next/group-1',
+      navigate: (navigation: ReturnType<typeof useNavigatePage>) =>
+        navigation.navigateToCompilationEditor('group-1'),
+    },
+  ];
+
+  it.each(DetailNavigationCases)(
+    'records the $name list location for the detail back button',
+    ({ initialPath, expectedPath, navigate }) => {
+      const { result } = renderNavigatePage(initialPath);
+
+      act(() => {
+        navigate(result.current.navigation);
+      });
+
+      expect(result.current.location.pathname).toBe(expectedPath);
+      expect(result.current.location.state).toEqual({
+        listReturnTo: initialPath,
+      });
+    },
+  );
 
   it('navigates to memory sections', () => {
     const { result } = renderNavigatePage('/memories');
