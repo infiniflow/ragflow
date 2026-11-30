@@ -65,6 +65,8 @@ type maydayFakeServer struct {
 	badRequest      map[string]bool // locales answered with HTTP 400
 	forbidLocale    map[string]bool // locales answered with HTTP 403
 	emptyProbes     map[string]int  // one-item probes of a locale answered empty, this many times
+	emptyListings   map[string]int  // listing pages of a locale answered empty with total 0, this many times
+	hiddenPages     int             // listing pages answered without data but with their total, this many times
 	contentFailures []int
 	onContents      func(query url.Values) // runs after each contents page, under mu
 	valid           string
@@ -193,6 +195,11 @@ func (s *maydayFakeServer) handle(w http.ResponseWriter, r *http.Request) {
 			s.writePage(w, query, nil)
 			return
 		}
+		if remaining := s.emptyListings[query.Get("locale")]; remaining > 0 && query.Get("limit") != "1" {
+			s.emptyListings[query.Get("locale")] = remaining - 1
+			s.writePage(w, query, nil)
+			return
+		}
 		if s.badRequest[query.Get("locale")] {
 			http.Error(w, `{"message":["locale must be one of the following values"]}`, http.StatusBadRequest)
 			return
@@ -206,6 +213,11 @@ func (s *maydayFakeServer) handle(w http.ResponseWriter, r *http.Request) {
 			s.tieRequests++
 			shift := (s.tieRequests * s.rotateTies) % len(items)
 			items = append(items[shift:], items[:shift]...)
+		}
+		if s.hiddenPages > 0 && query.Get("limit") != "1" && len(items) > 0 {
+			s.hiddenPages--
+			writeMaydayJSON(w, map[string]any{"data": []any{}, "total": len(items), "page": 1, "limit": s.pageSize})
+			return
 		}
 		s.writePage(w, query, items)
 		if s.onContents != nil {
@@ -880,8 +892,8 @@ func TestMaydayConnectorDetectsLocalesWhenNoneConfigured(t *testing.T) {
 	if got := syncMaydayIDs(t, conn, SyncRequest{FromBeginning: true}); !slices.Equal(got, want) {
 		t.Fatalf("source IDs = %v, want %v", got, want)
 	}
-	if got := srv.probeCount(); got != len(maydayLocales) {
-		t.Fatalf("locale probes = %d, want one per Mayday locale (%d)", got, len(maydayLocales))
+	if got := srv.probeCount(); got != 2*len(maydayLocales) {
+		t.Fatalf("locale probes = %d, want two per Mayday locale (%d)", got, 2*len(maydayLocales))
 	}
 	if got := pruneMaydayIDs(t, conn); !slices.Equal(got, want) {
 		t.Fatalf("prune snapshot = %v, want %v", got, want)
@@ -1124,18 +1136,25 @@ func TestMaydayRetryStatusHonoursRetryAfter(t *testing.T) {
 
 // TestMaydayConnectorSurvivesTotalAboveListing reports one item more than the
 // listing holds, as when an article is deleted between Mayday counting and
-// listing. The walk used to index an empty page and crash the syncer.
+// listing, until the walk asks past the last article and the count settles.
+// The walk used to index an empty page and crash the syncer.
 func TestMaydayConnectorSurvivesTotalAboveListing(t *testing.T) {
 	srv := newMaydayFakeServer(t)
 	srv.pageSize = 2
-	srv.inflateTotal = 1
 	srv.contents["fr-fr"] = maydayArticles("c", 3)
+	srv.onContents = func(query url.Values) {
+		if query.Get("updatedAt[gt]") != "" {
+			srv.inflateTotal = 0
+		}
+	}
 	conn := srv.connector(t, nil)
 
 	want := maydayIDs("fr-fr", "c1", "c2", "c3")
+	srv.set(func(s *maydayFakeServer) { s.inflateTotal = 1 })
 	if got := syncMaydayIDs(t, conn, SyncRequest{FromBeginning: true}); !slices.Equal(got, want) {
 		t.Fatalf("source IDs = %v, want %v", got, want)
 	}
+	srv.set(func(s *maydayFakeServer) { s.inflateTotal = 1 })
 	if got := pruneMaydayIDs(t, conn); !slices.Equal(got, want) {
 		t.Fatalf("prune snapshot = %v, want %v", got, want)
 	}
@@ -1529,6 +1548,9 @@ func TestMaydayConnectorTieCountSurvivesUnreportedDelete(t *testing.T) {
 			)
 			deleted := false
 			srv.onContents = func(query url.Values) {
+				if query.Get("updatedAt[gt]") != "" {
+					srv.inflateTotal = 0
+				}
 				if !deleted && maydayIsTieQuery(query) && query.Get("page") == "1" {
 					deleted = true
 					srv.contents["fr-fr"] = slices.DeleteFunc(srv.contents["fr-fr"], func(item map[string]any) bool { return item["id"] == "t1" })
@@ -1571,5 +1593,168 @@ func TestMaydayConnectorTieChangeOnLastPageCountsOnce(t *testing.T) {
 	got := syncMaydayIDs(t, srv.connector(t, nil), SyncRequest{FromBeginning: true})
 	if shrinks != 3 || !slices.Contains(got, maydaySourceID("fr-fr", "t2")) {
 		t.Fatalf("shrinks = %d, source IDs = %v, want 3 shrinks and t2 listed", shrinks, got)
+	}
+}
+
+func TestMaydayConnectorTokenBadRequestIsACredentialError(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.contents["fr-fr"] = maydayArticles("c", 1)
+	srv.tokenFailures = []int{http.StatusBadRequest}
+	err := srv.connector(t, map[string]any{"languages": ""}).Validate(context.Background())
+	var credErr *ConnectorMissingCredentialError
+	if !errors.As(err, &credErr) {
+		t.Fatalf("Validate error = %v, want a credential error", err)
+	}
+}
+
+// TestMaydayConnectorRetriesTokenGrantWithUnreadableBody answers the token
+// grant with a 503 whose body cannot be read, then succeeds.
+func TestMaydayConnectorRetriesTokenGrantWithUnreadableBody(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.contents["fr-fr"] = maydayArticles("c", 1)
+	var failed atomic.Bool
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failed.CompareAndSwap(false, true) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("short"))
+			return
+		}
+		srv.handle(w, r)
+	}))
+	t.Cleanup(broken.Close)
+	conn := srv.connector(t, map[string]any{"token_url": broken.URL + "/auth/oauth2/token"})
+	if err := conn.Validate(context.Background()); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+// TestMaydayConnectorRejectsAnEmptyPageWithMatches answers listing pages
+// without data while their total still counts the articles.
+func TestMaydayConnectorRejectsAnEmptyPageWithMatches(t *testing.T) {
+	t.Run("settles", func(t *testing.T) {
+		srv := newMaydayFakeServer(t)
+		srv.pageSize = 2
+		srv.contents["fr-fr"] = maydayArticles("c", 3)
+		srv.hiddenPages = 1
+		if got, want := syncMaydayIDs(t, srv.connector(t, nil), SyncRequest{FromBeginning: true}), maydayIDs("fr-fr", "c1", "c2", "c3"); !slices.Equal(got, want) {
+			t.Fatalf("source IDs = %v, want %v", got, want)
+		}
+	})
+	t.Run("persists", func(t *testing.T) {
+		srv := newMaydayFakeServer(t)
+		srv.pageSize = 2
+		srv.contents["fr-fr"] = maydayArticles("c", 3)
+		srv.onContents = func(query url.Values) {
+			if query.Get("limit") != "1" {
+				srv.hiddenPages = 100
+			}
+		}
+		session, err := srv.connector(t, nil).OpenPrune(context.Background(), PruneRequest{})
+		if err != nil {
+			t.Fatalf("OpenPrune: %v", err)
+		}
+		for err == nil {
+			_, err = session.NextBatch(context.Background())
+		}
+		if errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "empty page") {
+			t.Fatalf("NextBatch error = %v, want a failed snapshot", err)
+		}
+	})
+}
+
+func TestMaydayConnectorRejectsContentsWithoutUpdatedAt(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	content := maydayTestContent("c1", "c1", "<p>c1</p>", maydayTestTime, true)
+	content["updatedAt"], content["updatedAtISO"] = int64(0), ""
+	srv.contents["fr-fr"] = []map[string]any{content}
+	session, err := srv.connector(t, nil).OpenSync(context.Background(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	if _, err := session.NextBatch(context.Background()); err == nil || !strings.Contains(err.Error(), "without updatedAt") {
+		t.Fatalf("NextBatch error = %v, want a rejected content", err)
+	}
+}
+
+func TestMaydayConnectorScopeKeyIgnoresCollectionOrder(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.collections["fr-fr"] = []map[string]any{
+		{"id": maydaySupportCollectionID, "label": "Billing"},
+		{"id": maydayBillingCollectionID, "label": "Billing"},
+	}
+	conn := srv.connector(t, map[string]any{"collections": "Billing"})
+	first, err := conn.scopes(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("scopes: %v", err)
+	}
+	srv.set(func(s *maydayFakeServer) { slices.Reverse(s.collections["fr-fr"]) })
+	second, err := conn.scopes(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("scopes: %v", err)
+	}
+	if maydayScopeKey(first) != maydayScopeKey(second) {
+		t.Fatalf("scope key changed with collection order: %v vs %v", first, second)
+	}
+}
+
+// TestMaydayConnectorPruneRepeatsAnEmptyProbe detects en-gb, then answers its
+// next probe and both walks empty, as an outage would. The snapshot must fail
+// rather than drop the documents of en-gb.
+func TestMaydayConnectorPruneRepeatsAnEmptyProbe(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.contents["fr-fr"] = maydayArticles("f", 2)
+	srv.contents["en-gb"] = maydayArticles("e", 1)
+	srv.emptyProbes = map[string]int{}
+	srv.emptyListings = map[string]int{}
+	detections := 0
+	srv.onContents = func(query url.Values) {
+		if query.Get("locale") == "en-gb" && query.Get("limit") == "1" {
+			if detections++; detections == 2 {
+				srv.emptyProbes["en-gb"], srv.emptyListings["en-gb"] = 1, 2
+			}
+		}
+	}
+	session, err := srv.connector(t, map[string]any{"languages": ""}).OpenPrune(context.Background(), PruneRequest{})
+	if err != nil {
+		t.Fatalf("OpenPrune: %v", err)
+	}
+	for err == nil {
+		_, err = session.NextBatch(context.Background())
+	}
+	if errors.Is(err, io.EOF) || !strings.Contains(err.Error(), `"en-gb"`) {
+		t.Fatalf("NextBatch error = %v, want a failed snapshot naming en-gb", err)
+	}
+}
+
+// TestMaydayConnectorSyncDetectsLocalesTwice answers the first probe of en-gb
+// empty, so a single detection run would skip that locale for the window.
+func TestMaydayConnectorSyncDetectsLocalesTwice(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.contents["fr-fr"] = maydayArticles("f", 1)
+	srv.contents["en-gb"] = maydayArticles("e", 1)
+	srv.emptyProbes = map[string]int{"en-gb": 1}
+	got := syncMaydayIDs(t, srv.connector(t, map[string]any{"languages": ""}), SyncRequest{FromBeginning: true})
+	if !slices.Contains(got, maydaySourceID("en-gb", "e1")) {
+		t.Fatalf("source IDs = %v, want en-gb listed", got)
+	}
+}
+
+// TestMaydayConnectorEmptyPageRetriesResetOnProgress answers every listing page
+// empty once before serving it, so isolated glitches across a long walk do not
+// add up to a failure.
+func TestMaydayConnectorEmptyPageRetriesResetOnProgress(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.pageSize = 2
+	srv.contents["fr-fr"] = maydayArticles("c", 9)
+	srv.hiddenPages = 1
+	srv.onContents = func(query url.Values) {
+		if query.Get("limit") != "1" {
+			srv.hiddenPages = 1
+		}
+	}
+	got := syncMaydayIDs(t, srv.connector(t, nil), SyncRequest{FromBeginning: true})
+	if want := maydayIDs("fr-fr", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"); !slices.Equal(got, want) {
+		t.Fatalf("source IDs = %v, want %v", got, want)
 	}
 }

@@ -375,18 +375,24 @@ func (c *MaydayConnector) requestAccessToken(ctx context.Context) (maydayToken, 
 		if err != nil {
 			return maydayToken{}, fmt.Errorf("Mayday token request failed: %w", connectorUnsafeErr(err))
 		}
-		body, err = readMaydayBody(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			return maydayToken{}, err
-		}
 		if wait, retry := maydayRetryStatus(resp, attempt); retry {
+			resp.Body.Close()
 			if err := maydaySleep(requestCtx, wait); err != nil {
 				return maydayToken{}, err
 			}
 			continue
 		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, err = readMaydayBody(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return maydayToken{}, err
+		}
+		switch {
+		case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized:
+			// OAuth answers a rejected client with 400 or 401. Reported as a
+			// credential error, it is never mistaken for an unsupported locale.
+			return maydayToken{}, &ConnectorMissingCredentialError{Message: fmt.Sprintf("Mayday rejected the credentials (HTTP %d). Verify the client ID and client secret.", resp.StatusCode)}
+		case resp.StatusCode < 200 || resp.StatusCode >= 300:
 			return maydayToken{}, &maydayAPIError{Status: resp.StatusCode, Message: maydayErrorBody(body)}
 		}
 		break
@@ -617,7 +623,11 @@ func (c *MaydayConnector) scopes(ctx context.Context, detectRuns int) ([]maydayS
 		if len(collectionIDs) == 0 {
 			continue
 		}
-		scopes = append(scopes, maydayScope{locale: locale, collectionIDs: maydayUnique(collectionIDs)})
+		// Sorted, so the scope key does not depend on the order Mayday lists
+		// collections in.
+		collectionIDs = maydayUnique(collectionIDs)
+		slices.Sort(collectionIDs)
+		scopes = append(scopes, maydayScope{locale: locale, collectionIDs: collectionIDs})
 	}
 	if !explicit && len(locales) > 0 {
 		for _, name := range names {
@@ -776,6 +786,7 @@ type maydayLister struct {
 	atLower   map[string]struct{}
 	tie       *maydayTiePass
 	tiePasses int
+	empties   int // consecutive empty pages answered although the total reports matches
 	done      bool
 }
 
@@ -850,6 +861,9 @@ func (l *maydayLister) next(ctx context.Context) ([]maydayContent, error) {
 		if err := l.checkPage(resp.Data); err != nil {
 			return nil, err
 		}
+		if len(resp.Data) > 0 {
+			l.empties = 0
+		}
 		fresh := make([]maydayContent, 0, len(resp.Data))
 		for _, content := range resp.Data {
 			if l.unseen(content) {
@@ -863,13 +877,21 @@ func (l *maydayLister) next(ctx context.Context) ([]maydayContent, error) {
 			if err := l.advanceTie(resp); err != nil {
 				return nil, err
 			}
+		case len(resp.Data) == 0 && resp.Total > 0:
+			// An empty page whose total reports matches contradicts itself,
+			// as when the count races a delete; ask again rather than end the
+			// walk, and fail if the answer does not settle.
+			l.empties++
+			if l.empties > maydayMaxRetries {
+				return nil, fmt.Errorf("Mayday returned an empty page of contents for language %q although it reports %d matches", l.scope.locale, resp.Total)
+			}
+			if err := maydaySleep(ctx, maydayRetryBaseDelay); err != nil {
+				return nil, err
+			}
 		case len(resp.Data) == 0, !resp.full(l.limit) && resp.Total <= len(resp.Data):
 			l.done = true
 		default:
 			last := maydayUpdatedAtMillis(resp.Data[len(resp.Data)-1])
-			if last <= 0 {
-				return nil, fmt.Errorf("Mayday returned a page of contents without updatedAt for language %q", l.scope.locale)
-			}
 			if l.bounded && last == l.lower {
 				// The page ends on the bound, so the bound cannot move;
 				// read that instant by offset instead.
@@ -897,8 +919,8 @@ func (l *maydayLister) next(ctx context.Context) ([]maydayContent, error) {
 }
 
 // checkPage rejects a page the server did not sort or filter as requested, or
-// whose contents lack a usable ID, so an unexpected API change fails the walk
-// rather than truncating it.
+// whose contents lack a usable ID or updatedAt, so an unexpected API change
+// fails the walk rather than truncating it.
 func (l *maydayLister) checkPage(contents []maydayContent) error {
 	previous := int64(-1)
 	for _, content := range contents {
@@ -906,6 +928,9 @@ func (l *maydayLister) checkPage(contents []maydayContent) error {
 			return fmt.Errorf("Mayday returned a content without a valid id for language %q", l.scope.locale)
 		}
 		updatedAt := maydayUpdatedAtMillis(content)
+		if updatedAt <= 0 {
+			return fmt.Errorf("Mayday returned a content without updatedAt for language %q", l.scope.locale)
+		}
 		outside := updatedAt < previous
 		switch {
 		case l.tie != nil:
@@ -1118,12 +1143,14 @@ func maydayMultiLocale(scopes []maydayScope) bool {
 	return false
 }
 
-// OpenSync opens a Mayday synchronization session.
+// OpenSync opens a Mayday synchronization session. Detected locales are
+// detected twice, as for a prune: a locale missed by a sync would lose the
+// updates of its window, since the next sync starts where this one ends.
 func (c *MaydayConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncSession, error) {
 	if err := c.validateConfig(); err != nil {
 		return nil, err
 	}
-	scopes, err := c.scopes(ctx, 1)
+	scopes, err := c.scopes(ctx, 2)
 	if err != nil {
 		return nil, err
 	}
@@ -1291,9 +1318,10 @@ func (s *maydaySyncSession) checkpoint(last SourceDocument) *SyncCheckpoint {
 // configured collections, or left without text are removed.
 //
 // Detected locales are detected twice, so one transiently empty answer cannot
-// drop a language. Each scope is probed for an article; when none lists one the
-// prune is skipped, so an outage that returns empty listings cannot empty the
-// dataset.
+// drop a language. Each scope is probed for an article, twice when the first
+// probe finds none, so one empty answer cannot mark a scope empty; when no
+// scope lists an article the prune is skipped, so an outage that returns empty
+// listings cannot empty the dataset.
 func (c *MaydayConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
 	if err := c.validateConfig(); err != nil {
 		return nil, err
@@ -1304,8 +1332,13 @@ func (c *MaydayConnector) OpenPrune(ctx context.Context, request PruneRequest) (
 	}
 	probed := make([]bool, len(scopes))
 	for i, scope := range scopes {
-		if probed[i], err = c.scopeHasContent(ctx, scope); err != nil {
-			return nil, err
+		for range 2 {
+			if probed[i], err = c.scopeHasContent(ctx, scope); err != nil {
+				return nil, err
+			}
+			if probed[i] {
+				break
+			}
 		}
 	}
 	if !slices.Contains(probed, true) {
