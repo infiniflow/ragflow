@@ -187,6 +187,25 @@ describe('getWebSearchApiKey', () => {
     expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
   });
 
+  it('uses only the selected Tapline key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Tapline,
+      tapline_api_key: 'tapline-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('tapline-test');
+  });
+
+  it('does not fall back to Tavily when Tapline is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Tapline,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
   it('uses only the selected Serply key', () => {
     const promptConfig = {
       web_search_provider: WebSearchProvider.Serply,
@@ -389,6 +408,9 @@ describe('provider key field mapping', () => {
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.SpecStream)).toBe(
       'specstream_api_key',
+    );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Tapline)).toBe(
+      'tapline_api_key',
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Tavily)).toBe(
       'tavily_api_key',
