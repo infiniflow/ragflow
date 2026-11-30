@@ -1229,6 +1229,31 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		}
 		parentMap := parentResult.Chunks[0]
 
+		// Calculate average similarity
+		simBuf := make([]float64, 0, len(childList))
+		for _, c := range childList {
+			if sim, ok := c.chunk["similarity"].(float64); ok {
+				simBuf = append(simBuf, sim)
+			}
+		}
+		totalSim := common.PairwiseSum(simBuf)
+		avgSim := totalSim / float64(len(childList))
+		avgTermSim, avgVectorSim := avgSim, avgSim
+		if useElasticsearch {
+			termSimBuf := simBuf[:0]
+			vectorSimBuf := make([]float64, 0, len(childList))
+			for _, c := range childList {
+				if sim, ok := c.chunk["term_similarity"].(float64); ok {
+					termSimBuf = append(termSimBuf, sim)
+				}
+				if sim, ok := c.chunk["vector_similarity"].(float64); ok {
+					vectorSimBuf = append(vectorSimBuf, sim)
+				}
+			}
+			avgTermSim = common.PairwiseSum(termSimBuf) / float64(len(childList))
+			avgVectorSim = common.PairwiseSum(vectorSimBuf) / float64(len(childList))
+		}
+
 		// Collect content_ltks from children
 		var contentParts []string
 		for _, c := range childList {
@@ -1268,23 +1293,12 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			"kb_id":               parentMap["kb_id"],
 			"important_kwd":       allImportantKwd,
 			"image_id":            imgID,
+			"similarity":          avgSim,
+			"vector_similarity":   avgVectorSim,
+			"term_similarity":     avgTermSim,
 			"vector":              make([]float64, vectorSize),
 			"positions":           parentMap["position_int"],
 			"doc_type_kwd":        docTypeKwd,
-		}
-		scores := make([]float64, 0, len(childList))
-		for _, field := range []string{"similarity", "term_similarity", "vector_similarity"} {
-			if field != "similarity" && !useElasticsearch {
-				aggregated[field] = aggregated["similarity"]
-				continue
-			}
-			scores = scores[:0]
-			for _, child := range childList {
-				if score, ok := child.chunk[field].(float64); ok {
-					scores = append(scores, score)
-				}
-			}
-			aggregated[field] = common.PairwiseSum(scores) / float64(len(childList))
 		}
 		childMaps := make([]map[string]interface{}, 0, len(childList))
 		for _, child := range childList {
