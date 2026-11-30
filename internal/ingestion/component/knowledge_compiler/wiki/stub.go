@@ -16,14 +16,10 @@
 
 //go:build !ee
 
-package service
+package wiki
 
-import (
-	"context"
+import "strings"
 
-	"gorm.io/gorm"
-)
-
-func deleteEvaluationsEE(context.Context, *gorm.DB, string, string, *DeleteUserResult) error {
-	return nil
+func versionedMapEnabledForRun(tenantID, datasetID string) bool {
+	return strings.TrimSpace(tenantID) != "" && strings.TrimSpace(datasetID) != ""
 }

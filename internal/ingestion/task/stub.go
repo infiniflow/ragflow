@@ -16,19 +16,23 @@
 
 //go:build !ee
 
-package component
+package task
 
 import (
 	"context"
-
-	"ragflow/internal/entity"
-
-	"gorm.io/gorm"
+	"time"
 )
 
-// defaultMarkGroupMemberInactive is a no-op in the community edition: model
-// groups are enterprise-only, so gp- references never resolve and no member
-// can be flipped. It reports false — the reference was not treated as a group.
-func defaultMarkGroupMemberInactive(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (bool, error) {
-	return false, nil
+type pipelinePreviewResult struct{}
+
+func (*TaskContext) IsDebug() bool { return false }
+func (*PipelineExecutor) previewOutput(context.Context, map[string]any, time.Time) (*PipelineResult, bool) {
+	return nil, false
 }
+func (*PipelineExecutor) previewTaskID() string { return "" }
+func (*PipelineExecutor) preparePreviewInputs(_ string, _ map[string]any, params map[string]any) map[string]any {
+	return params
+}
+func (*PipelineExecutor) publishPreviewResult(string, map[string]any) {}
+
+func (*PipelineExecutor) configurePreview() {}
