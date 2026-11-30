@@ -74,7 +74,7 @@ func TestRerankStandardIncludesQuestionTks(t *testing.T) {
 	}
 }
 
-func TestScoreSearchResultLocalRerankOceanBaseAndVastbase(t *testing.T) {
+func TestScoreSearchResultLocalVectorSimilarity(t *testing.T) {
 	oldQueryBuilder := globalQueryBuilder
 	globalQueryBuilder = NewQueryBuilder()
 	defer func() { globalQueryBuilder = oldQueryBuilder }()
@@ -92,13 +92,15 @@ func TestScoreSearchResultLocalRerankOceanBaseAndVastbase(t *testing.T) {
 				"id":                "a",
 				"content_ltks":      "alpha",
 				"_score":            0.99,
+				"SCORE":             float32(0.49),
 				common.PAGERANK_FLD: 0.5,
-				"q_2_vec":           []float64{1, 0},
+				"q_2_vec":           []interface{}{float32(1), float32(0)},
 			},
 			{
 				"id":           "b",
 				"content_ltks": "beta",
 				"_score":       0.99,
+				"SCORE":        float32(0.99),
 				"q_2_vec":      []float64{0, 1},
 			},
 		},
@@ -119,6 +121,7 @@ func TestScoreSearchResultLocalRerankOceanBaseAndVastbase(t *testing.T) {
 	}{
 		{name: "oceanbase", engineType: string(engine.EngineOceanBase)},
 		{name: "vastbase", engineType: string(engine.EngineVastbase)},
+		{name: "infinity", engineType: string(engine.EngineInfinity)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			docEngine := &localRerankDocEngine{engineType: tc.engineType}
@@ -141,6 +144,15 @@ func TestScoreSearchResultLocalRerankOceanBaseAndVastbase(t *testing.T) {
 
 			if math.Abs(vsim[0]-1) > 1e-9 || math.Abs(vsim[1]) > 1e-9 {
 				t.Fatalf("vsim = %v, want [1 0] from Chunks vectors", vsim)
+			}
+			if tsim[0] <= tsim[1] {
+				t.Fatalf("tsim = %v, want the matching chunk to have higher term similarity", tsim)
+			}
+			if tc.engineType == string(engine.EngineInfinity) {
+				if sim[0] != 0.99 || sim[1] != 0.99 {
+					t.Fatalf("sim = %v, want Infinity's fused scores [0.99 0.99]", sim)
+				}
+				return
 			}
 
 			pageranks := []float64{0.5, 0}

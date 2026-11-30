@@ -426,8 +426,12 @@ func extractVector(fields map[string]interface{}, column string, zeroVector []fl
 		return val
 	case []interface{}:
 		vec := make([]float64, len(val))
-		for i, v := range val {
-			vec[i] = v.(float64)
+		for i, value := range val {
+			component, ok := common.ToFloat(value)
+			if !ok {
+				return zeroVector
+			}
+			vec[i] = component
 		}
 		return vec
 	default:

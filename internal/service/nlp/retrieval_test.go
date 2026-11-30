@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -996,6 +997,8 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 		"kb_id":               "kb-1",
 		"content_with_weight": "matching child text",
 		"similarity":          0.8,
+		"term_similarity":     0.6,
+		"vector_similarity":   0.9,
 	}
 
 	got := RetrievalByChildren([]map[string]interface{}{child}, []string{"tenant-1", "tenant-2"}, engine, t.Context())
@@ -1022,9 +1025,23 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 		"id": "legacy-shared-parent-id", "doc_id": "doc-a", "kb_id": "kb-1",
 		"available_int": 0, "content_with_weight": "parent text",
 	}
-	got = RetrievalByChildren([]map[string]interface{}{child}, []string{"tenant-1", "tenant-2"}, engine, t.Context())
+	sibling := map[string]interface{}{
+		"chunk_id":          "child-b",
+		"mom_id":            "legacy-shared-parent-id",
+		"doc_id":            "doc-a",
+		"kb_id":             "kb-1",
+		"similarity":        0.6,
+		"term_similarity":   0.2,
+		"vector_similarity": 0.7,
+	}
+	got = RetrievalByChildren([]map[string]interface{}{child, sibling}, []string{"tenant-1", "tenant-2"}, engine, t.Context())
 	if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
 		t.Fatalf("retrieval result = %#v, want aggregated parent", got)
+	}
+	for field, want := range map[string]float64{"similarity": 0.7, "term_similarity": 0.4, "vector_similarity": 0.8} {
+		if score, ok := got[0][field].(float64); !ok || math.Abs(score-want) > 1e-9 {
+			t.Errorf("parent %s = %v, want %v", field, got[0][field], want)
+		}
 	}
 	if _, ok := got[0]["available_int"]; ok {
 		t.Fatal("available_int should not be returned in aggregated retrieval results")
