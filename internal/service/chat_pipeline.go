@@ -836,9 +836,13 @@ func (s *ChatPipelineService) AsyncChat(
 		// keyword — extract top-N keywords from the question via LLM and
 		// append them to the question text to boost lexical retrieval recall.
 		// Group failover: a gp- chat_id whose member fails the keyword call
-		// flips inactive and retries on the next member.
+		// flips inactive and retries on the next member. The keyword stage
+		// resolves fresh instead of reusing the pipeline's pre-resolved
+		// chatModel: earlier refinement stages (e.g. metadata filtering) may
+		// already have flipped that member inactive, and re-targeting it
+		// would fail and flip a healthy member behind it.
 		if useKW, _ := chat.PromptConfig["keyword"].(bool); useKW && chatModel != nil && len(questions) > 0 {
-			keywordRef := &ChatModelRef{TenantID: chat.TenantID, Ref: strings.TrimSpace(chat.LLMID), Model: chatModel}
+			keywordRef := &ChatModelRef{TenantID: chat.TenantID, Ref: strings.TrimSpace(chat.LLMID)}
 			var kw string
 			if err := keywordRef.Invoke(ctx, func(ctx context.Context, model *modelModule.ChatModel) error {
 				extracted, xerr := KeywordExtraction(ctx, model, questions[len(questions)-1], 3)

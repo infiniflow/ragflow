@@ -555,6 +555,15 @@ func (f *ModelFactory) resolveDefaultConfig(ctx context.Context, modelType entit
 	return f.resolveConfigAuthorized(ctx, modelType, ref)
 }
 
+// DefaultModelReference exposes the tenant's configured default model
+// reference for the given type, un-picked. Streaming call sites use it to keep
+// a gp- group reference intact (instead of collapsing it to the picked member
+// via ResolveDefaultInfo + ModelReference), so the stream adapter can still
+// fail over across the group.
+func (f *ModelFactory) DefaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
+	return f.defaultModelReference(ctx, modelType)
+}
+
 func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
 	if modelType == 0 {
 		return "", fmt.Errorf("%w: model type is required", errModelConfigUnavailable)

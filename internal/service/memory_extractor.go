@@ -505,7 +505,18 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	if mem.TenantLLMID != nil && *mem.TenantLLMID != "" {
 		llmRef = *mem.TenantLLMID
 	}
+	// The classification pre-resolve also seeds the failover orchestration:
+	// its model becomes the first attempt, so a successful classification
+	// probe is never thrown away and re-resolved against a possibly different
+	// member (which could fail transiently and degrade the extraction to an
+	// empty result).
+	var seed *models.ChatModel
 	resolveChatModel := func(ctx context.Context) (*models.ChatModel, error) {
+		if seed != nil {
+			model := seed
+			seed = nil // one-shot: later attempts re-resolve from llmRef
+			return model, nil
+		}
 		return NewModelFactory().NewChatModel(permission.WithTenantID(ctx, mem.TenantID), llmRef)
 	}
 	// Keep the original classification for a resolution failure: confirmed
@@ -521,7 +532,7 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// in the empty-extraction outcome below, the same as one failed call.
 	var resp *models.ChatResponse
 	err := dao.InvokeWithGroupFailover(ctx, s.db, mem.TenantID, entity.ModelTypeChat, llmRef,
-		resolveChatModel, nil,
+		resolveChatModel, resolveChatModel,
 		func(ctx context.Context, chatModel *models.ChatModel) error {
 			r, callErr := chatModel.ChatWithMessages(ctx, messages, &models.ChatConfig{Temperature: &temperature}, nil)
 			resp = r

@@ -618,14 +618,20 @@ func visionChatWithFailover(
 		if seed != nil {
 			if driver, modelName, apiConfig, ok := seed.take(); ok {
 				_, refIsGroup := common.ParseGroupModelRef(modelRef)
+				// The seed is only stored when the primary (per-ref) resolve
+				// succeeded at the readiness gate, so a seeded target is a
+				// genuine group member.
 				return &visionTarget{driver: driver, modelName: modelName, apiConfig: apiConfig, fromGroup: refIsGroup}, nil
 			}
 		}
 		target := &visionTarget{}
 		var err error
+		primary := false
 		if modelRef != "" {
 			target.driver, target.modelName, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
-			if err != nil {
+			if err == nil {
+				primary = true
+			} else {
 				common.Warn("vision enhancement: per-call VLM resolve failed, falling back to tenant default",
 					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
 				target.driver, target.modelName, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
@@ -640,7 +646,7 @@ func visionChatWithFailover(
 			return nil, err
 		}
 		_, refIsGroup := common.ParseGroupModelRef(modelRef)
-		target.fromGroup = refIsGroup
+		target.fromGroup = refIsGroup && primary
 		return target, nil
 	}
 	var target *visionTarget

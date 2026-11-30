@@ -72,7 +72,11 @@ func (r *ChatModelRef) Resolve(ctx context.Context) (*modelModule.ChatModel, err
 }
 
 // Build re-resolves the model from scratch, so a gp- reference whose current
-// member was just flipped inactive resolves to the next active member.
+// member was just flipped inactive resolves to the next active member. A
+// non-empty non-group reference that fails to resolve falls back to the
+// tenant default. A gp- reference that fails to resolve propagates the error:
+// the group has no usable member, and silently running on an out-of-group
+// default would hide the outage and bypass the group's model policy.
 func (r *ChatModelRef) Build(ctx context.Context) (*modelModule.ChatModel, error) {
 	if r == nil {
 		return nil, fmt.Errorf("chat model is not configured")
@@ -87,6 +91,9 @@ func (r *ChatModelRef) Build(ctx context.Context) (*modelModule.ChatModel, error
 		if err == nil {
 			return model, nil
 		}
+		if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+			return nil, err
+		}
 		common.Warn("Failed to resolve chat model; falling back to tenant default",
 			zap.String("model_ref", ref), zap.Error(err))
 	}
@@ -94,17 +101,17 @@ func (r *ChatModelRef) Build(ctx context.Context) (*modelModule.ChatModel, error
 }
 
 // failoverRef returns the reference the gp- failover keys on. A default-model
-// call site (empty Ref) resolves the tenant's configured default reference so
-// a gp- default fails over too; a pre-resolved model without a reference
-// carries no failover information.
+// call site (empty Ref, tenant known) resolves the tenant's configured default
+// reference so a gp- default fails over too. A model-only ref with no tenant
+// carries no resolvable default and no failover information.
 func (r *ChatModelRef) failoverRef(ctx context.Context) string {
 	if r == nil {
 		return ""
 	}
-	if strings.TrimSpace(r.Ref) != "" {
-		return r.Ref
+	if ref := strings.TrimSpace(r.Ref); ref != "" {
+		return ref
 	}
-	if r.Model != nil {
+	if strings.TrimSpace(r.TenantID) == "" {
 		return ""
 	}
 	factory := r.Factory

@@ -421,9 +421,12 @@ func describeImage(
 	resolveTarget := func(ctx context.Context) (*imageVisionTarget, error) {
 		target := &imageVisionTarget{}
 		var err error
+		primary := false
 		if modelRef != "" {
 			target.driver, target.modelName, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
-			if err != nil {
+			if err == nil {
+				primary = true
+			} else {
 				common.Warn("media dispatch image: per-call VLM resolve failed, falling back to tenant default",
 					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
 				target.driver, target.modelName, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
@@ -438,7 +441,7 @@ func describeImage(
 			return nil, err
 		}
 		_, refIsGroup := common.ParseGroupModelRef(modelRef)
-		target.fromGroup = refIsGroup
+		target.fromGroup = refIsGroup && primary
 		return target, nil
 	}
 
@@ -534,9 +537,12 @@ func maybeDispatchAudio(
 	resolveTarget := func(ctx context.Context) (*asrTarget, error) {
 		target := &asrTarget{}
 		var err error
+		primary := false
 		if modelRef != "" {
 			target.driver, target.modelName, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeSpeech2Text, modelRef)
-			if err != nil {
+			if err == nil {
+				primary = true
+			} else {
 				common.Warn("media dispatch audio: per-call ASR resolve failed, falling back to tenant default",
 					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
 				target.driver, target.modelName, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
@@ -548,7 +554,7 @@ func maybeDispatchAudio(
 			return nil, fmt.Errorf("parser: audio speech2text model: %w", err)
 		}
 		_, refIsGroup := common.ParseGroupModelRef(modelRef)
-		target.fromGroup = refIsGroup
+		target.fromGroup = refIsGroup && primary
 		return target, nil
 	}
 
