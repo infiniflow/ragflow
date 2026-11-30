@@ -77,13 +77,13 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, a
 	}))
 
 	// Setup routes
-	r.Setup(ginEngine)
+	handler := r.Setup(ginEngine)
 
 	adminConfig := globalConfig.GetAdminServerConfig()
 	addr := fmt.Sprintf(":%d", adminConfig.HTTPPort)
 	srv := &http.Server{
 		Addr:    addr,
-		Handler: ginEngine,
+		Handler: handler,
 	}
 	adminListener, err := net.Listen("tcp", addr)
 	if err != nil {
