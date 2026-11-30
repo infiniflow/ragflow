@@ -1283,7 +1283,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       thinkingDisabled: 'Disabled',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
-      thinkingLevelAgenticDescription: 'Self-directed corpus exploration',
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic template',

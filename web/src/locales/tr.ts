@@ -1242,7 +1242,6 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
       thinkingDisabled: 'Devre dışı',
       thinkingLevelNone: 'Yalın',
       thinkingLevelAgentic: 'Agentic',
-      thinkingLevelAgenticDescription: 'Özerk derlem keşfi',
       naiveSettings: 'Yalın',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic şablonu',
