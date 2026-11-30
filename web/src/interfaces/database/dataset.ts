@@ -241,31 +241,6 @@ export interface IArtifactPage {
   source_doc_ids: string[];
 }
 
-export interface IWikiCommit {
-  id: string;
-  title: string;
-  comments: string;
-  user_id: string;
-  // version is the page's own version: the edit's position in the page's commit
-  // chain, so the history can number the edit "3". Absent when the chain does not
-  // place the commit - it was pruned, or the page is not in it - and the item then
-  // simply shows no number.
-  version?: number;
-  create_time: number;
-  create_date: string;
-  user_nickname: string;
-}
-
-export interface IWikiCommitDetail extends IWikiCommit {
-  diff: string;
-  content_after: string;
-}
-
-export interface IWikiCommitListResponse {
-  total: number;
-  items: IWikiCommit[];
-}
-
 export interface IArtifactGraphEntity {
   slug: string;
   name: string;

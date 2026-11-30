@@ -101,3 +101,9 @@ type BillingSubscriptionDAO struct{}
 
 // NewBillingSubscriptionDAO creates the billing subscription DAO.
 func NewBillingSubscriptionDAO() *BillingSubscriptionDAO { return &BillingSubscriptionDAO{} }
+
+// fileCommitDataModelsEE returns no models in the community edition: the
+// workspace commit tables back wiki page history, which is enterprise-only.
+func fileCommitDataModelsEE() []interface{} {
+	return nil
+}

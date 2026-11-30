@@ -215,10 +215,6 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/artifacts/topics`,
   getArtifactPage: (datasetId: string, pageType: string, slug: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/${pageType}/${slug}`,
-  listWikiCommits: (datasetId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits`,
-  getWikiCommit: (datasetId: string, commitId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits/${commitId}`,
   getArtifactGraph: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/graph`,
   artifactsStructure: (datasetId: string) =>

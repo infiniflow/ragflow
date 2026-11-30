@@ -18,8 +18,8 @@ import CompilationEmptyState from './empty-state';
 import { useCompilationArtifact } from './hooks/use-compilation-artifact';
 import { useRunEndEffect } from './hooks/use-run-end-effect';
 import { CompilationLoadingCard } from './loading-card';
-import { WikiDetailContent } from './wiki-detail-content';
 import { WikiLeftPanel } from './wiki-left-panel';
+import { WikiDetailContent } from '@/ee/pages/dataset/compilation/wiki-detail-content';
 
 export function LlmWikiView(viewProps: CompilationViewProps) {
   const [leftTab, setLeftTab] = useState<LeftPanelTab>(LeftPanelTab.Contents);
@@ -27,8 +27,6 @@ export function LlmWikiView(viewProps: CompilationViewProps) {
   const { topics, loading: topicListLoading } = useFetchArtifactTopicList();
   const {
     selectedArtifact,
-    selectedVersion,
-    selectVersion,
     handleSelectArtifact,
     clearSelectedArtifact,
   } = useCompilationArtifact();
@@ -79,8 +77,6 @@ export function LlmWikiView(viewProps: CompilationViewProps) {
       {selectedArtifact && (
         <WikiDetailContent
           selectedArtifact={selectedArtifact}
-          selectedVersion={selectedVersion}
-          onSelectVersion={selectVersion}
           onSelectArtifact={handleSelectArtifact}
         />
       )}
