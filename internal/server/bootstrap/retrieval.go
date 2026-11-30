@@ -48,10 +48,13 @@ func InitializeRetrievalServices(metadataService *service.MetadataService, memor
 		documentDAO,
 		agenttool.RetrievalModelConstructors{
 			Embedding: func(ctx context.Context, tenantID, modelRef string) (*modelModule.EmbeddingModel, error) {
+				// Retrieval has already authorized the dataset. Scope only its model
+				// lookup to the dataset tenant, keeping the caller for model permissions.
+				modelCtx := permission.WithIdentity(ctx, permission.UserIDFromContext(ctx), tenantID)
 				if strings.TrimSpace(modelRef) == "" {
-					return modelFactory.NewDefaultEmbeddingModel(permission.WithTenantID(ctx, tenantID))
+					return modelFactory.NewDefaultEmbeddingModel(modelCtx)
 				}
-				return modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), modelRef)
+				return modelFactory.NewEmbeddingModel(modelCtx, modelRef)
 			},
 			Chat: func(ctx context.Context, tenantID, modelRef string) (*modelModule.ChatModel, error) {
 				if strings.TrimSpace(modelRef) == "" {
