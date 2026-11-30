@@ -781,6 +781,31 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 			continue
 		}
 		text := itemTextOrFallback(items[i])
+		if pending != nil {
+			previous := textBuilder.String()
+			separator := ""
+			if !strings.HasSuffix(previous, "\n") && !strings.HasPrefix(text, "\n") {
+				separator = "\n"
+			}
+			// Quoted literal patterns bound the edge window; avoid rescanning the section.
+			width := len(pattern.String())
+			tailStart := max(0, len(previous)-width)
+			boundary := previous[tailStart:] + separator + text[:min(len(text), width)]
+			oldEnd := len(previous) - tailStart
+			newStart := oldEnd + len(separator)
+			for _, match := range pattern.FindAllStringIndex(boundary, -1) {
+				if match[0] <= oldEnd && match[1] >= newStart && match[1] > oldEnd {
+					textBuilder.Reset()
+					textBuilder.WriteString(previous[:tailStart+min(match[0], oldEnd)])
+					flush()
+					text = text[max(0, match[1]-newStart):]
+					item := items[i]
+					setChunkText(&item, text)
+					pieces = chunkFromItem(item, pattern, false)
+					break
+				}
+			}
+		}
 		matches := pattern.FindAllStringIndex(text, -1)
 		if len(matches) > 0 && strings.TrimSpace(text[:matches[0][0]]) == "" {
 			flush()
