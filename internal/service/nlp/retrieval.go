@@ -594,8 +594,19 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 	}
 
 	if useInfinity {
-		sim, tsim, vsim := scoreInfinitySearchResult(req, searchResult, qb)
-		return sim, tsim, vsim, nil
+		sim := make([]float64, len(searchResult.IDs))
+		for i, id := range searchResult.IDs {
+			if chunk, ok := searchResult.Field[id]; ok {
+				if score, ok := chunk["_score"].(float64); ok {
+					sim[i] = score
+				} else if score, ok := chunk["SCORE"].(float64); ok {
+					sim[i] = score
+				} else if score, ok := chunk["SIMILARITY"].(float64); ok {
+					sim[i] = score
+				}
+			}
+		}
+		return sim, sim, sim, nil
 	}
 
 	if useOceanBase || useVastbase {
@@ -692,69 +703,6 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 		req.Language,
 	)
 	return sim, tsim, vsim, nil
-}
-
-func scoreInfinitySearchResult(req *RetrievalRequest, result *RetrievalSearchResult, qb *QueryBuilder) ([]float64, []float64, []float64) {
-	sim := make([]float64, len(result.IDs))
-	vsim := make([]float64, len(result.IDs))
-	chunkTokens := make([][]string, len(result.IDs))
-	chunksByID := make(map[string]map[string]interface{}, len(result.Chunks))
-	for _, chunk := range result.Chunks {
-		if id, ok := chunk["id"].(string); ok {
-			chunksByID[id] = chunk
-		}
-	}
-
-	// Infinity projects a fused score for hybrid queries. Keep it for ranking
-	// and compute the component similarities from the returned text and vectors.
-	tok := tokenizer.New(req.Language)
-	// Infinity's projections for tokenized fields contain the original text.
-	analyze := func(tokens []string) []string {
-		if len(tokens) == 0 {
-			return tokens
-		}
-		analyzed, err := tok.Analyze(strings.Join(tokens, " "))
-		if err != nil {
-			// Keep term scoring available with the projected terms.
-			return tokens
-		}
-		terms := make([]string, len(analyzed))
-		for i, token := range analyzed {
-			terms[i] = token.Text
-		}
-		return terms
-	}
-	vectorColumn := common.VectorColumnName(len(result.QueryVector))
-	hasText := false
-	for i, id := range result.IDs {
-		chunk := chunksByID[id]
-		textScore, textMatch := common.ToFloat(chunk["SCORE"])
-		denseScore, denseOnly := common.ToFloat(chunk["SIMILARITY"])
-		score, ok := common.ToFloat(chunk["_score"])
-		if !ok {
-			score = textScore
-			if denseOnly {
-				score = denseScore
-			}
-		}
-		sim[i] = score
-		if denseOnly {
-			// A dense-only query (including the dense fallback) has no term leg.
-			vsim[i] = denseScore
-			continue
-		}
-		if !textMatch {
-			continue
-		}
-		hasText = true
-		chunkTokens[i] = analyze(buildRerankTokens(chunk, "content_ltks", titleRepeat, importantRepeat, questionRepeat))
-		vsim[i] = cosineSimilarity(result.QueryVector, extractVector(chunk, vectorColumn, nil))
-	}
-	if !hasText || qb == nil {
-		return sim, make([]float64, len(result.IDs)), vsim
-	}
-	_, keywords := qb.Question(req.Question, "qa", 0.6, req.Language)
-	return sim, TokenSimilarity(analyze(keywords), chunkTokens, qb, req.Language), vsim
 }
 
 // RetrievalSearchRequest is the request struct for RetrievalService.Search()
@@ -1252,6 +1200,7 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	}
 
 	// Fetch parent chunks and aggregate
+	useElasticsearch := docEngine.GetType() == string(engine.EngineElasticsearch)
 	vectorSize := 1024
 	for key, childList := range momChunks {
 		momID := key.momID
@@ -1325,6 +1274,10 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		}
 		scores := make([]float64, 0, len(childList))
 		for _, field := range []string{"similarity", "term_similarity", "vector_similarity"} {
+			if field != "similarity" && !useElasticsearch {
+				aggregated[field] = aggregated["similarity"]
+				continue
+			}
 			scores = scores[:0]
 			for _, child := range childList {
 				if score, ok := child.chunk[field].(float64); ok {
