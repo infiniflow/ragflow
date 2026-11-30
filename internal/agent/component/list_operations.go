@@ -513,11 +513,7 @@ func (l *ListOperationsComponent) opSort(items []any) []any {
 	return cp
 }
 
-// opDropDuplicates: keep first occurrence by hashable key. The
-// hashable key is JSON-encoded for use as a Go map key — Go maps do
-// not accept []any directly, so we serialize the canonical form to a
-// string. Two items that JSON-encode to the same string are equal for
-// dedup purposes.
+// opDropDuplicates keeps the first occurrence of each distinct JSON value.
 func (l *ListOperationsComponent) opDropDuplicates(items []any) []any {
 	seen := make(map[string]struct{}, len(items))
 	out := make([]any, 0, len(items))
@@ -532,12 +528,10 @@ func (l *ListOperationsComponent) opDropDuplicates(items []any) []any {
 	return out
 }
 
-// dedupKey JSON-encodes v to a canonical string. Maps are encoded via
-// a stable intermediate (hashableKey → JSON) so two dicts with the
-// same content but different Go map iteration orders hash to the same
-// key.
+// dedupKey uses JSON's sorted object keys while preserving the
+// distinction between objects and arrays, including nested values.
 func dedupKey(v any) string {
-	b, err := json.Marshal(hashableKey(v))
+	b, err := json.Marshal(v)
 	if err != nil {
 		// Fall back to %v rendering if JSON fails (shouldn't happen
 		// for our supported types).
@@ -580,8 +574,8 @@ func evalFilter(v, op, target string) bool {
 	return false
 }
 
-// hashableKey produces a comparable key for items used by sort and
-// drop_duplicates. Dicts are flattened to a tuple of (key, hashable
+// hashableKey produces a comparable key for sorting items.
+// Dicts are flattened to a tuple of (key, hashable
 // value) pairs (sorted by key for determinism). Lists and slices
 // recurse element-wise.
 func hashableKey(v any) any {
