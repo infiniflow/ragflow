@@ -272,6 +272,32 @@ func TestEPUBParserGraphicsOnlySVGFallback(t *testing.T) {
 	}
 }
 
+func TestEPUBParserUnreadableXHTMLFallback(t *testing.T) {
+	const manifest = `<item id="data" href="data.csv" media-type="text/csv" fallback="chapter"/>
+		<item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>`
+	for _, tc := range []struct {
+		name    string
+		chapter epubTestChapter
+		want    string
+	}{
+		{"missing entry", epubTestChapter{name: "chapter.xhtml", missing: true}, "tea,5"},
+		{"readable empty body", epubTestChapter{name: "chapter.xhtml", content: "<html><body></body></html>"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			book := buildTestEPUBWithManifest(t, manifest, `<itemref idref="data"/>`, []epubTestChapter{
+				{name: "data.csv", content: "tea,5"}, tc.chapter,
+			}, nil)
+			res := NewEPUBTextParser().ParseWithResult(t.Context(), "prices.epub", book)
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			if got := epubTestText(res); got != tc.want {
+				t.Errorf("chapter text = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEPUBParserBrokenSpineFallbacks(t *testing.T) {
 	const manifest = `
 		<item id="a" href="a.txt" media-type="text/plain" fallback="b"/>

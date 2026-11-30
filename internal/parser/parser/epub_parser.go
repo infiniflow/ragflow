@@ -171,8 +171,8 @@ type opfManifest struct {
 	// Dir is the ZIP directory that contains the package document. Spine and
 	// manifest hrefs resolve against it.
 	Dir string
-	// SpineHrefs lists candidate documents for each spine position in reading order.
-	SpineHrefs [][]string
+	// Spine lists candidate documents for each spine position in reading order.
+	Spine [][]opfManifestItem
 	// Images maps a resolved ZIP entry path to the media type the package
 	// declares for it.
 	Images map[string]string
@@ -201,23 +201,22 @@ func readOPFManifest(r *zip.Reader, opfPath string) (*opfManifest, error) {
 		}
 	}
 
-	// Build spine item list (ordered hrefs).
-	var hrefs [][]string
+	var spine [][]opfManifestItem
 	for _, ref := range pkg.Spine.ItemRefs {
 		if item, ok := byID[ref.IDRef]; ok {
-			hrefs = append(hrefs, epubSpineHrefs(item, byID))
+			spine = append(spine, epubSpineCandidates(item, byID))
 		}
 	}
-	return &opfManifest{Dir: dir, SpineHrefs: hrefs, Images: images}, nil
+	return &opfManifest{Dir: dir, Spine: spine, Images: images}, nil
 }
 
 // An SVG can contain text or only drawing commands. Keep looking past SVGs
 // so the walker can try the next document if a drawing produces no items.
-func epubSpineHrefs(item opfManifestItem, byID map[string]opfManifestItem) []string {
+func epubSpineCandidates(item opfManifestItem, byID map[string]opfManifestItem) []opfManifestItem {
 	if item.Fallback == "" {
-		return []string{item.Href}
+		return []opfManifestItem{item}
 	}
-	var hrefs []string
+	var candidates []opfManifestItem
 	seen := make(map[string]bool)
 	for id := item.ID; id != "" && !seen[id]; {
 		candidate, ok := byID[id]
@@ -225,19 +224,17 @@ func epubSpineHrefs(item opfManifestItem, byID map[string]opfManifestItem) []str
 			break
 		}
 		switch candidate.Type {
-		case "application/xhtml+xml", "text/html":
-			return append(hrefs, candidate.Href)
-		case "image/svg+xml":
-			hrefs = append(hrefs, candidate.Href)
+		case "application/xhtml+xml", "text/html", "image/svg+xml":
+			candidates = append(candidates, candidate)
 		}
 		seen[id] = true
 		id = candidate.Fallback
 	}
 	// Without a usable alternative, try the original item as usual.
-	if len(hrefs) == 0 || item.Type != "image/svg+xml" {
-		hrefs = append(hrefs, item.Href)
+	if len(candidates) == 0 || candidates[0].ID != item.ID {
+		candidates = append(candidates, item)
 	}
-	return hrefs
+	return candidates
 }
 
 // readOPFBytes reads the package document and returns its ZIP directory. Some
@@ -340,16 +337,16 @@ func extractEPUBTextItems(ctx context.Context, r *zip.Reader, opf *opfManifest, 
 		}
 	}
 	detectedEncoding := "utf-8"
-	for _, candidates := range opf.SpineHrefs {
+	for _, candidates := range opf.Spine {
 		if state.err != nil {
 			break
 		}
 		var lastFailure string
 		var readChapter bool
-		for i, href := range candidates {
-			doc, chapterEntry, enc, err := readEPUBChapter(r, opf.Dir, href)
+		for i, candidate := range candidates {
+			doc, chapterEntry, enc, err := readEPUBChapter(r, opf.Dir, candidate.Href)
 			if err != nil {
-				lastFailure = fmt.Sprintf("%s: %v", href, err)
+				lastFailure = fmt.Sprintf("%s: %v", candidate.Href, err)
 				continue
 			}
 			if doc == nil {
@@ -360,7 +357,7 @@ func extractEPUBTextItems(ctx context.Context, r *zip.Reader, opf *opfManifest, 
 			state.resolveMedia = epubMediaResolver(entries, state, chapterEntry, opf.Images)
 			before := len(items)
 			items = appendEPUBChapter(items, doc, state)
-			if len(items) != before || i == len(candidates)-1 || state.err != nil {
+			if candidate.Type != "image/svg+xml" || len(items) != before || i == len(candidates)-1 || state.err != nil {
 				if detectedEncoding == "utf-8" && enc != "" && enc != "utf-8" {
 					detectedEncoding = enc
 				}
@@ -377,7 +374,7 @@ func extractEPUBTextItems(ctx context.Context, r *zip.Reader, opf *opfManifest, 
 		return nil, detectedEncoding, state.warnings(), state.err
 	}
 	if len(failures) > 0 && read == 0 {
-		return nil, detectedEncoding, state.warnings(), fmt.Errorf("no readable content: %d of %d content items could not be read (%s)", len(failures), len(opf.SpineHrefs), failures[0])
+		return nil, detectedEncoding, state.warnings(), fmt.Errorf("no readable content: %d of %d content items could not be read (%s)", len(failures), len(opf.Spine), failures[0])
 	}
 	return items, detectedEncoding, state.warnings(), nil
 }
