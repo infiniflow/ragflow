@@ -133,8 +133,10 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	}
 
 	if logLevelSet {
-		if err := validateLogLevel(*args.LogLevel); err != nil {
-			return nil, err
+		switch *args.LogLevel {
+		case "debug", "info", "warn", "error":
+		default:
+			return nil, fmt.Errorf("invalid --log-level %s: must be debug, info, warn, or error", *args.LogLevel)
 		}
 	} else {
 		args.LogLevel = nil
@@ -148,15 +150,6 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	}
 
 	return args, nil
-}
-
-func validateLogLevel(level string) error {
-	switch level {
-	case "debug", "info", "warn", "error":
-		return nil
-	default:
-		return fmt.Errorf("invalid --log-level %q: must be debug, info, warn, or error", level)
-	}
 }
 
 func printHelp(_ *bootstrap.ServerArgs) {
