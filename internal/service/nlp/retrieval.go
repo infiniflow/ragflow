@@ -1200,6 +1200,7 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	}
 
 	// Fetch parent chunks and aggregate
+	useElasticsearch := docEngine.GetType() == string(engine.EngineElasticsearch)
 	vectorSize := 1024
 	for key, childList := range momChunks {
 		momID := key.momID
@@ -1237,6 +1238,21 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		}
 		totalSim := common.PairwiseSum(simBuf)
 		avgSim := totalSim / float64(len(childList))
+		avgTermSim, avgVectorSim := avgSim, avgSim
+		if useElasticsearch {
+			termSimBuf := simBuf[:0]
+			vectorSimBuf := make([]float64, 0, len(childList))
+			for _, c := range childList {
+				if sim, ok := c.chunk["term_similarity"].(float64); ok {
+					termSimBuf = append(termSimBuf, sim)
+				}
+				if sim, ok := c.chunk["vector_similarity"].(float64); ok {
+					vectorSimBuf = append(vectorSimBuf, sim)
+				}
+			}
+			avgTermSim = common.PairwiseSum(termSimBuf) / float64(len(childList))
+			avgVectorSim = common.PairwiseSum(vectorSimBuf) / float64(len(childList))
+		}
 
 		// Collect content_ltks from children
 		var contentParts []string
@@ -1278,8 +1294,8 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			"important_kwd":       allImportantKwd,
 			"image_id":            imgID,
 			"similarity":          avgSim,
-			"vector_similarity":   avgSim,
-			"term_similarity":     avgSim,
+			"vector_similarity":   avgVectorSim,
+			"term_similarity":     avgTermSim,
 			"vector":              make([]float64, vectorSize),
 			"positions":           parentMap["position_int"],
 			"doc_type_kwd":        docTypeKwd,
