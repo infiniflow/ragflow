@@ -441,7 +441,7 @@ func buildCanonicalTable(headerRow int, header []string, body []spreadsheetSegme
 	width := len(td.Grid[0])
 	for r := 1; r < len(td.Grid); r++ {
 		for len(td.Grid[r]) < width {
-			td.Grid[r] = append(td.Grid[r], entity.TableCell{})
+			td.Grid[r] = append(td.Grid[r], entity.TableCell{Padding: true})
 		}
 	}
 	return td

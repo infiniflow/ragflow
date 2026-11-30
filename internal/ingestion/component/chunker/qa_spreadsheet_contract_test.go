@@ -6,6 +6,7 @@ import (
 
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/utility"
 )
 
@@ -124,5 +125,33 @@ func TestTSVQAContinuationKeepsTabs(t *testing.T) {
 				t.Fatalf("TSV continuation produced %#v", chunks)
 			}
 		})
+	}
+}
+
+func TestTSVQAUsesSourceRowWidth(t *testing.T) {
+	const data = "q1\ta1\tnote\nq2\ta2\npart\tanswer\t\nend\nq3\ta3\n"
+	res := parser.NewCSVParser().ParseWithResult(t.Context(), "qa.tsv", []byte(data))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("parse result = %+v", res)
+	}
+	table := res.JSON[0].(parser.TableItem)
+	html := tableutil.RenderTableHTML(table.Table)
+	if !strings.Contains(html, "<tr><td>q2</td><td>a2</td><td></td></tr>") {
+		t.Fatalf("short row lost its display padding: %s", html)
+	}
+	comp, err := NewQAChunker(map[string]any{"lang": "english"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := comp.Invoke(t.Context(), nil, map[string]any{
+		"name": "qa.tsv", "file_type": "csv", "output_format": "json", "json": res.JSON,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	if len(chunks) != 2 || chunks[0]["text"] != "Question: q2\tAnswer: a2\npart\tanswer\t\nend" ||
+		chunks[1]["text"] != "Question: q3\tAnswer: a3" {
+		t.Fatalf("unexpected Q&A chunks: %#v", chunks)
 	}
 }
