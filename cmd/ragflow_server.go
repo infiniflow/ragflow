@@ -21,8 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
@@ -62,40 +60,6 @@ func isStandaloneDeepDocServer(st common.ServerType) bool {
 	return st == common.ServerTypeDeepDocCPU ||
 		st == common.ServerTypeDeepDocGPU ||
 		st == common.ServerTypeDeepDocAscend
-}
-
-// ErrPProfBindFailed is returned by startPProf when the profiling port is
-// unavailable. Callers treat it as non-fatal: the inference server matters more
-// than profiling, so a bind failure is logged and startup continues.
-var ErrPProfBindFailed = errors.New("pprof bind failed")
-
-// startPProf opens a TCP listener on addr and serves the pprof handlers
-// (registered by the blank "net/http/pprof" import) for the process lifetime.
-// It returns ErrPProfBindFailed if addr is already taken instead of crashing
-// the server. The address is configurable via pprofAddr so tests (and ops) can
-// avoid the hard-coded localhost:6060 clash.
-func startPProf(addr string) error {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrPProfBindFailed, err)
-	}
-	go func() {
-		common.Info("Starting pprof server", zap.String("addr", addr))
-		if pprofErr := http.Serve(ln, nil); pprofErr != nil {
-			common.Error("pprof server failed", pprofErr)
-		}
-	}()
-	return nil
-}
-
-// pprofAddr returns the listen address for the pprof server. It honors
-// RAGFLOW_PPROF_ADDR so callers/tests can override the default localhost:6060,
-// eliminating hard-coded-port clashes between concurrent tests and processes.
-func pprofAddr() string {
-	if a := os.Getenv("RAGFLOW_PPROF_ADDR"); a != "" {
-		return a
-	}
-	return "localhost:6060"
 }
 
 // parseArgsFrom parses argv (argv[0] is the program name, mirroring os.Args)
@@ -366,8 +330,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	}
 	defer common.SyncAudit()
 	if *arguments.EnablePProf {
-		if err = startPProf(pprofAddr()); err != nil {
+		if err = bootstrap.StartPProf(); err != nil {
 			common.Error("pprof server failed", err)
+			return err
 		}
 	}
 	if isStandaloneDeepDocServer(serverType) {
