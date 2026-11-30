@@ -228,6 +228,9 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 		return
 	}
 
+	if !filterSearchResponse(c, &result.Chunks, &result.DocAggs) {
+		return
+	}
 	common.RespondSuccess(c, result, "success")
 }
 
@@ -308,8 +311,18 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 	}
 	if modelID == "" && h.modelFactory != nil {
 		ctx := c.Request.Context()
-		if info, infoErr := h.modelFactory.ResolveDefaultInfo(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeChat); infoErr == nil {
-			modelID = service.ModelReference(info)
+		// A gp- default must keep its group reference: resolving it here would
+		// pin a single member ID into the stream adapter and strip the
+		// adapter's ability to fail over across the group.
+		if ref, refErr := h.modelFactory.DefaultModelReference(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeChat); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+				modelID = ref
+			}
+		}
+		if modelID == "" {
+			if info, infoErr := h.modelFactory.ResolveDefaultInfo(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeChat); infoErr == nil {
+				modelID = service.ModelReference(info)
+			}
 		}
 	}
 	common.FinishOperationLog(c)
@@ -336,7 +349,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 	ctx = permission.WithTenantID(ctx, modelTenantID)
 	c.Request = c.Request.WithContext(ctx)
 	hadError := false
-	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: modelID}
+	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: modelID, TenantID: modelTenantID}
 	for delta := range h.askSvc.StreamWithOptions(ctx, adapter, req.Question, filtered, options) {
 		var ok bool
 		switch delta.Kind {

@@ -88,77 +88,108 @@ export function buildModelTree(
   );
 
   const seenLeafIds = new Set<string>();
-  const providerMap = new Map<string, Map<string, IAddedModel[]>>();
+  const providerMap = new Map<
+    string,
+    Map<
+      string,
+      {
+        providerId: string;
+        instanceId: string;
+        instanceName: string;
+        models: IAddedModel[];
+      }
+    >
+  >();
   for (const model of filtered) {
     let instances = providerMap.get(model.provider_name);
     if (!instances) {
       instances = new Map();
       providerMap.set(model.provider_name, instances);
     }
-    let modelList = instances.get(model.instance_name);
-    if (!modelList) {
-      modelList = [];
-      instances.set(model.instance_name, modelList);
+    const instanceKey = `${model.provider_id}||${model.instance_id}`;
+    let instance = instances.get(instanceKey);
+    if (!instance) {
+      instance = {
+        providerId: model.provider_id,
+        instanceId: model.instance_id,
+        instanceName: model.instance_name,
+        models: [],
+      };
+      instances.set(instanceKey, instance);
     }
-    modelList.push(model);
+    instance.models.push(model);
   }
 
   return Array.from(providerMap.entries()).map(([provider, instances]) => ({
     id: provider,
     title: provider,
-    children: Array.from(instances.entries()).map(([instance, models]) => ({
-      id: `${provider}||${instance}`,
-      title: instance,
-      children: models.reduce<TreeSelectNode[]>((acc, m) => {
-        const mTenantId = m.tenant_id;
-        const modelName = getRealModelName(m.name);
-
-        const id =
-          m.model_id ||
-          buildModelValue({
-            model_name: modelName,
-            model_instance: m.instance_name,
-            model_provider: m.provider_name,
-          });
-        if (seenLeafIds.has(id)) return acc;
-        seenLeafIds.add(id);
-        const leafNode: TreeSelectNode = {
-          id,
-          title: modelName,
+    children: Array.from(instances.values()).map(
+      ({ providerId, instanceId, instanceName, models }) => {
+        const source = models[0]!;
+        return {
+          id: `${provider}||${providerId}||${instanceId}`,
+          title: instanceName,
           label: (
-            <span className="flex items-center gap-1.5 truncate">
-              <LlmIcon
-                name={m.provider_name}
-                width={22}
-                height={22}
-                imgClass="size-[22px] flex-shrink-0"
-              />
-              <span className="truncate">{modelName}</span>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate">{instanceName}</span>
               <ModelSharingBadge
-                tenantName={m.tenant_name}
-                tenantId={mTenantId}
+                tenantName={source.tenant_name}
+                tenantId={source.tenant_id}
                 currentTenantId={tenantId}
-                userId={m.user_id}
-                nickname={m.nickname}
+                userId={source.user_id}
+                nickname={source.nickname}
                 currentUserId={currentUserId}
               />
             </span>
           ),
-          data: {
-            provider_name: m.provider_name,
-            instance_name: m.instance_name,
-            model_name: modelName,
-            tenant_id: m.tenant_id,
-            tenant_name: m.tenant_name,
-          },
+          searchKeywords: [
+            source.nickname,
+            source.tenant_name,
+            source.user_id,
+          ].filter((value): value is string => Boolean(value?.trim())),
+          children: models.reduce<TreeSelectNode[]>((acc, m) => {
+            const modelName = getRealModelName(m.name);
+
+            const id =
+              m.model_id ||
+              buildModelValue({
+                model_name: modelName,
+                model_instance: m.instance_name,
+                model_provider: m.provider_name,
+              });
+            if (seenLeafIds.has(id)) return acc;
+            seenLeafIds.add(id);
+            const leafNode: TreeSelectNode = {
+              id,
+              title: modelName,
+              label: (
+                <span className="flex items-center gap-1.5 truncate">
+                  <LlmIcon
+                    name={m.provider_name}
+                    width={22}
+                    height={22}
+                    imgClass="size-[22px] flex-shrink-0"
+                  />
+                  <span className="truncate">{modelName}</span>
+                </span>
+              ),
+              data: {
+                provider_name: m.provider_name,
+                instance_name: m.instance_name,
+                model_name: modelName,
+                tenant_id: m.tenant_id,
+                tenant_name: m.tenant_name,
+              },
+            };
+            if (renderLeafLabel) {
+              leafNode.label = renderLeafLabel(leafNode, m);
+            }
+            acc.push(leafNode);
+            return acc;
+          }, []),
         };
-        if (renderLeafLabel) {
-          leafNode.label = renderLeafLabel(leafNode, m);
-        }
-        acc.push(leafNode);
-        return acc;
-      }, []),
-    })),
+      },
+    ),
   }));
 }
 

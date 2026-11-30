@@ -1808,3 +1808,31 @@ func TestGeneralChunkerMarkdownPreservesUnresolvedImageReferences(t *testing.T) 
 		}
 	}
 }
+
+func TestDOCXImageChunkUsesCellContext(t *testing.T) {
+	for _, window := range []int{0, 64} {
+		c, err := NewGeneralChunker(map[string]any{"image_context_size": window})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"file_type": "docx", "name": "8d.docx", "output_format": "json", "json": []map[string]any{
+			{"doc_type_kwd": "text", "text": "8D report"},
+			{"doc_type_kwd": "image", "text": "Photo", "parent_table_id": "docx-table-1", "docx_cell_context": "Sample B"},
+			{"doc_type_kwd": "image", "text": "Uncaptioned", "parent_table_id": "docx-table-1", "docx_cell_context": ""},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks := outputChunks(t, out)
+		want := "Photo"
+		if window > 0 {
+			want = "Sample B\nPhoto"
+		}
+		if len(chunks) != 3 || chunks[1]["text"] != want || chunks[2]["text"] != "Uncaptioned" {
+			t.Fatalf("window %d: %+v", window, chunks)
+		}
+		if _, ok := chunks[1]["docx_cell_context"]; ok {
+			t.Error("raw context leaked into final chunk")
+		}
+	}
+}

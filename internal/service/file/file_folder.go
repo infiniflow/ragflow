@@ -48,11 +48,14 @@ func lookupError(err error, message string) error {
 	return err
 }
 
-// ListFilesForTenant allows active tenant members to browse the tenant's files.
-func (s *FileService) ListFilesForTenant(ctx context.Context, tenantID, pfID string, page, pageSize int, terms []dao.OrderTerm, keywords string) (*ListFilesResponse, error) {
+// ListFilesForTenant allows active tenant members to browse files owned by an active member.
+func (s *FileService) ListFilesForTenant(ctx context.Context, tenantID, accessUserID, pfID string, page, pageSize int, terms []dao.OrderTerm, keywords string) (*ListFilesResponse, error) {
 	userID := permission.UserIDFromContext(ctx)
 	if userID == "" {
 		return nil, permission.ErrUnauthenticated
+	}
+	if accessUserID == "" {
+		accessUserID = userID
 	}
 	if tenantID != currentFileTenantID(ctx) {
 		return nil, permission.ErrResourceNotFound
@@ -62,11 +65,13 @@ func (s *FileService) ListFilesForTenant(ctx context.Context, tenantID, pfID str
 			return nil, err
 		}
 	}
-	return s.listFiles(ctx, tenantID, pfID, page, pageSize, terms, keywords)
+	if err := validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
+		return nil, err
+	}
+	return s.listFiles(ctx, tenantID, accessUserID, pfID, page, pageSize, terms, keywords)
 }
 
-func (s *FileService) listFiles(ctx context.Context, tenantID, pfID string, page, pageSize int, terms []dao.OrderTerm, keywords string) (*ListFilesResponse, error) {
-	userID := permission.UserIDFromContext(ctx)
+func (s *FileService) listFiles(ctx context.Context, tenantID, accessUserID, pfID string, page, pageSize int, terms []dao.OrderTerm, keywords string) (*ListFilesResponse, error) {
 	if tenantID == "" {
 		return nil, permission.ErrInvalidPermission
 	}
@@ -76,14 +81,14 @@ func (s *FileService) listFiles(ctx context.Context, tenantID, pfID string, page
 		if err != nil {
 			return nil, fmt.Errorf("failed to get root folder: %w", err)
 		}
-		if err := checkFileAccess(ctx, rootFolder, permission.OperationRead); err != nil {
+		if err := checkFileAccessForOwner(ctx, rootFolder, permission.OperationRead, accessUserID); err != nil {
 			return nil, err
 		}
 		pfID = rootFolder.ID
 
 		// Dataset document entries are attributed to their dataset owner, then
-		// filtered below by the current user.
-		if tenantID == userID {
+		// filtered below by accessUserID.
+		if tenantID == accessUserID {
 			// Initialize skills folder (matching Python init_skills_folder logic)
 			if err = s.initSkillsFolder(ctx, pfID, tenantID); err != nil {
 				return nil, fmt.Errorf("failed to initialize skills folder: %w", err)
@@ -105,13 +110,13 @@ func (s *FileService) listFiles(ctx context.Context, tenantID, pfID string, page
 	if folder.TenantID != tenantID {
 		return nil, permission.ErrResourceNotFound
 	}
-	if err := s.checkFilePathAccess(ctx, tenantID, folder.ID); err != nil {
+	if err := s.checkFilePathAccessForOwner(ctx, tenantID, folder.ID, accessUserID); err != nil {
 		return nil, err
 	}
 
 	// Filter by file owner in SQL before counting and paginating.
 	excludeSkills := folder.ID == folder.ParentID
-	files, total, err := s.fileDAO.GetByPfIDForOwner(ctx, dao.DB, tenantID, userID, pfID, page, pageSize, terms, keywords, excludeSkills)
+	files, total, err := s.fileDAO.GetByPfIDForOwner(ctx, dao.DB, tenantID, accessUserID, pfID, page, pageSize, terms, keywords, excludeSkills)
 	if err != nil {
 		return nil, err
 	}
@@ -302,18 +307,20 @@ func (s *FileService) GetParentFolder(ctx context.Context, fileID string) (map[s
 
 // GetAllParentFolders gets all parent folders in path with permission check
 func (s *FileService) GetAllParentFolders(ctx context.Context, fileID string) ([]map[string]interface{}, error) {
-	return s.getAllParentFolders(ctx, "", fileID)
+	return s.getAllParentFolders(ctx, "", permission.UserIDFromContext(ctx), fileID)
 }
 
-// GetAllParentFoldersForTenant allows active tenant members to resolve file paths.
-// The file and every ancestor must belong to tenantID.
-func (s *FileService) GetAllParentFoldersForTenant(ctx context.Context, tenantID, fileID string) ([]map[string]interface{}, error) {
+// GetAllParentFoldersForTenant allows active tenant members to resolve file paths owned by an active member.
+func (s *FileService) GetAllParentFoldersForTenant(ctx context.Context, tenantID, accessUserID, fileID string) ([]map[string]interface{}, error) {
 	if tenantID == "" {
 		return nil, permission.ErrInvalidPermission
 	}
 	userID := permission.UserIDFromContext(ctx)
 	if userID == "" {
 		return nil, permission.ErrUnauthenticated
+	}
+	if accessUserID == "" {
+		accessUserID = userID
 	}
 	if tenantID != currentFileTenantID(ctx) {
 		return nil, permission.ErrResourceNotFound
@@ -323,10 +330,13 @@ func (s *FileService) GetAllParentFoldersForTenant(ctx context.Context, tenantID
 			return nil, err
 		}
 	}
-	return s.getAllParentFolders(ctx, tenantID, fileID)
+	if err := validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
+		return nil, err
+	}
+	return s.getAllParentFolders(ctx, tenantID, accessUserID, fileID)
 }
 
-func (s *FileService) getAllParentFolders(ctx context.Context, tenantID, fileID string) ([]map[string]interface{}, error) {
+func (s *FileService) getAllParentFolders(ctx context.Context, tenantID, accessUserID, fileID string) ([]map[string]interface{}, error) {
 	// Get file
 	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil {
@@ -337,7 +347,7 @@ func (s *FileService) getAllParentFolders(ctx context.Context, tenantID, fileID 
 	}
 
 	// Permission check
-	if err := checkFileAccess(ctx, file, permission.OperationRead); err != nil {
+	if err := checkFileAccessForOwner(ctx, file, permission.OperationRead, accessUserID); err != nil {
 		return nil, err
 	}
 
@@ -350,7 +360,7 @@ func (s *FileService) getAllParentFolders(ctx context.Context, tenantID, fileID 
 		if tenantID != "" && folder.TenantID != tenantID {
 			return nil, permission.ErrResourceNotFound
 		}
-		if err := checkFileAccess(ctx, folder, permission.OperationRead); err != nil {
+		if err := checkFileAccessForOwner(ctx, folder, permission.OperationRead, accessUserID); err != nil {
 			return nil, err
 		}
 	}
@@ -364,7 +374,7 @@ func (s *FileService) getAllParentFolders(ctx context.Context, tenantID, fileID 
 	return result, nil
 }
 
-func (s *FileService) checkFilePathAccess(ctx context.Context, tenantID, fileID string) error {
+func (s *FileService) checkFilePathAccessForOwner(ctx context.Context, tenantID, fileID, accessUserID string) error {
 	folders, err := s.fileDAO.GetAllParentFolders(ctx, dao.DB, fileID)
 	if err != nil {
 		return err
@@ -373,9 +383,25 @@ func (s *FileService) checkFilePathAccess(ctx context.Context, tenantID, fileID 
 		if folder.TenantID != tenantID {
 			return permission.ErrResourceNotFound
 		}
-		if err := checkFileAccess(ctx, folder, permission.OperationRead); err != nil {
+		if err := checkFileAccessForOwner(ctx, folder, permission.OperationRead, accessUserID); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateFileAccessOwner(ctx context.Context, tenantID, userID, accessUserID string) error {
+	if accessUserID == userID {
+		return nil
+	}
+	if tenantID == userID {
+		return permission.ErrResourceNotFound
+	}
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return permission.ErrResourceNotFound
+		}
+		return err
 	}
 	return nil
 }

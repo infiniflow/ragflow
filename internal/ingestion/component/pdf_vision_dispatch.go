@@ -70,6 +70,12 @@ func ocrFailoverCanRetry(err error) bool {
 	if err == nil {
 		return false
 	}
+	// A rejected request (payload too large, unsupported parameter, HTTP 4xx
+	// other than the transient 408/429) would fail identically on any member,
+	// so it must not flip one inactive.
+	if modelModule.IsRequestRejected(err) {
+		return false
+	}
 	return !errors.Is(err, errOCRTaskPollTimeout) &&
 		!errors.Is(err, errMonkeyOCRNoTextualLayouts) &&
 		!errors.Is(err, errOCRResultNoText) &&
@@ -422,10 +428,17 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 	type monkeyOCRv2Target struct {
 		baseURL string
 		timeout time.Duration
+		// fromGroup: the endpoint was resolved from the gp- group member.
+		// When the gp- resolution failed and parsing fell back to the
+		// setup/environment URL, the request never reaches a member, so its
+		// failures must not flip one — and would flip a freshly re-picked
+		// member on every retry.
+		fromGroup bool
 	}
 	resolveTarget := func(ctx context.Context) (*monkeyOCRv2Target, error) {
 		baseURL := strings.TrimRight(getStringOr(setup, "monkeyocrv2_server_url", os.Getenv(common.EnvMonkeyOCRv2ServerURL)), "/")
 		timeout := monkeyOCRv2RequestTimeout(setup, nil)
+		memberResolved := false
 		if tenantID != "" {
 			var driver modelModule.ModelDriver
 			var apiConfig *modelModule.APIConfig
@@ -445,6 +458,7 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 					baseURL = strings.TrimRight(configuredURL, "/")
 				}
 				timeout = monkeyOCRv2RequestTimeout(setup, apiConfig)
+				memberResolved = true
 			} else if baseURL == "" {
 				return nil, fmt.Errorf("parser: MonkeyOCRv2 model: %w", err)
 			}
@@ -452,12 +466,23 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 		if baseURL == "" {
 			return nil, fmt.Errorf("parser: MonkeyOCRv2 requires monkeyocrv2_server_url or MONKEYOCRV2_SERVER_URL")
 		}
-		return &monkeyOCRv2Target{baseURL: baseURL, timeout: timeout}, nil
+		_, refIsGroup := common.ParseGroupModelRef(modelRef)
+		return &monkeyOCRv2Target{baseURL: baseURL, timeout: timeout, fromGroup: refIsGroup && memberResolved}, nil
 	}
 
 	var result parser.ParseResult
+	var attemptTarget *monkeyOCRv2Target
+	// Only flip while the failed invocation actually targeted the resolved
+	// group member; a fallback to the setup/environment URL says nothing
+	// about any member's health.
+	failoverCanRetry := func(err error) bool {
+		return attemptTarget != nil && attemptTarget.fromGroup && ocrFailoverCanRetry(err)
+	}
 	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeOCR, modelRef,
-		resolveTarget, nil,
+		func(ctx context.Context) (*monkeyOCRv2Target, error) {
+			attemptTarget = nil
+			return resolveTarget(ctx)
+		}, nil,
 		func(ctx context.Context, target *monkeyOCRv2Target) error {
 			zipBytes, invErr := monkeyOCRv2ParseRequest(ctx, target.baseURL+"/parse", filename, binary, target.timeout)
 			if invErr != nil {
@@ -471,7 +496,7 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 			res.Warnings = append(res.Warnings, budget.Warnings()...)
 			result = res
 			return nil
-		}, ocrFailoverCanRetry)
+		}, failoverCanRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -3077,9 +3102,26 @@ func dispatchPDFVision(
 	if err != nil {
 		return parser.ParseResult{}, fmt.Errorf("parser: pdf vision render: %w", err)
 	}
-	driver, resolvedModelName, apiConfig, err := pdfVisionModelResolver(ctx, db, tenantID, modelID)
-	if err != nil {
+	// Readiness gate: fail fast on an unresolvable model before rendering.
+	if _, _, _, err := pdfVisionModelResolver(ctx, db, tenantID, modelID); err != nil {
 		return parser.ParseResult{}, fmt.Errorf("parser: pdf vision model %q: %w", modelID, err)
+	}
+	// Group failover: each page invocation re-resolves so a gp- reference
+	// re-picks the current member; only a member-targeted invocation failure
+	// flips it inactive and replays.
+	type pdfVisionTarget struct {
+		driver    modelModule.ModelDriver
+		modelName string
+		apiConfig *modelModule.APIConfig
+		fromGroup bool
+	}
+	_, refIsGroup := common.ParseGroupModelRef(modelID)
+	resolveTarget := func(ctx context.Context) (*pdfVisionTarget, error) {
+		driver, resolvedModelName, apiConfig, err := pdfVisionModelResolver(ctx, db, tenantID, modelID)
+		if err != nil {
+			return nil, fmt.Errorf("parser: pdf vision model %q: %w", modelID, err)
+		}
+		return &pdfVisionTarget{driver: driver, modelName: resolvedModelName, apiConfig: apiConfig, fromGroup: refIsGroup}, nil
 	}
 	promptTemplate, err := pdfVisionPromptLoader("vision_llm_describe_prompt")
 	if err != nil {
@@ -3089,7 +3131,22 @@ func dispatchPDFVision(
 	items := make([]map[string]any, 0, len(renderedPages))
 	for _, page := range renderedPages {
 		prompt := renderPDFVisionPrompt(promptTemplate, page.PageNumber)
-		resp, err := pdfVisionChatInvoker(ctx, driver, resolvedModelName, buildPDFVisionMessages(prompt, page.ImageURL), apiConfig)
+		var target *pdfVisionTarget
+		var resp *modelModule.ChatResponse
+		err = dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeImage2Text, modelID,
+			func(ctx context.Context) (*pdfVisionTarget, error) {
+				target = nil
+				return resolveTarget(ctx)
+			}, nil,
+			func(ctx context.Context, t *pdfVisionTarget) error {
+				target = t
+				r, invErr := pdfVisionChatInvoker(ctx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
+				resp = r
+				return invErr
+			},
+			func(failErr error) bool {
+				return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
+			})
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: pdf vision page %d: %w", page.PageNumber, err)
 		}

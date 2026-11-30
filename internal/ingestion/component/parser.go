@@ -126,9 +126,10 @@ type ParserComponent struct {
 // language is an optional override for the response language; empty follows the
 // knowledge base language, which also drives tokenization.
 type visionSettings struct {
-	modelID      string
-	systemPrompt string
-	language     string
+	docxImageContextSize int
+	modelID              string
+	systemPrompt         string
+	language             string
 }
 
 // NewParserComponent constructs a Parser from a DSL param map.
@@ -166,6 +167,9 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 		}
 	}
 	var vision visionSettings
+	if size, ok := schema.NumericFromAny(params[schema.DOCXImageContextSize]); ok {
+		vision.docxImageContextSize = int(size)
+	}
 	if raw, exists := params["vlm"]; exists {
 		vlm, ok := raw.(map[string]any)
 		if !ok {
@@ -743,6 +747,6 @@ func parseRunKey(ctx context.Context) string {
 	if taskID := globals.TaskID(ctx); taskID != "" {
 		return "task:" + taskID
 	}
-	// No task scope means a debug/dry-run preview: nothing is metered.
+	// Metering requires a stable ingestion-task identity.
 	return ""
 }

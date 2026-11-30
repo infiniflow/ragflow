@@ -62,7 +62,7 @@ func (p *DOCXParser) ConfigureFromSetup(setup map[string]any) {
 // Embedded images are stored in the run media cache and emitted as media_ref;
 // text-only parsers skip them instead.
 func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
-	if err := checkWPSLicense(filename); err != nil {
+	if err := checkWPSLicense(ctx, filename); err != nil {
 		return ParseResult{Err: err}
 	}
 	irJSON, _, _, _, err := docxExtract(data, "docx")
@@ -81,6 +81,7 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data 
 	var sink *officeMediaSink
 	if !p.textOnly {
 		sink = newOfficeMediaSink(ctx, officeMediaFormatDOCX)
+		sink.cellContext = true
 	}
 
 	// The result is built entirely from the structured IR, so an empty IR

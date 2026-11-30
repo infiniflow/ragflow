@@ -2,8 +2,8 @@ package dataset
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"strings"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/permission"
@@ -213,30 +213,18 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 	knnNumCandidates = max(knnNumCandidates, knnTopK)
 
-	// If meta_data_filter method is auto/semi_auto, get chat model
-	var chatModelForFilter *modelModule.ChatModel
-	var err error
+	// If meta_data_filter method is auto/semi_auto, resolve the chat model
+	// reference for the filter's LLM call (gp- group failover applies).
+	var filterChatRef *service.ChatModelRef
 	if metadataFilter != nil {
 		method, _ := metadataFilter["method"].(string)
 		if method == "auto" || method == "semi_auto" {
-			modelCtx := permission.WithTenantID(ctx, tenantIDs[0])
-			if chatID != "" {
-				chatModelForFilter, err = modelFactory.NewChatModel(modelCtx, chatID)
-				if err != nil {
-					common.Warn("Failed to get chat model config from search_config chat_id, using tenant default", zap.String("chatID", chatID), zap.Error(err))
-				}
-			}
-
-			if chatModelForFilter == nil {
-				chatModelForFilter, err = modelFactory.NewDefaultChatModel(modelCtx)
-				if err != nil {
-					common.Warn("Failed to get tenant default chat model for meta_data_filter", zap.Error(err))
-				}
-			}
+			filterChatRef = &service.ChatModelRef{TenantID: tenantIDs[0], Ref: strings.TrimSpace(chatID), Factory: modelFactory}
 		}
 	}
 
 	// Apply meta_data_filter to get filtered doc_ids
+	var err error
 	var docIDs []string
 	if len(documentIDs) > 0 {
 		docIDs = append([]string(nil), documentIDs...)
@@ -259,7 +247,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 		// nil means the metadata filter produced no scope at all, so the
 		// request keeps the document scope it came with.
-		if filteredDocIDs := service.ApplyMetaDataFilter(ctx, metadataFilter, flattedMeta, question, chatModelForFilter, docIDs, datasetIDs); filteredDocIDs != nil {
+		if filteredDocIDs := service.ApplyMetaDataFilter(ctx, metadataFilter, flattedMeta, question, filterChatRef, docIDs, datasetIDs); filteredDocIDs != nil {
 			docIDs = filteredDocIDs
 		}
 	}
@@ -279,16 +267,18 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 	}
 	if keyword {
-		chatModel, err := modelFactory.NewDefaultChatModel(permission.WithTenantID(ctx, tenantIDs[0]))
-		if err != nil {
-			common.Warn("Failed to get default chat model for LLM transformations", zap.Error(err))
+		auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
+		// Group failover: a gp- default model whose member fails the keyword
+		// call flips inactive and retries on the next member.
+		var extractedKeywords string
+		if err := auxChatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+			kw, kwErr := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
+			extractedKeywords = kw
+			return kwErr
+		}); err != nil {
+			common.Warn("Failed to extract keywords from question", zap.Error(err))
 		} else {
-			extractedKeywords, err := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
-			if err != nil {
-				common.Warn("Failed to extract keywords from question", zap.Error(err))
-			} else {
-				modifiedQuestion = service.AppendKeywords(modifiedQuestion, extractedKeywords)
-			}
+			modifiedQuestion = service.AppendKeywords(modifiedQuestion, extractedKeywords)
 		}
 	}
 
@@ -303,15 +293,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	// told apart from the error alone, so failover only covers the
 	// single-group case.
 	embdRef := kbRecords[0].EmbdID
-	_, embdIsGroup := common.ParseGroupModelRef(embdRef)
-	_, rerankIsGroup := common.ParseGroupModelRef(rerankID)
-	failoverType, failoverRef := entity.ModelType(0), ""
-	switch {
-	case embdIsGroup && !rerankIsGroup:
-		failoverType, failoverRef = entity.ModelTypeEmbedding, embdRef
-	case rerankIsGroup && !embdIsGroup:
-		failoverType, failoverRef = entity.ModelTypeRerank, rerankID
-	}
+	failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, rerankID)
 
 	runRetrieval := func(ctx context.Context, embeddingModel *modelModule.EmbeddingModel, rerankModel *modelModule.RerankModel) (*service.SearchDatasetsResponse, error) {
 		retrievalReq := &nlp.RetrievalRequest{
@@ -414,15 +396,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	// Only flip when the failing side is the model behind the group: document
 	// engine outages and request errors say nothing about the member's health,
 	// so they must not deactivate a healthy member.
-	failoverCanRetry := func(err error) bool {
-		switch failoverType {
-		case entity.ModelTypeEmbedding:
-			return errors.Is(err, nlp.ErrEmbeddingModelSide)
-		case entity.ModelTypeRerank:
-			return errors.Is(err, nlp.ErrRerankModelSide)
-		}
-		return false
-	}
+	failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
 	var result *service.SearchDatasetsResponse
 	err = dao.InvokeWithGroupFailover(ctx, dao.DB, tenantIDs[0], failoverType, failoverRef,
 		resolveModels, nil,

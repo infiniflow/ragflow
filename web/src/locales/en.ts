@@ -28,6 +28,7 @@ export default {
       descriptionMaxLength: 'Description must be at most {{max}} characters.',
       next: 'Next',
       create: 'Create',
+      createdAt: 'Created at',
       edit: 'Edit',
       upload: 'Upload',
       english: 'English',
@@ -601,6 +602,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
           'chunk:tags': 'Tag extraction',
           'chunk:resume': 'Checkpoint recovery',
           'chunk:remaining': 'Information completion',
+          'image:crop': 'Image cropping',
           'chunk:embed': 'Embedding',
           'chunk:claim': 'Claim extraction',
           'batch:generate': 'Batch generation',
@@ -1281,7 +1283,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       thinkingDisabled: 'Disabled',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
-      thinkingLevelAgenticDescription: 'Self-directed corpus exploration',
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic template',
@@ -2849,6 +2850,7 @@ Example: Virtual Hosted Style`,
       uploadFolderTitle: 'Upload folder',
       folder: 'Folder',
       files: 'Files',
+      allFiles: 'All files',
       name: 'Name',
       uploadDate: 'Uploaded at',
       knowledgeBase: 'Dataset',
@@ -2886,6 +2888,9 @@ Example: Virtual Hosted Style`,
       includeHeadingContent: 'Separate parent-heading content',
       includeHeadingContentTip:
         'When enabled, chunks include only their heading path and content; content immediately following a parent heading is kept as a separate chunk.',
+      chunkTokenCap: 'Chunk token cap',
+      chunkTokenCapTip:
+        'Maximum tokens per text chunk. Chunks exceeding the cap are re-split on sentence boundaries; boundary-less runs are hard-split. Tables and images are not split.',
       rootAsHeading: 'Set first chunk as global context',
       rootAsHeadingTip:
         'Treats the first split as a global heading to maintain consistent context across the document hierarchy. Ideal for resumes where the first section identifies the subject.',
@@ -3732,8 +3737,6 @@ Best for: Documents with flowing, contextually connected content — such as boo
       noModelInputs: 'No model calls were captured in this run.',
       modelInputsUnavailable: 'Model inputs are unavailable for this run.',
       testRunError: 'Test run failed ({{code}}): {{message}}',
-      debugRunLimits:
-        'A debug run verifies that the flow executes without errors: PDF parses only the first 2 pages (other formats parse all pages); if a chunker node is present, only the first 3 chunks are previewed; if a knowledge-compiler node is present, it runs locally only and does not trigger a dataset rebuild or notification.',
       template: 'Template',
       templateDescription:
         'A component that formats the output of other components.1. Supports Jinja2 templates, will first convert the input to an object and then render the template, 2. Simultaneously retains the original method of using {parameter} string replacement',
@@ -3994,7 +3997,6 @@ This process aggregates variables from multiple branches into a single variable 
       parserDescription:
         'Extracts raw text and structure from files for downstream processing.',
       tokenizer: 'Indexer',
-      tokenizerRequired: 'Please add the Indexer node first',
       nodeFormInvalid: 'Invalid settings, please fix them first',
       apiKeyRequired: 'Please enter the API Key',
       apiKeyMissing: 'No API key configured, please enter one first',
@@ -4089,8 +4091,6 @@ The Indexer will store the content in the corresponding data structures for the 
       // systemPrompt: 'System Prompt',
       systemPromptPlaceholder:
         'Enter system prompt for image analysis, if empty the system default value will be used',
-      exportJson: 'Export JSON',
-      viewResult: 'View result',
       running: 'Running',
       summary: 'Summary',
       keywords: 'Auto keywords',

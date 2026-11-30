@@ -137,16 +137,12 @@ describe('transformParserParams MinerU settings', () => {
           mineru_parse_method: 'ocr',
           mineru_lang: 'Japanese',
         });
-        if (formulaEnabled === undefined) {
-          expect(saved).not.toHaveProperty('mineru_formula_enable');
-        } else {
-          expect(saved.mineru_formula_enable).toBe(formulaEnabled);
-        }
-        if (tableEnabled === undefined) {
-          expect(saved).not.toHaveProperty('mineru_table_enable');
-        } else {
-          expect(saved.mineru_table_enable).toBe(tableEnabled);
-        }
+        // An untouched switch is written out rather than left off: a comparison
+        // needs a key on both sides to tell "the form preset it" from "the user
+        // turned it on". The written value is the parser's own default, which is
+        // "on" for the MinerU extraction switches.
+        expect(saved.mineru_formula_enable).toBe(formulaEnabled ?? true);
+        expect(saved.mineru_table_enable).toBe(tableEnabled ?? true);
       }
     },
   );
@@ -617,5 +613,57 @@ describe('generateNodeNamesWithIncreasingIndex', () => {
         createNamedNode('Retrieval_1_extra'),
       ]),
     ).toBe('Retrieval');
+  });
+});
+
+describe('transformParserParams file-type switches', () => {
+  // A switch the form never touched used to drop out of the saved values, so
+  // turning multi-column detection on could read as "nothing changed" when the
+  // two sides were compared; writing it out keeps a key on both sides. The value
+  // written is the parser's own default for a missing key, so the saved row
+  // never disagrees with what a parse would have done.
+  it('writes out the switches the form left off', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [
+            { fileFormat: FileType.PDF, parse_method: 'DeepDOC' },
+            { fileFormat: FileType.Html },
+          ],
+        } as any),
+      ),
+    );
+
+    expect(saved.pdf.enable_multi_column).toBe(false);
+    expect(saved.pdf.remove_toc).toBe(false);
+    expect(saved.html.remove_header_footer).toBe(false);
+  });
+
+  it('writes the switches a missing key leaves enabled', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [{ fileFormat: FileType.PDF, parse_method: 'MinerU' }],
+        } as any),
+      ),
+    );
+
+    // The parser reads an absent key as "on" for these three, so the saved value
+    // has to be true rather than the false an untouched switch would suggest.
+    expect(saved.pdf.mineru_formula_enable).toBe(true);
+    expect(saved.pdf.mineru_table_enable).toBe(true);
+    expect(saved.pdf.unlimited_ocr_page_guard).toBe(true);
+  });
+
+  it('keeps a switch the user turned on', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [{ fileFormat: FileType.PDF, enable_multi_column: true }],
+        } as any),
+      ),
+    );
+
+    expect(saved.pdf.enable_multi_column).toBe(true);
   });
 });

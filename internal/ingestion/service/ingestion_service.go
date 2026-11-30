@@ -285,6 +285,12 @@ func (e *Ingestor) start() error {
 		if err := e.ingestionTaskSvc.ScheduleCreatedTasks(e.ctx); err != nil {
 			common.Warn(fmt.Sprintf("schedule CREATED ingestion tasks at startup: %v", err))
 		}
+		// A task left in STOPPING has no worker to write the terminal state
+		// after a restart; finalize it here so it cannot remain a permanent
+		// active state with the document progress bar stuck.
+		if err := e.recoverStoppingTasks(e.ctx); err != nil {
+			common.Warn(fmt.Sprintf("recover STOPPING ingestion tasks at startup: %v", err))
+		}
 	}
 
 	// Start the task workers, memory reconciler, and dataset compile consumer as
@@ -683,6 +689,11 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 func (e *Ingestor) ackHandle(hb *Heartbeat, handle common.TaskHandle, taskID string) {
 	hb.Stop()
 	if e.leaseAbandoned(hb) {
+		// Shutdown abandoned the lease — redeliver instead of acking a task
+		// whose work may have been interrupted.
+		if err := handle.Nack(); err != nil {
+			common.Error(fmt.Sprintf("nack task %s after lease abandonment", taskID), err)
+		}
 		return
 	}
 	if err := handle.Ack(); err != nil {
@@ -692,9 +703,8 @@ func (e *Ingestor) ackHandle(hb *Heartbeat, handle common.TaskHandle, taskID str
 
 func (e *Ingestor) nackHandle(hb *Heartbeat, handle common.TaskHandle, taskID string) {
 	hb.Stop()
-	if e.leaseAbandoned(hb) {
-		return
-	}
+	// Nack even when the lease was abandoned at shutdown so the message
+	// returns to the broker promptly rather than waiting out AckWait.
 	if err := handle.Nack(); err != nil {
 		common.Error(fmt.Sprintf("nack task %s", taskID), err)
 	}
@@ -703,6 +713,10 @@ func (e *Ingestor) nackHandle(hb *Heartbeat, handle common.TaskHandle, taskID st
 func (e *Ingestor) renewDuplicateHandle(hb *Heartbeat, handle common.TaskHandle, taskID string) {
 	hb.Stop()
 	if e.leaseAbandoned(hb) {
+		// An abandoned lease must not be renewed — redeliver it instead.
+		if err := handle.Nack(); err != nil {
+			common.Error(fmt.Sprintf("nack task %s after lease abandonment", taskID), err)
+		}
 		return
 	}
 	if err := handle.InProgress(); err != nil {
@@ -1140,6 +1154,13 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 			terminal = false
 		}
 		if e.leaseAbandoned(hb) {
+			// Lease abandoned at shutdown: Nack explicitly so the broker
+			// redelivers promptly (BackOff) instead of idling until AckWait.
+			if taskCtx.Handle != nil {
+				if err := taskCtx.Handle.Nack(); err != nil {
+					common.Error(fmt.Sprintf("nack task %s after lease abandonment", taskCtx.IngestionTask.ID), err)
+				}
+			}
 			return
 		}
 		// Settlement authority is the DB, not the in-memory bool (BP1).
@@ -1550,4 +1571,27 @@ func (e *Ingestor) Stop(ctx context.Context) {
 	// unblocks (the admin graceful-shutdown path). Guarded by stopOnce: a
 	// repeated Stop must not double-close the channel.
 	e.stopOnce.Do(func() { close(e.ShutdownCh) })
+}
+
+// recoverStoppingTasks finalizes tasks left in STOPPING at startup. STOPPING is
+// a half-terminal state that relies on a worker to write STOPPED; if the
+// process restarts inside a stop race no worker may redeliver the message, so
+// the task would stay STOPPING forever and its document's progress bar would
+// never clear. This is a one-shot startup pass; FinalizeStoppingTask is
+// idempotent so re-running it is harmless.
+func (e *Ingestor) recoverStoppingTasks(ctx context.Context) error {
+	if e.deps == nil || e.deps.DB == nil || e.ingestionTaskSvc == nil {
+		return nil
+	}
+	tasks, err := dao.NewIngestionTaskDAO().ListByStatus(ctx, e.deps.DB, common.STOPPING)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, task := range tasks {
+		if err := e.ingestionTaskSvc.FinalizeStoppingTask(ctx, task.ID); err != nil {
+			errs = append(errs, fmt.Errorf("finalize stopping task %s: %w", task.ID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
