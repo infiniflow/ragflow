@@ -51,8 +51,8 @@ type modelTarget struct {
 	SupportsTools bool
 }
 
-// ErrNoDefaultModel reports that a membership has no configured model for the
-// requested capability.
+// ErrNoDefaultModel reports that no user, Tenant role, or system role model is
+// configured for the requested capability.
 var ErrNoDefaultModel = errors.New("no default model configured")
 
 // ModelReference returns the internal ID when available, falling back to the
@@ -574,14 +574,41 @@ func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType enti
 	if err != nil {
 		return "", fmt.Errorf("failed to get user tenant model settings: %s type %s: %w", tenantID, modelType, err)
 	}
-	modelName, modelID := defaultModelRefs(membership, modelType)
-	if modelID != "" {
-		return modelID, nil
+	refs, err := defaultModelReferences(ctx, membership)
+	if err != nil {
+		return "", err
 	}
-	if strings.TrimSpace(modelName) == "" {
-		return "", fmt.Errorf("no default %s model is set: %w", modelType, ErrNoDefaultModel)
+	if ref := strings.TrimSpace(refs[modelType]); ref != "" {
+		return ref, nil
 	}
-	return modelName, nil
+	return "", fmt.Errorf("no default %s model is set: %w", modelType, ErrNoDefaultModel)
+}
+
+func defaultModelReferences(ctx context.Context, membership *entity.UserTenant) (map[entity.ModelType]string, error) {
+	refs := userDefaultModelReferences(membership)
+	if err := applyRoleDefaultModelReferences(ctx, membership, refs); err != nil {
+		return nil, err
+	}
+	return refs, nil
+}
+
+func userDefaultModelReferences(membership *entity.UserTenant) map[entity.ModelType]string {
+	refs := make(map[entity.ModelType]string, len(defaultModelTypeNames))
+	for _, modelTypeName := range defaultModelTypeNames {
+		_, _, modelType, err := defaultModelFields(modelTypeName)
+		if err != nil {
+			continue
+		}
+		modelName, modelID := defaultModelRefs(membership, modelType)
+		ref := strings.TrimSpace(modelID)
+		if ref == "" {
+			ref = strings.TrimSpace(modelName)
+		}
+		if ref != "" {
+			refs[modelType] = ref
+		}
+	}
+	return refs
 }
 
 func defaultModelRefs(membership *entity.UserTenant, modelType entity.ModelType) (string, string) {
@@ -780,7 +807,7 @@ func (s *ModelFactory) resolveModelIdentity(ctx context.Context, requestedType e
 		}
 	}
 	provider, instance := identity.providerEntity, identity.instanceEntity
-	if provider.TenantID != tenantID {
+	if provider.TenantID != tenantID && !allowSystemModelProviderForRoleDefault(ctx, provider, owner.UserID, tenantID) {
 		return nil, fmt.Errorf("%w: tenant %s can use only its owner's model configuration", errModelConfigUnavailable, tenantID)
 	}
 	if instance.ProviderID != provider.ID {
@@ -801,7 +828,11 @@ func (s *ModelFactory) resolveModelIdentity(ctx context.Context, requestedType e
 	}
 	nonOwnerPermissionsChecked := false
 	if provider.UserID != owner.UserID {
-		if err := authorizeNonOwnerModelConfiguration(ctx, provider, instance, checkedModels); err != nil {
+		permissionCtx := ctx
+		if userID == "" && provider.TenantID == "" && provider.UserID == "" {
+			permissionCtx = permission.WithIdentity(ctx, owner.UserID, tenantID)
+		}
+		if err := authorizeNonOwnerModelConfiguration(permissionCtx, provider, instance, checkedModels); err != nil {
 			return nil, fmt.Errorf("%w: user %s cannot use model configuration owned by %s: %w", errModelConfigUnavailable, userID, provider.UserID, err)
 		}
 		nonOwnerPermissionsChecked = true

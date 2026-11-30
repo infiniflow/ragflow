@@ -99,6 +99,10 @@ func (s *ModelFactory) pickGroupModel(_ context.Context, _, _ string, _ entity.M
 	return nil, fmt.Errorf("%w: model group references are not supported", errModelConfigUnavailable)
 }
 
+func applyRoleDefaultModelReferences(context.Context, *entity.UserTenant, map[entity.ModelType]string) error {
+	return nil
+}
+
 // modelGroupDisplayName is unsupported in the community edition: model groups
 // are an enterprise feature, so a gp- reference has no group name to resolve.
 func modelGroupDisplayName(_ context.Context, _, _ string) (string, error) {
@@ -107,6 +111,10 @@ func modelGroupDisplayName(_ context.Context, _, _ string) (string, error) {
 
 func authorizeNonOwnerModelConfiguration(context.Context, *entity.TenantModelProvider, *entity.TenantModelInstance, []*entity.TenantModel) error {
 	return errModelConfigUnavailable
+}
+
+func allowSystemModelProviderForRoleDefault(context.Context, *entity.TenantModelProvider, string, string) bool {
+	return false
 }
 
 func authorizeModelMetadataReadEE(_ context.Context, identity *modelIdentity) error {
@@ -125,6 +133,10 @@ func (m *ModelProviderService) listModelProvidersForTenantEE(ctx context.Context
 }
 
 func (*ModelProviderService) setModelOwnerInfoEE(context.Context, []map[string]interface{}, map[string]*entity.TenantModelProvider) error {
+	return nil
+}
+
+func (*ModelProviderService) appendRoleDefaultModelsEE(context.Context, string, string, *int32, string, string, map[string]int, *[]map[string]interface{}, map[string]*entity.TenantModelProvider) error {
 	return nil
 }
 

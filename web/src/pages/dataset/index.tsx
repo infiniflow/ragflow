@@ -45,9 +45,7 @@ export default function DatasetWrapper() {
 
   return (
     <ModelResourceTenantIdContext.Provider value={data?.tenant_id}>
-      <ModelResourceAccessUserIdContext.Provider
-        value={loading ? null : (data?.user_id ?? null)}
-      >
+      <ModelResourceAccessUserIdContext.Provider value={data?.user_id || null}>
         <ResourceTenantIdContext.Provider value={data?.tenant_id ?? ''}>
           <KnowledgeBaseProvider knowledgeBase={data} loading={loading}>
             <article

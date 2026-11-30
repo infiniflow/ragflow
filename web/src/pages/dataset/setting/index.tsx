@@ -1,3 +1,9 @@
+import { useFetchDatasetPipelineConfiguration } from '@/hooks/use-knowledge-request';
+import {
+  ModelResourceAccessUserIdContext,
+  ModelResourceTenantIdContext,
+} from '@/hooks/use-llm-request';
+import { KnowledgeBaseProvider } from '../contexts/knowledge-base-context';
 import { PageFrame } from '@/components/page-frame';
 import { ParserTreeSelect } from '@/components/parser-tree-select';
 import { SettingsFormLayout } from '@/components/settings-form-layout';
@@ -48,6 +54,20 @@ import { ApplyParserConfigDialog } from './apply-parser-config-dialog';
 import { hasManagePermissionPermission } from '@/ee/utils/permission-util';
 
 export default function DatasetSetting() {
+  const { data, loading } = useFetchDatasetPipelineConfiguration();
+
+  return (
+    <ModelResourceTenantIdContext.Provider value={data?.tenant_id}>
+      <ModelResourceAccessUserIdContext.Provider value={data?.user_id || null}>
+        <KnowledgeBaseProvider knowledgeBase={data} loading={loading}>
+          <DatasetSettingForm />
+        </KnowledgeBaseProvider>
+      </ModelResourceAccessUserIdContext.Provider>
+    </ModelResourceTenantIdContext.Provider>
+  );
+}
+
+function DatasetSettingForm() {
   const { t } = useTranslation();
 
   // The missing verdict lives behind a ref because the schema must exist
@@ -195,7 +215,6 @@ export default function DatasetSetting() {
   // unpinned datasets.
   const { data: canvasVersions } = useFetchPipelineVersionList(
     parseType === ParseType.Pipeline && pipelineId ? pipelineId : undefined,
-    knowledgeDetails?.user_id,
   );
   // Show the outdated bang only while the form still holds the SAVED pin:
   // once the user picks a different (unsaved) version the bang would be
@@ -423,7 +442,6 @@ export default function DatasetSetting() {
                               outdated={savedVersionOutdated}
                               invalid={fieldState.invalid}
                               disabled={readOnly}
-                              accessUserId={knowledgeDetails?.user_id}
                             />
                             <FormMessage />
                           </FormItem>

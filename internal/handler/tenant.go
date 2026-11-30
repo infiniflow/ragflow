@@ -102,8 +102,8 @@ func (h *TenantHandler) setDefaultModels(c *gin.Context, wrapModels bool) {
 	common.RespondSuccess(c, nil, "success")
 }
 
-// GetDefaultModels returns the user's model selections for the current tenant. The
-// response wraps the model list under `data.models` to mirror the
+// GetDefaultModels returns the user's effective model defaults for the current tenant,
+// including role defaults when the user has not selected a model. The response wraps the model list under `data.models` to mirror the
 // Python `list_tenant_default_models` contract (api/apps/restful_apis/
 // models_api.py:84). The frontend hook `useFetchDefaultModels`
 // (web/src/hooks/use-llm-request.tsx:423) reads `data.data.models`.
