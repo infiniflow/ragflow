@@ -420,9 +420,18 @@ const datasetParserConfigProxy = registerNextServer({
   },
 });
 
-export const applyDatasetParserConfig = (datasetId: string) =>
+export const applyDatasetParserConfig = (
+  datasetId: string,
+  parserConfigDefaults?: Record<string, any>,
+) =>
   datasetParserConfigProxy.applyDatasetParserConfig(
-    { datasetId, skipGlobalErrorNotification: true },
+    {
+      datasetId,
+      data: parserConfigDefaults
+        ? { parser_config_defaults: parserConfigDefaults }
+        : undefined,
+      skipGlobalErrorNotification: true,
+    },
     true,
   );
 

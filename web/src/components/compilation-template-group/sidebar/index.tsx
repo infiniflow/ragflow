@@ -18,6 +18,7 @@ import {
   SecondarySidebar,
   SecondarySidebarMenu,
 } from '@/components/secondary-sidebar';
+import { useDetailSidebarNavigation } from '@/hooks/logic-hooks/navigate-hooks';
 import { Braces, LucideSettings } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -38,6 +39,7 @@ export function CompilationTemplateEditorSidebar({
   onCollapse,
 }: CompilationTemplateEditorSidebarProps) {
   const { t } = useTranslation();
+  const { onBack } = useDetailSidebarNavigation();
 
   const showConfiguration = useCallback(() => {
     onViewChange(CompilationTemplateEditorView.Configuration);
@@ -70,6 +72,7 @@ export function CompilationTemplateEditorSidebar({
   return (
     <SecondarySidebar
       title={onCollapse ? templateName || t('common.name') : undefined}
+      onBack={onCollapse ? onBack : undefined}
       onCollapse={onCollapse}
     >
       <SecondarySidebarMenu

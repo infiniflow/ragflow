@@ -58,9 +58,7 @@ func selectParser(fileType utility.FileType, data []byte, textOnly bool) (ParseR
 	return p, fileType, nil
 }
 
-// parserFactories holds extra FileType→parser factory mappings registered by
-// editions. Lookups consult this map before the built-in switch so an edition
-// can add parsers for its own file types without the community switch changing.
+// newParser checks parserFactories before its built-in file type switch.
 var parserFactories = map[utility.FileType]func(textOnly bool) (ParseResultProducer, error){}
 
 // parseMethodFactories holds parser overrides keyed by file type and method.
@@ -107,9 +105,8 @@ func GetParserWithMethod(ft utility.FileType, method string, data []byte, textOn
 	return selectParser(ft, data, textOnly)
 }
 
-// RegisterParserFactory registers a parser factory for a FileType not handled by
-// the community switch. Enterprise editions call this from init() to inject
-// parsers for their extra file types.
+// RegisterParserFactory registers a factory for a file type during package initialization.
+// The registered factory takes precedence over the built-in parser for that file type.
 func RegisterParserFactory(ft utility.FileType, factory func(textOnly bool) (ParseResultProducer, error)) {
 	if ft == "" {
 		return

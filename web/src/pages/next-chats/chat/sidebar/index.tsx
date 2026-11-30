@@ -14,6 +14,7 @@ import {
   useGetChatSearchParams,
   useRemoveSessions,
 } from '@/hooks/use-chat-request';
+import { useDetailSidebarNavigation } from '@/hooks/logic-hooks/navigate-hooks';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IConversation } from '@/interfaces/database/chat';
 import { useChatSidebarCollapse } from '@/hooks/use-chat-sidebar-collapse';
@@ -56,6 +57,7 @@ export function ChatSidebar({
   onShowSingleChat,
 }: ChatSidebarProps) {
   const { t } = useTranslation();
+  const { onBack } = useDetailSidebarNavigation();
   const {
     list: conversationList,
     total,
@@ -300,6 +302,7 @@ export function ChatSidebar({
   return (
     <SecondarySidebar
       title={data.name}
+      onBack={onBack}
       onCollapse={collapseSidebars}
       className="w-[296px]"
       role="complementary"

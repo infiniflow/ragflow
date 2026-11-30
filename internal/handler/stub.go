@@ -108,3 +108,10 @@ func (h *StatsHandler) GetGroupStats(c *gin.Context) { eeNotImplemented(c, "GetG
 func eeDocAnalyzers(_ context.Context) []DocAnalyzerInfo {
 	return nil
 }
+
+// parserConfigDefaultsFromRequest returns none: the community edition keeps no
+// version history, so there is nothing to compare the saved settings against
+// and the request body is not read at all.
+func parserConfigDefaultsFromRequest(_ *gin.Context) (entity.JSONMap, error) {
+	return nil, nil
+}

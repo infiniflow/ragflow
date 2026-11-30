@@ -14,6 +14,7 @@ import {
   SecondarySidebarMenu,
 } from '@/components/secondary-sidebar';
 import { useDatasetSidebarExtraItems } from '@/ee/hooks/use-dataset-sidebar-extra-items';
+import { useDetailSidebarNavigation } from '@/hooks/logic-hooks/navigate-hooks';
 import { useSecondPathName } from '@/hooks/route-hook';
 import { Routes } from '@/routes';
 
@@ -34,6 +35,7 @@ export function DatasetSidebar({
   const pathName = useSecondPathName();
   const { id } = useParams();
   const { t } = useTranslation();
+  const { locationState, onBack } = useDetailSidebarNavigation();
   const extraItems = useDatasetSidebarExtraItems();
 
   const items = useMemo(() => {
@@ -69,12 +71,13 @@ export function DatasetSidebar({
       ...item,
       active: `/${pathName}` === item.key,
       to: `${Routes.DatasetBase}${item.key}/${id}`,
+      state: locationState,
       onSelect: onMenuSelect,
     }));
-  }, [extraItems, id, onMenuSelect, pathName, t]);
+  }, [extraItems, id, locationState, onMenuSelect, pathName, t]);
 
   return (
-    <SecondarySidebar title={data.name} onCollapse={onCollapse}>
+    <SecondarySidebar title={data.name} onBack={onBack} onCollapse={onCollapse}>
       <SecondarySidebarMenu items={items} navigationLabel={data.name} />
     </SecondarySidebar>
   );
