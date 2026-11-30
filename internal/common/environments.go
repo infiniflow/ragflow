@@ -420,6 +420,13 @@ const (
 	// only RAGFLOW_DECISION_DIR keeps filtering deep reads and nothing else.
 	EnvDecisionFilterDeepRead = "RAGFLOW_DECISION_FILTER_DEEP_READ"
 	EnvDecisionFilterSnippet  = "RAGFLOW_DECISION_FILTER_SNIPPET"
+	// EnvNavSearchChapters switches chapter-level matching in the dataset
+	// navigation tree search (GET /datasets/:id/navigation?keywords=...). On by
+	// default: a document is also a hit when one of its structure chapters
+	// matches. Off is the document-only search — one lexical query instead of
+	// two, and no chapter rows read — for a deployment whose chapters are too
+	// many for the extra query to stay cheap.
+	EnvNavSearchChapters = "RAGFLOW_NAV_SEARCH_CHAPTERS"
 	// EnvClaimSearch switches the claim-text retrieval leg: claim rows are searched
 	// by their own text and the hits are UNIONED onto the anchored page. Off means
 	// the page is the anchored claims only, which is the pre-existing behaviour.

@@ -1221,6 +1221,10 @@ func nameMatchesQuery(node StructureGraphNode, query string) bool {
 
 // keywordSubgraph mirrors sgc.keyword_subgraph (lexical lookup and ancestor
 // walk).
+//
+// The returned entities are the matched ones plus the neighbours/ancestors that
+// make the subgraph readable; the matched ones carry "matched": true so a caller
+// can tell a hit from its context (the nav tree highlights the former).
 func (s *DatasetArtifactService) keywordSubgraph(ctx context.Context, tenantID, datasetID, documentID, keywords string, templateMeta map[string]map[string]interface{}, baseEntityCond map[string]interface{}) (map[string]interface{}, []StructureGraphNode, []StructureGraphRelation, error) {
 	if baseEntityCond == nil {
 		baseEntityCond = map[string]interface{}{
@@ -1366,6 +1370,12 @@ func (s *DatasetArtifactService) keywordSubgraph(ctx context.Context, tenantID, 
 	for _, c := range candidates {
 		cMeta, _ := scopeForTemplate(c.row)
 		if graphStr(cMeta["template_id"]) == bucketID {
+			// Mark the entity the keywords actually matched. The response also
+			// carries the neighbours/ancestors a keyword subgraph needs to be
+			// readable as a tree, and only this flag tells the two apart: the nav
+			// tree highlights the rows a search found, not the context around
+			// them.
+			c.node["matched"] = true
 			matchedNodes = append(matchedNodes, c.node)
 		}
 	}
