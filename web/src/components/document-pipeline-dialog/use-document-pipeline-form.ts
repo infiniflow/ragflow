@@ -247,7 +247,9 @@ export function useDocumentPipelineForm({
     (data: z.infer<typeof FormSchema>): IChangeParserRequestBody => {
       const transformAll = (config: Record<string, any>) => {
         const transformed: Record<string, any> = {};
-        for (const [operatorId, operatorConfig] of Object.entries(config ?? {})) {
+        for (const [operatorId, operatorConfig] of Object.entries(
+          config ?? {},
+        )) {
           transformed[operatorId] = transformFormConfigToApi(
             getOperatorType(operatorId),
             operatorConfig as Record<string, any>,
