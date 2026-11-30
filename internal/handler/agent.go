@@ -32,6 +32,7 @@ import (
 	"go.uber.org/zap"
 
 	"ragflow/internal/agent/canvas"
+	"ragflow/internal/agent/runlog"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -1470,7 +1471,7 @@ func (h *AgentHandler) persistAgentToolInvocations(ctx context.Context, canvasID
 	if json.Unmarshal([]byte(ev.Data), &event) != nil || len(event.Outputs.Invocations) == 0 {
 		return
 	}
-	key := fmt.Sprintf("%s-%s-logs", canvasID, ev.MessageID)
+	key := runlog.Key(canvasID, ev.MessageID)
 	var entries []map[string]any
 	if h.redisGet != nil {
 		if payload, err := h.redisGet(ctx, key); err == nil {
@@ -1505,14 +1506,14 @@ func (h *AgentHandler) persistAgentToolInvocations(ctx context.Context, canvasID
 			}
 			payload, err := json.Marshal(entries)
 			if err == nil {
-				h.redisStore.Set(ctx, key, string(payload), 30*time.Minute)
+				h.redisStore.Set(ctx, key, string(payload), runlog.TTL)
 			}
 			return
 		}
 	}
 	entries = append(entries, map[string]any{"component_id": event.ComponentID, "trace": traces})
 	if payload, err := json.Marshal(entries); err == nil {
-		h.redisStore.Set(ctx, key, string(payload), 30*time.Minute)
+		h.redisStore.Set(ctx, key, string(payload), runlog.TTL)
 	}
 }
 
@@ -1559,7 +1560,7 @@ func (h *AgentHandler) GetAgentLogs(c *gin.Context) {
 		}
 		logCanvasID = user.ID + "-" + canvasID
 	}
-	payload, rerr := h.redisGet(c.Request.Context(), fmt.Sprintf("%s-%s-logs", logCanvasID, messageID))
+	payload, rerr := h.redisGet(c.Request.Context(), runlog.Key(logCanvasID, messageID))
 	var data any = map[string]any{}
 	if rerr == nil {
 		data = parseAgentLogs(payload)

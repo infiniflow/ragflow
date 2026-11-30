@@ -30,6 +30,7 @@ import (
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/dsl"
+	"ragflow/internal/agent/runlog"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/kvrocks"
@@ -181,7 +182,7 @@ func (s *BotService) AgentbotLogs(ctx context.Context, agentID, messageID string
 	if IsIngestionCanvas(cv) && !IngestionPipelinePreviewEnabled() {
 		return nil, common.CodeForbidden, utility.ErrFeatureDisabled
 	}
-	payload, err := kvrocks.Get().Get(ctx, fmt.Sprintf("%s-%s-logs", agentID, messageID))
+	payload, err := kvrocks.Get().Get(ctx, runlog.Key(agentID, messageID))
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to read agent logs: %w", err)
 	}
