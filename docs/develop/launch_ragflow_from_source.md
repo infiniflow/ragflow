@@ -94,7 +94,7 @@ Build the C++ bindings and Go binaries:
 bash build.sh --all
 ```
 
-When `go env GOARCH` reports `amd64`, export the architecture override before running the build so the PCRE2 architecture check passes (see [#22759](https://github.com/infiniflow/ragflow/issues/22759)); an `arm64` toolchain does not need it:
+On macOS only, when `go env GOARCH` reports `amd64`, export the architecture override before running the build so the PCRE2 architecture check passes (see [#22759](https://github.com/infiniflow/ragflow/issues/22759)); an `arm64` toolchain or a Linux build does not need it:
 
 ```bash
 export RAGFLOW_CMAKE_ARGS=-DCMAKE_OSX_ARCHITECTURES=x86_64
