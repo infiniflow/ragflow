@@ -544,6 +544,7 @@ export default {
           'chunk:tags': '标签提取',
           'chunk:resume': '断点恢复',
           'chunk:remaining': '信息补全',
+          'image:crop': '图片截图',
           'chunk:embed': '向量化',
           'chunk:claim': '观点抽取',
           'batch:generate': '批次生成',
@@ -2349,7 +2350,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       skillDeleteAllDescription: '确定要删除全部 Skills 吗？此操作无法撤销。',
       skillDeleteTitle: '删除 Skill',
       skillDeleteDescription: '确定要删除该 Skill 吗？',
-      navTitle: 'PageIndex',
+      navTitle: '导航树',
       navLogTitle: '导航树日志',
       navEmpty: '暂无导航节点',
       navLoadFailed: '加载目录树失败',
@@ -2418,6 +2419,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       uploadFolderTitle: '上传文件夹',
       folder: '文件夹',
       files: '文件',
+      allFiles: '全部文件',
       name: '名称',
       uploadDate: '上传日期',
       knowledgeBase: '知识库',
@@ -2455,7 +2457,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '启用后，每个分块仅保留标题路径和自身内容，与上级标题紧挨着的内容将作为一个独立的块保留。',
       chunkTokenCap: '分块 Token 上限',
       chunkTokenCapTip:
-        '每个分块允许的最大 Token 数。超过上限的分块将按照句子边界（中英文句号、感叹号、问号和换行符）重新拆分。设为 0 可禁用此上限。',
+        '每个文本分块允许的最大 Token 数。超过上限的文本块将按照句子边界重新拆分，仍超限时硬切；表格和图片不参与拆分。',
       rootAsHeading: '将首个分块设为全局上下文',
       rootAsHeadingTip:
         '将首个切片设为全局标题，以确保整个文档层级结构中拥有一致的上下文信息。该功能尤其适用于首段包含关键信息的简历。',

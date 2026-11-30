@@ -2,6 +2,7 @@ import {
   SecondarySidebar,
   SecondarySidebarMenu,
 } from '@/components/secondary-sidebar';
+import { useDetailSidebarNavigation } from '@/hooks/logic-hooks/navigate-hooks';
 import { useSecondPathName } from '@/hooks/route-hook';
 import { Routes } from '@/routes';
 import { MemoryStick, Settings } from 'lucide-react';
@@ -23,6 +24,7 @@ export function MemorySidebar({
   const { id } = useParams();
   const { data } = useFetchMemoryBaseConfiguration();
   const { t } = useTranslation();
+  const { locationState, onBack } = useDetailSidebarNavigation();
 
   const items = useMemo(
     () =>
@@ -41,13 +43,14 @@ export function MemorySidebar({
         ...item,
         active: `/${pathName}` === item.key,
         to: `${Routes.Memory}${item.key}/${id}`,
+        state: locationState,
         onSelect: onMenuSelect,
       })),
-    [id, onMenuSelect, pathName, t],
+    [id, locationState, onMenuSelect, pathName, t],
   );
 
   return (
-    <SecondarySidebar title={data.name} onCollapse={onCollapse}>
+    <SecondarySidebar title={data.name} onBack={onBack} onCollapse={onCollapse}>
       <SecondarySidebarMenu items={items} navigationLabel={data.name} />
     </SecondarySidebar>
   );
