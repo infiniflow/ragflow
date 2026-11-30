@@ -24,7 +24,8 @@ func CheckDocumentAccess(ctx context.Context, documentID, datasetID string, oper
 
 // ListReadableDocumentIDs returns the requested documents visible to the
 // current user in the given datasets. A nil candidate list means all readable
-// documents; a non-nil empty list matches no documents.
-func ListReadableDocumentIDs(ctx context.Context, datasetIDs, candidateIDs []string) ([]string, error) {
+// documents; a non-nil empty list matches no documents. all reports that no
+// document filter is needed; see permission.ListReadableDocumentIDs.
+func ListReadableDocumentIDs(ctx context.Context, datasetIDs, candidateIDs []string) (documentIDs []string, all bool, err error) {
 	return permission.ListReadableDocumentIDs(ctx, dao.DB, datasetIDs, candidateIDs)
 }

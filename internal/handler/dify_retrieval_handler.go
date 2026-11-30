@@ -101,8 +101,14 @@ type difyMetadataCondition struct {
 	Logic      string          `json:"logic"`
 }
 
-func canIncludeDifyKnowledgeGraph(readableDocumentIDs []string, totalDocuments int64, hasMetadataFilter bool) bool {
-	if hasMetadataFilter || totalDocuments <= 0 || int64(len(readableDocumentIDs)) != totalDocuments {
+func canIncludeDifyKnowledgeGraph(readableDocumentIDs []string, totalDocuments int64, allDocuments, hasMetadataFilter bool) bool {
+	if hasMetadataFilter || totalDocuments <= 0 {
+		return false
+	}
+	if allDocuments {
+		return true
+	}
+	if int64(len(readableDocumentIDs)) != totalDocuments {
 		return false
 	}
 	for _, documentID := range readableDocumentIDs {
@@ -111,6 +117,29 @@ func canIncludeDifyKnowledgeGraph(readableDocumentIDs []string, totalDocuments i
 		}
 	}
 	return true
+}
+
+func difyDocumentCoverage(ctx context.Context, datasetID string, checkScope bool) (total, readable int64, err error) {
+	documents := func() *gorm.DB {
+		return dao.DB.WithContext(ctx).Model(&entity.Document{}).Where("document.kb_id = ?", datasetID)
+	}
+	if !checkScope {
+		err := documents().Count(&total).Error
+		return total, 0, err
+	}
+	scope, err := permission.NewDatabaseChecker(dao.DB).QueryScope(ctx, permission.ScopeQuery{
+		Kind:      permission.ResourceKindDocument,
+		Parent:    permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
+		Operation: permission.OperationRead,
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	readableDocuments := scope.Apply(documents()).Select("document.id").Where("document.status = ?", string(entity.StatusValid))
+	var counts struct{ Total, Readable int64 }
+	err = documents().Select("COUNT(*) AS total, COUNT(CASE WHEN document.id IN (?) THEN 1 END) AS readable", readableDocuments).
+		Scan(&counts).Error
+	return counts.Total, counts.Readable, err
 }
 
 // toMetaFilterConditions converts Dify-format conditions to internal MetaFilterConditions.
@@ -287,13 +316,12 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 			docIDs = []string{service.NoMatchDocIDSentinel}
 		}
 	}
-	docIDs, err = service.ListReadableDocumentIDs(ctx, []string{req.KnowledgeID}, docIDs)
+	docIDs, allDocuments, err := service.ListReadableDocumentIDs(ctx, []string{req.KnowledgeID}, docIDs)
 	if err != nil {
 		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, fmt.Sprintf("failed to resolve readable documents: %v", err))
 		return
 	}
-	readableDocumentIDs := append([]string(nil), docIDs...)
-	if len(docIDs) == 0 {
+	if !allDocuments && len(docIDs) == 0 {
 		docIDs = []string{service.NoMatchDocIDSentinel}
 	}
 
@@ -313,6 +341,8 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		KbIDs:                      []string{req.KnowledgeID},
 		DocIDs:                     docIDs,
 		DocumentPermissionsChecked: true,
+		RecheckDocumentPermissions: allDocuments,
+		OmitDatasetCompilation:     allDocuments,
 		Page:                       1,
 		PageSize:                   pageSize,
 		RerankCandidatesCount:      &rerankWindow,
@@ -339,13 +369,12 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 	// KG retrieval (optional)
 	hasMetadataFilter := req.MetadataCondition != nil && len(req.MetadataCondition.Conditions) > 0
 	canReadWholeDataset := false
-	if req.UseKG && !hasMetadataFilter && len(readableDocumentIDs) > 0 {
-		var totalDocuments int64
-		if err := dao.DB.WithContext(ctx).Model(&entity.Document{}).
-			Where("kb_id = ?", req.KnowledgeID).Count(&totalDocuments).Error; err != nil {
+	if req.UseKG && !hasMetadataFilter && (allDocuments || len(docIDs) > 0) {
+		total, readable, err := difyDocumentCoverage(ctx, req.KnowledgeID, allDocuments)
+		if err != nil {
 			common.Warn("KG retrieval: failed to check readable document coverage", zap.String("kbID", req.KnowledgeID), zap.Error(err))
 		} else {
-			canReadWholeDataset = canIncludeDifyKnowledgeGraph(readableDocumentIDs, totalDocuments, hasMetadataFilter)
+			canReadWholeDataset = canIncludeDifyKnowledgeGraph(docIDs, total, allDocuments && readable == total, hasMetadataFilter)
 		}
 	}
 	if req.UseKG && canReadWholeDataset {

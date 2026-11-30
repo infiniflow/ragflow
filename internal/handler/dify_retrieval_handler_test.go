@@ -473,9 +473,11 @@ func TestDifyRetrieval_EmptyMetadataConditionDoesNotUseSentinel(t *testing.T) {
 		t.Fatalf("create readable test document: %v", err)
 	}
 	var docIDs []string
+	var recheckDocumentPermissions bool
 	h.retrievalSvc = &mockRetrievalService{
 		retrievalFn: func(ctx context.Context, req *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
 			docIDs = append([]string(nil), req.DocIDs...)
+			recheckDocumentPermissions = req.RecheckDocumentPermissions
 			return &nlp.RetrievalResult{
 				Chunks: []map[string]interface{}{
 					{"doc_id": "doc1", "docnm_kwd": "Test Doc", "content_with_weight": "test content", "similarity": 0.85},
@@ -491,8 +493,12 @@ func TestDifyRetrieval_EmptyMetadataConditionDoesNotUseSentinel(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-	if len(docIDs) != 1 || docIDs[0] != "doc1" {
-		t.Fatalf("DocIDs = %v, want the readable document and no sentinel", docIDs)
+	if len(docIDs) == 0 {
+		if !recheckDocumentPermissions {
+			t.Fatal("dataset-scoped retrieval must recheck the search hits")
+		}
+	} else if len(docIDs) != 1 || docIDs[0] != "doc1" {
+		t.Fatalf("DocIDs = %v, want only the readable document", docIDs)
 	}
 }
 
@@ -556,20 +562,42 @@ func TestCanIncludeDifyKnowledgeGraphRequiresAllReadableDocuments(t *testing.T) 
 		name                string
 		readableDocumentIDs []string
 		totalDocuments      int64
+		allDocuments        bool
 		hasMetadataFilter   bool
 		want                bool
 	}{
 		{name: "all documents readable", readableDocumentIDs: []string{"doc-1", "doc-2"}, totalDocuments: 2, want: true},
+		{name: "dataset scope covers all documents", totalDocuments: 2, allDocuments: true, want: true},
+		{name: "empty dataset scope", allDocuments: true},
 		{name: "unreadable document", readableDocumentIDs: []string{"doc-1"}, totalDocuments: 2},
 		{name: "no readable documents", totalDocuments: 1},
 		{name: "no-match sentinel", readableDocumentIDs: []string{service.NoMatchDocIDSentinel}, totalDocuments: 1},
 		{name: "metadata filter", readableDocumentIDs: []string{"doc-1"}, totalDocuments: 1, hasMetadataFilter: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := canIncludeDifyKnowledgeGraph(test.readableDocumentIDs, test.totalDocuments, test.hasMetadataFilter); got != test.want {
+			if got := canIncludeDifyKnowledgeGraph(test.readableDocumentIDs, test.totalDocuments, test.allDocuments, test.hasMetadataFilter); got != test.want {
 				t.Fatalf("canIncludeDifyKnowledgeGraph() = %t, want %t", got, test.want)
 			}
 		})
+	}
+}
+
+func TestDifyDocumentCoverageChecksDocumentStatusAndOwner(t *testing.T) {
+	setupDifyTest(t, "user1")
+	valid := string(entity.StatusValid)
+	disabled := string(entity.StatusInvalid)
+	docs := []entity.Document{
+		{ID: "owned", KbID: "kb1", UserID: "user1", Status: &valid, ParserConfig: entity.JSONMap{}},
+		{ID: "foreign", KbID: "kb1", UserID: "user2", Status: &valid, ParserConfig: entity.JSONMap{}},
+		{ID: "disabled", KbID: "kb1", UserID: "user1", Status: &disabled, ParserConfig: entity.JSONMap{}},
+	}
+	if err := dao.DB.Create(&docs).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := permission.WithIdentity(t.Context(), "user1", "tenant1")
+	total, readable, err := difyDocumentCoverage(ctx, "kb1", true)
+	if err != nil || total != 3 || readable != 1 {
+		t.Fatalf("coverage = %d total, %d readable, %v; want 3 total, 1 readable", total, readable, err)
 	}
 }
 

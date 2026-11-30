@@ -1591,7 +1591,7 @@ func TestPruneDeletedChunksPreservesIndexNames(t *testing.T) {
 		IDs:        []string{"kept", "gone"},
 		IndexNames: []string{"ragflow_tenant-1"},
 	}
-	pruned, err := NewRetrievalService(nil, &dao.DocumentDAO{}).PruneDeletedChunks(t.Context(), result)
+	pruned, err := NewRetrievalService(nil, &dao.DocumentDAO{}).pruneSourceChunks(t.Context(), result, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

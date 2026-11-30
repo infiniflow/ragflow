@@ -70,6 +70,9 @@ type RetrievalRequest struct {
 	DocIDs    []string
 	// DocumentPermissionsChecked indicates the caller already scoped DocIDs.
 	DocumentPermissionsChecked bool
+	// RecheckDocumentPermissions validates search hits when the caller skipped enumerating readable IDs.
+	RecheckDocumentPermissions bool
+	OmitDatasetCompilation     bool
 	Page                       int
 	PageSize                   int
 	RerankCandidatesCount      *int
@@ -177,15 +180,20 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	if req.Question == "" {
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
+	recheckDocuments := req.RecheckDocumentPermissions
 	if !req.DocumentPermissionsChecked && permission.UserIDFromContext(ctx) != "" && len(req.KbIDs) > 0 {
 		candidateDocIDs, datasetProductIDs := SplitRetrievalDocIDs(req.KbIDs, req.DocIDs)
-		readableDocIDs, err := permission.ListReadableDocumentIDs(ctx, dao.DB, req.KbIDs, candidateDocIDs)
+		readableDocIDs, allDocuments, err := permission.ListReadableDocumentIDs(ctx, dao.DB, req.KbIDs, candidateDocIDs)
 		if err != nil {
 			return nil, fmt.Errorf("resolve readable documents: %w", err)
 		}
-		req.DocIDs = append(readableDocIDs, datasetProductIDs...)
-		if len(req.DocIDs) == 0 {
-			return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
+		if allDocuments {
+			recheckDocuments = true
+		} else {
+			req.DocIDs = append(readableDocIDs, datasetProductIDs...)
+			if len(req.DocIDs) == 0 {
+				return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
+			}
 		}
 	}
 
@@ -281,14 +289,26 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		Filter:                 req.Filter,
 		Language:               req.Language,
 	}
+	if req.OmitDatasetCompilation && len(req.Filter) == 0 {
+		switch engineType {
+		case "elasticsearch", "opensearch", "infinity":
+			searchReq.Filter = map[string]interface{}{"or": []map[string]interface{}{
+				{"must_not": map[string]interface{}{"exists": "compile_kwd"}},
+				{"scope_kwd": "doc"},
+			}}
+		}
+	}
 	searchResult, err := s.Search(ctx, searchReq)
 	if err != nil {
 		return nil, fmt.Errorf("search failed: %w", err)
 	}
-	// Prune deleted chunks
-	searchResult, err = s.PruneDeletedChunks(ctx, searchResult)
+	var verifyDatasetIDs []string
+	if recheckDocuments {
+		verifyDatasetIDs = req.KbIDs
+	}
+	searchResult, err = s.pruneSourceChunks(ctx, searchResult, verifyDatasetIDs, req.OmitDatasetCompilation)
 	if err != nil {
-		return nil, fmt.Errorf("PruneDeletedChunks failed: %w", err)
+		return nil, fmt.Errorf("validate search result documents: %w", err)
 	}
 	if searchResult.Total == 0 {
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
@@ -1324,8 +1344,10 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	return remainingChunks
 }
 
-// PruneDeletedChunks keeps source-backed chunks and dataset compilation chunks.
-func (s *RetrievalService) PruneDeletedChunks(ctx context.Context, result *RetrievalSearchResult) (*RetrievalSearchResult, error) {
+// pruneSourceChunks keeps source-backed chunks and dataset compilation chunks.
+// When the search did not use a readable-ID filter, it also checks that each
+// source document is still readable and enabled in the requested datasets.
+func (s *RetrievalService) pruneSourceChunks(ctx context.Context, result *RetrievalSearchResult, verifyDatasetIDs []string, omitDatasetCompilation bool) (*RetrievalSearchResult, error) {
 	if s.documentDAO == nil {
 		return nil, fmt.Errorf("documentDAO is not initialized")
 	}
@@ -1351,15 +1373,23 @@ func (s *RetrievalService) PruneDeletedChunks(ctx context.Context, result *Retri
 		}
 	}
 
-	// Get existing document IDs
-	docs, err := s.documentDAO.GetByIDs(ctx, dao.DB, uniqueDocIDs)
-	if err != nil {
-		return nil, fmt.Errorf("GetByIDs failed: %w", err)
-	}
-
-	existingDocIDs := make(map[string]struct{}, len(docs))
-	for _, doc := range docs {
-		existingDocIDs[doc.ID] = struct{}{}
+	sourceDocumentIDs := make(map[string]struct{}, len(uniqueDocIDs))
+	if len(uniqueDocIDs) > 0 && len(verifyDatasetIDs) > 0 {
+		ids, _, err := permission.ListReadableDocumentIDs(ctx, dao.DB, verifyDatasetIDs, uniqueDocIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			sourceDocumentIDs[id] = struct{}{}
+		}
+	} else {
+		docs, err := s.documentDAO.GetByIDs(ctx, dao.DB, uniqueDocIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, doc := range docs {
+			sourceDocumentIDs[doc.ID] = struct{}{}
+		}
 	}
 
 	// Validate every candidate, including ghosts and chunks without a source ID.
@@ -1374,9 +1404,14 @@ func (s *RetrievalService) PruneDeletedChunks(ctx context.Context, result *Retri
 			removed++
 			continue
 		}
-		if !isDatasetCompilationChunk(chunk) {
+		if isDatasetCompilationChunk(chunk) {
+			if omitDatasetCompilation {
+				removed++
+				continue
+			}
+		} else {
 			docID := strings.TrimSpace(common.FirstEngineString(chunk["doc_id"]))
-			if _, docExists := existingDocIDs[docID]; docID == "" || !docExists {
+			if _, sourceAllowed := sourceDocumentIDs[docID]; docID == "" || !sourceAllowed {
 				removed++
 				continue
 			}
@@ -1409,7 +1444,7 @@ func (s *RetrievalService) PruneDeletedChunks(ctx context.Context, result *Retri
 		}
 	}
 
-	common.Warn("Pruned chunks without an existing source document", zap.Int("removed", removed))
+	common.Warn("Pruned chunks with missing or unreadable source documents", zap.Int("removed", removed))
 
 	return &RetrievalSearchResult{
 		Chunks:      filteredChunks,

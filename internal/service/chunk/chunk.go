@@ -287,15 +287,18 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 
 	// Apply meta_data_filter to get filtered doc_ids (filter by metadata before retrieval)
 	candidateDocIDs, datasetProductIDs := nlp.SplitRetrievalDocIDs([]string(req.Datasets), req.DocIDs)
-	docIDs, getErr := service.ListReadableDocumentIDs(ctx, []string(req.Datasets), candidateDocIDs)
+	// allDocuments: every document of the datasets is readable, so the dataset
+	// scope selects them and docIDs carries no document filter.
+	docIDs, allDocuments, getErr := service.ListReadableDocumentIDs(ctx, []string(req.Datasets), candidateDocIDs)
 	if getErr != nil {
 		return nil, fmt.Errorf("failed to resolve readable documents: %w", getErr)
 	}
-	if len(docIDs) == 0 && len(datasetProductIDs) == 0 {
+	recheckDocumentPermissions := allDocuments
+	if !allDocuments && len(docIDs) == 0 && len(datasetProductIDs) == 0 {
 		emptyLabels := map[string]float64{}
 		return &service.RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
-	if filter != nil && len(docIDs) > 0 {
+	if filter != nil && (allDocuments || len(docIDs) > 0) {
 		// Get flattened metadata
 		metadataSvc := service.NewMetadataService()
 		flattedMeta, err := metadataSvc.GetFlattedMetaByKBs(ctx, []string(req.Datasets))
@@ -303,18 +306,17 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 			common.Warn("Failed to get flatted metadata", zap.Error(err))
 		} else {
 			common.Info("metadata filter conditions", zap.Any("filter", filter))
-			// nil means no metadata narrowing: search the caller's scope
-			// unfiltered rather than scoping to nothing.
-			if filteredDocIDs := service.ApplyMetaDataFilter(ctx, filter, flattedMeta, req.Question, chatModelForFilter, docIDs, []string(req.Datasets)); filteredDocIDs != nil {
-				docIDs = filteredDocIDs
+			docIDs, allDocuments, err = service.FilterRetrievalDocumentsByMetadata(ctx, filter, flattedMeta, req.Question, chatModelForFilter, docIDs, []string(req.Datasets), allDocuments)
+			if err != nil {
+				return nil, fmt.Errorf("filter readable document metadata: %w", err)
 			}
 			common.Info("ApplyMetaDataFilter result", zap.Strings("docIDs", docIDs))
 		}
 	}
-	for _, datasetProductID := range datasetProductIDs {
-		docIDs = append(docIDs, datasetProductID)
+	if !allDocuments {
+		docIDs = append(docIDs, datasetProductIDs...)
 	}
-	if len(docIDs) == 0 {
+	if !allDocuments && len(docIDs) == 0 {
 		emptyLabels := map[string]float64{}
 		return &service.RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
@@ -430,6 +432,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		KbIDs:                      []string(req.Datasets),
 		DocIDs:                     docIDs,
 		DocumentPermissionsChecked: true,
+		RecheckDocumentPermissions: recheckDocumentPermissions,
 		Page:                       common.CoalesceInt(req.Page, common.DefaultPage),
 		PageSize:                   common.CoalesceInt(req.Size, common.DefaultPageSize),
 		RerankCandidatesCount:      &rerankCandidatesCount,

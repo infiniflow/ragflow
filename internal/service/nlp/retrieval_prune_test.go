@@ -6,6 +6,8 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -89,7 +91,7 @@ func TestPruneDeletedChunksFiltersOrphans(t *testing.T) {
 				Highlight: highlight,
 				Total:     int64(len(tt.ids)),
 			}
-			pruned, err := service.PruneDeletedChunks(t.Context(), result)
+			pruned, err := service.pruneSourceChunks(t.Context(), result, nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +145,7 @@ func TestPruneDeletedChunksSkipsLookupForDatasetCompilation(t *testing.T) {
 			if len(tt.ids) > 1 {
 				result.Highlight["ghost"] = "ghost highlight"
 			}
-			pruned, err := NewRetrievalService(docEngine, &dao.DocumentDAO{}).PruneDeletedChunks(t.Context(), result)
+			pruned, err := NewRetrievalService(docEngine, &dao.DocumentDAO{}).pruneSourceChunks(t.Context(), result, nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -163,6 +165,51 @@ func TestPruneDeletedChunksSkipsLookupForDatasetCompilation(t *testing.T) {
 				t.Fatalf("compiled raw chunk or highlight was not preserved: %v, %v", pruned.Chunks, pruned.Highlight)
 			}
 		})
+	}
+}
+
+func TestPruneSourceChunksRechecksDocumentScope(t *testing.T) {
+	db := newRetrievalTestDB(t)
+	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.UserTenant{}); err != nil {
+		t.Fatal(err)
+	}
+	valid := string(entity.StatusValid)
+	disabled := string(entity.StatusInvalid)
+	owner, tenant, datasetID := "owner", "tenant-1", "kb-1"
+	if err := db.Create(&entity.UserTenant{ID: "membership", UserID: owner, TenantID: tenant, Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Knowledgebase{
+		ID: datasetID, UserID: owner, TenantID: tenant, CreatedBy: owner,
+		Permission: string(entity.TenantPermissionMe), Status: &valid,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, tenant, owner); err != nil {
+		t.Fatal(err)
+	}
+	docs := []entity.Document{
+		{ID: "owned", KbID: datasetID, UserID: owner, Status: &valid, ParserConfig: entity.JSONMap{}},
+		{ID: "foreign", KbID: datasetID, UserID: "other", Status: &valid, ParserConfig: entity.JSONMap{}},
+		{ID: "disabled", KbID: datasetID, UserID: owner, Status: &disabled, ParserConfig: entity.JSONMap{}},
+	}
+	if err := db.Create(&docs).Error; err != nil {
+		t.Fatal(err)
+	}
+	docEngine := &retrievalCountEngine{}
+	result := &RetrievalSearchResult{Total: int64(len(docs))}
+	for _, doc := range docs {
+		result.IDs = append(result.IDs, doc.ID)
+		result.Chunks = append(result.Chunks, map[string]interface{}{"id": doc.ID, "doc_id": doc.ID, "kb_id": datasetID})
+	}
+	result.Field = docEngine.GetFields(result.Chunks, []string{"doc_id", "kb_id"})
+	ctx := permission.WithIdentity(t.Context(), owner, tenant)
+	pruned, err := NewRetrievalService(docEngine, &dao.DocumentDAO{}).pruneSourceChunks(ctx, result, []string{datasetID}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pruned.IDs, []string{"owned"}) {
+		t.Fatalf("IDs = %v, want only the readable and enabled document", pruned.IDs)
 	}
 }
 

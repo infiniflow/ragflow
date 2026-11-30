@@ -32,7 +32,8 @@ import (
 //
 // The zero value denies all rows.
 type QueryScope struct {
-	apply func(*gorm.DB) *gorm.DB
+	apply                func(*gorm.DB) *gorm.DB
+	coversValidDocuments func(*gorm.DB) (bool, error)
 }
 
 // Apply adds this authorization predicate to query. A zero-value scope fails
@@ -57,54 +58,62 @@ func (s QueryScope) Intersect(other QueryScope) QueryScope {
 // ListReadableDocumentIDs returns the requested documents visible to the
 // current user in the given datasets. A nil candidate list means all readable
 // documents; a non-nil empty list matches no documents.
-func ListReadableDocumentIDs(ctx context.Context, db *gorm.DB, datasetIDs, candidateIDs []string) ([]string, error) {
+//
+// all reports that the index can be searched without a document ID filter.
+// Callers must recheck the returned source documents before using the results,
+// because the index and the database can change independently.
+func ListReadableDocumentIDs(ctx context.Context, db *gorm.DB, datasetIDs, candidateIDs []string) (documentIDs []string, all bool, err error) {
 	checker := NewDatabaseChecker(db)
+	datasetIDs = uniqueTrimmed(datasetIDs)
 	if candidateIDs != nil && len(candidateIDs) == 0 {
-		seen := make(map[string]struct{}, len(datasetIDs))
 		for _, datasetID := range datasetIDs {
-			datasetID = strings.TrimSpace(datasetID)
-			if datasetID == "" {
-				continue
-			}
-			if _, ok := seen[datasetID]; ok {
-				continue
-			}
-			seen[datasetID] = struct{}{}
 			if err := checker.CheckResource(ctx, ResourceRef{Kind: ResourceKindDataset, ID: datasetID}, OperationRead); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
-		return []string{}, nil
+		return []string{}, false, nil
 	}
-	seenDatasets := make(map[string]struct{}, len(datasetIDs))
-	seenDocuments := make(map[string]struct{})
-	var documentIDs []string
-	for _, datasetID := range datasetIDs {
-		datasetID = strings.TrimSpace(datasetID)
-		if datasetID == "" {
-			continue
-		}
-		if _, exists := seenDatasets[datasetID]; exists {
-			continue
-		}
-		seenDatasets[datasetID] = struct{}{}
 
-		scope, err := checker.QueryScope(ctx, ScopeQuery{
+	scopes := make([]QueryScope, len(datasetIDs))
+	validDocuments := func(datasetID string) *gorm.DB {
+		query := db.WithContext(ctx).Table("document").
+			Where("document.kb_id = ? AND document.status = ?", datasetID, string(entity.StatusValid))
+		if candidateIDs != nil {
+			query = query.Where("document.id IN ?", candidateIDs)
+		}
+		return query
+	}
+	all = candidateIDs == nil && len(datasetIDs) > 0
+	for i, datasetID := range datasetIDs {
+		scopes[i], err = checker.QueryScope(ctx, ScopeQuery{
 			Kind:      ResourceKindDocument,
 			Parent:    ResourceRef{Kind: ResourceKindDataset, ID: datasetID},
 			Operation: OperationRead,
 		})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		query := db.WithContext(ctx).Table("document").Select("document.id").
-			Where("document.kb_id = ? AND document.status = ?", datasetID, string(entity.StatusValid))
-		if candidateIDs != nil {
-			query = query.Where("document.id IN ?", candidateIDs)
+		if !all {
+			continue
 		}
+		if scopes[i].coversValidDocuments == nil {
+			all = false
+			continue
+		}
+		all, err = scopes[i].coversValidDocuments(validDocuments(datasetID))
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if all {
+		return nil, true, nil
+	}
+
+	seenDocuments := make(map[string]struct{})
+	for i, datasetID := range datasetIDs {
 		var accessibleIDs []string
-		if err := scope.Apply(query).Pluck("document.id", &accessibleIDs).Error; err != nil {
-			return nil, err
+		if err := scopes[i].Apply(validDocuments(datasetID).Select("document.id")).Pluck("document.id", &accessibleIDs).Error; err != nil {
+			return nil, false, err
 		}
 		for _, id := range accessibleIDs {
 			if _, exists := seenDocuments[id]; exists {
@@ -114,7 +123,24 @@ func ListReadableDocumentIDs(ctx context.Context, db *gorm.DB, datasetIDs, candi
 			documentIDs = append(documentIDs, id)
 		}
 	}
-	return documentIDs, nil
+	return documentIDs, false, nil
+}
+
+func uniqueTrimmed(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	unique := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		unique = append(unique, value)
+	}
+	return unique
 }
 
 func queryScopeForIDs(kind ResourceKind, ids []string) QueryScope {

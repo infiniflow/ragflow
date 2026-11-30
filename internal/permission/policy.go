@@ -193,11 +193,9 @@ func (p *communityPolicy) QueryScope(ctx context.Context, query ScopeQuery) (Que
 	if query.Kind == ResourceKindMCPServer && query.Operation == OperationRead && query.Parent.ID == "" && query.Parent.Kind == "" && query.Entry == nil {
 		return p.mcpServerReadQueryScope(ctx, query.TenantID)
 	}
-	if query.Kind == ResourceKindDocument && query.Parent.Kind == ResourceKindDataset && strings.TrimSpace(query.Parent.ID) != "" && query.Entry == nil {
-		if err := p.CheckResource(ctx, query.Parent, OperationRead); err != nil {
-			return QueryScope{}, true, err
-		}
-		return QueryScope{}, false, nil
+	if query.Kind == ResourceKindDocument && query.Operation == OperationRead && query.Parent.Kind == ResourceKindDataset && strings.TrimSpace(query.Parent.ID) != "" && query.Entry == nil {
+		scope, err := p.datasetDocumentReadScope(ctx, query.Parent)
+		return scope, true, err
 	}
 	if query.Kind != ResourceKindDataset || query.Operation != OperationRead || query.Parent.ID != "" || query.Parent.Kind != "" || query.Entry != nil {
 		return QueryScope{}, false, nil
@@ -221,6 +219,63 @@ func (p *communityPolicy) QueryScope(ctx context.Context, query ScopeQuery) (Que
 			Where("("+owner+" OR (knowledgebase.permission = ? AND EXISTS (?)))",
 				userID, userID, string(entity.TenantPermissionTeam), member)
 	}}, true, nil
+}
+
+// datasetDocumentReadScope applies the dataset's visibility and the document's
+// effective owner, as documentResource does when checking one document.
+func (p *communityPolicy) datasetDocumentReadScope(ctx context.Context, datasetRef ResourceRef) (QueryScope, error) {
+	userID := strings.TrimSpace(UserIDFromContext(ctx))
+	if userID == "" {
+		return QueryScope{}, ErrUnauthenticated
+	}
+	evaluation := newEvaluation(p.source)
+	if err := evaluation.checkResource(ctx, datasetRef, OperationRead); err != nil {
+		return QueryScope{}, err
+	}
+	dataset, err := evaluation.getResource(datasetRef)
+	if err != nil {
+		return QueryScope{}, err
+	}
+
+	inDataset := func(query *gorm.DB) *gorm.DB {
+		return query.Where("document.kb_id = ?", datasetRef.ID)
+	}
+	foreignDocument := dataset
+	foreignDocument.Ref = ResourceRef{Kind: ResourceKindDocument, ID: datasetRef.ID}
+	foreignDocument.CreatedBy = ""
+	// Evaluate dataset access for a document with an owner different from the caller.
+	foreignDocument.OwnerUserID = userID + "\x00"
+	access, err := evaluation.resolveResourceForUser(ctx, userID, foreignDocument)
+	switch {
+	case err == nil && accessAllows(access, OperationRead):
+		return QueryScope{
+			apply:                inDataset,
+			coversValidDocuments: func(*gorm.DB) (bool, error) { return true, nil },
+		}, nil
+	case err != nil && !errorsIsPermissionDenial(err) && !errors.Is(err, ErrResourceNotFound):
+		return QueryScope{}, err
+	}
+	if !accessAllows(resourceAccess(foreignDocument, AccessSourceOwner), OperationRead) {
+		return QueryScope{}, nil
+	}
+	ownerColumn := func(query *gorm.DB) string {
+		const owner = "COALESCE(NULLIF(TRIM(document.user_id), ''), TRIM(document.created_by), '')"
+		if query.Dialector.Name() == "mysql" {
+			// Identity comparison in the policy is case-sensitive even on a case-insensitive schema.
+			return "CAST(" + owner + " AS BINARY)"
+		}
+		return owner
+	}
+	return QueryScope{
+		apply: func(query *gorm.DB) *gorm.DB {
+			return inDataset(query).Where(ownerColumn(query)+" = ?", userID)
+		},
+		coversValidDocuments: func(query *gorm.DB) (bool, error) {
+			var unreadableIDs []string
+			err := query.Where(ownerColumn(query)+" <> ?", userID).Limit(1).Pluck("document.id", &unreadableIDs).Error
+			return len(unreadableIDs) == 0, err
+		},
+	}, nil
 }
 
 func (p *communityPolicy) modelQueryScope(ctx context.Context, query ScopeQuery) (QueryScope, bool, error) {
