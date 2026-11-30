@@ -1511,3 +1511,40 @@ func TestMaydayErrorBodyIsTruncated(t *testing.T) {
 		t.Fatalf("truncated body = %d bytes", len(got))
 	}
 }
+
+// TestMaydayConnectorTieCountSurvivesUnreportedDelete deletes an already read
+// article from a tied instant while the reported total stays the same, so the
+// unread article it shifts onto a read offset must still be listed.
+func TestMaydayConnectorTieCountSurvivesUnreportedDelete(t *testing.T) {
+	for _, mode := range []string{"sync", "prune"} {
+		t.Run(mode, func(t *testing.T) {
+			srv := newMaydayFakeServer(t)
+			srv.pageSize = 2
+			srv.hideCap = true
+			srv.inflateTotal = 1
+			tie := maydayTestTime.Add(time.Minute)
+			srv.contents["fr-fr"] = append(
+				[]map[string]any{maydayTestContent("x", "x", "<p>x</p>", maydayTestTime, true)},
+				maydayTiedArticles("t", 3, tie)...,
+			)
+			deleted := false
+			srv.onContents = func(query url.Values) {
+				if !deleted && maydayIsTieQuery(query) && query.Get("page") == "1" {
+					deleted = true
+					srv.contents["fr-fr"] = slices.DeleteFunc(srv.contents["fr-fr"], func(item map[string]any) bool { return item["id"] == "t1" })
+					srv.inflateTotal++
+				}
+			}
+			conn := srv.connector(t, nil)
+			var got []string
+			if mode == "sync" {
+				got = syncMaydayIDs(t, conn, SyncRequest{FromBeginning: true})
+			} else {
+				got = pruneMaydayIDs(t, conn)
+			}
+			if !slices.Contains(got, maydaySourceID("fr-fr", "t3")) {
+				t.Fatalf("%s IDs = %v, want t3 listed", mode, got)
+			}
+		})
+	}
+}

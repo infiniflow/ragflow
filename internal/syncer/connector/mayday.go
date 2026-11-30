@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -788,16 +789,22 @@ type maydayLister struct {
 // A pass entered on a short page reads at the size the server served, since a
 // short page whose total exceeds it is either a page capped without saying so
 // or an overstated total. There, a pass that reads every page from the first
-// under one total and ends on a short page has counted the instant's members,
-// so the instant is also left once the collected IDs reach that count.
+// under one total and ends on a short page counts the instant's members. An
+// overstated total can hide a delete, which shifts an unread member onto a read
+// offset, so a count is trusted only once consecutive clean passes agree on it:
+// any delete during a pass lowers its count below the previous one, so every
+// ID read by a pass that repeats the count is a member, and the instant is
+// left once the IDs read by such passes reach the count.
 type maydayTiePass struct {
-	page    int
-	limit   int // page size of the offset reads
-	total   int
-	ids     map[string]struct{}
-	short   bool // entered on a short page
-	clean   bool // every page of the current pass was read under one total
-	counted int  // members counted from a clean pass's short page, or -1
+	page   int
+	limit  int // page size of the offset reads
+	total  int
+	ids    map[string]struct{}
+	short  bool                // entered on a short page
+	clean  bool                // every page of the current pass was read under one total
+	read   map[string]struct{} // IDs read by the current pass
+	count  int                 // members counted by the previous clean pass, or -1
+	agreed map[string]struct{} // IDs read by passes that repeated count
 }
 
 func newMaydayLister(connector *MaydayConnector, scope maydayScope) *maydayLister {
@@ -867,7 +874,7 @@ func (l *maydayLister) next(ctx context.Context) ([]maydayContent, error) {
 				// The page ends on the bound, so the bound cannot move;
 				// read that instant by offset instead.
 				l.remember(fresh)
-				pass := &maydayTiePass{page: 1, limit: l.limit, total: -1, counted: -1, ids: map[string]struct{}{}}
+				pass := &maydayTiePass{page: 1, limit: l.limit, total: -1, count: -1, ids: map[string]struct{}{}}
 				if !resp.full(l.limit) {
 					pass.limit, pass.short = len(resp.Data), true
 				}
@@ -926,11 +933,14 @@ func (l *maydayLister) advanceTie(resp maydayPage[maydayContent]) error {
 	}
 	startOfPass := pass.page == 1
 	changed := pass.total >= 0 && resp.Total != pass.total
+	if startOfPass || changed {
+		pass.read = map[string]struct{}{}
+	}
 	if changed {
 		// Members left the instant: what was collected may no longer
 		// match the total, so collect again.
 		pass.ids = map[string]struct{}{}
-		pass.counted = -1
+		pass.count, pass.agreed = -1, nil
 		pass.page = 0
 		if err := l.countTiePass(); err != nil {
 			return err
@@ -940,12 +950,24 @@ func (l *maydayLister) advanceTie(resp maydayPage[maydayContent]) error {
 	pass.total = resp.Total
 	for _, content := range resp.Data {
 		pass.ids[content.ID] = struct{}{}
+		pass.read[content.ID] = struct{}{}
 	}
 	shortPage := len(resp.Data) < pass.limit
-	if pass.short && pass.clean && shortPage {
-		pass.counted = (pass.page-1)*pass.limit + len(resp.Data)
+	confirmed := false
+	if pass.short && shortPage {
+		count := -1
+		if pass.clean {
+			count = (pass.page-1)*pass.limit + len(resp.Data)
+		}
+		if count < 0 || count != pass.count {
+			pass.agreed = map[string]struct{}{}
+		} else {
+			maps.Copy(pass.agreed, pass.read)
+			confirmed = len(pass.agreed) >= count
+		}
+		pass.count = count
 	}
-	if len(pass.ids) >= pass.total || (pass.counted >= 0 && len(pass.ids) >= pass.counted) {
+	if len(pass.ids) >= pass.total || confirmed {
 		l.tie, l.tiePasses = nil, 0
 		l.strict, l.atLower = true, nil
 		return nil
