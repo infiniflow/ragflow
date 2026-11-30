@@ -25,11 +25,8 @@ export function LlmWikiView(viewProps: CompilationViewProps) {
   const [leftTab, setLeftTab] = useState<LeftPanelTab>(LeftPanelTab.Contents);
   useFetchKnowledgeBaseConfiguration();
   const { topics, loading: topicListLoading } = useFetchArtifactTopicList();
-  const {
-    selectedArtifact,
-    handleSelectArtifact,
-    clearSelectedArtifact,
-  } = useCompilationArtifact();
+  const { selectedArtifact, handleSelectArtifact, clearSelectedArtifact } =
+    useCompilationArtifact();
 
   const { data: artifactRunData } = useTraceRunData(GenerateType.Artifact);
   const { status: artifactStatus } = useGenerateStatus(artifactRunData);
