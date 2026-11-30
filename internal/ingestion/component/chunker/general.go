@@ -1342,6 +1342,16 @@ func mergeGeneralMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) {
 	if dst.PageNumber == nil {
 		dst.PageNumber = src.PageNumber
 	}
+	if dst.Mom == "" {
+		dst.Mom = src.Mom
+	}
+	if dst.Sheet == "" {
+		dst.Sheet = src.Sheet
+	}
+	if dst.SheetIndex == nil {
+		dst.SheetIndex = src.SheetIndex
+	}
+
 	if dst.Extra == nil && len(src.Extra) > 0 {
 		dst.Extra = make(map[string]json.RawMessage, len(src.Extra))
 	}
