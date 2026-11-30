@@ -18,12 +18,10 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	_ "net/http/pprof"
-
 	"ragflow/internal/handler"
 	"ragflow/internal/router"
 	"ragflow/internal/service"
@@ -47,26 +45,29 @@ import (
 	"ragflow/internal/server/bootstrap"
 )
 
-func Run(ctx context.Context, serverName string, args *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
+func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs, agentServices *bootstrap.AgentServices) error {
 	if !kvrocks.IsEnabled() {
 		return fmt.Errorf("API requires Kvrocks for shared channel runtime status")
 	}
 
-	if err := startServer(ctx, serverName, args, services); err != nil {
-		return err
-	}
-
-	common.Info("Server exited")
-
-	return nil
-}
-
-// startServer owns the API listeners and background workers until ctx is canceled.
-func startServer(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs, agentServices *bootstrap.AgentServices) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	globalConfig := server.GetConfig()
+
+	// Install the mode-8 Codex configuration before any chat path reads it. A
+	// missing endpoint keeps mode 8 disabled (the engine degrades to the
+	// regular pipeline).
+	apiServerCfg := globalConfig.GetAPIServerConfig()
+	service.SetCodexConfig(&apiServerCfg.Codex)
+	// Bind the mode 8 MCP handle/binding store to the shared Kvrocks, so
+	// authorization survives across the processes that mint (API) and resolve
+	// (/mcp/codex).
+	service.InstallCodexKVStore()
+	// Install the bridge's web-search seam: the /mcp/codex handler rebuilds a
+	// conversation's provider callback on demand (only for turns that enabled
+	// web search), so the credentials never enter the shared KV.
+	service.InstallCodexWebSearchResolver()
 
 	// Initialize service layer
 	userService := service.NewUserService()
@@ -229,12 +230,15 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 
 	apiServerConfig := globalConfig.GetAPIServerConfig()
 
+	requestCtx, cancelRequests := newRequestContext(ctx)
+	defer cancelRequests()
+
 	// Create HTTP server with timeouts to prevent slow clients from blocking shutdown
 	addr := fmt.Sprintf(":%d", apiServerConfig.HTTPPort)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           ginEngine,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		BaseContext:       func(net.Listener) context.Context { return requestCtx },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		// WriteTimeout spans "request header read → response written", so it is a
@@ -256,12 +260,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	}
 	defer apiListener.Close()
 
-	serveErr := make(chan error, 2)
-	serve := func(name string, srv *http.Server, listener net.Listener) {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErr <- fmt.Errorf("%s server failed: %w", name, err)
-		}
-	}
+	errorChannel := make(chan error, 2)
 
 	var mcpSrv *http.Server
 	var mcpCloser interface{ Close() error }
@@ -291,7 +290,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 			IdleTimeout:       120 * time.Second,
 		}
 		common.Info(fmt.Sprintf("MCP server starting on %s", mcpSrv.Addr))
-		go serve("MCP", mcpSrv, mcpListener)
+		go bootstrap.Serve("MCP", mcpSrv, mcpListener, errorChannel)
 	}
 
 	common.Info(
@@ -305,9 +304,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	common.Info(fmt.Sprintf("Server starting on port: %d", apiServerConfig.HTTPPort))
 
 	// Start server in a goroutine
-	go func() {
-		serve(serverName, srv, apiListener)
-	}()
+	go bootstrap.Serve(serverName, srv, apiListener, errorChannel)
 	// Start heartbeat reporter to admin server
 	if hb := bootstrap.StartHeartbeat(
 		common.ServerTypeAPI,
@@ -319,7 +316,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 		defer hb.Stop()
 	}
 	if arguments.Ready != nil {
-		if err := arguments.Ready(); err != nil {
+		if err = arguments.Ready(); err != nil {
 			srv.Close()
 			if mcpSrv != nil {
 				mcpSrv.Close()
@@ -333,7 +330,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	select {
 	case <-ctx.Done():
 		common.Info("Received shutdown signal")
-	case err := <-serveErr:
+	case err = <-errorChannel:
 		runErr = err
 		common.Error("Server failed; shutting down", err)
 	}
@@ -355,6 +352,11 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 			return err
 		}
 	}
+
+	if runErr == nil {
+		common.Info("Server exited successfully")
+	}
+
 	return runErr
 }
 
