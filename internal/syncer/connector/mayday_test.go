@@ -1548,3 +1548,28 @@ func TestMaydayConnectorTieCountSurvivesUnreportedDelete(t *testing.T) {
 		})
 	}
 }
+
+// TestMaydayConnectorTieChangeOnLastPageCountsOnce shrinks a tied instant
+// three times, each time so that the next page is empty. Each change restarts
+// the read once, so the walk stays within maydayMaxTiePasses.
+func TestMaydayConnectorTieChangeOnLastPageCountsOnce(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.pageSize = 2
+	tie := maydayTestTime.Add(time.Minute)
+	srv.contents["fr-fr"] = append(
+		[]map[string]any{maydayTestContent("a", "a", "<p>a</p>", maydayTestTime, true)},
+		maydayTiedArticles("t", 8, tie)...,
+	)
+	shrinks := 0
+	srv.onContents = func(query url.Values) {
+		items := srv.contents["fr-fr"]
+		if shrinks < 3 && maydayIsTieQuery(query) && query.Get("page") == strconv.Itoa((len(items)-1)/2-1) {
+			srv.contents["fr-fr"] = items[:len(items)-2]
+			shrinks++
+		}
+	}
+	got := syncMaydayIDs(t, srv.connector(t, nil), SyncRequest{FromBeginning: true})
+	if shrinks != 3 || !slices.Contains(got, maydaySourceID("fr-fr", "t2")) {
+		t.Fatalf("shrinks = %d, source IDs = %v, want 3 shrinks and t2 listed", shrinks, got)
+	}
+}

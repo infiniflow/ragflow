@@ -981,6 +981,9 @@ func (l *maydayLister) advanceTie(resp maydayPage[maydayContent]) error {
 		return nil
 	}
 	pass.page = 1
+	if changed {
+		return nil // the change already started this pass
+	}
 	return l.countTiePass()
 }
 
