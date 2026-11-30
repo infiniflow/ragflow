@@ -280,12 +280,12 @@ func TestDisabledDocumentRemainsReadableWithinDataset(t *testing.T) {
 		t.Fatalf("QueryScope(disabled document) IDs = %v, want [%s]", ids, document.ID)
 	}
 
-	retrievalIDs, err := ListReadableDocumentIDs(ctx, db, []string{dataset.ID}, nil)
+	retrievalIDs, all, err := ListReadableDocumentIDs(ctx, db, []string{dataset.ID}, []string{document.ID})
 	if err != nil {
 		t.Fatalf("ListReadableDocumentIDs(disabled document) error = %v", err)
 	}
-	if len(retrievalIDs) != 0 {
-		t.Fatalf("ListReadableDocumentIDs(disabled document) = %v, want no retrieval candidates", retrievalIDs)
+	if all || len(retrievalIDs) != 0 {
+		t.Fatalf("ListReadableDocumentIDs(disabled document) = %v, %t, want no retrieval candidates", retrievalIDs, all)
 	}
 }
 
@@ -331,11 +331,27 @@ func TestDatasetAndDocumentQueryScopesUseResourceOwners(t *testing.T) {
 	if err := prepareEnterpriseDatabaseSourceFixture(db, "tenant-1"); err != nil {
 		t.Fatalf("prepare Enterprise permission fixture: %v", err)
 	}
-	if _, err := ListReadableDocumentIDs(WithIdentity(context.Background(), "team-reader", "tenant-1"), db, []string{"private-dataset"}, []string{}); !errors.Is(err, ErrPermissionDenied) {
+	if _, _, err := ListReadableDocumentIDs(WithIdentity(context.Background(), "team-reader", "tenant-1"), db, []string{"private-dataset"}, []string{}); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("ListReadableDocumentIDs(private dataset, empty selection) error = %v, want permission denied", err)
 	}
-	if documentIDs, err := ListReadableDocumentIDs(WithIdentity(context.Background(), "team-reader", "tenant-1"), db, []string{"team-dataset"}, []string{}); err != nil || len(documentIDs) != 0 {
-		t.Fatalf("ListReadableDocumentIDs(team dataset, empty selection) = %v, %v, want no documents", documentIDs, err)
+	if documentIDs, all, err := ListReadableDocumentIDs(WithIdentity(context.Background(), "team-reader", "tenant-1"), db, []string{"team-dataset"}, []string{}); err != nil || all || len(documentIDs) != 0 {
+		t.Fatalf("ListReadableDocumentIDs(team dataset, empty selection) = %v, %t, %v, want no documents", documentIDs, all, err)
+	}
+	ids, all, err := ListReadableDocumentIDs(WithIdentity(context.Background(), "dataset-owner", "tenant-1"), db, []string{"private-dataset"}, nil)
+	if err != nil || all || len(ids) != 1 || ids[0] != "private-owned-document" {
+		t.Fatalf("ListReadableDocumentIDs(private dataset) = %v, %t, %v, want only the owned document", ids, all, err)
+	}
+	teamScope, err := newCommunityDatabaseChecker(db).QueryScope(WithIdentity(t.Context(), "team-reader", "tenant-1"), ScopeQuery{
+		Kind: ResourceKindDocument, Parent: ResourceRef{Kind: ResourceKindDataset, ID: "team-dataset"}, Operation: OperationRead,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queryIDs []string
+	statement := teamScope.Apply(db.Session(&gorm.Session{DryRun: true}).Table("document")).
+		Pluck("document.id", &queryIDs).Statement
+	if !strings.Contains(statement.SQL.String(), "document.kb_id = ?") || len(statement.Vars) != 1 || statement.Vars[0] != "team-dataset" {
+		t.Fatalf("scope produced SQL %q with vars %v, want a single dataset predicate", statement.SQL.String(), statement.Vars)
 	}
 
 	checker := newEditionDatabaseChecker(db)

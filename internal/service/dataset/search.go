@@ -240,29 +240,31 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	if len(documentIDs) > 0 {
 		docIDs = append([]string(nil), documentIDs...)
 	}
-	docIDs, err = service.ListReadableDocumentIDs(ctx, datasetIDs, docIDs)
+	// allDocuments: every document of the datasets is readable, so the dataset
+	// scope selects them and docIDs carries no document filter.
+	docIDs, allDocuments, err := service.ListReadableDocumentIDs(ctx, datasetIDs, docIDs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
 	}
+	recheckDocumentPermissions := allDocuments
 	includeDatasetProducts := (req.IncludeCompiledChunks == nil || *req.IncludeCompiledChunks) && req.KnowledgeCompilationScope != "document"
-	if len(docIDs) == 0 && !includeDatasetProducts {
+	if !allDocuments && len(docIDs) == 0 && !includeDatasetProducts {
 		emptyLabels := map[string]float64{}
 		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
-	if len(metadataFilter) > 0 && len(docIDs) > 0 {
+	if len(metadataFilter) > 0 && (allDocuments || len(docIDs) > 0) {
 		metadataSvc := service.NewMetadataService()
 		flattedMeta, err := metadataSvc.GetFlattedMetaByKBs(ctx, datasetIDs)
 		if err != nil {
 			common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
 			flattedMeta = make(common.MetaData)
 		}
-		// nil means the metadata filter produced no scope at all, so the
-		// request keeps the document scope it came with.
-		if filteredDocIDs := service.ApplyMetaDataFilter(ctx, metadataFilter, flattedMeta, question, chatModelForFilter, docIDs, datasetIDs); filteredDocIDs != nil {
-			docIDs = filteredDocIDs
+		docIDs, allDocuments, err = service.FilterRetrievalDocumentsByMetadata(ctx, metadataFilter, flattedMeta, question, chatModelForFilter, docIDs, datasetIDs, allDocuments)
+		if err != nil {
+			return nil, fmt.Errorf("filter readable document metadata: %w", err)
 		}
 	}
-	if len(docIDs) == 0 && !includeDatasetProducts {
+	if !allDocuments && len(docIDs) == 0 && !includeDatasetProducts {
 		emptyLabels := map[string]float64{}
 		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
@@ -311,6 +313,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			KbIDs:                      datasetIDs,
 			DocIDs:                     docIDs,
 			DocumentPermissionsChecked: true,
+			RecheckDocumentPermissions: recheckDocumentPermissions,
 			Page:                       page,
 			PageSize:                   pageSize,
 			RerankCandidatesCount:      &rerankCandidatesCount,
@@ -325,8 +328,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
 		}
 		retrievalReq.Filter = knowledgeCompilationFilter(req.IncludeCompiledChunks, req.KnowledgeCompilationScope)
-		if includeDatasetProducts {
+		if includeDatasetProducts && !allDocuments {
 			// Dataset artifacts use dataset IDs instead of source document IDs.
+			// Without a document filter the dataset scope already selects them.
 			retrievalReq.DocIDs = append(slices.Clone(docIDs), datasetIDs...)
 		}
 

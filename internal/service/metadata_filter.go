@@ -689,6 +689,38 @@ func metaKeyDescriptions(fields []common.MetadataFieldDef) map[string]string {
 	return out
 }
 
+// FilterRetrievalDocumentsByMetadata narrows the authorized retrieval scope.
+// When the scope has no explicit IDs, validate metadata matches against the
+// database so automatic filtering can still fall back if none are readable.
+func FilterRetrievalDocumentsByMetadata(
+	ctx context.Context,
+	filter map[string]interface{},
+	metadata common.MetaData,
+	question string,
+	chatModel *modelModule.ChatModel,
+	documentIDs, datasetIDs []string,
+	allDocuments bool,
+) ([]string, bool, error) {
+	filteredIDs := ApplyMetaDataFilter(ctx, filter, metadata, question, chatModel, documentIDs, datasetIDs)
+	if filteredIDs == nil {
+		return documentIDs, allDocuments, nil
+	}
+	if !allDocuments || (len(filteredIDs) == 1 && filteredIDs[0] == NoMatchDocIDSentinel) {
+		return filteredIDs, false, nil
+	}
+	readableIDs, _, err := ListReadableDocumentIDs(ctx, datasetIDs, filteredIDs)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(readableIDs) != 0 {
+		return readableIDs, false, nil
+	}
+	if filter["method"] == "manual" {
+		return []string{NoMatchDocIDSentinel}, false, nil
+	}
+	return documentIDs, allDocuments, nil
+}
+
 // ApplyMetaDataFilter applies metadata filtering rules and returns the document
 // scope retrieval must be constrained to.
 // Supports three modes:
