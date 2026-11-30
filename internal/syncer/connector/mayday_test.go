@@ -1790,3 +1790,18 @@ func TestMaydayConnectorPruneKeepsADetectedLocaleWhoseProbeIsEmpty(t *testing.T)
 		t.Fatalf("NextBatch error = %v, want a failed snapshot naming en-gb", err)
 	}
 }
+
+// TestMaydayConnectorPruneSkipsAnEmptyCollectionOfADetectedLocale filters on a
+// collection that exists in both detected locales but holds published articles
+// only in fr-fr. The empty en-gb scope must not fail the snapshot.
+func TestMaydayConnectorPruneSkipsAnEmptyCollectionOfADetectedLocale(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.collections["fr-fr"] = []map[string]any{{"id": maydayBillingCollectionID, "label": "Billing"}}
+	srv.collections["en-gb"] = []map[string]any{{"id": maydayBillingCollectionID, "label": "Billing"}}
+	srv.contents["fr-fr"] = []map[string]any{maydayTestContent("f1", "f1", "<p>f1</p>", maydayTestTime, true, maydayBillingCollectionID)}
+	srv.contents["en-gb"] = []map[string]any{maydayTestContent("e1", "e1", "<p>e1</p>", maydayTestTime, true, maydaySupportCollectionID)}
+	got := pruneMaydayIDs(t, srv.connector(t, map[string]any{"languages": "", "collections": "Billing"}))
+	if want := maydayIDs("fr-fr", "f1"); !slices.Equal(got, want) {
+		t.Fatalf("prune snapshot = %v, want %v", got, want)
+	}
+}

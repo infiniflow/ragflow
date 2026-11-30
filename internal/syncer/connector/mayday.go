@@ -1321,9 +1321,11 @@ func (s *maydaySyncSession) checkpoint(last SourceDocument) *SyncCheckpoint {
 // drop a language. Each scope is probed for an article, twice when the first
 // probe finds none, so one empty answer cannot mark a scope empty; when no
 // scope lists an article the prune is skipped, so an outage that returns empty
-// listings cannot empty the dataset. A scope found by locale detection counts
-// as probed whatever its own probes answer: detection already listed an
-// article, so only the scope's walks may end it.
+// listings cannot empty the dataset. Without a collection filter, a detected
+// locale counts as probed whatever its own probes answer: detection listed an
+// article with the same query, so only the scope's walks may end it. With a
+// filter, detection says nothing about the filtered collections, which may be
+// empty in that locale.
 func (c *MaydayConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
 	if err := c.validateConfig(); err != nil {
 		return nil, err
@@ -1346,7 +1348,7 @@ func (c *MaydayConnector) OpenPrune(ctx context.Context, request PruneRequest) (
 	if !slices.Contains(probed, true) {
 		return nil, fmt.Errorf("Mayday lists no published articles for the configured languages and collections, so the prune is skipped: %w", ErrPruneUnsupported)
 	}
-	if len(c.locales) == 0 {
+	if len(c.locales) == 0 && len(c.collections) == 0 {
 		// Detection found an article in every scope, so an empty probe is
 		// contradicted by it: the scope stays probed and its walks decide,
 		// rather than being skipped and its documents pruned.
