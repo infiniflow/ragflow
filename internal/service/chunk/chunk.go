@@ -1381,7 +1381,7 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	currentImageID, _ := existing["img_id"].(string)
 	imageRemoved := false
 	if req.ImageUpdateMode != nil || req.ImageBase64 != nil {
-		imageMode, err := parseImageUpdateMode(req.ImageUpdateMode)
+		imageMode, imageBinary, err := validateImageUpdateFields(req.ImageUpdateMode, req.ImageBase64)
 		if err != nil {
 			return updateChunkError{code: common.CodeDataError, message: err.Error()}
 		}
@@ -1399,11 +1399,7 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 				d["doc_type_kwd"] = "text"
 			}
 			imageRemoved = true
-		case req.ImageBase64 != nil:
-			imageBinary, err := decodeChunkImageBase64(*req.ImageBase64)
-			if err != nil {
-				return updateChunkError{code: common.CodeDataError, message: err.Error()}
-			}
+		default:
 			objectKey, storeErr := s.storeChunkImage(ctx, req.DatasetID, req.ChunkID, currentImageID, imageBinary, imageMode)
 			if storeErr != nil {
 				common.Error("Failed to store chunk image", storeErr,
@@ -1414,8 +1410,6 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 			}
 			d["img_id"] = fmt.Sprintf("%s-%s", req.DatasetID, objectKey)
 			d["doc_type_kwd"] = "image"
-		default:
-			return updateChunkError{code: common.CodeDataError, message: "`image_base64` is required when `image_update_mode` is `append` or `replace`"}
 		}
 	}
 
@@ -1724,6 +1718,11 @@ func (s *ChunkService) PrecheckAddChunk(ctx context.Context, req *service.AddChu
 			return addChunkError{code: common.CodeDataError, message: "`tag_feas` " + err.Error()}
 		}
 	}
+	// image_base64 is pure validation with no I/O; reject malformed input
+	// inline instead of failing silently in the background write.
+	if _, _, err := validateImageUpdateFields(nil, req.ImageBase64); err != nil {
+		return addChunkError{code: common.CodeDataError, message: err.Error()}
+	}
 	return nil
 }
 
@@ -1791,6 +1790,11 @@ func (s *ChunkService) PrecheckUpdateChunk(ctx context.Context, req *service.Upd
 		if _, err := validateTagFeatures(req.TagFeas); err != nil {
 			return updateChunkError{code: common.CodeArgumentError, message: "`tag_feas` " + err.Error()}
 		}
+	}
+	// Image mode/base64 are pure validations with no I/O; reject them inline
+	// instead of acknowledging the edit and logging a failure in the background.
+	if _, _, err := validateImageUpdateFields(req.ImageUpdateMode, req.ImageBase64); err != nil {
+		return updateChunkError{code: common.CodeDataError, message: err.Error()}
 	}
 	return nil
 }
@@ -1878,8 +1882,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	}
 
 	if req.ImageBase64 != nil {
-		var imageBinary []byte
-		imageBinary, err = decodeChunkImageBase64(*req.ImageBase64)
+		_, imageBinary, err := validateImageUpdateFields(nil, req.ImageBase64)
 		if err != nil {
 			return nil, addChunkError{code: common.CodeDataError, message: err.Error()}
 		}
@@ -2083,6 +2086,34 @@ func parseImageUpdateMode(raw *string) (string, error) {
 	default:
 		return "", fmt.Errorf("`image_update_mode` must be one of: append, replace, remove")
 	}
+}
+
+// validateImageUpdateFields checks caller-supplied image fields without any
+// I/O and returns the resolved mode plus decoded bytes. It is the single
+// source of truth for image validation: the synchronous precheck calls it to
+// reject malformed input inline, and the background write calls it again to
+// obtain the bytes to store. Both paths therefore agree on what is valid.
+func validateImageUpdateFields(mode, imageBase64 *string) (string, []byte, error) {
+	if mode == nil && imageBase64 == nil {
+		return imageUpdateModeAppend, nil, nil
+	}
+	resolved, err := parseImageUpdateMode(mode)
+	if err != nil {
+		return "", nil, err
+	}
+	// remove drops the stored image; it never needs bytes and ignores any
+	// image_base64 the caller may also have sent.
+	if resolved == imageUpdateModeRemove {
+		return resolved, nil, nil
+	}
+	if imageBase64 == nil {
+		return "", nil, fmt.Errorf("`image_base64` is required when `image_update_mode` is `append` or `replace`")
+	}
+	imageBinary, err := decodeChunkImageBase64(*imageBase64)
+	if err != nil {
+		return "", nil, err
+	}
+	return resolved, imageBinary, nil
 }
 
 func filterTrimmedStrings(values []string) []string {
