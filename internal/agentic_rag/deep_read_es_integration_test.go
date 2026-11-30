@@ -167,7 +167,6 @@ func TestFetchScopedIgnoreAbove_ES(t *testing.T) {
 	}
 
 	runCtx := WithDatasetTenants(ctx, map[string]string{kbID: tenantID})
-	runCtx = WithEvidenceRegistry(runCtx, NewEvidenceRegistry())
 
 	grepAdapter := NewGrepAdapter(esEngine)
 	origResolve := resolveDocumentOwner
@@ -232,7 +231,7 @@ func TestFetchScopedIgnoreAbove_ES(t *testing.T) {
 		}
 
 		for _, nb := range []int{0, 1} {
-			out, err := listTool.InvokableRun(runCtx, fmt.Sprintf(
+			out, err := listTool.InvokableRun(WithEvidenceRegistry(runCtx, NewEvidenceRegistry()), fmt.Sprintf(
 				`{"doc_id":%q,"anchor_chunk_ids":[%q],"number_neighbors":%d,"intent":"read full workflow"}`,
 				tc.docID, tc.chunkID, nb,
 			))
@@ -256,7 +255,7 @@ func TestFetchScopedIgnoreAbove_ES(t *testing.T) {
 	if len(mixIdx) != 2 || mixIdx[0].ID != "ck_mix_short" || mixIdx[1].ID != "ck_mix_large" {
 		t.Fatalf("doc_mixed index = %v, want [ck_mix_short ck_mix_large]", chunkIDs(mixIdx))
 	}
-	mixOut, err := listTool.InvokableRun(runCtx,
+	mixOut, err := listTool.InvokableRun(WithEvidenceRegistry(runCtx, NewEvidenceRegistry()),
 		`{"doc_id":"doc_mixed","anchor_chunk_ids":["ck_mix_short"],"number_neighbors":1,"intent":"read neighbor oversized chunk"}`)
 	if err != nil {
 		t.Fatalf("doc_mixed list_chunks: %v", err)
