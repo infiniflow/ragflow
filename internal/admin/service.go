@@ -35,7 +35,6 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/clickhouse"
-	"ragflow/internal/engine/elasticsearch"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
@@ -873,31 +872,11 @@ func (s *Service) getESClusterStats(ctx context.Context, serviceType string) map
 	name := "elasticsearch"
 	startTime := time.Now()
 
-	cfg := server.GetConfig()
-	if cfg == nil || !cfg.IsElasticConfigured() {
-		return map[string]interface{}{
-			"type":    serviceType,
-			"name":    name,
-			"status":  "timeout",
-			"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-			"message": "error: Elasticsearch configuration not found",
-		}
-	}
-
-	// Create ES engine and get cluster stats
-	esEngine, err := elasticsearch.NewEngine(ctx, cfg.GetElasticsearchConfig())
-	if err != nil {
-		return map[string]interface{}{
-			"type":    serviceType,
-			"name":    name,
-			"status":  "timeout",
-			"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-			"message": fmt.Sprintf("error: %s", err.Error()),
-		}
-	}
-	defer esEngine.Close()
-
-	clusterStats, err := esEngine.GetClusterStats(ctx)
+	// The backend registers its own probe; this package never imports one. A
+	// build that does not link Elasticsearch — the desktop edition — has no
+	// probe for it and reports the backend as absent, which is the truth: the
+	// process has nowhere to dial.
+	clusterStats, err := engine.ProbeService(ctx, name, server.GetConfig())
 	if err != nil {
 		return map[string]interface{}{
 			"type":    serviceType,
