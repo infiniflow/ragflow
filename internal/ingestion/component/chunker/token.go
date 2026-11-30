@@ -642,7 +642,14 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 	// yields more than one chunk.
 	var flat []schema.ChunkDoc
 	if customDelim && hasActiveDelimiter(delimPattern) {
-		flat = mergeCustomDelimiterItems(items, perItem, delimPattern)
+		maxDelimiterBytes := 0
+		for _, delimiter := range c.param.Delimiters {
+			if len(delimiter) >= 2 && strings.HasPrefix(delimiter, "`") && strings.HasSuffix(delimiter, "`") {
+				delimiter = delimiter[1 : len(delimiter)-1]
+			}
+			maxDelimiterBytes = max(maxDelimiterBytes, len(delimiter))
+		}
+		flat = mergeCustomDelimiterItems(items, perItem, delimPattern, maxDelimiterBytes)
 	} else {
 		flat = flatten(perItem)
 	}
@@ -761,13 +768,13 @@ func splitTextParserSentences(item schema.ChunkDoc) []schema.ChunkDoc {
 // ---------------------------------------------------------------------------
 
 // Parser item boundaries separate paragraphs; custom delimiters separate chunks.
-func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.ChunkDoc, pattern *regexp.Regexp) []schema.ChunkDoc {
+func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.ChunkDoc, pattern *regexp.Regexp, maxDelimiterBytes int) []schema.ChunkDoc {
 	var out []schema.ChunkDoc
 	var pending *schema.ChunkDoc
 	var textBuilder strings.Builder
 	flush := func() {
 		if pending != nil {
-			pending.Text = textBuilder.String()
+			pending.Text = strings.TrimSpace(textBuilder.String())
 			pending.TKNums = intPtr(tokenizeStr(pending.Text))
 			out = append(out, *pending)
 			pending = nil
@@ -787,8 +794,8 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 			if !strings.HasSuffix(previous, "\n") && !strings.HasPrefix(text, "\n") {
 				separator = "\n"
 			}
-			// Quoted literal patterns bound the edge window; avoid rescanning the section.
-			width := len(pattern.String())
+			// The window uses configured literal lengths, independent of regex escaping.
+			width := maxDelimiterBytes
 			tailStart := max(0, len(previous)-width)
 			boundary := previous[tailStart:] + separator + text[:min(len(text), width)]
 			oldEnd := len(previous) - tailStart
