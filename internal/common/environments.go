@@ -242,6 +242,7 @@ const (
 	EnvQueritAPIKey                      = "QUERIT_API_KEY"
 	EnvDeepLAPIKey                       = "DEEPL_API_KEY"
 	EnvQWeatherAPIKey                    = "QWEATHER_API_KEY"
+	EnvJin10APIKey                       = "JIN10_API_KEY"
 	EnvHome                              = "HOME"
 	EnvUserProfile                       = "USERPROFILE"
 	EnvHTTPProxy                         = "http_proxy"
@@ -293,6 +294,7 @@ const (
 	EnvPaddleOCRBaseUrl                  = "PADDLEOCR_BASE_URL"
 	EnvPaddleOCRAPIURL                   = "PADDLEOCR_API_URL"
 	EnvPaddleOCRAccessToken              = "PADDLEOCR_ACCESS_TOKEN"
+	EnvPaddleOCRTimeout                  = "PADDLEOCR_TIMEOUT"
 	EnvSOMarkBaseUrl                     = "SOMARK_BASE_URL"
 	EnvSOMarkAPIKey                      = "SOMARK_API_KEY"
 	EnvSOMarkImageFormat                 = "SOMARK_IMAGE_FORMAT"
@@ -306,6 +308,7 @@ const (
 	EnvSOMarkEnableTableImage            = "SOMARK_ENABLE_TABLE_IMAGE"
 	EnvSOMarkEnableImageUnderstanding    = "SOMARK_ENABLE_IMAGE_UNDERSTANDING"
 	EnvSOMarkKeepHeaderFooter            = "SOMARK_KEEP_HEADER_FOOTER"
+	EnvSOMarkPollTimeout                 = "SOMARK_POLL_TIMEOUT"
 	EnvTCADPAPIServerURL                 = "TCADP_APISERVER_URL"
 	EnvTCADPAPIKey                       = "TCADP_API_KEY"
 	EnvFirecrawlAPIKey                   = "FIRECRAWL_API_KEY"
@@ -417,6 +420,13 @@ const (
 	// only RAGFLOW_DECISION_DIR keeps filtering deep reads and nothing else.
 	EnvDecisionFilterDeepRead = "RAGFLOW_DECISION_FILTER_DEEP_READ"
 	EnvDecisionFilterSnippet  = "RAGFLOW_DECISION_FILTER_SNIPPET"
+	// EnvNavSearchChapters switches chapter-level matching in the dataset
+	// navigation tree search (GET /datasets/:id/navigation?keywords=...). On by
+	// default: a document is also a hit when one of its structure chapters
+	// matches. Off is the document-only search — one lexical query instead of
+	// two, and no chapter rows read — for a deployment whose chapters are too
+	// many for the extra query to stay cheap.
+	EnvNavSearchChapters = "RAGFLOW_NAV_SEARCH_CHAPTERS"
 	// EnvClaimSearch switches the claim-text retrieval leg: claim rows are searched
 	// by their own text and the hits are UNIONED onto the anchored page. Off means
 	// the page is the anchored claims only, which is the pre-existing behaviour.
@@ -654,8 +664,11 @@ func HasModelFiles(dir string) bool {
 //  1. the explicit DEEPDOC_MODEL_DIR env, when set;
 //  2. the first MODEL_ASSETS_DIR candidate that actually contains the
 //     required weights (see HasModelFiles / DeepDocModelFiles);
-//  3. the repo-default internal/rag/res/deepdoc layout;
-//  4. as a last resort the canonical default, so a missing-weights error
+//  3. the directory a packaged app ships next to its executable — the only
+//     layout that exists when the app is launched from Finder, which has no
+//     useful working directory;
+//  4. the repo-default internal/rag/res/deepdoc layout;
+//  5. as a last resort the canonical default, so a missing-weights error
 //     message points at the conventional location.
 func DeepDocModelDir() string {
 	if v := strings.TrimSpace(GetEnv(EnvDeepDocModelDir)); v != "" {
@@ -663,6 +676,7 @@ func DeepDocModelDir() string {
 	}
 	wd, _ := os.Getwd()
 	candidates := append([]string(nil), ModelAssetCandidates("huggingface.co/InfiniFlow/deepdoc")...)
+	candidates = append(candidates, packagedDeepDocModelDirs()...)
 	candidates = append(candidates,
 		filepath.Join(wd, "internal", "rag", "res", "deepdoc"),
 		filepath.Join(wd, "huggingface.co", "InfiniFlow", "deepdoc"),
@@ -673,6 +687,23 @@ func DeepDocModelDir() string {
 		}
 	}
 	return filepath.Join(wd, "internal", "rag", "res", "deepdoc")
+}
+
+// packagedDeepDocModelDirs lists the model directories a packaged app ships,
+// resolved from the executable: beside it on Windows and Linux, or two levels up
+// inside a macOS bundle, where Contents/Resources/binaries/<engine> has the
+// weights at Contents/Resources/deepdoc.
+func packagedDeepDocModelDirs() []string {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	exeDir := filepath.Dir(exe)
+	return []string{
+		filepath.Join(exeDir, "deepdoc"),
+		filepath.Join(exeDir, "..", "deepdoc"),
+		filepath.Join(exeDir, "..", "..", "deepdoc"),
+	}
 }
 
 // DeepDocORTVersion is the onnxruntime native release the in-process (Go)

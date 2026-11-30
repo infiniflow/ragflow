@@ -19,17 +19,15 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
@@ -44,139 +42,134 @@ import (
 	apipkg "ragflow/internal/server/api"
 	"ragflow/internal/server/bootstrap"
 	chatterpkg "ragflow/internal/server/chatter"
+	"ragflow/internal/server/config"
 	deepdocpkg "ragflow/internal/server/deepdoc"
 	ingestorpkg "ragflow/internal/server/ingestor"
 	"ragflow/internal/server/local"
 	syncerpkg "ragflow/internal/server/syncer"
-	billing "ragflow/internal/service/billing"
+	"ragflow/internal/service/billing"
 	"ragflow/internal/storage"
 )
 
-// isStandaloneDeepDocServer reports whether st is a standalone DeepDoc
-// inference server (CPU/GPU/Ascend). These boot the ONNX runtime only and never
-// the full RAGFlow infrastructure, so main() returns early for them before
-// initializing Redis/DB/engine/cache/storage/MQ. Every other server type — and
-// the unknown sentinel — returns false.
-func isStandaloneDeepDocServer(st common.ServerType) bool {
-	return st == common.ServerTypeDeepDocCPU ||
-		st == common.ServerTypeDeepDocGPU ||
-		st == common.ServerTypeDeepDocAscend
-}
-
-// ErrPProfBindFailed is returned by startPProf when the profiling port is
-// unavailable. Callers treat it as non-fatal: the inference server matters more
-// than profiling, so a bind failure is logged and startup continues.
-var ErrPProfBindFailed = errors.New("pprof bind failed")
-
-// startPProf opens a TCP listener on addr and serves the pprof handlers
-// (registered by the blank "net/http/pprof" import) for the process lifetime.
-// It returns ErrPProfBindFailed if addr is already taken instead of crashing
-// the server. The address is configurable via pprofAddr so tests (and ops) can
-// avoid the hard-coded localhost:6060 clash.
-func startPProf(addr string) error {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrPProfBindFailed, err)
-	}
-	go func() {
-		common.Info("Starting pprof server", zap.String("addr", addr))
-		if pprofErr := http.Serve(ln, nil); pprofErr != nil {
-			common.Error("pprof server failed", pprofErr)
-		}
-	}()
-	return nil
-}
-
-// pprofAddr returns the listen address for the pprof server. It honors
-// RAGFLOW_PPROF_ADDR so callers/tests can override the default localhost:6060,
-// eliminating hard-coded-port clashes between concurrent tests and processes.
-func pprofAddr() string {
-	if a := os.Getenv("RAGFLOW_PPROF_ADDR"); a != "" {
-		return a
-	}
-	return "localhost:6060"
+func isStandaloneDeepDocServer(serverType common.ServerType) bool {
+	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU || serverType == common.ServerTypeDeepDocAscend
 }
 
 // parseArgsFrom parses argv (argv[0] is the program name, mirroring os.Args)
-// into a bootstrap.ServerArgs using the standard library flag package. The accepted
-// syntax is exactly the standard one: every flag works as "-flag value",
-// "-flag=value", "--flag value" and "--flag=value"; boolean flags also accept
-// "=true"/"=false". Flags absent from argv leave their bootstrap.ServerArgs field nil,
-// which callers use to distinguish "unspecified" from an explicit zero value.
+// into a bootstrap.ServerArgs using kingpin. An omitted port or log level
+// leaves its field nil so configuration and environment values can take effect.
 func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
-	fs := flag.NewFlagSet("ragflow_server", flag.ContinueOnError)
-	// Suppress the standard usage/error dump: main prints its own one-line
-	// error and printHelp owns the usage text.
-	fs.SetOutput(io.Discard)
-	fs.Usage = func() {}
 
 	args := &bootstrap.ServerArgs{}
+	app := kingpin.New("ragflow_server", "RAGFlow server")
 
-	var logLevel, configPath string
-	fs.StringVar(&logLevel, "log-level", "", "")
-	fs.StringVar(&configPath, "config", "", "")
-	fs.StringVar(&configPath, "f", "", "")
-	var deepdocDevice string
-	fs.StringVar(&deepdocDevice, "deepdoc-device", "", "")
-	fs.BoolVar(&args.EnablePProf, "profile", false, "")
-	fs.BoolVar(&args.HelpFlag, "help", false, "")
-	fs.BoolVar(&args.HelpFlag, "h", false, "")
-	fs.BoolVar(&args.VersionFlag, "version", false, "")
-	fs.BoolVar(&args.VersionFlag, "v", false, "")
-	finish := registerFlags(fs, args)
+	args.ConfigPath = app.Flag("config", "Config path").Short('f').String()
+	args.DataDir = app.Flag("data-dir", "Data directory for the in-process backends (desktop build only)").String()
+	args.UI = app.Flag("ui", "Serve the bundled web UI on a loopback port (desktop build only)").Bool()
+	args.UIReadyFile = app.Flag("ui-ready-file", "Where to publish the UI URL for the window shell (desktop build only)").String()
+	args.DeepdocDevice = app.Flag("deepdoc-device", "DeepDoc inference device").String()
+	args.EnablePProf = app.Flag("profile", "Enable pprof profiling").Bool()
+	var logLevelSet, portSet bool
+	args.LogLevel = app.Flag("log-level", "Log level").IsSetByUser(&logLevelSet).String()
+	args.Port = app.Flag("port", "HTTP port (API by default, admin with --admin)").IsSetByUser(&portSet).Int()
+	validateFlags := registerEEFlags(app, args)
 
+	modes := []string{"admin", "api", "ingestor", "syncer", "chatter", "migrate"}
+	modeFlags := make([]*bool, len(modes))
+	for i, mode := range modes {
+		modeFlags[i] = app.Flag(mode, fmt.Sprintf("Enable %s mode", mode)).Bool()
+	}
+
+	// kingpin owns --help itself, so registering another "help" flag above would
+	// fail with "duplicate long flag --help". Handle -h/--help and -v/--version
+	// ourselves: keep them out of app.Parse, and return early so no server-only
+	// validation runs. Also return parse errors instead of letting MustParse
+	// os.Exit (which kills the test binary and hides the failing case).
+	help, version := false, false
+	rest := make([]string, 0, len(argv))
 	if len(argv) > 0 {
-		if err := fs.Parse(argv[1:]); err != nil {
-			return nil, err
+		rest = append(rest, argv[0])
+	}
+	for _, arg := range argv[1:] {
+		switch arg {
+		case "-h", "--help":
+			help = true
+		case "-v", "--version":
+			version = true
+		default:
+			rest = append(rest, arg)
 		}
 	}
-	// The flag package silently stops at the first positional argument, which
-	// would hide a mistyped mode (e.g. "ragflow_server apii" starting with no
-	// mode). This binary has no positional arguments, so reject them.
-	if fs.NArg() > 0 {
-		return nil, fmt.Errorf("unexpected argument: %s", fs.Arg(0))
+	args.HelpFlag = &help
+	args.VersionFlag = &version
+
+	if _, err := app.Parse(rest[1:]); err != nil {
+		return nil, err
+	}
+	if help || version {
+		return args, nil
 	}
 
-	// Visit visits exactly the flags present on the command line, which
-	// preserves the "unspecified" (nil) vs explicit-zero distinction.
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "log-level":
-			args.LogLevel = &logLevel
-		case "config", "f":
-			args.ConfigPath = &configPath
-		case "deepdoc-device":
-			args.DeepdocDevice = &deepdocDevice
+	for i, enabled := range modeFlags {
+		if !*enabled {
+			continue
 		}
-	})
-	if err := finish(); err != nil {
+		if args.Mode != nil {
+			return nil, fmt.Errorf("only one mode flag may be specified: --%s and --%s", *args.Mode, modes[i])
+		}
+		args.Mode = &modes[i]
+	}
+
+	args.InitSuperUser = args.InitSuperUser || (args.Mode != nil && *args.Mode == "admin")
+	if err := validateFlags(); err != nil {
 		return nil, err
 	}
 
-	if args.LogLevel != nil {
-		if err := validateLogLevel(*args.LogLevel); err != nil {
-			return nil, err
+	if logLevelSet {
+		switch *args.LogLevel {
+		case "debug", "info", "warn", "error":
+		default:
+			return nil, fmt.Errorf("invalid --log-level %s: must be debug, info, warn, or error", *args.LogLevel)
 		}
+	} else {
+		args.LogLevel = nil
+	}
+	if portSet {
+		if *args.Port < config.MinPort || *args.Port > config.MaxPort {
+			return nil, fmt.Errorf("invalid --port %d: must be in [%d, %d]", *args.Port, config.MinPort, config.MaxPort)
+		}
+	} else {
+		args.Port = nil
 	}
 
 	return args, nil
 }
 
-func validateLogLevel(level string) error {
-	switch level {
-	case "debug", "info", "warn", "error":
-		return nil
-	default:
-		return fmt.Errorf("invalid --log-level %q: must be debug, info, warn, or error", level)
-	}
-}
-
-func printCommonHelp() {
+func printHelp(_ *bootstrap.ServerArgs) {
+	fmt.Fprintf(os.Stderr, "Usage: %s [OPTIONS]\n\n", os.Args[0])
+	fmt.Fprintln(os.Stderr, "RAGFlow Server - runs admin, API, ingestor, syncer and chatter in one process by default.")
+	fmt.Fprintln(os.Stderr, "Default startup runs database migrations and initializes the superuser automatically.")
+	fmt.Fprintln(os.Stderr, "Default ports: admin 9381, API 9380.")
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Select at most one mode:")
+	fmt.Fprintln(os.Stderr, "  --admin            \tRun only the admin server and initialize the superuser")
+	fmt.Fprintln(os.Stderr, "  --api              \tRun only the API server")
+	fmt.Fprintln(os.Stderr, "  --ingestor         \tRun only the ingestion worker")
+	fmt.Fprintln(os.Stderr, "  --syncer           \tRun only the file syncer")
+	fmt.Fprintln(os.Stderr, "  --chatter          \tRun only the chat-channel service")
+	fmt.Fprintln(os.Stderr, "  --migrate          \tRun database migrations and exit")
+	fmt.Fprintln(os.Stderr, "Run --migrate before starting individual services.")
+	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "  -f, --config string\tPath to configuration file")
+	fmt.Fprintln(os.Stderr, "  --data-dir string  \tData directory for in-process backends (desktop build only)")
+	fmt.Fprintln(os.Stderr, "  --ui               \tServe the bundled web UI on a loopback port (desktop build only)")
+	fmt.Fprintln(os.Stderr, "  --ui-ready-file string\tPublish the UI URL to this file for the window shell")
 	fmt.Fprintln(os.Stderr, "  -v, --version      \tPrint version information and exit")
 	fmt.Fprintln(os.Stderr, "  --log-level string \tLog level: debug, info, warn, error (default: warn)")
+	fmt.Fprintln(os.Stderr, "  --port int         \tHTTP port: API by default, admin with --admin (1-65535)")
 	fmt.Fprintln(os.Stderr, "  --profile          \tEnable pprof server")
 	fmt.Fprintln(os.Stderr, "  -h, --help         \tShow this help message and exit")
+	printEEHelp()
 }
 
 func main() {
@@ -189,14 +182,37 @@ func main() {
 		os.Exit(1)
 	}
 
-	if arguments.HelpFlag {
+	if *arguments.HelpFlag {
 		printHelp(arguments)
 		return
 	}
 
-	if arguments.VersionFlag {
+	if *arguments.VersionFlag {
 		fmt.Printf("RAGFlow version: %s\n", common.GetRAGFlowVersion())
 		return
+	}
+
+	// What the build tag changes: the desktop build boots its in-process
+	// backends here, before the configuration is read, and stops them on the way
+	// out. The server build starts none, so its stop function does nothing.
+	stopBackends, err := startDesktopBackends(ctx, arguments)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to start the desktop backends: %v\n", err)
+		os.Exit(1)
+	}
+	defer stopBackends()
+
+	// --ui (desktop build) serves the bundled frontend once the servers report
+	// ready: the UI proxies to them, so it must not listen before they do. Every
+	// service calls the hook, and startUIServer is idempotent.
+	onReady := arguments.Ready
+	arguments.Ready = func() error {
+		if onReady != nil {
+			if err := onReady(); err != nil {
+				return err
+			}
+		}
+		return startUIServer(ctx, arguments)
 	}
 
 	if err = runServer(ctx, cancel, arguments); err != nil {
@@ -206,62 +222,70 @@ func main() {
 }
 
 func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.ServerArgs) error {
-	if err := validateServerMode(arguments); err != nil {
-		return err
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	standalone := arguments.Mode == nil
-	serverType := common.ServerTypeUnknown
-	var serverName string
-	if standalone {
-		serverName = "ragflow_standalone"
-	} else {
+	serverType := common.ServerTypeStandalone
+	serverName := "ragflow_standalone"
+	if arguments.Mode != nil {
 		serverType = bootstrap.GetServerType(arguments)
 		serverName = bootstrap.TempServerName(serverType, arguments.Name)
 	}
-	if err := server.InitLocalVariables(); err != nil {
-		return fmt.Errorf("initialize local variables: %w", err)
-	}
-	logLevel := bootstrap.SelectedLogLevel(arguments, "")
+
+	// Init local variables
+	server.InitLocalVariables()
+
+	// Init logger from arguments
+	logLevel := bootstrap.GetLogLevel(arguments)
 	if common.LogLevelHigherThanInfo(logLevel) {
 		logLevel = "info"
 	}
-	if err := common.InitLogger(logLevel, common.FileOutput{}, serverName); err != nil {
-		return fmt.Errorf("initialize logger: %w", err)
-	}
+	common.InitLogger(logLevel, common.FileOutput{}, serverName)
 	defer common.SyncLog()
+
 	var configPath string
 	if arguments.ConfigPath != nil {
 		configPath = *arguments.ConfigPath
 	}
+
+	// Read config file
 	if err := server.Init(configPath); err != nil {
 		return fmt.Errorf("initialize configuration: %w", err)
 	}
-	config := server.GetConfig()
-	resolvedLogLevel, err := config.ResolveLogLevel(arguments.LogLevel)
+
+	// Set log level according to config file
+	globalConfig := server.GetConfig()
+	// The desktop build started its own cache, queue and object store; repoint
+	// the parsed configuration at them before anything dials out. A no-op in
+	// the server build.
+	bootstrap.ApplyConfigOverrides(globalConfig)
+	resolvedLogLevel, err := globalConfig.ResolveLogLevel(arguments.LogLevel)
 	if err != nil {
 		return err
 	}
-	config.SetLogLevel(resolvedLogLevel)
+	globalConfig.SetLogLevel(resolvedLogLevel)
+
 	var port int
-	if standalone || serverType == common.ServerTypeAPI {
-		port, err = config.ResolvePort(config.GetAPIServerConfig().HTTPPort, arguments.Port)
-		if err != nil {
-			return fmt.Errorf("resolve API port: %w", err)
+	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI {
+		if arguments.Port != nil {
+			err = globalConfig.SetAPIServerHTTPPort(port)
+			if err != nil {
+				return err
+			}
 		}
-		config.SetAPIServerHTTPPort(port)
 	}
-	if standalone || serverType == common.ServerTypeAdmin {
-		port, err = config.ResolvePort(config.GetAdminServerConfig().HTTPPort, arguments.Port)
-		if err != nil {
-			return fmt.Errorf("resolve admin port: %w", err)
+
+	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAdmin {
+		if arguments.Port != nil {
+			err = globalConfig.SetAdminHTTPPort(port)
+			if err != nil {
+				return err
+			}
 		}
-		config.SetAdminHTTPPort(port)
 	}
-	if !standalone {
-		arguments.Name = config.GetServerName(*arguments.Mode)
+
+	if serverType != common.ServerTypeStandalone {
+		arguments.Name = globalConfig.GetServerName(*arguments.Mode)
 		serverName, err = bootstrap.ResolveServerName(*arguments.Mode, arguments.Name, port)
 		if err != nil {
 			return err
@@ -280,26 +304,27 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 		return nil
 	}
-	if config.GetMode() == "debug" {
+	if globalConfig.GetMode() == "debug" {
 		gin.SetMode(gin.DebugMode)
 	} else {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	local.InitAdminStatus()
-	auditConfig := config.GetAuditConfig()
+	auditConfig := globalConfig.GetAuditConfig()
 	if err = common.InitAudit(auditConfig.Type, auditConfig.GetFileOutput(), serverName); err != nil {
 		return fmt.Errorf("initialize audit logger: %w", err)
 	}
 	defer common.SyncAudit()
-	if arguments.EnablePProf {
-		if err = startPProf(pprofAddr()); err != nil {
+	if *arguments.EnablePProf {
+		if err = bootstrap.StartPProf(); err != nil {
 			common.Error("pprof server failed", err)
+			return err
 		}
 	}
 	if isStandaloneDeepDocServer(serverType) {
 		return runDeepDoc(ctx, serverName, arguments)
 	}
-	runtimeNeeded := standalone || serverType == common.ServerTypeAPI || serverType == common.ServerTypeIngestion
+
 	common.Info("Starting RAGFlow", zap.String("server", serverName))
 	// Keep the full configuration dump tied to the operator's chosen verbosity.
 	if !common.LogLevelHigherThanInfo(resolvedLogLevel) {
@@ -319,9 +344,10 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 	}()
 
-	if err = dao.InitDB(ctx, standalone || serverType == common.ServerTypeMigrate); err != nil {
+	if err = dao.InitDB(ctx, serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}
+	// Migration mode exits before initializing dependencies used only by services.
 	if serverType == common.ServerTypeMigrate {
 		common.Info("Database migrations completed")
 		return nil
@@ -358,14 +384,19 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	if err = server.InitVariables(kvrocks.Get()); err != nil {
 		common.Warn("Failed to initialize server variables from Redis, using defaults", zap.Error(err))
 	}
-	if standalone || serverType == common.ServerTypeAPI || serverType == common.ServerTypeChatter {
-		if err = billing.Init(ctx, config.GetBillingConfig()); err != nil {
+
+	needTokenizer := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI || serverType == common.ServerTypeIngestion
+	if needTokenizer {
+		if err = billing.Init(ctx, globalConfig.GetBillingConfig()); err != nil {
 			return fmt.Errorf("initialize billing: %w", err)
 		}
+	}
+	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI {
 		if err = billing.Start(ctx); err != nil {
 			return fmt.Errorf("start billing: %w", err)
 		}
 	}
+
 	if err = server.StartServer(ctx, cancel, serverName, serverType); err != nil {
 		return err
 	}
@@ -377,8 +408,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 	}()
 	defer cancel()
+
 	var services *bootstrap.AgentServices
-	if runtimeNeeded {
+	if needTokenizer {
 		if err = deepdocpkg.RegisterNativeDeepDoc(arguments); err != nil {
 			return fmt.Errorf("register in-process DeepDoc backend: %w", err)
 		}
@@ -393,10 +425,25 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	}
 	// Stop and join service work before closing any process-wide resource.
 	defer cancel()
-	return runEEServices(ctx, cancel, arguments, services)
+	switch serverType {
+	case common.ServerTypeStandalone:
+		return standaloneRun(ctx, cancel, arguments, services)
+	case common.ServerTypeAdmin:
+		return admin.Run(ctx, serverType, serverName, arguments)
+	case common.ServerTypeAPI:
+		return apipkg.Run(ctx, serverName, arguments, services)
+	case common.ServerTypeIngestion:
+		return ingestorpkg.Run(ctx, serverType, cancel, arguments, services)
+	case common.ServerTypeFileSyncer:
+		return syncerpkg.Run(ctx, serverType, cancel, arguments)
+	case common.ServerTypeChatter:
+		return chatterpkg.Run(ctx, serverType, arguments)
+	default:
+		return fmt.Errorf("unsupported server mode %q", *arguments.Mode)
+	}
 }
 
-func runServices(ctx context.Context, cancel context.CancelFunc, args *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
+func standaloneRun(ctx context.Context, cancel context.CancelFunc, args *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
 	group, serviceCtx := errgroup.WithContext(ctx)
 	var workerReady []<-chan struct{}
 	waitReady := func(mode string, ready <-chan struct{}) error {
@@ -420,13 +467,13 @@ func runServices(ctx context.Context, cancel context.CancelFunc, args *bootstrap
 		serviceArgs.Mode = &mode
 		serviceArgs.InitSuperUser = mode == "admin"
 		var port int
-		config := server.GetConfig()
+		globalConfig := server.GetConfig()
 		if mode == "admin" {
-			port = config.GetAdminServerConfig().HTTPPort
+			port = globalConfig.GetAdminServerConfig().HTTPPort
 		} else if mode == "api" {
-			port = config.GetAPIServerConfig().HTTPPort
+			port = globalConfig.GetAPIServerConfig().HTTPPort
 		}
-		name, err := bootstrap.ResolveServerName(mode, config.GetServerName(mode), port)
+		name, err := bootstrap.ResolveServerName(mode, globalConfig.GetServerName(mode), port)
 		if err != nil {
 			startupErr = err
 			return
@@ -453,18 +500,20 @@ func runServices(ctx context.Context, cancel context.CancelFunc, args *bootstrap
 			workerReady = append(workerReady, ready)
 		}
 	}
-	startService("admin", admin.Run)
+	startService("admin", func(ctx context.Context, args *bootstrap.ServerArgs) error {
+		return admin.Run(ctx, common.ServerTypeStandalone, "standalone_admin", args)
+	})
 	startService("api", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return apipkg.Run(ctx, *args.Name, args, services)
+		return apipkg.Run(ctx, "standalone_api", args, services)
 	})
 	startService("ingestor", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return ingestorpkg.Run(ctx, cancel, args, services)
+		return ingestorpkg.Run(ctx, common.ServerTypeStandalone, cancel, args, services)
 	})
 	startService("syncer", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return syncerpkg.Run(ctx, cancel, args)
+		return syncerpkg.Run(ctx, common.ServerTypeStandalone, cancel, args)
 	})
 	startService("chatter", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return chatterpkg.Run(ctx, args, services)
+		return chatterpkg.Run(ctx, common.ServerTypeStandalone, args)
 	})
 	if startupErr == nil {
 		for _, ready := range workerReady {

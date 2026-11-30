@@ -1,5 +1,6 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes as RouterRoutes } from 'react-router';
 import Chat from './index';
 
 const mockAddTemporaryConversation = jest.fn();
@@ -39,6 +40,7 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 jest.mock('react-router', () => ({
+  ...jest.requireActual('react-router'),
   useParams: () => ({ id: 'chat-1' }),
 }));
 jest.mock('@/hooks/use-chat-sidebar-collapse', () => ({
@@ -74,6 +76,9 @@ jest.mock('@/hooks/use-chat-request', () => ({
   useGetChatSearchParams: () => ({ conversationId: '', isNew: '' }),
   useFetchChat: () => ({ data: { name: 'Chat app', icon: '' } }),
   useRemoveSessions: () => ({ removeSessions: mockRemoveSessions }),
+}));
+jest.mock('@/hooks/use-user-setting-request', () => ({
+  useFetchUserInfo: () => ({ data: { id: 'user-1' } }),
 }));
 jest.mock('../hooks/use-click-card', () => ({
   useHandleClickConversationCard: () => ({
@@ -120,11 +125,23 @@ jest.mock('./conversation-dropdown', () => ({
   ConversationDropdown: MockConversationDropdown,
 }));
 
-function renderChat() {
+function renderChat(returnTo?: string) {
   return render(
-    <TooltipProvider>
-      <Chat />
-    </TooltipProvider>,
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: '/chat/chat-1',
+          state: returnTo ? { listReturnTo: returnTo } : null,
+        },
+      ]}
+    >
+      <TooltipProvider>
+        <RouterRoutes>
+          <Route path="/chat/:id" element={<Chat />} />
+          <Route path="/chats" element={<div>Chat list</div>} />
+        </RouterRoutes>
+      </TooltipProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -235,13 +252,27 @@ describe('Chat layout navigation', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('uses the existing Embed into webpage dialog entry', () => {
+  it('uses the existing Embed into webpage dialog entry inside the page frame', () => {
     renderChat();
 
+    const embedButton = screen.getByTestId('chat-detail-embed-open');
+    const pageFrame = embedButton.closest('article');
+    expect(pageFrame).not.toBeNull();
+    expect(pageFrame).toContainElement(
+      screen.getByTestId('chat-detail-content-frame'),
+    );
     expect(screen.getByText('common.embedIntoSite')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('chat-detail-embed-open'));
+    fireEvent.click(embedButton);
 
     expect(mockShowEmbedModal).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns to the chat list from the secondary sidebar header', () => {
+    renderChat('/chats');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Chat list')).toBeInTheDocument();
   });
 
   it('collapses both sidebars from the secondary sidebar header', () => {
