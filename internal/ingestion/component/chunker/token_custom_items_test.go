@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"ragflow/internal/ingestion/component/schema"
 )
 
 func TestTokenCustomCrossItemDelimiter(t *testing.T) {
@@ -106,4 +108,35 @@ func TestTokenCustomBlankTextPreservesMedia(t *testing.T) {
 	if len(chunks) != 1 || chunks[0]["img_id"] != "image-id" {
 		t.Fatalf("media lost: %v", chunks)
 	}
+}
+
+func TestMetadataMergePolicies(t *testing.T) {
+	source := schema.ChunkDoc{Text: "B", Mom: "parent", Sheet: "sheet", SheetIndex: new(2)}
+	t.Run("general fills missing fields", func(t *testing.T) {
+		dst := schema.ChunkDoc{Text: "A"}
+		mergeGeneralChunk(&dst, source, "\n")
+		if dst.Mom != source.Mom || dst.Sheet != source.Sheet || dst.SheetIndex == nil || *dst.SheetIndex != 2 {
+			t.Fatalf("metadata lost: %+v", dst)
+		}
+	})
+	t.Run("general retains first values", func(t *testing.T) {
+		dst := schema.ChunkDoc{Text: "A", Mom: "original", Sheet: "original", SheetIndex: new(1)}
+		mergeGeneralChunk(&dst, source, "\n")
+		if dst.Mom != "original" || dst.Sheet != "original" || *dst.SheetIndex != 1 {
+			t.Fatalf("metadata overwritten: %+v", dst)
+		}
+	})
+	t.Run("custom rejects without mutation", func(t *testing.T) {
+		dst := schema.ChunkDoc{Mom: "original"}
+		before := dst
+		if mergeChunkMetadata(&dst, source) || !reflect.DeepEqual(dst, before) {
+			t.Fatalf("conflict mutated metadata: %+v", dst)
+		}
+	})
+	t.Run("custom fills missing fields", func(t *testing.T) {
+		var dst schema.ChunkDoc
+		if !mergeChunkMetadata(&dst, source) || dst.Mom != source.Mom || dst.Sheet != source.Sheet || dst.SheetIndex == nil || *dst.SheetIndex != 2 {
+			t.Fatalf("metadata lost: %+v", dst)
+		}
+	})
 }

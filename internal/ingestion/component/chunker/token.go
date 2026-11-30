@@ -853,36 +853,34 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 }
 
 func mergeChunkMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) bool {
+	if metadataConflicts(*dst, src) {
+		return false
+	}
+	mergeGeneralMetadata(dst, src)
+	return true
+}
+
+func metadataConflicts(dst, src schema.ChunkDoc) bool {
 	// Conflicting scalar metadata needs separate chunks to remain representable.
 	if (dst.PageNumber != nil && src.PageNumber != nil && *dst.PageNumber != *src.PageNumber) ||
 		(dst.SheetIndex != nil && src.SheetIndex != nil && *dst.SheetIndex != *src.SheetIndex) ||
 		(dst.MediaRef != nil && src.MediaRef != nil && *dst.MediaRef != *src.MediaRef) {
-		return false
+		return true
 	}
 	for _, pair := range [][2]string{
 		{dst.Layout, src.Layout}, {dst.LayoutType, src.LayoutType}, {dst.LayoutNo, src.LayoutNo},
 		{dst.Sheet, src.Sheet}, {dst.Mom, src.Mom}, {dst.ImgID, src.ImgID}, {dst.Image, src.Image},
 	} {
 		if pair[0] != "" && pair[1] != "" && pair[0] != pair[1] {
-			return false
+			return true
 		}
 	}
 	for key, value := range src.Extra {
 		if existing, ok := dst.Extra[key]; ok && string(existing) != string(value) {
-			return false
+			return true
 		}
 	}
-	mergeGeneralMetadata(dst, src)
-	if dst.Mom == "" {
-		dst.Mom = src.Mom
-	}
-	if dst.Sheet == "" {
-		dst.Sheet = src.Sheet
-	}
-	if dst.SheetIndex == nil {
-		dst.SheetIndex = src.SheetIndex
-	}
-	return true
+	return false
 }
 
 func separateItemBoundaries(perItem [][]schema.ChunkDoc) {
