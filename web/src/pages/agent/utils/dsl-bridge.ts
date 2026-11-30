@@ -247,7 +247,13 @@ export const inferIsAgentFromImport = (raw: Record<string, any>): boolean => {
   const graph = raw?.graph;
   if (graph && Array.isArray(graph.nodes)) {
     const labels = (graph.nodes as any[]).map((n: any) => n?.data?.label);
-    if (labels.includes(Operator.File) && labels.includes(Operator.Parser)) {
+    // A memory pipeline has no File/Parser pair: its entry node is
+    // MemoryMessage and it feeds a Compiler.
+    if (
+      (labels.includes(Operator.File) && labels.includes(Operator.Parser)) ||
+      (labels.includes(Operator.MemoryMessage) &&
+        labels.includes(Operator.Compiler))
+    ) {
       return false;
     }
     return true;

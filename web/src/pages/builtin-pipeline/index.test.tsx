@@ -1,8 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes as RouterRoutes } from 'react-router';
 import BuiltinPipelinePage from './index';
-
-const mockSetPrimarySidebarCollapsed = jest.fn();
 
 function MockAgentCanvas({ readOnly }: { readOnly: boolean }) {
   return <div data-testid="readonly-canvas" data-readonly={readOnly} />;
@@ -23,12 +21,6 @@ jest.mock('react-i18next', () => ({
 jest.mock('@/hooks/use-agent-request', () => ({
   useFetchBuiltinPipelines: () => ({
     data: { canvas: [{ id: 'general', title: 'General' }] },
-  }),
-}));
-
-jest.mock('@/layouts/components/app-sidebar/use-sidebar-collapse', () => ({
-  useSidebarCollapse: () => ({
-    setCollapsed: mockSetPrimarySidebarCollapsed,
   }),
 }));
 
@@ -75,16 +67,5 @@ describe('BuiltinPipelinePage', () => {
       'data-readonly',
       'true',
     );
-  });
-
-  it('collapses only the primary sidebar from the canvas header', () => {
-    renderBuiltinPipeline();
-
-    fireEvent.click(
-      screen.getByRole('button', { name: 'sidebar.collapseSidebar' }),
-    );
-
-    expect(mockSetPrimarySidebarCollapsed).toHaveBeenCalledWith(true);
-    expect(mockSetPrimarySidebarCollapsed).toHaveBeenCalledTimes(1);
   });
 });

@@ -313,6 +313,38 @@ func loadBuiltinTemplates() ([]*BuiltinTemplate, error) {
 	}), nil
 }
 
+// BuiltinTemplateByID returns the built-in YAML template with this id.
+//
+// Built-in templates live only on disk: they are never inserted into the
+// compilation_template table. Anything that takes a template id from user
+// configuration (a canvas node, the memory pipeline) has to be able to resolve
+// one, or the template exists and still cannot be selected.
+func BuiltinTemplateByID(id string) (*BuiltinTemplate, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("compilation template id is required")
+	}
+	templates, err := loadBuiltinTemplates()
+	if err != nil {
+		return nil, err
+	}
+	for _, template := range templates {
+		if template.ID == id {
+			return template, nil
+		}
+	}
+	return nil, fmt.Errorf("compilation template %q not found", id)
+}
+
+// builtinTemplateDoc is one built-in template YAML file. The template id is the
+// file stem, so a file holds exactly one template.
+type builtinTemplateDoc struct {
+	Kind        string                 `yaml:"kind"`
+	DisplayName string                 `yaml:"display_name"`
+	Description string                 `yaml:"description"`
+	Config      map[string]interface{} `yaml:"config"`
+}
+
 func loadBuiltinTemplatesFromFS(files fs.FS) ([]*BuiltinTemplate, error) {
 	entries, err := fs.ReadDir(files, ".")
 	if err != nil {
@@ -330,21 +362,15 @@ func loadBuiltinTemplatesFromFS(files fs.FS) ([]*BuiltinTemplate, error) {
 		if rerr != nil {
 			continue
 		}
-		var doc struct {
-			Kind        string                 `yaml:"kind"`
-			DisplayName string                 `yaml:"display_name"`
-			Description string                 `yaml:"description"`
-			Config      map[string]interface{} `yaml:"config"`
-		}
-		if yerr := yaml.Unmarshal(data, &doc); yerr != nil {
+		var doc builtinTemplateDoc
+		if uerr := yaml.Unmarshal(data, &doc); uerr != nil {
 			continue
 		}
 		if doc.Kind == "" || doc.DisplayName == "" || doc.Config == nil {
 			continue
 		}
-		id := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
 		templates = append(templates, &BuiltinTemplate{
-			ID:          id,
+			ID:          strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())),
 			Kind:        doc.Kind,
 			DisplayName: doc.DisplayName,
 			Description: doc.Description,

@@ -55,6 +55,22 @@ type Param struct {
 	// CompilationTemplateID wins (priority: id > group_id).
 	CompilationTemplateID      string
 	CompilationTemplateGroupID string
+	// BuiltinCompilerID selects one of the compiler definitions shipped with
+	// the product (the YAML files under
+	// internal/ingestion/knowledge_compile/templates, named by their file stem).
+	// It resolves through the built-in compiler seam only — never through the
+	// tenant's compilation_template table — so the same id compiles the same way
+	// for every tenant and cannot be shadowed by a user template of the same
+	// name. Priority: builtin > template id > group id.
+	BuiltinCompilerID string
+	// Fields and RelationFields narrow the resolved template's entity and
+	// relation field types for this run. nil keeps the section unchanged; a
+	// non-nil empty list removes it; a type the template does not declare is an
+	// error rather than a silently empty section. They are what lets one
+	// template describe several extraction shapes while a run compiles only one
+	// of them.
+	Fields         []string
+	RelationFields []string
 
 	LLMID          string
 	EmbeddingModel string
@@ -157,12 +173,12 @@ type Outputs struct {
 
 // ParseParam builds a Param from the DSL params map. The variant is NOT taken
 // from the DSL — it is derived from the resolved template's kind at Invoke time
-// via KindToVariant. At least one of compilation_template_id /
-// compilation_template_group_id is required.
+// via KindToVariant. At least one of builtin_compiler_id /
+// compilation_template_id / compilation_template_group_id is required.
 func ParseParam(m map[string]any) (Param, error) {
 	p := Param{}.Defaults()
 	if m == nil {
-		return p, fmt.Errorf("knowledge_compiler: params required (compilation_template_id missing)")
+		return p, fmt.Errorf("knowledge_compiler: params required (builtin_compiler_id or compilation_template_id missing)")
 	}
 	if v, ok := m["compilation_template_id"].(string); ok && strings.TrimSpace(v) != "" {
 		p.CompilationTemplateID = strings.TrimSpace(v)
@@ -170,8 +186,21 @@ func ParseParam(m map[string]any) (Param, error) {
 	if v, ok := m["compilation_template_group_id"].(string); ok && strings.TrimSpace(v) != "" {
 		p.CompilationTemplateGroupID = strings.TrimSpace(v)
 	}
-	if p.CompilationTemplateID == "" && p.CompilationTemplateGroupID == "" {
-		return p, fmt.Errorf("knowledge_compiler: one of 'compilation_template_id' or 'compilation_template_group_id' is required")
+	if v, ok := m["builtin_compiler_id"].(string); ok && strings.TrimSpace(v) != "" {
+		p.BuiltinCompilerID = strings.TrimSpace(v)
+	}
+	if v, ok, err := stringListSetting(m, "fields"); err != nil {
+		return p, err
+	} else if ok {
+		p.Fields = v
+	}
+	if v, ok, err := stringListSetting(m, "relation_fields"); err != nil {
+		return p, err
+	} else if ok {
+		p.RelationFields = v
+	}
+	if p.BuiltinCompilerID == "" && p.CompilationTemplateID == "" && p.CompilationTemplateGroupID == "" {
+		return p, fmt.Errorf("knowledge_compiler: one of 'builtin_compiler_id', 'compilation_template_id' or 'compilation_template_group_id' is required")
 	}
 	if v, ok := m["llm_id"].(string); ok {
 		p.LLMID = v
@@ -263,6 +292,49 @@ func optionalIntSetting(params map[string]any, key, enabledKey string) (*int, er
 	return &intValue, nil
 }
 
+// stringListSetting reads a string-list DSL setting such as fields /
+// relation_fields. The boolean reports whether the key was configured at all,
+// because "absent" (leave the template section alone) and "an empty list"
+// (remove the section) are different instructions. A single string is accepted
+// as a one-element list; a blank string means "not configured" so an emptied
+// form input does not silently delete a section.
+func stringListSetting(params map[string]any, key string) ([]string, bool, error) {
+	raw, exists := params[key]
+	if !exists || raw == nil {
+		return nil, false, nil
+	}
+	switch v := raw.(type) {
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return nil, false, nil
+		}
+		return []string{trimmed}, true, nil
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out, true, nil
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false, fmt.Errorf("knowledge_compiler: %s entries must be strings", key)
+			}
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out, true, nil
+	default:
+		return nil, false, fmt.Errorf("knowledge_compiler: %s must be a list of strings", key)
+	}
+}
+
 func settingEnabled(params map[string]any, enabledKey string) bool {
 	raw, exists := params[enabledKey]
 	if !exists {
@@ -298,14 +370,15 @@ func (p Param) PlanEnabled() bool {
 // KindToVariant maps a compilation_template.kind to the Go compiler Variant.
 //
 // The model uses richer kind values (mind_map, page_index
-// session_essence, session_graph, knowledge_graph, tree, wiki); the
+// memory_notes, memory_facts, knowledge_graph, tree, wiki); the
 // Go port collapses them onto its variants. Per the agreed mapping:
 //
 //	tree                            -> tree
 //	mind_map                        -> mindmap
 //	wiki                            -> wiki
-//	page_index / session_essence /  -> structure (the graph/knowledge-graph path)
-//	session_graph /                 ->
+//	page_index / memory_notes /  -> structure (the graph/knowledge-graph path)
+//	memory_facts /               ->
+//	memory_facts /                 ->
 //	knowledge_graph                 ->
 //
 // The canonical variant names are also accepted as identity (so a template kind
@@ -324,7 +397,7 @@ func KindToVariant(kind string) (Variant, error) {
 		return VariantMindmap, nil
 	case "wiki":
 		return VariantWiki, nil
-	case "page_index", "session_essence", "session_graph",
+	case "page_index", "memory_notes", "memory_facts",
 		"knowledge_graph", "structure", "knowledgegraph", "graph":
 		return VariantStructure, nil
 	default:

@@ -22,6 +22,12 @@ jest.mock('@/hooks/logic-hooks/navigate-hooks', () => ({
   }),
 }));
 
+// Each card collapses the primary sidebar before navigating; the provider lives
+// above the page in the real app, so the hook is stubbed here.
+jest.mock('@/layouts/components/app-sidebar/use-sidebar-collapse', () => ({
+  useSidebarCollapse: () => ({ setCollapsed: jest.fn() }),
+}));
+
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const agentRequest = require('@/hooks/use-agent-request');
 

@@ -213,6 +213,12 @@ func cleanEmbedText(raw string) string {
 // key and never serves a stale vector.
 type EmbedderResolver func(ctx context.Context, tenantID, kbID string) (Embedder, string, error)
 
+// DefaultMemoryEmbedderResolver is the production embedder resolver for memory
+// pipelines. A memory has its own embedding model, exactly like a knowledgebase,
+// but no kb_id: the Tokenizer hands it the memory id instead. Same contract and
+// wiring point as DefaultEmbedderResolver.
+var DefaultMemoryEmbedderResolver EmbedderResolver
+
 // DefaultEmbedderResolver is the production embedder resolver. It is nil in
 // this leaf package — which must not import internal/service (see the
 // EMBEDDING MODEL RESOLUTION note above) — and is injected by the composition
@@ -432,20 +438,25 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	}
 	copyPipelineControlValues(out, inputs)
 
-	// Embedding requires a KB: the embedder (and its embd_id) is configured
-	// on the knowledgebase, so without kb_id there is nothing to resolve
-	// against. A canvas-debug (dry-run) run has kb_id == "" by construction,
-	// so embedding is skipped there — debug only exercises parse+chunk and
-	// must stay side-effect free.
-	if shouldHaveEmbedding(c.param.SearchMethod, kbID) {
-		chunks, tokenCount, err := c.embedChunks(ctx, tenantID, kbID, name, chunks, chunkcache.Client())
+	// Embedding requires an embedding-model owner: it is the knowledgebase for a
+	// document pipeline and the memory for a memory pipeline, which has no kb_id
+	// at all. A canvas-debug (dry-run) run has neither, so embedding is skipped
+	// there — debug only exercises parse+chunk and must stay side-effect free.
+	memoryID := globals.GlobalOrInput(ctx, inputs, "memory_id", "")
+	embedTargetID, embedTargetIsMemory := kbID, false
+	if embedTargetID == "" && strings.TrimSpace(memoryID) != "" {
+		embedTargetID, embedTargetIsMemory = strings.TrimSpace(memoryID), true
+	}
+
+	if shouldHaveEmbedding(c.param.SearchMethod, embedTargetID) {
+		chunks, tokenCount, err := c.embedChunks(ctx, tenantID, embedTargetID, embedTargetIsMemory, name, chunks, chunkcache.Client())
 		if err != nil {
 			return nil, err
 		}
 		out["embedding_token_consumption"] = tokenCount
 		out["chunks"] = schema.ChunkDocsToMaps(chunks)
 	}
-	if err := validateTokenizerOutputs(chunks, c.param.SearchMethod, c.param.Fields, kbID); err != nil {
+	if err := validateTokenizerOutputs(chunks, c.param.SearchMethod, c.param.Fields, embedTargetID); err != nil {
 		return nil, err
 	}
 
@@ -464,20 +475,24 @@ func copyPipelineControlValues(output, input map[string]any) {
 	}
 }
 
-func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, name string, chunks []schema.ChunkDoc, store chunkcache.Store) ([]schema.ChunkDoc, int, error) {
+func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID string, targetIsMemory bool, name string, chunks []schema.ChunkDoc, store chunkcache.Store) ([]schema.ChunkDoc, int, error) {
 	if len(chunks) == 0 {
 		return chunks, 0, nil
 	}
 	// An explicit (test-only) resolver wins; production wiring leaves it nil
-	// and falls back to the injected DefaultEmbedderResolver.
+	// and falls back to the injected resolver for the target family.
 	resolver := c.resolver
 	if resolver == nil {
-		resolver = DefaultEmbedderResolver
+		if targetIsMemory {
+			resolver = DefaultMemoryEmbedderResolver
+		} else {
+			resolver = DefaultEmbedderResolver
+		}
 	}
 	if resolver == nil {
 		return nil, 0, fmt.Errorf("tokenizer: embedding requested but no embedder resolver configured")
 	}
-	embedder, embdID, err := resolver(ctx, tenantID, kbID)
+	embedder, embdID, err := resolver(ctx, tenantID, targetID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("tokenizer: resolve embedder: %w", err)
 	}

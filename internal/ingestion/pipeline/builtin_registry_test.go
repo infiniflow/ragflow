@@ -5,9 +5,69 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
+
+// The canvas keys its rendering off data.label: the node icon, the form drawer
+// it opens (FormConfigMap[label]) and single-step debugging all look the label
+// up as an operator name. The instance id belongs in node.id and data.name, so a
+// label of "Compiler:memory_facts" leaves the node unrenderable — the drawer
+// falls back to the empty enterprise stub — even though the node carries valid
+// params. Keep every shipped graph node's label equal to its component_name.
+func TestBuiltinPipelineGraphLabelsAreOperatorNames(t *testing.T) {
+	registry, err := DefaultRegistry()
+	if err != nil {
+		t.Fatalf("DefaultRegistry: %v", err)
+	}
+
+	for _, ref := range registry.Refs() {
+		t.Run(ref, func(t *testing.T) {
+			dsl, err := LoadBuiltinDSL(ref)
+			if err != nil {
+				t.Fatalf("LoadBuiltinDSL(%q): %v", ref, err)
+			}
+			var root struct {
+				Graph struct {
+					Nodes []struct {
+						ID   string `json:"id"`
+						Data struct {
+							Label string `json:"label"`
+							Name  string `json:"name"`
+						} `json:"data"`
+					} `json:"nodes"`
+				} `json:"graph"`
+				Components map[string]struct {
+					Obj struct {
+						ComponentName string `json:"component_name"`
+					} `json:"obj"`
+				} `json:"components"`
+			}
+			if err := json.Unmarshal([]byte(dsl), &root); err != nil {
+				t.Fatalf("decode DSL: %v", err)
+			}
+			if len(root.Graph.Nodes) == 0 {
+				t.Fatal("template has no canvas nodes")
+			}
+
+			for _, node := range root.Graph.Nodes {
+				if strings.Contains(node.Data.Label, ":") {
+					t.Errorf("node %q label %q is an instance id, want the operator name", node.ID, node.Data.Label)
+				}
+				component, ok := root.Components[node.ID]
+				if !ok {
+					// Nodes the engine ignores (notes, placeholders) have no
+					// component entry and no operator form either.
+					continue
+				}
+				if component.Obj.ComponentName != node.Data.Label {
+					t.Errorf("node %q label %q != component_name %q", node.ID, node.Data.Label, component.Obj.ComponentName)
+				}
+			}
+		})
+	}
+}
 
 func TestRegistryIncludesEnrichmentPipelines(t *testing.T) {
 	registry, err := DefaultRegistry()

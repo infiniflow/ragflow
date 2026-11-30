@@ -455,8 +455,13 @@ export function collectCanvasIssues({
   // legacy one (`begin:0`), so look the node up by label. The pipeline
   // (dataflow) canvas names its entry node `File` instead of `Begin` — same
   // structural anchor, different label.
+  // A memory pipeline has no File: its entry node is MemoryMessage, which
+  // publishes the conversation instead of resolving a document.
   const beginNode = nodes.find(
-    (x) => x.data?.label === Operator.Begin || x.data?.label === Operator.File,
+    (x) =>
+      x.data?.label === Operator.Begin ||
+      x.data?.label === Operator.File ||
+      x.data?.label === Operator.MemoryMessage,
   );
   const beginInputKeys = new Set(
     Object.keys(beginNode?.data?.form?.inputs ?? {}),
@@ -869,9 +874,15 @@ export function collectCanvasIssues({
 
     if (label === Operator.Compiler) {
       // Same always-on policy as the Agent model check: an empty operator
-      // must flag on load, not only after edits.
+      // must flag on load, not only after edits. A node is configured by any
+      // one of its three selectors: a template group, a single template, or a
+      // builtin compiler (which needs no user-created template at all).
       const groupId = form?.compilation_template_group_id;
-      if (!form?.compilation_template_id?.trim() && !groupId?.trim()) {
+      const hasDirectSelector = Boolean(
+        form?.compilation_template_id?.trim() ||
+          form?.builtin_compiler_id?.trim(),
+      );
+      if (!hasDirectSelector && !groupId?.trim()) {
         issues.push({
           ...target,
           type: CanvasIssueType.MissingRequired,
@@ -879,7 +890,7 @@ export function collectCanvasIssues({
           blocksRun: true,
         });
       } else if (
-        !form?.compilation_template_id?.trim() &&
+        !hasDirectSelector &&
         groupId &&
         compilationTemplateGroupIds &&
         !compilationTemplateGroupIds.has(groupId)

@@ -237,6 +237,11 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   [Operator.Compiler]: {
     component: CompilationForm,
   },
+  // The memory entry node carries no parameters; the conversation it publishes
+  // comes from the memory task that runs the pipeline.
+  [Operator.MemoryMessage]: {
+    component: () => <></>,
+  },
   [Operator.DataOperations]: {
     component: DataOperationsForm,
   },

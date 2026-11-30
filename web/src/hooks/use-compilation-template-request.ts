@@ -15,7 +15,7 @@
  */
 
 import message from '@/components/ui/message';
-import { CompilationTemplateKind } from '@/constants/compilation';
+import { MEMORY_COMPILER_KINDS } from '@/constants/compilation';
 import {
   ICompilationTemplate,
   ICompilationTemplateBuiltin,
@@ -69,10 +69,22 @@ export const CompilationTemplateKeys = {
   wikiPresets: () => [CompilationTemplateApiAction.FetchWikiPresets] as const,
 };
 
-const ExcludedBuiltinKinds: string[] = [
-  CompilationTemplateKind.SessionEssence,
-  CompilationTemplateKind.SessionGraph,
-];
+/**
+ * Distinct template kinds offered by the compilation template group editor.
+ * Built from the full built-in list, memory kinds included: the editor creates
+ * a group template per kind, and memory_notes / memory_facts are two of them.
+ */
+export const buildBuiltinKindOptions = (
+  templates: ICompilationTemplateBuiltin[],
+) => {
+  const kindSet = new Set<string>();
+  templates.forEach((template) => {
+    if (template?.kind) kindSet.add(template.kind);
+  });
+  return Array.from(kindSet)
+    .sort()
+    .map((value) => ({ label: value, value }));
+};
 
 export const useFetchCompilationTemplatesByPage = () => {
   const { searchString, handleInputChange } = useHandleSearchChange();
@@ -144,29 +156,36 @@ export const useFetchCompilationTemplate = (id?: string) => {
 };
 
 export const useFetchBuiltinCompilationTemplates = () => {
-  const { data, isFetching: loading } = useQuery<ICompilationTemplateBuiltin[]>(
-    {
+  const { data: builtins, isFetching: loading } =
+    useQuery<ICompilationTemplateBuiltin[]>({
       queryKey: CompilationTemplateKeys.builtins(),
       initialData: [],
       gcTime: 0,
       queryFn: async () => {
         const { data } = await listBuiltinCompilationTemplates();
-        return ((data?.data ?? []) as ICompilationTemplateBuiltin[]).filter(
-          (template) => !ExcludedBuiltinKinds.includes(template.kind),
-        );
+        // Keep the memory kinds in the cache: they are hidden from the general
+        // template list but a pipeline's compiler node selects them directly.
+        return (data?.data ?? []) as ICompilationTemplateBuiltin[];
       },
-    },
+    });
+
+  // Every built-in template is listed, memory kinds included: the compilation
+  // template group editor offers them as a template kind and reads their config
+  // to prefill the form. Hiding them here is what kept memory_notes /
+  // memory_facts out of the kind dropdown.
+  const data = useMemo(() => builtins ?? [], [builtins]);
+
+  // The memory kinds on their own, for the pipeline compiler node that
+  // references a built-in template id instead of a group.
+  const memoryTemplates = useMemo(
+    () =>
+      (builtins ?? []).filter((template) =>
+        MEMORY_COMPILER_KINDS.includes(template.kind),
+      ),
+    [builtins],
   );
 
-  const kindOptions = useMemo(() => {
-    const kindSet = new Set<string>();
-    (data ?? []).forEach((template) => {
-      if (template?.kind) kindSet.add(template.kind);
-    });
-    return Array.from(kindSet)
-      .sort()
-      .map((value) => ({ label: value, value }));
-  }, [data]);
+  const kindOptions = useMemo(() => buildBuiltinKindOptions(data), [data]);
 
   const typeOptions = useMemo(() => {
     const typeSet = new Set<string>();
@@ -183,7 +202,7 @@ export const useFetchBuiltinCompilationTemplates = () => {
       .map((value) => ({ label: value, value }));
   }, [data]);
 
-  return { data, typeOptions, kindOptions, loading };
+  return { data, memoryTemplates, typeOptions, kindOptions, loading };
 };
 
 export const useCreateCompilationTemplate = () => {

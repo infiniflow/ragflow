@@ -1,0 +1,48 @@
+kind: memory_notes
+display_name: Memory Notes — How tasks are done
+config:
+  kind: knowledge_graph
+  entity:
+    description: >-
+      You extract procedural memory: a repeatable way of doing something that the conversation
+      establishes — a release process, a debugging routine, a review checklist. Something that
+      merely happened once is not a procedure; what is true about the world and what the agent did
+      are recorded elsewhere.
+    # Extra output keys rendered into the Response Format skeleton. A key described only inside a
+    # type's `rule` is never emitted by the model — it must appear in the skeleton here.
+    output_fields:
+      - name: goal
+        type: str
+        required: false
+        description: What following the procedure achieves, in one sentence.
+      - name: steps
+        type: list
+        required: false
+        description: >-
+          The ordered actions, one string per step, in the order the conversation states or
+          implies. Never reorder, merge, or invent a step.
+      - name: preconditions
+        type: list
+        required: false
+        description: What must already hold before the first step runs.
+      - name: tools
+        type: list
+        required: false
+        description: The systems, commands or tools the procedure uses.
+    fields:
+      - type: procedure
+        description: A repeatable way of doing something that the conversation establishes.
+        rule: |
+          - `name` is a short task label ("Cut a release", "Roll back a deploy"), not a sentence.
+          - `description` is the procedure in prose: how the steps are carried out, with the
+            details that make the next run reproducible. Keep the source's ordering.
+          - Emit a procedure only when the conversation explains how to perform the task. A single
+            occurrence that just happened is not a procedure.
+          - Do not turn a procedure into a fact or an observation. If the conversation states how
+            something is done and that it was done once, keep the procedure and leave the rest out.
+          - Must be supported by the source. Never invent a step the conversation does not state
+            or clearly imply.
+  global_rules: |
+    - One procedure per task; a different task is a different row.
+    - The same task described twice in the conversation is one procedure, stated once.
+    - Keep the source language; never translate.

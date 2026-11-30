@@ -34,6 +34,12 @@ const (
 	ComponentNameTableChunker          = "TableChunker"
 	ComponentNameGroupTitleChunker     = "GroupTitleChunker"
 	ComponentNameHierarchyTitleChunker = "HierarchyTitleChunker"
+
+	// ComponentNameMemoryMessage is the entry node of a memory pipeline: it
+	// publishes the conversation of a memory task instead of resolving a
+	// document. It is not named "Message" because the agent canvas owns that
+	// name in the shared component registry.
+	ComponentNameMemoryMessage = "MemoryMessage"
 )
 
 // componentNameExtensions holds ingestion component names supplied by an
@@ -67,7 +73,8 @@ func IsComponentName(name string) bool {
 		ComponentNameQAChunker,
 		ComponentNameTableChunker,
 		ComponentNameGroupTitleChunker,
-		ComponentNameHierarchyTitleChunker:
+		ComponentNameHierarchyTitleChunker,
+		ComponentNameMemoryMessage:
 		return true
 	default:
 		_, ok := componentNameExtensions[name]

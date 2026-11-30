@@ -172,6 +172,14 @@ func (e *Engine) createChunkStoreWithDB(db *infinity.Database, baseName, dataset
 				return err
 			}
 		}
+
+		// Memory tables created before observation consolidation lack its
+		// columns; add them so the consolidation pass can write and filter them.
+		if isMemoryIndexName(baseName) {
+			if err := e.ensureMemoryConsolidationColumns(table); err != nil {
+				return fmt.Errorf("failed to reconcile memory consolidation columns: %w", err)
+			}
+		}
 	} else {
 		// Table doesn't exist, create it with vector column in the initial schema
 		common.Info(fmt.Sprintf("Creating table with vector column: %s with dimension %d", vectorColName, vecSize))
@@ -313,6 +321,45 @@ func parserIDFromChunks(chunks []map[string]interface{}) string {
 		}
 	}
 	return ""
+}
+
+// memoryRowExtraColumns are the scheme-neutral memory-row columns beyond the
+// conversation envelope: the grouping bucket, the pass stamp and the row's JSON
+// state. Every memory pipeline shares them, so a new pipeline never adds a
+// column. They are declared by message_infinity_mapping.json for new tables;
+// this list lets an existing memory table gain them in place.
+var memoryRowExtraColumns = []struct {
+	Name    string
+	Type    string
+	Default interface{}
+}{
+	{Name: "bucket", Type: "varchar", Default: ""},
+	{Name: "consolidated_at", Type: "varchar", Default: ""},
+	{Name: "meta", Type: "varchar", Default: ""},
+}
+
+// ensureMemoryConsolidationColumns adds the memory-row columns an existing
+// memory table may predate.
+func (e *Engine) ensureMemoryConsolidationColumns(table *infinity.Table) error {
+	for _, column := range memoryRowExtraColumns {
+		exists, err := e.columnExists(table, column.Name)
+		if err != nil {
+			return fmt.Errorf("check column %s: %w", column.Name, err)
+		}
+		if exists {
+			continue
+		}
+		if _, err := table.AddColumns(infinity.TableSchema{
+			&infinity.ColumnDefinition{
+				Name:     column.Name,
+				DataType: column.Type,
+				Default:  column.Default,
+			},
+		}); err != nil {
+			return fmt.Errorf("add column %s: %w", column.Name, err)
+		}
+	}
+	return nil
 }
 
 // ensureChunkDataColumn adds the column the table parser writes when a table

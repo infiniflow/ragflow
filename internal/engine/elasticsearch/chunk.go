@@ -2675,15 +2675,16 @@ func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName
 	if err != nil {
 		return err
 	}
-	if exists {
-		return nil
-	}
 
-	body := map[string]interface{}{
-		"properties": map[string]interface{}{
-			fieldName: esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.ESVectorField),
-		},
+	// The extra storage fields are re-sent on every call: adding a property is
+	// idempotent in Elasticsearch, and an index created before pathway stamping
+	// or observation consolidation must gain them here (dynamic mapping would
+	// guess the consolidated_at type from the first write).
+	properties := esoscommon.MemoryMessageExtraProperties()
+	if !exists {
+		properties[fieldName] = esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.ESVectorField)
 	}
+	body := map[string]interface{}{"properties": properties}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("failed to marshal memory vector mapping: %w", err)

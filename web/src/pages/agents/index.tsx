@@ -14,18 +14,23 @@ import { useFetchAgentListByPage } from '@/hooks/use-agent-request';
 import { useDeleteCompilationTemplateGroup } from '@/hooks/use-compilation-template-group-request';
 import { AgentListItemType } from '@/interfaces/database/agent';
 import { pick } from 'lodash';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect } from 'react';
 import { AgentCard } from './agent-card';
 import {
   AgentCreateMenu,
   AgentsEmptyStateActions,
 } from './agent-create-actions';
 import { AgentTabGroup } from './agent-tab-group';
-import { BuiltinCatalogProbe } from './builtin-catalog-probe';
+import {
+  useBuiltinCompilerItems,
+  shouldShowBuiltinCompilerForCategory,
+} from './builtin-compiler-list';
+import { BuiltinCompilerSection } from './builtin-compiler-section';
 import { BuiltinPipelineSection } from './builtin-pipeline-section';
 import {
   resolveAgentsEmptyState,
   shouldShowBuiltinForCategory,
+  useBuiltinItems,
 } from './builtin-pipeline-list';
 import { CompilationTemplateCard } from './compilation-template-card';
 import { FlowType } from './constant';
@@ -63,23 +68,24 @@ export default function Agents() {
     debouncedSearchString,
   } = useFetchAgentListByPage(activeCategory);
 
-  // Built-in pipelines are parsing methods => dataflow canvases, so the section
-  // (and its catalog request) is mounted only for the Pipeline tab.
-  const builtinVisible = shouldShowBuiltinForCategory(activeCategory);
-
-  // Lifted filtered built-in catalog state, reported by BuiltinCatalogProbe so
-  // the empty-state decision can use *matched* built-in items rather than just
-  // category eligibility.
-  const [builtinState, setBuiltinState] = useState<{
-    length: number;
-    loading: boolean;
-  }>({ length: 0, loading: false });
-
-  useEffect(() => {
-    if (!builtinVisible) {
-      setBuiltinState({ length: 0, loading: false });
-    }
-  }, [builtinVisible]);
+  // Built-in pipelines are parsing methods => dataflow canvases, so that section
+  // (and its catalog request) is mounted only for the Pipeline tab. Built-in
+  // compilers are the operators a compilation template group is built from, so
+  // they belong to the Compiler tab.
+  //
+  // Both catalogs are resolved here rather than by a reporting child, so the
+  // empty-state decision and the rendered section read the same matched items on
+  // the same render. A child that reported back through an effect left the first
+  // render believing there was no built-in content, which replaced the section
+  // with the "no pipelines yet" card.
+  const pipelineVisible = shouldShowBuiltinForCategory(activeCategory);
+  const compilerVisible = shouldShowBuiltinCompilerForCategory(activeCategory);
+  const { items: builtinItems, loading: builtinLoading } = useBuiltinItems(
+    activeCategory,
+    debouncedSearchString,
+  );
+  const { items: compilerItems, loading: compilerLoading } =
+    useBuiltinCompilerItems(activeCategory, debouncedSearchString);
 
   const {
     agentRenameLoading,
@@ -173,22 +179,20 @@ export default function Agents() {
 
   const emptyState = resolveAgentsEmptyState({
     dataLength: data.length,
-    builtinItemsLength: builtinState.length,
+    builtinItemsLength: builtinItems.length + compilerItems.length,
     searchString: debouncedSearchString,
     listLoading,
-    builtinVisible,
-    builtinLoading: builtinState.loading,
+    builtinVisible: pipelineVisible || compilerVisible,
+    // Only the section mounted for the active tab may hold the empty state: the
+    // other catalog's query still runs (hooks cannot be conditional) and would
+    // otherwise keep the container mounted on a tab that never shows it.
+    builtinLoading:
+      (pipelineVisible && builtinLoading) ||
+      (compilerVisible && compilerLoading),
   });
 
   return (
     <>
-      {builtinVisible && (
-        <BuiltinCatalogProbe
-          canvasCategory={activeCategory}
-          searchString={debouncedSearchString}
-          onReport={setBuiltinState}
-        />
-      )}
       <ListPageCard as="article" data-testid="agents-list">
         <div className="shrink-0 px-5 pt-5">
           <NavGroupTitle />
@@ -239,8 +243,15 @@ export default function Agents() {
                 ),
               )}
 
-              {builtinVisible && (
+              {pipelineVisible && (
                 <BuiltinPipelineSection
+                  canvasCategory={activeCategory}
+                  searchString={debouncedSearchString}
+                  showDivider={data.length > 0}
+                />
+              )}
+              {compilerVisible && (
+                <BuiltinCompilerSection
                   canvasCategory={activeCategory}
                   searchString={debouncedSearchString}
                   showDivider={data.length > 0}

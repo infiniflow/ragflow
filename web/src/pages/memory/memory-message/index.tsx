@@ -1,8 +1,9 @@
 import ListFilterBar from '@/components/list-filter-bar';
 import { CardContent, CardHeader } from '@/components/ui/card';
 import { t } from 'i18next';
-import { useFetchMemoryMessageList } from './hook';
+import { useConsolidationAction, useFetchMemoryMessageList } from './hook';
 import { MemoryTable } from './message-table';
+import { ObservationPanel } from './observation-panel';
 import { useFetchMemoryBaseConfiguration } from '../hooks/use-memory-setting';
 import { useCanWriteMemoryRole } from '@/ee/pages/memories/memory-dropdown-guard';
 import { formatDate } from '@/utils/date';
@@ -12,6 +13,7 @@ export default function MemoryMessage() {
   const hasRoleWrite = useCanWriteMemoryRole(memory?.tenant_id ?? '');
   const { searchString, data, pagination, handleInputChange, setPagination } =
     useFetchMemoryMessageList();
+  const { handleConsolidate, consolidating } = useConsolidationAction();
   return (
     <>
       <CardHeader as="header" className="p-5 space-y-0 shrink-0">
@@ -31,6 +33,15 @@ export default function MemoryMessage() {
         ></ListFilterBar>
       </CardHeader>
       <CardContent className="px-5 py-0 flex-1 min-h-0 flex flex-col">
+        <ObservationPanel
+          observations={data?.observations ?? []}
+          consolidation={data?.consolidation}
+          canWrite={hasRoleWrite}
+          consolidating={consolidating}
+          onConsolidate={() => {
+            handleConsolidate();
+          }}
+        />
         <MemoryTable
           messages={data?.messages?.message_list ?? []}
           pagination={pagination}

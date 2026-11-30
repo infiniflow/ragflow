@@ -496,6 +496,10 @@ const apiEndpoints = {
   deleteMemory: (id: string) => `${restAPIv1}/memories/${id}`,
   getMemoryDetail: (id: string) => `${restAPIv1}/memories/${id}`,
   updateMemorySetting: (id: string) => `${restAPIv1}/memories/${id}`,
+  getMemoryConsolidation: (id: string) =>
+    `${restAPIv1}/memories/${id}/consolidation`,
+  triggerMemoryConsolidation: (data: { memory_id: string }) =>
+    `${restAPIv1}/memories/${data.memory_id}/consolidate`,
   deleteMemoryMessage: (data: { memory_id: string; message_id: string }) =>
     `${restAPIv1}/messages/${data.memory_id}:${data.message_id}`,
   getMessageContent: (data: { memory_id: string; message_id: string }) =>

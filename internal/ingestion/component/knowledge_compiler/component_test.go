@@ -1539,3 +1539,169 @@ func TestMain(m *testing.M) {
 	common.SetGroupResolver(testGroupResolver)
 	os.Exit(m.Run())
 }
+
+// installBuiltinCompilerResolver installs a stub builtin resolver whose ids map
+// onto the graph fixture config, and restores the package default on cleanup.
+func installBuiltinCompilerResolver(t *testing.T, configs map[string]map[string]any) {
+	t.Helper()
+	common.SetBuiltinCompilerResolver(func(_ context.Context, id string) (common.TemplateInfo, error) {
+		cfg, ok := configs[id]
+		if !ok {
+			return common.TemplateInfo{}, fmt.Errorf("unknown builtin compiler %q", id)
+		}
+		return common.TemplateInfo{ID: id, Kind: "knowledge_graph", Config: cfg}, nil
+	})
+	t.Cleanup(func() { common.SetBuiltinCompilerResolver(nil) })
+}
+
+// TestResolveTemplateSpecsPrefersBuiltinCompiler locks the selector priority:
+// builtin_compiler_id wins over compilation_template_id (and over a group), and
+// the tenant template table is never consulted for it.
+func TestResolveTemplateSpecsPrefersBuiltinCompiler(t *testing.T) {
+	common.SetTemplateResolver(func(context.Context, *gorm.DB, string, string) (common.TemplateInfo, error) {
+		t.Fatal("template resolver must not be consulted when builtin_compiler_id is set")
+		return common.TemplateInfo{}, nil
+	})
+	t.Cleanup(func() { common.SetTemplateResolver(testTemplateResolver) })
+	installBuiltinCompilerResolver(t, map[string]map[string]any{"builtin-graph": graphParserConfig()})
+
+	param, err := common.ParseParam(map[string]any{
+		"builtin_compiler_id":     "builtin-graph",
+		"compilation_template_id": "tpl-structure",
+	})
+	if err != nil {
+		t.Fatalf("ParseParam: %v", err)
+	}
+	specs, err := resolveTemplateSpecs(context.Background(), nil, "t1", param)
+	if err != nil {
+		t.Fatalf("resolveTemplateSpecs: %v", err)
+	}
+	if len(specs) != 1 || specs[0].ID != "builtin-graph" || specs[0].Kind != "knowledge_graph" {
+		t.Fatalf("specs = %+v, want the builtin definition", specs)
+	}
+	if _, ok := specs[0].Config["entity"]; !ok {
+		t.Fatalf("builtin config lost its entity section: %v", specs[0].Config)
+	}
+}
+
+// TestResolveTemplateSpecsNarrowsFields covers the per-run narrowing on the
+// builtin path: the resolved config is narrowed before any variant sees it, an
+// unknown type fails loudly, and a missing resolver is reported.
+func TestResolveTemplateSpecsNarrowsFields(t *testing.T) {
+	installBuiltinCompilerResolver(t, map[string]map[string]any{"builtin-graph": graphParserConfig()})
+
+	param, err := common.ParseParam(map[string]any{
+		"builtin_compiler_id": "builtin-graph",
+		"fields":              []any{"project"},
+		"relation_fields":     []any{},
+	})
+	if err != nil {
+		t.Fatalf("ParseParam: %v", err)
+	}
+	specs, err := resolveTemplateSpecs(context.Background(), nil, "t1", param)
+	if err != nil {
+		t.Fatalf("resolveTemplateSpecs: %v", err)
+	}
+	if _, ok := specs[0].Config["relation"]; ok {
+		t.Fatalf("relation section = %v, want removed by an empty relation_fields list", specs[0].Config["relation"])
+	}
+	entity, ok := specs[0].Config["entity"].(map[string]any)
+	if !ok {
+		t.Fatalf("entity section = %T, want map", specs[0].Config["entity"])
+	}
+	fields, _ := entity["fields"].([]any)
+	if len(fields) != 1 {
+		t.Fatalf("entity fields = %v, want only the project type", fields)
+	}
+
+	bad, err := common.ParseParam(map[string]any{
+		"builtin_compiler_id": "builtin-graph",
+		"fields":              []any{"nope"},
+	})
+	if err != nil {
+		t.Fatalf("ParseParam: %v", err)
+	}
+	if _, err := resolveTemplateSpecs(context.Background(), nil, "t1", bad); err == nil {
+		t.Fatal("narrowing to an undefined field type must fail instead of compiling nothing")
+	}
+
+	common.SetBuiltinCompilerResolver(nil)
+	if _, err := resolveTemplateSpecs(context.Background(), nil, "t1", param); err == nil || !strings.Contains(err.Error(), "BuiltinCompilerResolver") {
+		t.Fatalf("error = %v, want a missing BuiltinCompilerResolver", err)
+	}
+}
+
+// TestKnowledgeCompiler_BuiltinCompilerEndToEnd runs a builtin compiler through
+// Invoke without any tenant template: the compile must produce entities and,
+// with relation_fields emptied, skip the relation stage entirely.
+func TestKnowledgeCompiler_BuiltinCompilerEndToEnd(t *testing.T) {
+	installMockDeps(t)
+	common.SetTemplateResolver(func(context.Context, *gorm.DB, string, string) (common.TemplateInfo, error) {
+		t.Fatal("template resolver must not be consulted for a builtin compiler")
+		return common.TemplateInfo{}, nil
+	})
+	t.Cleanup(func() { common.SetTemplateResolver(testTemplateResolver) })
+	installBuiltinCompilerResolver(t, map[string]map[string]any{"builtin-graph": graphParserConfig()})
+
+	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
+		"builtin_compiler_id": "builtin-graph",
+		"relation_fields":     []any{},
+		"llm_id":              "llm1",
+		"embedding_model":     "emb1",
+	})
+	if err != nil {
+		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
+	}
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
+		"chunks": []any{
+			map[string]any{"id": "c1", "text": "Alpha is a Beta"},
+			map[string]any{"id": "c2", "text": "Beta related to Gamma"},
+		},
+		"doc_id":     "d1",
+		"tenant_id":  "t1",
+		"dataset_id": "ds1",
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	chunks := out["chunks"].([]any)
+	// 2 input chunks + 3 entities; the relation stage is skipped because the
+	// narrowed template declares no relation section.
+	entities, relations := 0, 0
+	for _, raw := range chunks {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch cm["type_kwd"] {
+		case "entity":
+			entities++
+		case "relation":
+			relations++
+		}
+	}
+	if entities != 3 || relations != 0 {
+		t.Fatalf("entities = %d, relations = %d, want 3 / 0 (relation_fields emptied)", entities, relations)
+	}
+	for _, raw := range chunks {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		var ids []string
+		switch v := cm["compilation_template_ids"].(type) {
+		case []string:
+			ids = v
+		case []any:
+			for _, e := range v {
+				if s, ok := e.(string); ok {
+					ids = append(ids, s)
+				}
+			}
+		}
+		if len(ids) == 1 && ids[0] == "builtin-graph" {
+			return
+		}
+	}
+	t.Fatalf("no compiled row was stamped with the builtin compiler id: %v", chunks)
+}

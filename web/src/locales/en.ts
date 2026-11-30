@@ -347,6 +347,11 @@ Semantic Memory: General knowledge and facts about the user and world.
 Episodic Memory: Time-stamped records of specific events and experiences.
 Procedural Memory: Learned skills, habits, and automated procedures.`,
       raw: 'raw',
+      memoryNotes: 'memory notes',
+      memoryFacts: 'memory facts',
+      memoryPipeline: 'Compilation pipeline',
+      memoryPipelineTip:
+        'Which built-in pipeline extracts this memory. memory notes is the default; memory facts runs a second extraction pass and builds the fact graph.',
       semantic: 'semantic',
       episodic: 'episodic',
       procedural: 'procedural',
@@ -391,6 +396,22 @@ Procedural Memory: Learned skills, habits, and automated procedures.`,
         source: 'Source',
         enable: 'Enable',
         action: 'Action',
+        observations: 'Observations',
+        observationsDescription:
+          'Facts and notes are folded into observations. A restated fact adds evidence; a changed value updates the sentence.',
+        noObservations: 'No observations yet.',
+        observationSources: '{{count}} source(s)',
+        consolidateNow: 'Consolidate now',
+        consolidationQueued: 'Consolidation queued.',
+        consolidationQueueFailed: 'Failed to queue consolidation.',
+        consolidationIdle: 'Up to date',
+        consolidationPending: 'Pending',
+        consolidationRunning: 'Running',
+        consolidationFailed: 'Failed',
+        consolidatedAt: 'Consolidated at',
+        neverConsolidated: 'Not consolidated yet',
+        consolidationAttempts: 'Attempts',
+        consolidationError: 'Last error',
       },
       config: {
         titleDescription:
@@ -774,6 +795,8 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       builtInSuffix: 'Built in',
       builtInBadge: 'Built in',
       builtInPipelines: 'Built-in pipelines',
+      builtInCompilers: 'Built-in operators',
+      builtin: 'Built-in',
       parserSelectPlaceholder: 'Select a parser',
       parserOptionUnavailable: 'unavailable',
       parserOptionUnavailableMessage:
@@ -1060,6 +1083,8 @@ Paragraphs:
       randomSeedMessage: 'Random seed is required',
       entityTypes: 'Entity types',
       compilationTemplate: 'Operator',
+      templateGroups: 'Template groups',
+      builtinCompilers: 'Builtin compilers',
       compilationTemplateRequired: 'Please select an operator',
       compilationTemplateUnavailable:
         'The selected operator is unavailable (deleted or no permission), please select another one',
@@ -2719,6 +2744,10 @@ Example: Virtual Hosted Style`,
       rechunkRules: 'Rechunking rules',
       rechunkRulesPlaceholder:
         'Describe how the LLM should group source chunks for this compilation task.',
+      outputFields: 'Output fields',
+      outputFieldsTip:
+        'Extra keys this section makes the model emit, declared by the template and rendered into the response format. They are part of the compiled row and are edited in the template, not per group.',
+      outputFieldRequired: 'required',
       configuration: 'Configuration',
       jsonPreview: 'JSON preview',
       compilationTitleSuffix: ' dataset',
@@ -4059,6 +4088,9 @@ This process aggregates variables from multiple branches into a single variable 
       compiler: 'Compiler',
       compilerDescription:
         'Compiles document chunks using knowledge compilation templates into structured artifacts.',
+      memoryMessage: 'Message',
+      memoryMessageDescription:
+        'Starts a memory pipeline: publishes the conversation a memory task is processing so the extraction nodes downstream can read it.',
       outputFormat: 'Output format',
       fileFormatOptions: {
         pdf: 'PDF',

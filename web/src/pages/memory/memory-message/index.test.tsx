@@ -7,6 +7,10 @@ const mockMemory = {
   tenant_id: 'tenant-1',
 };
 
+jest.mock('i18next', () => ({
+  t: (key: string) => key,
+}));
+
 jest.mock('@/components/list-filter-bar', () => ({
   __esModule: true,
   default: () => <div>List filter</div>,
@@ -20,13 +24,42 @@ jest.mock('../hooks/use-memory-setting', () => ({
   useFetchMemoryBaseConfiguration: () => ({ data: mockMemory }),
 }));
 
+const mockHandleConsolidate = jest.fn();
+
 jest.mock('./hook', () => ({
   useFetchMemoryMessageList: () => ({
     searchString: '',
-    data: { messages: { message_list: [], total_count: 0 } },
+    data: {
+      messages: { message_list: [], total_count: 0 },
+      observations: [
+        {
+          id: 'mem-1_101',
+          message_id: 101,
+          message_type: 'observation',
+          content: 'Alice works at Acme.',
+          observation_key: 'alice-employer',
+          observation_scopes: ['career'],
+          proof_count: 2,
+          source_count: 2,
+          valid_at: '2026-11-28 10:00:00',
+          consolidated_at: '2026-11-28 10:00:00',
+          status: true,
+        },
+      ],
+      consolidation: {
+        status: 'idle',
+        consolidated_at: '2026-11-28 10:00:00',
+        attempt_count: 0,
+        last_error: '',
+      },
+    },
     pagination: { current: 1, pageSize: 10, total: 0 },
     handleInputChange: jest.fn(),
     setPagination: jest.fn(),
+  }),
+  useConsolidationAction: () => ({
+    handleConsolidate: mockHandleConsolidate,
+    consolidating: false,
   }),
 }));
 
@@ -45,5 +78,15 @@ describe('MemoryMessage', () => {
     expect(screen.getByTestId('memory-create-time')).toHaveTextContent(
       formatDate(mockMemory.create_time),
     );
+  });
+
+  it('shows the consolidation state and the observations', () => {
+    render(<MemoryMessage />);
+
+    expect(
+      screen.getByText('memory.messages.consolidationIdle'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Alice works at Acme.')).toBeInTheDocument();
+    expect(screen.getByText('alice-employer')).toBeInTheDocument();
   });
 });

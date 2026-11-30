@@ -20,7 +20,11 @@ export interface PipelineNextOperators {
 }
 
 const pipelineNextOperators: Partial<Record<Operator, Operator[]>> = {
+  // A memory pipeline starts at the conversation, not at a stored document:
+  // MemoryMessage is its begin node, so nothing feeds it and it goes straight
+  // to the extraction node.
   [Operator.File]: [Operator.Parser],
+  [Operator.MemoryMessage]: [Operator.Compiler],
   [Operator.Parser]: ChunkerOperators,
   [Operator.TokenChunker]: [
     Operator.Extractor,
@@ -44,9 +48,11 @@ export function buildPipelineNextOperators(
   source: Operator | undefined,
   hasOperator: (operator: Operator) => boolean,
 ): PipelineNextOperators {
+  // An empty canvas offers both entry points: a document pipeline starts at
+  // Parser, a memory pipeline starts at MemoryMessage.
   const allowedOperators = source
     ? (pipelineNextOperators[source] ?? [])
-    : [Operator.Parser];
+    : [Operator.Parser, Operator.MemoryMessage];
   const chunkerSlotTaken = ChunkerOperators.some(hasOperator);
   const operators = allowedOperators.filter(
     (operator) =>

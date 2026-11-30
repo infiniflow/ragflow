@@ -88,6 +88,10 @@ type MemoryMessage struct {
 	SessionID     string
 	UserInput     string
 	AgentResponse string
+	// CreatedAt is when the turn was written, in memoryTimeLayout. Extraction
+	// resolves relative dates against it; empty means the time is unknown and the
+	// extractor must not invent one.
+	CreatedAt string
 }
 
 // MemoryFailure describes one memory that failed to save.
@@ -136,6 +140,14 @@ type MemoryMessageService struct {
 	// reconciler can cache per-pass lookups and stay testable without a live
 	// MemoryService.
 	memoryConfigFn func(context.Context, string) (*CreateMemoryResponse, error)
+	// consolidationChat answers the observation-induction prompt with the
+	// memory's chat model. Injected so the consolidation worker can be tested
+	// without a provider; the constructor wires chatForConsolidation.
+	consolidationChat memoryConsolidationChat
+	// saveMessages stores rows in the message index. Injected so tests can run
+	// the consolidation worker without resolving an embedding provider; the
+	// constructor wires embedAndSaveMessages.
+	saveMessages func(context.Context, *CreateMemoryResponse, []map[string]any) error
 }
 
 // NewMemoryMessageService constructs a service bound to the
@@ -159,7 +171,7 @@ func NewMemoryMessageService(memories *MemoryService) *MemoryMessageService {
 	if memories != nil {
 		db = memories.db
 	}
-	return &MemoryMessageService{
+	svc := &MemoryMessageService{
 		memories:      memories,
 		db:            db,
 		taskDAO:       dao.NewTaskDAO(),
@@ -174,6 +186,9 @@ func NewMemoryMessageService(memories *MemoryService) *MemoryMessageService {
 			return memories.getMemoryConfig(ctx, memoryID)
 		},
 	}
+	svc.consolidationChat = svc.chatForConsolidation
+	svc.saveMessages = svc.embedAndSaveMessages
+	return svc
 }
 
 // queueSaveToMemoryTask runs the memory-persistence flow for the
@@ -382,11 +397,12 @@ func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessa
 		MemoryID: memoryID,
 		SourceID: rawMessageID,
 		Input: entity.JSONMap{
-			"user_id":        msg.UserID,
-			"agent_id":       msg.AgentID,
-			"session_id":     msg.SessionID,
-			"user_input":     msg.UserInput,
-			"agent_response": msg.AgentResponse,
+			"user_id":         msg.UserID,
+			"agent_id":        msg.AgentID,
+			"session_id":      msg.SessionID,
+			"user_input":      msg.UserInput,
+			"agent_response":  msg.AgentResponse,
+			"conversation_at": memoryNow().Format(memoryTimeLayout),
 		},
 		State:     entity.MemoryTaskStatePending,
 		LastError: "",
@@ -455,14 +471,11 @@ func (s *MemoryMessageService) embedAndSaveMessages(ctx context.Context, mem *Cr
 	}
 
 	indexName := MemoryIndexName(mem.TenantID)
-	exists, err := s.memories.docEngine.ChunkStoreExists(ctx, indexName, mem.ID)
-	if err != nil {
-		return fmt.Errorf("check message index: %w", err)
-	}
-	if !exists {
-		if err := s.memories.docEngine.CreateChunkStore(ctx, indexName, mem.ID, vectorDim, "", ""); err != nil {
-			return fmt.Errorf("create message index: %w", err)
-		}
+	// Always run the create path: on an existing store it reconciles the vector
+	// column and the observation columns, which is how a memory created before
+	// observation consolidation gains them.
+	if err := s.memories.docEngine.CreateChunkStore(ctx, indexName, mem.ID, vectorDim, "", ""); err != nil {
+		return fmt.Errorf("create message index: %w", err)
 	}
 	docs := make([]map[string]interface{}, len(messages))
 	for i, message := range messages {

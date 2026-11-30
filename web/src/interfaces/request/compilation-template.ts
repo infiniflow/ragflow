@@ -8,6 +8,9 @@ export interface IFetchCompilationTemplatesRequestParams {
 export interface ICompilationTemplateSectionRequest {
   description?: string;
   fields: Array<Record<string, string>>;
+  // Passed through untouched: the compiler renders these keys into the response
+  // skeleton, so dropping them on save would change what the model emits.
+  output_fields?: Array<Record<string, unknown>>;
 }
 
 export interface ICompilationTemplateRaptorConfigRequest {

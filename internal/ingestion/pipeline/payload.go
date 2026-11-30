@@ -78,7 +78,11 @@ func TerminalComponentIDs(raw []byte) ([]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("component %q has invalid type %T", id, rawComp)
 		}
-		if componentName(comp) == "file" || componentName(comp) == "begin" {
+		// File starts a document pipeline and MemoryMessage starts a memory
+		// pipeline; Begin is the agent canvas entry. All three have no
+		// upstream, so the reachability walk has to start at each of them.
+		switch componentName(comp) {
+		case "file", "begin", "memorymessage":
 			roots = append(roots, id)
 		}
 	}

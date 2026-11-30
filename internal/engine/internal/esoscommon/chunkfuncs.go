@@ -407,66 +407,101 @@ func GetMemoryMessageMapping(vectorSize int, vf VectorFieldSpec) map[string]inte
 			"knn": true,
 		}
 	}
+	properties := map[string]interface{}{
+		"id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"doc_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"kb_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"memory_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"user_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"agent_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"session_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"message_id": map[string]interface{}{
+			"type": "long",
+		},
+		"source_id": map[string]interface{}{
+			"type": "long",
+		},
+		"message_type_kwd": map[string]interface{}{
+			"type": "keyword",
+		},
+		"status_int": map[string]interface{}{
+			"type": "integer",
+		},
+		"content_ltks": map[string]interface{}{
+			"type":     "text",
+			"analyzer": "whitespace",
+		},
+		"tokenized_content_ltks": map[string]interface{}{
+			"type":     "text",
+			"analyzer": "whitespace",
+		},
+		"valid_at": map[string]interface{}{
+			"type":   "date",
+			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+		},
+		"invalid_at": map[string]interface{}{
+			"type":   "date",
+			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+		},
+		"forget_at": map[string]interface{}{
+			"type":   "date",
+			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+		},
+		vectorField: MemoryMessageVectorProperty(vectorSize, vf),
+	}
+	for name, property := range MemoryMessageExtraProperties() {
+		properties[name] = property
+	}
 	return map[string]interface{}{
 		"settings": settings,
 		"mappings": map[string]interface{}{
-			"properties": map[string]interface{}{
-				"id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"doc_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"kb_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"memory_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"user_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"agent_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"session_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"message_id": map[string]interface{}{
-					"type": "long",
-				},
-				"source_id": map[string]interface{}{
-					"type": "long",
-				},
-				"message_type_kwd": map[string]interface{}{
-					"type": "keyword",
-				},
-				"status_int": map[string]interface{}{
-					"type": "integer",
-				},
-				"content_ltks": map[string]interface{}{
-					"type":     "text",
-					"analyzer": "whitespace",
-				},
-				"tokenized_content_ltks": map[string]interface{}{
-					"type":     "text",
-					"analyzer": "whitespace",
-				},
-				"valid_at": map[string]interface{}{
-					"type":   "date",
-					"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
-				},
-				"invalid_at": map[string]interface{}{
-					"type":   "date",
-					"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
-				},
-				"forget_at": map[string]interface{}{
-					"type":   "date",
-					"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
-				},
-				vectorField: MemoryMessageVectorProperty(vectorSize, vf),
-			},
+			"properties": properties,
 		},
+	}
+}
+
+// MemoryMessageExtraProperties are the scheme-neutral storage fields a memory
+// row carries beyond the conversation envelope. Every memory pipeline and the
+// consolidation pass that merges its rows share them:
+//
+//	bucket           the grouping value the producing pipeline assigns; rows only
+//	                 merged with rows that share it. The vocabulary is open, so a
+//	                 new pipeline never needs a column of its own.
+//	consolidated_at  when the consolidation pass processed the row.
+//	meta             JSON state of the row (observation id/key/scopes/evidence
+//	                 and whatever a future pipeline needs). It is never filtered
+//	                 server-side, so it never needs a column of its own.
+//
+// They are declared once here so the index mapping and the incremental mapping
+// update of an existing memory index cannot drift apart.
+func MemoryMessageExtraProperties() map[string]interface{} {
+	dateField := func() map[string]interface{} {
+		return map[string]interface{}{
+			"type":   "date",
+			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+		}
+	}
+	return map[string]interface{}{
+		"bucket": map[string]interface{}{"type": "keyword"},
+		"meta": map[string]interface{}{
+			"type":  "keyword",
+			"index": false,
+		},
+		"consolidated_at": dateField(),
 	}
 }
 

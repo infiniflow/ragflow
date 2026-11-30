@@ -308,16 +308,28 @@ export function getInitialExtractorValues() {
   return initialExtractorValues;
 }
 
+// The memory entry node has no parameters: which memory and which conversation
+// to read comes from the memory task that runs the pipeline, not from the node.
+export const initialMemoryMessageValues = {
+  outputs: {
+    messages: { type: 'Array<object>', value: [] },
+  },
+};
+
 export const initialCompilationValues = {
   ...initialLlmBaseValues,
+  // Exactly one of these three selectors is used; the form clears the others
+  // when the selection changes.
   compilation_template_group_id: '',
+  compilation_template_id: '',
+  builtin_compiler_id: '',
   llm_id: '',
   outputs: {
     chunks: { type: 'Array<Object>', value: [] },
   },
 };
 
-export const NoDebugOperatorsList = [Operator.File];
+export const NoDebugOperatorsList = [Operator.File, Operator.MemoryMessage];
 
 // Chunker operators available on the Go pipeline canvas. GeneralChunker is a
 // legacy Python operator and is deliberately excluded.
@@ -330,6 +342,7 @@ export const SingleOperators = [
   Operator.Tokenizer,
   Operator.Compiler,
   Operator.Extractor,
+  Operator.MemoryMessage,
   Operator.GeneralChunker,
   Operator.TokenChunker,
   Operator.TitleChunker,

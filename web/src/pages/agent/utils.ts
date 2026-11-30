@@ -661,13 +661,18 @@ export function transformExtractorParams(
   };
 }
 
-// The Compiler reads the compilation template group plus the same LLM runtime
-// settings as the Extractor; display-only fields like outputs are dropped.
+// The Compiler reads one of its three selectors (group, template, builtin
+// compiler) plus the same LLM runtime settings as the Extractor; display-only
+// fields like outputs are dropped. All three selectors are forwarded: the node
+// clears the unused ones, and a canvas saved before builtin_compiler_id existed
+// keeps its compilation_template_id.
 export function transformCompilationParams(
   params: Record<string, any>,
 ): Record<string, any> {
   return {
     compilation_template_group_id: params?.compilation_template_group_id,
+    compilation_template_id: params?.compilation_template_id,
+    builtin_compiler_id: params?.builtin_compiler_id,
     ...pick(params, LlmSettingParamKeys),
   };
 }

@@ -60,6 +60,30 @@ func (d *MemoryTaskDAO) CreateWithTask(ctx context.Context, db *gorm.DB, task *e
 	})
 }
 
+// FindActiveByMemory returns the active row of one kind for a memory, so a
+// caller can queue at most one consolidation pass. Extraction rows are never
+// reused: each conversation is its own task.
+func (d *MemoryTaskDAO) FindActiveByMemory(ctx context.Context, db *gorm.DB, memoryID, kind string) (*entity.MemoryTask, error) {
+	if db == nil {
+		return nil, errors.New("memory task: nil database")
+	}
+	if memoryID == "" || kind == "" {
+		return nil, errors.New("memory task: memory id and kind are required")
+	}
+	var task entity.MemoryTask
+	err := db.WithContext(ctx).
+		Where("memory_id = ? AND kind = ? AND state IN ?", memoryID, kind, activeMemoryTaskStates).
+		Order("create_time ASC").
+		Take(&task).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &task, nil
+}
+
 // GetByID returns one durable memory task.
 func (d *MemoryTaskDAO) GetByID(ctx context.Context, db *gorm.DB, taskID string) (*entity.MemoryTask, error) {
 	if db == nil {
@@ -288,6 +312,47 @@ func (d *MemoryTaskDAO) Complete(ctx context.Context, db *gorm.DB, taskID, owner
 		})
 		if progress.Error != nil {
 			return progress.Error
+		}
+		completed = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return completed, nil
+}
+
+// CompleteConsolidation advances a leased consolidation task straight from
+// pending to completed. Consolidation has no intermediate checkpoint: the
+// observation rows and the source rows' consolidated_at are written in the same
+// pass, and a retry re-reads whatever is still unconsolidated.
+func (d *MemoryTaskDAO) CompleteConsolidation(ctx context.Context, db *gorm.DB, taskID, owner, progressMsg string, now time.Time) (bool, error) {
+	if db == nil {
+		return false, errors.New("memory task: nil database")
+	}
+	var completed bool
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.WithContext(ctx).Model(&entity.MemoryTask{}).
+			Where("task_id = ? AND state = ? AND lease_owner = ? AND lease_expires_at > ?",
+				taskID, entity.MemoryTaskStatePending, owner, now).
+			Updates(map[string]any{
+				"state":            entity.MemoryTaskStateCompleted,
+				"next_retry_at":    nil,
+				"lease_owner":      "",
+				"lease_expires_at": nil,
+				"last_error":       "",
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return nil
+		}
+		if err := tx.WithContext(ctx).Model(&entity.Task{}).Where("id = ?", taskID).Updates(map[string]any{
+			"progress":     1.0,
+			"progress_msg": progressMsg,
+		}).Error; err != nil {
+			return err
 		}
 		completed = true
 		return nil

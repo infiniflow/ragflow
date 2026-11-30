@@ -317,6 +317,11 @@ export default {
 情景记忆: 带时间戳的特定事件和经历记录。
 程序记忆: 学习的技能、习惯和自动化程序。`,
       raw: '原始',
+      memoryNotes: '记忆笔记',
+      memoryFacts: '记忆事实',
+      memoryPipeline: '编译流水线',
+      memoryPipelineTip:
+        '选择用于抽取该记忆的内置流水线。默认使用记忆笔记；记忆事实会额外执行一次抽取并构建事实图。',
       semantic: '语义',
       episodic: '情景',
       procedural: '程序',
@@ -348,6 +353,22 @@ export default {
         source: '来源',
         enable: '启用',
         action: '操作',
+        observations: '观察',
+        observationsDescription:
+          '事实与笔记会被归纳为观察：重复的陈述补充证据，变化的值更新结论。',
+        noObservations: '暂无观察。',
+        observationSources: '{{count}} 条来源',
+        consolidateNow: '立即归纳',
+        consolidationQueued: '已提交归纳任务。',
+        consolidationQueueFailed: '提交归纳任务失败。',
+        consolidationIdle: '已是最新',
+        consolidationPending: '待归纳',
+        consolidationRunning: '归纳中',
+        consolidationFailed: '归纳失败',
+        consolidatedAt: '最近归纳时间',
+        neverConsolidated: '尚未归纳',
+        consolidationAttempts: '尝试次数',
+        consolidationError: '最近错误',
       },
       config: {
         titleDescription: '在这里更新您的记忆配置，特别是大语言模型和提示词。',
@@ -709,6 +730,8 @@ export default {
       builtInSuffix: '内置',
       builtInBadge: '内置',
       builtInPipelines: '内置解析流程',
+      builtInCompilers: '内置算子',
+      builtin: '内置',
       parserSelectPlaceholder: '选择解析方式',
       parserOptionUnavailable: '不可用',
       parserOptionUnavailableMessage:
@@ -969,6 +992,8 @@ export default {
       maxClusterTip: '最多可创建的聚类数。',
       entityTypes: 'Entity 类型',
       compilationTemplate: '算子',
+      templateGroups: '模板组',
+      builtinCompilers: '内建编译器',
       compilationTemplateRequired: '请选择算子',
       compilationTemplateUnavailable:
         '所选算子不可用（已删除或无权限），请重新选择',
@@ -2296,6 +2321,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       rechunkRules: '重分片规则',
       rechunkRulesPlaceholder:
         '描述此知识编译任务下，LLM 应如何合并和划分源 Chunk。',
+      outputFields: '输出字段',
+      outputFieldsTip:
+        '本节要求模型额外输出的字段，由模板声明并渲染进响应格式。它们属于编译产出行，在模板中编辑，不随分组各自修改。',
+      outputFieldRequired: '必填',
       configuration: '配置',
       jsonPreview: 'JSON 预览',
       compilationTitleSuffix: '的知识库',
@@ -3530,6 +3559,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '使用 LLM 从文档块（例如摘要、分类等）中提取结构化见解。',
       compiler: 'Compiler',
       compilerDescription: '使用知识编译模板将文档块编译为知识工件。',
+      memoryMessage: '会话消息',
+      memoryMessageDescription:
+        '记忆流水线的入口：把记忆任务正在处理的会话发布给下游抽取节点。',
       outputFormat: '输出格式',
       fileFormatOptions: {
         pdf: 'PDF',

@@ -12,9 +12,18 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"ragflow/internal/common"
+
+	"go.uber.org/zap"
 )
 
 const builtinTemplatePrefix = "ingestion_pipeline_"
+
+// builtinMemoryPipelinePrefix names the memory pipelines: they run on memory
+// messages instead of dataset documents, so they are listed separately from the
+// dataset parsing pipelines but published through the same registry.
+const builtinMemoryPipelinePrefix = "memory_pipeline_"
 
 // builtinParserOrder defines the display order of the built-in pipeline catalog.
 // Templates not in this list are appended deterministically after these pipelines.
@@ -36,7 +45,7 @@ var builtinParserOrder = map[string]int{
 	"enriched":     14,
 }
 
-//go:embed template/ingestion_pipeline_*.json
+//go:embed template/*.json
 var builtinTemplateFS embed.FS
 
 // BuiltinPipelineMeta is the API-facing metadata for one built-in ingestion
@@ -105,7 +114,7 @@ func NewRegistryFromFS(files fs.FS, dir string) (*Registry, error) {
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasPrefix(name, builtinTemplatePrefix) || !strings.HasSuffix(name, ".json") {
+		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		// io/fs paths are slash-separated on every GOOS. filepath.Join rendered
@@ -117,7 +126,12 @@ func NewRegistryFromFS(files fs.FS, dir string) (*Registry, error) {
 		}
 		tpl, err := parseTemplate(name, raw)
 		if err != nil {
-			return nil, err
+			// One malformed file used to fail the whole registry, which the API
+			// reports as an empty built-in catalog — indistinguishable from "no
+			// built-in pipelines exist". Skip it and keep the rest listed.
+			common.Warn("skipping invalid builtin pipeline template",
+				zap.String("file", name), zap.Error(err))
+			continue
 		}
 		if _, exists := templates[tpl.ParserID]; exists {
 			return nil, fmt.Errorf("duplicate parser_id %q", tpl.ParserID)
@@ -253,13 +267,18 @@ func parseTemplate(filename string, raw []byte) (*BuiltinPipeline, error) {
 
 func builtinRefFromFilename(filename string) string {
 	name := strings.TrimSuffix(filename, filepath.Ext(filename))
-	name = strings.TrimPrefix(name, builtinTemplatePrefix)
-	// The optional edition suffix identifies the asset, not the parser_id.
-	name = strings.TrimSuffix(name, "_ee")
-	if name == filename || name == "" {
-		return ""
+	// Files are named after the pipeline family they belong to: dataset parsing
+	// pipelines and memory pipelines are both built-in, and the family prefix is
+	// not part of the parser_id.
+	for _, prefix := range []string{builtinTemplatePrefix, builtinMemoryPipelinePrefix} {
+		stripped := strings.TrimPrefix(name, prefix)
+		// The optional edition suffix identifies the asset, not the parser_id.
+		stripped = strings.TrimSuffix(stripped, "_ee")
+		if stripped != name && stripped != "" {
+			return stripped
+		}
 	}
-	return name
+	return ""
 }
 
 // LoadBuiltinDSL returns the canonical DSL JSON for a builtin parser_id,
