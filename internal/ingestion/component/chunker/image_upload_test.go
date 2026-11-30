@@ -627,3 +627,36 @@ func TestUploadChunkMediaRejectsInvalidMediaRef(t *testing.T) {
 		t.Fatal("invalid media_ref was treated as absent")
 	}
 }
+
+func TestDOCXTableImageIDsDistinguishPayloadAndOccurrence(t *testing.T) {
+	inner, err := NewGeneralChunker(map[string]any{"image_context_size": 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunker := imageUploadDecorator{inner: inner}
+	id := func(table string, order int, digest, scope string) string {
+		t.Helper()
+		ref := entity.MediaRef{Format: "docx", Kind: entity.MediaKindKV, Scope: scope, SHA256: strings.Repeat(digest, 64)}
+		out, err := chunker.Invoke(t.Context(), nil, map[string]any{
+			"doc_id": testDocID, "file_type": "docx", "name": "report.docx", "output_format": "json",
+			"json": []map[string]any{{"doc_type_kwd": "image", "text": "", "docx_cell_context": "Sample B", "media_ref": ref, "parent_table_id": table, "media_order": order}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return outputChunks(t, out)[0]["id"].(string)
+	}
+	first := id("docx-table-1", 1, "a", "run-1")
+	for label, other := range map[string]string{
+		"different payload": id("docx-table-1", 1, "b", "run-1"),
+		"same image twice":  id("docx-table-1", 2, "a", "run-1"),
+		"another table":     id("docx-table-2", 1, "a", "run-1"),
+	} {
+		if first == other {
+			t.Errorf("%s reused %s", label, first)
+		}
+	}
+	if again := id("docx-table-1", 1, "a", "run-2"); first != again {
+		t.Errorf("reparse changed id: %s -> %s", first, again)
+	}
+}

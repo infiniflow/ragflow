@@ -81,6 +81,7 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data 
 	var sink *officeMediaSink
 	if !p.textOnly {
 		sink = newOfficeMediaSink(ctx, officeMediaFormatDOCX)
+		sink.cellContext = true
 	}
 
 	// The result is built entirely from the structured IR, so an empty IR

@@ -176,7 +176,7 @@ func cleanupConsumedChunkFields(ck map[string]any) {
 // the index.
 var pipelineOnlyFields = []string{
 	"tk_nums", "layout", "layout_type", "layoutno", "image", "media_ref",
-	"context_above", "context_below", "page_number", "_preserve_order",
+	"context_above", "context_below", "docx_cell_context", "page_number", "_preserve_order",
 	"table_id", "sheet", "sheet_index", "headers", "cells",
 	"row_start", "row_end", "col_start", "col_end",
 	"embedding_text", "_managed_metadata_keys",

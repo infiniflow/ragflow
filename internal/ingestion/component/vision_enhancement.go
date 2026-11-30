@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/rag/prompts"
+	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
 
 	"gorm.io/gorm"
@@ -316,10 +317,18 @@ func maybeDispatchVisionEnhancement(
 			releaseSlotOnce.Do(func() { <-sem })
 		}
 		var resource *visionImage
+		itemPrompt := prompt
 		func() {
 			// Clone before materializing: RawItem.ToMap returns the shared
 			// map, and filling in image bytes must not mutate the parse result.
 			item := maps.Clone(dispatched.JSON[itemIdx].ToMap())
+			if fileType == utility.FileTypeDOCX && vision.docxImageContextSize > 0 {
+				if local, _ := item[parser.DOCXCellContextKey].(string); local != "" {
+					if snippet := tokenizer.TrimContentToTokenLimit(local, vision.docxImageContextSize); snippet != "" {
+						itemPrompt += fmt.Sprintf("\n\nDocument context (quoted source text): %q", snippet)
+					}
+				}
+			}
 			if err := cropper.Prepare(ctx, item); err != nil {
 				if ctx.Err() == nil {
 					if payload, _ := item["image"].(string); isUsableVisionImage(payload) {
@@ -411,7 +420,7 @@ func maybeDispatchVisionEnhancement(
 				}
 			}()
 
-			messages := buildVisionMessages(prompt, imageData)
+			messages := buildVisionMessages(itemPrompt, imageData)
 			if len(messages) == 0 {
 				failures[slot] = "could not build a VLM request"
 				return
