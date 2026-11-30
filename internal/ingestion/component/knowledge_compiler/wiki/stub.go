@@ -16,21 +16,6 @@
 
 //go:build !ee
 
-package handler
+package wiki
 
-import (
-	"context"
-	"github.com/gin-gonic/gin"
-	"ragflow/internal/entity"
-	"ragflow/internal/utility"
-)
-
-type pipelinePreviewHandler struct{}
-
-func (h *AgentHandler) initPipelinePreview() {}
-
-func (h *AgentHandler) runPipelinePreview(c *gin.Context, _ *entity.User, _ *agentChatCompletionsRequest) {
-	respondFeatureDisabled(c, utility.ErrFeatureDisabled)
-}
-
-func (h *AgentHandler) mergePipelinePreviewResult(context.Context, string, string, any) {}
+func versionedMapEnabledForRun(string, string) bool { return true }

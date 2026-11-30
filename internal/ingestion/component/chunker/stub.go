@@ -1,5 +1,3 @@
-//go:build !ee
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,9 +14,13 @@
 //  limitations under the License.
 //
 
-package component
+//go:build !ee
 
-func publishPreviewFile(map[string]any, fileInputs)       {}
-func previewFileInputs(map[string]any) (fileInputs, bool) { return fileInputs{}, false }
+package chunker
 
-func embeddingEnabledForRun(kbID string) bool { return true }
+import (
+	"context"
+)
+
+func previewChunks(_ context.Context, chunks []map[string]any) []map[string]any { return chunks }
+func skipPreviewMedia(string, []map[string]any) bool                            { return false }
