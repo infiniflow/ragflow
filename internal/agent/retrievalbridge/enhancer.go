@@ -76,7 +76,7 @@ func (e *Enhancer) FilterDocuments(
 		filter,
 		metadata,
 		query,
-		chatModel,
+		&service.ChatModelRef{Model: chatModel},
 		baseDocIDs,
 		kbIDs,
 	)
