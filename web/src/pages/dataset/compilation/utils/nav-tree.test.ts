@@ -186,7 +186,9 @@ describe('searchPreloadDocIds', () => {
       doc(id, `${id}.pdf`, 'root', true),
     );
 
-    expect(searchPreloadDocIds(items)).toEqual(items.map((node) => node.doc_id));
+    expect(searchPreloadDocIds(items)).toEqual(
+      items.map((node) => node.doc_id),
+    );
   });
 });
 
@@ -272,7 +274,12 @@ describe('buildNavTreeData (search mode)', () => {
             entities: [
               // The keyword mode flags the entities the keywords matched; the
               // neighbours it returns for context stay unmarked.
-              { id: 'e1', name: '刘备', description: '蜀汉开国皇帝', matched: true },
+              {
+                id: 'e1',
+                name: '刘备',
+                description: '蜀汉开国皇帝',
+                matched: true,
+              },
               { id: 'e2', name: '关羽' },
             ],
             relations: [],
@@ -330,7 +337,10 @@ describe('buildNavTreeData (search mode)', () => {
               template_id: 't1',
               template_name: '结构树',
               kind: CompilationTemplateKind.Tree,
-              entities: [{ id: 'e1', name: '刘备' }, { id: 'e2', name: '关羽' }],
+              entities: [
+                { id: 'e1', name: '刘备' },
+                { id: 'e2', name: '关羽' },
+              ],
               relations: [],
             },
           ],
@@ -372,10 +382,7 @@ describe('buildNavTreeData (search mode)', () => {
       [
         {
           ...doc('d1', '苏轼.pdf', 'root', true, 'chapter'),
-          matched_chapters: [
-            '苏轼生平年表与贬谪经历',
-            '苏轼从湖州入狱、黄州',
-          ],
+          matched_chapters: ['苏轼生平年表与贬谪经历', '苏轼从湖州入狱、黄州'],
         },
       ],
       {

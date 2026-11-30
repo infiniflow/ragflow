@@ -331,8 +331,7 @@ function buildNavSearchTreeData(
       // chapter-only hit leaves the row plain and the matched chapters are
       // marked inside the expanded tree instead — that tree is the whole chapter
       // tree either way. Cluster rows are path, never hits.
-      highlighted:
-        (node.matched && node.match_kind !== 'chapter') || undefined,
+      highlighted: (node.matched && node.match_kind !== 'chapter') || undefined,
       onClick: () => onNodeClick(node, parentName),
     };
 
