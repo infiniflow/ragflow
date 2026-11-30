@@ -1262,7 +1262,6 @@ export default {
       thinkingDisabled: '비활성화',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
-      thinkingLevelAgenticDescription: '스스로 판단하며 코퍼스를 탐색',
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic 템플릿',
