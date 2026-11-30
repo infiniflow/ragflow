@@ -73,3 +73,33 @@ func TestSessionBudgetTotalK(t *testing.T) {
 		t.Fatalf("TotalSessions = %d, want 18", got)
 	}
 }
+
+// TestLoadSessionBudgetExplicitK asserts the loader reads the measured safe K
+// written by the mixed-load ramp. Adversarial fixture: the explicit K (19) is
+// deliberately DIFFERENT from Σsaturation (8+4+8+4=24), so a loader that
+// ignores the field and derives K from the model quotas fails this test.
+func TestLoadSessionBudgetExplicitK(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session_budget.ee.gpu.json")
+	json := `{
+  "max_concurrent_inference": 19,
+  "baseline_vram_mb": 1557,
+  "models": {
+    "dla": {"peak_rps": 15.4, "saturation": 8, "session_mem_mb": 739},
+    "tsr": {"peak_rps": 24.9, "saturation": 4, "session_mem_mb": 727},
+    "ocr_det": {"peak_rps": 81.0, "saturation": 8, "session_mem_mb": 288},
+    "ocr_rec": {"peak_rps": 123.8, "saturation": 4, "session_mem_mb": 268}
+  }
+}`
+	if err := os.WriteFile(path, []byte(json), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := LoadSessionBudget(path)
+	if err != nil {
+		t.Fatalf("LoadSessionBudget: %v", err)
+	}
+	if b.MaxConcurrentInference != 19 {
+		t.Fatalf("MaxConcurrentInference = %d, want 19 (explicit measured K, not Σsat=%d)",
+			b.MaxConcurrentInference, b.TotalSessions())
+	}
+}

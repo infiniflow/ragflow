@@ -27,6 +27,9 @@ import (
 // SessionBudget holds calibrated per-model session counts.
 type SessionBudget struct {
 	DLA, TSR, DET, REC int
+	// MaxConcurrentInference is the measured safe global gate K from the
+	// mixed-load ramp. Zero means the budget file predates that field.
+	MaxConcurrentInference int
 }
 
 // sessionBudgetFile is the JSON written by tools/scripts/calibrate_session_budget.py:
@@ -34,7 +37,8 @@ type SessionBudget struct {
 //
 //	"ocr_det": {...}, "ocr_rec": {...}}}
 type sessionBudgetFile struct {
-	Models map[string]struct {
+	MaxConcurrentInference int `json:"max_concurrent_inference"`
+	Models                 map[string]struct {
 		Saturation int `json:"saturation"`
 	} `json:"models"`
 }
@@ -51,10 +55,11 @@ func LoadSessionBudget(path string) (SessionBudget, error) {
 		return SessionBudget{}, fmt.Errorf("parse session budget %s: %w", path, err)
 	}
 	b := SessionBudget{
-		DLA: f.Models["dla"].Saturation,
-		TSR: f.Models["tsr"].Saturation,
-		DET: f.Models["ocr_det"].Saturation,
-		REC: f.Models["ocr_rec"].Saturation,
+		MaxConcurrentInference: f.MaxConcurrentInference,
+		DLA:                    f.Models["dla"].Saturation,
+		TSR:                    f.Models["tsr"].Saturation,
+		DET:                    f.Models["ocr_det"].Saturation,
+		REC:                    f.Models["ocr_rec"].Saturation,
 	}
 	return b, nil
 }
