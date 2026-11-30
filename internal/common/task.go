@@ -79,6 +79,9 @@ const (
 type TaskMessage struct {
 	TaskID   string `json:"task_id" binding:"required"`
 	TaskType string `json:"task_type" binding:"required"`
+
+	// LastDelivery is populated from broker metadata, never from the payload.
+	LastDelivery bool `json:"-"`
 }
 
 // TaskHandle controls settlement and heartbeat for a received task message.

@@ -638,6 +638,17 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 			e.renewDuplicateHandle(hb, handle, taskMessage.TaskID)
 			return
 		}
+		// Reserve the final delivery for settlement: another interrupted run
+		// here would leave the task RUNNING with no message left to retry.
+		if taskMessage.LastDelivery {
+			defer e.releaseTask(task.ID)
+			if e.failInterruptedRun(runCtx, task) {
+				e.ackHandle(hb, handle, task.ID)
+			} else {
+				e.nackHandle(hb, handle, task.ID)
+			}
+			return
+		}
 		// Claim the task before applying document/log side effects. A duplicate
 		// delivery must only renew its broker lease; resetting the document here
 		// would race the owning worker and erase its in-flight progress.
@@ -939,6 +950,24 @@ func (e *Ingestor) markFailed(ctx context.Context, taskID, reason string) bool {
 	if uErr := e.ingestionTaskSvc.MarkFailed(ctx, taskID, reason); uErr != nil {
 		common.Error(fmt.Sprintf("Failed to set task %s to FAILED", taskID), uErr)
 		return false
+	}
+	return true
+}
+
+func (e *Ingestor) failInterruptedRun(ctx context.Context, task *entity.IngestionTask) bool {
+	const reason = "Task failed: the message delivery limit was reached before ingestion could finish."
+	if !e.markFailed(ctx, task.ID, reason) {
+		return false
+	}
+	e.markTerminalProgress(task)
+	e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), reason)
+	// No new attempt is started on the final delivery. Close the interrupted
+	// attempt's snapshot without clearing its recorded component progress.
+	if e.deps.KV != nil && task.PipelineLogID != nil {
+		if snapshot, ok := progressstore.New(e.deps.KV).Load(ctx, *task.PipelineLogID); ok {
+			ctx = progressstore.WithAttempt(ctx, snapshot.AttemptID)
+		}
+		e.markProgressTerminal(ctx, task, string(entity.TaskStatusFail))
 	}
 	return true
 }
