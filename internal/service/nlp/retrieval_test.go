@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -969,15 +970,20 @@ func (e *retrievalCountEngine) FilterDocIdsByMetaPushdown(context.Context, *gorm
 
 type parentChunkMissingEngine struct{ engine.DocEngine }
 
+func (parentChunkMissingEngine) GetType() string { return string(engine.EngineElasticsearch) }
+
 func (parentChunkMissingEngine) Search(context.Context, *types.SearchRequest) (*types.SearchResult, error) {
 	return nil, errors.New("parent chunk missing")
 }
 
 type parentChunkScopeEngine struct {
 	engine.DocEngine
+	engineType   engine.EngineType
 	parentSearch *types.SearchRequest
 	parentChunk  map[string]interface{}
 }
+
+func (e *parentChunkScopeEngine) GetType() string { return string(e.engineType) }
 
 func (e *parentChunkScopeEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.parentSearch = req
@@ -988,7 +994,7 @@ func (e *parentChunkScopeEngine) Search(_ context.Context, req *types.SearchRequ
 }
 
 func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
-	engine := &parentChunkScopeEngine{}
+	docEngine := &parentChunkScopeEngine{engineType: engine.EngineElasticsearch}
 	child := map[string]interface{}{
 		"chunk_id":            "child-a",
 		"mom_id":              "legacy-shared-parent-id",
@@ -996,40 +1002,67 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 		"kb_id":               "kb-1",
 		"content_with_weight": "matching child text",
 		"similarity":          0.8,
+		"term_similarity":     0.6,
+		"vector_similarity":   0.9,
 	}
 
-	got := RetrievalByChildren([]map[string]interface{}{child}, []string{"tenant-1", "tenant-2"}, engine, t.Context())
+	got := RetrievalByChildren([]map[string]interface{}{child}, []string{"tenant-1", "tenant-2"}, docEngine, t.Context())
 
 	if len(got) != 1 || got[0]["chunk_id"] != "child-a" {
 		t.Fatalf("retrieval result = %#v, want fallback child", got)
 	}
-	if engine.parentSearch == nil {
+	if docEngine.parentSearch == nil {
 		t.Fatal("parent lookup did not use a document-scoped search")
 	}
-	if engine.parentSearch.Filter["doc_id"] != "doc-a" {
-		t.Fatalf("parent lookup filter = %#v, want doc_id doc-a", engine.parentSearch.Filter)
+	if docEngine.parentSearch.Filter["doc_id"] != "doc-a" {
+		t.Fatalf("parent lookup filter = %#v, want doc_id doc-a", docEngine.parentSearch.Filter)
 	}
-	if !slices.Equal(engine.parentSearch.IndexNames, buildIndexNames([]string{"tenant-1", "tenant-2"})) {
-		t.Fatalf("parent lookup indices = %v, want both tenant indices", engine.parentSearch.IndexNames)
+	if !slices.Equal(docEngine.parentSearch.IndexNames, buildIndexNames([]string{"tenant-1", "tenant-2"})) {
+		t.Fatalf("parent lookup indices = %v, want both tenant indices", docEngine.parentSearch.IndexNames)
 	}
-	if !slices.Equal(engine.parentSearch.KbIDs, []string{"kb-1"}) {
-		t.Fatalf("parent lookup KBs = %v, want the child's dataset", engine.parentSearch.KbIDs)
+	if !slices.Equal(docEngine.parentSearch.KbIDs, []string{"kb-1"}) {
+		t.Fatalf("parent lookup KBs = %v, want the child's dataset", docEngine.parentSearch.KbIDs)
 	}
-	if !engine.parentSearch.IncludeUnavailable {
+	if !docEngine.parentSearch.IncludeUnavailable {
 		t.Fatal("parent lookup must include hidden parent chunks")
 	}
-	engine.parentChunk = map[string]interface{}{
+	docEngine.parentChunk = map[string]interface{}{
 		"id": "legacy-shared-parent-id", "doc_id": "doc-a", "kb_id": "kb-1",
 		"available_int": 0, "content_with_weight": "parent text",
 	}
-	got = RetrievalByChildren([]map[string]interface{}{child}, []string{"tenant-1", "tenant-2"}, engine, t.Context())
-	if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
-		t.Fatalf("retrieval result = %#v, want aggregated parent", got)
+	sibling := map[string]interface{}{
+		"chunk_id":          "child-b",
+		"mom_id":            "legacy-shared-parent-id",
+		"doc_id":            "doc-a",
+		"kb_id":             "kb-1",
+		"similarity":        0.6,
+		"term_similarity":   0.2,
+		"vector_similarity": 0.7,
 	}
-	if _, ok := got[0]["available_int"]; ok {
-		t.Fatal("available_int should not be returned in aggregated retrieval results")
+	for _, tc := range []struct {
+		engineType engine.EngineType
+		wantTerm   float64
+		wantVector float64
+	}{
+		{engineType: engine.EngineElasticsearch, wantTerm: 0.4, wantVector: 0.8},
+		{engineType: engine.EngineInfinity, wantTerm: 0.7, wantVector: 0.7},
+		{engineType: engine.EngineOpenSearch, wantTerm: 0.7, wantVector: 0.7},
+	} {
+		docEngine.engineType = tc.engineType
+		got = RetrievalByChildren([]map[string]interface{}{child, sibling}, []string{"tenant-1", "tenant-2"}, docEngine, t.Context())
+		if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
+			t.Fatalf("%s retrieval result = %#v, want aggregated parent", tc.engineType, got)
+		}
+		for field, want := range map[string]float64{"similarity": 0.7, "term_similarity": tc.wantTerm, "vector_similarity": tc.wantVector} {
+			if score, ok := got[0][field].(float64); !ok || math.Abs(score-want) > 1e-9 {
+				t.Errorf("%s parent %s = %v, want %v", tc.engineType, field, got[0][field], want)
+			}
+		}
+		if _, ok := got[0]["available_int"]; ok {
+			t.Fatalf("%s returned available_int in aggregated retrieval results", tc.engineType)
+		}
 	}
-	if engine.parentChunk["available_int"] != 0 {
+	if docEngine.parentChunk["available_int"] != 0 {
 		t.Fatal("stored parent availability should remain unchanged")
 	}
 }

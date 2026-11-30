@@ -146,7 +146,9 @@ export const useFetchAllAddedModels = (
   const modelResourceTenantId = resourceTenantId || contextTenantId;
   const waitingForAccessUser =
     accessUserId === null ||
-    (accessUserId === undefined && contextAccessUserId === null);
+    accessUserId === '' ||
+    (accessUserId === undefined &&
+      (contextAccessUserId === null || contextAccessUserId === ''));
   const modelAccessUserId =
     accessUserId === undefined
       ? (contextAccessUserId ?? undefined)
@@ -210,7 +212,9 @@ export const useModelValidIds = (
   const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
   const waitingForAccessUser =
     accessUserId === null ||
-    (accessUserId === undefined && contextAccessUserId === null);
+    accessUserId === '' ||
+    (accessUserId === undefined &&
+      (contextAccessUserId === null || contextAccessUserId === ''));
   const { data, isFetched, refetch } = useFetchAllAddedModels(
     undefined,
     resourceTenantId,

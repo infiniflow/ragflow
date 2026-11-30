@@ -13,12 +13,15 @@ import { useMemorySettingContext } from './memory-setting-context';
 export const memoryModelFormSchema = (_t: TFunction) => ({
   embd_id: z.string(),
   llm_id: z.string(),
-  memory_size: z.number().optional(),
+  // The backend accepts a positive byte budget only (0 < size <= limit), and
+  // the field renders with min=1/step=1; leaving it unset keeps the stored
+  // default instead of submitting zero.
+  memory_size: z.number().int().min(1).optional(),
 });
 export const defaultMemoryModelForm = {
   embd_id: '',
   llm_id: '',
-  memory_size: 0,
+  memory_size: undefined,
 };
 export const MemoryModelForm = ({
   readOnly = false,
@@ -84,6 +87,7 @@ export const MemoryModelForm = ({
           tooltip: t('memory.config.memorySizeTooltip'),
           required: false,
           disabled: readOnly,
+          fieldConfig: { min: 1, step: 1 },
         }}
       />
     </>

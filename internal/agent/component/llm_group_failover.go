@@ -30,6 +30,7 @@ import (
 	"ragflow/internal/agent/chat"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	modelModule "ragflow/internal/entity/models"
 )
 
 // chatGroupFailover carries what a gp- group invocation needs to fail over to
@@ -202,6 +203,16 @@ func (w *groupFailoverChatModel) WithTools(tools []*schema.ToolInfo) (model.Tool
 	}, nil
 }
 
+// failoverCanRetry reports whether a failed member invocation should flip it
+// inactive and replay on the next member. A rejected payload (HTTP 4xx other
+// than the transient 408/429 and the member-health 401/402/403) fails
+// identically on any member, so it must not flip one. It intentionally does
+// not reuse service.AuxChatFailoverCanRetry to avoid importing the service
+// package from the agent component.
+func failoverCanRetry(err error) bool {
+	return err != nil && !modelModule.IsRequestRejected(err)
+}
+
 func (w *groupFailoverChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	var msg *schema.Message
 	err := dao.InvokeWithGroupFailover(ctx, w.group.db, w.group.tenantID, entity.ModelTypeChat, w.group.modelRef,
@@ -212,7 +223,7 @@ func (w *groupFailoverChatModel) Generate(ctx context.Context, input []*schema.M
 			msg, gerr = member.Generate(ctx, input, opts...)
 			return gerr
 		},
-		nil)
+		failoverCanRetry)
 	return msg, err
 }
 
@@ -227,7 +238,7 @@ func (w *groupFailoverChatModel) Stream(ctx context.Context, input []*schema.Mes
 			func(ctx context.Context, member model.ToolCallingChatModel) error {
 				return w.copyModelStream(ctx, member, input, writer, &delivered, opts)
 			},
-			func(error) bool { return !delivered && ctx.Err() == nil },
+			func(err error) bool { return !delivered && ctx.Err() == nil && failoverCanRetry(err) },
 		)
 		if err != nil {
 			writer.Send(nil, err)

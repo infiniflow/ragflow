@@ -433,7 +433,9 @@ func (s *MemoryMessageService) embedAndSaveMessages(ctx context.Context, mem *Cr
 		contents[i], _ = message["content"].(string)
 	}
 	// Group failover: a gp- reference whose member fails the embedding call
-	// flips inactive and retries once on the next member.
+	// flips inactive and retries on the next member; a request-level
+	// rejection (4xx without 408/429) fails identically on every member and
+	// does not flip.
 	var embeddings []models.EmbeddingData
 	err := dao.InvokeWithGroupFailover(ctx, s.db, mem.TenantID, entity.ModelTypeEmbedding, mem.EmbdID,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
@@ -451,7 +453,7 @@ func (s *MemoryMessageService) embedAndSaveMessages(ctx context.Context, mem *Cr
 			}
 			embeddings = embeds
 			return nil
-		}, nil)
+		}, AuxChatFailoverCanRetry)
 	if err != nil {
 		return err
 	}

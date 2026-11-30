@@ -156,18 +156,19 @@ export const useFetchCompilationTemplate = (id?: string) => {
 };
 
 export const useFetchBuiltinCompilationTemplates = () => {
-  const { data: builtins, isFetching: loading } =
-    useQuery<ICompilationTemplateBuiltin[]>({
-      queryKey: CompilationTemplateKeys.builtins(),
-      initialData: [],
-      gcTime: 0,
-      queryFn: async () => {
-        const { data } = await listBuiltinCompilationTemplates();
-        // Keep the memory kinds in the cache: they are hidden from the general
-        // template list but a pipeline's compiler node selects them directly.
-        return (data?.data ?? []) as ICompilationTemplateBuiltin[];
-      },
-    });
+  const { data: builtins, isFetching: loading } = useQuery<
+    ICompilationTemplateBuiltin[]
+  >({
+    queryKey: CompilationTemplateKeys.builtins(),
+    initialData: [],
+    gcTime: 0,
+    queryFn: async () => {
+      const { data } = await listBuiltinCompilationTemplates();
+      // Keep the memory kinds in the cache: they are hidden from the general
+      // template list but a pipeline's compiler node selects them directly.
+      return (data?.data ?? []) as ICompilationTemplateBuiltin[];
+    },
+  });
 
   // Every built-in template is listed, memory kinds included: the compilation
   // template group editor offers them as a template kind and reads their config

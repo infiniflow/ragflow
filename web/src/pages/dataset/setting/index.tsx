@@ -1,3 +1,9 @@
+import { useFetchDatasetPipelineConfiguration } from '@/hooks/use-knowledge-request';
+import {
+  ModelResourceAccessUserIdContext,
+  ModelResourceTenantIdContext,
+} from '@/hooks/use-llm-request';
+import { KnowledgeBaseProvider } from '../contexts/knowledge-base-context';
 import { PageFrame } from '@/components/page-frame';
 import { ParserTreeSelect } from '@/components/parser-tree-select';
 import { SettingsFormLayout } from '@/components/settings-form-layout';
@@ -22,6 +28,7 @@ import {
   usePipelineOperatorNodes,
   useResetParserConfigOnPipelineChange,
 } from '@/hooks/use-pipeline-operator';
+import { useParserConfigDefaults } from '@/ee/hooks/use-parser-config-defaults';
 import { buildParserConfigFromNodes } from '@/utils/pipeline-operator';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { isEqual } from 'lodash';
@@ -47,6 +54,20 @@ import { ApplyParserConfigDialog } from './apply-parser-config-dialog';
 import { hasManagePermissionPermission } from '@/ee/utils/permission-util';
 
 export default function DatasetSetting() {
+  const { data, loading } = useFetchDatasetPipelineConfiguration();
+
+  return (
+    <ModelResourceTenantIdContext.Provider value={data?.tenant_id}>
+      <ModelResourceAccessUserIdContext.Provider value={data?.user_id || null}>
+        <KnowledgeBaseProvider knowledgeBase={data} loading={loading}>
+          <DatasetSettingForm />
+        </KnowledgeBaseProvider>
+      </ModelResourceAccessUserIdContext.Provider>
+    </ModelResourceTenantIdContext.Provider>
+  );
+}
+
+function DatasetSettingForm() {
   const { t } = useTranslation();
 
   // The missing verdict lives behind a ref because the schema must exist
@@ -85,6 +106,12 @@ export default function DatasetSetting() {
   } = useFetchDatasetSettingOnMount(form);
   const { handleSave, loading: saveLoading } = useSaveDatasetSetting();
   const [applyParserConfigOpen, setApplyParserConfigOpen] = useState(false);
+  // What the form held before the save that opens the apply dialog. It has to be
+  // taken then, not when the dialog renders: resetting the form moves the
+  // operator nodes onto the saved values, and a diff computed against those
+  // compares every parameter with itself and reports nothing.
+  const [applyParserConfigDefaults, setApplyParserConfigDefaults] =
+    useState<Record<string, any>>();
   const canManageSettings = hasManagePermissionPermission(
     knowledgeDetails?.operator_permission ?? 0,
   );
@@ -188,7 +215,6 @@ export default function DatasetSetting() {
   // unpinned datasets.
   const { data: canvasVersions } = useFetchPipelineVersionList(
     parseType === ParseType.Pipeline && pipelineId ? pipelineId : undefined,
-    knowledgeDetails?.user_id,
   );
   // Show the outdated bang only while the form still holds the SAVED pin:
   // once the user picks a different (unsaved) version the bang would be
@@ -235,6 +261,11 @@ export default function DatasetSetting() {
 
   const { activeTab, setActiveTab } = useActiveTab(operatorNodes);
 
+  // The tabs' starting values, in the shape the server stores. The enterprise
+  // seam supplies them for the version diff it writes; the open-source build
+  // gets undefined and the save carries no defaults at all.
+  const panelDefaults = useParserConfigDefaults(operatorNodes);
+
   const { scrollContainerRef, handleInvalidSubmit } =
     useRevealSubmitErrors(setActiveTab);
 
@@ -257,10 +288,14 @@ export default function DatasetSetting() {
           (savedValues?.pipeline_version_id || '') ||
         !isEqual(parserConfig, savedParserConfig);
 
-      const result = await handleSave(data);
+      // The tabs' starting values travel with the save: the version diff is
+      // computed on the server while it is written, so a parameter the form
+      // filled in is not read back as one the user chose.
+      const result = await handleSave(data, panelDefaults);
       if (result.code === 0) {
         form.reset(data);
         if (knowledgeDetails.document_count > 0 && parserSettingsChanged) {
+          setApplyParserConfigDefaults(panelDefaults);
           setApplyParserConfigOpen(true);
         }
       }
@@ -270,6 +305,7 @@ export default function DatasetSetting() {
       handleSave,
       knowledgeDetails.document_count,
       operatorNodes,
+      panelDefaults,
       readOnly,
       t,
     ],
@@ -340,6 +376,7 @@ export default function DatasetSetting() {
     <>
       <ApplyParserConfigDialog
         datasetId={knowledgeDetails.id}
+        parserConfigDefaults={applyParserConfigDefaults}
         open={applyParserConfigOpen}
         onOpenChange={setApplyParserConfigOpen}
       />
@@ -405,7 +442,6 @@ export default function DatasetSetting() {
                               outdated={savedVersionOutdated}
                               invalid={fieldState.invalid}
                               disabled={readOnly}
-                              accessUserId={knowledgeDetails?.user_id}
                             />
                             <FormMessage />
                           </FormItem>

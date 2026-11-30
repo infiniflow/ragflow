@@ -225,29 +225,29 @@ export function TemplateConfiguration({
             {kind !== CompilationTemplateKind.Artifacts &&
               !isEmpty(kind) &&
               !isMemoryCompilerKind(kind) && (
-              <>
-                <SwitchFormField
-                  name={`templates.${selectedTemplateIndex}.config.rechunk`}
-                  label={t('knowledgeCompilation.rechunkInput')}
-                  tooltip={t('knowledgeCompilation.rechunkInputTip')}
-                  vertical={false}
-                />
-                {rechunk && (
-                  <RAGFlowFormItem
-                    name={`templates.${selectedTemplateIndex}.config.rechunk_rules`}
-                    label={t('knowledgeCompilation.rechunkRules')}
-                  >
-                    <Textarea
-                      placeholder={t(
-                        'knowledgeCompilation.rechunkRulesPlaceholder',
-                      )}
-                      rows={6}
-                      resize="vertical"
-                    />
-                  </RAGFlowFormItem>
-                )}
-              </>
-            )}
+                <>
+                  <SwitchFormField
+                    name={`templates.${selectedTemplateIndex}.config.rechunk`}
+                    label={t('knowledgeCompilation.rechunkInput')}
+                    tooltip={t('knowledgeCompilation.rechunkInputTip')}
+                    vertical={false}
+                  />
+                  {rechunk && (
+                    <RAGFlowFormItem
+                      name={`templates.${selectedTemplateIndex}.config.rechunk_rules`}
+                      label={t('knowledgeCompilation.rechunkRules')}
+                    >
+                      <Textarea
+                        placeholder={t(
+                          'knowledgeCompilation.rechunkRulesPlaceholder',
+                        )}
+                        rows={6}
+                        resize="vertical"
+                      />
+                    </RAGFlowFormItem>
+                  )}
+                </>
+              )}
             {sectionNames.length > 0 && activeSectionTab && (
               <Tabs
                 value={activeSectionTab}
