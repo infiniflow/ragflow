@@ -1758,3 +1758,35 @@ func TestMaydayConnectorEmptyPageRetriesResetOnProgress(t *testing.T) {
 		t.Fatalf("source IDs = %v, want %v", got, want)
 	}
 }
+
+// TestMaydayConnectorPruneKeepsADetectedLocaleWhoseProbeIsEmpty detects en-gb,
+// then answers both of its probes and both of its walks empty while fr-fr
+// completes. A detected locale must not be skipped, or the completed snapshot
+// would prune its documents.
+func TestMaydayConnectorPruneKeepsADetectedLocaleWhoseProbeIsEmpty(t *testing.T) {
+	srv := newMaydayFakeServer(t)
+	srv.contents["fr-fr"] = maydayArticles("f", 1)
+	srv.contents["en-gb"] = maydayArticles("e", 1)
+	srv.emptyProbes = map[string]int{}
+	srv.emptyListings = map[string]int{}
+	probes := 0
+	srv.onContents = func(query url.Values) {
+		if query.Get("locale") != "en-gb" || query.Get("limit") != "1" {
+			return
+		}
+		if probes++; probes == 2 {
+			srv.emptyProbes["en-gb"] = 2
+			srv.emptyListings["en-gb"] = 2
+		}
+	}
+	session, err := srv.connector(t, map[string]any{"languages": ""}).OpenPrune(context.Background(), PruneRequest{})
+	if err != nil {
+		t.Fatalf("OpenPrune: %v", err)
+	}
+	for err == nil {
+		_, err = session.NextBatch(context.Background())
+	}
+	if errors.Is(err, io.EOF) || !strings.Contains(err.Error(), `"en-gb"`) {
+		t.Fatalf("NextBatch error = %v, want a failed snapshot naming en-gb", err)
+	}
+}

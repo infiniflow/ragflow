@@ -1321,7 +1321,9 @@ func (s *maydaySyncSession) checkpoint(last SourceDocument) *SyncCheckpoint {
 // drop a language. Each scope is probed for an article, twice when the first
 // probe finds none, so one empty answer cannot mark a scope empty; when no
 // scope lists an article the prune is skipped, so an outage that returns empty
-// listings cannot empty the dataset.
+// listings cannot empty the dataset. A scope found by locale detection counts
+// as probed whatever its own probes answer: detection already listed an
+// article, so only the scope's walks may end it.
 func (c *MaydayConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
 	if err := c.validateConfig(); err != nil {
 		return nil, err
@@ -1344,12 +1346,20 @@ func (c *MaydayConnector) OpenPrune(ctx context.Context, request PruneRequest) (
 	if !slices.Contains(probed, true) {
 		return nil, fmt.Errorf("Mayday lists no published articles for the configured languages and collections, so the prune is skipped: %w", ErrPruneUnsupported)
 	}
+	if len(c.locales) == 0 {
+		// Detection found an article in every scope, so an empty probe is
+		// contradicted by it: the scope stays probed and its walks decide,
+		// rather than being skipped and its documents pruned.
+		for i := range probed {
+			probed[i] = true
+		}
+	}
 	return &maydayPruneSession{connector: c, scopes: scopes, probed: probed}, nil
 }
 
 // maydayPruneSession lists every scope for the prune snapshot. A scope that
-// lists nothing is walked once more; if it still lists nothing although its
-// probe found an article when the prune opened, the snapshot fails instead of
+// lists nothing is walked once more; if it still lists nothing although it
+// listed an article when the prune opened, the snapshot fails instead of
 // pruning that scope's documents. A scope that lists only articles without
 // text retains nothing, so their documents are removed.
 type maydayPruneSession struct {
