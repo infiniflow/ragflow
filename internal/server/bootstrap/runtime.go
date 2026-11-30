@@ -17,7 +17,10 @@
 package bootstrap
 
 import (
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 
 	"ragflow/internal/common"
 	"ragflow/internal/server"
@@ -60,5 +63,12 @@ func SetIngestLog(serverName string) {
 	ingestLogConfig := globalConfig.GetIngestLogConfig()
 	if err := common.InitIngestLog(ingestLogConfig.Type, ingestLogConfig.GetFileOutput(), serverName); err != nil {
 		common.Error("Failed to initialize ingest log sink", err)
+	}
+}
+
+func Serve(name string, httpServer *http.Server, listener net.Listener, errorChannel chan error) {
+	err := httpServer.Serve(listener)
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		errorChannel <- fmt.Errorf("%s server failed: %w", name, err)
 	}
 }
