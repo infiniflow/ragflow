@@ -205,9 +205,6 @@ func officeIRTableData(el docxIRElement, caption string) *entity.TableData {
 	return tableutil.BuildTableData(rows, headerFlags, strings.TrimSpace(caption))
 }
 
-// DOCXCellContextKey identifies the source text local to an embedded Word table image.
-const DOCXCellContextKey = "docx_cell_context"
-
 type docxTableImage struct {
 	context string
 	data    []byte
@@ -641,7 +638,7 @@ func appendOfficeTableSections(sections []map[string]any, el docxIRElement, capt
 			"media_order":     mediaOrder,
 		}
 		if sink.cellContext {
-			metadata[DOCXCellContextKey] = img.context
+			metadata[entity.DOCXCellContextKey] = img.context
 		}
 		sections = appendDOCXImagePayload(sections, ref, metadata)
 		return true

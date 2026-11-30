@@ -40,10 +40,10 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/chunk"
-	"ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/tokenizer"
 )
@@ -613,8 +613,8 @@ func attachGeneralMediaContext(units []schema.ChunkDoc, tableTokens, imageTokens
 		if budget <= 0 {
 			continue
 		}
-		if _, localImage := units[i].Extra[parser.DOCXCellContextKey]; docType == "image" && localImage {
-			local, _ := units[i].GetExtraString(parser.DOCXCellContextKey)
+		if _, localImage := units[i].Extra[entity.DOCXCellContextKey]; docType == "image" && localImage {
+			local, _ := units[i].GetExtraString(entity.DOCXCellContextKey)
 			units[i].ContextAbove, units[i].ContextBelow = "", ""
 			if local != "" {
 				if snippet := tokenizer.TrimContentToTokenLimit(local, budget); snippet != "" {

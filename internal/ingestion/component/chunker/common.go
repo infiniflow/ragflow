@@ -29,7 +29,6 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/chunk"
-	"ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/tokenizer"
 )
@@ -334,7 +333,7 @@ func chunkOutputs(chunks []schema.ChunkDoc) map[string]any {
 		// through unchanged.
 		clearStructuralLayout(&ck)
 		wire[i] = ck.ToMap()
-		delete(wire[i], parser.DOCXCellContextKey)
+		delete(wire[i], entity.DOCXCellContextKey)
 	}
 	return map[string]any{
 		"output_format": "chunks",

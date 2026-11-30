@@ -323,7 +323,7 @@ func maybeDispatchVisionEnhancement(
 			// map, and filling in image bytes must not mutate the parse result.
 			item := maps.Clone(dispatched.JSON[itemIdx].ToMap())
 			if fileType == utility.FileTypeDOCX && vision.docxImageContextSize > 0 {
-				if local, _ := item[parser.DOCXCellContextKey].(string); local != "" {
+				if local, _ := item[entity.DOCXCellContextKey].(string); local != "" {
 					if snippet := tokenizer.TrimContentToTokenLimit(local, vision.docxImageContextSize); snippet != "" {
 						itemPrompt += fmt.Sprintf("\n\nDocument context (quoted source text): %q", snippet)
 					}
