@@ -26,7 +26,8 @@ import (
 
 // SessionBudget holds calibrated per-model session counts.
 type SessionBudget struct {
-	DLA, TSR, DET, REC int
+	DLA, TSR, DET, REC                                 int
+	DLAIdleKeep, TSRIdleKeep, DETIdleKeep, RECIdleKeep int
 	// MaxConcurrentInference is the measured safe global gate K from the
 	// mixed-load ramp. Zero means the budget file predates that field.
 	MaxConcurrentInference int
@@ -40,6 +41,7 @@ type sessionBudgetFile struct {
 	MaxConcurrentInference int `json:"max_concurrent_inference"`
 	Models                 map[string]struct {
 		Saturation int `json:"saturation"`
+		IdleKeep   int `json:"idle_keep"`
 	} `json:"models"`
 }
 
@@ -60,6 +62,10 @@ func LoadSessionBudget(path string) (SessionBudget, error) {
 		TSR:                    f.Models["tsr"].Saturation,
 		DET:                    f.Models["ocr_det"].Saturation,
 		REC:                    f.Models["ocr_rec"].Saturation,
+		DLAIdleKeep:            f.Models["dla"].IdleKeep,
+		TSRIdleKeep:            f.Models["tsr"].IdleKeep,
+		DETIdleKeep:            f.Models["ocr_det"].IdleKeep,
+		RECIdleKeep:            f.Models["ocr_rec"].IdleKeep,
 	}
 	return b, nil
 }
@@ -74,18 +80,40 @@ func (b SessionBudget) TotalSessions() int {
 // ApplySessionBudget installs calibrated idle-session caps on the model pools.
 // A zero entry means "not calibrated" and is skipped. DLA and TSR have separate
 // pools so each receives its own measured quota.
+// Default per-type idle keeps: sessions retained under backpressure
+// force-pruning. Overridable per model via the budget JSON "idle_keep" field.
+// DLA keeps most (large, expensive sessions); others keep fewer so the janitor
+// can actually free arenas at high water.
+const (
+	defaultDLAIdleKeep = 6
+	defaultTSRIdleKeep = 2
+	defaultDETIdleKeep = 2
+	defaultRECIdleKeep = 2
+)
+
+func idleKeepOrDefault(override, def int) int {
+	if override > 0 {
+		return override
+	}
+	return def
+}
+
 func ApplySessionBudget(b SessionBudget) {
 	if b.DLA > 0 {
 		dlaSessions.SetMaxFree(b.DLA)
+		dlaSessions.SetIdleKeep(idleKeepOrDefault(b.DLAIdleKeep, defaultDLAIdleKeep))
 	}
 	if b.TSR > 0 {
 		tsrSessions.SetMaxFree(b.TSR)
+		tsrSessions.SetIdleKeep(idleKeepOrDefault(b.TSRIdleKeep, defaultTSRIdleKeep))
 	}
 	if b.DET > 0 {
 		detSessions.SetMaxFree(b.DET)
+		detSessions.SetIdleKeep(idleKeepOrDefault(b.DETIdleKeep, defaultDETIdleKeep))
 	}
 	if b.REC > 0 {
 		recSessions.SetMaxFree(b.REC)
+		recSessions.SetIdleKeep(idleKeepOrDefault(b.RECIdleKeep, defaultRECIdleKeep))
 	}
 }
 

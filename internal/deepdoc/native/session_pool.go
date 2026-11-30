@@ -85,11 +85,12 @@ type sessionKeyPool[V pooledSession] struct {
 // sessionPool is a generic reusable ONNX session pool keyed by K, storing
 // values of type V (any pooledSession).
 type sessionPool[K comparable, V pooledSession] struct {
-	mu      sync.Mutex
-	pools   map[K]*sessionKeyPool[V]
-	lru     []K // front = least-recently-used
-	maxKeys int
-	maxFree atomic.Int32
+	mu       sync.Mutex
+	pools    map[K]*sessionKeyPool[V]
+	lru      []K // front = least-recently-used
+	maxKeys  int
+	maxFree  atomic.Int32
+	idleKeep atomic.Int32
 }
 
 func newSessionPool[K comparable, V pooledSession](maxKeys, maxFree int) *sessionPool[K, V] {
@@ -114,12 +115,14 @@ func (p *sessionPool[K, V]) pruneIdle(maxAge time.Duration, maxCount int) int {
 	idleBudget.mu.Lock()
 	keep := idleBudget.cfg.minIdleKeep
 	idleBudget.mu.Unlock()
-	// A calibrated session quota (maxFree) is a FLOOR for force pruning, not
-	// just a ceiling for release. Without this, a backpressure force-prune
-	// collapses every pool to the global minIdleKeep (default 1), destroying
-	// the fixed 8/2/2/2 budget and forcing expensive session recreation on the
-	// next request burst. Keep at least our own quota even under force prune.
-	if n := int(p.maxFree.Load()); n > keep {
+	// A per-type idleKeep (calibrated or default) is the number of sessions
+	// this pool retains under backpressure force-pruning. It is deliberately
+	// SEPARATE from maxFree: maxFree is the release-path ceiling (steady-state
+	// idle count), while idleKeep is the emergency floor. Using maxFree here
+	// would make pruneIdle a no-op (len(free) <= maxFree already), disabling
+	// the janitor's ability to free arenas at high water. When idleKeep is
+	// unset (0), fall back to the global minIdleKeep for backwards compat.
+	if n := int(p.idleKeep.Load()); n > 0 {
 		keep = n
 	}
 
@@ -240,6 +243,13 @@ func (p *sessionPool[K, V]) Get(ctx context.Context, key K, newFn func() (V, err
 func isNil[V pooledSession](v V) bool {
 	rv := reflect.ValueOf(v)
 	return rv.IsNil()
+}
+
+// SetIdleKeep sets the per-type floor retained under force pruning. Zero means
+// "unset" and falls back to the global minIdleKeep. The calibrated session
+// budget applies this at startup (default 6/2/2/2, JSON-overridable).
+func (p *sessionPool[K, V]) SetIdleKeep(n int) {
+	p.idleKeep.Store(int32(n))
 }
 
 // SetMaxFree updates the idle-session retention cap at runtime. Used by the

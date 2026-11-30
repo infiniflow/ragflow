@@ -89,11 +89,10 @@ func TestIdleBudgetStatusDefaultDisabled(t *testing.T) {
 	}
 }
 
-// TestForcePruneKeepsPerPoolQuota asserts that a calibrated maxFree quota is a
-// floor for force pruning, not just a ceiling for release. When backpressure
-// force-prunes idle sessions, each pool must retain up to its own maxFree
-// (the fixed 8/2/2/2 budget), not collapse to the global minIdleKeep=1.
-func TestForcePruneKeepsPerPoolQuota(t *testing.T) {
+// TestForcePruneUsesIdleKeep asserts that force pruning drains a pool to its
+// per-type idleKeep (not maxFree), so arenas are actually freed at high water.
+// With maxFree=8 and idleKeep=6, 10 idle sessions must lose 4 and keep 6.
+func TestForcePruneUsesIdleKeep(t *testing.T) {
 	restore := saveIdleBudgetForTest()
 	t.Cleanup(restore)
 	idleBudget.mu.Lock()
@@ -102,7 +101,8 @@ func TestForcePruneKeepsPerPoolQuota(t *testing.T) {
 	idleBudget.mu.Unlock()
 
 	p := newSessionPool[string, *fakeSession](0, 0)
-	p.SetMaxFree(8) // DLA-like quota
+	p.SetMaxFree(8)
+	p.SetIdleKeep(6)
 	sessions := make([]*fakeSession, 10)
 	for i := 0; i < 10; i++ {
 		sessions[i] = &fakeSession{}
@@ -114,11 +114,9 @@ func TestForcePruneKeepsPerPoolQuota(t *testing.T) {
 		kp.free = append(kp.free, idleSession[*fakeSession]{sess: sessions[i], at: time.Now()})
 	}
 
-	// Force prune (maxAge=0, no count limit): should keep up to maxFree=8,
-	// destroying only the 2 oldest beyond the quota.
 	destroyed := p.pruneIdle(0, 0)
-	if destroyed != 2 {
-		t.Fatalf("force prune destroyed %d, want 2 (keep maxFree=8 of 10)", destroyed)
+	if destroyed != 4 {
+		t.Fatalf("force prune destroyed %d, want 4 (keep idleKeep=6 of 10, NOT maxFree=8)", destroyed)
 	}
 	alive := 0
 	for _, s := range sessions {
@@ -126,23 +124,25 @@ func TestForcePruneKeepsPerPoolQuota(t *testing.T) {
 			alive++
 		}
 	}
-	if alive != 8 {
-		t.Fatalf("alive sessions = %d, want 8 (per-pool quota)", alive)
+	if alive != 6 {
+		t.Fatalf("alive sessions = %d, want 6 (per-type idleKeep)", alive)
 	}
 }
 
-// TestForcePruneQuotaNeverBelowGlobalKeep asserts the global minIdleKeep still
-// wins when a pool's maxFree is smaller than it — no pool loses its floor.
-func TestForcePruneQuotaNeverBelowGlobalKeep(t *testing.T) {
+// TestForcePruneIdleKeepFallsBackToGlobal asserts that when idleKeep is unset
+// (0), force pruning falls back to the global minIdleKeep — preserving the
+// original emergency-drain behavior for pools without a calibrated keep.
+func TestForcePruneIdleKeepFallsBackToGlobal(t *testing.T) {
 	restore := saveIdleBudgetForTest()
 	t.Cleanup(restore)
 	idleBudget.mu.Lock()
-	idleBudget.cfg = idleBudgetConfig{enabled: true, minIdleKeep: 5}
+	idleBudget.cfg = idleBudgetConfig{enabled: true, minIdleKeep: 2}
 	idleBudget.pruners = nil
 	idleBudget.mu.Unlock()
 
 	p := newSessionPool[string, *fakeSession](0, 0)
-	p.SetMaxFree(2) // smaller than global keep
+	p.SetMaxFree(8)
+	// idleKeep left at 0 -> must fall back to global minIdleKeep=2
 	sessions := make([]*fakeSession, 8)
 	for i := 0; i < 8; i++ {
 		sessions[i] = &fakeSession{}
@@ -154,7 +154,7 @@ func TestForcePruneQuotaNeverBelowGlobalKeep(t *testing.T) {
 		kp.free = append(kp.free, idleSession[*fakeSession]{sess: sessions[i], at: time.Now()})
 	}
 	destroyed := p.pruneIdle(0, 0)
-	if destroyed != 3 {
-		t.Fatalf("force prune destroyed %d, want 3 (keep max(minIdleKeep=5, maxFree=2)=5 of 8)", destroyed)
+	if destroyed != 6 {
+		t.Fatalf("force prune destroyed %d, want 6 (keep global minIdleKeep=2 of 8)", destroyed)
 	}
 }

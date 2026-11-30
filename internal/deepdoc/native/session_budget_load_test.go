@@ -103,3 +103,35 @@ func TestLoadSessionBudgetExplicitK(t *testing.T) {
 			b.MaxConcurrentInference, b.TotalSessions())
 	}
 }
+
+// TestLoadSessionBudgetIdleKeep asserts the loader reads per-model idle_keep
+// overrides from the budget JSON. A value of 0 means "use the code default".
+func TestLoadSessionBudgetIdleKeep(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session_budget.ee.gpu.json")
+	jsonData := `{
+  "max_concurrent_inference": 12,
+  "models": {
+    "dla": {"peak_rps": 15.35, "saturation": 8, "session_mem_mb": 622, "idle_keep": 5},
+    "tsr": {"peak_rps": 24.95, "saturation": 2, "session_mem_mb": 695},
+    "ocr_det": {"peak_rps": 70.35, "saturation": 2, "session_mem_mb": 84, "idle_keep": 1},
+    "ocr_rec": {"peak_rps": 266.55, "saturation": 2, "session_mem_mb": 59}
+  }
+}`
+	if err := os.WriteFile(path, []byte(jsonData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := LoadSessionBudget(path)
+	if err != nil {
+		t.Fatalf("LoadSessionBudget: %v", err)
+	}
+	if b.DLAIdleKeep != 5 {
+		t.Errorf("DLAIdleKeep = %d, want 5", b.DLAIdleKeep)
+	}
+	if b.DETIdleKeep != 1 {
+		t.Errorf("DETIdleKeep = %d, want 1", b.DETIdleKeep)
+	}
+	if b.TSRIdleKeep != 0 || b.RECIdleKeep != 0 {
+		t.Errorf("unset idle_keep should parse as 0: TSR=%d REC=%d", b.TSRIdleKeep, b.RECIdleKeep)
+	}
+}
