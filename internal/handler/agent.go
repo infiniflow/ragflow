@@ -1159,20 +1159,22 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		zap.Int("messages_count", len(req.Messages)),
 	)
 
-	if isBuiltinPipelineCanvas(req.AgentID) {
-		h.runPipelinePreview(c, user, &req)
-		return
-	}
-	if h.loader != nil {
-		if cv, err := h.loader.LoadCanvasByID(c.Request.Context(), req.AgentID); err == nil && cv != nil && service.IsIngestionCanvas(cv) {
-			h.runPipelinePreview(c, user, &req)
-			return
-		}
-	}
-
 	if req.OpenAICompat {
 		h.handleOpenAICompat(c, &req)
 		return
+	}
+
+	if req.ChannelContext == nil {
+		if isBuiltinPipelineCanvas(req.AgentID) {
+			h.runPipelinePreview(c, user, &req)
+			return
+		}
+		if h.loader != nil {
+			if cv, err := h.loader.LoadCanvasByID(c.Request.Context(), req.AgentID); err == nil && cv != nil && service.IsIngestionCanvas(cv) {
+				h.runPipelinePreview(c, user, &req)
+				return
+			}
+		}
 	}
 
 	// Real canvas run. The editor sends the conversational query alongside

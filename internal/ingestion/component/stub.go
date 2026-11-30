@@ -48,4 +48,4 @@ func defaultMarkGroupMemberInactive(_ context.Context, _ *gorm.DB, _ string, _ e
 func publishPreviewFile(map[string]any, fileInputs)       {}
 func previewFileInputs(map[string]any) (fileInputs, bool) { return fileInputs{}, false }
 
-func embeddingEnabledForRun(kbID string) bool { return true }
+func embeddingEnabledForRun(kbID string) bool { return kbID != "" }

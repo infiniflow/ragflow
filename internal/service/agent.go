@@ -1823,7 +1823,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 	if err != nil {
 		return nil, err
 	}
-	if IsIngestionCanvas(canvasRow) {
+	if canvasRow.CanvasCategory == "dataflow_canvas" {
 		return nil, fmt.Errorf("ingestion pipelines require canvas preview: %w", utility.ErrFeatureDisabled)
 	}
 

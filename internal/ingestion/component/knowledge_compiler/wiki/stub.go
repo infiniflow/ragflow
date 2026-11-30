@@ -18,4 +18,8 @@
 
 package wiki
 
-func versionedMapEnabledForRun(string, string) bool { return true }
+import "strings"
+
+func versionedMapEnabledForRun(tenantID, datasetID string) bool {
+	return strings.TrimSpace(tenantID) != "" && strings.TrimSpace(datasetID) != ""
+}
