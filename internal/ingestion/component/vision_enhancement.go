@@ -248,12 +248,19 @@ func maybeDispatchVisionEnhancement(
 		var gateDriver modelModule.ModelDriver
 		var gateModel string
 		var gateConfig *modelModule.APIConfig
+		seedFromGroup := false
 		if vision.modelID != "" {
 			gateDriver, gateModel, gateConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, vision.modelID)
 			if err != nil {
 				common.Warn("vision enhancement: per-call VLM resolve failed, falling back to tenant default",
 					zap.String("family", family), zap.String("modelRef", vision.modelID), zap.String("tenant", tenantID), zap.Error(err))
 				gateDriver, gateModel, gateConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+			} else {
+				// The gate targeted the per-ref model successfully, so the
+				// seed is a genuine group member when the reference is a
+				// gp- group; a fallback below never is.
+				_, refIsGroup := common.ParseGroupModelRef(vision.modelID)
+				seedFromGroup = refIsGroup
 			}
 		} else {
 			gateDriver, gateModel, gateConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
@@ -267,7 +274,7 @@ func maybeDispatchVisionEnhancement(
 			}
 			vlmReady = err == nil && gateDriver != nil
 			if vlmReady {
-				seed.store(gateDriver, gateModel, gateConfig)
+				seed.store(gateDriver, gateModel, gateConfig, seedFromGroup)
 			}
 		}
 		resolveErr = err
@@ -568,29 +575,33 @@ func defaultVisionChatInvoker(
 
 // visionModelSeed memoizes the readiness-gate resolution so a run resolves
 // the model once for its first VLM invocation; later invocations and failover
-// retries re-resolve fresh so gp- references can flip members.
+// retries re-resolve fresh so gp- references can flip members. fromGroup
+// records whether the seeded target came from a successful per-ref resolve
+// (a genuine gp- member); a gate that fell back to the tenant default seeds
+// fromGroup=false so its failures never flip a group member.
 type visionModelSeed struct {
 	mu        sync.Mutex
 	ready     bool
 	driver    modelModule.ModelDriver
 	modelName string
 	apiConfig *modelModule.APIConfig
+	fromGroup bool
 }
 
-func (s *visionModelSeed) store(driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig) {
+func (s *visionModelSeed) store(driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig, fromGroup bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ready, s.driver, s.modelName, s.apiConfig = true, driver, modelName, apiConfig
+	s.ready, s.driver, s.modelName, s.apiConfig, s.fromGroup = true, driver, modelName, apiConfig, fromGroup
 }
 
-func (s *visionModelSeed) take() (modelModule.ModelDriver, string, *modelModule.APIConfig, bool) {
+func (s *visionModelSeed) take() (modelModule.ModelDriver, string, *modelModule.APIConfig, bool, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.ready {
-		return nil, "", nil, false
+		return nil, "", nil, false, false
 	}
 	s.ready = false
-	return s.driver, s.modelName, s.apiConfig, true
+	return s.driver, s.modelName, s.apiConfig, s.fromGroup, true
 }
 
 // visionChatWithFailover wraps one VLM invocation with model-group failover:
@@ -616,12 +627,11 @@ func visionChatWithFailover(
 	}
 	resolveTarget := func(ctx context.Context) (*visionTarget, error) {
 		if seed != nil {
-			if driver, modelName, apiConfig, ok := seed.take(); ok {
-				_, refIsGroup := common.ParseGroupModelRef(modelRef)
-				// The seed is only stored when the primary (per-ref) resolve
-				// succeeded at the readiness gate, so a seeded target is a
-				// genuine group member.
-				return &visionTarget{driver: driver, modelName: modelName, apiConfig: apiConfig, fromGroup: refIsGroup}, nil
+			if driver, modelName, apiConfig, fromGroup, ok := seed.take(); ok {
+				// fromGroup is tracked at seed time: true only when the gate
+				// resolved the per-ref model itself, so a fallback to the
+				// tenant default can never claim to be a group member.
+				return &visionTarget{driver: driver, modelName: modelName, apiConfig: apiConfig, fromGroup: fromGroup}, nil
 			}
 		}
 		target := &visionTarget{}
