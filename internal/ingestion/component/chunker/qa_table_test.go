@@ -12,10 +12,10 @@ import (
 // a tag-level scan mishandles most cases below.
 func TestExtractQATableFollowsStructure(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		html   string
-		strict bool
-		want   [][2]string
+		name      string
+		html      string
+		delimiter string
+		want      [][2]string
 	}{
 		{
 			name: "newline inside a cell",
@@ -156,20 +156,20 @@ func TestExtractQATableFollowsStructure(t *testing.T) {
 		},
 		{
 			// The CSV contract (Python qa.py:365) is exactly two fields.
-			name:   "three columns are rejected in strict mode",
-			html:   "<table><tr><td>q</td><td>a</td><td>extra</td></tr></table>",
-			strict: true,
-			want:   nil,
+			name:      "three columns are rejected in strict mode",
+			html:      "<table><tr><td>q</td><td>a</td><td>extra</td></tr></table>",
+			delimiter: ",",
+			want:      nil,
 		},
 		{
-			name:   "three columns keep the first two in lax mode",
-			html:   "<table><tr><td>q</td><td>a</td><td>extra</td></tr></table>",
-			strict: false,
-			want:   [][2]string{{"q", "a"}},
+			name:      "three columns keep the first two in lax mode",
+			html:      "<table><tr><td>q</td><td>a</td><td>extra</td></tr></table>",
+			delimiter: "",
+			want:      [][2]string{{"q", "a"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pairs := extractQATable(tc.html, tc.strict)
+			pairs := extractQATable(tc.html, tc.delimiter)
 			got := make([][2]string, 0, len(pairs))
 			for _, p := range pairs {
 				got = append(got, [2]string{p.Question, p.Answer})
@@ -199,7 +199,7 @@ func BenchmarkExtractQATable(b *testing.B) {
 		b.Run(fmt.Sprintf("%d_rows", rows), func(b *testing.B) {
 			b.SetBytes(int64(len(markup)))
 			for i := 0; i < b.N; i++ {
-				extractQATable(markup, false)
+				extractQATable(markup, "")
 			}
 		})
 	}

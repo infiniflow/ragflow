@@ -97,3 +97,32 @@ func TestCSVJSONHTMLTableUsesStrictContinuationRules(t *testing.T) {
 		t.Fatalf("malformed HTML row was not folded into the previous answer: %q", got)
 	}
 }
+
+func TestTSVQAContinuationKeepsTabs(t *testing.T) {
+	comp, err := NewQAChunker(map[string]any{"lang": "english"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, fileType, format string }{
+		{"qa.tsv", "", "json"},
+		{"qa.TSV", "csv", "json"},
+		{"qa", "tsv", "html"},
+	} {
+		t.Run(tc.name+"/"+tc.format, func(t *testing.T) {
+			input := map[string]any{"name": tc.name, "file_type": tc.fileType, "output_format": tc.format}
+			if tc.format == "html" {
+				input["html"] = "<table><tr><td>q1</td><td>a1</td></tr><tr><td>x</td><td></td><td>z</td></tr></table>"
+			} else {
+				input["json"] = []map[string]any{spreadsheetSegmentItem("Sheet1", []string{"q1", "a1"}, [][]string{{"x", "", "z"}}, 1, 2)}
+			}
+			out, err := comp.Invoke(t.Context(), nil, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+			if len(chunks) != 1 || chunks[0]["text"] != "Question: q1\tAnswer: a1\nx\t\tz" {
+				t.Fatalf("TSV continuation produced %#v", chunks)
+			}
+		})
+	}
+}

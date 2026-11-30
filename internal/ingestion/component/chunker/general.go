@@ -191,7 +191,7 @@ func generalStrategyForFileType(fileType string) generalStrategy {
 		return generalStrategyDOCX
 	case "md":
 		return generalStrategyMarkdown
-	case "xls", "xlsx", "csv":
+	case "xls", "xlsx", "csv", "tsv":
 		return generalStrategySpreadsheet
 	default:
 		return generalStrategyText
@@ -209,7 +209,7 @@ func inferGeneralFileType(upstream schema.ChunkerFromUpstream) string {
 
 func isKnownGeneralFileType(fileType string) bool {
 	switch strings.ToLower(strings.TrimSpace(fileType)) {
-	case "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "csv",
+	case "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "csv", "tsv",
 		"html", "md", "txt", "epub", "json", "video", "email", "visual",
 		"aural", "folder", "other":
 		return true

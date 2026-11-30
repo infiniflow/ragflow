@@ -45,7 +45,6 @@ import (
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 type qaChunkerParam struct {
@@ -110,18 +109,14 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	var isMarkdown bool
 	switch upstream.OutputFormat {
 	case schema.PayloadFormatHTML:
-		qaPairs = extractQATable(stringPtrVal(upstream.HTMLResult), isCSV(upstream.Name))
+		qaPairs = extractQATable(stringPtrVal(upstream.HTMLResult), qaTableDelimiter(upstream))
 	case schema.PayloadFormatMarkdown:
 		qaPairs = extractQAMarkdown(stringPtrVal(upstream.MarkdownResult))
 		isMarkdown = true
 	case schema.PayloadFormatText:
 		qaPairs = extractQAText(stringPtrVal(upstream.TextResult))
 	default:
-		fileType := upstream.FileType
-		if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
-			fileType = "csv"
-		}
-		qaPairs = extractQAJSON(upstream.JSONResult, fileType)
+		qaPairs = extractQAJSON(upstream.JSONResult, qaTableDelimiter(upstream))
 	}
 
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
@@ -207,8 +202,21 @@ func stringPtrVal(s *string) string {
 	return *s
 }
 
-func isCSV(name string) bool {
-	return utility.GetFileType(name) == utility.FileTypeCSV
+func qaTableDelimiter(upstream schema.ChunkerFromUpstream) string {
+	fileType := strings.ToLower(strings.TrimSpace(upstream.FileType))
+	// The parser registry classifies .tsv files as CSV.
+	ext := inferGeneralFileType(upstream)
+	if fileType == "" || (fileType == "csv" && ext == "tsv") {
+		fileType = ext
+	}
+	switch fileType {
+	case "csv":
+		return ","
+	case "tsv":
+		return "\t"
+	default:
+		return ""
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -402,9 +410,8 @@ func detectDelimiter(lines []string) string {
 // JSON / structured QA extraction
 // ---------------------------------------------------------------------------
 
-func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
+func extractQAJSON(items []schema.ChunkDoc, delimiter string) []qaPair {
 	var pairs []qaPair
-	strictCSV := strings.EqualFold(fileType, "csv") || strings.EqualFold(fileType, "tsv")
 	for _, item := range items {
 		var tmp []qaPair
 		td := tableDataOf(item)
@@ -433,7 +440,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 			rows = tableutil.ResolveRows(td, tableutil.RowsQA)
 		}
 		if len(rows) > 0 {
-			tmp = qaPairsFromRows(rows, strictCSV, item.Positions, item.SheetIndex != nil || item.Sheet != "")
+			tmp = qaPairsFromRows(rows, delimiter, item.Positions, item.SheetIndex != nil || item.Sheet != "")
 		} else {
 			tmp = extractQAText(txt)
 		}
@@ -459,7 +466,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 // extractQATable turns table markup from an HTML payload into Q&A pairs: the
 // JSON dispatch routes on the same walker, so both paths share
 // qaPairsFromRows. These items carry no positions payload of their own.
-func extractQATable(htmlStr string, strictPairs bool) []qaPair {
+func extractQATable(htmlStr, delimiter string) []qaPair {
 	if htmlStr == "" {
 		return nil
 	}
@@ -467,12 +474,12 @@ func extractQATable(htmlStr string, strictPairs bool) []qaPair {
 	if err != nil || td == nil {
 		return nil
 	}
-	return qaPairsFromRows(tableutil.ResolveRows(td, tableutil.RowsQA), strictPairs, nil, false)
+	return qaPairsFromRows(tableutil.ResolveRows(td, tableutil.RowsQA), delimiter, nil, false)
 }
 
 // qaPairsFromRows builds the pairs of one table: the first two non-empty
-// cells of a row become the question and the answer. strictPairs is the CSV
-// contract and requires a row to have exactly two cells
+// cells of a row become the question and the answer. CSV and TSV inputs
+// provide their delimiter and require a row to have exactly two cells
 // instead of taking the first two.
 //
 // positions is the item's own positions payload, and spreadsheetPositions
@@ -484,7 +491,7 @@ func extractQATable(htmlStr string, strictPairs bool) []qaPair {
 // mirroring 's enumerate over the extracted pairs — PDF items
 // write layout boxes into the same field, so they must not be reinterpreted
 // as spreadsheet rows.
-func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessage, spreadsheetPositions bool) []qaPair {
+func qaPairsFromRows(rows [][]string, delimiter string, positions json.RawMessage, spreadsheetPositions bool) []qaPair {
 	var matrix [][]float64
 	if len(positions) > 0 {
 		if err := json.Unmarshal(positions, &matrix); err != nil {
@@ -502,10 +509,9 @@ func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessag
 	}
 	pairs := make([]qaPair, 0, len(rows))
 	for i, cells := range rows {
-		// requires exactly two fields for CSV pairs
-		if strictPairs && len(cells) != 2 {
+		if delimiter != "" && len(cells) != 2 {
 			if len(pairs) > 0 {
-				pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, ",")
+				pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, delimiter)
 			}
 			continue
 		}
