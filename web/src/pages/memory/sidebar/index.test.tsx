@@ -21,9 +21,17 @@ jest.mock('../hooks/use-memory-setting', () => ({
 function renderSidebar(
   onMenuSelect: jest.Mock = jest.fn(),
   onCollapse: jest.Mock = jest.fn(),
+  returnTo?: string,
 ) {
   render(
-    <MemoryRouter initialEntries={['/memory/memory-setting/memory-1']}>
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: '/memory/memory-setting/memory-1',
+          state: { listReturnTo: returnTo },
+        },
+      ]}
+    >
       <TooltipProvider>
         <RouterRoutes>
           <Route
@@ -35,6 +43,7 @@ function renderSidebar(
               />
             }
           />
+          <Route path="/memories" element={<div>Memory list</div>} />
         </RouterRoutes>
       </TooltipProvider>
     </MemoryRouter>,
@@ -62,6 +71,22 @@ describe('MemorySidebar', () => {
     expect(
       screen.getByRole('link', { name: 'memory.sideBar.configuration' }),
     ).toHaveAttribute('href', '/memory/memory-setting/memory-1');
+  });
+
+  it('shows the back button only with a list return location', () => {
+    renderSidebar(jest.fn(), jest.fn(), '/memories');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Memory list')).toBeInTheDocument();
+  });
+
+  it('does not show the back button without a list return location', () => {
+    renderSidebar();
+
+    expect(
+      screen.queryByRole('button', { name: 'common.back' }),
+    ).not.toBeInTheDocument();
   });
 
   it('marks the active route and forwards menu and collapse actions', () => {
