@@ -361,6 +361,15 @@ func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string
 		return emptyOutputs()
 	}
 
+	// naive_merge normalizes line endings on every section before it branches on
+	// the delimiter, so a CRLF document splits on a "\n"-based custom delimiter
+	// exactly like an LF one. normalizeGeneralNewlines is the package's shared
+	// normalizer (the merge path below also applies it, which is idempotent);
+	// doing it here keeps the custom-delimiter branch from splitting raw
+	// "\r\n\r\n" text (which never matches "\n\n") and from keeping carriage
+	// returns in the chunk text.
+	text = normalizeGeneralNewlines(text)
+
 	// No active delimiter at all: single-section merge that only re-splits
 	// oversized sections on sentence boundaries.
 	if !hasActiveDelimiter(delimPattern) {
@@ -485,7 +494,7 @@ func (c *TokenChunkerComponent) mergeByTokenSize(text string, delimPattern, chil
 	// Normalize line endings to LF before any splitting.
 	// naive_merge runs text.replace("\r\n", "\n").replace("\r", "\n"),
 	// then treats the input string as one section.
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	text = normalizeGeneralNewlines(text)
 
 	// Build the merge units.
 	//
@@ -787,7 +796,12 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 			out = append(out, pieces...)
 			continue
 		}
-		text := itemTextOrFallback(items[i])
+		// Boundary matching, delimiter checks and offset slicing below all read
+		// the item text, while the pieces come from chunkFromItem, which
+		// normalizes. Normalize here too, or a delimiter that straddles two CRLF
+		// items ("\r\n\r\n" in the window) never matches its "\n\n" form and the
+		// CRLF document merges where its LF twin splits.
+		text := normalizeGeneralNewlines(itemTextOrFallback(items[i]))
 		if pending != nil {
 			previous := textBuilder.String()
 			separator := ""
@@ -918,6 +932,14 @@ func separateItemBoundaries(perItem [][]schema.ChunkDoc) {
 func chunkFromItem(it schema.ChunkDoc, delimPattern *regexp.Regexp, keepDelim bool) []schema.ChunkDoc {
 	ckType := itemDocType(it)
 	txt := itemTextOrFallback(it)
+	if ckType == "text" && hasActiveDelimiter(delimPattern) {
+		// naive_merge_with_images normalizes line endings before it branches on
+		// the delimiter, so a structured item that carries CRLF splits like its
+		// plain-text twin. Only when a delimiter is active: with no delimiter
+		// configured the reference emits the item verbatim, carriage returns
+		// included, and normalizing here would diverge from it.
+		txt = normalizeGeneralNewlines(txt)
+	}
 	if ckType != "text" {
 		return []schema.ChunkDoc{buildChunkDoc(it, ckType, txt, "", "")}
 	}

@@ -42,10 +42,18 @@ func HasWrappedDelimiter(s string) bool {
 // canonical delimiter list used by the Go pipeline. Characters outside
 // backticks are individual Unicode delimiters; a backtick-wrapped token stays
 // as one list entry so multi-character delimiters remain lossless.
+//
+// CRLF / CR line endings inside the field are normalized to LF before parsing,
+// mirroring Python's parse_delimiter_field (rag/nlp/delim.py): a user typing
+// "`\r\n`" and a user typing "`\n`" get the same effective delimiter. This has
+// to happen here, on the delimiter side, because the chunkers normalize the
+// document text before splitting: a delimiter that still carries "\r" would
+// never match the normalized text and the whole document would stay one chunk.
 func ParseDelimiterField(value string) []string {
 	if value == "" {
 		return []string{}
 	}
+	value = normalizeFieldNewlines(value)
 	var delimiters []string
 	var wrapped strings.Builder
 	inWrapped := false
@@ -72,6 +80,16 @@ func ParseDelimiterField(value string) []string {
 		delimiters = append(delimiters, wrapped.String())
 	}
 	return delimiters
+}
+
+// normalizeFieldNewlines turns CRLF and standalone CR into LF, matching
+// normalize_text_newlines on the delimiter field in Python's
+// parse_delimiter_field. Chunkers normalize the document text the same way, so
+// the delimiter must be normalized too or a "`\r\n`" delimiter would stop
+// matching the (now LF) text.
+func normalizeFieldNewlines(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
 }
 
 // CompileDelimiterPattern builds an alternation regex from delimiter strings.
