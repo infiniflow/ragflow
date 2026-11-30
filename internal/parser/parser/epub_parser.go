@@ -560,12 +560,17 @@ func collectEPUBAnchorHrefs(n *html.Node, token string, hrefs *[]string) {
 
 // stripEPUBNavTOC removes every table-of-contents nav subtree from a navigation
 // document so the rest of the document still reaches the text extractor.
+// It also drops the document <head>: appendEPUBChapter extracts <head><title>
+// as text, so a nav titled "Table of Contents" would otherwise survive the
+// strip as a TOC line.
 func stripEPUBNavTOC(doc *html.Node) {
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
 		for c := n.FirstChild; c != nil; {
 			next := c.NextSibling
-			if c.Type == html.ElementNode && c.Data == "nav" &&
+			if c.Type == html.ElementNode && c.Data == "head" {
+				n.RemoveChild(c)
+			} else if c.Type == html.ElementNode && c.Data == "nav" &&
 				(epubHasTypeToken(c, "toc") || epubAttrHasToken(c, "role", "doc-toc")) {
 				n.RemoveChild(c)
 			} else {

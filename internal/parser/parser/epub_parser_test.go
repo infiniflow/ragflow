@@ -1111,7 +1111,7 @@ func TestEPUBParserPreservesImageOrderAndAlt(t *testing.T) {
 }
 
 func epubTestNavHTML(body string) string {
-	return `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Nav</title></head><body>` + body + `</body></html>`
+	return `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Table of Contents</title></head><body>` + body + `</body></html>`
 }
 
 // epubResultText joins every text item so a test can assert on presence.
@@ -1162,6 +1162,9 @@ func TestEPUBParser_RemoveTOCStripsNavDocumentInSpine(t *testing.T) {
 	text := epubResultText(t, parseEPUBWithTOCFlag(t, data, true))
 	if strings.Contains(text, "Contents") {
 		t.Errorf("toc nav was not stripped: %q", text)
+	}
+	if strings.Contains(text, "Table of Contents") {
+		t.Errorf("nav document title was still emitted: %q", text)
 	}
 	if !strings.Contains(text, "Navigation preface.") {
 		t.Errorf("nav document content outside the toc nav was dropped: %q", text)
