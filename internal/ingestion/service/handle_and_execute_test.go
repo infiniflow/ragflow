@@ -222,6 +222,41 @@ func TestHandleAndExecute_StartRunningTransientErrorNacks(t *testing.T) {
 	}
 }
 
+func TestHandleAndExecute_LastDeliveryFailsAndAcks(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	t.Cleanup(testutil.ReplaceDBForTest(t, db))
+
+	_, _, _, taskID := testutil.SeedTestData(t, db)
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).Update("status", common.RUNNING).Error; err != nil {
+		t.Fatalf("set task RUNNING: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test-final-delivery-ack", 1)
+	t.Cleanup(ingestor.cancel)
+	ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+		t.Fatal("the final delivery must not restart the pipeline")
+		return nil
+	}
+	handle := &fakeTaskHandle{msg: common.TaskMessage{
+		TaskID:       taskID,
+		TaskType:     common.TaskTypeIngestionTask,
+		LastDelivery: true,
+	}}
+
+	ingestor.handleAndExecute(nil, handle)
+
+	var task entity.IngestionTask
+	if err := db.First(&task, "id = ?", taskID).Error; err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if task.Status != common.FAILED {
+		t.Errorf("task status = %q, want FAILED", task.Status)
+	}
+	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+		t.Errorf("want one Ack and no Nack, got Ack=%d Nack=%d", handle.acks.Load(), handle.nacks.Load())
+	}
+}
+
 func TestHandleAndExecute_InvalidRunIdentityFailsAndAcks(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	cleanup := testutil.ReplaceDBForTest(t, db)

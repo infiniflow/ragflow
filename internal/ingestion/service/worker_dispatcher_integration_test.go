@@ -21,7 +21,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"os"
 	"strings"
@@ -39,7 +38,6 @@ import (
 	servicepkg "ragflow/internal/service"
 
 	"github.com/nats-io/nats-server/v2/server"
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 func setupRealNatsCluster(t *testing.T) (host string, port int) {
@@ -91,6 +89,24 @@ func removeStoreDir(t *testing.T, dir string) {
 	t.Errorf("remove JetStream store dir %s: %v", dir, err)
 }
 
+type recordingSettlementHandle struct {
+	common.TaskHandle
+	ackCalls  int
+	nackCalls int
+	ackErr    error
+}
+
+func (h *recordingSettlementHandle) Ack() error {
+	h.ackCalls++
+	h.ackErr = h.TaskHandle.Ack()
+	return h.ackErr
+}
+
+func (h *recordingSettlementHandle) Nack() error {
+	h.nackCalls++
+	return h.TaskHandle.Nack()
+}
+
 func TestIntegration_IngestionDeliveryLimit(t *testing.T) {
 	host, port := setupRealNatsCluster(t)
 	queue := natsengine.NewNatsEngine(host, port)
@@ -138,7 +154,7 @@ func TestIntegration_IngestionDeliveryLimit(t *testing.T) {
 				}
 				return nil
 			}
-			var lastHandle common.TaskHandle
+			var lastHandle *recordingSettlementHandle
 			for delivery := 1; delivery <= tc.delivery; delivery++ {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 				handle, err := queue.PullMessageForTier(ctx, common.TierDefault)
@@ -147,8 +163,8 @@ func TestIntegration_IngestionDeliveryLimit(t *testing.T) {
 					t.Fatalf("pull delivery %d: handle=%v err=%v", delivery, handle, err)
 				}
 				if delivery == tc.delivery {
-					lastHandle = handle
-					ingestor.handleAndExecute(nil, handle)
+					lastHandle = &recordingSettlementHandle{TaskHandle: handle}
+					ingestor.handleAndExecute(nil, lastHandle)
 					break
 				}
 				// Use Nack to advance the real delivery counter without waiting for AckWait.
@@ -167,8 +183,9 @@ func TestIntegration_IngestionDeliveryLimit(t *testing.T) {
 			if runs != tc.wantRuns {
 				t.Errorf("pipeline runs = %d, want %d", runs, tc.wantRuns)
 			}
-			if err := lastHandle.Ack(); !errors.Is(err, jetstream.ErrMsgAlreadyAckd) {
-				t.Errorf("worker did not settle the delivery: repeat Ack returned %v", err)
+			if lastHandle.ackCalls != 1 || lastHandle.nackCalls != 0 || lastHandle.ackErr != nil {
+				t.Errorf("want one successful Ack and no Nack, got Ack=%d Nack=%d Ack error=%v",
+					lastHandle.ackCalls, lastHandle.nackCalls, lastHandle.ackErr)
 			}
 			if tc.want == common.FAILED {
 				var doc entity.Document
