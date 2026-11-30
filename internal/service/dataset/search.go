@@ -2,6 +2,7 @@ package dataset
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -88,10 +89,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	if req.SearchID != nil {
 		searchID = *req.SearchID
 	}
-	rerankID := ""
-	if req.RerankID != nil {
-		rerankID = *req.RerankID
-	}
+	rerankRef := req.RerankID
 
 	question := req.Question
 	datasetIDs := req.DatasetIDs
@@ -203,7 +201,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 				keyword = scKeyword
 			}
 			if scRerankID, ok := searchConfig["rerank_id"].(string); ok {
-				rerankID = scRerankID
+				rerankRef = &scRerankID
 			}
 			chatID, _ = searchConfig["chat_id"].(string)
 		} else {
@@ -292,6 +290,18 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	// the next member. With both behind groups the failing side cannot be
 	// told apart from the error alone, so failover only covers the
 	// single-group case.
+	modelCtx := permission.WithTenantID(ctx, tenantIDs[0])
+	rerankID := ""
+	if rerankRef != nil {
+		rerankID = *rerankRef // An explicit empty reference disables reranking.
+	} else {
+		// Keep group references intact so tenant defaults get the same failover
+		// as explicitly supplied models.
+		rerankID, err = modelFactory.DefaultModelReference(modelCtx, entity.ModelTypeRerank)
+		if err != nil && !errors.Is(err, service.ErrNoDefaultModel) && !dao.IsNotFoundErr(err) {
+			return nil, fmt.Errorf("failed to get default rerank model: %w", err)
+		}
+	}
 	embdRef := kbRecords[0].EmbdID
 	failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, rerankID)
 
@@ -351,7 +361,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		// Get embedding model
 		var embeddingModel *modelModule.EmbeddingModel
 		if embdRef != "" {
-			embeddingModel, err = modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), embdRef)
+			embeddingModel, err = modelFactory.NewEmbeddingModel(modelCtx, embdRef)
 			if err != nil {
 				return nil, fmt.Errorf("failed to get embedding model by embd_id: %w", err)
 			}
@@ -359,7 +369,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		// Get rerank model if rerankID is specified
 		var rerankModel *modelModule.RerankModel
 		if rerankID != "" {
-			rerankModel, err = modelFactory.NewRerankModel(permission.WithTenantID(ctx, tenantIDs[0]), rerankID)
+			rerankModel, err = modelFactory.NewRerankModel(modelCtx, rerankID)
 			if err != nil {
 				return nil, fmt.Errorf("failed to get rerank model by rerank_id: %w", err)
 			}
@@ -398,7 +408,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	// so they must not deactivate a healthy member.
 	failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
 	var result *service.SearchDatasetsResponse
-	err = dao.InvokeWithGroupFailover(ctx, dao.DB, tenantIDs[0], failoverType, failoverRef,
+	err = dao.InvokeWithGroupFailover(ctx, dao.DB, permission.TenantIDFromContext(modelCtx), failoverType, failoverRef,
 		resolveModels, nil,
 		func(ctx context.Context, resolved *retrievalModels) error {
 			resp, invErr := runRetrieval(ctx, resolved.embedding, resolved.rerank)

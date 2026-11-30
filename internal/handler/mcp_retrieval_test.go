@@ -218,7 +218,8 @@ func TestMCPRetrievalPropagatesSearchError(t *testing.T) {
 		t.Fatalf("GetDataset calls = %d, want 0 after a search error", probe.getCalls)
 	}
 	if got := probe.request; got == nil ||
-		got.RerankCandidatesCount == nil || *got.RerankCandidatesCount != 512 {
+		got.RerankCandidatesCount == nil || *got.RerankCandidatesCount != 512 ||
+		got.RerankID == nil || *got.RerankID != "" {
 		t.Fatalf("search request not populated before the error: %#v", got)
 	}
 }
