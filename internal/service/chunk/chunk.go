@@ -103,14 +103,11 @@ type ChunkService struct {
 	// Production uses service.DocumentService.CancelDocParse; tests inject
 	// a fake to avoid the MQ publisher.
 	cancelIngestionTaskFunc func(ctx context.Context, doc *entity.Document) error
-	getEmbeddingModelFunc   func(string, string) (*models.EmbeddingModel, error)
 	incrementChunkStatsFunc func(string, string, int64, int64, float64) error
 	decrementChunkStatsFunc func(string, string, int64, int64, float64) error
 	storeChunkImageFunc     func(string, string, string, []byte, string) (string, error)
 	removeChunkImageFunc    func(string, string) error
 	markWikiDirtyFunc       func(tenantID, datasetID, documentID string, chunkIDs []string)
-	tokenizeFunc            func(text, language string) (string, error)
-	fineGrainedTokenizeFunc func(text, language string) (string, error)
 	numTokensFunc           func(string) int
 
 	// post-process seams (shared DSL-driven Extractor/Tokenizer stage).
@@ -2099,38 +2096,11 @@ func filterTrimmedStrings(values []string) []string {
 	return filtered
 }
 
-// tokenize tokenizes a manually written chunk field with the dataset language,
-// so it is indexed the way the dataset's parsed chunks are and its queries fold.
-func (s *ChunkService) tokenize(text, language string) (string, error) {
-	if s.tokenizeFunc != nil {
-		return s.tokenizeFunc(text, language)
-	}
-	return tokenizer.New(language).Tokenize(text)
-}
-
-func (s *ChunkService) fineGrainedTokenize(text, language string) (string, error) {
-	if s.fineGrainedTokenizeFunc != nil {
-		return s.fineGrainedTokenizeFunc(text, language)
-	}
-	return tokenizer.New(language).FineGrainedTokenize(text)
-}
-
 func (s *ChunkService) numTokens(text string) int {
 	if s.numTokensFunc != nil {
 		return s.numTokensFunc(text)
 	}
 	return tokenizer.NumTokensFromString(text)
-}
-
-func (s *ChunkService) getEmbeddingModel(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error) {
-	if s.getEmbeddingModelFunc != nil {
-		return s.getEmbeddingModelFunc(tenantID, embdID)
-	}
-	embeddingModel, err := service.NewModelFactory().NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)
-	if err != nil {
-		return nil, err
-	}
-	return embeddingModel, nil
 }
 
 func (s *ChunkService) incrementChunkStats(docID, kbID string, tokenNum, chunkNum int64, duration float64) error {
