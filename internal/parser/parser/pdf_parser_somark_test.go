@@ -237,14 +237,14 @@ func makeTestPDF(t *testing.T, widthPt, heightPt float64) []byte {
 
 func TestSoMarkPagePointSizesReadsPageBox(t *testing.T) {
 	data := makeTestPDF(t, 595.28, 841.89)
-	sizes := soMarkPagePointSizes(data)
+	sizes := soMarkPagePointSizes(t.Context(), data)
 	if len(sizes) != 1 {
 		t.Fatalf("sizes = %v, want one page", sizes)
 	}
 	if math.Abs(sizes[0][0]-595.28) > 1 || math.Abs(sizes[0][1]-841.89) > 1 {
 		t.Fatalf("sizes[0] = %v, want ~[595.28 841.89]", sizes[0])
 	}
-	if got := soMarkPagePointSizes([]byte("not a pdf")); got != nil {
+	if got := soMarkPagePointSizes(t.Context(), []byte("not a pdf")); got != nil {
 		t.Fatalf("unreadable PDF must yield nil (no rescale), got %v", got)
 	}
 }
@@ -255,7 +255,7 @@ func TestSoMarkPositionsRescaledFromPixelsToPoints(t *testing.T) {
 	// the service at ~200 dpi is 1654x2339 px, so raw pixel boxes are ~2.78x
 	// too large without rescaling.
 	data := makeTestPDF(t, 595.28, 841.89)
-	sizes := soMarkPagePointSizes(data)
+	sizes := soMarkPagePointSizes(t.Context(), data)
 	result := map[string]any{"outputs": map[string]any{"json": map[string]any{
 		"pages": []any{
 			map[string]any{
@@ -402,7 +402,7 @@ func TestSoMarkPagePointSizesHonorRotate(t *testing.T) {
 	if err != nil {
 		t.Skipf("fixture: %v", err)
 	}
-	sizes := soMarkPagePointSizes(data)
+	sizes := soMarkPagePointSizes(t.Context(), data)
 	if len(sizes) != 3 {
 		t.Fatalf("sizes = %v, want three pages", sizes)
 	}
@@ -463,7 +463,7 @@ func buildSoMarkPDF(t *testing.T, count int, parentAttrs, pageAttrs string) []by
 }
 
 func TestSoMarkPagePointSizesHonorUserUnit(t *testing.T) {
-	sizes := soMarkPagePointSizes(buildSoMarkPDF(t, 1, "", "/MediaBox [0 0 612 792] /UserUnit 2.5"))
+	sizes := soMarkPagePointSizes(t.Context(), buildSoMarkPDF(t, 1, "", "/MediaBox [0 0 612 792] /UserUnit 2.5"))
 	if !reflect.DeepEqual(sizes, [][2]float64{{1530, 1980}}) {
 		t.Fatalf("sizes = %v, want 612 x 792 user units at 2.5 points per unit", sizes)
 	}
@@ -482,7 +482,7 @@ func TestSoMarkPagePointSizesIntersectPageBoxes(t *testing.T) {
 		{"malformed media with valid crop", "/MediaBox [0 0 /bad 400]", "/CropBox [20 30 220 330]", [2]float64{200, 300}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sizes := soMarkPagePointSizes(buildSoMarkPDF(t, 1, tc.parentAttrs, tc.pageAttrs))
+			sizes := soMarkPagePointSizes(t.Context(), buildSoMarkPDF(t, 1, tc.parentAttrs, tc.pageAttrs))
 			if len(sizes) != 1 || sizes[0] != tc.want {
 				t.Fatalf("sizes = %v, want one page of size %v", sizes, tc.want)
 			}
@@ -493,12 +493,12 @@ func TestSoMarkPagePointSizesIntersectPageBoxes(t *testing.T) {
 func TestSoMarkPagePointSizesRejectsMalformedCount(t *testing.T) {
 	// An invalid catalog /Count makes the PDF page sizes unavailable.
 	for _, count := range []int{-1, 1 << 30} {
-		if got := soMarkPagePointSizes(buildSoMarkPDF(t, count, "", "/MediaBox [0 0 612 792]")); got != nil {
+		if got := soMarkPagePointSizes(t.Context(), buildSoMarkPDF(t, count, "", "/MediaBox [0 0 612 792]")); got != nil {
 			t.Fatalf("/Count %d: got %v, want nil fallback", count, got)
 		}
 	}
 	// A sane count still reads page boxes.
-	if got := soMarkPagePointSizes(buildSoMarkPDF(t, 1, "", "/MediaBox [0 0 612 792]")); len(got) != 1 {
+	if got := soMarkPagePointSizes(t.Context(), buildSoMarkPDF(t, 1, "", "/MediaBox [0 0 612 792]")); len(got) != 1 {
 		t.Fatalf("/Count 1: got %v, want one page", got)
 	}
 }
@@ -523,7 +523,7 @@ func TestSoMarkPagePointSizesStopsAtParentCycle(t *testing.T) {
 	fmt.Fprintf(&buf, "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefStart)
 
 	done := make(chan [][2]float64, 1)
-	go func() { done <- soMarkPagePointSizes(buf.Bytes()) }()
+	go func() { done <- soMarkPagePointSizes(t.Context(), buf.Bytes()) }()
 	select {
 	case sizes := <-done:
 		// No box is resolvable through the cycle.
