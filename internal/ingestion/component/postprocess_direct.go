@@ -18,7 +18,6 @@ package component
 
 import (
 	"context"
-	"fmt"
 
 	"ragflow/internal/agent/runtime"
 
@@ -40,81 +39,45 @@ type PostChunkDirectRequest struct {
 	Chunks          []map[string]any
 }
 
-// RunPostChunkDirect runs the Extractor stage over an already-chunked set of
-// rows using explicit parameters. Model/target resolution is derived from the
-// TenantID in the request (injected into a local state), so a caller never has
-// to smuggle a CanvasState through the context. Only the extraction phases that
-// are enabled in ExtractorParams run; disabled phases never touch the LLM.
+// RunPostChunkDirect runs the production Extractor stage (Invoke) over an
+// already-chunked set of rows, using explicit parameters. Model/target
+// resolution is derived from the TenantID in the request (injected into a
+// local state), so a caller never has to smuggle a CanvasState through the
+// context. Delegating to Invoke — rather than re-listing phases locally — is
+// what keeps the API edit path identical to the ingestion canvas: every phase
+// (including Tags and any future one) runs, and disabled phases never touch
+// the LLM.
 func RunPostChunkDirect(ctx context.Context, req PostChunkDirectRequest) (map[string]any, error) {
-	out := map[string]any{
-		"chunks":        req.Chunks,
-		"output_format": "chunks",
-	}
 	if len(req.Chunks) == 0 {
-		return out, nil
+		return map[string]any{
+			"chunks":        []map[string]any{},
+			"output_format": "chunks",
+		}, nil
 	}
 
-	// Reuse the production param parsing (toggles, top_n, prompts) rather than
-	// duplicating it here; Param is the exported, already-parsed config.
-	built, err := NewExtractorComponent(req.ExtractorParams)
+	// Build the one production Extractor component and invoke it as a whole.
+	// Re-listing individual phases here (as an early version did) silently
+	// dropped the Tags phase and would drop any future phase: the API edit path
+	// must run the exact same Extractor the ingestion canvas runs.
+	comp, err := NewExtractorComponent(req.ExtractorParams)
 	if err != nil {
 		return nil, err
 	}
-	comp, ok := built.(*ExtractorComponent)
-	if !ok {
-		return nil, fmt.Errorf("extractor: unexpected component type %T", built)
-	}
-	param := comp.Param
 
-	// Inject the explicit tenant into a local state so the existing,
-	// well-tested model resolver sees it without the caller passing a state.
+	// The production Extractor resolves its LLM target and tenant from the
+	// CanvasState on the context. Inject the explicit tenant here so a caller
+	// never has to smuggle a state through from the request handler.
 	state := runtime.NewCanvasState("", "")
 	state.SetGlobal("tenant_id", req.TenantID)
 	runCtx := runtime.WithState(ctx, state)
 
-	in := extractorInputs{
-		llmID:   req.LLMID,
-		lang:    req.Lang,
-		chunks:  req.Chunks,
-		modelID: extractorCacheModelID(runCtx, req.DB, req.LLMID),
+	inputs := map[string]any{
+		"llm_id":        req.LLMID,
+		"lang":          req.Lang,
+		"chunks":        req.Chunks,
+		"output_format": "chunks",
 	}
-
-	// Run only the enabled phases directly — no progress windows, no cache
-	// warmup, matching the "single chunk edit" requirement.
-	if param.Keywords.Enabled {
-		for _, ck := range in.chunks {
-			text := extractorChunkText(ck)
-			if err := comp.runAutoKeywords(runCtx, req.DB, in, ck, text); err != nil {
-				return nil, fmt.Errorf("extractor: keywords: %w", err)
-			}
-		}
-	}
-	if param.Questions.Enabled {
-		for _, ck := range in.chunks {
-			text := extractorChunkText(ck)
-			if err := comp.runAutoQuestions(runCtx, req.DB, in, ck, text); err != nil {
-				return nil, fmt.Errorf("extractor: questions: %w", err)
-			}
-		}
-	}
-	if param.Summary.Enabled {
-		for _, ck := range in.chunks {
-			text := extractorChunkText(ck)
-			if err := comp.runAutoSummary(runCtx, req.DB, in, ck, text); err != nil {
-				return nil, fmt.Errorf("extractor: summary: %w", err)
-			}
-		}
-	}
-	if param.Metadata.Enabled {
-		for _, ck := range in.chunks {
-			text := extractorChunkText(ck)
-			if err := comp.runEnableMetadata(runCtx, req.DB, in, ck, text); err != nil {
-				return nil, fmt.Errorf("extractor: metadata: %w", err)
-			}
-		}
-	}
-	out["chunks"] = in.chunks
-	return out, nil
+	return comp.Invoke(runCtx, req.DB, inputs)
 }
 
 // PostChunkDirectFunc is the seam type for the direct executor, injected by

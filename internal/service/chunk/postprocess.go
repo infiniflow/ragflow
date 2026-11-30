@@ -112,7 +112,12 @@ func ResolvePostChunkNodes(dsl entity.JSONMap) ([]PostChunkNode, error) {
 	// executed). Only reachable nodes are valid post-chunker stages; an
 	// unconnected Tokenizer is a broken pipeline, not something to run via a
 	// map-order fallback.
+	// BFS discovery order is the authored downstream order. Keep it in a slice
+	// as well as the map: ranging the map directly made node order depend on Go's
+	// randomized map iteration, so the same pipeline could derive different
+	// fields across runs.
 	reachable := map[string]dslComponent{}
+	order := make([]string, 0, 2)
 	visited := map[string]bool{start: true}
 	queue := append([]string(nil), parsed.Components[start].Downstream...)
 	for len(queue) > 0 {
@@ -127,15 +132,18 @@ func ResolvePostChunkNodes(dsl entity.JSONMap) ([]PostChunkNode, error) {
 			continue
 		}
 		reachable[id] = comp
+		order = append(order, id)
 		queue = append(queue, comp.Downstream...)
 	}
 
 	// Emit Extractors first, then Tokenizers. The Tokenizer's embedding input
 	// can depend on fields the Extractor produces, so declaration order in the
-	// Downstream list must not let a Tokenizer run before its Extractor.
-	nodes := make([]PostChunkNode, 0, 2)
+	// Downstream list must not let a Tokenizer run before its Extractor. Within
+	// each group, keep the authored BFS discovery order.
+	nodes := make([]PostChunkNode, 0, len(order))
 	for _, wantExtractor := range []bool{true, false} {
-		for id, comp := range reachable {
+		for _, id := range order {
+			comp := reachable[id]
 			isExtractor := comp.Obj.ComponentName == common.ComponentNameExtractor
 			isTokenizer := comp.Obj.ComponentName == common.ComponentNameTokenizer
 			if wantExtractor != isExtractor {
@@ -553,7 +561,8 @@ func (s *ChunkService) deriveFieldsFromDSL(
 func isDerivedColumn(key string) bool {
 	switch key {
 	case "content_ltks", "content_sm_ltks", "title_tks", "title_sm_tks",
-		"important_tks", "question_tks", "summary", "important_kwd", "question_kwd":
+		"important_tks", "question_tks", "summary", "important_kwd", "question_kwd",
+		common.TAG_FLD:
 		return true
 	}
 	return common.IsVectorColumn(key)

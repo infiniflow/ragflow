@@ -1730,6 +1730,31 @@ func (s *ChunkService) PrecheckAddChunk(ctx context.Context, req *service.AddChu
 	return nil
 }
 
+// storedChunkContentForEdit reads the body of the chunk being edited so the
+// synchronous precheck can apply the same external-image grandfather rule as
+// the background write. A read failure is not a validation error: the write
+// re-reads the row and validates against it authoritatively, so the precheck
+// falls back to the conservative "no prior content" case.
+func (s *ChunkService) storedChunkContentForEdit(ctx context.Context, req *service.UpdateChunkRequest) (string, error) {
+	if s.docEngine == nil {
+		return "", nil
+	}
+	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
+	if err != nil || kb == nil {
+		return "", nil
+	}
+	indexName := fmt.Sprintf("ragflow_%s", kb.TenantID)
+	raw, err := s.docEngine.GetChunk(ctx, indexName, req.ChunkID, []string{req.DatasetID})
+	if err != nil {
+		return "", nil
+	}
+	existing, ok := raw.(map[string]interface{})
+	if !ok || existing == nil {
+		return "", nil
+	}
+	return chunkStoredContent(existing), nil
+}
+
 // PrecheckUpdateChunk validates an edit request synchronously. Content edits
 // are checked against the stored row so an already-present external image is
 // not rejected. Kept separate from the write so the handler can reject a bad
@@ -1750,7 +1775,15 @@ func (s *ChunkService) PrecheckUpdateChunk(ctx context.Context, req *service.Upd
 		return err
 	}
 	if req.Content != nil {
-		if err := validateEditedContent("", *req.Content); err != nil {
+		// Judge the edit against the chunk's stored body, exactly as UpdateChunk
+		// does. Passing "" here would reject image sources an older parser left
+		// in the row, trapping the chunk: the precheck would refuse the edit
+		// before the background write (which tolerates those sources) ran.
+		storedContent, err := s.storedChunkContentForEdit(ctx, req)
+		if err != nil {
+			return err
+		}
+		if err := validateEditedContent(storedContent, *req.Content); err != nil {
 			return updateChunkError{code: common.CodeArgumentError, message: err.Error()}
 		}
 		if err := validateChunkContentLength(*req.Content); err != nil {
@@ -1794,23 +1827,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	defer lock.mu.Unlock()
 	indexName := fmt.Sprintf("ragflow_%s", kb.TenantID)
 	language := datasetLanguageOf(kb)
-	contentLtks, err := s.tokenize(req.Content, language)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize content: %v", err)}
-	}
-	contentSmLtks, err := s.fineGrainedTokenize(contentLtks, language)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize content fine-grained: %v", err)}
-	}
-	importantTks, err := s.tokenize(strings.Join(req.ImportantKeywords, " "), language)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize important keywords: %v", err)}
-	}
 	questionKwd := filterTrimmedStrings(req.Questions)
-	questionTks, err := s.tokenize(strings.Join(req.Questions, "\n"), language)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize questions: %v", err)}
-	}
 
 	now := time.Now()
 	docName := ""
@@ -1828,17 +1845,18 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	// created for this document.
 	chunkOrder := s.nextSourceChunkOrder(ctx, indexName, req.DatasetID, req.DocumentID)
 
+	// Only engine-owned and identity fields are set here. Derived fields
+	// (tokens, keyword token columns, vector) come from the SAME post-chunker
+	// stage an edit uses, so a manually added chunk is indexed identically to a
+	// parsed one. Keep important_kwd/question_kwd: they are component inputs the
+	// Extractor/Tokenizer read, not engine-owned columns.
 	chunkData := map[string]interface{}{
 		"id":                   chunkID,
 		"content_with_weight":  req.Content,
 		"doc_type_kwd":         "text", // Python chunk_api.py:1225; the image branch below overrides it
 		"chunk_order_int":      chunkOrder,
-		"content_ltks":         contentLtks,
-		"content_sm_ltks":      contentSmLtks,
 		"important_kwd":        importantKeywords,
-		"important_tks":        importantTks,
 		"question_kwd":         questionKwd,
-		"question_tks":         questionTks,
 		"create_time":          now.Format("2006-01-02 15:04:05"),
 		"create_timestamp_flt": float64(now.UnixNano()) / float64(time.Second),
 		"kb_id":                req.DatasetID,
@@ -1880,28 +1898,17 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		chunkData["doc_type_kwd"] = "image"
 	}
 
-	embeddingModel, err := s.getEmbeddingModel(ctx, kb.TenantID, kb.EmbdID)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("get embedding model: %v", err)}
+	// Derive tokens, keyword token columns and the vector through the shared
+	// DSL-driven stage — the exact path UpdateChunk uses. A failure aborts
+	// before any row is inserted, so no chunk is stored with missing derived
+	// fields. existing is empty for a brand-new chunk.
+	derive := s.postProcessDerivedFunc
+	if derive == nil {
+		derive = s.deriveFieldsFromDSL
 	}
-	embeddingText := req.Content
-	if len(questionKwd) > 0 {
-		embeddingText = strings.Join(questionKwd, "\n")
+	if err := derive(ctx, doc, kb, language, chunkData, nil); err != nil {
+		return nil, addChunkError{code: common.CodeServerError, message: "failed to derive the new chunk fields, nothing was saved: " + err.Error()}
 	}
-	// Embed inside the model's window: Content arrives from the API and can be
-	// arbitrarily long, and the provider answers 400/20015 instead of truncating it.
-	embeddings, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{docName, embeddingText}}, &models.EmbeddingConfig{Dimension: 0}, nil)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("encode chunk embedding: %v", err)}
-	}
-	if len(embeddings) != 2 {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("unexpected embedding count: %d", len(embeddings))}
-	}
-	mergedVec, err := mergeChunkEmbeddings(embeddings[0].Embedding, embeddings[1].Embedding)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: err.Error()}
-	}
-	chunkData[common.VectorColumnName(len(mergedVec))] = mergedVec
 
 	ctx, cancel := context.WithTimeout(ctx, 600*time.Second)
 	defer cancel()
@@ -2079,17 +2086,6 @@ func parseImageUpdateMode(raw *string) (string, error) {
 	default:
 		return "", fmt.Errorf("`image_update_mode` must be one of: append, replace, remove")
 	}
-}
-
-func mergeChunkEmbeddings(a, b []float64) ([]float64, error) {
-	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
-		return nil, fmt.Errorf("unexpected embedding dimensions")
-	}
-	merged := make([]float64, len(a))
-	for i := range a {
-		merged[i] = 0.1*a[i] + 0.9*b[i]
-	}
-	return merged, nil
 }
 
 func filterTrimmedStrings(values []string) []string {

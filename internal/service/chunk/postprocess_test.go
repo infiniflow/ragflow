@@ -412,3 +412,49 @@ func TestResolvePostChunkNodes_UnconnectedTokenizerIgnored(t *testing.T) {
 		t.Fatal("unreachable Tokenizer must not be run via fallback; expected error")
 	}
 }
+
+// TestResolvePostChunkNodes_DeterministicOrder pins that node emission follows
+// the DSL's authored downstream order, not Go map iteration. A graph with
+// several extractors/tokenizers must yield a stable sequence; otherwise edits
+// can produce different derived fields across runs.
+func TestResolvePostChunkNodes_DeterministicOrder(t *testing.T) {
+	dsl := dslFromJSON(t, `{
+	  "components": {
+	    "GeneralChunker:c": {"upstream": [], "downstream": ["Extractor:e1", "Tokenizer:t1"], "obj": {"component_name": "GeneralChunker", "params": {}}},
+	    "Extractor:e1": {"upstream": ["GeneralChunker:c"], "downstream": ["Extractor:e2"], "obj": {"component_name": "Extractor", "params": {}}},
+	    "Extractor:e2": {"upstream": ["Extractor:e1"], "downstream": ["Tokenizer:t1"], "obj": {"component_name": "Extractor", "params": {}}},
+	    "Tokenizer:t1": {"upstream": ["Extractor:e2"], "downstream": ["Tokenizer:t2"], "obj": {"component_name": "Tokenizer", "params": {}}},
+	    "Tokenizer:t2": {"upstream": ["Tokenizer:t1"], "downstream": [], "obj": {"component_name": "Tokenizer", "params": {}}}
+	  }
+	}`)
+	// The first run establishes the authored order.
+	first, err := ResolvePostChunkNodes(dsl)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	var got []string
+	for _, n := range first {
+		got = append(got, n.ID)
+	}
+	want := []string{"Extractor:e1", "Extractor:e2", "Tokenizer:t1", "Tokenizer:t2"}
+	if len(got) != len(want) {
+		t.Fatalf("nodes = %v, want %v", got, want)
+	}
+	for i, id := range want {
+		if got[i] != id {
+			t.Fatalf("node %d = %s, want %s", i, got[i], id)
+		}
+	}
+	// Repeat resolution many times; the sequence must never change.
+	for i := 0; i < 50; i++ {
+		again, err := ResolvePostChunkNodes(dsl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := range again {
+			if again[j].ID != first[j].ID {
+				t.Fatalf("run %d node %d = %s, want %s (nondeterministic map order)", i, j, again[j].ID, first[j].ID)
+			}
+		}
+	}
+}

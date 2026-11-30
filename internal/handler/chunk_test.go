@@ -153,7 +153,7 @@ func (m *mockChunkSvc) AddChunk(ctx context.Context, req *service.AddChunkReques
 
 func setupChunkStopParsingTest(userID string) (*gin.Engine, *mockChunkSvc) {
 	mock := &mockChunkSvc{}
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
@@ -163,8 +163,12 @@ func setupChunkStopParsingTest(userID string) (*gin.Engine, *mockChunkSvc) {
 	return r, mock
 }
 
+// inlineChunkDispatch is a test-only dispatcher: it runs the work on the
+// calling goroutine so tests can assert service effects synchronously.
+func inlineChunkDispatch(ctx context.Context, work func(context.Context)) { work(ctx) }
+
 func setupChunkHandlerWithUser(userID string, mock *mockChunkSvc) (*gin.Engine, *ChunkHandler) {
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
@@ -740,7 +744,7 @@ func TestChunkHandlerAddChunkSuccess(t *testing.T) {
 	r.Use(func(c *gin.Context) {
 		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 	})
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 	w := httptest.NewRecorder()
@@ -778,7 +782,7 @@ func TestChunkHandlerAddChunkPathIDsOverrideBody(t *testing.T) {
 	r.Use(func(c *gin.Context) {
 		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 	})
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 	w := httptest.NewRecorder()
@@ -805,7 +809,7 @@ func TestChunkHandlerAddChunkCodedErrorStillReturnsProcessing(t *testing.T) {
 	r.Use(func(c *gin.Context) {
 		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 	})
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 	w := httptest.NewRecorder()
@@ -869,7 +873,7 @@ func TestChunkHandlerAddChunkValidatesListFields(t *testing.T) {
 			r.Use(func(c *gin.Context) {
 				c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 			})
-			h := &ChunkHandler{chunkService: mock}
+			h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 			r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 			w := httptest.NewRecorder()
@@ -930,7 +934,7 @@ func TestChunkHandlerAddChunkForwardsTagKwd(t *testing.T) {
 			r.Use(func(c *gin.Context) {
 				c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 			})
-			h := &ChunkHandler{chunkService: mock}
+			h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 			r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 			w := httptest.NewRecorder()
@@ -971,7 +975,7 @@ func TestChunkHandlerAddChunkServerErrorStillReturnsProcessing(t *testing.T) {
 	r.Use(func(c *gin.Context) {
 		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 	})
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 	w := httptest.NewRecorder()

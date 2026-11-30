@@ -21,7 +21,9 @@ import (
 	"strings"
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/tokenizer"
 )
 
 // directTestChat captures what the chat invoker received, so the tests can
@@ -103,6 +105,7 @@ func TestRunPostChunkDirect_NoExtractorParam_SkipsLLM(t *testing.T) {
 	t.Cleanup(func() { defaultExtractorChatInvoker = prevInvoker })
 
 	_, err := RunPostChunkDirect(context.Background(), PostChunkDirectRequest{
+		DB:              openDispatchModelTestDB(t),
 		TenantID:        "tenant-explicit",
 		LLMID:           "explicit-llm",
 		Lang:            "English",
@@ -220,5 +223,67 @@ func TestRunPostChunkDirect_ResolvesModelFromDB(t *testing.T) {
 	}
 	if chat.models[0] != "gpt-4o" {
 		t.Fatalf("resolved model = %q, want gpt-4o (from DB)", chat.models[0])
+	}
+}
+
+// TestRunPostChunkDirect_RunsTagsPhase pins finding #2: the direct executor
+// must run the SAME Extractor as the ingestion canvas, including the Tags
+// phase that the hand-rolled phase list omitted. With a tag source that
+// deterministically matches the chunk text, tag_feas must be produced.
+func TestRunPostChunkDirect_RunsTagsPhase(t *testing.T) {
+	tokenizer.SetEngineType("infinity")
+	t.Cleanup(func() { tokenizer.SetEngineType("") })
+
+	db := withFileComponentTestDB(t)
+	ms := withMemoryStorage(t)
+	pushExtractorTagChatStub(t, nil)
+	pushExtractorTagTargetResolverStub(t)
+
+	const (
+		tenantID = "tenant-tags"
+		fileID   = "tag-file-direct"
+		bucket   = "kb-tags"
+		location = "tags/tags.csv"
+	)
+	csv := []byte("\"retrieval augmented generation vector search database\",\"RAG,Search\"\n")
+	loc := location
+	if err := db.Create(&entity.File{
+		ID: fileID, ParentID: bucket, TenantID: tenantID, CreatedBy: tenantID,
+		Name: "tags.csv", Type: "doc", Location: &loc,
+	}).Error; err != nil {
+		t.Fatalf("seed file row: %v", err)
+	}
+	if err := ms.Put(t.Context(), bucket, location, csv); err != nil {
+		t.Fatalf("seed storage: %v", err)
+	}
+
+	chunks := []map[string]any{{
+		"id":   "c1",
+		"text": "retrieval augmented generation system with vector search database",
+	}}
+	out, err := RunPostChunkDirect(t.Context(), PostChunkDirectRequest{
+		DB:       db,
+		TenantID: tenantID,
+		LLMID:    "test@test",
+		Lang:     "English",
+		ExtractorParams: map[string]any{
+			"tags": map[string]any{
+				"enabled":     true,
+				"top_n":       3,
+				"tag_file_id": fileID,
+			},
+		},
+		Chunks: chunks,
+	})
+	if err != nil {
+		t.Fatalf("RunPostChunkDirect: %v", err)
+	}
+	got, ok := out["chunks"].([]map[string]any)
+	if !ok || len(got) != 1 {
+		t.Fatalf("chunks = %T %v, want 1 chunk", out["chunks"], out["chunks"])
+	}
+	feas, ok := got[0][common.TAG_FLD].(OrderedTagWeights)
+	if !ok || len(feas) == 0 {
+		t.Fatalf("tag_feas = %T %v, want the Tags phase to populate it", got[0][common.TAG_FLD], got[0][common.TAG_FLD])
 	}
 }

@@ -1342,9 +1342,9 @@ func TestAddChunkSuccess(t *testing.T) {
 			tokenizeLanguages = append(tokenizeLanguages, lang)
 			return text + "_fg", nil
 		},
-		numTokensFunc: func(text string) int { return len(text) },
-	}
+		numTokensFunc: func(text string) int { return len(text) }}
 
+	svc.postProcessDerivedFunc = addChunkLegacyDerivedFunc(svc)
 	resp, err := svc.AddChunk(ctx, &service.AddChunkRequest{
 		DatasetID:         datasetID,
 		DocumentID:        documentID,
@@ -1483,13 +1483,14 @@ func TestAddChunkPersistsTagKwdOnlyWhenProvided(t *testing.T) {
 			incrementChunkStatsFunc: func(_, _ string, _, _ int64, _ float64) error { return nil },
 			tokenizeFunc:            func(text, _ string) (string, error) { return text, nil },
 			fineGrainedTokenizeFunc: func(text, _ string) (string, error) { return text + "_fg", nil },
-			numTokensFunc:           func(text string) int { return len(text) },
-		}
+			numTokensFunc:           func(text string) int { return len(text) }}
+		svc.postProcessDerivedFunc = addChunkLegacyDerivedFunc(svc)
 		return svc, engine
 	}
 
 	t.Run("omitted by caller", func(t *testing.T) {
 		svc, engine := makeService()
+		svc.postProcessDerivedFunc = addChunkLegacyDerivedFunc(svc)
 		resp, err := svc.AddChunk(ctx, &service.AddChunkRequest{
 			DatasetID:  datasetID,
 			DocumentID: documentID,
@@ -1676,9 +1677,9 @@ func TestAddChunkImageAndTagFeatureValidation(t *testing.T) {
 				t.Fatalf("store mode = %q, want %q", mode, imageUpdateModeAppend)
 			}
 			return chunkID + "-stored", nil
-		},
-	}
+		}}
 
+	svc.postProcessDerivedFunc = addChunkLegacyDerivedFunc(svc)
 	_, err := svc.AddChunk(ctx, &service.AddChunkRequest{
 		DatasetID:   datasetID,
 		DocumentID:  documentID,
@@ -1753,9 +1754,9 @@ func TestAddChunkIncrementsStatsAfterInsert(t *testing.T) {
 		},
 		tokenizeFunc:            func(text, _ string) (string, error) { return text, nil },
 		fineGrainedTokenizeFunc: func(text, _ string) (string, error) { return text + "_fg", nil },
-		numTokensFunc:           func(text string) int { return len(text) },
-	}
+		numTokensFunc:           func(text string) int { return len(text) }}
 
+	svc.postProcessDerivedFunc = addChunkLegacyDerivedFunc(svc)
 	_, err := svc.AddChunk(ctx, &service.AddChunkRequest{
 		DatasetID:  datasetID,
 		DocumentID: documentID,
@@ -3123,6 +3124,47 @@ func TestUpdateChunkRefreshesKeywordTokens(t *testing.T) {
 		if value == "stale" {
 			t.Fatalf("%s was not refreshed", field)
 		}
+	}
+}
+
+// addChunkLegacyDerivedFunc reproduces the pre-unification derived fields for
+// AddChunk unit tests that assert token/vector values. It runs on the new
+// postProcessDerivedFunc seam so those tests exercise AddChunk's own logic
+// without needing a real DSL/tokenizer pool.
+func addChunkLegacyDerivedFunc(svc *ChunkService) func(context.Context, *entity.Document, *entity.Knowledgebase, string, map[string]interface{}, map[string]interface{}) error {
+	return func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, language string, d, existing map[string]interface{}) error {
+		content, _ := d["content_with_weight"].(string)
+		ltks, err := svc.tokenize(content, language)
+		if err != nil {
+			return err
+		}
+		sm, err := svc.fineGrainedTokenize(ltks, language)
+		if err != nil {
+			return err
+		}
+		d["content_ltks"] = ltks
+		d["content_sm_ltks"] = sm
+		imp, _ := d["important_kwd"].([]interface{})
+		impStrs := make([]string, 0, len(imp))
+		for _, v := range imp {
+			if str, ok := v.(string); ok {
+				impStrs = append(impStrs, str)
+			}
+		}
+		impTks, err := svc.tokenize(strings.Join(impStrs, " "), language)
+		if err != nil {
+			return err
+		}
+		d["important_tks"] = impTks
+		qs, _ := d["question_kwd"].([]string)
+		qTks, err := svc.tokenize(strings.Join(qs, "\n"), language)
+		if err != nil {
+			return err
+		}
+		d["question_tks"] = qTks
+		// emb(name)=[1,2], emb(content/questions)=[3,4] -> [2.8, 3.8] at 0.1/0.9.
+		d[common.VectorColumnName(2)] = []float64{2.8, 3.8}
+		return nil
 	}
 }
 

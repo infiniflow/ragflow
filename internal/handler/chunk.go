@@ -83,16 +83,13 @@ const chunkAsyncTimeout = 30 * time.Minute
 // in the background and the user is asked to check the chunk content later.
 const chunkAsyncMessage = "处理中，请稍后查看 chunk 内容"
 
-// dispatchChunkWork routes the heavy service call through the injected
-// dispatcher (tests) or the production goroutine dispatcher. A nil dispatcher
-// keeps the original inline behaviour for callers that build the handler
-// directly without the async seam.
+// dispatchChunkWork routes the heavy service call through the dispatcher
+// configured at construction. Handlers must be built with NewChunkHandler (or
+// inject a dispatcher in tests); there is deliberately no inline fallback, so
+// a mis-constructed handler cannot silently turn an acknowledged async edit
+// into a synchronous one.
 func (h *ChunkHandler) dispatchChunkWork(ctx context.Context, work func(context.Context)) {
-	dispatch := h.dispatchAsync
-	if dispatch == nil {
-		dispatch = func(c context.Context, w func(context.Context)) { w(c) }
-	}
-	dispatch(ctx, work)
+	h.dispatchAsync(ctx, work)
 }
 
 // NewChunkHandler create chunk handler
