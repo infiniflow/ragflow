@@ -49,7 +49,7 @@ If parsing results are inaccurate or content needs to be supplemented, you can e
 - **Questions**: Questions associated with the chunk.
 - **Tags**: Tags added to the chunk, used to mark and manage knowledge fragments.
 
-After saving the edit, the updated chunk content is used for later retrieval.
+After saving the edit, the request is acknowledged immediately and the chunk is processed in the background; reopen the chunk shortly afterwards to confirm the updated content, keywords, questions, and tags have been applied. Because processing is asynchronous, an `expected_version` supplied by an API client is not reported back as a conflict — if the edit did not take effect, reload the chunk and retry.
 
 ![Edit chunk content and related fields](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/view_chunk_details.jpg)
 

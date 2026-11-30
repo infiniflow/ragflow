@@ -390,12 +390,14 @@ func TestChunkHandlerUpdateChunkUsesPathIDs(t *testing.T) {
 	}
 }
 
-func TestChunkHandlerUpdateChunkValidationErrorIsBadRequest(t *testing.T) {
+func TestChunkHandlerUpdateChunkServiceErrorStillReturnsProcessing(t *testing.T) {
 	mock := &mockChunkSvc{}
 	r, h := setupChunkHandlerWithUser("user-1", mock)
 	r.PATCH("/api/v1/datasets/:dataset_id/documents/:document_id/chunks/:chunk_id", h.UpdateChunk)
 
+	called := false
 	mock.updateChunkFn = func(ctx context.Context, req *service.UpdateChunkRequest) error {
+		called = true
 		return codedTestError{code: common.CodeArgumentError, msg: "`tag_feas` values must be finite numbers greater than 0"}
 	}
 
@@ -404,8 +406,20 @@ func TestChunkHandlerUpdateChunkValidationErrorIsBadRequest(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusBadRequest {
+	// Service errors are logged in the background and no longer propagated to
+	// the caller; the request is acknowledged as "processing".
+	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if !called {
+		t.Fatal("service was not dispatched")
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if msg, _ := resp["message"].(string); !strings.Contains(msg, "处理中") {
+		t.Fatalf("message = %q, want processing", msg)
 	}
 }
 
@@ -763,9 +777,11 @@ func TestChunkHandlerAddChunkPathIDsOverrideBody(t *testing.T) {
 	}
 }
 
-func TestChunkHandlerAddChunkCodedError(t *testing.T) {
+func TestChunkHandlerAddChunkCodedErrorStillReturnsProcessing(t *testing.T) {
+	called := false
 	mock := &mockChunkSvc{
 		addChunkFn: func(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+			called = true
 			return nil, addChunkTestError{code: common.CodeDataError, msg: "`content` is required"}
 		},
 	}
@@ -786,12 +802,15 @@ func TestChunkHandlerAddChunkCodedError(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
+	if !called {
+		t.Fatal("service was not dispatched")
+	}
 	var resp map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp["code"] != float64(common.CodeDataError) {
-		t.Fatalf("expected data error code, got %v", resp["code"])
+	if msg, _ := resp["message"].(string); !strings.Contains(msg, "处理中") {
+		t.Fatalf("message = %q, want processing", msg)
 	}
 }
 
@@ -924,9 +943,11 @@ func TestChunkHandlerAddChunkForwardsTagKwd(t *testing.T) {
 	}
 }
 
-func TestChunkHandlerAddChunkReturnsServerErrorDetails(t *testing.T) {
+func TestChunkHandlerAddChunkServerErrorStillReturnsProcessing(t *testing.T) {
+	called := false
 	mock := &mockChunkSvc{
 		addChunkFn: func(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+			called = true
 			return nil, addChunkTestError{code: common.CodeServerError, msg: "encode chunk embedding: connection refused"}
 		},
 	}
@@ -944,12 +965,15 @@ func TestChunkHandlerAddChunkReturnsServerErrorDetails(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 
+	if !called {
+		t.Fatal("service was not dispatched")
+	}
 	var resp map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp["message"] != "encode chunk embedding: connection refused" {
-		t.Fatalf("message = %v, want original error", resp["message"])
+	if msg, _ := resp["message"].(string); !strings.Contains(msg, "处理中") {
+		t.Fatalf("message = %v, want processing", msg)
 	}
 }
 
@@ -996,12 +1020,14 @@ func TestChunkHandlerUpdateChunkRejectsMalformedExpectedVersion(t *testing.T) {
 	}
 }
 
-func TestChunkHandlerUpdateChunkConflictAnswers409(t *testing.T) {
+func TestChunkHandlerUpdateChunkConflictStillReturnsProcessing(t *testing.T) {
 	mock := &mockChunkSvc{}
 	r, h := setupChunkHandlerWithUser("user-1", mock)
 	r.PATCH("/api/v1/datasets/:dataset_id/documents/:document_id/chunks/:chunk_id", h.UpdateChunk)
 
+	called := false
 	mock.updateChunkFn = func(ctx context.Context, req *service.UpdateChunkRequest) error {
+		called = true
 		return codedTestError{code: common.CodeConflict, msg: "Chunk was edited by someone else; reload the chunk and retry"}
 	}
 
@@ -1010,7 +1036,16 @@ func TestChunkHandlerUpdateChunkConflictAnswers409(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409 (%s)", w.Code, w.Body.String())
+	// A version conflict is detected in the background service call; the HTTP
+	// response is already acknowledged as "processing".
+	if !called {
+		t.Fatal("service was not dispatched")
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if msg, _ := resp["message"].(string); !strings.Contains(msg, "处理中") {
+		t.Fatalf("message = %q, want processing", msg)
 	}
 }

@@ -30,6 +30,7 @@ import (
 	"image/jpeg"
 	"math"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
@@ -51,6 +52,7 @@ import (
 	"ragflow/internal/dao/transaction"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/nlp"
@@ -110,6 +112,14 @@ type ChunkService struct {
 	tokenizeFunc            func(text, language string) (string, error)
 	fineGrainedTokenizeFunc func(text, language string) (string, error)
 	numTokensFunc           func(string) int
+
+	// post-process seams (shared DSL-driven Extractor/Tokenizer stage).
+	postChunkFactoryFunc func(name string, params map[string]any) (runtime.Component, error)
+	loadPipelineDSLFunc  func(ctx context.Context, isPipeline bool, parserID string, pipelineID, versionID *string) ([]byte, error)
+	// postProcessDerivedFunc computes derived fields from the document's DSL
+	// node chain; nil means use deriveFieldsFromDSL.
+	postProcessDerivedFunc func(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, language string, d, existing map[string]interface{}) error
+	postChunkDirectFunc    func(ctx context.Context, req component.PostChunkDirectRequest) (map[string]any, error)
 }
 
 // NewChunkService creates chunk service
@@ -1430,24 +1440,19 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// and nothing repairs it later (only a re-parse or a manual retry would).
 	// Producing them here also lets the engine write below carry text, tokens
 	// and vector in one shot.
-	if err := s.applyChunkTextDerivatives(d, existing, language); err != nil {
+	// The shared DSL-driven stage produces tokens, vector and extractor output
+	// in one shot, the same way the ingestor pipeline re-derives fields for a
+	// parse. A failure aborts before any write, so no partial row reaches the
+	// engine. This is the single derivation path for every edit, regardless of
+	// whether the document uses a BuiltIn parser or a custom canvas pipeline.
+	derive := s.postProcessDerivedFunc
+	if derive == nil {
+		derive = s.deriveFieldsFromDSL
+	}
+	if err := derive(ctx, doc, kb, language, d, existing); err != nil {
 		return updateChunkError{
 			code:    common.CodeServerError,
-			message: "failed to tokenize the edited content, nothing was saved: " + err.Error(),
-		}
-	}
-	contentChanged := chunkContentChanged(existing, d)
-	if contentChanged {
-		content, _ := d["content_with_weight"].(string)
-		embedding, embedErr := s.chunkEmbeddingForEditEE(ctx, kb, doc, content)
-		if embedErr != nil {
-			return updateChunkError{
-				code:    common.CodeServerError,
-				message: "failed to embed the edited content, nothing was saved: " + embedErr.Error(),
-			}
-		}
-		if embedding != nil && embedding.Field != "" {
-			d[embedding.Field] = embedding.Vector
+			message: "failed to derive the edited content, nothing was saved: " + err.Error(),
 		}
 	}
 
@@ -1501,50 +1506,6 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// The object is dropped with the history that refers to it, by the
 	// removed-document cleanup.
 
-	return nil
-}
-
-// applyChunkTextDerivatives recomputes the tokenized fields an engine indexes
-// from the text fields an update rewrites. Content, important keywords and
-// questions each feed their own token column, so a write that changes one must
-// refresh its column in the same update; leaving it behind keeps the old terms
-// ranking for the chunk.
-//
-// previous is the row as the engine holds it now: the body is only re-tokenized
-// when it actually changes, since an update that merely echoes the stored text
-// (or touches nothing but availability) cannot invalidate its tokens.
-//
-// A tokenizer failure is returned, not swallowed: the caller writes the text
-// and its tokens in one update, so storing the text while its tokens are stale
-// (or empty) would make the chunk unrankable by the very terms it holds.
-func (s *ChunkService) applyChunkTextDerivatives(update, previous map[string]interface{}, language string) error {
-	if chunkContentChanged(previous, update) {
-		content, _ := update["content_with_weight"].(string)
-		contentLtks, err := s.tokenize(content, language)
-		if err != nil {
-			return fmt.Errorf("tokenize content: %w", err)
-		}
-		update["content_ltks"] = contentLtks
-		fineGrained, err := s.fineGrainedTokenize(contentLtks, language)
-		if err != nil {
-			return fmt.Errorf("tokenize content (fine grained): %w", err)
-		}
-		update["content_sm_ltks"] = fineGrained
-	}
-	if keywords, ok := update["important_kwd"]; ok {
-		tokens, err := s.tokenize(strings.Join(chunkStringSlice(keywords), " "), language)
-		if err != nil {
-			return fmt.Errorf("tokenize important keywords: %w", err)
-		}
-		update["important_tks"] = tokens
-	}
-	if questions, ok := update["question_kwd"]; ok {
-		tokens, err := s.tokenize(strings.Join(chunkStringSlice(questions), "\n"), language)
-		if err != nil {
-			return fmt.Errorf("tokenize questions: %w", err)
-		}
-		update["question_tks"] = tokens
-	}
 	return nil
 }
 

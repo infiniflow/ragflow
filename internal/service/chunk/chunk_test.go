@@ -947,8 +947,9 @@ func TestUpdateChunkUpdatesSameDocumentWithDocumentCondition(t *testing.T) {
 		},
 	}
 	svc := &ChunkService{
-		docEngine: engine,
-		kbDAO:     dao.NewKnowledgebaseDAO(),
+		docEngine:              engine,
+		kbDAO:                  dao.NewKnowledgebaseDAO(),
+		postProcessDerivedFunc: noOpDerivedFunc(),
 	}
 
 	err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
@@ -1001,8 +1002,9 @@ func TestUpdateChunkStoresTagKwdOnlyWhenSent(t *testing.T) {
 				},
 			}
 			svc := &ChunkService{
-				docEngine: engine,
-				kbDAO:     dao.NewKnowledgebaseDAO(),
+				postProcessDerivedFunc: noOpDerivedFunc(),
+				docEngine:              engine,
+				kbDAO:                  dao.NewKnowledgebaseDAO(),
 			}
 
 			err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
@@ -1054,8 +1056,9 @@ func TestUpdateChunkStoresImageAndFlagsImageChunk(t *testing.T) {
 			var storedBucket, storedChunkID, storedCurrentImage, storedMode string
 			var storedBinary []byte
 			svc := &ChunkService{
-				docEngine: engine,
-				kbDAO:     dao.NewKnowledgebaseDAO(),
+				postProcessDerivedFunc: noOpDerivedFunc(),
+				docEngine:              engine,
+				kbDAO:                  dao.NewKnowledgebaseDAO(),
 				storeChunkImageFunc: func(bucket, chunkID, currentImageID string, imageBinary []byte, mode string) (string, error) {
 					storedBucket, storedChunkID, storedCurrentImage, storedMode, storedBinary = bucket, chunkID, currentImageID, mode, imageBinary
 					return "chunk-1-abc123", nil
@@ -1119,8 +1122,9 @@ func TestUpdateChunkRemoveModeClearsImageAndKeepsHistoryObject(t *testing.T) {
 		order: order,
 	}
 	svc := &ChunkService{
-		docEngine: engine,
-		kbDAO:     dao.NewKnowledgebaseDAO(),
+		postProcessDerivedFunc: noOpDerivedFunc(),
+		docEngine:              engine,
+		kbDAO:                  dao.NewKnowledgebaseDAO(),
 		storeChunkImageFunc: func(string, string, string, []byte, string) (string, error) {
 			t.Fatal("remove mode must not store an image")
 			return "", nil
@@ -1174,8 +1178,9 @@ func TestUpdateChunkRemoveModeStillMarksWikiDirty(t *testing.T) {
 	}
 	wikiCalls := 0
 	svc := &ChunkService{
-		docEngine: engine,
-		kbDAO:     dao.NewKnowledgebaseDAO(),
+		postProcessDerivedFunc: noOpDerivedFunc(),
+		docEngine:              engine,
+		kbDAO:                  dao.NewKnowledgebaseDAO(),
 		// The analyzer pool is not started in unit tests, and the edit path now
 		// refuses to store text without its tokens, so the seams answer instead.
 		tokenizeFunc:            func(text, _ string) (string, error) { return text, nil },
@@ -3084,10 +3089,17 @@ func TestUpdateChunkRefreshesKeywordTokens(t *testing.T) {
 		docEngine:   engine,
 		kbDAO:       dao.NewKnowledgebaseDAO(),
 		documentDAO: dao.NewDocumentDAO(),
-		// The analyzer pool is not started in unit tests, and the edit path now
-		// refuses to store text without its tokens, so the seams answer instead.
-		tokenizeFunc:            func(text, _ string) (string, error) { return "tk(" + text + ")", nil },
-		fineGrainedTokenizeFunc: func(text, _ string) (string, error) { return "fg(" + text + ")", nil },
+		// Derive the token columns directly (this test is about token refresh),
+		// without needing a tokenizer pool or model tables.
+		postProcessDerivedFunc: func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, _ string, d, _ map[string]interface{}) error {
+			if kws := stringListValue(d["important_kwd"]); len(kws) > 0 {
+				d["important_tks"] = "tk(" + strings.Join(kws, " ") + ")"
+			}
+			if qs := stringListValue(d["question_kwd"]); len(qs) > 0 {
+				d["question_tks"] = "tk(" + strings.Join(qs, "\n") + ")"
+			}
+			return nil
+		},
 	}
 
 	if err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
@@ -3111,5 +3123,15 @@ func TestUpdateChunkRefreshesKeywordTokens(t *testing.T) {
 		if value == "stale" {
 			t.Fatalf("%s was not refreshed", field)
 		}
+	}
+}
+
+// noOpDerivedFunc is a passthrough derivation seam for UpdateChunk tests that
+// verify tag/image/position/version behavior rather than field derivation.
+// It leaves the update dict untouched so those tests need no tokenizer pool
+// or model tables.
+func noOpDerivedFunc() func(context.Context, *entity.Document, *entity.Knowledgebase, string, map[string]interface{}, map[string]interface{}) error {
+	return func(context.Context, *entity.Document, *entity.Knowledgebase, string, map[string]interface{}, map[string]interface{}) error {
+		return nil
 	}
 }

@@ -1,0 +1,233 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"ragflow/internal/common"
+	"ragflow/internal/permission"
+	"ragflow/internal/service"
+
+	"github.com/gin-gonic/gin"
+)
+
+// asyncRecorder is a test dispatcher that records whether work was dispatched
+// and lets the test decide when/how to run it, so assertions are deterministic.
+type asyncRecorder struct {
+	mu         sync.Mutex
+	dispatched int
+	work       func(context.Context)
+	runInline  bool
+}
+
+func (r *asyncRecorder) dispatch(ctx context.Context, work func(context.Context)) {
+	r.mu.Lock()
+	r.dispatched++
+	r.work = work
+	run := r.runInline
+	r.mu.Unlock()
+	if run {
+		work(ctx)
+	}
+}
+
+func (r *asyncRecorder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.dispatched
+}
+
+func asyncTestHandler(svc chunkService, rec *asyncRecorder) *ChunkHandler {
+	return &ChunkHandler{chunkService: svc, dispatchAsync: rec.dispatch}
+}
+
+func asyncPatchReq(body string) *http.Request {
+	req, _ := http.NewRequest(http.MethodPatch, "/api/v1/datasets/kb-1/documents/doc-1/chunks/chunk-1", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	return req
+}
+
+func asyncPostReq(body string) *http.Request {
+	req, _ := http.NewRequest(http.MethodPost, "/api/v1/datasets/kb-1/documents/doc-1/chunks", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	return req
+}
+
+func serveAsyncPatch(t *testing.T, h *ChunkHandler, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
+	})
+	r.PATCH("/api/v1/datasets/:dataset_id/documents/:document_id/chunks/:chunk_id", h.UpdateChunk)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, asyncPatchReq(body))
+	return w
+}
+
+func serveAsyncPost(t *testing.T, h *ChunkHandler, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
+	})
+	r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, asyncPostReq(body))
+	return w
+}
+
+// TestUpdateChunkAsync_DispatchesAndReturnsProcessing verifies the handler
+// dispatches the service call and immediately answers "processing" WITHOUT
+// running the service inline.
+func TestUpdateChunkAsync_DispatchesAndReturnsProcessing(t *testing.T) {
+	svc := &mockChunkSvc{
+		updateChunkFn: func(context.Context, *service.UpdateChunkRequest) error {
+			t.Fatal("service must not run inline in handler")
+			return nil
+		},
+	}
+	rec := &asyncRecorder{runInline: false}
+	h := asyncTestHandler(svc, rec)
+
+	w := serveAsyncPatch(t, h, `{"content":"updated"}`)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if rec.count() != 1 {
+		t.Fatalf("dispatch count = %d, want 1", rec.count())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["code"] != float64(common.CodeSuccess) {
+		t.Fatalf("code = %v, want success", resp["code"])
+	}
+	msg, _ := resp["message"].(string)
+	if !strings.Contains(msg, "处理中") {
+		t.Fatalf("message = %q, want processing message", msg)
+	}
+}
+
+// TestAddChunkAsync_DispatchesAndReturnsProcessing: same for add.
+func TestAddChunkAsync_DispatchesAndReturnsProcessing(t *testing.T) {
+	svc := &mockChunkSvc{
+		addChunkFn: func(context.Context, *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+			t.Fatal("service must not run inline in handler")
+			return nil, nil
+		},
+	}
+	rec := &asyncRecorder{runInline: false}
+	h := asyncTestHandler(svc, rec)
+
+	w := serveAsyncPost(t, h, `{"content":"new chunk"}`)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if rec.count() != 1 {
+		t.Fatalf("dispatch count = %d, want 1", rec.count())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	msg, _ := resp["message"].(string)
+	if !strings.Contains(msg, "处理中") {
+		t.Fatalf("message = %q, want processing message", msg)
+	}
+}
+
+// TestUpdateChunkAsync_ValidationStillSynchronous: field validation errors must
+// still be returned synchronously, BEFORE dispatch, so the user gets immediate
+// feedback on a malformed request.
+func TestUpdateChunkAsync_ValidationStillSynchronous(t *testing.T) {
+	svc := &mockChunkSvc{}
+	rec := &asyncRecorder{runInline: false}
+	h := asyncTestHandler(svc, rec)
+
+	w := serveAsyncPatch(t, h, `{"doc_type_kwd":"image"}`) // unknown field
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+	if rec.count() != 0 {
+		t.Fatalf("dispatch count = %d, want 0 (validation must precede dispatch)", rec.count())
+	}
+}
+
+// TestUpdateChunkAsync_ContextDetachedFromRequest: the work function must
+// receive a context that survives cancellation of the HTTP request.
+func TestUpdateChunkAsync_ContextDetachedFromRequest(t *testing.T) {
+	if defaultChunkDispatch == nil {
+		t.Fatal("defaultChunkDispatch not configured")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	defaultChunkDispatch(ctx, func(asyncCtx context.Context) {
+		// wait briefly, then report whether the async context was cancelled
+		time.Sleep(20 * time.Millisecond)
+		done <- asyncCtx.Err()
+	})
+	cancel() // cancel the parent request context
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("async context cancelled by parent request: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("dispatched work never ran")
+	}
+}
+
+// TestNewChunkHandler_ConfiguresAsyncDispatch verifies production construction
+// wires the real goroutine dispatcher, so the "processing" response is honest.
+func TestNewChunkHandler_ConfiguresAsyncDispatch(t *testing.T) {
+	h := NewChunkHandler(&mockChunkSvc{}, nil)
+	if h.dispatchAsync == nil {
+		t.Fatal("NewChunkHandler did not configure async dispatch; edits would run inline")
+	}
+}
+
+// TestDefaultChunkDispatch_RecoversPanic verifies a panic in background work
+// does not crash the process (B2). The dispatcher must recover and the test
+// itself must complete normally.
+func TestDefaultChunkDispatch_RecoversPanic(t *testing.T) {
+	done := make(chan struct{})
+	defaultChunkDispatch(context.Background(), func(context.Context) {
+		defer close(done)
+		panic("simulated component panic")
+	})
+	select {
+	case <-done:
+		// work ran; recover() in dispatcher prevented process crash
+	case <-time.After(2 * time.Second):
+		t.Fatal("dispatched work did not run")
+	}
+}

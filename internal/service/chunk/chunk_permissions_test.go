@@ -126,6 +126,8 @@ func TestChunkManagementDatasetPermissions(t *testing.T) {
 						kbDAO:             dao.NewKnowledgebaseDAO(),
 						documentDAO:       dao.NewDocumentDAO(),
 						markWikiDirtyFunc: func(string, string, string, []string) {},
+						// These cases test authorization only, not derivation.
+						postProcessDerivedFunc: noOpDerivedFunc(),
 					}
 					err := op.run(svc)
 					if tt.allowed {

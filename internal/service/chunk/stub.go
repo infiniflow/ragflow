@@ -61,12 +61,6 @@ func (s *ChunkService) beginChunkEditEE(
 	}
 }
 
-// chunkEmbeddingForEditEE returns no vector: the community edition does not
-// re-embed edited chunks, so the edit carries the text alone.
-func (s *ChunkService) chunkEmbeddingForEditEE(context.Context, *entity.Knowledgebase, *entity.Document, string) (*ChunkEmbedding, error) {
-	return nil, nil
-}
-
 // annotateChunkVersionsEE leaves the list untouched: without an edit history
 // every chunk is still at the version the parser wrote, i.e. v0.
 func (s *ChunkService) annotateChunkVersionsEE(context.Context, []map[string]interface{}) {}
