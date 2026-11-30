@@ -172,9 +172,10 @@ export const useFetchNextChunkList = (
   // The enterprise build can read the box as a chunk id lookup; upstream's stub
   // answers undefined here, which leaves this a text search.
   const idQuery = useChunkIdQuery(debouncedSearchString);
-  // An id search sends no pinned ids: an exact list would intersect two intents.
-  // Otherwise the pinned set still narrows the list.
-  const chunkIds = idQuery ? undefined : optionChunkIds;
+  // The tree/entity selection is a scope, not another query intent. Keep the
+  // pinned ids in both content and id modes so an id lookup stays inside the
+  // selected node instead of searching the whole document.
+  const chunkIds = optionChunkIds;
 
   const {
     data,
@@ -206,8 +207,8 @@ export const useFetchNextChunkList = (
         page: pagination.current,
         size: Math.min(pagination.pageSize, 100),
         available_int: available,
-        // The id search and the text search are mutually exclusive: an id query
-        // must not also match prose, or the result set stops being explainable.
+        // Id and text search are mutually exclusive, but the pinned tree/entity
+        // scope still applies to both: it narrows results, it is not a query.
         keywords: idQuery ? undefined : searchString,
         chunk_ids: chunkIds,
         // Matched by the server at the start of the id. An empty string (nothing
