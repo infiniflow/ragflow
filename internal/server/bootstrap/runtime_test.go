@@ -19,6 +19,7 @@
 package bootstrap
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -74,5 +75,68 @@ func TestStartHeartbeatDoesNotReportInCommunityEdition(t *testing.T) {
 	}
 	if got := reports.Load(); got != 0 {
 		t.Fatalf("heartbeat reports = %d, want 0", got)
+	}
+}
+
+// freeLocalAddr returns a localhost TCP address on an OS-assigned ephemeral
+// port. The kernel reserves it until the returned listener is closed, so we
+// only use it to learn a free port and then close it so startPProf can bind it.
+func freeLocalAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("freeLocalAddr: listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+// probeReachable reports whether the pprof index endpoint at url answers 200.
+// It dials directly (no proxy) so an ambient HTTP_PROXY cannot fake a negative.
+func probeReachable(url string) bool {
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	resp, err := client.Get(url)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// TestStartPProfOpensEndpointWhenEnabled pins the happy path: with a free
+// address, startPProf must actually bind and serve /debug/pprof/.
+func TestStartPProfOpensEndpointWhenEnabled(t *testing.T) {
+	addr := freeLocalAddr(t)
+	t.Setenv("RAGFLOW_PPROF_ADDR", addr)
+	if err := StartPProf(); err != nil {
+		t.Fatalf("StartPProf() unexpected error: %v", err)
+	}
+	url := "http://" + addr + "/debug/pprof/"
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if probeReachable(url) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("pprof endpoint %s not reachable after startPProf", url)
+}
+
+// TestStartPProfBindFailureIsNonFatal pins the error path (adversarial): when
+// the port is taken, StartPProf must return ErrPProfBindFailed and must NOT
+// panic or exit the process. A wrong implementation that swallows the error or
+// calls os.Exit would fail (process dies / wrong error type).
+func TestStartPProfBindFailureIsNonFatal(t *testing.T) {
+	addr := freeLocalAddr(t)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("pre-occupy listen: %v", err)
+	}
+	defer ln.Close()
+	t.Setenv("RAGFLOW_PPROF_ADDR", addr)
+	err = StartPProf()
+	if !errors.Is(err, ErrPProfBindFailed) {
+		t.Fatalf("StartPProf on occupied %q = %v, want ErrPProfBindFailed", addr, err)
 	}
 }

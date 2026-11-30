@@ -99,7 +99,6 @@ export function UserFooter() {
           !collapsed && 'md:justify-end',
         )}
       >
-        {hasNotification && <BellButton className="!size-8" />}
         <EnterpriseHeaderTicketsLink />
       </div>
 
@@ -188,6 +187,7 @@ export function UserFooter() {
         <div className={cn('hidden shrink-0', !collapsed && 'md:block')}>
           <EnterpriseHeaderUpgradeBadge />
         </div>
+        {hasNotification && <BellButton className="!size-8" />}
         <HelpMenu />
       </div>
 
