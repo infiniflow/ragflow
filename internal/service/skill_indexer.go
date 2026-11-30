@@ -963,7 +963,8 @@ func (s *SkillIndexerService) generateEmbedding(ctx context.Context, text, embdI
 	}
 
 	// Group failover: a gp- reference whose member fails the embedding call
-	// flips inactive and retries once on the next member.
+	// flips inactive and retries once on the next member. A rejected payload
+	// fails identically on any member and must not flip one.
 	var response []models.EmbeddingData
 	err := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeEmbedding, embdID,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
@@ -979,7 +980,7 @@ func (s *SkillIndexerService) generateEmbedding(ctx context.Context, text, embdI
 			}
 			response = resp
 			return nil
-		}, nil)
+		}, AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -1002,7 +1003,8 @@ func (s *SkillIndexerService) generateEmbeddings(ctx context.Context, texts []st
 
 	common.Info(fmt.Sprintf("Getting embedding model for %s", embdID))
 	// Group failover: a gp- reference whose member fails the embedding call
-	// flips inactive and retries once on the next member.
+	// flips inactive and retries once on the next member. A rejected payload
+	// fails identically on any member and must not flip one.
 	var response []models.EmbeddingData
 	err := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeEmbedding, embdID,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
@@ -1017,7 +1019,7 @@ func (s *SkillIndexerService) generateEmbeddings(ctx context.Context, texts []st
 			}
 			response = resp
 			return nil
-		}, nil)
+		}, AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -1043,7 +1045,8 @@ func (s *SkillIndexerService) getEmbeddingDimension(ctx context.Context, tenantI
 	}
 
 	// Group failover: a gp- reference whose member fails the probe call
-	// flips inactive and retries once on the next member.
+	// flips inactive and retries once on the next member. A rejected payload
+	// fails identically on any member and must not flip one.
 	// Use simple test text like Python does: embedding_model.encode(["ok"])
 	var response []models.EmbeddingData
 	err := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeEmbedding, embdID,
@@ -1060,7 +1063,7 @@ func (s *SkillIndexerService) getEmbeddingDimension(ctx context.Context, tenantI
 			}
 			response = resp
 			return nil
-		}, nil)
+		}, AuxChatFailoverCanRetry)
 	if err != nil {
 		return 0, err
 	}

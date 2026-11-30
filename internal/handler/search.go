@@ -413,7 +413,7 @@ func (h *SearchHandler) Completion(c *gin.Context) {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 	ctx = permission.WithTenantID(ctx, plan.TenantID)
-	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: plan.ModelID}
+	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: plan.ModelID, TenantID: plan.TenantID}
 	c.Request = c.Request.WithContext(ctx)
 
 	hadError := false
