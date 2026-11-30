@@ -30,36 +30,35 @@ import (
 
 // Memory type bit flags.
 //
-// The stored bitmask predates the built-in pipelines: the three extraction
-// types (semantic/episodic/procedural) were separate choices. They are now one
-// pipeline (memory_notes), so their bits are kept only to decode existing rows —
-// every one of them means "notes". memory_facts is the hindsight-style fact
-// graph and gets its own bit, which no legacy row carries.
+// memory_notes is the pipeline that carries the three extraction shapes
+// (semantic, episodic, procedural). Each keeps its own bit because the selection
+// decides which shapes the compiler is asked to produce: a memory that picked
+// only semantic must not also get procedures. memory_notes is the shorthand for
+// all three.
 const (
 	MemoryTypeRaw        = 0b00001 // raw conversation, always stored
-	MemoryTypeSemantic   = 0b00010 // legacy: folded into memory_notes
-	MemoryTypeEpisodic   = 0b00100 // legacy: folded into memory_notes
-	MemoryTypeProcedural = 0b01000 // legacy: folded into memory_notes
+	MemoryTypeSemantic   = 0b00010 // time-invariant facts and knowledge
+	MemoryTypeEpisodic   = 0b00100 // time-bound events and experiences
+	MemoryTypeProcedural = 0b01000 // repeatable ways of doing something
 	MemoryTypeNotes      = MemoryTypeSemantic | MemoryTypeEpisodic | MemoryTypeProcedural
 	MemoryTypeFacts      = 0b10000 // hindsight-style fact graph
 )
 
-// MemoryTypeMap maps memory type names to bit flags.
-//
-// The canonical names are the built-in pipeline ids the API accepts now. The
-// three legacy names stay accepted as aliases of memory_notes so an existing
-// client keeps working and keeps producing notes.
+// MemoryTypeMap maps memory type names to bit flags. The three legacy names are
+// real choices, not aliases: each selects one shape of the memory_notes
+// pipeline.
 var MemoryTypeMap = map[string]int{
 	"raw":          MemoryTypeRaw,
 	"memory_notes": MemoryTypeNotes,
 	"memory_facts": MemoryTypeFacts,
-	"semantic":     MemoryTypeNotes,
-	"episodic":     MemoryTypeNotes,
-	"procedural":   MemoryTypeNotes,
+	"semantic":     MemoryTypeSemantic,
+	"episodic":     MemoryTypeEpisodic,
+	"procedural":   MemoryTypeProcedural,
 }
 
-// MemoryTypeAliases maps a legacy type name to the built-in pipeline id it now
-// resolves to.
+// MemoryTypeAliases maps a legacy type name to the pipeline that compiles it.
+// All three are extracted by memory_notes; which of its shapes to ask for is
+// decided separately, from the same selection.
 var MemoryTypeAliases = map[string]string{
 	"semantic":   "memory_notes",
 	"episodic":   "memory_notes",
@@ -76,7 +75,7 @@ var MemoryTypeAliases = map[string]string{
 //
 // Example:
 //
-//	CalculateMemoryType([]string{"raw", "semantic"}) returns 3 (0b0011)
+//	CalculateMemoryType([]string{"raw", "memory_notes"}) returns 15 (0b01111)
 func CalculateMemoryType(memoryTypeNames []string) int64 {
 	memoryType := 0
 	for _, name := range memoryTypeNames {
@@ -98,14 +97,20 @@ func CalculateMemoryType(memoryTypeNames []string) int64 {
 //
 // Example:
 //
-//	GetMemoryTypeHuman(3) returns ["raw", "memory_notes"]
+//	GetMemoryTypeHuman(3) returns ["raw", "semantic"]
 func GetMemoryTypeHuman(memoryType int64) []string {
 	var result []string
 	if memoryType&int64(MemoryTypeRaw) != 0 {
 		result = append(result, "raw")
 	}
-	if memoryType&int64(MemoryTypeNotes) != 0 {
-		result = append(result, "memory_notes")
+	if memoryType&int64(MemoryTypeSemantic) != 0 {
+		result = append(result, "semantic")
+	}
+	if memoryType&int64(MemoryTypeEpisodic) != 0 {
+		result = append(result, "episodic")
+	}
+	if memoryType&int64(MemoryTypeProcedural) != 0 {
+		result = append(result, "procedural")
 	}
 	if memoryType&int64(MemoryTypeFacts) != 0 {
 		result = append(result, "memory_facts")

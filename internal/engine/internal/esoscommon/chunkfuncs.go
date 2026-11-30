@@ -502,6 +502,12 @@ func MemoryMessageExtraProperties() map[string]interface{} {
 			"index": false,
 		},
 		"consolidated_at": dateField(),
+		// Numeric companions of valid_at / invalid_at. They exist so an as-of or
+		// window query is a range on a number, which every engine can push down;
+		// the display strings need a date parser on one engine and nothing on
+		// another. A row that never expires carries the far-future sentinel.
+		"valid_at_flt":   map[string]interface{}{"type": "double"},
+		"invalid_at_flt": map[string]interface{}{"type": "double"},
 	}
 }
 

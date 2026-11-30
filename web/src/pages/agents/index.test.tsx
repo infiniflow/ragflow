@@ -33,12 +33,6 @@ jest.mock('@/hooks/use-compilation-template-group-request', () => ({
     loading: false,
   }),
 }));
-// The compiler palette query backs the built-in compiler section; stub it so the
-// list renders without touching the request layer.
-jest.mock('@/hooks/use-compilation-template-request', () => ({
-  ...jest.requireActual('@/hooks/use-compilation-template-request'),
-  useFetchBuiltinCompilationTemplates: () => ({ data: [], loading: false }),
-}));
 jest.mock('@/hooks/logic-hooks', () => ({
   useGoToPreviousPageOnEmpty: jest.fn(),
 }));
@@ -240,15 +234,14 @@ describe('Agents create actions per tab', () => {
     expect(screen.getByText('Import JSON file')).toBeInTheDocument();
   });
 
-  it('renders the built-in compiler catalog instead of the empty card on the Compilation tab', () => {
+  it('shows the empty card on the Compilation tab when the caller owns no operator', () => {
     setListPage({ data: [], debouncedSearchString: '' });
     renderAgents(
       `/agents?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
     );
-    // Built-in compilers always ship with the product, so the Compilation tab
-    // has content even with zero user-owned operators.
-    expect(screen.getByTestId('builtin-compiler-section')).toBeInTheDocument();
-    expect(screen.queryByTestId('agents-empty-create')).not.toBeInTheDocument();
+    // The Compiler tab lists the caller's own compilation template groups only:
+    // the memory compilers behind the memory pipelines are not operators here.
+    expect(screen.getByTestId('agents-empty-create')).toBeInTheDocument();
   });
 
   it('navigates straight to the compilation editor from the + button (no dropdown)', () => {
@@ -334,7 +327,7 @@ describe('Agents empty-state (built-in pipeline regression)', () => {
 
     expect(screen.getByTestId('agents-search-empty')).toBeInTheDocument();
     expect(
-      screen.queryByTestId('builtin-compiler-section'),
+      screen.queryByTestId('builtin-pipeline-section'),
     ).not.toBeInTheDocument();
   });
 

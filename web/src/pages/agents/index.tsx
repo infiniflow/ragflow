@@ -21,11 +21,6 @@ import {
   AgentsEmptyStateActions,
 } from './agent-create-actions';
 import { AgentTabGroup } from './agent-tab-group';
-import {
-  useBuiltinCompilerItems,
-  shouldShowBuiltinCompilerForCategory,
-} from './builtin-compiler-list';
-import { BuiltinCompilerSection } from './builtin-compiler-section';
 import { BuiltinPipelineSection } from './builtin-pipeline-section';
 import {
   resolveAgentsEmptyState,
@@ -69,23 +64,18 @@ export default function Agents() {
   } = useFetchAgentListByPage(activeCategory);
 
   // Built-in pipelines are parsing methods => dataflow canvases, so that section
-  // (and its catalog request) is mounted only for the Pipeline tab. Built-in
-  // compilers are the operators a compilation template group is built from, so
-  // they belong to the Compiler tab.
+  // (and its catalog request) is mounted only for the Pipeline tab.
   //
-  // Both catalogs are resolved here rather than by a reporting child, so the
+  // The catalog is resolved here rather than by a reporting child, so the
   // empty-state decision and the rendered section read the same matched items on
   // the same render. A child that reported back through an effect left the first
   // render believing there was no built-in content, which replaced the section
   // with the "no pipelines yet" card.
   const pipelineVisible = shouldShowBuiltinForCategory(activeCategory);
-  const compilerVisible = shouldShowBuiltinCompilerForCategory(activeCategory);
   const { items: builtinItems, loading: builtinLoading } = useBuiltinItems(
     activeCategory,
     debouncedSearchString,
   );
-  const { items: compilerItems, loading: compilerLoading } =
-    useBuiltinCompilerItems(activeCategory, debouncedSearchString);
 
   const {
     agentRenameLoading,
@@ -179,16 +169,11 @@ export default function Agents() {
 
   const emptyState = resolveAgentsEmptyState({
     dataLength: data.length,
-    builtinItemsLength: builtinItems.length + compilerItems.length,
+    builtinItemsLength: builtinItems.length,
     searchString: debouncedSearchString,
     listLoading,
-    builtinVisible: pipelineVisible || compilerVisible,
-    // Only the section mounted for the active tab may hold the empty state: the
-    // other catalog's query still runs (hooks cannot be conditional) and would
-    // otherwise keep the container mounted on a tab that never shows it.
-    builtinLoading:
-      (pipelineVisible && builtinLoading) ||
-      (compilerVisible && compilerLoading),
+    builtinVisible: pipelineVisible,
+    builtinLoading: pipelineVisible && builtinLoading,
   });
 
   return (
@@ -245,13 +230,6 @@ export default function Agents() {
 
               {pipelineVisible && (
                 <BuiltinPipelineSection
-                  canvasCategory={activeCategory}
-                  searchString={debouncedSearchString}
-                  showDivider={data.length > 0}
-                />
-              )}
-              {compilerVisible && (
-                <BuiltinCompilerSection
                   canvasCategory={activeCategory}
                   searchString={debouncedSearchString}
                   showDivider={data.length > 0}

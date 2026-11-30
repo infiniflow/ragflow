@@ -21,13 +21,19 @@
 // compilation templates that ship YAML next to the other kinds
 // (internal/ingestion/knowledge_compile/templates/):
 //
-//	memory_notes  — entities, facts and relations of the conversation plus the
-//	                per-entity essence paragraph. It replaces the old
-//	                semantic / episodic / procedural split, which only differed
-//	                in prompt wording and cost one LLM call each.
-//	memory_facts  — the hindsight-style fact graph: one row per
-//	                subject+predicate with polarity and a validity window, plus
-//	                restates / changes / ends relations to the fact it supersedes.
+//	memory_notes  — three shapes in one template, one row per item, each row
+//	                labelled with the shape it was extracted as: semantic
+//	                (time-invariant knowledge), episodic (time-bound events) and
+//	                procedural (a repeatable way of doing something). This is
+//	                what the former three distinct types extracted; they differed
+//	                only in prompt wording and cost one call each, so they are one
+//	                call now, narrowed per run to the shapes the memory selected.
+//	memory_facts  — one row per durable statement, classified by fact_type
+//	                (world | assistant) and fact_kind (event | conversation),
+//	                carrying when/where/who/why, an occurrence window for events
+//	                and the entities the statement names. This is the
+//	                hindsight-style fact graph and is independent of the notes
+//	                pipeline.
 //
 // The conversation is fed as a single chunk into structure.Run, so everything
 // the compiler already knows (batching, evidence gating, LLM-judged merge of
@@ -58,11 +64,11 @@ var MemoryCompileKinds = []string{"memory_notes", "memory_facts"}
 
 // resolveMemoryCompileKinds maps configured memory types to compile kinds.
 //
-// nil means "the caller did not choose": the UI no longer offers a choice, so an
-// omitted memory_type runs every built-in pipeline. Legacy names
-// (semantic/episodic/procedural) resolve to memory_notes. An explicit raw-only
-// selection runs nothing, which is the historical "store raw messages only"
-// behaviour.
+// nil means "the caller did not choose": an omitted memory_type runs every
+// built-in pipeline. semantic/episodic/procedural resolve to memory_notes, the
+// pipeline that extracts all three (see dao.MemoryTypeAliases); how much of it
+// runs is decided by memoryNoteSections. An explicit raw-only selection runs
+// nothing, which is the historical "store raw messages only" behaviour.
 func resolveMemoryCompileKinds(memoryTypes []string) []string {
 	if memoryTypes == nil {
 		return append([]string(nil), MemoryCompileKinds...)
@@ -82,6 +88,62 @@ func resolveMemoryCompileKinds(memoryTypes []string) []string {
 	for _, kind := range MemoryCompileKinds {
 		if _, ok := wanted[kind]; ok {
 			out = append(out, kind)
+		}
+	}
+	return out
+}
+
+// memoryNoteShape is the template entity type behind a row's message type: the
+// procedure shape stores "procedural" rows, the other two keep their name.
+func memoryNoteShape(messageType string) string {
+	if messageType == "procedural" {
+		return "procedure"
+	}
+	return messageType
+}
+
+// memoryShapeWanted reports whether a row belongs to the shapes this run asked
+// for. A nil/empty selection means the whole pipeline, so every shape is wanted;
+// memory_facts has a single shape and is never narrowed.
+func memoryShapeWanted(kind string, sections []string, messageType string) bool {
+	if kind != "memory_notes" || len(sections) == 0 {
+		return true
+	}
+	shape := memoryNoteShape(messageType)
+	for _, section := range sections {
+		if section == shape {
+			return true
+		}
+	}
+	return false
+}
+
+// memoryNoteSections maps a memory's selection onto the entity types the
+// memory_notes template can emit, so the chosen subset is all the model is asked
+// to produce. nil keeps every section: "memory_notes" means the whole pipeline,
+// and so does a selection that names none of the three shapes.
+func memoryNoteSections(memoryTypes []string) []string {
+	all := false
+	selected := make(map[string]struct{}, 3)
+	for _, name := range memoryTypes {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "memory_notes":
+			all = true
+		case "semantic":
+			selected["semantic"] = struct{}{}
+		case "episodic":
+			selected["episodic"] = struct{}{}
+		case "procedural":
+			selected["procedure"] = struct{}{}
+		}
+	}
+	if all || len(selected) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(selected))
+	for _, section := range []string{"semantic", "episodic", "procedure"} {
+		if _, ok := selected[section]; ok {
+			out = append(out, section)
 		}
 	}
 	return out
@@ -147,12 +209,24 @@ func memoryCompileScope(memoryID string) string {
 }
 
 // compileMemoryKind runs one memory pipeline over one conversation.
-func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *CreateMemoryResponse, kind, conversation, llmRef, sourceID, taskID string) ([]extractedMemory, error) {
+func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *CreateMemoryResponse, kind string, sections []string, conversation, llmRef, sourceID, taskID string) ([]extractedMemory, error) {
 	template, err := builtinMemoryTemplate(kind)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errPermanentMemoryTask, err)
 	}
 	templateConfig := map[string]any(template.Config)
+	// memory_notes carries three shapes in one template. A memory that selected
+	// only some of them compiles only those, so the selection still decides what
+	// the model is asked to produce instead of being a label on the same output.
+	// Narrowing happens on the config itself because this path hands the variant
+	// its parser_config directly instead of resolving it from a template record.
+	if kind == "memory_notes" && len(sections) > 0 {
+		narrowed, err := structure.FilterConfigFields(templateConfig, sections, nil)
+		if err != nil {
+			return nil, fmt.Errorf("%w: narrow %s to %v: %w", errPermanentMemoryTask, kind, sections, err)
+		}
+		templateConfig = narrowed
+	}
 
 	deps, err := kccommon.ResolveDeps(ctx, mem.TenantID, llmRef, mem.EmbdID)
 	if err != nil {
@@ -187,14 +261,17 @@ func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *Creat
 	if err != nil {
 		return nil, fmt.Errorf("%w: pipeline %s: %w", errMemoryChatCall, kind, err)
 	}
-	return memoryItemsFromProducts(outputs.Products, kind, sourceID, taskID), nil
+	return memoryItemsFromProducts(outputs.Products, kind, sections, sourceID, taskID), nil
 }
 
 // memoryItemsFromProducts turns compiled rows into memory items.
 //
 // Both pipelines share the compiler's output shape (a `name`, a `description` and the
-// template's output_fields), so reading a row is one function per pipeline.
-func memoryItemsFromProducts(products []kccommon.Product, kind, sourceID, taskID string) []extractedMemory {
+// template's output_fields), so reading a row is one function per pipeline. When the
+// memory narrowed memory_notes to some of its shapes, a row of a shape nobody asked
+// for is dropped here: the prompt already asks for the subset, and a model that
+// answers with more must not widen what the memory stores.
+func memoryItemsFromProducts(products []kccommon.Product, kind string, sections []string, sourceID, taskID string) []extractedMemory {
 	items := make([]extractedMemory, 0, len(products))
 	for _, product := range products {
 		payload := map[string]any{}
@@ -202,7 +279,7 @@ func memoryItemsFromProducts(products []kccommon.Product, kind, sourceID, taskID
 			continue
 		}
 		item, ok := memoryRow(payload, kind)
-		if ok {
+		if ok && memoryShapeWanted(kind, sections, item.MessageType) {
 			items = append(items, item)
 		}
 	}
@@ -217,7 +294,48 @@ func memoryRow(payload map[string]any, kind string) (extractedMemory, bool) {
 	if kind == "memory_facts" {
 		return memoryFactRow(payload)
 	}
-	return memoryProcedureRow(payload, kind)
+	return memoryNoteRow(payload)
+}
+
+// memoryNoteRow reads one memory_notes row. The template emits three shapes and
+// names the shape in `type`, so the shape becomes the row's message type: a
+// client filtering on "semantic" gets semantic rows only, as it did when the
+// three types were three pipelines.
+func memoryNoteRow(payload map[string]any) (extractedMemory, bool) {
+	switch strings.ToLower(strings.TrimSpace(anyStringValue(payload["type"]))) {
+	case "semantic":
+		return memoryNoteStatementRow(payload, "semantic", memoryPathwayFact)
+	case "episodic":
+		return memoryNoteStatementRow(payload, "episodic", memoryPathwayEpisode)
+	case "relation":
+		return extractedMemory{}, false
+	default:
+		// procedure, plus the rows an older template wrote without a type
+		return memoryProcedureRow(payload)
+	}
+}
+
+// memoryNoteStatementRow reads a semantic or episodic row: the statement itself
+// plus the validity window the template asks for.
+func memoryNoteStatementRow(payload map[string]any, messageType, pathway string) (extractedMemory, bool) {
+	statement := strings.TrimSpace(anyStringValue(payload["name"]))
+	if statement == "" {
+		statement = strings.TrimSpace(anyStringValue(payload["what"]))
+	}
+	if statement == "" {
+		return extractedMemory{}, false
+	}
+	return extractedMemory{
+		MessageType: messageType,
+		Pathway:     pathway,
+		Content:     statement,
+		ValidAt:     strings.TrimSpace(anyStringValue(payload["valid_at"])),
+		InvalidAt:   strings.TrimSpace(anyStringValue(payload["invalid_at"])),
+		Meta: memoryRowMeta{
+			Evidence:   strings.TrimSpace(anyStringValue(payload["description"])),
+			Supersedes: anyStringList(payload["supersedes"]),
+		},
+	}, true
 }
 
 // memoryFactRow reads one fact: `name` is the statement, and the temporal and
@@ -248,6 +366,10 @@ func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
 			Why:         strings.TrimSpace(anyStringValue(payload["why"])),
 			OccurredEnd: strings.TrimSpace(anyStringValue(payload["occurred_end"])),
 			Entities:    anyStringList(payload["entities"]),
+			Evidence:    strings.TrimSpace(anyStringValue(payload["description"])),
+			EntityKeys:  entityKeysOf(anyStringList(payload["entities"])),
+			Supersedes:  anyStringList(payload["supersedes"]),
+			CausedBy:    anyStringList(payload["caused_by"]),
 		},
 	}, true
 }
@@ -267,10 +389,7 @@ func memoryFactPathway(factType, factKind string) string {
 
 // memoryProcedureRow reads one procedure: a task label, the prose that carries its steps, and
 // the structured prerequisites the template asked for.
-func memoryProcedureRow(payload map[string]any, kind string) (extractedMemory, bool) {
-	if entityType := strings.ToLower(strings.TrimSpace(anyStringValue(payload["type"]))); entityType == "relation" {
-		return extractedMemory{}, false
-	}
+func memoryProcedureRow(payload map[string]any) (extractedMemory, bool) {
 	label := strings.TrimSpace(anyStringValue(payload["name"]))
 	description := strings.TrimSpace(anyStringValue(payload["description"]))
 	if label == "" {
@@ -296,9 +415,13 @@ func memoryProcedureRow(payload map[string]any, kind string) (extractedMemory, b
 		lines = append(lines, "tools: "+strings.Join(tools, ", "))
 	}
 	return extractedMemory{
-		MessageType: kind,
+		MessageType: "procedural",
 		Pathway:     memoryPathwayProcedure,
 		Content:     strings.Join(lines, "\n"),
+		Meta: memoryRowMeta{
+			Evidence:   strings.TrimSpace(anyStringValue(payload["description"])),
+			Supersedes: anyStringList(payload["supersedes"]),
+		},
 	}, true
 }
 

@@ -65,7 +65,8 @@ func NewMemoryHandler(memoryService *service.MemoryService) *MemoryHandler {
 //
 // Request Parameters (JSON Body):
 //   - name (required): Memory name, max 128 characters
-//   - memory_type (required): Memory type array, supports ["raw", "semantic", "episodic", "procedural"]
+//   - memory_type (optional): Memory type array, supports ["raw", "semantic", "episodic", "procedural", "memory_facts"];
+//     "semantic"/"episodic"/"procedural" select one shape of the memory_notes pipeline, "memory_notes" selects all three
 //   - embd_id (required): Embedding model ID
 //   - llm_id (required): LLM model ID
 //   - tenant_embd_id (optional): Tenant embedding model ID

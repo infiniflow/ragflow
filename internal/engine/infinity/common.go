@@ -533,6 +533,18 @@ func buildFilterFromConditionRaw(condition map[string]interface{}, tableColumns 
 			continue
 		}
 
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range predicate. The memory index answers its as-of / window queries
+		// with this instead of post-filtering rows in Go.
+		if bounds, ok := v.(map[string]interface{}); ok {
+			if expr := buildNumericRangeCondition(k, bounds); expr != "" {
+				conditions = append(conditions, expr)
+			}
+			// A map with no supported operator would render as Go syntax inside
+			// the SQL predicate, so it is dropped instead of passed through.
+			continue
+		}
+
 		// Handle string values
 		if strVal, ok := v.(string); ok {
 			strVal = strings.ReplaceAll(strVal, "'", "''")
@@ -548,6 +560,51 @@ func buildFilterFromConditionRaw(condition map[string]interface{}, tableColumns 
 		return "1=1"
 	}
 	return strings.Join(conditions, " AND ")
+}
+
+// buildNumericRangeCondition renders the comparison operators of a filter value
+// as one SQL predicate. Unsupported keys are ignored, so a caller that adds a
+// new operator cannot widen a query by accident.
+func buildNumericRangeCondition(field string, bounds map[string]interface{}) string {
+	if len(bounds) == 0 {
+		return ""
+	}
+	order := []string{"gte", "gt", "lte", "lt"}
+	parts := make([]string, 0, len(order))
+	for _, op := range order {
+		raw, ok := bounds[op]
+		if !ok {
+			continue
+		}
+		number, ok := filterBoundNumber(raw)
+		if !ok {
+			continue
+		}
+		symbol := map[string]string{"gte": ">=", "gt": ">", "lte": "<=", "lt": "<"}[op]
+		parts = append(parts, fmt.Sprintf("%s %s %s", field, symbol, formatFilterFloat(number)))
+	}
+	return strings.Join(parts, " AND ")
+}
+
+// filterBoundNumber reads a comparison bound out of a filter map.
+func filterBoundNumber(value interface{}) (float64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		return typed, true
+	case float32:
+		return float64(typed), true
+	case int:
+		return float64(typed), true
+	case int32:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	case json.Number:
+		if parsed, err := typed.Float64(); err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
 }
 
 // columnExists checks if a column exists in the table

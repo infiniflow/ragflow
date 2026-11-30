@@ -63,6 +63,19 @@ config:
           Plain strings naming what the statement is about: people, organizations, places, key
           objects and concepts ("Alice", "Kubernetes", "CKA"). Include "user" when the statement is
           about the user. Empty only when the statement names nothing.
+      - name: supersedes
+        type: list
+        required: false
+        description: >-
+          Earlier statements this one replaces, quoted verbatim from what memory already holds: a
+          state that changed, a preference that was overridden, a fact that was corrected. Never
+          restate a statement this one agrees with.
+      - name: caused_by
+        type: list
+        required: false
+        description: >-
+          The statements in this same response that caused or enabled this one, quoted verbatim
+          from their `name`. Empty when nothing in this response caused it.
     fields:
       - type: fact
         description: One durable statement the conversation supports.

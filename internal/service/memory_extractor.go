@@ -462,8 +462,11 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 	if len(kinds) == 0 {
 		return []extractedMemory{}, nil
 	}
+	// A memory that picked semantic/episodic/procedural runs memory_notes, but
+	// only over the shapes it picked.
+	sections := memoryNoteSections(memoryTypes)
 
-	extracted, err := s.extractByLLM(ctx, mem, kinds, msg, task.TaskID)
+	extracted, err := s.extractByLLM(ctx, mem, kinds, sections, msg, task.TaskID)
 	if err != nil {
 		if !errors.Is(err, errMemoryChatCall) {
 			return nil, err
@@ -519,9 +522,19 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 	for _, item := range extracted {
 		messages = append(messages, buildExtractedMessage(task.SourceID, task.MemoryID, msg, item))
 	}
-	if err = s.embedAndSaveMessages(ctx, mem, messages); err != nil {
+	vectors, err := s.embedAndSaveMessagesWithVectors(ctx, mem, messages)
+	if err != nil {
 		return classifyMemoryTaskDependencyError(err)
 	}
+	// The three networks are written after the facts they describe: expiry has
+	// to close rows the memory already holds, and the links have to point at
+	// message ids that now exist. A failure here degrades recall, never the
+	// extraction itself, so it is logged and not retried.
+	now := memoryNow().Format(memoryTimeLayout)
+	recent := s.loadRecentMemoryRows(ctx, mem, factTypesOf(extracted), existingFactDedupeWindow)
+	s.supersedeMemoryFacts(ctx, mem, extracted, recent, now)
+	s.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(extracted), now)
+	s.writeMemoryLinks(ctx, mem, msg, extracted, vectors, recent, now)
 	return nil
 }
 
@@ -533,7 +546,7 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 // conversation, the memory's model settings and the memory-level prompt
 // customization. Adding or retuning a memory type is a template change, not a
 // change here.
-func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds []string, msg MemoryMessage, taskID string) ([]extractedMemory, error) {
+func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds, sections []string, msg MemoryMessage, taskID string) ([]extractedMemory, error) {
 	// The turn's own time is the reference for relative dates. Without it the
 	// template would have to guess "yesterday" from the model's clock.
 	conversation := fmt.Sprintf("User Input: %s\nAgent Response: %s", msg.UserInput, msg.AgentResponse)
@@ -552,18 +565,37 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	runCtx := permission.WithTenantID(ctx, mem.TenantID)
 	_ = s.updateTaskProgress(ctx, taskID, 0.15, "Prepared conversation and models.")
 
+	// Windowing: a long turn is cut at turn/sentence boundaries into char-budget
+	// chunks, and the earlier turns of the session are handed over as read-only
+	// context. hindsight does the same thing at the document level (its retain
+	// chunker is 3000 characters with turn boundaries); doing it per turn keeps
+	// the existing one-task-per-turn scheduling intact while stopping an
+	// over-long turn from being silently truncated by the model window.
+	windows := splitMemoryWindows(conversation, memoryWindowCharBudget)
+	if len(windows) == 0 {
+		windows = []string{conversation}
+	}
+	context := s.memorySessionContext(ctx, mem, msg)
 	collected := make([]extractedMemory, 0, len(kinds))
-	for _, kind := range kinds {
-		items, err := s.compileMemoryKind(runCtx, mem, kind, conversation, llmRef, sourceID, taskID)
-		if err != nil {
-			// A model that cannot be resolved (deleted, no access, malformed
-			// provider config) will never resolve on retry: keep it permanent.
-			if errors.Is(err, errModelConfigUnavailable) {
+	for i, window := range windows {
+		if len(windows) > 1 {
+			window = fmt.Sprintf("Conversation window %d/%d:\n%s", i+1, len(windows), window)
+		}
+		if i == 0 && context != "" {
+			window = "Earlier conversation (context only — do not extract from it):\n" + context + "\n\n" + window
+		}
+		for _, kind := range kinds {
+			items, err := s.compileMemoryKind(runCtx, mem, kind, sections, window, llmRef, sourceID, taskID)
+			if err != nil {
+				// A model that cannot be resolved (deleted, no access, malformed
+				// provider config) will never resolve on retry: keep it permanent.
+				if errors.Is(err, errModelConfigUnavailable) {
+					return nil, err
+				}
 				return nil, err
 			}
-			return nil, err
+			collected = append(collected, items...)
 		}
-		collected = append(collected, items...)
 	}
 	return collected, nil
 }
@@ -682,6 +714,20 @@ func buildExtractedMessage(sourceID int64, memoryID string, msg MemoryMessage, i
 		"invalid_at":   storedInvalidAt,
 		"forget_at":    nil,
 		"status":       true,
+	}
+	// The numeric companions are what the engines range-filter on: an as-of or
+	// window query is a comparison on these two, not a parse of the display
+	// strings. A row without an end is open-ended, so its end is the far-future
+	// sentinel and a half-open query stays a plain range.
+	if seconds, ok := memoryEpochSeconds(item.ValidAt); ok {
+		message["valid_at_flt"] = seconds
+	}
+	if item.InvalidAt != "" {
+		if seconds, ok := memoryEpochSeconds(item.InvalidAt); ok {
+			message["invalid_at_flt"] = seconds
+		}
+	} else {
+		message["invalid_at_flt"] = float64(memoryOpenEndEpochSeconds)
 	}
 	if !item.Meta.empty() {
 		message["meta"] = encodeMemoryRowMeta(item.Meta)

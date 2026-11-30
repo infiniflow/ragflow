@@ -2,27 +2,38 @@ import { FormFieldConfig, FormFieldType } from '@/components/dynamic-form';
 import { EmbeddingSelect } from '@/pages/dataset/setting/embedding-select';
 import { LLMSelect } from '@/pages/dataset/setting/common-item';
 import { TFunction } from 'i18next';
-// Memory types are the built-in compilation pipelines. The old
-// semantic/episodic/procedural split is gone: all three are one pipeline
-// (memory_notes), and memory_facts is the fact graph.
+// Memory types are the extraction shapes. semantic/episodic/procedural are one
+// compilation pipeline (memory_notes) with three shapes, and each is selectable
+// on its own: the selection decides what the compiler is asked to produce.
+// memory_facts is the separate hindsight-style fact graph.
 export enum MemoryType {
   Raw = 'raw',
-  Notes = 'memory_notes',
+  Semantic = 'semantic',
+  Episodic = 'episodic',
+  Procedural = 'procedural',
   Facts = 'memory_facts',
 }
 export const MemoryOptions = (t: TFunction) => [
   { label: t('memories.raw'), value: MemoryType.Raw, locked: true },
-  { label: t('memories.memoryNotes'), value: MemoryType.Notes },
+  { label: t('memories.semantic'), value: MemoryType.Semantic },
+  { label: t('memories.episodic'), value: MemoryType.Episodic },
+  { label: t('memories.procedural'), value: MemoryType.Procedural },
   { label: t('memories.memoryFacts'), value: MemoryType.Facts },
 ];
+// The three shapes of memory_notes are what a memory extracts unless the user
+// narrows the selection; matches DefaultMemoryTypes() on the server.
+export const defaultMemoryTypes = [
+  MemoryType.Semantic,
+  MemoryType.Episodic,
+  MemoryType.Procedural,
+];
 // raw is always stored by the API, so the pipeline selector offers only the
-// extraction pipelines a user can opt into.
+// extraction shapes a user can opt into.
 export const memoryPipelineOptions = (t: TFunction) =>
   MemoryOptions(t).filter((option) => option.value !== MemoryType.Raw);
-// A memory runs memory_notes by default, matching DefaultMemoryTypes() on the
-// server; memory_facts is a second extraction pass and is opt-in. The selection
-// is what the compiler is asked to produce, so it belongs in the create form
-// rather than being fixed.
+// A memory extracts all three shapes of memory_notes by default; memory_facts is
+// a second extraction pass and is opt-in. The selection is what the compiler is
+// asked to produce, so it belongs in the create form rather than being fixed.
 export const createMemoryFields = (t: TFunction) =>
   [
     {
@@ -56,7 +67,7 @@ export const createMemoryFields = (t: TFunction) =>
       tooltip: t('memories.memoryPipelineTip'),
       type: FormFieldType.MultiSelect,
       options: memoryPipelineOptions(t),
-      defaultValue: [MemoryType.Notes],
+      defaultValue: defaultMemoryTypes,
     },
   ] as FormFieldConfig[];
 
@@ -64,5 +75,5 @@ export const defaultMemoryFields = {
   name: '',
   embd_id: '',
   llm_id: '',
-  memory_type: [MemoryType.Notes],
+  memory_type: defaultMemoryTypes,
 };

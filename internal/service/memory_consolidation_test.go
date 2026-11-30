@@ -380,7 +380,14 @@ func TestConsolidationPassWritesObservationsAndStampsRows(t *testing.T) {
 
 	docEngine := &consolidationDocEngine{
 		rows: []map[string]interface{}{
-			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts", "content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00"},
+			{
+				"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00",
+				"meta": encodeMemoryRowMeta(memoryRowMeta{
+					FactType: "world", FactKind: "event", OccurredEnd: "2026-11-01",
+					Entities: []string{"Alice", "Acme"},
+				}),
+			},
 			{"id": "mem-1_12", "message_id": int64(12), "message_type": "memory_notes", "content": "Thanks!", "valid_at": "2026-11-02 00:00:00"},
 		},
 	}
@@ -446,8 +453,16 @@ func TestConsolidationPassWritesObservationsAndStampsRows(t *testing.T) {
 		ids, _ := update.condition["id"].([]string)
 		if len(ids) == 1 && ids[0] == "mem-1_11" {
 			assigned = true
-			if got := decodeMemoryRowMeta(update.value["meta"]).ObservationID; got != observationID {
+			stamped := decodeMemoryRowMeta(update.value["meta"])
+			if got := stamped.ObservationID; got != observationID {
 				t.Fatalf("source row stamped with %q, want %q", got, observationID)
+			}
+			// The stamp adds the observation id; the fact's own detail must
+			// survive, because no other column carries it.
+			if stamped.FactType != "world" || stamped.FactKind != "event" ||
+				stamped.OccurredEnd != "2026-11-01" ||
+				strings.Join(stamped.Entities, ",") != "Alice,Acme" {
+				t.Fatalf("source row lost its fact detail: %+v", stamped)
 			}
 			if update.value["consolidated_at"] != now.Format(memoryTimeLayout) {
 				t.Fatalf("source consolidated_at = %v", update.value["consolidated_at"])

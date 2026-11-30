@@ -100,6 +100,10 @@ type consolidationSourceRow struct {
 	Content   string
 	ValidAt   string
 	InvalidAt string
+	// Meta is the row's own state as stored before this pass. Stamping a merged
+	// row adds the observation id to it; the fact's classification, temporal
+	// detail and entities must survive, because nothing else keeps them.
+	Meta memoryRowMeta
 }
 
 // memoryRowMeta is the per-row state the memory pipelines and the consolidation pass
@@ -128,13 +132,45 @@ type memoryRowMeta struct {
 	Why         string   `json:"why,omitempty"`
 	OccurredEnd string   `json:"occurred_end,omitempty"`
 	Entities    []string `json:"entities,omitempty"`
+
+	// Evidence is the source wording the pipeline quoted behind the statement.
+	// Without it a recalled row can only be trusted, not checked: the statement
+	// is the model's sentence, the evidence is what the conversation said.
+	Evidence string `json:"evidence,omitempty"`
+	// EntityKeys are the canonical keys of the entities the row mentions. The
+	// entity rows carry the reverse direction (their source message ids), which
+	// is the join the entity network traverses; keys live in meta because a
+	// memory index has no array column.
+	EntityKeys []string `json:"entity_keys,omitempty"`
+	// Supersedes lists the earlier statements this row replaces, verbatim. The
+	// replaced rows are stamped invalid at ingest instead of at read time.
+	Supersedes []string `json:"supersedes,omitempty"`
+	// SupersededBy is the message id of the row that replaced this one.
+	SupersededBy string `json:"superseded_by,omitempty"`
+	// CausedBy lists the statements from the same extraction that caused this
+	// one; the causal links are derived from it.
+	CausedBy []string `json:"caused_by,omitempty"`
+
+	// FirstSeen and LastSeen bound an entity row's mention interval.
+	FirstSeen string `json:"first_seen,omitempty"`
+	LastSeen  string `json:"last_seen,omitempty"`
+
+	// The endpoint of a link row (memory_links carries the same four values as
+	// its own columns; here they ride in meta because the index has none).
+	LinkFrom   int64   `json:"link_from,omitempty"`
+	LinkTo     int64   `json:"link_to,omitempty"`
+	LinkType   string  `json:"link_type,omitempty"`
+	LinkWeight float64 `json:"link_weight,omitempty"`
 }
 
 // empty reports whether the row carries no state worth storing.
 func (m memoryRowMeta) empty() bool {
 	return m.ObservationID == "" && m.ObservationKey == "" && len(m.ObservationScopes) == 0 &&
 		len(m.SourceMessageIDs) == 0 && m.FactType == "" && m.FactKind == "" && m.When == "" &&
-		m.Where == "" && m.Who == "" && m.Why == "" && m.OccurredEnd == "" && len(m.Entities) == 0
+		m.Where == "" && m.Who == "" && m.Why == "" && m.OccurredEnd == "" && len(m.Entities) == 0 &&
+		m.Evidence == "" && len(m.EntityKeys) == 0 && len(m.Supersedes) == 0 &&
+		m.SupersededBy == "" && len(m.CausedBy) == 0 && m.FirstSeen == "" && m.LastSeen == "" &&
+		m.LinkFrom == 0 && m.LinkTo == 0 && m.LinkType == "" && m.LinkWeight == 0
 }
 
 // encodeMemoryRowMeta renders a row's state for the `meta` column. An
@@ -405,7 +441,7 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 	req := &enginetypes.SearchRequest{
 		IndexNames:   []string{MemoryIndexName(mem.TenantID)},
 		Limit:        memoryConsolidationBatchSize,
-		SelectFields: []string{"id", "message_id", "message_type", "bucket", "content", "valid_at", "invalid_at"},
+		SelectFields: []string{"id", "message_id", "message_type", "bucket", "content", "valid_at", "invalid_at", "meta"},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
 			"message_type": consolidationSourceTypes(),
@@ -431,6 +467,7 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 			ValidAt:     memoryStringParam(chunk["valid_at"]),
 			InvalidAt:   memoryStringParam(chunk["invalid_at"]),
 			MessageID:   memoryInt64Param(chunk["message_id"]),
+			Meta:        decodeMemoryRowMeta(chunk["meta"]),
 		}
 		if row.MessageID == 0 {
 			row.MessageID = messageIDFromDocID(row.ID)
@@ -552,8 +589,10 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 // (or by identical text), and a row's consolidated_at is written once.
 func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, plans []plannedObservation, now time.Time) error {
 	rowIDs := make(map[string]struct{}, len(rows))
+	rowMeta := make(map[string]memoryRowMeta, len(rows))
 	for _, row := range rows {
 		rowIDs[row.ID] = struct{}{}
+		rowMeta[row.ID] = row.Meta
 	}
 
 	stamp := now.Format(memoryTimeLayout)
@@ -636,13 +675,27 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 		byObservation[observationID] = append(byObservation[observationID], docID)
 	}
 	for observationID, ids := range byObservation {
-		if err := s.memories.docEngine.UpdateChunks(ctx,
-			map[string]interface{}{"id": ids},
-			map[string]interface{}{
-				"consolidated_at": stamp,
-				"meta":            encodeMemoryRowMeta(memoryRowMeta{ObservationID: observationID}),
-			}, MemoryIndexName(mem.TenantID), mem.ID); err != nil {
-			return fmt.Errorf("stamp consolidated rows: %w", err)
+		// The stamp adds the observation id to each row's own state instead of
+		// replacing it: the fact's classification, occurrence window and entities
+		// live nowhere else, so overwriting meta would erase them the moment the
+		// row is consolidated. Rows of one observation differ, so group by the
+		// encoded state and write one update per distinct value.
+		byMeta := make(map[string][]string, len(ids))
+		for _, docID := range ids {
+			meta := rowMeta[docID]
+			meta.ObservationID = observationID
+			encoded := encodeMemoryRowMeta(meta)
+			byMeta[encoded] = append(byMeta[encoded], docID)
+		}
+		for encoded, groupIDs := range byMeta {
+			if err := s.memories.docEngine.UpdateChunks(ctx,
+				map[string]interface{}{"id": groupIDs},
+				map[string]interface{}{
+					"consolidated_at": stamp,
+					"meta":            encoded,
+				}, MemoryIndexName(mem.TenantID), mem.ID); err != nil {
+				return fmt.Errorf("stamp consolidated rows: %w", err)
+			}
 		}
 	}
 	return s.markRowsConsolidated(ctx, mem, unassigned, now)

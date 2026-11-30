@@ -32,16 +32,27 @@ export const useMemoryFormSchema = (
   const { t } = useTranslation();
   const { data: messageData } = useFetchMemoryMessageList();
   const modelsEditable = !messageData?.messages?.total_count;
-  const { validIds: validLlmIds, isFetched: modelsFetched } = useModelValidIds(
-    ModelTypeMap.llm_id,
-    tenantId,
-    ownerUserId,
-  );
-  const { validIds: validEmbdIds } = useModelValidIds(
-    ModelTypeMap.embd_id,
-    tenantId,
-    ownerUserId,
-  );
+  const {
+    validIds: validLlmIds,
+    isFetched: llmModelsFetched,
+    isSettled: llmModelsSettled,
+    getPendingMessage: llmPendingMessage,
+  } = useModelValidIds(ModelTypeMap.llm_id, tenantId, ownerUserId);
+  const {
+    validIds: validEmbdIds,
+    isFetched: embdModelsFetched,
+    isSettled: embdModelsSettled,
+    getPendingMessage: embdPendingMessage,
+  } = useModelValidIds(ModelTypeMap.embd_id, tenantId, ownerUserId);
+  // A group reference resolves asynchronously, so the list can be fetched while
+  // one of its ids is still outstanding. "Loaded" therefore means settled, not
+  // merely fetched: revalidating before that would flag a reference that is
+  // still on its way.
+  const modelsFetched =
+    llmModelsFetched &&
+    embdModelsFetched &&
+    llmModelsSettled &&
+    embdModelsSettled;
 
   const formSchema = useMemo(
     () =>
@@ -53,27 +64,38 @@ export const useMemoryFormSchema = (
           ...advancedSettingsFormSchema,
         })
         .superRefine((values, ctx) => {
-          if (!modelsFetched) return;
-          if (values.llm_id && !validLlmIds.has(values.llm_id)) {
+          if (!llmModelsFetched || !embdModelsFetched) return;
+          // An id that is not in validIds is either gone or still resolving. The
+          // pending message is what the select shows for the same value, so the
+          // error and the marker agree instead of one calling it unavailable.
+          const report = (
+            path: 'llm_id' | 'embd_id',
+            value: string,
+            validIds: Set<string>,
+            pendingMessage?: (id: string) => string | undefined,
+          ) => {
+            if (!value || validIds.has(value)) return;
             ctx.addIssue({
-              path: ['llm_id'],
-              message: t('common.modelUnavailable'),
+              path: [path],
+              message: pendingMessage?.(value) ?? t('common.modelUnavailable'),
               code: z.ZodIssueCode.custom,
             });
-          }
-          if (
-            modelsEditable &&
-            values.embd_id &&
-            !validEmbdIds.has(values.embd_id)
-          ) {
-            ctx.addIssue({
-              path: ['embd_id'],
-              message: t('common.modelUnavailable'),
-              code: z.ZodIssueCode.custom,
-            });
+          };
+          report('llm_id', values.llm_id, validLlmIds, llmPendingMessage);
+          if (modelsEditable) {
+            report('embd_id', values.embd_id, validEmbdIds, embdPendingMessage);
           }
         }),
-    [t, modelsFetched, modelsEditable, validLlmIds, validEmbdIds],
+    [
+      t,
+      llmModelsFetched,
+      embdModelsFetched,
+      modelsEditable,
+      validLlmIds,
+      validEmbdIds,
+      llmPendingMessage,
+      embdPendingMessage,
+    ],
   );
 
   return { formSchema, modelsFetched, modelsEditable };

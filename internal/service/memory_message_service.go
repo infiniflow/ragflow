@@ -359,6 +359,9 @@ func buildRawMessage(
 ) map[string]any {
 	content := fmt.Sprintf("User Input: %s\nAgent Response: %s",
 		msg.UserInput, msg.AgentResponse)
+	// valid_at is stamped as server-local wall clock, not UTC.
+	now := memoryNow()
+	validAt := now.Format(memoryTimeLayout)
 	return map[string]any{
 		"message_id":   rawMessageID,
 		"message_type": "raw",
@@ -368,11 +371,14 @@ func buildRawMessage(
 		"agent_id":     msg.AgentID,
 		"session_id":   msg.SessionID,
 		"content":      content,
-		// valid_at is stamped as server-local wall clock, not UTC.
-		"valid_at":   memoryNow().Format(memoryTimeLayout),
-		"invalid_at": nil,
-		"forget_at":  nil,
-		"status":     true,
+		"valid_at":     validAt,
+		"invalid_at":   nil,
+		"forget_at":    nil,
+		"status":       true,
+		// A raw turn is valid from the moment it happened and never expires, so
+		// the windowing pass can find it by time like any other row.
+		"valid_at_flt":   float64(now.Unix()),
+		"invalid_at_flt": float64(memoryOpenEndEpochSeconds),
 	}
 }
 
@@ -418,14 +424,22 @@ func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemo
 // embedding model and inserts the batch into the memory's chunk store,
 // creating the index on first use. Mirrors Python embed_and_save.
 func (s *MemoryMessageService) embedAndSaveMessages(ctx context.Context, mem *CreateMemoryResponse, messages []map[string]any) error {
+	_, err := s.embedAndSaveMessagesWithVectors(ctx, mem, messages)
+	return err
+}
+
+// embedAndSaveMessagesWithVectors also returns the vectors it wrote, so the
+// graph writer can draw a batch's semantic links without a second embedding
+// call — the vectors are exactly what the rows were indexed with.
+func (s *MemoryMessageService) embedAndSaveMessagesWithVectors(ctx context.Context, mem *CreateMemoryResponse, messages []map[string]any) ([][]float64, error) {
 	if mem == nil {
-		return errors.New("memory not found")
+		return nil, errors.New("memory not found")
 	}
 	if s == nil || s.memories == nil || s.memories.docEngine == nil {
-		return errors.New("message store is not initialized")
+		return nil, errors.New("message store is not initialized")
 	}
 	if len(messages) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	contents := make([]string, len(messages))
@@ -455,14 +469,14 @@ func (s *MemoryMessageService) embedAndSaveMessages(ctx context.Context, mem *Cr
 			return nil
 		}, AuxChatFailoverCanRetry)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	vectorDim := 0
 	for i, message := range messages {
 		vector := embeddings[i].Embedding
 		if len(vector) == 0 {
-			return errors.New("embedding response is empty")
+			return nil, errors.New("embedding response is empty")
 		}
 		vectorDim = len(vector)
 		message[common.VectorColumnName(len(vector))] = vector
@@ -477,17 +491,21 @@ func (s *MemoryMessageService) embedAndSaveMessages(ctx context.Context, mem *Cr
 	// column and the observation columns, which is how a memory created before
 	// observation consolidation gains them.
 	if err := s.memories.docEngine.CreateChunkStore(ctx, indexName, mem.ID, vectorDim, "", ""); err != nil {
-		return fmt.Errorf("create message index: %w", err)
+		return nil, fmt.Errorf("create message index: %w", err)
 	}
 	docs := make([]map[string]interface{}, len(messages))
 	for i, message := range messages {
 		docs[i] = mapStringAny(message)
 	}
 	if _, err := s.memories.docEngine.InsertChunks(ctx, docs, indexName, mem.ID, ""); err != nil {
-		return fmt.Errorf("insert message into memory: %w", err)
+		return nil, fmt.Errorf("insert message into memory: %w", err)
 	}
 
-	return nil
+	vectors := make([][]float64, len(embeddings))
+	for i := range embeddings {
+		vectors[i] = embeddings[i].Embedding
+	}
+	return vectors, nil
 }
 
 // insertMemoryTask persists both task records atomically.

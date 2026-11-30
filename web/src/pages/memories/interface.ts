@@ -13,15 +13,21 @@ export interface MemoryListParams {
   desc?: boolean;
   owner_ids?: string[];
 }
-export type MemoryType = 'raw' | 'memory_notes' | 'memory_facts';
+export type MemoryType =
+  | 'raw'
+  | 'semantic'
+  | 'episodic'
+  | 'procedural'
+  | 'memory_facts';
 export type StorageType = 'table' | 'graph';
 export type Permissions = 'me' | 'team';
 export type ForgettingPolicy = 'FIFO' | 'LRU';
 export interface ICreateMemoryProps {
   name: string;
-  // Which built-in extraction pipelines this memory runs. memory_notes is the
-  // default; memory_facts is opt-in. raw is always stored and is added by the
-  // server, so it is not expected here.
+  // Which extraction shapes this memory runs. semantic/episodic/procedural are
+  // the three shapes of the memory_notes pipeline and are the default;
+  // memory_facts is a separate pipeline and is opt-in. raw is always stored and
+  // is added by the server, so it is not expected here.
   memory_type?: MemoryType[];
   embd_id: string;
   llm_id: string;

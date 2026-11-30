@@ -25,7 +25,45 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
 )
+
+// TestMemoryNotesNarrowingDropsTheOtherShapes pins that a narrowed selection
+// reaches the prompt: selecting semantic must not leave the procedure
+// instructions in it, or the model would still produce procedures.
+func TestMemoryNotesNarrowingDropsTheOtherShapes(t *testing.T) {
+	template, err := builtinMemoryTemplate("memory_notes")
+	if err != nil {
+		t.Fatalf("builtinMemoryTemplate: %v", err)
+	}
+	cfg := map[string]any(template.Config)
+	full, _ := structure.HypergraphPrompts(cfg, "English")
+	for _, shape := range []string{"semantic", "episodic", "procedure"} {
+		if !strings.Contains(full, "- type: "+shape) {
+			t.Fatalf("full memory_notes prompt is missing the %s shape", shape)
+		}
+	}
+
+	semanticOnly, err := structure.FilterConfigFields(cfg, []string{"semantic"}, nil)
+	if err != nil {
+		t.Fatalf("FilterConfigFields: %v", err)
+	}
+	prompt, _ := structure.HypergraphPrompts(semanticOnly, "English")
+	if !strings.Contains(prompt, "- type: semantic") {
+		t.Fatalf("narrowed prompt lost the semantic shape:\n%s", prompt)
+	}
+	for _, shape := range []string{"episodic", "procedure"} {
+		if strings.Contains(prompt, "- type: "+shape) {
+			t.Fatalf("narrowed prompt still asks for %s:\n%s", shape, prompt)
+		}
+	}
+	for _, key := range []string{"- steps (list", "- goal (str", "- preconditions (list", "- tools (list"} {
+		if strings.Contains(prompt, key) {
+			t.Fatalf("narrowed prompt still asks for %q:\n%s", key, prompt)
+		}
+	}
+}
 
 func TestMemoryMessageTypesValidatesNames(t *testing.T) {
 	tests := []struct {
@@ -40,6 +78,9 @@ func TestMemoryMessageTypesValidatesNames(t *testing.T) {
 		{name: "raw allowed", value: []string{"raw", "episodic"}, want: "raw,episodic"},
 		{name: "case and spaces normalised", value: []string{" Semantic "}, want: "semantic"},
 		{name: "duplicates collapse", value: []string{"semantic", "semantic"}, want: "semantic"},
+		{name: "pipeline id stays alone", value: []string{"memory_facts"}, want: "memory_facts"},
+		{name: "notes expands to its shapes", value: []string{"memory_notes"}, want: "semantic,episodic,procedural"},
+		{name: "notes does not repeat a named shape", value: []string{"memory_notes", "semantic"}, want: "semantic,episodic,procedural"},
 		{name: "unknown rejected", value: []string{"semantic", "working"}, wantErr: true},
 	}
 	for _, test := range tests {
@@ -66,7 +107,9 @@ func TestFactOnlyMessageTypesExcludesRaw(t *testing.T) {
 	if strings.Contains(got, "raw") {
 		t.Fatalf("FactOnlyMessageTypes() = %q, must not include raw", got)
 	}
-	for _, want := range []string{"memory_notes", "memory_facts"} {
+	// Rows carry the shape they were extracted as, so the derived set is the
+	// three shapes plus the fact graph and the observations they became.
+	for _, want := range []string{"semantic", "episodic", "procedural", "memory_facts"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("FactOnlyMessageTypes() = %q, missing %q", got, want)
 		}
@@ -303,7 +346,7 @@ func TestMemoryFactPathwayFollowsHindsightClassification(t *testing.T) {
 // TestMemoryProcedureRowRendersTheSteps pins the notes pipeline: a procedure row keeps its
 // label, the prose that carries the steps, and the structured prerequisites.
 func TestMemoryProcedureRowRendersTheSteps(t *testing.T) {
-	item, ok := memoryProcedureRow(map[string]any{
+	item, ok := memoryRow(map[string]any{
 		"type":          "procedure",
 		"name":          "Cut a release",
 		"description":   "Branch from main, tag, push the tag.",
@@ -315,7 +358,7 @@ func TestMemoryProcedureRowRendersTheSteps(t *testing.T) {
 	if !ok {
 		t.Fatal("a procedure row was dropped")
 	}
-	if item.Pathway != memoryPathwayProcedure || item.MessageType != "memory_notes" {
+	if item.Pathway != memoryPathwayProcedure || item.MessageType != "procedural" {
 		t.Fatalf("procedure row = %+v", item)
 	}
 	for _, want := range []string{"Cut a release", "Branch from main", "goal: ship a version",
@@ -324,11 +367,109 @@ func TestMemoryProcedureRowRendersTheSteps(t *testing.T) {
 			t.Fatalf("procedure content missing %q:\n%s", want, item.Content)
 		}
 	}
-	if _, ok := memoryProcedureRow(map[string]any{"type": "relation", "name": "x"}, "memory_notes"); ok {
+	if _, ok := memoryRow(map[string]any{"type": "relation", "name": "x"}, "memory_notes"); ok {
 		t.Fatal("a relation row is not a memory item")
 	}
-	if _, ok := memoryProcedureRow(map[string]any{"type": "procedure"}, "memory_notes"); ok {
+	if _, ok := memoryRow(map[string]any{"type": "procedure"}, "memory_notes"); ok {
 		t.Fatal("a procedure without text must not become a row")
+	}
+}
+
+// TestMemoryNoteRowKeepsTheShape pins the three shapes memory_notes emits: the
+// row keeps the shape it was extracted as, so a filter on semantic never returns
+// an event.
+func TestMemoryNoteRowKeepsTheShape(t *testing.T) {
+	tests := []struct {
+		name        string
+		payload     map[string]any
+		wantType    string
+		wantPathway string
+		wantValid   string
+		wantInvalid string
+	}{
+		{
+			name: "semantic keeps its window",
+			payload: map[string]any{
+				"type": "semantic", "name": "Wang Wei is a data engineer based in Chengdu.",
+				"valid_at": "2026-11-30 10:00:00",
+			},
+			wantType: "semantic", wantPathway: memoryPathwayFact, wantValid: "2026-11-30 10:00:00",
+		},
+		{
+			name: "episodic keeps its window",
+			payload: map[string]any{
+				"type": "episodic", "name": "On 2026-11-29 the user passed the CKA exam.",
+				"valid_at": "2026-11-29 00:00:00", "invalid_at": "2026-11-29 00:00:00",
+			},
+			wantType: "episodic", wantPathway: memoryPathwayEpisode,
+			wantValid: "2026-11-29 00:00:00", wantInvalid: "2026-11-29 00:00:00",
+		},
+		{
+			name: "unknown shape stays a procedure",
+			payload: map[string]any{
+				"name": "Cut a release", "description": "Run the script.",
+			},
+			wantType: "procedural", wantPathway: memoryPathwayProcedure,
+		},
+	}
+	for _, tc := range tests {
+		item, ok := memoryRow(tc.payload, "memory_notes")
+		if !ok {
+			t.Fatalf("%s: row dropped", tc.name)
+		}
+		if item.MessageType != tc.wantType || item.Pathway != tc.wantPathway ||
+			item.ValidAt != tc.wantValid || item.InvalidAt != tc.wantInvalid {
+			t.Fatalf("%s: row = %+v", tc.name, item)
+		}
+	}
+}
+
+// TestMemoryNoteSections pins the narrowing: the selection decides which shapes
+// the compiler is asked to produce, and memory_notes means all of them.
+func TestMemoryNoteSections(t *testing.T) {
+	tests := []struct {
+		types []string
+		want  string
+	}{
+		{nil, ""},
+		{[]string{"raw"}, ""},
+		{[]string{"memory_notes"}, ""},
+		{[]string{"memory_notes", "semantic"}, ""},
+		{[]string{"raw", "semantic"}, "semantic"},
+		{[]string{"raw", "procedural"}, "procedure"},
+		{[]string{"raw", "episodic", "semantic"}, "semantic,episodic"},
+		{[]string{"raw", "semantic", "episodic", "procedural"}, "semantic,episodic,procedure"},
+		{[]string{"raw", "memory_facts"}, ""},
+	}
+	for _, tc := range tests {
+		if got := strings.Join(memoryNoteSections(tc.types), ","); got != tc.want {
+			t.Errorf("memoryNoteSections(%v) = %q, want %q", tc.types, got, tc.want)
+		}
+	}
+}
+
+// TestMemoryShapeWanted pins the read-side guard: a row of a shape the memory did
+// not select is dropped even if the model produced it.
+func TestMemoryShapeWanted(t *testing.T) {
+	tests := []struct {
+		kind        string
+		sections    []string
+		messageType string
+		want        bool
+	}{
+		{"memory_notes", nil, "procedural", true},
+		{"memory_notes", []string{"semantic"}, "semantic", true},
+		{"memory_notes", []string{"semantic"}, "episodic", false},
+		{"memory_notes", []string{"semantic"}, "procedural", false},
+		{"memory_notes", []string{"procedure"}, "procedural", true},
+		{"memory_notes", []string{"episodic", "procedure"}, "procedural", true},
+		{"memory_facts", []string{"semantic"}, "memory_facts", true},
+	}
+	for _, tc := range tests {
+		if got := memoryShapeWanted(tc.kind, tc.sections, tc.messageType); got != tc.want {
+			t.Errorf("memoryShapeWanted(%q, %v, %q) = %v, want %v",
+				tc.kind, tc.sections, tc.messageType, got, tc.want)
+		}
 	}
 }
 

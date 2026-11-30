@@ -1840,6 +1840,47 @@ func cloneFilterSnapshot(q map[string]interface{}) map[string]interface{} {
 // buildBoolQueryFromCondition builds an ES bool query from condition map.
 // Skill indexes use status, regular chunk indexes use kb_id, and memory
 // message indexes use memory_id plus message-specific storage fields.
+// numericRangeClause turns {"field": {"gte": x, "lt": y}} into an ES range
+// clause. Only the comparison operators are accepted, so a filter carrying
+// anything else cannot silently turn into a match-all.
+func numericRangeClause(field string, value interface{}) (map[string]interface{}, bool) {
+	bounds, ok := value.(map[string]interface{})
+	if !ok || len(bounds) == 0 {
+		return nil, false
+	}
+	body := make(map[string]interface{}, len(bounds))
+	for op, raw := range bounds {
+		switch op {
+		case "gte", "gt", "lte", "lt":
+			if number, ok := rangeBoundNumber(raw); ok {
+				body[op] = number
+			}
+		}
+	}
+	if len(body) == 0 {
+		return nil, false
+	}
+	return map[string]interface{}{"range": map[string]interface{}{field: body}}, true
+}
+
+// rangeBoundNumber reads one comparison bound. Integers arrive as float64 from
+// JSON, but service callers pass Go ints too.
+func rangeBoundNumber(value interface{}) (float64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		return typed, true
+	case float32:
+		return float64(typed), true
+	case int:
+		return float64(typed), true
+	case int32:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	}
+	return 0, false
+}
+
 func buildBoolQueryFromCondition(filter map[string]interface{}, kbIDs []string, isSkillIndex, isMemoryIndex bool) map[string]interface{} {
 	return buildBoolQueryFromConditionRaw(types.CompilationFilter(filter), kbIDs, isSkillIndex, isMemoryIndex)
 }
@@ -1934,7 +1975,29 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 			}
 			continue
 		}
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range clause. The memory index answers as-of / window queries on its
+		// numeric timestamp companions this way. Any other map value is refused
+		// instead of being turned into a term query the engine would reject.
+		if bounds, isMap := v.(map[string]interface{}); isMap && k != "must_not" {
+			if rangeClause, ok := numericRangeClause(k, bounds); ok {
+				filterClauses = append(filterClauses, rangeClause)
+			}
+			continue
+		}
 		if k == "must_not" {
+			// The recursion that expands the exclusion runs on logical field
+			// names, so a memory index has to map them first or the exclusion
+			// would address a column the index does not have.
+			if isMemoryIndex {
+				if exclusions, ok := v.(map[string]interface{}); ok {
+					mapped := make(map[string]interface{}, len(exclusions))
+					for key, value := range exclusions {
+						mapped[esoscommon.MapMemoryMessageESField(key, false)] = value
+					}
+					v = mapped
+				}
+			}
 			for _, clause := range mustNotExistsClauses(v) {
 				mustNotClauses = append(mustNotClauses, clause)
 			}

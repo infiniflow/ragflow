@@ -924,9 +924,19 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, memoryID string) error
 		return err
 	}
 
-	// TODO: Delete associated message index - Implementation pending MessageService
-	if s.docEngine != nil && (engine.IsOceanBaseFamily(s.docEngine.GetType()) || engine.IsVastbase(s.docEngine.GetType())) {
-		if err := s.docEngine.DropChunkStore(ctx, MemoryIndexName(memory.TenantID), memoryID); err != nil {
+	// Remove the memory's rows before the record, so a failed delete leaves the
+	// memory visible instead of orphaning rows nobody can reach. OceanBase-family
+	// and Vastbase stores keep one table per memory, which DropChunkStore removes
+	// whole; the others share one tenant-wide index, so the rows are deleted by
+	// the memory id, which is also their kb_id.
+	if s.docEngine != nil {
+		if engine.IsOceanBaseFamily(s.docEngine.GetType()) || engine.IsVastbase(s.docEngine.GetType()) {
+			if err := s.docEngine.DropChunkStore(ctx, MemoryIndexName(memory.TenantID), memoryID); err != nil {
+				return fmt.Errorf("delete memory messages: %w", err)
+			}
+		} else if _, err := s.docEngine.DeleteChunks(ctx,
+			map[string]interface{}{"memory_id": memoryID},
+			MemoryIndexName(memory.TenantID), memoryID); err != nil {
 			return fmt.Errorf("delete memory messages: %w", err)
 		}
 	}
@@ -1330,6 +1340,14 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	if _, ok := conditionDict["status"]; !ok {
 		conditionDict["status"] = 1
 	}
+	// Derived rows (entity / link) are graph scaffolding: they are read by id
+	// when the graph is traversed, never as an answer. A recall that does not
+	// name a message type therefore excludes them instead of listing them.
+	if len(messageTypes) == 0 {
+		conditionDict["must_not"] = map[string]interface{}{
+			"message_type": []string{memoryEntityMessageType, memoryLinkMessageType},
+		}
+	}
 	// SearchMessage hides forgotten messages by default, matching Python's
 	// MessageService.search_message which relies on hide_forgotten=True in the
 	// store connectors. Without this, non-OceanBase engines return records
@@ -1340,13 +1358,25 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 		}
 	}
 
-	// Time filtering runs in Go: neither engine's condition builder supports a
-	// range over the stored timestamp strings (only available_int has a range
-	// branch), so pushing it down would silently drop the condition on
-	// Infinity. When a validity filter is present, over-fetch and post-filter.
+	// Native time index: the validity window becomes a range on the numeric
+	// companions, which every engine now filters before ranking. The Go
+	// post-filter below stays the authority — rows written before the
+	// companions existed carry no bound there, and the pushdown keeps them
+	// through the "<= 0" arm — so a page is still correct, only cheaper.
+	// The SQL-backed memory tables (OceanBase family, Vastbase) have no numeric
+	// companions — only forget_at_flt — so a range on them would be a query
+	// error, not a narrower read. They keep the Go post-filter above.
+	if !engine.IsOceanBaseFamily(s.docEngine.GetType()) && !engine.IsVastbase(s.docEngine.GetType()) {
+		for key, value := range validity.numericConditions() {
+			conditionDict[key] = value
+		}
+	}
+
+	// The over-fetch is only the safety margin for rows the companions do not
+	// cover; with them present the engine already narrowed the candidate set.
 	fetchLimit := topN
 	if validity.active() {
-		fetchLimit = min((offset+topN)*4, maxMessageLimit)
+		fetchLimit = min((offset+topN)*2, maxMessageLimit)
 	}
 
 	matchExprs := make([]interface{}, 0, 3)
@@ -1415,9 +1445,15 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
 }
 
-// memoryMessageTypes normalises the message_type filter. Values are pipeline
-// ids or "raw"; unknown names are rejected so a typo never turns into "search
+// memoryMessageTypes normalises the message_type filter. Values are extraction
+// shapes or "raw"; unknown names are rejected so a typo never turns into "search
 // everything" (an empty UNKNOWN filter would otherwise be dropped).
+//
+// Rows carry the shape they were extracted as (semantic, episodic, procedural,
+// memory_facts, observation), so a name matches itself. "memory_notes" is the
+// shorthand for the pipeline that produces the first three and expands to them:
+// filtering on the pipeline alone would return nothing, because no row is
+// labelled with it.
 func memoryMessageTypes(value interface{}) ([]string, error) {
 	values := splitFilterValues(value)
 	if len(values) == 0 {
@@ -1425,6 +1461,13 @@ func memoryMessageTypes(value interface{}) ([]string, error) {
 	}
 	out := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
+	appendOnce := func(name string) {
+		if _, dup := seen[name]; dup {
+			return
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
 	for _, raw := range values {
 		name := strings.ToLower(strings.TrimSpace(raw))
 		if name == "" {
@@ -1433,11 +1476,13 @@ func memoryMessageTypes(value interface{}) ([]string, error) {
 		if _, ok := dao.MemoryTypeMap[name]; !ok && name != memoryObservationType {
 			return nil, fmt.Errorf("message_type '%s' is not supported", raw)
 		}
-		if _, dup := seen[name]; dup {
+		if name == "memory_notes" {
+			appendOnce("semantic")
+			appendOnce("episodic")
+			appendOnce("procedural")
 			continue
 		}
-		seen[name] = struct{}{}
-		out = append(out, name)
+		appendOnce(name)
 	}
 	return out, nil
 }
@@ -1470,6 +1515,47 @@ type memoryValidityFilter struct {
 }
 
 func (f memoryValidityFilter) active() bool { return f.hasAsOf || f.hasFrom || f.hasTo }
+
+// numericConditions renders the same predicate as matches() on the numeric
+// timestamp companions, so the engine can filter before ranking. Each clause
+// keeps rows that carry no companion ("<= 0"), which is what matches() does for
+// an unparseable bound; a row with a companion is filtered exactly as matches()
+// would filter it.
+func (f memoryValidityFilter) numericConditions() map[string]interface{} {
+	if !f.active() {
+		return nil
+	}
+	clauses := make([]interface{}, 0, 5)
+	possiblyMissing := func(field string, condition map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{"or": []interface{}{
+			map[string]interface{}{field: condition},
+			map[string]interface{}{field: map[string]interface{}{"lte": 0}},
+		}}
+	}
+	if f.hasAsOf {
+		bound := float64(f.asOf.Unix())
+		clauses = append(clauses,
+			possiblyMissing("valid_at_flt", map[string]interface{}{"lte": bound, "gt": 0}),
+			possiblyMissing("invalid_at_flt", map[string]interface{}{"gt": bound}),
+		)
+	}
+	if f.hasFrom {
+		bound := float64(f.from.Unix())
+		clauses = append(clauses, possiblyMissing("valid_at_flt", map[string]interface{}{"gte": bound, "gt": 0}))
+	}
+	if f.hasTo {
+		bound := float64(f.to.Unix())
+		// matches() drops rows without a usable valid_at for an upper bound, so
+		// this clause intentionally keeps no companion arm.
+		clauses = append(clauses, map[string]interface{}{
+			"valid_at_flt": map[string]interface{}{"lte": bound, "gt": 0},
+		})
+	}
+	if len(clauses) == 0 {
+		return nil
+	}
+	return map[string]interface{}{"and": clauses}
+}
 
 func (f memoryValidityFilter) matches(row map[string]interface{}) bool {
 	validAt, validOK := memoryParseStoredTime(row["valid_at"])

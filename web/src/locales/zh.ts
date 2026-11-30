@@ -731,7 +731,6 @@ export default {
       builtInSuffix: '内置',
       builtInBadge: '内置',
       builtInPipelines: '内置解析流程',
-      builtInCompilers: '内置算子',
       builtin: '内置',
       parserSelectPlaceholder: '选择解析方式',
       parserOptionUnavailable: '不可用',

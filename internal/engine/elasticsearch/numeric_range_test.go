@@ -1,0 +1,74 @@
+package elasticsearch
+
+import (
+	"testing"
+
+	"ragflow/internal/engine/internal/esoscommon"
+)
+
+func TestBuildBoolQueryPushesNumericRange(t *testing.T) {
+	query := buildBoolQueryFromConditionRaw(map[string]interface{}{
+		"valid_at_flt":   map[string]interface{}{"gte": float64(100), "lt": float64(200)},
+		"invalid_at_flt": map[string]interface{}{"gt": float64(150)},
+	}, nil, false, true)
+
+	clauses, _ := query["bool"].(map[string]interface{})["filter"].([]interface{})
+	if len(clauses) != 2 {
+		t.Fatalf("filter clauses = %#v", query)
+	}
+	for _, clause := range clauses {
+		body, ok := clause.(map[string]interface{})["range"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("clause is not a range: %#v", clause)
+		}
+		for _, bounds := range body {
+			if _, ok := bounds.(map[string]interface{}); !ok {
+				t.Fatalf("range body = %#v", bounds)
+			}
+		}
+	}
+}
+
+func TestBuildBoolQueryRejectsUnknownRangeOperator(t *testing.T) {
+	query := buildBoolQueryFromConditionRaw(map[string]interface{}{
+		"valid_at_flt": map[string]interface{}{"approximately": float64(100)},
+	}, nil, false, true)
+	inner, ok := query["bool"].(map[string]interface{})
+	if !ok {
+		return
+	}
+	if clauses, present := inner["filter"]; present && clauses != nil {
+		t.Fatalf("unknown operator produced a clause: %#v", clauses)
+	}
+}
+
+func TestMemoryIndexMustNotMapsItsFieldNames(t *testing.T) {
+	query := buildBoolQueryFromConditionRaw(map[string]interface{}{
+		"must_not": map[string]interface{}{
+			"message_type": []string{"entity", "link"},
+		},
+	}, nil, false, true)
+
+	mustNot, _ := query["bool"].(map[string]interface{})["must_not"].([]interface{})
+	if len(mustNot) != 1 {
+		t.Fatalf("must_not = %#v", query)
+	}
+	terms, ok := mustNot[0].(map[string]interface{})["bool"].(map[string]interface{})["filter"].([]interface{})
+	if !ok || len(terms) != 1 {
+		t.Fatalf("exclusion clause = %#v", mustNot[0])
+	}
+	body, _ := terms[0].(map[string]interface{})["terms"].(map[string]interface{})
+	if _, mapped := body["message_type_kwd"]; !mapped {
+		t.Fatalf("exclusion did not map the storage field: %#v", body)
+	}
+}
+
+func TestMemoryMappingDeclaresNumericCompanions(t *testing.T) {
+	properties := esoscommon.MemoryMessageExtraProperties()
+	for _, field := range []string{"valid_at_flt", "invalid_at_flt"} {
+		property, ok := properties[field].(map[string]interface{})
+		if !ok || property["type"] != "double" {
+			t.Fatalf("%s = %#v", field, properties[field])
+		}
+	}
+}
