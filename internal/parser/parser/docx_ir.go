@@ -515,6 +515,7 @@ func buildDOCXJSONSections(irJSON string, sink *officeMediaSink) []map[string]an
 type docxSectionOptions struct {
 	includeHeaderFooter bool
 	removeTOC           bool
+	docxData            []byte
 }
 
 // buildDOCXJSONSectionsCore converts Office IR elements to structured items.
@@ -525,7 +526,11 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 	if err := json.Unmarshal([]byte(irJSON), &ir); err != nil {
 		return nil
 	}
-	removeGeneratedTOC := options.removeTOC && ir.hasTOCEntries()
+	var tocFieldEntries map[docxTOCEntryKey]int
+	if options.removeTOC {
+		tocFieldEntries = ir.unambiguousTOCFieldEntries(options.docxData)
+	}
+	removeGeneratedTOC := options.removeTOC && ir.hasTOCEntries(tocFieldEntries)
 	useTOCFallback := options.removeTOC && !removeGeneratedTOC
 	var outlines []docxOutline
 	if useTOCFallback {
@@ -548,7 +553,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 			}
 			el := elements[ei]
 			if removeGeneratedTOC && topLevel && el.Type == "paragraph" &&
-				(docxTOCTitleStylePattern.MatchString(strings.TrimSpace(el.Style)) || el.isTOCEntry()) {
+				(docxTOCTitleStylePattern.MatchString(strings.TrimSpace(el.Style)) || el.isTOCEntry(tocFieldEntries)) {
 				continue
 			}
 			switch el.Type {
@@ -602,8 +607,13 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 	bodyStart := 0
 	filterBodyTOC := func(end int) {
 		body := sections[bodyStart:end]
-		filtered := removeTOCWord(body, outlines, isEnglishItems(body))
-		sections = slices.Delete(sections, bodyStart+len(filtered), end)
+		eng := isEnglishItems(body)
+		body, consumed := removeTOCWordOutline(body, outlines)
+		if consumed {
+			outlines = nil
+		}
+		body = removeContentsTable(body, eng)
+		sections = slices.Delete(sections, bodyStart+len(body), end)
 	}
 	emitHeaderFooter := func(parts ...docxIRHeaderFooter) {
 		bodyEnd := len(sections)

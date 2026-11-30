@@ -102,6 +102,7 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data 
 	sections := buildDOCXJSONSectionsCore(irJSON, sink, docxSectionOptions{
 		includeHeaderFooter: !p.RemoveHeaderFooter,
 		removeTOC:           p.RemoveTOC,
+		docxData:            data,
 	})
 	if sink != nil && sink.err != nil {
 		return ParseResult{Err: sink.err}

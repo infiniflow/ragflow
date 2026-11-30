@@ -121,7 +121,8 @@ func TestDOCXParserRemoveTOC(t *testing.T) {
       <w:p><w:pPr><w:pStyle w:val="TOCHeading"/></w:pPr><w:r><w:t>Table of Contents</w:t></w:r></w:p>
       <w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr>
         <w:r><w:fldChar w:fldCharType="begin"/></w:r>
-        <w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h </w:instrText></w:r>
+        <w:r><w:instrText xml:space="preserve"> T</w:instrText></w:r>
+        <w:r><w:instrText xml:space="preserve">OC \o "1-3" \h </w:instrText></w:r>
         <w:r><w:fldChar w:fldCharType="separate"/></w:r>
         <w:hyperlink w:anchor="_Toc1"><w:r><w:t>Introduction</w:t></w:r></w:hyperlink>
         <w:r><w:tab/><w:t>1</w:t></w:r>
@@ -132,12 +133,27 @@ func TestDOCXParserRemoveTOC(t *testing.T) {
       <w:p><w:pPr><w:pStyle w:val="TOC3"/></w:pPr><w:r><w:t>Style only</w:t></w:r></w:p>
       <w:p><w:pPr><w:pStyle w:val="CustomTOC"/></w:pPr>
         <w:hyperlink w:anchor="_Toc3"><w:r><w:t>Appendix</w:t></w:r></w:hyperlink>
-        <w:r><w:tab/><w:t>12</w:t></w:r>
+        <w:r><w:tab/></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+        <w:r><w:instrText xml:space="preserve"> PAGEREF _Toc3 \h </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:r><w:t>12</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="end"/></w:r>
       </w:p>
       <w:p><w:pPr><w:pStyle w:val="CustomTOC"/></w:pPr>
         <w:hyperlink w:anchor="_Toc4"><w:r><w:t>Preface</w:t></w:r></w:hyperlink>
-        <w:r><w:tab/><w:t>iv</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
+        <w:r><w:tab/><w:t>iv</w:t></w:r>
       </w:p>
+      <w:p><w:pPr><w:pStyle w:val="CustomTOC"/></w:pPr>
+        <w:hyperlink w:anchor="_Toc5"><w:r><w:t>Index</w:t></w:r></w:hyperlink>
+        <w:r><w:tab/><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
+      </w:p>
+      <w:p><w:pPr><w:pStyle w:val="CustomTOC"/></w:pPr>
+        <w:hyperlink w:anchor="_Toc5"><w:r><w:t>Index</w:t></w:r></w:hyperlink>
+        <w:r><w:tab/><w:t>9</w:t></w:r>
+      </w:p>
+      <w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>See Introduction</w:t></w:r></w:hyperlink>
+        <w:r><w:tab/><w:t>2</w:t></w:r></w:p>
       <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
         <w:bookmarkStart w:id="1" w:name="_Toc1"/><w:r><w:t>Introduction</w:t></w:r><w:bookmarkEnd w:id="1"/>
       </w:p>
@@ -151,24 +167,48 @@ func TestDOCXParserRemoveTOC(t *testing.T) {
       <w:p><w:r><w:t>Details .... 2</w:t></w:r></w:p>
       <w:p><w:r><w:t>Body starts here</w:t></w:r></w:p>
       <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Introduction</w:t></w:r></w:p>`
+	const staticTOCMultipleSections = staticTOC + `
+      <w:p><w:pPr><w:sectPr xmlns:r="` + relNS + `">
+        <w:footerReference w:type="default" r:id="rId2"/>
+      </w:sectPr></w:pPr></w:p>
+      <w:p><w:r><w:t>Contents</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Method</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Results</w:t></w:r></w:p>`
 	for _, tc := range []struct {
-		name   string
-		body   string
-		before []string
-		after  []string
+		name          string
+		body          string
+		before        []string
+		after         []string
+		headings      []string
+		afterHeadings []string
 	}{
 		{
 			name: "generated",
 			body: generatedTOC,
 			before: []string{"Contents", "Table of Contents", "Introduction\t1", "Details\t2",
-				"Style only", "Appendix\t12", "Preface\tiv", "Introduction", "Introduction\t1", "See Introduction", "Body text", "目录"},
-			after: []string{"Contents", "Introduction", "Introduction\t1", "See Introduction", "Body text", "目录"},
+				"Style only", "Appendix\t12", "Preface\tiv", "Index\t9", "Index\t9", "See Introduction\t2", "Introduction", "Introduction\t1", "See Introduction", "Body text", "目录"},
+			// The cached custom entry and the identical body reference cannot
+			// be distinguished in the IR, so conservatively retain both.
+			after:         []string{"Contents", "Index\t9", "Index\t9", "See Introduction\t2", "Introduction", "Introduction\t1", "See Introduction", "Body text", "目录"},
+			headings:      []string{"Introduction"},
+			afterHeadings: []string{"Introduction"},
 		},
 		{
-			name:   "static",
-			body:   staticTOC,
-			before: []string{"Contents", "Preface text", "Table of Contents", "Introduction .... 1", "Details .... 2", "Body starts here", "Introduction", "目录"},
-			after:  []string{"Contents", "Preface text", "Body starts here", "Introduction", "目录"},
+			name:          "static",
+			body:          staticTOC,
+			before:        []string{"Contents", "Preface text", "Table of Contents", "Introduction .... 1", "Details .... 2", "Body starts here", "Introduction", "目录"},
+			after:         []string{"Contents", "Preface text", "Body starts here", "Introduction", "目录"},
+			headings:      []string{"Introduction"},
+			afterHeadings: []string{"Introduction"},
+		},
+		{
+			name: "static across sections",
+			body: staticTOCMultipleSections,
+			before: []string{"Preface text", "Table of Contents", "Introduction .... 1", "Details .... 2", "Body starts here", "Introduction", "目录",
+				"Contents", "Contents", "Method", "Results", "目录"},
+			after:         []string{"Preface text", "Body starts here", "Introduction", "目录", "Contents", "Results", "目录"},
+			headings:      []string{"Introduction", "Method", "Results"},
+			afterHeadings: []string{"Introduction", "Results"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,15 +250,15 @@ func TestDOCXParserRemoveTOC(t *testing.T) {
 						headings = append(headings, itemText(item))
 					}
 				}
-				want := tc.before
+				want, wantHeadings := tc.before, tc.headings
 				if removeTOC {
-					want = tc.after
+					want, wantHeadings = tc.after, tc.afterHeadings
 				}
 				if !slices.Equal(got, want) {
 					t.Errorf("remove_toc=%t: text items = %q, want %q", removeTOC, got, want)
 				}
-				if !slices.Equal(headings, []string{"Introduction"}) {
-					t.Errorf("remove_toc=%t: headings = %q, want [Introduction]", removeTOC, headings)
+				if !slices.Equal(headings, wantHeadings) {
+					t.Errorf("remove_toc=%t: headings = %q, want %q", removeTOC, headings, wantHeadings)
 				}
 			}
 		})
