@@ -532,24 +532,23 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 	db = db.WithContext(ctx)
 	datasetNameID := datasetNameAndID(kb)
 
-	// Only the columns the cleanup loop reads (id, name, location) are fetched;
-	// the full document row - including the potentially large parser_config - is
-	// never loaded. Collect the snapshot inside the caller's handle so it is
-	// consistent with the rows this transaction is about to delete.
-	var documents []entity.Document
-	if err := db.Select("id", "name", "location").Where("kb_id = ?", kb.ID).Find(&documents).Error; err != nil {
-		return plan, fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
-	}
-	plan = DatasetCleanupPlan{KBID: kb.ID, TenantID: kb.TenantID, DatasetName: datasetNameID, DocIDs: extractDocIDs(documents)}
-	for _, document := range documents {
-		if document.Location == nil || *document.Location == "" {
-			continue
-		}
-		plan.DocLocations = append(plan.DocLocations, *document.Location)
-	}
-	docIDs := plan.DocIDs
-
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		// Match the run-identity paths: lock documents before ingestion tasks.
+		// Project only the columns the external cleanup needs.
+		var documents []entity.Document
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "name", "location").Where("kb_id = ?", kb.ID).Order("id").Find(&documents).Error; err != nil {
+			return fmt.Errorf("lock documents for dataset %s: %w", kb.ID, err)
+		}
+		plan = DatasetCleanupPlan{KBID: kb.ID, TenantID: kb.TenantID, DatasetName: datasetNameID, DocIDs: extractDocIDs(documents)}
+		for _, document := range documents {
+			if document.Location == nil || *document.Location == "" {
+				continue
+			}
+			plan.DocLocations = append(plan.DocLocations, *document.Location)
+		}
+		docIDs := plan.DocIDs
+
 		// Serialize cleanup with event writers on the task rows before deleting logs.
 		var ingestionTaskIDs []string
 		if err := tx.Model(&entity.IngestionTask{}).
