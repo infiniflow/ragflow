@@ -270,6 +270,9 @@ func TestHealthURLPreservesPrefixAndQuery(t *testing.T) {
 		{"http://host:8000/model/proxy/55", "health", "http://host:8000/model/proxy/55/health"},
 		{"http://host:8000", "v1/health", "http://host:8000/v1/health"},
 		{"http://host:8000/prefix?token=abc", "health", "http://host:8000/prefix/health?token=abc"},
+		// Encoded separators in a proxy prefix must stay encoded on the wire.
+		{"http://host/proxy/a%2Fb/", "v1/health", "http://host/proxy/a%2Fb/v1/health"},
+		{"http://host/proxy/a%2Fb/", "health", "http://host/proxy/a%2Fb/health"},
 	}
 	for _, c := range cases {
 		u, err := url.Parse(c.base)

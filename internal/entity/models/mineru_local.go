@@ -183,14 +183,27 @@ func (m *MinerULocalModel) CheckConnection(ctx context.Context, apiConfig *APICo
 // custom path prefix (e.g. a reverse-proxy mount point) and leaving query
 // parameters in place. joinURL's version deduplication is deliberately not
 // used: "v1/health" here is the probe path, not a duplicated API version.
+//
+// Build the new path from EscapedPath so encoded segments in the prefix (e.g.
+// /proxy/a%2Fb/) stay encoded. URL.Path is decoded and updating it alone
+// invalidates the copied RawPath, which would leak the decoded slash.
 func healthURL(base *url.URL, path string) string {
 	u := *base
-	basePath := strings.TrimRight(u.Path, "/")
-	if basePath == "" || basePath == "/" {
-		u.Path = "/" + path
+	escaped := strings.TrimRight(u.EscapedPath(), "/")
+	if escaped == "" || escaped == "/" {
+		escaped = "/" + path
 	} else {
-		u.Path = basePath + "/" + path
+		escaped += "/" + path
 	}
+	decoded, err := url.PathUnescape(escaped)
+	if err != nil {
+		return base.String()
+	}
+	u.Path = decoded
+	// RawPath is honored by URL.String() only when unescaping it yields Path,
+	// which holds because decoded came from escaped. Set it explicitly so
+	// encoded separators in the proxy prefix stay encoded on the wire.
+	u.RawPath = escaped
 	return u.String()
 }
 
