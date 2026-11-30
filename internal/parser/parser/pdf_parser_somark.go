@@ -65,7 +65,7 @@ func parsePDFWithSoMark(ctx context.Context, filename string, data []byte, parse
 	if err != nil {
 		return ParseResult{Err: err}
 	}
-	items, pageCount, warnings := soMarkItems(ctx, result, parser.SoMarkKeepHeaderFooter, soMarkPagePointSizes(data))
+	items, pageCount, warnings := soMarkItems(ctx, result, parser.SoMarkKeepHeaderFooter, soMarkPagePointSizes(ctx, data))
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
 	}
@@ -476,10 +476,12 @@ func soMarkPagePixelSize(raw any) (float64, float64) {
 
 // soMarkPagePointSizes reads the visible [width, height] of each page in PDF points.
 // A nil result or a zero entry means positions for that page are omitted.
-func soMarkPagePointSizes(data []byte) [][2]float64 {
+// PDFs the pure-Go reader cannot open, such as one encrypted with AES-256
+// and an empty user password, are measured with PDFium where the build has cgo.
+func soMarkPagePointSizes(ctx context.Context, data []byte) [][2]float64 {
 	r, err := pdfreader.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil
+		return soMarkPDFiumPageSizes(ctx, data)
 	}
 	numPage := r.NumPage()
 	// A corrupt or malicious catalog /Count can be negative (panics make) or
