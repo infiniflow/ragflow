@@ -78,6 +78,7 @@ func TestMarkdownParserPreservesLinkDestinationsInTableCells(t *testing.T) {
 		"| --- | --- |\n" +
 		"| [](/guide#setup) | [Email support](mailto:support@example.org) |\n" +
 		"| <https://example.org> | <support@example.org> |\n" +
+		"| [Download](https://example.org/?a=1&copy=2) | [Search](https://example.org/?q=&amp;copy;) |\n" +
 		"| [Guide](&#32;https://example.org/guide&#32;) | [https://example.org/?a=1&b=2](https://example.org/?a=1&amp;b=2) |\n" +
 		"| [inline file](data:text/plain;base64,SGVsbG8=) | [encoded file](d&#97;ta:text/plain;base64,SGVsbG8=) |"
 	res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
@@ -88,6 +89,7 @@ func TestMarkdownParserPreservesLinkDestinationsInTableCells(t *testing.T) {
 		{"Product catalog (https://example.org/products?lang=en&sort=id)", "Contact"},
 		{"/guide#setup", "Email support (mailto:support@example.org)"},
 		{"https://example.org", "support@example.org"},
+		{"Download (https://example.org/?a=1&copy=2)", "Search (https://example.org/?q=&copy;)"},
 		{"Guide (https://example.org/guide)", "https://example.org/?a=1&b=2"},
 		{"inline file", "encoded file"},
 	})

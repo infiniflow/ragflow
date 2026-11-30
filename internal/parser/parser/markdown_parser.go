@@ -213,7 +213,10 @@ func preserveMarkdownTableLink(node ast.Node, entering bool) ast.WalkStatus {
 	if !entering || !ok {
 		return ast.GoToNext
 	}
-	destination := strings.TrimSpace(html.UnescapeString(string(link.Destination)))
+	var escaped strings.Builder
+	mdhtml.EscLink(&escaped, link.Destination)
+	literal := strings.TrimSpace(escaped.String())
+	destination := html.UnescapeString(literal)
 	scheme, address, hasScheme := strings.Cut(destination, ":")
 	if destination == "" || (hasScheme && strings.EqualFold(scheme, "data")) {
 		return ast.SkipChildren
@@ -226,10 +229,11 @@ func preserveMarkdownTableLink(node ast.Node, entering bool) ast.WalkStatus {
 	if label == destination || (hasScheme && strings.EqualFold(scheme, "mailto") && label == address) {
 		return ast.SkipChildren
 	}
+	// The renderer decodes text nodes inside links, so append the escaped form.
 	if label != "" {
-		destination = " (" + destination + ")"
+		literal = " (" + literal + ")"
 	}
-	ast.AppendChild(link, &ast.Text{Leaf: ast.Leaf{Literal: []byte(destination)}})
+	ast.AppendChild(link, &ast.Text{Leaf: ast.Leaf{Literal: []byte(literal)}})
 	return ast.SkipChildren
 }
 
