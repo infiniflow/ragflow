@@ -44,7 +44,7 @@ func (d *DatasetService) seedDatasetBaselineVersionTxEE(_ context.Context, _ *go
 	return nil
 }
 
-func (d *DatasetService) recordDatasetConfigVersionTxEE(_ context.Context, _ *gorm.DB, _, _ *entity.Knowledgebase, _ []entity.JSONMap, _, _ string, _ int64) (int64, error) {
+func (d *DatasetService) recordDatasetConfigVersionTxEE(_ context.Context, _ *gorm.DB, _, _ *entity.Knowledgebase, _ []entity.JSONMap, _, _ string, _ int64, _ entity.JSONMap) (int64, error) {
 	return 0, nil
 }
 
