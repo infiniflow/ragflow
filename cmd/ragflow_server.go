@@ -51,15 +51,8 @@ import (
 	"ragflow/internal/storage"
 )
 
-// isStandaloneDeepDocServer reports whether st is a standalone DeepDoc
-// inference server (CPU/GPU/Ascend). These boot the ONNX runtime only and never
-// the full RAGFlow infrastructure, so main() returns early for them before
-// initializing Redis/DB/engine/cache/storage/MQ. Every other server type — and
-// the unknown sentinel — returns false.
-func isStandaloneDeepDocServer(st common.ServerType) bool {
-	return st == common.ServerTypeDeepDocCPU ||
-		st == common.ServerTypeDeepDocGPU ||
-		st == common.ServerTypeDeepDocAscend
+func isStandaloneDeepDocServer(serverType common.ServerType) bool {
+	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU || serverType == common.ServerTypeDeepDocAscend
 }
 
 // parseArgsFrom parses argv (argv[0] is the program name, mirroring os.Args)
@@ -331,7 +324,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	if isStandaloneDeepDocServer(serverType) {
 		return runDeepDoc(ctx, serverName, arguments)
 	}
-	runtimeNeeded := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI || serverType == common.ServerTypeIngestion
+
 	common.Info("Starting RAGFlow", zap.String("server", serverName))
 	// Keep the full configuration dump tied to the operator's chosen verbosity.
 	if !common.LogLevelHigherThanInfo(resolvedLogLevel) {
@@ -391,7 +384,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	if err = server.InitVariables(kvrocks.Get()); err != nil {
 		common.Warn("Failed to initialize server variables from Redis, using defaults", zap.Error(err))
 	}
-	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI || serverType == common.ServerTypeIngestion {
+
+	needTokenizer := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI || serverType == common.ServerTypeIngestion
+	if needTokenizer {
 		if err = billing.Init(ctx, globalConfig.GetBillingConfig()); err != nil {
 			return fmt.Errorf("initialize billing: %w", err)
 		}
@@ -401,6 +396,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 			return fmt.Errorf("start billing: %w", err)
 		}
 	}
+
 	if err = server.StartServer(ctx, cancel, serverName, serverType); err != nil {
 		return err
 	}
@@ -412,8 +408,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 	}()
 	defer cancel()
+
 	var services *bootstrap.AgentServices
-	if runtimeNeeded {
+	if needTokenizer {
 		if err = deepdocpkg.RegisterNativeDeepDoc(arguments); err != nil {
 			return fmt.Errorf("register in-process DeepDoc backend: %w", err)
 		}
