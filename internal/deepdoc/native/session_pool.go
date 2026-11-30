@@ -114,6 +114,14 @@ func (p *sessionPool[K, V]) pruneIdle(maxAge time.Duration, maxCount int) int {
 	idleBudget.mu.Lock()
 	keep := idleBudget.cfg.minIdleKeep
 	idleBudget.mu.Unlock()
+	// A calibrated session quota (maxFree) is a FLOOR for force pruning, not
+	// just a ceiling for release. Without this, a backpressure force-prune
+	// collapses every pool to the global minIdleKeep (default 1), destroying
+	// the fixed 8/2/2/2 budget and forcing expensive session recreation on the
+	// next request burst. Keep at least our own quota even under force prune.
+	if n := int(p.maxFree.Load()); n > keep {
+		keep = n
+	}
 
 	var victims []V
 	now := time.Now()
