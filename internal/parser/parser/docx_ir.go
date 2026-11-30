@@ -626,11 +626,13 @@ func appendOfficeTableSections(sections []map[string]any, el docxIRElement, capt
 	}
 	var mediaOrder int
 	forEachDOCXTableImage(el, func(img docxTableImage) bool {
+		// Image identity uses the position in the table, including skipped images.
+		mediaOrder++
 		ref, ok := sink.put(img.data, "")
 		if !ok {
 			return sink.err == nil
 		}
-		mediaOrder++
+		table["source_table_id"] = tableID
 		metadata := map[string]any{
 			"parent_table_id": tableID,
 			"row_index":       img.row,
@@ -643,9 +645,6 @@ func appendOfficeTableSections(sections []map[string]any, el docxIRElement, capt
 		sections = appendDOCXImagePayload(sections, ref, metadata)
 		return true
 	})
-	if mediaOrder > 0 {
-		table["source_table_id"] = tableID
-	}
 	return sections
 }
 

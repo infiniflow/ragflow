@@ -682,13 +682,14 @@ func TestPipelineParserUsesDownstreamImageWindow(t *testing.T) {
 		{nil, 5},
 		{map[string]any{"chunks": map[string]any{"image_context_size": 12}}, 12},
 		{map[string]any{"chunks": map[string]any{"image_context_size": 0}}, 0},
+		{map[string]any{
+			"parser": map[string]any{"_docx_image_context_size": 64},
+			"chunks": map[string]any{"image_context_size": 0},
+		}, 0},
 	} {
 		got = nil
 		if _, err = pipe.Run(t.Context(), nil, tc.override); err != nil {
 			t.Fatal(err)
-		}
-		if got == nil && tc.want == 0 {
-			continue
 		}
 		if got != tc.want {
 			t.Errorf("parser received %v; want %d", got, tc.want)

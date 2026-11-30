@@ -195,12 +195,10 @@ func (p *Pipeline) imageContextOverrides(overrides map[string]any) map[string]an
 			n, _ := schema.NumericFromAny(v)
 			budget = min(budget, max(0, int(n)))
 		}
-		if budget > 0 {
-			orig, _ := overrides[id].(map[string]any)
-			params := cloneMapOrEmpty(orig)
-			params[schema.DOCXImageContextSize] = budget
-			result[id] = params
-		}
+		orig, _ := overrides[id].(map[string]any)
+		params := cloneMapOrEmpty(orig)
+		params[schema.DOCXImageContextSize] = budget
+		result[id] = params
 	}
 	return result
 }
