@@ -176,7 +176,7 @@ To synchronize a Kingsoft Cloud KS3 bucket, select **S3 Compatible** and use the
 - **Endpoint URL**: `https://ks3-cn-beijing.ksyuncs.com`
 - **Addressing style**: Virtual hosted style
 
-Use the credentials for the KS3 bucket as the access key ID and secret access key. See KS3's [Endpoint and Region mapping](https://docs.ksyun.com/documents/6761) for other regions and its [S3-compatible addressing styles](https://docs.ksyun.com/documents/42569) for more details. RAGFlow's S3-compatible connector requires a publicly resolvable HTTPS endpoint; internal endpoints and plain HTTP are rejected by its egress checks.
+Use the credentials for the KS3 bucket as the access key ID and secret access key. See KS3's [Endpoint and Region mapping](https://docs.ksyun.com/documents/6761) for other regions and its [S3-compatible addressing styles](https://docs.ksyun.com/documents/42569) for more details. RAGFlow's S3-compatible connector requires HTTPS. Publicly resolvable endpoints are required by default, while private HTTPS endpoints are allowed when `ALLOW_ANY_HOST=true`. Plain HTTP is rejected in both configurations.
 
 ![S3 connector configuration](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/data_source_s3_configuration.jpg)
 
