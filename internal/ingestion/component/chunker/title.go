@@ -14,59 +14,8 @@
 //  limitations under the License.
 //
 
-// SCOPE (honest) for title.go:
-//
-//   - TitleChunker is the dispatcher for the three Go chunks: this
-//     file holds the TitleChunker variant itself, which mirrors the upstream
-//     TitleChunker — it
-//
-//     holds no business logic of its own; the actual chunking
-//     happens in group.go / hierarchy.go depending on the
-//     `method` param.
-//
-//     TitleChunker.Invoke dispatches synchronously to group.go or
-//     hierarchy.go.
-//
-//   - HEADING DETECTION PARITY:
-//
-// The Go side uses two heading-detection strategies:
-//
-//	(1) PDF outlines   (extract_pdf_outlines, requires deepdoc/parser)
-//	(2) Regex families (the user's `levels` param) with a layout-hint
-//	fallback (layout field matches section/title/head).
-//	The Go port ships strategy (2) IN FULL, including the
-//	match_layout_level fallback (Gap C closed).
-//
-//	A non-regex text record whose layout flags it as a
-//	section/title/head and whose text passes not_title is promoted to
-//	fallback_level = len(selected_group) + 1. Strategy (1) —
-//	PDF-outline detection — is also ported: newLevelContext
-//	(title.go) reads the Parser-supplied file.outline via
-//	outlineFromUpstream / resolveOutlineLevels / outlineSimilarity
-//
-// before falling back to the regex/layout branch, wired into group.go /
-// hierarchy.go (Chunker omission 1.5, Gap C closed).
-//
-//   - The Go port SHIPS a hardcoded BULLET_PATTERN fallback
-//     (Chunker omission 1.7, Gap C closed): when the regex/layout
-//     branch yields BODY_LEVEL-only records, resolveTitleLevels
-//     (title.go) calls bulletsCategory over bulletPatterns (title.go,
-//     matching the shipped BULLET_PATTERN) to recover structure from
-//     numbered/bulleted list entries, before the layout-title fallback.
-//     It never overrides an existing level assignment.
-//
-//   - Two Go-side guards narrow the regex branch: level patterns are
-//
-// compiled with `{,n}` repetition rewritten to RE2's
-//
-//	  `{0,n}` (the shipped templates use it, and RE2 reads the braces
-//	  literally), and a matched line that is too long to be a heading
-//	  stays body text so include_heading_content cannot copy a body
-//	  paragraph into every chunk below it (#21585).
-//
-//	- GROUP-TITLE and HIERARCHY-TITLE are separate Go files
-//	  (`group.go`, `hierarchy.go`); they share the resolve_levels
-//	  path with TitleChunker but their build_chunks logic differs.
+// TitleChunker resolves heading levels from document outlines or configured
+// regex families, then dispatches to group or hierarchy chunking.
 package chunker
 
 import (
@@ -75,7 +24,9 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
@@ -83,6 +34,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/chunk"
 
 	"gorm.io/gorm"
 )
@@ -165,73 +117,192 @@ func defaultsTitle() titleChunkerParam {
 	return titleChunkerParam{TitleChunkerParam: schema.TitleChunkerParam{}.Defaults()}
 }
 
-// selectLevelGroup returns the regex-list family (rawLevels) with the
-// highest heading hit count across the input lines.
-func selectLevelGroup(lines []string, rawLevels [][]string) []string {
-	if len(rawLevels) == 0 {
-		return nil
+// Select the family that explains the most explicit headings, then the most
+// supported boundaries. Equal scores keep configuration order.
+func selectHeadingLevels(records []lineRecord, groups [][]*regexp.Regexp) (levels []int, depth int) {
+	bestExplicit, bestTotal := 0, 0
+	for _, group := range groups {
+		matches, explicit, total := matchHeadingGroup(records, group)
+		if explicit > bestExplicit || (explicit == bestExplicit && total > bestTotal) {
+			levels, depth = matches, len(group)
+			bestExplicit, bestTotal = explicit, total
+		}
 	}
-	hits := make([]int, len(rawLevels))
-	for i, group := range rawLevels {
-		for _, line := range lines {
-			text := trim(line)
-			if text == "" {
+	return levels, depth
+}
+
+type headingMatch struct {
+	level  int
+	marker string
+}
+
+// matchHeadingGroup matches the rule before applying the prose heuristic.
+// A parser-asserted heading keeps the level of the expression it matched.
+func matchHeadingGroup(records []lineRecord, group []*regexp.Regexp) ([]int, int, int) {
+	matches := make([]headingMatch, len(records))
+	levels := make([]int, len(records))
+	needsContext := make([]bool, len(group))
+	explicit := 0
+	for i, rec := range records {
+		if !rec.canBeHeading() {
+			continue
+		}
+		text := trim(rec.text)
+		asserted := isHeadingLayout(rec.layout)
+		if !asserted && notBullet(text) {
+			continue
+		}
+		for j, re := range group {
+			if re == nil {
 				continue
 			}
-			// A bullet-looking line cannot count as a heading hit for any
-			// family, and a long body paragraph does not count either.
-			if notHeadingCandidate(text) {
+			span := re.FindStringIndex(text)
+			if span == nil {
 				continue
 			}
-			for _, pattern := range group {
-				if re := compileLevelPattern(pattern); re != nil {
-					if re.MatchString(text) {
-						hits[i]++
-						break
-					}
+			level := j + 1
+			if asserted || !headingTooLong(text) {
+				levels[i] = level
+				if asserted || markdownHeading.MatchString(text) {
+					explicit++
+				}
+			} else if rec.layout == "list" {
+				// A parser-identified list item needs more than its neighbours
+				// to establish a section boundary.
+				break
+			} else {
+				needsContext[j] = true
+			}
+			matches[i] = headingMatch{level: level, marker: text[span[0]:span[1]]}
+			break
+		}
+	}
+	for j, needed := range needsContext {
+		if needed {
+			confirmSiblingHeadings(records, matches, levels, j+1)
+		}
+	}
+	hits := 0
+	for _, level := range levels {
+		if level != 0 {
+			hits++
+		}
+	}
+	return levels, explicit, hits
+}
+
+// A long line may introduce a section when the same rule identifies siblings
+// under one parent. An immediately following body line or subheading supplies
+// evidence of section content. In a numbered series, inline-only members can
+// also sit between two siblings with content.
+func confirmSiblingHeadings(records []lineRecord, matches []headingMatch, levels []int, level int) {
+	var siblings []int
+	firstContent, lastContent := -1, -1
+	hasHeading := false
+	hasContent := func(i int) bool {
+		next := i + 1
+		return next < len(records) && records[next].isText() && trim(records[next].text) != "" &&
+			(matches[next].level == 0 || matches[next].level > level)
+	}
+	flush := func() {
+		if len(siblings) >= 2 && hasHeading && firstContent >= 0 {
+			numbered := numberedHeadingPrefix.MatchString(matches[siblings[0]].marker)
+			for _, idx := range siblings[firstContent : lastContent+1] {
+				if numbered || hasContent(idx) {
+					levels[idx] = level
 				}
 			}
 		}
+		siblings = siblings[:0]
+		firstContent, lastContent = -1, -1
+		hasHeading = false
 	}
-	bestIdx := -1
-	best := 0
-	for i, h := range hits {
-		if h > best {
-			best = h
-			bestIdx = i
+	for i, match := range matches {
+		if !records[i].isText() || (match.level > 0 && match.level < level) {
+			flush()
+			continue
 		}
-	}
-	if bestIdx < 0 {
-		return nil
-	}
-	group := make([]string, 0, len(rawLevels[bestIdx]))
-	for _, p := range rawLevels[bestIdx] {
-		if p != "" {
-			group = append(group, p)
+		if match.level != level {
+			continue
 		}
+		if n := len(siblings); n > 0 && !siblingMarkers(matches[siblings[n-1]].marker, match.marker) {
+			flush()
+		}
+		if hasContent(i) {
+			// Consecutive long sentences with follow-up paragraphs can be a
+			// prose list. Look for a heading-like line or an actual child.
+			hasHeading = hasHeading || !endsInStatement(records[i].text) || levels[i+1] > level
+			lastContent = len(siblings)
+			if firstContent < 0 {
+				firstContent = lastContent
+			}
+		}
+		hasHeading = hasHeading || levels[i] == level
+		siblings = append(siblings, i)
 	}
-	return group
+	flush()
 }
 
-// matchRegexLevel returns the 1-indexed heading level matched by the regex
-// family; "" or no-match returns 0 (BODY).
-func matchRegexLevel(text string, group []string) int {
-	stripped := trim(text)
-	if stripped == "" {
-		return 0
+// Only the leading ordinal belongs to the marker. Digits in the heading
+// text, such as product versions, are outside this expression.
+var numberedHeadingPrefix = regexp.MustCompile(`^((?:[\p{L}]+[-_\t\p{Zs}]+|[A-Za-z]+)?[(（\[]?(?:[0-9]+[.．])*)(?:([0-9]+)|([零〇一二两三四五六七八九十百千]+))([.．、:：)）\]]|[\t\p{Zs}]|$)`)
+
+// Siblings advance one ordinal with the same prefix and delimiter, e.g.
+// 2.9 → 2.10 or （九） → （十）.
+func siblingMarkers(previous, next string) bool {
+	if previous == "" || next == "" {
+		return false
 	}
-	// A bullet-looking line is not a heading regardless of the regex
-	// family.
-	if notHeadingCandidate(stripped) {
-		return 0
-	}
-	for lvl, pattern := range group {
-		re := compileLevelPattern(pattern)
-		if re != nil && re.MatchString(stripped) {
-			return lvl + 1
+	a := numberedHeadingPrefix.FindStringSubmatch(previous)
+	b := numberedHeadingPrefix.FindStringSubmatch(next)
+	if a == nil || b == nil {
+		// A repeated literal such as "Note:" can label sections with
+		// their own content. Repeated chapter references cannot.
+		if previous != next || sectionLabel.MatchString(previous) {
+			return false
 		}
+		return strings.ContainsFunc(previous, unicode.IsLetter) && !strings.ContainsFunc(previous, unicode.IsDigit)
 	}
-	return 0
+	if a[1] != b[1] || a[4] != b[4] {
+		return false
+	}
+	if a[3] != "" && b[3] != "" {
+		left, right := chineseOrdinal(a[3]), chineseOrdinal(b[3])
+		return left > 0 && right-1 == left
+	}
+	left, errLeft := strconv.Atoi(a[2])
+	right, errRight := strconv.Atoi(b[2])
+	return errLeft == nil && errRight == nil && right-1 == left
+}
+
+var chineseNumerals = map[rune]int{
+	'零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
+	'十': 10, '百': 100, '千': 1000,
+}
+
+// chineseOrdinal reads section numbers such as 十一 and 一百零二. The units
+// descend from left to right. Zero signals an unusable ordinal.
+func chineseOrdinal(s string) int {
+	total, digit, lastUnit := 0, -1, 10000
+	for _, r := range s {
+		value := chineseNumerals[r] // the marker expression bounds the alphabet
+		if value < 10 {
+			if digit > 0 {
+				return 0
+			}
+			digit = value
+			continue
+		}
+		if digit < 0 && total == 0 && value == 10 {
+			digit = 1
+		}
+		if digit <= 0 || value >= lastUnit {
+			return 0
+		}
+		total += digit * value
+		digit, lastUnit = -1, value
+	}
+	return total + max(0, digit)
 }
 
 // notBulletPatterns flags a line that looks like a numbered/bulleted list
@@ -255,40 +326,43 @@ func notBullet(s string) bool {
 	return false
 }
 
-// notHeadingCandidate reports whether a line matched by a level pattern must
-// still not be promoted to a heading.
-func notHeadingCandidate(s string) bool {
-	return notBullet(s) || headingTooLong(s)
-}
-
 // numberedMarkerRe matches a numbering prefix followed by whitespace: "(1) ",
 // "（一）", "1. ", "一、", "第三章 ". The whitespace after such a marker is
 // structural, not word separation, so headingTooLong must look past it.
 var numberedMarkerRe = regexp.MustCompile(`^(?:[\(（][0-9零一二三四五六七八九十百]{1,3}[\)）]|[0-9]{1,3}[\.、．\)）]|[零一二三四五六七八九十百]{1,4}[、.．]|第[零一二三四五六七八九十百0-9]+[章节])[ \t\x{3000}]+`)
 
-// headingTooLong reports whether a line is too long to be a heading. A numbered
-// body paragraph that happens to start like a heading — "(1)社区口腔健康教育：
-// 是在社区范围内…" of ~300 runes — is not a heading: with
-// include_heading_content its text would be prepended to every chunk below it
-// (#21585). Only notTitle's length test applies here. Its punctuation test is
-// skipped because numbering families legitimately match headings carrying a
-// comma or colon ("Chapter 3: Methods, Results and Evaluation"), and an
-// explicit Markdown ATX marker is structural at any length.
+// headingTooLong flags regex matches that need structural evidence before
+// they can introduce a section. This keeps isolated numbered prose in its
+// parent section. Markdown headings and legal article markers are explicit.
 func headingTooLong(s string) bool {
 	if strings.HasPrefix(s, "#") || notTitleException.MatchString(s) {
 		return false
 	}
-	if len(strings.Fields(s)) > 12 {
+	if sectionLabel.MatchString(s) && !endsInStatement(s) {
+		return false
+	}
+	words := strings.Fields(s)
+	if len(words) > 12 {
 		return true
 	}
-	if !strings.Contains(s, " ") && utf8.RuneCountInString(s) >= 32 {
-		return true
+	if len(words) == 1 {
+		return utf8.RuneCountInString(words[0]) >= 32
 	}
-	// The marker delimiter is often the only space on a numbered CJK paragraph,
-	// which hid it from the rune cap above. Measure the text after the marker;
-	// a multi-word heading keeps its spaces and stays a heading.
+	// A space inside a Chinese paragraph should not exempt the entire line.
+	if chunk.DetectLanguage(s) == "zh" {
+		n := 0
+		for _, word := range words {
+			n += utf8.RuneCountInString(word)
+		}
+		return n >= 32
+	}
 	rest := numberedMarkerRe.ReplaceAllString(s, "")
-	return !strings.Contains(rest, " ") && !strings.Contains(rest, "\u3000") && utf8.RuneCountInString(rest) >= 32
+	return !strings.ContainsFunc(rest, unicode.IsSpace) && utf8.RuneCountInString(rest) >= 32
+}
+
+func endsInStatement(text string) bool {
+	last, _ := utf8.DecodeLastRuneInString(strings.TrimSpace(text))
+	return strings.ContainsRune(".。;；!！", last)
 }
 
 // notTitlePatterns holds the matchers that decide whether a line is body
@@ -298,9 +372,10 @@ func headingTooLong(s string) bool {
 //     marks, so their presence flags the line as body text.
 var (
 	notTitleException = regexp.MustCompile(`^第[零一二三四五六七八九十百0-9]+条`)
+	sectionLabel      = regexp.MustCompile(`(?i)^(?:第[零〇一二三四五六七八九十百千万两0-9]+(?:[章节篇卷]|分?编|部分)|(?:chapter|section|part|article|appendix)[\t\p{Zs}]+(?:[0-9]+(?:[.][0-9]+)*|[ivxlcdm]+)\b)`)
+	markdownHeading   = regexp.MustCompile(`^#{1,6}(?:[\t ]|$)`)
 	notTitlePunct     = regexp.MustCompile(`[,;，。；！!]`)
 	layoutHeadingRe   = regexp.MustCompile(`(?i)(section|title|head)`)
-	bulletLayoutRe    = regexp.MustCompile(`(?i)(title|head)`)
 	numericOnly       = regexp.MustCompile(`^[0-9]+$`)
 )
 
@@ -336,17 +411,6 @@ func matchLayoutLevel(text, layout string, fallbackLevel int) int {
 	return bodyLevel
 }
 
-// resolveTitleLevels is the "frequency" branch of level detection over the
-// full record stream. The outline branch is handled by resolveOutlineLevels
-// and tried first in newLevelContext.
-//
-// For each record:
-//   - a non-text record is pinned to BODY_LEVEL directly ( skips
-//     regex/layout detection for doc_type_kwd != "text");
-//   - a text record first tries the selected regex group (match_regex_level);
-//     on no match it falls back to match_layout_level (layout hint), else
-//     BODY_LEVEL.
-//
 // isColonTitle reports whether a line is a colon-title: it returns true
 // when a line ends with colon, has sentence-ending punctuation before
 // the colon, and the text between them is at least 32 runes long.
@@ -375,92 +439,40 @@ func isColonTitle(s string) bool {
 }
 
 func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
-	lines := make([]string, len(records))
-	for i, r := range records {
-		lines[i] = r.text
+	var groups [][]*regexp.Regexp
+	for _, patterns := range p.Levels {
+		var group []*regexp.Regexp
+		for _, pattern := range patterns {
+			if pattern != "" {
+				group = append(group, compileLevelPattern(pattern))
+			}
+		}
+		groups = append(groups, group)
 	}
-	group := selectLevelGroup(lines, p.Levels)
-	fallbackLevel := len(group) + 1
-	out := make([]int, len(records))
-	for i, rec := range records {
-		if !rec.isText() {
-			out[i] = bodyLevel
-			continue
-		}
-		// tree_merge short/numeric line filter
-		// sections = [s for s in sections if len(s.split("@")[0].strip()) > 1
-		//             and not re.match(r"[0-9]+$", s.split("@")[0].strip())]
-		if text := beforeAt(rec.text); utf8.RuneCountInString(text) <= 1 || numericOnly.MatchString(text) {
-			out[i] = bodyLevel
-			continue
-		}
-		if lvl := matchRegexLevel(rec.text, group); lvl != 0 {
-			out[i] = lvl
-			continue
-		}
-		// Only the asserted "heading" marker bypasses the notTitle guard;
-		// model heuristics use "title" and go through matchLayoutLevel below.
-		if isHeadingLayout(rec.layout) {
-			out[i] = fallbackLevel
-			continue
-		}
-		// make_colon_as_title: promote lines ending with colon
-		// that have sentence-ending punctuation before it and at least
-		// 32 chars between the punctuation and the colon.
-		if text := beforeAt(rec.text); isColonTitle(text) {
-			out[i] = fallbackLevel
-			continue
-		}
-		out[i] = matchLayoutLevel(rec.text, rec.layout, fallbackLevel)
+	levels, depth := selectHeadingLevels(records, groups)
+	var bullets []int
+	if depth == 0 {
+		bullets, _ = selectHeadingLevels(records, bulletPatterns)
 	}
 
-	// Fallback 4: bullet-pattern detection (Chunker-1.7).
-	// When frequency-based detection assigns bodyLevel to every record
-	// (no regex matched a single line), use BULLET_PATTERN
-	// heuristic ( bullets_category +
-	// title_frequency) to recover structure from numbered/bulleted
-	// list entries. This only fires when user levels are empty or
-	// matched nothing — never overrides an existing level assignment.
-	if len(group) == 0 || allBodyLevel(out) {
-		if bull := bulletsCategory(records); bull >= 0 {
-			bulletsSize := len(bulletPatterns[bull])
-			for i, rec := range records {
-				if out[i] != bodyLevel || !rec.isText() {
-					continue
-				}
-				trimmed := strings.TrimSpace(rec.text)
-				matched := false
-				for j, pat := range bulletPatterns[bull] {
-					if pat.MatchString(trimmed) && !notHeadingCandidate(trimmed) {
-						out[i] = j + 1
-						matched = true
-						break
-					}
-				}
-				if matched {
-					continue
-				}
-				// layout-title fallback: bulletsSize + 1 (mirrors
-				// len(BULLET_PATTERN[bull]) + 1)
-				if bulletLayoutRe.MatchString(rec.layout) && !notTitle(beforeAt(rec.text)) {
-					out[i] = bulletsSize + 1
-				}
+	out := make([]int, len(records))
+	for i, rec := range records {
+		text := beforeAt(rec.text)
+		switch {
+		case !rec.canBeHeading():
+			out[i] = bodyLevel
+		case levels != nil && levels[i] != 0:
+			out[i] = levels[i]
+		case isHeadingLayout(rec.layout) || (rec.layout != "list" && isColonTitle(text)):
+			out[i] = depth + 1
+		default:
+			out[i] = matchLayoutLevel(rec.text, rec.layout, depth+1)
+			if out[i] == bodyLevel && bullets != nil && bullets[i] != 0 {
+				out[i] = bullets[i]
 			}
 		}
 	}
 	return out
-}
-
-// allBodyLevel returns true when every level equals the bodyLevel
-// sentinel. Used by the bullet fallback guard to detect the "no
-// structure found" state where BULLET_PATTERN should kick in.
-func allBodyLevel(levels []int) bool {
-	for _, l := range levels {
-		if l < bodyLevel {
-			return false
-		}
-	}
-	return true
 }
 
 // bulletPatterns mirrors BULLET_PATTERN.
@@ -499,36 +511,6 @@ var bulletPatterns = [][]*regexp.Regexp{
 		regexp.MustCompile(`^Section [0-9]+`),
 		regexp.MustCompile(`^Article [0-9]+`),
 	},
-}
-
-// bulletsCategory mirrors the upstream bullets_category over bulletPatterns.
-// Counts hits per bullet-pattern group across all text records,
-// excluding not-bullet lines. Returns the group index with the highest
-// hit count, or -1 if no group matched any line.
-func bulletsCategory(records []lineRecord) int {
-	hits := make([]int, len(bulletPatterns))
-	for grpIdx, group := range bulletPatterns {
-		for _, rec := range records {
-			if !rec.isText() {
-				continue
-			}
-			txt := strings.TrimSpace(rec.text)
-			for _, pat := range group {
-				if pat.MatchString(txt) && !notBullet(txt) {
-					hits[grpIdx]++
-					break
-				}
-			}
-		}
-	}
-	best, bestHits := -1, 0
-	for i, h := range hits {
-		if h > bestHits {
-			bestHits = h
-			best = i
-		}
-	}
-	return best
 }
 
 // outlineEntry is one PDF bookmark/heading from the parser-supplied
@@ -704,6 +686,14 @@ type lineRecord struct {
 
 func (r lineRecord) textOrEmpty() string { return r.text }
 func (r lineRecord) isText() bool        { return r.docType == "text" }
+
+func (r lineRecord) canBeHeading() bool {
+	if !r.isText() || r.layout == "code" || r.layout == "quote" {
+		return false
+	}
+	text := beforeAt(r.text)
+	return utf8.RuneCountInString(text) > 1 && !numericOnly.MatchString(text)
+}
 
 // trim mirrors str.strip(): remove leading/trailing Unicode
 // whitespace. Used for emptiness checks and regex matching so the Go
