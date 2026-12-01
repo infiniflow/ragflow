@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/service"
 )
 
@@ -78,5 +79,82 @@ func TestPrecheckUpdateChunkRejectsNewExternalImage(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "image_base64") {
 		t.Fatalf("a new external source must be rejected, got %v", err)
+	}
+}
+
+// TestPrecheckUpdateChunkRejectsChunkFromAnotherDocument pins the synchronous
+// ownership check that the pre-async UpdateChunk performed after fetching the
+// engine row. With the check left only in the background write, a PATCH aimed
+// at another document's chunk was acknowledged with code 0 ("processing") and
+// the rejection appeared only in a log. The caller must get "chunk not found"
+// inline, before the work is dispatched.
+func TestPrecheckUpdateChunkRejectsChunkFromAnotherDocument(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+	insertChunkTestDoc(t, "other-doc", "kb-1")
+
+	engine := &updateChunkTestEngine{existingChunk: map[string]interface{}{
+		"doc_id":              "other-doc",
+		"content_with_weight": "body owned by another document",
+	}}
+	svc := newContentGuardTestService(engine)
+	edited := "Must not overwrite the source."
+	err := svc.PrecheckUpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
+		DatasetID:  "kb-1",
+		DocumentID: "doc-1",
+		ChunkID:    "chunk-1",
+		Content:    &edited,
+	})
+	assertCodedError(t, err, common.CodeDataError, "chunk not found")
+}
+
+// TestPrecheckUpdateChunkRejectsForeignChunkWithoutContent is the adversarial
+// companion: ownership must be checked for ANY edit, not only edits that also
+// change the body. An implementation that only reads the engine row inside the
+// content branch would let a content-free PATCH through synchronously.
+func TestPrecheckUpdateChunkRejectsForeignChunkWithoutContent(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+
+	engine := &updateChunkTestEngine{existingChunk: map[string]interface{}{
+		"doc_id":              "other-doc",
+		"content_with_weight": "body",
+	}}
+	svc := newContentGuardTestService(engine)
+	err := svc.PrecheckUpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
+		DatasetID:  "kb-1",
+		DocumentID: "doc-1",
+		ChunkID:    "chunk-1",
+	})
+	assertCodedError(t, err, common.CodeDataError, "chunk not found")
+}
+
+// TestPrecheckUpdateChunkAcceptsOwnChunkWithoutContent guards the converse: a
+// chunk whose doc_id matches the request must still pass when no content is
+// supplied, so the new ownership check does not over-reject valid edits.
+func TestPrecheckUpdateChunkAcceptsOwnChunkWithoutContent(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+
+	engine := &updateChunkTestEngine{existingChunk: map[string]interface{}{
+		"doc_id":              "doc-1",
+		"content_with_weight": "body",
+	}}
+	svc := newContentGuardTestService(engine)
+	if err := svc.PrecheckUpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
+		DatasetID:  "kb-1",
+		DocumentID: "doc-1",
+		ChunkID:    "chunk-1",
+	}); err != nil {
+		t.Fatalf("an edit of the document's own chunk must pass precheck, got %v", err)
 	}
 }

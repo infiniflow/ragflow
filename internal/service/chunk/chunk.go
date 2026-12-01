@@ -1726,29 +1726,32 @@ func (s *ChunkService) PrecheckAddChunk(ctx context.Context, req *service.AddChu
 	return nil
 }
 
-// storedChunkContentForEdit reads the body of the chunk being edited so the
-// synchronous precheck can apply the same external-image grandfather rule as
-// the background write. A read failure is not a validation error: the write
-// re-reads the row and validates against it authoritatively, so the precheck
-// falls back to the conservative "no prior content" case.
-func (s *ChunkService) storedChunkContentForEdit(ctx context.Context, req *service.UpdateChunkRequest) (string, error) {
+// storedChunkForEdit reads the engine row of the chunk being edited so the
+// synchronous precheck can (a) verify the row belongs to the requested
+// document — a check the pre-async UpdateChunk did inline — and (b) apply the
+// same external-image grandfather rule as the background write. One read
+// serves both, keeping the foreground and background views consistent.
+// A read failure is not a validation error: the write re-reads the row and
+// validates authoritatively, so the precheck skips both checks and lets the
+// background report any problem.
+func (s *ChunkService) storedChunkForEdit(ctx context.Context, req *service.UpdateChunkRequest) (map[string]interface{}, error) {
 	if s.docEngine == nil {
-		return "", nil
+		return nil, nil
 	}
 	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
 	if err != nil || kb == nil {
-		return "", nil
+		return nil, nil
 	}
 	indexName := fmt.Sprintf("ragflow_%s", kb.TenantID)
 	raw, err := s.docEngine.GetChunk(ctx, indexName, req.ChunkID, []string{req.DatasetID})
 	if err != nil {
-		return "", nil
+		return nil, nil
 	}
 	existing, ok := raw.(map[string]interface{})
 	if !ok || existing == nil {
-		return "", nil
+		return nil, nil
 	}
-	return chunkStoredContent(existing), nil
+	return existing, nil
 }
 
 // PrecheckUpdateChunk validates an edit request synchronously. Content edits
@@ -1770,14 +1773,27 @@ func (s *ChunkService) PrecheckUpdateChunk(ctx context.Context, req *service.Upd
 	if err := service.CheckDocumentWrite(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 		return err
 	}
+	// Verify ownership synchronously for every edit, not just edits that change
+	// the body. UpdateChunk checks this against the engine row in the background;
+	// without the same check here a PATCH aimed at another document's chunk is
+	// acknowledged with code 0 and the rejection is only ever logged.
+	existing, err := s.storedChunkForEdit(ctx, req)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		if docID, ok := existing["doc_id"].(string); !ok || docID != req.DocumentID {
+			return updateChunkError{code: common.CodeDataError, message: "chunk not found"}
+		}
+	}
 	if req.Content != nil {
 		// Judge the edit against the chunk's stored body, exactly as UpdateChunk
 		// does. Passing "" here would reject image sources an older parser left
 		// in the row, trapping the chunk: the precheck would refuse the edit
 		// before the background write (which tolerates those sources) ran.
-		storedContent, err := s.storedChunkContentForEdit(ctx, req)
-		if err != nil {
-			return err
+		storedContent := ""
+		if existing != nil {
+			storedContent = chunkStoredContent(existing)
 		}
 		if err := validateEditedContent(storedContent, *req.Content); err != nil {
 			return updateChunkError{code: common.CodeArgumentError, message: err.Error()}

@@ -543,6 +543,10 @@ func TestChunkLifecycle(t *testing.T) {
 	patch := callChunkAPI(t, TestConfig, http.MethodPatch, chunkURL,
 		map[string]interface{}{"content": updated, "available": false}, nil, http.StatusOK)
 	requireChunkCode(t, patch, 0)
+	// The edit is applied by a background task, so a single GET can still see
+	// the old body. Poll the list until the new body is visible, then read the
+	// detail form (which exposes available_int) for the remaining assertions.
+	waitForChunk(t, path, updated)
 	get := callChunkAPI(t, TestConfig, http.MethodGet, chunkURL, nil, nil, http.StatusOK)
 	requireChunkCode(t, get, 0)
 	stored := chunkData(t, get)

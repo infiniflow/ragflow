@@ -259,6 +259,29 @@ func waitForRESTChunk(t *testing.T, path, content string) map[string]any {
 	}
 }
 
+// waitForRESTDatasetChunkCount waits until the dataset's chunk_count reflects
+// inserts that may still be completing in the background. Chunk list visibility
+// can precede the stats update on faster engines, so a test that asserts the
+// count must wait for it instead of reading once.
+func waitForRESTDatasetChunkCount(t *testing.T, id string, want float64) apiObject {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		ds := getRESTDataset(t, id)
+		if count, ok := ds["chunk_count"].(float64); ok && count >= want {
+			return ds
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("dataset %s chunk_count did not reach %.0f: %v", id, want, ds)
+		case <-ticker.C:
+		}
+	}
+}
+
 func cleanupResource(t *testing.T, c *ServerTestConfig, family, id string) {
 	t.Helper()
 	t.Cleanup(func() {
