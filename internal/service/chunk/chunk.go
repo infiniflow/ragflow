@@ -1723,6 +1723,13 @@ func (s *ChunkService) PrecheckAddChunk(ctx context.Context, req *service.AddChu
 	if _, _, err := validateImageUpdateFields(nil, req.ImageBase64); err != nil {
 		return addChunkError{code: common.CodeDataError, message: err.Error()}
 	}
+	// The background write derives fields through the document's DSL. A
+	// pipeline with no reachable Tokenizer cannot derive a chunk's search
+	// fields, so reject synchronously instead of acknowledging a write that
+	// the background task can never complete.
+	if err := s.checkChunkEditableDSL(ctx, doc); err != nil {
+		return addChunkError{code: common.CodeArgumentError, message: "chunk add requires a pipeline with a reachable Tokenizer: " + err.Error()}
+	}
 	return nil
 }
 
@@ -1819,6 +1826,16 @@ func (s *ChunkService) PrecheckUpdateChunk(ctx context.Context, req *service.Upd
 	// instead of acknowledging the edit and logging a failure in the background.
 	if _, _, err := validateImageUpdateFields(req.ImageUpdateMode, req.ImageBase64); err != nil {
 		return updateChunkError{code: common.CodeDataError, message: err.Error()}
+	}
+	// deterministic edition-level rejections that beginChunkEditEE would only
+	// raise in the background must reach the caller synchronously.
+	if err := s.precheckExpectedVersionEE(req.ExpectedVersion); err != nil {
+		return err
+	}
+	// The background write derives fields through the document's DSL. Reject a
+	// pipeline with no reachable Tokenizer here rather than after the ack.
+	if err := s.checkChunkEditableDSL(ctx, doc); err != nil {
+		return updateChunkError{code: common.CodeArgumentError, message: "chunk edit requires a pipeline with a reachable Tokenizer: " + err.Error()}
 	}
 	return nil
 }

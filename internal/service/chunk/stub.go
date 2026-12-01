@@ -61,6 +61,21 @@ func (s *ChunkService) beginChunkEditEE(
 	}
 }
 
+// precheckExpectedVersionEE surfaces the community edition's rejection of
+// expected_version at the synchronous boundary. beginChunkEditEE would reject
+// the same request in the background, but add/update edits are dispatched
+// asynchronously and acknowledged first, so without this precheck the caller
+// sees code 0 for an edit that is never applied.
+func (s *ChunkService) precheckExpectedVersionEE(expected *int) error {
+	if expected == nil {
+		return nil
+	}
+	return updateChunkError{
+		code:    common.CodeArgumentError,
+		message: "`expected_version` requires the enterprise edition, which keeps a chunk edit history",
+	}
+}
+
 // annotateChunkVersionsEE leaves the list untouched: without an edit history
 // every chunk is still at the version the parser wrote, i.e. v0.
 func (s *ChunkService) annotateChunkVersionsEE(context.Context, []map[string]interface{}) {}

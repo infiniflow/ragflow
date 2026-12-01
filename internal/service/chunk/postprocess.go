@@ -161,6 +161,43 @@ func ResolvePostChunkNodes(dsl entity.JSONMap) ([]PostChunkNode, error) {
 	return nodes, nil
 }
 
+// checkChunkEditableDSL verifies that a document's pipeline can run the
+// post-chunker derivation a manual add/edit needs. A manual write resolves the
+// DSL and runs its Extractor/Tokenizer chain; with no reachable Tokenizer the
+// background write would fail deterministically after the request was already
+// acknowledged. The precheck calls this so the rejection reaches the caller
+// synchronously. It loads the DSL through the same seam and entry point used
+// by deriveFieldsFromDSL, keeping the foreground and background views aligned.
+func (s *ChunkService) checkChunkEditableDSL(ctx context.Context, doc *entity.Document) error {
+	if doc == nil {
+		return fmt.Errorf("post-process: document is nil")
+	}
+	loadDSL := s.loadPipelineDSLFunc
+	if loadDSL == nil {
+		loadDSL = service.LoadPipelineDSL
+	}
+	selection := service.CurrentSelection(doc.ParserID, doc.PipelineID)
+	var dslJSON []byte
+	var err error
+	if selection.IsPipeline() {
+		pid := selection.PipelineID
+		dslJSON, err = loadDSL(ctx, true, doc.ParserID, &pid, doc.PipelineVersionID)
+	} else {
+		dslJSON, err = loadDSL(ctx, false, doc.ParserID, nil, nil)
+	}
+	if err != nil {
+		return fmt.Errorf("post-process: load DSL: %w", err)
+	}
+	dsl := make(entity.JSONMap)
+	if err := json.Unmarshal(dslJSON, &dsl); err != nil {
+		return fmt.Errorf("post-process: decode DSL: %w", err)
+	}
+	if _, err := ResolvePostChunkNodes(dsl); err != nil {
+		return err
+	}
+	return nil
+}
+
 func isChunkerName(name string) bool {
 	return strings.HasSuffix(name, "Chunker")
 }
@@ -542,6 +579,19 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	for key, value := range updated[0] {
 		if isDerivedColumn(key) {
 			d[key] = value
+		}
+	}
+	// When the user explicitly clears important_keywords/questions, the update
+	// carries an empty list. The Tokenizer skips an empty joined string and
+	// emits no *_tks column, so MergeChunkIntoEngineRow restores the pre-edit
+	// value. Without this the deleted terms keep ranking for the chunk: clear
+	// the token columns explicitly whenever the list field is present-but-empty.
+	for _, field := range []struct{ list, tokens string }{
+		{"important_kwd", "important_tks"},
+		{"question_kwd", "question_tks"},
+	} {
+		if raw, ok := d[field.list]; ok && len(stringListValue(raw)) == 0 {
+			d[field.tokens] = ""
 		}
 	}
 	// If this pipeline does not embed (full_text only) or the text produced no
