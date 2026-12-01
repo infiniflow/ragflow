@@ -257,11 +257,8 @@ func (s *ChatPipelineService) agenticRag(
 		toolCounts := map[string]int{}
 		toolErrors := map[string]int{}
 
-		// thinking tracks whether we are inside the think block so the
-		// StartToThink marker is emitted once and EndToThink fires when the
-		// agent's final answer arrives.
-		thinking := false
 		var reasoning strings.Builder
+		onDelta, closeThinking := newAgenticOnDelta(emitResult, &reasoning)
 		final, runErr := agentic_rag.Run(runCtx, agentic_rag.Input{
 			Model:           model,
 			SynthModel:      synth,
@@ -276,40 +273,9 @@ func (s *ChatPipelineService) agenticRag(
 			Stream:          stream,
 			ToolCallCounts:  toolCounts,
 			ToolCallErrors:  toolErrors,
-			OnDelta: func(contentDelta, thinkingDelta string) {
-				reasoning.WriteString(thinkingDelta)
-				startToThink, endToThink := false, false
-				if thinkingDelta != "" {
-					if !thinking {
-						startToThink = true
-						thinking = true
-					}
-				} else if thinking {
-					endToThink = true
-					thinking = false
-				}
-				// Markers travel on their own chunks: the frontend appends
-				// '<think>' / '</think>' AFTER the chunk's answer text, so a
-				// marker riding on a content chunk would strand that text on
-				// the wrong side of the think section.
-				if startToThink {
-					emitResult(AsyncChatResult{Final: false, StartToThink: true})
-				}
-				if endToThink {
-					emitResult(AsyncChatResult{Final: false, EndToThink: true})
-				}
-				if contentDelta != "" || thinkingDelta != "" {
-					emitResult(AsyncChatResult{
-						Answer:    contentDelta,
-						Reasoning: thinkingDelta,
-						Final:     false,
-					})
-				}
-			},
+			OnDelta:         onDelta,
 		})
-		if thinking {
-			emitResult(AsyncChatResult{Final: false, EndToThink: true})
-		}
+		closeThinking()
 		usageFields := agenticUsageFields(runCtx, tokenizer.GetRunUsage(runCtx))
 		if runErr != nil {
 			common.ErrorCtx(runCtx, "agentic_rag: run", runErr)
@@ -375,6 +341,54 @@ func (s *ChatPipelineService) agenticRag(
 	}()
 
 	return out, nil
+}
+
+// newAgenticOnDelta frames agentic_rag reasoning deltas with a single
+// StartToThink / EndToThink pair. Empty deltas (such as tool-call-only chunks
+// at the end of a ReAct round) must not close the think block; EndToThink fires
+// only when final answer content arrives or closeThinking is called.
+func newAgenticOnDelta(
+	emitResult func(AsyncChatResult) bool,
+	reasoning *strings.Builder,
+) (onDelta func(contentDelta, thinkingDelta string), closeThinking func()) {
+	thinking := false
+	onDelta = func(contentDelta, thinkingDelta string) {
+		reasoning.WriteString(thinkingDelta)
+		startToThink, endToThink := false, false
+		if thinkingDelta != "" {
+			if !thinking {
+				startToThink = true
+				thinking = true
+			}
+		} else if thinking && contentDelta != "" {
+			endToThink = true
+			thinking = false
+		}
+		// Markers travel on their own chunks: the frontend appends
+		// '<think>' / '</think>' AFTER the chunk's answer text, so a
+		// marker riding on a content chunk would strand that text on
+		// the wrong side of the think section.
+		if startToThink {
+			emitResult(AsyncChatResult{Final: false, StartToThink: true})
+		}
+		if endToThink {
+			emitResult(AsyncChatResult{Final: false, EndToThink: true})
+		}
+		if contentDelta != "" || thinkingDelta != "" {
+			emitResult(AsyncChatResult{
+				Answer:    contentDelta,
+				Reasoning: thinkingDelta,
+				Final:     false,
+			})
+		}
+	}
+	closeThinking = func() {
+		if thinking {
+			thinking = false
+			emitResult(AsyncChatResult{Final: false, EndToThink: true})
+		}
+	}
+	return onDelta, closeThinking
 }
 
 // agenticUsageFields renders a turn's LLM cost as structured log fields.

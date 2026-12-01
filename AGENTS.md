@@ -74,6 +74,15 @@ Enterprise-only code lives in the downstream enterprise repository, never here: 
 - Both trees must build: this one with `bash build.sh --go`, the enterprise one with `RAGFLOW_GO_TAGS=ee bash build.sh --go`.
 - New tests are Go tests run through `bash build.sh --test`, never pytest. Integration and system tests must exercise the real implementation — no mocks or stubs of the code under test.
 
+### Desktop vs. server split
+The `desktop` build tag selects the single-process desktop product, not an edition, and it never goes through `_stub.go` — that suffix is reserved for the open-source/enterprise split above.
+
+- Desktop-only code lives in `*_desktop.go` carrying `//go:build desktop`; the server counterpart lives in `*_default.go` carrying `//go:build !desktop`. Do not invent a third naming scheme.
+- The pair names the feature, not the variant: `cmd/ui_desktop.go` + `cmd/ui_default.go`, `internal/webui/assets_desktop.go` + `internal/webui/assets_default.go`, `internal/engine/backends_desktop.go` + `internal/engine/backends_default.go`, `internal/server/bootstrap/config_desktop.go` + `internal/server/bootstrap/config_default.go`.
+- `desktop` and `default` are not implicit GOOS/GOARCH suffixes, so every one of these files needs the explicit `//go:build` line.
+- A whole package that only exists for the desktop build (e.g. `internal/desktop/`) needs no counterpart file.
+- Keep both sides compiling: `go vet ./cmd ./internal/server/bootstrap` plus the same with `-tags desktop`.
+
 ## GORM query traps
 ## GORM query traps
 - **Never pass a bare string ID as the second argument to `Take`/`First`** (e.g. `Take(&x, id)`). Under GORM v1.25.7 a non-numeric string is treated as a raw SQL condition and concatenated into the `WHERE` clause: `Take(&x, "88b17c7a...")` emits `WHERE 88b17c7a... LIMIT 1`, which MySQL rejects with `Error 1054 (42S22): Unknown column '...' in 'where clause'`. Only strings that parse via `strconv.Atoi` are treated as primary-key values, so this bug is invisible for integer IDs and catastrophic for UUID primary keys. Always bind explicitly: `Take(&x, "id = ?", id)` or `Where("id = ?", id).Take(&x)`.

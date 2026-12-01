@@ -120,7 +120,15 @@ func (c *ManualChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs
 	}
 	// ManualChunker is exempt from the title-family token cap (#18455): it
 	// does not inherit BaseTitleChunker, so it always passes tokenCap=0.
-	return chunkFromRecords(ctx, db, upstream, &c.param, records, 0)
+	//
+	// Its grouping ceiling stays the historic 1024. ManualChunker strips
+	// chunk_token_cap from its config, so p.ChunkTokenCap is only the schema
+	// default (512); feeding that to the shared grouping body would split manual
+	// sections more aggressively than before. Group and Manual therefore differ
+	// once a section crosses one of the two values.
+	manualParam := c.param
+	manualParam.ChunkTokenCap = manualMergeCeiling
+	return chunkFromRecords(ctx, db, upstream, &manualParam, records, 0)
 }
 
 // hasPdfPositions reports whether any record carries a PDF coordinate matrix

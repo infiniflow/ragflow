@@ -14,6 +14,7 @@ export default {
       next: 'Lanjutkan',
       create: 'Buat',
       edit: 'Ubah',
+      configuration: 'Konfigurasi',
       upload: 'Unggah',
       english: 'Inggris',
       portugueseBr: 'Portugis (Brasil)',
@@ -89,7 +90,6 @@ export default {
       retrievalTesting: 'Pengambilan',
       testing: 'Pengambilan',
       files: 'file',
-      configuration: 'Konfigurasi',
       name: 'Nama',
       namePlaceholder: 'Silakan masukkan nama!',
       doc: 'Dokumen',
@@ -763,6 +763,7 @@ export default {
     },
     flow: {
       historyVersion: 'Versi',
+      setting: 'Pengaturan',
       cite: 'Tampilkan kutipan',
       citeTip: 'tipKutip',
       name: 'Nama',

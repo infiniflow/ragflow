@@ -1401,6 +1401,12 @@ func applyColumnSpec(ctx context.Context, db *gorm.DB, spec columnSpec) error {
 	if !exists {
 		return nil
 	}
+	// Older Go migrations widened these credentials. Narrowing them is not
+	// needed by readers and can truncate a key before the model backfill.
+	if spec.table == "tenant_llm" && spec.column == "api_key" && nullable &&
+		normalizeColumnType(currentType) == "longtext" {
+		return nil
+	}
 	if normalizeColumnType(currentType) == normalizeColumnType(spec.columnType) && nullable == spec.nullable {
 		return nil
 	}

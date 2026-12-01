@@ -211,7 +211,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 
 	// Determine meta_data_filter
 	var chatID string
-	var chatModelForFilter *models.ChatModel
+	var filterChatRef *service.ChatModelRef
 	// Filled by the search_id block below, then used to resolve retrieval
 	// parameters.
 	var searchConfig map[string]interface{}
@@ -261,31 +261,15 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		}
 	}
 
-	// If meta_data_filter method is auto/semi_auto, get chat model
-	var getErr error
+	// If meta_data_filter method is auto/semi_auto, resolve the chat model
+	// reference for the filter's LLM call (gp- group failover applies).
 	if filter != nil {
 		method, _ := filter["method"].(string)
 		if method == "auto" || method == "semi_auto" {
-			modelCtx := permission.WithTenantID(ctx, tenantIDs[0])
-			if chatID != "" {
-				chatModelForFilter, getErr = modelFactory.NewChatModel(modelCtx, chatID)
-				if getErr != nil {
-					common.Warn("Failed to get chat model from search_config chat_id, using tenant default", zap.String("chatID", chatID), zap.Error(getErr))
-				} else {
-					common.Info("Fetched chat model (from search_config) for metadata filter",
-						zap.String("chatID", chatID),
-						zap.String("tenantID", tenantIDs[0]))
-				}
-			}
-
-			if chatModelForFilter == nil {
-				chatModelForFilter, getErr = modelFactory.NewDefaultChatModel(modelCtx)
-				if getErr != nil {
-					common.Warn("Failed to get tenant default chat model for meta_data_filter", zap.Error(getErr))
-				}
-			}
+			filterChatRef = &service.ChatModelRef{TenantID: tenantIDs[0], Ref: strings.TrimSpace(chatID), Factory: modelFactory}
 		}
 	}
+	var getErr error
 
 	// Apply meta_data_filter to get filtered doc_ids (filter by metadata before retrieval)
 	candidateDocIDs, datasetProductIDs := nlp.SplitRetrievalDocIDs([]string(req.Datasets), req.DocIDs)
@@ -307,7 +291,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 			common.Info("metadata filter conditions", zap.Any("filter", filter))
 			// nil means no metadata narrowing: search the caller's scope
 			// unfiltered rather than scoping to nothing.
-			if filteredDocIDs := service.ApplyMetaDataFilter(ctx, filter, flattedMeta, req.Question, chatModelForFilter, docIDs, []string(req.Datasets)); filteredDocIDs != nil {
+			if filteredDocIDs := service.ApplyMetaDataFilter(ctx, filter, flattedMeta, req.Question, filterChatRef, docIDs, []string(req.Datasets)); filteredDocIDs != nil {
 				docIDs = filteredDocIDs
 			}
 			common.Info("ApplyMetaDataFilter result", zap.Strings("docIDs", docIDs))
@@ -321,30 +305,14 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		return &service.RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
 
-	// Apply cross_languages and keyword extraction with tenant default chat model
+	// Apply cross_languages and keyword extraction with the tenant default
+	// chat model (gp- group failover applies to both LLM calls).
 	modifiedQuestion := req.Question
-	var chatModel *models.ChatModel
-
-	// Get chat model for cross_languages and keyword_extraction
-	var llmModelName string
-	if len(req.CrossLanguages) > 0 || (req.Keyword != nil && *req.Keyword) {
-		var err error
-		chatModel, err = modelFactory.NewDefaultChatModel(permission.WithTenantID(ctx, tenantIDs[0]))
-		if err != nil {
-			common.Warn("Failed to get default chat model name for LLM transformations", zap.Error(err))
-		} else {
-			if info := chatModel.Info(); info != nil {
-				llmModelName = service.ModelReference(info)
-			}
-			common.Info("Fetched chat model (tenant default) for cross_languages/keyword_extraction",
-				zap.String("tenantID", tenantIDs[0]),
-				zap.String("modelName", llmModelName))
-		}
-	}
+	auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
 
 	// Apply cross_languages on the question (translate question)
 	if len(req.CrossLanguages) > 0 {
-		translated, err := service.CrossLanguages(ctx, tenantIDs[0], llmModelName, req.Question, req.CrossLanguages)
+		translated, err := service.CrossLanguages(ctx, tenantIDs[0], "", req.Question, req.CrossLanguages)
 		if err != nil {
 			common.Warn("Failed to translate question", zap.Error(err))
 		} else {
@@ -353,9 +321,13 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	}
 
 	// Apply keyword extraction on the question (append keywords to question)
-	if chatModel != nil && req.Keyword != nil && *req.Keyword {
-		extractedKeywords, err := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
-		if err != nil {
+	if req.Keyword != nil && *req.Keyword {
+		var extractedKeywords string
+		if err := auxChatRef.Invoke(ctx, func(ctx context.Context, chatModel *models.ChatModel) error {
+			kw, kwErr := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
+			extractedKeywords = kw
+			return kwErr
+		}); err != nil {
 			common.Warn("Failed to extract keywords from question", zap.Error(err))
 		} else {
 			modifiedQuestion = service.AppendKeywords(modifiedQuestion, extractedKeywords)
@@ -375,114 +347,197 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	metadataSvc := service.NewMetadataService()
 	labels := metadataSvc.LabelQuestion(ctx, modifiedQuestion, kbRecords)
 
-	// Determine embedding model.
-	modelCtx := permission.WithTenantID(ctx, tenantIDs[0])
-	var embeddingModel *models.EmbeddingModel
-	var embdID string
+	// Resolved here because search_config is only known after the search_id
+	// block above.
+	similarityThreshold, vectorSimilarityWeight, topK := resolveSearchbotRetrievalParams(req, searchConfig)
+
+	// Effective embedding and rerank references. The group failover keys on
+	// these; an empty reference (tenant default fallback) stays single-attempt.
+	var embdRef string
 	if kbRecords[0].TenantEmbdID != nil && *kbRecords[0].TenantEmbdID != "" {
-		embeddingModel, getErr = modelFactory.NewEmbeddingModel(modelCtx, *kbRecords[0].TenantEmbdID)
-		if getErr != nil {
-			return nil, fmt.Errorf("failed to get embedding model by tenant_embd_id: %w", getErr)
-		}
+		embdRef = *kbRecords[0].TenantEmbdID
 	} else if kbRecords[0].EmbdID != "" {
-		embdID = kbRecords[0].EmbdID
-		embeddingModel, getErr = modelFactory.NewEmbeddingModel(modelCtx, embdID)
-		if getErr != nil {
-			return nil, fmt.Errorf("failed to get embedding model by embd_id: %w", getErr)
-		}
-	} else {
-		embeddingModel, getErr = modelFactory.NewDefaultEmbeddingModel(modelCtx)
-		if getErr != nil {
-			return nil, fmt.Errorf("failed to get tenant default embedding model: %w", getErr)
-		}
+		embdRef = kbRecords[0].EmbdID
 	}
-
-	if embeddingModel == nil {
-		return nil, fmt.Errorf("no embedding model found for tenant %s", tenantIDs[0])
-	}
-	modelName := ""
-	if info := embeddingModel.Info(); info != nil {
-		modelName = info.Name
-	}
-	common.Info("Fetched embedding model for retrieval",
-		zap.String("tenantID", tenantIDs[0]),
-		zap.String("modelName", modelName))
-
-	var rerankModel *models.RerankModel
 	rerankField := "rerank_id"
 	selectedRerankID := rerankID
 	if tenantRerankID != nil && *tenantRerankID != "" {
 		rerankField = "tenant_rerank_id"
 		selectedRerankID = tenantRerankID
 	}
+	var rerankRef string
+	rerankTenantID := tenantIDs[0]
+	var usesSavedRerank bool
 	if selectedRerankID != nil && *selectedRerankID != "" {
-		rerankCtx := modelCtx
+		rerankRef = *selectedRerankID
 		// AskService may already have copied the saved reference into the request.
-		if saved, ok := searchConfig[rerankField].(string); ok &&
-			strings.TrimSpace(saved) == strings.TrimSpace(*selectedRerankID) {
-			if strings.TrimSpace(searchTenantID) == "" {
+		if saved, ok := searchConfig[rerankField].(string); ok && strings.TrimSpace(saved) == strings.TrimSpace(rerankRef) {
+			usesSavedRerank = true
+			rerankTenantID = strings.TrimSpace(searchTenantID)
+		}
+	}
+
+	// Resolve retrieval models under group failover: when exactly one of the
+	// two model references is a gp- group, an invocation failure flips that
+	// group's current member inactive and the whole retrieval retries once on
+	// the next member. With both behind groups the failing side cannot be
+	// told apart from the error alone, so failover only covers the
+	// single-group case.
+	failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, rerankRef)
+
+	resolveEmbedding := func(ctx context.Context) (*models.EmbeddingModel, error) {
+		var embeddingModel *models.EmbeddingModel
+		var resolveErr error
+		if kbRecords[0].TenantEmbdID != nil && *kbRecords[0].TenantEmbdID != "" {
+			embeddingModel, resolveErr = modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), *kbRecords[0].TenantEmbdID)
+			if resolveErr != nil {
+				return nil, fmt.Errorf("failed to get embedding model by tenant_embd_id: %w", resolveErr)
+			}
+		} else if kbRecords[0].EmbdID != "" {
+			embeddingModel, resolveErr = modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), kbRecords[0].EmbdID)
+			if resolveErr != nil {
+				return nil, fmt.Errorf("failed to get embedding model by embd_id: %w", resolveErr)
+			}
+		} else {
+			embeddingModel, resolveErr = modelFactory.NewDefaultEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]))
+			if resolveErr != nil {
+				return nil, fmt.Errorf("failed to get tenant default embedding model: %w", resolveErr)
+			}
+		}
+		if embeddingModel == nil {
+			return nil, fmt.Errorf("no embedding model found for tenant %s", tenantIDs[0])
+		}
+		modelName := ""
+		if info := embeddingModel.Info(); info != nil {
+			modelName = info.Name
+		}
+		common.Info("Fetched embedding model for retrieval",
+			zap.String("tenantID", tenantIDs[0]),
+			zap.String("modelName", modelName))
+		return embeddingModel, nil
+	}
+
+	resolveRerank := func(ctx context.Context) (*models.RerankModel, error) {
+		if rerankRef == "" {
+			return nil, nil
+		}
+		rerankCtx := permission.WithTenantID(ctx, rerankTenantID)
+		if usesSavedRerank {
+			if rerankTenantID == "" {
 				return nil, fmt.Errorf("search %s has no tenant", *req.SearchID)
 			}
-			rerankCtx = permission.WithIdentity(ctx, permission.UserIDFromContext(ctx), searchTenantID)
+			rerankCtx = permission.WithIdentity(ctx, permission.UserIDFromContext(ctx), rerankTenantID)
 		}
-		rerankModel, getErr = modelFactory.NewRerankModel(rerankCtx, *selectedRerankID)
-		if getErr != nil {
-			return nil, fmt.Errorf("failed to get rerank model by %s: %w", rerankField, getErr)
+		rerankModel, resolveErr := modelFactory.NewRerankModel(rerankCtx, rerankRef)
+		if resolveErr != nil {
+			return nil, fmt.Errorf("failed to get rerank model by %s: %w", rerankField, resolveErr)
 		}
+		return rerankModel, nil
 	}
 
-	// Resolved here because search_config is only known after the search_id
-	// block above.
-	similarityThreshold, vectorSimilarityWeight, topK := resolveSearchbotRetrievalParams(req, searchConfig)
+	runRetrieval := func(ctx context.Context, embeddingModel *models.EmbeddingModel, rerankModel *models.RerankModel) (*service.RetrievalTestResponse, error) {
+		retrievalReq := &nlp.RetrievalRequest{
+			TenantIDs:                  tenantIDs,
+			Question:                   modifiedQuestion,
+			KbIDs:                      []string(req.Datasets),
+			DocIDs:                     docIDs,
+			DocumentPermissionsChecked: true,
+			Page:                       common.CoalesceInt(req.Page, common.DefaultPage),
+			PageSize:                   common.CoalesceInt(req.Size, common.DefaultPageSize),
+			RerankCandidatesCount:      &rerankCandidatesCount,
+			KNNTopK:                    &topK,
+			SimilarityThreshold:        &similarityThreshold,
+			VectorSimilarityWeight:     &vectorSimilarityWeight,
+			RerankModel:                rerankModel,
+			RankFeature:                &labels,
+			EmbeddingModel:             embeddingModel,
+			Highlight:                  req.Highlight,
+			Language:                   entity.KnowledgebasesLanguage(kbRecords),
+		}
 
-	retrievalReq := &nlp.RetrievalRequest{
-		TenantIDs:                  tenantIDs,
-		Question:                   modifiedQuestion,
-		KbIDs:                      []string(req.Datasets),
-		DocIDs:                     docIDs,
-		DocumentPermissionsChecked: true,
-		Page:                       common.CoalesceInt(req.Page, common.DefaultPage),
-		PageSize:                   common.CoalesceInt(req.Size, common.DefaultPageSize),
-		RerankCandidatesCount:      &rerankCandidatesCount,
-		KNNTopK:                    &topK,
-		SimilarityThreshold:        &similarityThreshold,
-		VectorSimilarityWeight:     &vectorSimilarityWeight,
-		RerankModel:                rerankModel,
-		RankFeature:                &labels,
-		EmbeddingModel:             embeddingModel,
-		Highlight:                  req.Highlight,
-		Language:                   entity.KnowledgebasesLanguage(kbRecords),
+		retrievalResult, retrievalErr := nlp.NewRetrievalService(s.docEngine, s.documentDAO).Retrieval(ctx, retrievalReq)
+		if retrievalErr != nil {
+			return nil, fmt.Errorf("retrieval search failed: %w", retrievalErr)
+		}
+
+		filteredChunks := retrievalResult.Chunks
+
+		// Handle knowledge graph retrieval
+		// TODO: KG retrieval requires GraphRAG infrastructure which is not yet implemented in Go
+		if req.UseKG != nil && *req.UseKG {
+			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
+		}
+
+		// Apply retrieval_by_children - aggregate child chunks into parent chunks
+		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, s.docEngine, ctx)
+
+		// Hydrate: ES returns zero vectors; replace with real vectors from FetchChunkVectors.
+		// Infinity/OceanBase chunks already carry real vectors and are left unchanged.
+		hydrateChunkVectors(ctx, s.docEngine, filteredChunks, req.Datasets, tenantIDs)
+
+		common.Info("RetrievalTest completed", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets), zap.String("question", req.Question), zap.Int64("chunkCount", int64(len(filteredChunks))))
+
+		return &service.RetrievalTestResponse{
+			Chunks:  filteredChunks,
+			DocAggs: retrievalResult.DocAggs,
+			Labels:  &labels,
+			Total:   retrievalResult.Total,
+		}, nil
 	}
 
-	// Call RetrievalService to perform retrieval
-	retrievalResult, err := nlp.NewRetrievalService(s.docEngine, s.documentDAO).Retrieval(ctx, retrievalReq)
-	if err != nil {
-		return nil, fmt.Errorf("retrieval search failed: %w", err)
+	if failoverType == 0 {
+		embeddingModel, resolveErr := resolveEmbedding(ctx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		rerankModel, resolveErr := resolveRerank(ctx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		return runRetrieval(ctx, embeddingModel, rerankModel)
 	}
 
-	filteredChunks := retrievalResult.Chunks
-
-	// Handle knowledge graph retrieval
-	// TODO: KG retrieval requires GraphRAG infrastructure which is not yet implemented in Go
-	if req.UseKG != nil && *req.UseKG {
-		common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
+	// The retrieval is a read-only pipeline (question embedding, engine
+	// query, optional rerank), so an invocation failure can safely replay it
+	// on the next group member.
+	type retrievalModels struct {
+		embedding *models.EmbeddingModel
+		rerank    *models.RerankModel
 	}
-
-	// Apply retrieval_by_children - aggregate child chunks into parent chunks
-	filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, s.docEngine, ctx)
-
-	// Hydrate: ES returns zero vectors; replace with real vectors from FetchChunkVectors.
-	// Infinity/OceanBase chunks already carry real vectors and are left unchanged.
-	hydrateChunkVectors(ctx, s.docEngine, filteredChunks, req.Datasets, tenantIDs)
-
-	common.Info("RetrievalTest completed", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets), zap.String("question", req.Question), zap.Int64("chunkCount", int64(len(filteredChunks))))
-
-	return &service.RetrievalTestResponse{
-		Chunks:  filteredChunks,
-		DocAggs: retrievalResult.DocAggs,
-		Labels:  &labels,
-		Total:   retrievalResult.Total,
-	}, nil
+	resolveModels := func(ctx context.Context) (*retrievalModels, error) {
+		embeddingModel, resolveErr := resolveEmbedding(ctx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		rerankModel, resolveErr := resolveRerank(ctx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		return &retrievalModels{embedding: embeddingModel, rerank: rerankModel}, nil
+	}
+	// Only flip when the failing side is the model behind the group: document
+	// engine outages and request errors say nothing about the member's health,
+	// so they must not deactivate a healthy member.
+	failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
+	var result *service.RetrievalTestResponse
+	failoverTenantID := tenantIDs[0]
+	if failoverType == entity.ModelTypeRerank {
+		failoverTenantID = rerankTenantID
+	}
+	ferr := dao.InvokeWithGroupFailover(ctx, dao.DB, failoverTenantID, failoverType, failoverRef,
+		resolveModels, nil,
+		func(ctx context.Context, resolved *retrievalModels) error {
+			resp, invErr := runRetrieval(ctx, resolved.embedding, resolved.rerank)
+			if invErr != nil {
+				return invErr
+			}
+			result = resp
+			return nil
+		}, failoverCanRetry)
+	if ferr != nil {
+		return nil, ferr
+	}
+	return result, nil
 }
 
 // Endpoint defaults for the searchbot retrieval_test path, used when neither

@@ -338,6 +338,17 @@ func TestIngestionEventWriterFeedsRunScopedLogReaders(t *testing.T) {
 	insertCompilationOwnerKB(t, "kb-1", "user-1")
 	insertMessageRun(t, "run-1", "kb-1", "doc-1", entity.TaskStatusRunning, 1)
 
+	if err := db.Create(&entity.IngestionTask{
+		ID:            "task-1",
+		UserID:        "user-1",
+		DocumentID:    "doc-1",
+		DatasetID:     "kb-1",
+		Status:        common.RUNNING,
+		PipelineLogID: sptr("run-1"),
+	}).Error; err != nil {
+		t.Fatalf("insert ingestion task: %v", err)
+	}
+
 	writer := service.NewIngestionTaskService()
 	if err := writer.RecordLifecycle(t.Context(), "run-1", "task-1", "Parser", 0, "Parser started"); err != nil {
 		t.Fatalf("record lifecycle event: %v", err)

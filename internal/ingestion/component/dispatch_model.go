@@ -62,6 +62,16 @@ func noteGroupMemberFailure(ctx context.Context, db *gorm.DB, tenantID string, m
 	}
 }
 
+// groupModelFailoverCanRetry reports whether a failed media-model invocation
+// (ASR transcription, VLM description) should flip a gp- reference's current
+// member inactive and replay on the next member. A rejected request (payload
+// too large, unsupported parameter, HTTP 4xx other than the transient 408/429
+// and the member-health 401/402/403) would fail identically on any member, so
+// it must not flip one.
+func groupModelFailoverCanRetry(err error) bool {
+	return err != nil && !modelModule.IsRequestRejected(err)
+}
+
 type tenantModelExtra struct {
 	MaxTokens json.RawMessage `json:"max_tokens"`
 }
