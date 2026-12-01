@@ -95,31 +95,39 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 		&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatalf("migrate retrieval tables: %v", err)
 	}
-	member, owner := "member", "team-owner"
+	member, owner := "member", "dataset-owner"
+	modelOwner, modelTenant := "model-owner", "model-team"
 	valid := string(entity.StatusValid)
-	modelID := "team-embedding"
+	modelID, localModelID := "shared-embedding", "local-embedding"
+	modelName := "text-embedding-3-small"
+	legacyModelRef := modelName + "@default@OpenAI"
 	dataset := entity.Knowledgebase{
 		ID: "team-dataset", TenantID: owner, CreatedBy: owner, Name: "Team knowledge",
 		Permission: string(entity.TenantPermissionTeam), Status: &valid, TenantEmbdID: &modelID,
-		EmbdID: "text-embedding-3-small@default@OpenAI",
+		EmbdID: legacyModelRef,
 	}
 	canvas := entity.UserCanvas{ID: "workflow", UserID: member, TenantID: &member, Permission: string(entity.TenantPermissionMe)}
 	teamCanvas := entity.UserCanvas{ID: "team-workflow", UserID: owner, TenantID: &owner, Permission: string(entity.TenantPermissionMe)}
 	for _, row := range []any{
 		&canvas, &teamCanvas, &dataset,
 		&entity.UserTenant{ID: "member-owner", UserID: member, TenantID: member, Role: string(permission.RoleOwner), Status: &valid},
-		&entity.UserTenant{ID: "team-owner", UserID: owner, TenantID: owner, Role: string(permission.RoleOwner), Status: &valid},
+		&entity.UserTenant{ID: "team-owner", UserID: owner, TenantID: owner, Role: string(permission.RoleOwner), Status: &valid, TenantEmbdID: &localModelID},
 		&entity.UserTenant{ID: "team-member", UserID: member, TenantID: owner, Role: string(permission.RoleNormal), Status: &valid},
-		&entity.TenantModelProvider{ID: "team-provider", UserID: owner, TenantID: owner, ProviderName: "OpenAI"},
-		&entity.TenantModelInstance{ID: "team-instance", ProviderID: "team-provider", InstanceName: "default", APIKey: "test-key", Status: "active", Extra: "{}"},
-		&entity.TenantModel{ID: modelID, ProviderID: "team-provider", InstanceID: "team-instance", ModelName: "text-embedding-3-small", ModelType: int(entity.ModelTypeEmbedding), Status: "active"},
+		&entity.UserTenant{ID: "model-owner", UserID: modelOwner, TenantID: modelTenant, Role: string(permission.RoleOwner), Status: &valid},
+		&entity.UserTenant{ID: "model-member", UserID: member, TenantID: modelTenant, Role: string(permission.RoleNormal), Status: &valid},
+		&entity.TenantModelProvider{ID: "model-provider", UserID: modelOwner, TenantID: modelTenant, ProviderName: "OpenAI"},
+		&entity.TenantModelInstance{ID: "model-instance", ProviderID: "model-provider", InstanceName: "default", APIKey: "test-key", Status: "active", Extra: "{}"},
+		&entity.TenantModel{ID: modelID, ProviderID: "model-provider", InstanceID: "model-instance", ModelName: modelName, ModelType: int(entity.ModelTypeEmbedding), Status: "active"},
+		&entity.TenantModelProvider{ID: "dataset-provider", UserID: owner, TenantID: owner, ProviderName: "OpenAI"},
+		&entity.TenantModelInstance{ID: "dataset-instance", ProviderID: "dataset-provider", InstanceName: "default", APIKey: "test-key", Status: "active", Extra: "{}"},
+		&entity.TenantModel{ID: localModelID, ProviderID: "dataset-provider", InstanceID: "dataset-instance", ModelName: modelName, ModelType: int(entity.ModelTypeEmbedding), Status: "active"},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatalf("seed %T: %v", row, err)
 		}
 	}
-	for _, tenant := range []string{member, owner} {
-		if err := testsupport.PrepareEnterprisePermissionFixture(db, tenant, member, owner); err != nil {
+	for _, tenant := range []string{member, owner, modelTenant} {
+		if err := testsupport.PrepareEnterprisePermissionFixture(db, tenant, member, owner, modelOwner); err != nil {
 			t.Fatalf("prepare permissions for %s: %v", tenant, err)
 		}
 	}
@@ -152,36 +160,71 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 	tool := built.(*agenttool.RetrievalTool)
 	const toolArguments = `{"query":"benefits"}`
 
-	t.Run("retrieval_node", func(t *testing.T) {
-		out, err := node.Invoke(runContext(t, canvas), db, map[string]any{"query": "benefits"})
-		if err != nil {
-			t.Fatalf("Retrieval node: %v", err)
+	setDatasetEmbedding := func(t *testing.T, id *string, ref string) {
+		t.Helper()
+		if err := db.Model(&dataset).Updates(map[string]any{"tenant_embd_id": id, "embd_id": ref}).Error; err != nil {
+			t.Fatal(err)
 		}
-		if out["formalized_content"] != "No matching chunks." {
-			t.Fatalf("Retrieval node output = %v", out)
+	}
+	checkRetrieval := func(t *testing.T, canvas entity.UserCanvas, wantErr error, modelError bool) {
+		t.Helper()
+		checkError := func(t *testing.T, err error) {
+			t.Helper()
+			if !errors.Is(err, wantErr) || (modelError && !strings.Contains(err.Error(), "resolve embedding model")) {
+				t.Fatalf("retrieval error = %v, want %v (model error: %t)", err, wantErr, modelError)
+			}
 		}
-	})
-	for _, tc := range []struct {
-		name   string
-		canvas entity.UserCanvas
-	}{
-		{"agent_tool", canvas},
-		{"same_tenant", teamCanvas},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			out, err := tool.InvokableRun(runContext(t, tc.canvas), toolArguments)
-			if err != nil || !strings.Contains(out, `"formalized_content":"No matching chunks."`) {
-				t.Fatalf("Retrieval tool: %s, %v", out, err)
+		t.Run("retrieval_node", func(t *testing.T) {
+			out, err := node.Invoke(runContext(t, canvas), db, map[string]any{"query": "benefits"})
+			checkError(t, err)
+			if wantErr == nil && out["formalized_content"] != "No matching chunks." {
+				t.Fatalf("Retrieval node output = %v", out)
+			}
+		})
+		t.Run("agent_tool", func(t *testing.T) {
+			out, err := tool.InvokableRun(runContext(t, canvas), toolArguments)
+			checkError(t, err)
+			if wantErr == nil && !strings.Contains(out, `"formalized_content":"No matching chunks."`) {
+				t.Fatalf("Retrieval tool output = %s", out)
 			}
 		})
 	}
-	t.Run("private_dataset", func(t *testing.T) {
+
+	t.Run("authorized_dataset_and_model", func(t *testing.T) {
+		checkRetrieval(t, canvas, nil, false)
+	})
+	t.Run("authorized_dataset_but_denied_model", func(t *testing.T) {
+		// The dataset owner may read the dataset but is not a member of the
+		// model tenant. The matching legacy name must not provide a fallback.
+		checkRetrieval(t, teamCanvas, permission.ErrMembershipNotFound, true)
+	})
+	t.Run("missing_saved_model", func(t *testing.T) {
+		missingModelID := "missing-model"
+		setDatasetEmbedding(t, &missingModelID, legacyModelRef)
+		checkRetrieval(t, canvas, gorm.ErrRecordNotFound, true)
+	})
+	t.Run("saved_id_in_embd_id", func(t *testing.T) {
+		setDatasetEmbedding(t, nil, modelID)
+		checkRetrieval(t, canvas, nil, false)
+	})
+	t.Run("legacy_composite_name", func(t *testing.T) {
+		setDatasetEmbedding(t, nil, legacyModelRef)
+		checkRetrieval(t, canvas, nil, false)
+	})
+	t.Run("same_tenant", func(t *testing.T) {
+		setDatasetEmbedding(t, &localModelID, legacyModelRef)
+		checkRetrieval(t, teamCanvas, nil, false)
+	})
+	t.Run("default_when_dataset_has_no_embedding", func(t *testing.T) {
+		setDatasetEmbedding(t, nil, "")
+		checkRetrieval(t, teamCanvas, nil, false)
+	})
+	t.Run("denied_dataset_but_authorized_model", func(t *testing.T) {
+		setDatasetEmbedding(t, &modelID, legacyModelRef)
 		if err := db.Model(&dataset).Update("permission", entity.TenantPermissionMe).Error; err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tool.InvokableRun(runContext(t, canvas), toolArguments); !errors.Is(err, permission.ErrPermissionDenied) {
-			t.Fatalf("Retrieval tool error = %v, want permission denied", err)
-		}
+		checkRetrieval(t, canvas, permission.ErrPermissionDenied, false)
 	})
 }
 
