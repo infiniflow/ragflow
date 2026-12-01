@@ -13,15 +13,15 @@ import (
 // quarter-turn /Rotate applied, which is what soMarkPagePointSizes computes;
 // it does not apply /UserUnit. Pages PDFium cannot load stay zero.
 func soMarkPDFiumPageSizes(ctx context.Context, data []byte) [][2]float64 {
-	_, count, err := pdfium.PageSizes(ctx, data, nil)
-	if err != nil || count <= 0 || count > maxSoMarkPageCount {
+	count := pdfiumPageCount(ctx, data)
+	if count <= 0 || count > maxSoMarkPageCount {
 		return nil
 	}
 	indexes := make([]int, count)
 	for i := range indexes {
 		indexes[i] = i
 	}
-	measured, _ := pdfium.PageSizes(ctx, data, indexes)
+	measured, _, _ := pdfium.PageSizes(ctx, data, indexes)
 	if ctx.Err() != nil || len(measured) == 0 {
 		return nil
 	}
