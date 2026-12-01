@@ -238,6 +238,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// deployment can actually serve. Requires auth so the availability
 			// of internal backends is not exposed to anonymous clients.
 			v1.GET("/system/doc-analyzers", r.systemHandler.DocAnalyzers)
+			v1.GET("/recent-apps", handler.ListRecentApps)
 
 			// Auth routes
 			auth := v1.Group("/auth")

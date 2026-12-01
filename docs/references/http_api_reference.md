@@ -522,6 +522,28 @@ Failure:
 }
 ```
 
+## Recent apps
+
+`GET /api/v1/recent-apps` returns up to ten apps the authenticated caller can read, ordered from most to least recently updated. Apps without an update timestamp are ranked by creation time. The limit applies across all five app types combined.
+
+```shell
+curl --request GET 'http://localhost:9380/api/v1/recent-apps' \
+  --header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+Each entry contains an app `id` and a `type` of `dataset`, `memory`, `chat`, `search`, or `agent`. The response contains `data: []` when the caller has no readable apps.
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {"id": "e56ee3bda4c9478a8af79b7c7577d00f", "type": "dataset"},
+    {"id": "62ee46a11b224913a0c74635bb6aaf32", "type": "agent"}
+  ]
+}
+```
+
 ## DATASET MANAGEMENT
 
 ---
