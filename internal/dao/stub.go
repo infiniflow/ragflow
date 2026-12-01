@@ -30,6 +30,8 @@ import (
 // history, so a restored document with no chunks has no parse marker to read.
 const restoredParseMarkerExists = "1 = 0"
 
+func mysqlColumnPolicyEE(table, column string) (kind, defaultValue string) { return "", "" }
+
 // tenantDAOTestExtraModels adds no tables beyond the community schema.
 func tenantDAOTestExtraModels() []interface{} { return nil }
 
