@@ -16,6 +16,7 @@ package splitter
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math"
 	"regexp"
@@ -32,11 +33,11 @@ import (
 // cuts chapters with: the pure-Go reader cannot open every PDF that PDFium
 // can, such as one encrypted with AES-256 and an empty user password.
 // It returns 0 when the data is empty or invalid.
-func GetPDFPageCount(pdfData []byte) int {
+func GetPDFPageCount(ctx context.Context, pdfData []byte) int {
 	if len(pdfData) == 0 {
 		return 0
 	}
-	if n := pdfiumPageCount(pdfData); n > 0 && n <= 1_000_000 {
+	if n := pdfiumPageCount(ctx, pdfData); n > 0 && n <= 1_000_000 {
 		return n
 	}
 	r, err := pdf.NewReader(bytes.NewReader(pdfData), int64(len(pdfData)))

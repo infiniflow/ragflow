@@ -29,14 +29,14 @@ func TestGetPDFPageCount_EncryptedPDF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := GetPDFPageCount(data); got != 3 {
+	if got := GetPDFPageCount(t.Context(), data); got != 3 {
 		t.Fatalf("GetPDFPageCount = %d, want 3", got)
 	}
 	chapter, err := SlicePDF(data, 0, 1)
 	if err != nil {
 		t.Fatalf("SlicePDF: %v", err)
 	}
-	if got := GetPDFPageCount(chapter); got != 2 {
+	if got := GetPDFPageCount(t.Context(), chapter); got != 2 {
 		t.Fatalf("sliced chapter has %d pages, want 2", got)
 	}
 }

@@ -23,9 +23,9 @@ import (
 )
 
 // pdfiumPageCount returns the number of pages PDFium reads from the PDF, or 0
-// when PDFium cannot open it.
-func pdfiumPageCount(pdfData []byte) int {
-	_, count, err := pdfium.PageSizes(context.Background(), pdfData, nil)
+// when PDFium cannot open it or ctx is cancelled.
+func pdfiumPageCount(ctx context.Context, pdfData []byte) int {
+	_, count, err := pdfium.PageSizes(ctx, pdfData, nil)
 	if err != nil {
 		return 0
 	}

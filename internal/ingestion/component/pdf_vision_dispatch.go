@@ -145,7 +145,7 @@ func maybeDispatchPDFVision(
 		pdf := parser.PDFParser{}
 		return parser.AttachPDFOutlines(pdf.NormalizeResult(ctx, filename, result), binary)
 	}
-	if shouldAdaptiveChapterSplit(setup, binary) {
+	if shouldAdaptiveChapterSplit(setup) {
 		if result, handled, err := dispatchAdaptiveChapterPDF(ctx, db, filename, binary, tenantID, setup, normalize); handled {
 			return result, true, err
 		}
