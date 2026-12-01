@@ -69,7 +69,7 @@ describe('MemorySidebar', () => {
       screen.getByRole('link', { name: 'memory.sideBar.messages' }),
     ).toHaveAttribute('href', '/memory/memory-message/memory-1');
     expect(
-      screen.getByRole('link', { name: 'memory.sideBar.configuration' }),
+      screen.getByRole('link', { name: 'common.configuration' }),
     ).toHaveAttribute('href', '/memory/memory-setting/memory-1');
   });
 
@@ -96,7 +96,7 @@ describe('MemorySidebar', () => {
       name: 'memory.sideBar.messages',
     });
     const settings = screen.getByRole('link', {
-      name: 'memory.sideBar.configuration',
+      name: 'common.configuration',
     });
 
     expect(messages).not.toHaveAttribute('aria-current');

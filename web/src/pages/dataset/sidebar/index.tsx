@@ -57,7 +57,7 @@ export function DatasetSidebar({
       },
       {
         icon: <LucideSettings className="size-4 shrink-0" />,
-        label: t(`knowledgeDetails.configuration`),
+        label: t('common.configuration'),
         key: Routes.DataSetSetting,
       },
       {

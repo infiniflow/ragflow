@@ -14,6 +14,7 @@ export default {
       next: '下一步',
       create: '創建',
       edit: '編輯',
+      configuration: '配置',
       upload: '上傳',
       english: '英語',
       portugueseBr: '葡萄牙語 (巴西)',
@@ -102,7 +103,6 @@ export default {
       dataset: '數據集',
       retrievalTesting: '檢索',
       testing: '檢索',
-      configuration: '配置',
       knowledgeGraph: '知識圖譜',
       files: '文件',
       name: '名稱',
@@ -915,6 +915,7 @@ export default {
     },
     flow: {
       historyVersion: '版本',
+      setting: '設定',
       line: '單行文本',
       paragraph: '段落文字',
       options: '選項',

@@ -159,12 +159,12 @@ describe('Chat layout navigation', () => {
     const embedButton = screen.getByTestId('chat-detail-embed-open');
     const contentFrame = screen.getByTestId('chat-detail-content-frame');
 
-    fireEvent.click(screen.getByTestId('chat-settings'));
+    const configurationButton = screen.getByRole('button', {
+      name: 'common.configuration',
+    });
+    fireEvent.click(configurationButton);
 
-    expect(screen.getByTestId('chat-settings')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    expect(configurationButton).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('chat-detail-sessions')).toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-settings')).toBeInTheDocument();
     expect(
