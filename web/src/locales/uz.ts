@@ -29,6 +29,7 @@ export default {
       next: 'Keyingi',
       create: 'Yaratish',
       edit: 'Tahrirlash',
+      configuration: 'Sozlamalar',
       upload: 'Yuklash',
       english: 'Ingliz tili',
       portugueseBr: 'Portugal tili (Braziliya)',
@@ -387,7 +388,6 @@ export default {
       },
       sideBar: {
         messages: 'Xabarlar',
-        configuration: 'Sozlamalar',
       },
     },
     knowledgeList: {
@@ -541,7 +541,6 @@ export default {
       dataset: 'Ma’lumotlar to‘plami',
       testing: 'Qidiruv',
       files: 'fayl',
-      configuration: 'Sozlamalar',
       nextConfiguration: 'Ma’lumotlar to‘plami sozlamalari',
       knowledgeGraph: 'Bilimlar grafi',
       compilation: 'Kompilyatsiya',
@@ -3250,7 +3249,6 @@ export default {
         version: 'Versiya',
         select: 'Hech qanday versiya tanlanmagan',
       },
-      setting: 'Sozlamalar',
       settings: {
         agentSetting: 'Agent sozlamalari',
         title: 'sarlavha',

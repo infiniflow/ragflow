@@ -75,7 +75,7 @@ describe('DatasetSidebar', () => {
     'knowledgeDetails.subbarFiles',
     'knowledgeDetails.testing',
     'knowledgeDetails.overview',
-    'knowledgeDetails.configuration',
+    'common.configuration',
     'Artifacts',
   ])('notifies when the %s menu item is selected', (label) => {
     const onMenuSelect = jest.fn();
@@ -107,9 +107,7 @@ describe('DatasetSidebar', () => {
   it('preserves the dataset list origin when switching sections', () => {
     renderSidebar(jest.fn(), jest.fn(), true);
 
-    fireEvent.click(
-      screen.getByRole('link', { name: 'knowledgeDetails.configuration' }),
-    );
+    fireEvent.click(screen.getByRole('link', { name: 'common.configuration' }));
 
     expect(screen.getByTestId('location-state')).toHaveTextContent(
       JSON.stringify({ listReturnTo: '/datasets' }),

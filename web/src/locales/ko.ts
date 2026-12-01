@@ -30,6 +30,7 @@ export default {
       create: '만들기',
       createdAt: '생성 시각',
       edit: '편집',
+      configuration: '설정',
       upload: '업로드',
       english: 'English',
       portugueseBr: 'Português (Brasil)',
@@ -413,7 +414,6 @@ export default {
       },
       sideBar: {
         messages: '메시지',
-        configuration: '설정',
       },
     },
     knowledgeList: {
@@ -619,7 +619,6 @@ export default {
       dataset: '데이터셋',
       testing: '검색',
       files: '파일',
-      configuration: '설정',
       knowledgeGraph: '지식 그래프',
       compilation: '컴파일',
       name: '이름',
@@ -1148,7 +1147,6 @@ export default {
       addPhotosAndFiles: '사진 및 파일 추가',
       exit: '나가기',
       multipleModels: '다중 모델',
-      settings: '설정',
       applyModelConfigs: '모델 설정 적용',
       conversations: '대화 목록',
       chatApps: '채팅 앱',
@@ -3782,7 +3780,6 @@ export default {
           '현재 에이전트 DSL이 이 버전으로 대체됩니다. 새 버전을 만들려면 다시 저장하세요.',
       },
       canvas: '캔버스',
-      setting: '설정',
       settings: {
         agentSetting: '에이전트 설정',
         title: '제목',
@@ -4261,7 +4258,6 @@ Important structured information may include: names, dates, locations, events, k
       copySuccess: '복사 성공',
       welcomeBack: '돌아오셨군요',
       searchSettings: '검색 설정',
-      settings: '설정',
       name: '이름',
       nameRequired: '이름은 필수입니다',
       avatar: '아바타',

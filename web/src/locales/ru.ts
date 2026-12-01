@@ -21,6 +21,7 @@ export default {
       next: 'Далее',
       create: 'Создать',
       edit: 'Редактировать',
+      configuration: 'Конфигурация',
       upload: 'Загрузить',
       english: 'Английский',
       portugueseBr: 'Португальский (Бразилия)',
@@ -195,7 +196,6 @@ export default {
       },
       sideBar: {
         messages: 'Сообщения',
-        configuration: 'Конфигурация',
       },
     },
     knowledgeList: {
@@ -317,7 +317,6 @@ export default {
       dataset: 'Датасет',
       testing: 'Извлечение',
       files: 'файлы',
-      configuration: 'Конфигурация',
       knowledgeGraph: 'Граф знаний',
       name: 'Название',
       namePlaceholder: 'Пожалуйста, введите название!',
@@ -2132,7 +2131,6 @@ export default {
         version: 'Версия',
         select: 'Версия не выбрана',
       },
-      setting: 'Настройки',
       settings: {
         agentSetting: 'Настройки агента',
         title: 'заголовок',

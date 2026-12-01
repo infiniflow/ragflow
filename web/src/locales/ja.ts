@@ -14,6 +14,7 @@ export default {
       next: '次',
       create: '作成',
       edit: '編集',
+      configuration: '設定',
       upload: 'アップロード',
       english: '英語',
       portugueseBr: 'ポルトガル語 (ブラジル)',
@@ -155,7 +156,6 @@ export default {
       dataset: 'データセット',
       testing: '検索',
       files: 'ファイル',
-      configuration: '設定',
       name: '名前',
       namePlaceholder: '名前を入力してください',
       doc: 'ドキュメント',
@@ -2593,8 +2593,6 @@ export default {
         select: 'バージョンが選択されていません',
       },
 
-      setting: '設定',
-
       settings: {
         agentSetting: 'エージェント設定',
         title: 'タイトル',
@@ -3320,7 +3318,6 @@ export default {
 
       sideBar: {
         messages: 'メッセージ',
-        configuration: '設定',
       },
     },
 

@@ -22,6 +22,7 @@ export default {
       next: 'Avanti',
       create: 'Crea',
       edit: 'Modifica',
+      configuration: 'Configurazione',
       upload: 'Carica',
       english: 'Inglese',
       portugueseBr: 'Portoghese (Brasile)',
@@ -367,7 +368,6 @@ Esempio: un messaggio di 1 KB con embedding a 1024 dimensioni usa ~9 KB. Il limi
       },
       sideBar: {
         messages: 'Messaggi',
-        configuration: 'Configurazione',
       },
     },
     knowledgeList: {
@@ -489,7 +489,6 @@ Esempio: un messaggio di 1 KB con embedding a 1024 dimensioni usa ~9 KB. Il limi
       dataset: 'Dataset',
       testing: 'Recupero',
       files: 'file',
-      configuration: 'Configurazione',
       knowledgeGraph: 'Grafo della conoscenza',
       name: 'Nome',
       namePlaceholder: 'Inserisci il nome!',
@@ -2461,7 +2460,6 @@ Questo delimitatore è usato per dividere il testo di input in diversi pezzi di 
         version: 'Versione',
         select: 'Nessuna versione selezionata',
       },
-      setting: 'Impostazioni',
       settings: {
         agentSetting: 'Impostazioni agente',
         title: 'titolo',

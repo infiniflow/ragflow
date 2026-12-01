@@ -21,6 +21,7 @@ export default {
       next: 'التالي',
       create: 'إنشاء',
       edit: 'تعديل',
+      configuration: 'إعدادات',
       upload: 'رفع',
       english: 'الإنجليزية',
       portugueseBr: 'البرتغالية (البرازيل)',
@@ -213,7 +214,6 @@ export default {
       },
       sideBar: {
         messages: 'رسائل',
-        configuration: 'إعدادات',
       },
     },
     knowledgeList: {
@@ -329,7 +329,6 @@ export default {
       dataset: 'مجموعة البيانات',
       testing: 'الاسترجاع',
       files: 'ملفات',
-      configuration: 'إعدادات',
       knowledgeGraph: 'الرسم البياني المعرفي',
       name: 'اسم',
       namePlaceholder: 'الرجاء إدخال الاسم!',
@@ -1990,7 +1989,6 @@ export default {
         version: 'إصدار',
         select: 'لم يتم تحديد أي إصدار',
       },
-      setting: 'إعدادات',
       settings: {
         agentSetting: 'إعدادات الوكيل',
         title: 'عنوان',

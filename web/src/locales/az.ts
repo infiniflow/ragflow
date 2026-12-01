@@ -28,6 +28,7 @@ export default {
       next: 'Növbəti',
       create: 'Yarat',
       edit: 'Redaktə et',
+      configuration: 'Konfiqurasiya',
       upload: 'Yüklə',
       english: 'İngilis dili',
       portugueseBr: 'Portuqal dili (Braziliya)',
@@ -387,7 +388,6 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
       },
       sideBar: {
         messages: 'Mesajlar',
-        configuration: 'Konfiqurasiya',
       },
     },
     knowledgeList: {
@@ -536,7 +536,6 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
       dataset: 'Verilənlər dəsti',
       testing: 'Axtarış',
       files: 'Fayllar',
-      configuration: 'Konfiqurasiya',
       nextConfiguration: 'Verilənlər dəstinin konfiqurasiyası',
       knowledgeGraph: 'Bilik qrafı',
       compilation: 'Tərtib',
@@ -3358,7 +3357,6 @@ Bu ayırıcı giriş mətnini bir neçə mətn hissəsinə bölmək üçün isti
         version: 'Versiya',
         select: 'Versiya seçilməyib',
       },
-      setting: 'Parametrlər',
       settings: {
         agentSetting: 'Agent parametrləri',
         title: 'Başlıq',

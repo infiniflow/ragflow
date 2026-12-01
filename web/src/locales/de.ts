@@ -22,6 +22,7 @@ export default {
       next: 'Weiter',
       create: 'Erstellen',
       edit: 'Bearbeiten',
+      configuration: 'Konfiguration',
       upload: 'Hochladen',
       english: 'Englisch',
       portugueseBr: 'Portugiesisch (Brasilien)',
@@ -179,7 +180,6 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
       },
       sideBar: {
         messages: 'Nachrichten',
-        configuration: 'Konfiguration',
       },
     },
     knowledgeList: {
@@ -297,7 +297,6 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
       dataset: 'Datensatz',
       testing: 'Abruf',
       files: 'Dateien',
-      configuration: 'Konfiguration',
       knowledgeGraph: 'Wissensgraph',
       name: 'Name',
       namePlaceholder: 'Bitte Namen eingeben!',
@@ -2064,7 +2063,6 @@ Beispiel: Virtual Hosted Style`,
         version: 'Version',
         select: 'Keine Version ausgewählt',
       },
-      setting: 'Einstellungen',
       settings: {
         agentSetting: 'Agenteneinstellungen',
         title: 'Titel',

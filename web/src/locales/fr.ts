@@ -23,6 +23,7 @@ export default {
       next: 'Suivant',
       create: 'Créer',
       edit: 'Modifier',
+      configuration: 'Configuration',
       upload: 'Télécharger',
       english: 'Anglais',
       portugueseBr: 'Portugais (Brésil)',
@@ -348,7 +349,6 @@ export default {
       },
       sideBar: {
         messages: 'Messages',
-        configuration: 'Configuration',
       },
     },
     knowledgeList: {
@@ -370,7 +370,6 @@ export default {
       dataset: 'Ensemble de données',
       testing: 'Récupération',
       files: 'Fichiers',
-      configuration: 'Configuration',
       knowledgeGraph: 'Graphe de connaissances',
       name: 'Nom',
       namePlaceholder: 'Veuillez saisir un nom !',
@@ -2423,7 +2422,6 @@ Exemple : Virtual Hosted Style`,
         version: 'Version',
         select: 'Aucune version sélectionnée',
       },
-      setting: 'Paramètres',
       settings: {
         agentSetting: "Paramètres de l'agent",
         title: 'Titre',
