@@ -118,9 +118,10 @@ func PendingChunk(req *AddChunkRequest) map[string]interface{} {
 	if chunk["tag_kwd"] == nil {
 		chunk["tag_kwd"] = []string{}
 	}
-	if req.ImageBase64 != nil {
-		chunk["image_id"] = req.DatasetID + "-" + chunkID
-	}
+	// No image_id here: the real value embeds a hash of the uploaded image
+	// bytes, which is only known after the background task stores the image.
+	// A fabricated "<dataset>-<chunkID>" would be a storage key that never
+	// exists; clients must GET the chunk later to obtain the real image_id.
 	return chunk
 }
 

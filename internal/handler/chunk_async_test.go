@@ -282,3 +282,31 @@ func TestAddChunkAsync_ReturnsPreallocatedChunk(t *testing.T) {
 		}
 	}
 }
+
+// TestAddChunkAsync_AckHasNoImageID pins that the async ack does NOT promise an
+// image_id. The real id embeds a hash of the uploaded image bytes and is only
+// known after the background task stores the image; returning a fabricated
+// "<dataset>-<chunkID>" would give clients a key that never matches storage.
+// Clients must GET the chunk later to obtain the real, hash-bearing image_id.
+func TestAddChunkAsync_AckHasNoImageID(t *testing.T) {
+	svc := &mockChunkSvc{
+		addChunkFn: func(context.Context, *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+			t.Fatal("service must not run inline in handler")
+			return nil, nil
+		},
+	}
+	h := asyncTestHandler(svc, &asyncRecorder{runInline: false})
+
+	w := serveAsyncPost(t, h, `{"content":"image chunk","image_base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="}`)
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	chunk := resp["data"].(map[string]interface{})["chunk"].(map[string]interface{})
+	if value, ok := chunk["image_id"]; ok {
+		t.Fatalf("ack must not contain a fabricated image_id, got %v", value)
+	}
+	if got := chunk["id"]; got != common.ChunkID("doc-1", "image chunk") {
+		t.Fatalf("chunk id = %v, want deterministic id", got)
+	}
+}
