@@ -838,6 +838,8 @@ curl --request PUT \
 - `"parser_config"`: (*Body parameter*), `object`
   The configuration settings for the dataset parser. RAGFlow 1.0 stores parser settings per ingestion-pipeline component; use component-scoped keys (keys containing `:`) as returned by the API. Legacy flat keys are ignored.
 
+Dataset updates reject `rerank_id` and `rerank_candidates_count`, including under `parser_config`. Set these fields on the [retrieval request](#retrieve-chunks).
+
 `chunk_method` is not supported by RAGFlow 1.0; use `parse_type` together with `parser_id` or `pipeline_id`.
 
 
@@ -2525,7 +2527,7 @@ curl --request POST \
 - `"knn_num_candidates"`: `integer`
   The number of approximate nearest-neighbor candidates considered for vector search. It must be greater than or equal to `"knn_top_k"`. Defaults to the greater of `2048` and `"knn_top_k"`. This parameter currently applies only to Elasticsearch.
 - `"rerank_candidates_count"`: `integer`
-  The number of initial retrieval candidates to rank. It must be at least `"page"` multiplied by `"page_size"`. Defaults to `64`.
+  The maximum number of initial retrieval candidates to rank, independent of `knn_top_k` (or its `top_k` alias). It must be at least `page × page_size` and no more than `1024`. Defaults to `64`. A larger `knn_top_k` can increase search-engine work, while increasing `rerank_candidates_count` sends more chunks to the rerank provider and can increase latency.
 - `"include_knowledge_compilation"`: `boolean`
   Whether to include knowledge-compilation chunks in the results. Defaults to `true`.
 - `"knowledge_compilation_scope"`: `string`
@@ -2534,7 +2536,7 @@ curl --request POST \
 - `"use_kg"`: `boolean`
   Defaults to `false`. For this endpoint (`POST /api/v1/retrieval`), setting this to `true` does not enable multi-hop graph retrieval; the request continues through ordinary hybrid retrieval. The same limitation applies to `POST /api/v1/datasets/search` and `POST /api/v1/datasets/{dataset_id}/search`. To control whether searchable knowledge-compilation chunks are included in ordinary retrieval, use `"include_knowledge_compilation"` and `"knowledge_compilation_scope"`. Knowledge graph generation and viewing through Knowledge Compilation are separate capabilities.
 - `"rerank_id"`: `string`
-  The ID of the rerank model.
+  The ID of the rerank model. If omitted or `null`, retrieval uses your configured default rerank model in the active tenant, when available. Pass `"rerank_id": ""` to disable reranking for the request. When a saved search configuration is used, its `rerank_id` takes precedence. Reranked results support only `page: 1`.
 - `"keyword"`: `boolean`
   Indicates whether to enable keyword-based matching:
   - `true`: Enable keyword-based matching.
