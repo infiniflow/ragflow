@@ -1174,7 +1174,6 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       thinkingDisabled: '关闭',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
-      thinkingLevelAgenticDescription: '自主探索语料库',
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic 模板',
@@ -1606,6 +1605,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceFieldZendeskDomain: 'Zendesk 域名',
       dataSourceFieldZendeskEmail: 'Zendesk 邮箱',
       dataSourceFieldZendeskToken: 'Zendesk 令牌',
+      dataSourceFieldMaydayClientId: '客户端 ID',
+      dataSourceFieldMaydayClientSecret: '客户端密钥',
+      dataSourceFieldMaydayBaseUrl: 'API 基础 URL',
+      dataSourceFieldMaydayTokenUrl: 'OAuth 令牌 URL',
+      dataSourceFieldMaydayCollections: '合集',
+      dataSourceFieldMaydayCollectionsTip:
+        '可选。以逗号分隔的合集 ID 或名称，包含子合集。留空则同步全部合集。',
+      dataSourceFieldMaydayLanguages: '语言',
+      dataSourceFieldMaydayLanguagesTip:
+        '可选。以逗号分隔的 Mayday 语言代码，例如 fr-fr、en-gb。留空则同步所有包含已发布文章的语言。',
       dataSourceFieldContent: '内容',
       dataSourceFieldDatabase: '数据库',
       dataSourceFieldSqlQuery: 'SQL 查询',
@@ -1773,6 +1782,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dropboxAccessTokenTip:
         '请在 Dropbox App Console 生成 Access Token，并勾选 files.metadata.read、files.content.read、sharing.read 等必要权限。',
       jiraDescription: '接入 Jira 工作区，持续同步Issues、评论与附件。',
+      maydayDescription: '连接 Mayday 知识库，同步客户服务文章和合集。',
       jiraBaseUrlTip:
         'Jira 的 Base URL，例如：https://your-domain.atlassian.net。',
       jiraProjectKeyTip: '可选：仅同步指定的项目（如 RAG）。',
@@ -3300,8 +3310,6 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       optional: '可选项',
       pasteFileLink: '粘贴文件链接',
       testRun: '试运行',
-      debugRunLimits:
-        '调试运行用于验证流程能否正常执行：PDF 仅解析前 2 页（其他格式解析全部）；若含分块节点，仅取前 3 个分块预览；若含知识编译节点，仅本地验证、不会触发知识库重建或通知。',
       template: '模板转换',
       templateDescription:
         '该组件用于排版各种组件的输出。1、支持 Jinja2 模板,会先将输入转为对象后进行模版渲染2、同时保留原使用{参数}字符串替换的方式',
@@ -3482,7 +3490,6 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       parser: 'Parser',
       parserDescription: '从文件中提取原始文本和结构以供下游处理。',
       tokenizer: 'Indexer',
-      tokenizerRequired: '请先添加索引器节点',
       nodeFormInvalid: '配置有误，请先修正',
       apiKeyRequired: '请输入 API Key',
       apiKeyMissing: '未配置 API Key，请先填写',
@@ -3565,8 +3572,6 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
       markdownImageResponseType: '图片返回形式',
       systemPromptPlaceholder:
         '请输入用于图像分析的系统提示词，若为空则使用系统缺省值',
-      exportJson: '导出 JSON',
-      viewResult: '查看结果',
       running: '运行中',
       summary: '增强上下文',
       keywords: '自动关键词',

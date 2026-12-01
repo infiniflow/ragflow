@@ -2,8 +2,14 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 
+const mockUseFilesSidebarExtraItems = jest.fn();
+
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+jest.mock('@/ee/hooks/use-files-sidebar-extra-items', () => ({
+  useFilesSidebarExtraItems: () => mockUseFilesSidebarExtraItems(),
 }));
 
 import { FilesSidebar } from './index';
@@ -22,6 +28,10 @@ function renderSidebar(initialEntry: string) {
 }
 
 describe('FilesSidebar', () => {
+  beforeEach(() => {
+    mockUseFilesSidebarExtraItems.mockReset().mockReturnValue([]);
+  });
+
   it('renders only All files and keeps it selected inside folders', () => {
     const { onMenuSelect } = renderSidebar('/files?folderId=folder-1');
 
@@ -34,6 +44,29 @@ describe('FilesSidebar', () => {
     expect(allFiles).toHaveAttribute('aria-current', 'page');
 
     fireEvent.click(allFiles);
+    expect(onMenuSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('inserts extra items after All files with exclusive active state', () => {
+    mockUseFilesSidebarExtraItems.mockReturnValue([
+      {
+        key: 'extra',
+        icon: <span aria-hidden />,
+        label: 'Extra item',
+        active: true,
+        to: '/files?extra=1',
+      },
+    ]);
+    const { onMenuSelect } = renderSidebar('/files?extra=1');
+
+    const links = screen.getAllByRole('link');
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveTextContent('fileManager.allFiles');
+    expect(links[0]).not.toHaveAttribute('aria-current');
+    expect(links[1]).toHaveTextContent('Extra item');
+    expect(links[1]).toHaveAttribute('aria-current', 'page');
+
+    fireEvent.click(links[1]);
     expect(onMenuSelect).toHaveBeenCalledTimes(1);
   });
 

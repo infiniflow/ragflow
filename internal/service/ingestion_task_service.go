@@ -420,22 +420,12 @@ func (s *IngestionTaskService) TransitionTaskToRunning(ctx context.Context, task
 		}
 		return task, nil
 	case common.STOPPING:
-		task, err = s.transition(ctx, taskID, common.STOPPED)
-		if err != nil {
+		// Finalize through the shared path so a redelivered stop task also
+		// resets document.progress to -1, exactly like startup recovery.
+		if err := s.FinalizeStoppingTask(ctx, taskID); err != nil {
 			return nil, err
 		}
-		// The stop is finalized here without a worker (e.g. MQ redelivery of
-		// a task that was nacked before execution), so the Redis cancel flag
-		// that RequestStop set would otherwise leak until TTL and cancel the
-		// next run of this task at the worker's pre-start check.
-		clearCancelFlag(ctx, taskID)
-		// Same reason as RequestStop's CREATED/SCHEDULED branch: the stop
-		// finalizes without a worker, so no terminal pipeline-log writer will
-		// close the open row. Close it here or it stays RUNNING forever.
-		s.advanceOpenLog(ctx, task, dao.OpenPipelineOperationStatuses(), string(entity.TaskStatusCancel))
-		s.recordRunTerminal(ctx, task, "Task stopped by user.")
-		s.emitLifecycleEvent(ctx, task, common.STOPPED, "Task stopped by user.")
-		return task, nil
+		return s.GetTask(ctx, taskID)
 	case common.RUNNING, common.COMPLETED, common.STOPPED, common.FAILED:
 		return task, nil
 	default:
@@ -1509,18 +1499,21 @@ func rejectIngestionEvent(reason, pipelineLogID, taskID string, err error) error
 }
 
 func (s *IngestionTaskService) insertEvent(ctx context.Context, kind ingestionEventKind, pipelineLogID, taskID, component string, phase int, message string) error {
-	return s.insertEventOnDB(ctx, dao.DB, kind, pipelineLogID, taskID, component, phase, message, "")
+	if dao.DB == nil {
+		return errors.New("ingestion task: nil database")
+	}
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.insertEventOnDB(ctx, tx, kind, pipelineLogID, taskID, component, phase, message, "")
+	})
 }
 
+// insertEventOnDB holds the task lock through the insert in the caller's transaction.
 func (s *IngestionTaskService) insertEventOnDB(ctx context.Context, db *gorm.DB, kind ingestionEventKind, pipelineLogID, taskID, component string, phase int, message, errorCode string) error {
 	if pipelineLogID == "" {
 		return rejectIngestionEvent("missing_pipeline_log_id", pipelineLogID, taskID, errors.New("ingestion event requires a pipeline log id"))
 	}
 	if taskID == "" {
 		return rejectIngestionEvent("missing_task_id", pipelineLogID, taskID, errors.New("ingestion event requires a task id"))
-	}
-	if db == nil {
-		return errors.New("ingestion task: nil database")
 	}
 	eventType := 0
 	switch kind {
@@ -1538,6 +1531,13 @@ func (s *IngestionTaskService) insertEventOnDB(ctx context.Context, db *gorm.DB,
 	if kind != ingestionEventLifecycle {
 		component = ""
 		phase = 0
+	}
+	// Dataset deletion takes the same lock before it removes event rows.
+	if _, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, db, taskID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
 	}
 	message = s.truncateIngestionEventMessage(message)
 	checkpoint := entity.JSONMap{}
@@ -1594,4 +1594,65 @@ func (s *IngestionTaskService) truncateIngestionEventMessage(message string) str
 	// input. Keep a defensive fallback for an unexpectedly huge rune count.
 	marker := fmt.Sprintf("… [truncated, %d chars dropped]", len(runes))
 	return utility.TruncateRunes(marker, limits.MaxMessageChars)
+}
+
+// FinalizeStoppingTask finalizes a task left in STOPPING after its worker
+// disappeared — for example a shutdown race where the stop was accepted but
+// no terminal state was durably written. Both the MQ redelivery path and the
+// startup recovery path call this so the two share one implementation.
+//
+// It is idempotent: a terminal task is a no-op; a task that is not STOPPING
+// is rejected so recovery never finalizes a still-running task by mistake.
+func (s *IngestionTaskService) FinalizeStoppingTask(ctx context.Context, taskID string) error {
+	task, err := s.GetTask(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if isTerminalIngestionTask(task.Status) {
+		// A prior finalize may have written STOPPED but crashed before
+		// resetting the document progress, leaving the UI stuck at 0. Repair
+		// that leftover state; other terminal statuses are left untouched.
+		if task.Status == common.STOPPED {
+			s.resetStoppedDocumentProgress(ctx, task)
+		}
+		return nil
+	}
+	if task.Status != common.STOPPING {
+		return s.newTaskStatusConflictError(ctx, taskID, common.STOPPING, common.STOPPED)
+	}
+
+	updated, err := s.transition(ctx, taskID, common.STOPPED)
+	if err != nil {
+		return err
+	}
+	clearCancelFlag(ctx, taskID)
+	s.advanceOpenLog(ctx, updated, dao.OpenPipelineOperationStatuses(), string(entity.TaskStatusCancel))
+	s.recordRunTerminal(ctx, updated, "Task stopped by user.")
+	s.emitLifecycleEvent(ctx, updated, common.STOPPED, "Task stopped by user.")
+
+	// The UI reads document.progress for the in-progress bar; a finalized
+	// task must leave it at -1 just like the worker-driven cancel path.
+	s.resetStoppedDocumentProgress(ctx, updated)
+	return nil
+}
+
+// resetStoppedDocumentProgress best-effort resets a stopped task's document
+// progress to -1 so the UI no longer shows an in-progress bar. It mirrors
+// DocumentService.UpdateRunState without importing that package (which would
+// create an import cycle), and is safe to call repeatedly.
+func (s *IngestionTaskService) resetStoppedDocumentProgress(ctx context.Context, task *entity.IngestionTask) {
+	if task == nil || task.DocumentID == "" || s.documentDAO == nil {
+		return
+	}
+	updates := map[string]interface{}{"progress": float64(-1)}
+	if doc, docErr := s.documentDAO.GetByID(ctx, dao.DB, task.DocumentID); docErr == nil && doc != nil && doc.ProcessBeginAt != nil {
+		duration := time.Since(*doc.ProcessBeginAt).Seconds()
+		if duration < 0 {
+			duration = 0
+		}
+		updates["process_duration"] = duration
+	}
+	if err := s.documentDAO.UpdateByID(ctx, dao.DB, task.DocumentID, updates); err != nil {
+		common.Warn(fmt.Sprintf("reset progress for stopped task %s document %s: %v", task.ID, task.DocumentID, err))
+	}
 }

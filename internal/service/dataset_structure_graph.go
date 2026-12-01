@@ -30,11 +30,11 @@ const (
 	graphExpansionCap      = 4096 // hub-node expansion cap
 )
 
-var graphEntityFields = []string{"id", "content_with_weight", "name_kwd", "mention_count_int", "source_chunk_ids", "doc_id", "doc_ids_kwd", "source_doc_ids"}
-var graphRelationFields = []string{"id", "content_with_weight", "from_entity_kwd", "to_entity_kwd", "doc_id", "doc_ids_kwd", "source_doc_ids"}
+var graphEntityFields = []string{"id", "content_with_weight", "name_kwd", "mention_count_int", "source_chunk_ids", "doc_id", "doc_ids_kwd", "source_doc_ids", "scope_kwd"}
+var graphRelationFields = []string{"id", "content_with_weight", "from_entity_kwd", "to_entity_kwd", "doc_id", "doc_ids_kwd", "source_doc_ids", "scope_kwd"}
 var graphAllFields = []string{
 	"id", "content_with_weight", "name_kwd", "mention_count_int", "source_chunk_ids",
-	"from_entity_kwd", "to_entity_kwd", "type_kwd", "knowledge_graph_kwd", "doc_id", "doc_ids_kwd", "source_doc_ids",
+	"from_entity_kwd", "to_entity_kwd", "type_kwd", "knowledge_graph_kwd", "doc_id", "doc_ids_kwd", "source_doc_ids", "scope_kwd",
 	"compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd",
 }
 
@@ -306,6 +306,13 @@ func graphSourceDocIDs(payload, row map[string]interface{}) []string {
 	}
 	if len(values) == 0 && row != nil {
 		add(row["source_doc_ids"])
+	}
+	// Doc-level structure rows identify their source with doc_id, not
+	// source_doc_ids (which is a merged, multi-document provenance column).
+	// Fall back to doc_id only for scope="doc" rows so dataset-level rows keep
+	// their explicit provenance and are not mis-attributed to the dataset id.
+	if len(values) == 0 && row != nil && strings.EqualFold(common.FirstEngineString(row["scope_kwd"]), "doc") {
+		add(row["doc_id"])
 	}
 	return common.Deduplicate(values)
 }

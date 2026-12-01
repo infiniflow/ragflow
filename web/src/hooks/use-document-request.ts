@@ -729,6 +729,7 @@ export const useSetDocumentPipelineParser = () => {
       documentId,
       datasetId,
       parserConfig,
+      parserConfigDefaults,
       pipelineVersionId,
     }: {
       parserId: string;
@@ -737,6 +738,7 @@ export const useSetDocumentPipelineParser = () => {
       documentId: string;
       datasetId: string;
       parserConfig?: IChangeParserConfigRequestBody;
+      parserConfigDefaults?: IChangeParserConfigRequestBody;
       pipelineVersionId?: string;
     }) => {
       const updateData: Record<string, unknown> = {
@@ -761,6 +763,16 @@ export const useSetDocumentPipelineParser = () => {
         updateData.parser_config = isPipelineParserConfig(parserConfig)
           ? parserConfig
           : normalizeParserConfig(parserConfig);
+      }
+
+      // The same shaping as parser_config: the server matches the two by path
+      // while it computes the state's diff.
+      if (parserConfigDefaults) {
+        updateData.parser_config_defaults = isPipelineParserConfig(
+          parserConfigDefaults,
+        )
+          ? parserConfigDefaults
+          : normalizeParserConfig(parserConfigDefaults);
       }
 
       const { data } = await changeDocumentParser(

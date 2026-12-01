@@ -1283,7 +1283,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       thinkingDisabled: 'Disabled',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
-      thinkingLevelAgenticDescription: 'Self-directed corpus exploration',
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic template',
@@ -1610,6 +1609,16 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldZendeskDomain: 'Zendesk Domain',
       dataSourceFieldZendeskEmail: 'Zendesk Email',
       dataSourceFieldZendeskToken: 'Zendesk Token',
+      dataSourceFieldMaydayClientId: 'Client ID',
+      dataSourceFieldMaydayClientSecret: 'Client secret',
+      dataSourceFieldMaydayBaseUrl: 'API base URL',
+      dataSourceFieldMaydayTokenUrl: 'OAuth token URL',
+      dataSourceFieldMaydayCollections: 'Collections',
+      dataSourceFieldMaydayCollectionsTip:
+        'Optional. Comma-separated collection IDs or names; sub-collections are included. Leave blank to sync all collections.',
+      dataSourceFieldMaydayLanguages: 'Languages',
+      dataSourceFieldMaydayLanguagesTip:
+        'Optional. Comma-separated Mayday locales such as fr-fr or en-gb. Leave blank to sync every language that has published articles.',
       dataSourceFieldContent: 'Content',
       dataSourceFieldDatabase: 'Database',
       dataSourceFieldSqlQuery: 'SQL Query',
@@ -1822,6 +1831,8 @@ Example: Virtual Hosted Style`,
         'Email address that has access to the Drive content being synced',
       zendeskDescription:
         'Connect your Zendesk to sync tickets, articles, and other content.',
+      maydayDescription:
+        'Connect your Mayday knowledge base to sync customer service articles and collections.',
       zoteroDescription:
         'Connect your Zotero library to sync PDF attachments from papers and references.',
       dataSourceFieldZoteroUserId: 'Zotero user ID',
@@ -3738,8 +3749,6 @@ Best for: Documents with flowing, contextually connected content — such as boo
       noModelInputs: 'No model calls were captured in this run.',
       modelInputsUnavailable: 'Model inputs are unavailable for this run.',
       testRunError: 'Test run failed ({{code}}): {{message}}',
-      debugRunLimits:
-        'A debug run verifies that the flow executes without errors: PDF parses only the first 2 pages (other formats parse all pages); if a chunker node is present, only the first 3 chunks are previewed; if a knowledge-compiler node is present, it runs locally only and does not trigger a dataset rebuild or notification.',
       template: 'Template',
       templateDescription:
         'A component that formats the output of other components.1. Supports Jinja2 templates, will first convert the input to an object and then render the template, 2. Simultaneously retains the original method of using {parameter} string replacement',
@@ -4000,7 +4009,6 @@ This process aggregates variables from multiple branches into a single variable 
       parserDescription:
         'Extracts raw text and structure from files for downstream processing.',
       tokenizer: 'Indexer',
-      tokenizerRequired: 'Please add the Indexer node first',
       nodeFormInvalid: 'Invalid settings, please fix them first',
       apiKeyRequired: 'Please enter the API Key',
       apiKeyMissing: 'No API key configured, please enter one first',
@@ -4095,8 +4103,6 @@ The Indexer will store the content in the corresponding data structures for the 
       // systemPrompt: 'System Prompt',
       systemPromptPlaceholder:
         'Enter system prompt for image analysis, if empty the system default value will be used',
-      exportJson: 'Export JSON',
-      viewResult: 'View result',
       running: 'Running',
       summary: 'Summary',
       keywords: 'Auto keywords',

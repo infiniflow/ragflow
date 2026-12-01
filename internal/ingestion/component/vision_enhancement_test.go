@@ -1345,3 +1345,23 @@ func TestParserComponent_VisionMediaCacheMissFails(t *testing.T) {
 		t.Fatalf("Invoke error = %v, want cache miss", err)
 	}
 }
+
+func TestDOCXVisionUsesCellContextWithinWindow(t *testing.T) {
+	for _, size := range []int{0, 1, 64} {
+		invoker := &visionEnhanceCaptureInvoker{}
+		swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+		c, err := NewParserComponent(map[string]any{"_docx_image_context_size": size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := parser.MapsToItems([]map[string]any{{"doc_type_kwd": "image", "text": "", "image": visionTestPNGBase64(t), "docx_cell_context": "Sample B"}})
+		_, _, err = maybeDispatchVisionEnhancement(t.Context(), dao.DB, utility.FileTypeDOCX, parser.ParseResult{JSON: items}, map[string]any{"tenant_id": "t1"}, c.(*ParserComponent).vision, progress.Window{})
+		if err != nil || len(invoker.captured) != 1 {
+			t.Fatalf("VLM calls=%d err=%v", len(invoker.captured), err)
+		}
+		prompt := invoker.captured[0].Content.([]interface{})[0].(map[string]any)["text"].(string)
+		if strings.Contains(prompt, "Sample") != (size > 0) || strings.Contains(prompt, "Sample B") != (size == 64) {
+			t.Errorf("size %d prompt %q", size, prompt)
+		}
+	}
+}

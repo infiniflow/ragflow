@@ -136,6 +136,10 @@ func (*ModelProviderService) setModelOwnerInfoEE(context.Context, []map[string]i
 	return nil
 }
 
+func (*ModelProviderService) appendRoleDefaultModelsEE(context.Context, string, string, *int32, string, string, map[string]int, *[]map[string]interface{}, map[string]*entity.TenantModelProvider) error {
+	return nil
+}
+
 func (m *ModelProviderService) listReadableModelProvidersForUserEE(ctx context.Context, tenantID, userID string) ([]*entity.TenantModelProvider, error) {
 	return m.modelProviderDAO.ListByTenantIDAndUserID(ctx, dao.DB, tenantID, userID)
 }
@@ -297,4 +301,47 @@ func (s *ChatPipelineService) codexAgent(
 	quote bool,
 ) (<-chan AsyncChatResult, error) {
 	return nil, fmt.Errorf("codex (mode 8) is not available in the community edition")
+}
+
+func chatSessionListOwner(_ context.Context, _, requestedOwnerID string, _ chatSessionPermissionChecker) (string, error) {
+	return requestedOwnerID, nil
+}
+
+func chatSessionOwnerFilter(ctx context.Context, chatID string, crossUserOperation permission.Operation, requestedOwnerID string, _ chatSessionPermissionChecker) (string, error) {
+	return requestedOwnerID, nil
+}
+
+func authorizeChatSessionOwner(ctx context.Context, _ string, session *entity.ChatSession, operation permission.Operation, checker chatSessionPermissionChecker) error {
+	if session == nil {
+		return permission.ErrResourceNotFound
+	}
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, operation)
+}
+
+func authorizeChatSessionConversation(context.Context, string, *entity.ChatSession, chatSessionPermissionChecker) error {
+	return nil
+}
+
+func authorizeChatSessionFeedback(ctx context.Context, _ string, session *entity.ChatSession, checker chatSessionPermissionChecker) error {
+	if session == nil {
+		return permission.ErrResourceNotFound
+	}
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, permission.OperationUpdate)
+}
+
+func additionalBuiltinTemplates() ([]*BuiltinTemplate, error) { return nil, nil }
+
+var additionalDatasetStructureKinds map[string]string
+
+func IngestionPipelinePreviewEnabled() bool { return false }
+
+func checkSearchUpdatePermission(ctx context.Context, searchID string) error {
+	return permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
+		Kind: permission.ResourceKindSearchApp,
+		ID:   searchID,
+	}, permission.OperationUpdate)
+}
+
+func deleteEvaluationsEE(context.Context, *gorm.DB, string, string, *DeleteUserResult) error {
+	return nil
 }
