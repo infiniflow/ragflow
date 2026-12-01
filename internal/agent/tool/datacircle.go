@@ -64,7 +64,7 @@ var datacirclePlanFields = []string{
 // max_results is decoded loosely: a missing, blank or non-numeric value means
 // "use the node's Top N" rather than failing the run.
 type datacircleArgs struct {
-	API        string `json:"api,omitempty" doc:"The API whose plans to give, its name or slug, such as \"Employee email\" or \"email-finder\". Leave it out to list every API."`
+	API        string `json:"api,omitempty" doc:"The API whose plans to give, its name or slug, such as \"Employee email\" or \"email-finder\". Leave it and query out to list every API."`
 	Query      string `json:"query,omitempty" doc:"Words that must all appear in the provider's or the plan's name, such as a provider's name."`
 	Sort       string `json:"sort,omitempty" doc:"How to order the plans: \"score\" (default) best first, \"price\" lowest price per 1,000 first, \"provider\" A to Z." enum:"score,price,provider"`
 	MaxResults any    `json:"max_results,omitempty" doc:"Number of plans to return, 1 to 50. Leave it out to use the Top N set on the node." type:"integer"`
@@ -253,7 +253,7 @@ func datacircleTrimPlan(plan map[string]any) map[string]any {
 func (d *DatacircleTool) ComponentSpec() ComponentSpec {
 	return ComponentSpec{
 		Inputs: map[string]string{
-			"api":   "The API whose plans to give, its name or slug. Empty lists every API.",
+			"api":   "The API whose plans to give, its name or slug. Empty, with an empty query, lists every API.",
 			"query": "Words of a provider's or a plan's name.",
 			"sort":  `Plan order: "score", "price" or "provider".`,
 		},

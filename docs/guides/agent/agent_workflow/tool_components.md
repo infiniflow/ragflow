@@ -821,7 +821,7 @@ With no API and no query, it lists every API with its best plan (`GET /apis`). O
 | Field | Type | Required | Default Value | Description |
 | --- | --- | --- | --- | --- |
 | query | string | No | `{sys.query}` | Words that must all appear in the provider's or the plan's name, such as a provider's name. |
-| api | string | No | Empty | The API whose plans to list, its name or slug, such as `Employee email` or `email-finder`. Leave it empty to list every API. |
+| api | string | No | Empty | The API whose plans to list, its name or slug, such as `Employee email` or `email-finder`. Leave it and `query` empty to list every API; with a query alone, it searches every API's plans. |
 | sort | string | No | score | `score` puts the best plans first, `price` puts the lowest price per 1,000 first, and `provider` sorts by name. |
 | top_n | integer | No | 10 | Maximum number of plans, up to 50. |
 

@@ -2963,7 +2963,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '用 Datacircle 找到最好的 GTM API：列出所有 API，查看每个 API 谁最好，并搜索所有套餐。无需 API Key。',
       datacircleApi: 'API',
       datacircleApiTip:
-        '要列出套餐的 API，例如 Employee email 或 email-finder。留空则列出所有 API 及其最佳套餐。作为 Agent 工具时，由 Agent 为每次调用选择 API。',
+        '要列出套餐的 API，例如 Employee email 或 email-finder。与查询同时留空则列出所有 API 及其最佳套餐。作为 Agent 工具时，由 Agent 为每次调用选择 API。',
       datacircleSort: '排序方式',
       datacircleSortTip:
         '评分：最好的套餐排在前面。价格：每 1,000 次价格最低的排在前面。提供商：按名称排序。作为 Agent 工具时，Agent 可以为每次调用更改排序。',
