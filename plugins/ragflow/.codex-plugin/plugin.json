@@ -38,7 +38,7 @@
       "Write a script that uploads and parses these PDFs into RAGFlow"
     ],
     "brandColor": "#1070E0",
-    "composerIcon": "./assets/logo.png",
-    "logo": "./assets/logo.png"
+    "composerIcon": "./assets/logo.svg",
+    "logo": "./assets/logo.svg"
   }
 }
