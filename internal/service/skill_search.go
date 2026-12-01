@@ -744,7 +744,8 @@ func (s *SkillSearchService) getEmbedding(ctx context.Context, text, embdID, ten
 			}
 			response = resp
 			return nil
-		}, AuxChatFailoverCanRetry)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}

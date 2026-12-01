@@ -538,6 +538,11 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 			}
 			result = resp
 			return nil
+		}, func(m *retrievalModels) string {
+			if failoverType == entity.ModelTypeEmbedding {
+				return m.embedding.ModelID
+			}
+			return m.rerank.ModelID
 		}, failoverCanRetry)
 	if ferr != nil {
 		return nil, ferr

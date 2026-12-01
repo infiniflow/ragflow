@@ -441,6 +441,7 @@ function DatasetSettingForm() {
                               outdated={savedVersionOutdated}
                               invalid={fieldState.invalid}
                               disabled={readOnly}
+                              accessUserId={knowledgeDetails?.user_id}
                             />
                             <FormMessage />
                           </FormItem>

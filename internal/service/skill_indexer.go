@@ -991,7 +991,8 @@ func (s *SkillIndexerService) generateEmbedding(ctx context.Context, text, embdI
 			}
 			response = resp
 			return nil
-		}, AuxChatFailoverCanRetry)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -1030,7 +1031,8 @@ func (s *SkillIndexerService) generateEmbeddings(ctx context.Context, texts []st
 			}
 			response = resp
 			return nil
-		}, AuxChatFailoverCanRetry)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -1074,7 +1076,8 @@ func (s *SkillIndexerService) getEmbeddingDimension(ctx context.Context, tenantI
 			}
 			response = resp
 			return nil
-		}, AuxChatFailoverCanRetry)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return 0, err
 	}

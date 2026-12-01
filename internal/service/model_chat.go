@@ -134,7 +134,8 @@ func (a *TenantStreamAdapter) ChatStream(ctx context.Context, messages []modelMo
 					}
 				}
 				return nil
-			}, func(err error) bool {
+			}, func(m *modelModule.ChatModel) string { return m.ModelID },
+			func(err error) bool {
 				// Deltas already forwarded cannot be replayed on a fresh
 				// member, so stop flipping once anything was delivered.
 				return !delivered && AuxChatFailoverCanRetry(err)
