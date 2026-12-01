@@ -2407,16 +2407,33 @@ func (e *parseTestDocEngine) GetChunkIDs([]map[string]interface{}) []string {
 
 type addChunkTestEngine struct {
 	parseTestDocEngine
-	insertedChunks []map[string]interface{}
-	insertIndex    string
-	insertDataset  string
-	insertLanguage string
-	insertErr      error
-	searchReq      *types.SearchRequest
-	searchResp     *types.SearchResult
+	insertedChunks  []map[string]interface{}
+	insertIndex     string
+	insertDataset   string
+	insertLanguage  string
+	insertErr       error
+	noRefreshCalls  int
+	noRefreshChunks []map[string]interface{}
+	searchReq       *types.SearchRequest
+	searchResp      *types.SearchResult
 }
 
 func (e *addChunkTestEngine) InsertChunks(_ context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
+	e.insertedChunks = chunks
+	e.insertIndex = baseName
+	e.insertDataset = datasetID
+	e.insertLanguage = language
+	return nil, e.insertErr
+}
+
+// InsertChunksNoRefresh makes this engine satisfy the narrow no-refresh
+// inserter interface, mirroring Elasticsearch/OpenSearch so tests can assert
+// the background add path avoids the refresh=wait_for write.
+func (e *addChunkTestEngine) InsertChunksNoRefresh(_ context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
+	e.noRefreshCalls++
+	e.noRefreshChunks = chunks
+	// Keep the legacy insertedChunks view in sync so existing assertions that
+	// inspect the written row stay valid regardless of which insert path ran.
 	e.insertedChunks = chunks
 	e.insertIndex = baseName
 	e.insertDataset = datasetID

@@ -1823,6 +1823,27 @@ func (s *ChunkService) PrecheckUpdateChunk(ctx context.Context, req *service.Upd
 	return nil
 }
 
+// noRefreshChunkInserter is the narrow interface an engine may implement to
+// write chunks without forcing an index refresh. Mirrors the ingestion path's
+// equivalent in internal/ingestion/task/pipeline_executor.go.
+type noRefreshChunkInserter interface {
+	InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error)
+}
+
+// insertChunksForBackground is the write path for chunk add/edit work that runs
+// off the request goroutine. The plain InsertChunks uses refresh=wait_for (the
+// synchronous API contract, so a caller reading straight back sees the row);
+// in a background task that refresh races the foreground polling the same
+// index and can surface as a transient no_shard_available/500. Engines that
+// offer a no-refresh insert (Elasticsearch/OpenSearch) use it; others fall back
+// to the plain insert, since they have no forced refresh to race.
+func insertChunksForBackground(eng engine.DocEngine, ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
+	if bulk, ok := eng.(noRefreshChunkInserter); ok {
+		return bulk.InsertChunksNoRefresh(ctx, chunks, baseName, datasetID, language)
+	}
+	return eng.InsertChunks(ctx, chunks, baseName, datasetID, language)
+}
+
 func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
 	if err := s.PrecheckAddChunk(ctx, req); err != nil {
 		return nil, err
@@ -1936,7 +1957,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 
 	ctx, cancel := context.WithTimeout(ctx, 600*time.Second)
 	defer cancel()
-	if _, err = s.docEngine.InsertChunks(ctx, []map[string]interface{}{chunkData}, indexName, req.DatasetID, datasetLanguageOf(kb)); err != nil {
+	if _, err = insertChunksForBackground(s.docEngine, ctx, []map[string]interface{}{chunkData}, indexName, req.DatasetID, datasetLanguageOf(kb)); err != nil {
 		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("insert chunk: %v", err)}
 	}
 	// The baseline is anchored at the dataset version the add produced, so the

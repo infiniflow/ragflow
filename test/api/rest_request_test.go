@@ -236,7 +236,21 @@ func waitForRESTChunk(t *testing.T, path, content string) map[string]any {
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		listed := object(t, restOK(t, restCallContext(t, ctx, TestConfig, http.MethodGet, path, nil, nil))["data"])
+		result := restCallContext(t, ctx, TestConfig, http.MethodGet, path, nil, nil)
+		if retryableChunkStatus(result.Status) {
+			// Transient 5xx (e.g. ES no_shard_available during a background
+			// refresh): retry on the next poll instead of failing the test.
+			select {
+			case <-ctx.Done():
+				t.Fatalf("chunk visibility timeout for content %q (last status %d)", content, result.Status)
+			case <-ticker.C:
+			}
+			continue
+		}
+		if result.Status != http.StatusOK {
+			t.Fatalf("HTTP status=%d want=200 (GET %s)", result.Status, path)
+		}
+		listed := object(t, restOK(t, result)["data"])
 		if chunks, ok := listed["chunks"].([]any); ok {
 			for _, raw := range chunks {
 				chunk, ok := raw.(map[string]any)

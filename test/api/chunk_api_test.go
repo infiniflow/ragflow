@@ -152,13 +152,35 @@ func chunkData(t *testing.T, payload map[string]interface{}) map[string]interfac
 // waitForChunk polls the chunk list until a chunk whose stored body equals
 // content appears, then returns it. Add/edit are asynchronous: the POST/PATCH
 // response is a "processing" acknowledgment with no chunk body, so tests that
+// waitForChunkGET performs a GET inside a waiting loop. Transient 5xx (e.g.
+// ES no_shard_available during a background refresh) are retried by returning
+// nil so the caller's condition re-polls; client errors and transport failures
+// still fail the test immediately, so real bugs are not masked.
+func waitForChunkGET(t *testing.T, path string, params map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	result := requestChunkAPI(t, TestConfig, http.MethodGet, path, nil, params)
+	if result.err != nil {
+		t.Fatalf("GET %s failed: %v", result.url, result.err)
+	}
+	if retryableChunkStatus(result.status) {
+		return nil
+	}
+	if result.status != http.StatusOK {
+		t.Fatalf("GET %s status = %d, want 200; response: %s", result.url, result.status, result.body)
+	}
+	requireChunkCode(t, result.payload, 0)
+	return result.payload
+}
+
 // need the created chunk must wait for the write to land.
 func waitForChunk(t *testing.T, path, content string) map[string]interface{} {
 	t.Helper()
 	var found map[string]interface{}
 	waitForEventually(t, fmt.Sprintf("chunk visibility for content %q", content), func() bool {
-		listed := callChunkAPI(t, TestConfig, http.MethodGet, path, nil, nil, http.StatusOK)
-		requireChunkCode(t, listed, 0)
+		listed := waitForChunkGET(t, path, nil)
+		if listed == nil {
+			return false // transient 5xx, retry on next poll
+		}
 		data := chunkData(t, listed)
 		if chunks, ok := data["chunks"].([]interface{}); ok {
 			for _, raw := range chunks {
@@ -534,9 +556,10 @@ func TestChunkLifecycle(t *testing.T) {
 	// slightly after the chunk row itself. Wait for the index to settle before
 	// asserting the search result; a single lookup can race the background write.
 	waitForEventually(t, `keyword search for "galaxies"`, func() bool {
-		listed := callChunkAPI(t, TestConfig, http.MethodGet, path, nil,
-			map[string]interface{}{"keywords": "galaxies"}, http.StatusOK)
-		requireChunkCode(t, listed, 0)
+		listed := waitForChunkGET(t, path, map[string]interface{}{"keywords": "galaxies"})
+		if listed == nil {
+			return false
+		}
 		return chunkData(t, listed)["total"] == float64(1)
 	})
 	assertChunkIDs(t, listChunkIDs(t, path, map[string]interface{}{"keywords": "galaxies"}, 1), ids[2:])
@@ -574,8 +597,10 @@ func TestChunkLifecycle(t *testing.T) {
 	// lists are actually empty before asserting; checking one field would let a
 	// partially applied edit through.
 	waitForEventually(t, "cleared keyword lists", func() bool {
-		get = callChunkAPI(t, TestConfig, http.MethodGet, chunkURL, nil, nil, http.StatusOK)
-		requireChunkCode(t, get, 0)
+		get = waitForChunkGET(t, chunkURL, nil)
+		if get == nil {
+			return false
+		}
 		stored = chunkData(t, get)
 		for _, key := range []string{"important_kwd", "question_kwd", "tag_kwd"} {
 			values, ok := stored[key].([]interface{})
