@@ -25,6 +25,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/tokenizer"
@@ -76,7 +78,7 @@ func TestTokenizerComponent_Invoke_HappyPath(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 
-	gotChunks, ok := out["chunks"].([]map[string]any)
+	gotChunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok {
 		t.Fatalf("chunks type = %T, want []map[string]any", out["chunks"])
 	}
@@ -142,7 +144,7 @@ func TestTokenizerComponent_Invoke_Unicode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	gotChunks, _ := out["chunks"].([]map[string]any)
+	gotChunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(gotChunks) != len(inputs) {
 		t.Fatalf("chunks len = %d, want %d", len(gotChunks), len(inputs))
 	}
@@ -172,7 +174,7 @@ func TestTokenizerComponent_Invoke_TextPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	got, _ := out["chunks"].([]map[string]any)
+	got, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(got) != 1 {
 		t.Fatalf("chunks len = %d, want 1", len(got))
 	}
@@ -198,7 +200,7 @@ func TestTokenizerComponent_Invoke_JSONPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	got, _ := out["chunks"].([]map[string]any)
+	got, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(got) != 2 {
 		t.Fatalf("chunks len = %d, want 2", len(got))
 	}
@@ -253,7 +255,7 @@ func TestTokenizerComponent_Invoke_FullTextOnly(t *testing.T) {
 	if out["embedding_token_consumption"] != nil {
 		t.Errorf("embedding_token_consumption should be absent, got %v", out["embedding_token_consumption"])
 	}
-	got, _ := out["chunks"].([]map[string]any)
+	got, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(got) == 0 || got[0]["content_ltks"] == nil {
 		t.Errorf("content_ltks missing: %v", got)
 	}
@@ -282,7 +284,7 @@ func TestTokenizerComponent_Invoke_KeywordSplitCommaOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Invoke(%q): %v", keywords, err)
 		}
-		got, _ := out["chunks"].([]map[string]any)
+		got, _ := schema.ChunkCarrierToMaps(out["chunks"])
 		if len(got) != 1 {
 			t.Fatalf("chunks len = %d, want 1", len(got))
 		}
@@ -325,7 +327,7 @@ func TestTokenizerComponent_Invoke_FullTextAndEmbedding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	got, _ := out["chunks"].([]map[string]any)
+	got, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(got) != 1 {
 		t.Fatalf("chunks len = %d, want 1", len(got))
 	}
@@ -472,7 +474,7 @@ func TestTokenizerComponent_Smoke_EndToEnd(t *testing.T) {
 		t.Errorf("elapsed %v exceeds 5s ceiling", elapsed)
 	}
 
-	got, ok := out["chunks"].([]map[string]any)
+	got, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(got) != 1 {
 		t.Fatalf("chunks output malformed: %v", out["chunks"])
 	}
@@ -513,7 +515,7 @@ func TestTokenizerComponent_Embedding_MergesTitleAndContentVectors(t *testing.T)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	got, _ := out["chunks"].([]map[string]any)
+	got, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	want0 := []float64{1.9, 3.8}
 	want1 := []float64{3.7, 5.6}
 	if !floatSliceClose(got[0]["q_2_vec"].([]float64), want0) {
@@ -549,7 +551,7 @@ func TestTokenizerComponent_Embedding_UsesFilenameWeight(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	got, _ := out["chunks"].([]map[string]any)
+	got, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	want := []float64{3.5, 3.5}
 	if !floatSliceClose(got[0]["q_2_vec"].([]float64), want) {
 		t.Fatalf("q_2_vec = %v, want %v", got[0]["q_2_vec"], want)
@@ -583,7 +585,7 @@ func TestTokenizerComponent_Embedding_EmptyNameWarnsAndUsesContentVector(t *test
 	if got := logs.FilterMessageSnippet("empty name provided from upstream").Len(); got != 1 {
 		t.Fatalf("empty-name warnings = %d, want 1 (entries: %v)", got, logs.All())
 	}
-	got, _ := out["chunks"].([]map[string]any)
+	got, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	want := []float64{2, 4}
 	if !floatSliceClose(got[0]["q_2_vec"].([]float64), want) {
 		t.Fatalf("q_2_vec = %v, want %v", got[0]["q_2_vec"], want)
@@ -665,7 +667,7 @@ func TestTokenizerComponent_Embedding_SkipsEmptyCleanedTextsButReturnsZeroWhenAl
 	if got := out["embedding_token_consumption"]; got != 0 {
 		t.Fatalf("embedding_token_consumption = %v, want 0", got)
 	}
-	got, _ := out["chunks"].([]map[string]any)
+	got, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	for i, ck := range got {
 		if _, ok := ck["q_2_vec"]; ok {
 			t.Fatalf("chunk[%d] should not have vector: %v", i, ck)
@@ -762,8 +764,16 @@ func TestTokenizerComponent_InstanceResolversDoNotLeakAcrossComponents(t *testin
 	if err != nil {
 		t.Fatalf("Invoke B: %v", err)
 	}
-	vecA := outA["chunks"].([]map[string]any)[0]["q_2_vec"].([]float64)
-	vecB := outB["chunks"].([]map[string]any)[0]["q_2_vec"].([]float64)
+	chunksA, okA := schema.ChunkCarrierToMaps(outA["chunks"])
+	if !okA || len(chunksA) == 0 {
+		t.Fatalf("A: no chunks emitted: %v", outA["chunks"])
+	}
+	vecA, _ := chunksA[0]["q_2_vec"].([]float64)
+	chunksB, okB := schema.ChunkCarrierToMaps(outB["chunks"])
+	if !okB || len(chunksB) == 0 {
+		t.Fatalf("B: no chunks emitted: %v", outB["chunks"])
+	}
+	vecB, _ := chunksB[0]["q_2_vec"].([]float64)
 	if reflect.DeepEqual(vecA, vecB) {
 		t.Fatalf("instance resolvers leaked: vecA=%v vecB=%v", vecA, vecB)
 	}
@@ -807,5 +817,105 @@ func TestTokenizeChunks_WhitespaceSummaryShadowsTextBug(t *testing.T) {
 	if strings.TrimSpace(chunks[0].ContentLtks) == "" {
 		t.Errorf("whitespace Summary should be skipped, Text %q should be tokenized, but ContentLtks is empty",
 			chunks[0].Text)
+	}
+}
+
+// TestTokenizerComponent_Embedding_ReportsChunkDetail verifies that embedding
+// batches emit structured chunk positions. Adversarial: the detail must use
+// "chunk" unit, a cumulative current (cache hits + processed), and the true
+// total; a wrong implementation reporting fractions or page units fails here.
+func TestTokenizerComponent_Embedding_ReportsChunkDetail(t *testing.T) {
+	requireTokenizerPool(t)
+	c, _ := withStubEmbedder(t, 2)
+	t.Setenv("TOKENIZER_EMBEDDING_BATCH_SIZE", "2")
+
+	type rec struct {
+		unit    string
+		current uint32
+		total   uint32
+	}
+	var mu sync.Mutex
+	var details []rec
+	ctx := runtime.WithProgressDetailCallback(context.Background(), func(_ string, d runtime.ProgressDetail) {
+		mu.Lock()
+		defer mu.Unlock()
+		details = append(details, rec{d.Unit, d.Current, d.Total})
+	})
+	ctx = runtime.BindComponentDetail(ctx, "Tokenizer")
+
+	if _, err := c.Invoke(ctx, nil, map[string]any{
+		"name":          "doc.pdf",
+		"kb_id":         "kb-1",
+		"output_format": "chunks",
+		"chunks": []map[string]any{
+			{"text": "one"}, {"text": "two"}, {"text": "three"},
+			{"text": "four"}, {"text": "five"},
+		},
+	}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(details) == 0 {
+		t.Fatal("expected chunk detail events, got none")
+	}
+	last := details[len(details)-1]
+	if last.unit != "chunk:embed" {
+		t.Errorf("unit = %q, want chunk:embed", last.unit)
+	}
+	if last.total != 5 {
+		t.Errorf("total = %d, want 5", last.total)
+	}
+	if last.current != 5 {
+		t.Errorf("final current = %d, want 5", last.current)
+	}
+	for _, d := range details {
+		if d.unit != "chunk:embed" || d.total != 5 || d.current > d.total {
+			t.Errorf("malformed detail: %+v", d)
+		}
+	}
+}
+
+// The embedding counter must establish 0/N before the first batch settles, so
+// the progress snapshot has an Active unit while the first (slow) encode runs.
+func TestTokenizerComponent_Embedding_ReportsInitialPosition(t *testing.T) {
+	requireTokenizerPool(t)
+	c, _ := withStubEmbedder(t, 2)
+	t.Setenv("TOKENIZER_EMBEDDING_BATCH_SIZE", "2")
+
+	type rec struct {
+		unit    string
+		current uint32
+		total   uint32
+	}
+	var mu sync.Mutex
+	var details []rec
+	ctx := runtime.WithProgressDetailCallback(context.Background(), func(_ string, d runtime.ProgressDetail) {
+		mu.Lock()
+		defer mu.Unlock()
+		details = append(details, rec{d.Unit, d.Current, d.Total})
+	})
+	ctx = runtime.BindComponentDetail(ctx, "Tokenizer")
+
+	if _, err := c.Invoke(ctx, nil, map[string]any{
+		"name":          "doc.pdf",
+		"kb_id":         "kb-1",
+		"output_format": "chunks",
+		"chunks": []map[string]any{
+			{"text": "one"}, {"text": "two"}, {"text": "three"}, {"text": "four"},
+		},
+	}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(details) == 0 {
+		t.Fatal("expected chunk detail events, got none")
+	}
+	first := details[0]
+	if first.unit != "chunk:embed" || first.current != 0 || first.total != 4 {
+		t.Fatalf("first detail = %+v, want chunk:embed 0/4", first)
 	}
 }

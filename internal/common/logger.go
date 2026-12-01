@@ -153,7 +153,7 @@ func LogLevelHigherThanInfo(level string) bool {
 //
 // Numeric fields (MaxSize, MaxBackups, MaxAge) are defaulted to 100/10/30
 // when zero. Compress is taken as supplied.
-func InitLogger(level string, file FileOutput, serviceName string) error {
+func InitLogger(level string, file FileOutput, serviceName string) {
 	zapLevel, err := parseZapLevel(level)
 	if err != nil {
 		zapLevel = zapcore.InfoLevel
@@ -201,15 +201,9 @@ func InitLogger(level string, file FileOutput, serviceName string) error {
 	}
 	stdoutSyncer := zapcore.AddSync(os.Stdout)
 	syncers := []zapcore.WriteSyncer{stdoutSyncer}
-	// File sink only when a destination is actually configured. The cmd/*
-	// entry points init the logger TWICE: a pre-config temporary logger
-	// (before the port is known, e.g. "api_server" → logs/api_server.log)
-	// and the real one after server.Init renames it (e.g.
-	// "api_server_9384" → logs/api_server_9384.log). The temporary pass now
-	// passes an empty FileOutput and stays stdout-only, so the pre-config
-	// startup window no longer litters a second, orphaned log file next to
-	// the real one (and ragflow-cli no longer drops a lumberjack file into
-	// os.TempDir()).
+	// File sink only when a destination is actually configured. The server
+	// entry point initializes a temporary stdout-only logger before loading
+	// configuration, then reinitializes it with the configured file destination.
 	if file.Path != "" && file.Filename != "" {
 		ljLogger := &lumberjack.Logger{
 			Filename:   filepath.Join(file.Path, file.Filename),
@@ -259,8 +253,6 @@ func InitLogger(level string, file FileOutput, serviceName string) error {
 		)
 	}
 	Sugar = Logger.Sugar()
-
-	return nil
 }
 
 // SyncLog flushes any buffered log entries.
@@ -363,9 +355,7 @@ func (stdLogRouter) Write(p []byte) (int, error) {
 // log helpers below lets a single `grep session_id=<id>` reconstruct one
 // turn's full trail (the q71 postmortem had to reconstruct it from timestamps).
 
-type ctxKey int
-
-const sessionIDCtxKey ctxKey = iota
+const sessionIDCtxKey int = iota
 
 // WithSessionID returns a context that tags every Ctx-variant log call with
 // the conversation turn's session id. Empty ids are a no-op so callers do not
@@ -429,8 +419,13 @@ func ErrorCtx(ctx context.Context, msg string, err error, fields ...zap.Field) {
 	Logger.Error(detail, append(sessionFields(ctx), fields...)...)
 }
 
-// IsDebugEnabled returns true if debug logging is enabled.
+// IsDebugEnabled returns true if debug logging is enabled. It is safe to call
+// before InitLogger (e.g. in unit tests): an uninitialized level reports false,
+// matching the production default of info-level logging.
 func IsDebugEnabled() bool {
+	if Logger == nil {
+		return false
+	}
 	return atomicLevel.Enabled(zapcore.DebugLevel)
 }
 
@@ -467,10 +462,22 @@ func SetLogLevel(level string) error {
 // URLs, etc.) and there is no way to redact them generically. The
 // presence and length of a query string are recorded instead so
 // operators can still see that one was sent.
+//
+// redactLogPath hides the mode 8 MCP handle carried in the path: it identifies a session
+// and is a bearer-style capability, so the access log must not record it even though it
+// authorizes nothing without a live per-turn binding.
+func redactLogPath(path string) string {
+	const codexMCP = "/mcp/codex/"
+	if i := strings.Index(path, codexMCP); i >= 0 {
+		return path[:i+len(codexMCP)] + "***"
+	}
+	return path
+}
+
 func GinLogger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
-		path := c.Request.URL.Path
+		path := redactLogPath(c.Request.URL.Path)
 		raw := c.Request.URL.RawQuery
 		c.Next()
 		latency := time.Since(start)

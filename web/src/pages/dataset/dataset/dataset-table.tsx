@@ -18,7 +18,6 @@ import Empty from '@/components/empty/empty';
 import { RenameDialog } from '@/components/rename-dialog';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import {
-  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -26,17 +25,37 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { UseRowSelectionType } from '@/hooks/logic-hooks/use-row-selection';
-import { useFetchDocumentList } from '@/hooks/use-document-request';
-import { t } from 'i18next';
+import {
+  useFetchDocumentList,
+  useGetDocumentFilter,
+} from '@/hooks/use-document-request';
+import dayjs from 'dayjs';
 import { pick } from 'lodash';
 import { useMemo } from 'react';
+import { PaginatedTableLayout } from '@/components/paginated-table-layout';
+import { ResourceMetadata } from '@/components/resource-metadata';
 import { ShowManageMetadataModalProps } from '../components/metedata/interface';
+import { hasManagePermissionPermission } from '@/ee/utils/permission-util';
 import ProcessLogModal from '../process-log-modal';
-import { ChangeParserDialog } from './change-parser-dialog';
+import {
+  ChangeParserDialog,
+  ReparseConfirmDialog,
+} from './change-parser-dialog';
 import { useShowLog } from './hooks';
 import { useChangeDocumentParser } from './use-change-document-parser';
 import { useDatasetTableColumns } from './use-dataset-table-columns';
+import { hasEditPermission } from '@/ee/utils/permission-util';
 import { useRenameDocument } from './use-rename-document';
+import { useKnowledgeBaseContext } from '../contexts/knowledge-base-context';
+import { formatBytes } from '@/utils/file-util';
+import { useTranslation } from 'react-i18next';
+
+function formatDatasetCreateTime(createTime?: number) {
+  if (!createTime) {
+    return '';
+  }
+  return dayjs(createTime).format('DD/MM/YYYY HH:mm:ss');
+}
 
 export type DatasetTableProps = Pick<
   ReturnType<typeof useFetchDocumentList>,
@@ -44,7 +63,6 @@ export type DatasetTableProps = Pick<
 > &
   Pick<UseRowSelectionType, 'rowSelection' | 'setRowSelection'> & {
     showManageMetadataModal: (config: ShowManageMetadataModalProps) => void;
-    bulkOperateBarVisible?: boolean;
   };
 
 export function DatasetTable({
@@ -54,8 +72,10 @@ export function DatasetTable({
   rowSelection,
   setRowSelection,
   showManageMetadataModal,
-  bulkOperateBarVisible = false,
 }: DatasetTableProps) {
+  const { t } = useTranslation();
+  const { knowledgeBase } = useKnowledgeBaseContext();
+  const { parsingCount, pendingCount } = useGetDocumentFilter();
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
     [],
@@ -70,6 +90,9 @@ export function DatasetTable({
     hideChangeParserModal,
     showChangeParserModal,
     changeParserRecord,
+    reparseVisible,
+    hideReparseModal,
+    confirmReparse,
   } = useChangeDocumentParser();
 
   const {
@@ -81,7 +104,8 @@ export function DatasetTable({
     initialName,
   } = useRenameDocument();
 
-  const { showLog, logInfo, logVisible, hideLog } = useShowLog(documents);
+  const { showLog, logInfo, logVisible, hideLog, datasetId, logId } =
+    useShowLog(documents);
 
   const columns = useDatasetTableColumns({
     showChangeParserModal,
@@ -90,7 +114,6 @@ export function DatasetTable({
     showLog,
     setRowSelection,
   });
-
   const currentPagination = useMemo(() => {
     return {
       pageIndex: (pagination.current || 1) - 1,
@@ -107,6 +130,8 @@ export function DatasetTable({
     getPaginationRowModel: getPaginationRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
+    enableRowSelection: (row) =>
+      hasEditPermission(row.original.operator_permission ?? 0),
     onColumnVisibilityChange: setColumnVisibility,
     onRowSelectionChange: setRowSelection,
     getRowId: (row) => row.id, // Use document ID instead of row index
@@ -121,13 +146,38 @@ export function DatasetTable({
     rowCount: pagination.total ?? 0,
   });
 
+  const metadataItems = [
+    {
+      key: 'size',
+      content: formatBytes(knowledgeBase?.size ?? 0),
+    },
+    {
+      key: 'pending',
+      content: t('knowledgeDetails.filesPending', { count: pendingCount }),
+    },
+    {
+      key: 'parsing',
+      content: t('knowledgeDetails.filesParsing', { count: parsingCount }),
+    },
+  ];
+
   return (
-    <div className="w-full">
-      <Table
-        rootClassName={
-          bulkOperateBarVisible
-            ? 'max-h-[calc(100vh-320px)]'
-            : 'max-h-[calc(100vh-280px)]'
+    <>
+      <PaginatedTableLayout
+        footerLeading={
+          <ResourceMetadata
+            createTime={formatDatasetCreateTime(knowledgeBase?.create_time)}
+            items={metadataItems}
+          />
+        }
+        pagination={
+          <RAGFlowPagination
+            {...pick(pagination, 'current', 'pageSize')}
+            total={pagination.total}
+            onChange={(page, pageSize) => {
+              setPagination({ page, pageSize });
+            }}
+          ></RAGFlowPagination>
         }
       >
         <TableHeader>
@@ -176,25 +226,26 @@ export function DatasetTable({
             </TableRow>
           )}
         </TableBody>
-      </Table>
-      <div className="flex items-center justify-end  py-4 absolute bottom-3 right-8">
-        <div className="space-x-2">
-          <RAGFlowPagination
-            {...pick(pagination, 'current', 'pageSize')}
-            total={pagination.total}
-            onChange={(page, pageSize) => {
-              setPagination({ page, pageSize });
-            }}
-          ></RAGFlowPagination>
-        </div>
-      </div>
+      </PaginatedTableLayout>
       {changeParserVisible && (
         <ChangeParserDialog
           record={changeParserRecord}
-          visible={changeParserVisible}
           onOk={onChangeParserOk}
           hideModal={hideChangeParserModal}
           loading={changeParserLoading}
+          readOnly={
+            !hasManagePermissionPermission(
+              changeParserRecord.operator_permission ?? 0,
+            )
+          }
+        />
+      )}
+
+      {reparseVisible && (
+        <ReparseConfirmDialog
+          visible={reparseVisible}
+          onOk={confirmReparse}
+          onCancel={hideReparseModal}
         />
       )}
 
@@ -214,8 +265,10 @@ export function DatasetTable({
           visible={logVisible}
           onCancel={() => hideLog()}
           logInfo={logInfo}
+          datasetId={datasetId}
+          logId={logId}
         />
       )}
-    </div>
+    </>
   );
 }

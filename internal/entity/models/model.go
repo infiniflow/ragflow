@@ -22,9 +22,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
+
+	"ragflow/internal/utility"
 )
 
 // ReasoningSimple represents simple reasoning capability
@@ -237,10 +241,21 @@ func decodeProviderConfig(data []byte) (Provider, error) {
 	return provider, nil
 }
 
-var providerManager *ProviderManager
+// providerManager holds the published catalog. The catalog is immutable once
+// built, so publishing it through an atomic pointer gives every reader a fully
+// initialized snapshot without a lock.
+var providerManager atomic.Pointer[ProviderManager]
 
+// GetProviderManager returns the published provider catalog, or nil when no
+// catalog has been published yet.
 func GetProviderManager() *ProviderManager {
-	return providerManager
+	return providerManager.Load()
+}
+
+// setProviderManager publishes a catalog built by InitProviderManager. Tests
+// use it to install and restore fixture catalogs.
+func setProviderManager(pm *ProviderManager) {
+	providerManager.Store(pm)
 }
 
 // InitProviderManager creates a new ProviderManager by reading all JSON files from a directory
@@ -314,10 +329,11 @@ func InitProviderManager(dirPath string) error {
 		return fmt.Errorf("no JSON files found in directory %s", dirPath)
 	}
 
-	// Read the file.  Use a repo-root-relative path so that go test
-	// (which sets CWD to the package directory) can still find it.
+	// Read the file through ConfDir, which resolves the bundle's copy, an
+	// install beside the binary, or the source tree — never the working
+	// directory alone, which a Finder-launched app does not have.
 	var data []byte
-	data, err = os.ReadFile(filepath.Join(findRepoRoot(), "conf", "all_models.json"))
+	data, err = os.ReadFile(filepath.Join(utility.ConfDir(), "all_models.json"))
 	if err != nil {
 		return fmt.Errorf("error reading file 'conf/all_models.json': %w", err)
 	}
@@ -355,11 +371,11 @@ func InitProviderManager(dirPath string) error {
 		}
 	}
 
-	providerManager = &ProviderManager{
+	setProviderManager(&ProviderManager{
 		Providers:        providers,
 		AllModels:        allModels.Models,
 		Alias2ModelIndex: alias2ModelIndex,
-	}
+	})
 	return nil
 }
 
@@ -417,8 +433,10 @@ func (pm *ProviderManager) ListAllModels() ([]map[string]interface{}, error) {
 	for _, model := range pm.AllModels {
 
 		modelData := map[string]interface{}{
-			"name":        model.Name,
-			"model_types": model.ModelTypes,
+			"name":           model.Name,
+			"model_types":    model.ModelTypes,
+			"context_length": model.ContextLength,
+			"max_output":     model.MaxOutput,
 		}
 		if model.Alias != nil {
 			modelData["alias"] = model.Alias
@@ -518,7 +536,7 @@ func GetModelTokenizer(modelName string) string {
 }
 
 // GetEmbeddingMaxTokens returns the input window declared for the named model:
-// its own max_tokens first, then the provider catalog's context_length. It
+// its context_length first, then the legacy max_tokens field. It
 // returns 0 when the catalog knows nothing, leaving the caller to apply its
 // default — deliberately, because a wrong non-zero value here is a rejected
 // request (an oversized input) rather than a shorter one.
@@ -531,11 +549,11 @@ func GetEmbeddingMaxTokens(modelName string) int {
 	if modelName != "" {
 		if pm := GetProviderManager(); pm != nil {
 			if m := pm.GetModelByNameOrAlias(modelName); m != nil {
-				if m.MaxTokens != nil && *m.MaxTokens > 0 {
-					return *m.MaxTokens
-				}
 				if m.ContextLength != nil && *m.ContextLength > 0 {
 					return *m.ContextLength
+				}
+				if m.MaxTokens != nil && *m.MaxTokens > 0 {
+					return *m.MaxTokens
 				}
 			}
 		}
@@ -584,13 +602,17 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 		// the object.
 		modelData := map[string]interface{}{
 			"name":           model.Name,
+			"context_length": model.ContextLength,
 			"max_output":     model.MaxOutput,
 			"model_types":    model.ModelTypes,
 			"max_dimension":  model.MaxDimension,
 			"max_batch_size": model.MaxBatchSize,
 			"dimensions":     model.Dimensions,
 		}
-		if model.MaxTokens != nil {
+		if model.ContextLength != nil {
+			modelData["max_tokens"] = *model.ContextLength
+		} else if model.MaxTokens != nil {
+			// Persisted max_tokens predates the context_length/max_output split.
 			modelData["max_tokens"] = *model.MaxTokens
 		}
 		if model.BatchSize != nil {
@@ -694,7 +716,7 @@ func (pm *ProviderManager) SearchModelInfo(providerName, modelName string, filte
 			}
 		case "type":
 			if typeVal, ok := filterValue.(string); ok {
-				if !containsModelType(model.ModelTypes, typeVal) {
+				if !slices.ContainsFunc(model.ModelTypes, func(t string) bool { return strings.EqualFold(t, typeVal) }) {
 					matchFilter = false
 					resp.Code = 400
 					resp.Message = fmt.Sprintf("Model does not meet filter criteria: type '%s' not found", typeVal)
@@ -732,21 +754,6 @@ func (pm *ProviderManager) SearchByFeature(featureType string) ModelResponse {
 		Message: "success",
 	}
 
-	//for _, provider := range pm.Providers {
-	//	for _, model := range provider.Models {
-	//		if modelHasFeature(model.Features, featureType) {
-	//			modelData := map[string]interface{}{
-	//				"provider":    provider.Name,
-	//				"name":        model.Name,
-	//				"max_tokens":  model.MaxTokens,
-	//				"model_types": model.ModelTypes,
-	//				"features":    getFeaturesMap(model.Features),
-	//			}
-	//			resp.Data = append(resp.Data, modelData)
-	//		}
-	//	}
-	//}
-
 	if len(resp.Data) == 0 {
 		resp.Code = 404
 		resp.Message = fmt.Sprintf("No models found with feature '%s'", featureType)
@@ -764,7 +771,7 @@ func (pm *ProviderManager) SearchByType(modelType string) ModelResponse {
 
 	for _, provider := range pm.Providers {
 		for _, model := range provider.Models {
-			if containsModelType(model.ModelTypes, modelType) {
+			if slices.ContainsFunc(model.ModelTypes, func(t string) bool { return strings.EqualFold(t, modelType) }) {
 				modelData := map[string]interface{}{
 					"provider":       provider.Name,
 					"name":           model.Name,
@@ -852,21 +859,25 @@ func getFeaturesMap(features Features) map[string]interface{} {
 	return featuresMap
 }
 
-// findRepoRoot walks up from CWD until it finds the repo root (marked by
-// conf/all_models.json).  This makes tests work regardless of the Go test
-// binary's CWD (which is set to the package directory by go test).
-func findRepoRoot() string {
-	dir, err := os.Getwd()
-	if err != nil {
-		return "."
+// storedCatalogProviders maps provider names found in
+// tenant_model_provider.provider_name and in model references onto the
+// catalog provider that serves those models. Rows created by Python's
+// "Mistral OCR" factory carry that name; their models are the Mistral
+// provider's ocr models.
+var storedCatalogProviders = map[string]string{
+	"mistral ocr": "Mistral",
+}
+
+// CatalogProviderName returns the catalog provider name for a stored provider
+// name, for looking up a stored model in the catalog (FindProvider,
+// GetModelByName). Tenant rows are still looked up by the stored name, and
+// FindProvider itself does not apply this mapping, so provider management
+// keeps treating the stored name as an unknown provider.
+func CatalogProviderName(storedName string) string {
+	if name, ok := storedCatalogProviders[strings.ToLower(strings.TrimSpace(storedName))]; ok {
+		return name
 	}
-	for dir != "/" && dir != "" {
-		if _, err := os.Stat(filepath.Join(dir, "conf", "all_models.json")); err == nil {
-			return dir
-		}
-		dir = filepath.Dir(dir)
-	}
-	return "."
+	return storedName
 }
 
 func (pm *ProviderManager) FindProvider(name string) *Provider {
@@ -885,14 +896,4 @@ func (pm *ProviderManager) FindModel(provider *Provider, modelName string) *Mode
 		}
 	}
 	return nil
-}
-
-// Helper: Check if model types contains target
-func containsModelType(types []string, target string) bool {
-	for _, t := range types {
-		if strings.EqualFold(t, target) {
-			return true
-		}
-	}
-	return false
 }

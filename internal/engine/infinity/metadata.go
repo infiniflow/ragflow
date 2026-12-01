@@ -199,32 +199,12 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 	return []string{}, nil
 }
 
-// UpdateMetadata updates or inserts document metadata in tenant's metadata table.
-//
-// "Updates" here means MERGE, not replace. The supplied metaFields are
-// overlaid on top of the row's existing meta_fields map: keys already
-// present are overwritten with the new value, keys not in the input
-// are preserved, and brand-new keys are added. If no row exists for
-// (docID, datasetID), one is inserted containing exactly metaFields.
-//
-// Examples (existing row → input → resulting meta_fields):
-//
-//	{character:["曹操","孙权"], year:2025}
-//	  + {author:["John","Tom"], category:"tech"}
-//	  = {character:["曹操","孙权"], year:2025, author:["John","Tom"], category:"tech"}
-//
-//	{character:["曹操","孙权"], year:2025}
-//	  + {year:2025}
-//	  = {character:["曹操","孙权"], year:2025}    // year value unchanged, character preserved
-//
-//	(empty / row absent) + {author:"Tom"} = {author:"Tom"}
-//
-// Note: this is at odds with the SET-METADATA CLI's name, which a
-// reader naturally parses as "replace". The merge semantics exist so
-// that user-driven metadata edits compose with auto-extracted fields
-// produced by the LLM extraction pipeline. See the CLI parser in
-// internal/cli/user_parser.go (parseDevSetMeta) for the user-facing
-// surface that drives this engine method.
+// UpdateMetadata updates or inserts document metadata in tenant's metadata
+// table. "Updates" means REPLACE, matching the service's replace_meta_fields
+// contract: callers (SetDocumentMetadata, patchDocumentMetadata) send the
+// complete desired meta_fields map, so keys absent from metaFields do not
+// survive the call. If no row exists for (docID, datasetID), one is inserted
+// containing exactly metaFields.
 func (e *Engine) UpdateMetadata(ctx context.Context, docID string, datasetID string, metaFields map[string]interface{}, tenantID string) error {
 	tableName := buildMetadataTableName(tenantID)
 	common.Info("InfinityConnection.UpdateMetadata called", zap.String("tableName", tableName), zap.String("docID", docID), zap.String("datasetID", datasetID))
@@ -260,43 +240,8 @@ func (e *Engine) UpdateMetadata(ctx context.Context, docID string, datasetID str
 		// Check if id column has any rows - len(qr.Data["id"]) > 0 means there are rows
 		if ok && qr != nil && len(qr.Data["id"]) > 0 {
 			rowExists = true
-			// Get meta_fields from the first row
-			if metaFieldsData, exists := qr.Data["meta_fields"]; exists && len(metaFieldsData) > 0 {
-				existingMetaFieldsVal := metaFieldsData[0]
-
-				// Parse existing meta_fields if it's a string or []uint8
-				var existingMetaFields map[string]interface{}
-				if existingMetaFieldsVal != nil {
-					switch v := existingMetaFieldsVal.(type) {
-					case string:
-						if err := json.Unmarshal([]byte(v), &existingMetaFields); err != nil {
-							common.Warn(fmt.Sprintf("Failed to parse existing meta_fields: %v", err))
-							existingMetaFields = make(map[string]interface{})
-						}
-					case []uint8:
-						// Handle raw bytes from Infinity - Infinity prefixes JSON with 4 bytes (likely length), skip them
-						decoded := v
-						if len(decoded) > 4 {
-							decoded = decoded[4:]
-						}
-						if err := json.Unmarshal(decoded, &existingMetaFields); err != nil {
-							common.Warn(fmt.Sprintf("Failed to parse existing meta_fields from []uint8: %v", err))
-							existingMetaFields = make(map[string]interface{})
-						}
-					case map[string]interface{}:
-						existingMetaFields = v
-					}
-				}
-
-				// Merge new meta_fields with existing (new values override existing)
-				if existingMetaFields == nil {
-					existingMetaFields = make(map[string]interface{})
-				}
-				for k, v := range metaFields {
-					existingMetaFields[k] = v
-				}
-				metaFields = existingMetaFields
-			}
+			// Replace semantics: callers send the complete desired meta_fields, so keys
+			// absent from metaFields must not survive. The stored map is not merged.
 		}
 	}
 
@@ -306,7 +251,7 @@ func (e *Engine) UpdateMetadata(ctx context.Context, docID string, datasetID str
 	}
 
 	if rowExists {
-		// Row exists: update it with merged metadata
+		// Row exists: replace its meta_fields with the supplied map.
 		common.Info(fmt.Sprintf("UpdateMetadata: updating existing row, table=%s, filter=%s, newValue=%v", tableName, filter, updatedFields))
 		_, err = table.Update(filter, updatedFields)
 		if err != nil {
@@ -806,14 +751,11 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		return nil
 	}
 
-	// Get tenant ID from first KB
-	tenantID, err := dao.GetTenantIDByKBID(ctx, sqlDB, kbIDs[0])
+	groups, err := dao.GroupKBIDsByTenant(ctx, sqlDB, kbIDs)
 	if err != nil {
-		common.Warn("FilterDocIdsByMetaPushdown: failed to get tenant for KB", zap.String("kbID", kbIDs[0]), zap.Error(err))
+		common.Warn("FilterDocIdsByMetaPushdown: failed to resolve KB tenants", zap.Strings("kbIDs", kbIDs), zap.Error(err))
 		return nil
 	}
-
-	tableName := buildMetadataTableName(tenantID)
 
 	// Build SQL WHERE clause using the full meta_filter logic
 	whereClause, err := BuildInfinityFilter(conditions, logic)
@@ -821,6 +763,33 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		common.Debug("FilterDocIdsByMetaPushdown: build filter failed", zap.String("error", err.Error()))
 		return nil
 	}
+
+	return collectMetadataDocIDs(groups, func(group dao.TenantKBIDs) []string {
+		return e.filterDocIDsByMetaInTenant(ctx, group.TenantID, group.KBIDs, whereClause)
+	})
+}
+
+// collectMetadataDocIDs combines complete tenant results within the push-down cap.
+// A failed tenant discards all results; zero matches returns a non-nil slice.
+func collectMetadataDocIDs(groups []dao.TenantKBIDs, query func(dao.TenantKBIDs) []string) []string {
+	docIDs := make([]string, 0)
+	for _, group := range groups {
+		ids := query(group)
+		if ids == nil {
+			return nil
+		}
+		docIDs = append(docIDs, ids...)
+		if len(docIDs) > metaPushdownMaxSize {
+			common.Warn("FilterDocIdsByMetaPushdown: combined result exceeds push-down cap, falling back to in-memory",
+				zap.Int("count", len(docIDs)), zap.Any("tenantGroups", groups))
+			return nil
+		}
+	}
+	return common.Deduplicate(docIDs)
+}
+
+func (e *Engine) filterDocIDsByMetaInTenant(ctx context.Context, tenantID string, kbIDs []string, whereClause string) []string {
+	tableName := buildMetadataTableName(tenantID)
 
 	// Add KB filter using IN clause. Escape any single quotes in the IDs
 	// defensively — KB IDs are normally UUIDs, but malformed input must
@@ -868,11 +837,9 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		return nil
 	}
 
-	// Detect overflow via the SDK's ExtraInfo payload (a JSON string set
-	// when total_hits_count is requested). If we can't parse it, log
-	// and fall through — the in-memory path is still correct, just
-	// slower.
-	if total, parsed := totalHitsFromInfinityExtraInfo(qr.ExtraInfo); parsed {
+	// A partial tenant result cannot be combined into a definitive answer.
+	total, parsed := totalHitsFromInfinityExtraInfo(qr.ExtraInfo)
+	if parsed {
 		if total > int64(metaPushdownMaxSize) {
 			common.Warn("FilterDocIdsByMetaPushdown: result exceeds push-down cap, falling back to in-memory",
 				zap.Int64("total", total),
@@ -898,6 +865,9 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 				docIDs = append(docIDs, idStr)
 			}
 		}
+	}
+	if !parsed && len(docIDs) >= metaPushdownMaxSize {
+		return nil
 	}
 
 	common.Debug("FilterDocIdsByMetaPushdown returned doc IDs", zap.Int("count", len(docIDs)))

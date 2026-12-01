@@ -25,11 +25,14 @@ services:
       - cluster.routing.allocation.disk.watermark.flood_stage=2gb
     mem_limit: ${MEM_LIMIT}
     ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
       memlock:
         soft: -1
         hard: -1
     healthcheck:
-      test: ["CMD-SHELL", "curl http://localhost:9200"]
+      test: ["CMD-SHELL", "curl -fsS -u \"elastic:$${ELASTIC_PASSWORD}\" http://localhost:9200/_cluster/health >/dev/null"]
       interval: 10s
       timeout: 10s
       retries: 120
@@ -37,17 +40,18 @@ services:
       - ragflow
     restart: unless-stopped
 
-  opensearch01:
+
+  opensearch39:
     profiles:
       - opensearch
-    image: opensearchproject/opensearch:2.19.1
+    image: opensearchproject/opensearch:3.9.0
     volumes:
-      - osdata01:/usr/share/opensearch/data
+      - osdata39:/usr/share/opensearch/data
     ports:
       - ${OS_PORT}:9201
     env_file: .env
     environment:
-      - node.name=opensearch01
+      - node.name=opensearch39
       - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD}
       - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OPENSEARCH_PASSWORD}
       - bootstrap.memory_lock=false
@@ -61,11 +65,14 @@ services:
       - http.port=9201
     mem_limit: ${MEM_LIMIT}
     ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
       memlock:
         soft: -1
         hard: -1
     healthcheck:
-      test: ["CMD-SHELL", "curl http://localhost:9201"]
+      test: ["CMD-SHELL", "curl -fsS -u \"admin:$${OPENSEARCH_PASSWORD}\" http://localhost:9201/_cluster/health >/dev/null"]
       interval: 10s
       timeout: 10s
       retries: 120
@@ -73,10 +80,11 @@ services:
       - ragflow
     restart: unless-stopped
 
+
   infinity:
     profiles:
       - infinity
-    image: infiniflow/infinity:v0.7.3-x64-v3
+    image: infiniflow/infinity:v0.7.5-x64-v3
     volumes:
       - infinity_data:/var/infinity
       - ./infinity_conf.toml:/infinity_conf.toml
@@ -100,6 +108,7 @@ services:
       retries: 120
     restart: unless-stopped
 
+
   serenedb:
     profiles:
       - serenedb
@@ -112,6 +121,10 @@ services:
     volumes:
       - serenedb_data:/var/lib/serenedb
     mem_limit: ${MEM_LIMIT}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     networks:
       - ragflow
     healthcheck:
@@ -120,6 +133,7 @@ services:
       timeout: 10s
       retries: 120
     restart: unless-stopped
+
 
   oceanbase:
     profiles:
@@ -152,13 +166,16 @@ services:
       - ragflow
     restart: unless-stopped
 
+
   seekdb:
     profiles:
       - seekdb
     image: oceanbase/seekdb:latest
     container_name: seekdb
     volumes:
-      - ./seekdb:/var/lib/oceanbase
+      # SeekDB 1.4+ stores data in /var/lib/seekdb.
+      # For older 1.3.x images, change the container path to /var/lib/oceanbase.
+      - ./seekdb:/var/lib/seekdb
     ports:
       - ${SEEKDB_PORT:-2881}:2881
     env_file: .env
@@ -167,6 +184,10 @@ services:
       - MEMORY_LIMIT=${SEEKDB_MEMORY_LIMIT:-2G}
       - REPORTER=ragflow-seekdb
     mem_limit: ${MEM_LIMIT}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     healthcheck:
       test: ['CMD-SHELL', 'mysql -h127.0.0.1 -P2881 -uroot -p${SEEKDB_PASSWORD:-infini_rag_flow} -e "CREATE DATABASE IF NOT EXISTS ${SEEKDB_DOC_DBNAME:-ragflow_doc};"']
       interval: 5s
@@ -175,6 +196,94 @@ services:
     networks:
       - ragflow
     restart: unless-stopped
+
+
+  opengauss:
+    profiles: [opengauss]
+    image: ${OPENGAUSS_IMAGE:-opengauss/opengauss-server:7.0.0-RC3.B025}
+    platform: ${OPENGAUSS_PLATFORM:-}
+    shm_size: 1g
+    env_file: ./opengauss/compose.env
+    environment:
+      OPENGAUSS_IMAGE: ${OPENGAUSS_IMAGE:-opengauss/opengauss-server:7.0.0-RC3.B025}
+      GS_DB: postgres
+      GS_PORT: ${OPENGAUSS_PORT:-5432}
+      PGPORT: ${OPENGAUSS_PORT:-5432}
+    # The image requires an initial administrator password. RAGFlow uses
+    # its own login; local administration is available via the omm socket.
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        if [[ "$$OPENGAUSS_IMAGE" == opengauss/opengauss-server:7.0.0-RC3.B025 && "$$(uname -m)" == x86_64 ]] &&
+           { ! grep -qw avx512dq /proc/cpuinfo || ! grep -qw avx512vl /proc/cpuinfo; }; then
+          echo "The amd64 openGauss B025 image requires AVX-512DQ/VL for HNSW. See docker/README.md for deployment options." >&2
+          exit 1
+        fi
+        export GS_PASSWORD="Og1!$$(openssl rand -hex 12)"
+        exec entrypoint.sh gaussdb
+    volumes:
+      - opengauss_data:/var/lib/opengauss/data
+      - ./opengauss/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          test "$$(cat /proc/1/comm)" = gaussdb &&
+          gosu omm bash -lc 'gsql -h 127.0.0.1 -U "$$OPENGAUSS_USER"
+          -W "$$OPENGAUSS_PASSWORD" -d "$$OPENGAUSS_DATABASE" -Atc "SELECT 1"' | grep -qx 1
+      interval: 5s
+      timeout: 5s
+      start_period: 60s
+      retries: 24
+    networks:
+      - ragflow
+    restart: unless-stopped
+
+  vastbase:
+    # `vastbase` serves the doc engine; `metadata-vastbase` additionally lets
+    # the same instance carry the business metadata (DB_TYPE=vastbase).
+    profiles:
+      - vastbase
+      - metadata-vastbase
+    image: ${VB_IMAGE:-vastbase-g100-single-v1.4-3.0.9.31338-linux-x86_64:20260513112809}
+    env_file: .env
+    environment:
+      - VB_PASSWORD=${VB_PASSWORD}
+      - VB_USERNAME=${VB_USERNAME}
+      - VB_VEC_DBNAME=${VB_VEC_DBNAME:-ragflow}
+      - VB_META_DBNAME=${VB_META_DBNAME:-rag_flow}
+      - VB_DBCOMPATIBILITY=${VB_DBCOMPATIBILITY:-B}
+      # MySQL-dialect catalog compatibility: the metadata migrations probe the
+      # catalog with uppercase MySQL-style names (INFORMATION_SCHEMA.COLUMNS,
+      # STATISTICS, KEY_COLUMN_USAGE). lower_case_table_names=1 folds unquoted
+      # identifiers to lowercase so those views resolve; without it Vastbase
+      # keeps the written case and every probe fails.
+      - OTHER_PG_CONF=lower_case_table_names=1
+    # Bind the published port to loopback by default: the database ships
+    # default credentials, and RAGFlow reaches it over the shared `ragflow`
+    # network. Remote access is an explicit opt-in through VB_BIND_ADDR
+    # (e.g. 0.0.0.0 or a specific interface IP) in docker/.env.
+    ports:
+      - ${VB_BIND_ADDR:-127.0.0.1}:${VB_PORT:-5432}:5432
+    volumes:
+      - vastbase_data:/home/vastbase/data
+      - ./vastbase/init:/docker-entrypoint-initdb.d
+      - ./vastbase/license:/home/vastbase/vastbase/lic
+    mem_limit: ${MEM_LIMIT}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    networks:
+      - ragflow
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "vsql -c 'SELECT 1'"]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+
 
   sandbox-executor-manager:
     profiles:
@@ -186,6 +295,10 @@ services:
     ports:
       - 127.0.0.1:${SANDBOX_EXECUTOR_MANAGER_PORT:-9385}:9385
     env_file: .env
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
@@ -200,8 +313,9 @@ services:
       - SANDBOX_MAX_MEMORY=${SANDBOX_MAX_MEMORY:-256m}
       - SANDBOX_TIMEOUT=${SANDBOX_TIMEOUT:-10s}
       # Shared secret for the /run API. Set it in .env (same value is passed
-      # to the ragflow service); when empty the API stays open (backwards
-      # compatible) but a warning is logged.
+      # to the ragflow service). Current Sandbox source rejects unconfigured
+      # authentication; verify the behavior of the deployed image version.
+      - SANDBOX_EXECUTOR_MANAGER_ALLOW_UNAUTHENTICATED=${SANDBOX_EXECUTOR_MANAGER_ALLOW_UNAUTHENTICATED:-false}
       - SANDBOX_EXECUTOR_MANAGER_API_TOKEN=${SANDBOX_EXECUTOR_MANAGER_API_TOKEN:-}
       # Sandbox runner containers get no external network by default.
       - SANDBOX_CONTAINER_NETWORK=${SANDBOX_CONTAINER_NETWORK:-none}
@@ -212,6 +326,7 @@ services:
       retries: 120
     restart: unless-stopped
 
+
   mysql:
     profiles:
       - mysql
@@ -221,6 +336,10 @@ services:
     # mysql:5.7 linux/arm64 image is unavailable.
     image: mysql:8.0.40
     env_file: .env
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     environment:
       - MYSQL_ROOT_PASSWORD=${MYSQL_PASSWORD}
     # Ingestion throughput tuning, OPT-IN. The ingestion sink commits per progress
@@ -261,7 +380,7 @@ services:
       - --innodb-io-capacity-max=4000
       - --innodb-redo-log-capacity=1G
     ports:
-      - ${EXPOSE_MYSQL_PORT}:3306
+      - ${MYSQL_PORT}:3306
     volumes:
       - mysql_data:/var/lib/mysql
       - ./init.sql:/data/application/init.sql
@@ -269,13 +388,19 @@ services:
       - ragflow
     healthcheck:
       test: ["CMD", "mysqladmin" ,"ping", "-uroot", "-p${MYSQL_PASSWORD}"]
-      interval: 10s
-      timeout: 10s
-      retries: 120
+      interval: 1s
+      timeout: 2s
+      retries: 60
+      start_period: 30s
     restart: unless-stopped
+
 
   minio:
     image: pgsty/silo:RELEASE.2026-08-06T00-00-00Z
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     command: ["server", "--console-address", ":9001", "/data"]
     ports:
       - ${MINIO_PORT}:9000
@@ -295,6 +420,7 @@ services:
       timeout: 10s
       retries: 120
 
+
   kvrocks:
     # Apache Kvrocks: a RocksDB-backed, Redis-protocol-compatible store used
     # ONLY by the Go services (ragflow-cpu / ragflow-gpu), which override
@@ -312,6 +438,10 @@ services:
     entrypoint: ["/bin/sh", "/etc/kvrocks/entrypoint.sh"]
     user: "0:0"
     env_file: .env
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     # Publish the Kvrocks port so a host-run Go binary (e.g. ./bin/ragflow_server
     # --ingestor) can reach it. The host-facing port uses KVROCKS_PORT (default 6379
     # locally, so a local host binary connects to localhost:6379). In CI the port is
@@ -323,8 +453,6 @@ services:
     # regardless of the host mapping (KVROCKS_PORT stays 6379, set by the Go overlay).
     ports:
       - "${KVROCKS_PORT:-6379}:6379"
-    profiles:
-      - ragflow-go
     volumes:
       - kvrocks_data:/var/lib/kvrocks
       - ./kvrocks-entrypoint.sh:/etc/kvrocks/entrypoint.sh:ro
@@ -339,10 +467,15 @@ services:
       timeout: 10s
       retries: 120
 
+
   jaeger:
     profiles:
       - jaeger
     image: jaegertracing/jaeger:${JAEGER_VERSION:-2.19.0}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     ports:
       - ${JAEGER_OTLP_GRPC_PORT:-4317}:4317
       - ${JAEGER_OTLP_HTTP_PORT:-4318}:4318
@@ -354,13 +487,16 @@ services:
       - ragflow
     restart: unless-stopped
 
+
   nats:
-    profiles:
-      - ragflow-go
     image: nats:2.14.2
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     ports:
-      - ${EXPOSE_NATS_PORT:-4222}:4222
-      - ${EXPOSE_NATS_MONITORING_PORT:-8222}:8222
+      - ${NATS_PORT:-4222}:4222
+      - ${NATS_MONITORING_PORT:-8222}:8222
     volumes:
       - nats_data:/data
     command: -js -sd /data --http_port 8222
@@ -374,11 +510,16 @@ services:
       timeout: 10s
       retries: 30
 
+
   tei-cpu:
     profiles:
       - tei-cpu
     image: ${TEI_IMAGE_CPU}
     hostname: tei
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     ports:
       - ${TEI_PORT-6380}:80
     env_file: .env
@@ -393,6 +534,10 @@ services:
       - tei-gpu
     image: ${TEI_IMAGE_GPU}
     hostname: tei
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     ports:
       - ${TEI_PORT-6380}:80
     env_file: .env
@@ -413,6 +558,10 @@ services:
     profiles:
       - kibana
     image: kibana:${STACK_VERSION}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     ports:
       - ${KIBANA_PORT-5601}:5601
     env_file: .env
@@ -439,7 +588,7 @@ services:
       - clickhouse_data:/var/lib/clickhouse
       - ./init-clickhouse.sql:/docker-entrypoint-initdb.d/init.sql
     ports:
-      - ${EXPOSE_CLICKHOUSE_TCP_PORT:-9900}:9000
+      - ${CLICKHOUSE_TCP_PORT:-9900}:9000
       - ${CLICKHOUSE_HTTP_PORT:-8123}:8123
     env_file: .env
     environment:
@@ -465,7 +614,7 @@ services:
 volumes:
   esdata01:
     driver: local
-  osdata01:
+  osdata39:
     driver: local
   infinity_data:
     driver: local
@@ -474,6 +623,10 @@ volumes:
   ob_data:
     driver: local
   seekdb_data:
+    driver: local
+  vastbase_data:
+    driver: local
+  opengauss_data:
     driver: local
   mysql_data:
     driver: local

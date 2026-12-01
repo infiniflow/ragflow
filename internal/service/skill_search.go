@@ -20,37 +20,38 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/utility"
+	"ragflow/internal/permission"
 	"strings"
+
+	permissionresponse "ragflow/internal/permission/response"
 
 	"go.uber.org/zap"
 )
 
 // SkillSearchService handles business logic for skill search operations
 type SkillSearchService struct {
-	configDAO     *dao.SkillSearchConfigDAO
-	modelProvider *ModelProviderService
+	configDAO    *dao.SkillSearchConfigDAO
+	modelFactory *ModelFactory
 }
 
 // NewSkillSearchService creates a new SkillSearchService instance
 func NewSkillSearchService() *SkillSearchService {
 	return &SkillSearchService{
-		configDAO:     dao.NewSkillSearchConfigDAO(),
-		modelProvider: NewModelProviderService(),
+		configDAO:    dao.NewSkillSearchConfigDAO(),
+		modelFactory: NewModelFactory(),
 	}
-}
-
-// SetModelProvider sets the model provider for embedding generation
-func (s *SkillSearchService) SetModelProvider(provider *ModelProviderService) {
-	s.modelProvider = provider
 }
 
 // GetConfigRequest represents the request to get skill search config
@@ -60,10 +61,14 @@ type GetConfigRequest struct {
 }
 
 // GetConfig retrieves the search configuration for a tenant
-func (s *SkillSearchService) GetConfig(ctx context.Context, tenantID, spaceID, embdID string) (map[string]interface{}, common.ErrorCode, error) {
+func (s *SkillSearchService) GetConfig(ctx context.Context, spaceID, embdID string) (map[string]interface{}, common.ErrorCode, error) {
 	spaceID = normalizeSpaceID(spaceID)
+	tenantID, err := resolveSkillSpaceTenantID(ctx, spaceID, permission.OperationRead)
+	if err != nil {
+		code, normalized := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalized
+	}
 	var config *entity.SkillSearchConfig
-	var err error
 
 	if embdID == "" {
 		// If embd_id is not provided, get the latest config for the tenant
@@ -89,6 +94,11 @@ func (s *SkillSearchService) GetConfig(ctx context.Context, tenantID, spaceID, e
 	} else {
 		config, err = s.configDAO.GetByTenantAndEmbdID(ctx, dao.DB, tenantID, spaceID, embdID)
 		if err != nil {
+			tenantID, err = resolveSkillSpaceTenantID(ctx, spaceID, permission.OperationUpdate)
+			if err != nil {
+				code, normalized := permissionresponse.NormalizeHidden(err)
+				return nil, code, normalized
+			}
 			// Config not found, create default one
 			config, err = s.configDAO.GetOrCreate(ctx, dao.DB, tenantID, spaceID, embdID)
 			if err != nil {
@@ -115,6 +125,18 @@ type UpdateConfigRequest struct {
 // UpdateConfig updates the search configuration for a tenant
 func (s *SkillSearchService) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (map[string]interface{}, common.ErrorCode, error) {
 	req.SpaceID = normalizeSpaceID(req.SpaceID)
+	tenantID, err := resolveSkillSpaceTenantID(ctx, req.SpaceID, permission.OperationUpdate)
+	if err != nil {
+		code, normalized := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalized
+	}
+	req.TenantID = tenantID
+	if engine.GetEngineType() == string(engine.EngineOpenGauss) {
+		f := req.FieldConfig
+		if min(f.Name.Weight, f.Tags.Weight, f.Description.Weight, f.Content.Weight) < 0 {
+			return nil, common.CodeDataError, errors.New("skill field weights must be nonnegative")
+		}
+	}
 	// Validate vector_similarity_weight
 	if req.VectorSimilarityWeight < 0 || req.VectorSimilarityWeight > 1 {
 		return nil, common.CodeDataError, errors.New("vector_similarity_weight must be between 0 and 1")
@@ -214,11 +236,17 @@ type SearchResponse struct {
 // Search performs skill search with the configured strategy
 func (s *SkillSearchService) Search(ctx context.Context, req *SearchRequest, docEngine engine.DocEngine) (*SearchResponse, common.ErrorCode, error) {
 	req.SpaceID = normalizeSpaceID(req.SpaceID)
+	tenantID, err := resolveSkillSpaceTenantID(ctx, req.SpaceID, permission.OperationUse)
+	if err != nil {
+		code, normalized := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalized
+	}
+	req.TenantID = tenantID
 	if req.Page <= 0 {
-		req.Page = 1
+		req.Page = common.DefaultPage
 	}
 	if req.PageSize <= 0 {
-		req.PageSize = 10
+		req.PageSize = common.DefaultPageSize
 	}
 
 	// Check if index exists before searching
@@ -296,6 +324,11 @@ func (s *SkillSearchService) Search(ctx context.Context, req *SearchRequest, doc
 			results, err = s.keywordSearch(ctx, docEngine, indexName, req.Query, config, 0, req.SortBy, req.SortOrder)
 		} else {
 			results, err = s.hybridSearch(ctx, docEngine, indexName, req.Query, config, req.TenantID)
+			if err != nil {
+				common.Warn("Hybrid search failed, falling back to keyword search", zap.Error(err))
+				searchType = "keyword"
+				results, err = s.keywordSearch(ctx, docEngine, indexName, req.Query, config, config.SimilarityThreshold, req.SortBy, req.SortOrder)
+			}
 		}
 	}
 
@@ -349,6 +382,16 @@ func (s *SkillSearchService) keywordSearch(ctx context.Context, docEngine engine
 		},
 		TopN: 100,
 	}
+	isOpenGauss := engine.Type(docEngine) == engine.EngineOpenGauss
+	if isOpenGauss {
+		matchExpr.Fields = openGaussSkillFields(config)
+		if query != "" && len(matchExpr.Fields) == 0 {
+			return []entity.SkillSearchResult{}, nil
+		}
+		if orderBy != nil {
+			matchExpr.ExtraOptions = map[string]any{"min_score": threshold}
+		}
+	}
 
 	// Use unified search request with analyzed query
 	searchReq := &types.SearchRequest{
@@ -365,7 +408,38 @@ func (s *SkillSearchService) keywordSearch(ctx context.Context, docEngine engine
 	}
 
 	// Convert chunks to SkillSearchResult
-	return s.convertChunksToResults(searchResult.Chunks, threshold), nil
+	results := s.convertChunksToResults(searchResult.Chunks, threshold)
+	if isOpenGauss && orderBy != nil {
+		positions := make(map[string]int, len(searchResult.Chunks))
+		for i, chunk := range searchResult.Chunks {
+			positions[getString(chunk, "skill_id")] = i
+		}
+		sort.SliceStable(results, func(i, j int) bool {
+			return positions[results[i].SkillID] < positions[results[j].SkillID]
+		})
+	}
+	return results, nil
+}
+
+// openGauss indexes all four token columns. Select enabled fields at query
+// time so configuration changes also apply to skills that are already indexed.
+func openGaussSkillFields(config *entity.SkillSearchConfig) []string {
+	fields := entity.DefaultFieldConfig()
+	if config != nil && config.FieldConfig != nil {
+		if raw, err := json.Marshal(config.FieldConfig); err == nil {
+			_ = json.Unmarshal(raw, &fields)
+		}
+	}
+	var enabled []string
+	for _, f := range []struct {
+		name string
+		cfg  entity.FieldWeight
+	}{{"name", fields.Name}, {"tags", fields.Tags}, {"description", fields.Description}, {"content", fields.Content}} {
+		if f.cfg.Enabled && f.cfg.Weight >= 0 {
+			enabled = append(enabled, f.name+"^"+strconv.FormatFloat(f.cfg.Weight, 'f', -1, 64))
+		}
+	}
+	return enabled
 }
 
 // vectorSearch performs pure vector search
@@ -382,20 +456,8 @@ func (s *SkillSearchService) vectorSearch(ctx context.Context, docEngine engine.
 		zap.String("embdID", config.EmbdID),
 		zap.Int("dimension", len(vector)))
 
-	// Analyze query for potential keyword filtering
-	matchExpr := &types.MatchTextExpr{
-		MatchingText: query,
-		Fields: []string{
-			"name^10",
-			"tags^5",
-			"description^3",
-			"content^1",
-		},
-		TopN: int(config.TopK),
-	}
-
 	// Build MatchDenseExpr for vector search
-	vectorColumnName := fmt.Sprintf("q_%d_vec", len(vector))
+	vectorColumnName := common.VectorColumnName(len(vector))
 	matchDense := &types.MatchDenseExpr{
 		VectorColumnName:  vectorColumnName,
 		EmbeddingData:     vector,
@@ -412,7 +474,7 @@ func (s *SkillSearchService) vectorSearch(ctx context.Context, docEngine engine.
 		IndexNames: []string{indexName},
 		Offset:     0,
 		Limit:      100,
-		MatchExprs: []interface{}{matchExpr, matchDense},
+		MatchExprs: skillVectorMatchExprs(docEngine.GetType(), query, matchDense),
 	}
 
 	searchResult, err := docEngine.Search(ctx, searchReq)
@@ -439,6 +501,23 @@ func (s *SkillSearchService) vectorSearch(ctx context.Context, docEngine engine.
 	return results, nil
 }
 
+func skillVectorMatchExprs(engineType, query string, dense *types.MatchDenseExpr) []interface{} {
+	if engineType == string(engine.EngineOpenGauss) {
+		return []interface{}{dense}
+	}
+	matchExpr := &types.MatchTextExpr{
+		MatchingText: query,
+		Fields: []string{
+			"name^10",
+			"tags^5",
+			"description^3",
+			"content^1",
+		},
+		TopN: dense.TopN,
+	}
+	return []interface{}{matchExpr, dense}
+}
+
 // hybridSearch performs hybrid search combining BM25 and vector search
 func (s *SkillSearchService) hybridSearch(ctx context.Context, docEngine engine.DocEngine, indexName, query string, config *entity.SkillSearchConfig, tenantID string) ([]entity.SkillSearchResult, error) {
 	// Analyze query first: tokenize and extract keywords
@@ -452,22 +531,27 @@ func (s *SkillSearchService) hybridSearch(ctx context.Context, docEngine engine.
 		},
 		TopN: int(config.TopK),
 	}
+	if engine.Type(docEngine) == engine.EngineOpenGauss {
+		matchExpr.Fields = openGaussSkillFields(config)
+		if len(matchExpr.Fields) == 0 {
+			matchExpr.MatchingText = ""
+		}
+	}
 
 	// Get embedding for query
 	vector, err := s.getEmbedding(ctx, query, config.EmbdID, tenantID)
 	if err != nil {
-		common.Warn("Hybrid search: failed to get embedding, falling back to keyword search",
+		common.Warn("Hybrid search: failed to get embedding, will fallback to keyword search",
 			zap.String("embdID", config.EmbdID),
 			zap.Error(err))
-		// Fallback to keyword search with analyzed query
-		return s.executeKeywordSearch(ctx, docEngine, indexName, query, matchExpr, config)
+		return nil, fmt.Errorf("failed to get embedding: %w", err)
 	}
 	common.Debug("Hybrid search: successfully got embedding",
 		zap.String("embdID", config.EmbdID),
 		zap.Int("dimension", len(vector)))
 
 	// Build MatchDenseExpr for hybrid search
-	vectorColumnName := fmt.Sprintf("q_%d_vec", len(vector))
+	vectorColumnName := common.VectorColumnName(len(vector))
 	matchDense := &types.MatchDenseExpr{
 		VectorColumnName:  vectorColumnName,
 		EmbeddingData:     vector,
@@ -499,10 +583,10 @@ func (s *SkillSearchService) hybridSearch(ctx context.Context, docEngine engine.
 
 	searchResult, err := docEngine.Search(ctx, searchReq)
 	if err != nil {
-		common.Warn("Hybrid search: search execution failed, falling back to keyword search",
+		common.Warn("Hybrid search: search execution failed, will fallback to keyword search",
 			zap.String("indexName", indexName),
 			zap.Error(err))
-		return s.executeKeywordSearch(ctx, docEngine, indexName, query, matchExpr, config)
+		return nil, err
 	}
 
 	results := s.convertChunksToResults(searchResult.Chunks, config.SimilarityThreshold)
@@ -510,40 +594,13 @@ func (s *SkillSearchService) hybridSearch(ctx context.Context, docEngine engine.
 		zap.Int("totalChunks", len(searchResult.Chunks)),
 		zap.Int("filteredResults", len(results)))
 
-	// If no results, fallback to keyword search
+	// If no results, return error to trigger fallback
 	if len(results) == 0 {
-		common.Info("Hybrid search: no results found, falling back to keyword search",
+		common.Info("Hybrid search: no results found, will fallback to keyword search",
 			zap.String("indexName", indexName),
 			zap.String("query", query))
-		return s.executeKeywordSearch(ctx, docEngine, indexName, query, matchExpr, config)
+		return nil, fmt.Errorf("hybrid search returned no results")
 	}
-
-	return results, nil
-}
-
-// executeKeywordSearch executes a keyword search (used for fallback)
-func (s *SkillSearchService) executeKeywordSearch(ctx context.Context, docEngine engine.DocEngine, indexName, query string, matchExpr *types.MatchTextExpr, config *entity.SkillSearchConfig) ([]entity.SkillSearchResult, error) {
-	common.Debug("Executing fallback keyword search",
-		zap.String("indexName", indexName),
-		zap.String("query", query))
-
-	searchReq := &types.SearchRequest{
-		IndexNames: []string{indexName},
-		Offset:     0,
-		Limit:      100,
-		MatchExprs: []interface{}{matchExpr},
-	}
-
-	searchResult, err := docEngine.Search(ctx, searchReq)
-	if err != nil {
-		common.Error("Keyword search fallback failed", err)
-		return nil, err
-	}
-
-	results := s.convertChunksToResults(searchResult.Chunks, config.SimilarityThreshold)
-	common.Debug("Keyword search fallback completed",
-		zap.Int("totalChunks", len(searchResult.Chunks)),
-		zap.Int("results", len(results)))
 
 	return results, nil
 }
@@ -566,13 +623,13 @@ func (s *SkillSearchService) convertChunksToResults(chunks []map[string]interfac
 		// Note: SCORE/SIMILARITY may be float32 or float64 depending on Infinity version
 		bm25Score := 0.0
 		if scoreVal, ok := chunk["SCORE"]; ok {
-			if f, ok := utility.ToFloat64(scoreVal); ok {
+			if f, ok := common.ToFloat(scoreVal); ok {
 				bm25Score = f
 			}
 		}
 		vectorScore := 0.0
 		if simVal, ok := chunk["SIMILARITY"]; ok {
-			if f, ok := utility.ToFloat64(simVal); ok {
+			if f, ok := common.ToFloat(simVal); ok {
 				vectorScore = f
 			}
 		}
@@ -659,7 +716,7 @@ func (s *SkillSearchService) convertChunksToResults(chunks []map[string]interfac
 
 // getEmbedding generates embedding for text using the specified model
 func (s *SkillSearchService) getEmbedding(ctx context.Context, text, embdID, tenantID string) ([]float64, error) {
-	if s.modelProvider == nil {
+	if s.modelFactory == nil {
 		return nil, fmt.Errorf("model provider not set")
 	}
 
@@ -667,20 +724,30 @@ func (s *SkillSearchService) getEmbedding(ctx context.Context, text, embdID, ten
 		return nil, fmt.Errorf("embedding model ID not configured")
 	}
 
-	target, err := s.modelProvider.modelSolver().ResolveModelConfig(ctx, tenantID, entity.ModelTypeEmbedding, embdID)
+	// Group failover: a gp- reference whose member fails the embedding call
+	// flips inactive and retries once on the next member. A rejected payload
+	// fails identically on any member and must not flip one.
+	var response []models.EmbeddingData
+	err := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeEmbedding, embdID,
+		func(ctx context.Context) (*models.EmbeddingModel, error) {
+			return s.modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)
+		}, nil,
+		func(ctx context.Context, embeddingModel *models.EmbeddingModel) error {
+			// Query: true — getEmbedding is used only by the skill search
+			// legs (vectorSearch / hybridSearch) to embed the user's query.
+			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{text}, Query: true}, nil, nil)
+			if invErr != nil {
+				return fmt.Errorf("failed to encode query: %w", invErr)
+			}
+			if len(resp) == 0 {
+				return fmt.Errorf("embedding returned empty result")
+			}
+			response = resp
+			return nil
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get embedding model: %w", err)
-	}
-	embeddingModel := models.NewEmbeddingModel(target.Driver, &target.ModelName, target.APIConfig, target.MaxTokens)
-
-	// Query: true — getEmbedding is used only by the skill search legs
-	// (vectorSearch / hybridSearch) to embed the user's query.
-	response, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{text}, Query: true}, nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode query: %w", err)
-	}
-	if len(response) == 0 {
-		return nil, fmt.Errorf("embedding returned empty result")
+		return nil, err
 	}
 
 	return response[0].Embedding, nil
@@ -713,10 +780,12 @@ func SkillIndexName(tenantID, spaceID string) string {
 	return fmt.Sprintf("skill_%s_%s", uniqueTenant, uniqueSpace)
 }
 
+const defaultSkillSpaceID = "default"
+
 func normalizeSpaceID(spaceID string) string {
 	spaceID = strings.TrimSpace(spaceID)
 	if spaceID == "" {
-		return "default"
+		return defaultSkillSpaceID
 	}
 	return spaceID
 }

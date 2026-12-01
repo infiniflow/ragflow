@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package component — Agent (T1).
 //
 // Multi-turn ReAct agent powered by eino's flow/agent/react package.
@@ -17,11 +33,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"ragflow/internal/dao"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/cloudwego/eino/components/model"
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/flow/agent/react"
@@ -34,20 +55,13 @@ import (
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/modelcontext"
 
 	"go.uber.org/zap"
 )
 
 const maxSubAgentDepth = 8
 const defaultAgentDeferredTimeout = 10 * time.Minute
-
-// agentPatternless matches `<model>@<provider>` and
-// `<model>@<instance>@<provider>` (the trailing `@<provider>` is
-// always the last segment — the segment just before the last `@`
-// is treated as the bare model name for upstream API calls). The
-// browser component has the same idea at browser.go:88-92, but
-// keeps the regex greedy for its 2-part fixture; we keep both
-// behaviors here via the in-function split below.
 
 // agentProviderLastSegmentSplit takes a composite llm_id and
 // returns (bareModelName, providerName, true) — or ("", "", false)
@@ -90,15 +104,19 @@ type AgentParam struct {
 	SubAgents                []SubAgentTool
 	MCP                      any // Saved MCP selections, decoded and validated when tools are built.
 	ToolTimeout              time.Duration
+	MaxRetries               int           // retry attempts after a failed model call
+	DelayAfterError          time.Duration // initial retry backoff
 	MaxRounds                int
-	MessageHistoryWindowSize int // number of prior conversation turns to include; zero disables history
+	MessageHistoryWindowSize int    // number of prior conversation turns to include; zero disables history
+	VisualFilesVar           string // canvas-state ref containing image data URIs for the model
 	OptimizeMultiTurn        bool
 	OptimizeHistoryWindow    int
 	// Meta is the OpenAI-style function-call schema the Agent exposes
 	// when it is itself called as a tool by a parent component. Mirrors
 	// Python's `meta: ToolMeta` field — describes the Agent's own
 	// inputs (user_prompt / reasoning / context) for callers.
-	Meta AgentMeta
+	Meta            AgentMeta
+	toolInvocations *toolInvocationRecorder
 	// Cite enables post-stream citation grounding. When true,
 	// the Agent reads the chunks recorded in
 	// state.Retrieval["chunks"] (populated by the Retrieval tool),
@@ -109,6 +127,28 @@ type AgentParam struct {
 	Driver  string
 	APIKey  string
 	BaseURL string
+
+	// MaxTokensDisabled, TopPDisabled and TemperatureDisabled record a DSL
+	// *Enabled switch set to false, so runtime inputs that carry the value
+	// without its switch do not bring it back (see gateSampler).
+	MaxTokensDisabled   bool
+	TopPDisabled        bool
+	TemperatureDisabled bool
+
+	// OutputStructure is the expected top-level JSON key set for the
+	// Agent's structured output. Canvas DSL stores the JSON Schema under
+	// outputs.structured; when set, Invoke populates outputs["structured"]
+	// so downstream Message templates like {Agent:X@structured} resolve.
+	OutputStructure map[string]any
+	visualFiles     []string // image URIs resolved from VisualFilesVar for this invocation
+	// modelGroup carries gp- failover wiring for this invocation: the
+	// original reference, the tenant, and the pre-resolution credentials.
+	// nil when the model is not a gp- group reference.
+	modelGroup *agentModelGroup
+	// memberModelID is the tenant-model ID resolution picked for this
+	// invocation; the failover flip retires exactly it.
+	memberModelID string
+	contextLength int
 }
 
 // SubAgentTool is a child Agent exposed to a parent Agent as an Eino tool.
@@ -169,6 +209,10 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 	if err != nil {
 		return nil, fmt.Errorf("build tools: %w", err)
 	}
+	tools = wrapReferenceRecordingTools(tools)
+	if p.toolInvocations != nil {
+		tools = wrapToolInvocationRecording(tools, p.toolInvocations)
+	}
 	input := buildAgentInputMessages(ctx, p)
 	// Eino's MaxStep counts graph nodes, not model calls. One ReAct round
 	// consists of a model decision, a tool node, and the following model
@@ -176,14 +220,41 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 	// the final model response, so max_rounds=1 can complete a tool call and
 	// produce its answer instead of failing with "exceeds max steps".
 	maxSteps := p.MaxRounds*2 + 1
+	contextLength := chat.EffectiveContextLength(p.contextLength)
+	outputTokens := min(1024, contextLength/4)
+	if p.MaxTokens != nil && *p.MaxTokens > 0 {
+		outputTokens = *p.MaxTokens
+	}
 	if hasCodeExecTool(p.Tools) {
 		// CodeExec user-code failures return a non-zero tool result, allowing
 		// one repair attempt without changing other agents' step budget.
 		maxSteps += 2
 	}
 
+	var toolCallingModel model.ToolCallingChatModel = &roundLimitedChatModel{
+		ToolCallingChatModel: chatModel,
+		modelName:            p.ModelID,
+		remaining:            maxSteps / 2,
+		maxRetries:           p.MaxRetries,
+		initialDelay:         p.DelayAfterError,
+		contextLength:        contextLength,
+		outputTokens:         outputTokens,
+	}
+	if p.modelGroup != nil {
+		// gp- group reference: wrap the round limiter with failover so a
+		// retryably failing member is flipped inactive and the next active
+		// member is retried with a freshly resolved chat model. The wrapper
+		// sits outside the limiter so the per-member retry budget (and the
+		// round budget) stays intact per member.
+		toolCallingModel = newGroupFailoverChatModel(toolCallingModel, p.memberModelID, *p.modelGroup, func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error) {
+			member := p
+			member.ModelID, member.Driver, member.APIKey, member.BaseURL = modelName, driver, apiKey, baseURL
+			return buildAgentChatModel(ctx, member)
+		})
+	}
+
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
-		ToolCallingModel: chatModel,
+		ToolCallingModel: toolCallingModel,
 		ToolsConfig: compose.ToolsNodeConfig{
 			Tools: tools,
 		},
@@ -206,6 +277,9 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 
 	opt, future := react.WithMessageFuture()
 	ctx = setArtifactCollector(ctx, future)
+	// Nested agents inherit the context, but each run owns its tool history.
+	toolCalls := &toolCallCollector{}
+	ctx = context.WithValue(ctx, toolCallCollectorKey{}, toolCalls)
 	// Start the model-stream collector BEFORE agent.Stream. The checker
 	// (scanAllStreamForToolCall) must consume the whole round before the
 	// graph releases its output stream, so agent.Stream does not return
@@ -213,7 +287,7 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 	// started signal (closed by the graph onStart callback), so starting
 	// the collector first lets non-citation deltas stream out in real time
 	// while the checker runs, instead of buffering the entire round.
-	emitDone := emitAgentModelStreams(ctx, future, p.Cite)
+	emitDone := emitAgentModelStreams(ctx, future, p.Cite, len(p.OutputStructure) > 0)
 	stream, err := agent.Stream(ctx, input, opt)
 	if err != nil {
 		// Drain the collector so its goroutine exits before we return.
@@ -247,13 +321,252 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 		return nil, emitErr
 	}
 	if len(chunks) == 0 {
-		return &schema.Message{Role: schema.Assistant}, nil
+		return &schema.Message{Role: schema.Assistant, ToolCalls: toolCalls.calls}, nil
 	}
 	msg, err := schema.ConcatMessages(chunks)
 	if err != nil {
 		return nil, err
 	}
+	if len(toolCalls.calls) > 0 {
+		msg.ToolCalls = toolCalls.calls
+	}
 	return msg, nil
+}
+
+// The reserved final model step must answer rather than schedule more tools.
+type roundLimitedChatModel struct {
+	model.ToolCallingChatModel
+	modelName        string
+	remaining        int
+	maxRetries       int
+	initialDelay     time.Duration
+	contextLength    int
+	outputTokens     int
+	toolSchemaTokens int
+}
+
+func (m *roundLimitedChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	bound, err := m.ToolCallingChatModel.WithTools(tools)
+	if err != nil {
+		return nil, err
+	}
+	schemaTokens, err := agentToolSchemaTokens(tools)
+	if err != nil {
+		return nil, err
+	}
+	return &roundLimitedChatModel{
+		ToolCallingChatModel: bound,
+		modelName:            m.modelName,
+		remaining:            m.remaining,
+		maxRetries:           m.maxRetries,
+		initialDelay:         m.initialDelay,
+		contextLength:        m.contextLength,
+		outputTokens:         m.outputTokens,
+		toolSchemaTokens:     schemaTokens,
+	}, nil
+}
+
+// withSwappedModel returns a copy carrying a new underlying member model
+// while preserving round accounting and retry configuration. Group failover
+// uses it to rebind a freshly resolved member without resetting the
+// tool-call budget the limiter has already spent.
+func (m *roundLimitedChatModel) withSwappedModel(inner model.ToolCallingChatModel, modelName string) *roundLimitedChatModel {
+	return &roundLimitedChatModel{
+		ToolCallingChatModel: inner,
+		modelName:            modelName,
+		remaining:            m.remaining,
+		maxRetries:           m.maxRetries,
+		initialDelay:         m.initialDelay,
+		contextLength:        m.contextLength,
+		outputTokens:         m.outputTokens,
+		toolSchemaTokens:     m.toolSchemaTokens,
+	}
+}
+
+func (m *roundLimitedChatModel) roundOptions(opts []model.Option) []model.Option {
+	if m.remaining <= 0 {
+		opts = append(opts, model.WithToolChoice(schema.ToolChoiceForbidden))
+	}
+	m.remaining--
+	return opts
+}
+
+func (m *roundLimitedChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	input = m.roundInput(input)
+	input, fitErr := m.fitAnySearchInput(input)
+	if fitErr != nil {
+		return nil, fitErr
+	}
+	opts = m.roundOptions(opts)
+	inner := m.modelForObservation(ctx)
+	var response *schema.Message
+	err := common.RetryWithBackoff(ctx, m.maxRetries, m.initialDelay, func() error {
+		var err error
+		response, err = inner.Generate(ctx, input, opts...)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return response, nil
+}
+
+func (m *roundLimitedChatModel) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	input = m.roundInput(input)
+	input, fitErr := m.fitAnySearchInput(input)
+	if fitErr != nil {
+		return nil, fitErr
+	}
+	opts = m.roundOptions(opts)
+	return retryChatModelStream(ctx, m.modelForObservation(ctx), input, opts, m.maxRetries, m.initialDelay)
+}
+
+// modelForObservation preserves the original model path when no Agent sink is installed.
+func (m *roundLimitedChatModel) modelForObservation(ctx context.Context) model.ToolCallingChatModel {
+	if !runtime.HasAgentNodeObserver(ctx) {
+		return m.ToolCallingChatModel
+	}
+	return &observedAgentChatModel{ToolCallingChatModel: m.ToolCallingChatModel, modelName: m.modelName}
+}
+
+type observedAgentChatModel struct {
+	model.ToolCallingChatModel
+	modelName string
+	attempt   uint32
+}
+
+func (m *observedAgentChatModel) begin(ctx context.Context) (context.Context, func(any, error)) {
+	m.attempt++
+	return runtime.ObserveAgentNode(ctx, "model:"+m.modelName, m.modelName, "ModelCall", m.attempt, map[string]any{"model": m.modelName})
+}
+
+func (m *observedAgentChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (response *schema.Message, err error) {
+	ctx, finish := m.begin(ctx)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			finish(nil, fmt.Errorf("model panic: %v", recovered))
+			panic(recovered)
+		}
+		finish(agentChatModelOutput(response), err)
+	}()
+	return m.ToolCallingChatModel.Generate(ctx, input, opts...)
+}
+
+func (m *observedAgentChatModel) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	ctx, finish := m.begin(ctx)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			finish(nil, fmt.Errorf("model panic: %v", recovered))
+			panic(recovered)
+		}
+	}()
+	stream, err := m.ToolCallingChatModel.Stream(ctx, input, opts...)
+	if err != nil {
+		finish(nil, err)
+		return nil, err
+	}
+	var mu sync.Mutex
+	var chunks []any
+	var lastChunk any
+	truncated, completed := false, false
+	complete := func(err error) {
+		mu.Lock()
+		if completed {
+			mu.Unlock()
+			return
+		}
+		completed = true
+		output := map[string]any{"chunks": chunks, "last_chunk": lastChunk, "truncated": truncated}
+		mu.Unlock()
+		finish(output, err)
+	}
+	stopCancellation := context.AfterFunc(ctx, func() { complete(ctx.Err()) })
+	return schema.StreamReaderWithConvert(stream, func(message *schema.Message) (*schema.Message, error) {
+		if message != nil {
+			snapshot, cut := common.AgentEventSnapshot(agentChatModelOutput(message))
+			mu.Lock()
+			if !completed {
+				truncated = truncated || cut
+				lastChunk = snapshot
+				if len(chunks) < 64 {
+					chunks = append(chunks, snapshot)
+				} else {
+					truncated = true
+				}
+			}
+			mu.Unlock()
+		}
+		return message, nil
+	}, schema.WithOnEOF(func() (any, error) { stopCancellation(); complete(ctx.Err()); return nil, io.EOF }), schema.WithErrWrapper(func(err error) error { stopCancellation(); complete(err); return err })), nil
+}
+
+func agentChatModelOutput(message *schema.Message) any {
+	if message == nil {
+		return nil
+	}
+	output := map[string]any{"content": message.Content, "thinking": message.ReasoningContent, "tool_calls": extractToolCalls(message)}
+	if meta := message.ResponseMeta; meta != nil {
+		output["finish_reason"] = meta.FinishReason
+		if usage := meta.Usage; usage != nil {
+			output["usage"] = map[string]any{"prompt_tokens": usage.PromptTokens, "completion_tokens": usage.CompletionTokens, "total_tokens": usage.TotalTokens}
+		}
+	}
+	return output
+}
+
+// retryChatModelStream retries only before the first message reaches the
+// caller, so a failed partial response is never replayed as duplicate output.
+func retryChatModelStream(ctx context.Context, inner model.ToolCallingChatModel, input []*schema.Message, opts []model.Option, maxRetries int, initialDelay time.Duration) (*schema.StreamReader[*schema.Message], error) {
+	if maxRetries <= 0 {
+		return inner.Stream(ctx, input, opts...)
+	}
+
+	reader, writer := schema.Pipe[*schema.Message](1)
+	go func() {
+		defer writer.Close()
+		emitted := false
+		readerClosed := false
+		err := common.RetryWithBackoff(ctx, maxRetries, initialDelay, func() error {
+			emitted = false
+			stream, err := inner.Stream(ctx, input, opts...)
+			if err != nil {
+				return err
+			}
+			defer stream.Close()
+			for {
+				message, err := stream.Recv()
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if message == nil {
+					continue
+				}
+				emitted = true
+				if writer.Send(message, nil) {
+					readerClosed = true
+					return context.Canceled
+				}
+			}
+		}, func(error) bool {
+			return !emitted && !readerClosed
+		})
+		if err != nil {
+			writer.Send(nil, err)
+		}
+	}()
+	return reader, nil
+}
+
+func (m *roundLimitedChatModel) roundInput(input []*schema.Message) []*schema.Message {
+	if m.remaining > 0 {
+		return input
+	}
+	final := make([]*schema.Message, 0, len(input)+1)
+	final = append(final, input...)
+	return append(final, schema.SystemMessage("The configured tool-call budget is exhausted. Do not call any more tools. Produce your final answer using the evidence already collected. State any missing evidence or uncertainty; do not claim that unperformed searches were completed."))
 }
 
 // scanAllStreamForToolCall consumes the whole model response, then branches
@@ -268,13 +581,22 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 // runEinoReActAgent starts emitAgentModelStreams before agent.Stream to keep
 // thinking deltas streaming in real time while this function drains the
 // round.
-func scanAllStreamForToolCall(_ context.Context, stream *schema.StreamReader[*schema.Message]) (bool, error) {
+func scanAllStreamForToolCall(ctx context.Context, stream *schema.StreamReader[*schema.Message]) (bool, error) {
 	defer stream.Close()
 
 	hasToolCall := false
+	var toolCallChunks []*schema.Message
 	for {
 		msg, err := stream.Recv()
 		if err == io.EOF {
+			if collector, ok := ctx.Value(toolCallCollectorKey{}).(*toolCallCollector); ok && len(toolCallChunks) > 0 {
+				// Indices restart each model turn; merge only this turn's deltas.
+				message, err := schema.ConcatMessages(toolCallChunks)
+				if err != nil {
+					return false, err
+				}
+				collector.calls = append(collector.calls, message.ToolCalls...)
+			}
 			return hasToolCall, nil
 		}
 		if err != nil {
@@ -282,6 +604,7 @@ func scanAllStreamForToolCall(_ context.Context, stream *schema.StreamReader[*sc
 		}
 		if msg != nil && len(msg.ToolCalls) > 0 {
 			hasToolCall = true
+			toolCallChunks = append(toolCallChunks, msg)
 		}
 	}
 }
@@ -320,6 +643,7 @@ func buildAgentInputMessages(ctx context.Context, p AgentParam) []*schema.Messag
 			}
 		}
 	}
+	images = dedupStrings(append(images, p.visualFiles...))
 	current := schema.Message{Role: schema.User, Content: userText}
 	if len(images) > 0 {
 		current = userMessageWithImages(userText, images)
@@ -345,7 +669,43 @@ func buildAgentInputMessages(ctx context.Context, p AgentParam) []*schema.Messag
 	return input
 }
 
-func emitAgentModelStreams(ctx context.Context, future react.MessageFuture, cite bool) <-chan error {
+func resolveAgentVisualFiles(state *runtime.CanvasState, variable string) ([]string, error) {
+	variable = strings.TrimSpace(variable)
+	if variable == "" {
+		return nil, nil
+	}
+	if state == nil {
+		return nil, fmt.Errorf("canvas state is required for %q", variable)
+	}
+	value, err := state.GetVar(variable)
+	if err != nil {
+		return nil, err
+	}
+	if value == nil {
+		return nil, nil
+	}
+	var files []string
+	switch v := value.(type) {
+	case string:
+		files = []string{v}
+	case []string:
+		files = v
+	case []any:
+		files = make([]string, 0, len(v))
+		for _, item := range v {
+			file, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%q must resolve to a string or string array", variable)
+			}
+			files = append(files, file)
+		}
+	default:
+		return nil, fmt.Errorf("%q must resolve to a string or string array, got %T", variable, value)
+	}
+	return extractDataImages(files), nil
+}
+
+func emitAgentModelStreams(ctx context.Context, future react.MessageFuture, cite bool, holdContent bool) <-chan error {
 	done := make(chan error, 1)
 	go func() {
 		var firstErr error
@@ -394,7 +754,17 @@ func emitAgentModelStreams(ctx context.Context, future react.MessageFuture, cite
 				if runtime.AgentMessageEventsEmitted(ctx) && !runtime.HasDeferredAgentMessageSink(ctx) {
 					continue
 				}
-				runtime.EmitAgentMessage(ctx, msg.Content, msg.ReasoningContent)
+				content := msg.Content
+				if holdContent {
+					// Structured outputs are normalized (fence-stripped) after the
+					// model finishes. Do not stream the raw body; invokeNow emits
+					// the cleaned content once so SSE matches outputs["content"].
+					content = ""
+				}
+				if content == "" && msg.ReasoningContent == "" {
+					continue
+				}
+				runtime.EmitAgentMessage(ctx, content, msg.ReasoningContent)
 			}
 			msgStream.Close()
 		}
@@ -444,6 +814,23 @@ func addToolCallMemory(ctx context.Context, db *gorm.DB, p AgentParam, msg *sche
 	return strings.TrimSpace(resp.Content), nil
 }
 
+// citationGroundingMarkerRe matches canonical [ID:…] / [ID: …] markers that
+// the grounding call is asked to insert. IDs may be numeric or non-numeric
+// (e.g. "simple-0", "ck-1"). Used only to decide whether a grounding
+// response still has answer text after the markers are removed. The ID:
+// prefix is required so bare brackets like [2026] are not treated as markers.
+// The id cannot contain "[", matching citationGroundingMarkerCaptureRe: an
+// unclosed [ID: must not be stripped together with the text up to a later ].
+var citationGroundingMarkerRe = regexp.MustCompile(`\[ID:\s*[^\[\]]+\]`)
+
+// citationGroundingHasSubstantiveText reports whether s contains any
+// non-whitespace text once citation markers are stripped. Marker-only
+// responses such as "[ID:0] [ID:1]" must not replace the first-pass answer.
+func citationGroundingHasSubstantiveText(s string) bool {
+	stripped := citationGroundingMarkerRe.ReplaceAllString(s, "")
+	return strings.TrimSpace(stripped) != ""
+}
+
 // applyCitationGrounding is the post-stream citation grounding
 // call. It reads the chunks recorded in state.Retrieval["chunks"]
 // (populated by the Retrieval tool), renders
@@ -453,7 +840,9 @@ func addToolCallMemory(ctx context.Context, db *gorm.DB, p AgentParam, msg *sche
 //
 // Streams grounded deltas when the invoker supports streaming. Returns the
 // original content when no chunks are available or the call fails before
-// emitting anything.
+// emitting anything. Marker-only grounding responses fall back to the
+// original answer; if invalid deltas were already streamed, an error is
+// returned so the caller does not append the first-pass text afterward.
 func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, content string, chunks []prompts.CitationSource) (string, error) {
 	if !p.Cite {
 		return content, nil
@@ -464,7 +853,7 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	if strings.TrimSpace(content) == "" {
 		return content, nil
 	}
-	systemPrompt, _ := prompts.CitationPlusPrompt(chunks)
+	systemPrompt, ids := prompts.CitationPlusPrompt(chunks)
 	inv := getDefaultChatInvoker()
 	req := ChatInvokeRequest{
 		Driver:    p.Driver,
@@ -479,9 +868,27 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	}
 	var resp *ChatInvokeResponse
 	var err error
+	emittedVisible := false
+	var leadingWhitespace strings.Builder
+	emitting := false
+	emitContent := func(text string) error {
+		if text == "" {
+			return nil
+		}
+		if !emitting {
+			leadingWhitespace.WriteString(text)
+			if strings.TrimSpace(leadingWhitespace.String()) == "" {
+				return nil
+			}
+			text = leadingWhitespace.String()
+			emitting = true
+		}
+		emittedVisible = true
+		runtime.EmitAgentMessage(ctx, text, "")
+		return nil
+	}
 	if streamer, ok := inv.(chat.StreamingInvoker); ok {
-		var leadingWhitespace strings.Builder
-		emitting := false
+		streamFilter := newCitationMarkerStreamFilter(ids)
 		resp, err = streamer.Stream(ctx, db, req, func(delta string, isThink bool) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -489,17 +896,19 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 			if isThink || delta == "" {
 				return nil
 			}
-			if !emitting {
-				leadingWhitespace.WriteString(delta)
-				if strings.TrimSpace(leadingWhitespace.String()) == "" {
-					return nil
-				}
-				delta = leadingWhitespace.String()
-				emitting = true
+			// Structured output is normalized once after grounding. Streaming
+			// these deltas would duplicate that final emission, and the raw
+			// chunks would not match the cleaned content.
+			if len(p.OutputStructure) > 0 {
+				return nil
 			}
-			runtime.EmitAgentMessage(ctx, delta, "")
-			return nil
+			return emitContent(streamFilter.Push(delta))
 		})
+		if err == nil {
+			if flushErr := emitContent(streamFilter.Flush()); flushErr != nil {
+				err = flushErr
+			}
+		}
 	} else {
 		resp, err = inv.Invoke(ctx, db, req)
 	}
@@ -512,10 +921,21 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	if resp == nil {
 		return content, fmt.Errorf("citation grounding returned no response")
 	}
-	if strings.TrimSpace(resp.Content) == "" {
+	grounded := filterCitationMarkers(resp.Content, ids)
+	if strings.TrimSpace(grounded) == "" {
 		return content, nil
 	}
-	return resp.Content, nil
+	// Marker-only grounding must not silently replace the first-pass answer
+	// (#20613). Non-stream (or stream that never emitted) can fall back.
+	// Once invalid deltas have already been streamed, surface an error so the
+	// caller does not append the original answer after the bad markers.
+	if !citationGroundingHasSubstantiveText(grounded) {
+		if emittedVisible {
+			return content, fmt.Errorf("citation grounding returned markers without answer text")
+		}
+		return content, nil
+	}
+	return grounded, nil
 }
 
 // chunksFromState extracts the recorded retrieval chunks from
@@ -900,6 +1320,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 	defer runtime.FinalizeAgentMessage(ctx)
 
 	p := mergeAgentParam(c.param, inputs)
+	p.toolInvocations = &toolInvocationRecorder{}
 	originalModelID := p.ModelID
 	hasRuntimeUserPrompt := false
 	if v, ok := stringFrom(inputs, "user_prompt"); ok {
@@ -907,7 +1328,8 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 	}
 
 	var err error
-	p.ModelID, p.Driver, p.APIKey, p.BaseURL, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
+	preDriver, preKey, preURL := p.Driver, p.APIKey, p.BaseURL
+	p.ModelID, p.Driver, p.APIKey, p.BaseURL, p.memberModelID, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -929,10 +1351,32 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 			p.UserPrompt = resolved
 		}
 	}
+	tenantID := ""
 	if state != nil {
-		if err := rejectUnsupportedImages(ctx, db, state, originalModelID, p.ModelID); err != nil {
-			return nil, err
+		tenantID, _ = state.GetSysString("tenant_id")
+	}
+	if _, isGroup := common.ParseGroupModelRef(originalModelID); isGroup {
+		p.modelGroup = &agentModelGroup{
+			modelRef: originalModelID,
+			tenantID: tenantID,
+			db:       db,
+			driver:   preDriver,
+			apiKey:   preKey,
+			baseURL:  preURL,
 		}
+	}
+	p.contextLength = modelcontext.ResolveModelContentLength(ctx, db, tenantID, originalModelID, p.Driver, p.ModelID)
+	p.visualFiles, err = resolveAgentVisualFiles(state, p.VisualFilesVar)
+	if err != nil {
+		return nil, fmt.Errorf("Agent: resolve visual_files_var: %w", err)
+	}
+	var imageFiles []string
+	if state != nil {
+		_, imageFiles = collectSysFiles(state)
+	}
+	imageFiles = append(imageFiles, p.visualFiles...)
+	if err := rejectUnsupportedImageFiles(ctx, db, imageFiles, originalModelID, p.ModelID); err != nil {
+		return nil, err
 	}
 	if hasRuntimeUserPrompt {
 		p.UserPrompt = formatAgentRuntimePrompt(inputs, p.UserPrompt)
@@ -940,6 +1384,18 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		if query, ok := stringFromState(state, "query"); ok {
 			p.UserPrompt = query
 		}
+	}
+	if len(p.OutputStructure) > 0 {
+		keySource := p.OutputStructure
+		if props, ok := p.OutputStructure["properties"].(map[string]any); ok && len(props) > 0 {
+			keySource = props
+		}
+		keys := make([]string, 0, len(keySource))
+		for key := range keySource {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		p.SystemPrompt = appendPromptText(p.SystemPrompt, "Return your final answer as a single valid JSON object containing these keys: "+strings.Join(keys, ", ")+". Do not include markdown fences or prose outside the JSON object.")
 	}
 
 	if p.ModelID == "" {
@@ -982,15 +1438,20 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		}
 	}
 	if err != nil {
-		// Python's LLM layer turns model/tool execution failures into an
-		// ``**ERROR**`` response, which Agent exposes as the `_ERROR`
-		// component output.  Preserve cancellation as a real graph error,
-		// but keep ordinary ReAct failures in the component data flow so
-		// Canvas exception branches can handle them.
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || !isAgentGraphRunError(err) {
+		invocations := p.toolInvocations.snapshot()
+		// Only step exhaustion is an _ERROR output. Model/tool failures must
+		// stop execution before downstream nodes read an absent content output.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, compose.ErrExceedMaxSteps) {
+			if len(invocations) > 0 {
+				return map[string]any{"tool_invocations": invocations}, fmt.Errorf("component: Agent.Invoke: %w", err)
+			}
 			return nil, fmt.Errorf("component: Agent.Invoke: %w", err)
 		}
-		return map[string]any{"_ERROR": "**ERROR**: " + runtime.MarkdownSafeErrorText(err)}, nil
+		out := map[string]any{"_ERROR": "**ERROR**: " + runtime.MarkdownSafeErrorText(err)}
+		if len(invocations) > 0 {
+			out["tool_invocations"] = invocations
+		}
+		return out, nil
 	}
 	// Post-stream citation grounding. When Cite is enabled and
 	// the canvas state has recorded retrieval chunks (populated
@@ -1018,7 +1479,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 
 	var groundingStatus string
 	if p.Cite {
-		chunks := chunksFromState(ctx)
+		chunks := limitCitationSources(chunksFromState(ctx), citationGroundingSourceTokenBudget)
 		if len(chunks) == 0 {
 			groundingStatus = "no_chunks"
 		} else {
@@ -1042,11 +1503,34 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		"tool_calls": extractToolCalls(msg),
 		"artifacts":  artifacts,
 	}
+	if invocations := p.toolInvocations.snapshot(); len(invocations) > 0 {
+		out["tool_invocations"] = invocations
+	}
 	if groundingStatus != "" {
 		out["grounding_status"] = groundingStatus
 	}
+	structuredHeld := len(p.OutputStructure) > 0
+	if structuredHeld {
+		cleaned := strings.TrimSpace(cleanFormattedAnswer(content))
+		parsed, ok := matchAgentOutputStructure(cleaned, p.OutputStructure)
+		if !ok {
+			parsed, ok = matchAgentOutputStructure(content, p.OutputStructure)
+		}
+		if ok {
+			out["structured"] = parsed
+			out["content"] = cleaned + artifactMD
+			content = cleaned
+		} else {
+			common.Warn("component: Agent: outputs.structured set but no parseable JSON matching schema",
+				zap.Strings("expected_keys", slices.Sorted(maps.Keys(structuredExpectedKeySet(p.OutputStructure)))))
+		}
+	}
 	streamed := runtime.AgentMessageEventsEmitted(ctx) || runtime.DeferredAgentMessageEventsEmitted(ctx)
 	switch {
+	case structuredHeld:
+		// Content deltas were held above; emit the normalized body once so the
+		// live stream matches outputs["content"] (no fenced/raw mismatch).
+		runtime.EmitAgentMessage(ctx, content+artifactMD, "")
 	case !streamed:
 		runtime.EmitAgentMessage(ctx, content+artifactMD, thinking)
 	case artifactMD != "":
@@ -1059,18 +1543,6 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		runtime.EmitAgentMessage(ctx, artifactMD, "")
 	}
 	return out, nil
-}
-
-// isAgentGraphRunError identifies ReAct graph failures that Python exposes
-// through the Agent component's _ERROR output. Construction/configuration
-// errors must remain real component errors so invalid canvases still fail
-// fast; only the graph execution limit/error is routed to exception branches.
-func isAgentGraphRunError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "[graphrunerror]") || strings.Contains(msg, "exceeds max steps")
 }
 
 // Stream implements Component.Stream. Mirrors Invoke then pushes the
@@ -1112,6 +1584,7 @@ func (c *AgentComponent) Inputs() map[string]string {
 func (c *AgentComponent) Outputs() map[string]string {
 	return map[string]string{
 		"content":          "Final assistant content (after the ReAct loop terminates)",
+		"structured":       "Parsed structured output when configured.",
 		"thinking":         "Model reasoning content, when the provider returns it separately.",
 		"tool_calls":       "One entry per tool call observed during the run",
 		"artifacts":        "Artifacts collected from tool responses (empty in P0)",
@@ -1155,22 +1628,11 @@ func buildAgentChatModel(ctx context.Context, p AgentParam) (*models.EinoChatMod
 	apiKey := p.APIKey
 	cfg := &models.APIConfig{ApiKey: &apiKey}
 	cm := models.NewChatModel(d, &modelID, cfg)
-	// Build ChatConfig when a generation parameter or Thinking is set.
-	var chatCfg *models.ChatConfig
-	if p.TopP != nil || p.Thinking != "" || p.MaxTokens != nil || p.Temperature != nil {
-		chatCfg = &models.ChatConfig{
-			TopP:        p.TopP,
-			MaxTokens:   p.MaxTokens,
-			Temperature: p.Temperature,
-		}
-		switch p.Thinking {
-		case "enabled":
-			t := true
-			chatCfg.Thinking = &t
-		case "disabled":
-			f := false
-			chatCfg.Thinking = &f
-		}
+	chatCfg := &models.ChatConfig{
+		TopP:        p.TopP,
+		MaxTokens:   p.MaxTokens,
+		Temperature: p.Temperature,
+		Thinking:    new(p.Thinking == "enabled"),
 	}
 	return models.NewEinoChatModel(cm, chatCfg), nil
 }
@@ -1186,6 +1648,12 @@ type artifactEntry struct {
 // artifactCollectorKey is the context key used to share the
 // MessageFuture between Agent.Invoke and runEinoReActAgent.
 type artifactCollectorKey struct{}
+
+type toolCallCollectorKey struct{}
+
+type toolCallCollector struct {
+	calls []schema.ToolCall
+}
 
 type artifactCollector struct {
 	future    react.MessageFuture
@@ -1471,7 +1939,7 @@ func stringFromState(state *runtime.CanvasState, name string) (string, bool) {
 	if state == nil {
 		return "", false
 	}
-	v, ok := state.Sys[name].(string)
+	v, ok := state.GetSysString(name)
 	if !ok || strings.TrimSpace(v) == "" {
 		return "", false
 	}
@@ -1527,19 +1995,22 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 		f := v
 		p.TopP = &f
 	}
+	gateSampler(inputs, "topPEnabled", &p.TopP, &p.TopPDisabled)
 	if v, ok := intFrom(inputs, "max_tokens"); ok {
 		f := v
 		p.MaxTokens = &f
 	}
-	if enabled, ok := boolFrom(inputs, "maxTokensEnabled"); ok && !enabled {
-		p.MaxTokens = nil
-	}
+	gateSampler(inputs, "maxTokensEnabled", &p.MaxTokens, &p.MaxTokensDisabled)
 	if v, ok := floatFrom(inputs, "temperature"); ok {
 		f := v
 		p.Temperature = &f
 	}
-	if v, ok := stringFrom(inputs, "thinking"); ok && v != "" && v != "default" {
+	gateSampler(inputs, "temperatureEnabled", &p.Temperature, &p.TemperatureDisabled)
+	if v, ok := stringFrom(inputs, "thinking"); ok {
 		p.Thinking = v
+	}
+	if p.Thinking == "" || p.Thinking == "default" {
+		p.Thinking = "disabled"
 	}
 	if v, ok := intFrom(inputs, "max_rounds"); ok {
 		p.MaxRounds = v
@@ -1562,6 +2033,15 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	if v, ok := intFrom(inputs, "tool_timeout"); ok {
 		p.ToolTimeout = time.Duration(v) * time.Second
 	}
+	if v, ok := intFrom(inputs, "max_retries"); ok {
+		p.MaxRetries = v
+	}
+	if v, ok := floatFrom(inputs, "delay_after_error"); ok {
+		p.DelayAfterError = time.Duration(v * float64(time.Second))
+	}
+	if v, ok := stringFrom(inputs, "visual_files_var"); ok {
+		p.VisualFilesVar = v
+	}
 	if tools, params, subAgents, ok := agentToolsFrom(inputs, "tools"); ok {
 		p.Tools = tools
 		p.SubAgents = subAgents
@@ -1579,7 +2059,203 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	if v, ok := boolFrom(inputs, "cite"); ok {
 		p.Cite = v
 	}
+	if keys := agentOutputStructureFrom(inputs); len(keys) > 0 {
+		p.OutputStructure = keys
+	}
 	return p
+}
+
+// agentOutputStructureFrom reads the Agent's structured-output schema from
+// either the LLM-style output_structure map or the canvas outputs.structured
+// JSON Schema. The raw map is preserved so matchAgentOutputStructure can honor
+// required vs properties and declared property types.
+func agentOutputStructureFrom(inputs map[string]any) map[string]any {
+	if v, ok := mapFrom(inputs, "output_structure"); ok {
+		return v
+	}
+	outputs, ok := mapFrom(inputs, "outputs")
+	if !ok {
+		return nil
+	}
+	structured, ok := mapFrom(outputs, "structured")
+	if !ok || len(structured) == 0 {
+		return nil
+	}
+	return structured
+}
+
+// matchAgentOutputStructure parses content against a flat key hint or a JSON
+// Schema object. Flat hints require every listed key. JSON Schema requires only
+// `required` keys (properties alone do not imply required), checks declared
+// top-level property types, rejects a null document when the root type excludes
+// null, and rejects keys outside properties when additionalProperties is false.
+func matchAgentOutputStructure(content string, structure map[string]any) (map[string]any, bool) {
+	if strings.TrimSpace(content) == "null" {
+		types, hasType := schemaTypeNames(structure["type"])
+		if !hasType {
+			// An omitted type does not exclude null. required applies only to objects.
+			if isJSONSchemaObject(structure) {
+				return nil, true
+			}
+		} else {
+			for _, typ := range types {
+				if typ == "null" {
+					return nil, true
+				}
+			}
+			return nil, false
+		}
+	}
+	expected := structuredExpectedKeySet(structure)
+	parsed, ok := matchOutputStructure(content, expected)
+	if !ok {
+		return nil, false
+	}
+	if props, ok := structure["properties"].(map[string]any); ok && len(props) > 0 {
+		if !matchStructuredPropertyTypes(parsed, props) {
+			return nil, false
+		}
+	}
+	if structure["additionalProperties"] == false {
+		props, _ := structure["properties"].(map[string]any)
+		for k := range parsed {
+			if _, declared := props[k]; !declared {
+				return nil, false
+			}
+		}
+	}
+	return parsed, true
+}
+
+// structuredExpectedKeySet turns a JSON Schema (properties/required) or a
+// flat key map into the key set matchOutputStructure checks against.
+func structuredExpectedKeySet(schema map[string]any) map[string]any {
+	if isJSONSchemaObject(schema) {
+		keys := make(map[string]any)
+		if req, ok := schema["required"].([]any); ok {
+			for _, item := range req {
+				if s, ok := item.(string); ok && s != "" {
+					keys[s] = true
+				}
+			}
+		}
+		// No required → empty key set: any JSON object passes the presence check.
+		return keys
+	}
+	return schema
+}
+
+func isJSONSchemaObject(schema map[string]any) bool {
+	if _, ok := schema["type"]; ok {
+		return true
+	}
+	if _, ok := schema["properties"]; ok {
+		return true
+	}
+	if _, ok := schema["required"]; ok {
+		return true
+	}
+	return false
+}
+
+func matchStructuredPropertyTypes(parsed map[string]any, props map[string]any) bool {
+	for k, propSchema := range props {
+		v, present := parsed[k]
+		if !present {
+			continue
+		}
+		ps, ok := propSchema.(map[string]any)
+		if !ok {
+			continue
+		}
+		types, ok := schemaTypeNames(ps["type"])
+		if !ok {
+			continue
+		}
+		matched := false
+		for _, typ := range types {
+			if jsonValueMatchesSchemaType(v, typ) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// schemaTypeNames reads a JSON Schema type keyword. It is a single string or
+// an array of strings. An omitted or empty type reports ok=false.
+func schemaTypeNames(raw any) ([]string, bool) {
+	switch t := raw.(type) {
+	case string:
+		if t == "" {
+			return nil, false
+		}
+		return []string{t}, true
+	case []string:
+		if len(t) == 0 {
+			return nil, false
+		}
+		return t, true
+	case []any:
+		names := make([]string, 0, len(t))
+		for _, item := range t {
+			s, ok := item.(string)
+			if !ok || s == "" {
+				continue
+			}
+			names = append(names, s)
+		}
+		if len(names) == 0 {
+			return nil, false
+		}
+		return names, true
+	default:
+		return nil, false
+	}
+}
+
+func jsonValueMatchesSchemaType(v any, typ string) bool {
+	switch typ {
+	case "string":
+		_, ok := v.(string)
+		return ok
+	case "number":
+		switch v.(type) {
+		case float64, json.Number, int, int32, int64:
+			return true
+		default:
+			return false
+		}
+	case "integer":
+		switch x := v.(type) {
+		case float64:
+			return x == float64(int64(x))
+		case json.Number:
+			_, err := x.Int64()
+			return err == nil
+		case int, int32, int64:
+			return true
+		default:
+			return false
+		}
+	case "boolean":
+		_, ok := v.(bool)
+		return ok
+	case "object":
+		_, ok := v.(map[string]any)
+		return ok
+	case "array":
+		_, ok := v.([]any)
+		return ok
+	case "null":
+		return v == nil
+	default:
+		return true
+	}
 }
 
 // agentToolsFrom extracts the Agent tools list. The Go-native shape is
@@ -1667,24 +2343,46 @@ func agentToolObject(item map[string]any) (string, map[string]any, bool) {
 
 	rawParams, _ := item["params"].(map[string]any)
 	toolParams := cloneMap(rawParams)
-	if fn, ok := stringFrom(item, "function_name"); ok && strings.TrimSpace(fn) != "" {
-		if toolParams == nil {
-			toolParams = make(map[string]any)
-		}
-		toolParams["function_name"] = strings.TrimSpace(fn)
+	if toolParams == nil {
+		toolParams = make(map[string]any)
 	}
-	return toolName, toolParams, true
+	toolParams["component_name"] = toolName
+
+	// Some Canvas DSLs store function_name/description inside params rather
+	// than as top-level tool object fields.
+	functionName, _ := stringFrom(item, "function_name")
+	functionName = strings.TrimSpace(functionName)
+	if functionName == "" {
+		functionName, _ = stringFrom(toolParams, "function_name")
+		functionName = strings.TrimSpace(functionName)
+	}
+	// Only forward a DSL-provided function_name; without one the tool
+	// factory keeps its registered default (e.g. retrieval stays
+	// search_my_dateset), which is what the model calls.
+	if functionName == "" {
+		functionName = toolName
+	} else {
+		toolParams["function_name"] = functionName
+	}
+
+	description, _ := stringFrom(item, "description")
+	description = strings.TrimSpace(description)
+	if description == "" {
+		description, _ = stringFrom(toolParams, "description")
+		description = strings.TrimSpace(description)
+	}
+	if description != "" {
+		toolParams["description"] = description
+	}
+
+	return functionName, toolParams, true
 }
 
 func cloneMap(in map[string]any) map[string]any {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make(map[string]any, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(in)
 }
 
 func mergeToolParams(base, overrides map[string]map[string]any) map[string]map[string]any {
@@ -1767,6 +2465,9 @@ func agentParamFromMap(params map[string]any) AgentParam {
 // init registers AgentComponent with the orchestrator-owned registry.
 func init() {
 	Register("Agent", func(params map[string]any) (Component, error) {
+		if err := validateAgentToolEntries(params["tools"], false); err != nil {
+			return nil, runtime.NewUserFacingError(fmt.Sprintf("Agent: %v", err))
+		}
 		return NewAgentComponent(agentParamFromMap(params)), nil
 	})
 }

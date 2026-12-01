@@ -22,9 +22,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"ragflow/internal/cli/utils"
 	"ragflow/internal/common"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,14 +38,29 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 	if !ok {
 		return nil, fmt.Errorf("email not provided")
 	}
-	password, ok := cmd.Params["password"].(string)
-	if !ok {
-		password = ""
-	}
 
-	err := c.LoginUserInteractive(email, password)
-	if err != nil {
-		return nil, err
+	maxAttempts := 3
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		fmt.Printf("Please input your password: ")
+
+		password, err := ReadPassword()
+
+		if password == "" {
+			if attempt < maxAttempts {
+				fmt.Println("Password cannot be empty, please try again")
+				continue
+			}
+			return nil, fmt.Errorf("no password provided after 3 attempts")
+		}
+
+		if err = c.VerifyAuth(email, password); err != nil {
+			if attempt < maxAttempts {
+				fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
+				continue
+			}
+			return nil, fmt.Errorf("authentication failed after %d attempts", maxAttempts)
+		}
+		break
 	}
 
 	var result SimpleResponse
@@ -93,7 +110,7 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		return err
 	}
 
-	fmt.Printf("Login successfully\n")
+	fmt.Fprintln(os.Stderr, "Login successfully")
 
 	switch c.Config.CLIMode {
 	case AdminMode:
@@ -127,6 +144,10 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		pingPath = "/system/ping"
 		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
+	case IngestorMode:
+		pingPath = "/ingestor/system/ping"
+		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -146,7 +167,7 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 	switch c.Config.CLIMode {
 	case AdminMode:
 		if err = json.Unmarshal(resp.Body, &result); err != nil {
-			return nil, fmt.Errorf("ping failed: invalid JSON (%w)", err)
+			return nil, fmt.Errorf("ping admin failed: invalid JSON (%w)", err)
 		}
 	case APIMode:
 		if string(resp.Body) == "pong" {
@@ -155,6 +176,10 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		} else {
 			result.Code = 1
 			result.Message = "Ping failed"
+		}
+	case IngestorMode:
+		if err = json.Unmarshal(resp.Body, &result); err != nil {
+			return nil, fmt.Errorf("ping ingestor failed: invalid JSON (%w)", err)
 		}
 	default:
 		return nil, fmt.Errorf("invalid server type")
@@ -223,6 +248,12 @@ func (c *CLI) Logout() (ResponseIf, error) {
 			return nil, fmt.Errorf("not logged in")
 		}
 		resp, err = httpClient.Request(1, "POST", "/auth/logout", httpClient.AuthKind(), nil, nil)
+	case IngestorMode:
+		httpClient := c.APIServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		if httpClient.LoginToken == nil {
+			return nil, fmt.Errorf("not logged in")
+		}
+		resp, err = httpClient.Request(1, "POST", "/auth/logout", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -246,9 +277,15 @@ func (c *CLI) Logout() (ResponseIf, error) {
 		c.Config.AdminClientConfig.AdminName = nil
 		c.Config.AdminClientConfig.AdminPassword = nil
 	case APIMode:
-		c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken = nil
-		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserName = nil
-		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserPassword = nil
+		apiServerName := c.Config.APIClientConfig.CurrentAPIServer
+		c.APIServerClientMap[apiServerName].LoginToken = nil
+		c.Config.APIClientConfig.APIServerMap[apiServerName].UserName = nil
+		c.Config.APIClientConfig.APIServerMap[apiServerName].UserPassword = nil
+	case IngestorMode:
+		ingestorServerName := c.Config.IngestorClientConfig.CurrentIngestorServer
+		c.IngestorServerClientMap[ingestorServerName].LoginToken = nil
+		c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName].AdminName = nil
+		c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName].AdminPassword = nil
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -987,6 +1024,18 @@ func (c *CLI) CommonShowAPIServerCommand(commandCount int, cmd *Command) (Respon
 	return result, nil
 }
 
+func (c *CLI) CommonShowIngestorServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["ingestor_server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("api_server_name not provided")
+	}
+	result, err := c.GetAPIServerInfo(apiServerName)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 	var resp *Response
 	var err error
@@ -997,6 +1046,9 @@ func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (Respons
 	case APIMode:
 		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 		resp, err = httpClient.Request(commandCount, "GET", "/system/hardware", httpClient.AuthKind(), nil, nil)
+	case IngestorMode:
+		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		resp, err = httpClient.Request(commandCount, "GET", "/ingestor/hardware", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -1012,6 +1064,40 @@ func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (Respons
 	var result CommonDataResponse
 	if err = json.Unmarshal(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("failed to show hardware: invalid JSON (%w)", err)
+	}
+
+	if result.Code != 0 {
+		return nil, fmt.Errorf("%s", result.Message)
+	}
+	result.Duration = resp.Duration
+	return &result, nil
+}
+
+func (c *CLI) CommonShowDeployCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	var resp *Response
+	var err error
+	switch c.Config.CLIMode {
+	case AdminMode:
+		httpClient := c.AdminServerClient
+		resp, err = httpClient.Request(commandCount, "GET", "/admin/system/deployment-type", httpClient.AuthKind(), nil, nil)
+	case APIMode:
+		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
+		resp, err = httpClient.Request(commandCount, "GET", "/system/deployment-type", httpClient.AuthKind(), nil, nil)
+	default:
+		return nil, fmt.Errorf("invalid server type")
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to show deploy: %w", err)
+	}
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("failed to show deploy: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	}
+
+	var result CommonDataResponse
+	if err = json.Unmarshal(resp.Body, &result); err != nil {
+		return nil, fmt.Errorf("failed to show deploy: invalid JSON (%w)", err)
 	}
 
 	if result.Code != 0 {
@@ -1039,6 +1125,36 @@ func (c *CLI) CommonListAPIServersCommand(commandCount int, cmd *Command) (Respo
 			element["user_password"] = strings.Repeat("*", len(*apiServerConfig.UserPassword))
 		}
 		if c.APIServerClientMap[serverName].LoginToken != nil {
+			element["auth"] = "login"
+		} else if c.APIServerClientMap[serverName].APIKey != nil {
+			element["auth"] = "api key"
+		} else {
+			element["auth"] = "no auth"
+		}
+		result.Data = append(result.Data, element)
+	}
+
+	return &result, nil
+}
+
+func (c *CLI) CommonListIngestorServersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	var result CommonResponse
+	result.Data = make([]map[string]interface{}, 0)
+
+	for serverName, ingesterServerConfig := range c.Config.IngestorClientConfig.IngestorServerMap {
+		element := map[string]interface{}{
+			"ingestor_server": serverName,
+		}
+		element["ingestor_server_host"] = ingesterServerConfig.IngestorHost
+		element["ingestor_server_port"] = ingesterServerConfig.IngestorPort
+		if ingesterServerConfig.AdminName != nil {
+			element["admin_name"] = *ingesterServerConfig.AdminName
+		}
+		if ingesterServerConfig.AdminName != nil {
+			element["user_password"] = strings.Repeat("*", len(*ingesterServerConfig.AdminPassword))
+		}
+		if c.IngestorServerClientMap[serverName].LoginToken != nil {
 			element["auth"] = "login"
 		} else if c.APIServerClientMap[serverName].APIKey != nil {
 			element["auth"] = "api key"
@@ -1291,6 +1407,40 @@ func (c *CLI) GetAPIServerInfo(serverName string) (ResponseIf, error) {
 	return &result, nil
 }
 
+func (c *CLI) GetIngestorServerInfo(serverName string) (ResponseIf, error) {
+	var result CommonDataResponse
+	result.Data = make(map[string]interface{})
+
+	if c.Config.IngestorClientConfig.IngestorServerMap == nil || c.Config.IngestorClientConfig.IngestorServerMap[serverName] == nil {
+		result.Data["ingestor_server"] = "N/A"
+	} else {
+		result.Data["ingestor_server"] = serverName
+		ingesterServerConfig := c.Config.IngestorClientConfig.IngestorServerMap[serverName]
+		result.Data["ingestor_server_host"] = ingesterServerConfig.IngestorHost
+		result.Data["ingestor_server_port"] = ingesterServerConfig.IngestorPort
+		if ingesterServerConfig.AdminName != nil {
+			result.Data["admin_name"] = *ingesterServerConfig.AdminName
+		}
+
+		if ingesterServerConfig.AdminPassword != nil {
+			result.Data["admin_password"] = strings.Repeat("*", len(*ingesterServerConfig.AdminPassword))
+		}
+
+		if c.Config.IngestorClientConfig.CurrentIngestorServer == "" {
+			result.Data["auth"] = "unknown"
+		} else {
+			if c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].LoginToken != nil {
+				result.Data["auth"] = "login"
+			} else if c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].APIKey != nil {
+				result.Data["auth"] = "api key"
+			} else {
+				result.Data["auth"] = "no auth"
+			}
+		}
+	}
+	return &result, nil
+}
+
 func (c *CLI) CommonListAllModels(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	page, ok := cmd.Params["page"].(int)
@@ -1459,6 +1609,7 @@ func (c *CLI) CommonUseAPIServerCommand(commandCount int, cmd *Command) (Respons
 
 	c.Config.APIClientConfig.CurrentAPIServer = serverName
 	c.Config.CLIMode = APIMode
+	c.setFilesystemClient(httpClient)
 
 	var result SimpleResponse
 	result.Code = 0
@@ -1488,6 +1639,70 @@ func (c *CLI) CommonUseAdminServerCommand(commandCount int, cmd *Command) (Respo
 	return &result, nil
 }
 
+func (c *CLI) CommonUseIngestorServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	serverName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server_name not provided")
+	}
+
+	if c.Config.CLIMode == IngestorMode {
+		if c.Config.IngestorClientConfig.CurrentIngestorServer == serverName {
+			return nil, fmt.Errorf("ingestor server %s is already used", serverName)
+		}
+	}
+
+	var httpClient *HTTPClient
+	httpClient, ok = c.IngestorServerClientMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("ingestor server %s not found", serverName)
+	}
+	if httpClient == nil {
+		return nil, fmt.Errorf("ingestor server %s is nil", serverName)
+	}
+	var ingestorServerConfig *IngestorServerConfig
+	ingestorServerConfig, ok = c.Config.IngestorClientConfig.IngestorServerMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("ingestor server %s not found in config", serverName)
+	}
+	if ingestorServerConfig == nil {
+		return nil, fmt.Errorf("ingestor server %s is nil", serverName)
+	}
+
+	c.Config.IngestorClientConfig.CurrentIngestorServer = serverName
+	c.Config.CLIMode = IngestorMode
+
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = fmt.Sprintf("switch to ingestor server %s", serverName)
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonListFeaturesCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	var resp *Response
+	var err error
+	var httpClient *HTTPClient
+	switch c.Config.CLIMode {
+	case AdminMode:
+		baseURL := fmt.Sprintf("/admin/system/features")
+		httpClient = c.AdminServerClient
+		resp, err = httpClient.Request(commandCount, "GET", baseURL, httpClient.AuthKind(), nil, nil)
+	case APIMode:
+		baseURL := fmt.Sprintf("/system/features")
+		httpClient = c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
+		resp, err = httpClient.Request(commandCount, "GET", baseURL, httpClient.AuthKind(), nil, nil)
+	default:
+		return nil, fmt.Errorf("invalid server type")
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to list features: %w", err)
+	}
+
+	return HandleCommonDataResponse(resp, "list features")
+}
+
 func (c *CLI) getDatasetIDByName(datasetName string) (string, error) {
 	response, err := c.APIListDatasetsCommand(1, nil)
 	if err != nil {
@@ -1506,77 +1721,80 @@ func (c *CLI) getDatasetIDByName(datasetName string) (string, error) {
 }
 
 func (c *CLI) getAgentIDByName(agentName string) (string, error) {
-	response, err := c.APIListAgentsCommand(1, nil)
-	if err != nil {
-		return "", err
-	}
-	commonResponse, ok := response.(*CommonResponse)
-	if !ok {
-		return "", fmt.Errorf("invalid response")
-	}
-	for _, agent := range commonResponse.Data {
-		if agent["name"] == agentName {
-			return agent["id"].(string), nil
-		}
-	}
-	return "", fmt.Errorf("agent %s not found", agentName)
+	return c.getResourceIDByName("agent", agentName, "canvas")
 }
 
 func (c *CLI) getSearchIDByName(searchName string) (string, error) {
-	response, err := c.APIListSearchesCommand(1, nil)
-	if err != nil {
-		return "", err
-	}
-	searchesResponse, ok := response.(*ListSearchesResponse)
-	if !ok {
-		return "", fmt.Errorf("invalid response")
-	}
-	searches := searchesResponse.Data["search_apps"].([]interface{})
-	for _, search := range searches {
-		searchMap := search.(map[string]interface{})
-		if searchMap["name"] == searchName {
-			return searchMap["id"].(string), nil
-		}
-	}
-	return "", fmt.Errorf("search %s not found", searchName)
+	return c.getResourceIDByName("search", searchName, "search_apps")
 }
 
 func (c *CLI) getChatIDByName(chatName string) (string, error) {
-	response, err := c.APIListChatsCommand(1, nil)
-	if err != nil {
-		return "", err
-	}
-	commonResponse, ok := response.(*CommonResponse)
-	if !ok {
-		return "", fmt.Errorf("invalid response")
-	}
-	for _, chat := range commonResponse.Data {
-		if chat["name"] == chatName {
-			return chat["id"].(string), nil
-		}
-	}
-	return "", fmt.Errorf("chat %s not found", chatName)
+	return c.getResourceIDByName("chat", chatName, "chats")
 }
 
 func (c *CLI) getMemoryIDByName(memoryName string) (string, error) {
-	response, err := c.APIListMemoriesCommand(1, nil)
+	return c.getResourceIDByName("memory", memoryName, "memory_list")
+}
+
+func (c *CLI) getResourceIDByName(resource, name, listKey string) (string, error) {
+	httpClient, err := c.apiModeClient()
 	if err != nil {
 		return "", err
 	}
-	listMemoriesResponse, ok := response.(*ListMemoriesResponse)
-	memories := listMemoriesResponse.Data["memory_list"].([]interface{})
-	if !ok {
-		return "", fmt.Errorf("invalid response")
+	path, nameKey, totalKey := "/"+resource+"s", "name", "total"
+	if resource == "memory" {
+		path, totalKey = "/memories", "total_count"
+	} else if resource == "search" {
+		path = "/searches"
 	}
-	for _, memory := range memories {
-		var memoryMap map[string]interface{}
-		memoryMap, ok = memory.(map[string]interface{})
-		if !ok {
-			continue
+	if resource == "agent" {
+		nameKey = "title"
+	}
+	query := url.Values{"page_size": {strconv.Itoa(common.MaxPageSize)}}
+	var remaining int64
+	for page := common.DefaultPage; ; page++ {
+		query.Set("page", strconv.Itoa(page))
+		resp, err := httpClient.Request(1, http.MethodGet, path+"?"+query.Encode(), httpClient.AuthKind(), nil, nil)
+		if err != nil {
+			return "", err
 		}
-		if memoryMap["name"] == memoryName {
-			return memoryMap["id"].(string), nil
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("failed to list %s: HTTP %d", path[1:], resp.StatusCode)
+		}
+		var result struct {
+			Code    int                        `json:"code"`
+			Message string                     `json:"message"`
+			Data    map[string]json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(resp.Body, &result); err != nil {
+			return "", fmt.Errorf("invalid response: %w", err)
+		}
+		if result.Code != 0 {
+			return "", fmt.Errorf("%s", result.Message)
+		}
+		if page == common.DefaultPage {
+			if err := json.Unmarshal(result.Data[totalKey], &remaining); err != nil || remaining < 0 {
+				return "", fmt.Errorf("invalid %s in response", totalKey)
+			}
+		}
+		var items []map[string]interface{}
+		if err := json.Unmarshal(result.Data[listKey], &items); err != nil {
+			return "", fmt.Errorf("invalid %s in response: %w", listKey, err)
+		}
+		for _, item := range items {
+			if item[nameKey] != name || (resource == "agent" && item["type"] == "compilation_template_group") {
+				continue
+			}
+			id, ok := item["id"].(string)
+			if !ok || id == "" {
+				return "", fmt.Errorf("invalid %s ID in response", resource)
+			}
+			return id, nil
+		}
+		remaining -= int64(len(items))
+		if remaining <= 0 || len(items) < common.MaxPageSize {
+			break
 		}
 	}
-	return "", fmt.Errorf("memory %s not found", memoryName)
+	return "", fmt.Errorf("%s %s not found", resource, name)
 }

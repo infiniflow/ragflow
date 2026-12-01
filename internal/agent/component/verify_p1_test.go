@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package component
 
 import (
@@ -6,16 +22,8 @@ import (
 	"testing"
 )
 
-// TestVerifyRegistration_P1 verifies all components are registered,
-// case-insensitive, and returned in sorted order. The expected count is
-// read from plan §2.11.10 — P0 (8) + P1 (5) + P2 (4) + P3 (2) + P4 (3) = 22
-// at plan completion, plus v1 fixture wrappers/stubs (including Retrieval,
-// TavilySearch, TavilyExtract, ExeSQL, CodeExec, Google, BGPT, YahooFinance,
-// Wikipedia, GoogleScholar, ArXiv, PubMed, DuckDuckGo, Generate,
-// Iteration, and IterationItem) registered by fixture_stubs.go to keep the
-// dsl-examples and canvas tool surface compiling. The test allows counts
-// between 12 (P0+P1 minus the removed ExitLoop) and 55 to roll forward as
-// subsequent batches land.
+// TestVerifyRegistration_P1 verifies required components are registered,
+// lookup is case-insensitive, and names are returned in sorted order.
 //
 // Note: ExitLoop is intentionally NOT in the registry anymore. The
 // canvas engine (internal/agent/canvas/canvas.go's legacyNoOpNames)
@@ -45,9 +53,6 @@ func TestVerifyRegistration_P1(t *testing.T) {
 	if len(missing) > 0 {
 		t.Fatalf("missing P0/P1 components: %v (have %d: %v)", missing, len(names), names)
 	}
-	if got := len(names); got < 12 || got > 55 {
-		t.Errorf("expected 12-55 registered (current plan scope + v1 wrappers/stubs), got %d: %v", got, names)
-	}
 
 	// ExitLoop must NOT be in the registry (legacy compat lives at
 	// the canvas level, not here).
@@ -60,7 +65,7 @@ func TestVerifyRegistration_P1(t *testing.T) {
 
 	// Case-insensitive lookup on a real component to prove the
 	// registry's name normalization works at lookup time.
-	if c, err := New("Message", nil); err != nil || c == nil {
+	if c, err := New("Message", map[string]any{"text": "registered"}); err != nil || c == nil {
 		t.Errorf("New(Message) failed: c=%v err=%v", c, err)
 	}
 

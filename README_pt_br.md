@@ -56,13 +56,10 @@
 
 - 💡 [O que é o RAGFlow?](#-o-que-é-o-ragflow)
 - 🎮 [Primeiros Passos](#-primeiros-passos)
-- 📌 [Últimas Atualizações](#-últimas-atualizações)
+- 🔥 [Últimas Atualizações](#-últimas-atualizações)
 - 🌟 [Principais Funcionalidades](#-principais-funcionalidades)
 - 🔎 [Arquitetura do Sistema](#-arquitetura-do-sistema)
-- 🎬 [Auto-hospedagem](#-auto-hospedagem)
-- 🔧 [Configurações](#-configurações)
-- 🔧 [Criar uma imagem Docker](#-criar-uma-imagem-docker)
-- 🔨 [Lançar serviço a partir do código-fonte para desenvolvimento](#-lançar-o-serviço-a-partir-do-código-fonte-para-desenvolvimento)
+- 🏠 [Implantação local](#-implantação-local)
 - 📚 [Documentação](#-documentação)
 - 📜 [Roadmap](#-roadmap)
 - 🏄 [Comunidade](#-comunidade)
@@ -85,27 +82,15 @@ Experimente o nosso serviço na nuvem em [https://cloud.ragflow.io](https://clou
 
 ## 🔥 Últimas Atualizações
 
+- 2026-11-06 Lançamento do RAGFlow 1.0.0.
 - 2026-09-29 Lançamento do RAGFlow 1.0.0-rc1.
 
 - 2026-09-10 Adicionada a ingestão de conteúdo da Web por meio de sitemaps.
 - 2026-08-19 Lançado o Knowledge Compilation, que gera Wikis, Graphs, Trees, PageIndex, Mind Maps, Timelines e Skills nos níveis de documento e dataset.
 - 2026-08-19 Lançado o Agentic RAG com os modos de pensamento Low, Medium, High e Ultra.
 - 2026-07-02 Adicionadas a ingestão de dados do Google BigQuery e a sincronização incremental.
-- 2026-06-29 Adicionados canais de chat para WhatsApp, DingTalk e WeCom.
-- 2026-05-26 Adicionado o componente Browser, que permite aos Agents navegar e interagir com páginas da Web.
-- 2026-04-21 Adicionados sete modelos integrados de pipeline de ingestão de dados.
-- 2026-04-21 Adicionadas a publicação de aplicações Agent, a execução de código em sandbox e a geração de gráficos.
-- 2026-04-21 Adicionados o armazenamento e a recuperação de memória em nível de usuário.
 
-Consulte as [notas de versão completas](./docs/release_notes.md) para ver outras atualizações.
-
-## 🎉 Fique Ligado
-
-⭐️ Dê uma estrela no nosso repositório para se manter atualizado com novas funcionalidades e melhorias empolgantes! Receba notificações instantâneas sobre novos lançamentos! 🌟
-
-<div align="center" style="margin-top:20px;margin-bottom:20px;">
-<img alt="RAGFlow feature updates" src="https://github.com/user-attachments/assets/18c9707e-b8aa-4caf-a154-037089c105ba" width="1200"/>
-</div>
+Consulte as [notas de versão completas](https://ragflow.io/docs/dev/release_notes) para ver outras atualizações.
 
 ## 🌟 Principais Funcionalidades
 
@@ -129,11 +114,6 @@ Consulte as [notas de versão completas](./docs/release_notes.md) para ver outra
 - O modelo analisa perguntas complexas e, quando necessário, divide a questão, pesquisa conhecimentos e verifica evidências em várias etapas.
 - Os modos Low, Medium, High e Ultra permitem ajustar a profundidade da busca e do raciocínio à complexidade da pergunta.
 
-### ⚙️ **Arquitetura de serviços nativa em Go**
-
-- Um serviço Go unificado fornece API, Admin, Ingestor e Syncer. O DeepDoc é executado no processo Go e realiza análise de layout, OCR e reconhecimento de tabelas.
-- Os serviços Go chamam bibliotecas nativas de análise de documentos e ONNX Runtime via CGO. MCP e Sandbox Executor podem ser habilitados conforme necessário.
-
 ### 🌱 **Citações fundamentadas com menos alucinações**
 
 - Visualização da fragmentação de texto para permitir intervenção humana.
@@ -141,7 +121,7 @@ Consulte as [notas de versão completas](./docs/release_notes.md) para ver outra
 
 ### 🍔 **Compatibilidade com fontes de dados heterogêneas**
 
-- Suporta Word, apresentações, excel, txt, imagens, cópias digitalizadas, dados estruturados, páginas da web e mais.
+- Suporta documentos Word, apresentações PowerPoint, planilhas Excel, arquivos TXT, imagens, PDFs, cópias digitalizadas, dados estruturados, páginas da web e mais.
 
 ### 🛀 **Fluxo de trabalho RAG automatizado e sem esforço**
 
@@ -153,194 +133,120 @@ Consulte as [notas de versão completas](./docs/release_notes.md) para ver outra
 ## 🔎 Arquitetura do Sistema
 
 <div align="center" style="margin-top:20px;margin-bottom:20px;">
-<img src="https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/structure.jpg" alt="Arquitetura do sistema RAGFlow" width="1000" />
+<img src="https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/structure.jpg" alt="RAGFlow system architecture" width="1000" />
 </div>
 
-## 🎬 Auto-hospedagem
+## 🏠 Implantação local
+
+O Docker é indicado para avaliação rápida, testes de integração e produção; o código-fonte é indicado para desenvolvimento e depuração. O Docker não exige Go. O código-fonte requer a versão do Go em `go.mod`; o frontend também requer Node.js e npm.
 
 ### 🐳 Implantação com Docker
 
-#### 📝 Pré-requisitos da implantação com Docker
+#### 📝 Pré-requisitos
 
-- Configuração inicial recomendada: 4 núcleos de CPU, 16 GB de RAM e 50 GB de espaço em disco disponível. Os requisitos reais dependem do mecanismo de documentos, volume de dados, tarefas de análise e concorrência. Modelos locais e outros componentes opcionais podem exigir recursos adicionais.
-- Docker >= 24.0.0 & Docker Compose >= v2.26.1
-- [gVisor](https://gvisor.dev/docs/user_guide/install/): Necessário somente ao usar o Sandbox de contêineres Self-Managed.
-
-A implantação Docker não exige a instalação do Go no host. O Sandbox de contêineres Self-Managed exige instalação e configuração do gVisor; outros provedores de Sandbox não exigem gVisor no host do RAGFlow.
-
-> [!TIP]
-> Se você não instalou o Docker na sua máquina local (Windows, Mac ou Linux), veja [Instalar Docker Engine](https://docs.docker.com/engine/install/).
+- Configuração inicial recomendada: 4 núcleos de CPU, 16 GB de RAM e 50 GB de espaço livre em disco.
+- Docker ≥ 24.0.0, Docker Compose ≥ v2.26.1.
 
 #### 🚀 Iniciar o servidor
 
-1. Certifique-se de que `vm.max_map_count` >= 262144:
+1. Se você usa Elasticsearch, defina `vm.max_map_count` como pelo menos `262144` no host Docker antes de iniciar o Compose. Com Infinity, normalmente essa etapa não é necessária:
 
-   > Para verificar o valor de `vm.max_map_count`:
+   > Para verificar o valor atual de `vm.max_map_count`:
    >
    > ```bash
    > sysctl vm.max_map_count
    > ```
    >
-   > Se necessário, redefina `vm.max_map_count` para um valor de pelo menos 262144:
+   > Se o valor for inferior a `262144`, redefina-o:
    >
    > ```bash
-   > # Neste caso, defina para 262144:
    > sudo sysctl -w vm.max_map_count=262144
    > ```
    >
-   > Essa mudança será resetada após a reinicialização do sistema. Para garantir que a alteração permaneça permanente, adicione ou atualize o valor de `vm.max_map_count` em **/etc/sysctl.conf**:
-   >
-   > ```bash
-   > vm.max_map_count=262144
-   > ```
-   >
-2. Clone o repositório:
+   > Essa alteração será perdida após a reinicialização do sistema. Para mantê-la, adicione `vm.max_map_count=262144` a **/etc/sysctl.conf**.
 
-   ```bash
-   git clone https://github.com/infiniflow/ragflow.git
-   ```
-3. Mude para a tag de lançamento Go e inicie a imagem Go pré-criada com o Docker Compose:
+2. `git clone https://github.com/infiniflow/ragflow.git`
 
-
-
-   Entre no diretório de implantação do Docker.
+3. Docker:
 
    ```bash
    cd ragflow/docker
-   ```
-
-   Mude para a tag de lançamento Go v1.0.0-rc1.
-
-   ```bash
-   git checkout v1.0.0-rc1
-   ```
-
-   Inicie os serviços Go e suas dependências em segundo plano.
-
-   ```bash
+   git checkout v1.0.0
    docker compose -f docker-compose.yml up -d
    ```
 
-   Na configuração padrão do MySQL, o entrypoint da imagem executa as migrações do banco de dados e inicia Syncer, Admin, API e Ingestor por meio de `bin/ragflow_server`. No RAGFlow open-source 1.0, DeepDoc usa inferência por CPU para análise de layout, OCR e reconhecimento de tabelas.
-
-4. Verifique o estado dos serviços e a prontidão da API após a inicialização:
-
-   ```bash
-   docker ps
-   ```
-
-   O comando acima exibe o estado das dependências. O RAGFlow não define um healthcheck do Compose; confirme a prontidão pela API:
+4. Verifique o estado dos serviços e a prontidão da API:
 
    ```bash
    curl -f http://localhost/api/v1/system/healthz
+   docker logs --tail 50 ragflow-cpu
    ```
 
-   Uma resposta HTTP 200 indica que o serviço está pronto. Se `SVR_WEB_HTTP_PORT` foi alterado, use essa porta na URL de verificação. Se a inicialização falhar, consulte os logs do serviço correspondente com `docker logs --tail 50 <service>`.
-5. No seu navegador, insira o endereço IP do seu servidor e faça login no RAGFlow.
+5. Abra `http://IP_OF_YOUR_MACHINE` no navegador e faça login. Com a configuração padrão, a porta HTTP `80` pode ser omitida.
 
-   > Com as configurações padrão, você só precisa digitar `http://IP_DO_SEU_MÁQUINA` (**sem** o número da porta), pois a porta HTTP padrão `80` pode ser omitida ao usar as configurações padrão.
-   >
-6. Após entrar, adicione um LLM, um modelo de embedding e um reranker na página de provedores de modelos, incluindo o nome do modelo, o endereço do serviço e a chave de API.
+6. Adicione LLM, Embedding e Reranker na página de provedores de modelos. Consulte [llm_api_key_setup](https://ragflow.io/docs/dev/llm_api_key_setup).
 
-_O show está no ar!_
+Consulte o [guia de início rápido](./docs/quickstart.mdx).
 
 #### ⚙️ Configuração e ajustes do Docker
 
-A implantação Go com Docker usa `docker/.env` e `docker/docker-compose.yml`, com Kvrocks para cache e armazenamento de Checkpoints e NATS JetStream como fila de mensagens. Para configurar imagem, portas, senhas, mecanismo de documentos e origem das imagens de modelos, consulte o [guia de configuração do Docker](./docker/README.md). Para limitações de plataforma e requisitos do macOS, consulte o [guia de build da imagem Go e suporte a plataformas](./docs/develop/build_docker_image.mdx).
+Use `docker/.env` e `docker/docker-compose.yml`. Consulte a [configuração do Docker](./docker/README.md) e o [build da imagem e suporte de plataforma](./docs/develop/build_docker_image.mdx). O macOS não é suportado atualmente.
 
-Para trocar o mecanismo de documentos, alterar configurações, reiniciar serviços e manter ou remover dados existentes, siga também o guia de configuração do Docker.
+### 🔨 Executar pelo código-fonte
 
-### 🔨 Lançar o serviço a partir do código-fonte para desenvolvimento
+#### 📝 Pré-requisitos
 
-#### 📝 Pré-requisitos da compilação a partir do código-fonte
-
-1. Instale a versão do Go especificada em `go.mod` (atualmente Go 1.27), Clang 20, LLD 20, CMake 4.0 ou superior e os arquivos de desenvolvimento do PCRE2. Os serviços Go dependem de CGO e bibliotecas nativas; o [build.sh](./build.sh) configura os parâmetros necessários.
-2. Clone o repositório, prepare as bibliotecas nativas e os arquivos de modelo necessários e compile os serviços Go:
+1. Clone o repositório e instale o Go indicado em `go.mod`, Clang 20, LLD 20, CMake ≥ 4.0, PCRE2 e as bibliotecas nativas exigidas pelo CGO.
 
    ```bash
    git clone https://github.com/infiniflow/ragflow.git
-   cd ragflow/
+   cd ragflow
    ```
+
+2. Execute o script de download de dependências uma vez para preparar tudo de que o servidor Go local precisa para compilar, funcionar, analisar documentos e contar tokens. `download_dev_deps.py` baixa as bibliotecas nativas estáticas e os recursos de execução: vocabulário cl100k, modelos DeepDoc `.ort` e recursos de tokenizadores de embedding:
 
    ```bash
-   python3 -m venv /tmp/ragflow-go-download-venv
-   /tmp/ragflow-go-download-venv/bin/python -m pip install requests huggingface-hub
-   /tmp/ragflow-go-download-venv/bin/python ragflow_deps/download_deps.py
-   bash build.sh --all
+   uv run tools/scripts/download_dev_deps.py
    ```
 
-   O script prepara as bibliotecas nativas e os recursos de modelo necessários para o build Go e requer `requests` e `huggingface-hub`. Ignore esta etapa se você já preparou os mesmos recursos de outra forma. Quando iniciados na raiz do repositório, os serviços Go encontram automaticamente `internal/rag/res/deepdoc`; para iniciar em outro diretório, defina `DEEPDOC_MODEL_DIR` como o caminho absoluto correspondente.
-3. Inicie as dependências necessárias (Elasticsearch, MySQL, MinIO, NATS, Kvrocks e ClickHouse) usando Docker Compose:
+   Esse único script basta para o desenvolvimento local. Nas execuções seguintes, os arquivos existentes são ignorados sem novo download. O script `deps/download_deps.py`, voltado a imagens, baixa os mesmos recursos de execução sem as bibliotecas nativas `.a`; execute-o apenas ao construir a imagem de dependências ou em CI, não para o desenvolvimento local.
+
+   `download_dev_deps.py` baixa e descompacta pdfium, pdf_oxide, office_oxide e onnxruntime em `~/ragflow-native-libs` e grava o vocabulário cl100k, os modelos DeepDoc e os recursos de tokenizadores de embedding em `deps/`. É um script Python; `uv run` instala automaticamente as dependências declaradas (`requests` e `huggingface-hub`). Pule esta etapa se já preparou os mesmos recursos por outros meios. Quando iniciados a partir da raiz do repositório, os serviços Go encontram `internal/rag/res/deepdoc` automaticamente; para iniciar de outro diretório, defina `DEEPDOC_MODEL_DIR` com seu caminho absoluto.
+
+3. Compile os serviços:
+
+   ```bash
+   ./build.sh --all
+   ```
+
+4. Inicie as dependências locais:
 
    ```bash
    sudo sysctl -w vm.max_map_count=262144
-   docker compose --env-file docker/.env -f docker/docker-compose-base.yml \
-     up -d --wait es01 mysql minio nats kvrocks clickhouse
+   docker compose --env-file docker/.env -f docker/docker-compose-base.yml up -d --wait es01 mysql minio nats kvrocks
    ```
 
-   Os serviços Go iniciados pelo código-fonte acessam o Kvrocks exposto pelo Compose em `localhost:6379`; os serviços Docker usam o nome do host na rede dos contêineres. A configuração fornecida não exige alterações em `/etc/hosts`.
-4. Execute primeiro a migração e depois inicie Admin, Ingestor, Syncer e API em quatro terminais separados, sempre na raiz do repositório. O terminal da migração pode ser fechado quando o comando terminar; os outros quatro devem permanecer abertos:
-
-   Terminal 1: migração
+5. Inicie o RAGFlow:
 
    ```bash
-   ./bin/ragflow_server --migrate
+   ./bin/ragflow_server
    ```
 
-   Terminal 2: Admin, porta de destino 9381
+   A versão open source executa todos os serviços em um único processo Go. Ela migra o banco de dados, inicia Admin e inicializa o superusuário, depois inicia API, Ingestor, Syncer e Chatter. Por padrão, Admin escuta na porta `9381` e API na porta `9380`. Encerrar o processo encerra todos os serviços. Configure os serviços em `conf/service_conf.yaml` ou nas variáveis de ambiente.
 
-   ```bash
-   RAGFLOW_DEV_MODE=true ./bin/ragflow_server --admin
-   ```
+6. Execute `./bin/ragflow_server --help` para consultar as opções disponíveis.
 
-   Terminal 3: Ingestor
-
-   ```bash
-   RAGFLOW_DEV_MODE=true ./bin/ragflow_server --ingestor
-   ```
-
-   Terminal 4: Syncer
-
-   ```bash
-   RAGFLOW_DEV_MODE=true ./bin/ragflow_server --syncer
-   ```
-
-   Terminal 5: API, porta de destino 9380
-
-   ```bash
-   RAGFLOW_DEV_MODE=true ./bin/ragflow_server --api
-   ```
-
-   Os modos de inicialização funcionam assim:
-
-   - `--migrate`: Executa as migrações do banco de dados e encerra.
-   - `--admin`: Inicia o serviço Admin para operações de gerenciamento e inicialização.
-   - `--ingestor`: Inicia o serviço Ingestor para tarefas de ingestão e análise de dados.
-   - `--syncer`: Inicia o serviço Syncer para tarefas de sincronização de dados.
-   - `--api`: Inicia o serviço API para a interface Web, SDKs e clientes externos.
-
-   `RAGFLOW_DEV_MODE=true` é exclusivo para desenvolvimento. Ele desativa a verificação de downgrade entre o código e as migrações, mas não executa migrações nem altera o esquema. Não o use em produção. Depois da migração, `RAGFLOW_DEV_MODE=true bash build.sh --run` pode iniciar Admin, Ingestor e API, mas não inicia o Syncer. Para iniciar a cadeia completa de serviços, execute separadamente `RAGFLOW_DEV_MODE=true ./bin/ragflow_server --syncer`.
-5. Instale Node.js e npm somente se for desenvolver o front-end:
+7. Somente para o frontend, instale Node.js e npm e verifique a API:
 
    ```bash
    cd web
    npm install
-   ```
-   Em seguida, inicie o serviço de front-end:
-
-   ```bash
-   API_PROXY_SCHEME=go npm run dev
-   ```
-
-   Em outro terminal, confirme que a API Go está pronta:
-
-   ```bash
    curl -f http://127.0.0.1:9380/api/v1/system/healthz
    ```
 
-   Uma resposta HTTP 200 indica que a API está respondendo. Ao concluir o desenvolvimento, pressione `Ctrl+C` em cada terminal de serviço. Para interromper as dependências mantendo os contêineres, execute `docker compose --env-file docker/.env -f docker/docker-compose-base.yml stop es01 mysql minio nats kvrocks clickhouse`. Para remover os contêineres de dependência e a rede Compose mantendo os volumes nomeados, execute `docker compose --env-file docker/.env -f docker/docker-compose-base.yml down`.
+Consulte [Iniciar pelo código-fonte](./docs/develop/launch_ragflow_from_source.md) para detalhes.
 
-Consulte [Iniciar o serviço a partir do código-fonte](./docs/develop/launch_ragflow_from_source.md) para obter detalhes.
+> **Notas operacionais:** para tornar o ajuste do Elasticsearch permanente, adicione `vm.max_map_count=262144` a `/etc/sysctl.conf`. No open source 1.0, o DeepDoc usa CPU para layout, OCR e tabelas. Após alterar o Docker, reinicie os serviços e siga o [guia Docker](./docker/README.md) para manter ou remover dados. HTTP 200 indica que a API está pronta.
 
 ## 📚 Documentação
 
@@ -364,5 +270,4 @@ Veja o [RAGFlow Roadmap 2026](https://github.com/infiniflow/ragflow/issues/12241
 
 ## 🙌 Contribuindo
 
-O RAGFlow prospera por meio da colaboração de código aberto. Com esse espírito, abraçamos contribuições diversas da comunidade.
-Se você deseja fazer parte, primeiro revise nossas [Diretrizes de Contribuição](https://ragflow.io/docs/dev/contributing).
+O RAGFlow prospera por meio da colaboração de código aberto. Com esse espírito, abraçamos contribuições diversas da comunidade. Se você deseja fazer parte, primeiro revise nossas [Diretrizes de Contribuição](https://ragflow.io/docs/dev/contributing).

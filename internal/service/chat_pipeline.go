@@ -20,20 +20,29 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"net/http"
+
+	"ragflow/internal/agentic_rag"
 	"ragflow/internal/common"
+	"ragflow/internal/compliance"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 	ragprompts "ragflow/internal/rag/prompts"
 	"ragflow/internal/service/file"
 	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
+	"ragflow/internal/tokenizer"
+	"ragflow/internal/utility"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -41,6 +50,25 @@ import (
 
 	"go.uber.org/zap"
 )
+
+// rebindToolcallSession re-attaches the toolcall session from kwargs onto a
+// freshly resolved chat model. Phase 4 binds tools only to the originally
+// resolved instance, so without this a gp- group-failover retry would run a
+// new model without ToolConfig and silently lose the tool-call capability.
+func rebindToolcallSession(model *modelModule.ChatModel, kwargs map[string]interface{}) {
+	if model == nil {
+		return
+	}
+	session, hasSession := kwargs["toolcall_session"]
+	tools, hasTools := kwargs["tools"]
+	if !hasSession || session == nil || !hasTools || tools == nil {
+		return
+	}
+	if ts, ok := session.(modelModule.ToolCallSession); ok {
+		common.Info("Bind ToolCall after failover re-resolve")
+		model.BindTools(ts, tools)
+	}
+}
 
 // Fields defined by the chat-completions message schema. Stored messages also
 // carry RAGFlow bookkeeping such as id, created_at, doc_ids, and conversationId,
@@ -55,17 +83,17 @@ var llmMessageFields = [...]string{"role", "content", "name", "tool_calls", "too
 // and all their supporting helpers. Callers (OpenAIChatService, ChatSessionService)
 // compose it to avoid code duplication.
 type ChatPipelineService struct {
-	ModelProviderSvc *ModelProviderService
-	MetadataSvc      *MetadataService
-	kbDAO            *dao.KnowledgebaseDAO
+	ModelFactory *ModelFactory
+	MetadataSvc  *MetadataService
+	kbDAO        *dao.KnowledgebaseDAO
 }
 
 // NewChatPipelineService creates a new ChatPipelineService with all required dependencies.
 func NewChatPipelineService() *ChatPipelineService {
 	return &ChatPipelineService{
-		ModelProviderSvc: NewModelProviderService(),
-		MetadataSvc:      NewMetadataService(),
-		kbDAO:            dao.NewKnowledgebaseDAO(),
+		ModelFactory: NewModelFactory(),
+		MetadataSvc:  NewMetadataService(),
+		kbDAO:        dao.NewKnowledgebaseDAO(),
 	}
 }
 
@@ -100,21 +128,96 @@ type AsyncChatResult struct {
 	// the think-block sentence), forwarded so a client can render steps —
 	// tool, status, counts, sources, duration — instead of paragraphs.
 	ThinkEvent *ThinkEvent `json:"think_event,omitempty"`
+	// ElapsedMs is this turn's client-facing wall-clock cost, emitted on the
+	// final chunk so a client can show what the answer cost. Usage (the token
+	// accounting) is declared once further down, as *TurnUsage.
+	ElapsedMs float64 `json:"elapsed_ms,omitempty"`
+	// Internal-only: set when Answer is the run's authoritative full text —
+	// <think> stretch included, citation handles already compacted against the
+	// shipped reference — so the session writer must persist it instead of the
+	// accumulated stream deltas, which still carry the pre-compaction handles.
+	AnswerIsAuthoritative bool
+	// ToolCallCounts carries how many times each tool ran during this turn,
+	// keyed by tool name (e.g. {"search_chunks": 7, "list_chunks": 4}).
+	// Only agentic runs populate it, and only on the final result — the
+	// numbers are only complete once the ReAct loop (and its delivery gate)
+	// is done. Benchmarks report it as average search calls per question.
+	ToolCallCounts map[string]int `json:"tool_call_counts,omitempty"`
+	// ToolCallErrors tallies how many of those calls returned a failure
+	// notice (<tool_error> / severity="error") — a backend outage or
+	// repeated invalid arguments shows up here instead of hiding inside the
+	// call counts. Same population rule as ToolCallCounts.
+	ToolCallErrors map[string]int `json:"tool_call_errors,omitempty"`
+	// ToolErrorSamples carries one representative failure message per tool
+	// (first occurrence, truncated) so a benchmark row is diagnosable
+	// without opening the server logs. Same population rule.
+	ToolErrorSamples map[string]string `json:"tool_error_samples,omitempty"`
+	// RetrievedDocIDs is every document identifier (doc_id and doc_name) the
+	// turn's retrieval tools RETRIEVED - opened with full chunk content
+	// (list_chunks, search_chunks, search_semantic_chunks), deduplicated and
+	// sorted. A document seen only through a <match_snippet> window
+	// (search_bm25_chunks, grep_chunks) was LOCATED, not retrieved, and does
+	// NOT appear here: the two sets answer different questions, and the
+	// benchmark's Recall (%) scores against this one. Same population rule as
+	// ToolCallCounts. Measured 2026-10-05: q1093 of a ten-question run
+	// reported 6 ids here while its retrieval had served 270 documents -
+	// reading this field as "what the agent saw" understates the context by an
+	// order of magnitude. ServedDocIDs is the set for that question.
+	RetrievedDocIDs []string `json:"retrieved_docids,omitempty"`
+	// ServedDocIDs is every document identifier the turn's retrieval tools
+	// SURFACED: the full-content tools above PLUS the snippet-only locators
+	// (search_bm25_chunks, grep_chunks), ranked most-served first. It is the
+	// set that answers "was the answer's own document ever in front of the
+	// model", which RetrievedDocIDs cannot: a document can surface a dozen
+	// times and never be opened, and that gap is exactly where a retained
+	// candidate sits on a document nobody read.
+	ServedDocIDs []string `json:"served_docids,omitempty"`
+	// DeepReadChunks / ShallowReadChunks count the chunks the turn's
+	// retrieval tools put in front of the model, split by read depth: deep =
+	// full chunk content (list_chunks, search_chunks), shallow =
+	// <match_snippet> windows (grep_chunks, search_bm25_chunks). They show
+	// where a run's context weight came from — document reading vs triage
+	// traffic — which raw tool call counts cannot distinguish. Same
+	// population rule as ToolCallCounts.
+	DeepReadChunks    int `json:"deep_read_chunks,omitempty"`
+	ShallowReadChunks int `json:"shallow_read_chunks,omitempty"`
+	// DeepReadChunkIDs / ShallowReadChunkIDs name the chunks behind those two
+	// counts, sorted. The counts say how MUCH a run read; the ids say WHICH —
+	// and the difference between a chunk that was read and never cited and one
+	// that was never read at all is the one a total cannot make. Reported as
+	// raw facts: whether an uncited read chunk matters is the auditor's
+	// judgement, not the ledger's.
+	DeepReadChunkIDs    []string `json:"deep_read_chunk_ids,omitempty"`
+	ShallowReadChunkIDs []string `json:"shallow_read_chunk_ids,omitempty"`
+	// Compactions counts the context compactions the engine performed this turn
+	// (mode 8 only; 0 or 1). Codex only — an in-process engine sends its whole
+	// history every turn and has no server-side context to compact. It is
+	// observability: it says the model's own view of the conversation was
+	// summarized mid-turn, not that any stored turn was dropped.
+	Compactions int `json:"compactions,omitempty"`
+	// Usage is the turn's token accounting. A benchmark reports cost per
+	// question, and only the pipeline sees every LLM call the ReAct loop and
+	// its delivery gate made — the response's own token counts cover the final
+	// answer alone. The regular chat path fills the three plain token fields;
+	// agentic runs add the per-call split (LLMCalls / LLMTurns).
+	Usage *TurnUsage `json:"usage,omitempty"`
+	// ElapsedSeconds is the server-side wall-clock duration of the whole turn,
+	// including the delivery gate. Client-side timing additionally covers
+	// transport and queueing, which a benchmark wants to see separately.
+	ElapsedSeconds float64 `json:"elapsed_seconds,omitempty"`
 	// Internal-only: accumulated answer for building the decorated final result.
 	accumulatedAnswer string
 }
 
-// ThinkEvent is one structured agentic-RAG reasoning step as it goes over the
-// wire (the SSE `think_event` field). This is the ONE definition: the harness
-// that produces the step aliases it (harness.ThinkEvent), because the dependency
-// runs this way only — the harness imports this package for its exploration
-// providers, so this package cannot import the harness back.
+// ThinkEvent is one structured agentic reasoning step as it goes over the
+// wire (the SSE `think_event` field). This is the ONE definition, so a
+// producer that needs structured steps aliases this type instead of carrying
+// a second copy bridged field by field — that older shape compiled for as
+// long as one side stayed a subset, and a field added on the producer side
+// then reached the client as nothing at all.
 //
-// The two sides used to carry two identical structs bridged field by field in
-// cmd. That shape compiles for as long as one side stays a subset, so a field
-// added on the harness side and not mirrored here reached the client as nothing
-// at all. The JSON tags below ARE the client contract; TestThinkEventWireKeys
-// pins them.
+// The JSON tags below ARE the client contract; TestThinkEventWireKeys pins
+// them.
 type ThinkEvent struct {
 	Kind string `json:"kind"`
 	// Stage is the bracketed tag the step belongs to ("Function tool",
@@ -124,7 +227,7 @@ type ThinkEvent struct {
 	Tool string `json:"tool,omitempty"`
 	// Args is the tool call's arguments, rendered for display.
 	Args string `json:"args,omitempty"`
-	// Status and Reason mirror the harness ToolOutcome.
+	// Status and Reason describe a tool step's outcome.
 	Status string `json:"status,omitempty"`
 	Reason string `json:"reason,omitempty"`
 	// Cause is the tool's own explanation of a failure: a bare reason such as
@@ -141,6 +244,22 @@ type ThinkEvent struct {
 	// Summary is the human sentence for this step, exactly what the think
 	// block shows.
 	Summary string `json:"summary"`
+}
+
+// TurnUsage is the aggregated token cost of every LLM call one agentic turn
+// made: the loop's research steps, the delivery gate's audits, and the
+// synthesis fallback alike.
+type TurnUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+	LLMCalls         int `json:"llm_calls"`
+	// LLMTurns is the per-call split the aggregate above sums up: one entry per
+	// LLM call (ReAct iteration, repair turn, audit pass, synthesis), with its
+	// input/output tokens, the model that served it and when it started. A
+	// benchmark reads it to see WHERE a question's cost went, not just how much
+	// it was. Omitted by backends that do not report it.
+	LLMTurns []tokenizer.CallUsage `json:"llm_turns,omitempty"`
 }
 
 // AsyncChat is the Go equivalent of Python's async_chat() in
@@ -180,7 +299,7 @@ type ThinkEvent struct {
 //	│         → sufficiencyCheck → multiQueriesGen → recurse│
 //	│   NO  → Standard vector retrieval                     │
 //	│         vector/hybrid search → rerank →               │
-//	│         TOC enhance → child chunk retrieval →         │
+//	│         child chunk retrieval →                       │
 //	│         Web search → KG retrieval (prepend)           │
 //	│                                                       │
 //	│    enrichChunksWithMetadata (doc metadata)            │
@@ -203,12 +322,16 @@ type ThinkEvent struct {
 //   - kwargs: extra parameters (doc_ids, knowledge, quote, etc.).
 func (s *ChatPipelineService) AsyncChat(
 	ctx context.Context,
-	userID string,
 	chat *entity.Chat,
 	messages []map[string]interface{},
 	stream bool,
 	kwargs map[string]interface{},
-) (<-chan AsyncChatResult, error) {
+) (results <-chan AsyncChatResult, runErr error) {
+	defer func() {
+		if runErr == nil && results != nil {
+			results = logChatCompletion(ctx, chat, messages, stream, results)
+		}
+	}()
 
 	common.Info("AsyncChat started", zap.String("chat_id", chat.ID))
 
@@ -218,13 +341,39 @@ func (s *ChatPipelineService) AsyncChat(
 	if len(messages) == 0 {
 		return nil, fmt.Errorf("AsyncChat: messages is empty")
 	}
+	if err := validateUserMessageContent(messages); err != nil {
+		return nil, common.NewCodedError(common.CodeArgumentError, err.Error())
+	}
 	lastMsg := messages[len(messages)-1]
 	if role, _ := lastMsg["role"].(string); role != "user" {
 		return nil, fmt.Errorf("the last content of this conversation is not from user")
 	}
+	if err := validateChatDatasetAccess(ctx, chat.KBIDs); err != nil {
+		return nil, err
+	}
+	question, err := NormalizeOpenAIMessageContent(lastMsg["content"])
+	if err != nil {
+		return nil, err
+	}
+	if err := compliance.ValidateQuestion(ctx, question); err != nil {
+		if ctx.Err() != nil {
+			out := make(chan AsyncChatResult)
+			close(out)
+			return out, nil
+		}
+		out := make(chan AsyncChatResult, 2)
+		if stream {
+			out <- AsyncChatResult{Answer: err.Error()}
+		}
+		out <- AsyncChatResult{Answer: err.Error(), Final: true}
+		close(out)
+		return out, nil
+	}
 
-	// Resolve what this conversation can reach BEFORE dispatching: whether it
-	// has knowledge bases, and whether web search is enabled.
+	// Resolve what this conversation can reach BEFORE dispatching: both the
+	// classic pipeline and the agentic ReAct path are gated on them, and the
+	// agentic path needs the resolution to know whether it may offer the
+	// web_search tool.
 	hasKBs := false
 	for _, raw := range chat.KBIDs {
 		if id, ok := raw.(string); ok && id != "" {
@@ -241,9 +390,54 @@ func (s *ChatPipelineService) AsyncChat(
 			zap.Bool("enabled", useWebSearch))
 	}
 
+	// The agentic engines (mode 5, mode 8) run their own retrieval — mode 5
+	// through its in-process corpus tools, mode 8 through Codex calling this
+	// process's MCP bridge — so the pipeline's search and generation phases do not
+	// apply. selectAgenticEngine owns which one, if any, a turn runs on, from the
+	// reasoning level and the dialog's KB scope.
+	//
+	// The level is resolved from the request first and the dialog's
+	// prompt_config second, exactly as Phase 9 resolves it; a dialog pinned to
+	// an agentic level therefore keeps that engine when the request omits the
+	// level, and the dispatch stays ahead of the solo-chat short-circuit below so
+	// a level-selected turn is never diverted to a plain LLM answer.
+	level := resolveReasoningLevel(kwargs, map[string]interface{}(chat.PromptConfig))
+	selectedEngine := selectAgenticEngine(level, hasKBs)
+	// The engine dispatch hands the caller's identity to the engine runs below;
+	// the regular pipeline phases read it from ctx themselves.
+	userID := permission.UserIDFromContext(ctx)
+	// mode 8 needs a configured shared Codex app-server AND a dialog model that
+	// speaks the Responses wire API. Without either, fall back to the regular
+	// pipeline (and never leak an unconfigured engine to a caller) — the honest
+	// reading of "the engine it asked for is not available here", mirroring how a
+	// level-5 turn with no KBs drops to the regular branch.
+	if selectedEngine == engineCodex {
+		if !codexConfigured() {
+			common.WarnCtx(ctx, "codex (mode 8) requested but no codex.endpoint/mcp_public_base is configured; using the regular pipeline",
+				zap.String("chat_id", chat.ID))
+			selectedEngine = ""
+		} else if !s.codexResponsesCapable(ctx, userID, chat) {
+			common.WarnCtx(ctx, "codex (mode 8) requires a Responses-API dialog model; using the regular pipeline",
+				zap.String("chat_id", chat.ID))
+			selectedEngine = ""
+		}
+	}
+	switch selectedEngine {
+	case engineAgenticRAG:
+		// agenticRag reads the web-search provider from the context — upstream
+		// dropped its useWebSearch argument. The Codex engine still takes it as
+		// a parameter and converts it internally.
+		if useWebSearch {
+			ctx = agentic_rag.WithWebSearch(ctx, s.webSearchFunc(chat.PromptConfig))
+		}
+		return s.agenticRag(ctx, chat, messages, stream, kwargs, quoteEnabled(kwargs, chat.PromptConfig))
+	case engineCodex:
+		return s.codexAgent(ctx, userID, chat, messages, stream, kwargs, useWebSearch, quoteEnabled(kwargs, chat.PromptConfig))
+	}
+
 	// No KBs & no web search → fast-path to LLM-only chat.
 	if !hasKBs && !useWebSearch {
-		return s.AsyncChatSolo(ctx, userID, chat, messages, stream, kwargs)
+		return s.AsyncChatSolo(ctx, chat, messages, stream, kwargs)
 	}
 	if kwargs == nil {
 		kwargs = make(map[string]interface{})
@@ -258,15 +452,27 @@ func (s *ChatPipelineService) AsyncChat(
 		timer := common.NewTimer()
 		timer.Start()
 
+		sendResult := func(res AsyncChatResult) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			select {
+			case out <- res:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+
 		// === Phase 2: Resolve LLM Model Config + max_tokens ===
 		common.Info("Phase 2: Resolve LLM Model Config + max_tokens")
 		timer.Enter(common.PhaseCheckLLM)
 		llmModelConfig, _, _, _, err := s.getLLMModelConfig(ctx, chat)
 		if err != nil {
-			out <- AsyncChatResult{
+			sendResult(AsyncChatResult{
 				Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
 				Final:  true,
-			}
+			})
 			return
 		}
 		modelMaxTokens := 8192
@@ -304,10 +510,10 @@ func (s *ChatPipelineService) AsyncChat(
 		timer.Enter(common.PhaseBindModels)
 		kbs, embModel, rerankModel, chatModel, ttsModel, err := s.getModels(ctx, chat)
 		if err != nil {
-			out <- AsyncChatResult{
+			sendResult(AsyncChatResult{
 				Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
 				Final:  true,
-			}
+			})
 			return
 		}
 
@@ -326,11 +532,11 @@ func (s *ChatPipelineService) AsyncChat(
 
 		// === Phase 5: Extract Questions, doc_ids, Attachments ===
 		common.Info("Phase 5: Extract questions, doc_ids, attachments")
-		// Retrieve the last 3 user questions.
+		// Entry validation guarantees the final user content normalizes to a question.
 		var questions []string
 		for _, m := range messages {
 			if role, _ := m["role"].(string); role == "user" {
-				if content, ok := m["content"].(string); ok {
+				if content, err := NormalizeOpenAIMessageContent(m["content"]); err == nil {
 					questions = append(questions, content)
 				}
 			}
@@ -395,7 +601,11 @@ func (s *ChatPipelineService) AsyncChat(
 				}
 			}
 			var images []string
-			textAttachmentsList, images = splitFileAttachments(ctx, userID, files, modelType == "image2text")
+			textAttachmentsList, images, err = splitFileAttachments(ctx, files, modelType == "image2text")
+			if err != nil {
+				sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
+				return
+			}
 			imageFiles, hasImageAttachments = gateImageAttachments(chat.LLMID, modelType, images)
 			attachments = strings.Join(textAttachmentsList, "\n\n")
 			// Log counts only: attachment payloads are base64 images or
@@ -406,22 +616,28 @@ func (s *ChatPipelineService) AsyncChat(
 				zap.Int("attachment_bytes", len(attachments)))
 		}
 
+		var historyImageFiles []string
+		for _, previous := range messages[:len(messages)-1] {
+			if previous["role"] == "user" && previous["files"] != nil {
+				_, images, attachmentErr := s.splitChatAttachments(ctx, previous["files"])
+				if attachmentErr != nil {
+					sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", attachmentErr), Final: true})
+					return
+				}
+				modelType, _ := llmModelConfig["model_type"].(string)
+				images, _ = gateImageAttachments(chat.LLMID, modelType, images)
+				historyImageFiles = append(historyImageFiles, images...)
+			}
+		}
+		hasImageAttachments = hasImageAttachments || len(historyImageFiles) > 0
+
 		// === Phase 6: SQL Retrieval ===
 		// Retrieve field_map for SQL retrieval (preferred over vector search)
 		promptConfig := chat.PromptConfig
-		// Either the chat setting or the request can disable citations. Resolve
-		// this once before any retrieval path can return early.
-		quote := true
-		if v, ok := kwargs["quote"].(bool); ok {
-			quote = v
-		}
-		if promptConfigQuote, ok := promptConfig["quote"].(bool); ok {
-			quote = quote && promptConfigQuote
-		}
-		// The dialog's configured no-answer line ("空回复"). An answer that only
-		// reports it is decorated as if quoting were off, so it carries neither
-		// citation markers nor a document reference (decorateQuote).
-		emptyResponse, _ := promptConfig["empty_response"].(string)
+		// Either the chat setting or the request can disable citations. Resolved
+		// once before any retrieval path can return early. The agentic dispatch
+		// above resolves the same value through quoteEnabled.
+		quote := quoteEnabled(kwargs, promptConfig)
 		fieldMap, fmErr := s.kbDAO.GetFieldMap(ctx, dao.DB, kbIDStrings(kbs))
 		if fmErr != nil {
 			common.Warn("get_field_map failed; proceeding without field_map", zap.Error(fmErr))
@@ -475,11 +691,11 @@ func (s *ChatPipelineService) AsyncChat(
 					s.enrichChunksWithMetadata(ctx, kbinfos, chat.TenantID, metadataFields)
 				}
 
-				out <- AsyncChatResult{
+				sendResult(AsyncChatResult{
 					Answer:    ansStr,
 					Reference: ans["reference"].(map[string]interface{}),
 					Final:     true,
-				}
+				})
 				return
 			}
 			common.Info("SQL retrieval: no valid result, falling back to vector search")
@@ -552,10 +768,10 @@ func (s *ChatPipelineService) AsyncChat(
 				optional, _ := pMap["optional"].(bool)
 				if !optional {
 					// Required parameter missing => fail fast
-					out <- AsyncChatResult{
+					sendResult(AsyncChatResult{
 						Answer: fmt.Sprintf("**ERROR**: Miss parameter: %s", key),
 						Final:  true,
-					}
+					})
 					return
 				}
 				// Optional parameter missing => erase placeholder from system prompt
@@ -582,7 +798,7 @@ func (s *ChatPipelineService) AsyncChat(
 			if refined, err := FullQuestion(ctx, chatModel, messages, ""); err == nil && refined != "" {
 				questions = []string{refined} // replace with refined question
 				common.Debug("refine_multiturn applied",
-					zap.String("refined", truncateForLog(refined, 60)))
+					zap.String("refined", refined))
 			} else if err != nil {
 				common.Warn("refine_multiturn failed; using original question", zap.Error(err))
 			}
@@ -616,39 +832,24 @@ func (s *ChatPipelineService) AsyncChat(
 		// meta_data_filter — use LLM to map the question to metadata
 		// criteria, then filter docIDs to matching
 		// documents only.
-		if chat.MetaDataFilter != nil && len(*chat.MetaDataFilter) > 0 && len(kbs) > 0 {
-			kbIDs := kbIDStrings(kbs)
-			if metaQ := questions[len(questions)-1]; metaQ != "" {
-				var flattedMeta common.MetaData
-				var mErr error
-				if s.MetadataSvc != nil {
-					flattedMeta, mErr = s.MetadataSvc.GetFlattedMetaByKBs(ctx, kbIDs)
-				}
-				if mErr == nil {
-					if filtered, _ := ApplyMetaDataFilter(
-						ctx,
-						*chat.MetaDataFilter,
-						flattedMeta,
-						metaQ,
-						chatModel,
-						docIDs,
-						kbIDs,
-					); filtered != nil {
-						common.Debug("meta_data_filter applied",
-							zap.Int("filtered_count", len(filtered)),
-							zap.Int("pre_filter_count", len(docIDs)))
-						docIDs = filtered
-					}
-				} else {
-					common.Warn("loadMetaData failed; skipping meta_data_filter", zap.Error(mErr))
-				}
-			}
-		}
+		docIDs = s.chatMetadataDocIDs(ctx, chat, questions[len(questions)-1], chatModel, docIDs, kbIDStrings(kbs))
 
 		// keyword — extract top-N keywords from the question via LLM and
 		// append them to the question text to boost lexical retrieval recall.
+		// Group failover: a gp- chat_id whose member fails the keyword call
+		// flips inactive and retries on the next member. The keyword stage
+		// resolves fresh instead of reusing the pipeline's pre-resolved
+		// chatModel: earlier refinement stages (e.g. metadata filtering) may
+		// already have flipped that member inactive, and re-targeting it
+		// would fail and flip a healthy member behind it.
 		if useKW, _ := chat.PromptConfig["keyword"].(bool); useKW && chatModel != nil && len(questions) > 0 {
-			if kw, err := KeywordExtraction(ctx, chatModel, questions[len(questions)-1], 3); err == nil && kw != "" {
+			keywordRef := &ChatModelRef{TenantID: chat.TenantID, Ref: strings.TrimSpace(chat.LLMID)}
+			var kw string
+			if err := keywordRef.Invoke(ctx, func(ctx context.Context, model *modelModule.ChatModel) error {
+				extracted, xerr := KeywordExtraction(ctx, model, questions[len(questions)-1], 3)
+				kw = extracted
+				return xerr
+			}); err == nil && kw != "" {
 				original := questions[len(questions)-1]
 				questions[len(questions)-1] = AppendKeywords(original, kw)
 				common.Debug("keyword extraction applied",
@@ -661,21 +862,13 @@ func (s *ChatPipelineService) AsyncChat(
 		timer.Exit(common.PhaseQueryRefinement)
 
 		// === Phase 9: Retrieval ===
-		// reasoning is an integer level 0..4 (mirrors Python rag_agent): 0 = off
-		// (regular RAG via async_chat), 1..4 = low/medium/high/ultra (harness
-		// agentic). It comes from the request kwargs first, then prompt_config.
-		//
-		// Python rag_agent also refuses the agentic loop when the model cannot
-		// call tools, and routes those requests to async_chat.
-		reasoningLevel := resolveReasoningLevel(kwargs, map[string]interface{}(chat.PromptConfig))
-		// The chat model's tool capability rides on the config Phase 2 resolved,
-		// so the guard costs nothing here and judges the model the request
-		// actually runs on.
-		useReasoning := reasoningNeedsAgenticGraph(chat, llmModelConfig, reasoningLevel)
+		// The retrieval strategy was chosen before this goroutine started:
+		// AsyncChat hands reasoning level reasoningLevelAgentic to the
+		// smart-reasoning agent, which runs its own retrieval and never returns
+		// here. Every other level — including a stale 1..4 sent by an older
+		// client — retrieves through the standard path below.
 		common.Info("Phase 9: Retrieval",
-			zap.Bool("has_knowledge_param", hasKnowledgeParam),
-			zap.Int("reasoning_level", reasoningLevel),
-			zap.Bool("reasoning", useReasoning))
+			zap.Bool("has_knowledge_param", hasKnowledgeParam))
 
 		timer.Enter(common.PhaseRetrieval)
 		var kbinfos map[string]interface{}
@@ -690,322 +883,215 @@ func (s *ChatPipelineService) AsyncChat(
 			rerankCandidatesCount = 64
 		}
 
-		// When hasKnowledgeParam is true, runs (mutually exclusive):
-		//   a) If reasoning is enabled: DeepResearcher replaces vector retrieval.
-		//   b) Otherwise: standard retrieval, then:
-		//      - TOC enhancement (if toc_enhance is enabled).
-		//      - Child chunk retrieval.
-		//      - Web search provider (if internet is enabled).
-		//      - Knowledge graph retrieval (if use_kg is enabled).
+		// When hasKnowledgeParam is true, runs standard retrieval, then:
+		//   - Child chunk retrieval.
+		//   - Web search provider (if internet is enabled).
+		//   - Knowledge graph retrieval (if use_kg is enabled).
 		// Populates kbinfos (chunks + doc_aggs) and knowledges.
 		// When false, the entire block is skipped.
 		if hasKnowledgeParam {
-			if useReasoning && chatModel != nil && len(kbs) > 0 {
-				// The harness collects evidence and composes the answer for
-				// reasoning levels 1..4. Apply citation visibility to its stream
-				// and final answer. If no answer is returned, keep the evidence
-				// and continue through the regular generation path.
-				thinkingMode := harnessModeForLevel(reasoningLevel)
-				question := strings.Join(questions, " ")
-				// Stream the answer as the harness composes it (Python
-				// tools.answer_sink). The final event below still carries the
-				// complete answer plus references, matching how the non-agentic
-				// path streams deltas and then re-sends the full answer
-				// (dialog_service.py:807).
-				//
-				// isThink marks pieces of the harness's hidden reasoning block
-				// (the final-answer model's native reasoning). Frame them like
-				// the tool path above (ChatStreamlyWithTools): StartToThink →
-				// Reasoning → EndToThink, so every SSE consumer (chat_session,
-				// bot_completion, openai_chat) sees the standard think framing.
-				// Reasoning text is deliberately kept on the Reasoning field
-				// (not Answer) so OpenAI-compat maps it to reasoning_content.
-				harnessThinking := false
-				// answerStreamed records that an answer delta already reached the
-				// client, which makes any LATER think delta unrenderable: the UI
-				// would show a stray "Thought" block after the finished answer.
-				//
-				// That is what the loop narration around the single harness call
-				// would otherwise do: "…produced the final answer, done." is emitted
-				// after retrieveViaHarness returns, but the answer itself streams
-				// DURING it. Python logs that line immediately before yielding the
-				// terminal tool's answer (chat_model.py:799-802), so its "done" line
-				// still belongs to the thinking phase. Same for late engine-progress
-				// lines (concurrent research slots); a thought block after the answer
-				// is never useful.
-				answerStreamed := false
-				// Engine progress (B) is pushed from concurrent research-slot
-				// goroutines while the final compose runs on the main goroutine, so
-				// serialize the think-framing state machine and the out<-send.
-				var answerFilter, reasoningFilter citationStreamFilter
-				var sinkMu sync.Mutex
-				send := func(ev AsyncChatResult) {
-					select {
-					case out <- ev:
-					case <-ctx.Done():
+			// Regular RAG mirroring Python's async_chat — native docStore
+			// retrieval, then the child chunk / web search / KG
+			// enhancements below.
+			searchQuestion := strings.Join(questions, " ")
+			if embModel != nil {
+				rankFeature := s.MetadataSvc.LabelQuestion(ctx, searchQuestion, kbs)
+				{
+					tenantIDs := make([]string, 0)
+					kbIDs := make([]string, 0)
+					for _, kb := range kbs {
+						tenantIDs = append(tenantIDs, kb.TenantID)
+						kbIDs = append(kbIDs, kb.ID)
 					}
-				}
-				sink := func(delta string, isThink bool) {
-					sinkMu.Lock()
-					defer sinkMu.Unlock()
-					if isThink {
-						if answerStreamed {
-							// Never reopen a thought block after the answer: drop the
-							// late narration/progress line instead.
-							return
-						}
-						if !harnessThinking {
-							harnessThinking = true
-							send(AsyncChatResult{
-								Reference:    map[string]interface{}{},
-								CreatedAt:    float64(time.Now().Unix()),
-								Final:        false,
-								StartToThink: true,
-							})
-						}
-						if !quote {
-							delta = reasoningFilter.write(delta)
-						}
-						if delta != "" {
-							send(AsyncChatResult{
-								Reasoning: delta,
-								Reference: map[string]interface{}{},
-								CreatedAt: float64(time.Now().Unix()),
-								Final:     false,
-							})
-						}
-						return
-					}
-					if harnessThinking {
-						if text := reasoningFilter.flush(); text != "" {
-							send(AsyncChatResult{Reasoning: text, Reference: map[string]interface{}{}, CreatedAt: float64(time.Now().Unix())})
-						}
-						harnessThinking = false
-						send(AsyncChatResult{
-							Reference:  map[string]interface{}{},
-							CreatedAt:  float64(time.Now().Unix()),
-							Final:      false,
-							EndToThink: true,
-						})
-					}
-					if delta != "" {
-						answerStreamed = true
-					}
-					if !quote {
-						delta = answerFilter.write(delta)
-					}
-					if delta != "" {
-						send(AsyncChatResult{
-							Answer:    delta,
-							Reference: map[string]interface{}{},
-							CreatedAt: float64(time.Now().Unix()),
-							Final:     false,
-						})
-					}
-				}
-				thinkSink := harnessThinkSink(ctx, out)
-				// Python dialog_service.py:2077 — the web provider is handed to
-				// RAGTools only when the internet flag enables web search;
-				// otherwise web_search stays off the agentic tool surface.
-				var webSearch func(context.Context, []string) ([]string, error)
-				if s.shouldUseWebSearch(chat, kwargs["internet"]) {
-					webSearch = s.harnessWebSearchFunc(chat.PromptConfig)
-				}
-				// Python passes system_prompt=_render_reasoning_system_prompt(
-				// dialog, prompt_config, kwargs) to RAGTools
-				// (dialog_service.py:2084): the dialog system prompt rendered
-				// with the caller kwargs, a UTC date, and {knowledge} defaulted
-				// to the BOUND DATASET NAMES — the agentic graph supplies the
-				// evidence itself, but an empty binding made the outer model
-				// read the prompt as "the dataset is empty" and answer the
-				// canned "not found in the dataset!" line without calling the
-				// terminal `rag` tool (first-turn short-circuit, observed
-				// 2026-09-14: answer_chars=59, zero graph LLM calls).
-				harnessSystemPrompt := ""
-				if sp, ok := chat.PromptConfig["system"].(string); ok && sp != "" {
-					kws := make(map[string]interface{}, len(kwargs)+2)
-					for k, v := range kwargs {
-						kws[k] = v
-					}
-					kws["date"] = time.Now().UTC().Format(time.RFC3339)
-					if _, ok := kws["knowledge"]; !ok {
-						kws["knowledge"] = harnessBoundDatasetNames(kbs)
-					}
-					harnessSystemPrompt = s.formatPrompt(sp, kws)
-				}
-				var history []map[string]interface{}
-				if kwargs["store_history_messages"] == false {
-					history = messages
-				}
-				hk, slotCites, citeChunkIDs, harnessAnswer, hErr := s.retrieveViaHarness(ctx, question, kbs, docIDs, imageFiles, attachments, thinkingMode, chat.TenantID, chat.LLMID, chat.ID, HarnessRetrieval{
-					TopN:                   int(chat.TopN),
-					SimilarityThreshold:    chat.SimilarityThreshold,
-					VectorSimilarityWeight: chat.VectorSimilarityWeight,
-					RerankCandidatesCount:  int(chat.RerankCandidatesCount),
-				}, webSearch, sink, thinkSink, harnessSystemPrompt, history)
-				// The harness streams think-then-answer inside ONE compose call.
-				// Close the block here, once that call (and its trailing
-				// narration line) has returned: a reasoning-only run would
-				// otherwise keep it open until the goroutine exits, emitting
-				// EndToThink after the Phase 10/11 answer or the Final below.
-				// No-op when no block is open.
-				sink("", false)
-				sinkMu.Lock()
-				if text := answerFilter.flush(); text != "" {
-					send(AsyncChatResult{Answer: text, Reference: map[string]interface{}{}, CreatedAt: float64(time.Now().Unix())})
-				}
-				sinkMu.Unlock()
-				if hErr != nil {
-					common.Warn("harness retrieval failed", zap.Error(hErr))
-				} else {
-					kbinfos = hk
-					if harnessAnswer != "" {
-						common.Info("harness produced final cited answer; short-circuiting",
-							zap.Int("answer_chars", len(harnessAnswer)))
-						final := s.decorateHarnessAnswer(harnessAnswer, kbinfos, slotCites, citeChunkIDs, decorateQuote(quote, harnessAnswer, emptyResponse))
-						final.Final = true
-						out <- final
-						return
-					}
-				}
-			} else {
-				// Non-reasoning chat (level 0): regular RAG mirroring Python's
-				// async_chat — native docStore retrieval, then the TOC / child
-				// chunk / web search / KG enhancements below.
-				searchQuestion := strings.Join(questions, " ")
-				if embModel != nil {
-					rankFeature := s.MetadataSvc.LabelQuestion(ctx, searchQuestion, kbs)
-					{
-						tenantIDs := make([]string, 0)
-						kbIDs := make([]string, 0)
-						for _, kb := range kbs {
-							tenantIDs = append(tenantIDs, kb.TenantID)
-							kbIDs = append(kbIDs, kb.ID)
-						}
 
-						docEngine := engine.Get()
-						documentDAO := dao.NewDocumentDAO()
-						retrievalSvc := nlp.NewRetrievalService(docEngine, documentDAO)
+					docEngine := engine.Get()
+					documentDAO := dao.NewDocumentDAO()
 
-						top := int(chat.TopK)
-						threshold := chat.SimilarityThreshold
-						vsw := chat.VectorSimilarityWeight
-						topN := int(chat.TopN)
+					top := int(chat.TopK)
+					threshold := chat.SimilarityThreshold
+					vsw := chat.VectorSimilarityWeight
+					topN := int(chat.TopN)
 
-						req := &nlp.RetrievalRequest{
-							Question:               searchQuestion,
-							TenantIDs:              tenantIDs,
-							KbIDs:                  kbIDs,
-							DocIDs:                 docIDs,
-							Page:                   1,
-							PageSize:               topN,
-							RerankCandidatesCount:  &rerankCandidatesCount,
-							KNNTopK:                &top,
-							SimilarityThreshold:    &threshold,
-							VectorSimilarityWeight: &vsw,
-							RankFeature:            &rankFeature,
-							RerankModel:            rerankModel,
-							EmbeddingModel:         embModel,
-							Aggs:                   func() *bool { v := true; return &v }(),
+					req := &nlp.RetrievalRequest{
+						Question:               searchQuestion,
+						TenantIDs:              tenantIDs,
+						KbIDs:                  kbIDs,
+						DocIDs:                 docIDs,
+						Page:                   1,
+						PageSize:               topN,
+						RerankCandidatesCount:  &rerankCandidatesCount,
+						KNNTopK:                &top,
+						SimilarityThreshold:    &threshold,
+						VectorSimilarityWeight: &vsw,
+						RankFeature:            &rankFeature,
+						RerankModel:            rerankModel,
+						EmbeddingModel:         embModel,
+						Aggs:                   func() *bool { v := true; return &v }(),
+						Language:               entity.KnowledgebasesLanguage(kbs),
+					}
+
+					// runRetrieval executes one engine query with the given
+					// resolved models. The pipeline up to this point is
+					// read-only, so group failover can safely replay it on the
+					// next member.
+					runRetrieval := func(ctx context.Context, emb *modelModule.EmbeddingModel, rerank *modelModule.RerankModel) (*nlp.RetrievalResult, error) {
+						attempt := *req
+						attempt.EmbeddingModel = emb
+						attempt.RerankModel = rerank
+						return nlp.NewRetrievalService(docEngine, documentDAO).Retrieval(ctx, &attempt)
+					}
+
+					resetResult := func() {
+						kbinfos = map[string]interface{}{
+							"total":    0,
+							"chunks":   []map[string]interface{}{},
+							"doc_aggs": []interface{}{},
 						}
+					}
+					applyResult := func(result *nlp.RetrievalResult) {
+						docAggs := make([]interface{}, len(result.DocAggs))
+						for i, da := range result.DocAggs {
+							docAggs[i] = da
+						}
+						kbinfos = map[string]interface{}{
+							"total":    len(result.Chunks),
+							"chunks":   result.Chunks,
+							"doc_aggs": docAggs,
+						}
+					}
 
-						result, retErr := retrievalSvc.Retrieval(ctx, req)
+					// Group failover: when exactly one of the embedding/rerank
+					// references is a gp- group, an invocation failure flips
+					// that group's current member inactive and the retrieval
+					// retries on the next member. With both behind groups the
+					// failing side cannot be attributed to one group, so
+					// failover covers the single-group case — the same
+					// contract as DatasetService.SearchDatasets.
+					embdRef := ""
+					if len(kbs) > 0 {
+						embdRef = kbs[0].EmbdID
+					}
+					failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, chat.RerankID)
+
+					if failoverType == 0 {
+						result, retErr := runRetrieval(ctx, embModel, rerankModel)
 						if retErr != nil {
-							kbinfos = map[string]interface{}{
-								"total":    0,
-								"chunks":   []map[string]interface{}{},
-								"doc_aggs": []interface{}{},
-							}
+							resetResult()
 							err = retErr
 						} else {
-							docAggs := make([]interface{}, len(result.DocAggs))
-							for i, da := range result.DocAggs {
-								docAggs[i] = da
-							}
-
-							kbinfos = map[string]interface{}{
-								"total":    len(result.Chunks),
-								"chunks":   result.Chunks,
-								"doc_aggs": docAggs,
-							}
+							applyResult(result)
 						}
-					}
-					if err != nil {
-						common.Warn("Retrieval failed", zap.Error(err))
-						out <- AsyncChatResult{
-							Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
-							Final:  true,
-						}
-						return
-					}
-				}
-
-				// TOC enhancement
-				if useTOC, _ := chat.PromptConfig["toc_enhance"].(bool); useTOC && chatModel != nil && len(kbs) > 0 {
-					enhancer := NewTOCEnhancer(
-						engine.Get(),
-						chatModel,
-						kbTenantIDStrings(kbs),
-						kbIDStrings(kbs),
-						searchQuestion,
-						int(chat.TopN),
-					)
-					if added, err := enhancer.Enhance(ctx, kbinfos); err != nil {
-						common.Warn("TOC enhance failed", zap.Error(err))
-					} else if added > 0 {
-						common.Debug("TOC enhance added chunks", zap.Int("added", added))
-					}
-				}
-
-				// Child chunk retrieval
-				if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok && len(existingChunks) > 0 {
-					kbinfos["chunks"] = nlp.RetrievalByChildren(existingChunks, kbTenantIDStrings(kbs), engine.Get(), ctx)
-				}
-
-				// Web search
-				if s.shouldUseWebSearch(chat, kwargs["internet"]) {
-					provider := resolveWebSearchProvider(chat.PromptConfig)
-					webResult, webErr := s.retrieveWebSearch(ctx, provider, searchQuestion)
-					if webErr != nil {
-						common.Warn("Web search failed", zap.Error(webErr))
 					} else {
-						// Extend chunks and doc_aggs with web search results.
-						if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
-							if newChunks, ok := webResult["chunks"].([]map[string]interface{}); ok {
-								kbinfos["chunks"] = append(existingChunks, newChunks...)
-							}
+						type retrievalModels struct {
+							embedding *modelModule.EmbeddingModel
+							rerank    *modelModule.RerankModel
 						}
-						if existingAggs, ok := kbinfos["doc_aggs"].([]interface{}); ok {
-							if newAggs, ok := webResult["doc_aggs"].([]interface{}); ok {
-								kbinfos["doc_aggs"] = append(existingAggs, newAggs...)
+						resolveModels := func(ctx context.Context) (*retrievalModels, error) {
+							var embeddingModel *modelModule.EmbeddingModel
+							if embdRef != "" {
+								m, rerr := s.ModelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, kbs[0].TenantID), embdRef)
+								if rerr != nil {
+									return nil, fmt.Errorf("failed to get embedding model: %w", rerr)
+								}
+								embeddingModel = m
 							}
+							var rerankModel *modelModule.RerankModel
+							if chat.RerankID != "" {
+								m, rerr := s.ModelFactory.NewRerankModel(permission.WithTenantID(ctx, chat.TenantID), chat.RerankID)
+								if rerr != nil {
+									return nil, fmt.Errorf("failed to get rerank model: %w", rerr)
+								}
+								rerankModel = m
+							}
+							return &retrievalModels{embedding: embeddingModel, rerank: rerankModel}, nil
+						}
+						// Only flip when the failing side is the model behind
+						// the group: document engine outages and request
+						// errors say nothing about the member's health, so
+						// they must not deactivate a healthy member.
+						failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
+						var result *nlp.RetrievalResult
+						retErr := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, failoverType, failoverRef,
+							resolveModels, nil,
+							func(ctx context.Context, resolved *retrievalModels) error {
+								r, invErr := runRetrieval(ctx, resolved.embedding, resolved.rerank)
+								if invErr != nil {
+									return invErr
+								}
+								result = r
+								return nil
+							}, func(m *retrievalModels) string {
+								if failoverType == entity.ModelTypeEmbedding {
+									return m.embedding.ModelID
+								}
+								return m.rerank.ModelID
+							}, failoverCanRetry)
+						if retErr != nil {
+							resetResult()
+							err = retErr
+						} else {
+							applyResult(result)
 						}
 					}
 				}
+				if err != nil {
+					common.Warn("Retrieval failed", zap.Error(err))
+					sendResult(AsyncChatResult{
+						Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
+						Final:  true,
+					})
+					return
+				}
+			}
 
-				// Knowledge Graph retrieval
-				if useKG, _ := chat.PromptConfig["use_kg"].(bool); useKG && chatModel != nil && len(kbs) > 0 {
-					kgIDs := kbIDStrings(kbs)
-					if len(kgIDs) > 0 {
-						kgPipeline := graph.NewPipeline(engine.Get(), kgIDs, kbTenantIDStrings(kbs), searchQuestion)
-						kgPipeline.SetChatModel(chatModel)
-						if embModel != nil {
-							kgPipeline.SetEmbModel(embModel)
+			// Child chunk retrieval
+			if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok && len(existingChunks) > 0 {
+				kbinfos["chunks"] = nlp.RetrievalByChildren(existingChunks, kbTenantIDStrings(kbs), engine.Get(), ctx)
+			}
+
+			// Web search
+			if s.shouldUseWebSearch(chat, kwargs["internet"]) {
+				provider := resolveWebSearchProvider(chat.PromptConfig)
+				webResult, webErr := s.retrieveWebSearch(ctx, provider, searchQuestion)
+				if webErr != nil {
+					common.Warn("Web search failed", zap.Error(webErr))
+				} else {
+					// Extend chunks and doc_aggs with web search results.
+					if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
+						if newChunks, ok := webResult["chunks"].([]map[string]interface{}); ok {
+							kbinfos["chunks"] = append(existingChunks, newChunks...)
 						}
-						kgChunk, kgErr := kgPipeline.Retrieval(ctx)
-						if kgErr != nil {
-							common.Warn("KG retrieval failed; falling through to vector-only",
-								zap.Error(kgErr))
-						} else if kgChunk != nil {
-							if _, hasContent := kgChunk["content_with_weight"]; hasContent {
-								if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
-									newChunks := make([]map[string]interface{}, 0, len(existingChunks)+1)
-									newChunks = append(newChunks, kgChunk)
-									newChunks = append(newChunks, existingChunks...)
-									kbinfos["chunks"] = newChunks
-									common.Debug("KG chunk prepended",
-										zap.Int("total_chunks", len(newChunks)))
-								}
+					}
+					if existingAggs, ok := kbinfos["doc_aggs"].([]interface{}); ok {
+						if newAggs, ok := webResult["doc_aggs"].([]interface{}); ok {
+							kbinfos["doc_aggs"] = append(existingAggs, newAggs...)
+						}
+					}
+				}
+			}
+
+			// Knowledge Graph retrieval
+			if useKG, _ := chat.PromptConfig["use_kg"].(bool); useKG && chatModel != nil && len(kbs) > 0 {
+				kgIDs := kbIDStrings(kbs)
+				if len(kgIDs) > 0 {
+					kgPipeline := graph.NewPipeline(engine.Get(), kgIDs, kbTenantIDStrings(kbs), searchQuestion)
+					kgPipeline.SetChatModel(chatModel)
+					if embModel != nil {
+						kgPipeline.SetEmbModel(embModel)
+					}
+					kgChunk, kgErr := kgPipeline.Retrieval(ctx)
+					if kgErr != nil {
+						common.Warn("KG retrieval failed; falling through to vector-only",
+							zap.Error(kgErr))
+					} else if kgChunk != nil {
+						if _, hasContent := kgChunk["content_with_weight"]; hasContent {
+							if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
+								newChunks := make([]map[string]interface{}, 0, len(existingChunks)+1)
+								newChunks = append(newChunks, kgChunk)
+								newChunks = append(newChunks, existingChunks...)
+								kbinfos["chunks"] = newChunks
+								common.Debug("KG chunk prepended",
+									zap.Int("total_chunks", len(newChunks)))
 							}
 						}
 					}
@@ -1024,7 +1110,22 @@ func (s *ChatPipelineService) AsyncChat(
 		// Sub-steps: empty_response check → formatPrompt → citationPrompt →
 		// messageFitIn (95% token budget) → multimodal conversion → adjust max_tokens.
 		// If no knowledges and empty_response is configured, yield it and return.
-		knowledges = s.kbPrompt(kbinfos, modelMaxTokens)
+		// Compiled-serve: swap/extend the retrieved chunk text with knowledge-compiled
+		// products when enabled. Mirrors the agentic locate exit for the standard
+		// (reasoning level 1-4) retrieval path. No-op when inactive or no products
+		// were found for the recalled chunks.
+		if rawChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok && len(rawChunks) > 0 {
+			if served := agentic_rag.CompiledServeChunks(ctx, chat.TenantID, rawChunks, kbIDStrings(kbs)); served != nil {
+				kbinfos["chunks"] = served
+			}
+		}
+		// The passages get what the window leaves after the system prompt, the
+		// citation rules appended to it and the completion reserve.
+		chatCfg := BuildChatConfig(chat, kwargs)
+		systemTemplate, _ := promptConfig["system"].(string)
+		modelMaxOutput, _ := llmModelConfig["max_output"].(int)
+		reserve := completionReserve(chatCfg, modelMaxOutput, modelMaxTokens)
+		knowledges = s.kbPrompt(kbinfos, s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve))
 		common.Info("Phase 10: Build LLM Request")
 		common.Debug("Knowledge prompt",
 			zap.String("question", strings.Join(questions, " ")),
@@ -1054,21 +1155,20 @@ func (s *ChatPipelineService) AsyncChat(
 		//      otherwise see an empty reply.
 		if emptyResponseApplies(len(knowledges), attachments, hasImageAttachments) {
 			if emptyResp, ok := promptConfig["empty_response"].(string); ok && emptyResp != "" {
-				finalReference := kbinfos
-				if !quote {
-					finalReference = map[string]interface{}{}
-				}
-				out <- AsyncChatResult{
+				finalReference := emptyResponseReference(kbinfos, knowledges, quote)
+				if !sendResult(AsyncChatResult{
 					Answer:    emptyResp,
 					Reference: map[string]interface{}{},
+				}) {
+					return
 				}
-				out <- AsyncChatResult{
+				sendResult(AsyncChatResult{
 					Answer:      emptyResp,
 					Reference:   finalReference,
 					AudioBinary: s.synthesizeTTS(ctx, ttsModel, emptyResp),
 					Prompt:      fmt.Sprintf("\n\n### Query:\n%s", strings.Join(questions, " ")),
 					Final:       true,
-				}
+				})
 				return
 			}
 		}
@@ -1132,12 +1232,16 @@ func (s *ChatPipelineService) AsyncChat(
 		if factoryName == "" {
 			factoryName = factoryFromLLMID(chat.LLMID)
 		}
-		for _, m := range messages {
+		modelType, _ := llmModelConfig["model_type"].(string)
+		for i, m := range messages {
 			role, _ := m["role"].(string)
 			if role == "system" && kwargs["store_history_messages"] != false {
 				continue
 			}
 			llmMessage := normalizeLLMMessage(m)
+			if i < len(messages)-1 {
+				llmMessage["files"] = m["files"]
+			}
 			content := llmMessage["content"]
 			if contentStr, ok := content.(string); ok {
 				content = cleanCitationMarkers(contentStr)
@@ -1153,6 +1257,13 @@ func (s *ChatPipelineService) AsyncChat(
 
 		// Fit messages within token budget.
 		usedTokenCount, llmMessages := s.messageFitIn(llmMessages, int(float64(modelMaxTokens)*0.95))
+		for i := range llmMessages[:len(llmMessages)-1] {
+			llmMessages[i], err = s.chatHistoryMessage(ctx, llmMessages[i], modelType, factoryName)
+			if err != nil {
+				sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
+				return
+			}
+		}
 		common.Debug("Messages fitted in token budget",
 			zap.Int("model max_tokens", modelMaxTokens),
 			zap.Int("used_token_count", usedTokenCount),
@@ -1182,14 +1293,13 @@ func (s *ChatPipelineService) AsyncChat(
 		}
 
 		if len(llmMessages) < 2 {
-			out <- AsyncChatResult{
+			sendResult(AsyncChatResult{
 				Answer: "**ERROR**: message_fit_in has bug",
 				Final:  true,
-			}
+			})
 			return
 		}
 
-		chatCfg := BuildChatConfig(chat, kwargs)
 		// The citation template joins the prompt only when the request is issued
 		// (prompt+prompt4citation, below), which is after messageFitIn sized the
 		// window — so its tokens are added here by hand. They are deliberately NOT
@@ -1205,10 +1315,10 @@ func (s *ChatPipelineService) AsyncChat(
 			citationTokens = graph.NumTokensFromString(prompt4citation)
 		}
 		if adjusted, ok, err := clampChatConfigMaxTokens(chatCfg, modelMaxTokens, usedTokenCount+citationTokens); err != nil {
-			out <- AsyncChatResult{
+			sendResult(AsyncChatResult{
 				Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
 				Final:  true,
-			}
+			})
 			return
 		} else if ok {
 			common.Debug("Adjusted max_tokens", zap.Int("max_tokens in chat", adjusted))
@@ -1224,10 +1334,10 @@ func (s *ChatPipelineService) AsyncChat(
 		timer.Enter(common.PhaseGenerateAnswer)
 		chatDriver := s.buildChatDriver(ctx, chat, chatModel)
 		if chatDriver == nil {
-			out <- AsyncChatResult{
+			sendResult(AsyncChatResult{
 				Answer: "**ERROR**: No chat model available for this chat.",
 				Final:  true,
-			}
+			})
 			return
 		}
 		chatMessages := s.buildChatMessages(prompt+prompt4citation, llmMessages[1:])
@@ -1274,167 +1384,214 @@ func (s *ChatPipelineService) AsyncChat(
 			var fullAnswer string
 			thinkState := &ThinkStreamState{}
 			var answerFilter, reasoningFilter citationStreamFilter
-			emit := func(result AsyncChatResult) {
+			emit := func(result AsyncChatResult) bool {
 				if !result.Final && result.Answer != "" {
 					result.AudioBinary = s.synthesizeTTS(ctx, ttsModel, result.Answer)
 				}
-				out <- result
+				return sendResult(result)
 			}
-			send := func(result AsyncChatResult) {
+			send := func(result AsyncChatResult) bool {
 				if !quote {
 					// Flush before a boundary so buffered text stays in its section.
 					if result.StartToThink || result.EndToThink || result.Final {
 						if text := reasoningFilter.flush(); text != "" {
-							emit(AsyncChatResult{Reasoning: text, Reference: map[string]interface{}{}, CreatedAt: float64(time.Now().Unix())})
+							if !emit(AsyncChatResult{Reasoning: text, Reference: map[string]interface{}{}, CreatedAt: float64(time.Now().Unix())}) {
+								return false
+							}
 						}
 						if text := answerFilter.flush(); text != "" {
-							emit(AsyncChatResult{Answer: text, Reference: map[string]interface{}{}, CreatedAt: float64(time.Now().Unix())})
+							if !emit(AsyncChatResult{Answer: text, Reference: map[string]interface{}{}, CreatedAt: float64(time.Now().Unix())}) {
+								return false
+							}
 						}
 					}
 					if !result.Final && (result.Answer != "" || result.Reasoning != "") {
 						result.Answer = answerFilter.write(result.Answer)
 						result.Reasoning = reasoningFilter.write(result.Reasoning)
 						if result.Answer == "" && result.Reasoning == "" {
-							return
+							return true
 						}
 					}
 				}
-				emit(result)
+				return emit(result)
 			}
 
 			// Tool routing: use tool-loop method when tools are bound.
 			var driverErr error
-			if chatDriver.ToolConfig != nil {
+			onToolDelta := func(answerDelta *string, reason *string) error {
 				// Tool streaming path:
 				// Wraps reasoning in <think></think> markers.
 				// inThink tracks local state to route reasoning vs answer.
 				var inThink bool
-				_, driverErr = chatDriver.ChatStreamlyWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg,
-					func(answerDelta *string, reason *string) error {
-						if answerDelta == nil || *answerDelta == "" {
-							return nil
-						}
-						text := *answerDelta
-						fullAnswer += text
+				if answerDelta == nil || *answerDelta == "" {
+					return nil
+				}
+				text := *answerDelta
+				fullAnswer += text
 
-						if text == "<think>" {
-							inThink = true
-							send(AsyncChatResult{
-								Answer:       "",
-								Reference:    map[string]interface{}{},
-								AudioBinary:  nil,
-								CreatedAt:    float64(time.Now().Unix()),
-								Final:        false,
-								StartToThink: true,
-							})
-							return nil
+				if text == "<think>" {
+					inThink = true
+					if !send(AsyncChatResult{
+						Answer:       "",
+						Reference:    map[string]interface{}{},
+						AudioBinary:  nil,
+						CreatedAt:    float64(time.Now().Unix()),
+						Final:        false,
+						StartToThink: true,
+					}) {
+						return ctx.Err()
+					}
+					return nil
+				}
+				if text == "</think>" {
+					inThink = false
+					if !send(AsyncChatResult{
+						Answer:      "",
+						Reference:   map[string]interface{}{},
+						AudioBinary: nil,
+						CreatedAt:   float64(time.Now().Unix()),
+						Final:       false,
+						EndToThink:  true,
+					}) {
+						return ctx.Err()
+					}
+					return nil
+				}
+				if inThink {
+					// Reasoning text — route to Reasoning field so
+					// the SSE handler maps it to
+					// `delta.reasoning_content`.
+					if !send(AsyncChatResult{
+						Reasoning:   text,
+						Reference:   map[string]interface{}{},
+						AudioBinary: nil,
+						CreatedAt:   float64(time.Now().Unix()),
+						Final:       false,
+					}) {
+						return ctx.Err()
+					}
+				} else {
+					// Regular answer content
+					if !send(AsyncChatResult{
+						Answer:    text,
+						Reference: map[string]interface{}{},
+						CreatedAt: float64(time.Now().Unix()),
+						Final:     false,
+					}) {
+						return ctx.Err()
+					}
+				}
+				return nil
+			}
+			onDelta := func(answer *string, reason *string) error {
+				if reason != nil && *reason != "" {
+					if thinkState.EnterReasoning() {
+						if !send(AsyncChatResult{
+							Answer:       "",
+							Reference:    map[string]interface{}{},
+							AudioBinary:  nil,
+							CreatedAt:    float64(time.Now().Unix()),
+							Final:        false,
+							StartToThink: true,
+						}) {
+							return ctx.Err()
 						}
-						if text == "</think>" {
-							inThink = false
-							send(AsyncChatResult{
-								Answer:      "",
-								Reference:   map[string]interface{}{},
-								AudioBinary: nil,
-								CreatedAt:   float64(time.Now().Unix()),
-								Final:       false,
-								EndToThink:  true,
-							})
-							return nil
-						}
-						if inThink {
-							// Reasoning text — route to Reasoning field so
-							// the SSE handler maps it to
-							// `delta.reasoning_content`.
-							send(AsyncChatResult{
-								Reasoning:   text,
-								Reference:   map[string]interface{}{},
-								AudioBinary: nil,
-								CreatedAt:   float64(time.Now().Unix()),
-								Final:       false,
-							})
-						} else {
-							// Regular answer content
-							send(AsyncChatResult{
-								Answer:    text,
+					}
+					deltas := NextThinkDelta(thinkState, *reason, 16)
+					for _, d := range deltas {
+						if d.Kind == ThinkDeltaText && d.Value != "" {
+							fullAnswer += d.Value
+							if !send(AsyncChatResult{
+								Answer:    d.Value,
 								Reference: map[string]interface{}{},
 								CreatedAt: float64(time.Now().Unix()),
 								Final:     false,
-							})
-						}
-						return nil
-					})
-			} else {
-				driverErr = chatDriver.ChatStreamlyWithSender(
-					ctx, chatMessages, chatCfg, nil,
-					func(answer *string, reason *string) error {
-						if reason != nil && *reason != "" {
-							if thinkState.EnterReasoning() {
-								send(AsyncChatResult{
-									Answer:       "",
-									Reference:    map[string]interface{}{},
-									AudioBinary:  nil,
-									CreatedAt:    float64(time.Now().Unix()),
-									Final:        false,
-									StartToThink: true,
-								})
+							}) {
+								return ctx.Err()
 							}
-							deltas := NextThinkDelta(thinkState, *reason, 16)
-							for _, d := range deltas {
-								if d.Kind == ThinkDeltaText && d.Value != "" {
-									fullAnswer += d.Value
-									send(AsyncChatResult{
-										Answer:    d.Value,
-										Reference: map[string]interface{}{},
-										CreatedAt: float64(time.Now().Unix()),
-										Final:     false,
-									})
+						}
+					}
+				}
+				if isContentDelta(answer) {
+					if thinkState.ExitReasoning() {
+						for _, d := range FlushRemaining(thinkState) {
+							if d.Kind == ThinkDeltaText && d.Value != "" {
+								fullAnswer += d.Value
+								if !send(AsyncChatResult{
+									Answer:    d.Value,
+									Reference: map[string]interface{}{},
+									CreatedAt: float64(time.Now().Unix()),
+									Final:     false,
+								}) {
+									return ctx.Err()
 								}
 							}
 						}
-						if isContentDelta(answer) {
-							if thinkState.ExitReasoning() {
-								for _, d := range FlushRemaining(thinkState) {
-									if d.Kind == ThinkDeltaText && d.Value != "" {
-										fullAnswer += d.Value
-										send(AsyncChatResult{
-											Answer:    d.Value,
-											Reference: map[string]interface{}{},
-											CreatedAt: float64(time.Now().Unix()),
-											Final:     false,
-										})
-									}
-								}
-								send(AsyncChatResult{
-									Answer:      "",
-									Reference:   map[string]interface{}{},
-									AudioBinary: nil,
-									CreatedAt:   float64(time.Now().Unix()),
-									Final:       false,
-									EndToThink:  true,
-								})
-							}
-							fullAnswer += *answer
-							deltas := BufferAnswerDelta(thinkState, *answer, 16)
-							for _, d := range deltas {
-								if d.Kind == ThinkDeltaText && d.Value != "" {
-									send(AsyncChatResult{
-										Answer:    d.Value,
-										Reference: map[string]interface{}{},
-										CreatedAt: float64(time.Now().Unix()),
-										Final:     false,
-									})
-								}
+						if !send(AsyncChatResult{
+							Answer:      "",
+							Reference:   map[string]interface{}{},
+							AudioBinary: nil,
+							CreatedAt:   float64(time.Now().Unix()),
+							Final:       false,
+							EndToThink:  true,
+						}) {
+							return ctx.Err()
+						}
+					}
+					fullAnswer += *answer
+					deltas := BufferAnswerDelta(thinkState, *answer, 16)
+					for _, d := range deltas {
+						if d.Kind == ThinkDeltaText && d.Value != "" {
+							if !send(AsyncChatResult{
+								Answer:    d.Value,
+								Reference: map[string]interface{}{},
+								CreatedAt: float64(time.Now().Unix()),
+								Final:     false,
+							}) {
+								return ctx.Err()
 							}
 						}
-						return nil
-					},
-				)
+					}
+				}
+				return nil
 			}
+			// Failover: a gp- group reference whose invocation fails before
+			// any delta reached the client (canRetry sees fullAnswer) flips
+			// its current member inactive and retries once on the next
+			// member. Once deltas have streamed the answer cannot be replayed
+			// on another model, so the error surfaces as-is.
+			driverErr = dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
+				func(context.Context) (*modelModule.ChatModel, error) { return chatDriver, nil },
+				func(ctx context.Context) (*modelModule.ChatModel, error) {
+					fresh, rerr := s.ModelFactory.NewChatModel(permission.WithTenantID(ctx, chat.TenantID), chat.LLMID)
+					if rerr == nil {
+						rebindToolcallSession(fresh, kwargs)
+					}
+					return fresh, rerr
+				},
+				func(ctx context.Context, model *modelModule.ChatModel) error {
+					fullAnswer = ""
+					thinkState = &ThinkStreamState{}
+					if model.ToolConfig != nil {
+						_, err := model.ChatStreamlyWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg, onToolDelta)
+						return err
+					}
+					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
+				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
+				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				send(AsyncChatResult{
 					Answer: fmt.Sprintf("**ERROR**: %s", driverErr.Error()),
 					Final:  true,
 				})
+				return
+			}
+			timer.Exit(common.PhaseGenerateAnswer)
+			if ctx.Err() != nil {
 				return
 			}
 
@@ -1445,35 +1602,41 @@ func (s *ChatPipelineService) AsyncChat(
 			for _, d := range FlushRemaining(thinkState) {
 				if d.Kind == ThinkDeltaMarker && d.Value == "</think>" {
 					hadThinkClose = true
-					send(AsyncChatResult{
+					if !send(AsyncChatResult{
 						Answer:      "",
 						Reference:   map[string]interface{}{},
 						AudioBinary: nil,
 						CreatedAt:   float64(time.Now().Unix()),
 						Final:       false,
 						EndToThink:  true,
-					})
+					}) {
+						return
+					}
 				} else if d.Kind == ThinkDeltaText && d.Value != "" {
-					send(AsyncChatResult{
+					if !send(AsyncChatResult{
 						Answer:    d.Value,
 						Reference: map[string]interface{}{},
 						CreatedAt: float64(time.Now().Unix()),
 						Final:     false,
-					})
+					}) {
+						return
+					}
 				}
 			}
 			// Close reasoning if the stream ended while still in reasoning mode
 			// (e.g. model returned only reasoning chunks with no content delta).
 			// Skip when FlushRemaining already emitted a </think> marker.
 			if !hadThinkClose && thinkState.ExitReasoning() {
-				send(AsyncChatResult{
+				if !send(AsyncChatResult{
 					Answer:      "",
 					Reference:   map[string]interface{}{},
 					AudioBinary: nil,
 					CreatedAt:   float64(time.Now().Unix()),
 					Final:       false,
 					EndToThink:  true,
-				})
+				}) {
+					return
+				}
 			}
 
 			// Decorate and yield the final answer.
@@ -1482,32 +1645,47 @@ func (s *ChatPipelineService) AsyncChat(
 			visibleAnswer := s.extractVisibleAnswer(thinkState.fullText)
 
 			// Pass nil for ttsModel — audio was already produced per-delta.
-			final := s.decorateAnswer(ctx, visibleAnswer, kbinfos, prompt, questions, usedTokenCount, timer, embModel, chat.VectorSimilarityWeight, decorateQuote(quote, visibleAnswer, emptyResponse), nil, langfuseTraceID, llmModelConfig, chat.TenantID, kbTenantIDStrings(kbs), len(knowledges) > 0)
+			final := s.decorateAnswer(ctx, visibleAnswer, kbinfos, prompt, questions, usedTokenCount, timer, embModel, chat.VectorSimilarityWeight, quote, nil, langfuseTraceID, llmModelConfig, chat.TenantID, kbTenantIDStrings(kbs), len(knowledges) > 0)
 			final.Final = true
 			final.AudioBinary = nil
-			timer.Exit(common.PhaseGenerateAnswer)
 			send(final)
 		} else {
-			// Non-streaming: get the answer synchronously.
+			// Non-streaming: get the answer synchronously, with gp- group
+			// failover (flip + re-resolve + retry once on invocation error).
 			var answer string
-			var err error
-			// Tool routing: use tool-loop when tools are bound.
-			if chatDriver.ToolConfig != nil {
-				answer, _, err = chatDriver.ChatWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg)
-			} else {
-				resp, respErr := chatDriver.ChatWithMessages(ctx, chatMessages, chatCfg, nil)
-				if respErr != nil {
-					err = respErr
-				} else if resp != nil && resp.Answer != nil {
-					answer = *resp.Answer
-				}
-			}
+			err := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
+				func(context.Context) (*modelModule.ChatModel, error) { return chatDriver, nil },
+				func(ctx context.Context) (*modelModule.ChatModel, error) {
+					fresh, rerr := s.ModelFactory.NewChatModel(permission.WithTenantID(ctx, chat.TenantID), chat.LLMID)
+					if rerr == nil {
+						rebindToolcallSession(fresh, kwargs)
+					}
+					return fresh, rerr
+				},
+				func(ctx context.Context, model *modelModule.ChatModel) error {
+					if model.ToolConfig != nil {
+						a, _, callErr := model.ChatWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg)
+						answer = a
+						return callErr
+					}
+					resp, callErr := model.ChatWithMessages(ctx, chatMessages, chatCfg, nil)
+					if callErr != nil {
+						return callErr
+					}
+					if resp != nil && resp.Answer != nil {
+						answer = *resp.Answer
+					}
+					return nil
+				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
+				nil)
+			timer.Exit(common.PhaseGenerateAnswer)
 
 			if err != nil {
-				out <- AsyncChatResult{
+				sendResult(AsyncChatResult{
 					Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
 					Final:  true,
-				}
+				})
 				return
 			}
 
@@ -1521,15 +1699,31 @@ func (s *ChatPipelineService) AsyncChat(
 			common.Debug("User: " + userContent + "|Assistant: " + answer)
 
 			// Synthesize TTS for the full answer (non-stream, one-shot).
-			final := s.decorateAnswer(ctx, answer, kbinfos, prompt, questions, usedTokenCount, timer, embModel, chat.VectorSimilarityWeight, decorateQuote(quote, answer, emptyResponse), ttsModel, langfuseTraceID, llmModelConfig, chat.TenantID, kbTenantIDStrings(kbs), len(knowledges) > 0)
+			final := s.decorateAnswer(ctx, answer, kbinfos, prompt, questions, usedTokenCount, timer, embModel, chat.VectorSimilarityWeight, quote, ttsModel, langfuseTraceID, llmModelConfig, chat.TenantID, kbTenantIDStrings(kbs), len(knowledges) > 0)
 			final.Final = true
-			timer.Exit(common.PhaseGenerateAnswer)
-			out <- final
+			sendResult(final)
 		}
 		common.Info("AsyncChat completed", zap.String("chat_id", chat.ID))
 	}()
 
 	return out, nil
+}
+
+func validateUserMessageContent(messages []map[string]interface{}) error {
+	for i, message := range messages {
+		role, _ := message["role"].(string)
+		if role != "user" {
+			continue
+		}
+		content, ok := message["content"]
+		if !ok || content == nil {
+			return fmt.Errorf("messages[%d].content is required for user messages", i)
+		}
+		if _, err := NormalizeOpenAIMessageContent(content); err != nil {
+			return fmt.Errorf("messages[%d].content is invalid: %w", i, err)
+		}
+	}
+	return nil
 }
 
 // deepResearchProgressCallback builds the progress callback handed to
@@ -1562,7 +1756,6 @@ func (s *ChatPipelineService) deepResearchProgressCallback(ctx context.Context, 
 // Equivalent to Python's async_chat_solo() in dialog_service.py:289-337.
 func (s *ChatPipelineService) AsyncChatSolo(
 	ctx context.Context,
-	userID string,
 	chat *entity.Chat,
 	messages []map[string]interface{},
 	stream bool,
@@ -1577,6 +1770,18 @@ func (s *ChatPipelineService) AsyncChatSolo(
 		// Timer brackets the LLM call; other phases are N/A in solo mode.
 		timer := common.NewTimer()
 		timer.Start()
+
+		sendResult := func(res AsyncChatResult) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			select {
+			case out <- res:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
 
 		// 1. Resolve system prompt.
 		promptConfig := chat.PromptConfig
@@ -1612,7 +1817,11 @@ func (s *ChatPipelineService) AsyncChatSolo(
 		if len(messages) > 0 {
 			if files, hasFiles := messages[len(messages)-1]["files"]; hasFiles {
 				var images []string
-				attachmentsStr, images = s.splitChatAttachments(ctx, userID, files)
+				attachmentsStr, images, err = s.splitChatAttachments(ctx, files)
+				if err != nil {
+					sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
+					return
+				}
 				imageFiles, _ = gateImageAttachments(chat.LLMID, modelType, images)
 				common.Info("AsyncChatSolo: file attachments resolved",
 					zap.Bool("vision_model", isImage2Text),
@@ -1623,10 +1832,17 @@ func (s *ChatPipelineService) AsyncChatSolo(
 
 		// 3. Strip citation markers; non-storing model tests retain payload system messages.
 		var msg []map[string]interface{}
-		for _, m := range messages {
+		for i, m := range messages {
 			role, _ := m["role"].(string)
 			if role == "system" && config["store_history_messages"] != false {
 				continue
+			}
+			if i < len(messages)-1 {
+				m, err = s.chatHistoryMessage(ctx, m, modelType, factoryName)
+				if err != nil {
+					sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
+					return
+				}
 			}
 			llmMessage := normalizeLLMMessage(m)
 			content := llmMessage["content"]
@@ -1643,33 +1859,36 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			}
 		}
 
-		// 4. Build the chat model wrapper.
-		var target *ModelTarget
+		// 4. Construct the selected chat model through the factory.
+		modelCtx := permission.WithTenantID(ctx, chat.TenantID)
+		var chatModel *modelModule.ChatModel
 		if strings.TrimSpace(chat.LLMID) == "" {
-			target, err = s.ModelProviderSvc.modelSolver().ResolveDefaultModelConfig(ctx, chat.TenantID, entity.ModelTypeChat)
+			chatModel, err = s.ModelFactory.NewDefaultChatModel(modelCtx)
 		} else {
-			target, err = s.ModelProviderSvc.modelSolver().ResolveModelConfig(ctx, chat.TenantID, entity.ModelTypeChat, chat.LLMID)
+			chatModel, err = s.ModelFactory.NewChatModel(modelCtx, chat.LLMID)
 		}
 		if err != nil {
-			out <- AsyncChatResult{
+			common.WarnCtx(ctx, "chat completions: chat model construction failed",
+				zap.String("tenant_id", chat.TenantID),
+				zap.String("llm_id", chat.LLMID),
+				zap.Error(err))
+			sendResult(AsyncChatResult{
 				Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
 				Final:  true,
-			}
+			})
 			return
 		}
-		chatModel := modelModule.NewChatModel(target.Driver, &target.ModelName, target.APIConfig)
 
 		// 5. Resolve TTS model. Best-effort: warn and proceed without TTS on lookup failure.
 		var ttsModel *modelModule.TTSModel
 		if promptConfig != nil {
 			if useTTS, _ := promptConfig["tts"].(bool); useTTS {
-				target, ttsErr := s.ModelProviderSvc.modelSolver().ResolveDefaultModelConfig(ctx, chat.TenantID, entity.ModelTypeTTS)
-				if ttsErr != nil || target == nil {
+				ttsModel, err = s.ModelFactory.NewDefaultTTSModel(modelCtx)
+				if err != nil || ttsModel == nil {
 					common.Warn("AsyncChatSolo: TTS lookup failed; proceeding without TTS",
 						zap.String("tenant_id", chat.TenantID),
-						zap.Error(ttsErr))
-				} else {
-					ttsModel = modelModule.NewTTSModel(target.Driver, &target.ModelName, target.APIConfig)
+						zap.Error(err))
+					ttsModel = nil
 				}
 			}
 		}
@@ -1706,79 +1925,109 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			chatCfg := BuildChatConfig(chat, config)
 			timer.Enter(common.PhaseGenerateAnswer)
 
-			driverErr := chatModel.ChatStreamlyWithSender(
-				ctx, chatMessages, chatCfg, nil,
-				func(answer *string, reason *string) error {
-					if reason != nil && *reason != "" {
-						if thinkState.EnterReasoning() {
-							out <- AsyncChatResult{
-								Answer:       "",
-								Reference:    map[string]interface{}{},
-								AudioBinary:  nil,
-								CreatedAt:    float64(time.Now().Unix()),
-								Final:        false,
-								StartToThink: true,
-							}
-						}
-						deltas := NextThinkDelta(thinkState, *reason, 16)
-						for _, d := range deltas {
-							if d.Kind == ThinkDeltaText && d.Value != "" {
-								fullAnswer += d.Value
-								out <- AsyncChatResult{
-									Answer:      d.Value,
-									Reference:   map[string]interface{}{},
-									AudioBinary: s.synthesizeTTS(ctx, ttsModel, d.Value),
-									CreatedAt:   float64(time.Now().Unix()),
-									Final:       false,
-								}
-							}
+			onDelta := func(answer *string, reason *string) error {
+				if reason != nil && *reason != "" {
+					if thinkState.EnterReasoning() {
+						if !sendResult(AsyncChatResult{
+							Answer:       "",
+							Reference:    map[string]interface{}{},
+							AudioBinary:  nil,
+							CreatedAt:    float64(time.Now().Unix()),
+							Final:        false,
+							StartToThink: true,
+						}) {
+							return ctx.Err()
 						}
 					}
-					if isContentDelta(answer) {
-						if thinkState.ExitReasoning() {
-							for _, d := range FlushRemaining(thinkState) {
-								if d.Kind == ThinkDeltaText && d.Value != "" {
-									fullAnswer += d.Value
-									out <- AsyncChatResult{
-										Answer:      d.Value,
-										Reference:   map[string]interface{}{},
-										AudioBinary: s.synthesizeTTS(ctx, ttsModel, d.Value),
-										CreatedAt:   float64(time.Now().Unix()),
-										Final:       false,
-									}
-								}
-							}
-							out <- AsyncChatResult{
-								Answer:      "",
+					deltas := NextThinkDelta(thinkState, *reason, 16)
+					for _, d := range deltas {
+						if d.Kind == ThinkDeltaText && d.Value != "" {
+							fullAnswer += d.Value
+							if !sendResult(AsyncChatResult{
+								Answer:      d.Value,
 								Reference:   map[string]interface{}{},
-								AudioBinary: nil,
+								AudioBinary: s.synthesizeTTS(ctx, ttsModel, d.Value),
 								CreatedAt:   float64(time.Now().Unix()),
 								Final:       false,
-								EndToThink:  true,
+							}) {
+								return ctx.Err()
 							}
 						}
-						fullAnswer += *answer
-						deltas := BufferAnswerDelta(thinkState, *answer, 16)
-						for _, d := range deltas {
+					}
+				}
+				if isContentDelta(answer) {
+					if thinkState.ExitReasoning() {
+						for _, d := range FlushRemaining(thinkState) {
 							if d.Kind == ThinkDeltaText && d.Value != "" {
-								out <- AsyncChatResult{
+								fullAnswer += d.Value
+								if !sendResult(AsyncChatResult{
 									Answer:      d.Value,
 									Reference:   map[string]interface{}{},
 									AudioBinary: s.synthesizeTTS(ctx, ttsModel, d.Value),
 									CreatedAt:   float64(time.Now().Unix()),
 									Final:       false,
+								}) {
+									return ctx.Err()
 								}
 							}
 						}
+						if !sendResult(AsyncChatResult{
+							Answer:      "",
+							Reference:   map[string]interface{}{},
+							AudioBinary: nil,
+							CreatedAt:   float64(time.Now().Unix()),
+							Final:       false,
+							EndToThink:  true,
+						}) {
+							return ctx.Err()
+						}
 					}
-					return nil
+					fullAnswer += *answer
+					deltas := BufferAnswerDelta(thinkState, *answer, 16)
+					for _, d := range deltas {
+						if d.Kind == ThinkDeltaText && d.Value != "" {
+							if !sendResult(AsyncChatResult{
+								Answer:      d.Value,
+								Reference:   map[string]interface{}{},
+								AudioBinary: s.synthesizeTTS(ctx, ttsModel, d.Value),
+								CreatedAt:   float64(time.Now().Unix()),
+								Final:       false,
+							}) {
+								return ctx.Err()
+							}
+						}
+					}
+				}
+				return nil
+			}
+			// Failover: a gp- group reference whose invocation fails before
+			// any delta reached the client flips its current member inactive
+			// and retries once on the next member. Once deltas have streamed
+			// the answer cannot be replayed on another model, so the error
+			// surfaces as-is.
+			driverErr := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
+				func(context.Context) (*modelModule.ChatModel, error) { return chatModel, nil },
+				func(ctx context.Context) (*modelModule.ChatModel, error) {
+					return s.ModelFactory.NewChatModel(modelCtx, chat.LLMID)
 				},
-			)
+				func(ctx context.Context, model *modelModule.ChatModel) error {
+					thinkState = &ThinkStreamState{}
+					fullAnswer = ""
+					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
+				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
+				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
-				out <- AsyncChatResult{
+				if ctx.Err() != nil {
+					return
+				}
+				sendResult(AsyncChatResult{
 					Answer: fmt.Sprintf("**ERROR**: %s", driverErr.Error()),
 					Final:  true,
-				}
+				})
+				return
+			}
+			if ctx.Err() != nil {
 				return
 			}
 			timer.Exit(common.PhaseGenerateAnswer)
@@ -1786,21 +2035,25 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			for _, d := range FlushRemaining(thinkState) {
 				if d.Kind == ThinkDeltaMarker && d.Value == "</think>" {
 					hadThinkClose = true
-					out <- AsyncChatResult{
+					if !sendResult(AsyncChatResult{
 						Answer:      "",
 						Reference:   map[string]interface{}{},
 						AudioBinary: nil,
 						CreatedAt:   float64(time.Now().Unix()),
 						Final:       false,
 						EndToThink:  true,
+					}) {
+						return
 					}
 				} else if d.Kind == ThinkDeltaText && d.Value != "" {
-					out <- AsyncChatResult{
+					if !sendResult(AsyncChatResult{
 						Answer:      d.Value,
 						Reference:   map[string]interface{}{},
 						AudioBinary: s.synthesizeTTS(ctx, ttsModel, d.Value),
 						CreatedAt:   float64(time.Now().Unix()),
 						Final:       false,
+					}) {
+						return
 					}
 				}
 			}
@@ -1808,41 +2061,59 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			// (e.g. model returned only reasoning chunks with no content delta).
 			// Skip when FlushRemaining already emitted a </think> marker.
 			if !hadThinkClose && thinkState.ExitReasoning() {
-				out <- AsyncChatResult{
+				if !sendResult(AsyncChatResult{
 					Answer:      "",
 					Reference:   map[string]interface{}{},
 					AudioBinary: nil,
 					CreatedAt:   float64(time.Now().Unix()),
 					Final:       false,
 					EndToThink:  true,
+				}) {
+					return
 				}
 			}
 			finalAnswer := ExtractVisibleAnswer(thinkState.fullText)
 			if finalAnswer == "" {
 				finalAnswer = fullAnswer
 			}
-			out <- AsyncChatResult{
+			sendResult(AsyncChatResult{
 				Answer:      finalAnswer,
 				Reference:   map[string]interface{}{},
 				AudioBinary: nil,
 				CreatedAt:   float64(time.Now().Unix()),
 				Final:       true,
-			}
+			})
 		} else {
-			// Non-streaming: one-shot call.
+			// Non-streaming: one-shot call, with gp- group failover (flip +
+			// re-resolve + retry once on invocation error).
 			chatCfg := BuildChatConfig(chat, config)
-			timer.Enter(common.PhaseGenerateAnswer)
-			resp, err := chatModel.ChatWithMessages(ctx, chatMessages, chatCfg, nil)
-			timer.Exit(common.PhaseGenerateAnswer)
+			var resp *modelModule.ChatResponse
+			err := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
+				func(context.Context) (*modelModule.ChatModel, error) { return chatModel, nil },
+				func(ctx context.Context) (*modelModule.ChatModel, error) {
+					return s.ModelFactory.NewChatModel(modelCtx, chat.LLMID)
+				},
+				func(ctx context.Context, model *modelModule.ChatModel) error {
+					timer.Enter(common.PhaseGenerateAnswer)
+					r, callErr := model.ChatWithMessages(ctx, chatMessages, chatCfg, nil)
+					timer.Exit(common.PhaseGenerateAnswer)
+					if callErr != nil {
+						return callErr
+					}
+					resp = r
+					return nil
+				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
+				nil)
 			if err != nil {
-				out <- AsyncChatResult{
+				sendResult(AsyncChatResult{
 					Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
 					Final:  true,
-				}
+				})
 				return
 			}
 			answer := ""
-			if resp.Answer != nil {
+			if resp != nil && resp.Answer != nil {
 				answer = *resp.Answer
 			}
 			// Debug log matching Python's dialog_service.py:335-336.
@@ -1855,20 +2126,19 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			common.Debug("User: " + userContent + "|Assistant: " + answer)
 
 			// Raw answer with full TTS, no decorate_answer. Caller handles decoration.
-			out <- AsyncChatResult{
+			sendResult(AsyncChatResult{
 				Answer:      answer,
 				Reference:   map[string]interface{}{},
 				AudioBinary: s.synthesizeTTS(ctx, ttsModel, answer),
 				CreatedAt:   float64(time.Now().Unix()),
 				Final:       true,
-			}
+			})
 		}
 	}()
 
 	return out, nil
 }
 
-// splitChatAttachments resolves the last message's file attachments into
 // text content (entries joined by "\n\n") and image data URIs, reading
 // each blob from storage at most once.
 //
@@ -1880,22 +2150,25 @@ func (s *ChatPipelineService) AsyncChatSolo(
 //
 // Downstream ConvertLastUserMsgToMultimodal → parseDataURIOrB64 accepts the
 // returned data URIs directly.
-func (s *ChatPipelineService) splitChatAttachments(ctx context.Context, userID string, files interface{}) (string, []string) {
+func (s *ChatPipelineService) splitChatAttachments(ctx context.Context, files interface{}) (string, []string, error) {
 	// ── File-dict mode ──
 	if fileDicts, ok := parseFileDicts(files); ok {
 		// Only used for GetFileContents (read-only); nil DocRemover means
 		// this FileService MUST NOT be used for DeleteFiles.
-		fileSvc := file.NewFileService(CheckFileTeamPermission, nil)
-		texts, images, err := fileSvc.GetFileContents(ctx, userID, fileDicts)
+		fileSvc := file.NewFileService(nil)
+		texts, images, err := fileSvc.GetFileContents(ctx, fileDicts)
 		if err != nil {
+			if errors.Is(err, utility.ErrFeatureDisabled) {
+				return "", nil, err
+			}
 			common.Warn("GetFileContents failed in splitChatAttachments",
 				zap.Error(err))
-			return "", nil
+			return "", nil, nil
 		}
 		if len(texts) == 0 {
-			return "", images
+			return "", images, nil
 		}
-		return strings.Join(texts, "\n\n"), images
+		return strings.Join(texts, "\n\n"), images, nil
 	}
 
 	// ── String mode ──
@@ -1930,9 +2203,9 @@ func (s *ChatPipelineService) splitChatAttachments(ctx context.Context, userID s
 		}
 	}
 	if len(texts) == 0 {
-		return "", images
+		return "", images, nil
 	}
-	return strings.Join(texts, "\n\n"), images
+	return strings.Join(texts, "\n\n"), images, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1994,14 +2267,6 @@ func normalizeInternetFlag(v interface{}) *bool {
 	return nil
 }
 
-// shouldUseWebSearch returns true if web search should be enabled.
-// Mirrors Python's _should_use_web_search (dialog_service.py:122-126):
-// A web search provider must be configured on chat.PromptConfig AND the internet
-// flag must normalize to explicit true.
-//
-// The second parameter takes the raw internet value (typically
-// kwargs["internet"] at the call site) — same shape as Python's
-// `_should_use_web_search(chat.prompt_config, kwargs.get("internet"))`.
 func (s *ChatPipelineService) shouldUseWebSearch(chat *entity.Chat, internet interface{}) bool {
 	if chat.PromptConfig == nil {
 		return false
@@ -2011,39 +2276,6 @@ func (s *ChatPipelineService) shouldUseWebSearch(chat *entity.Chat, internet int
 	}
 	normalized := normalizeInternetFlag(internet)
 	return normalized != nil && *normalized
-}
-
-// harnessWebSearchFunc builds the callback the agentic harness' web_search tool
-// invokes (Python RAGTools(web_search=...)). It resolves the provider once and
-// runs one provider query per requested query, flattening each result's chunk
-// text. A per-query failure is logged and skipped — mirroring Python
-// _exec_web_search, where one bad query must not fail the whole tool call.
-// Returns nil when no provider is configured so the tool stays hidden.
-func (s *ChatPipelineService) harnessWebSearchFunc(promptConfig map[string]interface{}) func(context.Context, []string) ([]string, error) {
-	provider := resolveWebSearchProvider(promptConfig)
-	if provider == nil {
-		return nil
-	}
-	return func(ctx context.Context, queries []string) ([]string, error) {
-		out := make([]string, 0, len(queries)*6)
-		for _, q := range queries {
-			if strings.TrimSpace(q) == "" {
-				continue
-			}
-			res, err := s.retrieveWebSearch(ctx, provider, q)
-			if err != nil {
-				common.Warn("harness web search failed for a query", zap.Error(err))
-				continue
-			}
-			chunks, _ := res["chunks"].([]map[string]interface{})
-			for _, c := range chunks {
-				if text := getMapString(c, "content_with_weight", "content"); text != "" {
-					out = append(out, text)
-				}
-			}
-		}
-		return out, nil
-	}
 }
 
 // tavilyRetrieve calls the Tavily API and returns results in the same chunk
@@ -2128,12 +2360,13 @@ func (s *ChatPipelineService) tavilyRetrieve(ctx context.Context, apiKey, questi
 	}, nil
 }
 
+var tokenizeWhitespaceRe = regexp.MustCompile(`\s+`)
+
 // tokenizeText is a lightweight tokenizer for Tavily content.
 // It lowercases and splits on whitespace, similar to rag_tokenizer.tokenize.
 func tokenizeText(text string) string {
 	// Collapse multiple whitespaces and split.
-	ws := regexp.MustCompile(`\s+`)
-	text = ws.ReplaceAllString(text, " ")
+	text = tokenizeWhitespaceRe.ReplaceAllString(text, " ")
 	// Convert to lowercase for tokenization.
 	return strings.ToLower(text)
 }
@@ -2155,136 +2388,49 @@ func tokenizeText(text string) string {
 // models reject them at the provider (e.g. Zhipu GLM error 1210:
 // messages.content.type only allows 'text').
 func (s *ChatPipelineService) getLLMModelConfig(ctx context.Context, chat *entity.Chat) (map[string]interface{}, string, string, string, error) {
-	if chat.LLMID == "" {
-		// Branch 3: no explicit LLM → tenant default chat model.
-		target, err := s.ModelProviderSvc.modelSolver().ResolveDefaultModelConfig(ctx, chat.TenantID, entity.ModelTypeChat)
-		if err != nil || target == nil {
-			return nil, "", "", "", err
-		}
-		cfg, modelName, factoryName, baseURL, err := s.buildLLMModelConfig(
-			target.Driver, target.ModelName, target.APIConfig, target.MaxTokens, err,
-		)
-		if err != nil {
-			return nil, "", "", "", err
-		}
-		// Probe the default model's enrolled types so a vision-capable
-		// default dispatches as image2text (same rule as the explicit-LLM
-		// branches below), and carry the tool capability the resolution
-		// already computed.
-		cfg["model_type"] = s.resolveChatModelType(ctx, chat.TenantID, modelTargetRef(target))
-		cfg["is_tools"] = target.SupportsTools
-		return cfg, modelName, factoryName, baseURL, nil
+	ctx = permission.WithTenantID(ctx, chat.TenantID)
+	var info *modelModule.ModelInfo
+	var err error
+	if strings.TrimSpace(chat.LLMID) == "" {
+		info, err = s.ModelFactory.ResolveDefaultInfo(ctx, entity.ModelTypeChat)
+	} else {
+		info, err = s.ModelFactory.ResolveInfo(ctx, entity.ModelTypeChat, chat.LLMID)
 	}
-
-	// Branches 1/2: explicit LLM. Resolve it as a Chat model first so an
-	// image2text-only enrollment is rejected. The enrolled type is resolved
-	// separately below only to decide whether image attachments are allowed.
-	//
-	// This mirrors Python, which resolves chat_mdl once in get_models() and then
-	// reads chat_mdl.is_tools off it (dialog_service.py rag_agent): one lookup, and
-	// the model that runs is by construction the model that was judged.
-	target, err := s.ModelProviderSvc.modelSolver().ResolveModelConfig(ctx, chat.TenantID, entity.ModelTypeChat, chat.LLMID)
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	cfg, modelName, factoryName, baseURL, err := s.buildLLMModelConfig(
-		target.Driver, target.ModelName, target.APIConfig, target.MaxTokens, nil,
-	)
+	cfg, modelName, factoryName, baseURL, err := s.buildLLMModelConfig(info)
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	cfg["model_type"] = s.resolveChatModelType(ctx, chat.TenantID, chat.LLMID)
-	cfg["is_tools"] = target.SupportsTools
+	cfg["model_type"] = "chat"
+	if entity.ModelTypeFromStrings(info.ModelTypes).Has(entity.ModelTypeImage2Text) {
+		cfg["model_type"] = "image2text"
+	}
+	cfg["is_tools"] = info.SupportsTools
 	return cfg, modelName, factoryName, baseURL, nil
 }
 
-// reasoningNeedsAgenticGraph collapses Python rag_agent's two guards: reasoning on
-// and a tool-calling chat model. The loop exists so the outer model can call the
-// bound rag tool — with a model that never emits a tool_call the whole research
-// budget goes to turns that retrieve nothing, so Python routes those requests to
-// async_chat, the regular RAG branch below.
-func reasoningNeedsAgenticGraph(chat *entity.Chat, cfg map[string]interface{}, reasoningLevel int) bool {
-	if chat == nil || reasoningLevel <= 0 {
-		return false
+// buildLLMModelConfig returns only the public metadata needed by RAG's token
+// fitting and attachment dispatch. The persisted legacy max_tokens value is
+// the input/context budget; max_output is the catalog output limit, which
+// sizes the completion reserve and which ChatModel enforces on generation.
+func (s *ChatPipelineService) buildLLMModelConfig(info *modelModule.ModelInfo) (map[string]interface{}, string, string, string, error) {
+	if info == nil {
+		return nil, "", "", "", fmt.Errorf("chat model metadata is unavailable")
 	}
-	if chatConfigSupportsTools(cfg) {
-		return true
-	}
-	common.Info("LLM does not support tool calls; falling back to regular RAG chat",
-		zap.Int("reasoning_level", reasoningLevel))
-	return false
-}
-
-// chatConfigSupportsTools mirrors Python's `getattr(chat_mdl, "is_tools", False)`.
-// The flag rides on the resolved model config — getLLMModelConfig copies it off
-// the resolution (resolvedModel.supportsTools) — so this is a field read, exactly
-// like Python's, with no second lookup that could resolve a different model than
-// the one the request runs on. A missing flag means the model was never resolved,
-// which counts as unsupported, the same as Python's default.
-func chatConfigSupportsTools(cfg map[string]interface{}) bool {
-	if cfg == nil {
-		return false
-	}
-	// Read the resolved capability as a boolean. ModelSolver accepts the
-	// persisted JSON boolean and the historical string representation before it
-	// stores the result on ModelTarget.
-	switch v := cfg["is_tools"].(type) {
-	case bool:
-		return v
-	case string:
-		return strings.EqualFold(strings.TrimSpace(v), "true")
-	case float64:
-		return v != 0
-	}
-	return false
-}
-
-// resolveChatModelType renders the enrolled type of llmRef as the config's
-// model_type value. Probe failures are conservative: they yield "chat", which
-// drops image attachments instead of risking a provider-side rejection.
-func (s *ChatPipelineService) resolveChatModelType(ctx context.Context, tenantID, llmRef string) string {
-	return chatModelTypeName(s.ModelProviderSvc.modelSolver().ResolveChatModelType(ctx, tenantID, llmRef))
-}
-
-// chatModelTypeName renders a resolved model type as the model_type value
-// downstream image-attachment dispatch compares against.
-func chatModelTypeName(modelType entity.ModelType) string {
-	if modelType.Has(entity.ModelTypeImage2Text) {
-		return "image2text"
-	}
-	return "chat"
-}
-
-// buildLLMModelConfig collapses the (driver, modelName, apiConfig,
-// _, err) tuple from a model-provider lookup into the dict-shaped
-// config the rest of async_chat.go consumes. Default "model_type" is
-// "chat"; callers that resolved a different type overwrite the key
-// before returning.
-func (s *ChatPipelineService) buildLLMModelConfig(
-	driver modelModule.ModelDriver,
-	modelName string,
-	apiConfig *modelModule.APIConfig,
-	maxTokens int,
-	err error,
-) (map[string]interface{}, string, string, string, error) {
-	if err != nil {
-		return nil, "", "", "", err
-	}
-	// Match Python: llm.max_tokens if llm.max_tokens else 8192.
-	if maxTokens == 0 {
-		maxTokens = 8192
+	contextLength := info.ContextLength
+	if contextLength <= 0 {
+		contextLength = 8192
 	}
 	cfg := map[string]interface{}{
 		"model_type":  "chat",
-		"llm_name":    modelName,
-		"max_tokens":  maxTokens,
-		"llm_factory": driver.Name(),
+		"llm_name":    info.Name,
+		"max_tokens":  contextLength,
+		"max_output":  info.MaxOutput,
+		"llm_factory": info.ProviderName,
 	}
-	baseURL := ""
-	if apiConfig != nil && apiConfig.BaseURL != nil {
-		baseURL = *apiConfig.BaseURL
-	}
-	return cfg, modelName, driver.Name(), baseURL, nil
+	return cfg, info.Name, info.ProviderName, "", nil
 }
 
 // getModels resolves all models needed for the RAG pipeline.
@@ -2325,9 +2471,7 @@ func (s *ChatPipelineService) getModels(ctx context.Context, chat *entity.Chat) 
 		}
 		if kbs[0].EmbdID != "" {
 			embdTenantID := kbs[0].TenantID
-			target, err := s.ModelProviderSvc.modelSolver().ResolveModelConfig(
-				ctx, embdTenantID, entity.ModelTypeEmbedding, kbs[0].EmbdID,
-			)
+			model, err := s.ModelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, embdTenantID), kbs[0].EmbdID)
 			if err != nil {
 				common.Warn("Failed to get embedding model for chat retrieval",
 					zap.String("embdID", kbs[0].EmbdID),
@@ -2335,31 +2479,31 @@ func (s *ChatPipelineService) getModels(ctx context.Context, chat *entity.Chat) 
 					zap.Error(err))
 				return nil, nil, nil, nil, nil, fmt.Errorf("failed to get embedding model: %w", err)
 			}
-			embModel = modelModule.NewEmbeddingModel(target.Driver, &target.ModelName, target.APIConfig, target.MaxTokens)
+			embModel = model
 		}
 	}
 
 	// Chat model.
-	var target *ModelTarget
-	var err error
-	if strings.TrimSpace(chat.LLMID) == "" {
-		target, err = s.ModelProviderSvc.modelSolver().ResolveDefaultModelConfig(ctx, chat.TenantID, entity.ModelTypeChat)
-	} else {
-		target, err = s.ModelProviderSvc.modelSolver().ResolveModelConfig(ctx, chat.TenantID, entity.ModelTypeChat, chat.LLMID)
-	}
+	modelCtx := permission.WithTenantID(ctx, chat.TenantID)
 	var chatModel *modelModule.ChatModel
-	if err == nil {
-		chatModel = modelModule.NewChatModel(target.Driver, &target.ModelName, target.APIConfig)
+	if strings.TrimSpace(chat.LLMID) == "" {
+		chatModel, _ = s.ModelFactory.NewDefaultChatModel(modelCtx)
+	} else {
+		chatModel, _ = s.ModelFactory.NewChatModel(modelCtx, chat.LLMID)
 	}
 
 	// Rerank model.
 	var rerankModel *modelModule.RerankModel
 	if chat.RerankID != "" {
-		target, err := s.ModelProviderSvc.modelSolver().ResolveModelConfig(
-			ctx, chat.TenantID, entity.ModelTypeRerank, chat.RerankID,
-		)
-		if err == nil {
-			rerankModel = modelModule.NewRerankModel(target.Driver, &target.ModelName, target.APIConfig, target.MaxTokens)
+		m, rerr := s.ModelFactory.NewRerankModel(modelCtx, chat.RerankID)
+		if rerr != nil {
+			// A gp- group reference with no usable member (or a broken model
+			// configuration) must not degrade silently to "no rerank" — the
+			// dialog would return unranked results with no trace of why.
+			common.Warn("Failed to get rerank model; continuing without rerank",
+				zap.String("rerankID", chat.RerankID), zap.Error(rerr))
+		} else {
+			rerankModel = m
 		}
 	}
 
@@ -2367,10 +2511,7 @@ func (s *ChatPipelineService) getModels(ctx context.Context, chat *entity.Chat) 
 	var ttsModel *modelModule.TTSModel
 	if chat.PromptConfig != nil {
 		if useTTS, _ := chat.PromptConfig["tts"].(bool); useTTS {
-			target, err := s.ModelProviderSvc.modelSolver().ResolveDefaultModelConfig(ctx, chat.TenantID, entity.ModelTypeTTS)
-			if err == nil {
-				ttsModel = modelModule.NewTTSModel(target.Driver, &target.ModelName, target.APIConfig)
-			}
+			ttsModel, _ = s.ModelFactory.NewDefaultTTSModel(modelCtx)
 		}
 	}
 
@@ -2400,6 +2541,113 @@ func factoryFromLLMID(llmID string) string {
 		return "openai"
 	}
 	return provider
+}
+
+// agenticRag drives the agentic (ReAct) conversation mode via eino ADK's
+// adk.ChatModelAgent. It mirrors AsyncChat's channel contract: yields
+// AsyncChatResult deltas (answer / reasoning / final) over a buffered channel
+// consumed by the same callers (ChatCompletions / OpenAIChatCompletions).
+
+// smartReasoningTimeout is the total wall-clock budget for one agentic agent
+// run, shared by the model and every tool — tools carry no per-call limits of
+// their own. The two HTTP entrypoints pass Request.Context(), which carries no
+// deadline (http.Server.WriteTimeout does not become a handler context
+// deadline), so without an explicit budget here a client that keeps the
+// connection open could let the agent burn CPU indefinitely.
+//
+// The budget must cover the main research loop AND the whole delivery gate:
+// auditing a deliverable costs one auditor sub-agent run per pass (deep
+// list_chunks reads plus the echoed verdict), and each repair turn repeats the
+// retrieval cycle. Ten minutes sufficed while the loop ended early; once the
+// templates mandate constraint-first retrieval and multi-pass auditing, the
+// main loop alone can consume half of it and the gate then dies mid-flight —
+// every in-flight tool call fails with "context deadline exceeded" at the
+// deadline (observed on q268, where two Elasticsearch queries died at exactly
+// T+10m while the cluster was green, and the gate shipped pure narration
+// because there was no budget left to repair or even to synthesize).
+// Raised to 30 minutes on 2026-09-17 for the slow-plan experiment: with 10-minute per-call
+// budgets a single stalled call plus the audit passes can consume most of 20 minutes and
+// leave nothing for the synthesis turn.
+var smartReasoningTimeout = 30 * time.Minute
+
+// buildCodexReference turns a mode 8 answer's citations into the reference payload and
+// rewrites the answer's provenance to that payload's numbering. The model ends each sourced
+// line with a provenance tuple — `(doc: …, doc_id: …, chunk_id: <id>, snippet: "…")` for a
+// corpus passage, `(source: web, url: <url>, title: <title>, snippet: "…")` for a web one —
+// and this resolves them, strips the tuples and appends the markers (see
+// agentic_rag.RewriteProvenance), so `[ID:N]` indexes reference.chunks[N].
+//
+// Both sources encode into ONE 0-based sequence: the corpus chunks that resolved first (in
+// citation order), then the web passages (in citation order). The payload array carries the
+// same order, so a single numbering covers both and the client needs no source-specific
+// rule.
+//
+// Verification differs by source, deliberately:
+//   - a corpus chunk_id must exist AND belong to the conversation's datasets
+//     (fetchChunksByIDs). That is the whole of the corpus check — there is no served-chunk
+//     ledger (see D12), so a chunk the model names but never retrieved still resolves as
+//     long as it is in scope;
+//   - a web url is the MODEL's own claim. The turn records nothing about what a search
+//     served, so url/title/snippet are taken from the answer as written.
+//
+// An unresolvable corpus id keeps its tuple in the answer: an unverifiable citation stays
+// visible instead of silently vanishing or pointing at a wrong index.
+func (s *ChatPipelineService) buildCodexReference(ctx context.Context, tenantID string, datasetIDs []string, final string) (map[string]interface{}, string) {
+	corpus := agentic_rag.ExtractCitedChunkIDs(final)
+	web := agentic_rag.ExtractCitedWebSources(final)
+	if len(corpus) == 0 && len(web) == 0 {
+		return map[string]interface{}{}, final
+	}
+	byID := make(map[string]map[string]interface{}, len(corpus)+len(web))
+	for _, r := range fetchChunksByIDs(ctx, datasetIDs, corpus) {
+		if id, ok := r["id"].(string); ok {
+			byID[id] = r
+		}
+	}
+	// One numbering, corpus first then web, each in citation order. Only what resolved
+	// takes a number: the marker IS the payload position.
+	order := make([]string, 0, len(corpus)+len(web))
+	for _, id := range corpus {
+		if _, ok := byID[id]; ok {
+			order = append(order, id)
+		}
+	}
+	for _, w := range web {
+		if _, dup := byID[w.URL]; dup {
+			continue
+		}
+		title := w.Title
+		if title == "" {
+			title = w.URL
+		}
+		// Same shape the in-process web path builds (see buildAgenticReference), so the
+		// client renders a web citation exactly like a corpus one.
+		byID[w.URL] = map[string]interface{}{
+			"id": w.URL, "doc_id": w.URL, "docnm_kwd": title,
+			"content_with_weight": w.Snippet, "url": w.URL,
+			"kb_id": []interface{}{}, "img_id": "", "positions": []interface{}{},
+		}
+		order = append(order, w.URL)
+	}
+	if len(order) == 0 {
+		return map[string]interface{}{}, final
+	}
+	ordered := make([]map[string]interface{}, 0, len(order))
+	index := make(map[string]int, len(order))
+	for i, key := range order {
+		ordered = append(ordered, byID[key])
+		index[key] = i
+	}
+	marked := agentic_rag.RewriteProvenance(final, index)
+	common.InfoCtx(ctx, "codex citations built",
+		zap.Int("corpus_cited", len(corpus)),
+		zap.Int("web_cited", len(web)),
+		zap.Int("resolved", len(order)),
+		zap.Int("final_bytes", len(marked)))
+	return map[string]interface{}{
+		"chunks":   chunksFormat(ordered),
+		"doc_aggs": agenticDocAggs(ordered),
+	}, marked
 }
 
 // The handler in openai_chat.go has already rejected requests
@@ -2445,6 +2693,18 @@ func emptyResponseApplies(knowledgeCount int, attachments string, imageAttachmen
 	return knowledgeCount == 0 && attachments == "" && !imageAttachments
 }
 
+// emptyResponseReference is the reference the empty-response fallback closes
+// the stream with. With citations off it is empty. With citations on it is the
+// retrieval result, unless retrieval returned chunks but none of them entered
+// the prompt (no room in the knowledge budget): then it is empty too, so the
+// client never gets sources for passages the answer could not have used.
+func emptyResponseReference(kbinfos map[string]interface{}, knowledges []string, quote bool) map[string]interface{} {
+	if !quote || (len(knowledges) == 0 && len(chunksFromKBInfos(kbinfos)) > 0) {
+		return map[string]interface{}{}
+	}
+	return kbinfos
+}
+
 // splitFileAttachments mirrors Python's `split_file_attachments` at
 // dialog_service.py:371-392. It separates `messages[-1]["files"]`
 // into text-file content and image attachments.
@@ -2462,18 +2722,20 @@ func emptyResponseApplies(knowledgeCount int, attachments string, imageAttachmen
 //     URIs → image files.
 //     - raw=true: all items go to textAttachments (Python's FileService.get_files
 //     with raw=True pre-separates images, so non-image content arrives here).
-func splitFileAttachments(ctx context.Context, userID string, files interface{}, raw bool) (textAttachments []string, imageAttachments []string) {
+func splitFileAttachments(ctx context.Context, files interface{}, raw bool) (textAttachments []string, imageAttachments []string, err error) {
 	// ── Mode 1: file dicts (Python-compatible) ──
 	if fileDicts, ok := parseFileDicts(files); ok {
 		// Only used for GetFileContents (read-only); nil DocRemover means
 		// this FileService MUST NOT be used for DeleteFiles.
-		fileSvc := file.NewFileService(CheckFileTeamPermission, nil)
-		texts, images, err := fileSvc.GetFileContents(ctx, userID, fileDicts)
+		fileSvc := file.NewFileService(nil)
+		texts, images, err := fileSvc.GetFileContents(ctx, fileDicts)
 		if err != nil {
-			common.Warn("GetFileContents failed, falling back to string splitting",
-				zap.Error(err))
+			if errors.Is(err, utility.ErrFeatureDisabled) {
+				return nil, nil, err
+			}
+			common.Warn("GetFileContents failed, falling back to string splitting", zap.Error(err))
 		} else {
-			return texts, images
+			return texts, images, nil
 		}
 	}
 
@@ -2502,7 +2764,7 @@ func splitFileAttachments(ctx context.Context, userID string, files interface{},
 				}
 			}
 		}
-		return texts, images
+		return texts, images, nil
 	}
 
 	// raw=false: split by "data:" prefix.
@@ -2529,7 +2791,7 @@ func splitFileAttachments(ctx context.Context, userID string, files interface{},
 			}
 		}
 	}
-	return texts, images
+	return texts, images, nil
 }
 
 // parseFileDicts attempts to parse files as a list of file-dict maps
@@ -2568,30 +2830,71 @@ func parseFileDicts(files interface{}) ([]map[string]interface{}, bool) {
 	return nil, false
 }
 
+var (
+	ttsControlRe    = regexp.MustCompile(`[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]`)
+	ttsEmojiRe      = regexp.MustCompile("[\U0001f600-\U0001f64f\U0001f300-\U0001f5ff\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff\U00002700-\U000027bf\U0001f900-\U0001f9ff\U0001fa70-\U0001faff\U0001fad0-\U0001faff]+")
+	ttsWhitespaceRe = regexp.MustCompile(`\s+`)
+	ttsTagRe        = regexp.MustCompile(`<(/?)([A-Za-z][A-Za-z0-9:-]*)(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\s*/?>`)
+)
+
 // cleanTTSText sanitizes text for TTS synthesis.
-// Mirrors dialog_service.py:1404-1423.
 func cleanTTSText(text string) string {
 	if text == "" {
 		return ""
 	}
+	// Drop invalid UTF-8 before applying the character limit.
+	text = strings.ToValidUTF8(text, "")
 	// Strip control chars.
-	controlRe := regexp.MustCompile(`[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]`)
-	text = controlRe.ReplaceAllString(text, "")
+	text = ttsControlRe.ReplaceAllString(text, "")
 	// Strip emojis.
-	emojiRe := regexp.MustCompile("[\U0001f600-\U0001f64f\U0001f300-\U0001f5ff\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff\U00002700-\U000027bf\U0001f900-\U0001f9ff\U0001fa70-\U0001faff\U0001fad0-\U0001faff]+")
-	text = emojiRe.ReplaceAllString(text, "")
+	text = ttsEmojiRe.ReplaceAllString(text, "")
+	text = stripTTSTags(text)
 	// Collapse whitespace.
-	wsRe := regexp.MustCompile(`\s+`)
-	text = wsRe.ReplaceAllString(text, " ")
+	text = ttsWhitespaceRe.ReplaceAllString(text, " ")
 	text = strings.TrimSpace(text)
-	if len(text) > 500 {
-		text = text[:500]
+	if r := []rune(text); len(r) > 500 {
+		text = string(r[:500])
 	}
 	return text
 }
 
+// stripTTSTags removes paired markup and standalone reasoning/void tags.
+// Unmatched tags stay literal so compact comparisons such as a<b>c survive.
+func stripTTSTags(text string) string {
+	// Quoted attributes may contain > without ending the tag.
+	matches := ttsTagRe.FindAllStringSubmatchIndex(text, -1)
+	strip := make([]bool, len(matches))
+	open := make(map[string][]int)
+	for i, match := range matches {
+		name := strings.ToLower(text[match[4]:match[5]])
+		switch name {
+		case "think", "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr":
+			strip[i] = true
+		default:
+			if strings.HasSuffix(text[match[0]:match[1]], "/>") {
+				strip[i] = true
+			} else if match[2] == match[3] {
+				open[name] = append(open[name], i)
+			} else if stack := open[name]; len(stack) > 0 {
+				strip[stack[len(stack)-1]] = true
+				strip[i] = true
+				open[name] = stack[:len(stack)-1]
+			}
+		}
+	}
+	var result strings.Builder
+	last := 0
+	for i, match := range matches {
+		if strip[i] {
+			result.WriteString(text[last:match[0]])
+			last = match[1]
+		}
+	}
+	result.WriteString(text[last:])
+	return result.String()
+}
+
 // synthesizeTTS calls the TTS model to convert text to audio.
-// Mirrors dialog_service.py:1426-1432.
 func (s *ChatPipelineService) synthesizeTTS(ctx context.Context, ttsModel *modelModule.TTSModel, text string) interface{} {
 	if ttsModel == nil || text == "" {
 		return nil
@@ -2705,47 +3008,18 @@ func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbin
 	s.MetadataSvc.EnrichChunksWithDocMetadata(ctx, chunks, tenantID, fields)
 }
 
-// kbPrompt builds knowledge prompt blocks from retrieved chunks.
-// Mirrors Python's kb_prompt() in rag/prompts/generator.py.
+// kbPrompt builds knowledge prompt blocks from retrieved chunks, keeping
+// blocks until their tokens, headers included, pass 97% of maxTokens. A
+// non-positive maxTokens leaves no room for any block.
 func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens int) []string {
 	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
-	if !ok || len(chunksRaw) == 0 {
+	if !ok || len(chunksRaw) == 0 || maxTokens <= 0 {
 		return nil
 	}
 
-	// Pass 1: count content tokens to determine how many chunks fit.
-	type chunkContent struct {
-		content string
-	}
-	contents := make([]chunkContent, 0, len(chunksRaw))
-	for _, ck := range chunksRaw {
-		c := getMapString(ck, "content_with_weight", "content")
-		if c == "" {
-			continue
-		}
-		contents = append(contents, chunkContent{content: c})
-	}
-
-	usedTokenCount := 0
-	chunksNum := 0
-	for _, cc := range contents {
-		usedTokenCount += graph.NumTokensFromString(cc.content)
-		chunksNum++
-		if float64(maxTokens)*0.97 < float64(usedTokenCount) {
-			common.Warn("Not all the retrieval into prompt",
-				zap.Int("kept", chunksNum),
-				zap.Int("total", len(contents)))
-			break
-		}
-	}
-
-	// Pass 2: format chunks with tree structure, capped at chunksNum.
-	if chunksNum > len(chunksRaw) {
-		chunksNum = len(chunksRaw)
-	}
 	var result []string
-	for i := 0; i < chunksNum; i++ {
-		ck := chunksRaw[i]
+	usedTokenCount := 0
+	for i, ck := range chunksRaw {
 		c := getMapString(ck, "content_with_weight", "content")
 		if c == "" {
 			continue
@@ -2759,13 +3033,26 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		cnt += drawNode("Title", getMapString(ck, "docnm_kwd", "document_name"))
 		cnt += drawNode("URL", getMapString(ck, "url"))
 		if meta, ok := ck["document_metadata"].(map[string]interface{}); ok {
-			for k, v := range meta {
-				cnt += drawNode(k, v)
+			keys := make([]string, 0, len(meta))
+			for k := range meta {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				cnt += drawNode(k, meta[k])
 			}
 		}
 		cnt += "\n└── Content:\n"
 		cnt += c
 		result = append(result, cnt)
+
+		usedTokenCount += graph.NumTokensFromString(cnt)
+		if float64(maxTokens)*0.97 < float64(usedTokenCount) {
+			common.Warn("Not all the retrieval into prompt",
+				zap.Int("kept", len(result)),
+				zap.Int("total", len(chunksRaw)))
+			break
+		}
 	}
 
 	return result
@@ -2887,6 +3174,24 @@ func (s *ChatPipelineService) buildChatMessages(systemContent string, messages [
 	return result
 }
 
+func (s *ChatPipelineService) chatHistoryMessage(ctx context.Context, message map[string]interface{}, modelType, factory string) (map[string]interface{}, error) {
+	if message["role"] != "user" || message["files"] == nil {
+		return message, nil
+	}
+	_, images, attachmentErr := s.splitChatAttachments(ctx, message["files"])
+	if attachmentErr != nil {
+		return nil, attachmentErr
+	}
+	images, _ = gateImageAttachments("", modelType, images)
+	msg := normalizeLLMMessage(message)
+	converted, err := common.ConvertLastUserMsgToMultimodal(msg, images, factory)
+	if err != nil {
+		common.Warn("chat history multimodal conversion failed", zap.Error(err))
+		return msg, nil
+	}
+	return converted, nil
+}
+
 func normalizeLLMMessage(message map[string]interface{}) map[string]interface{} {
 	normalized := make(map[string]interface{}, len(llmMessageFields))
 	for _, field := range llmMessageFields {
@@ -2918,27 +3223,24 @@ func (s *ChatPipelineService) buildChatDriver(ctx context.Context, chat *entity.
 	if chatModel != nil {
 		return chatModel
 	}
-	var target *ModelTarget
-	var err error
+	modelCtx := permission.WithTenantID(ctx, chat.TenantID)
 	if strings.TrimSpace(chat.LLMID) == "" {
-		target, err = s.ModelProviderSvc.modelSolver().ResolveDefaultModelConfig(ctx, chat.TenantID, entity.ModelTypeChat)
-	} else {
-		target, err = s.ModelProviderSvc.modelSolver().ResolveModelConfig(ctx, chat.TenantID, entity.ModelTypeChat, chat.LLMID)
+		model, err := s.ModelFactory.NewDefaultChatModel(modelCtx)
+		if err != nil {
+			return nil
+		}
+		return model
 	}
+	model, err := s.ModelFactory.NewChatModel(modelCtx, chat.LLMID)
 	if err != nil {
 		return nil
 	}
-	return modelModule.NewChatModel(target.Driver, &target.ModelName, target.APIConfig)
+	return model
 }
 
-// HydrateChunkVectors fills the `vector` field on each chunk in `kbinfos`
-// that lacks one, by issuing a single batched fetch via
-// RetrievalService.FetchChunkVectors. Mirrors Python's
-// `async_chat._hydrate_chunk_vectors` at
-// api/db/services/dialog_service.py:62-106.
-//
-// The vector dimension is auto-detected from chunks that already carry a
-// vector. If no chunk has a vector yet, no fetch is attempted (returns 0).
+// HydrateChunkVectors fetches missing vectors for citation and retrieval hits.
+// For openGauss, each dataset uses its own batch and embedding dimension.
+// A stored vector takes precedence over the caller's model dimension.
 //
 // Returns the number of chunks that gained a vector.
 //
@@ -2958,11 +3260,8 @@ func (s *ChatPipelineService) buildChatDriver(ctx context.Context, chat *entity.
 //     "infer from the chunks"; the agentic evidence pool carries no chunk
 //     vectors at all, so its caller passes the model dimension explicitly.
 func HydrateChunkVectors(ctx context.Context, kbinfos map[string]interface{}, tenantIDs []string, kbIDs []string, dim int, docEngine engine.DocEngine) (int, error) {
-	if kbinfos == nil {
-		return 0, nil
-	}
-	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
-	if !ok || len(chunksRaw) == 0 {
+	chunks, _ := kbinfos["chunks"].([]map[string]interface{})
+	if len(chunks) == 0 || len(tenantIDs) == 0 {
 		return 0, nil
 	}
 	if docEngine == nil {
@@ -2980,51 +3279,71 @@ func HydrateChunkVectors(ctx context.Context, kbinfos map[string]interface{}, te
 	// only when `any(x for x in v)` (dialog_service.py:93-95). A length check
 	// alone skips exactly the chunks hydration exists for, leaving them at zero
 	// similarity where they can never be cited.
-	if dim <= 0 {
-		dim = firstChunkVectorDim(chunksRaw)
+	svc := nlp.NewRetrievalService(docEngine, dao.NewDocumentDAO())
+	if engine.Type(docEngine) != engine.EngineOpenGauss {
+		if dim <= 0 {
+			dim = firstChunkVectorDim(chunks)
+		}
+		if dim <= 0 {
+			return 0, nil
+		}
+		return hydrateVectorBatch(ctx, svc, chunks, tenantIDs, kbIDs, dim)
 	}
-	var missing []string
-	for _, cm := range chunksRaw {
-		if vectorHasSignal(chunkVector(cm)) {
+	batches := make(map[string][]map[string]any)
+	for _, chunk := range chunks {
+		kb := common.FirstEngineString(chunk["kb_id"])
+		if kb == "" {
+			kb = common.FirstEngineString(chunk["dataset_id"])
+		}
+		if kb == "" && len(kbIDs) == 1 {
+			kb = kbIDs[0]
+		}
+		if kb == "" || (len(kbIDs) > 0 && !slices.Contains(kbIDs, kb)) {
 			continue
 		}
-		if cid, ok := cm["chunk_id"].(string); ok && cid != "" {
-			missing = append(missing, cid)
+		batches[kb] = append(batches[kb], chunk)
+	}
+	hits := 0
+	var batchErr error
+	for kb, batch := range batches {
+		batchDim := dim
+		if storedDim := storedChunkVectorDim(batch); storedDim > 0 {
+			batchDim = storedDim
+		}
+		if batchDim <= 0 {
+			continue
+		}
+		n, err := hydrateVectorBatch(ctx, svc, batch, tenantIDs, []string{kb}, batchDim)
+		if err != nil {
+			batchErr = errors.Join(batchErr, err)
+		}
+		hits += n
+	}
+	return hits, batchErr
+}
+
+func hydrateVectorBatch(ctx context.Context, svc *nlp.RetrievalService, chunks []map[string]any, tenantIDs, kbIDs []string, dim int) (int, error) {
+	var ids []string
+	for _, chunk := range chunks {
+		if id, _ := chunk["chunk_id"].(string); id != "" && !vectorHasSignal(chunkVector(chunk)) {
+			ids = append(ids, id)
 		}
 	}
-	if len(missing) == 0 || dim <= 0 || len(tenantIDs) == 0 {
+	if len(ids) == 0 {
 		return 0, nil
 	}
-
-	// Use RetrievalService which mirrors Python's Dealer.fetch_chunk_vectors.
-	retrievalSvc := nlp.NewRetrievalService(docEngine, dao.NewDocumentDAO())
-	vectors, err := retrievalSvc.FetchChunkVectors(ctx, missing, tenantIDs, kbIDs, dim)
+	vectors, err := svc.FetchChunkVectors(ctx, ids, tenantIDs, kbIDs, dim)
 	if err != nil {
-		common.Warn("HydrateChunkVectors: FetchChunkVectors failed", zap.Error(err))
 		return 0, err
 	}
-
-	// Stitch the vectors back onto the chunks. FetchChunkVectors answers with
-	// zeros for chunks it could not resolve, so only a vector with signal counts
-	// as a hit.
 	hits := 0
-	for _, cm := range chunksRaw {
-		if vectorHasSignal(chunkVector(cm)) {
-			continue
+	for _, chunk := range chunks {
+		id, _ := chunk["chunk_id"].(string)
+		if vec := vectors[id]; vectorHasSignal(vec) && !vectorHasSignal(chunkVector(chunk)) {
+			chunk["vector"] = vec
+			hits++
 		}
-		cid, _ := cm["chunk_id"].(string)
-		if cid == "" {
-			continue
-		}
-		vec := vectors[cid]
-		if !vectorHasSignal(vec) {
-			continue
-		}
-		cm["vector"] = vec
-		hits++
 	}
-	common.Debug("HydrateChunkVectors complete",
-		zap.Int("hits", hits), zap.Int("requested", len(missing)))
 	return hits, nil
 }
 
@@ -3068,6 +3387,15 @@ func firstChunkVectorDim(chunksRaw []map[string]interface{}) int {
 	for _, cm := range chunksRaw {
 		if v := chunkVector(cm); len(v) > 0 {
 			return len(v)
+		}
+	}
+	return 0
+}
+
+func storedChunkVectorDim(chunks []map[string]any) int {
+	for _, chunk := range chunks {
+		if vec := chunkVector(chunk); vectorHasSignal(vec) {
+			return len(vec)
 		}
 	}
 	return 0
@@ -3151,13 +3479,16 @@ func (s *ChatPipelineService) decorateAnswer(
 			normalizedOutput := normalizeArabicDigits(think + ans)
 			// P7 — _hydrate_chunk_vectors. Mirrors
 			// dialog_service.py:794. Fetch the chunk embeddings insertCitations
-			// scores against, in one batched engine call. The agentic evidence
+			// scores against. The agentic evidence
 			// pool reaches here with no `vector` key at all and the naive path
 			// ships zero placeholders, so the dimension comes from the embedding
 			// model whenever no chunk carries one. Only needed when we'll
 			// actually call insertCitations (the LLM didn't emit markers).
 			if embModel != nil && !HasCitationMarkers(normalizedOutput) {
 				dim := firstChunkVectorDim(chunksRaw)
+				if engine.Type(engine.Get()) == engine.EngineOpenGauss {
+					dim = storedChunkVectorDim(chunksRaw)
+				}
 				if dim <= 0 {
 					// One short probe encode buys the q_{dim}_vec field name.
 					// Every citation-scored answer already pays for a full
@@ -3279,7 +3610,7 @@ func (s *ChatPipelineService) decorateAnswer(
 	finishChatTs := time.Now()
 
 	// Build timing stats.
-	// P1: emit Timer.Markdown() (6 phase lines + Total) and then the
+	// P1: emit Timer.Markdown() (phase lines, Other, and Total) and then the
 	// token-count / token-speed lines that the existing OpenAI endpoint
 	// already exposes. Total wall-clock is rounded to ms.
 	totalMs := timer.Total().Seconds() * 1000
@@ -3340,285 +3671,15 @@ func (s *ChatPipelineService) decorateAnswer(
 		Prompt:    strings.ReplaceAll(timeStats, "\n", "  \n"),
 		CreatedAt: float64(finishChatTs.Unix()),
 		Final:     false, // caller sets Final = true
+		// Same numbers the Langfuse generation above records, on the wire so a
+		// client does not have to parse the human-readable prompt to learn them.
+		Usage: &TurnUsage{
+			PromptTokens:     usedTokenCount,
+			CompletionTokens: tkNum,
+			TotalTokens:      usedTokenCount + tkNum,
+		},
+		ElapsedMs: totalMs,
 	}
-}
-
-// chunksOnlyReference is the reference of an answer whose citations were
-// disabled: the retrieved evidence, in the client-facing shape, without
-// doc_aggs. The evidence still records what the answer was grounded on; only
-// the source cards go, since there is no citation marker left in the answer to
-// open them from.
-func chunksOnlyReference(kbinfos map[string]interface{}) map[string]interface{} {
-	refs := map[string]interface{}{}
-	if chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
-		refs["chunks"] = chunksFormat(referenceChunks(nil, chunksRaw))
-	}
-	return refs
-}
-
-// decorateHarnessAnswer formats the reasoning chat's final answer. The harness
-// 'rag' tool already composed the answer WITH its own [ID:N] citations, so —
-// unlike decorateAnswer for the native async_chat path — we never run
-// insert_citations here. We only resolve the existing markers, repair bad
-// formats, filter doc_aggs to the cited docs, and build the reference from the
-// harness citation pool (chunks stripped of their vectors). Prompt stays empty,
-// matching Python.
-//
-// The answer's [ID:n] markers index the evidence list the compose rendered for
-// the model — harness.Kbinfos.CiteChunkIDs, passed in as citeChunkIDs. That list
-// is similarity-ranked and capped, and it is numbered 0-based: the client resolves
-// a marker by using its number as an index into reference.chunks, and the text it
-// already streamed carries the model's own numbers (this function repairs and drops
-// markers, and rewrites the slot-table ones, but never renumbers a citation). The
-// reference is therefore built with that list in front, in the rendered order, so
-// marker n is the n-th rendered passage — and the rest of the pool follows so no
-// source is lost. Canonical "[ID:n]" markers that name nothing are dropped (a bare
-// "[5]" is left alone: in prose it may be a footnote or a year). The reference is
-// returned whenever the pool is non-empty, so an answer the model composed without
-// markers still carries its sources.
-//
-// When quote is false the citations are removed entirely and the reference is
-// cleared (see stripCitations).
-func (s *ChatPipelineService) decorateHarnessAnswer(answer string, kbinfos map[string]interface{}, slotCitations map[string][]string, citeChunkIDs []string, quote bool) AsyncChatResult {
-	think := ""
-	ans := answer
-	if strings.Contains(answer, "</think>") {
-		if parts := strings.Split(answer, "</think>"); len(parts) == 2 {
-			think = parts[0] + "</think>"
-			ans = strings.TrimSpace(parts[1])
-		}
-	}
-
-	// Invalid-key hint (dialog_service.py:2134-2135).
-	if strings.Contains(strings.ToLower(ans), "invalid key") ||
-		strings.Contains(strings.ToLower(ans), "invalid api") {
-		ans += " Please set LLM API-Key in 'User Setting -> Model providers -> API-Key'"
-	}
-
-	if !quote {
-		return AsyncChatResult{
-			Answer:    stripCitations(think + ans),
-			Reference: chunksOnlyReference(kbinfos),
-			CreatedAt: float64(time.Now().Unix()),
-		}
-	}
-
-	chunksRaw, _ := kbinfos["chunks"].([]map[string]interface{})
-	// The markers exactly as the model wrote them (before any repair), for the
-	// citation observability log below.
-	rawMarkers := rawCitationMarkers(think+ans, 8)
-
-	// The evidence list the model was shown, as pool positions: citeIdx[i] is the
-	// pool chunk behind the i-th rendered block. Empty ids fall back to pool
-	// order, which is the pre-CiteChunkIDs behavior.
-	citeIdx := citePoolIdx(chunksRaw, citeChunkIDs)
-	citeChunks := citeChunksByIdx(citeIdx, chunksRaw)
-
-	// Slot-table markers ("[ID:Slot 0]") are internal references the compose
-	// model leaks from the Research Summary's slot draft — they index the slot
-	// table, not any chunk the user can open. Rewrite them into citations of
-	// the chunk that filled the slot (or drop them) BEFORE the marker scan, so
-	// they resolve like any other citation. The rewrite emits the evidence
-	// block's 0-based index in the rendered list, the numbering the client
-	// indexes.
-	ans = RepairSlotCitations(ans, slotCitations, citeChunks)
-
-	// Range-merged citations ("[ID:1-3]") are the model compressing
-	// consecutive individual citations on its own; expand them back so every
-	// marker resolves to exactly one chunk (out-of-range ranges are dropped).
-	// Bounds are 0-based indexes in the rendered list.
-	ans = ExpandRangeCitations(ans, len(citeChunks))
-
-	// repair_bad_citation_formats (dialog_service.py:2109), then resolve the
-	// markers: each is the 0-based index of the rendered block it cites.
-	// Canonical markers that name no block are dropped; the resolved pool
-	// positions drive doc_aggs filtering.
-	think = RepairBadCitationFormats(think)
-	ans = RepairBadCitationFormats(ans)
-	think, thinkCitedIdx := ResolveCitationMarkers(think, citeIdx)
-	ans, answerCitedIdx := ResolveCitationMarkers(ans, citeIdx)
-	citedIdx := append(thinkCitedIdx, answerCitedIdx...)
-
-	// Citation observability: the markers the model wrote against the blocks it was
-	// shown, so a numbering mismatch is visible in the log (`raw_markers` is what
-	// the model actually emitted, before any repair). No judgement is attached —
-	// see zeroBasedEvidenceRule for the prompt-side guard on the numbering.
-	if len(citeIdx) > 0 {
-		common.Info("agentic citation markers",
-			zap.Int("rendered_blocks", len(citeIdx)),
-			zap.Ints("raw_markers", rawMarkers),
-			zap.Int("resolved_blocks", len(citedIdx)),
-			// Which figure points at which chunk, and whether that chunk can show a
-			// picture at all: "why is there no image under Fig. n" is asked far more
-			// often than "the numbering was off", and from the page the two look the
-			// same. See citationAudit.
-			zap.String("cited", citationAudit(citeIdx, citedIdx, chunksRaw)),
-		)
-	}
-
-	// Map cited chunks to doc_ids (dialog_service.py:2111-2122).
-	citedDocIDs := make(map[string]struct{})
-	for _, ci := range citedIdx {
-		if ci >= 0 && ci < len(chunksRaw) {
-			if docID, ok := chunksRaw[ci]["doc_id"].(string); ok && docID != "" {
-				citedDocIDs[docID] = struct{}{}
-			}
-		}
-	}
-
-	// Keep only documents referenced by a citation. An uncited evidence pool is
-	// not a document reference and must not be returned to the client.
-	if len(citedDocIDs) > 0 {
-		if docAggsRaw, ok := kbinfos["doc_aggs"].([]interface{}); ok {
-			filtered := make([]interface{}, 0, len(docAggsRaw))
-			for _, da := range docAggsRaw {
-				if dam, ok := da.(map[string]interface{}); ok {
-					if docID, ok := dam["doc_id"].(string); ok {
-						if _, cited := citedDocIDs[docID]; cited {
-							filtered = append(filtered, da)
-						}
-					}
-				}
-			}
-			kbinfos["doc_aggs"] = filtered
-		}
-	}
-
-	// The rendered evidence list comes first, in the order the model saw it, so a
-	// marker's number is that entry's index; the remaining pool chunks follow so
-	// no retrieved passage is lost. chunksFormat builds the client-facing shape
-	// (content, document_name, dataset_id, ...) in NEW maps, so the engine keys
-	// and the per-chunk vector never reach the reference and the shared chunks
-	// stay intact. The evidence ships even when the final answer cited none of
-	// it; doc_aggs, absent here, is what stays gated on `quote`.
-	refs := make(map[string]interface{}, len(kbinfos))
-	for k, v := range kbinfos {
-		refs[k] = v
-	}
-	refs["chunks"] = chunksFormat(referenceChunks(citeIdx, chunksRaw))
-
-	return AsyncChatResult{
-		Answer:    think + ans,
-		Reference: refs,
-		Prompt:    "",
-		CreatedAt: float64(time.Now().Unix()),
-	}
-}
-
-// citePoolIdx maps the ordered evidence list the compose rendered for the model
-// (harness.Kbinfos.CiteChunkIDs) onto the pool: entry i is the index in pool of
-// the i-th rendered block. A block whose id is empty or unknown stays in the list
-// as -1 so the blocks after it keep the number the model saw; its citations simply
-// cannot be resolved. An empty id list — a harness that published none — falls
-// back to pool order, where block i is pool[i].
-func citePoolIdx(pool []map[string]interface{}, ids []string) []int {
-	if len(ids) == 0 {
-		out := make([]int, len(pool))
-		for i := range pool {
-			out[i] = i
-		}
-		return out
-	}
-	byID := make(map[string]int, len(pool))
-	for i, c := range pool {
-		if id := chunkCitationID(c); id != "" {
-			if _, dup := byID[id]; !dup {
-				byID[id] = i
-			}
-		}
-	}
-	out := make([]int, len(ids))
-	for i, id := range ids {
-		idx, found := byID[id]
-		if id == "" || !found {
-			idx = -1
-		}
-		out[i] = idx
-	}
-	return out
-}
-
-// citeChunksByIdx gathers the rendered evidence list from its pool positions,
-// keeping -1 entries as nil so positions stay aligned with the numbering the model
-// was shown (a nil chunk matches no slot-citation evidence id and resolves no
-// marker, but it must not shift the blocks after it).
-func citeChunksByIdx(citeIdx []int, pool []map[string]interface{}) []map[string]interface{} {
-	out := make([]map[string]interface{}, len(citeIdx))
-	for i, pi := range citeIdx {
-		if pi >= 0 && pi < len(pool) {
-			out[i] = pool[pi]
-		}
-	}
-	return out
-}
-
-// referenceChunks orders the reference payload: the evidence list the compose
-// rendered first, in exactly that order, then the rest of the pool. The client
-// resolves a citation marker by indexing this list with the number the model
-// wrote, so the rendered order has to come first — and one entry per RENDERED
-// block, at the block's own index. A block whose chunk cannot be located in the
-// pool (or a repeat of one already placed) still occupies its slot, as a nil
-// chunk: dropping it would slide every later marker one position down, onto a
-// passage the model never cited. Such a block's marker is dropped from the answer
-// upstream, so the slot is a gap in the sources panel, not a broken citation.
-//
-// The trailing chunks keep every retrieved passage reachable from the sources
-// panel.
-func referenceChunks(citeIdx []int, pool []map[string]interface{}) []map[string]interface{} {
-	if len(citeIdx) == 0 {
-		return pool
-	}
-	placed := make(map[int]struct{}, len(citeIdx))
-	out := make([]map[string]interface{}, 0, len(pool)+len(citeIdx))
-	for _, pi := range citeIdx {
-		if pi < 0 || pi >= len(pool) {
-			out = append(out, nil)
-			continue
-		}
-		if _, dup := placed[pi]; dup {
-			out = append(out, nil)
-			continue
-		}
-		placed[pi] = struct{}{}
-		out = append(out, pool[pi])
-	}
-	for i, c := range pool {
-		if _, dup := placed[i]; dup {
-			continue
-		}
-		out = append(out, c)
-	}
-	return out
-}
-
-// citationAudit renders the resolved citations for the observability log: for every
-// cited pool chunk, the figure number(s) that point at it and whether the chunk
-// carries a picture.
-//
-// Fig. n is the client's label for rendered block n-1 (the marker's number plus
-// one), and the client draws a picture under a figure only when that chunk has an
-// image_id. So "Fig. n shows no image" has two very different explanations — the
-// marker resolved to a text-only chunk (expected, nothing to show) or the chunk
-// behind that figure is not the one the model cited (a resolution bug) — and they
-// look identical on the page. This line tells them apart without a re-run.
-func citationAudit(citeIdx, citedIdx []int, chunksRaw []map[string]interface{}) string {
-	cited := make(map[int]struct{}, len(citedIdx))
-	for _, ci := range citedIdx {
-		cited[ci] = struct{}{}
-	}
-	parts := make([]string, 0, len(citedIdx))
-	for block, ci := range citeIdx {
-		if _, ok := cited[ci]; !ok {
-			continue
-		}
-		if ci < 0 || ci >= len(chunksRaw) {
-			continue
-		}
-		imageID, _ := getChunkValue(chunksRaw[ci], "image_id", "img_id").(string)
-		parts = append(parts, fmt.Sprintf("Fig.%d=%s image=%t",
-			block+1, chunkCitationID(chunksRaw[ci]), imageID != ""))
-	}
-	return strings.Join(parts, " ")
 }
 
 // langfuseExtractTimeElapsed extracts the time-elapsed + token-usage
@@ -3904,20 +3965,22 @@ func (s *ChatPipelineService) useSQL(
 		}
 	}
 
-	// Step 1.5: inject the kb_id WHERE filter for ES / OS / OceanBase.
-	// No-op for Infinity (the table name already encodes the KB scope).
-	// Mirrors add_kb_filter at dialog_service.py:992-1021, called from
-	// get_table right after normalize_sql.
-	if filtered, ok := addKBFilter(sqlText, engineName, kbs); ok {
+	// Step 1.5: constrain the SQL to the authorized kb_ids for ES / OS /
+	// OceanBase. No-op for Infinity (the table name already encodes the KB
+	// scope). When the scope cannot be enforced safely, skip SQL retrieval so
+	// the caller falls back to vector search instead of running an unfiltered
+	// query.
+	if filtered, ok := scopeChatSQL(sqlText, docEngine, kbs); ok {
 		sqlText = filtered
 	} else {
-		common.Warn("SQL retrieval: invalid kb_id UUID; SQL will run unfiltered")
+		common.Warn("SQL retrieval: SQL cannot be scoped to the authorized datasets; falling back")
+		return nil, nil
 	}
 
 	// Step 2: try to execute. On failure, repair once with the
 	// engine-specific execution-error prompt so the LLM regenerates
 	// correctly (Flow B at dialog_service.py:1164-1205).
-	rows, execErr := docEngine.RunSQL(ctx, tableName, sqlText, kbIDStrings(kbs), "json")
+	rows, execErr := docEngine.RunSQL(ctx, sqlText, "json")
 	if execErr != nil {
 		common.Debug("SQL retrieval: initial execution failed, attempting repair",
 			zap.String("sql", sqlText), zap.Error(execErr))
@@ -3929,10 +3992,12 @@ func (s *ChatPipelineService) useSQL(
 			return nil, nil
 		}
 		// Re-apply the kb filter after the LLM-driven repair.
-		if filtered, ok := addKBFilter(repaired, engineName, kbs); ok {
-			repaired = filtered
+		filtered, ok := scopeChatSQL(repaired, docEngine, kbs)
+		if !ok {
+			common.Warn("SQL retrieval: repaired SQL cannot be scoped to the authorized datasets; falling back")
+			return nil, nil
 		}
-		rows, execErr = docEngine.RunSQL(ctx, tableName, repaired, kbIDStrings(kbs), "json")
+		rows, execErr = docEngine.RunSQL(ctx, filtered, "json")
 		if execErr != nil {
 			common.Warn("SQL retrieval: repaired SQL also failed", zap.Error(execErr))
 			return nil, nil
@@ -3959,19 +4024,23 @@ func (s *ChatPipelineService) useSQL(
 			ctx, chatModel, sysPrompt, tableName, question, sqlText, expectedCol, engineName, fieldMap,
 		)
 		if repairErr == nil && repaired != "" {
-			// Re-apply the kb filter after the LLM-driven repair.
-			if filtered, ok := addKBFilter(repaired, engineName, kbs); ok {
-				repaired = filtered
-			}
-			repairedRows, repairedErr := docEngine.RunSQL(ctx, tableName, repaired, kbIDStrings(kbs), "json")
-			if repairedErr == nil && len(repairedRows) > 0 && hasSourceColumns(repairedRows) {
-				common.Debug("SQL retrieval: missing-columns repair succeeded",
-					zap.String("sql", repaired))
-				rows = repairedRows
-				sqlText = repaired
+			// Re-apply the kb filter after the LLM-driven repair. The current
+			// rows are already scope-safe, so when the repaired SQL cannot be
+			// scoped we keep them instead of running an unfiltered query.
+			filtered, ok := scopeChatSQL(repaired, docEngine, kbs)
+			if !ok {
+				common.Warn("SQL retrieval: repaired SQL cannot be scoped to the authorized datasets; keeping the scoped result")
 			} else {
-				common.Warn("SQL retrieval: missing-columns repair did not yield source columns; using best-effort answer",
-					zap.String("sql", repaired))
+				repairedRows, repairedErr := docEngine.RunSQL(ctx, filtered, "json")
+				if repairedErr == nil && len(repairedRows) > 0 && hasSourceColumns(repairedRows) {
+					common.Debug("SQL retrieval: missing-columns repair succeeded",
+						zap.String("sql", filtered))
+					rows = repairedRows
+					sqlText = filtered
+				} else {
+					common.Warn("SQL retrieval: missing-columns repair did not yield source columns; using best-effort answer",
+						zap.String("sql", filtered))
+				}
 			}
 		} else if repairErr != nil {
 			common.Warn("SQL retrieval: missing-columns repair failed; using best-effort answer",
@@ -4030,23 +4099,275 @@ func isValidUUID(s string) bool {
 	return uuidRe.MatchString(s)
 }
 
-// addKBFilter injects a validated kb_id WHERE filter into sqlText for
-// ES / OS / OceanBase engines. Infinity is a no-op because the table
-// name already encodes the KB scope. Mirrors dialog_service.py:992-1021.
+// scalarWord is one unquoted SQL word plus its parenthesis depth.
+type scalarWord struct {
+	word       string
+	start, end int
+	depth      int
+}
+
+func isScalarWordStart(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
+func isScalarWordByte(c byte) bool {
+	return isScalarWordStart(c) || c >= '0' && c <= '9' || c == '$'
+}
+
+// scalarDollarQuoteDelimiter returns the delimiter of a PostgreSQL dollar-quoted
+// string starting at start (either "$$" or "$tag$"). ok is false when start does
+// not open one, e.g. for the "$1" bind placeholder.
+func scalarDollarQuoteDelimiter(sqlText string, start int) (string, bool) {
+	i := start + 1
+	if i < len(sqlText) && sqlText[i] == '$' {
+		return "$$", true
+	}
+	if i >= len(sqlText) || !isScalarWordStart(sqlText[i]) {
+		return "", false
+	}
+	for i < len(sqlText) && (isScalarWordStart(sqlText[i]) || sqlText[i] >= '0' && sqlText[i] <= '9') {
+		i++
+	}
+	if i >= len(sqlText) || sqlText[i] != '$' {
+		return "", false
+	}
+	return sqlText[start : i+1], true
+}
+
+// sqlScanDialect selects the lexical differences between the engines
+// addKBFilter runs against. The scan never guesses: a construct it cannot skip
+// exactly makes it fail, which callers treat as "do not execute".
+type sqlScanDialect struct {
+	// backslashEscapes enables MySQL-family backslash escapes in quoted strings.
+	backslashEscapes bool
+	// hashLineComments treats "#" as a line comment (MySQL/OceanBase). It is
+	// refused rather than skipped because a "#" would swallow any filter the
+	// wrapper appends on the same line.
+	hashLineComments bool
+	// executableComments refuses "/*! ... */" (MySQL/OceanBase), whose contents
+	// the server executes and which could therefore hide a set operation.
+	executableComments bool
+	// dollarQuotes enables $$...$$ and $tag$...$tag$ literals (PostgreSQL).
+	dollarQuotes bool
+	// nestedBlockComments enables PostgreSQL's nested "/* /* */ */".
+	nestedBlockComments bool
+}
+
+func sqlScanDialectFor(engineName string) sqlScanDialect {
+	switch {
+	case engine.IsOceanBaseFamily(engineName):
+		return sqlScanDialect{backslashEscapes: true, hashLineComments: true, executableComments: true}
+	case engine.IsVastbase(engineName), engineName == string(engine.EngineOpenGauss), engineName == string(engine.EngineSereneDB):
+		return sqlScanDialect{dollarQuotes: true, nestedBlockComments: true}
+	default:
+		// Elasticsearch / OpenSearch / unknown: standard literals only.
+		return sqlScanDialect{}
+	}
+}
+
+// scanScalarWords tokenizes sqlText, skipping quoted strings, quoted
+// identifiers, dollar-quoted strings, and comments. It records only unquoted
+// words plus their parenthesis depth, which is all that is needed to locate the
+// top-level WHERE clause without being fooled by keywords inside literals or
+// comments.
 //
-// Returns the (possibly modified) SQL and a boolean indicating whether
-// all kb_ids passed UUID validation. When validation fails, the SQL is
-// returned unchanged — the engine will likely reject the un-filtered
-// query, triggering the repair path (Python's `_assert_valid_uuid` raises
-// ValueError, which `get_table`'s try/except catches and routes to the
-// repair flow).
+// lineComments lists the byte ranges of line comments (from "--" to the
+// terminating newline or end of input). Callers use it to avoid appending SQL
+// onto a commented-out line.
 //
-// If the SQL already has a WHERE clause with `kb_id =`, the filter is
-// not duplicated. Otherwise a fresh WHERE is appended, or `kb_id = '...'
-// AND` is prepended to an existing WHERE.
+// Parentheses must balance: a ')' at depth 0 or a positive depth at the end
+// would let a predicate escape the wrapping parentheses, so both make the scan
+// fail. Unterminated literals and comments also fail so callers can fail closed
+// instead of guessing.
+func scanScalarWords(sqlText string, dialect sqlScanDialect) (words []scalarWord, lineComments [][2]int, ok bool) {
+	words = make([]scalarWord, 0, len(sqlText)/4)
+	depth := 0
+	for i := 0; i < len(sqlText); {
+		c := sqlText[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' {
+			i++
+			continue
+		}
+		if c == '-' && i+1 < len(sqlText) && sqlText[i+1] == '-' {
+			// MySQL-family SQL treats "--" as a comment only when followed by
+			// whitespace or a control character. Otherwise it is SQL syntax.
+			if dialect.hashLineComments && (i+2 >= len(sqlText) || sqlText[i+2] > ' ') {
+				return nil, nil, false
+			}
+			start := i
+			i += 2
+			for i < len(sqlText) && sqlText[i] != '\n' && sqlText[i] != '\r' {
+				i++
+			}
+			lineComments = append(lineComments, [2]int{start, i})
+			continue
+		}
+		if dialect.hashLineComments && c == '#' {
+			// A "#" comment runs to end of line and would swallow anything the
+			// wrapper appends after it. Refuse instead of trying to place the
+			// filter around it.
+			return nil, nil, false
+		}
+		if c == '/' && i+1 < len(sqlText) && sqlText[i+1] == '*' {
+			if dialect.executableComments && i+2 < len(sqlText) && sqlText[i+2] == '!' {
+				// Executable comment: the server runs its contents, so the scan
+				// would not see statements (e.g. a UNION) hidden inside it.
+				return nil, nil, false
+			}
+			i += 2
+			commentDepth := 1
+			for i < len(sqlText) && commentDepth > 0 {
+				if i+1 < len(sqlText) && sqlText[i] == '/' && sqlText[i+1] == '*' {
+					if !dialect.nestedBlockComments {
+						return nil, nil, false
+					}
+					commentDepth++
+					i += 2
+					continue
+				}
+				if i+1 < len(sqlText) && sqlText[i] == '*' && sqlText[i+1] == '/' {
+					commentDepth--
+					i += 2
+					continue
+				}
+				i++
+			}
+			if commentDepth != 0 {
+				return nil, nil, false
+			}
+			continue
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote := c
+			escapes := quote != '`' && dialect.backslashEscapes
+			if dialect.dollarQuotes && quote == '\'' && i > 0 &&
+				(sqlText[i-1] == 'E' || sqlText[i-1] == 'e') &&
+				(i == 1 || !isScalarWordByte(sqlText[i-2])) {
+				escapes = true // PostgreSQL E'...' escape string.
+			}
+			i++
+			closed := false
+			for i < len(sqlText) {
+				if sqlText[i] == '\\' && i+1 < len(sqlText) {
+					// OceanBase's SQL mode may make backslash an ordinary
+					// character. Refuse quote boundaries that depend on it.
+					if dialect.backslashEscapes && sqlText[i+1] == quote {
+						return nil, nil, false
+					}
+					if escapes {
+						i += 2
+						continue
+					}
+					// PostgreSQL's plain-string behavior depends on the server
+					// setting. Refuse ambiguous quote escapes in either mode.
+					if dialect.dollarQuotes && quote == '\'' && sqlText[i+1] == '\'' {
+						return nil, nil, false
+					}
+				}
+				if sqlText[i] == quote {
+					if i+1 < len(sqlText) && sqlText[i+1] == quote {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return nil, nil, false
+			}
+			continue
+		}
+		if dialect.dollarQuotes && c == '$' {
+			if delim, isQuote := scalarDollarQuoteDelimiter(sqlText, i); isQuote {
+				bodyStart := i + len(delim)
+				closeOffset := strings.Index(sqlText[bodyStart:], delim)
+				if closeOffset < 0 {
+					return nil, nil, false
+				}
+				i = bodyStart + closeOffset + len(delim)
+				continue
+			}
+		}
+		if c == '(' {
+			depth++
+			i++
+			continue
+		}
+		if c == ')' {
+			// A ')' without a matching '(' means the predicate would close the
+			// wrapper early and let OR escape the injected scope.
+			if depth == 0 {
+				return nil, nil, false
+			}
+			depth--
+			i++
+			continue
+		}
+		if isScalarWordStart(c) {
+			start := i
+			i++
+			for i < len(sqlText) && isScalarWordByte(sqlText[i]) {
+				i++
+			}
+			words = append(words, scalarWord{
+				word:  strings.ToUpper(sqlText[start:i]),
+				start: start,
+				end:   i,
+				depth: depth,
+			})
+			continue
+		}
+		i++
+	}
+	if depth != 0 {
+		return nil, nil, false
+	}
+	return words, lineComments, true
+}
+
+func scopeChatSQL(sqlText string, docEngine engine.DocEngine, kbs []*entity.Knowledgebase) (string, bool) {
+	scoper, ok := docEngine.(interface {
+		ScopeChatSQL(string, map[string][]string) (string, bool)
+	})
+	if !ok {
+		return addKBFilter(sqlText, docEngine.GetType(), kbs)
+	}
+	datasets := make(map[string][]string)
+	for _, kb := range kbs {
+		if kb == nil || kb.TenantID == "" || !isValidUUID(kb.ID) {
+			return "", false
+		}
+		table := "ragflow_" + kb.TenantID
+		datasets[table] = append(datasets[table], kb.ID)
+	}
+	return scoper.ScopeChatSQL(sqlText, datasets)
+}
+
+// addKBFilter constrains sqlText to the caller's authorized kb_ids. Infinity is
+// a no-op because its table name already encodes the KB scope.
+//
+// The authorized filter is always ANDed onto the top-level predicate, with the
+// model's own predicate wrapped in parentheses. This means a model-written
+// `kb_id = '<other>'` is neutralized rather than trusted: the resulting
+// predicate is a contradiction and yields zero rows. The filter is never
+// skipped just because the text already mentions kb_id.
+//
+// Returns the rewritten SQL and whether the result is safe to execute. It
+// returns false when a kb_id is not a UUID, or when the statement shape cannot
+// be scoped safely (set operations, unterminated literals/comments). Callers
+// must not execute the SQL when it is false.
 func addKBFilter(sqlText, engineName string, kbs []*entity.Knowledgebase) (string, bool) {
 	if engineName == "infinity" || len(kbs) == 0 {
 		return sqlText, true
+	}
+	// ES and OceanBase remove backticks after this rewrite. Refuse them so
+	// engine preprocessing cannot expose SQL syntax hidden from the scan.
+	if strings.Contains(sqlText, "`") &&
+		(engine.IsOceanBaseFamily(engineName) || engineName == "elasticsearch" || engineName == "opensearch") {
+		return sqlText, false
 	}
 
 	// Validate all kb_ids as UUIDs.
@@ -4068,20 +4389,98 @@ func addKBFilter(sqlText, engineName string, kbs []*entity.Knowledgebase) (strin
 		kbFilter = "(" + strings.Join(parts, " OR ") + ")"
 	}
 
-	lower := strings.ToLower(sqlText)
-	if !strings.Contains(lower, "where ") {
-		// No WHERE clause: append one. Honor ORDER BY if present.
-		if oIdx := strings.Index(lower, "order by"); oIdx >= 0 {
-			sqlText = sqlText[:oIdx] + " WHERE " + kbFilter + "  order by " + sqlText[oIdx+len("order by"):]
-		} else {
-			sqlText += " WHERE " + kbFilter
-		}
-	} else if !strings.Contains(lower, "kb_id =") && !strings.Contains(lower, "kb_id=") {
-		// Has WHERE but no kb_id: insert "kb_id = '...' AND" after WHERE.
-		whereRe := regexp.MustCompile(`(?i)\bwhere\b `)
-		sqlText = whereRe.ReplaceAllString(sqlText, "where "+kbFilter+" and ")
+	// ES removes '%' before execution. Do the same before locating SQL clauses
+	// so that removal cannot create comments after the filter is injected.
+	if engineName == "elasticsearch" || engineName == "opensearch" {
+		sqlText = strings.ReplaceAll(sqlText, "%", "")
 	}
-	return sqlText, true
+
+	words, lineComments, ok := scanScalarWords(sqlText, sqlScanDialectFor(engineName))
+	if !ok {
+		return sqlText, false
+	}
+
+	// Set operations cannot be scoped from the first arm alone: the second arm
+	// would bypass the injected predicate. Refuse instead of guessing.
+	for _, w := range words {
+		if w.depth == 0 && (w.word == "UNION" || w.word == "INTERSECT" || w.word == "EXCEPT") {
+			return sqlText, false
+		}
+	}
+
+	whereIdx := -1
+	for i, w := range words {
+		if w.depth == 0 && w.word == "WHERE" {
+			whereIdx = i
+			break
+		}
+	}
+
+	// The predicate ends at the first top-level trailing clause after WHERE, or
+	// at end of statement. Comments after WHERE stay inside the predicate: they
+	// may sit mid-expression (`1=1 -- note\n OR 1=1`), and cutting there would
+	// leave the trailing OR outside the wrapper and make it always true.
+	endPos := len(sqlText)
+	scanFrom := 0
+	if whereIdx >= 0 {
+		scanFrom = whereIdx + 1
+	}
+	for i := scanFrom; i < len(words); i++ {
+		w := words[i]
+		if w.depth != 0 {
+			continue
+		}
+		switch w.word {
+		case "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET":
+			endPos = w.start
+		}
+		if endPos != len(sqlText) {
+			break
+		}
+	}
+
+	// A line comment running to the end of its line swallows anything appended
+	// on that line. When the insertion point falls at the end of such a
+	// comment, terminate the comment with a newline first so the injected text
+	// starts on a fresh line.
+	lineCommentSwallows := func(pos int) bool {
+		for _, lc := range lineComments {
+			if pos > lc[0] && pos <= lc[1] {
+				return true
+			}
+		}
+		return false
+	}
+
+	if whereIdx < 0 {
+		head := strings.TrimRight(sqlText[:endPos], " \t\r\n")
+		sep := " WHERE "
+		if lineCommentSwallows(len(head)) {
+			sep = "\nWHERE "
+		}
+		tail := strings.TrimSpace(sqlText[endPos:])
+		if tail != "" {
+			return head + sep + kbFilter + " " + tail, true
+		}
+		return head + sep + kbFilter, true
+	}
+
+	whereWord := words[whereIdx]
+	predicateRaw := sqlText[whereWord.end:endPos]
+	predicate := strings.TrimSpace(predicateRaw)
+	if predicate == "" {
+		return sqlText, false
+	}
+	closeParen := ")"
+	if lineCommentSwallows(whereWord.end + len(strings.TrimRight(predicateRaw, " \t\r\n"))) {
+		closeParen = "\n)"
+	}
+	rewritten := sqlText[:whereWord.start] +
+		"WHERE (" + predicate + closeParen + " AND (" + kbFilter + ")"
+	if tail := strings.TrimSpace(sqlText[endPos:]); tail != "" {
+		rewritten += " " + tail
+	}
+	return rewritten, true
 }
 
 // generateSQL calls the chat model to produce a SQL SELECT.
@@ -4360,6 +4759,13 @@ func repairSQLForMissingColumns(
 	return chatForSQL(ctx, chatModel, sysPrompt, userPrompt, "sql missing-columns repair")
 }
 
+var (
+	sqlThinkRe        = regexp.MustCompile(`(?s)<think>.*?</think>`)
+	sqlChineseThinkRe = regexp.MustCompile(`(?s)思考\n.*?\n`)
+	sqlFenceRe        = regexp.MustCompile("(?i)```(?:sql)?\\s*")
+	sqlFenceEndRe     = regexp.MustCompile("```\\s*$")
+)
+
 // normalizeSQL strips LLM artifacts from a SQL response. Mirrors the
 // helper at dialog_service.py:976-990.
 func normalizeSQL(s string) string {
@@ -4367,18 +4773,14 @@ func normalizeSQL(s string) string {
 		return ""
 	}
 	// Remove <think>...</think> blocks.
-	thinkRe := regexp.MustCompile(`(?s)<think>.*?</think>`)
-	s = thinkRe.ReplaceAllString(s, "")
+	s = sqlThinkRe.ReplaceAllString(s, "")
 	// Also strip Chinese reasoning markers (思考...) — some models
 	// (notably Qwen) emit these instead of <think>. Mirrors
 	// dialog_service.py:985: `re.sub(r"思考\n.*?\n", "", ...)`.
-	chineseThinkRe := regexp.MustCompile(`(?s)思考\n.*?\n`)
-	s = chineseThinkRe.ReplaceAllString(s, "")
+	s = sqlChineseThinkRe.ReplaceAllString(s, "")
 	// Strip Markdown code fences.
-	fenceRe := regexp.MustCompile("(?i)```(?:sql)?\\s*")
-	s = fenceRe.ReplaceAllString(s, "")
-	fenceEnd := regexp.MustCompile("```\\s*$")
-	s = fenceEnd.ReplaceAllString(s, "")
+	s = sqlFenceRe.ReplaceAllString(s, "")
+	s = sqlFenceEndRe.ReplaceAllString(s, "")
 	// Trim trailing semicolons (ES SQL parser doesn't like them) and
 	// outer whitespace.
 	s = strings.TrimSpace(s)
@@ -4509,35 +4911,57 @@ func extractSourceColumnIndexes(rows []map[string]interface{}) (docIDIdx, docNam
 	return
 }
 
-// WHERE-clause extraction for the aggregate secondary fetch.
-// Mirrors dialog_service.py:1321.
-var whereClauseRe = regexp.MustCompile(`(?i)\bwhere\b(.+?)(?:\bgroup by\b|\border by\b|\blimit\b|$)`)
-
-// limitClauseRe detects whether a SQL already has a LIMIT clause.
-var limitClauseRe = regexp.MustCompile(`(?i)\blimit\b`)
-
-// buildChunkFetchSQL extracts the WHERE clause from the original SQL
-// and constructs a secondary SQL to fetch source chunks. Mirrors
-// dialog_service.py:1327-1331. Returns ("", false) when no WHERE is
-// present. The `multiKB` flag controls whether `kb_id` is included
+// buildChunkFetchSQL extracts the top-level WHERE predicate from the original
+// SQL and constructs a secondary query to fetch source chunks. Returns
+// ("", false) when scanning fails or no predicate is present.
+// The `multiKB` flag controls whether `kb_id` is included
 // in the SELECT list (single-kb queries don't need it because the
 // caller already knows the kb_id).
-func buildChunkFetchSQL(originalSQL, tableName, expectedCol string, multiKB bool) (string, bool) {
-	m := whereClauseRe.FindStringSubmatch(originalSQL)
-	if len(m) < 2 {
+func buildChunkFetchSQL(originalSQL, tableName, expectedCol string, multiKB bool, engineName string) (string, bool) {
+	words, lineComments, ok := scanScalarWords(originalSQL, sqlScanDialectFor(engineName))
+	if !ok {
 		return "", false
 	}
-	where := strings.TrimSpace(m[1])
+	start, end := -1, len(originalSQL)
+predicate:
+	for _, word := range words {
+		if word.depth != 0 {
+			continue
+		}
+		if start < 0 {
+			if word.word == "WHERE" {
+				start = word.end
+			}
+			continue
+		}
+		switch word.word {
+		case "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET":
+			end = word.start
+			break predicate
+		}
+	}
+	if start < 0 {
+		return "", false
+	}
+	where := strings.TrimSpace(originalSQL[start:end])
+	if where == "" {
+		return "", false
+	}
 	kbCol := ""
 	if multiKB {
 		kbCol = ", kb_id"
 	}
 	sql := fmt.Sprintf("select doc_id, %s%s from %s where %s",
 		expectedCol, kbCol, tableName, where)
-	if !limitClauseRe.MatchString(sql) {
-		sql += " limit 20"
+	limitSeparator := " "
+	predicateEnd := len(strings.TrimRight(originalSQL[:end], " \t\r\n"))
+	for _, comment := range lineComments {
+		if predicateEnd > comment[0] && predicateEnd <= comment[1] {
+			limitSeparator = "\n"
+			break
+		}
 	}
-	return sql, true
+	return sql + limitSeparator + "limit 20", true
 }
 
 // toIfaceSlice converts a []map[string]interface{} to []interface{} for
@@ -4568,8 +4992,9 @@ func (s *ChatPipelineService) fetchAggregateChunks(
 	ctx context.Context,
 	docEngine engine.DocEngine,
 	tableName, originalSQL, expectedCol string,
-	kbIDs []string,
+	kbs []*entity.Knowledgebase,
 ) (chunks []map[string]interface{}, docAggs []map[string]interface{}) {
+	kbIDs := kbIDStrings(kbs)
 	multiKB := len(kbIDs) > 1
 
 	// Infinity's RunSQL rejects multi-KB (see infinity/sql.go:63-65).
@@ -4582,14 +5007,24 @@ func (s *ChatPipelineService) fetchAggregateChunks(
 		return nil, nil
 	}
 
-	chunksSQL, ok := buildChunkFetchSQL(originalSQL, tableName, expectedCol, multiKB)
+	engineName := docEngine.GetType()
+	chunksSQL, ok := buildChunkFetchSQL(originalSQL, tableName, expectedCol, multiKB, engineName)
 	if !ok {
 		common.Debug("SQL retrieval: aggregate secondary fetch skipped (no WHERE clause)",
 			zap.String("sql", originalSQL))
 		return nil, nil
 	}
 
-	rows, err := docEngine.RunSQL(ctx, tableName, chunksSQL, kbIDs, "json")
+	if len(kbIDs) == 0 {
+		return nil, nil
+	}
+	chunksSQL, ok = scopeChatSQL(chunksSQL, docEngine, kbs)
+	if !ok {
+		common.Warn("SQL retrieval: aggregate secondary fetch cannot be scoped to the authorized datasets; skipping")
+		return nil, nil
+	}
+
+	rows, err := docEngine.RunSQL(ctx, chunksSQL, "json")
 	if err != nil {
 		common.Warn("SQL retrieval: aggregate secondary fetch failed",
 			zap.String("sql", chunksSQL), zap.Error(err))
@@ -4823,7 +5258,7 @@ func (s *ChatPipelineService) buildSQLReference(
 
 	// Source columns missing — try the aggregate secondary fetch.
 	if isAggregateSQL(originalSQL) {
-		chunks, docAggs := s.fetchAggregateChunks(ctx, docEngine, tableName, originalSQL, expectedCol, kbIDs)
+		chunks, docAggs := s.fetchAggregateChunks(ctx, docEngine, tableName, originalSQL, expectedCol, kbs)
 		if len(chunks) > 0 {
 			ref["chunks"] = chunksFormat(chunks)
 			ref["doc_aggs"] = docAggs
@@ -4872,8 +5307,28 @@ func kbTenantIDStrings(kbs []*entity.Knowledgebase) []string {
 // BuildChatConfig converts the dialog's LLM setting (with optional
 // per-request overrides) into a typed ChatConfig for the LLM driver.
 // Dialog values are read first; request config values win when present.
+// chatConfigWithTemperature copies chatCfg and pins the given temperature;
+// a nil temp leaves the temperature field unset (the model's own default
+// applies) and strips whatever the producer carried.
+func chatConfigWithTemperature(chatCfg *modelModule.ChatConfig, temp *float64) *modelModule.ChatConfig {
+	if temp == nil {
+		if chatCfg == nil {
+			return &modelModule.ChatConfig{}
+		}
+		out := *chatCfg
+		out.Temperature = nil
+		return &out
+	}
+	if chatCfg == nil {
+		return &modelModule.ChatConfig{Temperature: temp}
+	}
+	out := *chatCfg
+	out.Temperature = temp
+	return &out
+}
+
 func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelModule.ChatConfig {
-	cfg := &modelModule.ChatConfig{}
+	cfg := &modelModule.ChatConfig{Thinking: new(false)}
 
 	if dialog.LLMSetting != nil {
 		if v, ok := dialog.LLMSetting["stream"].(bool); ok {
@@ -4881,6 +5336,8 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		}
 		if v, ok := dialog.LLMSetting["thinking"].(bool); ok {
 			cfg.Thinking = &v
+		} else if v, ok := dialog.LLMSetting["thinking"].(string); ok {
+			cfg.Thinking = new(v == "enabled")
 		}
 		if v, ok := chatConfigPositiveInt(dialog.LLMSetting["max_tokens"]); ok {
 			i := v
@@ -4921,6 +5378,8 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		}
 		if v, ok := config["thinking"].(bool); ok {
 			cfg.Thinking = &v
+		} else if v, ok := config["thinking"].(string); ok {
+			cfg.Thinking = new(v == "enabled")
 		}
 		if v, ok := chatConfigPositiveInt(config["max_tokens"]); ok {
 			i := v
@@ -4958,9 +5417,46 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 	return cfg
 }
 
+// defaultCompletionReserve is the completion room kept when neither the chat
+// nor the model catalog sets an output limit. It matches the web UI model presets.
+const defaultCompletionReserve = 4096
+
+// completionReserve is the room kept for the answer in a window of
+// modelMaxTokens: the chat's max_tokens when set, honoured exactly; otherwise
+// the model's catalog output limit, else defaultCompletionReserve, both capped
+// at a quarter of the window so a large catalog limit cannot take it all.
+func completionReserve(cfg *modelModule.ChatConfig, modelMaxOutput, modelMaxTokens int) int {
+	if cfg != nil && cfg.MaxTokens != nil && *cfg.MaxTokens > 0 {
+		return *cfg.MaxTokens
+	}
+	reserve := defaultCompletionReserve
+	if modelMaxOutput > 0 {
+		reserve = modelMaxOutput
+	}
+	return min(reserve, modelMaxTokens/4)
+}
+
+// knowledgeTokenBudget is the room the retrieved passages may take in a window
+// of modelMaxTokens: what the system prompt, the citation rules sent after it
+// (when quoting) and the completion reserve leave. The system prompt is measured
+// as formatPrompt renders it from kwargs, with the knowledge left out, so a
+// prompt parameter carrying a large value is counted. formatPrompt writes the
+// passages at every {knowledge} of the template, and AsyncChat appends them once
+// to a template without one, so the room is split across those insertions.
+func (s *ChatPipelineService) knowledgeTokenBudget(modelMaxTokens int, systemTemplate string, kwargs map[string]interface{}, quote bool, reserve int) int {
+	params := maps.Clone(kwargs)
+	delete(params, "knowledge")
+	used := graph.NumTokensFromString(s.formatPrompt(systemTemplate, params)) + reserve
+	if quote {
+		used += graph.NumTokensFromString(ragprompts.CitationPrompt(""))
+	}
+	insertions := max(strings.Count(systemTemplate, "{knowledge}"), 1)
+	return max(modelMaxTokens-used, 0) / insertions
+}
+
 func clampChatConfigMaxTokens(cfg *modelModule.ChatConfig, modelMaxTokens, usedTokenCount int) (int, bool, error) {
 	if usedTokenCount >= modelMaxTokens {
-		return 0, false, fmt.Errorf("prompt uses %d tokens, leaving no completion capacity for model max_tokens %d", usedTokenCount, modelMaxTokens)
+		return 0, false, fmt.Errorf("prompt uses %d tokens, leaving no completion capacity for model max context length %d", usedTokenCount, modelMaxTokens)
 	}
 	if cfg == nil || cfg.MaxTokens == nil {
 		return 0, false, nil
@@ -4987,33 +5483,21 @@ func chatConfigPositiveInt(value interface{}) (int, bool) {
 }
 
 func chatConfigInt(value interface{}) (int, bool) {
-	switch v := value.(type) {
-	case int:
-		return v, true
-	case int64:
-		return int(v), true
-	case float64:
-		return int(v), true
-	case float32:
-		return int(v), true
-	default:
-		return 0, false
-	}
+	return common.ToIntNum(value)
 }
 
 func chatConfigFloat(value interface{}) (float64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return v, true
-	case float32:
-		return float64(v), true
-	case int:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	default:
-		return 0, false
+	// Keep the pre-convergence contract: only native numeric kinds are valid
+	// overrides. common.ToFloat also parses strings (including "NaN"/"Inf"),
+	// which would put non-finite values into the LLM request body.
+	switch value.(type) {
+	case float64, float32, int, int64:
+		f, ok := common.ToFloat(value)
+		if ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f, true
+		}
 	}
+	return 0, false
 }
 
 func kbIDStrings(kbs []*entity.Knowledgebase) []string {
@@ -5072,219 +5556,6 @@ func getChunkValue(chunk map[string]interface{}, k1, k2 string) interface{} {
 	return chunk[k2]
 }
 
-// harnessBoundDatasetNames renders the {knowledge} default for the agentic
-// (reasoning) system prompt: the comma-joined names of the chat's bound
-// datasets. Python parity: dialog_service._render_reasoning_system_prompt /
-// _bound_dataset_names. The agentic graph supplies the retrieved evidence
-// itself, but the prompt must still NAME the bound datasets — defaulting the
-// placeholder to "" left the web UI's default template rendering as
-// "derived solely from this dataset: “", which the outer model read as an
-// empty dataset and answered the canned "not found in the dataset!" line
-// without ever calling the terminal `rag` tool.
-func harnessBoundDatasetNames(kbs []*entity.Knowledgebase) string {
-	names := make([]string, 0, len(kbs))
-	for _, kb := range kbs {
-		if kb != nil && kb.Name != "" {
-			names = append(names, kb.Name)
-		}
-	}
-	return strings.Join(names, ", ")
-}
-
-// HarnessRetrieval is the dialog-level retrieval tuning the chat pipeline hands
-// to the agentic harness. Without it the harness falls back to its package
-// defaults (top_n=12), silently overriding the dialog's configured top_n and
-// making a reasoning run retrieve a different passage set than the standard
-// path — a two-document comparison could come back with one document's chunks
-// filling the whole budget.
-type HarnessRetrieval struct {
-	TopN                   int
-	SimilarityThreshold    float64
-	VectorSimilarityWeight float64
-	RerankCandidatesCount  int
-}
-
-// HarnessRequest carries the minimal inputs the chat pipeline hands to the
-// agentic-RAG harness for evidence collection.
-type HarnessRequest struct {
-	Question   string
-	DatasetIDs []string
-	Messages   []map[string]interface{}
-	// DocIDs scopes the agentic search to these document ids (Python
-	// dialog_service.py doc_scope). chat_pipeline folds the chat-level
-	// meta_data_filter into docIDs before calling, so forwarding this alone
-	// restores both doc_ids and meta_data_filter scoping without double-filtering.
-	DocIDs       []string
-	ThinkingMode string
-	TenantID     string
-	// ModelID is the tenant-scoped chat model id (dialog llm_id). The harness
-	// driver uses it as the default model name for agentic LLM turns.
-	ModelID string
-	// SessionID scopes cross-turn state such as the near-duplicate answer cache
-	// (Python RAGTools._rag_cache lives on an instance spanning the dialog).
-	SessionID string
-	// AnswerSink receives the answer as the model produces it (Python
-	// tools.answer_sink), so the caller can stream instead of waiting for the
-	// whole answer. Nil disables streaming; the full answer is still returned.
-	AnswerSink func(delta string, isThink bool)
-	// ThinkSink receives the structured form of each reasoning step (the twin
-	// of what AnswerSink narrates as think text). Nil disables it; the text
-	// narration is unaffected.
-	ThinkSink func(ThinkEvent)
-	// Images are vision-gated base64 data URIs (Python image_attachments) that
-	// survive gateImageAttachments. They ride the last user message into the
-	// outer react loop so a vision model can see them. chat_pipeline drops them
-	// for text-only models, so only surviving URIs reach here.
-	Images []string
-	// TextAttachments is the joined text-file content (Python
-	// text_attachments_content); it is appended to the last user message so the
-	// model reads attached documents even in the reasoning path.
-	TextAttachments string
-	// WebSearch runs an open-web search for the harness' web_search tool
-	// (Python RAGTools(web_search=create_web_search_provider(...))). Nil hides
-	// the tool from the agentic surface, mirroring Python's provider gate
-	// (action_session.py:463 discards web_search when tools.web_search is None).
-	WebSearch func(ctx context.Context, queries []string) ([]string, error)
-	// SystemPrompt is the dialog-level system prompt rendered the way Python's
-	// _render_reasoning_system_prompt (dialog_service.py:1887-1917) renders it
-	// for RAGTools(system_prompt=...): caller kwargs + a UTC date, with
-	// {knowledge} defaulted to "" (the agentic graph supplies evidence through
-	// its own evidence block). Empty when the dialog configures none — Python
-	// then composes without the "# Assistant configuration" block.
-	SystemPrompt string
-	// Retrieval is the dialog's own retrieval tuning, so the harness searches
-	// with the same budget as the standard path.
-	Retrieval HarnessRetrieval
-}
-
-// HarnessResult is the evidence the harness returns, normalized to the map
-// shape chat_pipeline's downstream phases already consume.
-type HarnessResult struct {
-	Chunks     []map[string]any
-	DocAggs    []map[string]any
-	Memory     []map[string]any
-	PreSummary string
-	// Answer is the harness's own composed final cited answer (RunResponse.Answer),
-	// populated when a model was available. When non-empty, the chat pipeline uses
-	// it directly as the reply instead of re-generating via a second model pass —
-	// mirroring Python's terminal `rag` tool.
-	Answer string
-	// SlotCitations maps a slot-table id ("0", ...) to the evidence chunk ids
-	// that filled it (RunResponse.SlotCitations). The citation decoration uses
-	// it to rewrite leaked "[ID:Slot N]" markers into locatable chunk citations.
-	SlotCitations map[string][]string
-	// CiteChunkIDs is the ordered evidence list the compose rendered for the
-	// model (RunResponse.CiteChunkIDs): similarity-ranked and capped, so it is
-	// NOT Chunks in pool order. The answer's "[ID:n]" markers index THIS list —
-	// resolving them against Chunks by position is what lost citations.
-	CiteChunkIDs []string
-}
-
-// harnessRetriever is installed at server bootstrap using
-// retrievalbridge.NewHarnessRetriever. The bridge imports internal/service,
-// so this package receives the callback instead of importing the bridge.
-// When nil, retrieveViaHarness reports an error and the pipeline continues
-// with empty kbinfos.
-var harnessRetriever func(ctx context.Context, req HarnessRequest) (HarnessResult, error)
-
-// SetHarnessRetriever injects the agentic-RAG harness driver. Call once at
-// server bootstrap.
-func SetHarnessRetriever(fn func(ctx context.Context, req HarnessRequest) (HarnessResult, error)) {
-	harnessRetriever = fn
-}
-
-// retrieveViaHarness collects evidence chunks for the chat question by driving
-// the agentic-RAG harness, mirroring Python's dialog_service → RAGTools →
-// harness/* path. It returns the same map shape the downstream phases
-// (TOC/child-chunk/web/KG/enrich/kbPrompt) already consume, so the rest of the
-// chat pipeline is unaffected by where the chunks came from.
-//
-// thinkingMode is "naive" (reasoning disabled) or one of the agentic levels
-// ("low"/"medium"/"high"/"ultra", reasoning enabled).
-//
-// answerSink and thinkSink are the request's two narration sinks, both optional:
-// answerSink receives the streamed answer plus think TEXT, thinkSink the structured
-// step events. They are parameters rather than something built in here because only
-// the streaming caller owns the channel they write to.
-//
-// The reasoning NARRATION ("[Tool loop] Deciding what to do next ...", the tool
-// calls and their results, the research stages) is not produced here: the
-// harness reports each step from where it happens, over the sinks this request
-// carries (AnswerSink for the think text, ThinkSink for the structured form).
-// The pipeline used to synthesize the "[Tool loop]" lines around its single
-// harness call, which made every non-naive run read as if an outer tool loop had
-// run — including the ones the direct graph answered.
-//
-// harnessThinkSink forwards the harness' STRUCTURED reasoning steps (the twin of
-// the think text) onto the pipeline's own channel, so the client can render
-// steps — tool, status, reason, counts, sources, duration — instead of
-// paragraphs.
-//
-// Unlike think TEXT, a late event is not dropped after the answer: text would
-// reopen a stray "Thought" block, while an event is a record a client may still
-// want. No mutex is needed either: this path touches neither the think-framing
-// state machine nor anything but the channel, which is safe for the concurrent
-// research goroutines that emit most of the events.
-func harnessThinkSink(ctx context.Context, out chan<- AsyncChatResult) func(ThinkEvent) {
-	return func(ev ThinkEvent) {
-		e := ev
-		select {
-		case out <- AsyncChatResult{
-			ThinkEvent: &e,
-			Reference:  map[string]interface{}{},
-			CreatedAt:  float64(time.Now().Unix()),
-			Final:      false,
-		}:
-		case <-ctx.Done():
-		}
-	}
-}
-
-func (s *ChatPipelineService) retrieveViaHarness(ctx context.Context, question string, kbs []*entity.Knowledgebase, docIDs []string, images []string, textAttachments string, thinkingMode, tenantID, modelID, sessionID string, retrieval HarnessRetrieval, webSearch func(context.Context, []string) ([]string, error), answerSink func(delta string, isThink bool), thinkSink func(ThinkEvent), dialogSystemPrompt string, messages []map[string]interface{}) (map[string]interface{}, map[string][]string, []string, string, error) {
-	if harnessRetriever == nil {
-		return nil, nil, nil, "", fmt.Errorf("harness retriever not wired at bootstrap")
-	}
-	kbIDs := kbIDStrings(kbs)
-	// The "[Tool loop]" narration is NOT synthesized here. The outer react loop
-	// reports its own steps from where it runs (advanced_rag.runOuterReact*), so
-	// the trace describes a loop only when one actually ran — the pipeline used
-	// to emit those lines for every non-naive run, including the ones the direct
-	// graph answered, which read as a loop that had not happened.
-	res, err := harnessRetriever(ctx, HarnessRequest{
-		Question:        question,
-		Messages:        messages,
-		DatasetIDs:      kbIDs,
-		DocIDs:          docIDs,
-		ThinkingMode:    thinkingMode,
-		TenantID:        tenantID,
-		ModelID:         modelID,
-		SessionID:       sessionID,
-		AnswerSink:      answerSink,
-		ThinkSink:       thinkSink,
-		Images:          images,
-		TextAttachments: textAttachments,
-		WebSearch:       webSearch,
-		SystemPrompt:    dialogSystemPrompt,
-		Retrieval:       retrieval,
-	})
-	if err != nil {
-		return nil, nil, nil, "", err
-	}
-
-	kbinfos := map[string]interface{}{
-		"total":    len(res.Chunks),
-		"chunks":   res.Chunks,
-		"doc_aggs": toAnySlice(res.DocAggs),
-	}
-	if res.Memory != nil {
-		kbinfos["memory"] = res.Memory
-	}
-	if res.PreSummary != "" {
-		kbinfos["pre_summary"] = res.PreSummary
-	}
-	return kbinfos, res.SlotCitations, res.CiteChunkIDs, res.Answer, nil
-}
-
 // toAnySlice widens a []map[string]any to []interface{} so the doc_aggs field
 // keeps the element type the downstream phases expect from the native pipeline.
 func toAnySlice(in []map[string]any) []interface{} {
@@ -5323,11 +5594,99 @@ func asInt64(v interface{}) (int64, bool) {
 	return 0, false
 }
 
+// quoteEnabled resolves the effective citation-visibility setting: either the
+// chat setting or the request can disable citations, and both must agree. An
+// absent setting on either side leaves citations on.
+//
+// It is a function because two dispatch points need it — the agentic branch
+// and Phase 6 — and the agentic branch returns before Phase 6 runs. Resolving
+// it twice is how the agentic path ended up ignoring a request's quote:false.
+func quoteEnabled(kwargs map[string]interface{}, promptConfig map[string]interface{}) bool {
+	quote := true
+	if v, ok := kwargs["quote"].(bool); ok {
+		quote = v
+	}
+	if promptConfigQuote, ok := promptConfig["quote"].(bool); ok {
+		quote = quote && promptConfigQuote
+	}
+	return quote
+}
+
+// reasoningLevelAgentic is the reasoning level that hands the turn to the
+// smart-reasoning agent (internal/agentic_rag) instead of running the pipeline's
+// own retrieval phases.
+//
+// It is the only level that means anything beyond "retrieve normally": every
+// other value — including a stale 1..4 from a client still sending one of the
+// removed thinking modes — runs the standard retrieval path below.
+const reasoningLevelAgentic = 5
+
+// reasoningLevelCodex is the reasoning level that hands the turn to the Codex
+// engine: this process brokers a shared Codex app-server (dialed over WebSocket)
+// and exposes the agent_rag retrieval tools to it through an MCP bridge.
+//
+// Sibling of the other engine levels for the same reason: it names an ENGINE, not a
+// harness depth, so it must never reach harnessModeForLevel. Unlike level 5 it
+// does NOT require knowledge bases — Codex is a general assistant and can still converse
+// without one; the MCP retrieval tools return an error when the conversation binds
+// no KB (see the mode 8 plan, D8).
+const reasoningLevelCodex = 8
+
+// agenticEngine names the engine a turn runs on. The zero value means the regular
+// chat pipeline.
+type agenticEngine string
+
+const (
+	// engineAgenticRAG is mode 5: the plain eino ReAct explorer (direct answer).
+	engineAgenticRAG agenticEngine = "agentic"
+	// engineCodex is mode 8: the Codex engine (shared app-server over WebSocket,
+	// agent_rag tools via MCP).
+	engineCodex agenticEngine = "codex"
+)
+
+// selectAgenticEngine decides which engine answers a turn, from the reasoning
+// level and the dialog's knowledge-base scope.
+//
+// The LEVEL is the only selector. An `agent_mode` request parameter used to name
+// a template; with it gone, the level names the engine and nothing else does.
+// Which mode-5 template runs is not a request concern at all: it is
+// defaultAgenticTemplateID, resolved inside agenticRag.
+//
+// It is a named function rather than an inline condition so the dispatch and its
+// test cannot drift apart: the mapping below IS the contract, and a test that
+// re-derived it would pass while the production branch said something else.
+//
+// No knowledge bases means NO mode-5 engine: it resolves citations against an
+// explicit kb_id scope, and an empty scope drops that term from the ES query
+// (buildBoolQueryFromCondition), letting a cited chunk resolve out of any KB in
+// the tenant. Falling through to the regular pipeline keeps the empty-scope
+// query unconstructible instead of trusting every citation path to defend
+// itself.
+//
+// mode 8 is deliberately exempt from that gate: Codex is a general assistant
+// that can converse without a KB, and its MCP retrieval tools return an error on
+// a no-scope call (never an empty/default scope query). So level 8 is handled
+// BEFORE the !hasKBs return.
+func selectAgenticEngine(level int, hasKBs bool) agenticEngine {
+	if level == reasoningLevelCodex {
+		return engineCodex
+	}
+	if !hasKBs {
+		return ""
+	}
+	if level == reasoningLevelAgentic {
+		return engineAgenticRAG
+	}
+	// 0 (off) and the harness depths 1..4 stay on the pipeline.
+	return ""
+}
+
 // resolveReasoningLevel mirrors Python's rag_agent: the requesting reasoning
 // level is taken from the request kwargs first, falling back to the chat
-// prompt_config, and is an integer in 0..4 (0 = off, 1..4 = low/medium/high/
-// ultra). Frontend sends Number(getThinkingLevel()), so the raw value is
-// numeric, not a bool.
+// prompt_config, and is an integer 0..4 (0 = off, 1..4 = low/medium/high/
+// ultra), reasoningLevelAgentic for the smart-reasoning agent, or
+// reasoningLevelCodex for the Codex engine. Frontend
+// sends Number(getThinkingLevel()), so the raw value is numeric, not a bool.
 func resolveReasoningLevel(kwargs map[string]interface{}, promptConfig map[string]interface{}) int {
 	if kwargs != nil {
 		if v, ok := kwargs["reasoning"]; ok {
@@ -5344,22 +5703,4 @@ func resolveReasoningLevel(kwargs map[string]interface{}, promptConfig map[strin
 		}
 	}
 	return 0
-}
-
-// harnessModeForLevel maps a Python-style reasoning level to the harness
-// thinking mode. Python uses THINKING_MODES = [low, medium, high, ultra] and
-// falls back to "medium" when n is out of range.
-func harnessModeForLevel(level int) string {
-	switch {
-	case level >= 4:
-		return "ultra"
-	case level == 3:
-		return "high"
-	case level == 2:
-		return "medium"
-	case level == 1:
-		return "low"
-	default:
-		return "medium"
-	}
 }

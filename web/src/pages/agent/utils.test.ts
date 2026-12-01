@@ -1,5 +1,12 @@
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
+import { FileType } from '@/constants/file';
+import { normalizeParserConfig } from '@/hooks/parser-config-utils';
+import {
+  transformApiConfigToForm,
+  transformSavedParserConfigToForm,
+} from '@/utils/pipeline-operator';
 import { Operator } from './constant';
+import { FormSchema } from './form/parser-form/schema';
 import {
   generateNodeNamesWithIncreasingIndex,
   isEmptyMessageContent,
@@ -7,8 +14,316 @@ import {
   receiveMessageError,
   shouldSeedDefaultDelimiter,
   transformGeneralChunkerParams,
+  transformParserParams,
   transformTokenChunkerParams,
 } from './utils';
+import { graphToDsl, initialEmptyDsl } from './utils/dsl-bridge';
+
+describe('transformParserParams MinerU settings', () => {
+  it('round-trips component-scoped choices through validation, save and reload', () => {
+    const config = {
+      'Parser:primary': {
+        pdf: {
+          parse_method: 'mineru-model-id',
+          mineru_formula_enable: false,
+          mineru_table_enable: true,
+          mineru_parse_method: 'ocr',
+          mineru_lang: 'Japanese',
+        },
+      },
+      'Parser:secondary': {
+        pdf: {
+          parse_method: 'mineru-model-id',
+          mineru_formula_enable: true,
+          mineru_table_enable: false,
+        },
+      },
+    };
+    const form = transformSavedParserConfigToForm(config)!;
+    const saved = Object.fromEntries(
+      Object.entries(form).map(([id, values]) => [
+        id,
+        transformParserParams(FormSchema.parse(values)),
+      ]),
+    );
+    const stored = JSON.parse(JSON.stringify(normalizeParserConfig(saved)));
+    expect(stored).toMatchObject(config);
+    expect(transformSavedParserConfigToForm(stored)).toMatchObject(form);
+  });
+
+  it.each([
+    { modelId: 'model-b', ocrEnabled: true },
+    { modelId: '', ocrEnabled: true },
+    { modelId: 'model-b', ocrEnabled: false },
+    { modelId: '', ocrEnabled: false },
+  ])(
+    'round-trips MinerU PDF controls alongside image OCR $modelId with OCR enabled=$ocrEnabled',
+    ({ modelId, ocrEnabled }) => {
+      const config = {
+        'Parser:primary': {
+          enable_vision_enhancement: !ocrEnabled,
+          vlm: {
+            llm_id: 'vision-model-id',
+            system_prompt: 'Describe visible details.',
+          },
+          pdf: {
+            parse_method: 'mineru-model-id',
+            mineru_formula_enable: false,
+            mineru_table_enable: true,
+            mineru_parse_method: 'ocr',
+            mineru_lang: 'Japanese',
+          },
+          image: {
+            ocr_enabled: ocrEnabled,
+            ocr_model_id: modelId,
+          },
+        },
+      };
+      // Exercise the saved-config boundary and schema, not live OCR execution.
+      const form = transformSavedParserConfigToForm(config)!;
+      const saved = {
+        'Parser:primary': transformParserParams(
+          FormSchema.parse(form['Parser:primary']),
+        ),
+      };
+      const stored = JSON.parse(JSON.stringify(normalizeParserConfig(saved)));
+      expect(stored).toMatchObject(config);
+      expect(stored['Parser:primary'].pdf).not.toHaveProperty('ocr_enabled');
+      expect(stored['Parser:primary'].pdf).not.toHaveProperty('ocr_model_id');
+      for (const key of [
+        'mineru_formula_enable',
+        'mineru_table_enable',
+        'mineru_parse_method',
+        'mineru_lang',
+      ]) {
+        expect(stored['Parser:primary'].image).not.toHaveProperty(key);
+      }
+
+      const reloaded = transformSavedParserConfigToForm(stored)!;
+      const savedAgain = {
+        'Parser:primary': transformParserParams(
+          FormSchema.parse(reloaded['Parser:primary']),
+        ),
+      };
+      expect(
+        JSON.parse(JSON.stringify(normalizeParserConfig(savedAgain))),
+      ).toEqual(stored);
+    },
+  );
+
+  it.each([undefined, true, false])(
+    'preserves independent formula/table choices and engine settings: %s',
+    (formulaEnabled) => {
+      for (const tableEnabled of [undefined, true, false]) {
+        const result = transformParserParams({
+          setups: [
+            {
+              fileFormat: FileType.PDF,
+              parse_method: 'mineru-model-id',
+              mineru_parse_method: 'ocr',
+              mineru_lang: 'Japanese',
+              ...(formulaEnabled === undefined
+                ? {}
+                : { mineru_formula_enable: formulaEnabled }),
+              ...(tableEnabled === undefined
+                ? {}
+                : { mineru_table_enable: tableEnabled }),
+            },
+          ],
+        } as any);
+        const saved = JSON.parse(JSON.stringify(result)).pdf;
+        expect(saved).toMatchObject({
+          parse_method: 'mineru-model-id',
+          mineru_parse_method: 'ocr',
+          mineru_lang: 'Japanese',
+        });
+        // An untouched switch is written out rather than left off: a comparison
+        // needs a key on both sides to tell "the form preset it" from "the user
+        // turned it on". The written value is the parser's own default, which is
+        // "on" for the MinerU extraction switches.
+        expect(saved.mineru_formula_enable).toBe(formulaEnabled ?? true);
+        expect(saved.mineru_table_enable).toBe(tableEnabled ?? true);
+      }
+    },
+  );
+
+  it('preserves Unlimited-OCR-2 options when serializing PDF setups', () => {
+    const result = transformParserParams({
+      setups: [
+        {
+          fileFormat: FileType.PDF,
+          parse_method: 'unlimited-ocr-model-id',
+          unlimited_ocr_crop_mode: 'gundam',
+          unlimited_ocr_no_repeat_ngram_size: 40,
+          unlimited_ocr_page_guard: false,
+        },
+      ],
+    } as any);
+    const saved = JSON.parse(JSON.stringify(result)).pdf;
+    expect(saved).toMatchObject({
+      parse_method: 'unlimited-ocr-model-id',
+      unlimited_ocr_crop_mode: 'gundam',
+      unlimited_ocr_no_repeat_ngram_size: 40,
+      unlimited_ocr_page_guard: false,
+    });
+  });
+});
+
+describe('transformParserParams markdown settings', () => {
+  it('omits a saved remove_toc switch from Markdown params', () => {
+    const result: Record<string, any> = transformParserParams({
+      setups: [{ fileFormat: FileType.TextMarkdown, remove_toc: true }],
+    } as any);
+    expect(result.markdown).toEqual({ order_index: 0 });
+  });
+});
+
+it('drops the saved Markdown TOC switch when saving a parser canvas', () => {
+  const node = {
+    id: 'Parser:test',
+    type: 'ragNode',
+    position: { x: 0, y: 0 },
+    data: {
+      label: Operator.Parser,
+      name: 'Parser',
+      form: {
+        setups: [
+          { fileFormat: FileType.TextMarkdown, remove_toc: true },
+          { fileFormat: FileType.PDF, remove_toc: true },
+        ],
+      },
+    },
+  } satisfies RAGFlowNodeType;
+
+  const saved = graphToDsl([node], [], initialEmptyDsl(false));
+
+  expect(saved.graph?.nodes[0].data.form?.setups).toEqual([
+    { fileFormat: FileType.TextMarkdown },
+    { fileFormat: FileType.PDF, remove_toc: true },
+  ]);
+  expect(saved.components[node.id].obj.params).toMatchObject({
+    markdown: { order_index: 0 },
+    pdf: { remove_toc: true },
+  });
+});
+
+describe('transformParserParams vision settings', () => {
+  it.each(['model-b', ''])(
+    'saves the explicit image OCR selection %j',
+    (modelId) => {
+      const result: Record<string, any> = transformParserParams({
+        enable_vision_enhancement: false,
+        setups: [
+          {
+            fileFormat: FileType.Image,
+            ocr_enabled: true,
+            ocr_model_id: modelId,
+          },
+        ],
+      } as any);
+      expect(result.image).toMatchObject({
+        ocr_enabled: true,
+        ocr_model_id: modelId,
+      });
+      expect(result.vlm.llm_id).toBe('');
+      const reloaded = transformApiConfigToForm(
+        Operator.Parser,
+        JSON.parse(JSON.stringify(result)),
+      );
+      const savedAgain: Record<string, any> = transformParserParams(
+        reloaded as any,
+      );
+      expect(savedAgain.image).toEqual(result.image);
+    },
+  );
+  it('saves the normalized global settings when the node form was not opened', () => {
+    const result = transformParserParams({
+      setups: [
+        { fileFormat: FileType.PDF, vlm: { llm_id: 'model-B' } },
+        { fileFormat: FileType.Audio, vlm: { llm_id: 'asr-model' } },
+      ],
+    } as any);
+
+    expect(result.enable_vision_enhancement).toBe(true);
+    expect(result.vlm).toEqual({
+      llm_id: 'model-B',
+      system_prompt: '',
+    });
+    expect(result).not.toHaveProperty(`${FileType.PDF}.vlm`);
+    expect(result).toHaveProperty(`${FileType.Audio}.vlm`, {
+      llm_id: 'asr-model',
+    });
+  });
+
+  it('saves an explicit global description language', () => {
+    const result = transformParserParams({
+      enable_vision_enhancement: true,
+      vlm: {
+        llm_id: 'model-B',
+        lang: 'Japanese',
+        system_prompt: '',
+      },
+      setups: [{ fileFormat: FileType.Image, ocr_enabled: true }],
+    } as any);
+
+    expect(result.vlm).toEqual({
+      llm_id: 'model-B',
+      lang: 'Japanese',
+      system_prompt: '',
+    });
+
+    const reloaded = transformApiConfigToForm(
+      Operator.Parser,
+      JSON.parse(JSON.stringify(result)),
+    );
+    expect(transformParserParams(reloaded as any).vlm).toEqual({
+      llm_id: 'model-B',
+      lang: 'Japanese',
+      system_prompt: '',
+    });
+  });
+
+  it.each([true, false])('preserves model B with enhancement %s', (enabled) => {
+    const result = transformParserParams({
+      enable_vision_enhancement: enabled,
+      vlm: { llm_id: 'model-B' },
+      setups: [{ fileFormat: FileType.Image, parse_method: 'ocr' }],
+    } as any);
+
+    expect(result.enable_vision_enhancement).toBe(enabled);
+    expect(result.vlm).toEqual({
+      llm_id: 'model-B',
+      system_prompt: '',
+    });
+  });
+
+  it('writes the image OCR switch without retired vision fields', () => {
+    // The saved shape is the contract the Go parser reads, so pin it: the
+    // switch out, and the retired per-family keys never written back.
+    const result: Record<string, any> = transformParserParams({
+      enable_vision_enhancement: false,
+      vlm: { llm_id: '', system_prompt: '' },
+      setups: [
+        {
+          fileFormat: FileType.Image,
+          ocr_enabled: false,
+          parse_method: 'stale-model@provider',
+          lang: 'French',
+          system_prompt: 'stale',
+          output_format: 'json',
+        },
+      ],
+    } as any);
+
+    expect(result.image).toMatchObject({ ocr_enabled: false });
+    expect(result.image).not.toHaveProperty('parse_method');
+    expect(result.image).not.toHaveProperty('lang');
+    expect(result.image).not.toHaveProperty('system_prompt');
+    // output_format is retired: the Go Parser normalizes every family to
+    // JSON, so a stored legacy value must never be written back.
+    expect(result.image).not.toHaveProperty('output_format');
+  });
+});
 
 describe('transformTokenChunkerParams', () => {
   it('keeps overlapped_percent and delimiters when delimiter_mode is one', () => {
@@ -41,7 +356,7 @@ describe('transformTokenChunkerParams', () => {
     } as any);
 
     expect(result.overlapped_percent).toBeCloseTo(0.3);
-    expect(result.delimiters).toEqual(['\n']);
+    expect(result.delimiters).toEqual(['\n', '']);
     expect(result.children_delimiters).toEqual(['|']);
     expect(result.table_context_size).toBe(81);
     expect(result.image_context_size).toBe(81);
@@ -216,17 +531,19 @@ describe('receiveMessageError', () => {
 
 describe('Message component content validation', () => {
   describe('isEmptyMessageContent', () => {
-    it('treats missing, non-array and blank-only content as empty', () => {
+    it('rejects missing, malformed and blank content', () => {
       expect(isEmptyMessageContent()).toBe(true);
       expect(isEmptyMessageContent(null)).toBe(true);
-      expect(isEmptyMessageContent('hello')).toBe(true);
+      expect(isEmptyMessageContent('')).toBe(true);
+      expect(isEmptyMessageContent(' \t ')).toBe(true);
       expect(isEmptyMessageContent([])).toBe(true);
       expect(isEmptyMessageContent(['', ' \t '])).toBe(true);
       // Non-string entries never satisfy the backend either.
       expect(isEmptyMessageContent([123])).toBe(true);
     });
 
-    it('accepts content with at least one non-blank string entry', () => {
+    it('accepts strings and arrays without blank entries', () => {
+      expect(isEmptyMessageContent('hello')).toBe(false);
       expect(isEmptyMessageContent(['hi'])).toBe(false);
       expect(isEmptyMessageContent(['', '{begin@query}'])).toBe(true);
       expect(isEmptyMessageContent(['  text  '])).toBe(false);
@@ -296,5 +613,57 @@ describe('generateNodeNamesWithIncreasingIndex', () => {
         createNamedNode('Retrieval_1_extra'),
       ]),
     ).toBe('Retrieval');
+  });
+});
+
+describe('transformParserParams file-type switches', () => {
+  // A switch the form never touched used to drop out of the saved values, so
+  // turning multi-column detection on could read as "nothing changed" when the
+  // two sides were compared; writing it out keeps a key on both sides. The value
+  // written is the parser's own default for a missing key, so the saved row
+  // never disagrees with what a parse would have done.
+  it('writes out the switches the form left off', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [
+            { fileFormat: FileType.PDF, parse_method: 'DeepDOC' },
+            { fileFormat: FileType.Html },
+          ],
+        } as any),
+      ),
+    );
+
+    expect(saved.pdf.enable_multi_column).toBe(false);
+    expect(saved.pdf.remove_toc).toBe(false);
+    expect(saved.html.remove_header_footer).toBe(false);
+  });
+
+  it('writes the switches a missing key leaves enabled', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [{ fileFormat: FileType.PDF, parse_method: 'MinerU' }],
+        } as any),
+      ),
+    );
+
+    // The parser reads an absent key as "on" for these three, so the saved value
+    // has to be true rather than the false an untouched switch would suggest.
+    expect(saved.pdf.mineru_formula_enable).toBe(true);
+    expect(saved.pdf.mineru_table_enable).toBe(true);
+    expect(saved.pdf.unlimited_ocr_page_guard).toBe(true);
+  });
+
+  it('keeps a switch the user turned on', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [{ fileFormat: FileType.PDF, enable_multi_column: true }],
+        } as any),
+      ),
+    );
+
+    expect(saved.pdf.enable_multi_column).toBe(true);
   });
 });

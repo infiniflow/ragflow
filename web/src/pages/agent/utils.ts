@@ -1,4 +1,6 @@
-import { FileType, FileTypeSuffixMap } from '@/constants/file';
+import { FileType } from '@/constants/file';
+import { extraExtractorParams } from '@/ee/pages/agent/extractor-params-private';
+import { pickAdditionalParserSetupParams } from '@/ee/utils/parser-setup-params';
 import {
   DSL,
   DSLComponents,
@@ -7,6 +9,7 @@ import {
   ICategorizeForm,
   ICategorizeItem,
   ICategorizeItemResult,
+  ISwitchForm,
   RAGFlowNodeType,
 } from '@/interfaces/database/agent';
 import { buildSelectOptions } from '@/utils/component-util';
@@ -33,10 +36,15 @@ import {
   NoDebugOperatorsList,
   NodeHandleId,
   Operator,
+  SwitchElseTo,
   TitleChunkerMethod,
   TypesWithArray,
   WebhookSecurityAuthType,
 } from './constant';
+import {
+  ScoredSwitchEscalateHandleId,
+  showsScoredSwitchEscalateHandle,
+} from './scored-switch';
 import { BeginFormSchemaType } from './form/begin-form/schema';
 import { DataOperationsFormSchemaType } from './form/data-operations-form';
 import { ExtractorFormSchemaType } from './form/extractor-form';
@@ -135,6 +143,10 @@ function buildAgentTools(edges: Edge[], nodes: Node[], nodeId: string) {
   };
 }
 
+export const generateSwitchHandleText = (idx: number) => {
+  return `Case ${idx + 1}`;
+};
+
 function filterTargetsBySourceHandleId(edges: Edge[], handleId: string) {
   return edges.filter((x) => x.sourceHandle === handleId).map((x) => x.target);
 }
@@ -160,6 +172,43 @@ function buildCategorize(edges: Edge[], nodes: Node[], nodeId: string) {
     }, {});
 
     params.category_description = nextCategoryDescription;
+  }
+  return omit(params, 'items');
+}
+
+function buildScoredSwitch(edges: Edge[], nodes: Node[], nodeId: string) {
+  const node = nodes.find((x) => x.id === nodeId);
+  const params = { ...(node?.data.form ?? {}) } as Record<string, any>;
+  if (node && node.data.label === Operator.ScoredSwitch) {
+    const subEdges = edges.filter((x) => x.source === nodeId);
+    const items = (params.items || []) as Array<{
+      name: string;
+      description?: string;
+      uuid: string;
+    }>;
+    const escalateEnabled = showsScoredSwitchEscalateHandle(
+      params.escalate_enabled,
+      params.field_mode,
+    );
+    params.escalate_enabled = escalateEnabled;
+    params.options = items.map((item) => ({
+      name: item.name,
+      description: item.description,
+      uuid: item.uuid,
+      to: filterTargetsBySourceHandleId(subEdges, item.uuid),
+    }));
+    params.escalate_to = escalateEnabled
+      ? filterTargetsBySourceHandleId(subEdges, ScoredSwitchEscalateHandleId)
+      : [];
+    params.field_to =
+      params.field_mode === true
+        ? filterTargetsBySourceHandleId(subEdges, NodeHandleId.End)
+        : [];
+    if (Array.isArray(params.tasks)) {
+      params.tasks = params.tasks.map((task: Record<string, unknown>) =>
+        omit(task, '_key'),
+      );
+    }
   }
   return omit(params, 'items');
 }
@@ -204,11 +253,17 @@ function transformObjectArrayToPureArray(
     : [];
 }
 
+/**
+ * Serializes parser form values into per-file-family API parameters.
+ * Normalizes global vision settings while preserving explicit PDF MinerU
+ * controls (including false) and the independent image OCR switch/model ID.
+ *
+ * @param params - Parser form values, including setups and global vision options.
+ * @returns File-family parameters alongside normalized global vision settings.
+ */
 export function transformParserParams(params: ParserFormSchemaType) {
-  // The vision options (enable_vision_enhancement / vlm.llm_id) live at the
-  // params top level alongside the per-family setups — the backend reads them
-  // there, so they pass through as-is. normalizeParserFormValues also lifts
-  // legacy per-setup values of nodes saved before the move.
+  // Save global vision options from the normalized form alongside the
+  // per-family setups, including nodes whose form has not been opened.
   const normalizedParams = normalizeParserFormValues(params);
   const setups = normalizedParams.setups.reduce<
     Record<string, ParserFormSchemaType['setups'][0]>
@@ -216,25 +271,42 @@ export function transformParserParams(params: ParserFormSchemaType) {
     if (cur.fileFormat) {
       let filteredSetup: Partial<
         Omit<ParserFormSchemaType['setups'][0], 'pages'> & {
-          suffix: string[];
-        } & {
           two_column_check: boolean;
           enable_multi_column: boolean;
           pages: number[][];
         }
-      > = {
-        output_format: cur.output_format,
-        suffix: FileTypeSuffixMap[cur.fileFormat as FileType],
-      };
+      > = {};
 
       switch (cur.fileFormat) {
         case FileType.PDF:
+          // A switch the form never touched has no value of its own, and an
+          // undefined one drops out of the saved JSON. Writing it out keeps the
+          // key on both sides, so the saved values can be compared with the ones
+          // the form started from: without the key, a switch nobody touched
+          // cannot be told apart from one the user turned on - which is how
+          // turning multi-column detection on went unrecorded.
+          //
+          // The written value is the one the parser itself uses when the key is
+          // absent, so the explicit value never turns a default on or off: the
+          // MinerU extraction switches and the page guard are enabled by default
+          // (`readMinerUExtractionOptions`, `getBoolOr(..., true)`), everything
+          // else - the template-baked remove_toc / enable_multi_column included,
+          // since a template that bakes `true` carries the key on its node - is
+          // off.
           filteredSetup = {
             ...filteredSetup,
             parse_method: cur.parse_method,
+            mineru_parse_method: cur.mineru_parse_method,
+            mineru_lang: cur.mineru_lang,
+            mineru_formula_enable: cur.mineru_formula_enable ?? true,
+            mineru_table_enable: cur.mineru_table_enable ?? true,
+            unlimited_ocr_crop_mode: cur.unlimited_ocr_crop_mode,
+            unlimited_ocr_no_repeat_ngram_size:
+              cur.unlimited_ocr_no_repeat_ngram_size,
+            unlimited_ocr_page_guard: cur.unlimited_ocr_page_guard ?? true,
             lang: cur.lang,
-            enable_multi_column: cur.enable_multi_column,
-            remove_toc: cur.remove_toc,
+            enable_multi_column: cur.enable_multi_column || false,
+            remove_toc: cur.remove_toc || false,
             remove_header_footer: cur.remove_header_footer || false,
             pages: cur.pages?.map((x) => [x.from, x.to]) ?? [],
           };
@@ -272,9 +344,8 @@ export function transformParserParams(params: ParserFormSchemaType) {
         case FileType.Image:
           filteredSetup = {
             ...filteredSetup,
-            parse_method: cur.parse_method,
-            lang: cur.lang,
-            system_prompt: cur.system_prompt,
+            ocr_enabled: cur.ocr_enabled || false,
+            ocr_model_id: cur.ocr_model_id,
           };
           break;
         case FileType.Email:
@@ -286,28 +357,19 @@ export function transformParserParams(params: ParserFormSchemaType) {
         case FileType.Doc:
           filteredSetup = {
             ...filteredSetup,
-            remove_toc: cur.remove_toc,
             remove_header_footer: cur.remove_header_footer || false,
           };
           break;
         case FileType.Docx:
           filteredSetup = {
             ...filteredSetup,
-            remove_toc: cur.remove_toc,
             remove_header_footer: cur.remove_header_footer || false,
           };
           break;
         case FileType.Html:
           filteredSetup = {
             ...filteredSetup,
-            remove_toc: cur.remove_toc,
             remove_header_footer: cur.remove_header_footer || false,
-          };
-          break;
-        case FileType.TextMarkdown:
-          filteredSetup = {
-            ...filteredSetup,
-            remove_toc: cur.remove_toc,
           };
           break;
         case FileType.Audio:
@@ -319,6 +381,7 @@ export function transformParserParams(params: ParserFormSchemaType) {
           };
           break;
         default:
+          filteredSetup = pickAdditionalParserSetupParams(cur);
           break;
       }
 
@@ -331,7 +394,7 @@ export function transformParserParams(params: ParserFormSchemaType) {
   }, {});
 
   // Flatten the setups map into the top-level params.
-  return { ...omit(params, ['setups']), ...setups };
+  return { ...omit(normalizedParams, ['setups']), ...setups };
 }
 
 // Decides whether an empty delimiter list should be re-seeded with the
@@ -391,13 +454,17 @@ export function transformTokenChunkerParams(
     // while merging everything into a single chunk, but zeroing them here
     // wiped the user's settings on every save (they reloaded as 0 / ["\n"]).
     overlapped_percent: Number(rest.overlapped_percent) / 100,
-    delimiters: transformObjectArrayToPureArray(rest.delimiters, 'value'),
+    delimiters: rest.delimiters.map(
+      ({ value }: { value?: string }) => value ?? '',
+    ),
     table_context_size: imageTableContextWindow,
     image_context_size: imageTableContextWindow,
 
     // Unset children delimiters if this option is not enabled
     children_delimiters: rest.enable_children
-      ? transformObjectArrayToPureArray(rest.children_delimiters, 'value')
+      ? rest.children_delimiters.map(
+          ({ value }: { value?: string }) => value ?? '',
+        )
       : [],
   };
 }
@@ -435,6 +502,7 @@ export function transformGeneralChunkerParams(
   return result;
 }
 
+// Resolve active heading settings and preserve independent media-context budgets.
 export function transformTitleChunkerParams(
   params: TitleChunkerFormSchemaType,
 ) {
@@ -452,21 +520,38 @@ export function transformTitleChunkerParams(
       ? params.hierarchyGroup
       : params.hierarchyHierarchy) ?? params.hierarchy;
 
+  // The token cap is split per method like rules/hierarchy above; the runtime
+  // components read the shared chunk_token_cap, so resolve the active
+  // method's value into it. Snapshots stored before the split carry only the
+  // shared key — fall back to it. When no cap key exists at all (the manual
+  // chunker strips them), write none.
+  const chunkTokenCap =
+    (params.method === TitleChunkerMethod.Group
+      ? params.groupChunkTokenCap
+      : params.hierarchyChunkTokenCap) ?? params.chunk_token_cap;
+
+  // Persist each method's rules, hierarchy value and token cap under its own
+  // key so the stored config keeps them independent (the shared
+  // `levels`/`hierarchy`/`chunk_token_cap` keys carry only the active
+  // method's values for the backend components). The load side
+  // (`transformTitleChunkerConfigToForm` and `transformApiResponseToForm`)
+  // reads these split keys first and only falls back to migrating the shared
+  // keys when they are absent.
   return {
     ...omit(params, [
-      'hierarchyRules',
-      'groupRules',
-      'hierarchyHierarchy',
-      'hierarchyGroup',
       // Legacy pre-split rules field. The active rules have already been
-      // resolved (with `rules` as fallback) into `levels` above; keep the
-      // serialized params identical to the template's obj.params shape.
+      // resolved (with `rules` as fallback) into `levels` above.
       'rules',
     ]),
     method: params.method,
     hierarchy: Number(hierarchyValue || 0),
     include_heading_content: Boolean(params.include_heading_content),
     root_chunk_as_heading: Boolean(params.root_chunk_as_heading),
+    table_context_size: Number(params.table_context_size ?? 0),
+    image_context_size: Number(params.image_context_size ?? 0),
+    ...(chunkTokenCap === undefined || chunkTokenCap === null
+      ? {}
+      : { chunk_token_cap: Number(chunkTokenCap) }),
     levels,
   };
 }
@@ -496,7 +581,7 @@ export const LlmSettingParamKeys = [
 // the transitional "metadata_config", ...). Accept them as read
 // fallbacks — flat "metadata" is an array, which distinguishes it from
 // the group object — but never re-emit them.
-function transformExtractorParamsGo(
+export function transformExtractorParams(
   params: ExtractorFormSchemaType,
 ): Record<string, any> {
   const raw = params as Record<string, any>;
@@ -537,6 +622,22 @@ function transformExtractorParamsGo(
   const tagsTopN = params.tags?.top_n ?? raw.auto_tags ?? 0;
   const tagFileId = params.tags?.tag_file_id ?? raw.tag_file_id ?? '';
 
+  // The enabled switch is authoritative when the form carries it; an unopened
+  // legacy node (flat keys only) derives it from top_n > 0, matching the Go
+  // extractor's resolveExtractToggle.
+  const isKeywordsEnabled =
+    params.keywords?.enabled !== undefined
+      ? Boolean(params.keywords.enabled)
+      : keywordsTopN > 0;
+  const isQuestionsEnabled =
+    params.questions?.enabled !== undefined
+      ? Boolean(params.questions.enabled)
+      : questionsTopN > 0;
+  const isTagsEnabled =
+    params.tags?.enabled !== undefined
+      ? Boolean(params.tags.enabled)
+      : tagsTopN > 0;
+
   // The Go extractor (schema.ExtractorParam) reads only llm_id plus the
   // nested per-feature groups, so emit exactly that whitelist along with
   // the LLM settings the form defines — no legacy flat mirrors, no
@@ -544,14 +645,17 @@ function transformExtractorParamsGo(
   return {
     ...pick(params, LlmSettingParamKeys),
     keywords: {
+      enabled: isKeywordsEnabled,
       top_n: keywordsTopN,
       system_prompt: keywordsSysPrompt,
     },
     questions: {
+      enabled: isQuestionsEnabled,
       top_n: questionsTopN,
       system_prompt: questionsSysPrompt,
     },
     tags: {
+      enabled: isTagsEnabled,
       top_n: tagsTopN,
       tag_file_id: tagFileId,
     },
@@ -564,13 +668,11 @@ function transformExtractorParamsGo(
       metadata: metadataList,
       built_in_metadata: builtInMetadataList,
     },
+    // Sub-tasks the shared form has no control for ride through the overlay:
+    // a copied canvas must keep them or the Tokenizer's configured field
+    // goes stale.
+    ...extraExtractorParams(raw),
   };
-}
-
-export function transformExtractorParams(
-  params: ExtractorFormSchemaType,
-): Record<string, any> {
-  return transformExtractorParamsGo(params);
 }
 
 // The Compiler reads the compilation template group plus the same LLM runtime
@@ -704,6 +806,31 @@ export const buildDslComponentsByGraph = (
         case Operator.Categorize:
           params = buildCategorize(edges, nodes, id);
           break;
+        case Operator.ScoredSwitch:
+          params = buildScoredSwitch(edges, nodes, id);
+          break;
+
+        case Operator.Switch: {
+          const switchParams = params as ISwitchForm;
+          const branchEdges = edges.filter((edge) => edge.source === id);
+          params = {
+            ...switchParams,
+            conditions: (switchParams.conditions ?? []).map(
+              (condition, index) => ({
+                ...condition,
+                to: filterTargetsBySourceHandleId(
+                  branchEdges,
+                  generateSwitchHandleText(index),
+                ),
+              }),
+            ),
+            [SwitchElseTo]: filterTargetsBySourceHandleId(
+              branchEdges,
+              SwitchElseTo,
+            ),
+          };
+          break;
+        }
 
         case Operator.Parser:
           params = transformParserParams(params);
@@ -725,7 +852,12 @@ export const buildDslComponentsByGraph = (
           // by the backend ManualChunker component (manual.go pins method=group,
           // ignores the token cap).
           params = transformTitleChunkerParams(
-            omit(params, ['include_heading_content', 'chunk_token_cap']) as any,
+            omit(params, [
+              'include_heading_content',
+              'chunk_token_cap',
+              'hierarchyChunkTokenCap',
+              'groupChunkTokenCap',
+            ]) as any,
           );
           break;
         case Operator.Extractor:
@@ -736,6 +868,20 @@ export const buildDslComponentsByGraph = (
           break;
         case Operator.Begin:
           params = transformBeginParams(params);
+          break;
+        case Operator.UserFillUp:
+          if (Array.isArray(params.inputs)) {
+            params = {
+              ...params,
+              inputs: params.inputs.reduce(
+                (inputs, { key, ...value }) => {
+                  inputs[key] = value;
+                  return inputs;
+                },
+                {} as Record<string, Omit<BeginQuery, 'key'>>,
+              ),
+            };
+          }
           break;
         default:
           break;
@@ -860,10 +1006,6 @@ export const getOperatorIndex = (handleTitle: string) => {
   return handleTitle.split(' ').at(-1);
 };
 
-export const generateSwitchHandleText = (idx: number) => {
-  return `Case ${idx + 1}`;
-};
-
 export const getNodeDragHandle = (nodeType?: string) => {
   return nodeType === Operator.Note ? '.note-drag-handle' : undefined;
 };
@@ -935,6 +1077,15 @@ export const duplicateNodeForm = (nodeData?: RAGFlowNodeType['data']) => {
       };
       return pre;
     }, {});
+  }
+  if (nodeData?.label === Operator.ScoredSwitch) {
+    form.escalate_to = [];
+    if (Array.isArray(form.options)) {
+      form.options = form.options.map((option: Record<string, any>) => ({
+        ...option,
+        to: [],
+      }));
+    }
   }
 
   return {
@@ -1026,12 +1177,13 @@ export function convertToObjectArray<T extends string | number | boolean>(
 }
 
 /**
- * Message (回复消息) components keep their texts in form.content (string[]).
- * The backend rejects the component at canvas run time unless at least one
- * entry is a non-blank string, so missing/non-array/blank-only content all
- * count as empty here as well.
+ * Message accepts text/content strings or content arrays; every entry must
+ * be a non-blank string to match backend execution validation.
  */
 export function isEmptyMessageContent(content?: unknown): boolean {
+  if (typeof content === 'string') {
+    return content.trim() === '';
+  }
   return (
     !Array.isArray(content) ||
     content.length === 0 ||

@@ -2,6 +2,13 @@ jest.mock('@/constants/agent', () => ({
   Operator: {
     QueritContents: 'QueritContents',
     QueritSearch: 'QueritSearch',
+    Search1APICrawl: 'Search1APICrawl',
+    Search1APISearch: 'Search1APISearch',
+    SpecStreamExtract: 'SpecStreamExtract',
+    SpecStreamSearch: 'SpecStreamSearch',
+    AnySearchSearch: 'AnySearchSearch',
+    AnySearchDiscover: 'AnySearchDiscover',
+    AnySearchExtract: 'AnySearchExtract',
   },
 }));
 
@@ -20,6 +27,55 @@ describe('getToolOperatorName', () => {
     'maps the Querit Contents timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.QueritContents);
+    },
+  );
+
+  it.each(['Search1APISearch', 'search1api_search'])(
+    'maps the Search1API timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.Search1APISearch);
+    },
+  );
+
+  it.each(['Search1APICrawl', 'search1api_crawl'])(
+    'maps the Search1API crawl timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.Search1APICrawl);
+    },
+  );
+
+  it.each(['SpecStreamSearch', 'specstream_search'])(
+    'maps the SpecStream search timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.SpecStreamSearch);
+    },
+  );
+
+  it.each(['SpecStreamExtract', 'specstream_extract'])(
+    'maps the SpecStream extract timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.SpecStreamExtract);
+    },
+  );
+
+  it.each(['AnySearchSearch', 'anysearch_search'])(
+    'maps the AnySearch timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.AnySearchSearch);
+    },
+  );
+
+  it.each(['AnySearchDiscover', 'anysearch_discover'])(
+    'maps the AnySearch Discover timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.AnySearchDiscover);
+    },
+  );
+
+  it.each(['AnySearchExtract', 'anysearch_extract'])(
+    'maps the AnySearch Extract timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.AnySearchExtract);
     },
   );
 

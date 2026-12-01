@@ -38,9 +38,7 @@ func wikiIntRow(id, pageType, slug, title, topic, summary string, outlinks int) 
 //
 // Run with: bash build.sh --test-integration ./internal/service/...
 func TestWikiKeywordFilter_Integration(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, ""); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "")
 	if err := server.Init(""); err != nil {
 		t.Fatalf("init service config: %v", err)
 	}
@@ -66,8 +64,8 @@ func TestWikiKeywordFilter_Integration(t *testing.T) {
 		row["kb_id"] = kbID
 	}
 	// Best effort: the store may already exist from a previous run.
-	_ = de.CreateChunkStore(ctx, idx, kbID, 1024, "naive")
-	if _, err := de.InsertChunks(ctx, rows, idx, kbID); err != nil {
+	_ = de.CreateChunkStore(ctx, idx, kbID, 1024, "naive", "")
+	if _, err := de.InsertChunks(ctx, rows, idx, kbID, ""); err != nil {
 		t.Fatalf("seed wiki rows: %v", err)
 	}
 	t.Cleanup(func() {

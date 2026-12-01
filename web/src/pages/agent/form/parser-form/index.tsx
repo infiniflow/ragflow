@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Form } from '@/components/ui/form';
 import { FileType } from '@/constants/file';
+import { ParserExtensionFields } from '@/ee/components/parser-extension-fields';
 import { useFetchDefaultModelDictionary } from '@/hooks/use-llm-request';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { LucideTrash2 } from 'lucide-react';
@@ -25,17 +26,13 @@ import { INextOperatorForm } from '../../interface';
 import { buildOutputList } from '../../utils/build-output-list';
 import { Output } from '../components/output';
 import { AudioFormFields } from './audio-form-fields';
-import { OutputFormatFormField } from './common-form-fields';
 import { EmailFormFields } from './email-form-fields';
+import { HtmlFormFields } from './html-form-fields';
 import { ImageFormFields } from './image-form-fields';
 import { PdfFormFields } from './pdf-form-fields';
 import { PptFormFields } from './ppt-form-fields';
 import { FormSchema, ParserFormSchemaType } from './schema';
 import { SpreadsheetFormFields } from './spreadsheet-form-fields';
-import {
-  HtmlFormFields,
-  TextMarkdownFormFields,
-} from './text-html-form-fields';
 import { buildInitialParserSetup, normalizeParserFormValues } from './utils';
 import { VisionEnhancementFormFields } from './vision-form-fields';
 import { WordFormFields } from './word-form-fields';
@@ -54,7 +51,6 @@ const FileFormatWidgetMap = {
   [FileType.Audio]: AudioFormFields,
   [FileType.Email]: EmailFormFields,
   [FileType.Image]: ImageFormFields,
-  [FileType.TextMarkdown]: TextMarkdownFormFields,
   [FileType.Html]: HtmlFormFields,
 };
 
@@ -75,7 +71,7 @@ function ParserItem({ name, index, canRemove, onRemove }: ParserItemProps) {
   const Widget =
     typeof fileFormat === 'string' && fileFormat in FileFormatWidgetMap
       ? FileFormatWidgetMap[fileFormat as keyof typeof FileFormatWidgetMap]
-      : () => <></>;
+      : null;
 
   const handleRemove = useCallback(() => {
     onRemove(index);
@@ -102,16 +98,12 @@ function ParserItem({ name, index, canRemove, onRemove }: ParserItemProps) {
           ) : undefined
         }
       >
-        <div className="space-y-5">
-          <Widget prefix={prefix} fileType={fileFormat as FileType}></Widget>
-        </div>
+        {Widget && (
+          <div className="space-y-5">
+            <Widget prefix={prefix} />
+          </div>
+        )}
       </Collapse>
-      <div className="hidden">
-        <OutputFormatFormField
-          prefix={prefix}
-          fileType={fileFormat as FileType}
-        />
-      </div>
     </Card>
   );
 }
@@ -120,6 +112,9 @@ type ParserFormProps = INextOperatorForm & {
   // Dataset-side embeddings (settings page, document pipeline dialog) show a
   // fixed set of file types; only the canvas parser allows add/remove.
   fixedFileFormats?: boolean;
+  // Render only the global vision-enhancement fields. Used by formats whose
+  // file setup has no user-configurable options.
+  visionOnly?: boolean;
 };
 
 type AddFileTypeMenuItemProps = {
@@ -146,6 +141,7 @@ const ParserForm = ({
   hideOutputs,
   externalErrors,
   fixedFileFormats,
+  visionOnly,
 }: ParserFormProps) => {
   const { t } = useTranslation();
   const defaultModelDictionary = useFetchDefaultModelDictionary();
@@ -201,37 +197,44 @@ const ParserForm = ({
 
   return (
     <Form {...form}>
-      <form className="space-y-5 px-5">
+      <form className="space-y-5 px-5 pt-4">
         <VisionEnhancementFormFields />
-        {fields.map((field, index) => {
-          return (
-            <ParserItem
-              key={field.id}
-              name={name}
-              index={index}
-              canRemove={canRemove}
-              onRemove={remove}
-            ></ParserItem>
-          );
-        })}
-        {!fixedFileFormats && remainingFileTypes.length > 0 && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <BlockButton type="button">{t('flow.addFileType')}</BlockButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent>
-              {remainingFileTypes.map((fileType) => (
-                <AddFileTypeMenuItem
-                  key={fileType}
-                  fileType={fileType}
-                  onSelect={handleAddFileType}
-                />
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+        {!visionOnly && (
+          <>
+            <ParserExtensionFields />
+            {fields.map((field, index) => {
+              return (
+                <ParserItem
+                  key={field.id}
+                  name={name}
+                  index={index}
+                  canRemove={canRemove}
+                  onRemove={remove}
+                ></ParserItem>
+              );
+            })}
+            {!fixedFileFormats && remainingFileTypes.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <BlockButton type="button">
+                    {t('flow.addFileType')}
+                  </BlockButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>
+                  {remainingFileTypes.map((fileType) => (
+                    <AddFileTypeMenuItem
+                      key={fileType}
+                      fileType={fileType}
+                      onSelect={handleAddFileType}
+                    />
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </>
         )}
       </form>
-      {!hideOutputs && (
+      {!visionOnly && !hideOutputs && (
         <div className="p-5">
           <Output list={outputList}></Output>
         </div>

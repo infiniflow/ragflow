@@ -23,11 +23,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
+	"ragflow/internal/permission"
 	"ragflow/internal/storage"
-	"ragflow/internal/utility"
-	"strconv"
+	"regexp"
 	"strings"
 	"time"
 
@@ -36,33 +37,36 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	modelModule "ragflow/internal/entity/models"
+	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/utility"
 )
 
 // Interfaces for testability — satisfied by the concrete DAO/pipeline types.
 
 type chatSessionStore interface {
-	GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.ChatSession, error)
-	GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string) (*entity.ChatSession, error)
+	GetByID(ctx context.Context, db *gorm.DB, id string, options ...dao.ConversationHistoryOptions) (*entity.ChatSession, error)
+	GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...dao.ConversationHistoryOptions) (*entity.ChatSession, error)
 	Create(ctx context.Context, db *gorm.DB, conv *entity.ChatSession) error
 	UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error
 	DeleteByID(ctx context.Context, db *gorm.DB, id string) error
-	ListByChatID(ctx context.Context, db *gorm.DB, chatID, sessionID, name string, terms []dao.OrderTerm, page, pageSize int, includeHistory ...bool) ([]*entity.ChatSession, error)
+	ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...dao.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error)
 	GetDialogByID(ctx context.Context, db *gorm.DB, chatID string) (*entity.Chat, error)
-	CheckDialogExists(ctx context.Context, db *gorm.DB, tenantID, chatID string) (bool, error)
 }
 
-type userTenantStore interface {
-	GetTenantIDsByUserID(ctx context.Context, db *gorm.DB, userID string) ([]string, error)
+type chatSessionPermissionChecker interface {
+	resourceScopeChecker
+	FilterResources(context.Context, []permission.ResourceRef, permission.Operation) ([]permission.ResourceRef, error)
 }
 
 type chatPipelineRunner interface {
-	AsyncChat(ctx context.Context, userID string, chat *entity.Chat, messages []map[string]interface{}, stream bool, kwargs map[string]interface{}) (<-chan AsyncChatResult, error)
+	AsyncChat(ctx context.Context, chat *entity.Chat, messages []map[string]interface{}, stream bool, kwargs map[string]interface{}) (<-chan AsyncChatResult, error)
 }
 
-type chatModelConfigResolver interface {
-	ResolveModelConfig(ctx context.Context, tenantID string, modelType entity.ModelType, modelRef string) (*ModelTarget, error)
-	ResolveDefaultModelConfig(ctx context.Context, tenantID string, modelType entity.ModelType) (*ModelTarget, error)
-	ResolveModelType(ctx context.Context, tenantID, modelRef string) ([]entity.ModelType, error)
+type chatModelInfoResolver interface {
+	ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error)
+	ResolveDefaultInfo(ctx context.Context, modelType entity.ModelType) (*modelModule.ModelInfo, error)
+	ResolveModelType(ctx context.Context, modelRef string) ([]entity.ModelType, error)
 }
 
 // chunkFeedbackApplier is the dispatch seam for chunk-level feedback
@@ -85,9 +89,9 @@ type chunkPagerankAdjuster interface {
 // The RAG pipeline is delegated to ChatPipelineService.
 type ChatSessionService struct {
 	chatSessionDAO       chatSessionStore
-	userTenantDAO        userTenantStore
+	permissionChecker    chatSessionPermissionChecker
 	pipeline             chatPipelineRunner
-	modelProviderSvc     chatModelConfigResolver
+	modelFactory         chatModelInfoResolver
 	chunkFeedbackApplier chunkFeedbackApplier
 	docEngine            engine.DocEngine
 }
@@ -95,11 +99,11 @@ type ChatSessionService struct {
 // NewChatSessionService create chat session service
 func NewChatSessionService() *ChatSessionService {
 	return &ChatSessionService{
-		chatSessionDAO:   dao.NewChatSessionDAO(),
-		userTenantDAO:    dao.NewUserTenantDAO(),
-		pipeline:         NewChatPipelineService(),
-		modelProviderSvc: NewModelSolver(),
-		docEngine:        engine.Get(),
+		chatSessionDAO:    dao.NewChatSessionDAO(),
+		permissionChecker: permission.NewDatabaseChecker(dao.DB),
+		pipeline:          NewChatPipelineService(),
+		modelFactory:      NewModelFactory(),
+		docEngine:         engine.Get(),
 	}
 }
 
@@ -110,7 +114,8 @@ type ListChatSessionsRequest struct {
 
 // ListChatSessionsResponse list chat sessions response
 type ListChatSessionsResponse struct {
-	Sessions []*entity.ChatSession
+	Sessions []*ChatSessionPayload
+	Total    int64
 }
 
 type ChatSessionPayload struct {
@@ -118,8 +123,8 @@ type ChatSessionPayload struct {
 	ChatID     string                   `json:"chat_id"`
 	Name       *string                  `json:"name,omitempty"`
 	Messages   []map[string]interface{} `json:"messages"`
-	Reference  []interface{}            `json:"reference"`
 	UserID     *string                  `json:"user_id,omitempty"`
+	Source     entity.ChatSessionSource `json:"source"`
 	Avatar     *string                  `json:"avatar,omitempty"`
 	CreateDate *time.Time               `json:"create_date,omitempty"`
 	UpdateDate *time.Time               `json:"update_date,omitempty"`
@@ -128,66 +133,61 @@ type ChatSessionPayload struct {
 }
 
 // ListChatSessions lists chat sessions for a dialog
-func (s *ChatSessionService) ListChatSessions(ctx context.Context, userID, chatID, sessionID, name string, terms []dao.OrderTerm, page, pageSize int, includeHistory ...bool) (*ListChatSessionsResponse, error) {
-	// Get user's tenants
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
+func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...dao.ConversationHistoryOptions) (*ListChatSessionsResponse, error) {
+	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
+		_, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, normalizedErr
+	}
+	sessionUserID, err := chatSessionListOwner(ctx, chatID, sessionUserID, s.permissionChecker)
 	if err != nil {
-		return nil, err
-	}
-
-	// Check if user is the owner of the dialog
-	isOwner := false
-	for _, tenantID := range tenantIDs {
-		var exists bool
-		exists, err = s.chatSessionDAO.CheckDialogExists(ctx, dao.DB, tenantID, chatID)
-		if err != nil {
-			return nil, err
-		}
-		if exists {
-			isOwner = true
-			break
-		}
-	}
-
-	// Also check with userID as tenant
-	if !isOwner {
-		var exists bool
-		exists, err = s.chatSessionDAO.CheckDialogExists(ctx, dao.DB, userID, chatID)
-		if err != nil {
-			return nil, err
-		}
-		isOwner = exists
-	}
-
-	if !isOwner {
-		return nil, errors.New("no authorization")
-	}
-
-	// items_per_page == 0 returns an empty list (mirrors Python's list_sessions).
-	if pageSize == 0 {
-		return &ListChatSessionsResponse{Sessions: []*entity.ChatSession{}}, nil
+		_, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, normalizedErr
 	}
 
 	// List chat sessions
-	sessions, err := s.chatSessionDAO.ListByChatID(ctx, dao.DB, chatID, sessionID, name, terms, page, pageSize, includeHistory...)
+	sessions, total, err := s.chatSessionDAO.ListByResourceIDs(ctx, dao.DB, chatID, nil, sessionID, name, sessionUserID, terms, page, pageSize, sessionHistoryOptions(options...))
 	if err != nil {
 		return nil, err
 	}
+	if len(sessions) == 0 {
+		return &ListChatSessionsResponse{Sessions: []*ChatSessionPayload{}, Total: total}, nil
+	}
 
-	return &ListChatSessionsResponse{Sessions: sessions}, nil
+	checker := s.permissionChecker
+	if checker == nil {
+		checker = permission.NewDatabaseChecker(dao.DB)
+	}
+	refs := make([]permission.ResourceRef, 0, len(sessions))
+	for _, session := range sessions {
+		refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID})
+	}
+	accessible, err := checker.FilterResources(ctx, refs, permission.OperationRead)
+	if err != nil {
+		_, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, normalizedErr
+	}
+	allowedIDs := make(map[string]bool, len(accessible))
+	for _, ref := range accessible {
+		allowedIDs[ref.ID] = true
+	}
+	filtered := make([]*ChatSessionPayload, 0, len(accessible))
+	for _, session := range sessions {
+		if allowedIDs[session.ID] {
+			filtered = append(filtered, s.buildSessionPayload(session, nil, false, options...))
+		}
+	}
+
+	return &ListChatSessionsResponse{Sessions: filtered, Total: total}, nil
 }
 
 // GetSession returns one chat session after ownership validation.
-func (s *ChatSessionService) GetSession(ctx context.Context, userID, chatID, sessionID string) (*ChatSessionPayload, common.ErrorCode, error) {
-	ok, err := s.ensureOwnedChat(ctx, userID, chatID)
-	if err != nil {
-		return nil, common.CodeServerError, err
-	}
-	if !ok {
-		return nil, common.CodeAuthenticationError, errors.New("no authorization")
+func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID string, options ...dao.ConversationHistoryOptions) (*ChatSessionPayload, common.ErrorCode, error) {
+	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
 	}
 
-	session, err := s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID)
+	session, err := s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, sessionHistoryOptions(options...))
 	if err != nil {
 		if isChatSessionNotFound(err) {
 			return nil, common.CodeDataError, errors.New("session not found")
@@ -197,23 +197,32 @@ func (s *ChatSessionService) GetSession(ctx context.Context, userID, chatID, ses
 	if session.DialogID != chatID {
 		return nil, common.CodeDataError, errors.New("session does not belong to this chat")
 	}
+	if err = authorizeChatSessionOwner(ctx, chatID, session, permission.OperationUpdate, s.permissionChecker); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
+	}
+	if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: sessionID}, permission.OperationRead); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
+	}
 
 	dialog, err := s.chatSessionDAO.GetDialogByID(ctx, dao.DB, chatID)
 	if err != nil && !isChatSessionNotFound(err) {
 		return nil, common.CodeServerError, err
 	}
 
-	return s.buildSessionPayload(session, dialog, true), common.CodeSuccess, nil
+	return s.buildSessionPayload(session, dialog, true, options...), common.CodeSuccess, nil
 }
 
 // CreateSession create a session in a dialog
-func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID string, req map[string]interface{}) (*ChatSessionPayload, common.ErrorCode, error) {
-	ok, err := s.ensureOwnedChat(ctx, userID, chatID)
-	if err != nil {
-		return nil, common.CodeServerError, err
+func (s *ChatSessionService) CreateSession(ctx context.Context, chatID string, req map[string]interface{}) (*ChatSessionPayload, common.ErrorCode, error) {
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if userID == "" {
+		return nil, common.CodeUnauthorized, permission.ErrUnauthenticated
 	}
-	if !ok {
-		return nil, common.CodeAuthenticationError, errors.New("no authorization")
+	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationUse); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
 	}
 
 	dialog, err := s.chatSessionDAO.GetDialogByID(ctx, dao.DB, chatID)
@@ -232,10 +241,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID s
 		}
 		name = strings.TrimSpace(nameStr)
 	}
-	nameRunes := []rune(name)
-	if len(nameRunes) > 255 {
-		name = string(nameRunes[:255])
-	}
+	name = utility.TruncateRunes(name, 255)
 
 	prologue := ""
 	if dialog.PromptConfig != nil {
@@ -251,38 +257,32 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID s
 		},
 	})
 
-	referenceJSON, _ := json.Marshal([]interface{}{})
-
 	conv := &entity.ChatSession{
-		ID:        utility.GenerateUUID(),
-		DialogID:  chatID,
-		Name:      &name,
-		Message:   messagesJSON,
-		UserID:    &userID,
-		Reference: referenceJSON,
+		ID:       common.GenerateUUID(),
+		DialogID: chatID,
+		Name:     &name,
+		Message:  messagesJSON,
+		UserID:   &userID,
+		Source:   entity.ChatSessionSourceNormal,
 	}
 
 	if err = s.chatSessionDAO.Create(ctx, dao.DB, conv); err != nil {
-		return nil, common.CodeDataError, errors.New("fail to create a session")
+		return nil, common.CodeDataError, fmt.Errorf("fail to create a session: %w", err)
 	}
 
-	session, err := s.chatSessionDAO.GetByID(ctx, dao.DB, conv.ID)
+	session, err := s.chatSessionDAO.GetByID(ctx, dao.DB, conv.ID, sessionHistoryOptions())
 	if err != nil {
-		return nil, common.CodeDataError, errors.New("fail to create a session")
+		return nil, common.CodeDataError, fmt.Errorf("fail to create a session: %w", err)
 	}
 	return s.buildSessionPayload(session, nil, false), common.CodeSuccess, nil
 }
 
 // DeleteSessions delete a session in a dialog
-func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID string, req map[string]interface{}) (interface{}, string, common.ErrorCode, error) {
-	ok, err := s.ensureOwnedChat(ctx, userID, chatID)
-	if err != nil {
-		return nil, "", common.CodeServerError, err
+func (s *ChatSessionService) DeleteSessions(ctx context.Context, chatID string, req map[string]interface{}) (interface{}, string, common.ErrorCode, error) {
+	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, "", code, normalizedErr
 	}
-	if !ok {
-		return false, "no authorization", common.CodeAuthenticationError, errors.New("no authorization")
-	}
-
 	if len(req) == 0 {
 		return map[string]interface{}{}, "success", common.CodeSuccess, nil
 	}
@@ -291,10 +291,16 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID 
 	if !hasIDs || len(sessionIDs) == 0 {
 		deleteAll, _ := req["delete_all"].(bool)
 		if deleteAll {
-			sessions, err := s.chatSessionDAO.ListByChatID(ctx, dao.DB, chatID, "", "", []dao.OrderTerm{{Column: "create_time", Desc: true}}, 0, -1, false)
+			ownerFilter, err := chatSessionOwnerFilter(ctx, chatID, permission.OperationDelete, "", s.permissionChecker)
+			if err != nil {
+				code, normalizedErr := permissionresponse.NormalizeHidden(err)
+				return nil, "", code, normalizedErr
+			}
+			sessions, _, err := s.chatSessionDAO.ListByResourceIDs(ctx, dao.DB, chatID, nil, "", "", ownerFilter, []dao.OrderTerm{{Column: "create_time", Desc: true}}, 0, -1, dao.ConversationHistoryOptions{NoHistory: true})
 			if err != nil {
 				return nil, "", common.CodeServerError, err
 			}
+			sessionIDs = sessionIDs[:0]
 			for _, session := range sessions {
 				sessionIDs = append(sessionIDs, session.ID)
 			}
@@ -318,20 +324,22 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID 
 			continue
 		}
 
-		writable, werr := s.ensureSessionWritable(ctx, userID, chatID, session)
-		if werr != nil {
-			return nil, "", common.CodeServerError, werr
-		}
-		if !writable {
-			errorsList = append(errorsList, fmt.Sprintf("No permission to delete the readonly session %s", sid))
+		if werr := authorizeChatSessionOwner(ctx, chatID, session, permission.OperationDelete, s.permissionChecker); werr != nil {
+			_, normalizedErr := permissionresponse.NormalizeHidden(werr)
+			errorsList = append(errorsList, fmt.Sprintf("%s: %s", normalizedErr, sid))
 			continue
 		}
 
-		s.removeSessionUploadFiles(ctx, userID, session)
+		s.removeSessionUploadFiles(ctx, session)
 
 		if err = s.chatSessionDAO.DeleteByID(ctx, dao.DB, sid); err != nil {
 			return nil, "", common.CodeServerError, err
 		}
+
+		// Drop the mode 8 thread mapping and revoke its handle (see the plan, §5.2). The
+		// in-flight turn (if any) is guarded at its mapping write, which checks the handle
+		// is still alive.
+		cleanupCodexThread(ctx, sid)
 
 		successCount++
 	}
@@ -349,7 +357,7 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID 
 		return nil, "", common.CodeDataError, errors.New(strings.Join(allErrors, "; "))
 	}
 
-	return true, "success", common.CodeSuccess, nil
+	return nil, "success", common.CodeSuccess, nil
 }
 
 func stringSliceFromValue(value interface{}) ([]string, bool) {
@@ -380,9 +388,9 @@ func stringSliceFromValue(value interface{}) ([]string, bool) {
 	return ids, true
 }
 
-func (s *ChatSessionService) removeSessionUploadFiles(ctx context.Context, userID string, session *entity.ChatSession) {
+func (s *ChatSessionService) removeSessionUploadFiles(ctx context.Context, session *entity.ChatSession) {
 	messages := parseMessages(session.Message)
-	bucket := fmt.Sprintf("%s-downloads", userID)
+	bucket := fmt.Sprintf("%s-downloads", strings.TrimSpace(permission.UserIDFromContext(ctx)))
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
 		common.Warn("storage is not initialized; skip chat upload cleanup", zap.String("bucket", bucket))
@@ -441,13 +449,10 @@ func checkDuplicateChatSessionIDs(ids []string) ([]string, []string) {
 }
 
 // UpdateSession updates one chat session after Python-style field validation.
-func (s *ChatSessionService) UpdateSession(ctx context.Context, userID, chatID, sessionID string, req map[string]interface{}) (*ChatSessionPayload, common.ErrorCode, error) {
-	ok, err := s.ensureOwnedChat(ctx, userID, chatID)
-	if err != nil {
-		return nil, common.CodeServerError, err
-	}
-	if !ok {
-		return nil, common.CodeAuthenticationError, errors.New("no authorization")
+func (s *ChatSessionService) UpdateSession(ctx context.Context, chatID, sessionID string, req map[string]interface{}) (*ChatSessionPayload, common.ErrorCode, error) {
+	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
 	}
 
 	session, err := s.chatSessionDAO.GetBySessionIDAndChatID(ctx, dao.DB, sessionID, chatID)
@@ -458,21 +463,18 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, userID, chatID, 
 		return nil, common.CodeServerError, err
 	}
 
-	writable, err := s.ensureSessionWritable(ctx, userID, chatID, session)
-	if err != nil {
-		return nil, common.CodeServerError, err
-	}
-	if !writable {
-		return nil, common.CodeAuthenticationError, errSharedSessionReadonly
+	if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: sessionID}, permission.OperationUpdate); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
 	}
 
-	if _, ok = req["message"]; ok {
+	if _, ok := req["message"]; ok {
 		return nil, common.CodeDataError, errors.New("`messages` cannot be changed")
 	}
-	if _, ok = req["messages"]; ok {
+	if _, ok := req["messages"]; ok {
 		return nil, common.CodeDataError, errors.New("`messages` cannot be changed")
 	}
-	if _, ok = req["reference"]; ok {
+	if _, ok := req["reference"]; ok {
 		return nil, common.CodeDataError, errors.New("`reference` cannot be changed")
 	}
 
@@ -481,17 +483,13 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, userID, chatID, 
 		if !ok || strings.TrimSpace(nameStr) == "" {
 			return nil, common.CodeDataError, errors.New("`name` can not be empty")
 		}
-		req["name"] = strings.TrimSpace(nameStr)
-		nameRunes := []rune(req["name"].(string))
-		if len(nameRunes) > 255 {
-			req["name"] = string(nameRunes[:255])
-		}
+		req["name"] = utility.TruncateRunes(strings.TrimSpace(nameStr), 255)
 	}
 
 	updateFields := make(map[string]interface{})
 	for k, v := range req {
 		switch k {
-		case "id", "dialog_id", "chat_id", "user_id":
+		case "id", "dialog_id", "chat_id", "user_id", "source":
 			continue
 		default:
 			updateFields[k] = v
@@ -508,7 +506,7 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, userID, chatID, 
 		}
 	}
 
-	session, err = s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID)
+	session, err = s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, sessionHistoryOptions())
 	if err != nil {
 		if isChatSessionNotFound(err) {
 			return nil, common.CodeDataError, errors.New("fail to update a session")
@@ -519,16 +517,12 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, userID, chatID, 
 	return s.buildSessionPayload(session, nil, false), common.CodeSuccess, nil
 }
 
-func (s *ChatSessionService) DeleteSessionMessage(ctx context.Context, userID, chatID, sessionID, msgID string) (*ChatSessionPayload, common.ErrorCode, error) {
-	ok, err := s.ensureOwnedChat(ctx, userID, chatID)
-	if err != nil {
-		return nil, common.CodeServerError, err
+func (s *ChatSessionService) DeleteSessionMessage(ctx context.Context, chatID, sessionID, msgID string) (*ChatSessionPayload, common.ErrorCode, error) {
+	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
 	}
-	if !ok {
-		return nil, common.CodeAuthenticationError, errors.New("no authorization")
-	}
-
-	session, err := s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID)
+	session, err := s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, sessionHistoryOptions())
 	if err != nil || session.DialogID != chatID {
 		if err != nil && !isChatSessionNotFound(err) {
 			return nil, common.CodeServerError, err
@@ -536,25 +530,16 @@ func (s *ChatSessionService) DeleteSessionMessage(ctx context.Context, userID, c
 		return nil, common.CodeDataError, errors.New("session not found")
 	}
 
-	writable, werr := s.ensureSessionWritable(ctx, userID, chatID, session)
-	if werr != nil {
-		return nil, common.CodeServerError, werr
-	}
-	if !writable {
-		return nil, common.CodeAuthenticationError, errSharedSessionReadonly
+	if werr := authorizeChatSessionOwner(ctx, chatID, session, permission.OperationDelete, s.permissionChecker); werr != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(werr)
+		return nil, code, normalizedErr
 	}
 
-	// parseMessages / parseReferenceList return nil for
-	// malformed input, so the existing `nil` guards below are
-	// the single source of truth for "this blob is corrupt".
 	messages := parseMessages(session.Message)
 	if len(session.Message) > 0 && messages == nil {
 		return nil, common.CodeDataError, errors.New("invalid session messages")
 	}
-	references := parseReferenceList(session.Reference)
-	if len(session.Reference) > 0 && references == nil {
-		return nil, common.CodeDataError, errors.New("invalid session reference")
-	}
+	found := false
 	for i, msg := range messages {
 		if msgID != stringValue(msg["id"]) {
 			continue
@@ -564,67 +549,42 @@ func (s *ChatSessionService) DeleteSessionMessage(ctx context.Context, userID, c
 		}
 		end := i + 1
 		if end < len(messages) && stringValue(messages[end]["role"]) == "assistant" && stringValue(messages[end]["id"]) == msgID {
-			refIndex := sessionMessageReferenceIndex(messages, end)
-			if refIndex >= 0 && refIndex < len(references) {
-				references = append(references[:refIndex], references[refIndex+1:]...)
-			}
 			end++
 		}
 		messages = append(messages[:i], messages[end:]...)
+		found = true
 		break
+	}
+	if !found {
+		return nil, common.CodeDataError, errors.New("message not found")
 	}
 
 	messageRaw, err := json.Marshal(messages)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
-	referenceRaw, err := json.Marshal(references)
-	if err != nil {
-		return nil, common.CodeServerError, err
-	}
 	if err = s.chatSessionDAO.UpdateByID(ctx, dao.DB, session.ID, map[string]interface{}{
 		"history_update": dao.ConversationHistoryUpdate{DeleteMessageID: msgID},
 	}); err != nil {
+		if isChatSessionNotFound(err) {
+			return nil, common.CodeDataError, errors.New("message not found")
+		}
 		return nil, common.CodeServerError, err
 	}
 	session.Message = messageRaw
-	session.Reference = referenceRaw
 
 	return s.buildSessionPayload(session, nil, false), common.CodeSuccess, nil
 }
 
-func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, userID, chatID, sessionID, msgID string, req map[string]interface{}) (*ChatSessionPayload, common.ErrorCode, error) {
-
-	ownerTenantID := ""
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
-	if err != nil {
-		return nil, common.CodeServerError, err
-	}
-	for _, tenantID := range tenantIDs {
-		exists, err := s.chatSessionDAO.CheckDialogExists(ctx, dao.DB, tenantID, chatID)
-		if err != nil {
-			return nil, common.CodeServerError, err
-		}
-		if exists {
-			ownerTenantID = tenantID
-			break
-		}
-	}
-	if ownerTenantID == "" {
-		exists, err := s.chatSessionDAO.CheckDialogExists(ctx, dao.DB, userID, chatID)
-		if err != nil {
-			return nil, common.CodeServerError, err
-		}
-		if exists {
-			ownerTenantID = userID
-		}
-	}
-	ok := ownerTenantID != ""
-	if !ok {
-		return nil, common.CodeAuthenticationError, errors.New("no authorization")
+func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, chatID, sessionID, msgID string, req map[string]interface{}) (*ChatSessionPayload, common.ErrorCode, error) {
+	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
 	}
 
-	session, err := s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID)
+	historyOptions := sessionHistoryOptions()
+	historyOptions.IncludeReference = true
+	session, err := s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, historyOptions)
 	if err != nil || session.DialogID != chatID {
 		if err != nil && !isChatSessionNotFound(err) {
 			return nil, common.CodeServerError, err
@@ -632,10 +592,13 @@ func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, userID, 
 		return nil, common.CodeDataError, errors.New("session not found")
 	}
 
-	// Shared-session readonly rule: the chat owner (ownerTenantID) or the
-	// session's creator may leave feedback; other team members cannot.
-	if ownerTenantID != userID && (session.UserID == nil || *session.UserID != userID) {
-		return nil, common.CodeAuthenticationError, errSharedSessionReadonly
+	if err = authorizeChatSessionFeedback(ctx, chatID, session, s.permissionChecker); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
+	}
+	dialog, err := s.chatSessionDAO.GetDialogByID(ctx, dao.DB, chatID)
+	if err != nil {
+		return nil, common.CodeServerError, err
 	}
 
 	thumbRaw, ok := req["thumbup"]
@@ -650,13 +613,6 @@ func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, userID, 
 	messages := parseMessages(session.Message)
 	if len(session.Message) > 0 && messages == nil {
 		return nil, common.CodeDataError, errors.New("invalid session messages")
-	}
-	// References are only used later in this function but a
-	// malformed blob must surface immediately, not silently
-	// collapse to an empty slice.
-	references := parseReferenceList(session.Reference)
-	if len(session.Reference) > 0 && references == nil {
-		return nil, common.CodeDataError, errors.New("invalid session reference")
 	}
 	messageIndex := -1
 	var priorThumb interface{}
@@ -685,12 +641,7 @@ func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, userID, 
 	}
 
 	if messageIndex != -1 && applyChunkFeedback {
-		refIndex := sessionMessageReferenceIndex(messages, messageIndex)
-		if refIndex >= 0 && refIndex < len(references) {
-			if reference, ok := references[refIndex].(map[string]interface{}); ok && len(reference) > 0 {
-				feedbackReference = reference
-			}
-		}
+		feedbackReference, _ = messages[messageIndex]["reference"].(map[string]interface{})
 	}
 
 	messageRaw, err := json.Marshal(messages)
@@ -714,7 +665,7 @@ func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, userID, 
 			applier = s
 		}
 		if priorThumbBool, ok := priorThumb.(bool); ok && priorThumbBool != thumbup {
-			result, _ := applier.applyChunkFeedback(ctx, ownerTenantID, feedbackReference, !priorThumbBool)
+			result, _ := applier.applyChunkFeedback(ctx, dialog.TenantID, feedbackReference, !priorThumbBool)
 			if result != nil {
 				common.Debug("Chunk feedback undo applied",
 					zap.Any("success_count", result["success_count"]),
@@ -722,7 +673,7 @@ func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, userID, 
 				)
 			}
 		}
-		result, _ := applier.applyChunkFeedback(ctx, ownerTenantID, feedbackReference, thumbup)
+		result, _ := applier.applyChunkFeedback(ctx, dialog.TenantID, feedbackReference, thumbup)
 		if result != nil {
 			common.Debug("Chunk feedback applied",
 				zap.Any("success_count", result["success_count"]),
@@ -732,28 +683,6 @@ func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, userID, 
 	}
 
 	return s.buildSessionPayload(session, nil, false), common.CodeSuccess, nil
-}
-
-// sessionMessageReferenceIndex counts assistant responses after the first user
-// message, excluding the prologue and unanswered questions.
-func sessionMessageReferenceIndex(messages []map[string]interface{}, messageIndex int) int {
-	refIndex := -1
-	hasUser := false
-	for i, msg := range messages {
-		role := stringValue(msg["role"])
-		if role == "user" {
-			hasUser = true
-		} else if role == "assistant" && hasUser {
-			refIndex++
-		}
-		if i == messageIndex {
-			if role == "assistant" && hasUser {
-				return refIndex
-			}
-			return -1
-		}
-	}
-	return -1
 }
 
 const (
@@ -1020,7 +949,8 @@ func (s *ChatSessionService) updateChunkWeight(ctx context.Context, tenantID, ch
 	}
 
 	newValue := map[string]interface{}{common.PAGERANK_FLD: nextWeight}
-	if nextWeight <= 0 && strings.ToLower(docEngine.GetType()) == string(engine.EngineElasticsearch) {
+	engineType := strings.ToLower(docEngine.GetType())
+	if nextWeight <= 0 && (engineType == string(engine.EngineElasticsearch) || engineType == string(engine.EngineOpenSearch)) {
 		newValue = map[string]interface{}{"remove": common.PAGERANK_FLD}
 	}
 	if err := docEngine.UpdateChunks(ctx, map[string]interface{}{"id": chunkID}, newValue, indexName, kbID); err != nil {
@@ -1034,71 +964,20 @@ func (s *ChatSessionService) updateChunkWeight(ctx context.Context, tenantID, ch
 }
 
 func floatValue(value interface{}) (float64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return v, true
-	case float32:
-		return float64(v), true
-	case int:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	case int32:
-		return float64(v), true
-	case json.Number:
-		f, err := v.Float64()
-		return f, err == nil
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		return f, err == nil
-	default:
-		return 0, false
-	}
+	return common.ToFloat(value)
 }
 
-func (s *ChatSessionService) ensureOwnedChat(ctx context.Context, userID, chatID string) (bool, error) {
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
-	if err != nil {
-		return false, err
+func sessionHistoryOptions(options ...dao.ConversationHistoryOptions) dao.ConversationHistoryOptions {
+	var result dao.ConversationHistoryOptions
+	if len(options) > 0 {
+		result = options[0]
 	}
-
-	for _, tenantID := range tenantIDs {
-		exists, err := s.chatSessionDAO.CheckDialogExists(ctx, dao.DB, tenantID, chatID)
-		if err != nil {
-			return false, err
-		}
-		if exists {
-			return true, nil
-		}
-	}
-
-	exists, err := s.chatSessionDAO.CheckDialogExists(ctx, dao.DB, userID, chatID)
-	if err != nil {
-		return false, err
-	}
-	return exists, nil
+	result.IncludeUsage = true
+	result.IncludeElapsedMs = true
+	return result
 }
 
-// errSharedSessionReadonly is returned when a caller who can read a chat
-// shared with their team tries to mutate a session created by someone else.
-var errSharedSessionReadonly = errors.New("shared session is readonly")
-
-// ensureSessionWritable enforces the shared-session readonly rule: team
-// members can read the sessions of a chat shared with their tenant, but a
-// session may only be mutated by the chat owner (the dialog tenant) or by
-// the session's creator. Everyone else sees the session readonly.
-func (s *ChatSessionService) ensureSessionWritable(ctx context.Context, userID, chatID string, session *entity.ChatSession) (bool, error) {
-	owns, err := s.chatSessionDAO.CheckDialogExists(ctx, dao.DB, userID, chatID)
-	if err != nil {
-		return false, err
-	}
-	if owns {
-		return true, nil
-	}
-	return session.UserID != nil && *session.UserID == userID, nil
-}
-
-func (s *ChatSessionService) buildSessionPayload(session *entity.ChatSession, dialog *entity.Chat, includeAvatar bool) *ChatSessionPayload {
+func (s *ChatSessionService) buildSessionPayload(session *entity.ChatSession, dialog *entity.Chat, includeAvatar bool, options ...dao.ConversationHistoryOptions) *ChatSessionPayload {
 	var avatar *string
 	if includeAvatar {
 		value := ""
@@ -1108,23 +987,26 @@ func (s *ChatSessionService) buildSessionPayload(session *entity.ChatSession, di
 		avatar = &value
 	}
 
-	references := parseReferenceList(session.Reference)
-	for index, ref := range references {
-		refMap, ok := ref.(map[string]interface{})
-		if !ok {
-			continue
+	historyOptions := sessionHistoryOptions(options...)
+	messages := parseMessages(session.Message)
+	for _, message := range messages {
+		if !historyOptions.IncludePrompt {
+			delete(message, "prompt")
 		}
-		refMap["chunks"] = formatReferenceChunks(refMap)
-		references[index] = refMap
+		if !historyOptions.IncludeReference {
+			delete(message, "reference")
+		} else if reference, ok := message["reference"].(map[string]interface{}); ok {
+			reference["chunks"] = formatReferenceChunks(reference)
+		}
 	}
 
 	return &ChatSessionPayload{
 		ID:         session.ID,
 		ChatID:     session.DialogID,
 		Name:       session.Name,
-		Messages:   parseMessages(session.Message),
-		Reference:  references,
+		Messages:   messagesForDisplay(messages),
 		UserID:     session.UserID,
+		Source:     session.Source,
 		Avatar:     avatar,
 		CreateDate: session.CreateDate,
 		UpdateDate: session.UpdateDate,
@@ -1188,23 +1070,6 @@ func parseMessages(raw json.RawMessage) []map[string]interface{} {
 	return messages
 }
 
-// parseReferenceList decodes a session.Reference blob. Same
-// nil-on-malformed contract as parseMessages — callers gate on
-// `if len(raw) > 0 && references == nil` to reject corruption.
-func parseReferenceList(raw json.RawMessage) []interface{} {
-	references := make([]interface{}, 0)
-	if len(raw) == 0 {
-		return references
-	}
-	if err := json.Unmarshal(raw, &references); err != nil {
-		return nil
-	}
-	if references == nil {
-		return make([]interface{}, 0)
-	}
-	return references
-}
-
 func formatReferenceChunks(reference map[string]interface{}) []FormattedChunk {
 	rawChunks, ok := reference["chunks"].([]interface{})
 	if !ok {
@@ -1231,7 +1096,6 @@ func isChatSessionNotFound(err error) bool {
 // When stream=false, returns the structured answer map.
 func (s *ChatSessionService) ChatCompletions(
 	ctx context.Context,
-	userID string,
 	chatID string, sessionID string,
 	messages []map[string]interface{}, question string, files []interface{},
 	llmID string, genConfig map[string]interface{}, kwargs map[string]interface{},
@@ -1242,12 +1106,19 @@ func (s *ChatSessionService) ChatCompletions(
 	receivedAt := float64(time.Now().UnixNano()) / 1e9
 	fail := func(err error) (map[string]interface{}, error) {
 		if stream && streamChan != nil {
-			s.sendSSEError(streamChan, err.Error())
+			s.sendSSEError(ctx, streamChan, err.Error())
 		}
 		return nil, err
 	}
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if userID == "" {
+		return fail(common.NewCodedError(common.CodeUnauthorized, permission.ErrUnauthenticated.Error()))
+	}
 
 	sendOrCancel := func(data string) bool {
+		if ctx.Err() != nil {
+			return false
+		}
 		select {
 		case streamChan <- data:
 			return true
@@ -1256,8 +1127,8 @@ func (s *ChatSessionService) ChatCompletions(
 		}
 	}
 
-	// Correlate every log line this request emits (retrieval, model calls)
-	// with the conversation turn's session id.
+	// Correlate every log line this request emits (agent, delivery gate,
+	// auditor, tools, retrieval) with the conversation turn's session id.
 	ctx = common.WithSessionID(ctx, sessionID)
 
 	common.Info("ChatCompletions started")
@@ -1281,8 +1152,9 @@ func (s *ChatSessionService) ChatCompletions(
 	var dialog *entity.Chat
 	var session *entity.ChatSession
 	if chatID != "" {
-		if err = s.checkDialogOwnership(ctx, userID, chatID); err != nil {
-			return fail(common.NewCodedError(common.CodeAuthenticationError, "no authorization"))
+		if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRun); err != nil {
+			code, normalizedErr := permissionresponse.NormalizeHidden(err)
+			return fail(common.NewCodedError(code, normalizedErr.Error()))
 		}
 		dialog, err = s.chatSessionDAO.GetDialogByID(ctx, dao.DB, chatID)
 		if err != nil {
@@ -1296,21 +1168,27 @@ func (s *ChatSessionService) ChatCompletions(
 			if session.DialogID != chatID {
 				return fail(common.NewCodedError(common.CodeDataError, "Session does not belong to this chat!"))
 			}
-			// Shared-session readonly rule: only the chat owner (the dialog
-			// tenant) or the session's creator may append to a session.
-			// Team members who can read the shared chat see it readonly.
-			if dialog.TenantID != userID && (session.UserID == nil || *session.UserID != userID) {
-				return fail(common.NewCodedError(common.CodeAuthenticationError, errSharedSessionReadonly.Error()))
+			authorizedChannelSession, _ := ctx.Value(channelChatSessionContextKey{}).(string)
+			// The validated channel grants use of its conversation across API key rotations.
+			if authorizedChannelSession != sessionID || session.Source != entity.ChatSessionSourceChatChannel {
+				if err = authorizeChatSessionConversation(ctx, chatID, session, s.permissionChecker); err != nil {
+					code, normalizedErr := permissionresponse.NormalizeHidden(err)
+					return fail(common.NewCodedError(code, normalizedErr.Error()))
+				}
+				if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: sessionID}, permission.OperationRun); err != nil {
+					code, normalizedErr := permissionresponse.NormalizeHidden(err)
+					return fail(common.NewCodedError(code, normalizedErr.Error()))
+				}
 			}
 		} else if storeHistoryMessages {
-			session, err = s.createSessionForCompletion(ctx, chatID, dialog, userID)
+			session, err = s.createSessionForCompletion(ctx, chatID, dialog)
 			if err != nil {
 				return fail(err)
 			}
 			sessionID = session.ID
-			// Fresh-session requests carry no session_id, so the correlation
-			// tag has to be (re)applied with the id the server just
-			// allocated.
+			// Fresh-session requests (e.g. the benchmark) carry no session_id,
+			// so the correlation tag has to be (re)applied with the id the
+			// server just allocated.
 			ctx = common.WithSessionID(ctx, sessionID)
 		}
 
@@ -1333,9 +1211,9 @@ func (s *ChatSessionService) ChatCompletions(
 	// --- 4. Initialize reference ---
 	var reference []interface{}
 	if session != nil {
-		reference = s.initializeReference(session)
+		reference = s.initializeReference()
 	} else if !storeHistoryMessages {
-		reference = s.initializeReference(&entity.ChatSession{})
+		reference = s.initializeReference()
 	}
 
 	// --- 5. LLM override ---
@@ -1350,11 +1228,20 @@ func (s *ChatSessionService) ChatCompletions(
 		dialog.LLMID = llmID
 		dialog.LLMSetting = genConfig
 	} else if dialog.LLMID == "" {
-		tenant, err := dao.NewTenantDAO().GetByID(ctx, dao.DB, dialog.TenantID)
-		if err != nil || tenant.LLMID == "" {
+		modelInfo, err := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, dialog.TenantID), entity.ModelTypeChat)
+		if err != nil {
 			return fail(errors.New("no default chat model for tenant"))
 		}
-		dialog.LLMID = tenant.LLMID
+		if modelInfo.InstanceName == "" {
+			dialog.LLMID = fmt.Sprintf("%s@%s", modelInfo.Name, modelInfo.ProviderName)
+		} else {
+			dialog.LLMID = fmt.Sprintf("%s@%s@%s", modelInfo.Name, modelInfo.InstanceName, modelInfo.ProviderName)
+		}
+		dialog.TenantLLMID = nil
+		if modelInfo.ID != "" {
+			modelID := modelInfo.ID
+			dialog.TenantLLMID = &modelID
+		}
 		if dialog.LLMSetting == nil {
 			dialog.LLMSetting = entity.JSONMap{}
 		}
@@ -1377,7 +1264,7 @@ func (s *ChatSessionService) ChatCompletions(
 			return fail(err)
 		}
 	}
-	resultChan, err := s.pipeline.AsyncChat(ctx, userID, dialog, requestMsg, stream, kwargs)
+	resultChan, err := s.pipeline.AsyncChat(ctx, dialog, requestMsg, stream, kwargs)
 	if err != nil {
 		return fail(err)
 	}
@@ -1387,6 +1274,9 @@ func (s *ChatSessionService) ChatCompletions(
 		var finalLegacyAnswer map[string]interface{}
 
 		for result := range resultChan {
+			if ctx.Err() != nil {
+				break
+			}
 			if result.Reference != nil && len(reference) > 0 {
 				reference[len(reference)-1] = result.Reference
 			}
@@ -1395,13 +1285,31 @@ func (s *ChatSessionService) ChatCompletions(
 				if session != nil && !failed {
 					// Store with <think>thinking content</think>
 					content := fullAnswer.String()
-					if content == "" {
+					if content == "" || result.AnswerIsAuthoritative {
 						content = result.Answer
 					}
 					s.appendAssistantToSession(session, content, messageID)
-					if ctx.Err() == nil {
-						s.updateSessionMessages(ctx, session, s.getSessionMessagesAsSlice(session), reference)
+					// The stored content stays what the MODEL produced (the next turn
+					// replays it), but the presentation copy is what the user actually saw:
+					// the streamed reasoning plus the backend-rewritten answer, which is
+					// what the client merges in (see mergeAnswerChunk). Without it a reload
+					// would render the raw provenance text instead of the citations.
+					s.setAssistantDisplay(session, displayText(fullAnswer.String(), result.Answer), messageID)
+					messages := s.getSessionMessagesAsSlice(session)
+					if len(messages) > 0 {
+						message := messages[len(messages)-1]
+						if result.Prompt != "" {
+							message["prompt"] = result.Prompt
+						}
+						attachTurnCost(message, result)
 					}
+					saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					s.updateSessionMessages(saveCtx, session, messages, reference)
+					saveCancel()
+				}
+				if result.AnswerIsAuthoritative {
+					fullAnswer.Reset()
+					fullAnswer.WriteString(result.Answer)
 				}
 			}
 			if legacy {
@@ -1411,13 +1319,21 @@ func (s *ChatSessionService) ChatCompletions(
 						if chatID != "" {
 							ans["chat_id"] = chatID
 						}
-						sendOrCancel(fmt.Sprintf("data:%s\n\n", sseMarshalChunk(sanitizeJSONFloats(ans).(map[string]interface{}), chatID)))
+						if !sendOrCancel(fmt.Sprintf("data:%s\n\n", sseMarshalChunk(sanitizeJSONFloats(ans).(map[string]interface{}), chatID))) {
+							break
+						}
 					}
-					// Synchronize the in-memory session snapshot with the final
-					// event before building the response. This does not write
-					// through to the DAO.
+					// Turn compaction: progressive persistence has been
+					// writing every delta into the assistant message, and for
+					// an agentic run those deltas are the WHOLE ReAct
+					// trajectory — the intermediate narration between tool
+					// calls, not just the answer. The next turn re-enters
+					// AsyncChat with this session as its history, so the
+					// stored message must end up holding the turn's final
+					// answer alone.
 					s.compactSessionAssistant(session, result.Answer, messageID)
 					finalLegacyAnswer = s.structureAnswer(session, result.Answer, messageID, sessionID, reference)
+					attachTurnCost(finalLegacyAnswer, result)
 					continue
 				}
 				if result.StartToThink {
@@ -1451,19 +1367,27 @@ func (s *ChatSessionService) ChatCompletions(
 				if chatID != "" {
 					ans["chat_id"] = chatID
 				}
-				sendOrCancel(fmt.Sprintf("data:%s\n\n", sseMarshalChunk(sanitizeJSONFloats(ans).(map[string]interface{}), chatID)))
+				if !sendOrCancel(fmt.Sprintf("data:%s\n\n", sseMarshalChunk(sanitizeJSONFloats(ans).(map[string]interface{}), chatID))) {
+					break
+				}
 			} else {
 				if result.Final {
-					// Synchronize the in-memory session snapshot with the final
-					// event before building the response. This does not write
-					// through to the DAO.
+					// Turn compaction, same as the legacy branch: progressive
+					// persistence wrote every delta into the assistant
+					// message, and for an agentic run those deltas are the
+					// whole ReAct trajectory — the narration between tool
+					// calls, not just the answer. The next user input
+					// re-enters AsyncChat with this session as history, so the
+					// stored message must hold the final answer alone.
 					s.compactSessionAssistant(session, result.Answer, messageID)
 					if strings.Contains(result.Answer, "**ERROR**") {
 						ans := s.structureAnswer(session, result.Answer, messageID, sessionID, reference)
 						if chatID != "" {
 							ans["chat_id"] = chatID
 						}
-						sendOrCancel(fmt.Sprintf("data:%s\n\n", sseMarshalChunk(sanitizeJSONFloats(ans).(map[string]interface{}), chatID)))
+						if !sendOrCancel(fmt.Sprintf("data:%s\n\n", sseMarshalChunk(sanitizeJSONFloats(ans).(map[string]interface{}), chatID))) {
+							break
+						}
 					} else {
 						ans := s.structureAnswer(session, result.Answer, messageID, sessionID, reference)
 						if result.Reference != nil {
@@ -1474,11 +1398,51 @@ func (s *ChatSessionService) ChatCompletions(
 						if result.CreatedAt != 0 {
 							ans["created_at"] = result.CreatedAt
 						}
+						// Retrieval accounting, same rule as the non-stream path.
+						if len(result.ToolCallCounts) > 0 {
+							ans["tool_call_counts"] = result.ToolCallCounts
+						}
+						if len(result.ToolCallErrors) > 0 {
+							ans["tool_call_errors"] = result.ToolCallErrors
+						}
+						if len(result.ToolErrorSamples) > 0 {
+							ans["tool_error_samples"] = result.ToolErrorSamples
+						}
+						if len(result.RetrievedDocIDs) > 0 {
+							ans["retrieved_docids"] = result.RetrievedDocIDs
+						}
+						if len(result.ServedDocIDs) > 0 {
+							ans["served_docids"] = result.ServedDocIDs
+						}
+						if result.DeepReadChunks > 0 {
+							ans["deep_read_chunks"] = result.DeepReadChunks
+						}
+						if result.ShallowReadChunks > 0 {
+							ans["shallow_read_chunks"] = result.ShallowReadChunks
+						}
+						if len(result.DeepReadChunkIDs) > 0 {
+							ans["deep_read_chunk_ids"] = result.DeepReadChunkIDs
+						}
+						if len(result.ShallowReadChunkIDs) > 0 {
+							ans["shallow_read_chunk_ids"] = result.ShallowReadChunkIDs
+						}
+						if result.Compactions > 0 {
+							ans["compactions"] = result.Compactions
+						}
+						if result.Usage != nil {
+							ans["usage"] = result.Usage
+						}
+						if result.ElapsedSeconds > 0 {
+							ans["elapsed_seconds"] = result.ElapsedSeconds
+						}
 						ans["final"] = true
+						attachTurnCost(ans, result)
 						if chatID != "" {
 							ans["chat_id"] = chatID
 						}
-						sendOrCancel(fmt.Sprintf("data:%s\n\n", sseMarshalChunk(sanitizeJSONFloats(ans).(map[string]interface{}), chatID)))
+						if !sendOrCancel(fmt.Sprintf("data:%s\n\n", sseMarshalChunk(sanitizeJSONFloats(ans).(map[string]interface{}), chatID))) {
+							break
+						}
 					}
 					continue
 				}
@@ -1516,7 +1480,8 @@ func (s *ChatSessionService) ChatCompletions(
 				// Citations ship ONLY on the final event: the intermediate
 				// deltas have nothing to cite yet, and an empty
 				// `reference: {chunks: []}` on every chunk just buries the
-				// real payload.
+				// real payload (and once the agentic reference exists it
+				// would leak onto thinking deltas).
 				delete(ans, "reference")
 				ans["start_to_think"] = result.StartToThink
 				ans["end_to_think"] = result.EndToThink
@@ -1531,19 +1496,23 @@ func (s *ChatSessionService) ChatCompletions(
 				if chatID != "" {
 					ans["chat_id"] = chatID
 				}
-				sendOrCancel(fmt.Sprintf("data:%s\n\n", sseMarshalChunk(sanitizeJSONFloats(ans).(map[string]interface{}), chatID)))
+				if !sendOrCancel(fmt.Sprintf("data:%s\n\n", sseMarshalChunk(sanitizeJSONFloats(ans).(map[string]interface{}), chatID))) {
+					break
+				}
 			}
 		}
-		if legacy && finalLegacyAnswer != nil {
+		if legacy && finalLegacyAnswer != nil && ctx.Err() == nil {
 			finalLegacyAnswer["answer"] = fullAnswer.String()
 			delete(finalLegacyAnswer, "start_to_think")
 			delete(finalLegacyAnswer, "end_to_think")
-			finalChunk := sseWrapper{Code: 0, Message: "", Data: sanitizeJSONFloats(finalLegacyAnswer)}
+			finalChunk := sseWrapper{Code: 0, Message: "success", Data: sanitizeJSONFloats(finalLegacyAnswer)}
 			sendOrCancel(fmt.Sprintf("data:%s\n\n", marshalJSONWithSpaces(finalChunk)))
 		}
 
-		wrapper := sseWrapper{Code: 0, Message: "", Data: true}
-		sendOrCancel(fmt.Sprintf("data:%s\n\n", marshalJSONWithSpaces(wrapper)))
+		if ctx.Err() == nil {
+			wrapper := sseWrapper{Code: 0, Message: "success", Data: true}
+			sendOrCancel(fmt.Sprintf("data:%s\n\n", marshalJSONWithSpaces(wrapper)))
+		}
 	} else {
 		ans := accumulateNonStreamAnswer(resultChan)
 		if session != nil {
@@ -1552,7 +1521,9 @@ func (s *ChatSessionService) ChatCompletions(
 				result["chat_id"] = chatID
 			}
 			if ctx.Err() == nil && !strings.Contains(stringValue(ans["answer"]), "**ERROR**") {
-				s.updateSessionMessages(ctx, session, s.getSessionMessagesAsSlice(session), reference)
+				saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				s.updateSessionMessages(saveCtx, session, s.getSessionMessagesAsSlice(session), reference)
+				saveCancel()
 			}
 			return sanitizeJSONFloats(result).(map[string]interface{}), nil
 		}
@@ -1583,6 +1554,17 @@ func accumulateNonStreamAnswer(resultChan <-chan AsyncChatResult) map[string]int
 	var audioBinary interface{}
 	var prompt string
 	var createdAt float64
+	var usage *TurnUsage
+	var elapsedMs float64
+	var elapsedSeconds float64
+	var toolCallCounts map[string]int
+	var toolCallErrors map[string]int
+	var toolErrorSamples map[string]string
+	var retrievedDocIDs []string
+	var servedDocIDs []string
+	var deepReadChunks, shallowReadChunks int
+	var deepReadChunkIDs, shallowReadChunkIDs []string
+	var compactions int
 	for result := range resultChan {
 		if result.Final {
 			// The final event carries the complete (decorated) answer;
@@ -1594,6 +1576,19 @@ func accumulateNonStreamAnswer(resultChan <-chan AsyncChatResult) map[string]int
 			audioBinary = result.AudioBinary
 			prompt = result.Prompt
 			createdAt = result.CreatedAt
+			usage = result.Usage
+			elapsedMs = result.ElapsedMs
+			elapsedSeconds = result.ElapsedSeconds
+			toolCallCounts = result.ToolCallCounts
+			toolCallErrors = result.ToolCallErrors
+			toolErrorSamples = result.ToolErrorSamples
+			retrievedDocIDs = result.RetrievedDocIDs
+			servedDocIDs = result.ServedDocIDs
+			deepReadChunks = result.DeepReadChunks
+			shallowReadChunks = result.ShallowReadChunks
+			deepReadChunkIDs = result.DeepReadChunkIDs
+			shallowReadChunkIDs = result.ShallowReadChunkIDs
+			compactions = result.Compactions
 		} else if result.Answer != "" {
 			answer.WriteString(result.Answer)
 		}
@@ -1612,6 +1607,52 @@ func accumulateNonStreamAnswer(resultChan <-chan AsyncChatResult) map[string]int
 	}
 	if createdAt != 0 {
 		ans["created_at"] = createdAt
+	}
+	// The SSE final event carries the turn's cost; the non-stream reply has to
+	// carry it too, or a caller comparing runs has no way to read it at all.
+	if usage != nil {
+		ans["usage"] = usage
+	}
+	if elapsedMs > 0 {
+		ans["elapsed_ms"] = elapsedMs
+	}
+	// Retrieval accounting for benchmark clients (agentic runs only). Omitted
+	// when empty so a classic pipeline response keeps its historical shape.
+	if len(toolCallCounts) > 0 {
+		ans["tool_call_counts"] = toolCallCounts
+	}
+	if len(toolCallErrors) > 0 {
+		ans["tool_call_errors"] = toolCallErrors
+	}
+	if len(toolErrorSamples) > 0 {
+		ans["tool_error_samples"] = toolErrorSamples
+	}
+	if len(retrievedDocIDs) > 0 {
+		ans["retrieved_docids"] = retrievedDocIDs
+	}
+	if len(servedDocIDs) > 0 {
+		ans["served_docids"] = servedDocIDs
+	}
+	if deepReadChunks > 0 {
+		ans["deep_read_chunks"] = deepReadChunks
+	}
+	if shallowReadChunks > 0 {
+		ans["shallow_read_chunks"] = shallowReadChunks
+	}
+	// The chunk identifiers behind those counts: the counts say how much the
+	// run read, the ids say which chunks — the one fact that separates a
+	// passage read and never used from a passage never read.
+	if len(deepReadChunkIDs) > 0 {
+		ans["deep_read_chunk_ids"] = deepReadChunkIDs
+	}
+	if len(shallowReadChunkIDs) > 0 {
+		ans["shallow_read_chunk_ids"] = shallowReadChunkIDs
+	}
+	if compactions > 0 {
+		ans["compactions"] = compactions
+	}
+	if elapsedSeconds > 0 {
+		ans["elapsed_seconds"] = elapsedSeconds
 	}
 	return ans
 }
@@ -1636,6 +1677,9 @@ func (s *ChatSessionService) normalizeCompletionMessages(
 	if lastMessage["role"] != "user" {
 		return nil, "", errors.New("the last content of this conversation is not from user")
 	}
+	if _, err := NormalizeOpenAIMessageContent(lastMessage["content"]); err != nil {
+		return nil, "", err
+	}
 	if storeHistoryMessages {
 		messages = messages[len(messages)-1:]
 	}
@@ -1643,6 +1687,9 @@ func (s *ChatSessionService) normalizeCompletionMessages(
 	for _, msg := range messages {
 		message := make(map[string]interface{}, len(msg))
 		for key, value := range msg {
+			if key == "prompt" || key == "usage" || key == "elapsed_ms" || key == "reference" {
+				continue
+			}
 			message[key] = value
 		}
 		requestMsg = append(requestMsg, message)
@@ -1650,22 +1697,10 @@ func (s *ChatSessionService) normalizeCompletionMessages(
 	message := requestMsg[len(requestMsg)-1]
 	messageID, _ = message["id"].(string)
 	if messageID == "" {
-		messageID = utility.GenerateToken()
+		messageID = common.GenerateToken()
 		message["id"] = messageID
 	}
 	return requestMsg, messageID, nil
-}
-
-// checkDialogOwnership checks if the user owns the dialog.
-func (s *ChatSessionService) checkDialogOwnership(ctx context.Context, userID, chatID string) error {
-	ok, err := s.ensureOwnedChat(ctx, userID, chatID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("no authorization")
-	}
-	return nil
 }
 
 // buildDefaultCompletionDialog mirrors Python _build_default_completion_dialog.
@@ -1685,7 +1720,11 @@ func (s *ChatSessionService) buildDefaultCompletionDialog(tenantID string) *enti
 	}
 }
 
-func (s *ChatSessionService) createSessionForCompletion(ctx context.Context, chatID string, dialog *entity.Chat, userID string) (*entity.ChatSession, error) {
+func (s *ChatSessionService) createSessionForCompletion(ctx context.Context, chatID string, dialog *entity.Chat) (*entity.ChatSession, error) {
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
 	name := "New session"
 
 	prologue := "Hi! I'm your assistant. What can I do for you?"
@@ -1699,16 +1738,15 @@ func (s *ChatSessionService) createSessionForCompletion(ctx context.Context, cha
 		{"role": "assistant", "content": prologue, "created_at": float64(time.Now().Unix())},
 	}
 	msgJSON, _ := json.Marshal(msg)
-	refJSON, _ := json.Marshal([]interface{}{})
 
 	session := &entity.ChatSession{
-		DialogID:  chatID,
-		Name:      &name,
-		Message:   msgJSON,
-		UserID:    &userID,
-		Reference: refJSON,
+		DialogID: chatID,
+		Name:     &name,
+		Message:  msgJSON,
+		UserID:   &userID,
+		Source:   entity.ChatSessionSourceNormal,
 	}
-	session.ID = utility.GenerateUUID()
+	session.ID = common.GenerateUUID()
 	if err := s.chatSessionDAO.Create(ctx, dao.DB, session); err != nil {
 		return nil, err
 	}
@@ -1716,7 +1754,9 @@ func (s *ChatSessionService) createSessionForCompletion(ctx context.Context, cha
 }
 
 // GetOrCreateForChannel finds or creates the deterministic conversation for one external chat.
-func (s *ChatSessionService) GetOrCreateForChannel(ctx context.Context, dialogID, channelID, chatID string) (*entity.ChatSession, error) {
+// firstQuery and channelName only affect the display name, and only when the
+// conversation is created here; an existing conversation keeps its name.
+func (s *ChatSessionService) GetOrCreateForChannel(ctx context.Context, dialogID, channelID, chatID, firstQuery, channelName string) (*entity.ChatSession, error) {
 	sessionID := channelSessionID(dialogID, channelID, chatID)
 	session, err := s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID)
 	if err == nil {
@@ -1727,14 +1767,19 @@ func (s *ChatSessionService) GetOrCreateForChannel(ctx context.Context, dialogID
 	}
 
 	messagesJSON, _ := json.Marshal([]map[string]interface{}{})
-	referenceJSON, _ := json.Marshal([]interface{}{})
-	name := fmt.Sprintf("channel:%s:%s", channelID, chatID)
+	name := channelSessionName(firstQuery, channelName)
+	if name == "" {
+		name = fmt.Sprintf("channel:%s:%s", channelID, chatID)
+	}
 	session = &entity.ChatSession{
-		ID:        sessionID,
-		DialogID:  dialogID,
-		Name:      &name,
-		Message:   messagesJSON,
-		Reference: referenceJSON,
+		ID:       sessionID,
+		DialogID: dialogID,
+		Name:     &name,
+		Message:  messagesJSON,
+		Source:   entity.ChatSessionSourceChatChannel,
+	}
+	if userID := permission.UserIDFromContext(ctx); userID != "" {
+		session.UserID = new(userID)
 	}
 	if err = s.chatSessionDAO.Create(ctx, dao.DB, session); err != nil {
 		session, rereadErr := s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID)
@@ -1750,6 +1795,47 @@ func (s *ChatSessionService) GetOrCreateForChannel(ctx context.Context, dialogID
 func channelSessionID(dialogID, channelID, chatID string) string {
 	sum := sha256.Sum256([]byte(dialogID + ":" + channelID + ":" + chatID))
 	return fmt.Sprintf("%x", sum[:])[:32]
+}
+
+// channelSessionNameMaxRunes matches the conversation.name column width.
+const channelSessionNameMaxRunes = 255
+
+// channelMentionMarkup matches platform mention markup that carries an opaque
+// ID instead of readable text, such as Discord's <@123>, <@!123>, <@&123>, and
+// <#123>.
+var channelMentionMarkup = regexp.MustCompile(`<(?:@[!&]?|#)\d+>`)
+
+// channelSessionName builds the display name for a newly created channel
+// session: the chat-channel name in parentheses, then the first user query,
+// as in "(channel: cc) who is Lin Daiyu". Mention markup is removed from the query,
+// so a bot mention never shows up in the name. It returns the empty string
+// when both inputs are blank, so the caller can fall back to the deterministic
+// ID-based name.
+func channelSessionName(firstQuery, channelName string) string {
+	query := normalizeChannelSessionNameText(channelMentionMarkup.ReplaceAllString(firstQuery, " "))
+	channel := normalizeChannelSessionNameText(channelName)
+	if channel == "" {
+		return utility.TruncateRunes(query, channelSessionNameMaxRunes)
+	}
+
+	prefix := "(channel: " + channel + ") "
+	if query == "" {
+		return utility.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
+	}
+	prefixRunes := []rune(prefix)
+	if len(prefixRunes) >= channelSessionNameMaxRunes {
+		return string(prefixRunes[:channelSessionNameMaxRunes])
+	}
+	if room := channelSessionNameMaxRunes - len(prefixRunes); len([]rune(query)) > room {
+		query = utility.TruncateRunes(query, room)
+	}
+	return prefix + query
+}
+
+// normalizeChannelSessionNameText collapses every whitespace run, including
+// newlines, into one space and trims the ends.
+func normalizeChannelSessionNameText(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // appendSessionMessage appends the last user message to the session's message history.
@@ -1777,7 +1863,14 @@ func (s *ChatSessionService) filterSystemAndLeadingAssistant(session *entity.Cha
 		if role == "assistant" && len(result) == 0 {
 			continue
 		}
-		result = append(result, msg)
+		message := make(map[string]interface{}, len(msg))
+		for key, value := range msg {
+			if key == "prompt" || key == "usage" || key == "elapsed_ms" || key == "reference" {
+				continue
+			}
+			message[key] = value
+		}
+		result = append(result, message)
 	}
 	return result
 }
@@ -1801,15 +1894,74 @@ func (s *ChatSessionService) appendAssistantToSession(session *entity.ChatSessio
 	session.Message, _ = json.Marshal(messages)
 }
 
-// compactSessionAssistant replaces the assistant content in the in-memory
-// session snapshot with a non-blank final answer. It does not write to the DAO;
-// any persistence is handled by the caller. A blank final leaves the accumulated
-// content unchanged.
+// compactSessionAssistant rewrites the session's stored assistant message to
+// the turn's FINAL answer, which is what the next turn must see.
+//
+// Streaming persistence (appendAssistantToSession on every delta) deliberately
+// keeps partial text in the session so a client that refreshes mid-stream still
+// sees what was produced — but for an agentic run those deltas are the ReAct
+// trajectory: the thinking and narration the agent emitted between tool calls,
+// tens of thousands of tokens of it. The next user input re-enters
+// AsyncChat with this session as its history, so leaving the trajectory there
+// means every turn pays for, and is steered by, every earlier turn's dead ends.
+//
+// A turn therefore ends compacted to question + final answer. A blank final
+// (an error result, or a run that produced nothing) leaves the streamed text
+// standing rather than blanking the message the user can already see.
 func (s *ChatSessionService) compactSessionAssistant(session *entity.ChatSession, final, messageID string) {
 	if session == nil || strings.TrimSpace(final) == "" {
 		return
 	}
 	s.appendAssistantToSession(session, final, messageID)
+}
+
+// displayText is the text the USER saw, as opposed to what the model produced: the
+// streamed reasoning block (everything up to and including </think>) followed by the
+// backend-rewritten answer. It mirrors how the client merges the final frame
+// (mergeAnswerChunk, web/src/utils/chat.ts): the reasoning stays, the rest is replaced.
+func displayText(raw, marked string) string {
+	if marked == "" {
+		return raw
+	}
+	if end := strings.LastIndex(raw, "</think>"); end >= 0 &&
+		!strings.Contains(marked, "<think>") && !strings.Contains(marked, "</think>") {
+		return raw[:end+len("</think>")] + "\n\n" + marked
+	}
+	return marked
+}
+
+// setAssistantDisplay records the presentation copy of the turn's assistant message: what
+// the message should LOOK like when the session is read back, citations included. The
+// message's CONTENT is left as the model produced it — that is what the next turn replays
+// — and the read API swaps this in (see messagesForDisplay).
+func (s *ChatSessionService) setAssistantDisplay(session *entity.ChatSession, display, messageID string) {
+	if session == nil || strings.TrimSpace(display) == "" {
+		return
+	}
+	messages := parseMessages(session.Message)
+	if len(messages) == 0 || s.getLastRole(messages) != "assistant" {
+		return
+	}
+	last := messages[len(messages)-1]
+	if id := stringValue(last["id"]); id != "" && messageID != "" && id != messageID {
+		return
+	}
+	last["content_display"] = display
+	session.Message, _ = json.Marshal(messages)
+}
+
+// messagesForDisplay swaps each message's stored presentation copy over its content, so
+// the read API shows the user exactly what the turn showed them (citations included)
+// while the session row keeps the model's raw output for replay. Messages without a
+// presentation copy are returned as stored.
+func messagesForDisplay(messages []map[string]interface{}) []map[string]interface{} {
+	for _, m := range messages {
+		if display, ok := m["content_display"].(string); ok && display != "" {
+			m["content"] = display
+			delete(m, "content_display")
+		}
+	}
+	return messages
 }
 
 // getSessionMessagesAsSlice returns the session's messages as a slice of maps.
@@ -1821,7 +1973,7 @@ func (s *ChatSessionService) getSessionMessagesAsSlice(session *entity.ChatSessi
 }
 
 // sendSSEError sends an error in SSE format through the stream channel.
-func (s *ChatSessionService) sendSSEError(streamChan chan<- string, errMsg string) {
+func (s *ChatSessionService) sendSSEError(ctx context.Context, streamChan chan<- string, errMsg string) {
 	wrapper := sseWrapper{
 		Code:    500,
 		Message: errMsg,
@@ -1830,41 +1982,36 @@ func (s *ChatSessionService) sendSSEError(streamChan chan<- string, errMsg strin
 			"reference": []interface{}{},
 		},
 	}
-	streamChan <- fmt.Sprintf("data:%s\n\n", marshalJSONWithSpaces(wrapper))
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	select {
+	case streamChan <- fmt.Sprintf("data:%s\n\n", marshalJSONWithSpaces(wrapper)):
+	case <-ctx.Done():
+	}
 }
 
 // Helper methods
 
-func (s *ChatSessionService) initializeReference(session *entity.ChatSession) []interface{} {
-	var reference []interface{}
-	if len(session.Reference) > 0 {
-		json.Unmarshal(session.Reference, &reference)
-	}
-	// Filter out nil entries and append new reference
-	var filtered []interface{}
-	for _, r := range reference {
-		if r != nil {
-			filtered = append(filtered, r)
-		}
-	}
-	filtered = append(filtered, map[string]interface{}{
+func (s *ChatSessionService) initializeReference() []interface{} {
+	return []interface{}{map[string]interface{}{
 		"chunks":   []map[string]interface{}{},
 		"doc_aggs": []interface{}{},
-	})
-	return filtered
+	}}
 }
 
 func (s *ChatSessionService) checkTenantLLMAPIKey(ctx context.Context, tenantID, modelName string) (bool, error) {
-	resolver := s.modelProviderSvc
-	if resolver == nil {
-		resolver = NewModelSolver()
+	modelFactory := s.modelFactory
+	if modelFactory == nil {
+		modelFactory = NewModelFactory()
 	}
+	ctx = permission.WithTenantID(ctx, tenantID)
 	var err error
 	if modelName == "" {
-		_, err = resolver.ResolveDefaultModelConfig(ctx, tenantID, entity.ModelTypeChat)
+		_, err = modelFactory.ResolveDefaultInfo(ctx, entity.ModelTypeChat)
 	} else {
 		modelType := entity.ModelTypeChat
-		if modelTypes, typeErr := resolver.ResolveModelType(ctx, tenantID, modelName); typeErr == nil {
+		if modelTypes, typeErr := modelFactory.ResolveModelType(ctx, modelName); typeErr == nil {
 			for _, resolvedType := range modelTypes {
 				if resolvedType.Has(entity.ModelTypeImage2Text) {
 					modelType = entity.ModelTypeImage2Text
@@ -1872,7 +2019,7 @@ func (s *ChatSessionService) checkTenantLLMAPIKey(ctx context.Context, tenantID,
 				}
 			}
 		}
-		_, err = resolver.ResolveModelConfig(ctx, tenantID, modelType, modelName)
+		_, err = modelFactory.ResolveInfo(ctx, modelType, modelName)
 	}
 	if err != nil {
 		return false, err
@@ -1898,11 +2045,34 @@ type sseAnswerChunk struct {
 	StartToThink bool                   `json:"start_to_think,omitempty"`
 	EndToThink   bool                   `json:"end_to_think,omitempty"`
 	ThinkEvent   interface{}            `json:"think_event,omitempty"`
+	// What the turn cost. Only the final event carries it: a delta is partial
+	// and would need merging, and a zero total would render as "0 tokens",
+	// which reads as a measurement rather than an absence.
+	Usage     *TurnUsage `json:"usage,omitempty"`
+	ElapsedMs float64    `json:"elapsed_ms,omitempty"`
+	// Agentic turn accounting (modes 5 and 8). The final DeltaResult carries
+	// these, but this struct is hand-written: a field the producer sets and
+	// this does not copy is silently dropped from the STREAM, even though the
+	// non-stream path returns the map untouched.
+	ElapsedSeconds      float64        `json:"elapsed_seconds,omitempty"`
+	ToolCallCounts      map[string]int `json:"tool_call_counts,omitempty"`
+	ToolCallErrors      map[string]int `json:"tool_call_errors,omitempty"`
+	ToolErrorSamples    interface{}    `json:"tool_error_samples,omitempty"`
+	RetrievedDocIDs     []string       `json:"retrieved_docids,omitempty"`
+	ServedDocIDs        []string       `json:"served_docids,omitempty"`
+	DeepReadChunks      int            `json:"deep_read_chunks,omitempty"`
+	ShallowReadChunks   int            `json:"shallow_read_chunks,omitempty"`
+	DeepReadChunkIDs    []string       `json:"deep_read_chunk_ids,omitempty"`
+	ShallowReadChunkIDs []string       `json:"shallow_read_chunk_ids,omitempty"`
+	// Compactions counts the context compactions an agentic engine performed this turn
+	// (mode 8 only). The struct is hand-written, so a producer field not copied in
+	// sseMarshalChunk is silently dropped from the stream.
+	Compactions int `json:"compactions,omitempty"`
 }
 
-// sseWrapper wraps the SSE response with deterministic field order matching Python:
+// sseWrapper wraps the SSE response with deterministic field order:
 //
-//	{"code": 0, "message": "", "data": ...}
+//	{"code": 0, "message": "success", "data": ...}
 type sseWrapper struct {
 	Code    int         `json:"code"`
 	Message string      `json:"message"`
@@ -1986,10 +2156,10 @@ func sanitizeJSONFloats(v interface{}) interface{} {
 // sseMarshalChunk converts an answer map to the ordered sseAnswerChunk struct
 // and marshals it with Python-compatible JSON formatting (spaces, field order).
 func sseMarshalChunk(ans map[string]interface{}, chatID string) string {
-	// Reference is emitted only when the producer set one: the delta branch
-	// deletes the key so intermediate chunks stay reference-free, and silently
-	// re-adding an empty `{"chunks": []}` here would undo that — every
-	// intermediate chunk would carry a citation payload it cannot back.
+	// Reference is emitted only when the producer set one: the agentic delta
+	// branch deletes the key so intermediate chunks stay reference-free, and
+	// silently re-adding an empty `{"chunks": []}` here would undo that —
+	// every thinking chunk would carry a citation payload it cannot back.
 	ref := map[string]interface{}{"chunks": []interface{}{}}
 	if raw, hasRef := ans["reference"]; hasRef {
 		if m, ok := raw.(map[string]interface{}); ok && m != nil {
@@ -2008,8 +2178,18 @@ func sseMarshalChunk(ans map[string]interface{}, chatID string) string {
 	startToThink, _ := ans["start_to_think"].(bool)
 	endToThink, _ := ans["end_to_think"].(bool)
 
+	// These two are built from the map rather than from a struct field, so a
+	// value that is absent stays absent.
+	var usage *TurnUsage
+	if u, ok := ans["usage"].(*TurnUsage); ok {
+		usage = u
+	}
+	elapsedMs, _ := ans["elapsed_ms"].(float64)
+
 	chunk := sseAnswerChunk{
 		Answer:       answer,
+		Usage:        usage,
+		ElapsedMs:    elapsedMs,
 		Reference:    ref,
 		AudioBinary:  ans["audio_binary"],
 		Prompt:       prompt,
@@ -2022,8 +2202,45 @@ func sseMarshalChunk(ans map[string]interface{}, chatID string) string {
 		EndToThink:   endToThink,
 		ThinkEvent:   ans["think_event"],
 	}
-	wrapper := sseWrapper{Code: 0, Message: "", Data: chunk}
+	if v, ok := ans["elapsed_seconds"].(float64); ok {
+		chunk.ElapsedSeconds = v
+	}
+	chunk.ToolCallCounts, _ = ans["tool_call_counts"].(map[string]int)
+	chunk.ToolCallErrors, _ = ans["tool_call_errors"].(map[string]int)
+	chunk.ToolErrorSamples = ans["tool_error_samples"]
+	chunk.RetrievedDocIDs, _ = ans["retrieved_docids"].([]string)
+	chunk.ServedDocIDs, _ = ans["served_docids"].([]string)
+	if v, ok := ans["deep_read_chunks"].(int); ok {
+		chunk.DeepReadChunks = v
+	}
+	if v, ok := ans["shallow_read_chunks"].(int); ok {
+		chunk.ShallowReadChunks = v
+	}
+	chunk.DeepReadChunkIDs, _ = ans["deep_read_chunk_ids"].([]string)
+	chunk.ShallowReadChunkIDs, _ = ans["shallow_read_chunk_ids"].([]string)
+	if v, ok := ans["compactions"].(int); ok {
+		chunk.Compactions = v
+	}
+	wrapper := sseWrapper{Code: 0, Message: "success", Data: chunk}
 	return marshalJSONWithSpaces(wrapper)
+}
+
+// attachTurnCost copies a turn's cost onto an SSE payload.
+//
+// The payload is assembled field by field rather than marshalled from
+// AsyncChatResult, so a field added to the result does not reach the wire on its
+// own — it has to be copied here. Only the final event carries it; the deltas
+// are partial and would each need merging.
+func attachTurnCost(payload map[string]interface{}, result AsyncChatResult) {
+	if payload == nil {
+		return
+	}
+	if result.Usage != nil {
+		payload["usage"] = result.Usage
+	}
+	if result.ElapsedMs > 0 {
+		payload["elapsed_ms"] = result.ElapsedMs
+	}
 }
 
 func (s *ChatSessionService) structureAnswer(session *entity.ChatSession, answer string, messageID, conversationID string, reference []interface{}) map[string]interface{} {
@@ -2055,32 +2272,24 @@ func (s *ChatSessionService) structureAnswer(session *entity.ChatSession, answer
 }
 
 func (s *ChatSessionService) updateSessionMessages(ctx context.Context, session *entity.ChatSession, messages []map[string]interface{}, reference []interface{}) {
+	if len(messages) == 0 || stringValue(messages[len(messages)-1]["role"]) != "assistant" {
+		return
+	}
+	message := messages[len(messages)-1]
+	if len(reference) > 0 {
+		message["reference"] = reference[len(reference)-1]
+	}
 	messagesJSON, err := json.Marshal(messages)
 	if err != nil {
 		common.Warn("updateSessionMessages: failed to marshal messages", zap.Error(err))
 		return
 	}
-	referenceJSON, err := json.Marshal(reference)
-	if err != nil {
-		common.Warn("updateSessionMessages: failed to marshal reference", zap.Error(err))
-		return
-	}
-
-	if len(messages) == 0 || stringValue(messages[len(messages)-1]["role"]) != "assistant" {
-		return
-	}
-	message := messages[len(messages)-1]
-	var latestReference map[string]interface{}
-	if len(reference) > 0 {
-		latestReference, _ = reference[len(reference)-1].(map[string]interface{})
-	}
-	updates := map[string]interface{}{"history_update": dao.ConversationHistoryUpdate{Message: message, QuestionID: stringValue(message["id"]), Reference: latestReference, AppendReference: true}}
+	updates := map[string]interface{}{"history_update": dao.ConversationHistoryUpdate{Message: message, QuestionID: stringValue(message["id"])}}
 	if err := s.chatSessionDAO.UpdateByID(ctx, dao.DB, session.ID, updates); err != nil {
 		common.Warn("updateSessionMessages: DAO update failed", zap.Error(err))
 		return
 	}
 	session.Message = messagesJSON
-	session.Reference = referenceJSON
 }
 
 // structureAnswerWithConv structures the answer with conversation update (like Python's structure_answer)
@@ -2134,6 +2343,14 @@ func (s *ChatSessionService) structureAnswerWithConv(session *entity.ChatSession
 		lastMsg["created_at"] = float64(time.Now().UnixNano()) / 1e9
 		lastMsg["id"] = messageID
 		messages[lastIdx] = lastMsg
+	}
+	if prompt, _ := ans["prompt"].(string); prompt != "" {
+		messages[len(messages)-1]["prompt"] = prompt
+	}
+	for _, key := range []string{"usage", "elapsed_ms"} {
+		if value, ok := ans[key]; ok {
+			messages[len(messages)-1][key] = value
+		}
 	}
 
 	session.Message, _ = json.Marshal(messages)

@@ -45,12 +45,30 @@ type NavNode struct {
 	// Matched marks a keyword-search HIT; the path rows returned alongside it are
 	// structure only. Rows outside a search never set it.
 	Matched bool `json:"matched,omitempty"`
+	// MatchKind names the half of a document a keyword search matched, and is set
+	// on document hits only: "doc" (its own nav summary), "chapter" (one of its
+	// structure chapters), or "both". It only decides whether the document ROW is
+	// marked; the chapter rows are marked from MatchedChapters either way.
+	MatchKind string `json:"match_kind,omitempty"`
+	// MatchedChapters names the structure chapters a keyword search matched, in
+	// the lowercased form the writer stores, deduped per document. Only chapter
+	// (or both) hits carry it. The tree marks those rows and keeps each matched
+	// branch whole plus the ancestors reaching it — the unfiltered structure graph
+	// carries no per-entity match flags, so the names are the only signal.
+	MatchedChapters []string `json:"matched_chapters,omitempty"`
 }
 
 // Nav row types as stored in the compiled nav index (type_kwd).
 const (
 	TypeNavDoc     = "nav_doc"
 	TypeNavCluster = "nav_cluster"
+)
+
+// MatchKind values of NavNode.MatchKind.
+const (
+	MatchKindDoc     = "doc"
+	MatchKindChapter = "chapter"
+	MatchKindBoth    = "both"
 )
 
 // NavHit is one KNN hit on a nav row.
@@ -64,11 +82,12 @@ type NavHit struct {
 
 // UpsertDocInput carries the per-document summary to place into the nav tree.
 type UpsertDocInput struct {
-	TenantID string
-	KbID     string
-	DocID    string
-	Summary  string    // document summary text (tree product or page_index summary)
-	Embedd   []float32 // optional precomputed embedding
+	CompileKind string // tree or page_index
+	TenantID    string
+	KbID        string
+	DocID       string
+	Summary     string    // document summary text (tree product or page_index summary)
+	Embedd      []float32 // optional precomputed embedding
 }
 
 // NavMergeLLM summarizes or merges nav text via an LLM. It mirrors the Python
@@ -107,10 +126,21 @@ type NavService interface {
 	// returned coverage is trimmed to the scope so no out-of-scope document
 	// surfaces under a cluster that merely overlaps it.
 	Search(ctx context.Context, tenantID, kbID, query string, embd []float32, docScope []string, topK int) ([]NavHit, error)
+	// EncodeQueryVector embeds one search query with the tenant's default
+	// embedding model and returns it in the engine's float64 form.
+	//
+	// Every KNN read over compiled rows needs the query-side half of the model
+	// that wrote those rows: nav routing (Search) and navigate_structure's claim
+	// recall both address q_<dim>_vec columns the service's embedder produced.
+	// Exposing it here means a caller that already reaches this service needs no
+	// second wiring point for the embedder. nil/empty means the model did not
+	// resolve, and the caller must degrade to lexical recall.
+	EncodeQueryVector(ctx context.Context, tenantID, text string) []float64
 	// ListClusters returns the depth-0 clusters (parent_kwd=root), or — when
 	// keywords is non-empty — the pruned search forest: the matched leaves plus
-	// the cluster path above each of them. The total is a cluster count in both
-	// modes.
+	// the cluster path above each of them. A leaf is matched either by its own
+	// nav summary (MatchKind "doc"/"both") or by one of its structure chapters
+	// (MatchKind "chapter"). The total is a cluster count in both modes.
 	ListClusters(ctx context.Context, tenantID, kbID, keywords string, page, pageSize int) ([]NavNode, int64, error)
 	// ListChildren returns the direct children of a cluster (parent_kwd=name),
 	// optionally filtered by keywords.
