@@ -20,7 +20,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -156,11 +155,8 @@ func chunkData(t *testing.T, payload map[string]interface{}) map[string]interfac
 // need the created chunk must wait for the write to land.
 func waitForChunk(t *testing.T, path, content string) map[string]interface{} {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	ticker := time.NewTicker(300 * time.Millisecond)
-	defer ticker.Stop()
-	for {
+	var found map[string]interface{}
+	waitForEventually(t, fmt.Sprintf("chunk visibility for content %q", content), func() bool {
 		listed := callChunkAPI(t, TestConfig, http.MethodGet, path, nil, nil, http.StatusOK)
 		requireChunkCode(t, listed, 0)
 		data := chunkData(t, listed)
@@ -176,16 +172,14 @@ func waitForChunk(t *testing.T, path, content string) map[string]interface{} {
 					if _, ok := chunk["id"]; !ok {
 						chunk["id"] = chunk["chunk_id"]
 					}
-					return chunk
+					found = chunk
+					return true
 				}
 			}
 		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("chunk visibility timeout for content %q", content)
-		case <-ticker.C:
-		}
-	}
+		return false
+	})
+	return found
 }
 
 func chunkString(t *testing.T, object map[string]interface{}, key string) string {
@@ -536,6 +530,15 @@ func TestChunkLifecycle(t *testing.T) {
 	assertChunkIDs(t, listChunkIDs(t, path, map[string]interface{}{"page": 3, "page_size": 2}, 3), nil)
 	assertChunkIDs(t, listChunkIDs(t, path, map[string]interface{}{"chunk_ids": ids[0] + "," + ids[2]}, 2), []string{ids[0], ids[2]})
 	assertChunkIDs(t, listChunkIDs(t, path, map[string]interface{}{"chunk_ids": TestConfig.InvalidID}, 0), nil)
+	// The keyword search matches the full-text index, which can become visible
+	// slightly after the chunk row itself. Wait for the index to settle before
+	// asserting the search result; a single lookup can race the background write.
+	waitForEventually(t, `keyword search for "galaxies"`, func() bool {
+		listed := callChunkAPI(t, TestConfig, http.MethodGet, path, nil,
+			map[string]interface{}{"keywords": "galaxies"}, http.StatusOK)
+		requireChunkCode(t, listed, 0)
+		return chunkData(t, listed)["total"] == float64(1)
+	})
 	assertChunkIDs(t, listChunkIDs(t, path, map[string]interface{}{"keywords": "galaxies"}, 1), ids[2:])
 
 	chunkURL := path + "/" + ids[0]
@@ -567,9 +570,21 @@ func TestChunkLifecycle(t *testing.T) {
 		"important_keywords": []string{}, "questions": []string{}, "tag_kwd": []string{},
 	}, nil, http.StatusOK)
 	requireChunkCode(t, patch, 0)
-	get = callChunkAPI(t, TestConfig, http.MethodGet, chunkURL, nil, nil, http.StatusOK)
-	requireChunkCode(t, get, 0)
-	stored = chunkData(t, get)
+	// The acknowledgement only means the edit is queued. Wait until all three
+	// lists are actually empty before asserting; checking one field would let a
+	// partially applied edit through.
+	waitForEventually(t, "cleared keyword lists", func() bool {
+		get = callChunkAPI(t, TestConfig, http.MethodGet, chunkURL, nil, nil, http.StatusOK)
+		requireChunkCode(t, get, 0)
+		stored = chunkData(t, get)
+		for _, key := range []string{"important_kwd", "question_kwd", "tag_kwd"} {
+			values, ok := stored[key].([]interface{})
+			if !ok || len(values) != 0 {
+				return false
+			}
+		}
+		return true
+	})
 	for _, key := range []string{"important_kwd", "question_kwd", "tag_kwd"} {
 		requireChunkStrings(t, stored, key)
 	}

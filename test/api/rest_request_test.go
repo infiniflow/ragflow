@@ -259,27 +259,42 @@ func waitForRESTChunk(t *testing.T, path, content string) map[string]any {
 	}
 }
 
-// waitForRESTDatasetChunkCount waits until the dataset's chunk_count reflects
-// inserts that may still be completing in the background. Chunk list visibility
-// can precede the stats update on faster engines, so a test that asserts the
-// count must wait for it instead of reading once.
-func waitForRESTDatasetChunkCount(t *testing.T, id string, want float64) apiObject {
+// waitForEventually polls a condition until it holds or the deadline passes.
+// Async writes can make a chunk row visible before its secondary indexes and
+// statistics settle, so E2E assertions on those need to wait on a condition
+// rather than on a fixed sleep. Kept here (integration tier, shared) so new
+// waits do not each repeat the timeout/ticker/t.Fatalf boilerplate.
+func waitForEventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		ds := getRESTDataset(t, id)
-		if count, ok := ds["chunk_count"].(float64); ok && count >= want {
-			return ds
+		if cond() {
+			return
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("dataset %s chunk_count did not reach %.0f: %v", id, want, ds)
+			t.Fatalf("timed out waiting for %s", what)
 		case <-ticker.C:
 		}
 	}
+}
+
+// waitForRESTDatasetChunkCount waits until the dataset's chunk_count reflects
+// inserts that may still be completing in the background. Chunk list visibility
+// can precede the stats update on faster engines, so a test that asserts the
+// count must wait for it instead of reading once.
+func waitForRESTDatasetChunkCount(t *testing.T, id string, want float64) apiObject {
+	t.Helper()
+	var ds apiObject
+	waitForEventually(t, fmt.Sprintf("dataset %s chunk_count >= %.0f", id, want), func() bool {
+		ds = getRESTDataset(t, id)
+		count, ok := ds["chunk_count"].(float64)
+		return ok && count >= want
+	})
+	return ds
 }
 
 func cleanupResource(t *testing.T, c *ServerTestConfig, family, id string) {
