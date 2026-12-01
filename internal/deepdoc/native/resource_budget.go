@@ -22,6 +22,7 @@ package native
 import (
 	"bufio"
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -44,13 +45,15 @@ type ResourceBudget interface {
 
 const (
 	envResourceBudgetEnabled = "RAGFLOW_DEEPDOC_RESOURCE_BUDGET"
-	envResourceBudgetRatio   = "RAGFLOW_DEEPDOC_VRAM_BUDGET_RATIO"
-	envResourceHighWater     = "RAGFLOW_DEEPDOC_VRAM_HIGH_WATER"
-	envResourceLowWater      = "RAGFLOW_DEEPDOC_VRAM_LOW_WATER"
-	envIdleTTL               = "RAGFLOW_DEEPDOC_IDLE_TTL_SEC"
-	envIdleCapPerGB          = "RAGFLOW_DEEPDOC_IDLE_SESSIONS_PER_GB"
-	envIdleMinKeep           = "RAGFLOW_DEEPDOC_IDLE_MIN_KEEP"
-	envJanitorIntervalSec    = "RAGFLOW_DEEPDOC_VRAM_POLL_SEC"
+	// EnvVRAMBudgetRatio is the shared name of the VRAM budget ratio variable.
+	EnvVRAMBudgetRatio     = "RAGFLOW_DEEPDOC_VRAM_BUDGET_RATIO"
+	envResourceBudgetRatio = EnvVRAMBudgetRatio
+	envResourceHighWater   = "RAGFLOW_DEEPDOC_VRAM_HIGH_WATER"
+	envResourceLowWater    = "RAGFLOW_DEEPDOC_VRAM_LOW_WATER"
+	envIdleTTL             = "RAGFLOW_DEEPDOC_IDLE_TTL_SEC"
+	envIdleCapPerGB        = "RAGFLOW_DEEPDOC_IDLE_SESSIONS_PER_GB"
+	envIdleMinKeep         = "RAGFLOW_DEEPDOC_IDLE_MIN_KEEP"
+	envJanitorIntervalSec  = "RAGFLOW_DEEPDOC_VRAM_POLL_SEC"
 
 	defBudgetRatio = 0.90
 	defHighWater   = 0.95
@@ -63,7 +66,7 @@ const (
 
 func envFloat(name string, def float64) float64 {
 	if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
-		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(v) && v > 0 && v <= 1 {
 			return v
 		}
 	}
