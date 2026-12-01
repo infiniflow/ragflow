@@ -17,12 +17,15 @@
 package chunk
 
 import (
+	"errors"
 	"math"
 	"strings"
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 )
 
@@ -61,7 +64,14 @@ func TestRetrievalTestResolvesSavedRerankerInSearchTenant(t *testing.T) {
 	svc := &ChunkService{kbDAO: dao.NewKnowledgebaseDAO(), searchService: service.NewSearchService()}
 	// Page 2 is rejected after resolving the reranker and before querying the index.
 	req := &service.RetrievalTestRequest{Question: "example", Datasets: []string{"kb"}, SearchID: &app.ID, Page: intPtr(2)}
-	if _, err := svc.RetrievalTest(ctx, req); err == nil || !strings.Contains(err.Error(), "Pagination is not supported when rerank_mdl is specified") {
+	_, err := svc.RetrievalTest(ctx, req)
+	if common.GetRAGFlowType() == common.EnterpriseEdition {
+		if !errors.Is(err, permission.ErrResourceNotFound) {
+			t.Errorf("retrieval with a dataset outside the active tenant returned %v, want resource not found", err)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), "Pagination is not supported when rerank_mdl is specified") {
 		t.Errorf("saved reranker returned %v, want rerank pagination error", err)
 	}
 
