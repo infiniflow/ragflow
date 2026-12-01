@@ -1,5 +1,3 @@
-//go:build desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,7 +14,9 @@
 //  limitations under the License.
 //
 
-package main
+//go:build desktop
+
+package desktop
 
 import (
 	"context"
@@ -47,7 +47,7 @@ var uiServer struct {
 // --ui-ready-file was given, writes the URL there so the window shell knows what
 // to load. It runs from the ready hook: the UI proxies to the API and admin
 // servers, so it must start after they listen.
-func startUIServer(ctx context.Context, arguments *bootstrap.ServerArgs) error {
+func StartUIServer(ctx context.Context, arguments *bootstrap.ServerArgs) error {
 	if arguments.UI == nil || !*arguments.UI {
 		return nil
 	}
