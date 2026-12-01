@@ -2006,6 +2006,7 @@ The above is the content you need to summarize.`,
         version: 'Версия',
         select: 'Няма избрана версия',
       },
+      setting: 'Настройки',
       settings: {
         agentSetting: 'Настройки на агент',
         title: 'заглавие',

@@ -3249,6 +3249,7 @@ export default {
         version: 'Versiya',
         select: 'Hech qanday versiya tanlanmagan',
       },
+      setting: 'Sozlamalar',
       settings: {
         agentSetting: 'Agent sozlamalari',
         title: 'sarlavha',

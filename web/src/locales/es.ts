@@ -546,6 +546,7 @@ export default {
     },
     flow: {
       historyVersion: 'Versiones',
+      setting: 'Ajustes',
       cite: 'Mostrar citas',
       citeTip: 'Consejo de cita',
       name: 'Nombre',

@@ -1989,6 +1989,7 @@ export default {
         version: 'إصدار',
         select: 'لم يتم تحديد أي إصدار',
       },
+      setting: 'إعدادات',
       settings: {
         agentSetting: 'إعدادات الوكيل',
         title: 'عنوان',

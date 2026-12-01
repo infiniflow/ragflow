@@ -3850,6 +3850,7 @@ This delimiter is used to split the input text into several text pieces echo of 
           'The current agent DSL will be replaced by this version. Save again to create a new version.',
       },
       canvas: 'Canvas',
+      setting: 'Settings',
       settings: {
         agentSetting: 'Agent settings',
         title: 'Name',

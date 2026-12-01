@@ -915,6 +915,7 @@ export default {
     },
     flow: {
       historyVersion: '版本',
+      setting: '設定',
       line: '單行文本',
       paragraph: '段落文字',
       options: '選項',

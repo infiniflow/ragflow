@@ -2593,6 +2593,8 @@ export default {
         select: 'バージョンが選択されていません',
       },
 
+      setting: '設定',
+
       settings: {
         agentSetting: 'エージェント設定',
         title: 'タイトル',

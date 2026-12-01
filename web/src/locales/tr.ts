@@ -3731,6 +3731,7 @@ En uygun olduğu durumlar: Anlatı bütünlüğünün bitişik paragrafları bir
           "Geçerli ajan DSL'i bu sürümle değiştirilecek. Yeni bir sürüm oluşturmak için yeniden kaydedin.",
       },
       canvas: 'Tuval',
+      setting: 'Ayarlar',
       settings: {
         agentSetting: 'Ajan ayarları',
         title: 'başlık',

@@ -3780,6 +3780,7 @@ export default {
           '현재 에이전트 DSL이 이 버전으로 대체됩니다. 새 버전을 만들려면 다시 저장하세요.',
       },
       canvas: '캔버스',
+      setting: '설정',
       settings: {
         agentSetting: '에이전트 설정',
         title: '제목',

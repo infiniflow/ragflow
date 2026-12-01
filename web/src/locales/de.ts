@@ -2063,6 +2063,7 @@ Beispiel: Virtual Hosted Style`,
         version: 'Version',
         select: 'Keine Version ausgewählt',
       },
+      setting: 'Einstellungen',
       settings: {
         agentSetting: 'Agenteneinstellungen',
         title: 'Titel',

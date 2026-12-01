@@ -3357,6 +3357,7 @@ Bu ayırıcı giriş mətnini bir neçə mətn hissəsinə bölmək üçün isti
         version: 'Versiya',
         select: 'Versiya seçilməyib',
       },
+      setting: 'Parametrlər',
       settings: {
         agentSetting: 'Agent parametrləri',
         title: 'Başlıq',

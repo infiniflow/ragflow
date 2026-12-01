@@ -712,6 +712,7 @@ export default {
     },
     flow: {
       historyVersion: 'Versões',
+      setting: 'Configurações',
       cite: 'Mostrar citações',
       citeTip: 'dicaDeCitação',
       name: 'Nome',

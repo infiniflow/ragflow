@@ -2131,6 +2131,7 @@ export default {
         version: 'Версия',
         select: 'Версия не выбрана',
       },
+      setting: 'Настройки',
       settings: {
         agentSetting: 'Настройки агента',
         title: 'заголовок',

@@ -56,12 +56,7 @@ describe('AgentSidebar', () => {
     renderSidebar('/agent/agent-1');
 
     expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(
-      [
-        'flow.canvas',
-        'explore.title',
-        'flow.historyVersion',
-        'common.configuration',
-      ],
+      ['flow.canvas', 'explore.title', 'flow.historyVersion', 'flow.setting'],
     );
     expect(screen.getByRole('link', { name: 'flow.canvas' })).toHaveAttribute(
       'aria-current',
@@ -70,16 +65,17 @@ describe('AgentSidebar', () => {
     expect(
       screen.getByRole('link', { name: 'flow.historyVersion' }),
     ).toHaveAttribute('href', '/agent/agent-1/version-history');
-    expect(
-      screen.getByRole('link', { name: 'common.configuration' }),
-    ).toHaveAttribute('href', '/agent/agent-1/setting');
+    expect(screen.getByRole('link', { name: 'flow.setting' })).toHaveAttribute(
+      'href',
+      '/agent/agent-1/setting',
+    );
   });
 
   it('shows Version history after Canvas and preserves the pipeline category', () => {
     renderSidebar('/agent/pipeline-1?category=dataflow_canvas');
 
     expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(
-      ['flow.canvas', 'flow.historyVersion', 'common.configuration'],
+      ['flow.canvas', 'flow.historyVersion', 'flow.setting'],
     );
     expect(
       screen.queryByRole('link', { name: 'explore.title' }),
@@ -94,9 +90,7 @@ describe('AgentSidebar', () => {
       'href',
       '/agent/pipeline-1/version-history?category=dataflow_canvas',
     );
-    expect(
-      screen.getByRole('link', { name: 'common.configuration' }),
-    ).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'flow.setting' })).toHaveAttribute(
       'href',
       '/agent/pipeline-1/setting?category=dataflow_canvas',
     );
@@ -112,7 +106,7 @@ describe('AgentSidebar', () => {
       screen.getByRole('link', { name: 'flow.historyVersion' }),
     ).toHaveAttribute('aria-current', 'page');
     expect(
-      screen.getByRole('link', { name: 'common.configuration' }),
+      screen.getByRole('link', { name: 'flow.setting' }),
     ).not.toHaveAttribute('aria-current');
   });
 
@@ -122,9 +116,10 @@ describe('AgentSidebar', () => {
     expect(
       screen.getByRole('link', { name: 'flow.canvas' }),
     ).not.toHaveAttribute('aria-current');
-    expect(
-      screen.getByRole('link', { name: 'common.configuration' }),
-    ).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('link', { name: 'flow.setting' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
   });
 
   it('keeps the list back button after switching detail sections', () => {
@@ -135,7 +130,7 @@ describe('AgentSidebar', () => {
       '/agents?canvas_category=agent',
     );
 
-    fireEvent.click(screen.getByRole('link', { name: 'common.configuration' }));
+    fireEvent.click(screen.getByRole('link', { name: 'flow.setting' }));
     fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
 
     expect(screen.getByText('Agent list')).toBeInTheDocument();

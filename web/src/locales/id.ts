@@ -763,6 +763,7 @@ export default {
     },
     flow: {
       historyVersion: 'Versi',
+      setting: 'Pengaturan',
       cite: 'Tampilkan kutipan',
       citeTip: 'tipKutip',
       name: 'Nama',

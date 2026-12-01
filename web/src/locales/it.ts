@@ -2460,6 +2460,7 @@ Questo delimitatore è usato per dividere il testo di input in diversi pezzi di 
         version: 'Versione',
         select: 'Nessuna versione selezionata',
       },
+      setting: 'Impostazioni',
       settings: {
         agentSetting: 'Impostazioni agente',
         title: 'titolo',

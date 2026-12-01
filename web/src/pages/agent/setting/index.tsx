@@ -31,7 +31,7 @@ export default function AgentSetting() {
       <SettingsFormContainer className="p-5">
         <header className="pb-8">
           <h1 className="text-xl font-semibold text-text-primary">
-            {t('common.configuration')}
+            {t('flow.setting')}
           </h1>
         </header>
         <SettingForm submit={submit} readOnly={readOnly} />

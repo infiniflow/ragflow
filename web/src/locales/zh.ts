@@ -3361,6 +3361,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       mergePathTip:
         '开启后，紧跟在变量后面的点号后缀会合并为路径查询，例如 {node@result.name}。',
       canvas: '画布',
+      setting: '设置',
       settings: {
         agentSetting: 'Agent设置',
         title: '名称',

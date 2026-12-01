@@ -84,7 +84,7 @@ export function AgentSidebar({
     list.push({
       key: AgentMenuKey.Setting,
       icon: <LucideSettings className="size-4 shrink-0" />,
-      label: t('common.configuration'),
+      label: t('flow.setting'),
       path: `${Routes.Agent}/${id}/setting`,
       active: isSetting,
     });

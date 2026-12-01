@@ -2422,6 +2422,7 @@ Exemple : Virtual Hosted Style`,
         version: 'Version',
         select: 'Aucune version sélectionnée',
       },
+      setting: 'Paramètres',
       settings: {
         agentSetting: "Paramètres de l'agent",
         title: 'Titre',

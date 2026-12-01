@@ -804,6 +804,7 @@ export default {
     },
     flow: {
       historyVersion: 'Phiên bản',
+      setting: 'Cài đặt',
       cite: 'Hiển thị trích dẫn',
       citeTip: 'Mẹo dẫn nguồn',
       name: 'Tên',
