@@ -196,8 +196,13 @@ type qaPair struct {
 // chars, so "Q:: answer" is fully stripped
 var rmQAPrefixRe = regexp.MustCompile(`(?i)^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[\t:： ]+`)
 
+// rmQAPrefix mirrors rag/app/qa.py's rmPrefix: strip the cell first and only
+// then remove a leading question/answer label. The table path hands over cells
+// exactly as the parser read them, so a single leading space used to defeat the
+// ^-anchored pattern and leave the label in place — the chunk then read
+// "问题： Q: …" instead of "问题：…", duplicating the prefix the chunker adds.
 func rmQAPrefix(txt string) string {
-	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(txt, ""))
+	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(strings.TrimSpace(txt), ""))
 }
 
 func stringPtrVal(s *string) string {
