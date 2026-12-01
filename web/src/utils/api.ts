@@ -541,7 +541,7 @@ const apiEndpoints = {
   adminGetUserPermissions: (username: string) =>
     `${restAPIv1}/admin/users/${username}/permissions`,
 
-  adminListResources: `${restAPIv1}/admin/roles/resource`,
+  adminListResources: `${restAPIv1}/admin/roles/resources`,
 
   adminListWhitelist: `${restAPIv1}/admin/whitelist`,
   adminCreateWhitelistEntry: `${restAPIv1}/admin/whitelist/add`,
