@@ -702,7 +702,7 @@ func newKnowledgeCompilerDepsResolver() kc.DepsResolver {
 		})
 
 		return kc.Deps{
-			Chat:            &kcChatInvoker{factory: modelFactory, tenantID: tenantID, llmID: llmID, db: kcWiringDeps.DB},
+			Chat:            &kcChatInvoker{newChatModel: modelFactory.NewChatModel, tenantID: tenantID, llmID: llmID, db: kcWiringDeps.DB},
 			Embed:           embedder,
 			WikiPages:       &kcWikiPageStore{docEngine: kcWiringDeps.Engine},
 			WikiMapVersions: mapStore,
@@ -717,10 +717,10 @@ func newKnowledgeCompilerDepsResolver() kc.DepsResolver {
 
 // kcChatInvoker adapts a factory-created ChatModel to the knowledge compiler.
 type kcChatInvoker struct {
-	factory  *service.ModelFactory
-	tenantID string
-	llmID    string
-	db       *gorm.DB
+	newChatModel func(context.Context, string) (*models.ChatModel, error)
+	tenantID     string
+	llmID        string
+	db           *gorm.DB
 }
 
 func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatResponse, error) {
@@ -745,7 +745,7 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 	var resp *models.ChatResponse
 	err := dao.InvokeWithGroupFailover(ctx, c.db, c.tenantID, entity.ModelTypeChat, llmID,
 		func(ctx context.Context) (*models.ChatModel, error) {
-			chatModel, rerr := c.factory.NewChatModel(permission.WithTenantID(ctx, c.tenantID), llmID)
+			chatModel, rerr := c.newChatModel(permission.WithTenantID(ctx, c.tenantID), llmID)
 			if rerr != nil {
 				if !req.DisableRetry {
 					runtime.ReportProgressMessage(ctx, "Compiler", "[ERROR] LLM call failed: "+kc.CompactError(rerr))
@@ -805,8 +805,14 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 		return nil, err
 	}
 	content := ""
-	if resp != nil && resp.Answer != nil {
-		content = *resp.Answer
+	if resp != nil {
+		switch resp.FinishReason {
+		case "length", "max_tokens":
+			return nil, fmt.Errorf("knowledge compiler: model reply reached the output token limit (%s)", resp.FinishReason)
+		}
+		if resp.Answer != nil {
+			content = *resp.Answer
+		}
 	}
 	return &kc.ChatResponse{Content: content}, nil
 }

@@ -19,14 +19,55 @@ package task
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/entity/models"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
+
+type compilerChatDriver struct {
+	stubDriver
+	finishReason string
+	calls        int
+}
+
+func (d *compilerChatDriver) ChatWithMessages(_ context.Context, _ string, _ []models.Message, _ *models.APIConfig, _ *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
+	d.calls++
+	return &models.ChatResponse{Answer: new("content"), FinishReason: d.finishReason}, nil
+}
+
+func TestKnowledgeCompilerRejectsTokenLimitedReply(t *testing.T) {
+	for _, reason := range []string{"length", "max_tokens", "stop", ""} {
+		t.Run(reason, func(t *testing.T) {
+			driver := &compilerChatDriver{finishReason: reason}
+			invoker := &kcChatInvoker{
+				tenantID: "tenant",
+				llmID:    "model",
+				newChatModel: func(context.Context, string) (*models.ChatModel, error) {
+					return models.NewChatModel(driver, nil, nil), nil
+				},
+			}
+
+			response, err := invoker.Chat(t.Context(), kc.ChatRequest{UserPrompt: "plan"})
+			if reason == "length" || reason == "max_tokens" {
+				if err == nil || !strings.Contains(err.Error(), "output token limit") || response != nil {
+					t.Fatalf("want an output token limit error, got response=%v err=%v", response, err)
+				}
+			} else if err != nil || response == nil || response.Content != "content" {
+				t.Fatalf("want a normal reply, got response=%v err=%v", response, err)
+			}
+			if driver.calls != 1 {
+				t.Errorf("provider calls = %d, want 1", driver.calls)
+			}
+		})
+	}
+}
 
 // TestKnowledgeCompilerRegisteredByWiring locks the composition-root contract:
 // the task package imports the knowledge_compiler root package (via blank

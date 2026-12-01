@@ -453,8 +453,9 @@ func parseDataImageURL(url string) (string, string, error) {
 
 func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, error) {
 	var result struct {
-		ID      string `json:"id"`
-		Content []struct {
+		ID         string `json:"id"`
+		StopReason string `json:"stop_reason"`
+		Content    []struct {
 			Type     string         `json:"type"`
 			Text     string         `json:"text"`
 			Thinking string         `json:"thinking"`
@@ -515,6 +516,7 @@ func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, 
 		ReasonContent: &reason,
 		ToolCalls:     toolCalls,
 		Usage:         usage,
+		FinishReason:  result.StopReason,
 	}, nil
 }
 
@@ -684,6 +686,7 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 
 	sawTerminal := false
 	var streamUsage TokenUsage
+	var finishReason string
 	sawUsage := false
 	type toolBlock struct {
 		id, name string
@@ -769,6 +772,11 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 				}
 			}
 		case "message_delta":
+			if delta, ok := event["delta"].(map[string]interface{}); ok {
+				if reason, ok := delta["stop_reason"].(string); ok && reason != "" {
+					finishReason = reason
+				}
+			}
 			// message_delta carries the running total of output tokens
 			// generated so far; the last event before message_stop is
 			// authoritative.
@@ -797,6 +805,7 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 		return fmt.Errorf("anthropic: stream ended before tool content_block_stop")
 	}
 	setSortedToolCallsResult(modelConfig, toolCalls)
+	modelConfig.setFinishReasonResult(finishReason)
 
 	if sawUsage {
 		streamUsage.TotalTokens = streamUsage.PromptTokens + streamUsage.CompletionTokens

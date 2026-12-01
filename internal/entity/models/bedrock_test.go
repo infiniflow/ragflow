@@ -383,6 +383,9 @@ func TestBedrockChatHappyPath(t *testing.T) {
 	if *resp.ReasonContent != "" {
 		t.Errorf("reason=%q want empty", *resp.ReasonContent)
 	}
+	if resp.FinishReason != "end_turn" {
+		t.Errorf("finish reason = %q, want end_turn", resp.FinishReason)
+	}
 }
 
 func TestAuthorizeBedrockRequestAPIKey(t *testing.T) {
@@ -582,7 +585,7 @@ func TestBedrockStreamDecodesContentDeltas(t *testing.T) {
 		{eventType: "messageStart", payload: []byte(`{"role":"assistant"}`)},
 		{eventType: "contentBlockDelta", payload: []byte(`{"delta":{"text":"Hello"},"contentBlockIndex":0}`)},
 		{eventType: "contentBlockDelta", payload: []byte(`{"delta":{"text":" world"},"contentBlockIndex":0}`)},
-		{eventType: "messageStop", payload: []byte(`{"stopReason":"end_turn"}`)},
+		{eventType: "messageStop", payload: []byte(`{"stopReason":"max_tokens"}`)},
 	})
 
 	srv := newBedrockServer(t, http.MethodPost,
@@ -596,10 +599,11 @@ func TestBedrockStreamDecodesContentDeltas(t *testing.T) {
 	m := newBedrockForTest(srv.URL)
 	key := validBedrockKey()
 	var chunks []string
+	var finishReason string
 	sawDone := false
 	err := m.ChatStreamlyWithSender(ctx, "m",
 		[]Message{{Role: "user", Content: "hi"}},
-		&APIConfig{ApiKey: &key}, nil, nil,
+		&APIConfig{ApiKey: &key}, &ChatConfig{FinishReasonResult: &finishReason}, nil,
 		func(c *string, _ *string) error {
 			if c == nil {
 				return nil
@@ -619,6 +623,9 @@ func TestBedrockStreamDecodesContentDeltas(t *testing.T) {
 	}
 	if !sawDone {
 		t.Error("expected [DONE] sentinel")
+	}
+	if finishReason != "max_tokens" {
+		t.Errorf("finish reason = %q, want max_tokens", finishReason)
 	}
 }
 

@@ -126,6 +126,7 @@ func TestAnthropicChatHappyPath(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"stop_reason": "max_tokens",
 			"content": []map[string]interface{}{
 				{"type": "thinking", "thinking": "reasoning"},
 				{"type": "text", "text": "pong"},
@@ -152,6 +153,9 @@ func TestAnthropicChatHappyPath(t *testing.T) {
 	}
 	if resp.ReasonContent == nil || *resp.ReasonContent != "reasoning" {
 		t.Errorf("reason=%v, want reasoning", resp.ReasonContent)
+	}
+	if resp.FinishReason != "max_tokens" {
+		t.Errorf("finish reason = %q, want max_tokens", resp.FinishReason)
 	}
 }
 
@@ -358,7 +362,7 @@ func TestAnthropicChatStreamlyWithSenderHappyPath(t *testing.T) {
 			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
 			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"pong"}}`,
 			`{"type":"content_block_stop","index":1}`,
-			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+			`{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":2}}`,
 			`{"type":"message_stop"}`,
 		}
 		for _, event := range events {
@@ -370,6 +374,7 @@ func TestAnthropicChatStreamlyWithSenderHappyPath(t *testing.T) {
 
 	apiKey := "test-key"
 	var answer, reasoning strings.Builder
+	var finishReason string
 	sawDone := false
 	modelUsage := &common.ModelUsage{}
 	err := newAnthropicForTest(srv.URL).ChatStreamlyWithSender(
@@ -377,7 +382,7 @@ func TestAnthropicChatStreamlyWithSenderHappyPath(t *testing.T) {
 		"claude-sonnet-4-5-20250929",
 		[]Message{{Role: "user", Content: "ping"}},
 		&APIConfig{ApiKey: &apiKey},
-		&ChatConfig{},
+		&ChatConfig{FinishReasonResult: &finishReason},
 		modelUsage,
 		func(text, reason *string) error {
 			if text != nil {
@@ -413,6 +418,9 @@ func TestAnthropicChatStreamlyWithSenderHappyPath(t *testing.T) {
 	}
 	if modelUsage.TotalTokens != 7 {
 		t.Errorf("TotalTokens=%d, want 7", modelUsage.TotalTokens)
+	}
+	if finishReason != "max_tokens" {
+		t.Errorf("finish reason = %q, want max_tokens", finishReason)
 	}
 }
 

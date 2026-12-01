@@ -103,6 +103,7 @@ type chatResponseParts struct {
 	ReasonContent *string
 	ToolCalls     []map[string]any
 	Usage         *TokenUsage
+	FinishReason  string
 }
 
 // chatResponseExtractor parses one provider-specific response and maps it
@@ -124,6 +125,7 @@ func parseChatCompletionResponse(body []byte, chatConfig *ChatConfig, modelUsage
 		ReasonContent: parts.ReasonContent,
 		ToolCalls:     parts.ToolCalls,
 		Usage:         parts.Usage,
+		FinishReason:  parts.FinishReason,
 	}, nil
 }
 
