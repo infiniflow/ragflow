@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
 )
 
@@ -86,25 +87,29 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 	baseHistory := make([]Message, len(history))
 	copy(baseHistory, history)
 
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		select {
-		case <-ctx.Done():
-			return "", 0, ctx.Err()
-		default:
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", 0, err
 		}
 
 		h := make([]Message, len(baseHistory))
 		copy(h, baseHistory)
 
-		answer, tokens, err := runToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds)
+		var toolExecutionStarted bool
+		answer, tokens, err := runToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds, &toolExecutionStarted)
 		if err == nil {
 			return answer, tokens, nil
 		}
+		if toolExecutionStarted || !common.IsTransientError(err) {
+			return "", 0, err
+		}
+		if attempt == maxRetries {
+			return "", 0, fmt.Errorf("ChatWithTools failed after %d attempts: %w", maxRetries, err)
+		}
 	}
-	return "", 0, fmt.Errorf("ChatWithTools failed after %d retries", maxRetries)
 }
 
-func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int) (string, int, error) {
+func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int, toolExecutionStarted *bool) (string, int, error) {
 	// Aggregate prompt/completion/total across all tool-calling rounds.
 	// Mirrors Python PR #16420 fix: previously the total was overwritten
 	// each round; now we accumulate so multi-round tool conversations
@@ -168,6 +173,9 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		// (Python chat_model.py:619-627). Non-streaming matches Python's
 		// all-empty fallthrough: no qualifying terminal result and the loop
 		// runs another round (chat_model.py:692-704).
+		if cm.ToolConfig.ToolCallSession != nil {
+			*toolExecutionStarted = true
+		}
 		var hit bool
 		var toolAnswer string
 		history, toolAnswer, hit = appendToolResults(history, resp.ToolCalls, cm.ToolConfig.ToolCallSession, terminalSet(cm), false)
@@ -238,25 +246,34 @@ func (cm *ChatModel) ChatStreamlyWithTools(ctx context.Context, system string, h
 	baseHistory := make([]Message, len(history))
 	copy(baseHistory, history)
 
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		default:
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return 0, err
 		}
 
 		h := make([]Message, len(baseHistory))
 		copy(h, baseHistory)
 
-		totalTokens, err := runStreamToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds, sender)
+		var replayUnsafe bool
+		// A sender may consume a delta before returning an error.
+		forwardDelta := func(delta, reason *string) error {
+			replayUnsafe = true
+			return sender(delta, reason)
+		}
+		totalTokens, err := runStreamToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds, forwardDelta, &replayUnsafe)
 		if err == nil {
 			return totalTokens, nil
 		}
+		if replayUnsafe || !common.IsTransientError(err) {
+			return 0, err
+		}
+		if attempt == maxRetries {
+			return 0, fmt.Errorf("ChatStreamlyWithTools failed after %d attempts: %w", maxRetries, err)
+		}
 	}
-	return 0, fmt.Errorf("ChatStreamlyWithTools failed after %d retries", maxRetries)
 }
 
-func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int, sender func(*string, *string) error) (int, error) {
+func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int, sender func(*string, *string) error, replayUnsafe *bool) (int, error) {
 	// Aggregate token counts across every tool-calling round (each round is a
 	// separate provider request). Committing per round avoids the previous
 	// bug where a later round's total overwrote earlier rounds.
@@ -373,6 +390,9 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		// stop even when the folded content is empty — unlike Python, whose rag
 		// tool returns the full text and whose all-empty fallthrough would only
 		// buy an extra model round whose output the mux drops.
+		if cm.ToolConfig.ToolCallSession != nil {
+			*replayUnsafe = true
+		}
 		var termAnswer string
 		var termHit bool
 		history, termAnswer, termHit = appendToolResults(history, toolCalls, cm.ToolConfig.ToolCallSession, terminalSet(cm), true)

@@ -18,8 +18,10 @@ package models
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
 )
 
@@ -280,5 +282,134 @@ func TestChatWithToolsCountsTerminalRoundUsageOnce(t *testing.T) {
 	}
 	if _, _, runTotal, calls := tokenizer.GetRunUsage(ctx).Snapshot(); runTotal != total || calls != 1 {
 		t.Errorf("run usage total=%d calls=%d, want total=%d calls=1", runTotal, calls, total)
+	}
+}
+
+type toolRetryDriver struct {
+	captureToolDriver
+	calls   int
+	respond func(int) (*ChatResponse, error)
+}
+
+func (d *toolRetryDriver) ChatWithMessages(_ context.Context, _ string, _ []Message, _ *APIConfig, _ *ChatConfig, _ *common.ModelUsage) (*ChatResponse, error) {
+	d.calls++
+	return d.respond(d.calls)
+}
+
+func (d *toolRetryDriver) ChatStreamlyWithSender(_ context.Context, _ string, _ []Message, _ *APIConfig, cfg *ChatConfig, _ *common.ModelUsage, sender func(*string, *string) error) error {
+	d.calls++
+	response, err := d.respond(d.calls)
+	if response != nil {
+		*cfg.ToolCallsResult = response.ToolCalls
+		if response.Answer != nil {
+			if sendErr := sender(response.Answer, nil); sendErr != nil {
+				return sendErr
+			}
+		}
+	}
+	return err
+}
+
+type countedToolSession struct {
+	calls int
+}
+
+func (s *countedToolSession) ToolCall(_ string, _ map[string]interface{}) (string, error) {
+	s.calls++
+	return "saved", nil
+}
+
+func TestToolChatRetriesOnlyBeforeObservableWork(t *testing.T) {
+	rejected := errors.New("API request failed with status 400: invalid request")
+	temporary := errors.New("API request failed with status 503: unavailable")
+	answer := "ok"
+	for _, tc := range []struct {
+		name       string
+		respond    func(int) (*ChatResponse, error)
+		wantErr    error
+		wantCalls  int
+		wantTools  int
+		wantDeltas int
+		streamOnly bool
+	}{
+		{
+			name:      "permanent provider error",
+			respond:   func(int) (*ChatResponse, error) { return nil, rejected },
+			wantErr:   rejected,
+			wantCalls: 1,
+		},
+		{
+			name: "transient failure before any work",
+			respond: func(call int) (*ChatResponse, error) {
+				if call == 1 {
+					return nil, temporary
+				}
+				return &ChatResponse{Answer: &answer}, nil
+			},
+			wantCalls:  2,
+			wantDeltas: 1,
+		},
+		{
+			name:      "retry limit preserves the provider error",
+			respond:   func(int) (*ChatResponse, error) { return nil, temporary },
+			wantErr:   temporary,
+			wantCalls: 3,
+		},
+		{
+			name: "later provider error does not rerun a tool",
+			respond: func(call int) (*ChatResponse, error) {
+				if call%2 == 1 {
+					return &ChatResponse{ToolCalls: []map[string]interface{}{toolCallMsg("call-1", "save", "{}")}}, nil
+				}
+				return nil, temporary
+			},
+			wantErr:   temporary,
+			wantCalls: 2,
+			wantTools: 1,
+		},
+		{
+			name:       "provider fails after delivering a stream delta",
+			respond:    func(int) (*ChatResponse, error) { return &ChatResponse{Answer: &answer}, temporary },
+			wantErr:    temporary,
+			wantCalls:  1,
+			wantDeltas: 1,
+			streamOnly: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mode := range []string{"nonstreaming", "streaming"} {
+				if tc.streamOnly && mode == "nonstreaming" {
+					continue
+				}
+				t.Run(mode, func(t *testing.T) {
+					driver := &toolRetryDriver{respond: tc.respond}
+					session := &countedToolSession{}
+					cm := NewChatModel(driver, nil, nil)
+					cm.ToolConfig = &ToolConfig{Tools: "[]", ToolCallSession: session}
+					ctx := context.Background()
+					history := []Message{{Role: "user", Content: "q"}}
+
+					var err error
+					if mode == "streaming" {
+						var deltas int
+						_, err = cm.ChatStreamlyWithTools(ctx, "", history, &ChatConfig{}, func(*string, *string) error {
+							deltas++
+							return nil
+						})
+						if deltas != tc.wantDeltas {
+							t.Errorf("stream deltas = %d, want %d", deltas, tc.wantDeltas)
+						}
+					} else {
+						_, _, err = cm.ChatWithTools(ctx, "", history, &ChatConfig{})
+					}
+					if !errors.Is(err, tc.wantErr) {
+						t.Errorf("error = %v, want %v", err, tc.wantErr)
+					}
+					if driver.calls != tc.wantCalls || session.calls != tc.wantTools {
+						t.Errorf("provider calls = %d, tool calls = %d, want %d and %d", driver.calls, session.calls, tc.wantCalls, tc.wantTools)
+					}
+				})
+			}
+		})
 	}
 }
