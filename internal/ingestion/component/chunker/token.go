@@ -745,14 +745,24 @@ func isTextParserSentenceFallback(fileType string, delimiters []string, item sch
 
 func splitTextParserSentences(item schema.ChunkDoc) []schema.ChunkDoc {
 	text := itemTextOrFallback(item)
+	// This path bypasses chunkFromItem, so it needs the same line-ending
+	// normalization the rest of the JSON path applies. Without it the pieces
+	// below — kept verbatim — would carry "\r" into the chunk text of a Windows
+	// document.
+	text = normalizeGeneralNewlines(text)
 	if !sentenceDelimiter.MatchString(text) {
 		return []schema.ChunkDoc{buildChunkDoc(item, "text", text, "", "")}
 	}
 	parts := splitSentencesLossless(text)
 	out := make([]schema.ChunkDoc, 0, len(parts))
 	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" || strings.TrimSpace(sentenceDelimiter.ReplaceAllString(part, "")) == "" {
+		// Keep each sentence piece exactly as split, delimiter included. The
+		// merge that follows joins units with an empty separator because every
+		// unit is expected to carry its own trailing delimiter (the same
+		// contract splitByDelim keeps for bare delimiters); trimming the
+		// delimiter here glued the sentences together — a .txt/.py/.js item with
+		// the default "\n" delimiter lost every newline ("Alpha.Beta.Gamma.").
+		if part == "" {
 			continue
 		}
 		out = append(out, buildChunkDoc(item, "text", part, "", ""))
