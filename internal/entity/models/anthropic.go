@@ -496,7 +496,10 @@ func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, 
 			toolCalls = append(toolCalls, map[string]any{"id": block.ID, "type": "function", "function": map[string]any{"name": block.Name, "arguments": string(arguments)}})
 		}
 	}
-	if answer.Len() == 0 && len(toolCalls) == 0 && !outputLimited {
+	if answer.Len() == 0 && len(toolCalls) == 0 {
+		if outputLimited {
+			return chatResponseParts{}, fmt.Errorf("%w (%s)", ErrChatOutputTokenLimit, result.StopReason)
+		}
 		return chatResponseParts{}, fmt.Errorf("no text content in Anthropic response")
 	}
 

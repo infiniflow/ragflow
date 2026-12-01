@@ -19,6 +19,9 @@ const defaultMaxRerankTokens = 8196
 // ErrRerankTokenLimitPolicy identifies invalid token-limit configuration or oversized rerank input.
 var ErrRerankTokenLimitPolicy = errors.New("rerank token limit policy")
 
+// ErrChatOutputTokenLimit identifies a reply that ran out of output tokens.
+var ErrChatOutputTokenLimit = errors.New("model reply reached the output token limit")
+
 // Message represents a chat message with role and content
 //
 //	is interface{} to support different formats:

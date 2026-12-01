@@ -19,6 +19,7 @@ package task
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -798,9 +799,14 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 			if req.DisableRetry {
 				return call()
 			}
-			return appcommon.RetryWithBackoff(ctx, kcChatRetryMax, kcChatRetryDelay, call, appcommon.IsTransientError)
+			return appcommon.RetryWithBackoff(ctx, kcChatRetryMax, kcChatRetryDelay, call, func(err error) bool {
+				return !errors.Is(err, models.ErrChatOutputTokenLimit) && appcommon.IsTransientError(err)
+			})
 		}, func(m *models.ChatModel) string { return m.ModelID },
 		service.AuxChatFailoverCanRetry)
+	if errors.Is(err, models.ErrChatOutputTokenLimit) {
+		return nil, fmt.Errorf("knowledge compiler: %w", err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -808,7 +814,7 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 	if resp != nil {
 		switch resp.FinishReason {
 		case "length", "max_tokens":
-			return nil, fmt.Errorf("knowledge compiler: model reply reached the output token limit (%s)", resp.FinishReason)
+			return nil, fmt.Errorf("knowledge compiler: %w (%s)", models.ErrChatOutputTokenLimit, resp.FinishReason)
 		}
 		if resp.Answer != nil {
 			content = *resp.Answer

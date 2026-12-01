@@ -34,18 +34,25 @@ import (
 type compilerChatDriver struct {
 	stubDriver
 	finishReason string
+	replyErr     error
 	calls        int
 }
 
 func (d *compilerChatDriver) ChatWithMessages(_ context.Context, _ string, _ []models.Message, _ *models.APIConfig, _ *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
 	d.calls++
+	if d.replyErr != nil {
+		return nil, d.replyErr
+	}
 	return &models.ChatResponse{Answer: new("content"), FinishReason: d.finishReason}, nil
 }
 
 func TestKnowledgeCompilerRejectsTokenLimitedReply(t *testing.T) {
-	for _, reason := range []string{"length", "max_tokens", "stop", ""} {
+	for _, reason := range []string{"length", "max_tokens", "empty max_tokens", "stop", ""} {
 		t.Run(reason, func(t *testing.T) {
 			driver := &compilerChatDriver{finishReason: reason}
+			if reason == "empty max_tokens" {
+				driver.replyErr = models.ErrChatOutputTokenLimit
+			}
 			invoker := &kcChatInvoker{
 				tenantID: "tenant",
 				llmID:    "model",
@@ -55,8 +62,8 @@ func TestKnowledgeCompilerRejectsTokenLimitedReply(t *testing.T) {
 			}
 
 			response, err := invoker.Chat(t.Context(), kc.ChatRequest{UserPrompt: "plan"})
-			if reason == "length" || reason == "max_tokens" {
-				if err == nil || !strings.Contains(err.Error(), "output token limit") || response != nil {
+			if reason == "length" || strings.Contains(reason, "max_tokens") {
+				if !errors.Is(err, models.ErrChatOutputTokenLimit) || !strings.HasPrefix(err.Error(), "knowledge compiler: ") || response != nil {
 					t.Fatalf("want an output token limit error, got response=%v err=%v", response, err)
 				}
 			} else if err != nil || response == nil || response.Content != "content" {

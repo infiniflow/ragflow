@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -355,8 +356,8 @@ func TestAnthropicChatPreservesTokenLimitWithoutText(t *testing.T) {
 		body    string
 		wantErr string
 	}{
-		{name: "thinking only", body: `{"stop_reason":"max_tokens","content":[{"type":"thinking","thinking":"partial"}]}`},
-		{name: "empty limited", body: `{"stop_reason":"max_tokens","content":[]}`},
+		{name: "thinking only", body: `{"stop_reason":"max_tokens","content":[{"type":"thinking","thinking":"partial"}]}`, wantErr: "output token limit"},
+		{name: "empty limited", body: `{"stop_reason":"max_tokens","content":[]}`, wantErr: "output token limit"},
 		{name: "unmarked empty", body: `{"stop_reason":"end_turn","content":[]}`, wantErr: "no content"},
 		{name: "unmarked thinking only", body: `{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"partial"}]}`, wantErr: "no text content"},
 	} {
@@ -368,17 +369,11 @@ func TestAnthropicChatPreservesTokenLimitWithoutText(t *testing.T) {
 
 			resp, err := newAnthropicForTest(srv.URL).ChatWithMessages(t.Context(), "claude",
 				[]Message{{Role: "user", Content: "ping"}}, &APIConfig{ApiKey: &apiKey}, nil, nil)
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("error = %v, want %q", err, tc.wantErr)
-				}
-				return
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || resp != nil {
+				t.Fatalf("response=%+v error=%v, want nil response and error containing %q", resp, err, tc.wantErr)
 			}
-			if err != nil {
-				t.Fatalf("ChatWithMessages: %v", err)
-			}
-			if resp.FinishReason != "max_tokens" || resp.Answer == nil || *resp.Answer != "" {
-				t.Fatalf("expected token limit with an empty answer, got %+v", resp)
+			if tc.wantErr == "output token limit" && (!errors.Is(err, ErrChatOutputTokenLimit) || IsRequestRejected(err)) {
+				t.Fatalf("want a token limit error that allows group failover, got %v", err)
 			}
 		})
 	}
