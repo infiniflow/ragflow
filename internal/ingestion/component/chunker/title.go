@@ -202,8 +202,10 @@ func matchHeadingGroup(records []lineRecord, group []*regexp.Regexp, fallbackLev
 // also sit between two siblings with content.
 func confirmSiblingHeadings(records []lineRecord, matches []headingMatch, levels []int, level int) {
 	var siblings []int
+	previous := -1
 	firstContent, lastContent := -1, -1
 	hasHeading := false
+	crossedLayoutHeading := false
 	hasContent := func(i int) bool {
 		next := i + 1
 		return next < len(records) && records[next].isText() && trim(records[next].text) != "" &&
@@ -219,8 +221,10 @@ func confirmSiblingHeadings(records []lineRecord, matches []headingMatch, levels
 			}
 		}
 		siblings = siblings[:0]
+		previous = -1
 		firstContent, lastContent = -1, -1
 		hasHeading = false
+		crossedLayoutHeading = false
 	}
 	for i, match := range matches {
 		if !records[i].isText() || (match.level > 0 && match.level < level) {
@@ -228,22 +232,34 @@ func confirmSiblingHeadings(records []lineRecord, matches []headingMatch, levels
 			continue
 		}
 		if match.level != level {
+			if match.level == 0 && isHeadingLayout(records[i].layout) && records[i].canBeHeading() {
+				// An unnumbered subheading can sit between numbered sections.
+				// Only carry numbering across it when both sides have heading evidence.
+				if !hasHeading {
+					flush()
+				}
+				crossedLayoutHeading = hasHeading
+			}
 			continue
 		}
 		matches[i].marker = completeHeadingMarker(trim(records[i].text), match.marker)
-		if n := len(siblings); n > 0 && !siblingMarkers(matches[siblings[n-1]].marker, matches[i].marker) {
+		if previous >= 0 && !siblingMarkers(matches[previous].marker, matches[i].marker) {
 			flush()
 		}
-		if hasContent(i) {
-			// Consecutive long sentences with follow-up paragraphs can be a
-			// prose list. Look for a heading-like line or an actual child.
-			hasHeading = hasHeading || !endsInStatement(records[i].text) || levels[i+1] > level
+		previous = i
+		content := hasContent(i)
+		headingEvidence := levels[i] == level || (content && (!endsInStatement(records[i].text) || levels[i+1] > level))
+		if crossedLayoutHeading && !headingEvidence {
+			continue
+		}
+		crossedLayoutHeading = false
+		if content {
 			lastContent = len(siblings)
 			if firstContent < 0 {
 				firstContent = lastContent
 			}
 		}
-		hasHeading = hasHeading || levels[i] == level
+		hasHeading = hasHeading || headingEvidence
 		siblings = append(siblings, i)
 	}
 	flush()
@@ -365,6 +381,9 @@ func headingTooLong(s string) bool {
 	}
 	if sectionLabel.MatchString(s) && !endsInStatement(s) {
 		return false
+	}
+	if strings.Contains(s, "@@") {
+		s = strings.TrimSpace(removeTag(s))
 	}
 	words := strings.Fields(s)
 	if len(words) > 12 {

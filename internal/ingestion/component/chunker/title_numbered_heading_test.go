@@ -84,6 +84,26 @@ func TestResolveTitleLevels_NumberedHeadingNeedsShortText(t *testing.T) {
 	}
 }
 
+func TestResolveTitleLevels_NumberedHeadingLengthIgnoresPositionTags(t *testing.T) {
+	const tag = "@@1\t10\t20\t30\t40##"
+	for _, tc := range []struct {
+		text string
+		want int
+	}{
+		{"(1)跨区域生产系统恢复的验收与归档实施要求", 5},
+		{"(1) Verifying serial numbers before returning goods to a supplier", 5},
+		{"(1) 请联系oncall@example.com提交受影响设备清单并说明每项记录的处理情况。", bodyLevel},
+	} {
+		for _, suffix := range []string{"", tag} {
+			text := tc.text + suffix
+			records := []lineRecord{{text: text, docType: "text"}}
+			if got := resolveTitleLevels(records, numberedHeadingParam())[0]; got != tc.want {
+				t.Errorf("level for %q = %d, want %d", text, got, tc.want)
+			}
+		}
+	}
+}
+
 // TestHierarchyTitleChunker_LongNumberedParagraphNotRepeated pins the user
 // visible outcome from #21585: with include_heading_content the heading text is
 // prepended to every chunk under it, so a body paragraph promoted to a heading

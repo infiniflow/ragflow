@@ -162,6 +162,37 @@ func TestHierarchyTitleChunker_BuiltinSiblingsStayUnderTheirParent(t *testing.T)
 	}
 }
 
+func TestTitleLevels_ConfiguredSiblingsAfterUnmatchedHeading(t *testing.T) {
+	const paragraph = "2. Use the checklist to record the name of every operator who attended the briefing."
+	const heading = "2. Operating procedures for restoring the primary backup infrastructure after a complete regional outage"
+	p := &titleChunkerParam{}
+	p.Levels = [][]string{{"^# ", "^[0-9]+[.] "}}
+	for _, tc := range []struct {
+		name, candidate string
+		nextSibling     bool
+		want            int
+	}{
+		{"numbered prose", paragraph, false, bodyLevel},
+		{"numbered prose before another section", paragraph, true, bodyLevel},
+		{"long section title", heading, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := []string{"# Manual", "1. Overview", "Prepare the documents.", "Execution", "Execution overview.", tc.candidate, "Follow the handbook."}
+			want := []int{1, 2, bodyLevel, 3, bodyLevel, tc.want, bodyLevel}
+			if tc.nextSibling {
+				lines = append(lines, "3. Make sure every operator signs the completed checklist before returning it to the supervisor.",
+					"Keep the original.", strings.Replace(heading, "2.", "4.", 1), "Submit the report.")
+				want = append(want, bodyLevel, bodyLevel, 2, bodyLevel)
+			}
+			records := lineRecordsFromText(strings.Join(lines, "\n"))
+			records[3].layout = "heading"
+			if got := resolveTitleLevels(records, p); !slices.Equal(got, want) {
+				t.Errorf("levels = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestTitleLevels_ZeroPaddedAssertedHeading(t *testing.T) {
 	p := &titleChunkerParam{}
 	p.Levels = [][]string{{"^Chapter", "^[0-9]+[.] "}}
