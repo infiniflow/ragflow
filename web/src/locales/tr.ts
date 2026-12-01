@@ -29,6 +29,7 @@ export default {
       next: 'İleri',
       create: 'Oluştur',
       edit: 'Düzenle',
+      configuration: 'Yapılandırma',
       upload: 'Yükle',
       english: 'İngilizce',
       portugueseBr: 'Portekizce (Brezilya)',
@@ -414,7 +415,6 @@ Prosedürel Bellek: Öğrenilen beceriler, alışkanlıklar ve otomatik prosedü
       },
       sideBar: {
         messages: 'Mesajlar',
-        configuration: 'Yapılandırma',
       },
     },
     knowledgeList: {
@@ -583,7 +583,6 @@ Prosedürel Bellek: Öğrenilen beceriler, alışkanlıklar ve otomatik prosedü
       dataset: 'Dataset',
       testing: 'Alım',
       files: 'dosyalar',
-      configuration: 'Yapılandırma',
       nextConfiguration: 'Dataset yapılandırması',
       knowledgeGraph: 'Bilgi grafiği',
       compilation: 'Derleme',
@@ -1125,7 +1124,6 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
       addPhotosAndFiles: 'Fotoğraf ve dosya ekle',
       exit: 'Çıkış',
       multipleModels: 'Birden fazla model',
-      settings: 'Ayarlar',
       applyModelConfigs:
         "Bu modeli ve ayarlarını tek modelli Sohbet'te kullan.",
       conversations: 'Konuşmalar',

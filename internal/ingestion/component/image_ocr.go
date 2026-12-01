@@ -42,6 +42,7 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 	type selectedImageOCRTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
+		modelID   string
 		apiConfig *modelModule.APIConfig
 	}
 	resolveTarget := func(ctx context.Context) (*selectedImageOCRTarget, error) {
@@ -56,7 +57,7 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 		if instance.Status != "active" {
 			return nil, fmt.Errorf("selected image OCR instance is disabled")
 		}
-		target := &selectedImageOCRTarget{driver: resolved.driver, modelName: model.ModelName, apiConfig: resolved.apiConfig}
+		target := &selectedImageOCRTarget{driver: resolved.driver, modelName: model.ModelName, modelID: model.ID, apiConfig: resolved.apiConfig}
 		if !isPaddleOCRDriver(target.driver) {
 			return nil, fmt.Errorf("selected image OCR requires a PaddleOCR model")
 		}
@@ -98,7 +99,7 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 			}
 			text = strings.TrimSpace(*response.Text)
 			return nil
-		}, ocrFailoverCanRetry)
+		}, func(t *selectedImageOCRTarget) string { return t.modelID }, ocrFailoverCanRetry)
 	if err != nil {
 		return "", err
 	}

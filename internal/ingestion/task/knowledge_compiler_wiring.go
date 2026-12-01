@@ -863,7 +863,8 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 				return call()
 			}
 			return appcommon.RetryWithBackoff(ctx, kcChatRetryMax, kcChatRetryDelay, call, appcommon.IsTransientError)
-		}, service.AuxChatFailoverCanRetry)
+		}, func(m *models.ChatModel) string { return m.ModelID },
+		service.AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -954,7 +955,8 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 			}
 			out = embeds
 			return nil
-		}, service.AuxChatFailoverCanRetry)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		service.AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}

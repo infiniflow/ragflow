@@ -1564,7 +1564,8 @@ func (s *MemoryMessageService) chatWithMemoryModel(ctx context.Context, mem *Cre
 			}
 			answer = *resp.Answer
 			return nil
-		}, nil)
+		}, func(m *models.ChatModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return "", err
 	}

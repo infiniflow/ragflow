@@ -30,6 +30,7 @@ export default {
       create: 'Create',
       createdAt: 'Created at',
       edit: 'Edit',
+      configuration: 'Configuration',
       upload: 'Upload',
       english: 'English',
       portugueseBr: 'Portuguese (Brazil)',
@@ -442,7 +443,6 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       },
       sideBar: {
         messages: 'Messages',
-        configuration: 'Configuration',
       },
     },
     knowledgeList: {
@@ -653,7 +653,6 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       dataset: 'Dataset',
       testing: 'Retrieval',
       files: 'files',
-      configuration: 'Configuration',
       knowledgeGraph: 'Knowledge graph',
       compilation: 'Compilation',
       name: 'Name',
@@ -1196,7 +1195,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       addPhotosAndFiles: 'Add photos and files',
       exit: 'Exit',
       multipleModels: 'Multiple models',
-      settings: 'Settings',
       applyModelConfigs:
         'Use this model and its settings in single-model Chat.',
       conversations: 'Conversations',
@@ -1638,6 +1636,16 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldZendeskDomain: 'Zendesk Domain',
       dataSourceFieldZendeskEmail: 'Zendesk Email',
       dataSourceFieldZendeskToken: 'Zendesk Token',
+      dataSourceFieldMaydayClientId: 'Client ID',
+      dataSourceFieldMaydayClientSecret: 'Client secret',
+      dataSourceFieldMaydayBaseUrl: 'API base URL',
+      dataSourceFieldMaydayTokenUrl: 'OAuth token URL',
+      dataSourceFieldMaydayCollections: 'Collections',
+      dataSourceFieldMaydayCollectionsTip:
+        'Optional. Comma-separated collection IDs or names; sub-collections are included. Leave blank to sync all collections.',
+      dataSourceFieldMaydayLanguages: 'Languages',
+      dataSourceFieldMaydayLanguagesTip:
+        'Optional. Comma-separated Mayday locales such as fr-fr or en-gb. Leave blank to sync every language that has published articles.',
       dataSourceFieldContent: 'Content',
       dataSourceFieldDatabase: 'Database',
       dataSourceFieldSqlQuery: 'SQL Query',
@@ -1850,6 +1858,8 @@ Example: Virtual Hosted Style`,
         'Email address that has access to the Drive content being synced',
       zendeskDescription:
         'Connect your Zendesk to sync tickets, articles, and other content.',
+      maydayDescription:
+        'Connect your Mayday knowledge base to sync customer service articles and collections.',
       zoteroDescription:
         'Connect your Zotero library to sync PDF attachments from papers and references.',
       dataSourceFieldZoteroUserId: 'Zotero user ID',
@@ -3873,7 +3883,7 @@ This delimiter is used to split the input text into several text pieces echo of 
           'The current agent DSL will be replaced by this version. Save again to create a new version.',
       },
       canvas: 'Canvas',
-      setting: 'Setting',
+      setting: 'Settings',
       settings: {
         agentSetting: 'Agent settings',
         title: 'Name',
@@ -4361,7 +4371,6 @@ Important structured information may include: names, dates, locations, events, k
       copySuccess: 'Copy Success',
       welcomeBack: 'Welcome back',
       searchSettings: 'Search settings',
-      settings: 'Settings',
       name: 'Name',
       nameRequired: 'Name is required',
       avatar: 'Avatar',

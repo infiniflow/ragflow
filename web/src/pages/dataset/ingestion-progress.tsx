@@ -122,6 +122,7 @@ export const IngestionProgressSummary: React.FC<
   }
 
   const terminal = TerminalStatuses.has(data.status);
+  const stageLabel = data.stage?.split(':')[0];
   const percent = Math.max(0, Math.min(100, data.percent || 0));
   const statusLabel = terminal
     ? t(
@@ -174,7 +175,7 @@ export const IngestionProgressSummary: React.FC<
                 {t('knowledgeDetails.ingestionProgress.currentStage')}
               </span>
               <span className="text-text-primary font-medium min-w-0 break-words">
-                {data.stage}
+                {stageLabel}
               </span>
             </div>
           ) : null}
@@ -193,7 +194,7 @@ export const IngestionProgressSummary: React.FC<
               {t('knowledgeDetails.ingestionProgress.currentStage')}
             </span>
             <span className="text-text-primary text-sm font-medium min-w-0 break-words">
-              {data.stage}
+              {stageLabel}
               {unitLabel ? ` · ${unitLabel}` : ''}
             </span>
           </div>

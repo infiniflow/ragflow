@@ -348,6 +348,13 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 				}
 				res = r
 				return nil
+			}, func(m *retrievalModels) string {
+				// Name the model this failover type actually invokes: the
+				// flip retires exactly that member, never a re-picked one.
+				if failoverType == entity.ModelTypeEmbedding {
+					return m.embedding.ModelID
+				}
+				return m.rerank.ModelID
 			}, failoverCanRetry)
 		if retErr != nil {
 			return nil, retErr

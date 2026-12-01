@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/rag/prompts"
+	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
 
 	"gorm.io/gorm"
@@ -247,14 +248,15 @@ func maybeDispatchVisionEnhancement(
 		var err error
 		var gateDriver modelModule.ModelDriver
 		var gateModel string
+		var gateID string
 		var gateConfig *modelModule.APIConfig
 		seedFromGroup := false
 		if vision.modelID != "" {
-			gateDriver, gateModel, gateConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, vision.modelID)
+			gateDriver, gateModel, gateID, gateConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, vision.modelID)
 			if err != nil {
 				common.Warn("vision enhancement: per-call VLM resolve failed, falling back to tenant default",
 					zap.String("family", family), zap.String("modelRef", vision.modelID), zap.String("tenant", tenantID), zap.Error(err))
-				gateDriver, gateModel, gateConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+				gateDriver, gateModel, gateID, gateConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 			} else {
 				// The gate targeted the per-ref model successfully, so the
 				// seed is a genuine group member when the reference is a
@@ -263,7 +265,7 @@ func maybeDispatchVisionEnhancement(
 				seedFromGroup = refIsGroup
 			}
 		} else {
-			gateDriver, gateModel, gateConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+			gateDriver, gateModel, gateID, gateConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 		}
 		if err == nil {
 			prompt = strings.TrimSpace(vision.systemPrompt)
@@ -274,7 +276,7 @@ func maybeDispatchVisionEnhancement(
 			}
 			vlmReady = err == nil && gateDriver != nil
 			if vlmReady {
-				seed.store(gateDriver, gateModel, gateConfig, seedFromGroup)
+				seed.store(gateDriver, gateModel, gateID, gateConfig, seedFromGroup)
 			}
 		}
 		resolveErr = err
@@ -331,10 +333,18 @@ func maybeDispatchVisionEnhancement(
 			releaseSlotOnce.Do(func() { <-sem })
 		}
 		var resource *visionImage
+		itemPrompt := prompt
 		func() {
 			// Clone before materializing: RawItem.ToMap returns the shared
 			// map, and filling in image bytes must not mutate the parse result.
 			item := maps.Clone(dispatched.JSON[itemIdx].ToMap())
+			if fileType == utility.FileTypeDOCX && vision.docxImageContextSize > 0 {
+				if local, _ := item[entity.DOCXCellContextKey].(string); local != "" {
+					if snippet := tokenizer.TrimContentToTokenLimit(local, vision.docxImageContextSize); snippet != "" {
+						itemPrompt += fmt.Sprintf("\n\nDocument context (quoted source text): %q", snippet)
+					}
+				}
+			}
 			if err := cropper.Prepare(ctx, item); err != nil {
 				if ctx.Err() == nil {
 					if payload, _ := item["image"].(string); isUsableVisionImage(payload) {
@@ -426,7 +436,7 @@ func maybeDispatchVisionEnhancement(
 				}
 			}()
 
-			messages := buildVisionMessages(prompt, imageData)
+			messages := buildVisionMessages(itemPrompt, imageData)
 			if len(messages) == 0 {
 				failures[slot] = "could not build a VLM request"
 				return
@@ -584,24 +594,28 @@ type visionModelSeed struct {
 	ready     bool
 	driver    modelModule.ModelDriver
 	modelName string
+	// modelID: the tenant-model ID of the seeded target — the identity the
+	// failover flip retires; empty when the gate fell back to a tenant
+	// default that is not a resolvable member identity.
+	modelID   string
 	apiConfig *modelModule.APIConfig
 	fromGroup bool
 }
 
-func (s *visionModelSeed) store(driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig, fromGroup bool) {
+func (s *visionModelSeed) store(driver modelModule.ModelDriver, modelName, modelID string, apiConfig *modelModule.APIConfig, fromGroup bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ready, s.driver, s.modelName, s.apiConfig, s.fromGroup = true, driver, modelName, apiConfig, fromGroup
+	s.ready, s.driver, s.modelName, s.modelID, s.apiConfig, s.fromGroup = true, driver, modelName, modelID, apiConfig, fromGroup
 }
 
-func (s *visionModelSeed) take() (modelModule.ModelDriver, string, *modelModule.APIConfig, bool, bool) {
+func (s *visionModelSeed) take() (modelModule.ModelDriver, string, string, *modelModule.APIConfig, bool, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.ready {
-		return nil, "", nil, false, false
+		return nil, "", "", nil, false, false
 	}
 	s.ready = false
-	return s.driver, s.modelName, s.apiConfig, s.fromGroup, true
+	return s.driver, s.modelName, s.modelID, s.apiConfig, s.fromGroup, true
 }
 
 // visionChatWithFailover wraps one VLM invocation with model-group failover:
@@ -622,32 +636,35 @@ func visionChatWithFailover(
 	type visionTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
+		// modelID: the tenant-model ID (a gp- member when modelRef is a gp-
+		// group) the target resolved from; the flip retires exactly it.
+		modelID   string
 		apiConfig *modelModule.APIConfig
 		fromGroup bool
 	}
 	resolveTarget := func(ctx context.Context) (*visionTarget, error) {
 		if seed != nil {
-			if driver, modelName, apiConfig, fromGroup, ok := seed.take(); ok {
+			if driver, modelName, modelID, apiConfig, fromGroup, ok := seed.take(); ok {
 				// fromGroup is tracked at seed time: true only when the gate
 				// resolved the per-ref model itself, so a fallback to the
 				// tenant default can never claim to be a group member.
-				return &visionTarget{driver: driver, modelName: modelName, apiConfig: apiConfig, fromGroup: fromGroup}, nil
+				return &visionTarget{driver: driver, modelName: modelName, modelID: modelID, apiConfig: apiConfig, fromGroup: fromGroup}, nil
 			}
 		}
 		target := &visionTarget{}
 		var err error
 		primary := false
 		if modelRef != "" {
-			target.driver, target.modelName, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
 			if err == nil {
 				primary = true
 			} else {
 				common.Warn("vision enhancement: per-call VLM resolve failed, falling back to tenant default",
 					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
-				target.driver, target.modelName, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+				target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 			}
 		} else {
-			target.driver, target.modelName, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 		}
 		if err == nil && target.driver == nil {
 			err = fmt.Errorf("no usable vision model")
@@ -676,6 +693,7 @@ func visionChatWithFailover(
 			}
 			return invErr
 		},
+		func(t *visionTarget) string { return t.modelID },
 		func(failErr error) bool {
 			return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
 		})

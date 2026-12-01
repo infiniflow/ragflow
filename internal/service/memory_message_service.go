@@ -534,7 +534,7 @@ func (s *MemoryMessageService) embedAndSaveMessagesWithVectors(ctx context.Conte
 			}
 			embeddings = embeds
 			return nil
-		}, AuxChatFailoverCanRetry)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID }, AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}

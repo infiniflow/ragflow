@@ -113,7 +113,7 @@ func (c *visionEnhanceCaptureInvoker) invoke(
 // swapVisionGlobals replaces injectable vars and restores them on t.Cleanup.
 func swapVisionGlobals(
 	t *testing.T,
-	resolver func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error),
+	resolver func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error),
 	invoker func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error),
 	prompt func(string) (string, error),
 ) {
@@ -137,8 +137,8 @@ func swapVisionGlobals(
 	}
 }
 
-func fakeResolver(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-	return &visionEnhanceFakeDriver{}, "vision-model", &modelModule.APIConfig{}, 0, nil
+func fakeResolver(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+	return &visionEnhanceFakeDriver{}, "vision-model", "", &modelModule.APIConfig{}, 0, nil
 }
 
 func fakePrompt(language string) (string, error) {
@@ -163,7 +163,7 @@ func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T)
 
 	resolverCalls := 0
 	invoker := &visionEnhanceCaptureInvoker{}
-	swapVisionGlobals(t, func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	swapVisionGlobals(t, func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		resolverCalls++
 		return fakeResolver(ctx, db, tenantID, modelType)
 	}, invoker.invoke, fakePrompt)
@@ -933,8 +933,8 @@ func TestVisionEnhancement_PromptBuilderErrorSkipped(t *testing.T) {
 // (e.g., tenant has no IMAGE2TEXT model) skips enhancement silently.
 func TestVisionEnhancement_ModelResolveFailureSkipped(t *testing.T) {
 	swapVisionGlobals(t,
-		func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-			return nil, "", nil, 0, errors.New("no model")
+		func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+			return nil, "", "", nil, 0, errors.New("no model")
 		},
 		func(_ context.Context, _ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
 			t.Error("invoker should not be called when model resolve fails")
@@ -1199,17 +1199,17 @@ func TestVisionEnhancement_GlobalModelPreferredOverPDFParser(t *testing.T) {
 	})
 
 	tenantResolverCalled := false
-	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		tenantResolverCalled = true
-		return &visionEnhanceFakeDriver{}, "tenant-model", &modelModule.APIConfig{}, 0, nil
+		return &visionEnhanceFakeDriver{}, "tenant-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	var gotRef string
 	var gotType entity.ModelType
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		gotRef = ref
 		gotType = modelType
-		return &visionEnhanceFakeDriver{}, "custom-model", &modelModule.APIConfig{}, 0, nil
+		return &visionEnhanceFakeDriver{}, "custom-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	invoker := &visionEnhanceCaptureInvoker{}
@@ -1343,5 +1343,25 @@ func TestParserComponent_VisionMediaCacheMissFails(t *testing.T) {
 	})
 	if !errors.Is(err, media.ErrMediaNotFound) {
 		t.Fatalf("Invoke error = %v, want cache miss", err)
+	}
+}
+
+func TestDOCXVisionUsesCellContextWithinWindow(t *testing.T) {
+	for _, size := range []int{0, 1, 64} {
+		invoker := &visionEnhanceCaptureInvoker{}
+		swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+		c, err := NewParserComponent(map[string]any{"_docx_image_context_size": size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := parser.MapsToItems([]map[string]any{{"doc_type_kwd": "image", "text": "", "image": visionTestPNGBase64(t), "docx_cell_context": "Sample B"}})
+		_, _, err = maybeDispatchVisionEnhancement(t.Context(), dao.DB, utility.FileTypeDOCX, parser.ParseResult{JSON: items}, map[string]any{"tenant_id": "t1"}, c.(*ParserComponent).vision, progress.Window{})
+		if err != nil || len(invoker.captured) != 1 {
+			t.Fatalf("VLM calls=%d err=%v", len(invoker.captured), err)
+		}
+		prompt := invoker.captured[0].Content.([]interface{})[0].(map[string]any)["text"].(string)
+		if strings.Contains(prompt, "Sample") != (size > 0) || strings.Contains(prompt, "Sample B") != (size == 64) {
+			t.Errorf("size %d prompt %q", size, prompt)
+		}
 	}
 }

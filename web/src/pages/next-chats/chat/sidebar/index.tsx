@@ -272,7 +272,7 @@ export function ChatSidebar({
       {
         key: 'settings',
         icon: <LucideSettings className="size-4 shrink-0" />,
-        label: t('chat.settings'),
+        label: t('common.configuration'),
         active: settingsActive,
         onSelect: onOpenSettings,
         testId: 'chat-settings',

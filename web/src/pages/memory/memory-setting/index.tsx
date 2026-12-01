@@ -127,7 +127,7 @@ export default function MemoryMessage() {
               <SettingsFormLayout
                 header={
                   <TopTitle
-                    title={t('knowledgeDetails.configuration')}
+                    title={t('common.configuration')}
                     description={t('memory.config.titleDescription')}
                   ></TopTitle>
                 }

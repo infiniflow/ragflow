@@ -24,6 +24,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"ragflow/internal/server/desktop"
 	"syscall"
 	"time"
 
@@ -195,7 +196,7 @@ func main() {
 	// What the build tag changes: the desktop build boots its in-process
 	// backends here, before the configuration is read, and stops them on the way
 	// out. The server build starts none, so its stop function does nothing.
-	stopBackends, err := startDesktopBackends(ctx, arguments)
+	stopBackends, err := desktop.StartDesktopBackends(ctx, arguments)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to start the desktop backends: %v\n", err)
 		os.Exit(1)
@@ -212,7 +213,7 @@ func main() {
 				return err
 			}
 		}
-		return startUIServer(ctx, arguments)
+		return desktop.StartUIServer(ctx, arguments)
 	}
 
 	if err = runServer(ctx, cancel, arguments); err != nil {

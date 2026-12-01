@@ -139,3 +139,10 @@ func filterLicensedPipelines(catalog *pipelinepkg.BuiltinPipelineListResponse) *
 func parserConfigDefaultsFromRequest(_ *gin.Context) (entity.JSONMap, error) {
 	return nil, nil
 }
+
+// recordWikiPageEditVersionEE does nothing in the community edition: wiki page
+// history is an enterprise feature, and the page body itself was already saved
+// by the caller.
+func recordWikiPageEditVersionEE(_ context.Context, _ wikiPageEditVersionInput) error {
+	return nil
+}
