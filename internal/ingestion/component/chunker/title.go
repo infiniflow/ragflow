@@ -119,10 +119,10 @@ func defaultsTitle() titleChunkerParam {
 
 // Select the family that explains the most explicit headings, then the most
 // supported boundaries. Equal scores keep configuration order.
-func selectHeadingLevels(records []lineRecord, groups [][]*regexp.Regexp) (levels []int, depth int) {
+func selectHeadingLevels(records []lineRecord, groups [][]*regexp.Regexp, fallbackLevels []int) (levels []int, depth int) {
 	bestExplicit, bestTotal := 0, 0
 	for _, group := range groups {
-		matches, explicit, total := matchHeadingGroup(records, group)
+		matches, explicit, total := matchHeadingGroup(records, group, fallbackLevels)
 		if explicit > bestExplicit || (explicit == bestExplicit && total > bestTotal) {
 			levels, depth = matches, len(group)
 			bestExplicit, bestTotal = explicit, total
@@ -138,7 +138,7 @@ type headingMatch struct {
 
 // matchHeadingGroup matches the rule before applying the prose heuristic.
 // A parser-asserted heading keeps the level of the expression it matched.
-func matchHeadingGroup(records []lineRecord, group []*regexp.Regexp) ([]int, int, int) {
+func matchHeadingGroup(records []lineRecord, group []*regexp.Regexp, fallbackLevels []int) ([]int, int, int) {
 	matches := make([]headingMatch, len(records))
 	levels := make([]int, len(records))
 	needsContext := make([]bool, len(group))
@@ -146,6 +146,11 @@ func matchHeadingGroup(records []lineRecord, group []*regexp.Regexp) ([]int, int
 	for i, rec := range records {
 		if !rec.canBeHeading() {
 			continue
+		}
+		// An unmatched layout heading bounds sibling runs in the built-in
+		// rules, but does not count as a hit for any numbering family.
+		if fallbackLevels != nil && fallbackLevels[i] != bodyLevel {
+			matches[i].level = fallbackLevels[i]
 		}
 		text := trim(rec.text)
 		asserted := isHeadingLayout(rec.layout)
@@ -225,7 +230,8 @@ func confirmSiblingHeadings(records []lineRecord, matches []headingMatch, levels
 		if match.level != level {
 			continue
 		}
-		if n := len(siblings); n > 0 && !siblingMarkers(matches[siblings[n-1]].marker, match.marker) {
+		matches[i].marker = completeHeadingMarker(trim(records[i].text), match.marker)
+		if n := len(siblings); n > 0 && !siblingMarkers(matches[siblings[n-1]].marker, matches[i].marker) {
 			flush()
 		}
 		if hasContent(i) {
@@ -245,7 +251,26 @@ func confirmSiblingHeadings(records []lineRecord, matches []headingMatch, levels
 
 // Only the leading ordinal belongs to the marker. Digits in the heading
 // text, such as product versions, are outside this expression.
-var numberedHeadingPrefix = regexp.MustCompile(`^((?:[\p{L}]+[-_\t\p{Zs}]+|[A-Za-z]+)?[(（\[]?(?:[0-9]+[.．])*)(?:([0-9]+)|([零〇一二两三四五六七八九十百千]+))([.．、:：)）\]]|[\t\p{Zs}]|$)`)
+const headingOrdinalPattern = `((?:[\p{L}]+[-_\t\p{Zs}]+|[A-Za-z]+)?[(（\[]?(?:[0-9]+[.．])*)(?:([0-9]+)|([零〇一二两三四五六七八九十百千]+))`
+const headingDelimiterPattern = `[.．、:：)）\]]|[\t\p{Zs}]|$`
+
+var (
+	numberedHeadingPrefix = regexp.MustCompile(`^` + headingOrdinalPattern + `(` + headingDelimiterPattern + `)`)
+	leadingOrdinal        = regexp.MustCompile(`^(` + headingOrdinalPattern + `)(?:` + headingDelimiterPattern + `|\p{Han})`)
+)
+
+// A broad rule can stop at "1." in both "1.1 Overview" and "1.2采购".
+// Keep literal labels and complete markers, including their chosen delimiters.
+func completeHeadingMarker(text, marker string) string {
+	if len(marker) >= len(text) || !numberedHeadingPrefix.MatchString(marker) {
+		return marker
+	}
+	match := leadingOrdinal.FindStringSubmatch(text)
+	if match != nil && len(match[1]) > len(marker) && strings.HasPrefix(match[1], marker) {
+		return match[1]
+	}
+	return marker
+}
 
 // Siblings advance one ordinal with the same prefix and delimiter, e.g.
 // 2.9 → 2.10 or （九） → （十）.
@@ -361,7 +386,11 @@ func headingTooLong(s string) bool {
 }
 
 func endsInStatement(text string) bool {
-	last, _ := utf8.DecodeLastRuneInString(strings.TrimSpace(text))
+	text = strings.TrimSpace(text)
+	if strings.HasSuffix(text, "##") {
+		text = strings.TrimSpace(removeTag(text))
+	}
+	last, _ := utf8.DecodeLastRuneInString(text)
 	return strings.ContainsRune(".。;；!！", last)
 }
 
@@ -449,11 +478,7 @@ func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
 		}
 		groups = append(groups, group)
 	}
-	levels, depth := selectHeadingLevels(records, groups)
-	var bullets []int
-	if depth == 0 {
-		bullets, _ = selectHeadingLevels(records, bulletPatterns)
-	}
+	levels, depth := selectHeadingLevels(records, groups, nil)
 
 	out := make([]int, len(records))
 	for i, rec := range records {
@@ -467,8 +492,13 @@ func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
 			out[i] = depth + 1
 		default:
 			out[i] = matchLayoutLevel(rec.text, rec.layout, depth+1)
-			if out[i] == bodyLevel && bullets != nil && bullets[i] != 0 {
-				out[i] = bullets[i]
+		}
+	}
+	if depth == 0 {
+		bullets, _ := selectHeadingLevels(records, bulletPatterns, out)
+		for i, level := range bullets {
+			if level != 0 {
+				out[i] = level
 			}
 		}
 	}

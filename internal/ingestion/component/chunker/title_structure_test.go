@@ -113,6 +113,55 @@ func TestTitleLevels_IsolatedNumberedProseStaysBody(t *testing.T) {
 	}
 }
 
+func TestTitleLevels_AssertedHeadingsKeepBuiltinLevels(t *testing.T) {
+	p := &titleChunkerParam{}
+	p.Levels = [][]string{{"^# "}}
+	records := []lineRecord{
+		{text: "前言", docType: "text", layout: "heading"},
+		{text: "第一章总则", docType: "text", layout: "heading"},
+		{text: "第一节范围", docType: "text", layout: "heading"},
+	}
+	if got, want := resolveTitleLevels(records, p), []int{1, 2, 3}; !slices.Equal(got, want) {
+		t.Errorf("preface, chapter and section levels = %v, want %v", got, want)
+	}
+}
+
+func TestHierarchyTitleChunker_BuiltinSiblingsStayUnderTheirParent(t *testing.T) {
+	const paragraph = "2. Use the checklist to record the name of every operator who attended the briefing."
+	c, err := NewHierarchyTitleChunker(map[string]any{
+		"levels": [][]string{{"^# "}}, "hierarchy": 2, "include_heading_content": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []map[string]any{
+		{"text": "Preparation", "doc_type_kwd": "text", "layout": "heading"},
+		{"text": "1. Overview", "doc_type_kwd": "text"},
+		{"text": "Prepare the documents.", "doc_type_kwd": "text"},
+		{"text": "Execution", "doc_type_kwd": "text", "layout": "heading"},
+		{"text": "Execution overview.", "doc_type_kwd": "text"},
+		{"text": paragraph, "doc_type_kwd": "text"},
+		{"text": "Follow the handbook.", "doc_type_kwd": "text"},
+	}
+	out, err := c.Invoke(t.Context(), nil, map[string]any{
+		"name": "manual.docx", "output_format": "json", "json": items,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := outputTexts(t, out)
+	for i := range got {
+		got[i] = strings.TrimSpace(got[i])
+	}
+	want := []string{
+		"Preparation\n1. Overview\nPrepare the documents.",
+		"Execution\nExecution overview.\n" + paragraph + "\nFollow the handbook.",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("section contents = %q, want %q", got, want)
+	}
+}
+
 func TestTitleLevels_ZeroPaddedAssertedHeading(t *testing.T) {
 	p := &titleChunkerParam{}
 	p.Levels = [][]string{{"^Chapter", "^[0-9]+[.] "}}
@@ -249,14 +298,37 @@ func TestTitleLevels_ExplicitSectionLabelsCanStandAlone(t *testing.T) {
 }
 
 func TestTitleLevels_NumberedPrefixIsIndependentOfRuleLength(t *testing.T) {
-	text := "1.1 准备\n检查设备。\n1.2 在安装版本 6.3 之前对跨区域服务的备用节点执行访问校验和设备完整性检查\n填写记录。"
-	for _, rule := range []string{"^[0-9]+[.][0-9]+ ", "^[0-9]+[.][0-9]+ .*$"} {
-		p := &titleChunkerParam{}
-		p.Levels = [][]string{{rule}}
-		got := resolveTitleLevels(lineRecordsFromText(text), p)
-		if want := []int{1, bodyLevel, 1, bodyLevel}; !slices.Equal(got, want) {
-			t.Errorf("%q levels = %v, want %v", rule, got, want)
-		}
+	const text = "1.1 准备\n检查设备。\n1.2 在安装版本 6.3 之前对跨区域服务的备用节点执行访问校验和设备完整性检查\n填写记录。"
+	for _, tc := range []struct {
+		name  string
+		rules []string
+		text  string
+		level int
+	}{
+		{"full ordinal", []string{"^[0-9]+[.][0-9]+ "}, text, 1},
+		{"full line", []string{"^[0-9]+[.][0-9]+ .*$"}, text, 1},
+		{"built-in numbering", []string{"^# "}, text, 3},
+		{"compact dotted numbering", []string{"^# "}, strings.NewReplacer("1.1 ", "1.1", "1.2 ", "1.2").Replace(text), 3},
+		{"digit-only rule", []string{"^[0-9]+"}, "1 Overview\nFirst body.\n2\tHow to verify all the recovered records before the regional service is restarted\nSecond body.", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &titleChunkerParam{}
+			p.Levels = [][]string{tc.rules}
+			got := resolveTitleLevels(lineRecordsFromText(tc.text), p)
+			if want := []int{tc.level, bodyLevel, tc.level, bodyLevel}; !slices.Equal(got, want) {
+				t.Errorf("levels = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestTitleLevels_LiteralLabelKeepsNumbersInItsText(t *testing.T) {
+	p := &titleChunkerParam{}
+	p.Levels = [][]string{{"^Note "}}
+	text := "Note 1. Overview\nFirst body.\nNote 9. Details of the steps required to verify that every recovered record is present\nSecond body."
+	got := resolveTitleLevels(lineRecordsFromText(text), p)
+	if want := []int{1, bodyLevel, 1, bodyLevel}; !slices.Equal(got, want) {
+		t.Errorf("levels = %v, want %v", got, want)
 	}
 }
 
@@ -265,7 +337,7 @@ func TestTitleLevels_ProseCannotSupplyItsOwnHeadingEvidence(t *testing.T) {
 		name, rule, first, second string
 	}{
 		{"numbered paragraphs", "^[0-9]+、",
-			"1、值班人员在所有监控终端上传的实时数据出现持续差异时应当先记录当前告警并联系服务负责人。",
+			"1、值班人员在所有监控终端上传的实时数据出现持续差异时应当先记录当前告警并联系服务负责人 oncall@example.com。",
 			"2、当业务系统同时在两个区域产生重复的标记之后必须保存当前的日志并上报运行负责人。"},
 		{"references to the same chapter", "^第[0-9]+章",
 			"第3章规定当两个服务的监控数据持续出现差异时，值班人员应当保留原始记录并上报。",
@@ -274,10 +346,12 @@ func TestTitleLevels_ProseCannotSupplyItsOwnHeadingEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &titleChunkerParam{}
 			p.Levels = [][]string{{"^总则", tc.rule}}
-			records := lineRecordsFromText(strings.Join([]string{"总则", tc.first, "详见交接单。", tc.second, "详见监控台。"}, "\n"))
 			want := []int{1, bodyLevel, bodyLevel, bodyLevel, bodyLevel}
-			if got := resolveTitleLevels(records, p); !slices.Equal(got, want) {
-				t.Errorf("numbered prose levels = %v, want %v", got, want)
+			for _, tag := range []string{"", "@@1\t10\t20\t30\t40##"} {
+				records := lineRecordsFromText(strings.Join([]string{"总则", tc.first + tag, "详见交接单。", tc.second + tag, "详见监控台。"}, "\n"))
+				if got := resolveTitleLevels(records, p); !slices.Equal(got, want) {
+					t.Errorf("numbered prose levels with tag %q = %v, want %v", tag, got, want)
+				}
 			}
 		})
 	}
