@@ -43,18 +43,18 @@ import {
 } from '@/interfaces/request/llm';
 import llmService from '@/services/llm-service';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createContext, useCallback, useContext, useMemo } from 'react';
+import { createContext, useContext, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
-  buildModelValue,
   buildValidModelIds,
+  getDefaultModelIdByField,
   parseModelValue,
 } from '@/utils/llm-util';
 import { useWarnEmptyModel } from './use-warn-empty-model';
 
 export const ModelResourceAccessUserIdContext = createContext<
-  string | undefined
+  string | undefined | null
 >(undefined);
 export const ModelResourceTenantIdContext = createContext<string | undefined>(
   undefined,
@@ -95,17 +95,12 @@ export const LlmKeys = {
       accessUserId,
       ownerIDs,
     ] as const,
-  providerInstances: (providerName: string) =>
-    [LLMApiAction.AddedProviders, providerName, 'instances'] as const,
-  providerInstance: (providerName: string, id: string) =>
-    [LLMApiAction.AddedProviders, providerName, id, 'instance'] as const,
-  instanceModels: (providerName: string, instanceName: string) =>
-    [
-      LLMApiAction.AddedProviders,
-      providerName,
-      instanceName,
-      'models',
-    ] as const,
+  providerInstances: (providerID: string) =>
+    [LLMApiAction.AddedProviders, providerID, 'instances'] as const,
+  providerInstance: (providerID: string, id: string) =>
+    [LLMApiAction.AddedProviders, providerID, id, 'instance'] as const,
+  instanceModels: (providerID: string, instanceID: string) =>
+    [LLMApiAction.AddedProviders, providerID, instanceID, 'models'] as const,
   defaultModels: () => [LLMApiAction.ListDefaultModels] as const,
 };
 
@@ -143,13 +138,21 @@ export const useFetchAddedProviders = () => {
 export const useFetchAllAddedModels = (
   modelType?: string,
   resourceTenantId?: string,
-  accessUserId?: string,
+  accessUserId?: string | null,
   ownerIDs?: string[],
 ) => {
   const contextTenantId = useContext(ModelResourceTenantIdContext);
   const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
   const modelResourceTenantId = resourceTenantId || contextTenantId;
-  const modelAccessUserId = accessUserId ?? contextAccessUserId;
+  const waitingForAccessUser =
+    accessUserId === null ||
+    accessUserId === '' ||
+    (accessUserId === undefined &&
+      (contextAccessUserId === null || contextAccessUserId === ''));
+  const modelAccessUserId =
+    accessUserId === undefined
+      ? (contextAccessUserId ?? undefined)
+      : (accessUserId ?? undefined);
   const {
     data,
     isFetching: loading,
@@ -165,11 +168,9 @@ export const useFetchAllAddedModels = (
     ),
     initialData: [],
     gcTime: 0,
+    enabled: !waitingForAccessUser,
     queryFn: async () => {
       const params: IListAllModelsRequestParams = {};
-      if (modelResourceTenantId) {
-        params.tenant_id = modelResourceTenantId;
-      }
       if (modelType) {
         params.type = modelType;
       }
@@ -204,10 +205,16 @@ export const useFetchAllAddedModels = (
 export const useModelValidIds = (
   modelTypes: string[],
   resourceTenantId?: string,
-  accessUserId?: string,
+  accessUserId?: string | null,
   includeAdditionalValidIds = true,
 ) => {
   const contextTenantId = useContext(ModelResourceTenantIdContext);
+  const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
+  const waitingForAccessUser =
+    accessUserId === null ||
+    accessUserId === '' ||
+    (accessUserId === undefined &&
+      (contextAccessUserId === null || contextAccessUserId === ''));
   const { data, isFetched, refetch } = useFetchAllAddedModels(
     undefined,
     resourceTenantId,
@@ -234,7 +241,10 @@ export const useModelValidIds = (
     [additionalValidIds, directValidIds],
   );
 
-  const resolveValidIds = useCallback(async () => {
+  const resolveValidIds = async () => {
+    if (waitingForAccessUser) {
+      throw new Error('Resource owner is not loaded');
+    }
     const result = await refetch();
     if (result.isError) throw result.error;
     const freshModels = result.data ?? [];
@@ -243,7 +253,7 @@ export const useModelValidIds = (
       ...buildValidModelIds(freshModels, modelTypes),
       ...freshAdditionalIds,
     ]);
-  }, [modelTypes, refetch, resolveAdditionalValidIds]);
+  };
 
   return {
     validIds,
@@ -256,7 +266,7 @@ export const useModelValidIds = (
 
 export function useFindLlmByUuid(
   resourceTenantId?: string,
-  accessUserId?: string,
+  accessUserId?: string | null,
 ) {
   const { data: models } = useFetchAllAddedModels(
     undefined,
@@ -296,15 +306,15 @@ export const useFetchProviderInstances = (providerName: string) => {
   return { data, loading };
 };
 
-export const useFetchProviderInstance = (providerName: string, id: string) => {
+export const useFetchProviderInstance = (providerID: string, id: string) => {
   return useQuery<IProviderInstance>({
-    queryKey: LlmKeys.providerInstance(providerName, id),
+    queryKey: LlmKeys.providerInstance(providerID, id),
     initialData: undefined as unknown as IProviderInstance,
     gcTime: 0,
     enabled: false,
     queryFn: async () => {
       const { data } = await llmService.showProviderInstance(
-        { provider_name: providerName, id },
+        { provider_name: providerID, provider_id: providerID, id },
         true,
       );
       return (data?.data ?? {}) as IProviderInstance;
@@ -313,8 +323,8 @@ export const useFetchProviderInstance = (providerName: string, id: string) => {
 };
 
 export const useFetchInstanceModels = (
-  providerName: string,
-  instanceName: string,
+  providerID: string,
+  instanceID: string,
 ) => {
   const {
     data,
@@ -322,13 +332,18 @@ export const useFetchInstanceModels = (
     isSuccess,
     isFetchedAfterMount,
   } = useQuery<IInstanceModel[]>({
-    queryKey: LlmKeys.instanceModels(providerName, instanceName),
+    queryKey: LlmKeys.instanceModels(providerID, instanceID),
     initialData: [],
     gcTime: 0,
-    enabled: !!providerName && !!instanceName && instanceName !== '__draft__',
+    enabled: !!providerID && !!instanceID && instanceID !== '__draft__',
     queryFn: async () => {
       const { data } = await llmService.listInstanceModels(
-        { provider_name: providerName, instance_name: instanceName },
+        {
+          provider_name: providerID,
+          instance_name: instanceID,
+          provider_id: providerID,
+          instance_id: instanceID,
+        },
         true,
       );
       if (data?.code !== 0) {
@@ -465,7 +480,9 @@ export const useListProviderModels = () => {
         region,
         use_saved_credentials,
         api_key_config,
+        provider_id,
         instance_name,
+        instance_id,
         skipGlobalErrorNotification,
       } = params;
       // GET /api/v1/providers/<provider_name>/models
@@ -485,6 +502,8 @@ export const useListProviderModels = () => {
       }
       if (use_saved_credentials) {
         queryParams.use_saved_credentials = 'true';
+        if (provider_id) queryParams.provider_id = provider_id;
+        if (instance_id) queryParams.instance_id = instance_id;
         if (api_key_config !== undefined) {
           queryParams.api_key_config = JSON.stringify(api_key_config);
         }
@@ -523,6 +542,8 @@ export const useAddInstanceModel = () => {
       params: {
         provider_name: string;
         instance_name: string;
+        provider_id?: string;
+        instance_id?: string;
       } & IAddInstanceModelRequestBody,
     ) => {
       const { data } = await llmService.addInstanceModel(params);
@@ -540,8 +561,8 @@ export const useAddInstanceModel = () => {
         });
         queryClient.invalidateQueries({
           queryKey: LlmKeys.instanceModels(
-            params.provider_name,
-            params.instance_name,
+            params.provider_id ?? params.provider_name,
+            params.instance_id ?? params.instance_name,
           ),
         });
       }
@@ -565,6 +586,8 @@ export const useEditInstanceModel = () => {
       params: {
         provider_name: string;
         instance_name: string;
+        provider_id?: string;
+        instance_id?: string;
       } & IEditInstanceModelRequestBody,
     ) => {
       const { data } = await llmService.editInstanceModel(params);
@@ -572,8 +595,8 @@ export const useEditInstanceModel = () => {
         message.success(t('message.modified'));
         queryClient.invalidateQueries({
           queryKey: LlmKeys.instanceModels(
-            params.provider_name,
-            params.instance_name,
+            params.provider_id ?? params.provider_name,
+            params.instance_id ?? params.instance_name,
           ),
         });
         queryClient.invalidateQueries({
@@ -639,8 +662,8 @@ export const useUpdateModelStatus = () => {
         });
         queryClient.invalidateQueries({
           queryKey: LlmKeys.instanceModels(
-            params.provider_name,
-            params.instance_name,
+            params.provider_id ?? params.provider_name,
+            params.instance_id ?? params.instance_name,
           ),
         });
       }
@@ -673,8 +696,8 @@ export const usePatchInstanceModel = () => {
         });
         queryClient.invalidateQueries({
           queryKey: LlmKeys.instanceModels(
-            params.provider_name,
-            params.instance_name,
+            params.provider_id ?? params.provider_name,
+            params.instance_id ?? params.instance_name,
           ),
         });
         queryClient.invalidateQueries({
@@ -712,8 +735,8 @@ export const useDeleteInstanceModels = () => {
         });
         queryClient.invalidateQueries({
           queryKey: LlmKeys.instanceModels(
-            params.provider_name,
-            params.instance_name,
+            params.provider_id ?? params.provider_name,
+            params.instance_id ?? params.instance_name,
           ),
         });
       }
@@ -739,12 +762,15 @@ export const useUpdateProviderInstance = () => {
           queryKey: LlmKeys.providerInstances(params.provider_name),
         });
         queryClient.invalidateQueries({
-          queryKey: LlmKeys.providerInstance(params.provider_name, params.id),
+          queryKey: LlmKeys.providerInstance(
+            params.provider_id ?? params.provider_name,
+            params.id,
+          ),
         });
         queryClient.invalidateQueries({
           queryKey: LlmKeys.instanceModels(
-            params.provider_name,
-            params.instance_name,
+            params.provider_id ?? params.provider_name,
+            params.instance_id ?? params.instance_name,
           ),
         });
         queryClient.invalidateQueries({
@@ -787,19 +813,8 @@ export const useFetchDefaultModelDictionary = (showEmptyModelWarn = false) => {
 
   const result = useMemo(() => {
     const dict: Record<string, string> = {};
-    Object.entries(ModelTypeToField).forEach(([key, field]) => {
-      const model = defaultModels.find((m) => m.model_type === key);
-      if (!model || !model.enable) {
-        dict[field] = '';
-        return;
-      }
-      dict[field] =
-        model.model_id ||
-        buildModelValue({
-          model_name: model.model_name,
-          model_instance: model.model_instance,
-          model_provider: model.model_provider,
-        });
+    Object.values(ModelTypeToField).forEach((field) => {
+      dict[field] = getDefaultModelIdByField(defaultModels, field);
     });
     return dict;
   }, [defaultModels]);

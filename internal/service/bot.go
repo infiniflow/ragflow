@@ -30,12 +30,14 @@ import (
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/dsl"
+	"ragflow/internal/agent/runlog"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/utility"
 )
 
 // BotService coordinates chatbot + agentbot reads and the matching
@@ -173,10 +175,14 @@ func (s *BotService) AgentbotCompletion(
 // Access is scoped to the caller's accessible tenants, matching the Python
 // agent_bot_logs endpoint.
 func (s *BotService) AgentbotLogs(ctx context.Context, agentID, messageID string) (map[string]any, common.ErrorCode, error) {
-	if _, err := s.loadCanvas(ctx, agentID, permission.OperationRead); err != nil {
+	cv, err := s.loadCanvas(ctx, agentID, permission.OperationRead)
+	if err != nil {
 		return nil, common.CodeDataError, err
 	}
-	payload, err := kvrocks.Get().Get(ctx, fmt.Sprintf("%s-%s-logs", agentID, messageID))
+	if IsIngestionCanvas(cv) && !IngestionPipelinePreviewEnabled() {
+		return nil, common.CodeForbidden, utility.ErrFeatureDisabled
+	}
+	payload, err := kvrocks.Get().Get(ctx, runlog.Key(agentID, messageID))
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to read agent logs: %w", err)
 	}
@@ -230,8 +236,9 @@ type ChatbotCompletionRequest struct {
 	// Reasoning / Internet arrive as bool OR 0/1 number depending on the
 	// widget. Internet is normalised by normalizeInternetFlag before reaching
 	// the pipeline (chat_pipeline.go); Reasoning is passed through verbatim as
-	// the 0..4 agentic-RAG level so medium/high/ultra levels are not collapsed
-	// to a bool — resolveReasoningLevel reads it directly.
+	// the 0..6 reasoning level so the depth levels (2/3/4) and the
+	// engine-selecting ones (5 and 6) are not collapsed to a bool —
+	// resolveReasoningLevel reads it directly.
 	Reasoning any `json:"reasoning"`
 	Internet  any `json:"internet"`
 	// DocIDs is an optional comma-separated document filter,

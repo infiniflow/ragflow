@@ -1,5 +1,6 @@
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
 import { DocumentPipelineDialog } from '@/components/document-pipeline-dialog';
+import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import { IDocumentInfo } from '@/interfaces/database/document';
 import { IChangeParserRequestBody } from '@/interfaces/request/document';
 import { useTranslation } from 'react-i18next';
@@ -10,6 +11,7 @@ type ChangeParserDialogProps = {
   onOk: (values: IChangeParserRequestBody) => Promise<void>;
   hideModal: () => void;
   loading: boolean;
+  readOnly?: boolean;
 };
 
 // The document parser-change dialog edits the pipeline-shaped parser config.
@@ -18,18 +20,24 @@ export function ChangeParserDialog({
   onOk,
   hideModal,
   loading,
+  readOnly = false,
 }: ChangeParserDialogProps) {
+  const documentOwnerUserId = record.user_id || null;
+
   return (
-    <DocumentPipelineDialog
-      parserId={record.chunk_method}
-      pipelineId={record.pipeline_id}
-      pipelineVersionId={record.pipeline_version_id}
-      parserConfig={record.parser_config}
-      onOk={onOk}
-      hideModal={hideModal}
-      loading={loading}
-      saveDisabled={isDocumentProcessing(record)}
-    ></DocumentPipelineDialog>
+    <ModelResourceAccessUserIdContext.Provider value={documentOwnerUserId}>
+      <DocumentPipelineDialog
+        parserId={record.chunk_method}
+        pipelineId={record.pipeline_id}
+        pipelineVersionId={record.pipeline_version_id}
+        parserConfig={record.parser_config}
+        onOk={onOk}
+        hideModal={hideModal}
+        loading={loading}
+        saveDisabled={isDocumentProcessing(record)}
+        readOnly={readOnly}
+      ></DocumentPipelineDialog>
+    </ModelResourceAccessUserIdContext.Provider>
   );
 }
 

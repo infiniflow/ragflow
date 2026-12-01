@@ -1,6 +1,10 @@
+import { CompilationTemplateKind as PrivateCompilationTemplateKind } from '@/ee/constants/compilation';
 import { CompilationTemplateKind } from '@/constants/compilation';
 
-export type StructureTemplateKind = CompilationTemplateKind | 'raptor';
+export type StructureTemplateKind =
+  | CompilationTemplateKind
+  | (typeof PrivateCompilationTemplateKind)[keyof typeof PrivateCompilationTemplateKind]
+  | 'raptor';
 
 export interface IStructureGraphEntity {
   id?: string;
@@ -15,6 +19,13 @@ export interface IStructureGraphEntity {
   claim_count?: number;
   /** page_index fact/conclusion only: gate-verified verbatim quotes. */
   evidence?: IClaimEvidence[];
+  /**
+   * Set by the structure graph's keyword mode on the entities the keywords
+   * actually matched. The response also carries the neighbours/ancestors that
+   * make the subgraph readable, and only this flag separates a hit from that
+   * context.
+   */
+  matched?: boolean;
 }
 
 export interface IClaimEvidence {

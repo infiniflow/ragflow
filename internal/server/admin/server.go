@@ -20,7 +20,6 @@ package admin
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -36,9 +35,9 @@ import (
 	"ragflow/internal/server/bootstrap"
 )
 
-// Run starts the RAGFlow admin HTTP server. It blocks until ctx is cancelled,
+// Run starts the RAGFlow admin HTTP server. It blocks until ctx is canceled,
 // then gracefully shuts the HTTP server down.
-func Run(ctx context.Context, args *bootstrap.ServerArgs) error {
+func Run(ctx context.Context, serverType common.ServerType, serverName string, arguments *bootstrap.ServerArgs) error {
 	globalConfig := server.GetConfig()
 
 	adminService := adminapi.NewService()
@@ -48,7 +47,7 @@ func Run(ctx context.Context, args *bootstrap.ServerArgs) error {
 		common.Warn("Failed to initialize license", zap.Error(err))
 	}
 
-	if args.InitSuperUser {
+	if arguments.InitSuperUser {
 		// Initialize default admin user
 		if err := adminService.InitDefaultAdmin(); err != nil {
 			return fmt.Errorf("initialize default admin user: %w", err)
@@ -78,20 +77,20 @@ func Run(ctx context.Context, args *bootstrap.ServerArgs) error {
 	}))
 
 	// Setup routes
-	r.Setup(ginEngine)
+	handler := r.Setup(ginEngine)
 
 	adminConfig := globalConfig.GetAdminServerConfig()
 	addr := fmt.Sprintf(":%d", adminConfig.HTTPPort)
 	srv := &http.Server{
 		Addr:    addr,
-		Handler: ginEngine,
+		Handler: handler,
 	}
-	listener, err := net.Listen("tcp", addr)
+	adminListener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen admin server on %s: %w", addr, err)
 	}
-	defer listener.Close()
-	if common.GetRAGFlowType() == common.EnterpriseEdition {
+	defer adminListener.Close()
+	if serverType == common.ServerTypeAdmin {
 		// Print RAGFlow Admin logo
 		common.Info("" +
 			"\n        ____  ___   ______________                 ___       __          _     \n" +
@@ -112,15 +111,13 @@ func Run(ctx context.Context, args *bootstrap.ServerArgs) error {
 	defer stopMetrics()
 
 	// Start HTTP server in a goroutine
-	serveErr := make(chan error, 1)
+	errorChannel := make(chan error, 2)
 	common.Info(fmt.Sprintf("Starting RAGFlow admin HTTP server on port: %d", adminConfig.HTTPPort))
-	go func() {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErr <- err
-		}
-	}()
-	if args.Ready != nil {
-		if err := args.Ready(); err != nil {
+
+	go bootstrap.Serve(serverName, srv, adminListener, errorChannel)
+
+	if arguments.Ready != nil {
+		if err = arguments.Ready(); err != nil {
 			srv.Close()
 			return fmt.Errorf("report admin readiness: %w", err)
 		}
@@ -130,7 +127,7 @@ func Run(ctx context.Context, args *bootstrap.ServerArgs) error {
 	var runErr error
 	select {
 	case <-ctx.Done():
-	case runErr = <-serveErr:
+	case runErr = <-errorChannel:
 	}
 
 	common.Info("Received shutdown signal")
@@ -141,7 +138,7 @@ func Run(ctx context.Context, args *bootstrap.ServerArgs) error {
 	defer quitCancel()
 
 	// Shutdown HTTP server
-	if err := srv.Shutdown(quitCtx); err != nil {
+	if err = srv.Shutdown(quitCtx); err != nil {
 		srv.Close()
 		return fmt.Errorf("shutdown admin server: %w", err)
 	}

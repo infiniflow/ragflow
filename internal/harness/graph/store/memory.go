@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"maps"
 	"math"
 	"regexp"
 	"sort"
@@ -590,9 +591,7 @@ func (s *InMemoryStore) checkTTL(fullKey string) bool {
 
 func (s *InMemoryStore) copyValue(value map[string]interface{}) map[string]interface{} {
 	copied := make(map[string]interface{}, len(value))
-	for k, v := range value {
-		copied[k] = v
-	}
+	maps.Copy(copied, value)
 	return copied
 }
 
@@ -777,17 +776,16 @@ func (s *InMemoryStore) cleanupExpired() {
 								delete(s.data, nsKey)
 							}
 						}
-					}
-					delete(s.ttl, fullKey)
-					// Also clean up indexes
-					for nsKey := range s.indexes {
+						// Embedding indexes are keyed by the bare key, not by
+						// fullKey; delete the same entry PutItem wrote.
 						if idxMap, ok := s.indexes[nsKey]; ok {
-							delete(idxMap, fullKey)
+							delete(idxMap, key)
 							if len(idxMap) == 0 {
 								delete(s.indexes, nsKey)
 							}
 						}
 					}
+					delete(s.ttl, fullKey)
 				}
 			}
 			s.mu.Unlock()

@@ -50,15 +50,15 @@ type failedChannel struct {
 }
 
 type Runtime struct {
-	agentService *service.AgentService
-	mu           sync.Mutex
-	running      map[string]runningChannel
-	failed       map[string]failedChannel
-	cancel       context.CancelFunc
-	done         chan struct{}
-	stopping     bool
-	messages     sync.WaitGroup
-	statusCache  *service.ChatChannelRuntimeCache
+	completionClient *service.ChatChannelRESTClient
+	mu               sync.Mutex
+	running          map[string]runningChannel
+	failed           map[string]failedChannel
+	cancel           context.CancelFunc
+	done             chan struct{}
+	stopping         bool
+	messages         sync.WaitGroup
+	statusCache      *service.ChatChannelRuntimeCache
 
 	gatewayAttempts    int
 	gatewayNextRetryAt time.Time
@@ -73,10 +73,10 @@ func NewRuntime() *Runtime {
 	}
 }
 
-// Start launches the chat-channel runtime reconciler in the background.
-func Start(ctx context.Context, agentService *service.AgentService) (*Runtime, error) {
+// Start launches reconciliation using the API for channel execution.
+func Start(ctx context.Context, apiURL string) (*Runtime, error) {
 	channelRuntime := NewRuntime()
-	channelRuntime.agentService = agentService
+	channelRuntime.completionClient = service.NewChatChannelRESTClient(apiURL)
 	if kvrocks.IsEnabled() {
 		channelRuntime.statusCache = service.NewChatChannelRuntimeCache(kvrocks.Get().GetClient())
 	}
@@ -290,10 +290,6 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 		return nil
 	}
 
-	channelService := service.NewChatChannelService()
-	if r.agentService != nil {
-		channelService = service.NewChatChannelServiceWithAgentService(r.agentService)
-	}
 	ch.SetMessageHandler(func(ctx context.Context, msg core.IncomingMessage) error {
 		r.mu.Lock()
 		if r.stopping {
@@ -303,6 +299,9 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 		r.messages.Add(1)
 		r.mu.Unlock()
 		defer r.messages.Done()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		outgoing := core.OutgoingMessage{ChatID: msg.ChatID, ReplyToMessageID: msg.MessageID}
 
 		// A streaming channel owns its own message lifecycle: cumulative text goes
@@ -334,7 +333,7 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 			}
 		}
 
-		answer, err := channelService.HandleIncomingMessage(ctx, service.ChatChannelIncomingMessage{
+		answer, err := r.completionClient.HandleIncomingMessage(ctx, service.ChatChannelIncomingMessage{
 			Channel:   msg.Channel,
 			AccountID: msg.AccountID,
 			ChatID:    msg.ChatID,

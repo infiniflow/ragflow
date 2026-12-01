@@ -211,10 +211,11 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 
 	// Determine meta_data_filter
 	var chatID string
-	var chatModelForFilter *models.ChatModel
+	var filterChatRef *service.ChatModelRef
 	// Filled by the search_id block below, then used to resolve retrieval
 	// parameters.
 	var searchConfig map[string]interface{}
+	var searchTenantID string
 	filter := req.Filter
 	tenantRerankID := req.TenantRerankID
 	rerankID := req.RerankID
@@ -234,6 +235,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		}
 		if cfg, ok := searchConfigMap(searchDetail["search_config"]); ok && cfg != nil {
 			searchConfig = cfg
+			searchTenantID, _ = searchDetail["tenant_id"].(string)
 			if req.RerankCandidatesCount == nil || *req.RerankCandidatesCount == 0 {
 				rerankCandidatesCount = 100
 				if configuredRerankCandidatesCount, ok := common.GetInt(searchConfig["rerank_candidates_count"]); ok {
@@ -259,31 +261,15 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		}
 	}
 
-	// If meta_data_filter method is auto/semi_auto, get chat model
-	var getErr error
+	// If meta_data_filter method is auto/semi_auto, resolve the chat model
+	// reference for the filter's LLM call (gp- group failover applies).
 	if filter != nil {
 		method, _ := filter["method"].(string)
 		if method == "auto" || method == "semi_auto" {
-			modelCtx := permission.WithTenantID(ctx, tenantIDs[0])
-			if chatID != "" {
-				chatModelForFilter, getErr = modelFactory.NewChatModel(modelCtx, chatID)
-				if getErr != nil {
-					common.Warn("Failed to get chat model from search_config chat_id, using tenant default", zap.String("chatID", chatID), zap.Error(getErr))
-				} else {
-					common.Info("Fetched chat model (from search_config) for metadata filter",
-						zap.String("chatID", chatID),
-						zap.String("tenantID", tenantIDs[0]))
-				}
-			}
-
-			if chatModelForFilter == nil {
-				chatModelForFilter, getErr = modelFactory.NewDefaultChatModel(modelCtx)
-				if getErr != nil {
-					common.Warn("Failed to get tenant default chat model for meta_data_filter", zap.Error(getErr))
-				}
-			}
+			filterChatRef = &service.ChatModelRef{TenantID: tenantIDs[0], Ref: strings.TrimSpace(chatID), Factory: modelFactory}
 		}
 	}
+	var getErr error
 
 	// Apply meta_data_filter to get filtered doc_ids (filter by metadata before retrieval)
 	candidateDocIDs, datasetProductIDs := nlp.SplitRetrievalDocIDs([]string(req.Datasets), req.DocIDs)
@@ -305,7 +291,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 			common.Info("metadata filter conditions", zap.Any("filter", filter))
 			// nil means no metadata narrowing: search the caller's scope
 			// unfiltered rather than scoping to nothing.
-			if filteredDocIDs := service.ApplyMetaDataFilter(ctx, filter, flattedMeta, req.Question, chatModelForFilter, docIDs, []string(req.Datasets)); filteredDocIDs != nil {
+			if filteredDocIDs := service.ApplyMetaDataFilter(ctx, filter, flattedMeta, req.Question, filterChatRef, docIDs, []string(req.Datasets)); filteredDocIDs != nil {
 				docIDs = filteredDocIDs
 			}
 			common.Info("ApplyMetaDataFilter result", zap.Strings("docIDs", docIDs))
@@ -319,30 +305,14 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		return &service.RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
 
-	// Apply cross_languages and keyword extraction with tenant default chat model
+	// Apply cross_languages and keyword extraction with the tenant default
+	// chat model (gp- group failover applies to both LLM calls).
 	modifiedQuestion := req.Question
-	var chatModel *models.ChatModel
-
-	// Get chat model for cross_languages and keyword_extraction
-	var llmModelName string
-	if len(req.CrossLanguages) > 0 || (req.Keyword != nil && *req.Keyword) {
-		var err error
-		chatModel, err = modelFactory.NewDefaultChatModel(permission.WithTenantID(ctx, tenantIDs[0]))
-		if err != nil {
-			common.Warn("Failed to get default chat model name for LLM transformations", zap.Error(err))
-		} else {
-			if info := chatModel.Info(); info != nil {
-				llmModelName = service.ModelReference(info)
-			}
-			common.Info("Fetched chat model (tenant default) for cross_languages/keyword_extraction",
-				zap.String("tenantID", tenantIDs[0]),
-				zap.String("modelName", llmModelName))
-		}
-	}
+	auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
 
 	// Apply cross_languages on the question (translate question)
 	if len(req.CrossLanguages) > 0 {
-		translated, err := service.CrossLanguages(ctx, tenantIDs[0], llmModelName, req.Question, req.CrossLanguages)
+		translated, err := service.CrossLanguages(ctx, tenantIDs[0], "", req.Question, req.CrossLanguages)
 		if err != nil {
 			common.Warn("Failed to translate question", zap.Error(err))
 		} else {
@@ -351,9 +321,13 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	}
 
 	// Apply keyword extraction on the question (append keywords to question)
-	if chatModel != nil && req.Keyword != nil && *req.Keyword {
-		extractedKeywords, err := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
-		if err != nil {
+	if req.Keyword != nil && *req.Keyword {
+		var extractedKeywords string
+		if err := auxChatRef.Invoke(ctx, func(ctx context.Context, chatModel *models.ChatModel) error {
+			kw, kwErr := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
+			extractedKeywords = kw
+			return kwErr
+		}); err != nil {
 			common.Warn("Failed to extract keywords from question", zap.Error(err))
 		} else {
 			modifiedQuestion = service.AppendKeywords(modifiedQuestion, extractedKeywords)
@@ -373,105 +347,207 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	metadataSvc := service.NewMetadataService()
 	labels := metadataSvc.LabelQuestion(ctx, modifiedQuestion, kbRecords)
 
-	// Determine embedding model.
-	modelCtx := permission.WithTenantID(ctx, tenantIDs[0])
-	var embeddingModel *models.EmbeddingModel
-	var embdID string
-	if kbRecords[0].TenantEmbdID != nil && *kbRecords[0].TenantEmbdID != "" {
-		embeddingModel, getErr = modelFactory.NewEmbeddingModel(modelCtx, *kbRecords[0].TenantEmbdID)
-		if getErr != nil {
-			return nil, fmt.Errorf("failed to get embedding model by tenant_embd_id: %w", getErr)
-		}
-	} else if kbRecords[0].EmbdID != "" {
-		embdID = kbRecords[0].EmbdID
-		embeddingModel, getErr = modelFactory.NewEmbeddingModel(modelCtx, embdID)
-		if getErr != nil {
-			return nil, fmt.Errorf("failed to get embedding model by embd_id: %w", getErr)
-		}
-	} else {
-		embeddingModel, getErr = modelFactory.NewDefaultEmbeddingModel(modelCtx)
-		if getErr != nil {
-			return nil, fmt.Errorf("failed to get tenant default embedding model: %w", getErr)
-		}
-	}
-
-	if embeddingModel == nil {
-		return nil, fmt.Errorf("no embedding model found for tenant %s", tenantIDs[0])
-	}
-	modelName := ""
-	if info := embeddingModel.Info(); info != nil {
-		modelName = info.Name
-	}
-	common.Info("Fetched embedding model for retrieval",
-		zap.String("tenantID", tenantIDs[0]),
-		zap.String("modelName", modelName))
-
-	// Get rerank model if RerankID is specified
-	var rerankModel *models.RerankModel
-	if tenantRerankID != nil && *tenantRerankID != "" {
-		rerankModel, getErr = modelFactory.NewRerankModel(modelCtx, *tenantRerankID)
-		if getErr != nil {
-			return nil, fmt.Errorf("failed to get rerank model by tenant_rerank_id: %w", getErr)
-		}
-	} else if rerankID != nil && *rerankID != "" {
-		rerankModel, getErr = modelFactory.NewRerankModel(modelCtx, *rerankID)
-		if getErr != nil {
-			return nil, fmt.Errorf("failed to get rerank model by rerank_id: %w", getErr)
-		}
-	}
-
 	// Resolved here because search_config is only known after the search_id
 	// block above.
 	similarityThreshold, vectorSimilarityWeight, topK := resolveSearchbotRetrievalParams(req, searchConfig)
 
-	retrievalReq := &nlp.RetrievalRequest{
-		TenantIDs:                  tenantIDs,
-		Question:                   modifiedQuestion,
-		KbIDs:                      []string(req.Datasets),
-		DocIDs:                     docIDs,
-		DocumentPermissionsChecked: true,
-		Page:                       common.CoalesceInt(req.Page, common.DefaultPage),
-		PageSize:                   common.CoalesceInt(req.Size, common.DefaultPageSize),
-		RerankCandidatesCount:      &rerankCandidatesCount,
-		KNNTopK:                    &topK,
-		SimilarityThreshold:        &similarityThreshold,
-		VectorSimilarityWeight:     &vectorSimilarityWeight,
-		RerankModel:                rerankModel,
-		RankFeature:                &labels,
-		EmbeddingModel:             embeddingModel,
-		Highlight:                  req.Highlight,
-		Language:                   entity.KnowledgebasesLanguage(kbRecords),
+	// Effective embedding and rerank references. The group failover keys on
+	// these; an empty reference (tenant default fallback) stays single-attempt.
+	var embdRef string
+	if kbRecords[0].TenantEmbdID != nil && *kbRecords[0].TenantEmbdID != "" {
+		embdRef = *kbRecords[0].TenantEmbdID
+	} else if kbRecords[0].EmbdID != "" {
+		embdRef = kbRecords[0].EmbdID
+	}
+	rerankField := "rerank_id"
+	selectedRerankID := rerankID
+	if tenantRerankID != nil && *tenantRerankID != "" {
+		rerankField = "tenant_rerank_id"
+		selectedRerankID = tenantRerankID
+	}
+	var rerankRef string
+	rerankTenantID := tenantIDs[0]
+	var usesSavedRerank bool
+	if selectedRerankID != nil && *selectedRerankID != "" {
+		rerankRef = *selectedRerankID
+		// AskService may already have copied the saved reference into the request.
+		if saved, ok := searchConfig[rerankField].(string); ok && strings.TrimSpace(saved) == strings.TrimSpace(rerankRef) {
+			usesSavedRerank = true
+			rerankTenantID = strings.TrimSpace(searchTenantID)
+		}
 	}
 
-	// Call RetrievalService to perform retrieval
-	retrievalResult, err := nlp.NewRetrievalService(s.docEngine, s.documentDAO).Retrieval(ctx, retrievalReq)
-	if err != nil {
-		return nil, fmt.Errorf("retrieval search failed: %w", err)
+	// Resolve retrieval models under group failover: when exactly one of the
+	// two model references is a gp- group, an invocation failure flips that
+	// group's current member inactive and the whole retrieval retries once on
+	// the next member. With both behind groups the failing side cannot be
+	// told apart from the error alone, so failover only covers the
+	// single-group case.
+	failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, rerankRef)
+
+	resolveEmbedding := func(ctx context.Context) (*models.EmbeddingModel, error) {
+		var embeddingModel *models.EmbeddingModel
+		var resolveErr error
+		if kbRecords[0].TenantEmbdID != nil && *kbRecords[0].TenantEmbdID != "" {
+			embeddingModel, resolveErr = modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), *kbRecords[0].TenantEmbdID)
+			if resolveErr != nil {
+				return nil, fmt.Errorf("failed to get embedding model by tenant_embd_id: %w", resolveErr)
+			}
+		} else if kbRecords[0].EmbdID != "" {
+			embeddingModel, resolveErr = modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), kbRecords[0].EmbdID)
+			if resolveErr != nil {
+				return nil, fmt.Errorf("failed to get embedding model by embd_id: %w", resolveErr)
+			}
+		} else {
+			embeddingModel, resolveErr = modelFactory.NewDefaultEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]))
+			if resolveErr != nil {
+				return nil, fmt.Errorf("failed to get tenant default embedding model: %w", resolveErr)
+			}
+		}
+		if embeddingModel == nil {
+			return nil, fmt.Errorf("no embedding model found for tenant %s", tenantIDs[0])
+		}
+		modelName := ""
+		if info := embeddingModel.Info(); info != nil {
+			modelName = info.Name
+		}
+		common.Info("Fetched embedding model for retrieval",
+			zap.String("tenantID", tenantIDs[0]),
+			zap.String("modelName", modelName))
+		return embeddingModel, nil
 	}
 
-	filteredChunks := retrievalResult.Chunks
-
-	// Handle knowledge graph retrieval
-	// TODO: KG retrieval requires GraphRAG infrastructure which is not yet implemented in Go
-	if req.UseKG != nil && *req.UseKG {
-		common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
+	resolveRerank := func(ctx context.Context) (*models.RerankModel, error) {
+		if rerankRef == "" {
+			return nil, nil
+		}
+		rerankCtx := permission.WithTenantID(ctx, rerankTenantID)
+		if usesSavedRerank {
+			if rerankTenantID == "" {
+				return nil, fmt.Errorf("search %s has no tenant", *req.SearchID)
+			}
+			rerankCtx = permission.WithIdentity(ctx, permission.UserIDFromContext(ctx), rerankTenantID)
+		}
+		rerankModel, resolveErr := modelFactory.NewRerankModel(rerankCtx, rerankRef)
+		if resolveErr != nil {
+			return nil, fmt.Errorf("failed to get rerank model by %s: %w", rerankField, resolveErr)
+		}
+		return rerankModel, nil
 	}
 
-	// Apply retrieval_by_children - aggregate child chunks into parent chunks
-	filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, s.docEngine, ctx)
+	runRetrieval := func(ctx context.Context, embeddingModel *models.EmbeddingModel, rerankModel *models.RerankModel) (*service.RetrievalTestResponse, error) {
+		retrievalReq := &nlp.RetrievalRequest{
+			TenantIDs:                  tenantIDs,
+			Question:                   modifiedQuestion,
+			KbIDs:                      []string(req.Datasets),
+			DocIDs:                     docIDs,
+			DocumentPermissionsChecked: true,
+			Page:                       common.CoalesceInt(req.Page, common.DefaultPage),
+			PageSize:                   common.CoalesceInt(req.Size, common.DefaultPageSize),
+			RerankCandidatesCount:      &rerankCandidatesCount,
+			KNNTopK:                    &topK,
+			SimilarityThreshold:        &similarityThreshold,
+			VectorSimilarityWeight:     &vectorSimilarityWeight,
+			RerankModel:                rerankModel,
+			RankFeature:                &labels,
+			EmbeddingModel:             embeddingModel,
+			Highlight:                  req.Highlight,
+			Language:                   entity.KnowledgebasesLanguage(kbRecords),
+		}
 
-	// Hydrate: ES returns zero vectors; replace with real vectors from FetchChunkVectors.
-	// Infinity/OceanBase chunks already carry real vectors and are left unchanged.
-	hydrateChunkVectors(ctx, s.docEngine, filteredChunks, req.Datasets, tenantIDs)
+		retrievalResult, retrievalErr := nlp.NewRetrievalService(s.docEngine, s.documentDAO).Retrieval(ctx, retrievalReq)
+		if retrievalErr != nil {
+			return nil, fmt.Errorf("retrieval search failed: %w", retrievalErr)
+		}
 
-	common.Info("RetrievalTest completed", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets), zap.String("question", req.Question), zap.Int64("chunkCount", int64(len(filteredChunks))))
+		filteredChunks := retrievalResult.Chunks
 
-	return &service.RetrievalTestResponse{
-		Chunks:  filteredChunks,
-		DocAggs: retrievalResult.DocAggs,
-		Labels:  &labels,
-		Total:   retrievalResult.Total,
-	}, nil
+		// Handle knowledge graph retrieval
+		// TODO: KG retrieval requires GraphRAG infrastructure which is not yet implemented in Go
+		if req.UseKG != nil && *req.UseKG {
+			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
+		}
+
+		// Apply retrieval_by_children - aggregate child chunks into parent chunks
+		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, s.docEngine, ctx)
+
+		if engine.Type(s.docEngine) == engine.EngineOpenGauss {
+			kbinfos := map[string]any{"chunks": filteredChunks}
+			if _, err := service.HydrateChunkVectors(ctx, kbinfos, tenantIDs, req.Datasets, retrievalResult.VectorDimension, s.docEngine); err != nil {
+				common.Warn("hydrate retrieval vectors failed", zap.Error(err))
+			}
+		} else {
+			hydrateChunkVectors(ctx, s.docEngine, filteredChunks, req.Datasets, tenantIDs)
+		}
+
+		common.Info("RetrievalTest completed", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets), zap.String("question", req.Question), zap.Int64("chunkCount", int64(len(filteredChunks))))
+
+		return &service.RetrievalTestResponse{
+			Chunks:  filteredChunks,
+			DocAggs: retrievalResult.DocAggs,
+			Labels:  &labels,
+			Total:   retrievalResult.Total,
+		}, nil
+	}
+
+	if failoverType == 0 {
+		embeddingModel, resolveErr := resolveEmbedding(ctx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		rerankModel, resolveErr := resolveRerank(ctx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		return runRetrieval(ctx, embeddingModel, rerankModel)
+	}
+
+	// The retrieval is a read-only pipeline (question embedding, engine
+	// query, optional rerank), so an invocation failure can safely replay it
+	// on the next group member.
+	type retrievalModels struct {
+		embedding *models.EmbeddingModel
+		rerank    *models.RerankModel
+	}
+	resolveModels := func(ctx context.Context) (*retrievalModels, error) {
+		embeddingModel, resolveErr := resolveEmbedding(ctx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		rerankModel, resolveErr := resolveRerank(ctx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		return &retrievalModels{embedding: embeddingModel, rerank: rerankModel}, nil
+	}
+	// Only flip when the failing side is the model behind the group: document
+	// engine outages and request errors say nothing about the member's health,
+	// so they must not deactivate a healthy member.
+	failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
+	var result *service.RetrievalTestResponse
+	failoverTenantID := tenantIDs[0]
+	if failoverType == entity.ModelTypeRerank {
+		failoverTenantID = rerankTenantID
+	}
+	ferr := dao.InvokeWithGroupFailover(ctx, dao.DB, failoverTenantID, failoverType, failoverRef,
+		resolveModels, nil,
+		func(ctx context.Context, resolved *retrievalModels) error {
+			resp, invErr := runRetrieval(ctx, resolved.embedding, resolved.rerank)
+			if invErr != nil {
+				return invErr
+			}
+			result = resp
+			return nil
+		}, func(m *retrievalModels) string {
+			if failoverType == entity.ModelTypeEmbedding {
+				return m.embedding.ModelID
+			}
+			return m.rerank.ModelID
+		}, failoverCanRetry)
+	if ferr != nil {
+		return nil, ferr
+	}
+	return result, nil
 }
 
 // Endpoint defaults for the searchbot retrieval_test path, used when neither
@@ -668,29 +744,31 @@ func (s *ChunkService) cancelAllTasksOfDoc(ctx context.Context, doc *entity.Docu
 }
 
 func (s *ChunkService) StopParsing(ctx context.Context, datasetID string, req service.StopParsingRequest) (*service.StopParsingResponse, common.ErrorCode, error) {
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRun); err != nil {
-		code, permissionErr := permissionresponse.Normalize(err)
-		return nil, code, permissionErr
-	}
-
 	if len(req.DocumentIDs) == 0 {
 		return nil, common.CodeDataError, fmt.Errorf("`document_ids` is required")
 	}
 
-	_, err := s.kbDAO.GetByID(ctx, dao.DB, datasetID)
+	_, err := s.getKnowledgebaseByID(ctx, datasetID)
 	if err != nil {
 		return nil, common.CodeDataError, fmt.Errorf("you don't own the dataset %s", datasetID)
 	}
 
 	docIDs, duplicateMessages := service.CheckDuplicateIDs(req.DocumentIDs, "document")
-	successCount := 0
-
+	docs := make([]*entity.Document, 0, len(docIDs))
 	for _, docID := range docIDs {
 		doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, dao.DB, docID, datasetID)
 		if err != nil || doc == nil {
 			return nil, common.CodeDataError, fmt.Errorf("you don't own the document %s", docID)
 		}
+		if err := service.CheckDocumentWrite(ctx, docID, datasetID, permission.OperationRun, ""); err != nil {
+			code, permissionErr := permissionresponse.Normalize(err)
+			return nil, code, permissionErr
+		}
+		docs = append(docs, doc)
+	}
+	successCount := 0
 
+	for _, doc := range docs {
 		if err = s.cancelAllTasksOfDoc(ctx, doc); err != nil {
 			if errors.Is(err, document.ErrParseNotRunning) {
 				return &service.StopParsingResponse{
@@ -772,10 +850,6 @@ func (s *ChunkService) getDocumentsByIDs(ctx context.Context, docIDs []string) (
 }
 
 func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service.ParseFileRequest) (map[string]interface{}, common.ErrorCode, error) {
-	if err := s.checkDatasetAccess(ctx, datasetID, permission.OperationRun); err != nil {
-		code, permissionErr := permissionresponse.Normalize(err)
-		return nil, code, permissionErr
-	}
 	if req == nil || len(req.DocumentIDs) == 0 {
 		return nil, common.CodeDataError, fmt.Errorf("`document_ids` is required")
 	}
@@ -800,6 +874,11 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 		doc := docByID[docID]
 		if doc == nil || doc.KbID != datasetID {
 			notFound = append(notFound, docID)
+			continue
+		}
+		if err := service.CheckDocumentWrite(ctx, docID, datasetID, permission.OperationRun, ""); err != nil {
+			code, permissionErr := permissionresponse.Normalize(err)
+			return nil, code, permissionErr
 		}
 	}
 	if len(notFound) > 0 {
@@ -897,6 +976,12 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 		}
 	}
 
+	// An unusable prefix matches nothing. Ignoring it would answer with the whole
+	// document, which reads as a successful search.
+	rawPrefix := strings.TrimSpace(req.ChunkIDPrefix)
+	prefix := service.NormalizeChunkIDPrefix(rawPrefix)
+	invalidPrefix := rawPrefix != "" && prefix == ""
+
 	// Build search request - same as retrieval test but filtered by doc_id.
 	// KbIDs is pinned to the document's own dataset: searching every KB of the
 	// tenant also returned rows whose KB context is a different dataset (chunks
@@ -946,16 +1031,28 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 	if len(req.ChunkIDs) > 0 {
 		searchReq.Filter["id"] = req.ChunkIDs
 	}
+	// Only the engine can match a prefix before the page window is cut. The filter
+	// keeps the list shape, so the one prefix stays a degenerate list.
+	if prefix != "" {
+		searchReq.Filter["id_prefix"] = []string{prefix}
+	}
 
 	// Add available_int filter if specified
 	if req.AvailableInt != nil {
 		searchReq.Filter["available_int"] = *req.AvailableInt
 	}
 
-	// Execute search through unified engine interface
-	searchResp, err := s.docEngine.Search(ctx, searchReq)
-	if err != nil {
-		return nil, fmt.Errorf("search failed: %w", err)
+	// Execute search through unified engine interface. An unusable prefix is
+	// answered as the empty set without asking the engine.
+	var searchResp *types.SearchResult
+	if invalidPrefix {
+		searchResp = &types.SearchResult{}
+	} else {
+		var searchErr error
+		searchResp, searchErr = s.docEngine.Search(ctx, searchReq)
+		if searchErr != nil {
+			return nil, fmt.Errorf("search failed: %w", searchErr)
+		}
 	}
 
 	chunks := make([]map[string]interface{}, 0, len(searchResp.Chunks))
@@ -1114,12 +1211,6 @@ func (s *ChunkService) SwitchChunks(ctx context.Context, datasetID, documentID s
 		return fmt.Errorf("req is null")
 	}
 
-	kb, err := s.getAccessibleKnowledgebase(ctx, datasetID, permission.OperationUpdate)
-	if err != nil {
-		return err
-	}
-	targetTenantID := kb.TenantID
-
 	docDAO := dao.NewDocumentDAO()
 	doc, err := docDAO.GetByID(ctx, dao.DB, documentID)
 	if err != nil || doc == nil {
@@ -1128,9 +1219,14 @@ func (s *ChunkService) SwitchChunks(ctx context.Context, datasetID, documentID s
 	if doc.KbID != datasetID {
 		return fmt.Errorf("document does not belong to this dataset")
 	}
-	if err := service.CheckDocumentAccess(ctx, documentID, datasetID, permission.OperationUpdate); err != nil {
+	if err := service.CheckDocumentWrite(ctx, documentID, datasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 		return err
 	}
+	kb, err := s.getKnowledgebaseByID(ctx, datasetID)
+	if err != nil || kb == nil {
+		return fmt.Errorf("knowledge base not found")
+	}
+	targetTenantID := kb.TenantID
 
 	indexName := fmt.Sprintf("ragflow_%s", targetTenantID)
 
@@ -1227,13 +1323,6 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 		return fmt.Errorf("chunk_id is required")
 	}
 
-	kb, err := s.getAccessibleKnowledgebase(ctx, req.DatasetID, permission.OperationUpdate)
-	if err != nil {
-		return err
-	}
-	targetTenantID := kb.TenantID
-	language := datasetLanguageOf(kb)
-
 	// Verify document belongs to dataset
 	docDAO := dao.NewDocumentDAO()
 	doc, err := docDAO.GetByID(ctx, dao.DB, req.DocumentID)
@@ -1243,9 +1332,15 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	if doc.KbID != req.DatasetID {
 		return fmt.Errorf("document does not belong to this dataset")
 	}
-	if err := service.CheckDocumentAccess(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate); err != nil {
+	if err := service.CheckDocumentWrite(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 		return err
 	}
+	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
+	if err != nil || kb == nil {
+		return fmt.Errorf("knowledge base not found")
+	}
+	targetTenantID := kb.TenantID
+	language := datasetLanguageOf(kb)
 
 	// Fetch existing chunk first
 	indexName := fmt.Sprintf("ragflow_%s", targetTenantID)
@@ -1569,12 +1664,12 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		return 0, permission.ErrResourceNotFound
 	}
 
-	kb, err := s.getAccessibleKnowledgebase(ctx, doc.KbID, permission.OperationUpdate)
-	if err != nil {
+	if err = service.CheckDocumentWrite(ctx, req.DocID, doc.KbID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 		return 0, err
 	}
-	if err = service.CheckDocumentAccess(ctx, req.DocID, doc.KbID, permission.OperationUpdate); err != nil {
-		return 0, err
+	kb, err := s.getKnowledgebaseByID(ctx, doc.KbID)
+	if err != nil || kb == nil {
+		return 0, fmt.Errorf("knowledge base not found")
 	}
 	targetTenantID := kb.TenantID
 
@@ -1702,25 +1797,18 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	if req == nil {
 		return nil, addChunkError{code: common.CodeDataError, message: "invalid request payload"}
 	}
-	if err := s.checkDatasetAccess(ctx, req.DatasetID, permission.OperationUpdate); err != nil {
-		code, permissionErr := permissionresponse.Normalize(err)
-		return nil, addChunkError{code: code, message: permissionErr.Error(), cause: permissionErr}
-	}
-
 	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
 	if err != nil || kb == nil {
-		return nil, addChunkError{code: common.CodeDataError, message: fmt.Sprintf("You don't own the dataset %s.", req.DatasetID)}
+		return nil, addChunkError{code: common.CodeNotFound, message: "Resource not found"}
 	}
-
 	doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, dao.DB, req.DocumentID, req.DatasetID)
 	if err != nil || doc == nil {
 		return nil, addChunkError{code: common.CodeDataError, message: fmt.Sprintf("you don't own the document %s", req.DocumentID)}
 	}
-	if err := service.CheckDocumentAccess(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate); err != nil {
+	if err := service.CheckDocumentWrite(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, addChunkError{code: code, message: permissionErr.Error(), cause: permissionErr}
 	}
-
 	content := strings.TrimSpace(req.Content)
 	if content == "" {
 		return nil, addChunkError{code: common.CodeDataError, message: "`content` is required"}
@@ -1874,7 +1962,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	}
 	if historyVersion > 0 {
 		chunkversion.AppendAddBaseline(ctx, dao.DB, req.DatasetID, req.DocumentID, chunkID, historyVersion,
-			chunkSnapshotMeta(kb, datasetLanguageOf(kb)), chunkData)
+			chunkSnapshotMeta(kb, datasetLanguageOf(kb)), chunkData, permission.UserIDFromContext(ctx))
 	}
 
 	tokenNum := int64(s.numTokens(req.Content))

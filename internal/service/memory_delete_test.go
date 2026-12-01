@@ -40,6 +40,7 @@ func TestDeleteMemoryRemovesStoredMessages(t *testing.T) {
 		{engineType: "infinity", wantDrop: true},
 		{engineType: "oceanbase", wantDrop: true},
 		{engineType: "vastbase", wantDrop: true},
+		{engineType: "opengauss", wantDrop: true},
 	} {
 		t.Run(test.engineType, func(t *testing.T) {
 			setupMemoryMessageTestDB(t)

@@ -34,8 +34,8 @@ import (
 
 	agentruntime "ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	imageparser "ragflow/internal/deepdoc/parser/image"
-	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/progress"
@@ -118,43 +118,62 @@ func maybeDispatchImage(
 	if len(binary) == 0 || len(binary) > media.ImageMaxBytes() {
 		return parser.ParseResult{}, true, fmt.Errorf("parser: image payload exceeds size limits")
 	}
-	// SVG carries its text in the document, so it is read rather than
-	// rasterized for OCR, whatever the OCR switch says.
+	sourceSize := len(binary)
+	if mime := media.MetafileMIMEForExtension(strings.ToLower(filepath.Ext(filename))); mime != "" {
+		if _, raster, transcoded, err := media.TranscodeImage(ctx, mime, binary); err != nil {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: %w", err)
+		} else if transcoded {
+			binary = raster
+		}
+	}
+	// SVG carries its text in the document, so XML text is extracted first.
+	// When an image transcoder is registered for SVG, rasterize it so vision
+	// enhancement, chunk image display, and OCR fallback (when XML text is
+	// empty, e.g. path-outlined text) work uniformly.
 	isSVG := isSVGFilename(filename)
 	var text string
 	var ocrErr error
 	var blocks []imageparser.Block
+	var rasterizedMIME string
+	var rasterizedData []byte
+	var svgTranscodeErr error
+	ocrModelID := strings.TrimSpace(getStringOr(setup, "ocr_model_id", ""))
 	if isSVG {
 		text, err = extractSVGText(ctx, binary)
 		if err != nil {
 			return parser.ParseResult{}, true, err
 		}
+		if outMIME, outData, transcoded, terr := media.TranscodeImage(ctx, "image/svg+xml", binary); transcoded {
+			if err := ctx.Err(); err != nil {
+				return parser.ParseResult{}, true, err
+			}
+			if terr != nil {
+				svgTranscodeErr = terr
+			} else if strings.HasPrefix(outMIME, "image/") && outMIME != "image/svg+xml" && len(outData) > 0 {
+				if len(outData) > media.ImageMaxBytes() {
+					svgTranscodeErr = fmt.Errorf("rasterized image exceeds %d-byte limit", media.ImageMaxBytes())
+				} else {
+					rasterizedMIME = outMIME
+					rasterizedData = outData
+				}
+			}
+		}
+		if len(rasterizedData) > 0 && useOCR && strings.TrimSpace(text) == "" {
+			var img image.Image
+			if ocrModelID == "" {
+				img, ocrErr = decodeDispatchImage(rasterizedData, true)
+			}
+			if ocrErr == nil {
+				text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, inputs, img, rasterizedData, release)
+			}
+		}
 	} else {
-		ocrModelID := strings.TrimSpace(getStringOr(setup, "ocr_model_id", ""))
 		img, err := decodeDispatchImage(binary, useOCR && ocrModelID == "")
 		if err != nil {
 			return parser.ParseResult{}, true, err
 		}
 		if useOCR {
-			if ocrModelID == "" {
-				var analyzer deepdoctype.DocAnalyzer
-				analyzer, ocrErr = parser.GetDocAnalyzer()
-				if ocrErr == nil {
-					finish := agentruntime.TrackIO(ctx, "DeepDOC", "image OCR", "media=image")
-					blocks, ocrErr = imageparser.Parse(ctx, img, analyzer)
-					finish()
-					if ocrErr == nil {
-						text = imageBlockText(blocks)
-					}
-				}
-			} else {
-				// Selected OCR uses original bytes, so media admission need not
-				// cover database resolution or remote inference.
-				release()
-				finish := agentruntime.TrackIO(ctx, "Parser", "OCR model", "media=image backend=selected")
-				text, ocrErr = extractSelectedImageOCR(ctx, db, getStringOr(inputs, "tenant_id", ""), ocrModelID, binary)
-				finish()
-			}
+			text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, inputs, img, binary, release)
 		}
 	}
 	release()
@@ -165,7 +184,13 @@ func maybeDispatchImage(
 	if len(parsed.JSON) == 0 {
 		return parsed, true, fmt.Errorf("parser: image parser returned no image item")
 	}
+	if parsed.File != nil && len(binary) != sourceSize {
+		parsed.File["size"] = sourceSize
+	}
 	imageItem := parsed.JSON[0].ToMap()
+	if len(rasterizedData) > 0 {
+		imageItem["image"] = "data:" + rasterizedMIME + ";base64," + base64.StdEncoding.EncodeToString(rasterizedData)
+	}
 	imageData, _ := imageItem["image"].(string)
 	hasTables := imageHasTables(blocks)
 	var items []parser.DocItem
@@ -175,9 +200,12 @@ func maybeDispatchImage(
 		imageItem["text"] = text
 		items = []parser.DocItem{parser.DocItemFromMap(imageItem)}
 	}
+	if svgTranscodeErr != nil {
+		parsed.Warnings = append(parsed.Warnings, fmt.Sprintf("image SVG rasterization unavailable: %v", svgTranscodeErr))
+	}
 	if ocrErr != nil {
 		parsed.Warnings = append(parsed.Warnings, fmt.Sprintf("image OCR unavailable: %v", ocrErr))
-	} else if isSVG && text == "" {
+	} else if isSVG && strings.TrimSpace(text) == "" && !hasTables {
 		parsed.Warnings = append(parsed.Warnings, "image SVG contains no text")
 	} else if useOCR && strings.TrimSpace(text) == "" && !hasTables {
 		parsed.Warnings = append(parsed.Warnings, "image OCR returned no text")
@@ -194,7 +222,7 @@ func maybeDispatchImage(
 	if err := ctx.Err(); err != nil {
 		return parsed, true, err
 	}
-	if enableVisionEnhancement && isSVG {
+	if enableVisionEnhancement && isSVG && len(rasterizedData) == 0 {
 		// Vision providers take raster images; raw SVG is not sent to them.
 		parsed.Warnings = append(parsed.Warnings, "image VLM enhancement skipped: SVG is not rasterized for vision models")
 	} else if enableVisionEnhancement {
@@ -230,6 +258,38 @@ func maybeDispatchImage(
 	}
 	parsed.JSON = items
 	return parsed, true, nil
+}
+
+// runImageOCR runs local DeepDoc OCR/layout parsing or a selected remote OCR
+// model against one image. When a remote OCR model is selected, release is
+// called early so media admission does not span database lookup or network I/O.
+func runImageOCR(
+	ctx context.Context,
+	db *gorm.DB,
+	ocrModelID string,
+	inputs map[string]any,
+	img image.Image,
+	rawBytes []byte,
+	release func(),
+) (string, []imageparser.Block, error) {
+	if ocrModelID == "" {
+		analyzer, err := parser.GetDocAnalyzer()
+		if err != nil {
+			return "", nil, err
+		}
+		finish := agentruntime.TrackIO(ctx, "DeepDOC", "image OCR", "media=image")
+		blocks, err := imageparser.Parse(ctx, img, analyzer)
+		finish()
+		if err != nil {
+			return "", nil, err
+		}
+		return imageBlockText(blocks), blocks, nil
+	}
+	release()
+	finish := agentruntime.TrackIO(ctx, "Parser", "OCR model", "media=image backend=selected")
+	text, err := extractSelectedImageOCR(ctx, db, getStringOr(inputs, "tenant_id", ""), ocrModelID, rawBytes)
+	finish()
+	return text, nil, err
 }
 
 // decodeDispatchImage validates dimensions and raster limits for all image
@@ -345,27 +405,47 @@ func describeImage(
 		return "", []string{"image VLM enhancement skipped: tenant ID is missing"}
 	}
 
-	// Use the selected description model or the tenant default.
+	// Use the selected description model or the tenant default. Group
+	// failover: resolution errors are terminal; only an invocation that
+	// actually targeted a resolved gp- member flips it inactive and replays.
 	modelRef := vision.modelID
-	var driver modelModule.ModelDriver
-	var modelName string
-	var apiConfig *modelModule.APIConfig
-	var err error
-	if modelRef != "" {
-		driver, modelName, apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
-		if err != nil {
-			common.Warn("media dispatch image: per-call VLM resolve failed, falling back to tenant default",
-				zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
-			driver, modelName, apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+	type imageVisionTarget struct {
+		driver    modelModule.ModelDriver
+		modelName string
+		// modelID: the tenant-model ID (a gp- member when modelRef is a gp-
+		// group) the target resolved from; the flip retires exactly it.
+		modelID   string
+		apiConfig *modelModule.APIConfig
+		// fromGroup: the target was resolved from the gp- group member. A
+		// fallback to the tenant default says nothing about any member's
+		// health, so its failures must not flip one.
+		fromGroup bool
+	}
+	resolveTarget := func(ctx context.Context) (*imageVisionTarget, error) {
+		target := &imageVisionTarget{}
+		var err error
+		primary := false
+		if modelRef != "" {
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
+			if err == nil {
+				primary = true
+			} else {
+				common.Warn("media dispatch image: per-call VLM resolve failed, falling back to tenant default",
+					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
+				target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+			}
+		} else {
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 		}
-	} else {
-		driver, modelName, apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
-	}
-	if err == nil && driver == nil {
-		err = fmt.Errorf("no usable vision model")
-	}
-	if err != nil {
-		return "", []string{fmt.Sprintf("image VLM enhancement skipped: model unavailable: %v", err)}
+		if err == nil && target.driver == nil {
+			err = fmt.Errorf("no usable vision model")
+		}
+		if err != nil {
+			return nil, err
+		}
+		_, refIsGroup := common.ParseGroupModelRef(modelRef)
+		target.fromGroup = refIsGroup && primary
+		return target, nil
 	}
 
 	// The global enhancement prompt wins; the image family's legacy system_prompt
@@ -386,10 +466,26 @@ func describeImage(
 		},
 	}}
 	visionFlag := true
-	chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
-	finish := agentruntime.TrackIO(ctx, "Parser", "VLM", "media=image")
-	resp, err := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &visionFlag}, nil)
-	finish()
+	var target *imageVisionTarget
+	var resp *modelModule.ChatResponse
+	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef,
+		func(ctx context.Context) (*imageVisionTarget, error) {
+			target = nil
+			return resolveTarget(ctx)
+		}, nil,
+		func(ctx context.Context, t *imageVisionTarget) error {
+			target = t
+			chatModel := modelModule.NewChatModel(t.driver, &t.modelName, t.apiConfig)
+			finish := agentruntime.TrackIO(ctx, "Parser", "VLM", "media=image")
+			r, invErr := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &visionFlag}, nil)
+			finish()
+			resp = r
+			return invErr
+		},
+		func(t *imageVisionTarget) string { return t.modelID },
+		func(failErr error) bool {
+			return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
+		})
 	if err != nil {
 		return "", []string{fmt.Sprintf("image VLM enhancement failed: %v", err)}
 	}
@@ -430,23 +526,43 @@ func maybeDispatchAudio(
 	}
 
 	modelRef := configuredAudioModelID(setup)
-	var driver modelModule.ModelDriver
-	var modelName string
-	var apiConfig *modelModule.APIConfig
-	var err error
-	if modelRef != "" {
-		driver, modelName, apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeSpeech2Text, modelRef)
-		if err != nil {
-			common.Warn("media dispatch audio: per-call VLM resolve failed, falling back to tenant default",
-				zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
-			driver, modelName, apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
-		}
-	} else {
-		driver, modelName, apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
+	// Group failover: resolution and temp-file errors are terminal; only an
+	// invocation that actually targeted a resolved gp- member flips it
+	// inactive and replays.
+	type asrTarget struct {
+		driver    modelModule.ModelDriver
+		modelName string
+		// modelID: the tenant-model ID (a gp- member when modelRef is a gp-
+		// group) the target resolved from; the flip retires exactly it.
+		modelID   string
+		apiConfig *modelModule.APIConfig
+		// fromGroup: the target was resolved from the gp- group member. A
+		// fallback to the tenant default says nothing about any member's
+		// health, so its failures must not flip one.
+		fromGroup bool
 	}
-	if err != nil {
-		return parser.ParseResult{}, true,
-			fmt.Errorf("parser: audio speech2text model: %w", err)
+	resolveTarget := func(ctx context.Context) (*asrTarget, error) {
+		target := &asrTarget{}
+		var err error
+		primary := false
+		if modelRef != "" {
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeSpeech2Text, modelRef)
+			if err == nil {
+				primary = true
+			} else {
+				common.Warn("media dispatch audio: per-call ASR resolve failed, falling back to tenant default",
+					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
+				target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
+			}
+		} else {
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("parser: audio speech2text model: %w", err)
+		}
+		_, refIsGroup := common.ParseGroupModelRef(modelRef)
+		target.fromGroup = refIsGroup && primary
+		return target, nil
 	}
 
 	tmpFile, err := writeTempAudioFile(filename, binary)
@@ -456,18 +572,33 @@ func maybeDispatchAudio(
 	}
 	defer os.Remove(tmpFile)
 
-	asrModel := modelModule.NewASRModel(driver, &modelName, apiConfig)
-	finish := agentruntime.TrackIO(ctx, "Parser", "ASR", "media=audio")
-	resp, err := asrModel.Transcribe(ctx, &tmpFile, nil, nil)
-	finish()
+	var target *asrTarget
+	var transcription string
+	err = dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeSpeech2Text, modelRef,
+		func(ctx context.Context) (*asrTarget, error) {
+			target = nil
+			return resolveTarget(ctx)
+		}, nil,
+		func(ctx context.Context, t *asrTarget) error {
+			target = t
+			asrModel := modelModule.NewASRModel(t.driver, &t.modelName, t.apiConfig)
+			finish := agentruntime.TrackIO(ctx, "Parser", "ASR", "media=audio")
+			resp, invErr := asrModel.Transcribe(ctx, &tmpFile, nil, nil)
+			finish()
+			if invErr != nil {
+				return fmt.Errorf("Parser: audio transcription: %w", invErr)
+			}
+			if resp != nil {
+				transcription = resp.Text
+			}
+			return nil
+		},
+		func(t *asrTarget) string { return t.modelID },
+		func(failErr error) bool {
+			return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
+		})
 	if err != nil {
-		return parser.ParseResult{}, true,
-			fmt.Errorf("Parser: audio transcription: %w", err)
-	}
-
-	transcription := ""
-	if resp != nil {
-		transcription = resp.Text
+		return parser.ParseResult{}, true, err
 	}
 
 	return parser.ParseResult{

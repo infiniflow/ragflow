@@ -28,12 +28,12 @@ package chunker
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
-	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
 
 	"gorm.io/gorm"
@@ -104,35 +104,13 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 		return out, nil
 	}
 
-	// Canvas-debug (dry-run) chunk cap: when set (>=1), keep only the leading
-	// N chunks for preview. This is the single choke point every chunker
-	// variant flows through, so the cap applies regardless of variant, and it
-	// also limits downstream compiler/tokenizer work in the debug run — the
-	// intended cost saving. Truncation happens FIRST, before any per-chunk
-	// work below: dropped chunks get no id computation and no image upload /
-	// byte dropping, so a chunk can never be persisted to storage and then
-	// discarded by this cap. No chunker node (or cap == 0) → untouched.
-	if chunkCap := globals.DebugChunkCap(ctx); chunkCap > 0 && len(chunks) > chunkCap {
-		chunks = chunks[:chunkCap]
-		out["chunks"] = chunks
-	}
+	chunks = previewChunks(ctx, chunks)
+	out["chunks"] = chunks
 
 	kbID, docID := resolveImageUploadContext(ctx, inputs)
 
-	// Compute and write the deterministic chunk id (component.ChunkID) for
-	// every chunk. This happens here — before any upload — so uploadChunkImage
-	// can read ck["id"] without deriving it itself. The id formula itself
-	// lives in canonicalChunkID (common.go); this loop only re-derives it as
-	// a fallback for chunks whose id was not already stamped upstream.
-	//
-	// A chunk id may already be stamped (by the streamed crop-upload path,
-	// or from title-family media positions and finalized headings). Reuse it so
-	// the identity is not re-derived after upload; both routes derive it through
-	// the shared helpers, so the crop-time key and this id are identical and
-	// cannot diverge. For chunks that bypassed crop, fall back to deriving
-	// it here from the already-finalized text — a captionless image folds
-	// its payload identity in (mediaChunkIdentity), so distinct images in
-	// one document never share an id.
+	// Keep IDs assigned by streamed crop uploads or title-family processing.
+	// Assign the rest before upload so the index and object storage use the same ID.
 	for _, ck := range chunks {
 		if id, ok := ck["id"]; ok && id != "" {
 			continue
@@ -141,7 +119,9 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 		if err != nil {
 			return nil, err
 		}
-		if text == "" {
+		if occurrence := docxTableImageIdentity(ck); occurrence != "" {
+			text = occurrence
+		} else if text == "" {
 			docType, _ := ck["doc_type_kwd"].(string)
 			matrix := chunkPositionMatrix(ck)
 			if isMediaDocType(docType) && len(matrix) > 0 {
@@ -158,22 +138,29 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 		ck["id"] = common.ChunkID(docID, text)
 	}
 
-	// kb_id is empty only in canvas debug (dry-run) mode; production ingestion
-	// always supplies a KB, so kb_id == "" never occurs in normal operation.
-	// Image bytes are uploaded to MinIO only when a KB is present (i.e. a
-	// persist run); in debug we drop the raw bytes so they are not held in
-	// memory until a persist stage that will never run.
-	if kbID != "" {
+	if !skipPreviewMedia(kbID, chunks) && kbID != "" {
 		if _, err := uploadChunkMedia(ctx, chunks, ChunkImageUploader, kbID, docID); err != nil {
 			return nil, err
 		}
-	} else {
-		for _, ck := range chunks {
-			delete(ck, "image")
-			delete(ck, "media_ref")
-		}
 	}
+
 	return out, nil
+}
+
+// A Word table can repeat both the image and its caption. The parser's
+// table ID and media order identify the occurrence, and the digest identifies
+// its original bytes independently of the VLM description and run cache.
+func docxTableImageIdentity(ck map[string]any) string {
+	table, _ := ck["parent_table_id"].(string)
+	if ck["doc_type_kwd"] != "image" || table == "" {
+		return ""
+	}
+	ref := entity.MediaRefFromAny(ck["media_ref"])
+	order, ok := schema.NumericFromAny(ck["media_order"])
+	if ref == nil || ref.Format != "docx" || !ok || order < 1 {
+		return ""
+	}
+	return mediaChunkIDPrefix + table + ":" + strconv.FormatFloat(order, 'f', -1, 64) + ":" + ref.SHA256
 }
 
 // ChunkerInputs is the static, registered input descriptor shared

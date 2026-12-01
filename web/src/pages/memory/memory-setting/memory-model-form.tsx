@@ -20,19 +20,24 @@ export const memoryModelFormSchema = (t: TFunction) => ({
       });
     }
   }),
-  memory_size: z.number().optional(),
+  memory_size: z.number().int().min(1).optional(),
 });
 export const defaultMemoryModelForm = {
   embd_id: '',
   llm_id: '',
   memory_type: [],
-  memory_size: 0,
+  memory_size: undefined,
 };
-export const MemoryModelForm = () => {
+export const MemoryModelForm = ({
+  readOnly = false,
+}: {
+  readOnly?: boolean;
+}) => {
   const { t } = useTranslation();
   const { data } = useFetchMemoryMessageList();
   const { data: configData } = useMemorySettingContext();
   const resourceTenantId = configData?.tenant_id;
+  const accessUserId = configData?.user_id;
   return (
     <>
       <RenderField
@@ -48,8 +53,9 @@ export const MemoryModelForm = () => {
             <EmbeddingSelect
               field={field}
               isEdit={false}
-              disabled={data?.messages?.total_count > 0}
+              disabled={readOnly || data?.messages?.total_count > 0}
               resourceTenantId={resourceTenantId}
+              accessUserId={accessUserId}
             />
           ),
 
@@ -63,13 +69,15 @@ export const MemoryModelForm = () => {
           required: true,
           horizontal: true,
           type: FormFieldType.Custom,
-          disabled: data?.messages?.total_count > 0,
+          disabled: readOnly || data?.messages?.total_count > 0,
           render: (field) => (
             <ModelTreeSelect
               value={field.value}
               onChange={field.onChange}
+              disabled={readOnly || data?.messages?.total_count > 0}
               placeholder={t('memories.selectModel')}
               resourceTenantId={resourceTenantId}
+              accessUserId={accessUserId}
             />
           ),
           tooltip: t('memories.llmTooltip'),
@@ -83,7 +91,7 @@ export const MemoryModelForm = () => {
           horizontal: true,
           placeholder: t('memories.memoryTypePlaceholder'),
           tooltip: t('memories.memoryTypeTooltip'),
-          disabled: data?.messages?.total_count > 0,
+          disabled: readOnly || data?.messages?.total_count > 0,
           options: MemoryOptions(t),
           customValidate: (value) => {
             if (!value.includes(MemoryType.Raw) || !value.length) {
@@ -102,6 +110,8 @@ export const MemoryModelForm = () => {
           horizontal: true,
           tooltip: t('memory.config.memorySizeTooltip'),
           required: false,
+          disabled: readOnly,
+          fieldConfig: { min: 1, step: 1 },
         }}
       />
     </>

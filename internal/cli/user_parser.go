@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package cli
 
 import (
@@ -654,6 +670,8 @@ func (p *Parser) parseAPIShowCommands() (*Command, error) {
 		return p.parseAPIShowQuota()
 	case TokenGroup:
 		return p.parseAPIShowGroup()
+	case TokenDeploy:
+		return p.parseAPIShowDeploy()
 	default:
 		return nil, fmt.Errorf("unknown SHOW target: %s", p.curToken.Value)
 	}
@@ -1201,6 +1219,21 @@ func (p *Parser) parseAPIShowGroupStats() (*Command, error) {
 	return cmd, nil
 }
 
+// SHOW DEPLOY
+func (p *Parser) parseAPIShowDeploy() (*Command, error) {
+	p.nextToken() // consume DEPLOY
+	cmd := NewCommand("api_show_deploy")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// endregion SHOW commands
+
 // ADD 'model@instance@provider' GROUP 'group_id';
 // DELETE 'model@instance@provider' GROUP 'group_id';
 func (p *Parser) parseAPIAddGroupModel() (*Command, error) {
@@ -1273,8 +1306,6 @@ func (p *Parser) parseAPIDeleteGroupModel() (*Command, error) {
 	cmd.Params["group_id"] = groupID
 	return cmd, nil
 }
-
-// endregion SHOW commands
 
 // region CREATE commands
 
@@ -2915,8 +2946,6 @@ func (p *Parser) parseParseCommands() (*Command, error) {
 		return p.parseAPIModelParse()
 	case TokenDocument:
 		return p.parseAPIParseDocs()
-	case TokenFile:
-		return p.parseAPIParseLocalFile()
 	default:
 		return nil, fmt.Errorf("expected DATASET, WITH, or DOCUMENT")
 	}
@@ -3032,88 +3061,6 @@ func (p *Parser) parseAPIParseDocs() (*Command, error) {
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
-	return cmd, nil
-}
-
-func (p *Parser) parseAPIParseLocalFile() (*Command, error) {
-	p.nextToken() // consume FILE
-
-	filename, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-	p.nextToken()
-
-	cmd := NewCommand("user_parse_local_file_command")
-	cmd.Params["filename"] = filename
-
-optionsLoop:
-	for {
-		switch p.curToken.Type {
-		case TokenVision:
-			p.nextToken()
-			var visionModel string
-			visionModel, err = p.parseQuotedString()
-			if err != nil {
-				return nil, err
-			}
-			cmd.Params["vision_model"] = visionModel
-			p.nextToken()
-		case TokenASR:
-			p.nextToken()
-			var asrModel string
-			asrModel, err = p.parseQuotedString()
-			if err != nil {
-				return nil, err
-			}
-			cmd.Params["asr_model"] = asrModel
-			p.nextToken()
-
-		case TokenOCR:
-			p.nextToken()
-			var ocrModel string
-			ocrModel, err = p.parseQuotedString()
-			if err != nil {
-				return nil, err
-			}
-			cmd.Params["ocr_model"] = ocrModel
-			p.nextToken()
-		case TokenChat:
-			p.nextToken()
-			var chatModel string
-			chatModel, err = p.parseQuotedString()
-			if err != nil {
-				return nil, err
-			}
-			cmd.Params["chat_model"] = chatModel
-			p.nextToken()
-		case TokenEmbed:
-			p.nextToken()
-			var embedModel string
-			embedModel, err = p.parseQuotedString()
-			if err != nil {
-				return nil, err
-			}
-			cmd.Params["embedding_model"] = embedModel
-			p.nextToken()
-		case TokenDocParse:
-			p.nextToken()
-			var docParseModel string
-			docParseModel, err = p.parseQuotedString()
-			if err != nil {
-				return nil, err
-			}
-			cmd.Params["doc_parse_model"] = docParseModel
-			p.nextToken()
-		case TokenSemicolon:
-			p.nextToken()
-			break optionsLoop // done
-		default:
-			// No more options to process
-			break optionsLoop
-		}
-	}
-
 	return cmd, nil
 }
 
@@ -3838,9 +3785,11 @@ func (p *Parser) parseAPICheck() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenInstance:
-		return p.parseCheckInstanceCommand()
+		return p.parseAPICheckInstance()
 	case TokenProvider:
-		return p.parseCheckProviderByKeyCommand()
+		return p.parseAPICheckProviderByKey()
+	case TokenLicense:
+		return p.parseAPICheckLicense()
 	default:
 		return nil, fmt.Errorf("expected INSTANCE or PROVIDER after CHECK")
 	}
@@ -3913,7 +3862,7 @@ func (p *Parser) parseUserStopIngestion() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseCheckInstanceCommand() (*Command, error) {
+func (p *Parser) parseAPICheckInstance() (*Command, error) {
 	if p.curToken.Type != TokenInstance {
 		return nil, fmt.Errorf("expected INSTANCE after CHECK")
 	}
@@ -3947,7 +3896,7 @@ func (p *Parser) parseCheckInstanceCommand() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseCheckProviderByKeyCommand() (*Command, error) {
+func (p *Parser) parseAPICheckProviderByKey() (*Command, error) {
 	if p.curToken.Type != TokenProvider {
 		return nil, fmt.Errorf("expected PROVIDER after CHECK")
 	}
@@ -4007,6 +3956,17 @@ func (p *Parser) parseCheckProviderByKeyCommand() (*Command, error) {
 	}
 
 	return cmd, nil
+}
+
+func (p *Parser) parseAPICheckLicense() (*Command, error) {
+	p.nextToken() // consume LICENSE
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return NewCommand("api_check_license"), nil
 }
 
 func (p *Parser) parseAPISave() (*Command, error) {

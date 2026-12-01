@@ -19,6 +19,7 @@ package router
 import (
 	"ragflow/internal/common"
 	"ragflow/internal/handler"
+	"ragflow/internal/mcp"
 
 	"github.com/gin-gonic/gin"
 )
@@ -50,7 +51,6 @@ type Router struct {
 	difyRetrievalHandler *handler.DifyRetrievalHandler
 	pluginHandler        *handler.PluginHandler
 	modelHandler         *handler.ModelHandler
-	fileCommitHandler    *handler.FileCommitHandler
 	botHandler           *handler.BotHandler
 	componentsHandler    *handler.ComponentsHandler
 	pipelineHandler      *handler.PipelineHandler
@@ -87,7 +87,6 @@ func NewRouter(
 	difyRetrievalHandler *handler.DifyRetrievalHandler,
 	pluginHandler *handler.PluginHandler,
 	modelHandler *handler.ModelHandler,
-	fileCommitHandler *handler.FileCommitHandler,
 	openaiChatHandler *handler.OpenAIChatHandler,
 	botHandler *handler.BotHandler,
 	componentsHandler *handler.ComponentsHandler,
@@ -123,7 +122,6 @@ func NewRouter(
 		difyRetrievalHandler: difyRetrievalHandler,
 		pluginHandler:        pluginHandler,
 		modelHandler:         modelHandler,
-		fileCommitHandler:    fileCommitHandler,
 		botHandler:           botHandler,
 		componentsHandler:    componentsHandler,
 		pipelineHandler:      pipelineHandler,
@@ -148,8 +146,18 @@ func (r *Router) Setup(engine *gin.Engine) {
 	// Log all HTTP requests.
 	engine.Use(common.GinLogger())
 
+	// Read-only monitoring namespace. Mounted on the engine so it inherits the
+	// global middleware but can use its own authentication.
+	RegisterEEMonitorRouter(engine, r)
+
 	// Health check
 	engine.GET("/health", r.systemHandler.Health)
+
+	// mode 8 Codex MCP bridge. Authenticated by the per-thread ticket carried in the
+	// path, not by a user token: the shared Codex server (not a browser) calls this, and
+	// the ticket scopes every call to one tenant + knowledge-base set. See
+	// docs/develop/mode-8-codex-mcp-agent.md.
+	engine.Any("/mcp/codex/:token", gin.WrapH(mcp.NewCodexHandler(mcp.DefaultCodexTickets())))
 
 	apiNoAuth := engine.Group("/api/v1")
 	{
@@ -215,11 +223,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 		apiBetaAuth.POST("/agents/:canvas_id/upload", r.agentHandler.UploadAgentFile)
 		apiBetaAuth.GET("/agents/attachments/:attachment_id/download", r.agentHandler.DownloadAttachment)
-
-		// MCP server endpoint — exposes RAGFlow capabilities as MCP tools.
-		// Uses BetaAuthMiddleware to resolve the user from the
-		// Authorization header.
-		apiBetaAuth.POST("/mcp", r.mcpServerHandler.HandleMCP)
 	}
 
 	// Protected routes
@@ -235,6 +238,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// deployment can actually serve. Requires auth so the availability
 			// of internal backends is not exposed to anonymous clients.
 			v1.GET("/system/doc-analyzers", r.systemHandler.DocAnalyzers)
+			v1.GET("/recent-apps", handler.ListRecentApps)
 
 			// Auth routes
 			auth := v1.Group("/auth")
@@ -371,6 +375,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				// Dataset ingestion logs
 				datasets.GET("/:dataset_id/ingestions/summary", r.datasetsHandler.GetIngestionSummary)
 				datasets.GET("/:dataset_id/ingestions", r.datasetsHandler.ListIngestionLogs)
+				datasets.GET("/:dataset_id/ingestions/:log_id/progress", r.datasetsHandler.GetIngestionProgress)
 				datasets.GET("/:dataset_id/ingestions/:log_id/messages", r.datasetsHandler.ListIngestionMessages)
 				datasets.GET("/:dataset_id/ingestions/:log_id", r.datasetsHandler.GetIngestionLog)
 
@@ -431,50 +436,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 				files.GET("/:id", r.fileHandler.Download)
 			}
 
-			workspaceFiles := v1.Group("/workspace-files", ToggleFile())
-			{
-				workspaceFiles.GET("/:file_id/versions", r.fileCommitHandler.GetFileVersionHistory)
-			}
-
-			// File commit routes — /folders/ takes folder_id directly
-			commitFolders := v1.Group("/folders", ToggleFile())
-			{
-				commitFolders.POST("/:folder_id/commits", r.fileCommitHandler.CreateCommit)
-				commitFolders.GET("/:folder_id/commits", r.fileCommitHandler.ListCommits)
-				commitFolders.GET("/:folder_id/commits/diff", r.fileCommitHandler.DiffCommits)
-				commitFolders.GET("/:folder_id/commits/:commit_id", r.fileCommitHandler.GetCommit)
-				commitFolders.GET("/:folder_id/commits/:commit_id/files", r.fileCommitHandler.ListCommitFiles)
-				commitFolders.GET("/:folder_id/commits/:commit_id/tree", r.fileCommitHandler.GetCommitTree)
-				commitFolders.GET("/:folder_id/commits/:commit_id/files/:file_id/content", r.fileCommitHandler.GetCommitFileContent)
-				commitFolders.GET("/:folder_id/changes", r.fileCommitHandler.GetUncommittedChanges)
-			}
-
-			// /workspaces/{workspace_id}/commits — alias for /folders/ (workspace_id == folder_id)
-			commitWorkspaces := v1.Group("/workspaces", ToggleFile())
-			{
-				commitWorkspaces.POST("/:workspace_id/commits", r.fileCommitHandler.CreateCommit)
-				commitWorkspaces.GET("/:workspace_id/commits", r.fileCommitHandler.ListCommits)
-				commitWorkspaces.GET("/:workspace_id/commits/diff", r.fileCommitHandler.DiffCommits)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id", r.fileCommitHandler.GetCommit)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id/files", r.fileCommitHandler.ListCommitFiles)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id/tree", r.fileCommitHandler.GetCommitTree)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id/files/:file_id/content", r.fileCommitHandler.GetCommitFileContent)
-				commitWorkspaces.GET("/:workspace_id/changes", r.fileCommitHandler.GetUncommittedChanges)
-			}
-
-			// /datasets/{dataset_id}/commits — resolve dataset_id → folder_id via middleware
-			commitDatasets := v1.Group("/datasets/:dataset_id", ToggleDataset())
-			commitDatasets.Use(handler.CommitFolderResolver(r.fileCommitHandler, "datasets", "dataset_id"))
-			{
-				commitDatasets.POST("/commits", r.fileCommitHandler.CreateCommit)
-				commitDatasets.GET("/commits", r.fileCommitHandler.ListCommits)
-				commitDatasets.GET("/commits/diff", r.fileCommitHandler.DiffCommits)
-				commitDatasets.GET("/commits/:commit_id", r.fileCommitHandler.GetCommit)
-				commitDatasets.GET("/commits/:commit_id/files", r.fileCommitHandler.ListCommitFiles)
-				commitDatasets.GET("/commits/:commit_id/tree", r.fileCommitHandler.GetCommitTree)
-				commitDatasets.GET("/commits/:commit_id/files/:file_id/content", r.fileCommitHandler.GetCommitFileContent)
-				commitDatasets.GET("/changes", r.fileCommitHandler.GetUncommittedChanges)
-			}
+			// Wiki page history and workspace commit routes are enterprise-only.
+			registerWikiPageVersionRoutesEE(v1)
 
 			// Memory routes
 			memory := v1.Group("/memories", ToggleMemory())
@@ -638,6 +601,12 @@ func (r *Router) Setup(engine *gin.Engine) {
 				connectors.POST("/:connector_id/resume-failed-sync", r.connectorHandler.ResumeFailedSync)
 				connectors.POST("/:connector_id/test", r.connectorHandler.TestConnector)
 			}
+
+			// MCP endpoint exposing RAGFlow capabilities as MCP tools. Its
+			// tools act with the caller's full identity, so it sits behind the
+			// strict middleware: the beta token embedded in share links must
+			// not reach it.
+			v1.POST("/mcp", r.mcpServerHandler.HandleMCP)
 
 			// MCP server routes.
 			mcp := v1.Group("/mcp")

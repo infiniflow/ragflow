@@ -433,6 +433,9 @@ func (s *MemoryService) ListMemoryFilters(ctx context.Context) (*MemoryFiltersRe
 	storageCounts := map[string]int64{}
 	for _, memory := range memories {
 		owner := memory.UserID
+		if owner == "" {
+			owner = memory.TenantID
+		}
 		label := owner
 		if memory.OwnerName != nil && *memory.OwnerName != "" {
 			label = *memory.OwnerName
@@ -627,7 +630,17 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 //	resp, err := service.UpdateMemory(ctx, "memory456", req)
 func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *UpdateMemoryRequest) (*CreateMemoryResponse, error) {
 	updateDict := make(map[string]interface{})
-	if err := permission.NewDatabaseChecker(s.db).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindMemory, ID: memoryID}, permission.OperationUpdate); err != nil {
+	checker := permission.NewDatabaseChecker(s.db)
+	if err := checker.CheckFeature(ctx, "memory", permission.ActionWrite); err != nil {
+		return nil, err
+	}
+	memoryRef := permission.ResourceRef{Kind: permission.ResourceKindMemory, ID: memoryID}
+	if err := checker.CheckResourcePermission(ctx, memoryRef, permission.ResourcePermissionManage); err != nil {
+		if ownerErr := checker.CheckResourcePermission(ctx, memoryRef, permission.ResourcePermissionOwner); ownerErr != nil {
+			return nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
@@ -664,7 +677,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 			return nil, fmt.Errorf("unknown permission '%s'", *req.Permissions)
 		}
 		if strings.ToLower(strings.TrimSpace(currentMemory.Permissions)) != string(perm) {
-			if err := permission.NewDatabaseChecker(s.db).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindMemory, ID: memoryID}, permission.OperationShare); err != nil {
+			if err := checker.CheckResource(ctx, memoryRef, permission.OperationShare); err != nil {
 				return nil, err
 			}
 		}
@@ -982,8 +995,10 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, memoryID string) error
 	if s.docEngine != nil {
 		indexName := MemoryIndexName(memory.TenantID)
 		switch engineType := s.docEngine.GetType(); {
-		case engine.IsOceanBaseFamily(engineType), engine.IsVastbase(engineType), engineType == string(engine.EngineInfinity):
-			// One table per memory: drop it.
+		case engine.IsOceanBaseFamily(engineType), engine.IsVastbase(engineType), engineType == string(engine.EngineInfinity), engineType == string(engine.EngineOpenGauss):
+			// OceanBase, Vastbase and Infinity keep one table per memory.
+			// OpenGauss (added on main) keeps a shared table; DropChunkStore
+			// deletes this memory's rows instead of the tenant table.
 			if err := s.docEngine.DropChunkStore(ctx, indexName, memoryID); err != nil {
 				return fmt.Errorf("delete memory messages: %w", err)
 			}
@@ -1027,7 +1042,7 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, mess
 	}
 	// OceanBase/SeekDB/Vastbase memory tables contain forget_at but no
 	// forget_at_flt. Keep the existing companion-field update for other engines.
-	if !engine.IsOceanBaseFamily(s.docEngine.GetType()) && !engine.IsVastbase(s.docEngine.GetType()) {
+	if !engine.IsOceanBaseFamily(s.docEngine.GetType()) && !engine.IsVastbase(s.docEngine.GetType()) && engine.Type(s.docEngine) != engine.EngineOpenGauss {
 		updates["forget_at_flt"] = now.UnixMilli()
 	}
 	condition := map[string]interface{}{

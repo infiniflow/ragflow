@@ -36,6 +36,11 @@ mysql:
   max_connections: 900
   stale_timeout: 300
   max_allowed_packet: 1073741824
+  # go-sql-driver/mysql `tls` value: '' (no TLS), 'true', 'skip-verify',
+  # 'preferred' or 'custom'. Set it when the metadata MySQL requires TLS.
+  # 'custom' verifies against tls_ca_file plus the system root CAs.
+  tls: ''
+  tls_ca_file: ''
 minio:
   user: 'rag_flow'
   password: 'infini_rag_flow'
@@ -62,6 +67,15 @@ oceanbase:
     password: 'infini_rag_flow'
     host: 'localhost'
     port: 2881
+opengauss:
+  host: localhost
+  port: 5432
+  database: postgres
+  user: ragflow
+  password: ""
+  schema: public
+  ssl_mode: ""
+
 vastbase:
   host: 'localhost'
   port: 5432
@@ -132,6 +146,10 @@ ingestor:
     max_age: 30             # days
 file_syncer:
   max_concurrent_syncs: 5
+deepdoc:
+  name: 'deepdoc'
+  host: 'localhost'
+  port: 9388
 user_default_llm:
   default_models:
     embedding_model:

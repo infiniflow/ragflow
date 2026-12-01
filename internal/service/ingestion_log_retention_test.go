@@ -158,6 +158,7 @@ func TestFoldIngestionRunSkipsWhenProtectedRowsReachLimit(t *testing.T) {
 func TestRecordTerminalFoldsTerminalRunAfterWritingEvent(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
+	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
 	insertFoldPipelineLog(t, db, "run-1", entity.TaskStatusDone, 1)
 	for i := 0; i < 8; i++ {
 		insertFoldEvent(t, db, "run-1", "task-1", dao.EventTypeMessage, 0, "", "detail")
@@ -196,6 +197,7 @@ func TestRecordTerminalFoldsTerminalRunAfterWritingEvent(t *testing.T) {
 func TestRecordTerminalDropsOldTerminalRunsOverDocumentCap(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
+	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
 	insertFoldPipelineLog(t, db, "run-1", entity.TaskStatusDone, 1)
 	insertFoldPipelineLog(t, db, "run-2", entity.TaskStatusDone, 2)
 	for i := 0; i < 5; i++ {

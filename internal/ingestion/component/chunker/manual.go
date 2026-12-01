@@ -49,12 +49,12 @@ func NewManualChunker(params map[string]any) (runtime.Component, error) {
 	// ManualChunker. The chunker's entire value-add is the physical-position
 	// resort inside the group method, so method must stay "group". The cap
 	// and the heading-content flag are title-chunker-family params that the
-	// group path does not honour (see chunkFromRecords: it passes tokenCap=0
-	// and only the hierarchy path reads include_heading_content). The
-	// operator form is not promised to apply them; we strip them here
-	// instead of accepting and silently ignoring them downstream. See issue
-	// #20139.
-	conf := map[string]any{"method": "group", "chunk_token_cap": 0}
+	// group path does not honour (see chunkFromRecords: ManualChunker passes
+	// tokenCap=0 explicitly and only the hierarchy path reads
+	// include_heading_content). The operator form is not promised to apply
+	// them; we strip them here instead of accepting and silently ignoring them
+	// downstream. See issue #20139.
+	conf := map[string]any{"method": "group"}
 	dropped := make([]string, 0, 3)
 	for k, v := range params {
 		switch k {
@@ -120,7 +120,15 @@ func (c *ManualChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs
 	}
 	// ManualChunker is exempt from the title-family token cap (#18455): it
 	// does not inherit BaseTitleChunker, so it always passes tokenCap=0.
-	return chunkFromRecords(ctx, db, upstream, &c.param, records, 0)
+	//
+	// Its grouping ceiling stays the historic 1024. ManualChunker strips
+	// chunk_token_cap from its config, so p.ChunkTokenCap is only the schema
+	// default (512); feeding that to the shared grouping body would split manual
+	// sections more aggressively than before. Group and Manual therefore differ
+	// once a section crosses one of the two values.
+	manualParam := c.param
+	manualParam.ChunkTokenCap = manualMergeCeiling
+	return chunkFromRecords(ctx, db, upstream, &manualParam, records, 0)
 }
 
 // hasPdfPositions reports whether any record carries a PDF coordinate matrix

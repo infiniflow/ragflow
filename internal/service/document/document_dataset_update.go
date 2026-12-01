@@ -61,7 +61,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 			hasError = true
 			continue
 		}
-		if err := service.CheckDocumentAccess(ctx, doc.ID, datasetID, permission.OperationUpdate); err != nil {
+		if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 			_, normalizedErr := permissionresponse.Normalize(err)
 			result[docID] = map[string]string{"error": normalizedErr.Error()}
 			if permissionresponse.IsPermissionError(err) {
@@ -165,17 +165,10 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 }
 
 func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, documentID string, req *UpdateDatasetDocumentRequest, present map[string]bool) (*UpdateDatasetDocumentResponse, common.ErrorCode, error) {
-	checker := permission.NewDatabaseChecker(dao.DB)
-	datasetRef := permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}
-	if err := checker.CheckResource(ctx, datasetRef, permission.OperationUpdate); err != nil {
-		code, permissionErr := permissionresponse.Normalize(err)
-		return nil, code, permissionErr
-	}
-
 	kb, err := s.kbDAO.GetByID(ctx, dao.DB, datasetID)
 	if err != nil {
 		if dao.IsNotFoundErr(err) {
-			return nil, common.CodeDataError, errors.New("you don't own the dataset")
+			return nil, common.CodeNotFound, permission.ErrResourceNotFound
 		}
 		return nil, common.CodeDataError, errors.New("can't find this dataset")
 	}
@@ -183,11 +176,11 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 	doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, dao.DB, documentID, datasetID)
 	if err != nil {
 		if dao.IsNotFoundErr(err) {
-			return nil, common.CodeDataError, errors.New("the dataset doesn't own the document")
+			return nil, common.CodeDataError, errors.New("can't find this document")
 		}
 		return nil, common.CodeServerError, err
 	}
-	if err := service.CheckDocumentAccess(ctx, documentID, datasetID, permission.OperationUpdate); err != nil {
+	if err := service.CheckDocumentManage(ctx, documentID, datasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
 	}
@@ -372,6 +365,12 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		} else {
 			parserUpdates["parser_id"] = effParserID
 			parserUpdates["pipeline_id"] = ""
+			// The pin names a version of the canvas the document just left: it is
+			// dropped with the pipeline, so the row does not keep naming a version
+			// it no longer runs under (the history reads the pair as one change).
+			if doc.PipelineVersionID != nil {
+				parserUpdates["pipeline_version_id"] = nil
+			}
 		}
 	}
 
@@ -449,9 +448,9 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		// restore reads to put them back. One record: an edit that lands in the
 		// same millisecond as another still gets its own version number, so a
 		// restore can tell the two apart instead of reading one overwritten row.
-		if err := recordDocumentVersionSettingsTx(ctx, datasetID,
+		if err := recordDocumentVersionSettingsOwnTx(ctx, datasetID,
 			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionUpdate, updatedDoc)},
-			[]*entity.Document{updatedDoc}); err != nil {
+			[]*entity.Document{updatedDoc}, entity.JSONMap(req.ParserConfigDefaults)); err != nil {
 			return nil, common.CodeServerError, fmt.Errorf("failed to record the settings history: %w", err)
 		}
 	}

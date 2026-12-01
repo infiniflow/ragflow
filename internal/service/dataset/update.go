@@ -155,7 +155,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		if accessErr := permission.NewDatabaseChecker(dao.DB).CheckResource(
 			ctx,
 			permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
-			permission.OperationUpdate,
+			permission.OperationShare,
 		); accessErr != nil {
 			code, permissionErr := permissionresponse.NormalizeHidden(accessErr)
 			return nil, code, permissionErr
@@ -433,6 +433,14 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			if _, ok := updates["pipeline_id"]; !ok {
 				updates["pipeline_id"] = nil
 			}
+			// The pin belongs to the canvas it was made on: leaving the pipeline
+			// drops it with the pipeline. A row that kept the id would name a
+			// version of a canvas it no longer binds, and the history would read
+			// the switch as "tracking the latest version" instead of naming the
+			// version it stopped using.
+			if _, ok := updates["pipeline_version_id"]; !ok && lockedKB.PipelineVersionID != nil {
+				updates["pipeline_version_id"] = nil
+			}
 		}
 
 		// pipelineChanged and versionChanged were computed with the parser_config
@@ -575,7 +583,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		// whole update, because a committed configuration change without a version
 		// would be invisible to the history.
 		if len(updates) > 0 || connectorsProvided {
-			if _, versionErr := d.recordDatasetConfigVersionTxEE(ctx, tx, lockedKB, updatedKB, previousBindings, entity.DatasetVersionKindDatasetConfig, userID, 0); versionErr != nil {
+			// The version computes its own diff from the two states this
+			// transaction holds, and stores it, so the history reads it back
+			// instead of diffing again.
+			if _, versionErr := d.recordDatasetConfigVersionTxEE(ctx, tx, lockedKB, updatedKB, previousBindings, entity.DatasetVersionKindDatasetConfig, userID, 0, entity.JSONMap(req.ParserConfigDefaults)); versionErr != nil {
 				txCode = common.CodeServerError
 				return versionErr
 			}
@@ -725,7 +736,7 @@ func (d *DatasetService) lockAccessibleDatasetForUpdate(ctx context.Context, tx 
 	err = permission.NewLockingDatabaseChecker(tx).CheckResource(
 		ctx,
 		permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
-		permission.OperationUpdate,
+		permission.OperationShare,
 	)
 	if err != nil {
 		code, permissionErr := permissionresponse.NormalizeHidden(err)
