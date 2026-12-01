@@ -17,11 +17,16 @@
 import { useIsDarkTheme } from '@/components/theme-provider';
 import { Button } from '@/components/ui/button';
 import { useSetModalState, useTranslate } from '@/hooks/common-hooks';
-import { LangfuseCard } from '@/pages/user-setting/setting-model/langfuse';
-import apiDoc from '@parent/docs/references/http_api_reference.md?raw';
 import { Loader2 } from 'lucide-react';
-import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react';
-import ChatApiKeyModal from '../chat-api-key-modal';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import BackendServiceApi from './backend-service-api';
 import MarkdownToc from './markdown-toc';
 
@@ -38,7 +43,13 @@ const removeFrontmatter = (content: string): string => {
   return content;
 };
 
-const ApiContent = ({ id, idKey }: { id?: string; idKey: string }) => {
+interface ApiContentProps {
+  source: string;
+  renderApiKeyModal: (hideModal: () => void) => ReactNode;
+  footer?: ReactNode;
+}
+
+const ApiContent = ({ source, renderApiKeyModal, footer }: ApiContentProps) => {
   const { t } = useTranslate('setting');
 
   const {
@@ -55,7 +66,7 @@ const ApiContent = ({ id, idKey }: { id?: string; idKey: string }) => {
 
   const isDarkTheme = useIsDarkTheme();
 
-  const cleanDoc = useMemo(() => removeFrontmatter(apiDoc), []);
+  const cleanDoc = useMemo(() => removeFrontmatter(source), [source]);
 
   // Ref wrapping the lazily-mounted markdown preview. The TOC scopes its heading
   // queries to this element, and only mounts once the preview is actually in the
@@ -68,7 +79,7 @@ const ApiContent = ({ id, idKey }: { id?: string; idKey: string }) => {
   }, []);
 
   return (
-    <div className="flex flex-col w-full">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
       <BackendServiceApi show={showApiKeyModal} />
 
       <div className="text-left py-4">
@@ -90,14 +101,8 @@ const ApiContent = ({ id, idKey }: { id?: string; idKey: string }) => {
           </div>
         </Suspense>
       </section>
-      <LangfuseCard></LangfuseCard>
-      {apiKeyVisible && (
-        <ChatApiKeyModal
-          hideModal={hideApiKeyModal}
-          dialogId={id}
-          idKey={idKey}
-        ></ChatApiKeyModal>
-      )}
+      {footer}
+      {apiKeyVisible && renderApiKeyModal(hideApiKeyModal)}
     </div>
   );
 };
