@@ -215,6 +215,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	// Filled by the search_id block below, then used to resolve retrieval
 	// parameters.
 	var searchConfig map[string]interface{}
+	var searchTenantID string
 	filter := req.Filter
 	tenantRerankID := req.TenantRerankID
 	rerankID := req.RerankID
@@ -234,6 +235,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		}
 		if cfg, ok := searchConfigMap(searchDetail["search_config"]); ok && cfg != nil {
 			searchConfig = cfg
+			searchTenantID, _ = searchDetail["tenant_id"].(string)
 			if req.RerankCandidatesCount == nil || *req.RerankCandidatesCount == 0 {
 				rerankCandidatesCount = 100
 				if configuredRerankCandidatesCount, ok := common.GetInt(searchConfig["rerank_candidates_count"]); ok {
@@ -357,11 +359,22 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	} else if kbRecords[0].EmbdID != "" {
 		embdRef = kbRecords[0].EmbdID
 	}
-	var rerankRef string
+	rerankField := "rerank_id"
+	selectedRerankID := rerankID
 	if tenantRerankID != nil && *tenantRerankID != "" {
-		rerankRef = *tenantRerankID
-	} else if rerankID != nil && *rerankID != "" {
-		rerankRef = *rerankID
+		rerankField = "tenant_rerank_id"
+		selectedRerankID = tenantRerankID
+	}
+	var rerankRef string
+	rerankTenantID := tenantIDs[0]
+	var usesSavedRerank bool
+	if selectedRerankID != nil && *selectedRerankID != "" {
+		rerankRef = *selectedRerankID
+		// AskService may already have copied the saved reference into the request.
+		if saved, ok := searchConfig[rerankField].(string); ok && strings.TrimSpace(saved) == strings.TrimSpace(rerankRef) {
+			usesSavedRerank = true
+			rerankTenantID = strings.TrimSpace(searchTenantID)
+		}
 	}
 
 	// Resolve retrieval models under group failover: when exactly one of the
@@ -405,21 +418,21 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	}
 
 	resolveRerank := func(ctx context.Context) (*models.RerankModel, error) {
-		if tenantRerankID != nil && *tenantRerankID != "" {
-			rerankModel, resolveErr := modelFactory.NewRerankModel(permission.WithTenantID(ctx, tenantIDs[0]), *tenantRerankID)
-			if resolveErr != nil {
-				return nil, fmt.Errorf("failed to get rerank model by tenant_rerank_id: %w", resolveErr)
-			}
-			return rerankModel, nil
+		if rerankRef == "" {
+			return nil, nil
 		}
-		if rerankID != nil && *rerankID != "" {
-			rerankModel, resolveErr := modelFactory.NewRerankModel(permission.WithTenantID(ctx, tenantIDs[0]), *rerankID)
-			if resolveErr != nil {
-				return nil, fmt.Errorf("failed to get rerank model by rerank_id: %w", resolveErr)
+		rerankCtx := permission.WithTenantID(ctx, rerankTenantID)
+		if usesSavedRerank {
+			if rerankTenantID == "" {
+				return nil, fmt.Errorf("search %s has no tenant", *req.SearchID)
 			}
-			return rerankModel, nil
+			rerankCtx = permission.WithIdentity(ctx, permission.UserIDFromContext(ctx), rerankTenantID)
 		}
-		return nil, nil
+		rerankModel, resolveErr := modelFactory.NewRerankModel(rerankCtx, rerankRef)
+		if resolveErr != nil {
+			return nil, fmt.Errorf("failed to get rerank model by %s: %w", rerankField, resolveErr)
+		}
+		return rerankModel, nil
 	}
 
 	runRetrieval := func(ctx context.Context, embeddingModel *models.EmbeddingModel, rerankModel *models.RerankModel) (*service.RetrievalTestResponse, error) {
@@ -458,9 +471,14 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		// Apply retrieval_by_children - aggregate child chunks into parent chunks
 		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, s.docEngine, ctx)
 
-		// Hydrate: ES returns zero vectors; replace with real vectors from FetchChunkVectors.
-		// Infinity/OceanBase chunks already carry real vectors and are left unchanged.
-		hydrateChunkVectors(ctx, s.docEngine, filteredChunks, req.Datasets, tenantIDs)
+		if engine.Type(s.docEngine) == engine.EngineOpenGauss {
+			kbinfos := map[string]any{"chunks": filteredChunks}
+			if _, err := service.HydrateChunkVectors(ctx, kbinfos, tenantIDs, req.Datasets, retrievalResult.VectorDimension, s.docEngine); err != nil {
+				common.Warn("hydrate retrieval vectors failed", zap.Error(err))
+			}
+		} else {
+			hydrateChunkVectors(ctx, s.docEngine, filteredChunks, req.Datasets, tenantIDs)
+		}
 
 		common.Info("RetrievalTest completed", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets), zap.String("question", req.Question), zap.Int64("chunkCount", int64(len(filteredChunks))))
 
@@ -507,7 +525,11 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	// so they must not deactivate a healthy member.
 	failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
 	var result *service.RetrievalTestResponse
-	ferr := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantIDs[0], failoverType, failoverRef,
+	failoverTenantID := tenantIDs[0]
+	if failoverType == entity.ModelTypeRerank {
+		failoverTenantID = rerankTenantID
+	}
+	ferr := dao.InvokeWithGroupFailover(ctx, dao.DB, failoverTenantID, failoverType, failoverRef,
 		resolveModels, nil,
 		func(ctx context.Context, resolved *retrievalModels) error {
 			resp, invErr := runRetrieval(ctx, resolved.embedding, resolved.rerank)
