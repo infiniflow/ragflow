@@ -29,7 +29,9 @@ import (
 // Supported formats (tried in order):
 //   - RFC3339Nano:  "2006-01-02T15:04:05.999999999Z07:00"
 //   - RFC3339:      "2006-01-02T15:04:05Z07:00"
+//   - No seconds:   "2006-01-02T15:04Z07:00"
 //   - No timezone:  "2006-01-02T15:04:05"
+//   - No timezone or seconds: "2006-01-02T15:04"
 //   - Date only:    "2006-01-02"
 //
 // Z suffix is automatically normalised to +00:00 before parsing (PR #16483).
@@ -41,10 +43,12 @@ func ParseISO8601(dateString string) (time.Time, error) {
 	}
 
 	layouts := []string{
-		time.RFC3339Nano,      // "2006-01-02T15:04:05.999999999Z07:00"
-		time.RFC3339,          // "2006-01-02T15:04:05Z07:00"
+		time.RFC3339Nano, // "2006-01-02T15:04:05.999999999Z07:00"
+		time.RFC3339,     // "2006-01-02T15:04:05Z07:00"
+		"2006-01-02T15:04Z07:00",
 		"2006-01-02T15:04:05", // no timezone
-		"2006-01-02",          // date only
+		"2006-01-02T15:04",
+		"2006-01-02", // date only
 	}
 	for _, layout := range layouts {
 		var t time.Time
