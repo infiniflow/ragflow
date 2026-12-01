@@ -396,8 +396,6 @@ func autoMigrateModels() []interface{} {
 		&entity.TenantModelProvider{},
 		&entity.IngestionTask{},
 		&entity.IngestionTaskLog{},
-		&entity.FileCommit{},
-		&entity.FileCommitItem{},
 		&entity.KnowledgeCompileDataset{},
 		&entity.KnowledgeCompileBacklog{},
 		&entity.KnowledgeCompileInflight{},
@@ -413,6 +411,7 @@ func autoMigrateModels() []interface{} {
 	dataModels = append(dataModels, permissionDataModelsEE()...)
 	dataModels = append(dataModels, billingDataModelsEE()...)
 	dataModels = append(dataModels, chunkVersionDataModelsEE()...)
+	dataModels = append(dataModels, fileCommitDataModelsEE()...)
 	dataModels = append(dataModels, datasetVersionDataModelsEE()...)
 	return dataModels
 }
