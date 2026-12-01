@@ -314,7 +314,7 @@ func (e *embedder) embedWithFailover(ctx context.Context, texts []string) ([]mod
 		if !ok || e.resolve == nil || e.db == nil || strings.TrimSpace(e.tenantID) == "" {
 			return embeds, usage, err
 		}
-		flipped, ferr := dao.MarkGroupMemberInactive(ctx, e.db, e.tenantID, groupID, entity.ModelTypeEmbedding)
+		flipped, ferr := dao.MarkGroupMemberInactive(ctx, e.db, e.tenantID, groupID, e.currentModelID(), entity.ModelTypeEmbedding)
 		if ferr != nil {
 			common.Warn("embedder: model group failover could not mark member inactive",
 				zap.String("embd_id", e.modelRef), zap.Error(ferr))
@@ -353,6 +353,17 @@ func (e *embedder) swapModel(model *models.EmbeddingModel) {
 	e.model = model
 	e.limiterReady = false
 	e.limiterErr = nil
+}
+
+// currentModelID reports the tenant-model ID of the member a new embedding
+// attempt would use — the identity the failover flip retires.
+func (e *embedder) currentModelID() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.model == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.model.ModelID)
 }
 
 // distributeTokenCount attaches a token count to every input. Providers report

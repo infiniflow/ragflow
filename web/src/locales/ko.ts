@@ -28,6 +28,7 @@ export default {
       descriptionMaxLength: '설명은 최대 {{max}}자까지 입력할 수 있습니다.',
       next: '다음',
       create: '만들기',
+      createdAt: '생성 시각',
       edit: '편집',
       upload: '업로드',
       english: 'English',
@@ -430,6 +431,13 @@ export default {
       dataFlowRequired: '데이터 흐름을 선택해 주세요',
     },
     knowledgeDetails: {
+      infoFields: {
+        name: '이름',
+        size: '크기',
+        type: '유형',
+        create_time: '생성 시각',
+        update_time: '업데이트 시각',
+      },
       continueUpload: '계속 업로드',
       uploadPipelineDeletedTitle: '파싱 파이프라인을 사용할 수 없음',
       uploadPipelineDeletedContent:
@@ -563,6 +571,40 @@ export default {
       failed: '실패',
       completed: '완료',
       datasetLog: '데이터셋 로그',
+      ingestionProgress: {
+        status: '상태',
+        parsing: '파싱 중',
+        completed: '완료',
+        failed: '실패',
+        stopped: '중지됨',
+        totalDuration: '총 소요 시간',
+        chunks: 'Chunk',
+        currentStage: '현재 단계',
+        progress: '진행률',
+        elapsed: '경과 시간',
+        updatedAt: '업데이트 시각',
+        unavailable:
+          '진행 정보를 일시적으로 사용할 수 없습니다. 전체 로그를 확인해 주세요.',
+        detailUnavailable: '상세 진행 정보를 일시적으로 사용할 수 없습니다',
+        viewFullLog: '전체 로그 보기',
+        loadingEarlierEvents: '이전 이벤트를 불러오는 중…',
+        units: {
+          'page:parse': '페이지 파싱',
+          'chunk:final': '텍스트 분할',
+          'chunk:keywords': '키워드 추출',
+          'chunk:tags': '태그 추출',
+          'chunk:resume': '체크포인트 복구',
+          'chunk:remaining': '정보 보완',
+          'chunk:embed': 'Embedding',
+          'chunk:claim': '주장 추출',
+          'batch:generate': '배치 생성',
+          'batch:embed': '배치 Embedding',
+          'batch:map': '배치 매핑',
+          'job:plan': '작업 계획',
+          'page:refine': '페이지 정제',
+          'row:dedup': '행 중복 제거',
+        },
+      },
       created: '생성됨',
       learnMore: '기본 제공 파이프라인 소개',
       builtInParserDetails: '기본 제공 파서 세부 정보',
@@ -1347,6 +1389,9 @@ export default {
       serplyApiKeyTip:
         'Serply를 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
       serplyApiKeyMessage: 'Serply API Key를 입력해 주세요',
+      specstreamApiKeyTip:
+        'SpecStream을 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
+      specstreamApiKeyMessage: 'SpecStream API Key를 입력해 주세요',
       tavilyApiKeyTip:
         'API 키가 올바르게 설정되면 Tavily 기반 웹 검색이 데이터셋 검색을 보완하는 데 사용됩니다.',
       tavilyApiKeyMessage: 'Tavily API 키를 입력해 주세요',
@@ -2079,8 +2124,17 @@ export default {
       dataSourceTestSuccess: '데이터 소스 연결을 확인했습니다.',
       dataSourceTestFailed:
         '데이터 소스 연결 확인에 실패했습니다. 설정과 로그를 확인해 주세요.',
-      availableSourcesDescription: '추가할 데이터 소스를 선택하세요',
-      availableSources: '사용 가능한 소스',
+      dataSourceCategories: {
+        knowledgeAndLearning: '지식 및 학습',
+        fileStorage: '파일 저장소',
+        objectStorage: '객체 저장소',
+        messagingAndEmail: '메시징 및 이메일',
+        developmentAndProjectManagement: '개발 및 프로젝트 관리',
+        businessApplications: '비즈니스 애플리케이션',
+        databasesAndApis: '데이터베이스 및 API',
+        webAndSocial: '웹 및 소셜',
+        other: '기타',
+      },
       datasourceDescription: '데이터 소스 및 연결 관리',
       chatChannels: '채팅 채널',
       chatChannelsDescription: '채팅 채널 봇과 자격 증명을 관리합니다',
@@ -2744,6 +2798,7 @@ export default {
       uploadFolderTitle: '폴더 업로드',
       folder: '폴더',
       files: '파일',
+      allFiles: '모든 파일',
       name: '이름',
       uploadDate: '업로드 날짜',
       knowledgeBase: '데이터셋',
@@ -2781,6 +2836,9 @@ export default {
       includeHeadingContent: '상위 제목 내용 분리',
       includeHeadingContentTip:
         '활성화하면 chunk에 제목 경로와 내용만 포함되며, 상위 제목 바로 아래의 내용은 별도 chunk로 유지됩니다.',
+      chunkTokenCap: 'Chunk 토큰 상한',
+      chunkTokenCapTip:
+        '텍스트 chunk 하나의 최대 토큰 수입니다. 상한을 넘는 chunk는 문장 경계에서 다시 나누고, 경계가 없는 구간은 강제로 나눕니다. 표와 이미지는 나누지 않습니다.',
       rootAsHeading: '첫 번째 chunk를 전역 컨텍스트로 설정',
       rootAsHeadingTip:
         '첫 번째 분할을 전역 제목으로 처리하여 문서 계층 전반에서 일관된 컨텍스트를 유지합니다. 첫 번째 섹션이 주제를 식별하는 이력서에 적합합니다.',
@@ -3219,6 +3277,20 @@ export default {
       search1APICrawlUrl: 'URL',
       search1APICrawlUrlTip:
         '읽을 페이지의 HTTP 또는 HTTPS 절대 URL입니다. 에이전트 도구로 사용하면 에이전트가 URL을 제공합니다.',
+      specStreamSearch: 'SpecStream',
+      specStreamSearchDescription:
+        'SpecStream Search API로 실시간 웹을 검색하고 제목, URL, 스니펫이 포함된 순위별 결과를 반환합니다. API Key가 필요합니다.',
+      specStreamApiKeyTip:
+        '필수입니다. specstream.ai에서 API Key를 생성하세요.',
+      specStreamPassages: '본문 구절',
+      specStreamPassagesTip:
+        '상위 일치 페이지에서 추출한 본문 구절도 함께 반환하므로 따로 가져올 필요가 없습니다.',
+      specStreamExtract: 'SpecStream 추출',
+      specStreamExtractDescription:
+        'SpecStream Extract API로 웹 페이지나 문서(PDF, Word, Excel)를 읽고 제목과 본문을 반환합니다. API Key가 필요합니다.',
+      specStreamExtractUrl: 'URL',
+      specStreamExtractUrlTip:
+        '읽을 페이지 또는 문서의 HTTP 또는 HTTPS 절대 URL입니다. 에이전트 도구로 사용하면 에이전트가 URL을 제공합니다.',
       anySearchSearch: 'AnySearch',
       anySearchSearchDescription:
         'AnySearch를 통한 웹 및 분야별 검색입니다. 일반 웹 결과뿐 아니라 금융, 학술, 코드, 법률 등 분야별 결과를 제공합니다. API Key 없이 동작합니다.',
@@ -4389,6 +4461,7 @@ Important structured information may include: names, dates, locations, events, k
       email: '이메일',
       name: '이름',
       nickname: '닉네임',
+      nicknameMaxLength: '닉네임은 최대 100자까지 입력할 수 있습니다',
       status: '상태',
       id: 'ID',
       serviceType: '서비스 유형',

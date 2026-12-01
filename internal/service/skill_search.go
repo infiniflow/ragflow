@@ -664,7 +664,8 @@ func (s *SkillSearchService) getEmbedding(ctx context.Context, text, embdID, ten
 	}
 
 	// Group failover: a gp- reference whose member fails the embedding call
-	// flips inactive and retries once on the next member.
+	// flips inactive and retries once on the next member. A rejected payload
+	// fails identically on any member and must not flip one.
 	var response []models.EmbeddingData
 	err := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeEmbedding, embdID,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
@@ -682,7 +683,8 @@ func (s *SkillSearchService) getEmbedding(ctx context.Context, text, embdID, ten
 			}
 			response = resp
 			return nil
-		}, nil)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}

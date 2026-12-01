@@ -14,21 +14,14 @@
 //  limitations under the License.
 //
 
-//go:build !ee
+package progress
 
-package component
-
-import (
-	"context"
-
-	"ragflow/internal/entity"
-
-	"gorm.io/gorm"
+// Structured progress unit names. They are the keys consumed by the ingestion
+// log and the progress snapshot, and must stay in sync with the unit labels in
+// the web locales (knowledgeDetails.ingestionProgress.units).
+const (
+	UnitPageParse  = "page:parse"
+	UnitImageCrop  = "image:crop"
+	UnitChunkFinal = "chunk:final"
+	UnitChunkEmbed = "chunk:embed"
 )
-
-// defaultMarkGroupMemberInactive is a no-op in the community edition: model
-// groups are enterprise-only, so gp- references never resolve and no member
-// can be flipped. It reports false — the reference was not treated as a group.
-func defaultMarkGroupMemberInactive(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (bool, error) {
-	return false, nil
-}

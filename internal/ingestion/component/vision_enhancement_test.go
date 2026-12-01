@@ -113,7 +113,7 @@ func (c *visionEnhanceCaptureInvoker) invoke(
 // swapVisionGlobals replaces injectable vars and restores them on t.Cleanup.
 func swapVisionGlobals(
 	t *testing.T,
-	resolver func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error),
+	resolver func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error),
 	invoker func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error),
 	prompt func(string) (string, error),
 ) {
@@ -137,8 +137,8 @@ func swapVisionGlobals(
 	}
 }
 
-func fakeResolver(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-	return &visionEnhanceFakeDriver{}, "vision-model", &modelModule.APIConfig{}, 0, nil
+func fakeResolver(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+	return &visionEnhanceFakeDriver{}, "vision-model", "", &modelModule.APIConfig{}, 0, nil
 }
 
 func fakePrompt(language string) (string, error) {
@@ -163,7 +163,7 @@ func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T)
 
 	resolverCalls := 0
 	invoker := &visionEnhanceCaptureInvoker{}
-	swapVisionGlobals(t, func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	swapVisionGlobals(t, func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		resolverCalls++
 		return fakeResolver(ctx, db, tenantID, modelType)
 	}, invoker.invoke, fakePrompt)
@@ -933,8 +933,8 @@ func TestVisionEnhancement_PromptBuilderErrorSkipped(t *testing.T) {
 // (e.g., tenant has no IMAGE2TEXT model) skips enhancement silently.
 func TestVisionEnhancement_ModelResolveFailureSkipped(t *testing.T) {
 	swapVisionGlobals(t,
-		func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-			return nil, "", nil, 0, errors.New("no model")
+		func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+			return nil, "", "", nil, 0, errors.New("no model")
 		},
 		func(_ context.Context, _ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
 			t.Error("invoker should not be called when model resolve fails")
@@ -1199,17 +1199,17 @@ func TestVisionEnhancement_GlobalModelPreferredOverPDFParser(t *testing.T) {
 	})
 
 	tenantResolverCalled := false
-	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		tenantResolverCalled = true
-		return &visionEnhanceFakeDriver{}, "tenant-model", &modelModule.APIConfig{}, 0, nil
+		return &visionEnhanceFakeDriver{}, "tenant-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	var gotRef string
 	var gotType entity.ModelType
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		gotRef = ref
 		gotType = modelType
-		return &visionEnhanceFakeDriver{}, "custom-model", &modelModule.APIConfig{}, 0, nil
+		return &visionEnhanceFakeDriver{}, "custom-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	invoker := &visionEnhanceCaptureInvoker{}

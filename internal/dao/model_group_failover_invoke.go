@@ -12,7 +12,6 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
-//
 
 package dao
 
@@ -31,27 +30,35 @@ import (
 
 // InvokeWithGroupFailover is the shared failover orchestration for every model
 // invocation chain that resolves a gp- group reference: resolve → invoke, and
-// when the invocation fails retryably, flip the currently picked group member
-// inactive and retry on the next member (a fresh resolution). The cycle
-// repeats: each retry member that also fails retryably is flipped too, until a
-// member succeeds, the caller's context ends, an error fails canRetry, or the
-// group runs out of members.
+// when the invocation fails retryably, retire the exact member the attempt
+// used and retry on the next member (a fresh resolution). The cycle repeats:
+// each retry member that also fails retryably is retired too, until a member
+// succeeds, the caller's context ends, an error fails canRetry, or the group
+// runs out of members.
 //
 // resolve produces the model for the first attempt — a caller that already
 // resolved the model earlier (e.g. because intermediate phases need it) returns
 // that instance here. reresolve re-resolves the same reference after each flip;
 // pass nil to reuse resolve when resolve always performs a fresh lookup. invoke
 // performs the call; any state that must reset between attempts (streaming
-// accumulators and the like) is reset inside it. canRetry gates which
-// invocation errors qualify for failover (nil means every error does); the
-// orchestration itself refuses to retry once ctx is done. Failover only
-// applies to gp- references — non-group model IDs never flip and never retry.
+// accumulators and the like) is reset inside it. memberID extracts the
+// tenant-model ID of an attempt's target so the flip can retire exactly the
+// member that was invoked — a nil extract or an empty ID skips failover
+// entirely, since
+// retiring "the currently picked member" instead would risk retiring an
+// innocent member under concurrency (time-of-check to time-of-use). canRetry
+// gates which invocation errors qualify for failover (nil means every error
+// does); the orchestration itself refuses to retry once ctx is done. Failover
+// only applies to gp- references — non-group model IDs never flip and never
+// retry.
 //
 // Error semantics: a success returns nil; a first-attempt or retry error that
 // fails canRetry (or ends with the context) is returned as-is so it surfaces
-// exactly as it would without failover. When no member is left to try — the
-// flip fails, re-resolution finds no active member — an exhausted error
-// wrapping every failed attempt (errors.Join) is returned, so errors.Is
+// exactly as it would without failover. When no member is left to try —
+// re-resolution finds no active member, or the next attempt would repeat a
+// member already tried (the flip could not retire the failed member, e.g. a
+// concurrent failover did, so re-resolution picked it again) — an exhausted
+// error wrapping every failed attempt (errors.Join) is returned, so errors.Is
 // matches any of the member failures. Warn logs mark each failed transition.
 // In the community edition MarkGroupMemberInactive reports false, so this
 // collapses to a single resolve+invoke attempt.
@@ -64,6 +71,7 @@ func InvokeWithGroupFailover[T any](
 	resolve func(context.Context) (T, error),
 	reresolve func(context.Context) (T, error),
 	invoke func(context.Context, T) error,
+	memberID func(T) string,
 	canRetry func(error) bool,
 ) error {
 	attempts := []error{}
@@ -89,17 +97,32 @@ func InvokeWithGroupFailover[T any](
 	if db == nil {
 		return invErr
 	}
+	lastID := ""
+	if memberID != nil {
+		lastID = strings.TrimSpace(memberID(model))
+	}
+	if lastID == "" {
+		// Without the invoked member's identity the flip cannot retire the
+		// exact member that failed. Falling back to retiring "the currently
+		// picked member" would false-kill a healthy member under concurrency,
+		// so failover stops here and the original error surfaces.
+		common.WarnCtx(ctx, "model group failover: invocation target carries no member identity, skipping failover",
+			zap.String("model_ref", modelRef))
+		return invErr
+	}
 	if reresolve == nil {
 		reresolve = resolve
 	}
 	for ctx.Err() == nil {
-		flipped, ferr := MarkGroupMemberInactive(ctx, db, strings.TrimSpace(tenantID), groupID, modelType)
-		if ferr != nil {
+		// Retire exactly the member that just failed. A false flip is not an
+		// error: the member is already inactive (a concurrent failover
+		// retired it) or cannot be pinpointed (the same model enrolled
+		// twice) — flipping a different member instead would be a false
+		// kill. The re-resolve below decides what to try next, and the
+		// member-name guard stops the loop if it cannot advance.
+		if _, ferr := MarkGroupMemberInactive(ctx, db, strings.TrimSpace(tenantID), groupID, lastID, modelType); ferr != nil {
 			common.WarnCtx(ctx, "model group failover: failed to mark member inactive",
 				zap.String("model_ref", modelRef), zap.Error(ferr))
-			return exhaustedGroupError(groupID, attempts)
-		}
-		if !flipped {
 			return exhaustedGroupError(groupID, attempts)
 		}
 		retryModel, rerr := reresolve(ctx)
@@ -108,6 +131,15 @@ func InvokeWithGroupFailover[T any](
 				zap.String("model_ref", modelRef), zap.Error(rerr))
 			return exhaustedGroupError(groupID, attempts)
 		}
+		nextID := strings.TrimSpace(memberID(retryModel))
+		if nextID == "" || nextID == lastID {
+			// The re-resolve did not advance to a distinguishable new member
+			// (nothing was retired, so it picked the failed member again, or
+			// the group only holds members sharing one identity).
+			// Retrying would repeat a known failure forever; stop.
+			return exhaustedGroupError(groupID, attempts)
+		}
+		lastID = nextID
 		invErr = invoke(ctx, retryModel)
 		if invErr == nil {
 			return nil

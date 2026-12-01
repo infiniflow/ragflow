@@ -51,8 +51,8 @@ type modelTarget struct {
 	SupportsTools bool
 }
 
-// ErrNoDefaultModel reports that a membership has no configured model for the
-// requested capability.
+// ErrNoDefaultModel reports that no user, Tenant role, or system role model is
+// configured for the requested capability.
 var ErrNoDefaultModel = errors.New("no default model configured")
 
 // ModelReference returns the internal ID when available, falling back to the
@@ -121,7 +121,7 @@ func (f *ModelFactory) NewChatModel(ctx context.Context, modelRef string) (*mode
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, info), nil
+	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, info, target.ModelID), nil
 }
 
 // NewDefaultChatModel constructs the tenant's configured default chat model.
@@ -132,7 +132,7 @@ func (f *ModelFactory) NewDefaultChatModel(ctx context.Context) (*modelModule.Ch
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, info), nil
+	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, info, target.ModelID), nil
 }
 
 // NewEmbeddingModel resolves and constructs an embedding model.
@@ -143,7 +143,7 @@ func (f *ModelFactory) NewEmbeddingModel(ctx context.Context, modelRef string) (
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info), nil
+	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
 }
 
 // NewDefaultEmbeddingModel constructs the tenant's configured default embedding model.
@@ -154,7 +154,7 @@ func (f *ModelFactory) NewDefaultEmbeddingModel(ctx context.Context) (*modelModu
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info), nil
+	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
 }
 
 // NewRerankModel resolves and constructs a rerank model.
@@ -165,7 +165,7 @@ func (f *ModelFactory) NewRerankModel(ctx context.Context, modelRef string) (*mo
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info), nil
+	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
 }
 
 // NewDefaultRerankModel constructs the tenant's configured default rerank model.
@@ -176,7 +176,7 @@ func (f *ModelFactory) NewDefaultRerankModel(ctx context.Context) (*modelModule.
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info), nil
+	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
 }
 
 // NewOCRModel resolves and constructs an OCR model.
@@ -185,7 +185,7 @@ func (f *ModelFactory) NewOCRModel(ctx context.Context, modelRef string) (*model
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewOCRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewOCRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewASRModel resolves and constructs a speech-to-text model.
@@ -194,7 +194,7 @@ func (f *ModelFactory) NewASRModel(ctx context.Context, modelRef string) (*model
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewDefaultASRModel constructs the tenant's configured default speech-to-text model.
@@ -203,7 +203,7 @@ func (f *ModelFactory) NewDefaultASRModel(ctx context.Context) (*modelModule.ASR
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewTTSModel resolves and constructs a text-to-speech model.
@@ -212,7 +212,7 @@ func (f *ModelFactory) NewTTSModel(ctx context.Context, modelRef string) (*model
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewDefaultTTSModel constructs the tenant's configured default text-to-speech model.
@@ -221,7 +221,7 @@ func (f *ModelFactory) NewDefaultTTSModel(ctx context.Context) (*modelModule.TTS
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // ResolveInfo returns model metadata without exposing API credentials or a driver.
@@ -555,6 +555,15 @@ func (f *ModelFactory) resolveDefaultConfig(ctx context.Context, modelType entit
 	return f.resolveConfigAuthorized(ctx, modelType, ref)
 }
 
+// DefaultModelReference exposes the tenant's configured default model
+// reference for the given type, un-picked. Streaming call sites use it to keep
+// a gp- group reference intact (instead of collapsing it to the picked member
+// via ResolveDefaultInfo + ModelReference), so the stream adapter can still
+// fail over across the group.
+func (f *ModelFactory) DefaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
+	return f.defaultModelReference(ctx, modelType)
+}
+
 func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
 	if modelType == 0 {
 		return "", fmt.Errorf("%w: model type is required", errModelConfigUnavailable)
@@ -574,14 +583,41 @@ func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType enti
 	if err != nil {
 		return "", fmt.Errorf("failed to get user tenant model settings: %s type %s: %w", tenantID, modelType, err)
 	}
-	modelName, modelID := defaultModelRefs(membership, modelType)
-	if modelID != "" {
-		return modelID, nil
+	refs, err := defaultModelReferences(ctx, membership)
+	if err != nil {
+		return "", err
 	}
-	if strings.TrimSpace(modelName) == "" {
-		return "", fmt.Errorf("no default %s model is set: %w", modelType, ErrNoDefaultModel)
+	if ref := strings.TrimSpace(refs[modelType]); ref != "" {
+		return ref, nil
 	}
-	return modelName, nil
+	return "", fmt.Errorf("no default %s model is set: %w", modelType, ErrNoDefaultModel)
+}
+
+func defaultModelReferences(ctx context.Context, membership *entity.UserTenant) (map[entity.ModelType]string, error) {
+	refs := userDefaultModelReferences(membership)
+	if err := applyRoleDefaultModelReferences(ctx, membership, refs); err != nil {
+		return nil, err
+	}
+	return refs, nil
+}
+
+func userDefaultModelReferences(membership *entity.UserTenant) map[entity.ModelType]string {
+	refs := make(map[entity.ModelType]string, len(defaultModelTypeNames))
+	for _, modelTypeName := range defaultModelTypeNames {
+		_, _, modelType, err := defaultModelFields(modelTypeName)
+		if err != nil {
+			continue
+		}
+		modelName, modelID := defaultModelRefs(membership, modelType)
+		ref := strings.TrimSpace(modelID)
+		if ref == "" {
+			ref = strings.TrimSpace(modelName)
+		}
+		if ref != "" {
+			refs[modelType] = ref
+		}
+	}
+	return refs
 }
 
 func defaultModelRefs(membership *entity.UserTenant, modelType entity.ModelType) (string, string) {
@@ -780,7 +816,7 @@ func (s *ModelFactory) resolveModelIdentity(ctx context.Context, requestedType e
 		}
 	}
 	provider, instance := identity.providerEntity, identity.instanceEntity
-	if provider.TenantID != tenantID {
+	if provider.TenantID != tenantID && !allowSystemModelProviderForRoleDefault(ctx, provider, owner.UserID, tenantID) {
 		return nil, fmt.Errorf("%w: tenant %s can use only its owner's model configuration", errModelConfigUnavailable, tenantID)
 	}
 	if instance.ProviderID != provider.ID {
@@ -801,7 +837,11 @@ func (s *ModelFactory) resolveModelIdentity(ctx context.Context, requestedType e
 	}
 	nonOwnerPermissionsChecked := false
 	if provider.UserID != owner.UserID {
-		if err := authorizeNonOwnerModelConfiguration(ctx, provider, instance, checkedModels); err != nil {
+		permissionCtx := ctx
+		if userID == "" && provider.TenantID == "" && provider.UserID == "" {
+			permissionCtx = permission.WithIdentity(ctx, owner.UserID, tenantID)
+		}
+		if err := authorizeNonOwnerModelConfiguration(permissionCtx, provider, instance, checkedModels); err != nil {
 			return nil, fmt.Errorf("%w: user %s cannot use model configuration owned by %s: %w", errModelConfigUnavailable, userID, provider.UserID, err)
 		}
 		nonOwnerPermissionsChecked = true

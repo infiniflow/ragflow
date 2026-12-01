@@ -835,8 +835,20 @@ func (s *ChatPipelineService) AsyncChat(
 
 		// keyword — extract top-N keywords from the question via LLM and
 		// append them to the question text to boost lexical retrieval recall.
+		// Group failover: a gp- chat_id whose member fails the keyword call
+		// flips inactive and retries on the next member. The keyword stage
+		// resolves fresh instead of reusing the pipeline's pre-resolved
+		// chatModel: earlier refinement stages (e.g. metadata filtering) may
+		// already have flipped that member inactive, and re-targeting it
+		// would fail and flip a healthy member behind it.
 		if useKW, _ := chat.PromptConfig["keyword"].(bool); useKW && chatModel != nil && len(questions) > 0 {
-			if kw, err := KeywordExtraction(ctx, chatModel, questions[len(questions)-1], 3); err == nil && kw != "" {
+			keywordRef := &ChatModelRef{TenantID: chat.TenantID, Ref: strings.TrimSpace(chat.LLMID)}
+			var kw string
+			if err := keywordRef.Invoke(ctx, func(ctx context.Context, model *modelModule.ChatModel) error {
+				extracted, xerr := KeywordExtraction(ctx, model, questions[len(questions)-1], 3)
+				kw = extracted
+				return xerr
+			}); err == nil && kw != "" {
 				original := questions[len(questions)-1]
 				questions[len(questions)-1] = AppendKeywords(original, kw)
 				common.Debug("keyword extraction applied",
@@ -1007,6 +1019,11 @@ func (s *ChatPipelineService) AsyncChat(
 								}
 								result = r
 								return nil
+							}, func(m *retrievalModels) string {
+								if failoverType == entity.ModelTypeEmbedding {
+									return m.embedding.ModelID
+								}
+								return m.rerank.ModelID
 							}, failoverCanRetry)
 						if retErr != nil {
 							resetResult()
@@ -1560,6 +1577,7 @@ func (s *ChatPipelineService) AsyncChat(
 					}
 					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
 				if ctx.Err() != nil {
@@ -1658,6 +1676,7 @@ func (s *ChatPipelineService) AsyncChat(
 					}
 					return nil
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				nil)
 			timer.Exit(common.PhaseGenerateAnswer)
 
@@ -1995,6 +2014,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 					fullAnswer = ""
 					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
 				if ctx.Err() != nil {
@@ -2082,6 +2102,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 					resp = r
 					return nil
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				nil)
 			if err != nil {
 				sendResult(AsyncChatResult{
@@ -2115,23 +2136,6 @@ func (s *ChatPipelineService) AsyncChatSolo(
 	}()
 
 	return out, nil
-}
-
-// flipChatGroupMember deactivates the currently picked member of a gp- chat
-// model reference (best-effort) so the next NewChatModel on the same
-// reference picks the next member, mirroring the ingestion dispatchers'
-// failover. No-op for non-group references; failures are logged without
-// masking the original model error.
-func (s *ChatPipelineService) flipChatGroupMember(ctx context.Context, tenantID, llmID string) {
-	groupID, ok := common.ParseGroupModelRef(llmID)
-	if !ok {
-		return
-	}
-	if _, err := dao.MarkGroupMemberInactive(ctx, dao.DB, strings.TrimSpace(tenantID), groupID, entity.ModelTypeChat); err != nil {
-		common.WarnCtx(ctx, "chat completions: model group failover flip failed",
-			zap.String("llm_id", llmID),
-			zap.Error(err))
-	}
 }
 
 // text content (entries joined by "\n\n") and image data URIs, reading

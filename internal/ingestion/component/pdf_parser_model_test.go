@@ -329,9 +329,9 @@ func TestTenantPDFParserMissingModelIDInvokeDoesNotFallback(t *testing.T) {
 				renderCalls++
 				return []pdfVisionPage{{PageNumber: 1, WidthPts: 100, HeightPts: 200, ImageURL: "data:image/png;base64,fixture"}}, nil
 			}
-			pdfVisionModelResolver = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+			pdfVisionModelResolver = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 				resolveCalls++
-				return nil, "unexpected-vlm", nil, nil
+				return nil, "unexpected-vlm", "", nil, nil
 			}
 			pdfVisionPromptLoader = func(string) (string, error) {
 				promptCalls++

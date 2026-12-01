@@ -20,7 +20,6 @@ package admin
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -38,7 +37,7 @@ import (
 
 // Run starts the RAGFlow admin HTTP server. It blocks until ctx is canceled,
 // then gracefully shuts the HTTP server down.
-func Run(ctx context.Context, serverType common.ServerType, arguments *bootstrap.ServerArgs) error {
+func Run(ctx context.Context, serverType common.ServerType, serverName string, arguments *bootstrap.ServerArgs) error {
 	globalConfig := server.GetConfig()
 
 	adminService := adminapi.NewService()
@@ -86,11 +85,11 @@ func Run(ctx context.Context, serverType common.ServerType, arguments *bootstrap
 		Addr:    addr,
 		Handler: ginEngine,
 	}
-	listener, err := net.Listen("tcp", addr)
+	adminListener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen admin server on %s: %w", addr, err)
 	}
-	defer listener.Close()
+	defer adminListener.Close()
 	if serverType == common.ServerTypeAdmin {
 		// Print RAGFlow Admin logo
 		common.Info("" +
@@ -112,13 +111,11 @@ func Run(ctx context.Context, serverType common.ServerType, arguments *bootstrap
 	defer stopMetrics()
 
 	// Start HTTP server in a goroutine
-	serveErr := make(chan error, 1)
+	errorChannel := make(chan error, 2)
 	common.Info(fmt.Sprintf("Starting RAGFlow admin HTTP server on port: %d", adminConfig.HTTPPort))
-	go func() {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErr <- err
-		}
-	}()
+
+	go bootstrap.Serve(serverName, srv, adminListener, errorChannel)
+
 	if arguments.Ready != nil {
 		if err = arguments.Ready(); err != nil {
 			srv.Close()
@@ -130,7 +127,7 @@ func Run(ctx context.Context, serverType common.ServerType, arguments *bootstrap
 	var runErr error
 	select {
 	case <-ctx.Done():
-	case runErr = <-serveErr:
+	case runErr = <-errorChannel:
 	}
 
 	common.Info("Received shutdown signal")

@@ -98,7 +98,7 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 			}
 			text = strings.TrimSpace(*response.Text)
 			return nil
-		}, ocrFailoverCanRetry)
+		}, func(t *selectedImageOCRTarget) string { return t.modelName }, ocrFailoverCanRetry)
 	if err != nil {
 		return "", err
 	}
