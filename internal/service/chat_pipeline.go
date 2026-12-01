@@ -25,6 +25,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"ragflow/internal/license"
 
 	"ragflow/internal/agentic_rag"
 	"ragflow/internal/common"
@@ -38,7 +39,6 @@ import (
 	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 	"regexp"
 	"slices"
 	"sort"
@@ -2166,7 +2166,7 @@ func (s *ChatPipelineService) splitChatAttachments(ctx context.Context, files in
 		fileSvc := file.NewFileService(nil)
 		texts, images, err := fileSvc.GetFileContents(ctx, fileDicts)
 		if err != nil {
-			if errors.Is(err, utility.ErrFeatureDisabled) {
+			if errors.Is(err, license.ErrFeatureDisabled) {
 				return "", nil, err
 			}
 			common.Warn("GetFileContents failed in splitChatAttachments",
@@ -2738,7 +2738,7 @@ func splitFileAttachments(ctx context.Context, files interface{}, raw bool) (tex
 		fileSvc := file.NewFileService(nil)
 		texts, images, err := fileSvc.GetFileContents(ctx, fileDicts)
 		if err != nil {
-			if errors.Is(err, utility.ErrFeatureDisabled) {
+			if errors.Is(err, license.ErrFeatureDisabled) {
 				return nil, nil, err
 			}
 			common.Warn("GetFileContents failed, falling back to string splitting", zap.Error(err))
