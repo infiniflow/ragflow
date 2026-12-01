@@ -347,6 +347,43 @@ func TestAnthropicChatRejectsMalformedResponse(t *testing.T) {
 	}
 }
 
+func TestAnthropicChatPreservesTokenLimitWithoutText(t *testing.T) {
+	withSSRFBypass(t)
+	apiKey := "test-key"
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{name: "thinking only", body: `{"stop_reason":"max_tokens","content":[{"type":"thinking","thinking":"partial"}]}`},
+		{name: "empty limited", body: `{"stop_reason":"max_tokens","content":[]}`},
+		{name: "unmarked empty", body: `{"stop_reason":"end_turn","content":[]}`, wantErr: "no content"},
+		{name: "unmarked thinking only", body: `{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"partial"}]}`, wantErr: "no text content"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newAnthropicServer(t, "/v1/messages", func(_ *testing.T, _ map[string]interface{}, w http.ResponseWriter) {
+				_, _ = w.Write([]byte(tc.body))
+			})
+			defer srv.Close()
+
+			resp, err := newAnthropicForTest(srv.URL).ChatWithMessages(t.Context(), "claude",
+				[]Message{{Role: "user", Content: "ping"}}, &APIConfig{ApiKey: &apiKey}, nil, nil)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ChatWithMessages: %v", err)
+			}
+			if resp.FinishReason != "max_tokens" || resp.Answer == nil || *resp.Answer != "" {
+				t.Fatalf("expected token limit with an empty answer, got %+v", resp)
+			}
+		})
+	}
+}
+
 func TestAnthropicChatStreamlyWithSenderHappyPath(t *testing.T) {
 	withSSRFBypass(t)
 	srv := newAnthropicServer(t, "/v1/messages", func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {

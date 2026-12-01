@@ -471,7 +471,8 @@ func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, 
 	if err := json.Unmarshal(body, &result); err != nil {
 		return chatResponseParts{}, fmt.Errorf("failed to parse response: %w", err)
 	}
-	if len(result.Content) == 0 {
+	outputLimited := result.StopReason == "max_tokens"
+	if len(result.Content) == 0 && !outputLimited {
 		return chatResponseParts{}, fmt.Errorf("no content in Anthropic response")
 	}
 
@@ -495,7 +496,7 @@ func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, 
 			toolCalls = append(toolCalls, map[string]any{"id": block.ID, "type": "function", "function": map[string]any{"name": block.Name, "arguments": string(arguments)}})
 		}
 	}
-	if answer.Len() == 0 && len(toolCalls) == 0 {
+	if answer.Len() == 0 && len(toolCalls) == 0 && !outputLimited {
 		return chatResponseParts{}, fmt.Errorf("no text content in Anthropic response")
 	}
 
