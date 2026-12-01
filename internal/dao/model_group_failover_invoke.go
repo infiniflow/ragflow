@@ -57,11 +57,16 @@ import (
 // exactly as it would without failover. When no member is left to try —
 // re-resolution finds no active member, or the next attempt would repeat a
 // member already tried (the flip could not retire the failed member, e.g. a
-// concurrent failover did, so re-resolution picked it again) — an exhausted
+// concurrent failover did, so re-resolution picked it again, or re-resolution
+// produced another identity-less target after one was tried) — an exhausted
 // error wrapping every failed attempt (errors.Join) is returned, so errors.Is
-// matches any of the member failures. Warn logs mark each failed transition.
-// In the community edition MarkGroupMemberInactive reports false, so this
-// collapses to a single resolve+invoke attempt.
+// matches any of the member failures. A re-resolved target without a member
+// identity (a fallback outside the group, e.g. a tenant default) is still
+// invoked once — it is a different endpoint — but its failure can never flip
+// a member and never triggers a second identity-less attempt. Warn logs mark
+// each failed transition. In the community edition
+// MarkGroupMemberInactive reports false, so this collapses to a single
+// resolve+invoke attempt.
 func InvokeWithGroupFailover[T any](
 	ctx context.Context,
 	db *gorm.DB,
@@ -113,13 +118,13 @@ func InvokeWithGroupFailover[T any](
 	if reresolve == nil {
 		reresolve = resolve
 	}
+	blankIdentity := false
 	for ctx.Err() == nil {
 		// Retire exactly the member that just failed. A false flip is not an
 		// error: the member is already inactive (a concurrent failover
-		// retired it) or cannot be pinpointed (the same model enrolled
-		// twice) — flipping a different member instead would be a false
+		// retired it) — flipping a different member instead would be a false
 		// kill. The re-resolve below decides what to try next, and the
-		// member-name guard stops the loop if it cannot advance.
+		// member-identity guard stops the loop if it cannot advance.
 		if _, ferr := MarkGroupMemberInactive(ctx, db, strings.TrimSpace(tenantID), groupID, lastID, modelType); ferr != nil {
 			common.WarnCtx(ctx, "model group failover: failed to mark member inactive",
 				zap.String("model_ref", modelRef), zap.Error(ferr))
@@ -132,13 +137,15 @@ func InvokeWithGroupFailover[T any](
 			return exhaustedGroupError(groupID, attempts)
 		}
 		nextID := strings.TrimSpace(memberID(retryModel))
-		if nextID == "" || nextID == lastID {
-			// The re-resolve did not advance to a distinguishable new member
-			// (nothing was retired, so it picked the failed member again, or
-			// the group only holds members sharing one identity).
-			// Retrying would repeat a known failure forever; stop.
+		if nextID == lastID || (nextID == "" && blankIdentity) {
+			// The re-resolve did not advance: it picked the failed member
+			// again (nothing was retired, e.g. a concurrent failover got
+			// there first), or it produced another identity-less target
+			// after one was already tried. Retrying would repeat a known
+			// failure forever; stop.
 			return exhaustedGroupError(groupID, attempts)
 		}
+		blankIdentity = nextID == ""
 		lastID = nextID
 		invErr = invoke(ctx, retryModel)
 		if invErr == nil {
