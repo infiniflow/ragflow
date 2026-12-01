@@ -1726,32 +1726,40 @@ func (s *ChunkService) PrecheckAddChunk(ctx context.Context, req *service.AddChu
 	return nil
 }
 
+// chunkLookupState distinguishes a missing row (a deterministic error the
+// precheck must report synchronously) from a read failure (transient; the
+// background write re-reads authoritatively and reports it there).
+type chunkLookupState int
+
+const (
+	chunkLookupSkipped chunkLookupState = iota // no engine or read failed: defer to write
+	chunkLookupMissing                         // engine authoritatively has no row
+	chunkLookupFound
+)
+
 // storedChunkForEdit reads the engine row of the chunk being edited so the
 // synchronous precheck can (a) verify the row belongs to the requested
 // document — a check the pre-async UpdateChunk did inline — and (b) apply the
 // same external-image grandfather rule as the background write. One read
 // serves both, keeping the foreground and background views consistent.
-// A read failure is not a validation error: the write re-reads the row and
-// validates authoritatively, so the precheck skips both checks and lets the
-// background report any problem.
-func (s *ChunkService) storedChunkForEdit(ctx context.Context, req *service.UpdateChunkRequest) (map[string]interface{}, error) {
+func (s *ChunkService) storedChunkForEdit(ctx context.Context, req *service.UpdateChunkRequest) (map[string]interface{}, chunkLookupState) {
 	if s.docEngine == nil {
-		return nil, nil
+		return nil, chunkLookupSkipped
 	}
 	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
 	if err != nil || kb == nil {
-		return nil, nil
+		return nil, chunkLookupSkipped
 	}
 	indexName := fmt.Sprintf("ragflow_%s", kb.TenantID)
 	raw, err := s.docEngine.GetChunk(ctx, indexName, req.ChunkID, []string{req.DatasetID})
 	if err != nil {
-		return nil, nil
+		return nil, chunkLookupSkipped
 	}
 	existing, ok := raw.(map[string]interface{})
 	if !ok || existing == nil {
-		return nil, nil
+		return nil, chunkLookupMissing
 	}
-	return existing, nil
+	return existing, chunkLookupFound
 }
 
 // PrecheckUpdateChunk validates an edit request synchronously. Content edits
@@ -1777,11 +1785,11 @@ func (s *ChunkService) PrecheckUpdateChunk(ctx context.Context, req *service.Upd
 	// the body. UpdateChunk checks this against the engine row in the background;
 	// without the same check here a PATCH aimed at another document's chunk is
 	// acknowledged with code 0 and the rejection is only ever logged.
-	existing, err := s.storedChunkForEdit(ctx, req)
-	if err != nil {
-		return err
+	existing, state := s.storedChunkForEdit(ctx, req)
+	if state == chunkLookupMissing {
+		return updateChunkError{code: common.CodeDataError, message: "chunk not found: " + req.ChunkID}
 	}
-	if existing != nil {
+	if state == chunkLookupFound {
 		if docID, ok := existing["doc_id"].(string); !ok || docID != req.DocumentID {
 			return updateChunkError{code: common.CodeDataError, message: "chunk not found"}
 		}

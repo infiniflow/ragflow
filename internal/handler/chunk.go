@@ -54,8 +54,7 @@ type ChunkHandler struct {
 	chunkService chunkService
 	userService  *service.UserService
 	// dispatchAsync runs the heavy service call off the request goroutine.
-	// Tests inject a deterministic dispatcher; nil means run inline (kept for
-	// callers that construct the handler directly without the async seam).
+	// Handlers must be constructed with a dispatcher; there is no inline fallback.
 	dispatchAsync func(ctx context.Context, work func(context.Context))
 }
 
@@ -773,5 +772,10 @@ func (h *ChunkHandler) AddChunk(c *gin.Context) {
 		}
 	})
 
-	common.RespondSuccess(c, nil, chunkAsyncMessage)
+	// The write is queued, but the chunk identity is deterministic, so return
+	// it with the acknowledgement. SDK/HTTP clients rely on data.chunk to track
+	// the pending chunk by id; only the derived fields arrive later.
+	common.RespondSuccess(c, map[string]interface{}{
+		"chunk": service.PendingChunk(&req),
+	}, chunkAsyncMessage)
 }

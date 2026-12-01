@@ -231,3 +231,54 @@ func TestDefaultChunkDispatch_RecoversPanic(t *testing.T) {
 		t.Fatal("dispatched work did not run")
 	}
 }
+
+// TestAddChunkAsync_ReturnsPreallocatedChunk pins the client contract: even
+// though the derived write is queued, the caller must receive a chunk identity
+// in data.chunk so SDK/HTTP clients can track the pending chunk by id. The id
+// is deterministic (common.ChunkID), so the handler can produce it before
+// dispatch without waiting for the background task.
+func TestAddChunkAsync_ReturnsPreallocatedChunk(t *testing.T) {
+	svc := &mockChunkSvc{
+		addChunkFn: func(context.Context, *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+			t.Fatal("service must not run inline in handler")
+			return nil, nil
+		},
+	}
+	rec := &asyncRecorder{runInline: false}
+	h := asyncTestHandler(svc, rec)
+
+	w := serveAsyncPost(t, h, `{"content":"new chunk","important_keywords":["k1"],"questions":["q1"],"tag_kwd":["t1"]}`)
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	data, ok := resp["data"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("data missing in response: %s", w.Body.String())
+	}
+	chunk, ok := data["chunk"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("data.chunk missing in response: %s", w.Body.String())
+	}
+	if got, want := chunk["id"], common.ChunkID("doc-1", "new chunk"); got != want {
+		t.Fatalf("chunk id = %v, want %v", got, want)
+	}
+	if got := chunk["content"]; got != "new chunk" {
+		t.Fatalf("chunk content = %v, want new chunk", got)
+	}
+	for field, want := range map[string]string{
+		"dataset_id": "kb-1", "document_id": "doc-1",
+	} {
+		if got := chunk[field]; got != want {
+			t.Fatalf("chunk %s = %v, want %v", field, got, want)
+		}
+	}
+	for field, want := range map[string][]interface{}{
+		"important_keywords": {"k1"}, "tag_kwd": {"t1"},
+	} {
+		got, ok := chunk[field].([]interface{})
+		if !ok || len(got) != len(want) || got[0] != want[0] {
+			t.Fatalf("chunk %s = %v, want %v", field, got, want)
+		}
+	}
+}

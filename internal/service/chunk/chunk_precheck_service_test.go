@@ -17,6 +17,7 @@
 package chunk
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -156,5 +157,51 @@ func TestPrecheckUpdateChunkAcceptsOwnChunkWithoutContent(t *testing.T) {
 		ChunkID:    "chunk-1",
 	}); err != nil {
 		t.Fatalf("an edit of the document's own chunk must pass precheck, got %v", err)
+	}
+}
+
+// TestPrecheckUpdateChunkRejectsMissingChunk pins P4: when the engine
+// authoritatively has no row for the chunk id, the precheck must reject it
+// synchronously — the pre-async UpdateChunk returned "chunk not found" before
+// any work was queued. A deferred-only rejection acknowledges with code 0 and
+// leaves the caller believing the edit succeeded.
+func TestPrecheckUpdateChunkRejectsMissingChunk(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+
+	svc := newContentGuardTestService(&updateChunkTestEngine{existingChunk: nil})
+	edited := "edit a chunk that no longer exists"
+	err := svc.PrecheckUpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
+		DatasetID:  "kb-1",
+		DocumentID: "doc-1",
+		ChunkID:    "chunk-1",
+		Content:    &edited,
+	})
+	assertCodedError(t, err, common.CodeDataError, "chunk not found")
+}
+
+// TestPrecheckUpdateChunkDefersOnEngineReadError is the adversarial companion
+// for P5: a transient engine read failure is NOT a validation error. The
+// background write re-reads authoritatively, so the precheck must not reject a
+// potentially valid edit just because the engine was momentarily unavailable.
+func TestPrecheckUpdateChunkDefersOnEngineReadError(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+
+	svc := newContentGuardTestService(&updateChunkTestEngine{getErr: errors.New("engine unavailable")})
+	edited := "valid edit during a transient engine failure"
+	if err := svc.PrecheckUpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
+		DatasetID:  "kb-1",
+		DocumentID: "doc-1",
+		ChunkID:    "chunk-1",
+		Content:    &edited,
+	}); err != nil {
+		t.Fatalf("engine read failure must be deferred to the write, got %v", err)
 	}
 }

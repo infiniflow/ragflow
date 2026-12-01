@@ -2481,10 +2481,14 @@ func (e *listChunksSearchEngine) Search(_ context.Context, req *types.SearchRequ
 type updateChunkTestEngine struct {
 	parseTestDocEngine
 	existingChunk interface{}
+	getErr        error
 	updateCalls   []updateChunksCall
 }
 
 func (e *updateChunkTestEngine) GetChunk(context.Context, string, string, []string) (interface{}, error) {
+	if e.getErr != nil {
+		return nil, e.getErr
+	}
 	return e.existingChunk, nil
 }
 
