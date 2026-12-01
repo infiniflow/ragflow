@@ -324,13 +324,14 @@ func TestToolChatRetriesOnlyBeforeObservableWork(t *testing.T) {
 	temporary := errors.New("API request failed with status 503: unavailable")
 	answer := "ok"
 	for _, tc := range []struct {
-		name       string
-		respond    func(int) (*ChatResponse, error)
-		wantErr    error
-		wantCalls  int
-		wantTools  int
-		wantDeltas int
-		streamOnly bool
+		name         string
+		respond      func(int) (*ChatResponse, error)
+		wantErr      error
+		wantCalls    int
+		wantTools    int
+		wantDeltas   int
+		streamOnly   bool
+		replayUnsafe bool
 	}{
 		{
 			name:      "permanent provider error",
@@ -363,17 +364,19 @@ func TestToolChatRetriesOnlyBeforeObservableWork(t *testing.T) {
 				}
 				return nil, temporary
 			},
-			wantErr:   temporary,
-			wantCalls: 2,
-			wantTools: 1,
+			wantErr:      temporary,
+			wantCalls:    2,
+			wantTools:    1,
+			replayUnsafe: true,
 		},
 		{
-			name:       "provider fails after delivering a stream delta",
-			respond:    func(int) (*ChatResponse, error) { return &ChatResponse{Answer: &answer}, temporary },
-			wantErr:    temporary,
-			wantCalls:  1,
-			wantDeltas: 1,
-			streamOnly: true,
+			name:         "provider fails after delivering a stream delta",
+			respond:      func(int) (*ChatResponse, error) { return &ChatResponse{Answer: &answer}, temporary },
+			wantErr:      temporary,
+			wantCalls:    1,
+			wantDeltas:   1,
+			streamOnly:   true,
+			replayUnsafe: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -404,6 +407,9 @@ func TestToolChatRetriesOnlyBeforeObservableWork(t *testing.T) {
 					}
 					if !errors.Is(err, tc.wantErr) {
 						t.Errorf("error = %v, want %v", err, tc.wantErr)
+					}
+					if got := IsToolChatReplayUnsafe(err); got != tc.replayUnsafe {
+						t.Errorf("replay unsafe = %v, want %v", got, tc.replayUnsafe)
 					}
 					if driver.calls != tc.wantCalls || session.calls != tc.wantTools {
 						t.Errorf("provider calls = %d, tool calls = %d, want %d and %d", driver.calls, session.calls, tc.wantCalls, tc.wantTools)

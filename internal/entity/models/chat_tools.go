@@ -19,6 +19,7 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -58,6 +59,17 @@ const (
 	defaultMaxRetries = 3
 	defaultMaxRounds  = 5
 )
+
+type toolChatReplayError struct{ error }
+
+func (e toolChatReplayError) Unwrap() error { return e.error }
+
+// IsToolChatReplayUnsafe reports whether retrying the whole turn could repeat
+// a tool invocation or an already forwarded stream delta.
+func IsToolChatReplayUnsafe(err error) bool {
+	var replayErr toolChatReplayError
+	return errors.As(err, &replayErr)
+}
 
 // ChatWithTools runs the non-streaming tool-calling loop.
 func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history []Message, chatCfg *ChatConfig) (string, int, error) {
@@ -100,7 +112,10 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 		if err == nil {
 			return answer, tokens, nil
 		}
-		if toolExecutionStarted || !common.IsTransientError(err) {
+		if toolExecutionStarted {
+			return "", 0, toolChatReplayError{err}
+		}
+		if !common.IsTransientError(err) {
 			return "", 0, err
 		}
 		if attempt == maxRetries {
@@ -264,7 +279,10 @@ func (cm *ChatModel) ChatStreamlyWithTools(ctx context.Context, system string, h
 		if err == nil {
 			return totalTokens, nil
 		}
-		if replayUnsafe || !common.IsTransientError(err) {
+		if replayUnsafe {
+			return 0, toolChatReplayError{err}
+		}
+		if !common.IsTransientError(err) {
 			return 0, err
 		}
 		if attempt == maxRetries {
