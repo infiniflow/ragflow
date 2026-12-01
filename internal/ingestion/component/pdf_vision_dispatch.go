@@ -3436,7 +3436,7 @@ func dispatchSoMarkPDF(
 		modelID   string
 	}
 	resolveTarget := func(ctx context.Context) (*soMarkTarget, error) {
-		driver, modelName, modelID, apiConfig, err := resolveSoMarkModelForDispatch(ctx, db, tenantID, modelID)
+		driver, modelName, resolvedModelID, apiConfig, err := resolveSoMarkModelForDispatch(ctx, db, tenantID, modelID)
 		if err != nil {
 			if strings.TrimSpace(modelID) != "" {
 				return nil, fmt.Errorf("parser: resolve selected SoMark model %q: %w", modelID, err)
@@ -3465,7 +3465,7 @@ func dispatchSoMarkPDF(
 				p.SoMarkAPIKey = strings.TrimSpace(*apiConfig.ApiKey)
 			}
 		}
-		return &soMarkTarget{parser: p, modelName: modelName, modelID: modelID}, nil
+		return &soMarkTarget{parser: p, modelName: modelName, modelID: resolvedModelID}, nil
 	}
 
 	var result parser.ParseResult
