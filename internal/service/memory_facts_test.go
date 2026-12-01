@@ -237,26 +237,24 @@ func TestDedupeExtractedFacts(t *testing.T) {
 	}
 }
 
-func TestDropKnownFacts(t *testing.T) {
-	known := map[string]struct{}{
-		factKey("semantic", "Water boils at 100C."): {},
+func TestFactKeyIsStableAcrossSpelling(t *testing.T) {
+	// Ingest only drops rows that are byte-identical after normalisation; the
+	// semantic duplicate of a stored fact is consolidation's job, so the key
+	// must not be so loose that ingest loses a restatement.
+	first := factKey("semantic", " water   boils at 100c. ")
+	second := factKey("semantic", "Water boils at 100C.")
+	if first != second {
+		t.Fatalf("factKey() must normalise whitespace and case: %q vs %q", first, second)
 	}
-	items := []extractedMemory{
-		{MessageType: "semantic", Content: " water   boils at 100c. "},
-		{MessageType: "semantic", Content: "Water freezes at 0C."},
-	}
-	got := dropKnownFacts(items, known)
-	if len(got) != 1 || got[0].Content != "Water freezes at 0C." {
-		t.Fatalf("dropKnownFacts() = %+v, want only the new fact", got)
-	}
-	if out := dropKnownFacts(items, nil); len(out) != len(items) {
-		t.Fatal("an empty known set must not drop anything")
+	if first == factKey("episodic", "Water boils at 100C.") {
+		t.Fatal("factKey() must keep the row type in the identity")
 	}
 }
 
 // TestMemoryFactRowKeepsTheHindsightShape pins the fact row against the write pipeline it
-// is modelled on: the statement is the constant, the classification and the temporal detail
-// ride in meta, and the bucket follows fact_type/fact_kind.
+// is modelled on: the statement is the constant, fact_type is the merge axis, entities feed
+// the entity network, and the classification scaffolding the template needs (fact_kind,
+// when/where/who/why) is not stored because nothing reads it back.
 func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 	item, ok := memoryFactRow(map[string]any{
 		"type":           "fact",
@@ -275,7 +273,7 @@ func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 	if !ok {
 		t.Fatal("a fact row was dropped")
 	}
-	if item.Pathway != memoryPathwayFact || item.MessageType != "memory_facts" {
+	if item.MessageType != "memory_facts" {
 		t.Fatalf("fact row = %+v", item)
 	}
 	if item.Content != "Alice Zhang leads the infrastructure team at Acme since March 2026" {
@@ -284,14 +282,20 @@ func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 	if item.ValidAt != "" {
 		t.Fatalf("a conversation fact has no occurred dates, got valid_at %q", item.ValidAt)
 	}
-	if item.Meta.FactType != "world" || item.Meta.FactKind != "conversation" {
+	if item.Meta.FactType != "world" {
 		t.Fatalf("fact classification = %+v", item.Meta)
 	}
-	if item.Meta.Who != "Alice Zhang" || item.Meta.When != "since March 2026" {
-		t.Fatalf("fact detail = %+v", item.Meta)
+	if item.Meta.Evidence == "" {
+		t.Fatalf("the evidence quote was dropped: %+v", item.Meta)
 	}
 	if len(item.Meta.Entities) != 3 || item.Meta.Entities[1] != "Acme" {
 		t.Fatalf("fact entities = %v", item.Meta.Entities)
+	}
+	encoded := encodeMemoryRowMeta(item.Meta)
+	for _, retired := range []string{"fact_kind", "\"when\"", "\"where\"", "\"who\"", "\"why\"", "occurred_end"} {
+		if strings.Contains(encoded, retired) {
+			t.Fatalf("meta kept the retired key %s: %s", retired, encoded)
+		}
 	}
 }
 
@@ -306,39 +310,39 @@ func TestMemoryFactRowKeepsTheEventSpan(t *testing.T) {
 	if !ok {
 		t.Fatal("an event fact was dropped")
 	}
-	if item.Pathway != memoryPathwayEpisode {
-		t.Fatalf("event pathway = %q, want %q", item.Pathway, memoryPathwayEpisode)
-	}
 	if item.ValidAt != "2026-02-01T00:00:00" {
 		t.Fatalf("valid_at = %q, want the occurred_start", item.ValidAt)
 	}
-	if item.Meta.OccurredEnd != "2026-02-28T23:59:59" {
-		t.Fatalf("occurred_end = %q", item.Meta.OccurredEnd)
+	// The occurrence window ends the row's validity, so it lands in the column the
+	// engines range-filter on instead of a meta key nothing queries.
+	if item.InvalidAt != "2026-02-28T23:59:59" {
+		t.Fatalf("invalid_at = %q, want the occurred_end", item.InvalidAt)
 	}
 	if _, ok := memoryFactRow(map[string]any{"description": "evidence only"}); ok {
 		t.Fatal("a row without a statement must not become a fact")
 	}
 }
 
-// TestMemoryFactPathwayFollowsHindsightClassification pins the bucket mapping: what the
-// agent itself went through is an experience, a datable world statement is an episode, and
-// the rest is a fact.
-func TestMemoryFactPathwayFollowsHindsightClassification(t *testing.T) {
+// TestMergeGroupKeyFollowsTheDeclaredAxes pins the derived merge partition: who the
+// knowledge is about (fact_type) times whether it is a set of steps (message_type). An
+// event is a statement with an occurrence window, not a partition of its own.
+func TestMergeGroupKeyFollowsTheDeclaredAxes(t *testing.T) {
 	tests := []struct {
-		factType, factKind string
-		want               string
+		messageType, factType string
+		want                  string
 	}{
-		{"world", "conversation", memoryPathwayFact},
-		{"world", "event", memoryPathwayEpisode},
-		{"assistant", "conversation", memoryPathwayExperience},
-		{"assistant", "event", memoryPathwayExperience},
-		{"", "", memoryPathwayFact},
-		// An unknown classification must not silently open a new bucket.
-		{"other", "other", memoryPathwayFact},
+		{"memory_facts", "world", "world:statement"},
+		{"memory_facts", "assistant", "assistant:statement"},
+		{"semantic", "", "world:statement"},
+		{"episodic", "", "world:statement"},
+		{"procedural", "", "world:procedure"},
+		// An unknown classification must not silently open a new partition.
+		{"memory_facts", "other", "world:statement"},
+		{"memory_facts", "WORLD", "world:statement"},
 	}
 	for _, tc := range tests {
-		if got := memoryFactPathway(tc.factType, tc.factKind); got != tc.want {
-			t.Errorf("memoryFactPathway(%q, %q) = %q, want %q", tc.factType, tc.factKind, got, tc.want)
+		if got := mergeGroupKey(tc.messageType, tc.factType); got != tc.want {
+			t.Errorf("mergeGroupKey(%q, %q) = %q, want %q", tc.messageType, tc.factType, got, tc.want)
 		}
 	}
 }
@@ -358,7 +362,7 @@ func TestMemoryProcedureRowRendersTheSteps(t *testing.T) {
 	if !ok {
 		t.Fatal("a procedure row was dropped")
 	}
-	if item.Pathway != memoryPathwayProcedure || item.MessageType != "procedural" {
+	if item.MessageType != "procedural" {
 		t.Fatalf("procedure row = %+v", item)
 	}
 	for _, want := range []string{"Cut a release", "Branch from main", "goal: ship a version",
@@ -383,7 +387,6 @@ func TestMemoryNoteRowKeepsTheShape(t *testing.T) {
 		name        string
 		payload     map[string]any
 		wantType    string
-		wantPathway string
 		wantValid   string
 		wantInvalid string
 	}{
@@ -393,7 +396,7 @@ func TestMemoryNoteRowKeepsTheShape(t *testing.T) {
 				"type": "semantic", "name": "Wang Wei is a data engineer based in Chengdu.",
 				"valid_at": "2026-11-30 10:00:00",
 			},
-			wantType: "semantic", wantPathway: memoryPathwayFact, wantValid: "2026-11-30 10:00:00",
+			wantType: "semantic", wantValid: "2026-11-30 10:00:00",
 		},
 		{
 			name: "episodic keeps its window",
@@ -401,7 +404,7 @@ func TestMemoryNoteRowKeepsTheShape(t *testing.T) {
 				"type": "episodic", "name": "On 2026-11-29 the user passed the CKA exam.",
 				"valid_at": "2026-11-29 00:00:00", "invalid_at": "2026-11-29 00:00:00",
 			},
-			wantType: "episodic", wantPathway: memoryPathwayEpisode,
+			wantType:  "episodic",
 			wantValid: "2026-11-29 00:00:00", wantInvalid: "2026-11-29 00:00:00",
 		},
 		{
@@ -409,7 +412,7 @@ func TestMemoryNoteRowKeepsTheShape(t *testing.T) {
 			payload: map[string]any{
 				"name": "Cut a release", "description": "Run the script.",
 			},
-			wantType: "procedural", wantPathway: memoryPathwayProcedure,
+			wantType: "procedural",
 		},
 	}
 	for _, tc := range tests {
@@ -417,7 +420,7 @@ func TestMemoryNoteRowKeepsTheShape(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: row dropped", tc.name)
 		}
-		if item.MessageType != tc.wantType || item.Pathway != tc.wantPathway ||
+		if item.MessageType != tc.wantType ||
 			item.ValidAt != tc.wantValid || item.InvalidAt != tc.wantInvalid {
 			t.Fatalf("%s: row = %+v", tc.name, item)
 		}

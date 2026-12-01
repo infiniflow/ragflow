@@ -159,6 +159,36 @@ func (d *MemoryConsolidationDAO) ownerTaskIsActive(ctx context.Context, db *gorm
 	return task.LeaseExpiresAt != nil && task.LeaseExpiresAt.After(now), nil
 }
 
+// ListStale returns memories whose consolidation state has been pending or
+// failed for longer than the caller's cutoff, oldest first.
+//
+// A pending row only turns into a task when extraction (or an operator) asks for
+// one. If that wake-up is lost — the queue dropped it, the process died between
+// the two writes — nothing would ever look at the rows again. This query is what
+// makes the state recoverable.
+func (d *MemoryConsolidationDAO) ListStale(ctx context.Context, db *gorm.DB, staleBefore time.Time, limit int) ([]*entity.MemoryConsolidation, error) {
+	if db == nil {
+		return nil, errors.New("memory consolidation: nil database")
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	var rows []*entity.MemoryConsolidation
+	err := db.WithContext(ctx).
+		Where("status IN ?", []entity.MemoryConsolidationStatus{
+			entity.MemoryConsolidationPending,
+			entity.MemoryConsolidationFailed,
+		}).
+		Where("update_time IS NOT NULL AND update_time < ?", staleBefore.UnixMilli()).
+		Order("update_date ASC").
+		Limit(limit).
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 // MarkConsolidated records a successful pass: everything stored at that moment
 // has been folded, so the memory is idle until new rows arrive.
 func (d *MemoryConsolidationDAO) MarkConsolidated(ctx context.Context, db *gorm.DB, memoryID string, now time.Time) error {

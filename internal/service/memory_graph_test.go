@@ -55,7 +55,7 @@ func TestMemoryEntitiesFromItemsAggregatesMentions(t *testing.T) {
 		{MessageID: 2, ValidAt: "2026-11-29 09:00:00", Meta: memoryRowMeta{Entities: []string{"Alice"}}},
 		{MessageID: 5, ValidAt: "2026-11-30 09:00:00", Meta: memoryRowMeta{Entities: []string{"alice", "Kubernetes"}}},
 	}
-	aggregates := memoryEntitiesFromItems(items)
+	aggregates := memoryEntitiesFromItems(items, nil)
 	if len(aggregates) != 2 {
 		t.Fatalf("aggregates = %+v", aggregates)
 	}
@@ -168,7 +168,7 @@ func TestMemoryRowsKeepEvidenceEntitiesAndSupersedes(t *testing.T) {
 	note, ok := memoryNoteStatementRow(map[string]any{
 		"name":        "Alice is a data engineer",
 		"description": "she introduced herself",
-	}, "semantic", memoryPathwayFact)
+	}, "semantic")
 	if !ok || note.Meta.Evidence != "she introduced herself" {
 		t.Fatalf("note evidence = %+v", note.Meta)
 	}
@@ -288,7 +288,7 @@ func TestMemoryGraphWritesEntitiesLinksAndExpiry(t *testing.T) {
 		t.Fatal("the expiry did not stamp the numeric companion")
 	}
 
-	service.upsertMemoryEntities(context.Background(), mem, msg, memoryEntitiesFromItems(items), now)
+	service.upsertMemoryEntities(context.Background(), mem, msg, memoryEntitiesFromItems(items, nil), now)
 	service.writeMemoryLinks(context.Background(), mem, msg, items, nil, recent, now)
 
 	entityNames := make(map[string]struct{}, 2)
@@ -311,9 +311,9 @@ func TestMemoryGraphWritesEntitiesLinksAndExpiry(t *testing.T) {
 			}
 		case memoryLinkMessageType:
 			linkRows++
-			bucket := memoryStringParam(row["bucket"])
-			if bucket != memoryLinkCausal && bucket != memoryLinkTemporal {
-				t.Fatalf("link bucket = %q", bucket)
+			linkType := decodeMemoryRowMeta(row["meta"]).LinkType
+			if linkType != memoryLinkCausal && linkType != memoryLinkTemporal {
+				t.Fatalf("link type = %q", linkType)
 			}
 		}
 	}

@@ -3,4 +3,5 @@ export enum MemoryApiAction {
   FetchMemoryMessage = 'fetchMemoryMessage',
   FetchMessageContent = 'fetchMessageContent',
   TriggerMemoryConsolidation = 'triggerMemoryConsolidation',
+  ResetMemoryConsolidation = 'resetMemoryConsolidation',
 }

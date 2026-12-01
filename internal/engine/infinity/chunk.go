@@ -324,17 +324,19 @@ func parserIDFromChunks(chunks []map[string]interface{}) string {
 }
 
 // memoryRowExtraColumns are the scheme-neutral memory-row columns beyond the
-// conversation envelope: the grouping bucket, the pass stamp and the row's JSON
-// state. Every memory pipeline shares them, so a new pipeline never adds a
-// column. They are declared by message_infinity_mapping.json for new tables;
-// this list lets an existing memory table gain them in place.
+// conversation envelope: the merge partition's fact-type axis, the pass stamp,
+// the failure mark and the row's JSON state. Every memory pipeline shares them,
+// so a new pipeline never adds a column. They are declared by
+// message_infinity_mapping.json for new tables; this list lets an existing
+// memory table gain them in place.
 var memoryRowExtraColumns = []struct {
 	Name    string
 	Type    string
 	Default interface{}
 }{
-	{Name: "bucket", Type: "varchar", Default: ""},
+	{Name: "fact_type_kwd", Type: "varchar", Default: ""},
 	{Name: "consolidated_at", Type: "varchar", Default: ""},
+	{Name: "consolidation_failed_at", Type: "varchar", Default: ""},
 	{Name: "meta", Type: "varchar", Default: ""},
 }
 
@@ -2177,6 +2179,9 @@ func applyFieldMappings(chunks []map[string]interface{}) {
 		if val, ok := chunk["message_type_kwd"]; ok {
 			chunk["message_type"] = val
 		}
+		if val, ok := chunk["fact_type_kwd"]; ok {
+			chunk["fact_type"] = val
+		}
 		if val, ok := chunk["status_int"]; ok {
 			chunk["status"] = memoryMessageStatusBool(val)
 		}
@@ -2281,6 +2286,10 @@ func mapMemoryMessageStorageFields(row map[string]interface{}) {
 		row["message_type_kwd"] = val
 		delete(row, "message_type")
 	}
+	if val, ok := row["fact_type"]; ok {
+		row["fact_type_kwd"] = val
+		delete(row, "fact_type")
+	}
 	if val, ok := row["status"]; ok {
 		row["status_int"] = memoryMessageStatusInt(val)
 		delete(row, "status")
@@ -2300,6 +2309,10 @@ func normalizeMemoryMessageRows(rows []map[string]interface{}) {
 		if val, ok := row["message_type_kwd"]; ok {
 			row["message_type"] = val
 			delete(row, "message_type_kwd")
+		}
+		if val, ok := row["fact_type_kwd"]; ok {
+			row["fact_type"] = val
+			delete(row, "fact_type_kwd")
 		}
 		if val, ok := row["status_int"]; ok {
 			row["status"] = memoryMessageStatusBool(val)
@@ -2899,6 +2912,7 @@ func convertSelectFields(output []string, isSkillIndex, isMemoryIndex bool) []st
 		"authors_tks":         "authors",
 		"authors_sm_tks":      "authors",
 		"message_type":        "message_type_kwd",
+		"fact_type":           "fact_type_kwd",
 	}
 	if isMemoryIndex {
 		fieldMapping["status"] = "status_int"
@@ -3377,6 +3391,8 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 
 		if k == "message_type" {
 			k = "message_type_kwd"
+		} else if k == "fact_type" {
+			k = "fact_type_kwd"
 		} else if k == "status" {
 			k = "status_int"
 		}
@@ -3929,6 +3945,8 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 			d["tag_kwd"] = strings.Join(utility.ConvertToStringSlice(v), "###")
 		case "message_type":
 			d["message_type_kwd"] = v
+		case "fact_type":
+			d["fact_type_kwd"] = v
 		case "status":
 			switch status := v.(type) {
 			case bool:

@@ -5673,10 +5673,13 @@ curl --location 'http://{address}/api/v1/memories' \
 
   Specifies the types of memory to extract. Available options:
 
-  - `raw`: The raw dialogue content between the user and the agent . *Required by default*.
-  - `semantic`: General knowledge and facts about the user and world.
-  - `episodic`:  Time-stamped records of specific events and experiences.
-  - `procedural`: Learned skills, habits, and automated procedures.
+  - `raw`: The raw dialogue content between the user and the agent . *Always stored.*
+  - `semantic`: Time-invariant knowledge — identity, role, background, stable preferences, skills, relationships, constraints. Each row carries `valid_at` / `invalid_at`.
+  - `episodic`: Time-bound events and experiences. `valid_at` is the event start, `invalid_at` the event end.
+  - `procedural`: A repeatable way of doing something, with its goal, steps, preconditions and tools.
+  - `memory_facts`: The separate fact graph — one row per durable statement, with `fact_type` (`world` / `assistant`), `fact_kind` (`event` / `conversation`), an occurrence window for events, and the entities it names.
+
+  `semantic`, `episodic` and `procedural` are the three shapes of the `memory_notes` pipeline; `memory_notes` is accepted as the shorthand for all three, and the selection decides which shapes the compiler is asked to produce. Omitting `memory_type` runs every shape of the notes pipeline.
 
 - `embd_id`: `string`, *Required*
 
@@ -6112,6 +6115,12 @@ curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53
 
 #### Response
 
+The response also carries `observations` (the consolidated observations of the memory) and `consolidation` (its consolidation state, as described in [Get memory consolidation](#get-memory-consolidation)).
+
+Each observation reports `content`, `observation_key`, `merge_group`, `proof_count` (how many stored rows support it), `source_count`, `history` (the previous wordings of a rewritten observation, newest last), `valid_at` and `consolidated_at`.
+
+`merge_group` is the partition the observation merges: `world` or `assistant` (who the knowledge is about, taken from the row's `fact_type`) followed by `statement` or `procedure` (taken from the row's `message_type`), e.g. `world:statement`. One consolidation pass folds a single group, so an observation only ever merges rows of its own group.
+
 Success
 
 ```json
@@ -6454,7 +6463,21 @@ curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20yo
 
   The maximum number of most relevant messages to return. This limits the result set size for efficiency. Defaults to `5`.
 
-#### Response
+- `offset`: `int`, *Optional*
+
+  The number of matching messages to skip. Defaults to `0`.
+
+- `message_type`: `string` or `list[string]`, *Optional*
+
+  Restricts the result to certain message types. Rows are stored under the shape they were extracted as, so the accepted values are `raw`, `semantic`, `episodic`, `procedural`, `memory_facts` and `observation` (the consolidated rows). `memory_notes` is accepted as the shorthand for `semantic`, `episodic` and `procedural`. Omitting it returns every extracted type, so a raw-only search must pass `raw` (see [List Memory Facts](#list-memory-facts)).
+
+- `as_of`: `timestamp`, *Optional*
+
+  Returns only the messages that were true at that instant. A message is true when its `valid_at` is not later than `as_of` and its `invalid_at` is either empty or later than `as_of`. Accepts `YYYY-MM-DD HH:MM:SS` or RFC 3339.
+
+- `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
+
+  Restricts the result to messages whose validity started inside the window. Items without `valid_at` are excluded by `valid_at_to`.
 
 Success
 
@@ -6492,6 +6515,197 @@ Failure
 ```
 
 
+
+### Get memory consolidation
+
+**GET** `/api/v1/memories/{memory_id}/consolidation`
+
+Report the observation consolidation state of a memory. Extraction stores rows; consolidation folds those rows into observations. The response also appears as `consolidation` in the list-messages response, next to `observations`.
+
+#### Request
+
+- Method: GET
+- URL: `/api/v1/memories/{memory_id}/consolidation`
+- Headers:
+  - `'Content-Type: application/json'`
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request example
+
+```bash
+curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53c/consolidation' \
+--header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+##### Request parameters
+
+- `memory_id`: (*Path parameter*), `string`, *Required*
+
+  The ID of the memory.
+
+#### Response
+
+Success
+
+```json
+{
+    "code": 0,
+    "data": {
+        "status": "idle",
+        "consolidated_at": "2026-11-28 10:00:00",
+        "attempt_count": 1,
+        "last_error": ""
+    }
+}
+```
+
+- `status`: `idle` (every stored row has been folded), `pending` (rows await a pass), `running` (a worker holds the memory), or `failed` (the last pass failed; the durable task retries it).
+- `consolidated_at`: when the last successful pass finished, or `null` before the first pass.
+- `last_error`: the last pass's error, when `status` is `failed`.
+
+### Trigger memory consolidation
+
+**POST** `/api/v1/memories/{memory_id}/consolidate`
+
+Queue one consolidation pass for a memory. Extraction queues the same pass after it stores rows, so this is the manual entry point used when a pass failed or when the current rows should be folded immediately.
+
+#### Request
+
+- Method: POST
+- URL: `/api/v1/memories/{memory_id}/consolidate`
+- Headers:
+  - `'Content-Type: application/json'`
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request example
+
+```bash
+curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53c/consolidate' \
+--header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+##### Request parameters
+
+- `memory_id`: (*Path parameter*), `string`, *Required*
+
+  The ID of the memory.
+
+#### Response
+
+The response has the same shape as Get memory consolidation, and reports the state after the task was queued.
+
+### Reset memory consolidation
+
+**POST** `/api/v1/memories/{memory_id}/consolidation/reset`
+
+Clears the consolidation failure marks from a memory's stored rows and queues a pass. A row a pass could not merge is skipped by every later pass until it is reset, so this is the exit from "this row cannot be merged"; it is also what the messages page's *Retry failed rows* action calls.
+
+#### Request
+
+- Method: POST
+- URL: `/api/v1/memories/{memory_id}/consolidation/reset`
+- Headers:
+  - `'Content-Type: application/json'`
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request example
+
+```bash
+curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53c/consolidation/reset' \
+--header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+##### Request parameters
+
+- `memory_id`: (*Path parameter*), `string`, *Required*
+
+  The ID of the memory.
+
+#### Response
+
+The response has the same shape as Get memory consolidation, and reports the state after the memory was queued again.
+
+### List Memory Facts
+
+**GET** `/api/v1/memories/{memory_id}/facts?limit={limit}&offset={offset}&query={query}`
+
+Lists or searches only the facts one memory has extracted. Raw conversations are excluded, so this is the entry point for recalling what a memory knows rather than what was said.
+
+#### Request
+
+- Method: GET
+- URL: `/api/v1/memories/{memory_id}/facts?limit={limit}&offset={offset}&query={query}`
+- Headers:
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request example
+
+```bash
+curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53c7/facts?limit=10&offset=0&query=where%20does%20the%20user%20live' \
+--header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+##### Query parameters
+
+- `memory_id`: `string`, *Required* (path)
+
+  The memory whose facts are listed.
+
+- `query`: `string`, *Optional*
+
+  A natural language question. When empty, facts are listed newest first by `valid_at`.
+
+- `message_type`: `string` or `list[string]`, *Optional*
+
+  Restricts the result to specific fact types (`semantic`, `episodic`, `procedural`, `memory_facts`, `observation`). Defaults to all of them; `memory_notes` is accepted as the shorthand for the first three.
+
+- `limit`: `int`, *Optional*
+
+  Page size, `1`–`100`. Defaults to `10`.
+
+- `offset`: `int`, *Optional*
+
+  Number of facts to skip. Defaults to `0`.
+
+- `as_of` / `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
+
+  Temporal filters over the fact's `valid_at`/`invalid_at` window; same semantics as [Search Message](#search-message).
+
+- `similarity_threshold`, `keywords_similarity_weight`: *Optional*
+
+  Hybrid retrieval knobs, same meaning and defaults (`0.2`, `0.7`) as [Search Message](#search-message).
+
+#### Response
+
+Success
+
+```json
+{
+    "code": 0,
+    "data": [
+        {
+            "agent_id": "8db9c8eddfcc11f0b5da84ba59bc53c7",
+            "content": "The user lives in Berlin.",
+            "invalid_at": "",
+            "memory_id": "6c8983badede11f083f184ba59bc53c7",
+            "message_type": "semantic",
+            "source_id": "a1b2c3d4e5f6",
+            "status": true,
+            "valid_at": "2026-02-11 09:12:03"
+        }
+    ],
+    "message": "success"
+}
+```
+
+Failure
+
+```json
+{
+    "code": 400,
+    "message": "message_type 'facts' is not supported."
+}
+```
 
 ### Get Recent Messages
 

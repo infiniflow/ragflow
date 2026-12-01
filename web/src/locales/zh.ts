@@ -311,6 +311,9 @@ export default {
       llmTooltip: '分析对话内容，提取关键信息，并生成结构化的记忆摘要。',
       embeddingModelTooltip:
         '将文本转换为数值向量，用于语义相似度搜索和记忆检索。',
+      decisionModel: '归纳决策模型',
+      decisionModelTooltip:
+        '可选。在行被合并前先做筛选，识别重复陈述、矛盾内容与闲聊，避免把它们写成新的观察。留空则不做筛选，直接合并所有行。',
       embeddingModelError: '记忆类型为必填项，且"原始"类型不可删除。',
       memoryTypeTooltip: `原始: 用户与智能体之间的原始对话内容（默认必需）。
 语义记忆: 关于用户和世界的通用知识和事实。
@@ -360,6 +363,8 @@ export default {
         observationSources: '{{count}} 条来源',
         consolidateNow: '立即归纳',
         consolidationQueued: '已提交归纳任务。',
+        retryFailedRows: '重试失败行',
+        consolidationResetQueued: '已清除失败行并提交归纳任务。',
         consolidationQueueFailed: '提交归纳任务失败。',
         consolidationIdle: '已是最新',
         consolidationPending: '待归纳',

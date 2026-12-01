@@ -14,10 +14,9 @@
 //  limitations under the License.
 //
 
-// memory_consolidation_test.go — the observation induction layer: prompt and
-// reply parsing, the per-memory state row, and one full worker pass over a fake
-// message store.
-
+// memory_consolidation_test.go — the observation induction layer: the three
+// prompt contracts, the action set they produce, the per-memory state row, and
+// one full worker pass over a fake message store.
 package service
 
 import (
@@ -84,23 +83,30 @@ func TestMergeMessageIDsKeepsFirstSeenOrder(t *testing.T) {
 	}
 }
 
+// TestBuildConsolidationPromptCarriesRowsAndObservations pins the merge contract:
+// the reply is an action set, the observations are addressable, and the prompt
+// states which partition this pass merges.
 func TestBuildConsolidationPromptCarriesRowsAndObservations(t *testing.T) {
 	custom := "Track only work decisions."
 	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", Description: &custom}}
 	rows := []consolidationSourceRow{
-		{MessageID: 11, MessageType: "memory_facts", Pathway: memoryPathwayFact, Content: "Alice  works\nat Acme", ValidAt: "2026-01-01 00:00:00"},
+		{MessageID: 11, MessageType: "memory_facts", MergeGroup: "world:statement",
+			Content: "Alice  works\nat Acme", ValidAt: "2026-01-01 00:00:00"},
 	}
 	observations := []consolidationObservation{
-		{Key: "alice-employer", Text: "Alice works at Initech.", ProofCount: 2},
+		{ID: "mem-1_90", Key: "alice-employer", Text: "Alice works at Initech.", ProofCount: 2},
 	}
 	system, user := buildConsolidationPrompt(mem, rows, observations)
-	if !strings.Contains(system, "Return JSON only") {
-		t.Fatalf("system prompt lost the JSON contract:\n%s", system)
+	for _, want := range []string{"Return JSON only", `"create"`, `"update"`, `"merge"`, `"delete"`, `"skip"`,
+		"These rows and observations are world facts"} {
+		if !strings.Contains(system, want) {
+			t.Fatalf("system prompt missing %q:\n%s", want, system)
+		}
 	}
 	for _, want := range []string{
 		"Track only work decisions.",
-		"key: alice-employer | proof_count: 2",
-		"id: 11 | type: fact",
+		"id: mem-1_90 | key: alice-employer | proof_count: 2",
+		"id: 11 | valid_at: 2026-01-01 00:00:00",
 		"Alice works at Acme",
 	} {
 		if !strings.Contains(user, want) {
@@ -110,37 +116,76 @@ func TestBuildConsolidationPromptCarriesRowsAndObservations(t *testing.T) {
 	if strings.Contains(user, "Alice  works\nat Acme") {
 		t.Fatal("row text must be collapsed to one line")
 	}
+	if strings.Contains(system, `"scopes"`) || strings.Contains(user, "scopes") {
+		t.Fatal("the merge contract must not ask for the retired scopes field")
+	}
 }
 
-func TestParseConsolidationResponseResolvesAgainstShownInput(t *testing.T) {
+func TestConsolidationMergeInstructionNamesThePartition(t *testing.T) {
+	tests := map[string]string{
+		"world:statement":     "world facts",
+		"assistant:statement": "experiences",
+		"world:procedure":     "procedures",
+		"assistant:procedure": "procedures the agent itself follows",
+		"":                    "world facts",
+	}
+	for group, want := range tests {
+		if got := consolidationMergeInstruction(group); !strings.Contains(got, want) {
+			t.Fatalf("instruction for %q = %q, want it to mention %q", group, got, want)
+		}
+	}
+}
+
+func TestParseConsolidationResponseResolvesActions(t *testing.T) {
 	rows := []consolidationSourceRow{
 		{ID: "mem-1_11", MessageID: 11},
 		{ID: "mem-1_12", MessageID: 12},
+		{ID: "mem-1_13", MessageID: 13},
 	}
 	observations := []consolidationObservation{
 		{ID: "mem-1_90", Key: "alice-employer", Text: "Alice works at Initech.", ProofCount: 2},
 	}
-	reply := "```json\n" + `{"observations":[
-		{"key":"Alice Employer","text":"Alice works at Acme.","scopes":["career"],"source_ids":[11,999]},
-		{"key":"team-size","text":"The team has five members.","source_ids":["12"]},
-		{"key":"empty","text":"   ","source_ids":[12]}
-	],"dropped":[]}` + "\n```"
-	plans, err := parseConsolidationResponse(reply, rows, observations)
+	reply := "```json\n" + `{"actions":[
+		{"action":"create","key":"Alice Employer","text":"Alice works at Acme.","source_message_ids":[11,999]},
+		{"action":"merge","target_observation_id":"mem-1_90","source_message_ids":["12"]},
+		{"action":"skip","source_message_ids":[13],"reason":"greeting"},
+		{"action":"create","text":"dropped: no evidence","source_message_ids":[999]},
+		{"action":"update","target_observation_id":"mem-1_does_not_exist","text":"x","source_message_ids":[13]},
+		{"action":"invented","source_message_ids":[13]}
+	]}` + "\n```"
+	actions, err := parseConsolidationResponse(reply, rows, observations)
 	if err != nil {
 		t.Fatalf("parseConsolidationResponse: %v", err)
 	}
-	if len(plans) != 2 {
-		t.Fatalf("plans = %d, want 2", len(plans))
+	if len(actions) != 3 {
+		t.Fatalf("actions = %d, want 3: %+v", len(actions), actions)
 	}
-	first := plans[0]
-	if first.Key != "alice-employer" || len(first.SourceMessageIDs) != 1 || first.SourceMessageIDs[0] != 11 {
-		t.Fatalf("first plan = %+v", first)
+	if first := actions[0]; first.Action != consolidationActionCreate ||
+		first.Key != "alice-employer" || len(first.SourceMessageIDs) != 1 || first.SourceMessageIDs[0] != 11 {
+		t.Fatalf("first action = %+v", first)
 	}
-	if first.Existing == nil || first.Existing.ID != "mem-1_90" {
-		t.Fatalf("first plan did not resolve the existing observation: %+v", first.Existing)
+	if second := actions[1]; second.Action != consolidationActionMerge ||
+		second.TargetObservationID != "mem-1_90" || second.Text != "" {
+		t.Fatalf("second action = %+v", second)
 	}
-	if second := plans[1]; second.Existing != nil || second.SourceMessageIDs[0] != 12 {
-		t.Fatalf("second plan = %+v", second)
+	if third := actions[2]; third.Action != consolidationActionSkip || third.Reason != "greeting" {
+		t.Fatalf("third action = %+v", third)
+	}
+}
+
+func TestParseConsolidationResponseFoldsRepeatedTargets(t *testing.T) {
+	rows := []consolidationSourceRow{{ID: "mem-1_11", MessageID: 11}, {ID: "mem-1_12", MessageID: 12}}
+	observations := []consolidationObservation{{ID: "mem-1_90", Key: "alice-employer"}}
+	reply := `{"actions":[
+		{"action":"merge","target_observation_id":"alice-employer","source_message_ids":[11]},
+		{"action":"merge","target_observation_id":"alice-employer","source_message_ids":[12]}
+	]}`
+	actions, err := parseConsolidationResponse(reply, rows, observations)
+	if err != nil {
+		t.Fatalf("parseConsolidationResponse: %v", err)
+	}
+	if len(actions) != 1 || len(actions[0].SourceMessageIDs) != 2 {
+		t.Fatalf("repeated target must fold into one action: %+v", actions)
 	}
 }
 
@@ -149,12 +194,81 @@ func TestParseConsolidationResponseRejectsNoise(t *testing.T) {
 	if _, err := parseConsolidationResponse("no json here", rows, nil); err == nil {
 		t.Fatal("expected an error for a reply without JSON")
 	}
-	plans, err := parseConsolidationResponse(`{"observations":[{"key":"x","text":"t","source_ids":[42]}]}`, rows, nil)
-	if err != nil {
-		t.Fatalf("parseConsolidationResponse: %v", err)
+	// Every action was invalid, so the batch is unmergeable and the caller splits
+	// or marks it instead of silently stamping the rows.
+	if _, err := parseConsolidationResponse(`{"actions":[{"action":"create","key":"x","text":"t","source_message_ids":[42]}]}`, rows, nil); err == nil {
+		t.Fatal("a hallucinated row id must not produce an action")
 	}
-	if len(plans) != 0 {
-		t.Fatalf("a hallucinated row id must not produce a plan: %+v", plans)
+}
+
+func TestParseDecisionResponse(t *testing.T) {
+	rows := []consolidationSourceRow{{MessageID: 11}, {MessageID: 12}, {MessageID: 13}}
+	reply := `prose before {"verdicts":[{"id":11,"verdict":"RESTATE"},{"id":12,"verdict":"chatter"},` +
+		`{"id":13,"verdict":"invented"},{"id":99,"verdict":"new"}]} prose after`
+	verdicts := parseDecisionResponse(reply, rows)
+	if len(verdicts) != 2 {
+		t.Fatalf("verdicts = %+v, want only the two known verdicts", verdicts)
+	}
+	if verdicts[11] != consolidationVerdictRestate || verdicts[12] != consolidationVerdictChatter {
+		t.Fatalf("verdicts = %+v", verdicts)
+	}
+	if len(parseDecisionResponse("no json", rows)) != 0 {
+		t.Fatal("a reply without JSON must screen nothing")
+	}
+}
+
+func TestParseMergeDecisionDefaultsToKeep(t *testing.T) {
+	for reply, want := range map[string]bool{
+		`{"decision":"merge"}`: true,
+		`{"decision":"MERGE"}`: true,
+		`{"decision":"keep"}`:  false,
+		`not json at all`:      false,
+		`{"decision":""}`:      false,
+		`{"decision":"maybe"}`: false,
+	} {
+		if got := parseMergeDecision(reply); got != want {
+			t.Fatalf("parseMergeDecision(%q) = %v, want %v", reply, got, want)
+		}
+	}
+}
+
+// TestMemoryRowMetaRoundTrips pins the generic row state: an observation's key,
+// partition and evidence survive the JSON round trip, and anything unusable reads
+// as "no state" instead of failing the row.
+func TestMemoryRowMetaRoundTrips(t *testing.T) {
+	meta := observationMeta("alice-employer", "world:statement", []int64{9, 10}, []string{"Alice works at Initech."})
+	decoded := decodeMemoryRowMeta(encodeMemoryRowMeta(meta))
+	if decoded.ObservationKey != meta.ObservationKey || decoded.MergeGroup != "world:statement" ||
+		len(decoded.SourceMessageIDs) != 2 || decoded.SourceMessageIDs[1] != 10 ||
+		strings.Join(decoded.History, ",") != "Alice works at Initech." {
+		t.Fatalf("meta round trip = %+v, want %+v", decoded, meta)
+	}
+	for _, raw := range []any{nil, "", "   ", "not json", float64(42), []byte("")} {
+		if got := decodeMemoryRowMeta(raw); got.ObservationKey != "" || got.SourceMessageIDs != nil {
+			t.Fatalf("decodeMemoryRowMeta(%#v) = %+v, want no state", raw, got)
+		}
+	}
+	if !(memoryRowMeta{}).empty() {
+		t.Fatal("an empty meta must report itself empty")
+	}
+}
+
+// TestExtractionRowUsesTheGenericColumns pins the storage contract: a memory row
+// carries its fact type as a column and keeps the per-feature detail out.
+func TestExtractionRowUsesTheGenericColumns(t *testing.T) {
+	row := buildExtractedMessage(7, "mem-1",
+		MemoryMessage{UserID: "user-1", AgentID: "agent-1", SessionID: "session-1"},
+		extractedMemory{MessageID: 11, MessageType: "memory_facts", Content: "Ran it",
+			Meta: memoryRowMeta{FactType: memoryFactTypeAssistant}})
+	if row["fact_type"] != memoryFactTypeAssistant {
+		t.Fatalf("row fact_type = %v, want %q", row["fact_type"], memoryFactTypeAssistant)
+	}
+	for _, retired := range []string{
+		"pathway", "bucket", "observation_id", "observation_key", "proof_count", "source_ids",
+	} {
+		if _, ok := row[retired]; ok {
+			t.Fatalf("extraction row must not carry the per-feature column %q: %+v", retired, row)
+		}
 	}
 }
 
@@ -208,6 +322,40 @@ func TestMemoryConsolidationStateTransitions(t *testing.T) {
 	}
 }
 
+// TestListStaleFindsRecoverableStates pins the recovery query: a pending or
+// failed state that has not moved for the cutoff is what the reconciler re-queues,
+// while a fresh or running one is left alone.
+func TestListStaleFindsRecoverableStates(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := testutil.SetupTestDB(t, &entity.MemoryConsolidation{}, &entity.MemoryTask{})
+	stateDAO := dao.NewMemoryConsolidationDAO()
+
+	old := now.Add(-time.Hour)
+	if err := stateDAO.Request(t.Context(), db, "mem-old", old); err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	if err := db.Model(&entity.MemoryConsolidation{}).
+		Where("memory_id = ?", "mem-old").
+		Updates(map[string]interface{}{"update_time": old.UnixMilli()}).Error; err != nil {
+		t.Fatalf("backdate state: %v", err)
+	}
+	if err := stateDAO.Request(t.Context(), db, "mem-fresh", now); err != nil {
+		t.Fatalf("Request fresh: %v", err)
+	}
+	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-fresh", "task-running", now); err != nil || !acquired {
+		t.Fatalf("MarkRunning fresh = %v, %v", acquired, err)
+	}
+
+	stale, err := stateDAO.ListStale(t.Context(), db, now.Add(-time.Minute), 10)
+	if err != nil {
+		t.Fatalf("ListStale: %v", err)
+	}
+	if len(stale) != 1 || stale[0].MemoryID != "mem-old" {
+		t.Fatalf("stale = %+v, want only mem-old", stale)
+	}
+}
+
 // TestMarkRunningTakesOverStalePass pins crash recovery: a running state whose
 // owning task lost its lease is taken over instead of blocking forever.
 func TestMarkRunningTakesOverStalePass(t *testing.T) {
@@ -242,17 +390,18 @@ func TestMarkRunningTakesOverStalePass(t *testing.T) {
 }
 
 // consolidationDocEngine records the consolidation writes and serves staged
-// search results for the two reads a pass makes. The observation read honours
-// the bucket filter, so a pass only ever sees observations of its own bucket.
+// search results for the two reads a pass makes: the unconsolidated rows and the
+// observation context.
 type consolidationDocEngine struct {
 	fakeChatDocEngine
+	engineType   string
 	rows         []map[string]interface{}
 	observations []map[string]interface{}
 	inserted     []map[string]interface{}
 	updates      []consolidationUpdate
-	// observationBuckets records the bucket filter every observation read asked
-	// for.
-	observationBuckets []string
+	// indexNames records the index every read and write addressed, so the
+	// per-memory Infinity table cannot silently regress to the shared name.
+	indexNames []string
 	// keepRowsAfterStamp models rows that arrive while the pass is running, so
 	// the follow-up batch path can be exercised.
 	keepRowsAfterStamp bool
@@ -263,18 +412,27 @@ type consolidationUpdate struct {
 	value     map[string]interface{}
 }
 
+func (e *consolidationDocEngine) GetType() string {
+	if e.engineType != "" {
+		return e.engineType
+	}
+	return "fake"
+}
+
 func (e *consolidationDocEngine) CreateChunkStore(context.Context, string, string, int, string, string) error {
 	return nil
 }
 
-func (e *consolidationDocEngine) InsertChunks(_ context.Context, chunks []map[string]interface{}, _ string, _ string, _ string) ([]string, error) {
+func (e *consolidationDocEngine) InsertChunks(_ context.Context, chunks []map[string]interface{}, indexName string, _ string, _ string) ([]string, error) {
+	e.indexNames = append(e.indexNames, indexName)
 	for _, chunk := range chunks {
 		e.inserted = append(e.inserted, chunk)
 	}
 	return nil, nil
 }
 
-func (e *consolidationDocEngine) UpdateChunks(_ context.Context, condition map[string]interface{}, newValue map[string]interface{}, _ string, _ string) error {
+func (e *consolidationDocEngine) UpdateChunks(_ context.Context, condition map[string]interface{}, newValue map[string]interface{}, indexName string, _ string) error {
+	e.indexNames = append(e.indexNames, indexName)
 	e.updates = append(e.updates, consolidationUpdate{condition: condition, value: newValue})
 	if _, stamped := newValue["consolidated_at"]; stamped && !e.keepRowsAfterStamp {
 		ids, _ := condition["id"].([]string)
@@ -297,22 +455,11 @@ func (e *consolidationDocEngine) UpdateChunks(_ context.Context, condition map[s
 }
 
 func (e *consolidationDocEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	e.indexNames = append(e.indexNames, req.IndexNames...)
 	types, _ := req.Filter["message_type"].([]string)
 	for _, name := range types {
 		if name == memoryObservationType {
-			buckets, _ := req.Filter["bucket"].([]string)
-			e.observationBuckets = append(e.observationBuckets, buckets...)
-			matched := make([]map[string]interface{}, 0, len(e.observations))
-			for _, observation := range e.observations {
-				bucket, _ := observation["bucket"].(string)
-				for _, want := range buckets {
-					if bucket == want {
-						matched = append(matched, observation)
-						break
-					}
-				}
-			}
-			return &enginetypes.SearchResult{Chunks: matched, Total: int64(len(matched))}, nil
+			return &enginetypes.SearchResult{Chunks: e.observations, Total: int64(len(e.observations))}, nil
 		}
 	}
 	return &enginetypes.SearchResult{Chunks: e.rows, Total: int64(len(e.rows))}, nil
@@ -334,76 +481,9 @@ func setupConsolidationTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-// TestMemoryRowMetaRoundTrips pins the generic row state: an observation's key,
-// scopes and evidence survive the JSON round trip, and anything unusable reads as
-// "no state" instead of failing the row.
-func TestMemoryRowMetaRoundTrips(t *testing.T) {
-	meta := newObservationMeta("alice-employer", []string{"career", "hr"}, []int64{9, 10})
-	decoded := decodeMemoryRowMeta(encodeMemoryRowMeta(meta))
-	if decoded.ObservationKey != meta.ObservationKey ||
-		strings.Join(decoded.ObservationScopes, ",") != "career,hr" ||
-		len(decoded.SourceMessageIDs) != 2 || decoded.SourceMessageIDs[1] != 10 {
-		t.Fatalf("meta round trip = %+v, want %+v", decoded, meta)
-	}
-	for _, raw := range []any{nil, "", "   ", "not json", float64(42), []byte("")} {
-		if got := decodeMemoryRowMeta(raw); got.ObservationKey != "" || got.SourceMessageIDs != nil {
-			t.Fatalf("decodeMemoryRowMeta(%#v) = %+v, want no state", raw, got)
-		}
-	}
-}
-
-// TestExtractionRowUsesTheGenericColumns pins the storage contract: a memory row
-// carries the scheme-neutral bucket column, so no memory pipeline — current or
-// future — needs a column of its own.
-func TestExtractionRowUsesTheGenericColumns(t *testing.T) {
-	row := buildExtractedMessage(7, "mem-1", MemoryMessage{UserID: "user-1", AgentID: "agent-1", SessionID: "session-1"},
-		extractedMemory{MessageID: 11, MessageType: "memory_facts", Pathway: memoryPathwayExperience, Content: "Ran it"})
-	if row["bucket"] != memoryPathwayExperience {
-		t.Fatalf("row bucket = %v, want %q", row["bucket"], memoryPathwayExperience)
-	}
-	for _, retired := range []string{
-		"pathway", "observation_id", "observation_key", "observation_scopes", "proof_count", "source_ids",
-	} {
-		if _, ok := row[retired]; ok {
-			t.Fatalf("extraction row must not carry the per-feature column %q: %+v", retired, row)
-		}
-	}
-}
-
-// TestConsolidationPassWritesObservationsAndStampsRows is one full worker pass:
-// claim the durable task, merge two rows into one observation, drop the other as
-// chatter, stamp every source row, and complete both the state row and the task.
-func TestConsolidationPassWritesObservationsAndStampsRows(t *testing.T) {
-	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-	pinMemoryNow(t, now)
-	db := setupConsolidationTestDB(t)
-
-	docEngine := &consolidationDocEngine{
-		rows: []map[string]interface{}{
-			{
-				"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
-				"content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00",
-				"meta": encodeMemoryRowMeta(memoryRowMeta{
-					FactType: "world", FactKind: "event", OccurredEnd: "2026-11-01",
-					Entities: []string{"Alice", "Acme"},
-				}),
-			},
-			{"id": "mem-1_12", "message_id": int64(12), "message_type": "memory_notes", "content": "Thanks!", "valid_at": "2026-11-02 00:00:00"},
-		},
-	}
-	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
-	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
-		docEngine.inserted = append(docEngine.inserted, messages...)
-		return nil
-	}
-	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
-		return `{"observations":[{"key":"alice-employer","text":"Alice works at Acme.","scopes":["career"],"source_ids":[11]}],"dropped":[12]}`, nil
-	}
-
-	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
-		t.Fatalf("seed consolidation state: %v", err)
-	}
-	taskID := "consolidation-task"
+// runConsolidationPass seeds a durable task and runs one worker pass over it.
+func runConsolidationPass(t *testing.T, svc *MemoryMessageService, db *gorm.DB, taskID string) {
+	t.Helper()
 	if err := db.Create(&entity.Task{ID: taskID, DocID: "mem-1", TaskType: "memory"}).Error; err != nil {
 		t.Fatalf("seed task: %v", err)
 	}
@@ -413,31 +493,59 @@ func TestConsolidationPassWritesObservationsAndStampsRows(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed memory task: %v", err)
 	}
-
-	disposition, err := svc.HandleSaveToMemoryTask(t.Context(), taskID, "worker-1")
-	if err != nil {
+	if _, err := svc.HandleSaveToMemoryTask(t.Context(), taskID, "worker-1"); err != nil {
 		t.Fatalf("HandleSaveToMemoryTask: %v", err)
 	}
-	if disposition != MemoryTaskAcknowledge {
-		t.Fatalf("disposition = %v, want acknowledge", disposition)
+}
+
+// TestConsolidationPassWritesObservationAndStampsRows is one full worker pass: a
+// create action writes the observation, the skip action stamps its row, every
+// source row is accounted for, and both the state row and the task complete.
+func TestConsolidationPassWritesObservationAndStampsRows(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	docEngine := &consolidationDocEngine{
+		rows: []map[string]interface{}{
+			{
+				"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"fact_type": "world", "content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00",
+				"meta": encodeMemoryRowMeta(memoryRowMeta{
+					FactType: "world", Evidence: "I joined Acme last week.",
+					Entities: []string{"Alice", "Acme"},
+				}),
+			},
+			{"id": "mem-1_12", "message_id": int64(12), "message_type": "memory_notes",
+				"content": "Thanks!", "valid_at": "2026-11-02 00:00:00"},
+		},
 	}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+		docEngine.inserted = append(docEngine.inserted, messages...)
+		return nil
+	}
+	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return `{"actions":[
+			{"action":"create","key":"alice-employer","text":"Alice works at Acme.","source_message_ids":[11]},
+			{"action":"skip","source_message_ids":[12],"reason":"thanks"}
+		]}`, nil
+	}
+
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "consolidation-task")
 
 	if len(docEngine.inserted) != 1 {
 		t.Fatalf("inserted %d observations, want 1: %+v", len(docEngine.inserted), docEngine.inserted)
 	}
 	observation := docEngine.inserted[0]
-	if observation["message_type"] != memoryObservationType {
+	if observation["message_type"] != memoryObservationType || observation["fact_type"] != memoryFactTypeObservation {
 		t.Fatalf("inserted observation = %+v", observation)
 	}
-	if observation["bucket"] != memoryPathwayFact {
-		t.Fatalf("inserted observation bucket = %v, want %q", observation["bucket"], memoryPathwayFact)
-	}
-	if len(docEngine.observationBuckets) != 1 || docEngine.observationBuckets[0] != memoryPathwayFact {
-		t.Fatalf("observation read asked for buckets %v, want [%s]",
-			docEngine.observationBuckets, memoryPathwayFact)
-	}
 	meta := decodeMemoryRowMeta(observation["meta"])
-	if meta.ObservationKey != "alice-employer" || strings.Join(meta.ObservationScopes, ",") != "career" {
+	if meta.ObservationKey != "alice-employer" || meta.MergeGroup != "world:statement" {
 		t.Fatalf("observation meta = %+v", meta)
 	}
 	if len(meta.SourceMessageIDs) != 1 || meta.SourceMessageIDs[0] != 11 {
@@ -448,46 +556,45 @@ func TestConsolidationPassWritesObservationsAndStampsRows(t *testing.T) {
 	}
 	observationID, _ := observation["id"].(string)
 
-	var assigned, dropped bool
+	var assigned, skipped bool
 	for _, update := range docEngine.updates {
 		ids, _ := update.condition["id"].([]string)
-		if len(ids) == 1 && ids[0] == "mem-1_11" {
+		if len(ids) != 1 {
+			continue
+		}
+		switch ids[0] {
+		case "mem-1_11":
 			assigned = true
 			stamped := decodeMemoryRowMeta(update.value["meta"])
-			if got := stamped.ObservationID; got != observationID {
-				t.Fatalf("source row stamped with %q, want %q", got, observationID)
+			if stamped.ObservationID != observationID {
+				t.Fatalf("source row stamped with %q, want %q", stamped.ObservationID, observationID)
 			}
-			// The stamp adds the observation id; the fact's own detail must
+			// The stamp adds the observation id; the row's own detail must
 			// survive, because no other column carries it.
-			if stamped.FactType != "world" || stamped.FactKind != "event" ||
-				stamped.OccurredEnd != "2026-11-01" ||
+			if stamped.FactType != "world" || stamped.Evidence != "I joined Acme last week." ||
 				strings.Join(stamped.Entities, ",") != "Alice,Acme" {
-				t.Fatalf("source row lost its fact detail: %+v", stamped)
+				t.Fatalf("source row lost its detail: %+v", stamped)
 			}
 			if update.value["consolidated_at"] != now.Format(memoryTimeLayout) {
 				t.Fatalf("source consolidated_at = %v", update.value["consolidated_at"])
 			}
-		}
-		if len(ids) == 1 && ids[0] == "mem-1_12" {
-			dropped = true
+		case "mem-1_12":
+			skipped = true
 			if _, ok := update.value["meta"]; ok {
-				t.Fatalf("dropped row must not be linked to an observation: %+v", update.value)
+				t.Fatalf("a skipped row must not be linked to an observation: %+v", update.value)
 			}
 		}
 	}
-	if !assigned || !dropped {
-		t.Fatalf("row stamps missing (assigned=%v dropped=%v): %+v", assigned, dropped, docEngine.updates)
+	if !assigned || !skipped {
+		t.Fatalf("row stamps missing (assigned=%v skipped=%v): %+v", assigned, skipped, docEngine.updates)
 	}
 
 	state, err := dao.NewMemoryConsolidationDAO().Get(t.Context(), db, "mem-1")
 	if err != nil || state == nil || state.Status != entity.MemoryConsolidationIdle {
 		t.Fatalf("state after pass = %+v, %v", state, err)
 	}
-	if state.ConsolidatedAt == nil || !state.ConsolidatedAt.Equal(now) {
-		t.Fatalf("consolidated_at = %v, want %v", state.ConsolidatedAt, now)
-	}
 	var claimed entity.MemoryTask
-	if err := db.Where("task_id = ?", taskID).Take(&claimed).Error; err != nil {
+	if err := db.Where("task_id = ?", "consolidation-task").Take(&claimed).Error; err != nil {
 		t.Fatalf("load memory task: %v", err)
 	}
 	if claimed.State != entity.MemoryTaskStateCompleted {
@@ -495,22 +602,23 @@ func TestConsolidationPassWritesObservationsAndStampsRows(t *testing.T) {
 	}
 }
 
-// TestConsolidationPassMergesIntoExistingObservation pins the update path: a
-// returned key that matches a stored observation rewrites that row and grows its
-// proof count instead of inserting a duplicate.
-func TestConsolidationPassMergesIntoExistingObservation(t *testing.T) {
+// TestConsolidationMergeActionAccumulatesProof pins the restatement path: a merge
+// action keeps the sentence and grows the evidence, so a repeated statement
+// becomes proof instead of a second observation.
+func TestConsolidationMergeActionAccumulatesProof(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
 	db := setupConsolidationTestDB(t)
 
 	docEngine := &consolidationDocEngine{
 		rows: []map[string]interface{}{
-			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts", "content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00"},
+			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00"},
 		},
 		observations: []map[string]interface{}{
 			{
-				"id": "mem-1_90", "bucket": memoryPathwayFact, "content": "Alice works at Initech.",
-				"meta": encodeMemoryRowMeta(newObservationMeta("alice-employer", []string{"career"}, []int64{9, 10})),
+				"id": "mem-1_90", "content": "Alice works at Acme.",
+				"meta": encodeMemoryRowMeta(observationMeta("alice-employer", "world:statement", []int64{9, 10}, nil)),
 			},
 		},
 	}
@@ -520,24 +628,13 @@ func TestConsolidationPassMergesIntoExistingObservation(t *testing.T) {
 		return nil
 	}
 	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
-		return `{"observations":[{"key":"alice-employer","text":"Alice works at Acme; previously at Initech.","source_ids":[11]}]}`, nil
+		return `{"actions":[{"action":"merge","target_observation_id":"mem-1_90","source_message_ids":[11]}]}`, nil
 	}
 	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
 		t.Fatalf("seed consolidation state: %v", err)
 	}
-	if err := db.Create(&entity.Task{ID: "task-merge", DocID: "mem-1", TaskType: "memory"}).Error; err != nil {
-		t.Fatalf("seed task: %v", err)
-	}
-	if err := db.Create(&entity.MemoryTask{
-		TaskID: "task-merge", MemoryID: "mem-1", Kind: entity.MemoryTaskKindConsolidate,
-		State: entity.MemoryTaskStatePending, Input: entity.JSONMap{"memory_id": "mem-1"},
-	}).Error; err != nil {
-		t.Fatalf("seed memory task: %v", err)
-	}
+	runConsolidationPass(t, svc, db, "task-merge")
 
-	if _, err := svc.HandleSaveToMemoryTask(t.Context(), "task-merge", "worker-1"); err != nil {
-		t.Fatalf("HandleSaveToMemoryTask: %v", err)
-	}
 	if len(docEngine.inserted) != 0 {
 		t.Fatalf("merge must not insert a new observation: %+v", docEngine.inserted)
 	}
@@ -547,15 +644,12 @@ func TestConsolidationPassMergesIntoExistingObservation(t *testing.T) {
 			continue
 		}
 		merged = true
-		if update.value["content"] != "Alice works at Acme; previously at Initech." {
-			t.Fatalf("merged content = %v", update.value["content"])
+		if update.value["content"] != "Alice works at Acme." {
+			t.Fatalf("merge must keep the sentence: %v", update.value["content"])
 		}
 		meta := decodeMemoryRowMeta(update.value["meta"])
 		if len(meta.SourceMessageIDs) != 3 {
 			t.Fatalf("merged evidence = %v, want [9 10 11]", meta.SourceMessageIDs)
-		}
-		if strings.Join(meta.ObservationScopes, ",") != "career" {
-			t.Fatalf("merged scopes = %v, want the existing scopes to survive", meta.ObservationScopes)
 		}
 	}
 	if !merged {
@@ -563,30 +657,22 @@ func TestConsolidationPassMergesIntoExistingObservation(t *testing.T) {
 	}
 }
 
-// TestConsolidationPassMergesOnePathwayOnly pins the split: a batch of
-// experiences is shown only the experience observations, so an experience can
-// never be merged into a world-fact observation that happens to share its key.
-func TestConsolidationPassMergesOnePathwayOnly(t *testing.T) {
+// TestConsolidationUpdateKeepsHistory pins the rewrite path: a changed value
+// replaces the sentence and keeps the previous wording as history.
+func TestConsolidationUpdateKeepsHistory(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
 	db := setupConsolidationTestDB(t)
 
 	docEngine := &consolidationDocEngine{
 		rows: []map[string]interface{}{
-			{
-				"id": "mem-1_21", "message_id": int64(21), "message_type": "memory_facts",
-				"bucket": memoryPathwayExperience, "content": "Ran the migration; outcome: succeeded",
-				"valid_at": "2026-11-03 00:00:00",
-			},
+			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00"},
 		},
 		observations: []map[string]interface{}{
 			{
-				"id": "mem-1_90", "bucket": memoryPathwayFact, "content": "The database runs schema v2.",
-				"meta": encodeMemoryRowMeta(newObservationMeta("database-schema", nil, []int64{7, 8, 9})),
-			},
-			{
-				"id": "mem-1_91", "bucket": memoryPathwayExperience, "content": "Ran the migration.",
-				"meta": encodeMemoryRowMeta(newObservationMeta("database-schema", nil, []int64{5})),
+				"id": "mem-1_90", "content": "Alice works at Initech.",
+				"meta": encodeMemoryRowMeta(observationMeta("alice-employer", "world:statement", []int64{9}, nil)),
 			},
 		},
 	}
@@ -596,65 +682,54 @@ func TestConsolidationPassMergesOnePathwayOnly(t *testing.T) {
 		return nil
 	}
 	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
-		return `{"observations":[{"key":"database-schema","text":"Ran the migration; outcome: succeeded.","source_ids":[21]}]}`, nil
+		return `{"actions":[{"action":"update","target_observation_id":"alice-employer",
+			"text":"Alice works at Acme; previously at Initech.","source_message_ids":[11]}]}`, nil
 	}
 	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
 		t.Fatalf("seed consolidation state: %v", err)
 	}
-	if err := db.Create(&entity.Task{ID: "task-pathway", DocID: "mem-1", TaskType: "memory"}).Error; err != nil {
-		t.Fatalf("seed task: %v", err)
-	}
-	if err := db.Create(&entity.MemoryTask{
-		TaskID: "task-pathway", MemoryID: "mem-1", Kind: entity.MemoryTaskKindConsolidate,
-		State: entity.MemoryTaskStatePending, Input: entity.JSONMap{"memory_id": "mem-1"},
-	}).Error; err != nil {
-		t.Fatalf("seed memory task: %v", err)
-	}
+	runConsolidationPass(t, svc, db, "task-update")
 
-	if _, err := svc.HandleSaveToMemoryTask(t.Context(), "task-pathway", "worker-1"); err != nil {
-		t.Fatalf("HandleSaveToMemoryTask: %v", err)
-	}
-	if len(docEngine.inserted) != 0 {
-		t.Fatalf("the experience must merge into the existing observation: %+v", docEngine.inserted)
-	}
-	if len(docEngine.observationBuckets) != 1 || docEngine.observationBuckets[0] != memoryPathwayExperience {
-		t.Fatalf("observation read asked for buckets %v, want [%s]",
-			docEngine.observationBuckets, memoryPathwayExperience)
-	}
-	var merged bool
+	var rewritten bool
 	for _, update := range docEngine.updates {
-		if update.condition["id"] == "mem-1_90" {
-			t.Fatalf("the world-fact observation was rewritten: %+v", update)
-		}
-		if update.condition["id"] != "mem-1_91" {
+		if update.condition["id"] != "mem-1_90" {
 			continue
 		}
-		merged = true
-		if update.value["bucket"] != memoryPathwayExperience {
-			t.Fatalf("merged bucket = %v", update.value["bucket"])
+		rewritten = true
+		if update.value["content"] != "Alice works at Acme; previously at Initech." {
+			t.Fatalf("rewritten content = %v", update.value["content"])
 		}
-		if got := decodeMemoryRowMeta(update.value["meta"]).SourceMessageIDs; len(got) != 2 {
-			t.Fatalf("merged evidence = %v, want [5 21]", got)
+		meta := decodeMemoryRowMeta(update.value["meta"])
+		if len(meta.History) != 1 || meta.History[0] != "Alice works at Initech." {
+			t.Fatalf("history = %v, want the previous wording", meta.History)
+		}
+		if len(meta.SourceMessageIDs) != 2 {
+			t.Fatalf("evidence = %v, want [9 11]", meta.SourceMessageIDs)
 		}
 	}
-	if !merged {
-		t.Fatalf("the experience observation was not updated: %+v", docEngine.updates)
+	if !rewritten {
+		t.Fatalf("observation was not rewritten: %+v", docEngine.updates)
 	}
 }
 
-// TestConsolidationPassQueuesNextBatchWhenRowsRemain pins the incremental
-// path: a batch that leaves unconsolidated rows keeps the memory pending and
-// queues the next pass instead of reporting it idle.
-func TestConsolidationPassQueuesNextBatchWhenRowsRemain(t *testing.T) {
+// TestConsolidationDeleteInvalidatesObservation pins the delete path: the
+// observation stops being current and its source rows are still stamped.
+func TestConsolidationDeleteInvalidatesObservation(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
 	db := setupConsolidationTestDB(t)
 
 	docEngine := &consolidationDocEngine{
 		rows: []map[string]interface{}{
-			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts", "content": "Alice works at Acme."},
+			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"content": "The office is in Chengdu.", "valid_at": "2026-11-01 00:00:00"},
 		},
-		keepRowsAfterStamp: true,
+		observations: []map[string]interface{}{
+			{
+				"id": "mem-1_90", "content": "The office is in Chengdu.",
+				"meta": encodeMemoryRowMeta(observationMeta("office-city", "world:statement", []int64{9}, nil)),
+			},
+		},
 	}
 	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
 	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
@@ -662,35 +737,177 @@ func TestConsolidationPassQueuesNextBatchWhenRowsRemain(t *testing.T) {
 		return nil
 	}
 	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
-		return `{"observations":[{"key":"alice-employer","text":"Alice works at Acme.","source_ids":[11]}]}`, nil
+		return `{"actions":[{"action":"delete","target_observation_id":"mem-1_90","source_message_ids":[11]}]}`, nil
 	}
 	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
 		t.Fatalf("seed consolidation state: %v", err)
 	}
-	if err := db.Create(&entity.Task{ID: "task-batch", DocID: "mem-1", TaskType: "memory"}).Error; err != nil {
-		t.Fatalf("seed task: %v", err)
+	runConsolidationPass(t, svc, db, "task-delete")
+
+	var invalidated bool
+	for _, update := range docEngine.updates {
+		if update.condition["id"] != "mem-1_90" {
+			continue
+		}
+		invalidated = true
+		if update.value["invalid_at"] != now.Format(memoryTimeLayout) {
+			t.Fatalf("invalid_at = %v, want the pass stamp", update.value["invalid_at"])
+		}
 	}
-	if err := db.Create(&entity.MemoryTask{
-		TaskID: "task-batch", MemoryID: "mem-1", Kind: entity.MemoryTaskKindConsolidate,
-		State: entity.MemoryTaskStatePending, Input: entity.JSONMap{"memory_id": "mem-1"},
-	}).Error; err != nil {
-		t.Fatalf("seed memory task: %v", err)
+	if !invalidated {
+		t.Fatalf("observation was not invalidated: %+v", docEngine.updates)
+	}
+}
+
+// TestConsolidationFailureMarksSingleRow pins the terminal failure: a row a
+// single-row retry still cannot merge is marked, so it neither fails the task nor
+// returns in the next batch.
+func TestConsolidationFailureMarksSingleRow(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	docEngine := &consolidationDocEngine{
+		rows: []map[string]interface{}{
+			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00"},
+		},
+	}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(context.Context, *CreateMemoryResponse, []map[string]any) error { return nil }
+	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return "", context.DeadlineExceeded
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-fail")
+
+	var marked bool
+	for _, update := range docEngine.updates {
+		stamp, ok := update.value["consolidation_failed_at"]
+		if !ok {
+			continue
+		}
+		marked = true
+		if stamp != now.Format(memoryConsolidationFailedAtLayout) {
+			t.Fatalf("failed_at = %v, want the pass stamp", stamp)
+		}
+		// The mark is one column. meta is not a second copy, so a row only has to
+		// be cleared in one place to become mergeable again.
+		if _, duplicated := update.value["meta"]; duplicated {
+			t.Fatal("the failure mark must not be duplicated in meta")
+		}
+		if _, ok := update.value["consolidated_at"]; ok {
+			t.Fatal("a failed row must not also be stamped consolidated")
+		}
+	}
+	if !marked {
+		t.Fatalf("the row was not marked: %+v", docEngine.updates)
+	}
+	var claimed entity.MemoryTask
+	if err := db.Where("task_id = ?", "task-fail").Take(&claimed).Error; err != nil {
+		t.Fatalf("load memory task: %v", err)
+	}
+	if claimed.State != entity.MemoryTaskStateCompleted {
+		t.Fatalf("task state = %q, want completed (a failed row must not fail the pass)", claimed.State)
+	}
+}
+
+// TestConsolidationScreeningDropsChatter pins the optional pre-filter: rows the
+// decision model calls chatter are stamped without ever reaching the merge model.
+func TestConsolidationScreeningDropsChatter(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	docEngine := &consolidationDocEngine{
+		rows: []map[string]interface{}{
+			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"content": "Thanks a lot!", "valid_at": "2026-11-01 00:00:00"},
+		},
+	}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(context.Context, *CreateMemoryResponse, []map[string]any) error { return nil }
+	svc.decisionChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return `{"verdicts":[{"id":11,"verdict":"chatter"}]}`, nil
+	}
+	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		t.Fatal("a chattered row must not reach the merge model")
+		return "", nil
+	}
+	// The pre-filter only runs when the memory carries a decision model.
+	decisionModel := "decision-llm"
+	if err := db.Model(&entity.Memory{}).Where("id = ?", "mem-1").
+		Updates(map[string]interface{}{"decision_llm_id": decisionModel}).Error; err != nil {
+		t.Fatalf("attach decision model: %v", err)
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-screen")
+
+	var stamped bool
+	for _, update := range docEngine.updates {
+		ids, _ := update.condition["id"].([]string)
+		if len(ids) == 1 && ids[0] == "mem-1_11" && update.value["consolidated_at"] != nil {
+			stamped = true
+		}
+	}
+	if !stamped {
+		t.Fatalf("the chattered row was not stamped: %+v", docEngine.updates)
+	}
+}
+
+// TestVerifyMergePrefersTheFirstAcceptedCandidate pins the pair verification: the
+// first candidate the model accepts is the target, and a failed call answers keep.
+func TestVerifyMergePrefersTheFirstAcceptedCandidate(t *testing.T) {
+	svc := &MemoryMessageService{}
+	svc.mergeChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return `{"decision":"merge"}`, nil
+	}
+	candidates := []consolidationObservation{
+		{ID: "mem-1_90", Key: "alice-employer"},
+		{ID: "mem-1_91", Key: "alice-employer-old"},
+	}
+	chosen := svc.verifyMerge(t.Context(), &CreateMemoryResponse{}, "Alice works at Acme.", candidates)
+	if chosen == nil || chosen.ID != "mem-1_90" {
+		t.Fatalf("chosen = %+v, want the first candidate", chosen)
 	}
 
-	if _, err := svc.HandleSaveToMemoryTask(t.Context(), "task-batch", "worker-1"); err != nil {
-		t.Fatalf("HandleSaveToMemoryTask: %v", err)
+	svc.mergeChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return "", context.DeadlineExceeded
 	}
-	state, err := dao.NewMemoryConsolidationDAO().Get(t.Context(), db, "mem-1")
-	if err != nil || state == nil || state.Status != entity.MemoryConsolidationPending {
-		t.Fatalf("state after batch = %+v, %v", state, err)
+	if chosen := svc.verifyMerge(t.Context(), &CreateMemoryResponse{}, "text", candidates); chosen != nil {
+		t.Fatalf("a failed verification must answer keep, got %+v", chosen)
 	}
-	var followUps []entity.MemoryTask
-	if err := db.Where("memory_id = ? AND kind = ? AND state = ?", "mem-1",
-		entity.MemoryTaskKindConsolidate, entity.MemoryTaskStatePending).Find(&followUps).Error; err != nil {
-		t.Fatalf("load follow-up tasks: %v", err)
+}
+
+// TestConsolidationUsesThePerMemoryIndex pins the index resolution: an Infinity
+// memory keeps its rows in its own table, so reading through the shared name
+// returned nothing and every read-side pass silently did no work.
+func TestConsolidationUsesThePerMemoryIndex(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	docEngine := &consolidationDocEngine{engineType: "infinity"}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	mem := formatRetDataFromMemory(&entity.Memory{ID: "mem-1", TenantID: "tenant-1"})
+	if _, err := svc.memories.loadUnconsolidatedRows(t.Context(), mem); err != nil {
+		t.Fatalf("loadUnconsolidatedRows: %v", err)
 	}
-	if len(followUps) != 1 {
-		t.Fatalf("queued %d follow-up tasks, want 1", len(followUps))
+	if _, err := svc.memories.loadObservations(t.Context(), mem, "world:statement"); err != nil {
+		t.Fatalf("loadObservations: %v", err)
+	}
+	want := MemoryIndexName("tenant-1") + "_mem-1"
+	if len(docEngine.indexNames) == 0 {
+		t.Fatal("no index was addressed")
+	}
+	for _, name := range docEngine.indexNames {
+		if name != want {
+			t.Fatalf("addressed index %q, want %q", name, want)
+		}
 	}
 }
 
@@ -729,21 +946,50 @@ func TestConsolidationConcurrentPassExitsWithoutWork(t *testing.T) {
 	if acquired, err := dao.NewMemoryConsolidationDAO().MarkRunning(t.Context(), db, "mem-1", "task-owner", now); err != nil || !acquired {
 		t.Fatalf("pre-acquire state = %v, %v", acquired, err)
 	}
-	if err := db.Create(&entity.Task{ID: "task-second", DocID: "mem-1", TaskType: "memory"}).Error; err != nil {
-		t.Fatalf("seed task: %v", err)
-	}
-	if err := db.Create(&entity.MemoryTask{
-		TaskID: "task-second", MemoryID: "mem-1", Kind: entity.MemoryTaskKindConsolidate,
-		State: entity.MemoryTaskStatePending, Input: entity.JSONMap{"memory_id": "mem-1"},
-	}).Error; err != nil {
-		t.Fatalf("seed memory task: %v", err)
-	}
-
-	if _, err := svc.HandleSaveToMemoryTask(t.Context(), "task-second", "worker-2"); err != nil {
-		t.Fatalf("HandleSaveToMemoryTask: %v", err)
-	}
+	runConsolidationPass(t, svc, db, "task-second")
 	if len(docEngine.inserted) != 0 || len(docEngine.updates) != 0 {
 		t.Fatalf("concurrent pass wrote data: %+v %+v", docEngine.inserted, docEngine.updates)
+	}
+}
+
+// TestConsolidationPassQueuesNextBatchWhenRowsRemain pins the incremental path: a
+// batch that leaves unconsolidated rows keeps the memory pending and queues the
+// next pass instead of reporting it idle.
+func TestConsolidationPassQueuesNextBatchWhenRowsRemain(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	docEngine := &consolidationDocEngine{
+		rows: []map[string]interface{}{
+			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts", "content": "Alice works at Acme."},
+		},
+		keepRowsAfterStamp: true,
+	}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+		docEngine.inserted = append(docEngine.inserted, messages...)
+		return nil
+	}
+	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return `{"actions":[{"action":"create","key":"alice-employer","text":"Alice works at Acme.","source_message_ids":[11]}]}`, nil
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-batch")
+
+	state, err := dao.NewMemoryConsolidationDAO().Get(t.Context(), db, "mem-1")
+	if err != nil || state == nil || state.Status != entity.MemoryConsolidationPending {
+		t.Fatalf("state after batch = %+v, %v", state, err)
+	}
+	var followUps []entity.MemoryTask
+	if err := db.Where("memory_id = ? AND kind = ? AND state = ?", "mem-1",
+		entity.MemoryTaskKindConsolidate, entity.MemoryTaskStatePending).Find(&followUps).Error; err != nil {
+		t.Fatalf("load follow-up tasks: %v", err)
+	}
+	if len(followUps) != 1 {
+		t.Fatalf("queued %d follow-up tasks, want 1", len(followUps))
 	}
 }
 
@@ -769,5 +1015,168 @@ func TestRequestConsolidationQueuesOneTask(t *testing.T) {
 	state, err := dao.NewMemoryConsolidationDAO().Get(t.Context(), db, "mem-1")
 	if err != nil || state == nil || state.Status != entity.MemoryConsolidationPending {
 		t.Fatalf("state after request = %+v, %v", state, err)
+	}
+}
+
+// TestReconcileMemoryConsolidationsQueuesStaleState pins the recovery loop: a
+// state that has been pending with no active task gets one, and a state that
+// already has an active task is left alone.
+func TestReconcileMemoryConsolidationsQueuesStaleState(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+	if err := db.Create(&entity.Memory{
+		ID: "mem-2", Name: "memory-2", UserID: "user-1", TenantID: "tenant-1",
+		StorageType: "table", EmbdID: "embd", LLMID: "llm", Permissions: "me",
+		ForgettingPolicy: "FIFO",
+	}).Error; err != nil {
+		t.Fatalf("seed second memory: %v", err)
+	}
+	stateDAO := dao.NewMemoryConsolidationDAO()
+	old := now.Add(-time.Hour)
+	for _, memoryID := range []string{"mem-1", "mem-2"} {
+		if err := stateDAO.Request(t.Context(), db, memoryID, old); err != nil {
+			t.Fatalf("seed state %s: %v", memoryID, err)
+		}
+		if err := db.Model(&entity.MemoryConsolidation{}).Where("memory_id = ?", memoryID).
+			Updates(map[string]interface{}{"update_time": old.UnixMilli()}).Error; err != nil {
+			t.Fatalf("backdate state %s: %v", memoryID, err)
+		}
+	}
+	// mem-2 already has an active task, so it must not get a second one.
+	if err := db.Create(&entity.MemoryTask{
+		TaskID: "task-active", MemoryID: "mem-2", Kind: entity.MemoryTaskKindConsolidate,
+		State: entity.MemoryTaskStatePending, Input: entity.JSONMap{"memory_id": "mem-2"},
+	}).Error; err != nil {
+		t.Fatalf("seed active task: %v", err)
+	}
+
+	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{}))
+	if err := svc.ReconcileMemoryConsolidations(t.Context(), 10); err != nil {
+		t.Fatalf("ReconcileMemoryConsolidations: %v", err)
+	}
+	var tasks []entity.MemoryTask
+	if err := db.Where("kind = ?", entity.MemoryTaskKindConsolidate).Find(&tasks).Error; err != nil {
+		t.Fatalf("load tasks: %v", err)
+	}
+	queued := map[string]int{}
+	for _, task := range tasks {
+		queued[task.MemoryID]++
+	}
+	if queued["mem-1"] != 1 {
+		t.Fatalf("mem-1 queued %d tasks, want 1", queued["mem-1"])
+	}
+	if queued["mem-2"] != 1 {
+		t.Fatalf("mem-2 has %d tasks, want the one it already had", queued["mem-2"])
+	}
+}
+
+// ---- entity resolution -----------------------------------------------------
+
+func TestEntityKeyNormalizedStripsSeparatorPunctuation(t *testing.T) {
+	tests := map[string]string{
+		"Acme, Inc.":  "acme inc",
+		"ACME Inc":    "acme inc",
+		"O'Reilly":    "oreilly",
+		"  DeepMind ": "deepmind",
+		"":            "",
+	}
+	for in, want := range tests {
+		if got := entityKeyNormalized(in); got != want {
+			t.Fatalf("entityKeyNormalized(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestJaroWinklerSeparatesSpellingsFromDifferentNames(t *testing.T) {
+	same := jaroWinkler(entityKeyNormalized("Acme Inc"), entityKeyNormalized("ACME, Inc."))
+	if same != 1 {
+		t.Fatalf("the same name scored %.2f, want 1", same)
+	}
+	near := jaroWinkler(entityKeyNormalized("acme inc"), entityKeyNormalized("acme incorporated"))
+	other := jaroWinkler(entityKeyNormalized("acme"), entityKeyNormalized("globex"))
+	if near <= other {
+		t.Fatalf("near spelling scored %.2f, unrelated %.2f", near, other)
+	}
+	if other >= memoryEntityAutoMergeScore {
+		t.Fatalf("unrelated names must not clear the merge threshold: %.2f", other)
+	}
+}
+
+func TestMemoryEntityResolverMatchesExistingSpellings(t *testing.T) {
+	resolver := &memoryEntityResolver{
+		resolved: map[string]string{},
+		aliases:  map[string][]string{},
+		candidates: []memoryEntityCandidate{
+			{Key: entityKey("Acme Inc."), Name: "Acme Inc.", normalized: []string{"acme inc"}},
+			{Key: entityKey("Globex"), Name: "Globex", normalized: []string{"globex"}},
+		},
+	}
+	same, _ := resolver.resolve(entityKey("ACME, Inc"))
+	if same != entityKey("Acme Inc.") {
+		t.Fatalf("resolve(ACME, Inc) = %q, want the existing Acme row", same)
+	}
+	unrelated, _ := resolver.resolve(entityKey("Initech"))
+	if unrelated != entityKey("Initech") {
+		t.Fatalf("resolve(Initech) = %q, want its own key", unrelated)
+	}
+}
+
+// TestMemoryEntitiesFromItemsGroupsByResolvedKey pins the fold: two spellings that
+// resolve to one entity become one row with one alias set.
+func TestMemoryEntitiesFromItemsGroupsByResolvedKey(t *testing.T) {
+	resolver := &memoryEntityResolver{
+		resolved:   map[string]string{},
+		aliases:    map[string][]string{},
+		candidates: []memoryEntityCandidate{{Key: entityKey("Acme Inc."), normalized: []string{"acme inc"}}},
+	}
+	items := []extractedMemory{
+		{MessageID: 11, ValidAt: "2026-11-01 00:00:00", Meta: memoryRowMeta{Entities: []string{"Acme Inc."}}},
+		{MessageID: 12, ValidAt: "2026-11-02 00:00:00", Meta: memoryRowMeta{Entities: []string{"ACME, Inc"}}},
+	}
+	for _, item := range items {
+		for _, name := range item.Meta.Entities {
+			key := resolver.key(name)
+			resolver.resolved[entityKey(name)] = key
+			if key != entityKey(name) {
+				resolver.aliases[key] = appendUnique(resolver.aliases[key], name)
+			}
+		}
+	}
+	aggregates := memoryEntitiesFromItems(items, resolver)
+	if len(aggregates) != 1 {
+		t.Fatalf("aggregates = %+v, want one row", aggregates)
+	}
+	if len(aggregates[0].MessageIDs) != 2 {
+		t.Fatalf("mentions = %v, want both rows", aggregates[0].MessageIDs)
+	}
+	if len(aggregates[0].Aliases) != 1 || aggregates[0].Aliases[0] != "ACME, Inc" {
+		t.Fatalf("aliases = %v, want the differing spelling", aggregates[0].Aliases)
+	}
+}
+
+// TestMemoryRowFailedReadsOnlyTheColumn pins the single source of the failure
+// mark. The pass writes one column, so a row is skipped only when that column
+// says so; a legacy meta copy no longer counts and cannot resurrect a cleared row.
+func TestMemoryRowFailedReadsOnlyTheColumn(t *testing.T) {
+	cases := []struct {
+		name  string
+		chunk map[string]interface{}
+		want  bool
+	}{
+		{name: "column stamp", chunk: map[string]interface{}{"consolidation_failed_at": "2026-11-28 10:00:00"}, want: true},
+		{name: "column empty", chunk: map[string]interface{}{"consolidation_failed_at": ""}, want: false},
+		{name: "column null", chunk: map[string]interface{}{"consolidation_failed_at": nil}, want: false},
+		{name: "column missing", chunk: map[string]interface{}{}, want: false},
+		{
+			name:  "legacy meta only",
+			chunk: map[string]interface{}{"meta": `{"consolidation_failed_at":"2026-11-28 10:00:00"}`},
+			want:  false,
+		},
+	}
+	for _, tc := range cases {
+		if got := memoryRowFailed(tc.chunk); got != tc.want {
+			t.Fatalf("%s: memoryRowFailed = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

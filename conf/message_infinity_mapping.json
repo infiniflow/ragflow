@@ -15,8 +15,9 @@
   "forget_at_flt": {"type": "float", "default": 0.0},
   "status_int": {"type": "integer", "default": 1},
   "zone_id": {"type": "integer", "default": 0},
-  "bucket": {"type": "varchar", "default": ""},
+  "fact_type_kwd": {"type": "varchar", "default": ""},
   "consolidated_at": {"type": "varchar", "default": ""},
+  "consolidation_failed_at": {"type": "varchar", "default": ""},
   "meta": {"type": "varchar", "default": ""},
   "content": {"type": "varchar", "default": "", "analyzer": ["rag-coarse", "rag-fine"], "comment": "content_ltks"}
 }

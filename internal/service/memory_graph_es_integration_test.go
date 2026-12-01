@@ -75,7 +75,7 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 		Content:     "Alice lived in Chengdu",
 		ValidAt:     "2026-11-01 08:00:00",
 		Meta: memoryRowMeta{
-			FactType: "world", FactKind: "conversation",
+			FactType: "world",
 			Entities: []string{"Alice", "Chengdu"},
 			Evidence: "she mentioned her apartment in Chengdu",
 		},
@@ -95,7 +95,7 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 			Content:     "Alice got a new job at Acme",
 			ValidAt:     "2026-11-29 09:00:00",
 			Meta: memoryRowMeta{
-				FactType: "world", FactKind: "event",
+				FactType: "world",
 				Entities: []string{"Alice", "Acme"},
 				Evidence: "she starts at Acme on Monday",
 			},
@@ -106,7 +106,7 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 			Content:     "Alice moved to Shanghai",
 			ValidAt:     "2026-11-30 09:00:00",
 			Meta: memoryRowMeta{
-				FactType: "world", FactKind: "event",
+				FactType:   "world",
 				Entities:   []string{"Alice", "Shanghai"},
 				Evidence:   "she said the move happened last week",
 				Supersedes: []string{"Alice lived in Chengdu"},
@@ -136,7 +136,7 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 	if replaced := messages.supersedeMemoryFacts(ctx, mem, items, recent, now); replaced != 1 {
 		t.Fatalf("replaced rows = %d, want 1", replaced)
 	}
-	messages.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(items), now)
+	messages.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(items, nil), now)
 	messages.writeMemoryLinks(ctx, mem, msg, items, nil, recent, now)
 
 	// Read everything back from the index.
@@ -144,7 +144,7 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 		IndexNames: []string{index},
 		Limit:      50,
 		SelectFields: []string{
-			"id", "message_id", "message_type", "bucket", "content",
+			"id", "message_id", "message_type", "fact_type", "content",
 			"valid_at", "invalid_at", "valid_at_flt", "invalid_at_flt", "meta",
 		},
 		Filter:  map[string]interface{}{"memory_id": []string{mem.ID}, "status": 1},
@@ -157,8 +157,8 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 	for _, row := range all.Chunks {
 		kind := memoryStringParam(row["message_type"])
 		byKind[kind] = append(byKind[kind], row)
-		t.Logf("row kind=%-12s bucket=%-8s valid_flt=%v invalid_flt=%v content=%.42q meta=%v",
-			kind, memoryStringParam(row["bucket"]), row["valid_at_flt"], row["invalid_at_flt"],
+		t.Logf("row kind=%-12s fact_type=%-8s valid_flt=%v invalid_flt=%v content=%.42q meta=%v",
+			kind, memoryStringParam(row["fact_type"]), row["valid_at_flt"], row["invalid_at_flt"],
 			memoryStringParam(row["content"]), memoryStringParam(row["meta"]))
 	}
 
@@ -220,7 +220,7 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 	// 3. Links: causal from caused_by, temporal from the occurrence window.
 	linkTypes := map[string]int{}
 	for _, row := range byKind[memoryLinkMessageType] {
-		linkTypes[memoryStringParam(row["bucket"])]++
+		linkTypes[decodeMemoryRowMeta(memoryStringParam(row["meta"])).LinkType]++
 	}
 	if linkTypes[memoryLinkCausal] == 0 {
 		t.Fatalf("no causal link written: %v", linkTypes)

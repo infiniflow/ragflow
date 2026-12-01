@@ -21,10 +21,11 @@ import (
 //   - expiry:   a replacing statement stamps the replaced rows invalid at
 //     ingest, so a recall on "what is true now" never has to filter it out.
 //
-// They are ordinary rows of the memory index — a row kind lives in
-// message_type, a grouping in bucket — because a memory is one index and every
-// engine has to answer the same queries against it. Nothing here adds a column:
-// the row state rides in meta, exactly like the observation fields already do.
+// They are ordinary rows of the memory index — the row kind lives in
+// message_type, the merge partition in fact_type — because a memory is one
+// index and every engine has to answer the same queries against it. Nothing
+// here adds a column: the row state rides in meta, exactly like the observation
+// fields already do.
 const (
 	memoryEntityMessageType = "entity"
 	memoryLinkMessageType   = "link"
@@ -147,17 +148,24 @@ type memoryEntityAggregate struct {
 	MessageIDs []int64
 	FirstSeen  string
 	LastSeen   string
+	// Aliases are the spellings this batch saw that resolved to the entity
+	// without being its stored name.
+	Aliases []string
 }
 
 // memoryEntitiesFromItems folds the extracted rows into one entry per entity.
 // The stored name keeps the spelling of the first mention; the key is what the
-// row is addressed by.
-func memoryEntitiesFromItems(items []extractedMemory) []memoryEntityAggregate {
+// row is addressed by, and it is the resolver's answer — not the mention's own
+// normalised form — so two spellings of one company land on one row.
+//
+// A nil resolver keeps the plain normalised key, which is the behaviour the
+// memory had before resolution existed.
+func memoryEntitiesFromItems(items []extractedMemory, resolver *memoryEntityResolver) []memoryEntityAggregate {
 	byKey := make(map[string]*memoryEntityAggregate, len(items))
 	order := make([]string, 0, len(items))
 	for _, item := range items {
 		for _, name := range item.Meta.Entities {
-			key := entityKey(name)
+			key := resolver.key(name)
 			if key == "" {
 				continue
 			}
@@ -173,6 +181,9 @@ func memoryEntitiesFromItems(items []extractedMemory) []memoryEntityAggregate {
 				order = append(order, key)
 			}
 			entry.MessageIDs = append(entry.MessageIDs, item.MessageID)
+			for _, alias := range resolver.aliasesFor(key) {
+				entry.Aliases = appendUnique(entry.Aliases, alias)
+			}
 			if item.ValidAt != "" && (entry.FirstSeen == "" || item.ValidAt < entry.FirstSeen) {
 				entry.FirstSeen = item.ValidAt
 			}
@@ -273,18 +284,21 @@ type memoryRecentRow struct {
 	Meta memoryRowMeta
 }
 
+// memoryRecentRowWindow bounds the rows the ingest-time graph passes read. It
+// only has to cover the statements a new turn can plausibly link to.
+const memoryRecentRowWindow = 100
+
 // loadRecentMemoryRows reads the newest rows of one memory, which is the only
-// window the ingest-time graph passes look at. The bound keeps the cost fixed:
-// exactly-once dedupe already reads the same window.
+// window the ingest-time graph passes look at. The bound keeps the cost fixed.
 func (s *MemoryMessageService) loadRecentMemoryRows(ctx context.Context, mem *CreateMemoryResponse, types []string, limit int) []memoryRecentRow {
 	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil || len(types) == 0 {
 		return nil
 	}
 	if limit <= 0 {
-		limit = existingFactDedupeWindow
+		limit = memoryRecentRowWindow
 	}
 	searchResult, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
-		IndexNames:   []string{MemoryIndexName(mem.TenantID)},
+		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
 		Limit:        limit,
 		SelectFields: []string{"id", "message_id", "message_type", "content", "valid_at", "invalid_at", "meta"},
 		Filter: map[string]interface{}{
@@ -337,16 +351,21 @@ func memoryNumberParam(value any) float64 {
 	return 0
 }
 
-// supersedeMemoryFacts stamps the rows a new extraction replaces. The windows
+// supersedeMemoryFacts stamps the rows a new statement replaces. The windows
 // come from the model (supersedes lists the earlier statements verbatim), so
 // the pass only has to match them against what the memory already holds and
-// close the old row's validity interval. Doing it at ingest keeps the as-of
-// query a single range test instead of a conflict resolution per read.
+// close the old row's validity interval. Doing it here keeps the as-of query a
+// single range test instead of a conflict resolution per read.
+//
+// It runs inside the consolidation pass, not at ingest: a restatement is a
+// judgement about stored knowledge, and the pass that rewrites observations is
+// the only place that can make it once. The caller hands it the rows it just
+// merged plus the observations it rewrote.
 func (s *MemoryMessageService) supersedeMemoryFacts(ctx context.Context, mem *CreateMemoryResponse, items []extractedMemory, recent []memoryRecentRow, now string) int {
 	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil {
 		return 0
 	}
-	indexName := MemoryIndexName(mem.TenantID)
+	indexNames := memoryRowIndexNames(mem, s.memories.docEngine)
 	byText := make(map[string]memoryRecentRow, len(recent))
 	for _, row := range recent {
 		if row.InvalidAt != "" && row.InvalidAt != memoryOpenEndText {
@@ -384,7 +403,7 @@ func (s *MemoryMessageService) supersedeMemoryFacts(ctx context.Context, mem *Cr
 				updates["invalid_at_flt"] = invalidAtSeconds
 			}
 			if err := s.memories.docEngine.UpdateChunks(ctx,
-				map[string]interface{}{"id": target.ID}, updates, indexName, mem.ID); err != nil {
+				map[string]interface{}{"id": target.ID}, updates, indexNames[0], mem.ID); err != nil {
 				common.Warn(fmt.Sprintf("memory: could not invalidate '%s' in memory %s: %v", target.ID, mem.ID, err))
 				continue
 			}
@@ -405,7 +424,11 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil || len(aggregates) == 0 {
 		return
 	}
-	indexName := MemoryIndexName(mem.TenantID)
+	indexNames := memoryRowIndexNames(mem, s.memories.docEngine)
+	if len(indexNames) == 0 {
+		return
+	}
+	indexName := indexNames[0]
 	ids := make([]string, 0, len(aggregates))
 	byID := make(map[string]memoryEntityAggregate, len(aggregates))
 	for _, aggregate := range aggregates {
@@ -416,7 +439,7 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 
 	existing := make(map[string]map[string]any, len(ids))
 	if result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
-		IndexNames:   []string{indexName},
+		IndexNames:   indexNames,
 		Limit:        len(ids),
 		SelectFields: []string{"id", "content", "meta"},
 		Filter:       map[string]interface{}{"memory_id": []string{mem.ID}, "id": ids},
@@ -442,6 +465,9 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 		meta := memoryRowMeta{SourceMessageIDs: sourceIDs}
 		firstSeen, lastSeen := aggregate.FirstSeen, aggregate.LastSeen
 		content := aggregate.Name
+		for _, alias := range aggregate.Aliases {
+			meta.Aliases = appendUnique(meta.Aliases, alias)
+		}
 		if row, ok := existing[id]; ok {
 			previous := decodeMemoryRowMeta(memoryStringParam(row["meta"]))
 			sourceIDs = append(previous.SourceMessageIDs, sourceIDs...)
@@ -449,6 +475,11 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 				sourceIDs = sourceIDs[len(sourceIDs)-memoryEntityMentionLimit:]
 			}
 			meta.SourceMessageIDs = sourceIDs
+			// The row's aliases accumulate: a spelling seen once must keep
+			// resolving next month, when the mention no longer accompanies it.
+			for _, alias := range previous.Aliases {
+				meta.Aliases = appendUnique(meta.Aliases, alias)
+			}
 			if stored := memoryStringParam(row["content"]); stored != "" {
 				content = stored
 			}
@@ -468,7 +499,6 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 			"doc_id":       mem.ID,
 			"message_id":   memoryStableMessageID(id),
 			"message_type": memoryEntityMessageType,
-			"bucket":       memoryEntityMessageType,
 			"memory_id":    mem.ID,
 			"user_id":      msg.UserID,
 			"agent_id":     msg.AgentID,
@@ -635,7 +665,6 @@ func (s *MemoryMessageService) writeMemoryLinks(ctx context.Context, mem *Create
 			"doc_id":       mem.ID,
 			"message_id":   memoryStableMessageID(id),
 			"message_type": memoryLinkMessageType,
-			"bucket":       edge.Type,
 			"memory_id":    mem.ID,
 			"user_id":      msg.UserID,
 			"agent_id":     msg.AgentID,
@@ -670,7 +699,7 @@ func (s *MemoryMessageService) memorySessionContext(ctx context.Context, mem *Cr
 	}
 	current := fmt.Sprintf("User Input: %s\nAgent Response: %s", msg.UserInput, msg.AgentResponse)
 	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
-		IndexNames:   []string{MemoryIndexName(mem.TenantID)},
+		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
 		Limit:        memoryWindowSessionTurn + 1,
 		SelectFields: []string{"content", "valid_at"},
 		Filter: map[string]interface{}{
@@ -731,7 +760,7 @@ func (s *MemoryMessageService) memoryRelatedMessageIDs(ctx context.Context, mem 
 		ids = append(ids, memoryEntityDocID(mem.ID, key))
 	}
 	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
-		IndexNames:   []string{MemoryIndexName(mem.TenantID)},
+		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
 		Limit:        len(ids),
 		SelectFields: []string{"id", "meta"},
 		Filter:       map[string]interface{}{"memory_id": []string{mem.ID}, "id": ids},

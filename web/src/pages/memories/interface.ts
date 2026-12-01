@@ -31,6 +31,8 @@ export interface ICreateMemoryProps {
   memory_type?: MemoryType[];
   embd_id: string;
   llm_id: string;
+  // Optional consolidation decision model; empty means "screen nothing".
+  decision_llm_id?: string;
 }
 export interface IMemory extends ICreateMemoryProps {
   id: string;

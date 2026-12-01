@@ -304,9 +304,9 @@ func memoryRow(payload map[string]any, kind string) (extractedMemory, bool) {
 func memoryNoteRow(payload map[string]any) (extractedMemory, bool) {
 	switch strings.ToLower(strings.TrimSpace(anyStringValue(payload["type"]))) {
 	case "semantic":
-		return memoryNoteStatementRow(payload, "semantic", memoryPathwayFact)
+		return memoryNoteStatementRow(payload, "semantic")
 	case "episodic":
-		return memoryNoteStatementRow(payload, "episodic", memoryPathwayEpisode)
+		return memoryNoteStatementRow(payload, "episodic")
 	case "relation":
 		return extractedMemory{}, false
 	default:
@@ -317,7 +317,7 @@ func memoryNoteRow(payload map[string]any) (extractedMemory, bool) {
 
 // memoryNoteStatementRow reads a semantic or episodic row: the statement itself
 // plus the validity window the template asks for.
-func memoryNoteStatementRow(payload map[string]any, messageType, pathway string) (extractedMemory, bool) {
+func memoryNoteStatementRow(payload map[string]any, messageType string) (extractedMemory, bool) {
 	statement := strings.TrimSpace(anyStringValue(payload["name"]))
 	if statement == "" {
 		statement = strings.TrimSpace(anyStringValue(payload["what"]))
@@ -327,7 +327,6 @@ func memoryNoteStatementRow(payload map[string]any, messageType, pathway string)
 	}
 	return extractedMemory{
 		MessageType: messageType,
-		Pathway:     pathway,
 		Content:     statement,
 		ValidAt:     strings.TrimSpace(anyStringValue(payload["valid_at"])),
 		InvalidAt:   strings.TrimSpace(anyStringValue(payload["invalid_at"])),
@@ -339,9 +338,14 @@ func memoryNoteStatementRow(payload map[string]any, messageType, pathway string)
 }
 
 // memoryFactRow reads one fact: `name` is the statement, and the temporal and
-// classification fields are the template's output_fields. Everything the row knows beyond
-// its text rides in meta, so the fact keeps the shape hindsight's write pipeline produced
-// without a column of its own.
+// classification fields are the template's output_fields.
+//
+// Only three things survive the parse: the statement, its fact_type (the
+// consolidation merge axis) and its occurrence window. fact_kind, when, where,
+// who and why are prompt scaffolding: fact_kind only decides whether the window
+// is parsed (Hindsight does not store it either), and the rest are free text
+// nothing reads back. occurred_end ends the row's validity, so it lands in
+// invalid_at instead of a meta key of its own.
 func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
 	statement := strings.TrimSpace(anyStringValue(payload["name"]))
 	if statement == "" {
@@ -351,40 +355,24 @@ func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
 		return extractedMemory{}, false
 	}
 	factType := strings.ToLower(strings.TrimSpace(anyStringValue(payload["fact_type"])))
-	factKind := strings.ToLower(strings.TrimSpace(anyStringValue(payload["fact_kind"])))
+	invalidAt := strings.TrimSpace(anyStringValue(payload["invalid_at"]))
+	if invalidAt == "" {
+		invalidAt = strings.TrimSpace(anyStringValue(payload["occurred_end"]))
+	}
 	return extractedMemory{
 		MessageType: "memory_facts",
-		Pathway:     memoryFactPathway(factType, factKind),
 		Content:     statement,
 		ValidAt:     strings.TrimSpace(anyStringValue(payload["occurred_start"])),
+		InvalidAt:   invalidAt,
 		Meta: memoryRowMeta{
-			FactType:    factType,
-			FactKind:    factKind,
-			When:        strings.TrimSpace(anyStringValue(payload["when"])),
-			Where:       strings.TrimSpace(anyStringValue(payload["where"])),
-			Who:         strings.TrimSpace(anyStringValue(payload["who"])),
-			Why:         strings.TrimSpace(anyStringValue(payload["why"])),
-			OccurredEnd: strings.TrimSpace(anyStringValue(payload["occurred_end"])),
-			Entities:    anyStringList(payload["entities"]),
-			Evidence:    strings.TrimSpace(anyStringValue(payload["description"])),
-			EntityKeys:  entityKeysOf(anyStringList(payload["entities"])),
-			Supersedes:  anyStringList(payload["supersedes"]),
-			CausedBy:    anyStringList(payload["caused_by"]),
+			FactType:   factType,
+			Entities:   anyStringList(payload["entities"]),
+			Evidence:   strings.TrimSpace(anyStringValue(payload["description"])),
+			EntityKeys: entityKeysOf(anyStringList(payload["entities"])),
+			Supersedes: anyStringList(payload["supersedes"]),
+			CausedBy:   anyStringList(payload["caused_by"]),
 		},
 	}, true
-}
-
-// memoryFactPathway maps the two classification fields of a fact onto the bucket
-// consolidation merges apart: what the agent itself went through is an experience, a datable
-// statement about the world is an episode, and everything else is a fact.
-func memoryFactPathway(factType, factKind string) string {
-	if factType == "assistant" {
-		return memoryPathwayExperience
-	}
-	if factKind == "event" {
-		return memoryPathwayEpisode
-	}
-	return memoryPathwayFact
 }
 
 // memoryProcedureRow reads one procedure: a task label, the prose that carries its steps, and
@@ -416,7 +404,6 @@ func memoryProcedureRow(payload map[string]any) (extractedMemory, bool) {
 	}
 	return extractedMemory{
 		MessageType: "procedural",
-		Pathway:     memoryPathwayProcedure,
 		Content:     strings.Join(lines, "\n"),
 		Meta: memoryRowMeta{
 			Evidence:   strings.TrimSpace(anyStringValue(payload["description"])),
@@ -458,7 +445,7 @@ func dedupeExtractedFacts(items []extractedMemory) []extractedMemory {
 }
 
 // factTypesOf returns the distinct message types an extraction produced, so the
-// dedupe lookup runs once per type instead of once per item.
+// graph window below is read once per type instead of once per item.
 func factTypesOf(items []extractedMemory) []string {
 	out := make([]string, 0, len(items))
 	seen := make(map[string]struct{}, len(items))
@@ -472,21 +459,6 @@ func factTypesOf(items []extractedMemory) []string {
 		}
 		seen[name] = struct{}{}
 		out = append(out, name)
-	}
-	return out
-}
-
-// dropKnownFacts removes items the memory already stores verbatim.
-func dropKnownFacts(items []extractedMemory, known map[string]struct{}) []extractedMemory {
-	if len(known) == 0 {
-		return items
-	}
-	out := make([]extractedMemory, 0, len(items))
-	for _, item := range items {
-		if _, exists := known[factKey(item.MessageType, item.Content)]; exists {
-			continue
-		}
-		out = append(out, item)
 	}
 	return out
 }

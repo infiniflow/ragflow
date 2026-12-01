@@ -25,6 +25,7 @@ jest.mock('../hooks/use-memory-setting', () => ({
 }));
 
 const mockHandleConsolidate = jest.fn();
+const mockHandleResetConsolidation = jest.fn();
 
 jest.mock('./hook', () => ({
   useFetchMemoryMessageList: () => ({
@@ -38,7 +39,7 @@ jest.mock('./hook', () => ({
           message_type: 'observation',
           content: 'Alice works at Acme.',
           observation_key: 'alice-employer',
-          observation_scopes: ['career'],
+          merge_group: 'world:statement',
           proof_count: 2,
           source_count: 2,
           valid_at: '2026-11-28 10:00:00',
@@ -60,6 +61,10 @@ jest.mock('./hook', () => ({
   useConsolidationAction: () => ({
     handleConsolidate: mockHandleConsolidate,
     consolidating: false,
+  }),
+  useResetConsolidation: () => ({
+    handleResetConsolidation: mockHandleResetConsolidation,
+    resetting: false,
   }),
 }));
 

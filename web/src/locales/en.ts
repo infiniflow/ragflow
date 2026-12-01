@@ -340,6 +340,9 @@ export default {
         'Analyzes conversation content, extracts key information, and generates structured memory summaries.',
       embeddingModelTooltip:
         'Converts text into numerical vectors for meaning similarity search and memory retrieval.',
+      decisionModel: 'Consolidation decision model',
+      decisionModelTooltip:
+        'Optional. Screens stored rows before they are merged, so a restatement, a contradiction or small talk is recognised instead of being written as a new observation. Leave empty to merge every row without screening.',
       embeddingModelError:
         'Memory type is required and "raw" cannot be deleted.',
       memoryTypeTooltip: `Raw: The raw dialogue content between the user and the agent (Required by default).
@@ -403,6 +406,8 @@ Procedural Memory: Learned skills, habits, and automated procedures.`,
         observationSources: '{{count}} source(s)',
         consolidateNow: 'Consolidate now',
         consolidationQueued: 'Consolidation queued.',
+        retryFailedRows: 'Retry failed rows',
+        consolidationResetQueued: 'Failed rows cleared; consolidation queued.',
         consolidationQueueFailed: 'Failed to queue consolidation.',
         consolidationIdle: 'Up to date',
         consolidationPending: 'Pending',

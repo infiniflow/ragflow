@@ -478,13 +478,17 @@ func GetMemoryMessageMapping(vectorSize int, vf VectorFieldSpec) map[string]inte
 // row carries beyond the conversation envelope. Every memory pipeline and the
 // consolidation pass that merges its rows share them:
 //
-//	bucket           the grouping value the producing pipeline assigns; rows only
-//	                 merged with rows that share it. The vocabulary is open, so a
-//	                 new pipeline never needs a column of its own.
 //	consolidated_at  when the consolidation pass processed the row.
-//	meta             JSON state of the row (observation id/key/scopes/evidence
-//	                 and whatever a future pipeline needs). It is never filtered
+//	fact_type_kwd    world | assistant | observation, written once by the
+//	                 writer instead of being re-derived from meta.
+//	meta             JSON state of the row (observation id/key/evidence and
+//	                 whatever a future pipeline needs). It is never filtered
 //	                 server-side, so it never needs a column of its own.
+//
+// fact_type_kwd is a column because it is the first axis of the consolidation
+// merge partition: with it, a pass can ask the engine for one partition instead
+// of reading every row and filtering in Go. The partition's second axis (the
+// statement/procedure shape) rides on message_type, which is a column too.
 //
 // They are declared once here so the index mapping and the incremental mapping
 // update of an existing memory index cannot drift apart.
@@ -496,12 +500,19 @@ func MemoryMessageExtraProperties() map[string]interface{} {
 		}
 	}
 	return map[string]interface{}{
-		"bucket": map[string]interface{}{"type": "keyword"},
 		"meta": map[string]interface{}{
 			"type":  "keyword",
 			"index": false,
 		},
+		"fact_type_kwd": map[string]interface{}{
+			"type": "keyword",
+		},
 		"consolidated_at": dateField(),
+		// consolidation_failed_at marks a row the pass could not merge, so a
+		// retry skips it and an operator can find it. One column carries the mark
+		// because existence is the whole signal: counting uses `exists` and the
+		// reset clears by `must_not exists`, so no numeric companion is kept.
+		"consolidation_failed_at": dateField(),
 		// Numeric companions of valid_at / invalid_at. They exist so an as-of or
 		// window query is a range on a number, which every engine can push down;
 		// the display strings need a date parser on one engine and nothing on
@@ -625,6 +636,8 @@ func MapMemoryMessageESField(field string, useTokenizedContent bool) string {
 	switch name {
 	case "message_type":
 		name = "message_type_kwd"
+	case "fact_type":
+		name = "fact_type_kwd"
 	case "status":
 		name = "status_int"
 	case "content":
@@ -678,6 +691,8 @@ func MapMemoryMessageToESDoc(message map[string]interface{}) map[string]interfac
 		switch k {
 		case "message_type":
 			doc["message_type_kwd"] = v
+		case "fact_type":
+			doc["fact_type_kwd"] = v
 		case "status":
 			doc["status_int"] = MemoryMessageStatusInt(v)
 		case "content":
@@ -773,6 +788,10 @@ func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 		if val, ok := chunk["message_type_kwd"]; ok {
 			chunk["message_type"] = val
 			delete(chunk, "message_type_kwd")
+		}
+		if val, ok := chunk["fact_type_kwd"]; ok {
+			chunk["fact_type"] = val
+			delete(chunk, "fact_type_kwd")
 		}
 		if val, ok := chunk["status_int"]; ok {
 			chunk["status"] = MemoryMessageStatusBool(val)

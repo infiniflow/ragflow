@@ -254,6 +254,12 @@ type CreateMemoryRequest struct {
 	TenantEmbdID *string `json:"tenant_embd_id"`
 	// TenantLLMID is the tenant-specific language model ID (optional)
 	TenantLLMID *string `json:"tenant_llm_id"`
+	// DecisionLLMID is the optional model that pre-screens consolidation rows
+	// (new / restate / contradict / chatter). Omitting it merges every row
+	// without a screening call.
+	DecisionLLMID *string `json:"decision_llm_id"`
+	// TenantDecisionLLMID is the tenant-specific id of that model (optional).
+	TenantDecisionLLMID *string `json:"tenant_decision_llm_id"`
 }
 
 // UpdateMemoryRequest defines the request structure for updating a memory
@@ -271,6 +277,11 @@ type UpdateMemoryRequest struct {
 	TenantLLMID *string `json:"tenant_llm_id"`
 	// TenantEmbdID is the new tenant-specific embedding model ID (optional)
 	TenantEmbdID *string `json:"tenant_embd_id"`
+	// DecisionLLMID is the new consolidation decision model ID (optional). An
+	// empty string clears it, which turns screening off.
+	DecisionLLMID *string `json:"decision_llm_id"`
+	// TenantDecisionLLMID is the new tenant-specific id of that model (optional)
+	TenantDecisionLLMID *string `json:"tenant_decision_llm_id"`
 	// MemoryType is the new array of memory type names (optional)
 	MemoryType []string `json:"memory_type"`
 	// MemorySize is the new memory size in bytes (optional, max 5MB)
@@ -445,6 +456,16 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 			req.TenantEmbdID = &tenantEmbdID
 		}
 	}
+	if req.DecisionLLMID != nil && strings.TrimSpace(*req.DecisionLLMID) != "" && req.TenantDecisionLLMID == nil {
+		info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat, *req.DecisionLLMID)
+		if err != nil {
+			common.Warn("CreateMemory: failed to resolve tenant decision LLM id",
+				zap.String("tenant_id", tenantID), zap.String("decision_llm_id", *req.DecisionLLMID), zap.Error(err))
+		} else if info != nil && info.ID != "" {
+			tenantDecisionLLMID := info.ID
+			req.TenantDecisionLLMID = &tenantDecisionLLMID
+		}
+	}
 
 	if err := common.ValidateNameRunes(req.Name, MemoryNameLimit); err != nil {
 		return nil, err
@@ -514,6 +535,12 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 	}
 	if req.TenantLLMID != nil {
 		memory.TenantLLMID = req.TenantLLMID
+	}
+	// The decision model is optional: a memory without it merges every row and
+	// never pays for the screening call.
+	if req.DecisionLLMID != nil && strings.TrimSpace(*req.DecisionLLMID) != "" {
+		memory.DecisionLLMID = req.DecisionLLMID
+		memory.TenantDecisionLLMID = req.TenantDecisionLLMID
 	}
 	if err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.memoryDAO.Create(ctx, tx, memory); err != nil {
@@ -642,6 +669,29 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 
 	if req.TenantEmbdID != nil {
 		updateDict["tenant_embd_id"] = *req.TenantEmbdID
+	}
+
+	// The decision model is optional and clearable: an empty id turns the
+	// screening pass off, so the columns are written as NULL instead of "".
+	if req.DecisionLLMID != nil {
+		if decision := strings.TrimSpace(*req.DecisionLLMID); decision == "" {
+			updateDict["decision_llm_id"] = nil
+			updateDict["tenant_decision_llm_id"] = nil
+		} else {
+			updateDict["decision_llm_id"] = decision
+			if req.TenantDecisionLLMID == nil {
+				info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeChat, decision)
+				if err != nil {
+					common.Warn("UpdateMemory: failed to resolve tenant decision LLM id",
+						zap.String("tenant_id", ownerTenantID), zap.String("decision_llm_id", decision), zap.Error(err))
+				} else if info != nil && info.ID != "" {
+					updateDict["tenant_decision_llm_id"] = info.ID
+				}
+			}
+		}
+	}
+	if req.TenantDecisionLLMID != nil {
+		updateDict["tenant_decision_llm_id"] = *req.TenantDecisionLLMID
 	}
 
 	// An explicit list replaces the selection, and nil keeps it. raw is always
@@ -1213,50 +1263,6 @@ func (s *MemoryService) SearchFacts(ctx context.Context, memoryID string, filter
 		scoped["message_type"] = FactOnlyMessageTypes()
 	}
 	return s.SearchMessage(ctx, scoped, params)
-}
-
-// existingFactDedupeWindow bounds the ingest-time dedupe. Hindsight's real pass
-// is its asynchronous consolidation pass; this ingest-side check only covers
-// the most recent window of a memory, which is where a repeated statement
-// shows up.
-const existingFactDedupeWindow = 100
-
-// ExistingFactTexts returns the normalised identity of a memory's already
-// stored facts for the given message types. It is the read side of the
-// ingest-time dedupe: the extractor skips an item whose text is already known
-// instead of storing a second copy of the same statement.
-func (s *MemoryService) ExistingFactTexts(ctx context.Context, memory *entity.Memory, types []string) (map[string]struct{}, error) {
-	if s == nil || s.docEngine == nil || memory == nil || len(types) == 0 {
-		return nil, nil
-	}
-	searchReq := &enginetypes.SearchRequest{
-		IndexNames:   []string{MemoryIndexName(memory.TenantID)},
-		Limit:        existingFactDedupeWindow,
-		SelectFields: []string{"message_type", "content"},
-		Filter: map[string]interface{}{
-			"memory_id":    []string{memory.ID},
-			"message_type": types,
-			"status":       1,
-		},
-		OrderBy: (&enginetypes.OrderByExpr{}).Desc("valid_at"),
-	}
-	searchResult, err := s.docEngine.Search(ctx, searchReq)
-	if err != nil {
-		return nil, err
-	}
-	if searchResult == nil || len(searchResult.Chunks) == 0 {
-		return nil, nil
-	}
-	known := make(map[string]struct{}, len(searchResult.Chunks))
-	for _, chunk := range searchResult.Chunks {
-		messageType := strings.TrimSpace(memoryStringParam(chunk["message_type"]))
-		content := memoryStringParam(chunk["content"])
-		if messageType == "" || strings.TrimSpace(content) == "" {
-			continue
-		}
-		known[factKey(messageType, content)] = struct{}{}
-	}
-	return known, nil
 }
 
 func validateMemorySearchModels(memories []*entity.Memory) error {

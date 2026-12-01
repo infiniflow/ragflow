@@ -11,7 +11,9 @@ interface ObservationPanelProps {
   consolidation?: IMemoryConsolidation;
   canWrite: boolean;
   consolidating: boolean;
+  resetting?: boolean;
   onConsolidate: () => void;
+  onRetryFailed?: () => void;
 }
 
 const statusClassNames: Record<MemoryConsolidationStatus, string> = {
@@ -39,7 +41,9 @@ export function ObservationPanel({
   consolidation,
   canWrite,
   consolidating,
+  resetting = false,
   onConsolidate,
+  onRetryFailed,
 }: ObservationPanelProps) {
   const status: MemoryConsolidationStatus = consolidation?.status ?? 'idle';
 
@@ -62,14 +66,26 @@ export function ObservationPanel({
           </p>
         </div>
         {canWrite && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={consolidating || status === 'running'}
-            onClick={onConsolidate}
-          >
-            {t('memory.messages.consolidateNow')}
-          </Button>
+          <div className="flex items-center gap-2">
+            {!!consolidation?.failed_rows && onRetryFailed && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={resetting || consolidating}
+                onClick={onRetryFailed}
+              >
+                {t('memory.messages.retryFailedRows')}
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={consolidating || status === 'running'}
+              onClick={onConsolidate}
+            >
+              {t('memory.messages.consolidateNow')}
+            </Button>
+          </div>
         )}
       </header>
 
@@ -119,8 +135,8 @@ export function ObservationPanel({
               </p>
               <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-secondary">
                 <span>{observation.observation_key}</span>
-                {observation.observation_scopes.length > 0 && (
-                  <span>{observation.observation_scopes.join(' / ')}</span>
+                {observation.merge_group && (
+                  <span>{observation.merge_group}</span>
                 )}
                 <span>
                   {t('memory.messages.observationSources', {

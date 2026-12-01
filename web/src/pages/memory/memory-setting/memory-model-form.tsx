@@ -13,6 +13,9 @@ import { useMemorySettingContext } from './memory-setting-context';
 export const memoryModelFormSchema = (_t: TFunction) => ({
   embd_id: z.string(),
   llm_id: z.string(),
+  // Optional: empty turns the consolidation pre-screen off. The field is
+  // clearable, and an empty value is what the backend reads as "no model".
+  decision_llm_id: z.string().optional(),
   // The backend accepts a positive byte budget only (0 < size <= limit), and
   // the field renders with min=1/step=1; leaving it unset keeps the stored
   // default instead of submitting zero.
@@ -21,6 +24,7 @@ export const memoryModelFormSchema = (_t: TFunction) => ({
 export const defaultMemoryModelForm = {
   embd_id: '',
   llm_id: '',
+  decision_llm_id: '',
   memory_size: undefined,
 };
 export const MemoryModelForm = ({
@@ -76,6 +80,27 @@ export const MemoryModelForm = ({
             />
           ),
           tooltip: t('memories.llmTooltip'),
+        }}
+      />
+      <RenderField
+        field={{
+          name: 'decision_llm_id',
+          label: t('memories.decisionModel'),
+          horizontal: true,
+          type: FormFieldType.Custom,
+          disabled: readOnly,
+          render: (field) => (
+            <ModelTreeSelect
+              value={field.value || undefined}
+              onChange={(value) => field.onChange(value ?? '')}
+              allowClear
+              disabled={readOnly}
+              placeholder={t('memories.selectModel')}
+              resourceTenantId={resourceTenantId}
+              accessUserId={accessUserId}
+            />
+          ),
+          tooltip: t('memories.decisionModelTooltip'),
         }}
       />
       <RenderField

@@ -84,8 +84,15 @@ The `dev1`–`dev4` permission entries below describe the development history. T
 | `tenant_model_provider` | Created if missing. Columns: `id` (PK, varchar 32), `provider_name`, `tenant_id`, base timestamps. Unique index `idx_tenant_provider_unique (tenant_id, provider_name)`. |
 | `tenant_model_instance` | Created if missing. Columns: `id` (PK), `instance_name`, `provider_id`, `api_key`, `status`, `extra`, base timestamps.                                                   |
 | `tenant_model`          | Created if missing. Columns: `id` (PK), `model_name`, `provider_id`, `instance_id`, `model_type`, `status`, `extra`, base timestamps.                                    |
+| `memory`                | `decision_llm_id` (varchar 128, nullable) and `tenant_decision_llm_id` (varchar 35, nullable, indexed) added by `AutoMigrate`. They hold the optional consolidation decision model; a null value means consolidation merges every row without the pre-filter pass. |
 
-The three tables are created only when the legacy `tenant_llm` table exists and the target table does not, mirroring the `CREATE TABLE IF NOT EXISTS` the Python stages run. Existing tables are never altered by this step: `tenant_model.model_type` deliberately keeps the text shape the Python migration left behind so the `v1.0.0-rc1` merge can still read the legacy model names.
+The three model tables are created only when the legacy `tenant_llm` table exists and the target table does not, mirroring the `CREATE TABLE IF NOT EXISTS` the Python stages run. Existing tables are never altered by this step: `tenant_model.model_type` deliberately keeps the text shape the Python migration left behind so the `v1.0.0-rc1` merge can still read the legacy model names.
+
+Memory rows live in the doc engine, not in SQL, so their columns are declared by the index mapping instead of a migration:
+
+| Object                     | Change                                                                                                                                                                                                                                                                                                       |
+|----------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| memory message index       | `fact_type_kwd` (keyword / varchar) and `consolidation_failed_at` (date / varchar) join `MemoryMessageExtraProperties()` and `conf/message_infinity_mapping.json`. An existing index gains them through the incremental mapping update and `ensureMemoryConsolidationColumns`. Rows written before the change carry no `fact_type_kwd`; consolidation falls back to `meta.fact_type` and treats an empty value as `world`. `consolidation_failed_at` is the only copy of the row-level failure mark: `meta.consolidation_failed_at` and the earlier `consolidation_failed_at_flt` numeric companion are no longer written or read, so an index that already has that column keeps it as an unused column (removing it needs a reindex). |
 
 ### Data migration
 

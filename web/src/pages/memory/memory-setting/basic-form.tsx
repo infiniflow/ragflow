@@ -3,10 +3,7 @@ import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { Input } from '@/components/ui/input';
 import { MultiSelect } from '@/components/ui/multi-select';
 import { DESCRIPTION_MAX_LENGTH } from '@/constants/common';
-import {
-  MemoryType,
-  memoryPipelineOptions,
-} from '@/pages/memories/constants';
+import { MemoryType, memoryPipelineOptions } from '@/pages/memories/constants';
 import { t } from 'i18next';
 import { z } from 'zod';
 export const basicInfoSchema = {
@@ -29,7 +26,11 @@ export const defaultBasicInfo = {
   name: '',
   avatar: '',
   description: '',
-  memory_type: [MemoryType.Semantic, MemoryType.Episodic, MemoryType.Procedural],
+  memory_type: [
+    MemoryType.Semantic,
+    MemoryType.Episodic,
+    MemoryType.Procedural,
+  ],
 };
 export const BasicInfo = ({ readOnly = false }: { readOnly?: boolean }) => {
   return (

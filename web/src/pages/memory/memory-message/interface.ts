@@ -36,6 +36,9 @@ export interface IMemoryConsolidation {
   consolidated_at: string | null;
   attempt_count: number;
   last_error: string;
+  // Rows a pass marked and gave up on. A single bad row does not fail the pass,
+  // so this count (not the status) is what makes "retry failed rows" actionable.
+  failed_rows?: number;
 }
 
 export interface IMemoryObservation {
@@ -43,11 +46,12 @@ export interface IMemoryObservation {
   message_id: number;
   message_type: 'observation';
   content: string;
-  pathway: string;
+  // The merge partition the observation belongs to (world|assistant : statement|procedure).
+  merge_group: string;
   observation_key: string;
-  observation_scopes: string[];
   proof_count: number;
   source_count: number;
+  history: string[];
   valid_at: string;
   consolidated_at: string;
   status: boolean;

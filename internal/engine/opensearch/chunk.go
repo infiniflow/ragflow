@@ -2602,9 +2602,9 @@ func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName
 	}
 
 	// The extra storage fields are re-sent on every call: adding a property is
-	// idempotent in OpenSearch, and an index created before pathway stamping or
-	// observation consolidation must gain them here (dynamic mapping would guess
-	// the consolidated_at type from the first write).
+	// idempotent in OpenSearch, and an index created before the fact-type and
+	// consolidation columns existed must gain them here (dynamic mapping would
+	// guess the consolidated_at type from the first write).
 	properties := esoscommon.MemoryMessageExtraProperties()
 	if !exists {
 		properties[fieldName] = esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.OSVectorField)

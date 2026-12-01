@@ -445,6 +445,33 @@ func (h *MemoryHandler) TriggerMemoryConsolidation(c *gin.Context) {
 	common.RespondSuccess(c, result, "success")
 }
 
+// ResetMemoryConsolidation handles POST /api/v1/memories/:memory_id/consolidation/reset.
+//
+// It clears the consolidation failure mark from the memory's rows and queues a
+// pass. Without it a row a pass could not merge is skipped forever, so the UI's
+// "retry failed rows" button needs this entry point rather than a plain
+// consolidate trigger.
+func (h *MemoryHandler) ResetMemoryConsolidation(c *gin.Context) {
+	memoryID := strings.TrimSpace(c.Param("memory_id"))
+	if memoryID == "" {
+		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
+		return
+	}
+	result, err := h.memoryService.ResetConsolidation(c.Request.Context(), memoryID)
+	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
+		if strings.Contains(err.Error(), "not found") {
+			common.RespondError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, result, "success")
+}
+
 // GetMemoryMessages handles GET request for getting Memory messages
 // API Path: GET /api/v1/memories/:memory_id
 //

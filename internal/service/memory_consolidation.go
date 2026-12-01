@@ -17,17 +17,30 @@
 // memory_consolidation.go — the observation induction layer.
 //
 // Extraction stores one row per statement of one conversation. Consolidation is
-// the second pass that reads every stored row a memory has not merged yet,
-// together with the observations it already holds, and lets the model rewrite
-// those observations: a restated fact adds evidence to the observation that
-// already says it, a changed value updates the sentence, a new subject creates a
-// new observation, and chatter is dropped. Every source row is stamped with
-// consolidated_at (and, in its meta, the observation it landed in) so a retry
-// only reads the rows that are still unconsolidated.
+// the second pass that reads every stored row a memory has not merged yet and
+// turns it into an observation: a restatement adds evidence to the observation
+// that already says it (proof count = its source ids), a changed value rewrites
+// the sentence and keeps the old one as history, a new subject creates a new
+// observation, a knowledge that no longer holds is invalidated, and chatter is
+// dropped. Every source row is stamped with consolidated_at (and, in its meta,
+// the observation it landed in) so a retry only reads the rows that are still
+// unconsolidated.
 //
-// Storage is scheme-neutral: a row carries a bucket (rows are only merged
-// with rows that share it), a pass stamp and a JSON meta. A new memory pipeline adds
-// bucket values and meta keys, never a column.
+// The pass has three model exchanges (see memory_consolidation_prompt.go):
+// screening (optional, the memory's decision model), merging (the action set),
+// and a one-pair verify that decides whether a near-duplicate statement joins an
+// existing observation or stands on its own.
+//
+// Storage is scheme-neutral: a row carries a pass stamp and a JSON meta. The
+// merge partition is derived from the row's fact_type and message_type, both of
+// which are columns, so a pass selects one partition instead of filtering every
+// row in Go.
+//
+// The partition answers "who is this knowledge about" times "is it a set of
+// steps": world|assistant from the extraction template, and procedure from
+// message_type. Events are not a partition of their own: an event is a statement
+// with an occurrence window (occurred_start/occurred_end), which is also how
+// hindsight models it.
 //
 // Scheduling is a durable memory task of kind "consolidate": the per-memory
 // memory_consolidation row only carries the state the UI reports
@@ -60,31 +73,84 @@ const (
 	// to the model. The model merges by key, so the most recent observations are
 	// the ones a new statement can restate or change.
 	memoryConsolidationObservationLimit = 60
+	// memoryConsolidationObservationScan is how many recent observations the
+	// pass reads before keeping the ones of its merge group. A group is a column
+	// pair, but the scan still runs in Go so one query serves both the context
+	// and the candidate search.
+	memoryConsolidationObservationScan = 300
+	// memoryConsolidationCandidateTopN bounds the near-duplicate candidates one
+	// created observation is compared against one pair at a time.
+	memoryConsolidationCandidateTopN = 3
+	// memoryConsolidationCandidateSimilarity is the cosine floor a candidate must
+	// clear before the verify exchange is worth a model call.
+	memoryConsolidationCandidateSimilarity = 0.90
+	// memoryConsolidationHistoryLimit bounds the previous wording an observation
+	// keeps after rewrites.
+	memoryConsolidationHistoryLimit = 20
 	// memoryObservationType is the message_type consolidation writes. It is a
 	// derived row type, not a memory pipeline: a memory is never configured to
 	// "extract observations".
 	memoryObservationType = "observation"
-	// memoryDefaultConsolidationMission scopes what an observation tracks when the
-	// memory carries no system prompt of its own.
-	memoryDefaultConsolidationMission = "Track anything notable in the stored rows — names, numbers, dates, places, events, decisions, claims, relationships, and recurring patterns — and keep one observation per subject and attribute."
+	// memoryConsolidationFailedAtLayout is the display format of the failure
+	// mark, matching every other memory timestamp.
+	memoryConsolidationFailedAtLayout = memoryTimeLayout
 )
 
-// The pathways extraction stamps on a stored row. Consolidation merges one
-// pathway per pass, and an observation inherits the pathway of the rows it
-// merges, so a fact is never rewritten from an experience.
+// The merge partitions consolidation keeps apart. One pass merges one group, and
+// an observation inherits the group of the rows it merges, so an experience is
+// never rewritten as a world fact.
 const (
-	// memoryPathwayFact is world truth: what is or was true.
-	memoryPathwayFact = "fact"
-	// memoryPathwayExperience is what the agent or the user went through.
-	memoryPathwayExperience = "experience"
-	// memoryPathwayEpisode is one event that happened.
-	memoryPathwayEpisode = "episode"
-	// memoryPathwayProcedure is a repeatable way of doing something.
-	memoryPathwayProcedure = "procedure"
+	// memoryFactTypeWorld is knowledge about the world: what is or was true.
+	memoryFactTypeWorld = "world"
+	// memoryFactTypeAssistant is knowledge about the agent itself: what it did,
+	// decided or saw. hindsight stores the same split as world/experience.
+	memoryFactTypeAssistant = "assistant"
+	// memoryFactTypeObservation marks rows consolidation produced.
+	memoryFactTypeObservation = "observation"
+	// mergeShapeStatement is one sentence of knowledge.
+	mergeShapeStatement = "statement"
+	// mergeShapeProcedure is a repeatable way of doing something: multi-line
+	// ordered steps, which never merge with a one-line statement.
+	mergeShapeProcedure = "procedure"
 )
 
-// memoryConsolidationChat calls the memory's chat model with one system and one
-// user message. It is a field so tests can answer without a provider.
+// The actions a consolidation reply may carry.
+const (
+	consolidationActionCreate = "create"
+	consolidationActionUpdate = "update"
+	consolidationActionMerge  = "merge"
+	consolidationActionDelete = "delete"
+	consolidationActionSkip   = "skip"
+)
+
+// mergeGroupKey is the consolidation partition of a stored row: the knowledge is
+// only merged with rows of the same group.
+//
+// fact_type is the extraction template's classification (notes rows state world
+// truth, so an empty value means world). procedure comes from message_type
+// because a procedure's shape is not something the model classifies — it is
+// which template produced the row.
+func mergeGroupKey(messageType, factType string) string {
+	kind := strings.ToLower(strings.TrimSpace(factType))
+	if kind != memoryFactTypeAssistant {
+		kind = memoryFactTypeWorld
+	}
+	if strings.EqualFold(strings.TrimSpace(messageType), "procedural") {
+		return kind + ":" + mergeShapeProcedure
+	}
+	return kind + ":" + mergeShapeStatement
+}
+
+// memoryFactTypeOf is the classification written for one extracted row.
+func memoryFactTypeOf(item extractedMemory) string {
+	if strings.EqualFold(strings.TrimSpace(item.Meta.FactType), memoryFactTypeAssistant) {
+		return memoryFactTypeAssistant
+	}
+	return memoryFactTypeWorld
+}
+
+// memoryConsolidationChat calls a model with one system and one user message. It
+// is a field so tests can answer without a provider.
 type memoryConsolidationChat func(ctx context.Context, mem *CreateMemoryResponse, systemPrompt, userPrompt string) (string, error)
 
 // consolidationSourceRow is one stored fact/note waiting to be merged.
@@ -92,46 +158,43 @@ type consolidationSourceRow struct {
 	ID          string
 	MessageID   int64
 	MessageType string
-	// Pathway is the row's grouping bucket: the memory kind it states (fact,
-	// experience, episode, procedure). One consolidation pass merges one bucket
-	// only, so a fact is never rewritten into an experience or vice versa. It is
-	// stored in the generic `bucket` column.
-	Pathway   string
-	Content   string
-	ValidAt   string
-	InvalidAt string
+	// MergeGroup is the row's consolidation partition, derived from its message
+	// type and fact_type when it is read. One pass merges one group only, so a
+	// world fact is never rewritten into an experience.
+	MergeGroup string
+	Content    string
+	ValidAt    string
+	InvalidAt  string
 	// Meta is the row's own state as stored before this pass. Stamping a merged
-	// row adds the observation id to it; the fact's classification, temporal
-	// detail and entities must survive, because nothing else keeps them.
+	// row adds the observation id to it; the fact's classification and entities
+	// must survive, because nothing else keeps them.
 	Meta memoryRowMeta
 }
 
 // memoryRowMeta is the per-row state the memory pipelines and the consolidation pass
 // keep on a row. It is stored as JSON in the generic `meta` column, so a new
-// memory pipeline adds keys here instead of a column. Nothing in it is ever
-// filtered server-side: the two values the engine must filter on — the grouping
-// bucket and the pass stamp — are columns (bucket, consolidated_at).
+// memory pipeline adds keys here instead of a column. The values the engine must
+// filter on are columns (consolidated_at, consolidation_failed_at).
 type memoryRowMeta struct {
 	// ObservationID is set on a source row merged into an observation.
 	ObservationID string `json:"observation_id,omitempty"`
 	// ObservationKey is an observation's stable identity.
 	ObservationKey string `json:"observation_key,omitempty"`
-	// ObservationScopes are the scopes an observation covers.
-	ObservationScopes []string `json:"observation_scopes,omitempty"`
+	// MergeGroup is set on an observation: the partition of the rows it merges.
+	// Source rows do not carry it, since theirs is derived from the row itself.
+	MergeGroup string `json:"merge_group,omitempty"`
 	// SourceMessageIDs is an observation's evidence.
 	SourceMessageIDs []int64 `json:"source_ids,omitempty"`
+	// History keeps the previous wording of an observation, newest last, so a
+	// rewritten value can be read back instead of being lost.
+	History []string `json:"history,omitempty"`
 
-	// The classification and detail a fact row was extracted with. Consolidation
-	// reads only the bucket, so these carry the statement's context for recall and
-	// display instead of needing columns.
-	FactType    string   `json:"fact_type,omitempty"`
-	FactKind    string   `json:"fact_kind,omitempty"`
-	When        string   `json:"when,omitempty"`
-	Where       string   `json:"where,omitempty"`
-	Who         string   `json:"who,omitempty"`
-	Why         string   `json:"why,omitempty"`
-	OccurredEnd string   `json:"occurred_end,omitempty"`
-	Entities    []string `json:"entities,omitempty"`
+	// FactType is the extraction template's classification (world | assistant).
+	// It is the merge axis, so it survives every rewrite.
+	FactType string `json:"fact_type,omitempty"`
+	// Entities are the entity mentions the row was extracted with. The canonical
+	// keys derived from them live in EntityKeys for the entity network to join on.
+	Entities []string `json:"entities,omitempty"`
 
 	// Evidence is the source wording the pipeline quoted behind the statement.
 	// Without it a recalled row can only be trusted, not checked: the statement
@@ -143,7 +206,7 @@ type memoryRowMeta struct {
 	// memory index has no array column.
 	EntityKeys []string `json:"entity_keys,omitempty"`
 	// Supersedes lists the earlier statements this row replaces, verbatim. The
-	// replaced rows are stamped invalid at ingest instead of at read time.
+	// replaced rows are closed by the consolidation pass.
 	Supersedes []string `json:"supersedes,omitempty"`
 	// SupersededBy is the message id of the row that replaced this one.
 	SupersededBy string `json:"superseded_by,omitempty"`
@@ -154,6 +217,13 @@ type memoryRowMeta struct {
 	// FirstSeen and LastSeen bound an entity row's mention interval.
 	FirstSeen string `json:"first_seen,omitempty"`
 	LastSeen  string `json:"last_seen,omitempty"`
+	// When is when a link row was written.
+	When string `json:"when,omitempty"`
+	// Aliases are the other spellings of an entity row's name ("ACME Inc." for
+	// "Acme"). They are what makes resolution stable: the resolver compares a
+	// mention against the name and its aliases, so the third spelling of a
+	// company joins the row the first two built.
+	Aliases []string `json:"aliases,omitempty"`
 
 	// The endpoint of a link row (memory_links carries the same four values as
 	// its own columns; here they ride in meta because the index has none).
@@ -165,17 +235,17 @@ type memoryRowMeta struct {
 
 // empty reports whether the row carries no state worth storing.
 func (m memoryRowMeta) empty() bool {
-	return m.ObservationID == "" && m.ObservationKey == "" && len(m.ObservationScopes) == 0 &&
-		len(m.SourceMessageIDs) == 0 && m.FactType == "" && m.FactKind == "" && m.When == "" &&
-		m.Where == "" && m.Who == "" && m.Why == "" && m.OccurredEnd == "" && len(m.Entities) == 0 &&
-		m.Evidence == "" && len(m.EntityKeys) == 0 && len(m.Supersedes) == 0 &&
-		m.SupersededBy == "" && len(m.CausedBy) == 0 && m.FirstSeen == "" && m.LastSeen == "" &&
-		m.LinkFrom == 0 && m.LinkTo == 0 && m.LinkType == "" && m.LinkWeight == 0
+	return m.ObservationID == "" && m.ObservationKey == "" && m.MergeGroup == "" &&
+		len(m.SourceMessageIDs) == 0 && len(m.History) == 0 && m.FactType == "" &&
+		len(m.Entities) == 0 && m.Evidence == "" &&
+		len(m.EntityKeys) == 0 && len(m.Supersedes) == 0 && m.SupersededBy == "" &&
+		len(m.CausedBy) == 0 && m.FirstSeen == "" && m.LastSeen == "" && len(m.Aliases) == 0 &&
+		m.When == "" && m.LinkFrom == 0 && m.LinkTo == 0 && m.LinkType == "" && m.LinkWeight == 0
 }
 
 // encodeMemoryRowMeta renders a row's state for the `meta` column. An
 // unencodable meta loses the state, not the row: the caller still writes the
-// bucket, the stamp and the content.
+// stamp and the content.
 func encodeMemoryRowMeta(meta memoryRowMeta) string {
 	encoded, err := json.Marshal(meta)
 	if err != nil {
@@ -206,53 +276,39 @@ func decodeMemoryRowMeta(value any) memoryRowMeta {
 	return meta
 }
 
-// newObservationMeta is the state of an observation row: its stable key, the
-// scopes it covers and the messages that support it.
-func newObservationMeta(key string, scopes []string, sourceMessageIDs []int64) memoryRowMeta {
+// observationMeta is the state of an observation row: its stable key, the
+// partition it belongs to, the messages that support it and the wording it
+// replaced.
+func observationMeta(key, mergeGroup string, sourceMessageIDs []int64, history []string) memoryRowMeta {
 	return memoryRowMeta{
-		ObservationKey:    key,
-		ObservationScopes: scopes,
-		SourceMessageIDs:  sourceMessageIDs,
+		ObservationKey:   key,
+		MergeGroup:       mergeGroup,
+		SourceMessageIDs: sourceMessageIDs,
+		History:          history,
 	}
-}
-
-// consolidationPathwayFromContent recovers the pathway of a row written before
-// extraction stamped it: such a row may carry the compiled entity as JSON, whose
-// "type" is the pathway. A row that is not JSON, or names no known pathway, is
-// world truth — an experience, episode or procedure always names itself.
-func consolidationPathwayFromContent(content string) string {
-	var envelope struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal([]byte(content), &envelope); err == nil {
-		switch kind := strings.ToLower(strings.TrimSpace(envelope.Type)); kind {
-		case memoryPathwayFact, memoryPathwayExperience, memoryPathwayEpisode, memoryPathwayProcedure:
-			return kind
-		}
-	}
-	return memoryPathwayFact
 }
 
 // consolidationObservation is one observation the memory already holds.
 type consolidationObservation struct {
 	ID               string
-	Pathway          string
+	MergeGroup       string
 	Key              string
 	Text             string
-	Scopes           []string
 	ProofCount       int
 	SourceMessageIDs []int64
+	History          []string
 }
 
-// plannedObservation is one observation the model returned, resolved against
-// the rows and observations it was shown.
-type plannedObservation struct {
+// consolidationAction is one instruction the merge model returned, resolved
+// against the rows and observations it was shown.
+type consolidationAction struct {
+	Action              string
+	TargetObservationID string
+	// Key is the identity of a created observation, already normalised.
 	Key              string
-	Pathway          string
 	Text             string
-	Scopes           []string
 	SourceMessageIDs []int64
-	Existing         *consolidationObservation
+	Reason           string
 }
 
 // requestMemoryConsolidation marks a memory as having rows to merge and queues
@@ -339,6 +395,12 @@ func (s *MemoryMessageService) consolidateMemory(ctx context.Context, task *enti
 	if s.consolidationChat == nil {
 		s.consolidationChat = s.chatForConsolidation
 	}
+	if s.decisionChat == nil {
+		s.decisionChat = s.chatForConsolidationDecision
+	}
+	if s.mergeChat == nil {
+		s.mergeChat = s.chatForConsolidationVerify
+	}
 	now := memoryNow()
 	stateDAO := dao.NewMemoryConsolidationDAO()
 	acquired, err := stateDAO.MarkRunning(ctx, s.memories.db, mem.ID, task.TaskID, now)
@@ -363,39 +425,16 @@ func (s *MemoryMessageService) consolidateMemory(ctx context.Context, task *enti
 		return s.completeConsolidationTask(ctx, task, leaseOwner, "Nothing to consolidate.", now)
 	}
 
-	// The batch is single-pathway (firstPathwayBatch); an observation inherits
-	// the pathway of the rows it merges, so only that pathway's observations are
-	// candidates for this pass.
-	pathway := rows[0].Pathway
-	observations, err := s.memories.loadObservations(ctx, mem, pathway)
+	applied, failed, err := s.consolidateBatch(ctx, mem, rows, now)
 	if err != nil {
 		_ = stateDAO.MarkFailed(ctx, s.memories.db, mem.ID, err.Error(), now)
-		return fmt.Errorf("memory: load observations: %w", err)
+		return fmt.Errorf("memory: consolidate rows of %s: %w", mem.ID, err)
 	}
+	common.Info(fmt.Sprintf("memory: consolidation pass merged %d row(s) into %d observation action(s), %d row(s) could not be merged (memory %s)",
+		len(rows), applied, failed, mem.ID))
 
-	systemPrompt, userPrompt := buildConsolidationPrompt(mem, rows, observations)
-	reply, err := s.consolidationChat(ctx, mem, systemPrompt, userPrompt)
-	if err != nil {
-		_ = stateDAO.MarkFailed(ctx, s.memories.db, mem.ID, err.Error(), now)
-		if errors.Is(err, errModelConfigUnavailable) || errors.Is(err, permission.ErrPermissionDenied) {
-			// A missing or forbidden model never fixes itself; the durable task
-			// must fail instead of burning its retry budget.
-			return fmt.Errorf("%w: consolidation for %s: %v", errPermanentMemoryTask, mem.ID, err)
-		}
-		return fmt.Errorf("memory: consolidation chat call: %w", err)
-	}
-	plans, err := parseConsolidationResponse(reply, rows, observations)
-	if err != nil {
-		_ = stateDAO.MarkFailed(ctx, s.memories.db, mem.ID, err.Error(), now)
-		return fmt.Errorf("memory: parse consolidation reply: %w", err)
-	}
-	if err := s.applyConsolidation(ctx, mem, rows, plans, now); err != nil {
-		_ = stateDAO.MarkFailed(ctx, s.memories.db, mem.ID, err.Error(), now)
-		return fmt.Errorf("memory: apply consolidation: %w", err)
-	}
-
-	// The pass merges one batch. When more rows arrived while it ran, the memory
-	// stays pending and the next task picks them up; otherwise it is idle.
+	// The pass merges one batch of one group. When more rows are waiting, the
+	// memory stays pending and the next task picks them up; otherwise it is idle.
 	more, err := s.memories.hasUnconsolidatedRows(ctx, mem)
 	if err != nil {
 		_ = stateDAO.MarkFailed(ctx, s.memories.db, mem.ID, err.Error(), now)
@@ -416,19 +455,138 @@ func (s *MemoryMessageService) consolidateMemory(ctx context.Context, task *enti
 		return fmt.Errorf("memory: mark %s consolidated: %w", mem.ID, err)
 	}
 	return s.completeConsolidationTask(ctx, task, leaseOwner,
-		fmt.Sprintf("Consolidated %d row(s) into %d observation(s).", len(rows), len(plans)), now)
+		fmt.Sprintf("Consolidated %d row(s) into %d observation action(s).", len(rows), applied), now)
 }
 
-// completeConsolidationTask closes the durable task after the pass committed.
+// completeConsolidationTask advances the durable task to completed. A lost lease
+// is not an error: another worker owns the pass now, and the rows this pass wrote
+// are already stamped.
 func (s *MemoryMessageService) completeConsolidationTask(ctx context.Context, task *entity.MemoryTask, leaseOwner, progressMsg string, now time.Time) error {
+	if s.memoryTaskDAO == nil {
+		s.memoryTaskDAO = dao.NewMemoryTaskDAO()
+	}
 	completed, err := s.memoryTaskDAO.CompleteConsolidation(ctx, s.memories.db, task.TaskID, leaseOwner, progressMsg, now)
 	if err != nil {
 		return fmt.Errorf("memory: complete consolidation task %s: %w", task.TaskID, err)
 	}
 	if !completed {
-		return fmt.Errorf("memory: consolidation task %s lost its lease before completion", task.TaskID)
+		common.Warn(fmt.Sprintf("memory: consolidation task %s completed elsewhere (lease lost)", task.TaskID))
 	}
 	return nil
+}
+
+// consolidateBatch screens one batch, then merges it. Screening is the optional
+// first exchange: rows it calls chatter are stamped and never reach the merge
+// prompt, which is what keeps small talk out of the observation context.
+func (s *MemoryMessageService) consolidateBatch(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, now time.Time) (applied, failed int, err error) {
+	kept, chatter, screenErr := s.screenConsolidationRows(ctx, mem, rows, now)
+	if screenErr != nil {
+		return 0, 0, screenErr
+	}
+	if chatter > 0 {
+		common.Info(fmt.Sprintf("memory: consolidation screened %d chatter row(s) out of %d (memory %s)", chatter, len(rows), mem.ID))
+	}
+	if len(kept) == 0 {
+		return 0, 0, nil
+	}
+	return s.consolidateRows(ctx, mem, kept, now)
+}
+
+// consolidateRows runs the merge exchange over one group. A batch the model
+// cannot handle is split in half and retried, so one malformed reply costs a
+// smaller batch instead of the whole pass; a single row that still fails is
+// marked, not retried forever.
+func (s *MemoryMessageService) consolidateRows(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, now time.Time) (applied, failed int, err error) {
+	if len(rows) == 0 {
+		return 0, 0, nil
+	}
+	group := rows[0].MergeGroup
+	observations, err := s.memories.loadObservations(ctx, mem, group)
+	if err != nil {
+		return 0, 0, fmt.Errorf("load observations: %w", err)
+	}
+
+	systemPrompt, userPrompt := buildConsolidationPrompt(mem, rows, observations)
+	reply, chatErr := s.consolidationChat(ctx, mem, systemPrompt, userPrompt)
+	var actions []consolidationAction
+	if chatErr == nil {
+		actions, chatErr = parseConsolidationResponse(reply, rows, observations)
+	}
+	if chatErr != nil {
+		if len(rows) == 1 {
+			if markErr := s.markConsolidationFailure(ctx, mem, rows, now, chatErr); markErr != nil {
+				return 0, 1, markErr
+			}
+			common.Warn(fmt.Sprintf("memory: consolidation could not merge a row of %s and marked it: %v", mem.ID, chatErr))
+			return 0, 1, nil
+		}
+		common.Warn(fmt.Sprintf("memory: consolidation retrying %d row(s) of %s in halves: %v", len(rows), mem.ID, chatErr))
+		mid := len(rows) / 2
+		leftApplied, leftFailed, leftErr := s.consolidateRows(ctx, mem, rows[:mid], now)
+		if leftErr != nil {
+			return leftApplied, leftFailed, leftErr
+		}
+		rightApplied, rightFailed, rightErr := s.consolidateRows(ctx, mem, rows[mid:], now)
+		return leftApplied + rightApplied, leftFailed + rightFailed, rightErr
+	}
+
+	applied, err = s.applyConsolidation(ctx, mem, rows, observations, actions, now)
+	return applied, 0, err
+}
+
+// screenConsolidationRows asks the memory's decision model whether each row is
+// new, a restatement, a contradiction or chatter. A memory without a decision
+// model, or a model that fails, keeps every row: screening may only make the
+// pass cheaper, never lose knowledge.
+func (s *MemoryMessageService) screenConsolidationRows(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, now time.Time) ([]consolidationSourceRow, int, error) {
+	if s.decisionChat == nil || !memoryDecisionModelConfigured(mem) {
+		return rows, 0, nil
+	}
+	observations, err := s.memories.loadObservations(ctx, mem, rows[0].MergeGroup)
+	if err != nil {
+		common.Warn(fmt.Sprintf("memory: screening skipped for %s, observations unreadable: %v", mem.ID, err))
+		return rows, 0, nil
+	}
+	systemPrompt, userPrompt := buildDecisionPrompt(mem, rows, observations)
+	reply, err := s.decisionChat(ctx, mem, systemPrompt, userPrompt)
+	if err != nil {
+		common.Warn(fmt.Sprintf("memory: screening skipped for %s, the decision model failed: %v", mem.ID, err))
+		return rows, 0, nil
+	}
+	verdicts := parseDecisionResponse(reply, rows)
+	if len(verdicts) == 0 {
+		return rows, 0, nil
+	}
+	kept := make([]consolidationSourceRow, 0, len(rows))
+	var chatter []consolidationSourceRow
+	for _, row := range rows {
+		if verdicts[row.MessageID] == consolidationVerdictChatter {
+			chatter = append(chatter, row)
+			continue
+		}
+		kept = append(kept, row)
+	}
+	if len(chatter) == 0 {
+		return kept, 0, nil
+	}
+	// Chatter is stamped, not dropped: the row was considered, so no later pass
+	// may send it to the model again.
+	if err := s.markRowsConsolidated(ctx, mem, chatter, now); err != nil {
+		return kept, 0, err
+	}
+	return kept, len(chatter), nil
+}
+
+// memoryDecisionModelConfigured reports whether the memory carries a decision
+// model. A nil means the pre-filter is off, which is the default.
+func memoryDecisionModelConfigured(mem *CreateMemoryResponse) bool {
+	if mem == nil {
+		return false
+	}
+	if mem.TenantDecisionLLMID != nil && strings.TrimSpace(*mem.TenantDecisionLLMID) != "" {
+		return true
+	}
+	return mem.DecisionLLMID != nil && strings.TrimSpace(*mem.DecisionLLMID) != ""
 }
 
 // loadUnconsolidatedRows reads the oldest fact/note rows a memory has not merged
@@ -439,9 +597,12 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 		return nil, errors.New("message store is not initialized")
 	}
 	req := &enginetypes.SearchRequest{
-		IndexNames:   []string{MemoryIndexName(mem.TenantID)},
-		Limit:        memoryConsolidationBatchSize,
-		SelectFields: []string{"id", "message_id", "message_type", "bucket", "content", "valid_at", "invalid_at", "meta"},
+		IndexNames: memoryRowIndexNames(mem, s.docEngine),
+		Limit:      memoryConsolidationBatchSize,
+		SelectFields: []string{
+			"id", "message_id", "message_type", "fact_type", "content",
+			"valid_at", "invalid_at", "meta", "consolidation_failed_at",
+		},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
 			"message_type": consolidationSourceTypes(),
@@ -460,6 +621,7 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 	}
 	rows := make([]consolidationSourceRow, 0, len(result.Chunks))
 	for _, chunk := range result.Chunks {
+		meta := decodeMemoryRowMeta(chunk["meta"])
 		row := consolidationSourceRow{
 			ID:          memoryStringParam(chunk["id"]),
 			MessageType: memoryStringParam(chunk["message_type"]),
@@ -467,7 +629,7 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 			ValidAt:     memoryStringParam(chunk["valid_at"]),
 			InvalidAt:   memoryStringParam(chunk["invalid_at"]),
 			MessageID:   memoryInt64Param(chunk["message_id"]),
-			Meta:        decodeMemoryRowMeta(chunk["meta"]),
+			Meta:        meta,
 		}
 		if row.MessageID == 0 {
 			row.MessageID = messageIDFromDocID(row.ID)
@@ -475,33 +637,46 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 		if row.ID == "" || row.MessageID == 0 || strings.TrimSpace(row.Content) == "" {
 			continue
 		}
-		row.Pathway = memoryStringParam(chunk["bucket"])
-		if row.Pathway == "" {
-			// A row stored before extraction stamped its bucket: recover it from
-			// the compiled entity when the content is still that JSON.
-			row.Pathway = consolidationPathwayFromContent(row.Content)
+		// A row a pass could not merge stays out of every batch until an
+		// operator resets it, so one bad row cannot burn the whole retry budget.
+		if memoryRowFailed(chunk) {
+			continue
 		}
+		// fact_type is a column; rows written before it existed fall back to the
+		// classification they carry in meta.
+		factType := memoryStringParam(chunk["fact_type"])
+		if strings.TrimSpace(factType) == "" {
+			factType = meta.FactType
+		}
+		row.MergeGroup = mergeGroupKey(row.MessageType, factType)
 		rows = append(rows, row)
 	}
-	// Merge one pathway per pass. A batch that mixed world facts with experiences
+	// Merge one group per pass. A batch that mixed world facts with experiences
 	// would let the model write "I deployed it" into the same observation as
 	// "the service runs v2", which is exactly the merge hindsight keeps apart.
-	// Rows of the other pathways stay unconsolidated and are picked up by the
-	// next pass, which the queue already schedules.
-	return firstPathwayBatch(rows), nil
+	// Rows of the other groups stay unconsolidated and are picked up by the next
+	// pass, which the queue already schedules.
+	return firstMergeGroupBatch(rows), nil
 }
 
-// firstPathwayBatch keeps the rows that share the first row's pathway. The
+// memoryRowFailed reports whether a row carries the consolidation failure mark.
+// The column is the mark: the same field is what the pass filters on (`exists`
+// to count, `must_not exists` to reset), so there is no second copy to drift.
+func memoryRowFailed(chunk map[string]interface{}) bool {
+	return strings.TrimSpace(memoryStringParam(chunk["consolidation_failed_at"])) != ""
+}
+
+// firstMergeGroupBatch keeps the rows that share the first row's merge group. The
 // remaining rows are left unconsolidated on purpose: the caller's queue picks
 // them up in the next pass.
-func firstPathwayBatch(rows []consolidationSourceRow) []consolidationSourceRow {
+func firstMergeGroupBatch(rows []consolidationSourceRow) []consolidationSourceRow {
 	if len(rows) == 0 {
 		return nil
 	}
-	pathway := rows[0].Pathway
+	group := rows[0].MergeGroup
 	batch := make([]consolidationSourceRow, 0, len(rows))
 	for _, row := range rows {
-		if row.Pathway == pathway {
+		if row.MergeGroup == group {
 			batch = append(batch, row)
 		}
 	}
@@ -510,14 +685,18 @@ func firstPathwayBatch(rows []consolidationSourceRow) []consolidationSourceRow {
 
 // hasUnconsolidatedRows reports whether the pass left rows behind, so the
 // caller can queue the next batch instead of reporting the memory as idle.
+//
+// Rows marked consolidation_failed_at do not count: they are skipped by every
+// pass until an operator resets them, so reporting them as work would queue a
+// task that can never make progress.
 func (s *MemoryService) hasUnconsolidatedRows(ctx context.Context, mem *CreateMemoryResponse) (bool, error) {
 	if s == nil || s.docEngine == nil {
 		return false, errors.New("message store is not initialized")
 	}
 	req := &enginetypes.SearchRequest{
-		IndexNames:   []string{MemoryIndexName(mem.TenantID)},
-		Limit:        1,
-		SelectFields: []string{"id"},
+		IndexNames:   memoryRowIndexNames(mem, s.docEngine),
+		Limit:        memoryConsolidationBatchSize,
+		SelectFields: []string{"id", "consolidation_failed_at"},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
 			"message_type": consolidationSourceTypes(),
@@ -531,24 +710,31 @@ func (s *MemoryService) hasUnconsolidatedRows(ctx context.Context, mem *CreateMe
 	if err != nil {
 		return false, err
 	}
-	return result != nil && len(result.Chunks) > 0, nil
+	if result == nil {
+		return false, nil
+	}
+	for _, chunk := range result.Chunks {
+		if !memoryRowFailed(chunk) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
-// loadObservations reads the observations of one pathway the model may rewrite.
-// The pathway filter is what keeps the two buckets apart: a fact batch never sees
-// an experience observation, so it cannot restate or rewrite one.
-func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryResponse, pathway string) ([]consolidationObservation, error) {
+// loadObservations reads the observations of one merge group the model may
+// rewrite. The group is what keeps the partitions apart: a world-fact batch
+// never sees an experience observation, so it cannot restate or rewrite one.
+func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryResponse, group string) ([]consolidationObservation, error) {
 	if s == nil || s.docEngine == nil {
 		return nil, errors.New("message store is not initialized")
 	}
 	req := &enginetypes.SearchRequest{
-		IndexNames:   []string{MemoryIndexName(mem.TenantID)},
-		Limit:        memoryConsolidationObservationLimit,
-		SelectFields: []string{"id", "bucket", "meta", "content"},
+		IndexNames:   memoryRowIndexNames(mem, s.docEngine),
+		Limit:        memoryConsolidationObservationScan,
+		SelectFields: []string{"id", "meta", "content"},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
 			"message_type": []string{memoryObservationType},
-			"bucket":       []string{pathway},
 			"status":       1,
 		},
 		MatchExprs: []interface{}{},
@@ -561,17 +747,20 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 	if result == nil || len(result.Chunks) == 0 {
 		return nil, nil
 	}
-	observations := make([]consolidationObservation, 0, len(result.Chunks))
+	observations := make([]consolidationObservation, 0, memoryConsolidationObservationLimit)
 	for _, chunk := range result.Chunks {
 		meta := decodeMemoryRowMeta(chunk["meta"])
+		if meta.MergeGroup != group {
+			continue
+		}
 		observation := consolidationObservation{
 			ID:               memoryStringParam(chunk["id"]),
-			Pathway:          memoryStringParam(chunk["bucket"]),
+			MergeGroup:       meta.MergeGroup,
 			Key:              meta.ObservationKey,
 			Text:             memoryStringParam(chunk["content"]),
-			Scopes:           meta.ObservationScopes,
 			ProofCount:       len(meta.SourceMessageIDs),
 			SourceMessageIDs: meta.SourceMessageIDs,
+			History:          meta.History,
 		}
 		if observation.ID == "" || strings.TrimSpace(observation.Text) == "" {
 			continue
@@ -580,112 +769,361 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 			observation.Key = observationKeyFromText(observation.Text)
 		}
 		observations = append(observations, observation)
+		if len(observations) >= memoryConsolidationObservationLimit {
+			break
+		}
 	}
 	return observations, nil
 }
 
-// applyConsolidation writes the model's observations and stamps the rows they
-// were built from. Both halves are idempotent: an observation is matched by key
-// (or by identical text), and a row's consolidated_at is written once.
-func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, plans []plannedObservation, now time.Time) error {
-	rowIDs := make(map[string]struct{}, len(rows))
-	rowMeta := make(map[string]memoryRowMeta, len(rows))
-	for _, row := range rows {
-		rowIDs[row.ID] = struct{}{}
-		rowMeta[row.ID] = row.Meta
+// recallObservationCandidates finds the observations a statement may restate.
+// It is a vector search over the memory's observations, filtered to one merge
+// group; a memory without an embedding model simply has no candidates, and the
+// statement becomes a new observation.
+func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, mem *CreateMemoryResponse, group, statement string) []consolidationObservation {
+	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil || strings.TrimSpace(statement) == "" {
+		return nil
 	}
-
-	stamp := now.Format(memoryTimeLayout)
-	assigned := make(map[string]string) // source doc id -> observation doc id
-	for _, plan := range plans {
-		sourceIDs := make([]string, 0, len(plan.SourceMessageIDs))
-		sourceMessages := make([]int64, 0, len(plan.SourceMessageIDs))
-		for _, messageID := range plan.SourceMessageIDs {
-			docID := fmt.Sprintf("%s_%d", mem.ID, messageID)
-			if _, ok := rowIDs[docID]; !ok {
-				continue
-			}
-			sourceIDs = append(sourceIDs, docID)
-			sourceMessages = append(sourceMessages, messageID)
-		}
-		text := strings.TrimSpace(plan.Text)
-		if len(sourceIDs) == 0 || text == "" {
+	denseExpr, err := s.memories.memoryMessageDenseExpr(ctx, statement, &mem.Memory,
+		memoryConsolidationCandidateTopN, memoryConsolidationCandidateSimilarity)
+	if err != nil {
+		common.Warn(fmt.Sprintf("memory: could not embed a statement for candidate recall in %s: %v", mem.ID, err))
+		return nil
+	}
+	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
+		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
+		Limit:        memoryConsolidationCandidateTopN * 4,
+		SelectFields: []string{"id", "meta", "content"},
+		Filter: map[string]interface{}{
+			"memory_id":    []string{mem.ID},
+			"message_type": []string{memoryObservationType},
+			"status":       1,
+		},
+		MatchExprs: []interface{}{denseExpr},
+	})
+	if err != nil {
+		common.Warn(fmt.Sprintf("memory: candidate recall failed for %s, writing a new observation: %v", mem.ID, err))
+		return nil
+	}
+	if result == nil || len(result.Chunks) == 0 {
+		return nil
+	}
+	candidates := make([]consolidationObservation, 0, memoryConsolidationCandidateTopN)
+	for _, chunk := range result.Chunks {
+		meta := decodeMemoryRowMeta(chunk["meta"])
+		if meta.MergeGroup != group {
 			continue
 		}
-		observationID := ""
-		if plan.Existing != nil {
-			// The rewrite keeps every scope the observation already covered: the
-			// model sees the key, not the stored scopes, so replacing them would
-			// lose history.
-			merged := mergeMessageIDs(plan.Existing.SourceMessageIDs, sourceMessages)
-			scopes := mergeScopes(plan.Existing.Scopes, plan.Scopes)
-			updates := map[string]interface{}{
-				"content":         text,
-				"bucket":          plan.Pathway,
-				"meta":            encodeMemoryRowMeta(newObservationMeta(plan.Key, scopes, merged)),
-				"consolidated_at": stamp,
-			}
-			if err := s.memories.docEngine.UpdateChunks(ctx,
-				map[string]interface{}{"id": plan.Existing.ID}, updates,
-				MemoryIndexName(mem.TenantID), mem.ID); err != nil {
-				return fmt.Errorf("update observation %s: %w", plan.Existing.ID, err)
-			}
-			observationID = plan.Existing.ID
-		} else {
-			messageID := generateRawMessageID(ctx, s.kvrocksClient)
-			docID := fmt.Sprintf("%s_%d", mem.ID, messageID)
-			message := map[string]any{
-				"id":              docID,
-				"message_id":      messageID,
-				"message_type":    memoryObservationType,
-				"source_id":       0,
-				"memory_id":       mem.ID,
-				"user_id":         mem.Memory.UserID,
-				"agent_id":        "",
-				"session_id":      "",
-				"content":         text,
-				"valid_at":        stamp,
-				"invalid_at":      nil,
-				"forget_at":       nil,
-				"status":          true,
-				"bucket":          plan.Pathway,
-				"meta":            encodeMemoryRowMeta(newObservationMeta(plan.Key, plan.Scopes, sourceMessages)),
-				"consolidated_at": stamp,
-			}
-			if err := s.saveMessageRows(ctx, mem, []map[string]any{message}); err != nil {
-				return fmt.Errorf("insert observation %s: %w", plan.Key, err)
-			}
-			observationID = docID
+		text := memoryStringParam(chunk["content"])
+		if text == "" {
+			continue
 		}
-		for _, docID := range sourceIDs {
-			assigned[docID] = observationID
+		candidates = append(candidates, consolidationObservation{
+			ID:               memoryStringParam(chunk["id"]),
+			MergeGroup:       meta.MergeGroup,
+			Key:              meta.ObservationKey,
+			Text:             text,
+			ProofCount:       len(meta.SourceMessageIDs),
+			SourceMessageIDs: meta.SourceMessageIDs,
+			History:          meta.History,
+		})
+		if len(candidates) >= memoryConsolidationCandidateTopN {
+			break
+		}
+	}
+	return candidates
+}
+
+// verifyMerge asks the model whether one statement is the same knowledge as one
+// candidate. The first candidate it accepts wins; a failed call answers "keep",
+// because a duplicate observation is recoverable while a wrong merge is not.
+func (s *MemoryMessageService) verifyMerge(ctx context.Context, mem *CreateMemoryResponse, statement string, candidates []consolidationObservation) *consolidationObservation {
+	if s.mergeChat == nil {
+		return nil
+	}
+	for i := range candidates {
+		systemPrompt, userPrompt := buildMergeDecisionPrompt(statement, candidates[i])
+		reply, err := s.mergeChat(ctx, mem, systemPrompt, userPrompt)
+		if err != nil {
+			common.Warn(fmt.Sprintf("memory: merge verification failed in %s, keeping the statement separate: %v", mem.ID, err))
+			return nil
+		}
+		if parseMergeDecision(reply) {
+			return &candidates[i]
+		}
+	}
+	return nil
+}
+
+// applyConsolidation writes one batch's actions and stamps the rows they were
+// built from. Both halves are idempotent: an action addresses an observation by
+// id, and a row's consolidated_at is written once.
+func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, observations []consolidationObservation, actions []consolidationAction, now time.Time) (int, error) {
+	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil {
+		return 0, errors.New("memory: message store is not initialized")
+	}
+	indexNames := memoryRowIndexNames(mem, s.memories.docEngine)
+	if len(indexNames) == 0 {
+		return 0, errors.New("memory: no index for the memory's rows")
+	}
+	indexName := indexNames[0]
+	stamp := now.Format(memoryTimeLayout)
+
+	rowByDocID := make(map[string]consolidationSourceRow, len(rows))
+	for _, row := range rows {
+		rowByDocID[row.ID] = row
+	}
+	observationByID := make(map[string]consolidationObservation, len(observations))
+	observationByKey := make(map[string]consolidationObservation, len(observations))
+	for _, observation := range observations {
+		observationByID[observation.ID] = observation
+		observationByKey[normalizeObservationKey(observation.Key)] = observation
+	}
+	group := rows[0].MergeGroup
+
+	assigned := make(map[string]string, len(rows)) // source doc id -> observation doc id
+	applied := 0
+	for _, action := range actions {
+		sourceDocIDs, sourceMessages := resolveActionRows(action.SourceMessageIDs, rowByDocID)
+		switch action.Action {
+		case consolidationActionCreate:
+			text := strings.TrimSpace(action.Text)
+			if text == "" || len(sourceDocIDs) == 0 {
+				continue
+			}
+			// A statement the model treated as new may still be a near-duplicate
+			// of an observation it did not choose as a target. One pair at a time
+			// is cheap enough to ask, and it is the only stage that can catch a
+			// restatement worded differently.
+			if target := s.verifyMerge(ctx, mem, text,
+				s.recallObservationCandidates(ctx, mem, group, text)); target != nil {
+				merged := mergeMessageIDs(target.SourceMessageIDs, sourceMessages)
+				history := appendSlices(target.History, target.Text)
+				if err := s.rewriteObservation(ctx, mem, indexName, *target, target.Text,
+					merged, history, stamp); err != nil {
+					return applied, err
+				}
+				for _, docID := range sourceDocIDs {
+					assigned[docID] = target.ID
+				}
+				applied++
+				continue
+			}
+			key := normalizeObservationKey(action.Key)
+			if key == "" {
+				key = observationKeyFromText(text)
+			}
+			docID, err := s.insertObservation(ctx, mem, group, key, text, sourceMessages, stamp)
+			if err != nil {
+				return applied, err
+			}
+			for _, sourceDocID := range sourceDocIDs {
+				assigned[sourceDocID] = docID
+			}
+			applied++
+
+		case consolidationActionUpdate:
+			target, ok := resolveObservationTarget(action.TargetObservationID, observationByID, observationByKey)
+			if !ok || len(sourceDocIDs) == 0 {
+				continue
+			}
+			text := strings.TrimSpace(action.Text)
+			if text == "" {
+				text = target.Text
+			}
+			history := target.History
+			if text != target.Text {
+				history = appendSlices(target.History, target.Text)
+			}
+			merged := mergeMessageIDs(target.SourceMessageIDs, sourceMessages)
+			if err := s.rewriteObservation(ctx, mem, indexName, target, text, merged, history, stamp); err != nil {
+				return applied, err
+			}
+			for _, docID := range sourceDocIDs {
+				assigned[docID] = target.ID
+			}
+			applied++
+
+		case consolidationActionMerge:
+			target, ok := resolveObservationTarget(action.TargetObservationID, observationByID, observationByKey)
+			if !ok || len(sourceDocIDs) == 0 {
+				continue
+			}
+			// A restatement adds evidence and leaves the sentence alone: the
+			// wording already says it, and rewriting it would only churn.
+			merged := mergeMessageIDs(target.SourceMessageIDs, sourceMessages)
+			if err := s.rewriteObservation(ctx, mem, indexName, target, target.Text, merged, target.History, stamp); err != nil {
+				return applied, err
+			}
+			for _, docID := range sourceDocIDs {
+				assigned[docID] = target.ID
+			}
+			applied++
+
+		case consolidationActionDelete:
+			target, ok := resolveObservationTarget(action.TargetObservationID, observationByID, observationByKey)
+			if !ok {
+				continue
+			}
+			if err := s.invalidateObservation(ctx, mem, indexName, target, stamp); err != nil {
+				return applied, err
+			}
+			applied++
+
+		case consolidationActionSkip:
+			// Nothing to write: the rows are stamped below as considered.
 		}
 	}
 
-	// Rows the model dropped as chatter are considered too: they were shown to
-	// the model, so stamping them stops them from being re-sent every pass.
+	if err := s.stampObservationRows(ctx, mem, indexName, rowByDocID, assigned, stamp); err != nil {
+		return applied, err
+	}
+	// Chatter and rows the model left out of every action were still shown to
+	// it, so stamping them stops them from being re-sent every pass.
 	unassigned := make([]consolidationSourceRow, 0, len(rows))
 	for _, row := range rows {
 		if _, ok := assigned[row.ID]; !ok {
 			unassigned = append(unassigned, row)
 		}
 	}
+	if err := s.markRowsConsolidated(ctx, mem, unassigned, now); err != nil {
+		return applied, err
+	}
+
+	// A row may declare the statements it replaces. The pass is the only place
+	// that closes them: at ingest the statement it quotes has not been merged
+	// yet, so an as-of read would still see it as current.
+	s.supersedeConsolidatedRows(ctx, mem, rows, stamp)
+	return applied, nil
+}
+
+// resolveActionRows turns the model's message ids into the batch's doc ids. Ids
+// outside the batch are dropped, so a hallucinated id cannot invent evidence.
+func resolveActionRows(messageIDs []int64, rowByDocID map[string]consolidationSourceRow) ([]string, []int64) {
+	if len(messageIDs) == 0 {
+		return nil, nil
+	}
+	docIDs := make([]string, 0, len(messageIDs))
+	resolved := make([]int64, 0, len(messageIDs))
+	seen := make(map[int64]struct{}, len(messageIDs))
+	for _, messageID := range messageIDs {
+		if _, duplicate := seen[messageID]; duplicate {
+			continue
+		}
+		seen[messageID] = struct{}{}
+		for docID, row := range rowByDocID {
+			if row.MessageID != messageID {
+				continue
+			}
+			docIDs = append(docIDs, docID)
+			resolved = append(resolved, messageID)
+			break
+		}
+	}
+	return docIDs, resolved
+}
+
+// resolveObservationTarget finds the observation an action addresses, by id or
+// by the key the model quoted.
+func resolveObservationTarget(target string, byID map[string]consolidationObservation, byKey map[string]consolidationObservation) (consolidationObservation, bool) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return consolidationObservation{}, false
+	}
+	if observation, ok := byID[target]; ok {
+		return observation, true
+	}
+	if observation, ok := byKey[normalizeObservationKey(target)]; ok {
+		return observation, true
+	}
+	return consolidationObservation{}, false
+}
+
+// insertObservation writes a new observation row.
+func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *CreateMemoryResponse, group, key, text string, sourceMessages []int64, stamp string) (string, error) {
+	messageID := generateRawMessageID(ctx, s.kvrocksClient)
+	docID := fmt.Sprintf("%s_%d", mem.ID, messageID)
+	message := map[string]any{
+		"id":              docID,
+		"message_id":      messageID,
+		"message_type":    memoryObservationType,
+		"fact_type":       memoryFactTypeObservation,
+		"source_id":       0,
+		"memory_id":       mem.ID,
+		"user_id":         mem.Memory.UserID,
+		"agent_id":        "",
+		"session_id":      "",
+		"content":         text,
+		"valid_at":        stamp,
+		"invalid_at":      nil,
+		"forget_at":       nil,
+		"status":          true,
+		"meta":            encodeMemoryRowMeta(observationMeta(key, group, sourceMessages, nil)),
+		"consolidated_at": stamp,
+	}
+	if err := s.saveMessageRows(ctx, mem, []map[string]any{message}); err != nil {
+		return "", fmt.Errorf("insert observation %s: %w", key, err)
+	}
+	return docID, nil
+}
+
+// rewriteObservation stores the current wording and evidence of an observation.
+func (s *MemoryMessageService) rewriteObservation(ctx context.Context, mem *CreateMemoryResponse, indexName string, target consolidationObservation, text string, sourceMessages []int64, history []string, stamp string) error {
+	history = stripDuplicates(history)
+	if len(history) > memoryConsolidationHistoryLimit {
+		history = history[len(history)-memoryConsolidationHistoryLimit:]
+	}
+	updates := map[string]interface{}{
+		"content":         text,
+		"meta":            encodeMemoryRowMeta(observationMeta(target.Key, target.MergeGroup, sourceMessages, history)),
+		"consolidated_at": stamp,
+	}
+	if err := s.memories.docEngine.UpdateChunks(ctx,
+		map[string]interface{}{"id": target.ID}, updates, indexName, mem.ID); err != nil {
+		return fmt.Errorf("update observation %s: %w", target.ID, err)
+	}
+	return nil
+}
+
+// invalidateObservation closes an observation the model deleted: it stops being
+// read as current, and the row that replaced it (if any) is recorded in meta.
+func (s *MemoryMessageService) invalidateObservation(ctx context.Context, mem *CreateMemoryResponse, indexName string, target consolidationObservation, stamp string) error {
+	meta := observationMeta(target.Key, target.MergeGroup, target.SourceMessageIDs, target.History)
+	meta.SupersededBy = consolidationActionDelete
+	updates := map[string]interface{}{
+		"invalid_at": stamp,
+		"meta":       encodeMemoryRowMeta(meta),
+	}
+	if seconds, ok := memoryEpochSeconds(stamp); ok {
+		updates["invalid_at_flt"] = seconds
+	}
+	if err := s.memories.docEngine.UpdateChunks(ctx,
+		map[string]interface{}{"id": target.ID}, updates, indexName, mem.ID); err != nil {
+		return fmt.Errorf("invalidate observation %s: %w", target.ID, err)
+	}
+	return nil
+}
+
+// stampObservationRows writes the observation each merged row landed in. The
+// stamp adds the observation id to the row's own state instead of replacing it:
+// the fact's classification, occurrence window and entities live nowhere else.
+// Rows of one observation differ, so it groups by the encoded state and writes
+// one update per distinct value.
+func (s *MemoryMessageService) stampObservationRows(ctx context.Context, mem *CreateMemoryResponse, indexName string, rowByDocID map[string]consolidationSourceRow, assigned map[string]string, stamp string) error {
 	byObservation := make(map[string][]string, len(assigned))
 	for docID, observationID := range assigned {
 		byObservation[observationID] = append(byObservation[observationID], docID)
 	}
 	for observationID, ids := range byObservation {
-		// The stamp adds the observation id to each row's own state instead of
-		// replacing it: the fact's classification, occurrence window and entities
-		// live nowhere else, so overwriting meta would erase them the moment the
-		// row is consolidated. Rows of one observation differ, so group by the
-		// encoded state and write one update per distinct value.
 		byMeta := make(map[string][]string, len(ids))
 		for _, docID := range ids {
-			meta := rowMeta[docID]
+			row, ok := rowByDocID[docID]
+			if !ok {
+				continue
+			}
+			meta := row.Meta
 			meta.ObservationID = observationID
-			encoded := encodeMemoryRowMeta(meta)
-			byMeta[encoded] = append(byMeta[encoded], docID)
+			byMeta[encodeMemoryRowMeta(meta)] = append(byMeta[encodeMemoryRowMeta(meta)], docID)
 		}
 		for encoded, groupIDs := range byMeta {
 			if err := s.memories.docEngine.UpdateChunks(ctx,
@@ -693,12 +1131,77 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 				map[string]interface{}{
 					"consolidated_at": stamp,
 					"meta":            encoded,
-				}, MemoryIndexName(mem.TenantID), mem.ID); err != nil {
+				}, indexName, mem.ID); err != nil {
 				return fmt.Errorf("stamp consolidated rows: %w", err)
 			}
 		}
 	}
-	return s.markRowsConsolidated(ctx, mem, unassigned, now)
+	return nil
+}
+
+// supersedeConsolidatedRows closes the statements the batch says it replaces.
+// The pass reads them from the rows' own meta (the extraction model quotes the
+// earlier statement verbatim) and invalidates the matching row of the same
+// batch, so an as-of read no longer returns the replaced fact.
+func (s *MemoryMessageService) supersedeConsolidatedRows(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, stamp string) {
+	recent := make([]memoryRecentRow, 0, len(rows))
+	for _, row := range rows {
+		recent = append(recent, memoryRecentRow{
+			ID:        row.ID,
+			MessageID: row.MessageID,
+			Type:      row.MessageType,
+			Content:   row.Content,
+			ValidAt:   row.ValidAt,
+			InvalidAt: row.InvalidAt,
+			Meta:      row.Meta,
+		})
+	}
+	items := make([]extractedMemory, 0, len(rows))
+	for _, row := range rows {
+		if len(row.Meta.Supersedes) == 0 {
+			continue
+		}
+		items = append(items, extractedMemory{
+			MessageID:   row.MessageID,
+			MessageType: row.MessageType,
+			Content:     row.Content,
+			ValidAt:     row.ValidAt,
+			Meta:        row.Meta,
+		})
+	}
+	if len(items) == 0 {
+		return
+	}
+	s.supersedeMemoryFacts(ctx, mem, items, recent, stamp)
+}
+
+// markConsolidationFailure records the rows a single-row retry could not merge.
+// The mark is one column: it is what the read path skips on, what the failed-row
+// count filters with `exists`, and what the reset clears. meta and the numeric
+// companion are deliberately not written, so the flag has a single owner.
+func (s *MemoryMessageService) markConsolidationFailure(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, now time.Time, cause error) error {
+	if s == nil || s.memories == nil || s.memories.docEngine == nil || len(rows) == 0 {
+		return nil
+	}
+	indexNames := memoryRowIndexNames(mem, s.memories.docEngine)
+	if len(indexNames) == 0 {
+		return errors.New("memory: no index for the memory's rows")
+	}
+	stamp := now.Format(memoryConsolidationFailedAtLayout)
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	if err := s.memories.docEngine.UpdateChunks(ctx,
+		map[string]interface{}{"id": ids},
+		map[string]interface{}{"consolidation_failed_at": stamp},
+		indexNames[0], mem.ID); err != nil {
+		return fmt.Errorf("mark consolidation failure: %w", err)
+	}
+	if cause != nil {
+		common.Warn(fmt.Sprintf("memory: %d row(s) of %s marked consolidation_failed_at: %v", len(rows), mem.ID, cause))
+	}
+	return nil
 }
 
 // saveMessageRows stores rows through the injected writer (production:
@@ -716,6 +1219,10 @@ func (s *MemoryMessageService) markRowsConsolidated(ctx context.Context, mem *Cr
 	if len(rows) == 0 {
 		return nil
 	}
+	indexNames := memoryRowIndexNames(mem, s.memories.docEngine)
+	if len(indexNames) == 0 {
+		return errors.New("memory: no index for the memory's rows")
+	}
 	ids := make([]string, 0, len(rows))
 	for _, row := range rows {
 		ids = append(ids, row.ID)
@@ -724,7 +1231,7 @@ func (s *MemoryMessageService) markRowsConsolidated(ctx context.Context, mem *Cr
 		map[string]interface{}{"id": ids},
 		map[string]interface{}{
 			"consolidated_at": now.Format(memoryTimeLayout),
-		}, MemoryIndexName(mem.TenantID), mem.ID); err != nil {
+		}, indexNames[0], mem.ID); err != nil {
 		return fmt.Errorf("stamp consolidated rows: %w", err)
 	}
 	return nil
@@ -736,99 +1243,24 @@ func consolidationSourceTypes() []string {
 	return []string{"memory_notes", "memory_facts"}
 }
 
-// buildConsolidationPrompt renders the mission, the observations the model may
-// rewrite, and the new rows. The output contract is JSON only.
-func buildConsolidationPrompt(mem *CreateMemoryResponse, rows []consolidationSourceRow, observations []consolidationObservation) (string, string) {
-	// The memory description states what this memory is for; the extraction
-	// system prompt is an output contract for extraction and would fight the
-	// observation schema here.
-	mission := memoryDefaultConsolidationMission
-	if mem != nil && mem.Memory.Description != nil {
-		if custom := strings.TrimSpace(*mem.Memory.Description); custom != "" {
-			mission = custom
-		}
-	}
-
-	pathway := memoryPathwayFact
-	if len(rows) > 0 {
-		pathway = rows[0].Pathway
-	}
-	system := strings.Join([]string{
-		"You consolidate a memory bank into observations.",
-		"",
-		"An observation is one durable statement about a subject and one attribute: what is true, who or what is involved, and how it stands now. Rows arrive one message at a time; an observation is the merged, current understanding of those rows.",
-		"",
-		"Rules:",
-		"- Only use the rows below. Never invent facts, names, numbers or dates.",
-		"- Each observation has a stable ASCII kebab-case key describing subject and attribute, e.g. \"alice-employer\" or \"project-atlas-deadline\".",
-		"- When the new rows talk about the same subject and attribute as an EXISTING observation, reuse that observation's key exactly and rewrite its text to the current state. Keep a changed old value as history in the same sentence (\"... ; previously ...\").",
-		"- A row that only restates what an existing observation already says adds no new text: list its id under that observation and leave the text as it is.",
-		"- A row with no lasting knowledge (greeting, thanks, small talk, a momentary screen state) goes into \"dropped\".",
-		"- Every input row id must appear exactly once: either under an observation's source_ids or in dropped.",
-		"- Reuse an existing observation only when it describes the same subject and attribute.",
-		"- " + consolidationMergeInstruction(pathway),
-		"- Write each observation in the language of its source rows; never translate.",
-		"",
-		"Return JSON only, with this shape:",
-		`{"observations":[{"key":"alice-employer","text":"Alice works at Acme (since 2024); previously at Initech.","scopes":["career"],"source_ids":[12,19]}],"dropped":[7]}`,
-	}, "\n")
-
-	var user strings.Builder
-	user.WriteString("## Mission\n")
-	user.WriteString(mission)
-	user.WriteString("\n\n## Existing observations\n")
-	if len(observations) == 0 {
-		user.WriteString("(none)\n")
-	}
-	for _, observation := range observations {
-		user.WriteString(fmt.Sprintf("- key: %s | proof_count: %d | text: %s\n",
-			observation.Key, observation.ProofCount, oneLine(observation.Text)))
-	}
-	user.WriteString("\n## New rows\n")
-	for _, row := range rows {
-		user.WriteString(fmt.Sprintf("- id: %d | type: %s | valid_at: %s",
-			row.MessageID, row.Pathway, row.ValidAt))
-		if row.InvalidAt != "" {
-			user.WriteString(fmt.Sprintf(" | invalid_at: %s", row.InvalidAt))
-		}
-		user.WriteString(" | text: ")
-		user.WriteString(oneLine(row.Content))
-		user.WriteString("\n")
-	}
-	return system, user.String()
-}
-
-// consolidationMergeInstruction tells the model what one pathway's observations
-// state. A pass merges one pathway, so the instruction is fixed for the whole
-// reply; an unknown pathway is treated as world truth.
-func consolidationMergeInstruction(pathway string) string {
-	switch pathway {
-	case memoryPathwayExperience:
-		return "These rows and observations are experiences: what the agent or the user went through. State the action and its outcome; never turn an experience into a general truth about the world."
-	case memoryPathwayEpisode:
-		return "These rows and observations are episodes: events that happened. State what happened, when, who took part and how it ended."
-	case memoryPathwayProcedure:
-		return "These rows and observations are procedures: a repeatable way of doing something. State the goal and the ordered steps; never merge a one-off event into it."
-	default:
-		return "These rows and observations are world facts: what is or was true. State the current state of the world; never write what someone did or felt about it."
-	}
-}
-
-// parseConsolidationResponse turns the model reply into planned observations,
-// resolving each against the rows and observations that were shown. Unknown row
-// ids are dropped, so a hallucinated id cannot invent evidence.
-func parseConsolidationResponse(reply string, rows []consolidationSourceRow, observations []consolidationObservation) ([]plannedObservation, error) {
+// parseConsolidationResponse turns the model reply into actions, resolving each
+// against the rows and observations that were shown. Unknown row ids and unknown
+// target ids are dropped, so a hallucinated id cannot invent or overwrite
+// evidence.
+func parseConsolidationResponse(reply string, rows []consolidationSourceRow, observations []consolidationObservation) ([]consolidationAction, error) {
 	payload := extractJSONObject(reply)
 	if payload == "" {
 		return nil, errors.New("reply contains no JSON object")
 	}
 	var wire struct {
-		Observations []struct {
-			Key       string   `json:"key"`
-			Text      string   `json:"text"`
-			Scopes    []string `json:"scopes"`
-			SourceIDs []any    `json:"source_ids"`
-		} `json:"observations"`
+		Actions []struct {
+			Action              string `json:"action"`
+			TargetObservationID string `json:"target_observation_id"`
+			Key                 string `json:"key"`
+			Text                string `json:"text"`
+			SourceIDs           []any  `json:"source_message_ids"`
+			Reason              string `json:"reason"`
+		} `json:"actions"`
 	}
 	if err := json.Unmarshal([]byte(payload), &wire); err != nil {
 		return nil, fmt.Errorf("decode reply: %w", err)
@@ -838,78 +1270,97 @@ func parseConsolidationResponse(reply string, rows []consolidationSourceRow, obs
 	for _, row := range rows {
 		knownRows[row.MessageID] = struct{}{}
 	}
-	// Every row in a batch shares one pathway, and so does every observation
-	// the model is shown; the plan carries it so the written observation keeps
-	// the bucket it belongs to.
-	pathway := memoryPathwayFact
-	if len(rows) > 0 {
-		pathway = rows[0].Pathway
-	}
-	byKey := make(map[string]*consolidationObservation, len(observations))
-	byText := make(map[string]*consolidationObservation, len(observations))
-	for i := range observations {
-		byKey[normalizeObservationKey(observations[i].Key)] = &observations[i]
-		byText[normalizeFactText(observations[i].Text)] = &observations[i]
+	observationIDs := make(map[string]struct{}, len(observations))
+	observationKeys := make(map[string]struct{}, len(observations))
+	for _, observation := range observations {
+		observationIDs[observation.ID] = struct{}{}
+		observationKeys[normalizeObservationKey(observation.Key)] = struct{}{}
 	}
 
-	plans := make([]plannedObservation, 0, len(wire.Observations))
-	planIndex := make(map[string]int, len(wire.Observations))
-	for _, item := range wire.Observations {
-		text := strings.TrimSpace(item.Text)
-		if text == "" {
-			continue
-		}
-		key := normalizeObservationKey(item.Key)
-		if key == "" {
-			key = observationKeyFromText(text)
+	actions := make([]consolidationAction, 0, len(wire.Actions))
+	actionIndex := make(map[string]int, len(wire.Actions))
+	for _, item := range wire.Actions {
+		action := consolidationAction{
+			Action:              strings.ToLower(strings.TrimSpace(item.Action)),
+			TargetObservationID: strings.TrimSpace(item.TargetObservationID),
+			Key:                 normalizeObservationKey(item.Key),
+			Text:                strings.TrimSpace(item.Text),
+			Reason:              strings.TrimSpace(item.Reason),
 		}
 		sourceIDs := make([]int64, 0, len(item.SourceIDs))
 		seen := make(map[int64]struct{}, len(item.SourceIDs))
 		for _, raw := range item.SourceIDs {
 			id := anyInt64(raw)
-			if id == 0 {
-				continue
-			}
 			if _, ok := knownRows[id]; !ok {
 				continue
 			}
-			if _, dup := seen[id]; dup {
+			if _, duplicate := seen[id]; duplicate {
 				continue
 			}
 			seen[id] = struct{}{}
 			sourceIDs = append(sourceIDs, id)
 		}
-		if len(sourceIDs) == 0 {
-			continue
-		}
-		existing := byKey[key]
-		if existing == nil {
-			existing = byText[normalizeFactText(text)]
-		}
-		scopes := make([]string, 0, len(item.Scopes))
-		for _, scope := range item.Scopes {
-			if scope = strings.TrimSpace(scope); scope != "" {
-				scopes = append(scopes, scope)
+		action.SourceMessageIDs = sourceIDs
+		switch action.Action {
+		case consolidationActionCreate:
+			if action.Text == "" || len(sourceIDs) == 0 {
+				continue
 			}
-		}
-		if at, ok := planIndex[key]; ok {
-			// The reply mentioned the same key twice: merge both into one
-			// observation instead of inserting a duplicate row.
-			plans[at].SourceMessageIDs = mergeMessageIDs(plans[at].SourceMessageIDs, sourceIDs)
-			plans[at].Scopes = mergeScopes(plans[at].Scopes, scopes)
+			if action.Key == "" {
+				action.Key = observationKeyFromText(action.Text)
+			}
+		case consolidationActionUpdate:
+			if action.Text == "" || len(sourceIDs) == 0 || !knownObservation(action.TargetObservationID, observationIDs, observationKeys) {
+				continue
+			}
+		case consolidationActionMerge:
+			if len(sourceIDs) == 0 || !knownObservation(action.TargetObservationID, observationIDs, observationKeys) {
+				continue
+			}
+			action.Text = ""
+		case consolidationActionDelete:
+			if !knownObservation(action.TargetObservationID, observationIDs, observationKeys) {
+				continue
+			}
+			action.Text = ""
+		case consolidationActionSkip:
+			if len(sourceIDs) == 0 {
+				continue
+			}
+			action.Text = ""
+		default:
 			continue
 		}
-		planIndex[key] = len(plans)
-		plans = append(plans, plannedObservation{
-			Key:              key,
-			Pathway:          pathway,
-			Text:             text,
-			Scopes:           scopes,
-			SourceMessageIDs: sourceIDs,
-			Existing:         existing,
-		})
+		// The reply mentioned the same outcome twice: fold the evidence into the
+		// first action instead of writing a duplicate row.
+		key := action.Action + "\x00" + action.TargetObservationID + "\x00" + action.Key
+		if at, ok := actionIndex[key]; ok {
+			actions[at].SourceMessageIDs = mergeMessageIDs(actions[at].SourceMessageIDs, action.SourceMessageIDs)
+			if actions[at].Text == "" {
+				actions[at].Text = action.Text
+			}
+			continue
+		}
+		actionIndex[key] = len(actions)
+		actions = append(actions, action)
 	}
-	return plans, nil
+	if len(actions) == 0 {
+		return nil, errNothingToMerge
+	}
+	return actions, nil
+}
+
+// knownObservation reports whether an action's target is one of the observations
+// the model was shown, by id or by the key it quoted.
+func knownObservation(target string, ids map[string]struct{}, keys map[string]struct{}) bool {
+	if target == "" {
+		return false
+	}
+	if _, ok := ids[target]; ok {
+		return true
+	}
+	_, ok := keys[normalizeObservationKey(target)]
+	return ok
 }
 
 // normalizeObservationKey canonicalises a model-provided key into its stored identity.
@@ -949,29 +1400,34 @@ func mergeMessageIDs(existing, incoming []int64) []int64 {
 	return merged
 }
 
-// mergeScopes unions two scope lists, keeping first-seen order.
-func mergeScopes(existing, incoming []string) []string {
-	seen := make(map[string]struct{}, len(existing)+len(incoming))
-	merged := make([]string, 0, len(existing)+len(incoming))
-	for _, list := range [][]string{existing, incoming} {
-		for _, scope := range list {
-			if _, dup := seen[scope]; dup {
-				continue
-			}
-			seen[scope] = struct{}{}
-			merged = append(merged, scope)
-		}
-	}
-	return merged
+// appendSlices returns a copy of list with value appended, so a rewrite never
+// writes through the slice it read.
+func appendSlices(list []string, value string) []string {
+	out := make([]string, 0, len(list)+1)
+	out = append(out, list...)
+	return append(out, value)
 }
 
-// nonNilStrings renders a nil slice as an empty JSON array, so a consumer that
-// reads `.length` on the list never sees null.
-func nonNilStrings(values []string) []string {
-	if values == nil {
-		return []string{}
+// stripDuplicates removes repeated and empty entries while keeping order. It is
+// how an observation's history stays a list of distinct wordings.
+func stripDuplicates(values []string) []string {
+	if len(values) == 0 {
+		return nil
 	}
-	return values
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, duplicate := seen[value]; duplicate {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	return out
 }
 
 // oneLine collapses whitespace so one row cannot break the prompt's list shape.
@@ -1046,15 +1502,42 @@ func memoryInt64Param(value interface{}) int64 {
 	return 0
 }
 
-// chatForConsolidation is the production chat invoker: the memory's own chat
-// model, through the model factory and the provider-group failover.
+// chatForConsolidation is the production chat invoker for the merge exchange:
+// the memory's own chat model, through the model factory and the provider-group
+// failover.
 func (s *MemoryMessageService) chatForConsolidation(ctx context.Context, mem *CreateMemoryResponse, systemPrompt, userPrompt string) (string, error) {
+	return s.chatWithMemoryModel(ctx, mem, mem.LLMID, mem.TenantLLMID, systemPrompt, userPrompt)
+}
+
+// chatForConsolidationDecision is the production chat invoker for the screening
+// exchange: the memory's decision model. It returns an error when the memory has
+// none, which the caller treats as "screening is off".
+func (s *MemoryMessageService) chatForConsolidationDecision(ctx context.Context, mem *CreateMemoryResponse, systemPrompt, userPrompt string) (string, error) {
+	if mem == nil || mem.DecisionLLMID == nil {
+		return "", fmt.Errorf("%w: memory %s has no decision model", errModelConfigUnavailable, "")
+	}
+	return s.chatWithMemoryModel(ctx, mem, *mem.DecisionLLMID, mem.TenantDecisionLLMID, systemPrompt, userPrompt)
+}
+
+// chatForConsolidationVerify is the production chat invoker for the pair
+// verification. A memory with a decision model uses it (it is the cheaper model
+// by convention); otherwise the memory's chat model answers.
+func (s *MemoryMessageService) chatForConsolidationVerify(ctx context.Context, mem *CreateMemoryResponse, systemPrompt, userPrompt string) (string, error) {
+	if memoryDecisionModelConfigured(mem) {
+		return s.chatWithMemoryModel(ctx, mem, *mem.DecisionLLMID, mem.TenantDecisionLLMID, systemPrompt, userPrompt)
+	}
+	return s.chatForConsolidation(ctx, mem, systemPrompt, userPrompt)
+}
+
+// chatWithMemoryModel runs one json-mode exchange against the model the memory
+// configured, preferring the tenant-scoped reference as the extractor does.
+func (s *MemoryMessageService) chatWithMemoryModel(ctx context.Context, mem *CreateMemoryResponse, llmID string, tenantLLMID *string, systemPrompt, userPrompt string) (string, error) {
 	if mem == nil {
 		return "", errors.New("memory: nil memory config")
 	}
-	llmRef := mem.LLMID
-	if mem.TenantLLMID != nil && *mem.TenantLLMID != "" {
-		llmRef = *mem.TenantLLMID
+	llmRef := llmID
+	if tenantLLMID != nil && *tenantLLMID != "" {
+		llmRef = *tenantLLMID
 	}
 	if strings.TrimSpace(llmRef) == "" {
 		return "", fmt.Errorf("%w: memory %s has no chat model", errModelConfigUnavailable, mem.ID)
@@ -1109,18 +1592,56 @@ func (s *MemoryService) RequestConsolidation(ctx context.Context, memoryID strin
 	return s.consolidationView(ctx, memory), nil
 }
 
+// ResetConsolidation clears the rows a failed pass marked and queues the memory
+// again. It is the manual exit from "this row cannot be merged": without it a
+// marked row is skipped forever and the memory can never pick it up.
+func (s *MemoryService) ResetConsolidation(ctx context.Context, memoryID string) (map[string]interface{}, error) {
+	memory, err := s.memoryWithAccess(ctx, memoryID, permission.OperationUpdate)
+	if err != nil {
+		return nil, err
+	}
+	if s.docEngine == nil {
+		return nil, errors.New("message store is not initialized")
+	}
+	mem := formatRetDataFromMemory(memory)
+	indexNames := memoryRowIndexNames(mem, s.docEngine)
+	if len(indexNames) == 0 {
+		return nil, errors.New("memory: no index for the memory's rows")
+	}
+	// Clearing the mark is the whole reset: this column is the only failure
+	// signal (see memoryRowFailed), so the rows become mergeable again at once.
+	if err := s.docEngine.UpdateChunks(ctx,
+		map[string]interface{}{
+			"memory_id": []string{mem.ID},
+			"exists":    "consolidation_failed_at",
+		},
+		map[string]interface{}{"consolidation_failed_at": nil},
+		indexNames[0], mem.ID); err != nil {
+		return nil, fmt.Errorf("memory: reset consolidation failures for %s: %w", mem.ID, err)
+	}
+	if err := dao.NewMemoryConsolidationDAO().MarkPending(ctx, s.db, mem.ID, memoryNow()); err != nil {
+		return nil, fmt.Errorf("memory: mark %s pending: %w", mem.ID, err)
+	}
+	NewMemoryMessageService(s).requestMemoryConsolidation(ctx, mem)
+	return s.consolidationView(ctx, memory), nil
+}
+
 // consolidationView renders the stored state, or the idle default before the
-// first pass.
+// first pass. It reports failed_rows next to the status because a single row the
+// merge model could not handle does not fail the pass: the memory goes idle with
+// rows marked, and only this count tells the UI that a reset is actionable.
 func (s *MemoryService) consolidationView(ctx context.Context, memory *entity.Memory) map[string]interface{} {
 	view := map[string]interface{}{
 		"status":          string(entity.MemoryConsolidationIdle),
 		"consolidated_at": nil,
 		"attempt_count":   0,
 		"last_error":      "",
+		"failed_rows":     int64(0),
 	}
 	if s == nil || s.db == nil || memory == nil {
 		return view
 	}
+	view["failed_rows"] = s.countConsolidationFailures(ctx, memory)
 	state, err := dao.NewMemoryConsolidationDAO().Get(ctx, s.db, memory.ID)
 	if err != nil || state == nil {
 		return view
@@ -1132,6 +1653,31 @@ func (s *MemoryService) consolidationView(ctx context.Context, memory *entity.Me
 		view["consolidated_at"] = state.ConsolidatedAt.Format(memoryTimeLayout)
 	}
 	return view
+}
+
+// countConsolidationFailures counts the rows a pass marked and gave up on. The
+// existence test is the one filter every engine answers on the failure column
+// without a range, so the count stays a single bounded query.
+func (s *MemoryService) countConsolidationFailures(ctx context.Context, memory *entity.Memory) int64 {
+	if s == nil || s.docEngine == nil || memory == nil {
+		return 0
+	}
+	result, err := s.docEngine.Search(ctx, &enginetypes.SearchRequest{
+		IndexNames:   memorySearchIndexNames([]*entity.Memory{memory}, s.docEngine),
+		Limit:        1,
+		SelectFields: []string{"id"},
+		Filter: map[string]interface{}{
+			"memory_id": []string{memory.ID},
+			"exists":    "consolidation_failed_at",
+		},
+		MatchExprs: []interface{}{},
+	})
+	if err != nil || result == nil {
+		// The count only drives a button; an unreadable store must not break the
+		// message page.
+		return 0
+	}
+	return result.Total
 }
 
 // listMemoryObservations lists the observations consolidation produced, newest
@@ -1155,10 +1701,10 @@ func (s *MemoryService) listMemoryObservations(ctx context.Context, memory *enti
 		limit = 50
 	}
 	req := &enginetypes.SearchRequest{
-		IndexNames: []string{MemoryIndexName(memory.TenantID)},
+		IndexNames: memorySearchIndexNames([]*entity.Memory{memory}, s.docEngine),
 		Limit:      limit,
 		SelectFields: []string{
-			"id", "message_id", "bucket", "meta", "content", "valid_at", "consolidated_at", "status",
+			"id", "message_id", "meta", "content", "valid_at", "consolidated_at", "status",
 		},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{memory.ID},
@@ -1179,18 +1725,18 @@ func (s *MemoryService) listMemoryObservations(ctx context.Context, memory *enti
 	for _, chunk := range result.Chunks {
 		meta := decodeMemoryRowMeta(chunk["meta"])
 		observations = append(observations, map[string]interface{}{
-			"id":                 memoryStringParam(chunk["id"]),
-			"message_id":         memoryInt64Param(chunk["message_id"]),
-			"message_type":       memoryObservationType,
-			"pathway":            memoryStringParam(chunk["bucket"]),
-			"content":            memoryStringParam(chunk["content"]),
-			"observation_key":    meta.ObservationKey,
-			"observation_scopes": nonNilStrings(meta.ObservationScopes),
-			"proof_count":        len(meta.SourceMessageIDs),
-			"source_count":       len(meta.SourceMessageIDs),
-			"valid_at":           memoryStringParam(chunk["valid_at"]),
-			"consolidated_at":    memoryStringParam(chunk["consolidated_at"]),
-			"status":             chunk["status"],
+			"id":              memoryStringParam(chunk["id"]),
+			"message_id":      memoryInt64Param(chunk["message_id"]),
+			"message_type":    memoryObservationType,
+			"merge_group":     meta.MergeGroup,
+			"content":         memoryStringParam(chunk["content"]),
+			"observation_key": meta.ObservationKey,
+			"proof_count":     len(meta.SourceMessageIDs),
+			"source_count":    len(meta.SourceMessageIDs),
+			"history":         meta.History,
+			"valid_at":        memoryStringParam(chunk["valid_at"]),
+			"consolidated_at": memoryStringParam(chunk["consolidated_at"]),
+			"status":          chunk["status"],
 		})
 	}
 	return observations, nil

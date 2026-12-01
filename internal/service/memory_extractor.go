@@ -111,16 +111,15 @@ const (
 )
 
 // extractedMemory is one LLM-extracted memory item ready for persistence.
+//
+// The row carries no grouping value: consolidation derives the merge partition
+// from MessageType plus Meta.FactType when it reads the row, so a new pipeline
+// adds no column and no vocabulary.
 type extractedMemory struct {
 	MessageID   int64  `json:"message_id"`
 	MessageType string `json:"message_type"`
-	// Pathway is the grouping bucket of the row: the memory kind the item states
-	// (fact, experience, episode, procedure). Consolidation merges one bucket per
-	// pass, so the row has to carry it — the compiled entity that named it is
-	// not stored. It is persisted in the generic `bucket` column.
-	Pathway string `json:"pathway"`
-	// Meta is the rest of what the pipeline extracted (classification, temporal
-	// detail, entities). It is stored in the row's generic `meta` column.
+	// Meta is the rest of what the pipeline extracted (classification, entities,
+	// evidence). It is stored in the row's generic `meta` column.
 	Meta      memoryRowMeta `json:"meta,omitempty"`
 	Content   string        `json:"content"`
 	ValidAt   string        `json:"valid_at"`
@@ -130,7 +129,6 @@ type extractedMemory struct {
 type memoryExtractionCheckpoint struct {
 	MessageID   string        `json:"message_id"`
 	MessageType string        `json:"message_type"`
-	Pathway     string        `json:"pathway"`
 	Meta        memoryRowMeta `json:"meta,omitempty"`
 	Content     string        `json:"content"`
 	ValidAt     string        `json:"valid_at"`
@@ -506,18 +504,6 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 	// Same identity stamp as extractMemoryTask: the embedding call below
 	// must be attributed to the memory owner.
 	ctx = permission.WithIdentity(ctx, mem.Memory.UserID, mem.Memory.TenantID)
-	// Dedupe against what this memory already knows. Hindsight does this in its
-	// asynchronous consolidation pass (restates become evidence, near-duplicates
-	// merge); doing the exact-text half at ingest keeps the common case cheap
-	// and leaves only the semantic judgement to a later pass.
-	if existing, err := s.memories.ExistingFactTexts(ctx, &mem.Memory, factTypesOf(extracted)); err == nil {
-		extracted = dropKnownFacts(extracted, existing)
-	} else {
-		common.Warn(fmt.Sprintf("memory: could not read stored facts for dedupe (memory %s): %v", task.MemoryID, err))
-	}
-	if len(extracted) == 0 {
-		return nil
-	}
 	messages := make([]map[string]any, 0, len(extracted))
 	for _, item := range extracted {
 		messages = append(messages, buildExtractedMessage(task.SourceID, task.MemoryID, msg, item))
@@ -526,14 +512,18 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 	if err != nil {
 		return classifyMemoryTaskDependencyError(err)
 	}
-	// The three networks are written after the facts they describe: expiry has
-	// to close rows the memory already holds, and the links have to point at
-	// message ids that now exist. A failure here degrades recall, never the
-	// extraction itself, so it is logged and not retried.
+	// The networks are written after the facts they describe: the links have to
+	// point at message ids that now exist. A failure here degrades recall, never
+	// the extraction itself, so it is logged and not retried.
+	//
+	// The entity pass resolves spellings against what the memory already knows,
+	// so it reads the candidate rows once for the whole batch (see
+	// memory_entity_resolver.go). A resolver that cannot read them degrades to
+	// the plain canonical key instead of failing the extraction.
 	now := memoryNow().Format(memoryTimeLayout)
-	recent := s.loadRecentMemoryRows(ctx, mem, factTypesOf(extracted), existingFactDedupeWindow)
-	s.supersedeMemoryFacts(ctx, mem, extracted, recent, now)
-	s.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(extracted), now)
+	recent := s.loadRecentMemoryRows(ctx, mem, factTypesOf(extracted), memoryRecentRowWindow)
+	resolver := s.resolveMemoryEntities(ctx, mem, entityNamesOf(extracted), now)
+	s.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(extracted, resolver), now)
 	s.writeMemoryLinks(ctx, mem, msg, extracted, vectors, recent, now)
 	return nil
 }
@@ -622,7 +612,6 @@ func encodeMemoryExtraction(extracted []extractedMemory) (entity.JSONSlice, erro
 		checkpoint[i] = memoryExtractionCheckpoint{
 			MessageID:   strconv.FormatInt(item.MessageID, 10),
 			MessageType: item.MessageType,
-			Pathway:     item.Pathway,
 			Meta:        item.Meta,
 			Content:     item.Content,
 			ValidAt:     item.ValidAt,
@@ -659,7 +648,6 @@ func decodeMemoryExtraction(encoded entity.JSONSlice) ([]extractedMemory, error)
 		extracted[i] = extractedMemory{
 			MessageID:   messageID,
 			MessageType: item.MessageType,
-			Pathway:     item.Pathway,
 			Meta:        item.Meta,
 			Content:     item.Content,
 			ValidAt:     item.ValidAt,
@@ -703,17 +691,20 @@ func buildExtractedMessage(sourceID int64, memoryID string, msg MemoryMessage, i
 		"id":           fmt.Sprintf("%s_%d", memoryID, item.MessageID),
 		"message_id":   item.MessageID,
 		"message_type": item.MessageType,
-		"bucket":       item.Pathway,
-		"source_id":    sourceID,
-		"memory_id":    memoryID,
-		"user_id":      msg.UserID,
-		"agent_id":     msg.AgentID,
-		"session_id":   msg.SessionID,
-		"content":      item.Content,
-		"valid_at":     item.ValidAt,
-		"invalid_at":   storedInvalidAt,
-		"forget_at":    nil,
-		"status":       true,
+		// fact_type is the classification half of the consolidation merge
+		// partition. It is written once here instead of being re-derived from
+		// meta on every pass, so a pass can select one partition server-side.
+		"fact_type":  memoryFactTypeOf(item),
+		"source_id":  sourceID,
+		"memory_id":  memoryID,
+		"user_id":    msg.UserID,
+		"agent_id":   msg.AgentID,
+		"session_id": msg.SessionID,
+		"content":    item.Content,
+		"valid_at":   item.ValidAt,
+		"invalid_at": storedInvalidAt,
+		"forget_at":  nil,
+		"status":     true,
 	}
 	// The numeric companions are what the engines range-filter on: an as-of or
 	// window query is a comparison on these two, not a parse of the display

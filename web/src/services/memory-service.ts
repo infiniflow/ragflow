@@ -30,6 +30,7 @@ const {
   updateMessageState,
   getMemoryConsolidation,
   triggerMemoryConsolidation,
+  resetMemoryConsolidation,
 } = api;
 const methods = {
   createMemory: {
@@ -58,6 +59,10 @@ const methods = {
   },
   triggerMemoryConsolidation: {
     url: triggerMemoryConsolidation,
+    method: 'post',
+  },
+  resetMemoryConsolidation: {
+    url: resetMemoryConsolidation,
     method: 'post',
   },
 } as const;

@@ -1,7 +1,11 @@
 import ListFilterBar from '@/components/list-filter-bar';
 import { CardContent, CardHeader } from '@/components/ui/card';
 import { t } from 'i18next';
-import { useConsolidationAction, useFetchMemoryMessageList } from './hook';
+import {
+  useConsolidationAction,
+  useFetchMemoryMessageList,
+  useResetConsolidation,
+} from './hook';
 import { MemoryTable } from './message-table';
 import { ObservationPanel } from './observation-panel';
 import { useFetchMemoryBaseConfiguration } from '../hooks/use-memory-setting';
@@ -14,6 +18,7 @@ export default function MemoryMessage() {
   const { searchString, data, pagination, handleInputChange, setPagination } =
     useFetchMemoryMessageList();
   const { handleConsolidate, consolidating } = useConsolidationAction();
+  const { handleResetConsolidation, resetting } = useResetConsolidation();
   return (
     <>
       <CardHeader as="header" className="p-5 space-y-0 shrink-0">
@@ -38,8 +43,12 @@ export default function MemoryMessage() {
           consolidation={data?.consolidation}
           canWrite={hasRoleWrite}
           consolidating={consolidating}
+          resetting={resetting}
           onConsolidate={() => {
             handleConsolidate();
+          }}
+          onRetryFailed={() => {
+            handleResetConsolidation();
           }}
         />
         <MemoryTable

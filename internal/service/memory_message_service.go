@@ -58,6 +58,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"time"
 
 	"ragflow/internal/common"
@@ -144,6 +145,14 @@ type MemoryMessageService struct {
 	// memory's chat model. Injected so the consolidation worker can be tested
 	// without a provider; the constructor wires chatForConsolidation.
 	consolidationChat memoryConsolidationChat
+	// decisionChat answers the optional screening prompt (new / restate /
+	// contradict / chatter) with the memory's decision model. A nil value turns
+	// screening off; the constructor wires chatForConsolidationDecision.
+	decisionChat memoryConsolidationChat
+	// mergeChat answers the one-pair "merge or keep" question that catches a
+	// restatement the merge prompt did not tie to an existing observation. The
+	// constructor wires chatForConsolidationVerify.
+	mergeChat memoryConsolidationChat
 	// saveMessages stores rows in the message index. Injected so tests can run
 	// the consolidation worker without resolving an embedding provider; the
 	// constructor wires embedAndSaveMessages.
@@ -326,6 +335,64 @@ func (s *MemoryMessageService) ReconcileMemoryTasks(ctx context.Context, limit i
 		if err = publishMemoryTaskWakeup(ctx, s.taskPublisher, s.tierResolver, tenantID, task.TaskID); err != nil {
 			reconcileErr = errors.Join(reconcileErr, err)
 		}
+	}
+	return reconcileErr
+}
+
+// memoryConsolidationStaleAfter is how long a pending or failed consolidation
+// state may sit untouched before the reconciler queues a pass for it. It is long
+// enough that a healthy queue never causes a duplicate task and short enough that
+// a lost wake-up is noticed within one reconcile cycle.
+const memoryConsolidationStaleAfter = 5 * time.Minute
+
+// ReconcileMemoryConsolidations re-queues consolidation for memories whose state
+// row has been waiting: no extraction asked for a pass (or the ask was lost), and
+// no durable task is active. It is the counterpart of ReconcileMemoryTasks: that
+// one republishes due task wake-ups, this one notices rows that never got a task.
+func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context, limit int) error {
+	if s == nil || s.memories == nil || s.memories.db == nil {
+		return errors.New("memory: nil memory service dependency")
+	}
+	if s.memoryTaskDAO == nil {
+		s.memoryTaskDAO = dao.NewMemoryTaskDAO()
+	}
+	now := memoryNow()
+	stale, err := dao.NewMemoryConsolidationDAO().ListStale(ctx, s.memories.db, now.Add(-memoryConsolidationStaleAfter), limit)
+	if err != nil {
+		return fmt.Errorf("memory: list stale consolidations: %w", err)
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	queued := 0
+	var reconcileErr error
+	for _, state := range stale {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return errors.Join(reconcileErr, ctxErr)
+		}
+		if state == nil || strings.TrimSpace(state.MemoryID) == "" {
+			continue
+		}
+		active, err := s.memoryTaskDAO.FindActiveByMemory(ctx, s.memories.db, state.MemoryID, entity.MemoryTaskKindConsolidate)
+		if err != nil {
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: look up active consolidation task for %s: %w", state.MemoryID, err))
+			continue
+		}
+		if active != nil {
+			continue
+		}
+		mem, err := s.memories.getMemoryConfig(ctx, state.MemoryID)
+		if err != nil {
+			// A memory that cannot be read is not retryable: skip it and let the
+			// operator see the state row's error.
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: load config of %s: %w", state.MemoryID, err))
+			continue
+		}
+		s.requestMemoryConsolidation(ctx, mem)
+		queued++
+	}
+	if queued > 0 {
+		common.Info(fmt.Sprintf("memory: reconciliation queued %d consolidation pass(es) out of %d stale state(s)", queued, len(stale)))
 	}
 	return reconcileErr
 }
