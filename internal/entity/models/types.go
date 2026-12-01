@@ -427,16 +427,6 @@ func usageFor(info *ModelInfo, usage *common.ModelUsage) *common.ModelUsage {
 	return resolved
 }
 
-// MemberName dereferences an optional model name for failover bookkeeping:
-// the group-failover flip retires the member identified by the invoked
-// target's model name (see dao.InvokeWithGroupFailover).
-func MemberName(name *string) string {
-	if name == nil {
-		return ""
-	}
-	return strings.TrimSpace(*name)
-}
-
 // EmbeddingModel wraps a ModelDriver with embedding-specific configuration
 type EmbeddingModel struct {
 	ModelDriver ModelDriver

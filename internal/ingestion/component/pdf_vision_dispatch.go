@@ -493,7 +493,11 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeOCR, modelRef,
 		func(ctx context.Context) (*monkeyOCRv2Target, error) {
 			attemptTarget = nil
-			return resolveTarget(ctx)
+			target, rerr := resolveTarget(ctx)
+			if rerr == nil {
+				attemptTarget = target
+			}
+			return target, rerr
 		}, nil,
 		func(ctx context.Context, target *monkeyOCRv2Target) error {
 			zipBytes, invErr := monkeyOCRv2ParseRequest(ctx, target.baseURL+"/parse", filename, binary, target.timeout)
@@ -3434,6 +3438,12 @@ func dispatchSoMarkPDF(
 		// this member, never a re-picked one.
 		modelName string
 		modelID   string
+		// fromGroup: the invocation actually targeted the resolved group
+		// member's endpoint (a gp- selector whose member URL configured the
+		// parser). When the member URL is missing the parser falls back to
+		// the setup/environment URL, and a failure there says nothing about
+		// any member's health — such attempts must not retire anyone.
+		fromGroup bool
 	}
 	resolveTarget := func(ctx context.Context) (*soMarkTarget, error) {
 		driver, modelName, resolvedModelID, apiConfig, err := resolveSoMarkModelForDispatch(ctx, db, tenantID, modelID)
@@ -3453,11 +3463,13 @@ func dispatchSoMarkPDF(
 		p := parser.NewPDFParser()
 		p.ConfigureFromSetup(setup)
 		p.ParseMethod = "somark"
+		memberURL := ""
 		if somarkDriver, ok := driver.(interface {
 			GetBaseURL(*modelModule.APIConfig) (string, error)
 		}); ok {
 			if baseURL, berr := somarkDriver.GetBaseURL(apiConfig); berr == nil && strings.TrimSpace(baseURL) != "" {
-				p.SoMarkBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+				memberURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+				p.SoMarkBaseURL = memberURL
 			}
 		}
 		if apiConfig != nil {
@@ -3465,12 +3477,27 @@ func dispatchSoMarkPDF(
 				p.SoMarkAPIKey = strings.TrimSpace(*apiConfig.ApiKey)
 			}
 		}
-		return &soMarkTarget{parser: p, modelName: modelName, modelID: resolvedModelID}, nil
+		_, refIsGroup := common.ParseGroupModelRef(modelID)
+		return &soMarkTarget{parser: p, modelName: modelName, modelID: resolvedModelID, fromGroup: refIsGroup && memberURL != ""}, nil
 	}
 
 	var result parser.ParseResult
+	// Only flip while the failed invocation actually targeted the resolved
+	// group member's endpoint; a fallback to the setup/environment URL says
+	// nothing about any member's health.
+	var attemptTarget *soMarkTarget
+	failoverCanRetry := func(err error) bool {
+		return attemptTarget != nil && attemptTarget.fromGroup
+	}
 	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeOCR, modelID,
-		resolveTarget, nil,
+		func(ctx context.Context) (*soMarkTarget, error) {
+			attemptTarget = nil
+			target, rerr := resolveTarget(ctx)
+			if rerr == nil {
+				attemptTarget = target
+			}
+			return target, rerr
+		}, nil,
 		func(ctx context.Context, target *soMarkTarget) error {
 			res := target.parser.ParseWithResult(ctx, filename, binary)
 			if res.Err != nil {
@@ -3478,7 +3505,7 @@ func dispatchSoMarkPDF(
 			}
 			result = res
 			return nil
-		}, func(t *soMarkTarget) string { return t.modelID }, nil)
+		}, func(t *soMarkTarget) string { return t.modelID }, failoverCanRetry)
 	if err == errNoSoMarkInstance {
 		return parser.ParseResult{}, false, nil
 	}
