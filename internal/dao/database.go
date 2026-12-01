@@ -122,8 +122,6 @@ func (d migrationAwareDialector) DataTypeOf(field *schema.Field) string {
 		fieldCopy.Size = 32
 	case "login", "string":
 		fieldCopy.Size = 255
-	case "text":
-		fieldCopy.DataType = "text"
 	}
 	dataType := d.Dialector.DataTypeOf(&fieldCopy)
 	if kind == "integer" && !field.NotNull {
