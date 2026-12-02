@@ -1055,16 +1055,14 @@ func TestListAgentSessionsServiceSuccess(t *testing.T) {
 		}
 		for i, row := range resp.Data {
 			wantID := fmt.Sprintf("exp-session-%02d", 40-(page.number-1)*page.size-i)
-			wantName := wantID
 			wantSource := ""
 			if wantID == "exp-session-40" {
-				wantName = "(embed web) " + wantID
 				wantSource = string(entity.AgentSessionSourceEmbedWeb)
 			}
 			name, _ := row["name"].(*string)
 			source, _ := row["source"].(*string)
-			if len(row) != 3 || row["id"] != wantID || botDerefStr(name) != wantName || botDerefStr(source) != wantSource {
-				t.Fatalf("explore page %d row %d: id=%v name=%q source=%q, want %s %q %q", page.number, i, row["id"], botDerefStr(name), botDerefStr(source), wantID, wantName, wantSource)
+			if len(row) != 3 || row["id"] != wantID || botDerefStr(name) != wantID || botDerefStr(source) != wantSource {
+				t.Fatalf("explore page %d row %d: id=%v name=%q source=%q, want %s %q %q", page.number, i, row["id"], botDerefStr(name), botDerefStr(source), wantID, wantID, wantSource)
 			}
 		}
 	}

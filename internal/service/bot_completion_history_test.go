@@ -460,6 +460,9 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 	if row.Source != entity.ChatSessionSourceEmbedWeb {
 		t.Fatalf("source = %q, want embed_web", row.Source)
 	}
+	if botDerefStr(row.Name) != "(embed web)" {
+		t.Fatalf("saved title = %q, want (embed web) at creation", botDerefStr(row.Name))
+	}
 	chatSessions := NewChatSessionService()
 	placeholder, _, err := chatSessions.GetSession(ctx, "dlg-1", sessionID)
 	if err != nil || botDerefStr(placeholder.Name) != "(embed web)" {
@@ -494,11 +497,11 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 	}
 	list, err := chatSessions.ListChatSessions(ctx, "dlg-1", "", "", "", nil, 1, 10)
 	if err != nil || len(list.Sessions) != 1 || list.Sessions[0].ID != sessionID || list.Sessions[0].Source != entity.ChatSessionSourceEmbedWeb ||
-		botDerefStr(list.Sessions[0].Name) != "(embed web) first question" {
-		t.Fatalf("ListChatSessions = (%+v, %v), want embed session", list, err)
+		botDerefStr(list.Sessions[0].Name) != "first question" {
+		t.Fatalf("ListChatSessions = (%+v, %v), want embed session with its stored title", list, err)
 	}
 	detail, _, err := chatSessions.GetSession(ctx, "dlg-1", sessionID)
-	if err != nil || botDerefStr(detail.Name) != "(embed web) first question" || len(detail.Messages) != 3 || detail.Messages[2]["content"] != "hello" {
+	if err != nil || botDerefStr(detail.Name) != "first question" || len(detail.Messages) != 3 || detail.Messages[2]["content"] != "hello" {
 		t.Fatalf("GetSession = (%+v, %v), want persisted embed turn", detail, err)
 	}
 	stats, err := dao.NewAPI4ConversationDAO().Stats(ctx, db, "tenant-1", "2000-01-01 00:00:00", "2100-01-01 00:00:00", nil)
@@ -679,7 +682,7 @@ func TestPersistChatbotTurn_ConcurrentSameSession(t *testing.T) {
 	sqlDB.SetMaxOpenConns(1)
 
 	ctx := t.Context()
-	sess := &entity.ChatSession{ID: "sess-p3", DialogID: "dlg-p1", UserID: sptr("tenant-1")}
+	sess := &entity.ChatSession{ID: "sess-p3", DialogID: "dlg-p1", Name: sptr("(embed web)"), UserID: sptr("tenant-1"), Source: entity.ChatSessionSourceEmbedWeb}
 	if err = dao.NewChatSessionDAO().Create(ctx, dao.DB, sess); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
@@ -707,11 +710,16 @@ func TestPersistChatbotTurn_ConcurrentSameSession(t *testing.T) {
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
-	if turns := parseChatbotTurns(row.Message); len(turns) != 4 {
+	turns := parseChatbotTurns(row.Message)
+	if len(turns) != 4 {
 		t.Fatalf("want both exchanges persisted (4 turns), got %d: %+v", len(turns), turns)
 	}
+	wantName := "(embed web) " + stringValue(turns[0]["content"])
+	if botDerefStr(row.Name) != wantName {
+		t.Fatalf("saved title = %q, want %q from the first persisted question", botDerefStr(row.Name), wantName)
+	}
 	var refs []map[string]any
-	for _, message := range parseChatbotTurns(row.Message) {
+	for _, message := range turns {
 		if reference, ok := message["reference"].(map[string]any); ok {
 			refs = append(refs, reference)
 		}

@@ -2853,16 +2853,15 @@ func (s *AgentService) createAgentRunSession(
 		return permission.ErrUnauthenticated
 	}
 	source := string(entity.AgentSessionSourceAgent)
+	name := deriveAgentSessionName(userInput)
 	if channelRun, _ := ctx.Value(channelAgentRunContextKey{}).(bool); channelRun {
 		source = string(entity.AgentSessionSourceChatChannel)
+		if channelName := agentChannelNameFromContext(ctx); channelName != "" {
+			name = channelSessionName(name, channelName)
+		}
 	} else if ctx.Value(agentEmbedWebContextKey{}) == true {
 		source = string(entity.AgentSessionSourceEmbedWeb)
-	}
-	name := deriveAgentSessionName(userInput)
-	if source == string(entity.AgentSessionSourceEmbedWeb) {
-		name = utility.TruncateRunes(embedWebSessionName(name), common.NameLimit255)
-	} else if channelName := agentChannelNameFromContext(ctx); channelName != "" {
-		name = channelSessionName(name, channelName)
+		name = embedWebSessionName(name)
 	}
 	session := &entity.API4Conversation{
 		ID:        sessionID,

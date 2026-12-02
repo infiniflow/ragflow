@@ -1019,14 +1019,10 @@ func (s *ChatSessionService) buildSessionPayload(session *entity.ChatSession, di
 		}
 	}
 
-	name := session.Name
-	if session.Source == entity.ChatSessionSourceEmbedWeb {
-		name = new(embedWebSessionName(botDerefStr(name)))
-	}
 	return &ChatSessionPayload{
 		ID:         session.ID,
 		ChatID:     session.DialogID,
-		Name:       name,
+		Name:       session.Name,
 		Messages:   messagesForDisplay(messages),
 		UserID:     session.UserID,
 		Source:     session.Source,

@@ -39,6 +39,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/utility"
 )
 
 // BotService coordinates chatbot + agentbot reads and the matching
@@ -175,13 +176,14 @@ type agentEmbedWebContextKey struct{}
 
 var errEmbedWebSessionReadOnly = errors.New("web embed sessions are read-only")
 
+const embedWebSessionNamePrefix = "(embed web)"
+
 func embedWebSessionName(subject string) string {
-	const prefix = "(embed web)"
 	subject = strings.TrimSpace(subject)
-	if subject == prefix || strings.HasPrefix(subject, prefix+" ") {
-		return subject
+	if subject == "" {
+		return embedWebSessionNamePrefix
 	}
-	return strings.TrimSpace(prefix + " " + subject)
+	return utility.TruncateRunes(embedWebSessionNamePrefix+" "+subject, common.NameLimit255)
 }
 
 // AgentbotLogs returns the stored execution timeline for an agentbot run.

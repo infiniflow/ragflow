@@ -48,7 +48,6 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
-	"ragflow/internal/utility"
 )
 
 // ChatbotSSEFrame is one envelope pushed to the SSE writer by the
@@ -340,6 +339,7 @@ func (s *BotService) ChatbotCompletion(
 		session := &entity.ChatSession{
 			ID:       common.GenerateUUID(),
 			DialogID: dialogID,
+			Name:     new(embedWebSessionName(req.Question)),
 			UserID:   &userID,
 			Message:  seedMsg,
 			Source:   entity.ChatSessionSourceEmbedWeb,
@@ -651,8 +651,8 @@ func parseChatbotTurns(raw json.RawMessage) []map[string]any {
 func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity.ChatSession, question, messageID string, receivedAt float64) error {
 	message := map[string]interface{}{"role": "user", "content": question, "id": messageID, "created_at": receivedAt}
 	updates := map[string]interface{}{"history_update": dao.ConversationHistoryUpdate{Message: message}}
-	if session.Name == nil {
-		updates["name"] = gorm.Expr("COALESCE(name, ?)", utility.TruncateRunes(embedWebSessionName(question), common.NameLimit255))
+	if session.Name == nil || *session.Name == embedWebSessionNamePrefix {
+		updates["name"] = gorm.Expr("CASE WHEN name IS NULL OR name = ? THEN ? ELSE name END", embedWebSessionNamePrefix, embedWebSessionName(question))
 	}
 	return s.chatDAO.UpdateByID(ctx, dao.DB, session.ID, updates)
 }
