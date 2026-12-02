@@ -117,3 +117,12 @@ In an **Agent** component, add the imported tools from `parallel-search` and ena
 Check that discovery returns both tool names. Then inspect an agent run's tool calls to confirm it selected one. If connection fails, check the transport, outbound access to `search.parallel.ai`, and configured headers. Queries, requested URLs, and request context sent through these tools reach Parallel; review its [privacy policy](https://parallel.ai/privacy-policy) before sending sensitive content.
 
 For other MCP servers, use their documented URL, transport, and authentication. Imported `headers` must be an object with string names and string values. Keep real credentials out of committed configuration files.
+
+## Example: connect an operator-hosted search and page reader
+
+Use this setup when your team runs its own [WebRouter HTTP server](https://docs.webrouter.net/mcp-server#serve-over-http-for-a-team) and wants an agent to find a public source, then read that same page. Queries and selected URLs reach the search and extraction providers used by the server.
+
+1. Start WebRouter in an isolated environment with a fresh home and working directory, the server access token, and no inherited credentials or environment-file paths. Set `WEB_ROUTER_MCP_TOOLS=search,extract` to expose only those tools. Set `WEB_ROUTER_MCP_CWD_ENV=off`, `WEB_ROUTER_MCP_REMEMBERED_ENV=off`, and `WEB_ROUTER_MCP_LOAD_ENV=off` for keyless operation.
+2. In **Add MCP**, select **Streamable HTTP** and enter the server's HTTPS endpoint, including `/mcp`. Use the server's `WEB_ROUTER_MCP_TOKEN` value in **Authorization Token**. This token authenticates RAGFlow to the server. RAGFlow requires HTTPS for tool calls that send credentials. The endpoint must be reachable from the RAGFlow backend under its existing [connection policy](#connection-requirements).
+3. Refresh **Tools available** and check that only `search` and `extract` appear. Save the server and enable both tools on an **Agent** component.
+4. Ask the agent to find the official Python `pathlib` reference and read the page it finds. In the tool calls, compare the URL returned by `search` with the URL passed to `extract`. A matching URL and page content confirm that the agent read the selected source.
