@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"ragflow/internal/license"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/dsl"
@@ -37,7 +38,6 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
-	"ragflow/internal/utility"
 )
 
 // BotService coordinates chatbot + agentbot reads and the matching
@@ -180,7 +180,7 @@ func (s *BotService) AgentbotLogs(ctx context.Context, agentID, messageID string
 		return nil, common.CodeDataError, err
 	}
 	if IsIngestionCanvas(cv) && !IngestionPipelinePreviewEnabled() {
-		return nil, common.CodeForbidden, utility.ErrFeatureDisabled
+		return nil, common.CodeForbidden, license.ErrFeatureDisabled
 	}
 	payload, err := kvrocks.Get().Get(ctx, runlog.Key(agentID, messageID))
 	if err != nil {

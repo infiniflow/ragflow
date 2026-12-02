@@ -133,7 +133,8 @@ func (r *ChatModelRef) Invoke(ctx context.Context, invoke func(context.Context, 
 		return fmt.Errorf("chat model is not configured")
 	}
 	return dao.InvokeWithGroupFailover(ctx, dao.DB, r.TenantID, entity.ModelTypeChat, r.failoverRef(ctx),
-		r.Resolve, r.Build, invoke, AuxChatFailoverCanRetry)
+		r.Resolve, r.Build, invoke, func(m *modelModule.ChatModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 }
 
 // AuxChatFailoverCanRetry gates the gp- flip for auxiliary chat calls: a

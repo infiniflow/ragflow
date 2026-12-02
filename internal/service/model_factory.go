@@ -121,7 +121,7 @@ func (f *ModelFactory) NewChatModel(ctx context.Context, modelRef string) (*mode
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, info), nil
+	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, info, target.ModelID), nil
 }
 
 // NewDefaultChatModel constructs the tenant's configured default chat model.
@@ -132,7 +132,7 @@ func (f *ModelFactory) NewDefaultChatModel(ctx context.Context) (*modelModule.Ch
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, info), nil
+	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, info, target.ModelID), nil
 }
 
 // NewEmbeddingModel resolves and constructs an embedding model.
@@ -143,7 +143,7 @@ func (f *ModelFactory) NewEmbeddingModel(ctx context.Context, modelRef string) (
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info), nil
+	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
 }
 
 // NewDefaultEmbeddingModel constructs the tenant's configured default embedding model.
@@ -154,7 +154,7 @@ func (f *ModelFactory) NewDefaultEmbeddingModel(ctx context.Context) (*modelModu
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info), nil
+	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
 }
 
 // NewRerankModel resolves and constructs a rerank model.
@@ -165,7 +165,7 @@ func (f *ModelFactory) NewRerankModel(ctx context.Context, modelRef string) (*mo
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info), nil
+	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
 }
 
 // NewDefaultRerankModel constructs the tenant's configured default rerank model.
@@ -176,7 +176,7 @@ func (f *ModelFactory) NewDefaultRerankModel(ctx context.Context) (*modelModule.
 	}
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info), nil
+	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
 }
 
 // NewOCRModel resolves and constructs an OCR model.
@@ -185,7 +185,7 @@ func (f *ModelFactory) NewOCRModel(ctx context.Context, modelRef string) (*model
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewOCRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewOCRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewASRModel resolves and constructs a speech-to-text model.
@@ -194,7 +194,7 @@ func (f *ModelFactory) NewASRModel(ctx context.Context, modelRef string) (*model
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewDefaultASRModel constructs the tenant's configured default speech-to-text model.
@@ -203,7 +203,7 @@ func (f *ModelFactory) NewDefaultASRModel(ctx context.Context) (*modelModule.ASR
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewTTSModel resolves and constructs a text-to-speech model.
@@ -212,7 +212,7 @@ func (f *ModelFactory) NewTTSModel(ctx context.Context, modelRef string) (*model
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewDefaultTTSModel constructs the tenant's configured default text-to-speech model.
@@ -221,7 +221,7 @@ func (f *ModelFactory) NewDefaultTTSModel(ctx context.Context) (*modelModule.TTS
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // ResolveInfo returns model metadata without exposing API credentials or a driver.

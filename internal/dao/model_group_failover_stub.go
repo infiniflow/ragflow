@@ -28,8 +28,8 @@ import (
 
 // MarkGroupMemberInactive is unsupported in the community edition: model
 // groups are enterprise-only, so a gp- reference never resolves and shared
-// callers never reach the failover flip. It reports false — the reference was
-// not treated as a group.
-func MarkGroupMemberInactive(_ context.Context, _ *gorm.DB, _, _ string, _ entity.ModelType) (bool, error) {
+// callers never reach the failover flip. It reports false — nothing was
+// retired.
+func MarkGroupMemberInactive(_ context.Context, _ *gorm.DB, _, _, _ string, _ entity.ModelType) (bool, error) {
 	return false, nil
 }

@@ -25,6 +25,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"ragflow/internal/license"
 	"reflect"
 	"strings"
 	"testing"
@@ -41,7 +42,6 @@ import (
 	"ragflow/internal/service"
 	dataset "ragflow/internal/service/dataset"
 	"ragflow/internal/service/document"
-	"ragflow/internal/utility"
 )
 
 func TestParseMetadataUpdatesPreservesTypeAndMatch(t *testing.T) {
@@ -2441,7 +2441,7 @@ func TestMapDocumentListItemIncludesPipelineVersionID(t *testing.T) {
 type featureDeniedPreviewService struct{ *fakeDocumentService }
 
 func (*featureDeniedPreviewService) GetDocumentPreview(context.Context, string) (*document.DocumentPreview, error) {
-	return nil, fmt.Errorf("extract preview: %w", utility.ErrFeatureDisabled)
+	return nil, fmt.Errorf("extract preview: %w", license.ErrFeatureDisabled)
 }
 
 func TestGetDocumentPreviewFeatureDisabled(t *testing.T) {
@@ -2459,7 +2459,7 @@ func TestGetDocumentPreviewFeatureDisabled(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Code != common.CodeForbidden || !strings.Contains(body.Message, utility.ErrFeatureDisabled.Error()) {
+	if body.Code != common.CodeForbidden || !strings.Contains(body.Message, license.ErrFeatureDisabled.Error()) {
 		t.Fatalf("body=%+v", body)
 	}
 }

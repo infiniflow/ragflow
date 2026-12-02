@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,18 +14,8 @@
 //  limitations under the License.
 //
 
-package main
+package license
 
-import (
-	"context"
+import "errors"
 
-	"ragflow/internal/server/bootstrap"
-)
-
-// startDesktopBackends is a no-op in the server build: every backend is a
-// service the operator configured, so nothing starts here. The returned stop
-// function is never nil, matching the desktop build so main() can defer it
-// unconditionally.
-func startDesktopBackends(context.Context, *bootstrap.ServerArgs) (func(), error) {
-	return func() {}, nil
-}
+var ErrFeatureDisabled = errors.New("feature is not enabled by the license")

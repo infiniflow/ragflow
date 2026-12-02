@@ -1,5 +1,3 @@
-//go:build desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,7 +14,9 @@
 //  limitations under the License.
 //
 
-package main
+//go:build desktop
+
+package desktop
 
 import (
 	"context"
@@ -40,7 +40,7 @@ const defaultDesktopDataDir = ".ragflow/desktop"
 // The desktop build has no entry point of its own: ragflow_server.go's main runs
 // this before the configuration is read, so the tag decides which backends exist
 // rather than how the server starts.
-func startDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) (func(), error) {
+func StartDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) (func(), error) {
 	dataDir, err := desktopDataDir(arguments.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the data directory: %w", err)

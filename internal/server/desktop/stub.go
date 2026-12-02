@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,7 +14,9 @@
 //  limitations under the License.
 //
 
-package main
+//go:build !desktop
+
+package desktop
 
 import (
 	"context"
@@ -25,9 +25,17 @@ import (
 	"ragflow/internal/server/bootstrap"
 )
 
-// startUIServer rejects --ui: the server build carries no frontend bundle and no
+// StartDesktopBackends is a no-op in the server build: every backend is a
+// service the operator configured, so nothing starts here. The returned stop
+// function is never nil, matching the desktop build so main() can defer it
+// unconditionally.
+func StartDesktopBackends(context.Context, *bootstrap.ServerArgs) (func(), error) {
+	return func() {}, nil
+}
+
+// StartUIServer rejects --ui: the server build carries no frontend bundle and no
 // window to show it in.
-func startUIServer(_ context.Context, arguments *bootstrap.ServerArgs) error {
+func StartUIServer(_ context.Context, arguments *bootstrap.ServerArgs) error {
 	if arguments.UI != nil && *arguments.UI {
 		return fmt.Errorf("--ui needs the desktop build: build with -tags desktop")
 	}

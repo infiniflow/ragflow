@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"ragflow/internal/license"
 	"strings"
 
 	"ragflow/internal/common"
@@ -344,7 +345,7 @@ func (s *DocumentService) GetDocumentPreview(ctx context.Context, docID string) 
 		if text, cerr := extractDOCPreviewText(ctx, fileName, data); cerr == nil {
 			data = []byte(text)
 			contentType = "text/plain; charset=utf-8"
-		} else if errors.Is(cerr, utility.ErrFeatureDisabled) {
+		} else if errors.Is(cerr, license.ErrFeatureDisabled) {
 			return nil, cerr
 		}
 	}
