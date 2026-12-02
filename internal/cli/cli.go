@@ -437,7 +437,7 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 	case IngestorMode:
 		IngestorConfig := &IngestorServerConfig{
 			IngestorHost: "127.0.0.1",
-			IngestorPort: 9382,
+			IngestorPort: 9383,
 		}
 
 		for i := 0; i < len(args); i++ {

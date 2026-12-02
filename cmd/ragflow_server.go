@@ -435,7 +435,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeAPI:
 		return apipkg.Run(ctx, serverName, arguments, services)
 	case common.ServerTypeIngestion:
-		return ingestorpkg.Run(ctx, serverType, cancel, arguments, services)
+		return ingestorpkg.Run(ctx, serverType, serverName, cancel, arguments, services)
 	case common.ServerTypeFileSyncer:
 		return syncerpkg.Run(ctx, serverType, cancel, arguments)
 	case common.ServerTypeChatter:
@@ -513,7 +513,7 @@ func startStandaloneService(ctx context.Context, fail func(error), cancel contex
 		case "api":
 			runErr = apipkg.Run(ctx, "standalone_api", &serviceArgs, services)
 		case "ingestor":
-			runErr = ingestorpkg.Run(ctx, common.ServerTypeStandalone, cancel, &serviceArgs, services)
+			runErr = ingestorpkg.Run(ctx, common.ServerTypeStandalone, "standalone_ingestor", cancel, &serviceArgs, services)
 		case "syncer":
 			runErr = syncerpkg.Run(ctx, common.ServerTypeStandalone, cancel, &serviceArgs)
 		case "chatter":
