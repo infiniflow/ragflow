@@ -24,6 +24,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"ragflow/internal/server/deepdoc"
 	"ragflow/internal/server/desktop"
 	"syscall"
 	"time"
@@ -323,7 +324,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 	}
 	if isStandaloneDeepDocServer(serverType) {
-		return runDeepDoc(ctx, serverName, arguments)
+		return deepdoc.StartServer(ctx, serverName, arguments)
 	}
 
 	common.Info("Starting RAGFlow", zap.String("server", serverName))
