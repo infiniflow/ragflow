@@ -30,8 +30,8 @@ import (
 	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
 	"ragflow/internal/permission"
+	"ragflow/internal/utility/modelcontext"
 )
 
 // modelTarget is the private result of resolving a model reference. Callers
