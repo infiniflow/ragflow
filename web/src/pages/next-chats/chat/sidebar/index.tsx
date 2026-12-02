@@ -124,14 +124,6 @@ export function ChatSidebar({
     [canManageAllSessions, canDeleteOwnSession, userInfo.id],
   );
 
-  const getDisplayName = useCallback(
-    (conversation: IConversation) =>
-      conversation.source === ChatSessionSource.EmbedWeb
-        ? conversation.name || t('common.embedIntoSite')
-        : conversation.name,
-    [t],
-  );
-
   // Selected items that are still visible under the current search filter.
   // Batch deletion and the selected count must act on this set — selectedIds
   // alone would include items filtered out of view by the search.
@@ -406,7 +398,7 @@ export function ChatSidebar({
                       data-session-id={x.id}
                     />
 
-                    <span className="truncate">{getDisplayName(x)}</span>
+                    <span className="truncate">{x.name}</span>
                   </label>
                 </li>
               ))}
@@ -418,7 +410,6 @@ export function ChatSidebar({
               selectedId={conversationId}
               onSelect={handleConversationClick}
               renderActions={renderConversationActions}
-              getDisplayName={getDisplayName}
               testIdPrefix="chat-detail-session"
             />
           )}

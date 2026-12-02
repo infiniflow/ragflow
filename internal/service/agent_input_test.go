@@ -88,8 +88,12 @@ func TestAgentbotCompletionPreservesBooleanBeginInput(t *testing.T) {
 				t.Fatalf("session IDs = (%v, %v), want one embed session", ids, err)
 			}
 			sessionID := ids[0]
+			stored, err := dao.NewAPI4ConversationDAO().GetMetadataBySessionID(ctx, db, sessionID, canvasID)
+			if err != nil || stored == nil || botDerefStr(stored.Name) != "(embed web) 1" {
+				t.Fatalf("saved session = (%+v, %v), want a prefixed title", stored, err)
+			}
 			session, _, err := svc.agentService.GetAgentSession(ctx, canvasID, sessionID, false)
-			if err != nil || !session.IsEmbedWeb() || len(parseAgentSessionMessages(session.Message)) == 0 {
+			if err != nil || !session.IsEmbedWeb() || len(parseAgentSessionMessages(session.Message)) == 0 || botDerefStr(session.Name) != "(embed web) 1" {
 				t.Fatalf("GetAgentSession = (%+v, %v), want persisted embed session", session, err)
 			}
 			if _, err := svc.agentService.RunAgent(ctx, canvasID, sessionID, "", "normal run", nil); !errors.Is(err, errEmbedWebSessionReadOnly) {

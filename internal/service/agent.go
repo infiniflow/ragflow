@@ -2859,7 +2859,9 @@ func (s *AgentService) createAgentRunSession(
 		source = string(entity.AgentSessionSourceEmbedWeb)
 	}
 	name := deriveAgentSessionName(userInput)
-	if channelName := agentChannelNameFromContext(ctx); channelName != "" {
+	if source == string(entity.AgentSessionSourceEmbedWeb) {
+		name = utility.TruncateRunes(embedWebSessionName(name), common.NameLimit255)
+	} else if channelName := agentChannelNameFromContext(ctx); channelName != "" {
 		name = channelSessionName(name, channelName)
 	}
 	session := &entity.API4Conversation{

@@ -53,10 +53,8 @@ export function SingleChatBox({ conversation }: IProps) {
     useCreateConversationBeforeUploadDocument();
   const disabled = useGetSendButtonDisabled();
   const sendDisabled = useSendButtonDisabled(value);
-  const isEmbedConversation =
-    conversation.source === ChatSessionSource.EmbedWeb;
   const isReadOnlyConversation =
-    isEmbedConversation ||
+    conversation.source === ChatSessionSource.EmbedWeb ||
     conversation.source === ChatSessionSource.ChatChannel;
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
     useClickDrawer();
@@ -118,7 +116,9 @@ export function SingleChatBox({ conversation }: IProps) {
                   ? undefined
                   : removeMessageById
               }
-              showLikeButton={!isEmbedConversation && sessionAccess.canFeedback}
+              showLikeButton={
+                !isReadOnlyConversation && sessionAccess.canFeedback
+              }
               deleteDisabled={message.awaitingServerId}
               regenerateMessage={
                 isReadOnlyConversation || !sessionAccess.canSend

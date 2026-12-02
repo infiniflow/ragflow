@@ -119,10 +119,14 @@ func parseAgentSessionDate(value string, isEnd bool) (*time.Time, error) {
 
 func normalizeAgentSession(session *entity.API4Conversation, includeDSL bool) map[string]interface{} {
 	messages := parseAgentSessionMessages(session.Message)
+	name := session.Name
+	if session.IsEmbedWeb() {
+		name = new(embedWebSessionName(botDerefStr(name)))
+	}
 
 	result := map[string]interface{}{
 		"id":            session.ID,
-		"name":          session.Name,
+		"name":          name,
 		"agent_id":      session.DialogID,
 		"user_id":       session.UserID,
 		"exp_user_id":   session.ExpUserID,
@@ -284,6 +288,13 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 		if err != nil {
 			return nil, common.CodeServerError, err
 		}
+		for _, row := range rows {
+			source, _ := row["source"].(*string)
+			if source != nil && *source == string(entity.AgentSessionSourceEmbedWeb) {
+				name, _ := row["name"].(*string)
+				row["name"] = new(embedWebSessionName(botDerefStr(name)))
+			}
+		}
 		return &ListAgentSessionsResponse{Data: rows, Total: total}, common.CodeSuccess, nil
 	}
 
@@ -348,6 +359,9 @@ func (s *AgentService) GetAgentSession(ctx context.Context, agentID, sessionID s
 	}
 	if data == nil {
 		return nil, common.CodeNotFound, fmt.Errorf("agent session not found")
+	}
+	if data.IsEmbedWeb() {
+		data.Name = new(embedWebSessionName(botDerefStr(data.Name)))
 	}
 	data.Message, err = json.Marshal(parseAgentSessionMessages(data.Message))
 	if err != nil {

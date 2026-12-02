@@ -461,6 +461,10 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 		t.Fatalf("source = %q, want embed_web", row.Source)
 	}
 	chatSessions := NewChatSessionService()
+	placeholder, _, err := chatSessions.GetSession(ctx, "dlg-1", sessionID)
+	if err != nil || botDerefStr(placeholder.Name) != "(embed web)" {
+		t.Fatalf("GetSession = (%+v, %v), want embed title before the first question", placeholder, err)
+	}
 	if _, code, err := chatSessions.UpdateSession(ctx, "dlg-1", sessionID, map[string]interface{}{"name": "new name"}); code != common.CodeForbidden || !errors.Is(err, errEmbedWebSessionReadOnly) {
 		t.Fatalf("UpdateSession = (%d, %v), want read-only error", code, err)
 	}
@@ -481,12 +485,20 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 			t.Fatal(frame.Err)
 		}
 	}
+	row, err = dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, db, sessionID, "dlg-1")
+	if err != nil || botDerefStr(row.Name) != "(embed web) first question" {
+		t.Fatalf("saved session = (%+v, %v), want a prefixed title", row, err)
+	}
+	if err := dao.NewChatSessionDAO().UpdateByID(ctx, db, sessionID, map[string]interface{}{"name": "first question"}); err != nil {
+		t.Fatalf("seed existing unprefixed title: %v", err)
+	}
 	list, err := chatSessions.ListChatSessions(ctx, "dlg-1", "", "", "", nil, 1, 10)
-	if err != nil || len(list.Sessions) != 1 || list.Sessions[0].ID != sessionID || list.Sessions[0].Source != entity.ChatSessionSourceEmbedWeb {
+	if err != nil || len(list.Sessions) != 1 || list.Sessions[0].ID != sessionID || list.Sessions[0].Source != entity.ChatSessionSourceEmbedWeb ||
+		botDerefStr(list.Sessions[0].Name) != "(embed web) first question" {
 		t.Fatalf("ListChatSessions = (%+v, %v), want embed session", list, err)
 	}
 	detail, _, err := chatSessions.GetSession(ctx, "dlg-1", sessionID)
-	if err != nil || detail.Name == nil || *detail.Name != "first question" || len(detail.Messages) != 3 || detail.Messages[2]["content"] != "hello" {
+	if err != nil || botDerefStr(detail.Name) != "(embed web) first question" || len(detail.Messages) != 3 || detail.Messages[2]["content"] != "hello" {
 		t.Fatalf("GetSession = (%+v, %v), want persisted embed turn", detail, err)
 	}
 	stats, err := dao.NewAPI4ConversationDAO().Stats(ctx, db, "tenant-1", "2000-01-01 00:00:00", "2100-01-01 00:00:00", nil)

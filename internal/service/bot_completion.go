@@ -652,7 +652,7 @@ func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity
 	message := map[string]interface{}{"role": "user", "content": question, "id": messageID, "created_at": receivedAt}
 	updates := map[string]interface{}{"history_update": dao.ConversationHistoryUpdate{Message: message}}
 	if session.Name == nil {
-		updates["name"] = gorm.Expr("COALESCE(name, ?)", utility.TruncateRunes(question, 255))
+		updates["name"] = gorm.Expr("COALESCE(name, ?)", utility.TruncateRunes(embedWebSessionName(question), common.NameLimit255))
 	}
 	return s.chatDAO.UpdateByID(ctx, dao.DB, session.ID, updates)
 }

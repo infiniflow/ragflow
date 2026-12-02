@@ -1031,8 +1031,13 @@ func TestListAgentSessionsServiceSuccess(t *testing.T) {
 	createdAt := time.Unix(1, 0)
 	for i := 0; i < 41; i++ {
 		id := fmt.Sprintf("exp-session-%02d", i)
+		var source *string
+		if i == 40 {
+			source = sptr(string(entity.AgentSessionSourceEmbedWeb))
+		}
 		if err := dao.DB.Create(&entity.API4Conversation{
 			ID: id, Name: sptr(id), DialogID: "canvas-1", UserID: "user-1", ExpUserID: sptr("exp-user"),
+			Source:    source,
 			BaseModel: entity.BaseModel{CreateDate: &createdAt},
 		}).Error; err != nil {
 			t.Fatalf("failed to create explore session: %v", err)
@@ -1050,8 +1055,16 @@ func TestListAgentSessionsServiceSuccess(t *testing.T) {
 		}
 		for i, row := range resp.Data {
 			wantID := fmt.Sprintf("exp-session-%02d", 40-(page.number-1)*page.size-i)
-			if len(row) != 2 || row["id"] != wantID {
-				t.Fatalf("explore page %d row %d: got %v, want id/name for %s", page.number, i, row, wantID)
+			wantName := wantID
+			wantSource := ""
+			if wantID == "exp-session-40" {
+				wantName = "(embed web) " + wantID
+				wantSource = string(entity.AgentSessionSourceEmbedWeb)
+			}
+			name, _ := row["name"].(*string)
+			source, _ := row["source"].(*string)
+			if len(row) != 3 || row["id"] != wantID || botDerefStr(name) != wantName || botDerefStr(source) != wantSource {
+				t.Fatalf("explore page %d row %d: id=%v name=%q source=%q, want %s %q %q", page.number, i, row["id"], botDerefStr(name), botDerefStr(source), wantID, wantName, wantSource)
 			}
 		}
 	}

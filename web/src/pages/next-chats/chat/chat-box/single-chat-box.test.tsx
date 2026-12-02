@@ -188,7 +188,7 @@ describe('SingleChatBox conversation hydration', () => {
       expect(messageItemProps).toMatchObject({
         regenerateMessage: expectedAction,
         removeMessageById: expectedAction,
-        showLikeButton: source !== ChatSessionSource.EmbedWeb,
+        showLikeButton: expectedActions,
       });
     },
   );
