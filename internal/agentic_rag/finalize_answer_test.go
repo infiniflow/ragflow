@@ -396,3 +396,48 @@ func TestFinalizeAnswer_GeneratePathHonorsFinalizeTimeoutWhenModelDisablesStream
 		t.Fatalf("OnDelta received stale content %q on failed run", contentOut.String())
 	}
 }
+
+func TestFinalizeAnswer_RejectsPartialContentWhenStreamCancelsSilently(t *testing.T) {
+	setupTestConfig(t)
+	withTestFinalizeTimeouts(t, 50*time.Millisecond, time.Second)
+
+	synthDriver := &streamSynthTestDriver{
+		name: "synth-silent-eof-after-partial",
+		stream: func(ctx context.Context, _ []models.Message, _ *models.ChatConfig, sender func(*string, *string) error) error {
+			partial := "Partial answer before stall"
+			if err := sender(&partial, nil); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			// Simulate a driver (like genai SDK) that exits silently on cancellation.
+			return nil
+		},
+	}
+
+	var contentOut strings.Builder
+	ctx := tokenizer.WithRunUsage(common.WithTokenBudget(t.Context(), 100))
+	ans, err := Run(ctx, Input{
+		Model:         newTestEinoModel(budgetExhaustingExploreDriver()),
+		SynthModel:    newTestEinoModel(synthDriver),
+		TemplateID:    "smart-reasoning",
+		Tools:         []tool.BaseTool{NewThinkTool()},
+		Messages:      []*schema.Message{schema.UserMessage("What is MFA26060020?")},
+		MaxIterations: 10,
+		Stream:        true,
+		OnDelta: func(contentDelta, _ string) {
+			contentOut.WriteString(contentDelta)
+		},
+	})
+	if err == nil {
+		t.Fatal("expected Run to fail when synthesis stream is cancelled after partial content")
+	}
+	if !strings.Contains(err.Error(), "final answer synthesis timed out after 50ms") {
+		t.Fatalf("error = %q, want idle timeout cause", err.Error())
+	}
+	if ans != "" {
+		t.Fatalf("returned answer = %q, want empty on error", ans)
+	}
+	if contentOut.Len() != 0 {
+		t.Fatalf("OnDelta received stale partial content %q on failed run", contentOut.String())
+	}
+}

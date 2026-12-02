@@ -1806,7 +1806,10 @@ func streamFinalizeOnce(ctx context.Context, m *models.EinoChatModel, msgs []*sc
 		}
 		content.WriteString(chunk.Content)
 	}
-	if content.Len() == 0 && callCtx.Err() != nil {
+	if idleTimer != nil {
+		idleTimer.Stop()
+	}
+	if callCtx.Err() != nil {
 		return "", withCancellationCause(callCtx, callCtx.Err())
 	}
 	return content.String(), nil
