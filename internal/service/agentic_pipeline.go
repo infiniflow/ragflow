@@ -530,15 +530,7 @@ func (s *ChatPipelineService) agenticModelChain(ctx context.Context, chat *entit
 			}
 			return nil
 		}
-		var (
-			model *modelModule.ChatModel
-			err   error
-		)
-		if ref == "" {
-			model, err = s.ModelFactory.NewDefaultChatModel(ctx)
-		} else {
-			model, err = s.ModelFactory.NewChatModel(ctx, ref)
-		}
+		model, err := s.ModelFactory.NewChatModel(ctx, ref)
 		if err != nil {
 			return err
 		}
@@ -549,8 +541,20 @@ func (s *ChatPipelineService) agenticModelChain(ctx context.Context, chat *entit
 		return nil
 	}
 	// The primary fails the turn loudly: a dialog pointing at a model (or a
-	// group with no usable member) has nothing to serve on.
-	if err := appendRef(chat.LLMID); err != nil {
+	// group with no usable member) has nothing to serve on. An empty dialog
+	// reference falls back to the tenant's default chat model — resolved as a
+	// REFERENCE first, so a gp- default still expands to the whole group with
+	// per-member flip provenance instead of collapsing to the one picked
+	// member (DefaultModelReference exists exactly for that).
+	primaryRef := chat.LLMID
+	if primaryRef == "" {
+		ref, derr := s.ModelFactory.DefaultModelReference(ctx, entity.ModelTypeChat)
+		if derr != nil {
+			return nil, nil, fmt.Errorf("resolve chat model: %w", derr)
+		}
+		primaryRef = ref
+	}
+	if err := appendRef(primaryRef); err != nil {
 		return nil, nil, fmt.Errorf("resolve chat model: %w", err)
 	}
 	// Failover members are best-effort per entry: a member that no longer

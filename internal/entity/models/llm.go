@@ -419,11 +419,15 @@ func flipWorthyFailure(err error) bool {
 
 // reportMemberFailure forwards a chain-entry failure to the model-group flip
 // callback when the failure says something about the member's health (see
-// flipWorthyFailure). Request-specific rejections (bad payload, context
-// overflow) never reach the callback: they fail identically on every member
-// and flipping would retire a healthy provider.
+// flipWorthyFailure). A finished caller context — cancelled or past its
+// deadline — is the caller's budget running out, not the member's health, so
+// the flip is skipped; a member's OWN timeout still flips, because the caller
+// context is alive while the driver reports its deadline. Request-specific
+// rejections (bad payload, context overflow) never reach the callback either:
+// they fail identically on every member and flipping would retire a healthy
+// provider.
 func (m *EinoChatModel) reportMemberFailure(ctx context.Context, cm *ChatModel, err error) {
-	if m.onMemberFailure == nil || cm == nil || cm.ModelID == "" || !flipWorthyFailure(err) {
+	if m.onMemberFailure == nil || cm == nil || cm.ModelID == "" || ctx.Err() != nil || !flipWorthyFailure(err) {
 		return
 	}
 	m.onMemberFailure(ctx, cm.ModelID, err)
@@ -821,6 +825,13 @@ func toolCallsFromInternal(calls []map[string]interface{}) []schema.ToolCall {
 	return out
 }
 
+// errStreamReceiverClosed reports that the pipe's receiving side closed while
+// the driver was still streaming — the caller stopped consuming the response.
+// It is a local delivery artifact, never evidence of provider health: another
+// member would hit the same closed pipe, so it must not retire a chain member
+// through the flip callback.
+var errStreamReceiverClosed = errors.New("models: stream closed before send completed")
+
 // Stream returns a schema.StreamReader that yields message chunks
 // incrementally. Uses the existing ChatStreamlyWithSender pathway; the
 // sender callback pushes the streamed delta into the StreamReader.
@@ -900,7 +911,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			msg.ReasoningContent = *reasoning
 		}
 		if closed := sw.Send(msg, nil); closed {
-			return fmt.Errorf("models: stream closed before send completed")
+			return errStreamReceiverClosed
 		}
 		sentAny = true
 		return nil
@@ -998,7 +1009,11 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			}
 			lastErr = err
 			cacheable = cacheable && cacheableSweepFailure(err)
-			m.reportMemberFailure(ctx, cm, err)
+			// A closed receiving side is the caller stopping consumption, not
+			// the member failing: retiring it would retire a healthy provider.
+			if !errors.Is(err, errStreamReceiverClosed) {
+				m.reportMemberFailure(ctx, cm, err)
+			}
 			sendMu.Lock()
 			sentAfter := sentAny
 			sendMu.Unlock()

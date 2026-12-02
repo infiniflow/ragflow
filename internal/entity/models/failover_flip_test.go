@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/eino/schema"
 
@@ -156,7 +157,7 @@ func TestFailoverChainFlipSkipsRequestSpecificFailures(t *testing.T) {
 					if _, err := stream.Recv(); err == io.EOF {
 						break
 					} else if err != nil {
-						break
+						t.Fatalf("unexpected stream error: %v", err)
 					}
 				}
 			} else if _, gerr := model.Generate(t.Context(), messages); gerr != nil {
@@ -214,5 +215,89 @@ func TestFailoverChainFlipSurvivesWithToolsCopy(t *testing.T) {
 			t.Fatalf("%s copy: calls: failed=%d succeeded=%d, want 1 and 1", name, failed.calls, succeeded.calls)
 		}
 		failed.calls, succeeded.calls = 0, 0
+	}
+}
+
+// TestFailoverChainFlipSkipsCallerFinishedContext pins the boundary between
+// the caller's budget and the member's health: a failure surfacing after the
+// caller's own context was cancelled belongs to the caller — a run past its
+// deadline, a client disconnect — and must not retire a member that may be
+// perfectly healthy. A member's OWN timeout still flips, because in that case
+// the caller context is alive while the driver reports its deadline.
+func TestFailoverChainFlipSkipsCallerFinishedContext(t *testing.T) {
+	gate := make(chan struct{})
+	failed := &failoverFlipDriver{invoke: func() error {
+		<-gate // hold the attempt until the caller's context is done
+		return &APIStatusError{Status: http.StatusServiceUnavailable, Body: "down"}
+	}}
+	var flipped []string
+	model, err := NewFailoverEinoChatModelWithFlip([]*ChatModel{
+		{ModelDriver: failed, ModelName: ptr("primary"), ModelID: "member-a"},
+	}, nil, nil, func(_ context.Context, memberID string, _ error) {
+		flipped = append(flipped, memberID)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	genErr := make(chan error, 1)
+	go func() {
+		_, gerr := model.Generate(ctx, []*schema.Message{schema.SystemMessage("hi")})
+		genErr <- gerr
+	}()
+	cancel()
+	close(gate)
+	if gerr := <-genErr; gerr == nil {
+		t.Fatal("Generate on a cancelled context must fail")
+	}
+	if len(flipped) != 0 {
+		t.Fatalf("flipped = %v, want no flip on a finished caller context", flipped)
+	}
+}
+
+// TestFailoverChainFlipSkipsReceiverClosedStream pins the other caller-driven
+// failure mode: the consumer closes the stream reader before the first delta,
+// the driver's next send comes back with the receiver-closed sentinel, and
+// that local delivery artifact must not retire the member — the sweep still
+// moves on to the fallback, which is exactly the in-memory behaviour callers
+// expect.
+func TestFailoverChainFlipSkipsReceiverClosedStream(t *testing.T) {
+	gate := make(chan struct{})
+	blocked := &failoverFlipDriver{invoke: func() error {
+		<-gate // hold until the receiving side is closed
+		return nil
+	}}
+	succeeded := &failoverFlipDriver{}
+	var flipped []string
+	model, err := NewFailoverEinoChatModelWithFlip([]*ChatModel{
+		{ModelDriver: blocked, ModelName: ptr("primary"), ModelID: "member-a"},
+		{ModelDriver: succeeded, ModelName: ptr("fallback"), ModelID: "member-b"},
+	}, nil, nil, func(_ context.Context, memberID string, _ error) {
+		flipped = append(flipped, memberID)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stream, serr := model.Stream(t.Context(), []*schema.Message{schema.SystemMessage("hi")})
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	stream.Close()
+	close(gate)
+
+	// The skip decision for member-a precedes the fallback attempt, so once
+	// the fallback is reached the verdict is final.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && succeeded.calls == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if succeeded.calls == 0 {
+		t.Fatal("fallback member was never reached")
+	}
+	if len(flipped) != 0 {
+		t.Fatalf("flipped = %v, want no flip when the receiver closed the stream", flipped)
 	}
 }
