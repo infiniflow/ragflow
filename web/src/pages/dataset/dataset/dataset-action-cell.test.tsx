@@ -5,6 +5,7 @@ const mockRemoveDocument = jest.fn();
 const mockDownloadDatasetDocument = jest.fn();
 const mockDownloadFileFromBlob = jest.fn();
 const mockShowRenameModal = jest.fn();
+const mockShowInfo = jest.fn();
 const mockSetRowSelection = jest.fn();
 
 jest.mock('react-i18next', () => ({
@@ -79,6 +80,7 @@ function renderAction(overrides: Record<string, unknown> = {}) {
   return render(
     <DatasetActionCell
       record={record}
+      showInfo={mockShowInfo}
       showRenameModal={mockShowRenameModal}
       setRowSelection={mockSetRowSelection}
     />,
@@ -143,15 +145,31 @@ describe('DatasetActionCell', () => {
     );
   });
 
-  it('keeps the menu open while showing document info on focus', async () => {
+  it('opens document info from the menu', async () => {
     renderAction();
     openMenu();
 
-    const infoItem = await screen.findByText('knowledgeDetails.info');
-    fireEvent.focus(infoItem);
+    fireEvent.click(await screen.findByText('knowledgeDetails.info'));
 
-    expect(await screen.findByText('doc.pdf')).toBeInTheDocument();
-    expect(screen.getByRole('menu')).toBeInTheDocument();
+    expect(mockShowInfo).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'doc-1' }),
+    );
+  });
+
+  it('opens document info while the document is running', async () => {
+    renderAction({ ingestion_status: IngestionTaskStatus.RUNNING });
+    openMenu();
+
+    const infoItem = await screen.findByText('knowledgeDetails.info');
+    expect(infoItem.closest('[role="menuitem"]')).not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    fireEvent.click(infoItem);
+
+    expect(mockShowInfo).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'doc-1' }),
+    );
   });
 
   it('downloads the original document', async () => {
@@ -209,16 +227,11 @@ describe('DatasetActionCell', () => {
     openMenu();
 
     await screen.findByRole('menu');
-    for (const label of [
-      'common.rename',
-      'knowledgeDetails.info',
-      'common.download',
-      'common.delete',
-    ]) {
+    for (const label of ['common.rename', 'common.download', 'common.delete']) {
       expect(
         screen.getByText(label).closest('[role="menuitem"]'),
       ).toHaveAttribute('aria-disabled', 'true');
     }
-    expect(screen.getByRole('switch')).toBeEnabled();
+    expect(screen.getByRole('switch')).toBeDisabled();
   });
 });
