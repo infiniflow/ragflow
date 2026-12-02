@@ -1,13 +1,14 @@
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { FlowTypeConfig } from '@/constants/flow-type';
 import { IFlowTemplate } from '@/interfaces/database/agent';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FlowTypeConfig } from './constant';
 import { CreateAgentForm, CreateAgentFormProps } from './create-agent-form';
 import {
   collectUnboundRetrievalBindings,
@@ -48,6 +49,9 @@ export function CreateAgentDialog({
             <DialogIcon className="size-5" />
             {dialogTitle}
           </DialogTitle>
+          <DialogDescription className="sr-only">
+            {t('flow.createDialogDescription')}
+          </DialogDescription>
         </DialogHeader>
         <CreateAgentForm
           hideModal={hideModal}

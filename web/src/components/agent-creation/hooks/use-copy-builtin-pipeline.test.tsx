@@ -69,7 +69,7 @@ describe('useCopyBuiltinPipeline', () => {
     'copies the complete %s built-in pipeline DSL',
     async (id) => {
       const { dsl, title } = require(
-        `../../../../internal/ingestion/pipeline/template/ingestion_pipeline_${id}.json`,
+        `../../../../../internal/ingestion/pipeline/template/ingestion_pipeline_${id}.json`,
       );
       agentService.getBuiltinPipeline.mockResolvedValue({
         data: { code: 0, data: { dsl } },
@@ -128,6 +128,36 @@ describe('useCopyBuiltinPipeline', () => {
     );
     expect(mockNavigate).toHaveBeenCalledTimes(1);
     expect(ret).not.toBeNull();
+  });
+
+  it('uses the exact custom name when creating from the home page', async () => {
+    agentService.getBuiltinPipeline.mockResolvedValue({
+      data: { code: 0, data: { dsl: { components: {} } } },
+    });
+    agentService.createAgent.mockResolvedValue({
+      data: { code: 0, data: { id: 'custom-pipeline' } },
+    });
+
+    const { result } = renderHook(() => useCopyBuiltinPipeline(), {
+      wrapper,
+    });
+    await act(async () => {
+      await result.current.copy({
+        id: 'general',
+        title: 'General',
+        name: 'My ingestion pipeline',
+      });
+    });
+
+    expect(agentService.createAgent).toHaveBeenCalledWith({
+      title: 'My ingestion pipeline',
+      dsl: { components: {} },
+      canvas_category: AgentCategory.DataflowCanvas,
+    });
+    expect(mockNavigateToAgent).toHaveBeenCalledWith(
+      'custom-pipeline',
+      AgentCategory.DataflowCanvas,
+    );
   });
 
   it('shows an error and does not create or navigate when the builtin DSL is missing', async () => {

@@ -18,6 +18,7 @@ export default {
       total: 'Total',
       top: 'Top {{top}}',
       rename: 'Rename',
+      renameDescription: 'Enter a new name for this item.',
       name: 'Name',
       save: 'Save',
       stop: 'Stop',
@@ -142,6 +143,15 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: 'Help',
+    },
+    home: {
+      banner: 'Featured updates',
+      slide: 'Slide {{number}}',
+      recents: 'Recents',
+      noRecents: 'No recent applications',
+      templates: 'Templates',
+      loading: 'Loading templates...',
+      noTemplates: 'No templates available',
     },
     sidebar: {
       context: 'Context',
@@ -2675,6 +2685,8 @@ Example: Virtual Hosted Style`,
     },
     knowledgeCompilation: {
       addTemplateGroup: 'Add template',
+      addTemplateGroupDescription:
+        'Configure the template and save it to create a compilation template group.',
       editTemplateGroup: 'Edit template',
       deleteTemplateGroupTitle: 'Delete template group',
       deleteTemplateGroupDescription:
@@ -4009,6 +4021,7 @@ This process aggregates variables from multiple branches into a single variable 
       createPipeline: 'Ingestion pipeline',
       createIngestionPipeline: 'Create ingestion pipeline',
       createWorkflow: 'Create workflow',
+      createDialogDescription: 'Complete the form to continue.',
       createCompilationOperator: 'Create compilation operator',
       tabList: {
         ingestionPipeline: 'Ingestion pipeline',

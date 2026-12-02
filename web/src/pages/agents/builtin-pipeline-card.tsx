@@ -11,7 +11,7 @@ import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar
 import { Copy } from 'lucide-react';
 import { useCallback, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useCopyBuiltinPipeline } from './use-copy-builtin-pipeline';
+import { useCopyBuiltinPipeline } from '@/components/agent-creation/hooks/use-copy-builtin-pipeline';
 
 // BuiltinPipelineCard renders a read-only built-in ingestion pipeline in the
 // agents list. Built-in pipelines are static, non-user resources: clicking the
