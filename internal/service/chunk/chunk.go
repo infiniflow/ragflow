@@ -30,6 +30,7 @@ import (
 	"image/jpeg"
 	"math"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
@@ -51,6 +52,7 @@ import (
 	"ragflow/internal/dao/transaction"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/nlp"
@@ -101,15 +103,20 @@ type ChunkService struct {
 	// Production uses service.DocumentService.CancelDocParse; tests inject
 	// a fake to avoid the MQ publisher.
 	cancelIngestionTaskFunc func(ctx context.Context, doc *entity.Document) error
-	getEmbeddingModelFunc   func(string, string) (*models.EmbeddingModel, error)
 	incrementChunkStatsFunc func(string, string, int64, int64, float64) error
 	decrementChunkStatsFunc func(string, string, int64, int64, float64) error
 	storeChunkImageFunc     func(string, string, string, []byte, string) (string, error)
 	removeChunkImageFunc    func(string, string) error
 	markWikiDirtyFunc       func(tenantID, datasetID, documentID string, chunkIDs []string)
-	tokenizeFunc            func(text, language string) (string, error)
-	fineGrainedTokenizeFunc func(text, language string) (string, error)
 	numTokensFunc           func(string) int
+
+	// post-process seams (shared DSL-driven Extractor/Tokenizer stage).
+	postChunkFactoryFunc func(name string, params map[string]any) (runtime.Component, error)
+	loadPipelineDSLFunc  func(ctx context.Context, isPipeline bool, parserID string, pipelineID, versionID *string) ([]byte, error)
+	// postProcessDerivedFunc computes derived fields from the document's DSL
+	// node chain; nil means use deriveFieldsFromDSL.
+	postProcessDerivedFunc func(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, language string, d, existing map[string]interface{}) error
+	postChunkDirectFunc    func(ctx context.Context, req component.PostChunkDirectRequest) (map[string]any, error)
 }
 
 // NewChunkService creates chunk service
@@ -1323,6 +1330,14 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 		return fmt.Errorf("chunk_id is required")
 	}
 
+	// Serialize concurrent edits to the same chunk: derivation includes DSL
+	// loading and LLM calls, so two overlapping writes could otherwise finish
+	// out of order and let the earlier one overwrite the later.
+	lock := acquireChunkEditLock(req.ChunkID)
+	defer releaseChunkEditLock(req.ChunkID)
+	lock.mu.Lock()
+	defer lock.mu.Unlock()
+
 	// Verify document belongs to dataset
 	docDAO := dao.NewDocumentDAO()
 	doc, err := docDAO.GetByID(ctx, dao.DB, req.DocumentID)
@@ -1442,7 +1457,7 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	currentImageID, _ := existing["img_id"].(string)
 	imageRemoved := false
 	if req.ImageUpdateMode != nil || req.ImageBase64 != nil {
-		imageMode, err := parseImageUpdateMode(req.ImageUpdateMode)
+		imageMode, imageBinary, err := validateImageUpdateFields(req.ImageUpdateMode, req.ImageBase64)
 		if err != nil {
 			return updateChunkError{code: common.CodeDataError, message: err.Error()}
 		}
@@ -1460,11 +1475,7 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 				d["doc_type_kwd"] = "text"
 			}
 			imageRemoved = true
-		case req.ImageBase64 != nil:
-			imageBinary, err := decodeChunkImageBase64(*req.ImageBase64)
-			if err != nil {
-				return updateChunkError{code: common.CodeDataError, message: err.Error()}
-			}
+		default:
 			objectKey, storeErr := s.storeChunkImage(ctx, req.DatasetID, req.ChunkID, currentImageID, imageBinary, imageMode)
 			if storeErr != nil {
 				common.Error("Failed to store chunk image", storeErr,
@@ -1475,8 +1486,6 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 			}
 			d["img_id"] = fmt.Sprintf("%s-%s", req.DatasetID, objectKey)
 			d["doc_type_kwd"] = "image"
-		default:
-			return updateChunkError{code: common.CodeDataError, message: "`image_base64` is required when `image_update_mode` is `append` or `replace`"}
 		}
 	}
 
@@ -1506,24 +1515,19 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// and nothing repairs it later (only a re-parse or a manual retry would).
 	// Producing them here also lets the engine write below carry text, tokens
 	// and vector in one shot.
-	if err := s.applyChunkTextDerivatives(d, existing, language); err != nil {
+	// The shared DSL-driven stage produces tokens, vector and extractor output
+	// in one shot, the same way the ingestor pipeline re-derives fields for a
+	// parse. A failure aborts before any write, so no partial row reaches the
+	// engine. This is the single derivation path for every edit, regardless of
+	// whether the document uses a BuiltIn parser or a custom canvas pipeline.
+	derive := s.postProcessDerivedFunc
+	if derive == nil {
+		derive = s.deriveFieldsFromDSL
+	}
+	if err := derive(ctx, doc, kb, language, d, existing); err != nil {
 		return updateChunkError{
 			code:    common.CodeServerError,
-			message: "failed to tokenize the edited content, nothing was saved: " + err.Error(),
-		}
-	}
-	contentChanged := chunkContentChanged(existing, d)
-	if contentChanged {
-		content, _ := d["content_with_weight"].(string)
-		embedding, embedErr := s.chunkEmbeddingForEditEE(ctx, kb, doc, content)
-		if embedErr != nil {
-			return updateChunkError{
-				code:    common.CodeServerError,
-				message: "failed to embed the edited content, nothing was saved: " + embedErr.Error(),
-			}
-		}
-		if embedding != nil && embedding.Field != "" {
-			d[embedding.Field] = embedding.Vector
+			message: "failed to derive the edited content, nothing was saved: " + err.Error(),
 		}
 	}
 
@@ -1577,50 +1581,6 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// The object is dropped with the history that refers to it, by the
 	// removed-document cleanup.
 
-	return nil
-}
-
-// applyChunkTextDerivatives recomputes the tokenized fields an engine indexes
-// from the text fields an update rewrites. Content, important keywords and
-// questions each feed their own token column, so a write that changes one must
-// refresh its column in the same update; leaving it behind keeps the old terms
-// ranking for the chunk.
-//
-// previous is the row as the engine holds it now: the body is only re-tokenized
-// when it actually changes, since an update that merely echoes the stored text
-// (or touches nothing but availability) cannot invalidate its tokens.
-//
-// A tokenizer failure is returned, not swallowed: the caller writes the text
-// and its tokens in one update, so storing the text while its tokens are stale
-// (or empty) would make the chunk unrankable by the very terms it holds.
-func (s *ChunkService) applyChunkTextDerivatives(update, previous map[string]interface{}, language string) error {
-	if chunkContentChanged(previous, update) {
-		content, _ := update["content_with_weight"].(string)
-		contentLtks, err := s.tokenize(content, language)
-		if err != nil {
-			return fmt.Errorf("tokenize content: %w", err)
-		}
-		update["content_ltks"] = contentLtks
-		fineGrained, err := s.fineGrainedTokenize(contentLtks, language)
-		if err != nil {
-			return fmt.Errorf("tokenize content (fine grained): %w", err)
-		}
-		update["content_sm_ltks"] = fineGrained
-	}
-	if keywords, ok := update["important_kwd"]; ok {
-		tokens, err := s.tokenize(strings.Join(chunkStringSlice(keywords), " "), language)
-		if err != nil {
-			return fmt.Errorf("tokenize important keywords: %w", err)
-		}
-		update["important_tks"] = tokens
-	}
-	if questions, ok := update["question_kwd"]; ok {
-		tokens, err := s.tokenize(strings.Join(chunkStringSlice(questions), "\n"), language)
-		if err != nil {
-			return fmt.Errorf("tokenize questions: %w", err)
-		}
-		update["question_tks"] = tokens
-	}
 	return nil
 }
 
@@ -1790,12 +1750,196 @@ func (s *ChunkService) nextSourceChunkOrder(ctx context.Context, indexName, data
 	return 0
 }
 
-func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+// PrecheckAddChunk runs the synchronous, side-effect-free validation for an
+// add request. The handler calls it before dispatching the write to the
+// background so input/target errors reach the caller with their coded error
+// instead of being swallowed after the "processing" acknowledgment.
+func (s *ChunkService) PrecheckAddChunk(ctx context.Context, req *service.AddChunkRequest) error {
 	if s.docEngine == nil {
-		return nil, addChunkError{code: common.CodeServerError, message: "doc engine not initialized"}
+		return addChunkError{code: common.CodeServerError, message: "doc engine not initialized"}
 	}
 	if req == nil {
-		return nil, addChunkError{code: common.CodeDataError, message: "invalid request payload"}
+		return addChunkError{code: common.CodeDataError, message: "invalid request payload"}
+	}
+	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
+	if err != nil || kb == nil {
+		return addChunkError{code: common.CodeNotFound, message: "Resource not found"}
+	}
+	doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, dao.DB, req.DocumentID, req.DatasetID)
+	if err != nil || doc == nil {
+		return addChunkError{code: common.CodeDataError, message: fmt.Sprintf("you don't own the document %s", req.DocumentID)}
+	}
+	if err := service.CheckDocumentWrite(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return addChunkError{code: code, message: permissionErr.Error(), cause: permissionErr}
+	}
+	content := strings.TrimSpace(req.Content)
+	if content == "" {
+		return addChunkError{code: common.CodeDataError, message: "`content` is required"}
+	}
+	// A brand new chunk has no stored image reference to grandfather in, so any
+	// external image source in its text is an addition: like an edit, it has to
+	// upload the image through `image_base64`.
+	if err := validateEditedContent("", req.Content); err != nil {
+		return addChunkError{code: common.CodeArgumentError, message: err.Error()}
+	}
+	if len(content) > maxEditedChunkLength {
+		return addChunkError{
+			code:    common.CodeArgumentError,
+			message: fmt.Sprintf("`content` exceeds %d bytes; split it into several chunks", maxEditedChunkLength),
+		}
+	}
+	if req.TagFeas != nil {
+		if _, err := validateTagFeatures(req.TagFeas); err != nil {
+			return addChunkError{code: common.CodeDataError, message: "`tag_feas` " + err.Error()}
+		}
+	}
+	// image_base64 is pure validation with no I/O; reject malformed input
+	// inline instead of failing silently in the background write.
+	if _, _, err := validateImageUpdateFields(nil, req.ImageBase64); err != nil {
+		return addChunkError{code: common.CodeDataError, message: err.Error()}
+	}
+	// The background write derives fields through the document's DSL. A
+	// pipeline with no reachable Tokenizer cannot derive a chunk's search
+	// fields, so reject synchronously instead of acknowledging a write that
+	// the background task can never complete.
+	if err := s.checkChunkEditableDSL(ctx, doc); err != nil {
+		return addChunkError{code: common.CodeArgumentError, message: "chunk add requires a pipeline with a reachable Tokenizer: " + err.Error()}
+	}
+	return nil
+}
+
+// chunkLookupState distinguishes a missing row (a deterministic error the
+// precheck must report synchronously) from a read failure (transient; the
+// background write re-reads authoritatively and reports it there).
+type chunkLookupState int
+
+const (
+	chunkLookupSkipped chunkLookupState = iota // no engine or read failed: defer to write
+	chunkLookupMissing                         // engine authoritatively has no row
+	chunkLookupFound
+)
+
+// storedChunkForEdit reads the engine row of the chunk being edited so the
+// synchronous precheck can (a) verify the row belongs to the requested
+// document — a check the pre-async UpdateChunk did inline — and (b) apply the
+// same external-image grandfather rule as the background write. One read
+// serves both, keeping the foreground and background views consistent.
+func (s *ChunkService) storedChunkForEdit(ctx context.Context, req *service.UpdateChunkRequest) (map[string]interface{}, chunkLookupState) {
+	if s.docEngine == nil {
+		return nil, chunkLookupSkipped
+	}
+	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
+	if err != nil || kb == nil {
+		return nil, chunkLookupSkipped
+	}
+	indexName := fmt.Sprintf("ragflow_%s", kb.TenantID)
+	raw, err := s.docEngine.GetChunk(ctx, indexName, req.ChunkID, []string{req.DatasetID})
+	if err != nil {
+		return nil, chunkLookupSkipped
+	}
+	existing, ok := raw.(map[string]interface{})
+	if !ok || existing == nil {
+		return nil, chunkLookupMissing
+	}
+	return existing, chunkLookupFound
+}
+
+// PrecheckUpdateChunk validates an edit request synchronously. Content edits
+// are checked against the stored row so an already-present external image is
+// not rejected. Kept separate from the write so the handler can reject a bad
+// request before dispatching it.
+func (s *ChunkService) PrecheckUpdateChunk(ctx context.Context, req *service.UpdateChunkRequest) error {
+	if req == nil || req.ChunkID == "" {
+		return updateChunkError{code: common.CodeArgumentError, message: "chunk_id is required"}
+	}
+	docDAO := dao.NewDocumentDAO()
+	doc, err := docDAO.GetByID(ctx, dao.DB, req.DocumentID)
+	if err != nil || doc == nil {
+		return updateChunkError{code: common.CodeDataError, message: "document not found"}
+	}
+	if doc.KbID != req.DatasetID {
+		return updateChunkError{code: common.CodeDataError, message: "document does not belong to this dataset"}
+	}
+	if err := service.CheckDocumentWrite(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
+		return err
+	}
+	// Verify ownership synchronously for every edit, not just edits that change
+	// the body. UpdateChunk checks this against the engine row in the background;
+	// without the same check here a PATCH aimed at another document's chunk is
+	// acknowledged with code 0 and the rejection is only ever logged.
+	existing, state := s.storedChunkForEdit(ctx, req)
+	if state == chunkLookupMissing {
+		return updateChunkError{code: common.CodeDataError, message: "chunk not found: " + req.ChunkID}
+	}
+	if state == chunkLookupFound {
+		if docID, ok := existing["doc_id"].(string); !ok || docID != req.DocumentID {
+			return updateChunkError{code: common.CodeDataError, message: "chunk not found"}
+		}
+	}
+	if req.Content != nil {
+		// Judge the edit against the chunk's stored body, exactly as UpdateChunk
+		// does. Passing "" here would reject image sources an older parser left
+		// in the row, trapping the chunk: the precheck would refuse the edit
+		// before the background write (which tolerates those sources) ran.
+		storedContent := ""
+		if existing != nil {
+			storedContent = chunkStoredContent(existing)
+		}
+		if err := validateEditedContent(storedContent, *req.Content); err != nil {
+			return updateChunkError{code: common.CodeArgumentError, message: err.Error()}
+		}
+		if err := validateChunkContentLength(*req.Content); err != nil {
+			return updateChunkError{code: common.CodeArgumentError, message: err.Error()}
+		}
+	}
+	if req.TagFeas != nil {
+		if _, err := validateTagFeatures(req.TagFeas); err != nil {
+			return updateChunkError{code: common.CodeArgumentError, message: "`tag_feas` " + err.Error()}
+		}
+	}
+	// Image mode/base64 are pure validations with no I/O; reject them inline
+	// instead of acknowledging the edit and logging a failure in the background.
+	if _, _, err := validateImageUpdateFields(req.ImageUpdateMode, req.ImageBase64); err != nil {
+		return updateChunkError{code: common.CodeDataError, message: err.Error()}
+	}
+	// deterministic edition-level rejections that beginChunkEditEE would only
+	// raise in the background must reach the caller synchronously.
+	if err := s.precheckExpectedVersionEE(req.ExpectedVersion); err != nil {
+		return err
+	}
+	// The background write derives fields through the document's DSL. Reject a
+	// pipeline with no reachable Tokenizer here rather than after the ack.
+	if err := s.checkChunkEditableDSL(ctx, doc); err != nil {
+		return updateChunkError{code: common.CodeArgumentError, message: "chunk edit requires a pipeline with a reachable Tokenizer: " + err.Error()}
+	}
+	return nil
+}
+
+// noRefreshChunkInserter is the narrow interface an engine may implement to
+// write chunks without forcing an index refresh. Mirrors the ingestion path's
+// equivalent in internal/ingestion/task/pipeline_executor.go.
+type noRefreshChunkInserter interface {
+	InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error)
+}
+
+// insertChunksForBackground is the write path for chunk add/edit work that runs
+// off the request goroutine. The plain InsertChunks uses refresh=wait_for (the
+// synchronous API contract, so a caller reading straight back sees the row);
+// in a background task that refresh races the foreground polling the same
+// index and can surface as a transient no_shard_available/500. Engines that
+// offer a no-refresh insert (Elasticsearch/OpenSearch) use it; others fall back
+// to the plain insert, since they have no forced refresh to race.
+func insertChunksForBackground(eng engine.DocEngine, ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
+	if bulk, ok := eng.(noRefreshChunkInserter); ok {
+		return bulk.InsertChunksNoRefresh(ctx, chunks, baseName, datasetID, language)
+	}
+	return eng.InsertChunks(ctx, chunks, baseName, datasetID, language)
+}
+
+func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+	if err := s.PrecheckAddChunk(ctx, req); err != nil {
+		return nil, err
 	}
 	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
 	if err != nil || kb == nil {
@@ -1804,26 +1948,6 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, dao.DB, req.DocumentID, req.DatasetID)
 	if err != nil || doc == nil {
 		return nil, addChunkError{code: common.CodeDataError, message: fmt.Sprintf("you don't own the document %s", req.DocumentID)}
-	}
-	if err := service.CheckDocumentWrite(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
-		code, permissionErr := permissionresponse.Normalize(err)
-		return nil, addChunkError{code: code, message: permissionErr.Error(), cause: permissionErr}
-	}
-	content := strings.TrimSpace(req.Content)
-	if content == "" {
-		return nil, addChunkError{code: common.CodeDataError, message: "`content` is required"}
-	}
-	// A brand new chunk has no stored image reference to grandfather in, so any
-	// external image source in its text is an addition: like an edit, it has to
-	// upload the image through `image_base64`.
-	if err := validateEditedContent("", req.Content); err != nil {
-		return nil, addChunkError{code: common.CodeArgumentError, message: err.Error()}
-	}
-	if len(content) > maxEditedChunkLength {
-		return nil, addChunkError{
-			code:    common.CodeArgumentError,
-			message: fmt.Sprintf("`content` exceeds %d bytes; split it into several chunks", maxEditedChunkLength),
-		}
 	}
 
 	var tagFeas map[string]float64
@@ -1835,25 +1959,14 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	}
 
 	chunkID := common.ChunkID(req.DocumentID, req.Content)
+	// Serialize concurrent writes to the same chunk (see UpdateChunk).
+	lock := acquireChunkEditLock(chunkID)
+	defer releaseChunkEditLock(chunkID)
+	lock.mu.Lock()
+	defer lock.mu.Unlock()
 	indexName := fmt.Sprintf("ragflow_%s", kb.TenantID)
 	language := datasetLanguageOf(kb)
-	contentLtks, err := s.tokenize(req.Content, language)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize content: %v", err)}
-	}
-	contentSmLtks, err := s.fineGrainedTokenize(contentLtks, language)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize content fine-grained: %v", err)}
-	}
-	importantTks, err := s.tokenize(strings.Join(req.ImportantKeywords, " "), language)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize important keywords: %v", err)}
-	}
 	questionKwd := filterTrimmedStrings(req.Questions)
-	questionTks, err := s.tokenize(strings.Join(req.Questions, "\n"), language)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("tokenize questions: %v", err)}
-	}
 
 	now := time.Now()
 	docName := ""
@@ -1871,17 +1984,18 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	// created for this document.
 	chunkOrder := s.nextSourceChunkOrder(ctx, indexName, req.DatasetID, req.DocumentID)
 
+	// Only engine-owned and identity fields are set here. Derived fields
+	// (tokens, keyword token columns, vector) come from the SAME post-chunker
+	// stage an edit uses, so a manually added chunk is indexed identically to a
+	// parsed one. Keep important_kwd/question_kwd: they are component inputs the
+	// Extractor/Tokenizer read, not engine-owned columns.
 	chunkData := map[string]interface{}{
 		"id":                   chunkID,
 		"content_with_weight":  req.Content,
 		"doc_type_kwd":         "text", // Python chunk_api.py:1225; the image branch below overrides it
 		"chunk_order_int":      chunkOrder,
-		"content_ltks":         contentLtks,
-		"content_sm_ltks":      contentSmLtks,
 		"important_kwd":        importantKeywords,
-		"important_tks":        importantTks,
 		"question_kwd":         questionKwd,
-		"question_tks":         questionTks,
 		"create_time":          now.Format("2006-01-02 15:04:05"),
 		"create_timestamp_flt": float64(now.UnixNano()) / float64(time.Second),
 		"kb_id":                req.DatasetID,
@@ -1906,8 +2020,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	}
 
 	if req.ImageBase64 != nil {
-		var imageBinary []byte
-		imageBinary, err = decodeChunkImageBase64(*req.ImageBase64)
+		_, imageBinary, err := validateImageUpdateFields(nil, req.ImageBase64)
 		if err != nil {
 			return nil, addChunkError{code: common.CodeDataError, message: err.Error()}
 		}
@@ -1923,32 +2036,21 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		chunkData["doc_type_kwd"] = "image"
 	}
 
-	embeddingModel, err := s.getEmbeddingModel(ctx, kb.TenantID, kb.EmbdID)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("get embedding model: %v", err)}
+	// Derive tokens, keyword token columns and the vector through the shared
+	// DSL-driven stage — the exact path UpdateChunk uses. A failure aborts
+	// before any row is inserted, so no chunk is stored with missing derived
+	// fields. existing is empty for a brand-new chunk.
+	derive := s.postProcessDerivedFunc
+	if derive == nil {
+		derive = s.deriveFieldsFromDSL
 	}
-	embeddingText := req.Content
-	if len(questionKwd) > 0 {
-		embeddingText = strings.Join(questionKwd, "\n")
+	if err := derive(ctx, doc, kb, language, chunkData, nil); err != nil {
+		return nil, addChunkError{code: common.CodeServerError, message: "failed to derive the new chunk fields, nothing was saved: " + err.Error()}
 	}
-	// Embed inside the model's window: Content arrives from the API and can be
-	// arbitrarily long, and the provider answers 400/20015 instead of truncating it.
-	embeddings, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{docName, embeddingText}}, &models.EmbeddingConfig{Dimension: 0}, nil)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("encode chunk embedding: %v", err)}
-	}
-	if len(embeddings) != 2 {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("unexpected embedding count: %d", len(embeddings))}
-	}
-	mergedVec, err := mergeChunkEmbeddings(embeddings[0].Embedding, embeddings[1].Embedding)
-	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: err.Error()}
-	}
-	chunkData[common.VectorColumnName(len(mergedVec))] = mergedVec
 
 	ctx, cancel := context.WithTimeout(ctx, 600*time.Second)
 	defer cancel()
-	if _, err = s.docEngine.InsertChunks(ctx, []map[string]interface{}{chunkData}, indexName, req.DatasetID, datasetLanguageOf(kb)); err != nil {
+	if _, err = insertChunksForBackground(s.docEngine, ctx, []map[string]interface{}{chunkData}, indexName, req.DatasetID, datasetLanguageOf(kb)); err != nil {
 		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("insert chunk: %v", err)}
 	}
 	// The baseline is anchored at the dataset version the add produced, so the
@@ -2124,15 +2226,32 @@ func parseImageUpdateMode(raw *string) (string, error) {
 	}
 }
 
-func mergeChunkEmbeddings(a, b []float64) ([]float64, error) {
-	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
-		return nil, fmt.Errorf("unexpected embedding dimensions")
+// validateImageUpdateFields checks caller-supplied image fields without any
+// I/O and returns the resolved mode plus decoded bytes. It is the single
+// source of truth for image validation: the synchronous precheck calls it to
+// reject malformed input inline, and the background write calls it again to
+// obtain the bytes to store. Both paths therefore agree on what is valid.
+func validateImageUpdateFields(mode, imageBase64 *string) (string, []byte, error) {
+	if mode == nil && imageBase64 == nil {
+		return imageUpdateModeAppend, nil, nil
 	}
-	merged := make([]float64, len(a))
-	for i := range a {
-		merged[i] = 0.1*a[i] + 0.9*b[i]
+	resolved, err := parseImageUpdateMode(mode)
+	if err != nil {
+		return "", nil, err
 	}
-	return merged, nil
+	// remove drops the stored image; it never needs bytes and ignores any
+	// image_base64 the caller may also have sent.
+	if resolved == imageUpdateModeRemove {
+		return resolved, nil, nil
+	}
+	if imageBase64 == nil {
+		return "", nil, fmt.Errorf("`image_base64` is required when `image_update_mode` is `append` or `replace`")
+	}
+	imageBinary, err := decodeChunkImageBase64(*imageBase64)
+	if err != nil {
+		return "", nil, err
+	}
+	return resolved, imageBinary, nil
 }
 
 func filterTrimmedStrings(values []string) []string {
@@ -2146,38 +2265,11 @@ func filterTrimmedStrings(values []string) []string {
 	return filtered
 }
 
-// tokenize tokenizes a manually written chunk field with the dataset language,
-// so it is indexed the way the dataset's parsed chunks are and its queries fold.
-func (s *ChunkService) tokenize(text, language string) (string, error) {
-	if s.tokenizeFunc != nil {
-		return s.tokenizeFunc(text, language)
-	}
-	return tokenizer.New(language).Tokenize(text)
-}
-
-func (s *ChunkService) fineGrainedTokenize(text, language string) (string, error) {
-	if s.fineGrainedTokenizeFunc != nil {
-		return s.fineGrainedTokenizeFunc(text, language)
-	}
-	return tokenizer.New(language).FineGrainedTokenize(text)
-}
-
 func (s *ChunkService) numTokens(text string) int {
 	if s.numTokensFunc != nil {
 		return s.numTokensFunc(text)
 	}
 	return tokenizer.NumTokensFromString(text)
-}
-
-func (s *ChunkService) getEmbeddingModel(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error) {
-	if s.getEmbeddingModelFunc != nil {
-		return s.getEmbeddingModelFunc(tenantID, embdID)
-	}
-	embeddingModel, err := service.NewModelFactory().NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)
-	if err != nil {
-		return nil, err
-	}
-	return embeddingModel, nil
 }
 
 func (s *ChunkService) incrementChunkStats(docID, kbID string, tokenNum, chunkNum int64, duration float64) error {
@@ -2404,4 +2496,38 @@ func datasetLanguageOf(kb *entity.Knowledgebase) string {
 		return ""
 	}
 	return *kb.Language
+}
+
+// chunkEditLocks serializes async writes to the same chunk. Because add/edit
+// now run in background goroutines, two edits to one chunk can otherwise finish
+// out of order and the earlier one overwrites the later. The registry mirrors
+// chunkImageLocks: entries are removed when no writer holds them.
+var chunkEditLocks = struct {
+	sync.Mutex
+	locks map[string]*chunkImageLock
+}{locks: make(map[string]*chunkImageLock)}
+
+func acquireChunkEditLock(key string) *chunkImageLock {
+	chunkEditLocks.Lock()
+	defer chunkEditLocks.Unlock()
+	lock := chunkEditLocks.locks[key]
+	if lock == nil {
+		lock = &chunkImageLock{}
+		chunkEditLocks.locks[key] = lock
+	}
+	lock.refs++
+	return lock
+}
+
+func releaseChunkEditLock(key string) {
+	chunkEditLocks.Lock()
+	defer chunkEditLocks.Unlock()
+	lock := chunkEditLocks.locks[key]
+	if lock == nil {
+		return
+	}
+	lock.refs--
+	if lock.refs == 0 {
+		delete(chunkEditLocks.locks, key)
+	}
 }

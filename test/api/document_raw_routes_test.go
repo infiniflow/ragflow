@@ -212,11 +212,12 @@ func TestRESTDocumentIndexedImageIntegrity(t *testing.T) {
 	})
 	id := object(t, docs[0])["id"].(string)
 	otherID := object(t, docs[1])["id"].(string)
-	data := object(t, restOK(t, restCall(t, TestConfig, http.MethodPost, "/datasets/"+datasetID+"/documents/"+id+"/chunks", apiObject{
-		"content":      "A red pixel in an image used to test document ownership.",
+	imageContent := "A red pixel in an image used to test document ownership."
+	restOK(t, restCall(t, TestConfig, http.MethodPost, "/datasets/"+datasetID+"/documents/"+id+"/chunks", apiObject{
+		"content":      imageContent,
 		"image_base64": base64.StdEncoding.EncodeToString(file.Content),
-	}, nil))["data"])
-	chunk := object(t, data["chunk"])
+	}, nil))
+	chunk := waitForRESTChunk(t, "/datasets/"+datasetID+"/documents/"+id+"/chunks", imageContent)
 	// An image ID names its object storage key: "<dataset id>-<chunk id>-<content
 	// hash>". The key is content addressed so a later picture never overwrites the
 	// object an older chunk version still refers to (see chunkImageObjectKey).
