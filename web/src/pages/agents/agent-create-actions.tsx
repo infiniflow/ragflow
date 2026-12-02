@@ -35,7 +35,7 @@ export function AgentCreateMenu({
 }) {
   if (directOnClick) {
     return (
-      <Button data-testid="create-agent" onClick={directOnClick}>
+      <Button data-testid="create-agent" size={'icon'} onClick={directOnClick}>
         <Plus className="size-[1em]" />
       </Button>
     );
@@ -45,7 +45,7 @@ export function AgentCreateMenu({
     <DropdownMenu>
       <DropdownMenuTrigger data-testid="create-agent" asChild>
         <Button>
-          <Plus className="size-[1em]" />
+          <Plus className="size-[1em]" size={'icon'} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent data-testid="agent-create-menu">

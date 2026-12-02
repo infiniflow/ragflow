@@ -11,12 +11,12 @@ import { MemoriesFormField } from '@/components/memories-form-field';
 import { Button, ButtonLoading } from '@/components/ui/button';
 import { DialogFooter } from '@/components/ui/dialog';
 import { Form } from '@/components/ui/form';
+import { FlowType } from '@/constants/agent';
 import { TagRenameId } from '@/constants/knowledge';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { IModalProps } from '@/interfaces/common';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FlowType } from './constant';
 import { NameFormField, NameFormSchema } from './name-form-field';
 import {
   ModelBindingCount,

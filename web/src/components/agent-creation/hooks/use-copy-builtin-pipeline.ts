@@ -14,7 +14,15 @@ export function useCopyBuiltinPipeline() {
   const { navigateToAgent } = useNavigatePage();
   const queryClient = useQueryClient();
   const { mutateAsync, isPending } = useMutation({
-    mutationFn: async ({ id, title }: { id: string; title: string }) => {
+    mutationFn: async ({
+      id,
+      title,
+      name,
+    }: {
+      id: string;
+      title: string;
+      name?: string;
+    }) => {
       try {
         // request (umi-request) resolves to the backend envelope
         // { code, message, data }, so data here is that envelope.
@@ -26,10 +34,12 @@ export function useCopyBuiltinPipeline() {
         }
 
         const { data: created } = await agentService.createAgent({
-          title: i18n.t('flow.copyOfAgentName', {
-            name: title,
-            defaultValue: `${title} (Copy)`,
-          }),
+          title:
+            name ??
+            i18n.t('flow.copyOfAgentName', {
+              name: title,
+              defaultValue: `${title} (Copy)`,
+            }),
           dsl,
           canvas_category: AgentCategory.DataflowCanvas,
         });

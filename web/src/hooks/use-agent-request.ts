@@ -56,6 +56,7 @@ import agentService, {
   uploadAgentFile,
 } from '@/services/agent-service';
 import { buildMessageListWithUuid } from '@/utils/chat';
+import { normalizeAgentTemplates } from '@/utils/agent-template';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
@@ -151,17 +152,17 @@ export const AgentKeys = {
 };
 
 export const useFetchAgentTemplates = () => {
-  const { data } = useQuery<IFlowTemplate[]>({
+  const { data, isFetching: loading } = useQuery<IFlowTemplate[]>({
     queryKey: AgentKeys.templates(),
     initialData: [],
     queryFn: async () => {
       const { data } = await agentService.listAgentTemplate();
 
-      return data.data;
+      return normalizeAgentTemplates(data.data);
     },
   });
 
-  return data;
+  return { data, loading };
 };
 
 const buildAgentListParams = ({

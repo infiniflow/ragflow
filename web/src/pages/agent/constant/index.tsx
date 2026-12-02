@@ -10,6 +10,7 @@ import {
   JsonSchemaDataType,
   Operator,
   ProgrammingLanguage,
+  RetrievalFrom,
   SwitchLogicOperator,
   SwitchOperatorOptions,
   initialLlmBaseValues,
@@ -84,11 +85,6 @@ export const DataOperationsOperatorOptions = [
 ];
 
 export const SwitchElseTo = 'end_cpn_ids';
-
-export enum RetrievalFrom {
-  Dataset = 'dataset',
-  Memory = 'memory',
-}
 
 export const initialRetrievalValues = {
   query: AgentGlobalsSysQueryWithBrace,

@@ -16,7 +16,7 @@
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { CreateAgentDialog } from './create-agent-dialog';
-import { FlowType } from './constant';
+import { FlowType } from '@/constants/agent';
 
 const mockNavigateToCompilationEditor = jest.fn();
 jest.mock('@/hooks/logic-hooks/navigate-hooks', () => ({

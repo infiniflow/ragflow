@@ -85,6 +85,7 @@
     "d3-force": "^3.0.0",
     "dayjs": "^1.11.10",
     "dompurify": "^3.4.17",
+    "embla-carousel-autoplay": "8.6.0",
     "embla-carousel-react": "^8.6.0",
     "epubjs": "^0.3.93",
     "eventsource-parser": "^1.1.2",
