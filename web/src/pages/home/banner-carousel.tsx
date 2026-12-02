@@ -19,14 +19,27 @@ enum BannerLanguage {
 }
 
 type BannerSlideProps = {
-  image: string;
+  image?: string;
   title: string;
   description: string;
 };
 
 function BannerSlide({ image, title, description }: BannerSlideProps) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const imageUrl = image ? buildHomeBannerAssetUrl(image) : undefined;
+  const showImage = Boolean(imageUrl) && !imageFailed;
+
+  const handleImageError = useCallback(() => {
+    setImageFailed(true);
+  }, []);
+
   return (
-    <div className="grid h-[200px] min-w-0 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-xl border border-border-default bg-bg-input sm:grid-cols-[minmax(0,7fr)_minmax(0,3fr)] sm:grid-rows-1">
+    <div
+      className={cn(
+        'grid h-[200px] min-w-0 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-xl border border-border-default bg-bg-input sm:grid-rows-1',
+        showImage && 'sm:grid-cols-[minmax(0,7fr)_minmax(0,3fr)]',
+      )}
+    >
       <div className="order-2 flex min-w-0 flex-col justify-center gap-2 p-5 sm:order-1 sm:gap-3 sm:p-8 lg:p-10">
         <p className="line-clamp-2 break-words text-sm leading-relaxed text-text-secondary sm:text-base">
           {description}
@@ -35,13 +48,16 @@ function BannerSlide({ image, title, description }: BannerSlideProps) {
           {title}
         </h2>
       </div>
-      <div className="order-1 min-h-0 overflow-hidden sm:order-2">
-        <img
-          src={buildHomeBannerAssetUrl(image)}
-          alt={title}
-          className="size-full object-cover"
-        />
-      </div>
+      {showImage && (
+        <div className="order-1 min-h-0 overflow-hidden sm:order-2">
+          <img
+            src={imageUrl!}
+            alt={title}
+            className="size-full object-cover"
+            onError={handleImageError}
+          />
+        </div>
+      )}
     </div>
   );
 }

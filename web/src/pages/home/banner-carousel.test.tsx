@@ -171,6 +171,32 @@ describe('home banner carousel', () => {
     );
   });
 
+  it('renders a text-only slide when the manifest omits the image', async () => {
+    const { id, title, description } = DefaultSlides[0];
+    const textOnlySlide = { id, title, description };
+    mockBannerResponse([textOnlySlide]);
+
+    renderWithQueryClient(<BannerCarousel />);
+
+    expect(
+      await screen.findByText('Knowledge orchestration'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  });
+
+  it('drops the image but keeps the text when the image fails to load', async () => {
+    mockBannerResponse([DefaultSlides[0]]);
+
+    renderWithQueryClient(<BannerCarousel />);
+
+    fireEvent.error(await screen.findByRole('img'));
+
+    await waitFor(() =>
+      expect(screen.queryByRole('img')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText('Knowledge orchestration')).toBeInTheDocument();
+  });
+
   it('keeps the welcome heading and renders no slides when loading fails', async () => {
     mockFetch.mockRejectedValue(new Error('offline'));
 

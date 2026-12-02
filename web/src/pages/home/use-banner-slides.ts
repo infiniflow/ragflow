@@ -7,7 +7,7 @@ export type BannerLocalizedText = {
 
 export type HomeBannerSlide = {
   id: string;
-  image: string;
+  image?: string;
   title: BannerLocalizedText;
   description: BannerLocalizedText;
 };
@@ -43,8 +43,8 @@ function parseHomeBannerSlides(payload: unknown): HomeBannerSlide[] {
     return (
       typeof candidate.id === 'string' &&
       candidate.id.length > 0 &&
-      typeof candidate.image === 'string' &&
-      candidate.image.length > 0 &&
+      (candidate.image === undefined ||
+        (typeof candidate.image === 'string' && candidate.image.length > 0)) &&
       isLocalizedText(candidate.title) &&
       isLocalizedText(candidate.description)
     );
