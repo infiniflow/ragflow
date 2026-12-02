@@ -224,6 +224,8 @@ For other S3-compatible backends (AWS S3, Alibaba Cloud OSS, Azure Blob, Google 
 - `db`: The logical database index. Defaults to `1`.
 - `username`: Optional Kvrocks ACL username.
 - `password`: The password used by the Go services to access Kvrocks.
+- `tls`: Set to `true` to enable TLS on the Kvrocks/Redis connection. Required by managed Redis-compatible services that enforce in-transit encryption (e.g. Amazon ElastiCache). Defaults to `false`; certificate verification is always on.
+- `ca_cert_path`: Optional path to a PEM CA certificate bundle to trust. Leave it empty to use the system roots; it is only needed for a private CA.
 
 ### Configure model providers
 

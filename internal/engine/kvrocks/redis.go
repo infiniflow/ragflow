@@ -18,11 +18,14 @@ package kvrocks
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"ragflow/internal/common"
 	"ragflow/internal/server/config"
 	"strconv"
@@ -40,6 +43,44 @@ var (
 	globalClient *Client
 	once         sync.Once
 )
+
+// buildRedisOptions turns the kvrocks config into go-redis options, including
+// the ACL username and the optional TLS settings. TLS keeps certificate
+// verification on (no skip-verify option); ServerName is pinned to the
+// configured host because go-redis does not derive it from Addr for a
+// standalone client.
+func buildRedisOptions(cfg config.KvrocksConfig) (*redis.Options, error) {
+	opts := &redis.Options{
+		Addr:     fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
+		Username: cfg.Username,
+		Password: cfg.Password,
+		DB:       cfg.DB,
+	}
+	if !cfg.TLS {
+		return opts, nil
+	}
+
+	tlsConfig := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: cfg.Host,
+	}
+	if cfg.CACertPath != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		caData, err := os.ReadFile(cfg.CACertPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read Kvrocks CA certificate %q: %w", cfg.CACertPath, err)
+		}
+		if !pool.AppendCertsFromPEM(caData) {
+			return nil, fmt.Errorf("failed to append Kvrocks CA certificate from %q: no valid PEM certificates", cfg.CACertPath)
+		}
+		tlsConfig.RootCAs = pool
+	}
+	opts.TLSConfig = tlsConfig
+	return opts, nil
+}
 
 // Client wraps go-redis client with additional utility methods
 type Client struct {
@@ -167,11 +208,12 @@ func Init(ctx context.Context) error {
 			return
 		}
 
-		client := redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%d", kvrocksConfig.Host, kvrocksConfig.Port),
-			Password: kvrocksConfig.Password,
-			DB:       kvrocksConfig.DB,
-		})
+		opts, err := buildRedisOptions(kvrocksConfig)
+		if err != nil {
+			initErr = fmt.Errorf("failed to build Kvrocks client options: %w", err)
+			return
+		}
+		client := redis.NewClient(opts)
 
 		// Test connection
 		redisCtx, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)

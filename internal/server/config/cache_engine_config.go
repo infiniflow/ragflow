@@ -38,6 +38,13 @@ type KvrocksConfig struct {
 	Username string `mapstructure:"username"`
 	Password string `mapstructure:"password"`
 	DB       int    `mapstructure:"db"`
+	// TLS enables TLS on the Kvrocks/Redis connection. Managed Redis-compatible
+	// services (e.g. Amazon ElastiCache) may require it. Certificate
+	// verification is always on; there is no skip-verify option.
+	TLS bool `mapstructure:"tls"`
+	// CACertPath is the optional path to a PEM CA certificate bundle to trust;
+	// empty uses the system roots.
+	CACertPath string `mapstructure:"ca_cert_path"`
 }
 
 func (c *Config) ParseCacheEngineConfig(v *viper.Viper) error {
@@ -105,6 +112,14 @@ func (c *Config) parseKvrocksConfig(v *viper.Viper) error {
 		c.cacheEngine.Kvrocks.Password = sub.GetString("password")
 	}
 
+	if sub.IsSet("tls") {
+		c.cacheEngine.Kvrocks.TLS = sub.GetBool("tls")
+	}
+
+	if sub.IsSet("ca_cert_path") {
+		c.cacheEngine.Kvrocks.CACertPath = sub.GetString("ca_cert_path")
+	}
+
 	return nil
 }
 
@@ -119,5 +134,9 @@ func (r KvrocksConfig) ExportConfigs() map[string]interface{} {
 	kvrocksConfigs["username"] = r.Username
 	kvrocksConfigs["password"] = r.Password
 	kvrocksConfigs["db"] = r.DB
+	kvrocksConfigs["tls"] = r.TLS
+	if r.CACertPath != "" {
+		kvrocksConfigs["ca_cert_path"] = r.CACertPath
+	}
 	return kvrocksConfigs
 }

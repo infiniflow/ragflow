@@ -111,6 +111,12 @@ kvrocks:
   username: '${KVROCKS_USERNAME:-}'
   password: '${REDIS_PASSWORD:-infini_rag_flow}'
   host: '${KVROCKS_HOST:-kvrocks}:${KVROCKS_PORT:-6379}'
+  # Optional: enable TLS on the Kvrocks/Redis connection. Managed
+  # Redis-compatible services (e.g. Amazon ElastiCache) may require it.
+  tls: '${KVROCKS_TLS:-false}'
+  # Optional: path to a PEM CA certificate bundle to trust. Empty uses the
+  # system roots; certificate verification is always on.
+  ca_cert_path: '${KVROCKS_CA_CERT_PATH:-}'
 nats:
   host: ${NATS_HOST:-0.0.0.0}
   port: ${NATS_PORT:-4222}
