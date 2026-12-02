@@ -25,6 +25,18 @@ describe('Templates', () => {
     expect(screen.queryByText('Workflow view')).toBeNull();
     expect(screen.queryByText('Pipeline view')).toBeNull();
 
+    const [compilationTab, pipelineTab, workflowTab] = [
+      'flow.tabList.compilationOperator',
+      'flow.tabList.ingestionPipeline',
+      'flow.tabList.workflow',
+    ].map((name) => screen.getByRole('radio', { name }));
+    expect(compilationTab.compareDocumentPosition(pipelineTab)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(pipelineTab.compareDocumentPosition(workflowTab)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+
     fireEvent.click(
       screen.getByRole('radio', { name: 'flow.tabList.workflow' }),
     );

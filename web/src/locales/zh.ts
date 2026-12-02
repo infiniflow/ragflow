@@ -3505,8 +3505,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       createDialogDescription: '填写表单以继续。',
       createCompilationOperator: '创建编译算子',
       tabList: {
-        ingestionPipeline: '数据管道',
-        compilationOperator: '编译算子',
+        ingestionPipeline: '管道',
+        compilationOperator: '编译',
         workflow: '工作流',
       },
       parser: 'Parser',

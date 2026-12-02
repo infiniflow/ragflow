@@ -10,9 +10,9 @@ import {
 } from 'lucide-react';
 
 export const AgentTabs = [
-  FlowType.Agent,
-  FlowType.Flow,
   FlowType.Compiler,
+  FlowType.Flow,
+  FlowType.Agent,
 ] as const;
 
 export enum TemplateMenuItemKey {

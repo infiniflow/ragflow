@@ -16,8 +16,8 @@ export function Templates() {
         value: FlowType.Compiler,
         label: t('flow.tabList.compilationOperator'),
       },
-      { value: FlowType.Agent, label: t('flow.tabList.workflow') },
       { value: FlowType.Flow, label: t('flow.tabList.ingestionPipeline') },
+      { value: FlowType.Agent, label: t('flow.tabList.workflow') },
     ],
     [t],
   );
