@@ -302,6 +302,34 @@ func TestTokenMerge(t *testing.T) {
 	}
 }
 
+// TestTokenMergeStopsAtBoundaryMarker pins the boundary semantics Pretoken
+// relies on: a dropped stop word leaves an empty marker, and a merge run must
+// stop there instead of producing a phrase that spans the removed word. The
+// index keeps stop words, so such a phrase can never match (#23055).
+func TestTokenMergeStopsAtBoundaryMarker(t *testing.T) {
+	d := NewTermWeightDealer("")
+
+	merged := d.TokenMerge([]string{"谢", "国", "良", "", "干"})
+	want := []string{"谢 国 良", "干"}
+	if !reflect.DeepEqual(merged, want) {
+		t.Fatalf("TokenMerge(%v) = %v, want %v", []string{"谢", "国", "良", "", "干"}, merged, want)
+	}
+}
+
+// TestPretokenLeavesStopwordBoundary verifies that Pretoken keeps the position
+// of a dropped token as an empty marker instead of gluing its neighbours.
+// Space-separated input pins the token boundaries without dictionaries.
+func TestPretokenLeavesStopwordBoundary(t *testing.T) {
+	d := NewTermWeightDealer("")
+
+	if got := d.Pretoken("x 的 y", true, true, ""); !reflect.DeepEqual(got, []string{"x", "", "y"}) {
+		t.Fatalf("Pretoken(x 的 y) = %v, want [x '' y]", got)
+	}
+	if got := d.Pretoken("x 5 y", false, true, ""); !reflect.DeepEqual(got, []string{"x", "", "y"}) {
+		t.Fatalf("Pretoken(x 5 y) = %v, want [x '' y]", got)
+	}
+}
+
 // TestNer tests named entity recognition
 func TestNer(t *testing.T) {
 	tmpDir := t.TempDir()
