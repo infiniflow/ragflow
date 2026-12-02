@@ -1061,3 +1061,9 @@ func (m *EinoChatModel) Inner() *ChatModel {
 func (m *EinoChatModel) Name() string {
 	return m.name()
 }
+
+// StreamingDisabled reports whether ChatConfig explicitly disables streaming
+// (stream=false), in which case provider drivers reject ChatStreamlyWithSender.
+func (m *EinoChatModel) StreamingDisabled() bool {
+	return m != nil && m.chatCfg != nil && m.chatCfg.Stream != nil && !*m.chatCfg.Stream
+}
