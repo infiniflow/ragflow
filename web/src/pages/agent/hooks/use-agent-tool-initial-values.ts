@@ -103,6 +103,8 @@ export function useAgentToolInitialValues() {
           return { api_key: '' };
         case Operator.AnySearchExtract:
           return pick(initialValues, 'api_key');
+        case Operator.Datacircle:
+          return pick(initialValues, 'sort', 'top_n');
 
         default:
           return initialValues;

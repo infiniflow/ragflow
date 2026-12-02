@@ -9,9 +9,12 @@ jest.mock('@/hooks/use-agent-request', () => ({
 }));
 
 const mockCopy = jest.fn();
-jest.mock('./use-copy-builtin-pipeline', () => ({
-  useCopyBuiltinPipeline: () => ({ copy: mockCopy, copying: false }),
-}));
+jest.mock(
+  '@/components/agent-creation/hooks/use-copy-builtin-pipeline',
+  () => ({
+    useCopyBuiltinPipeline: () => ({ copy: mockCopy, copying: false }),
+  }),
+);
 
 // The card navigates via useNavigatePage; mock it so the test never loads
 // routes.tsx (its top-level createBrowserRouter needs the `Request` global

@@ -8,12 +8,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { AgentCategory } from '@/constants/agent';
+import { AgentCategory, FlowType } from '@/constants/agent';
+import { FlowTypeConfig } from '@/constants/flow-type';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
 import { useCallback, useRef, useState } from 'react';
 import { AgentListItemType, IFlow } from '@/interfaces/database/agent';
-import { CanvasCategoryToFlowType, FlowType, FlowTypeConfig } from './constant';
+import { CanvasCategoryToFlowType } from './constant';
 import { AgentDropdown } from './agent-dropdown';
 import { useRenameAgent } from './use-rename-agent';
 import { Tag } from 'lucide-react';

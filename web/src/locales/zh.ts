@@ -18,6 +18,7 @@ export default {
       total: '总共',
       top: '前 {{top}} 条',
       rename: '重命名',
+      renameDescription: '为此项目输入一个新名称。',
       name: '名称',
       save: '保存',
       stop: '停止',
@@ -122,6 +123,15 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: '帮助',
+    },
+    home: {
+      banner: '精选动态',
+      slide: '第 {{number}} 张幻灯片',
+      recents: '最近使用',
+      noRecents: '暂无最近使用的应用',
+      templates: '模板',
+      loading: '正在加载模板...',
+      noTemplates: '暂无可用模板',
     },
     sidebar: {
       context: '上下文',
@@ -2281,6 +2291,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
     },
     knowledgeCompilation: {
       addTemplateGroup: '添加模板',
+      addTemplateGroupDescription: '配置模板并保存，以创建编译模板分组。',
       editTemplateGroup: '编辑模板',
       deleteTemplateGroupTitle: '删除模板分组',
       deleteTemplateGroupDescription:
@@ -2991,6 +3002,18 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       anySearchLanguage: '语言',
       anySearchLanguageTip:
         '结果的首选语言，例如 en 或 zh-CN。留空则使用 AnySearch 的默认值。作为智能体工具时，智能体可以在每次调用时选择语言。',
+      datacircle: 'Datacircle',
+      datacircleDescription:
+        '用 Datacircle 找到最好的 GTM API：列出所有 API，查看每个 API 谁最好，并搜索所有套餐。无需 API Key。',
+      datacircleApi: 'API',
+      datacircleApiTip:
+        '要列出套餐的 API，例如 Employee email 或 email-finder。与查询同时留空则列出所有 API 及其最佳套餐。作为 Agent 工具时，由 Agent 为每次调用选择 API。',
+      datacircleSort: '排序方式',
+      datacircleSortTip:
+        '评分：最好的套餐排在前面。价格：每 1,000 次价格最低的排在前面。提供商：按名称排序。作为 Agent 工具时，Agent 可以为每次调用更改排序。',
+      datacircleSortScore: '评分',
+      datacircleSortPrice: '价格',
+      datacircleSortProvider: '提供商',
       docGenerator: '文档生成器',
       docGeneratorDescription: `从 Markdown 内容生成文件。`,
       subtitle: '副标题',
@@ -3512,10 +3535,11 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       createPipeline: '数据管道',
       createIngestionPipeline: '创建数据管道',
       createWorkflow: '创建工作流',
+      createDialogDescription: '填写表单以继续。',
       createCompilationOperator: '创建编译算子',
       tabList: {
-        ingestionPipeline: '数据管道',
-        compilationOperator: '编译算子',
+        ingestionPipeline: '管道',
+        compilationOperator: '编译',
         workflow: '工作流',
       },
       parser: 'Parser',

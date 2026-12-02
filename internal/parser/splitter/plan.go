@@ -16,6 +16,7 @@ package splitter
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math"
 	"regexp"
@@ -31,13 +32,16 @@ import (
 // PDFium counts first where the build has cgo, the same library SlicePDF
 // cuts chapters with: the pure-Go reader cannot open every PDF that PDFium
 // can, such as one encrypted with AES-256 and an empty user password.
-// It returns 0 when the data is empty or invalid.
-func GetPDFPageCount(pdfData []byte) int {
-	if len(pdfData) == 0 {
+// It returns 0 when the data is empty or invalid, or when ctx is cancelled.
+func GetPDFPageCount(ctx context.Context, pdfData []byte) int {
+	if len(pdfData) == 0 || ctx.Err() != nil {
 		return 0
 	}
-	if n := pdfiumPageCount(pdfData); n > 0 && n <= 1_000_000 {
+	if n := pdfiumPageCount(ctx, pdfData); n > 0 && n <= 1_000_000 {
 		return n
+	}
+	if ctx.Err() != nil {
+		return 0
 	}
 	r, err := pdf.NewReader(bytes.NewReader(pdfData), int64(len(pdfData)))
 	if err != nil {
