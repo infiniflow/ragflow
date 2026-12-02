@@ -43,6 +43,7 @@ type IToolIcon =
   | Operator.AnySearchSearch
   | Operator.AnySearchDiscover
   | Operator.AnySearchExtract
+  | Operator.Datacircle
   | Operator.Wikipedia
   | Operator.YahooFinance
   | Operator.WenCai
