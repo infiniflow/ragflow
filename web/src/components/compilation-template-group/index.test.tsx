@@ -44,11 +44,20 @@ jest.mock('./components/blueprint-section', () => ({
 }));
 
 jest.mock('./components/template-configuration', () => ({
-  TemplateConfiguration: () => {
+  TemplateConfiguration: ({
+    templateSelectionDisabled,
+  }: {
+    templateSelectionDisabled?: boolean;
+  }) => {
     const { register } = jest.requireActual('react-hook-form').useFormContext();
 
     return (
-      <input aria-label="Template name" {...register('templates.0.name')} />
+      <>
+        <input aria-label="Template name" {...register('templates.0.name')} />
+        <span data-testid="template-selection-disabled">
+          {String(templateSelectionDisabled)}
+        </span>
+      </>
     );
   },
 }));
@@ -64,10 +73,18 @@ function renderEditor({
   sidebarCollapsed,
   onSidebarCollapse,
   returnTo,
+  lockedTemplate,
 }: {
   sidebarCollapsed?: boolean;
   onSidebarCollapse?: () => void;
   returnTo?: string;
+  lockedTemplate?: {
+    id: string;
+    kind: string;
+    display_name: string;
+    description: string;
+    config: { global_rules?: string };
+  };
 } = {}) {
   return render(
     <MemoryRouter
@@ -84,6 +101,7 @@ function renderEditor({
             path="/compilation-templates/edit-next"
             element={
               <CompilationTemplateGroupEditor
+                lockedTemplate={lockedTemplate}
                 onSuccess={mockSuccess}
                 onCancel={mockCancel}
                 cancelText="common.back"
@@ -133,6 +151,27 @@ describe('CompilationTemplateGroupEditor', () => {
       'Updated name',
     );
     expect(screen.getByRole('heading', { name: 'Updated name' })).toBeVisible();
+  });
+
+  it('disables template selection only for a home-page locked template', () => {
+    const { unmount } = renderEditor({
+      lockedTemplate: {
+        id: 'general',
+        kind: 'general',
+        display_name: 'General compilation',
+        description: 'Compile documents',
+        config: {},
+      },
+    });
+    expect(screen.getByTestId('template-selection-disabled')).toHaveTextContent(
+      'true',
+    );
+
+    unmount();
+    renderEditor();
+    expect(screen.getByTestId('template-selection-disabled')).toHaveTextContent(
+      'false',
+    );
   });
 
   it('returns to the originating compilation template list from the sidebar', () => {

@@ -18,6 +18,7 @@ export default {
       total: '总共',
       top: '前 {{top}} 条',
       rename: '重命名',
+      renameDescription: '为此项目输入一个新名称。',
       name: '名称',
       save: '保存',
       stop: '停止',
@@ -122,6 +123,15 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: '帮助',
+    },
+    home: {
+      banner: '精选动态',
+      slide: '第 {{number}} 张幻灯片',
+      recents: '最近使用',
+      noRecents: '暂无最近使用的应用',
+      templates: '模板',
+      loading: '正在加载模板...',
+      noTemplates: '暂无可用模板',
     },
     sidebar: {
       context: '上下文',
@@ -2252,6 +2262,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
     },
     knowledgeCompilation: {
       addTemplateGroup: '添加模板',
+      addTemplateGroupDescription: '配置模板并保存，以创建编译模板分组。',
       editTemplateGroup: '编辑模板',
       deleteTemplateGroupTitle: '删除模板分组',
       deleteTemplateGroupDescription:
@@ -3491,10 +3502,11 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       createPipeline: '数据管道',
       createIngestionPipeline: '创建数据管道',
       createWorkflow: '创建工作流',
+      createDialogDescription: '填写表单以继续。',
       createCompilationOperator: '创建编译算子',
       tabList: {
-        ingestionPipeline: '数据管道',
-        compilationOperator: '编译算子',
+        ingestionPipeline: '管道',
+        compilationOperator: '编译',
         workflow: '工作流',
       },
       parser: 'Parser',

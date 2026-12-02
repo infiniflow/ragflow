@@ -24,14 +24,13 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
-	"ragflow/internal/server/desktop"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
-	"golang.org/x/sync/errgroup"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -44,7 +43,9 @@ import (
 	"ragflow/internal/server/bootstrap"
 	chatterpkg "ragflow/internal/server/chatter"
 	"ragflow/internal/server/config"
+	"ragflow/internal/server/deepdoc"
 	deepdocpkg "ragflow/internal/server/deepdoc"
+	"ragflow/internal/server/desktop"
 	ingestorpkg "ragflow/internal/server/ingestor"
 	"ragflow/internal/server/local"
 	syncerpkg "ragflow/internal/server/syncer"
@@ -323,7 +324,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 	}
 	if isStandaloneDeepDocServer(serverType) {
-		return runDeepDoc(ctx, serverName, arguments)
+		return deepdoc.StartServer(ctx, serverName, arguments)
 	}
 
 	common.Info("Starting RAGFlow", zap.String("server", serverName))
@@ -444,98 +445,99 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	}
 }
 
-func standaloneRun(ctx context.Context, cancel context.CancelFunc, args *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
-	group, serviceCtx := errgroup.WithContext(ctx)
-	var workerReady []<-chan struct{}
-	waitReady := func(mode string, ready <-chan struct{}) error {
-		timer := time.NewTimer(5 * time.Minute)
-		defer timer.Stop()
-		select {
-		case <-ready:
-			return nil
-		case <-serviceCtx.Done():
-			return serviceCtx.Err()
-		case <-timer.C:
-			return fmt.Errorf("%s startup timed out", mode)
-		}
-	}
-	var startupErr error
-	startService := func(mode string, run func(context.Context, *bootstrap.ServerArgs) error) {
-		if startupErr != nil || serviceCtx.Err() != nil {
-			return
-		}
-		serviceArgs := *args
-		serviceArgs.Mode = &mode
-		serviceArgs.InitSuperUser = mode == "admin"
-		var port int
-		globalConfig := server.GetConfig()
-		if mode == "admin" {
-			port = globalConfig.GetAdminServerConfig().HTTPPort
-		} else if mode == "api" {
-			port = globalConfig.GetAPIServerConfig().HTTPPort
-		}
-		name, err := bootstrap.ResolveServerName(mode, globalConfig.GetServerName(mode), port)
-		if err != nil {
-			startupErr = err
-			return
-		}
-		serviceArgs.Name = &name
-		ready := make(chan struct{})
-		serviceArgs.Ready = func() error { close(ready); return nil }
-		group.Go(func() error {
-			err := run(serviceCtx, &serviceArgs)
-			if err != nil {
-				if errors.Is(err, context.Canceled) && serviceCtx.Err() != nil {
-					return nil
-				}
-				return fmt.Errorf("%s: %w", mode, err)
-			}
-			if serviceCtx.Err() == nil {
-				return fmt.Errorf("%s exited unexpectedly", mode)
-			}
-			return nil
-		})
-		if mode == "admin" || mode == "api" {
-			startupErr = waitReady(mode, ready)
-		} else {
-			workerReady = append(workerReady, ready)
-		}
-	}
-	startService("admin", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return admin.Run(ctx, common.ServerTypeStandalone, "standalone_admin", args)
-	})
-	startService("api", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return apipkg.Run(ctx, "standalone_api", args, services)
-	})
-	startService("ingestor", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return ingestorpkg.Run(ctx, common.ServerTypeStandalone, cancel, args, services)
-	})
-	startService("syncer", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return syncerpkg.Run(ctx, common.ServerTypeStandalone, cancel, args)
-	})
-	startService("chatter", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return chatterpkg.Run(ctx, common.ServerTypeStandalone, args)
-	})
-	if startupErr == nil {
-		for _, ready := range workerReady {
-			if startupErr = waitReady("worker", ready); startupErr != nil {
-				break
-			}
-		}
-	}
-	if startupErr == nil && serviceCtx.Err() == nil && args.Ready != nil {
-		startupErr = args.Ready()
-	}
-	if startupErr != nil {
+func standaloneRun(ctx context.Context, cancel context.CancelFunc, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
+	runCtx, failCause := context.WithCancelCause(ctx)
+	fail := func(err error) {
 		cancel()
+		failCause(err)
 	}
-	if err := group.Wait(); err != nil {
-		return err
+	defer fail(nil)
+
+	var wg sync.WaitGroup
+
+	for _, mode := range []string{"admin", "api", "ingestor", "syncer", "chatter"} {
+		if runCtx.Err() != nil {
+			break
+		}
+		if err := startStandaloneService(runCtx, fail, cancel, &wg, arguments, services, mode); err != nil {
+			fail(err)
+			break
+		}
 	}
-	if errors.Is(startupErr, context.Canceled) {
+	if runCtx.Err() == nil && arguments.Ready != nil {
+		if err := arguments.Ready(); err != nil {
+			fail(err)
+		}
+	}
+
+	<-runCtx.Done()
+	wg.Wait()
+
+	cause := context.Cause(runCtx)
+	if errors.Is(cause, context.Canceled) {
 		return nil
 	}
-	return startupErr
+	return cause
+}
+
+func startStandaloneService(ctx context.Context, fail func(error), cancel context.CancelFunc, wg *sync.WaitGroup, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices, mode string) error {
+	serviceArgs := *arguments
+	serviceArgs.Mode = &mode
+	serviceArgs.InitSuperUser = mode == "admin"
+
+	globalConfig := server.GetConfig()
+
+	var port int
+	switch mode {
+	case "admin":
+		port = globalConfig.GetAdminServerConfig().HTTPPort
+	case "api":
+		port = globalConfig.GetAPIServerConfig().HTTPPort
+	}
+	name, err := bootstrap.ResolveServerName(mode, globalConfig.GetServerName(mode), port)
+	if err != nil {
+		return err
+	}
+	serviceArgs.Name = &name
+
+	ready := make(chan struct{})
+	serviceArgs.Ready = func() error { close(ready); return nil }
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var runErr error
+		switch mode {
+		case "admin":
+			runErr = admin.Run(ctx, common.ServerTypeStandalone, "standalone_admin", &serviceArgs)
+		case "api":
+			runErr = apipkg.Run(ctx, "standalone_api", &serviceArgs, services)
+		case "ingestor":
+			runErr = ingestorpkg.Run(ctx, common.ServerTypeStandalone, cancel, &serviceArgs, services)
+		case "syncer":
+			runErr = syncerpkg.Run(ctx, common.ServerTypeStandalone, cancel, &serviceArgs)
+		case "chatter":
+			runErr = chatterpkg.Run(ctx, common.ServerTypeStandalone, &serviceArgs)
+		}
+		if runErr != nil {
+			if !(errors.Is(runErr, context.Canceled) && ctx.Err() != nil) {
+				fail(fmt.Errorf("%s: %w", mode, runErr))
+			}
+		} else if ctx.Err() == nil {
+			fail(fmt.Errorf("%s exited unexpectedly", mode))
+		}
+	}()
+
+	timer := time.NewTimer(5 * time.Minute)
+	defer timer.Stop()
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return fmt.Errorf("%s startup timed out", mode)
+	}
 }
 
 func checkDatabaseVersion(ctx context.Context) error {

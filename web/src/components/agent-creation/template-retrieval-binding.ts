@@ -1,5 +1,5 @@
+import { Operator, RetrievalFrom } from '@/constants/agent';
 import { DSL } from '@/interfaces/database/agent';
-import { Operator, RetrievalFrom } from '@/pages/agent/constant';
 import { cloneDeep } from 'lodash';
 
 interface RetrievalParams {

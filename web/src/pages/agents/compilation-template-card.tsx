@@ -10,8 +10,9 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { formatKindLabel } from '@/utils/compilation-template-util';
+import { FlowType } from '@/constants/agent';
+import { FlowTypeConfig } from '@/constants/flow-type';
 import { CompilationTemplateDropdown } from './compilation-template-dropdown';
-import { FlowType, FlowTypeConfig } from './constant';
 
 type CompilationTemplateCardProps = {
   data: ICompilationTemplateGroup;
