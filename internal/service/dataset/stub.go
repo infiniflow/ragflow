@@ -20,14 +20,35 @@ package dataset
 
 import (
 	"context"
+	"strings"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
 )
 
-func accessUserContext(ctx context.Context, _ string) (context.Context, bool) {
-	return ctx, false
+func accessUserContext(ctx context.Context, accessUserID string) (context.Context, bool) {
+	accessUserID = strings.TrimSpace(accessUserID)
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if accessUserID == "" || accessUserID == currentUserID {
+		return ctx, false
+	}
+	if currentUserID == "" {
+		return permission.WithIdentity(ctx, "", ""), true
+	}
+	tenantID := permission.TenantIDFromContext(ctx)
+	if tenantID == "" {
+		return permission.WithIdentity(ctx, "", ""), true
+	}
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, currentUserID, tenantID); err != nil {
+		return permission.WithIdentity(ctx, "", ""), true
+	}
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
+		return permission.WithIdentity(ctx, "", ""), true
+	}
+	return permission.WithIdentity(ctx, accessUserID, tenantID), true
 }
 
 func deleteDatasetChunkRuntimeTxEE(_ context.Context, _ *gorm.DB, _ string) error {
