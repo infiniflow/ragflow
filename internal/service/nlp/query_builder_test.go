@@ -123,8 +123,9 @@ func TestQueryBuilder_RmWWW(t *testing.T) {
 	}{
 		{"Empty", "", ""},
 		{"No stop words", "普通文本", "普通文本"},
-		{"Chinese question word", "请问如何操作", "操作"}, // "请问" and "如何" both matched
-		{"Chinese stop word 怎么办", "怎么办安装", "安装"},
+		{"Chinese question word", "请问如何操作", "  操作"}, // "请问" and "如何" both matched, each replaced by a space
+		{"Chinese stop word 怎么办", "怎么办安装", " 安装"},
+		{"Chinese boundary kept", "张三怎么办了", "张三 了"},                   // the removed word leaves a separating space
 		{"English what", "what is this", " this"},                     // removes "what " and "is "
 		{"English who", "who are you", " you"},                        // removes "who " and "are "
 		{"Mixed stop words", "请问what is the problem", " the problem"}, // Chinese removed, "what ", "is " removed
