@@ -127,8 +127,8 @@ func TestChatChannelCompletionRESTAgentRefreshAndResume(t *testing.T) {
 	if err := dao.DB.Take(&resumed, "id = ?", first.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(resumed.DSL["history"].([]any)) != 4 || resumed.UserID != first.UserID {
-		t.Fatalf("history not retained: %+v", resumed.DSL["history"])
+	if history, _ := resumed.RuntimeState["history"].([]any); len(history) != 4 || resumed.UserID != first.UserID {
+		t.Fatalf("history not retained: %+v", history)
 	}
 	paused := channelCompletionDSL("got: {{fill@user_input}}")
 	components := paused["components"].(map[string]any)

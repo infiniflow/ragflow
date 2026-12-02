@@ -173,29 +173,37 @@ func TestGetAgentSessionIncludeDSL(t *testing.T) {
 		dsl        string
 		code       common.ErrorCode
 		includeDSL bool
+		pinned     bool
 	}{
 		{name: "default", dsl: `{"components":{}}`, code: common.CodeSuccess},
 		{name: "false", query: "include_dsl=false", dsl: `{"components":{}}`, code: common.CodeSuccess},
 		{name: "true", query: "include_dsl=true", dsl: `{"components":{}}`, code: common.CodeSuccess, includeDSL: true},
-		{name: "default skips invalid DSL", dsl: `"invalid"`, code: common.CodeSuccess},
-		{name: "false skips invalid DSL", query: "include_dsl=false", dsl: `"invalid"`, code: common.CodeSuccess},
-		{name: "true reports invalid DSL", query: "include_dsl=true", dsl: `"invalid"`, code: common.CodeServerError, includeDSL: true},
+		{name: "pinned", query: "include_dsl=true", dsl: `{"components":{"pinned":{}}}`, code: common.CodeSuccess, includeDSL: true, pinned: true},
 		{name: "invalid boolean", query: "include_dsl=invalid", dsl: `{}`, code: common.CodeArgumentError},
 		{name: "empty boolean", query: "include_dsl=", dsl: `{}`, code: common.CodeArgumentError},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, w, db := setupGinContextWithUserAndDB(t, http.MethodGet, "/api/v1/agents/agent/sessions/session?"+tt.query)
 			c.Params = gin.Params{{Key: "canvas_id", Value: "agent"}, {Key: "session_id", Value: "session"}}
-			if err := db.Create(&entity.UserCanvas{ID: "agent", UserID: "user-1"}).Error; err != nil {
+			if err := db.Create(&entity.UserCanvas{ID: "agent", UserID: "user-1", DSL: entity.JSONMap{"components": map[string]any{}}}).Error; err != nil {
 				t.Fatal(err)
+			}
+			var versionID *string
+			if tt.pinned {
+				version := entity.UserCanvasVersion{ID: "pinned", UserCanvasID: "agent", DSL: entity.JSONMap{"components": map[string]any{"pinned": map[string]any{}}}}
+				if err := db.Create(&version).Error; err != nil {
+					t.Fatal(err)
+				}
+				versionID = &version.ID
 			}
 			if err := dao.NewAPI4ConversationDAO().Create(c.Request.Context(), db, &entity.API4Conversation{
 				ID: "session", DialogID: "agent", UserID: "user-1",
-				Message: json.RawMessage(`[{"id":"answer","role":"assistant","content":"answer"}]`),
+				AgentVersionID: versionID,
+				Message:        json.RawMessage(`[{"id":"answer","role":"assistant","content":"answer"}]`),
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Model(&entity.API4Conversation{}).Where("id = ?", "session").Update("dsl", tt.dsl).Error; err != nil {
+			if err := db.Table("api_4_conversation").Where("id = ?", "session").Update("dsl", `"invalid legacy DSL"`).Error; err != nil {
 				t.Fatal(err)
 			}
 			var sessionSQL string
@@ -223,7 +231,7 @@ func TestGetAgentSessionIncludeDSL(t *testing.T) {
 				}
 				return
 			}
-			if sessionSQL == "" || strings.Contains(sessionSQL, "`dsl`") != tt.includeDSL {
+			if sessionSQL == "" || strings.Contains(sessionSQL, "`dsl`") || strings.Contains(sessionSQL, "`runtime_state`") {
 				t.Fatalf("unexpected DSL selection: %s", sessionSQL)
 			}
 			if tt.code != common.CodeSuccess {

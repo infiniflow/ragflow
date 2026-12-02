@@ -164,6 +164,26 @@ func (dao *UserCanvasVersionDAO) GetByID(ctx context.Context, db *gorm.DB, id st
 	return &v, nil
 }
 
+// lockAgentVersion serializes session creation with deletion of its pinned version.
+func lockAgentVersion(ctx context.Context, tx *gorm.DB, versionID string) (*entity.UserCanvasVersion, error) {
+	var version entity.UserCanvasVersion
+	err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "user_canvas_id").
+		Take(&version, "id = ?", versionID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrUserCanvasVersionNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &version, nil
+}
+
+func (dao *UserCanvasVersionDAO) ListDSLByIDs(ctx context.Context, db *gorm.DB, canvasID string, ids []string) ([]entity.UserCanvasVersion, error) {
+	var versions []entity.UserCanvasVersion
+	err := db.WithContext(ctx).Select("id", "dsl").Where("user_canvas_id = ? AND id IN ?", canvasID, ids).Find(&versions).Error
+	return versions, err
+}
+
 // ListByCanvasID returns every version of the given canvas, ordered by
 // create_time DESC so the most recent publish appears first.
 func (dao *UserCanvasVersionDAO) ListByCanvasID(ctx context.Context, db *gorm.DB, canvasID string) ([]*entity.UserCanvasVersion, error) {
@@ -281,8 +301,20 @@ func (dao *UserCanvasVersionDAO) GetLatestReleaseTimes(ctx context.Context, db *
 // DeleteTx is the transactional variant of Delete. Used by
 // service.AgentService.DeleteVersion so the version-row removal and the
 // (future) parent-canvas stat update land in one atomic write.
-func (dao *UserCanvasVersionDAO) DeleteTx(ctx context.Context, tx *gorm.DB, id string) error {
-	return tx.WithContext(ctx).Where("id = ?", id).Delete(&entity.UserCanvasVersion{}).Error
+func (dao *UserCanvasVersionDAO) DeleteTx(ctx context.Context, tx *gorm.DB, versionID string) error {
+	if _, err := lockAgentVersion(ctx, tx, versionID); err != nil {
+		return err
+	}
+	var session entity.API4Conversation
+	err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+		Take(&session, "agent_version_id = ?", versionID).Error
+	if err == nil {
+		return errors.New("cannot delete an agent version used by a session")
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	return tx.WithContext(ctx).Where("id = ?", versionID).Delete(&entity.UserCanvasVersion{}).Error
 }
 
 // pipelineVersionReferenceTables are the tables that can pin a canvas

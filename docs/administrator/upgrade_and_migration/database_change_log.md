@@ -42,7 +42,8 @@ Startup order in `InitDB` for `ragflow_server --migrate` ([database.go](https://
 12. `MigrateDSLVersionColumns` and `BackfillDSLVersionBindings` — add pipeline version columns and bind existing dataflow canvases, then record `v1.0.0-rc3.dev6`.
 13. `migrateConversationReferences` — move answer references into message rows and record `v1.0.0-rc3.dev7`.
 14. `migrateResourceUserIDs` — backfills resource `user_id` values from their owner columns and records `v1.0.0.1`. `AutoMigrate` creates the columns before this step runs.
-15. `migrateIngestionLegacyConfigs` — normalizes top-level flat and component-node legacy ingestion params in datasets, documents, and custom canvas DSLs, then records `v1.0.0.2`. It runs last because its target version sorts above every earlier gated step.
+15. `migrateIngestionLegacyConfigs` — normalizes top-level flat and component-node legacy ingestion params in datasets, documents, and custom canvas DSLs, then records `v1.0.0.2`.
+16. `migrateAgentSessionDSL` — backfills agent session runtime state and version IDs, clears the old DSL column, and records `v1.0.0.3`. Desktop SQLite runs this step after adding the new columns.
 
 After the migration or runtime schema path, `InitDB` ensures `user.last_login_tenant` exists. This unversioned column is shared by both editions and is added during normal server startup as well; it has no data backfill.
 
@@ -66,6 +67,7 @@ Normal startup also runs `SeedCanvasTemplates` without a version gate. It seeds 
 | `v1.0.0-rc3.dev7` | Store conversation references in each assistant message | `conversationReferenceTargetVersion` |
 | `v1.0.0.1` | Backfill resource-owner `user_id` values from `created_by` or `tenant_id` | `resourceUserIDMigrationTargetVersion` |
 | `v1.0.0.2` | Normalize legacy Extractor / TitleChunker / TokenChunker params in `knowledgebase`, `document`, `user_canvas`, and `user_canvas_version` | `ingestionLegacyConfigTargetVersion` |
+| `v1.0.0.3` | Add agent session version bindings and move session state out of `api_4_conversation.dsl` | `agentSessionDSLTargetVersion` |
 | Unversioned | Preserve the precision of existing MySQL `datetime` columns during `AutoMigrate` | Stored column type checked on each run; no version marker |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v1.0.0-rc1` step, and a database at or above `v1.0.0-rc1` runs neither.
@@ -407,6 +409,12 @@ To convert a skipped row:
 A skipped `user_canvas_version` row is a historical snapshot; the live `user_canvas` row is what the runtime and UI use. Until the row is re-saved or converted, the Go ingestion runtime ignores its legacy flat keys, so the old extractor/chunker settings do not take effect; the frontend fallback still displays them. The skipped row does not block startup.
 
 ---
+
+## v1.0.0.3
+
+`api_4_conversation.agent_version_id` references a saved version of the session's agent. A NULL value selects the current agent draft for each new turn. The new `runtime_state` column holds conversation state and the workflow needed to resume a paused turn.
+
+The migration pins a legacy session when its recorded version title uniquely identifies a version of the same agent and the saved workflow matches. Other legacy sessions follow the draft. The migration copies readable snapshots into runtime state so any existing checkpoint can still use its original graph. Each session releases its migrated graph when a turn completes. The migration sets the old `dsl` column to SQL NULL, including for unreadable values. Run the migration with old server processes stopped.
 
 ## Version-less steps
 

@@ -113,7 +113,7 @@ func TestCreateAgentRunSessionSource(t *testing.T) {
 			if tt.channel {
 				ctx = context.WithValue(ctx, channelAgentRunContextKey{}, true)
 			}
-			if err := svc.createAgentRunSession(ctx, tt.sessionID, "canvas-source", map[string]any{}, nil, "hello"); err != nil {
+			if err := svc.createAgentRunSession(ctx, tt.sessionID, "canvas-source", nil, "hello"); err != nil {
 				t.Fatalf("createAgentRunSession: %v", err)
 			}
 			session, err := dao.NewAPI4ConversationDAO().GetMetadataBySessionID(t.Context(), testDB, tt.sessionID, "canvas-source")
@@ -179,7 +179,7 @@ func TestPersistAgentRunSessionPreservesThinking(t *testing.T) {
 	if err := svc.persistAgentRunQuestion(ctx, "canvas-think", "session-think", "msg-think-1", "question", 1); err != nil {
 		t.Fatalf("persist question: %v", err)
 	}
-	if err := svc.persistAgentRunSession(permission.WithIdentity(context.Background(), "user-1", ""), "canvas-think", "session-think", "msg-think-1", "question", "final answer", "reasoning trace", map[string]interface{}{}, nil, nil, true); err != nil {
+	if err := svc.persistAgentRunSession(permission.WithIdentity(context.Background(), "user-1", ""), "canvas-think", "session-think", "msg-think-1", "question", "final answer", "reasoning trace", map[string]interface{}{}, nil, nil, true, false); err != nil {
 		t.Fatalf("persist: %v", err)
 	}
 

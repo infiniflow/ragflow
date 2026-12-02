@@ -224,7 +224,7 @@ func TestRefreshChannelAgentDSLRetainsOnlyCompatibleConversationState(t *testing
 		},
 		"variables": map[string]any{"changed": map[string]any{"type": "string", "value": "old"}},
 	}
-	got := refreshChannelAgentDSL(draft, old)
+	got := refreshDraftAgentDSL(draft, old)
 	for _, key := range []string{"history", "memory"} {
 		if !reflect.DeepEqual(got[key], old[key]) {
 			t.Fatalf("%s = %#v, want %#v", key, got[key], old[key])
@@ -275,11 +275,11 @@ func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
 	}
 	sessionID := channelSessionID("workflow", channel.ID, msg.ChatID)
 	session := getAPIConversationForTest(t, db, sessionID)
-	beforeHistory := session.DSL["history"].([]any)
+	beforeHistory := session.RuntimeState["history"].([]any)
 	if len(beforeHistory) != 2 {
 		t.Fatalf("first turn history = %#v", beforeHistory)
 	}
-	// Ordinary and explicit-version sessions retain their established snapshots.
+	// Draft sessions follow edits while explicit-version sessions stay pinned.
 	run := func(id, version, want string) {
 		t.Helper()
 		events, err := runner.RunAgent(WithAgentSessionID(ctx, id), "workflow", id, version, "probe", nil)
@@ -301,16 +301,16 @@ func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
 		t.Fatalf("updated same conversation: %q %v", answer, err)
 	}
 	session = getAPIConversationForTest(t, db, sessionID)
-	history := session.DSL["history"].([]any)
+	history := session.RuntimeState["history"].([]any)
 	if len(history) != 4 || !reflect.DeepEqual(history[0], beforeHistory[0]) {
 		t.Fatalf("conversation history = %#v", history)
 	}
-	message := session.DSL["components"].(map[string]any)["message"].(map[string]any)
-	if text := message["params"].(map[string]any)["text"]; text != "v2" {
-		t.Fatalf("persisted graph text = %v", text)
+	if _, ok := session.RuntimeState["checkpoint_dsl"]; ok {
+		t.Fatalf("completed turn kept a checkpoint workflow: %#v", session.RuntimeState)
 	}
-	run("ordinary", "", "v1")
+	run("ordinary", "", "v2")
 	run("explicit-version", "released", "v1")
+	run("explicit-version", "", "v1")
 	run("new-ordinary", "", "v2")
 	for _, chatID := range []string{"new-external", "external"} {
 		msg.ChatID = chatID
@@ -337,7 +337,7 @@ func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
 		t.Fatalf("switched target: %q %v", answer, err)
 	}
 	otherSession := getAPIConversationForTest(t, db, channelSessionID("other", channel.ID, msg.ChatID))
-	if otherSession.DialogID != "other" || len(otherSession.DSL["history"].([]any)) != 2 {
+	if otherSession.DialogID != "other" || len(otherSession.RuntimeState["history"].([]any)) != 2 {
 		t.Fatalf("switched target session = %+v", otherSession)
 	}
 }

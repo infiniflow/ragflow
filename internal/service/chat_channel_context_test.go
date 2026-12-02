@@ -207,7 +207,7 @@ func TestPrepareChatChannelCompletionAgentRefreshAndResume(t *testing.T) {
 	}
 	session := getAPIConversationForTest(t, db, channelSessionID("workflow", "channel", "external"))
 	if session.Source == nil || *session.Source != string(entity.AgentSessionSourceChatChannel) ||
-		session.Name == nil || *session.Name != "(channel: Telegram) first" || len(session.DSL["history"].([]any)) < 4 {
+		session.Name == nil || *session.Name != "(channel: Telegram) first" || len(session.RuntimeState["history"].([]any)) < 4 {
 		t.Fatalf("channel metadata/history lost: %+v", session)
 	}
 }

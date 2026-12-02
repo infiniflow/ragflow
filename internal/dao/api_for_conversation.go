@@ -53,6 +53,15 @@ func (dao *API4ConversationDAO) Create(ctx context.Context, db *gorm.DB, conv *e
 		return errors.New("api4 conversation: nil row")
 	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if conv.AgentVersionID != nil {
+			version, err := lockAgentVersion(ctx, tx, *conv.AgentVersionID)
+			if err != nil {
+				return err
+			}
+			if version.UserCanvasID != conv.DialogID {
+				return ErrUserCanvasVersionNotFound
+			}
+		}
 		if err := tx.Create(conv).Error; err != nil {
 			return err
 		}
@@ -124,16 +133,12 @@ func (dao *API4ConversationDAO) Stats(ctx context.Context, db *gorm.DB, tenantID
 	return rows, err
 }
 
-func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, includeDSL bool, options ...ConversationHistoryOptions) (*entity.API4Conversation, error) {
+func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, options ...ConversationHistoryOptions) (*entity.API4Conversation, error) {
 	historyOptions := ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
-	query := db
-	if !includeDSL {
-		query = query.Omit("dsl")
-	}
-	result, err := dao.GetMetadataBySessionID(ctx, query, sessionID, agentID)
+	result, err := dao.GetMetadataBySessionID(ctx, db, sessionID, agentID)
 	if err != nil || result == nil {
 		return result, err
 	}
@@ -143,8 +148,17 @@ func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB,
 	return result, nil
 }
 
-// GetMetadataBySessionID avoids history hydration for authorization and DSL reads.
+// GetMetadataBySessionID loads session metadata without the runtime state or transcript.
 func (dao *API4ConversationDAO) GetMetadataBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
+	return dao.getSession(ctx, db.Omit("dsl", "runtime_state"), sessionID, agentID)
+}
+
+// GetRunSession loads the metadata and state needed to continue a run.
+func (dao *API4ConversationDAO) GetRunSession(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
+	return dao.getSession(ctx, db.Omit("dsl"), sessionID, agentID)
+}
+
+func (dao *API4ConversationDAO) getSession(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
 	var result entity.API4Conversation
 	tx := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Where("id = ? AND dialog_id = ?", sessionID, agentID).Find(&result)
 	if tx.Error != nil {
@@ -164,7 +178,7 @@ func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id str
 		historyOptions = options[0]
 	}
 	var result entity.API4Conversation
-	tx := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Take(&result, "id = ?", id)
+	tx := db.WithContext(ctx).Omit("dsl").Take(&result, "id = ?", id)
 	if tx.Error != nil {
 		if errors.Is(tx.Error, gorm.ErrRecordNotFound) {
 			return nil, nil
