@@ -21,6 +21,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
@@ -31,6 +32,35 @@ import (
 
 	"gorm.io/gorm"
 )
+
+func init() {
+	resolveModelListTenantForAccessUser = resolveCommunityModelListTenantForAccessUser
+}
+
+func resolveCommunityModelListTenantForAccessUser(ctx context.Context, requestedTenantID, accessUserID string) (string, error) {
+	accessUserID = strings.TrimSpace(accessUserID)
+	if accessUserID == "" {
+		return requestedTenantID, nil
+	}
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if currentUserID == "" {
+		return "", permission.ErrUnauthenticated
+	}
+	ownerMembership, err := dao.NewUserTenantDAO().GetOwnerByUserID(ctx, dao.DB, accessUserID)
+	if err != nil {
+		if dao.IsNotFoundErr(err) {
+			return "", permission.ErrResourceNotFound
+		}
+		return "", err
+	}
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, currentUserID, ownerMembership.TenantID); err != nil {
+		if dao.IsNotFoundErr(err) {
+			return "", permission.ErrResourceNotFound
+		}
+		return "", err
+	}
+	return ownerMembership.TenantID, nil
+}
 
 func checkAgentSessionDeleteAccess(ctx context.Context, agentID string) (string, bool, error) {
 	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
@@ -140,8 +170,43 @@ func (m *ModelProviderService) providersForInstanceList(ctx context.Context, pro
 	return []*entity.TenantModelProvider{provider}, nil
 }
 
-func queryScopeForAccessUser(ctx context.Context, checker *permission.Checker, query permission.ScopeQuery, _ string) (permission.QueryScope, error) {
-	return checker.QueryScope(ctx, query)
+func queryScopeForAccessUser(ctx context.Context, checker *permission.Checker, query permission.ScopeQuery, accessUserID string) (permission.QueryScope, error) {
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	accessUserID = strings.TrimSpace(accessUserID)
+	if accessUserID == "" || accessUserID == currentUserID {
+		return checker.QueryScope(ctx, query)
+	}
+	if currentUserID == "" {
+		return permission.QueryScope{}, permission.ErrMembershipNotFound
+	}
+	ownerMembership, err := dao.NewUserTenantDAO().GetOwnerByUserID(ctx, dao.DB, accessUserID)
+	if err != nil {
+		if dao.IsNotFoundErr(err) {
+			return permission.QueryScope{}, permission.ErrResourceNotFound
+		}
+		return permission.QueryScope{}, err
+	}
+	tenantID := ownerMembership.TenantID
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, currentUserID, tenantID); err != nil {
+		if dao.IsNotFoundErr(err) {
+			return permission.QueryScope{}, permission.ErrResourceNotFound
+		}
+		return permission.QueryScope{}, err
+	}
+	teamCtx := permission.WithIdentity(ctx, currentUserID, tenantID)
+	accessCtx := permission.WithIdentity(ctx, accessUserID, tenantID)
+	currentScope, err := checker.QueryScope(teamCtx, query)
+	if err != nil {
+		return permission.QueryScope{}, err
+	}
+	accessScope, err := checker.QueryScope(accessCtx, query)
+	if err != nil {
+		return permission.QueryScope{}, err
+	}
+	if query.Kind == permission.ResourceKindModelProvider || query.Kind == permission.ResourceKindModel {
+		return accessScope, nil
+	}
+	return currentScope.Intersect(accessScope), nil
 }
 
 // EnrichMessage leaves the heartbeat unchanged in the community edition.
