@@ -338,6 +338,9 @@ var memoryRowExtraColumns = []struct {
 	{Name: "consolidated_at", Type: "varchar", Default: ""},
 	{Name: "consolidation_failed_at", Type: "varchar", Default: ""},
 	{Name: "meta", Type: "varchar", Default: ""},
+	// mentioned_at is when the conversation said the row, as opposed to
+	// valid_at, which is when it happened.
+	{Name: "mentioned_at", Type: "varchar", Default: ""},
 }
 
 // ensureMemoryConsolidationColumns adds the memory-row columns an existing
@@ -3306,10 +3309,12 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 			continue
 		}
 
-		// Handle must_not specially
+		// Handle must_not specially. Each exclusion in the list form is
+		// negated on its own: negating their conjunction would let a row that
+		// satisfies only one of them through.
 		if k == "must_not" {
-			if m, ok := v.(map[string]interface{}); ok {
-				if expr := equivalentConditionToStrRaw(m, tableColumns, memIndex); expr != "" {
+			for _, exclusion := range types.FilterExclusions(v) {
+				if expr := equivalentConditionToStrRaw(exclusion, tableColumns, memIndex); expr != "" {
 					cond = append(cond, "NOT ("+expr+")")
 				}
 			}

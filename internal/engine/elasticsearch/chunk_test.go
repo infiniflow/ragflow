@@ -494,6 +494,49 @@ func TestBuildBoolQueryFromConditionIDFilter(t *testing.T) {
 	}, []string{"id", "_id"}, "terms")
 }
 
+// TestMemoryIndexMessageIDFilterKeepsNumericTerms pins the graph arm's id read.
+// message_id is a long on the memory mapping and the arm hands over int64 ids,
+// so the terms values must stay numbers (a quoted string would not match) and
+// the field must not be renamed by the memory mapping.
+func TestMemoryIndexMessageIDFilterKeepsNumericTerms(t *testing.T) {
+	query := buildBoolQueryFromCondition(map[string]interface{}{
+		"memory_id":  []string{"mem-1"},
+		"message_id": []interface{}{int64(11), int64(12)},
+	}, nil, false, true)
+	boolQuery, ok := query["bool"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("query = %#v, want a bool query", query)
+	}
+	clauses, ok := boolQuery["filter"].([]interface{})
+	if !ok {
+		t.Fatalf("filter = %#v", boolQuery["filter"])
+	}
+	found := false
+	for _, clause := range clauses {
+		terms := clause.(map[string]interface{})["terms"]
+		termsMap, ok := terms.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		values, ok := termsMap["message_id"].([]interface{})
+		if !ok {
+			continue
+		}
+		found = true
+		if len(values) != 2 {
+			t.Fatalf("message_id terms = %v", values)
+		}
+		for index, want := range []int64{11, 12} {
+			if got, ok := values[index].(int64); !ok || got != want {
+				t.Fatalf("message_id terms[%d] = %#v, want int64 %d", index, values[index], want)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no terms clause on message_id: %#v", clauses)
+	}
+}
+
 // TestRankFeatureDoesNotWidenChunkIDScope pins why id must be a filter clause:
 // Search appends rank_feature queries to bool.should, so an id restriction
 // living in that slot is satisfied by the rank feature alone once

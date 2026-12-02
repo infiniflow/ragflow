@@ -242,6 +242,46 @@ func compilationKindFilter(kind string) map[string]any {
 	}}
 }
 
+// LoneExistsField returns the field named by a condition that is exactly
+// {"exists": field}. A negation of that shape has an exact mirror predicate
+// (`column IS NULL`), so engines render it directly instead of building the
+// positive condition and wrapping it.
+func LoneExistsField(condition map[string]any) (string, bool) {
+	if len(condition) != 1 {
+		return "", false
+	}
+	field, ok := condition["exists"].(string)
+	if !ok || field == "" {
+		return "", false
+	}
+	return field, true
+}
+
+// FilterExclusions returns the conditions carried by a must_not value.
+//
+// Both shapes are accepted: one condition map, which is negated as a whole (the
+// historical reading), and a list of condition maps, each negated on its own.
+// The list form exists because "not a and not b" is not "not (a and b)": a
+// caller that has two independent exclusions must not merge them into one map,
+// or a row satisfying only one of them slips through.
+func FilterExclusions(value any) []map[string]any {
+	switch value := value.(type) {
+	case map[string]any:
+		return []map[string]any{value}
+	case []map[string]any:
+		return value
+	case []any:
+		var out []map[string]any
+		for _, child := range value {
+			if child, ok := child.(map[string]any); ok {
+				out = append(out, child)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 func FilterClauses(value any) []map[string]any {
 	switch value := value.(type) {
 	case []map[string]any:

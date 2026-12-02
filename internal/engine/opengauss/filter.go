@@ -110,16 +110,9 @@ func prepareFilterGroups(condition map[string]any, kind string) (map[string]any,
 			}
 			prepared[key] = group
 		case "must_not":
-			child, ok := value.(map[string]any)
-			if !ok || child == nil {
-				return nil, fmt.Errorf("opengauss: must_not requires a filter object")
-			}
-			child, err := prepareFilterGroups(child, kind)
+			child, err := prepareMustNot(value, kind)
 			if err != nil {
 				return nil, err
-			}
-			if kind == "chunk" {
-				child = types.CompilationFilter(child)
 			}
 			prepared[key] = child
 		case "exists":
@@ -129,6 +122,44 @@ func prepareFilterGroups(condition map[string]any, kind string) (map[string]any,
 		}
 	}
 	return prepared, nil
+}
+
+// prepareMustNot validates and prepares a must_not value: one condition map,
+// negated as a whole, or a list of condition maps, each negated on its own.
+func prepareMustNot(value any, kind string) (any, error) {
+	switch exclusions := value.(type) {
+	case map[string]any:
+		if exclusions == nil {
+			return nil, fmt.Errorf("opengauss: must_not requires a filter object")
+		}
+		return prepareMustNotCondition(exclusions, kind)
+	case []any:
+		children := make([]map[string]any, 0, len(exclusions))
+		for _, item := range exclusions {
+			exclusion, ok := item.(map[string]any)
+			if !ok || exclusion == nil {
+				return nil, fmt.Errorf("opengauss: must_not requires filter objects")
+			}
+			child, err := prepareMustNotCondition(exclusion, kind)
+			if err != nil {
+				return nil, err
+			}
+			children = append(children, child)
+		}
+		return children, nil
+	}
+	return nil, fmt.Errorf("opengauss: must_not requires a filter object")
+}
+
+func prepareMustNotCondition(exclusion map[string]any, kind string) (map[string]any, error) {
+	child, err := prepareFilterGroups(exclusion, kind)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "chunk" {
+		child = types.CompilationFilter(child)
+	}
+	return child, nil
 }
 
 func buildPredicate(condition map[string]any, kind string, columns map[string]columnMeta) (string, []any, error) {
@@ -216,12 +247,17 @@ func buildPredicate(condition map[string]any, kind string, columns map[string]co
 			}
 			filter.appendExists(column, columns)
 		case "must_not":
-			clause, args, err := buildPredicate(value.(map[string]any), kind, columns)
-			if err != nil {
-				return "", nil, err
+			// Each exclusion is negated on its own: the list form carries
+			// independent exclusions, and negating their conjunction would let
+			// a row that satisfies only one of them through.
+			for _, exclusion := range types.FilterExclusions(value) {
+				clause, args, err := buildPredicate(exclusion, kind, columns)
+				if err != nil {
+					return "", nil, err
+				}
+				filter.raw("(" + shiftPlaceholders(clause, len(filter.args)) + ") IS NOT TRUE")
+				filter.args = append(filter.args, args...)
 			}
-			filter.raw("(" + shiftPlaceholders(clause, len(filter.args)) + ") IS NOT TRUE")
-			filter.args = append(filter.args, args...)
 		case "metadata_filtering_conditions":
 			if err := filter.appendMetadataFilteringConditions(value); err != nil {
 				return "", nil, err

@@ -54,13 +54,13 @@ describe('KnowledgeGraph styling scope', () => {
     expect(highlighted.highlightNodeId).toBe('Ada');
   });
 
-  it.each([
-    CompilationTemplateKind.MemoryFacts,
-    CompilationTemplateKind.Empty,
-  ])('leaves %s on the default graph colors and tooltip', (kind) => {
-    render(<RepresentationRenderer template={{ ...Template, kind }} />);
-    const props = mockGraphRender.mock.calls.at(-1)![0];
-    expect(props.getNodeColor).toBeUndefined();
-    expect(props.getNodeLabel).toBeUndefined();
-  });
+  it.each([CompilationTemplateKind.MemoryFacts, CompilationTemplateKind.Empty])(
+    'leaves %s on the default graph colors and tooltip',
+    (kind) => {
+      render(<RepresentationRenderer template={{ ...Template, kind }} />);
+      const props = mockGraphRender.mock.calls.at(-1)![0];
+      expect(props.getNodeColor).toBeUndefined();
+      expect(props.getNodeLabel).toBeUndefined();
+    },
+  );
 });

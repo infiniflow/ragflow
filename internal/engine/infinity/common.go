@@ -425,10 +425,12 @@ func buildFilterFromConditionRaw(condition map[string]interface{}, tableColumns 
 			continue
 		}
 
-		// Handle must_not conditions -> NOT (...)
+		// Handle must_not conditions -> NOT (...). Each exclusion in the list
+		// form is negated on its own: negating their conjunction would let a
+		// row that satisfies only one of them through.
 		if k == "must_not" {
-			if m, ok := v.(map[string]interface{}); ok {
-				if expr := buildFilterFromConditionRaw(m, tableColumns); expr != "" {
+			for _, exclusion := range types.FilterExclusions(v) {
+				if expr := buildFilterFromConditionRaw(exclusion, tableColumns); expr != "" {
 					conditions = append(conditions, "NOT ("+expr+")")
 				}
 			}

@@ -44,8 +44,8 @@ export function buildCompilationFormSchema(t: TFunction) {
       (values) =>
         Boolean(
           values.compilation_template_group_id ||
-            values.compilation_template_id ||
-            values.builtin_compiler_id,
+          values.compilation_template_id ||
+          values.builtin_compiler_id,
         ),
       {
         path: ['compilation_template_group_id'],

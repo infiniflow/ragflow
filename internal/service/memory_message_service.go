@@ -93,6 +93,57 @@ type MemoryMessage struct {
 	// resolves relative dates against it; empty means the time is unknown and the
 	// extractor must not invent one.
 	CreatedAt string
+	// Turns carries a whole session in one task: every turn with its own time, so
+	// extraction sees the session the way hindsight's retain batch does instead of
+	// one isolated exchange at a time. When empty the single UserInput/AgentResponse
+	// pair above is the batch of one.
+	Turns []MemoryTurn
+}
+
+// MemoryTurn is one exchange inside a batched session submission. Its CreatedAt
+// is the turn's own clock, which is what the extractor anchors relative dates to.
+type MemoryTurn struct {
+	UserInput     string
+	AgentResponse string
+	CreatedAt     string
+}
+
+// turns returns the message as a list of turns, so callers that predate batching
+// keep working without a second code path.
+func (m MemoryMessage) turns() []MemoryTurn {
+	if len(m.Turns) > 0 {
+		return m.Turns
+	}
+	if m.UserInput == "" && m.AgentResponse == "" {
+		return nil
+	}
+	return []MemoryTurn{{UserInput: m.UserInput, AgentResponse: m.AgentResponse, CreatedAt: m.CreatedAt}}
+}
+
+// lastTurnAt is the batch's clock: the newest turn time it carries. Extraction
+// falls back to it when a fact does not say when it happened.
+func (m MemoryMessage) lastTurnAt() string {
+	last := m.CreatedAt
+	for _, turn := range m.Turns {
+		if turn.CreatedAt > last {
+			last = turn.CreatedAt
+		}
+	}
+	return last
+}
+
+// renderTranscript renders every turn with its own timestamp, the same shape a
+// single turn gets. A turn without a time keeps its text and says nothing about
+// when it happened, so the extractor cannot invent a date for it.
+func renderTranscript(turns []MemoryTurn) string {
+	lines := make([]string, 0, len(turns)*3)
+	for _, turn := range turns {
+		if when := strings.TrimSpace(turn.CreatedAt); when != "" {
+			lines = append(lines, "Conversation time: "+when)
+		}
+		lines = append(lines, "User Input: "+turn.UserInput, "Agent Response: "+turn.AgentResponse)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // MemoryFailure describes one memory that failed to save.
@@ -424,10 +475,20 @@ func buildRawMessage(
 	memoryID string,
 	msg MemoryMessage,
 ) map[string]any {
-	content := fmt.Sprintf("User Input: %s\nAgent Response: %s",
-		msg.UserInput, msg.AgentResponse)
-	// valid_at is stamped as server-local wall clock, not UTC.
+	// A batched session keeps every turn's own timestamp in the stored content,
+	// so the raw row stays readable and a re-extraction anchors the same way the
+	// first pass did.
+	content := renderTranscript(msg.turns())
+	// valid_at is stamped as server-local wall clock, not UTC. A turn that says
+	// when it happened keeps its own time so imported history lands in the right
+	// window; only a live turn falls back to the moment it was written. A batch
+	// is anchored to its newest turn.
 	now := memoryNow()
+	if anchor := msg.lastTurnAt(); anchor != "" {
+		if parsed, err := time.ParseInLocation(memoryTimeLayout, anchor, time.Local); err == nil {
+			now = parsed
+		}
+	}
 	validAt := now.Format(memoryTimeLayout)
 	return map[string]any{
 		"message_id":   rawMessageID,
@@ -439,6 +500,9 @@ func buildRawMessage(
 		"session_id":   msg.SessionID,
 		"content":      content,
 		"valid_at":     validAt,
+		// A raw turn is mentioned and valid at the same instant, so the reading
+		// side can treat every row uniformly.
+		"mentioned_at": validAt,
 		"invalid_at":   nil,
 		"forget_at":    nil,
 		"status":       true,
@@ -465,18 +529,37 @@ func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessa
 		BeginAt:     &beginAt,
 		Digest:      &digest,
 	}
+	input := entity.JSONMap{
+		"user_id":        msg.UserID,
+		"agent_id":       msg.AgentID,
+		"session_id":     msg.SessionID,
+		"user_input":     msg.UserInput,
+		"agent_response": msg.AgentResponse,
+		// The extraction worker resolves relative dates against this value.
+		// A turn that says when it happened must carry that time through,
+		// otherwise an imported 2024 turn is extracted against today's clock
+		// and every "March 29" comes back as the current year.
+		"conversation_at": memoryReferenceTime(msg).Format(memoryTimeLayout),
+	}
+	// A session batch travels with the task: the worker extracts the turns as one
+	// conversation, which is what lets a later turn refine an earlier one instead
+	// of producing two unrelated facts.
+	if turns := msg.turns(); len(turns) > 1 {
+		encoded := make([]map[string]any, 0, len(turns))
+		for _, turn := range turns {
+			encoded = append(encoded, map[string]any{
+				"user_input":      turn.UserInput,
+				"agent_response":  turn.AgentResponse,
+				"conversation_at": turn.CreatedAt,
+			})
+		}
+		input["turns"] = encoded
+	}
 	memoryTask := &entity.MemoryTask{
-		TaskID:   taskID,
-		MemoryID: memoryID,
-		SourceID: rawMessageID,
-		Input: entity.JSONMap{
-			"user_id":         msg.UserID,
-			"agent_id":        msg.AgentID,
-			"session_id":      msg.SessionID,
-			"user_input":      msg.UserInput,
-			"agent_response":  msg.AgentResponse,
-			"conversation_at": memoryNow().Format(memoryTimeLayout),
-		},
+		TaskID:    taskID,
+		MemoryID:  memoryID,
+		SourceID:  rawMessageID,
+		Input:     input,
 		State:     entity.MemoryTaskStatePending,
 		LastError: "",
 	}

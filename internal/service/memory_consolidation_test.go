@@ -1180,3 +1180,45 @@ func TestMemoryRowFailedReadsOnlyTheColumn(t *testing.T) {
 		}
 	}
 }
+
+// TestExtractJSONObjectIgnoresReasoning pins the parser against thinking models:
+// the reasoning block can contain braces, so the payload has to be located after
+// the block is removed. An unterminated block yields no payload at all rather
+// than a spliced prefix.
+func TestExtractJSONObjectIgnoresReasoning(t *testing.T) {
+	// The tags are assembled from parts so the test source stays readable without
+	// embedding a literal block.
+	open := "<" + "think>"
+	closeTag := "<" + "/" + "think>"
+	cases := []struct {
+		name  string
+		reply string
+		want  string
+	}{
+		{
+			name:  "reasoning with braces",
+			reply: open + "thinking about {\"actions\": []} first" + closeTag + `{"actions": [{"action": "skip"}]}`,
+			want:  `{"actions": [{"action": "skip"}]}`,
+		},
+		{
+			name:  "no reasoning",
+			reply: `{"actions": [{"action": "skip"}]}`,
+			want:  `{"actions": [{"action": "skip"}]}`,
+		},
+		{
+			name:  "unterminated reasoning",
+			reply: open + `thinking about {"actions":`,
+			want:  "",
+		},
+		{
+			name:  "two blocks",
+			reply: open + "a {" + closeTag + `{"actions": []}` + open + "b {" + closeTag,
+			want:  `{"actions": []}`,
+		},
+	}
+	for _, tc := range cases {
+		if got := extractJSONObject(tc.reply); got != tc.want {
+			t.Fatalf("%s: extractJSONObject = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

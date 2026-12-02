@@ -885,6 +885,57 @@ func TestSearchMessageFiltersAccessibleMemoryAndDefaultsStatus(t *testing.T) {
 	if req.Limit != 5 {
 		t.Fatalf("Limit = %d, want 5", req.Limit)
 	}
+	// Two independent exclusions: forgotten messages, and the graph scaffolding
+	// rows a recall that named no message type must not answer with. They stay
+	// separate elements because must_not negates a condition as a whole.
+	exclusions, ok := req.Filter["must_not"].([]interface{})
+	if !ok || len(exclusions) != 2 {
+		t.Fatalf("must_not = %#v, want two exclusions", req.Filter["must_not"])
+	}
+	if forget, ok := exclusions[0].(map[string]interface{}); !ok || forget["exists"] != "forget_at" {
+		t.Fatalf("first exclusion = %#v, want exists forget_at", exclusions[0])
+	}
+	if graph, ok := exclusions[1].(map[string]interface{}); !ok {
+		t.Fatalf("second exclusion = %#v", exclusions[1])
+	} else if types, ok := graph["message_type"].([]string); !ok || !reflect.DeepEqual(types, []string{memoryEntityMessageType, memoryLinkMessageType}) {
+		t.Fatalf("second exclusion = %#v, want the entity/link scaffolding types", graph)
+	}
+}
+
+// TestSearchMessageKeepsForgottenExclusionWithTypedRecall covers the recall that
+// names a message type: the scaffolding exclusion no longer applies, but the
+// forgotten-message exclusion must survive on its own.
+func TestSearchMessageKeepsForgottenExclusionWithTypedRecall(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+	seedMemoryMessages(t)
+
+	docEngine := &memoryMessageDocEngine{searchResp: &enginetypes.SearchResult{}}
+	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: docEngine}
+	filter := map[string]interface{}{
+		"memory_id":    []string{"mem-owned"},
+		"message_type": "raw",
+	}
+	params := map[string]interface{}{"query": "", "top_n": 5, "similarity_threshold": 0.2, "keywords_similarity_weight": 0.7}
+	if _, code, err := svc.SearchMessage(serviceTestContext(t, "user-1", "user-1"), filter, params); err != nil {
+		t.Fatalf("SearchMessage error: %v", err)
+	} else if code != common.CodeSuccess {
+		t.Fatalf("code = %v, want %v", code, common.CodeSuccess)
+	}
+
+	req := docEngine.searchReq
+	if req == nil {
+		t.Fatal("expected doc engine search request")
+	}
+	if !reflect.DeepEqual(req.Filter["message_type"], []string{"raw"}) {
+		t.Fatalf("message_type filter = %#v, want [raw]", req.Filter["message_type"])
+	}
+	exclusions, ok := req.Filter["must_not"].([]interface{})
+	if !ok || len(exclusions) != 1 {
+		t.Fatalf("must_not = %#v, want the forgotten exclusion only", req.Filter["must_not"])
+	}
+	if forget, ok := exclusions[0].(map[string]interface{}); !ok || forget["exists"] != "forget_at" {
+		t.Fatalf("exclusion = %#v, want exists forget_at", exclusions[0])
+	}
 }
 
 func TestUpdateMessageUpdatesStatusByMessageDocID(t *testing.T) {

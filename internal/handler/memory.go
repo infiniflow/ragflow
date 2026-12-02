@@ -22,6 +22,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -547,9 +548,25 @@ type AddMessageRequest struct {
 	MemoryIDs     messageMemoryIDs `json:"memory_id" binding:"required"`
 	AgentID       string           `json:"agent_id" binding:"required"`
 	SessionID     string           `json:"session_id" binding:"required"`
-	UserInput     string           `json:"user_input" binding:"required"`
-	AgentResponse string           `json:"agent_response" binding:"required"`
+	UserInput     string           `json:"user_input"`
+	AgentResponse string           `json:"agent_response"`
 	UserID        string           `json:"user_id"`
+	// ConversationAt is when the turn happened (RFC 3339 or "2006-01-02
+	// 15:04:05"). Omit it for a live turn; supply it when importing history so
+	// extraction anchors relative dates to the conversation, not to now.
+	ConversationAt string `json:"conversation_at"`
+	// Messages submits a whole session in one call. Each turn keeps its own
+	// timestamp, and extraction sees the turns together, which is how hindsight's
+	// retain batch reads a conversation. When set, the single-turn fields above
+	// are ignored.
+	Messages []AddMessageTurnRequest `json:"messages"`
+}
+
+// AddMessageTurnRequest is one exchange inside a batched session submission.
+type AddMessageTurnRequest struct {
+	UserInput      string `json:"user_input"`
+	AgentResponse  string `json:"agent_response"`
+	ConversationAt string `json:"conversation_at"`
 }
 
 // AddMessage handles POST request for adding messages
@@ -607,12 +624,49 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 		}
 	}
 
+	turns := make([]service.MemoryTurn, 0, len(reqBody.Messages))
+	for index, turn := range reqBody.Messages {
+		turnAt, err := service.NormalizeConversationAt(turn.ConversationAt)
+		if err != nil {
+			common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("messages[%d]: %s", index, err.Error()))
+			return
+		}
+		if strings.TrimSpace(turn.UserInput) == "" && strings.TrimSpace(turn.AgentResponse) == "" {
+			common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("messages[%d] is empty", index))
+			return
+		}
+		turns = append(turns, service.MemoryTurn{
+			UserInput:     turn.UserInput,
+			AgentResponse: turn.AgentResponse,
+			CreatedAt:     turnAt,
+		})
+	}
+	if len(turns) == 0 && (strings.TrimSpace(reqBody.UserInput) == "" || strings.TrimSpace(reqBody.AgentResponse) == "") {
+		common.RespondError(c, common.CodeArgumentError, "user_input and agent_response are required")
+		return
+	}
+
+	conversationAt, err := service.NormalizeConversationAt(reqBody.ConversationAt)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
 	msg := service.MemoryMessage{
 		UserID:        effectiveUserID,
 		AgentID:       reqBody.AgentID,
 		SessionID:     reqBody.SessionID,
 		UserInput:     reqBody.UserInput,
 		AgentResponse: reqBody.AgentResponse,
+		CreatedAt:     conversationAt,
+		Turns:         turns,
+	}
+	// A batch is anchored to its newest turn so relative dates in the last
+	// exchange resolve against the session's own clock.
+	for _, turn := range turns {
+		if turn.CreatedAt > msg.CreatedAt {
+			msg.CreatedAt = turn.CreatedAt
+		}
 	}
 
 	ok, message, err := h.memoryService.AddMessage(c.Request.Context(), []string(reqBody.MemoryIDs), msg)
@@ -910,10 +964,21 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 		"top_n":                      limit,
 		"offset":                     offset,
 	}
-	for _, key := range []string{"as_of", "valid_at_from", "valid_at_to"} {
+	// arms restricts recall to a subset (semantic,lexical,graph,temporal). It
+	// exists for offline ablations; the service rejects unknown names.
+	for _, key := range []string{"as_of", "valid_at_from", "valid_at_to", "query_date", "arms", "boosts"} {
 		if value := strings.TrimSpace(c.Query(key)); value != "" {
 			params[key] = value
 		}
+	}
+	// fusion selects how the arms combine: "rrf" (default) fuses four arms in Go,
+	// "weighted_sum" keeps the pre-existing engine-side hybrid for an A/B.
+	if fusion := strings.ToLower(strings.TrimSpace(c.Query("fusion"))); fusion != "" {
+		if fusion != "rrf" && fusion != "weighted_sum" {
+			common.RespondError(c, common.CodeArgumentError, "fusion must be rrf or weighted_sum")
+			return
+		}
+		params["fusion"] = fusion
 	}
 
 	res, code, err := h.memoryService.SearchFacts(c.Request.Context(), memoryID, filterDict, params)

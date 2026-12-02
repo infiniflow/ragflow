@@ -560,11 +560,35 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 // update/delete by query into an unfiltered one over the whole index.
 
 // mustNotExistsClauses renders field and existence exclusions.
+//
+// The value is either one condition map, negated as a whole, or a list of
+// condition maps, each negated on its own. The list form carries independent
+// exclusions: negating their conjunction would let a doc that satisfies only
+// one of them through.
 func mustNotExistsClauses(value interface{}) []map[string]interface{} {
-	exclusions, ok := value.(map[string]interface{})
-	if !ok {
-		return nil
+	switch exclusions := value.(type) {
+	case map[string]interface{}:
+		return mustNotClausesFor(exclusions)
+	case []interface{}:
+		clauses := make([]map[string]interface{}, 0, len(exclusions))
+		for _, item := range exclusions {
+			if exclusion, ok := item.(map[string]interface{}); ok {
+				clauses = append(clauses, mustNotClausesFor(exclusion)...)
+			}
+		}
+		return clauses
+	case []map[string]interface{}:
+		clauses := make([]map[string]interface{}, 0, len(exclusions))
+		for _, exclusion := range exclusions {
+			clauses = append(clauses, mustNotClausesFor(exclusion)...)
+		}
+		return clauses
 	}
+	return nil
+}
+
+// mustNotClausesFor renders one exclusion condition as must_not clauses.
+func mustNotClausesFor(exclusions map[string]interface{}) []map[string]interface{} {
 	if field, ok := exclusions["exists"]; ok && len(exclusions) == 1 {
 		return []map[string]interface{}{{"exists": map[string]interface{}{"field": field}}}
 	}
@@ -1887,6 +1911,12 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 			continue
 		}
 		if k == "must_not" {
+			// The recursion that expands the exclusion runs on logical field
+			// names, so a memory index has to map them first or the exclusion
+			// would address a column the index does not have.
+			if isMemoryIndex {
+				v = esoscommon.MapMemoryMessageESExclusions(v)
+			}
 			for _, clause := range mustNotExistsClauses(v) {
 				mustNotClauses = append(mustNotClauses, clause)
 			}

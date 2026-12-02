@@ -133,6 +133,45 @@ func TestBuildExtractedMessageValidAtSemantics(t *testing.T) {
 	}
 }
 
+// TestBuildExtractedMessageAnchorsAnOpenFactToItsMention pins the write-side
+// time anchor for a statement with no occurrence window (a conversation fact or
+// a note): valid_at falls back to mentioned_at, so the time arm and the as-of
+// filter can reach the row instead of skipping it for having no timestamp.
+func TestBuildExtractedMessageAnchorsAnOpenFactToItsMention(t *testing.T) {
+	turnAt := time.Date(2026, 3, 14, 9, 30, 0, 0, time.Local)
+	msg := MemoryMessage{
+		UserID:    "u1",
+		AgentID:   "a1",
+		SessionID: "s1",
+		CreatedAt: turnAt.Format(memoryTimeLayout),
+	}
+	row := buildExtractedMessage(42, "mem-1", msg, extractedMemory{
+		MessageID:   8,
+		MessageType: "memory_facts",
+		Content:     "Alice leads infrastructure",
+	})
+
+	if got := row["valid_at"]; got != "2026-03-14 09:30:00" {
+		t.Fatalf("valid_at = %v, want the mention time", got)
+	}
+	if got := row["mentioned_at"]; got != "2026-03-14 09:30:00" {
+		t.Fatalf("mentioned_at = %v", got)
+	}
+	if _, ok := row["valid_at_flt"]; !ok {
+		t.Fatal("a row without occurred_start must still carry the numeric time companion")
+	}
+
+	explicit := buildExtractedMessage(42, "mem-1", msg, extractedMemory{
+		MessageID:   9,
+		MessageType: "memory_facts",
+		Content:     "Alice visited Paris",
+		ValidAt:     "2026-02-01 00:00:00",
+	})
+	if got := explicit["valid_at"]; got != "2026-02-01 00:00:00" {
+		t.Fatalf("valid_at = %v, want the occurrence window, not the mention time", got)
+	}
+}
+
 // TestMaterializeMemoryExtractionInvalidAtStaysValidWhenUnparseable: an
 // invalid_at the LLM made up must not become "expired at extraction time".
 // Python stores nothing for it (fallback=""), so the Go side must persist nil

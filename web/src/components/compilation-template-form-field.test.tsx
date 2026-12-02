@@ -108,8 +108,16 @@ describe('CompilationTemplateFormField', () => {
     });
     mockUseFetchBuiltinCompilationTemplates.mockReturnValue({
       memoryTemplates: [
-        { id: 'memory_notes', kind: 'memory_notes', display_name: 'Memory Notes' },
-        { id: 'memory_facts', kind: 'memory_facts', display_name: 'Memory Facts' },
+        {
+          id: 'memory_notes',
+          kind: 'memory_notes',
+          display_name: 'Memory Notes',
+        },
+        {
+          id: 'memory_facts',
+          kind: 'memory_facts',
+          display_name: 'Memory Facts',
+        },
       ],
     });
   });

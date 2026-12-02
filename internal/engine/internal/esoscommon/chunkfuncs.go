@@ -457,6 +457,12 @@ func GetMemoryMessageMapping(vectorSize int, vf VectorFieldSpec) map[string]inte
 			"type":   "date",
 			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
 		},
+		// When the conversation said the row, as opposed to valid_at, which is
+		// when the statement happened.
+		"mentioned_at": map[string]interface{}{
+			"type":   "date",
+			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+		},
 		"forget_at": map[string]interface{}{
 			"type":   "date",
 			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
@@ -623,6 +629,38 @@ func MapMemoryMessageESConditionFields(condition map[string]interface{}) map[str
 		mapped[MapMemoryMessageESField(k, false)] = v
 	}
 	return mapped
+}
+
+// MapMemoryMessageESExclusions maps the logical field names inside a must_not
+// value onto the memory message index's stored names. The value is either one
+// condition map or the list form, whose elements are negated independently; the
+// exists operand names a field, so it is mapped as well.
+func MapMemoryMessageESExclusions(value interface{}) interface{} {
+	switch exclusions := value.(type) {
+	case map[string]interface{}:
+		mapped := make(map[string]interface{}, len(exclusions))
+		for k, operand := range exclusions {
+			if field, ok := operand.(string); ok && k == "exists" {
+				mapped[k] = MapMemoryMessageESField(field, false)
+				continue
+			}
+			mapped[MapMemoryMessageESField(k, false)] = operand
+		}
+		return mapped
+	case []interface{}:
+		mapped := make([]interface{}, len(exclusions))
+		for i, item := range exclusions {
+			mapped[i] = MapMemoryMessageESExclusions(item)
+		}
+		return mapped
+	case []map[string]interface{}:
+		mapped := make([]interface{}, len(exclusions))
+		for i, item := range exclusions {
+			mapped[i] = MapMemoryMessageESExclusions(item)
+		}
+		return mapped
+	}
+	return value
 }
 
 func MapMemoryMessageESField(field string, useTokenizedContent bool) string {
@@ -1006,8 +1044,12 @@ func ToFloat64(v interface{}) (float64, bool) {
 func TokenizeMemoryMessageContent(content string) string {
 	tokenized, err := tokenizer.Tokenize(content)
 	if err != nil {
-		common.Warn("memory message tokenize failed, storing raw content", zap.Error(err))
-		return content
+		// The field is searched with whitespace analysis and the query side is
+		// lower-cased before it reaches the engine, so the fallback has to be
+		// lower-cased too: storing the raw sentence silently made every
+		// capitalised token unmatchable.
+		common.Warn("memory message tokenize failed, storing lower-cased content", zap.Error(err))
+		return strings.ToLower(strings.Join(strings.Fields(content), " "))
 	}
 	fine, err := tokenizer.FineGrainedTokenize(tokenized)
 	if err != nil {

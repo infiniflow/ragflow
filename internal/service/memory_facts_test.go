@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
 )
 
@@ -113,6 +114,28 @@ func TestFactOnlyMessageTypesExcludesRaw(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("FactOnlyMessageTypes() = %q, missing %q", got, want)
 		}
+	}
+}
+
+// TestFactMessageTypesFollowTheConfiguredPipelines pins the type filter: a
+// facts-only memory searches only fact rows, a notes memory only its shapes, and
+// both always see the observations consolidation wrote from them.
+func TestFactMessageTypesFollowTheConfiguredPipelines(t *testing.T) {
+	facts := strings.Join(factMessageTypesFor(int64(dao.MemoryTypeRaw|dao.MemoryTypeFacts)), ",")
+	if facts != "memory_facts,observation" {
+		t.Fatalf("facts-only filter = %q", facts)
+	}
+	notes := strings.Join(factMessageTypesFor(int64(dao.MemoryTypeRaw|dao.MemoryTypeNotes)), ",")
+	if notes != "semantic,episodic,procedural,observation" {
+		t.Fatalf("notes filter = %q", notes)
+	}
+	both := strings.Join(factMessageTypesFor(int64(dao.MemoryTypeFacts|dao.MemoryTypeNotes)), ",")
+	if both != "memory_facts,semantic,episodic,procedural,observation" {
+		t.Fatalf("combined filter = %q", both)
+	}
+	// A memory whose rows predate its current selection keeps them reachable.
+	if got := strings.Join(factMessageTypesFor(int64(dao.MemoryTypeRaw)), ","); got != strings.Join(FactOnlyMessageTypes(), ",") {
+		t.Fatalf("unconfigured filter = %q", got)
 	}
 }
 
@@ -252,9 +275,10 @@ func TestFactKeyIsStableAcrossSpelling(t *testing.T) {
 }
 
 // TestMemoryFactRowKeepsTheHindsightShape pins the fact row against the write pipeline it
-// is modelled on: the statement is the constant, fact_type is the merge axis, entities feed
-// the entity network, and the classification scaffolding the template needs (fact_kind,
-// when/where/who/why) is not stored because nothing reads it back.
+// is modelled on: the searchable text is "what | when | where | who | why" plus the entity
+// names (hindsight stores the same shape in its `text` column and builds both the embedding
+// and the lexical index from it), fact_type is the merge axis, entities feed the entity
+// network, and the evidence quote stays in meta.
 func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 	item, ok := memoryFactRow(map[string]any{
 		"type":           "fact",
@@ -268,7 +292,7 @@ func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 		"fact_type":      "World",
 		"occurred_start": "",
 		"occurred_end":   "",
-		"entities":       []any{"Alice Zhang", "Acme", "infrastructure"},
+		"entities":       []any{"infrastructure", "Alice Zhang", "Acme"},
 	})
 	if !ok {
 		t.Fatal("a fact row was dropped")
@@ -276,8 +300,10 @@ func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 	if item.MessageType != "memory_facts" {
 		t.Fatalf("fact row = %+v", item)
 	}
-	if item.Content != "Alice Zhang leads the infrastructure team at Acme since March 2026" {
-		t.Fatalf("fact content = %q", item.Content)
+	want := "Alice Zhang leads the infrastructure team at Acme since March 2026" +
+		" | since March 2026 | Alice Zhang [Acme, Alice Zhang, infrastructure]"
+	if item.Content != want {
+		t.Fatalf("fact content = %q, want %q", item.Content, want)
 	}
 	if item.ValidAt != "" {
 		t.Fatalf("a conversation fact has no occurred dates, got valid_at %q", item.ValidAt)
@@ -288,7 +314,7 @@ func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 	if item.Meta.Evidence == "" {
 		t.Fatalf("the evidence quote was dropped: %+v", item.Meta)
 	}
-	if len(item.Meta.Entities) != 3 || item.Meta.Entities[1] != "Acme" {
+	if len(item.Meta.Entities) != 3 {
 		t.Fatalf("fact entities = %v", item.Meta.Entities)
 	}
 	encoded := encodeMemoryRowMeta(item.Meta)
@@ -296,6 +322,32 @@ func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 		if strings.Contains(encoded, retired) {
 			t.Fatalf("meta kept the retired key %s: %s", retired, encoded)
 		}
+	}
+}
+
+// TestMemoryFactTextIsDeterministicAndSkipsEmptyFacets pins the rendered text: the same
+// fact must produce the same string on every run (the embedding is derived from it), and
+// empty / "N/A" facets must not become tokens.
+func TestMemoryFactTextIsDeterministicAndSkipsEmptyFacets(t *testing.T) {
+	payload := map[string]any{
+		"name":     "Alice moved to Berlin",
+		"when":     "2026-03-01",
+		"where":    "Berlin",
+		"who":      "Alice",
+		"why":      "a new role",
+		"entities": []any{"Alice", "Berlin", "alice"},
+	}
+	first := memoryFactText("Alice moved to Berlin", payload, anyStringList(payload["entities"]))
+	second := memoryFactText("Alice moved to Berlin", payload, anyStringList(payload["entities"]))
+	if first != second {
+		t.Fatalf("fact text is not deterministic: %q vs %q", first, second)
+	}
+	if want := "Alice moved to Berlin | 2026-03-01 | Berlin | Alice | a new role [Alice, Berlin]"; first != want {
+		t.Fatalf("fact text = %q, want %q", first, want)
+	}
+	bare := memoryFactText("nothing else", map[string]any{"where": "N/A", "why": "-"}, nil)
+	if bare != "nothing else" {
+		t.Fatalf("empty facets leaked into the text: %q", bare)
 	}
 }
 

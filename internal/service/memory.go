@@ -1256,15 +1256,67 @@ func (s *MemoryService) SearchMessage(ctx context.Context, filterDict, params ma
 // retrieval and validity filters as SearchMessage, with the type filter
 // defaulted to every built-in pipeline.
 func (s *MemoryService) SearchFacts(ctx context.Context, memoryID string, filterDict, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
+	if err := ValidateMemoryArms(params["arms"]); err != nil {
+		return nil, common.CodeArgumentError, err
+	}
+	if err := ValidateMemoryBoosts(params["boosts"]); err != nil {
+		return nil, common.CodeArgumentError, err
+	}
 	scoped := make(map[string]interface{}, len(filterDict)+2)
 	for key, value := range filterDict {
 		scoped[key] = value
 	}
 	scoped["memory_id"] = []string{memoryID}
 	if len(splitFilterValues(scoped["message_type"])) == 0 {
-		scoped["message_type"] = FactOnlyMessageTypes()
+		scoped["message_type"] = s.factMessageTypes(ctx, memoryID)
 	}
-	return s.SearchMessage(ctx, scoped, params)
+	// Fact recall defaults to the four-arm fusion: a fact question is exactly the
+	// one where a single hybrid pass misses the entity or the period it names.
+	// "weighted_sum" stays available for an A/B of the two fusions.
+	searchParams := map[string]interface{}{"fusion": "rrf"}
+	for key, value := range params {
+		searchParams[key] = value
+	}
+	return s.SearchMessage(ctx, scoped, searchParams)
+}
+
+// factMessageTypes returns the derived row types one memory can actually hold:
+// the pipelines it selected plus the observations those rows consolidate into.
+// Naming every built-in pipeline (the previous behaviour) pulled note rows into a
+// facts-only memory's results as soon as both pipelines were enabled on it.
+//
+// A configuration read failure falls back to the full list: a search that is too
+// broad still answers, while a search that is too narrow silently loses rows.
+func (s *MemoryService) factMessageTypes(ctx context.Context, memoryID string) []string {
+	mem, err := s.getMemoryConfig(ctx, memoryID)
+	if err != nil || mem == nil {
+		if err != nil {
+			common.Warn(fmt.Sprintf("memory: cannot read the configured types of %s, searching every derived type: %v", memoryID, err))
+		}
+		return FactOnlyMessageTypes()
+	}
+	return factMessageTypesFor(mem.Memory.MemoryType)
+}
+
+// factMessageTypesFor maps a memory's type bitmask to the derived row types its
+// search may return. Observations are always included: they are written by
+// consolidation from whichever pipeline produced the source rows.
+func factMessageTypesFor(configured int64) []string {
+	types := make([]string, 0, 4)
+	if configured&int64(dao.MemoryTypeFacts) != 0 {
+		types = append(types, "memory_facts")
+	}
+	for _, name := range []string{"semantic", "episodic", "procedural"} {
+		if configured&int64(dao.MemoryTypeMap[name]) != 0 {
+			types = append(types, name)
+		}
+	}
+	if len(types) == 0 {
+		// A memory that selected neither pipeline still has whatever an earlier
+		// configuration produced; keep it reachable instead of returning nothing.
+		return FactOnlyMessageTypes()
+	}
+	return append(types, memoryObservationType)
 }
 
 func validateMemorySearchModels(memories []*entity.Memory) error {
@@ -1284,16 +1336,27 @@ func memorySearchEmbeddingKey(memory *entity.Memory) string {
 	return "embedding:" + strings.TrimSpace(memory.EmbdID)
 }
 
-// memoryMessageNotForgottenCondition returns the filter that hides forgotten
-// messages, i.e. records whose forget_at is set. Python's message store
-// connectors apply the same default (hide_forgotten=True), for example
-// memory/utils/es_conn.py and memory/utils/ob_conn.py, so memory retrievals
-// must skip these records regardless of the backing engine. OceanBase's memory
-// handling adds the same must_not when the caller leaves it absent.
-func memoryMessageNotForgottenCondition() map[string]interface{} {
-	return map[string]interface{}{
-		"must_not": map[string]interface{}{"exists": "forget_at"},
+// memoryMessageExclusions returns the must_not value that hides the rows a
+// memory recall never considers: forgotten messages (forget_at is set), plus
+// the graph scaffolding rows (entity/link) when the caller named no message
+// type. Every memory retrieval skips both, whatever the backing engine.
+//
+// The exclusions are a list, not one merged map: must_not negates a condition
+// as a whole, so {"message_type": ..., "exists": "forget_at"} would read
+// NOT(scaffolding AND forgotten) and let every ordinary forgotten message
+// through. Each element is negated on its own — ES/OpenSearch render one
+// must_not clause per element, Infinity and the SQL engines build one NOT(...)
+// per element.
+func memoryMessageExclusions(hideGraphRows bool) []interface{} {
+	exclusions := []interface{}{
+		map[string]interface{}{"exists": "forget_at"},
 	}
+	if hideGraphRows {
+		exclusions = append(exclusions, map[string]interface{}{
+			"message_type": []string{memoryEntityMessageType, memoryLinkMessageType},
+		})
+	}
+	return exclusions
 }
 
 func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Memory, filterDict, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
@@ -1351,20 +1414,7 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	// Derived rows (entity / link) are graph scaffolding: they are read by id
 	// when the graph is traversed, never as an answer. A recall that does not
 	// name a message type therefore excludes them instead of listing them.
-	if len(messageTypes) == 0 {
-		conditionDict["must_not"] = map[string]interface{}{
-			"message_type": []string{memoryEntityMessageType, memoryLinkMessageType},
-		}
-	}
-	// SearchMessage hides forgotten messages by default, matching Python's
-	// MessageService.search_message which relies on hide_forgotten=True in the
-	// store connectors. Without this, non-OceanBase engines return records
-	// whose forget_at is set.
-	for key, value := range memoryMessageNotForgottenCondition() {
-		if _, present := conditionDict[key]; !present {
-			conditionDict[key] = value
-		}
-	}
+	conditionDict["must_not"] = memoryMessageExclusions(len(messageTypes) == 0)
 
 	// Native time index: the validity window becomes a range on the numeric
 	// companions, which every engine now filters before ranking. The Go
@@ -1378,6 +1428,13 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 		for key, value := range validity.numericConditions() {
 			conditionDict[key] = value
 		}
+	}
+
+	// Four-arm recall fuses in Go. The engine still does the per-arm search, so
+	// this branch needs nothing from the backend that the weighted_sum path does
+	// not already use.
+	if question != "" && memorySearchFusionMode(params) == "rrf" {
+		return s.searchFactsWithArms(ctx, memories, conditionDict, validity, question, topN, offset, params)
 	}
 
 	// The over-fetch is only the safety margin for rows the companions do not
@@ -1755,7 +1812,7 @@ func memoryIntParam(value interface{}, fallback int) int {
 func memoryMessageSelectFields() []string {
 	return []string{
 		"message_id", "message_type", "source_id", "memory_id", "user_id", "agent_id", "session_id",
-		"valid_at", "invalid_at", "forget_at", "status", "content",
+		"valid_at", "mentioned_at", "invalid_at", "forget_at", "status", "content",
 	}
 }
 
@@ -1894,11 +1951,7 @@ func (s *MemoryService) getRecentMessage(ctx context.Context, memories []*entity
 	// MessageService.get_recent_messages which relies on hide_forgotten=True in
 	// the store connectors. Without this, non-OceanBase engines return records
 	// whose forget_at is set.
-	for key, value := range memoryMessageNotForgottenCondition() {
-		if _, present := conditionDict[key]; !present {
-			conditionDict[key] = value
-		}
-	}
+	conditionDict["must_not"] = memoryMessageExclusions(false)
 	req := &enginetypes.SearchRequest{
 		IndexNames:   indexNames,
 		Offset:       0,

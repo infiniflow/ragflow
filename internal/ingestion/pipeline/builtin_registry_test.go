@@ -22,7 +22,7 @@ func TestBuiltinPipelineGraphLabelsAreOperatorNames(t *testing.T) {
 		t.Fatalf("DefaultRegistry: %v", err)
 	}
 
-	for _, ref := range registry.Refs() {
+	for _, ref := range registry.AllRefs() {
 		t.Run(ref, func(t *testing.T) {
 			dsl, err := LoadBuiltinDSL(ref)
 			if err != nil {
@@ -444,5 +444,52 @@ func TestNewRegistryFromFSReadsNestedDirectory(t *testing.T) {
 	}
 	if _, ok := r.Get("general"); !ok {
 		t.Fatal("nested builtin template was not loaded")
+	}
+}
+
+// TestRegistryKeepsMemoryPipelinesOutOfTheDatasetSurface pins the family split:
+// a memory pipeline (memory_pipeline_*.json) is a builtin template whose DSL the
+// loader resolves by id, but it is not a parsing method. Listing it in the
+// dataset catalog would offer it in the parser picker, and accepting it as a
+// parser_id would bind a document to a pipeline that never parses a file — its
+// entry component is MemoryMessage and it declares no file family, so the
+// declared-family check has nothing to fail against.
+func TestRegistryKeepsMemoryPipelinesOutOfTheDatasetSurface(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"ingestion_pipeline_general.json": `{"title":{"en":"General"},"dsl":{"components":{"File":{}}}}`,
+		"memory_pipeline_facts.json":      `{"title":{"en":"Memory Facts"},"dsl":{"components":{"MemoryMessage:memory_facts":{}}}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	r, err := NewRegistryFromDir(dir)
+	if err != nil {
+		t.Fatalf("NewRegistryFromDir: %v", err)
+	}
+	tpl, ok := r.Get("facts")
+	if !ok || tpl == nil || len(tpl.DSL) == 0 {
+		t.Fatalf("Get(facts) = (%v, %v), want the memory template with its DSL", tpl, ok)
+	}
+	if _, ok := r.DatasetTemplate("facts"); ok {
+		t.Fatal("DatasetTemplate(facts) resolved a memory pipeline, want refusal")
+	}
+	if r.IsValid("facts") {
+		t.Fatal("IsValid(facts) = true, want false: a memory pipeline is not a dataset parser")
+	}
+	if refs := r.Refs(); len(refs) != 1 || refs[0] != "general" {
+		t.Fatalf("Refs() = %#v, want the dataset template only", refs)
+	}
+	if all := r.AllRefs(); len(all) != 2 {
+		t.Fatalf("AllRefs() = %#v, want both families", all)
+	}
+	list := r.List()
+	if list.Total != 1 || len(list.BuiltinPipelines) != 1 {
+		t.Fatalf("List() = %#v, want the dataset template only", list)
+	}
+	if list.BuiltinPipelines[0].ParserID != "general" {
+		t.Fatalf("List()[0] = %q, want general", list.BuiltinPipelines[0].ParserID)
 	}
 }

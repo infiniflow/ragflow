@@ -9,6 +9,7 @@
   "session_id": {"type": "varchar", "default": ""},
   "valid_at": {"type":  "varchar", "default": ""},
   "valid_at_flt": {"type": "float", "default": 0.0},
+  "mentioned_at": {"type":  "varchar", "default": ""},
   "invalid_at": {"type":  "varchar", "default": ""},
   "invalid_at_flt": {"type": "float", "default": 0.0},
   "forget_at": {"type":  "varchar", "default": ""},

@@ -95,6 +95,14 @@ config:
           - Merge statements about the same subject into one; one good sentence beats three
             fragments.
           - Only what the source states or clearly implies. No speculation, no hypotheticals.
+  # The compiler renders {observation_time} with the moment the conversation
+  # happened, not with the extraction clock. An imported conversation from 2024
+  # must not resolve "March 29" to the year the job ran.
+  guideline:
+    rules_for_time: >-
+      The conversation happened on {observation_time}. Resolve every relative or
+      year-less date in it against that day. Never use a date that the conversation
+      does not support, and never fall back to today's date.
   global_rules: |
     What to keep:
     - Personal information: names, relationships, roles, background.

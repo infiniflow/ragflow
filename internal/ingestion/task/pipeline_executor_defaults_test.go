@@ -180,7 +180,10 @@ func TestBuildComponentParams_GoldenCoversAllTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("builtin registry: %v", err)
 	}
-	refs := reg.Refs()
+	// AllRefs, not Refs: the golden table pins every shipped template, and the
+	// memory pipelines are shipped templates even though the dataset catalog
+	// (Refs) does not offer them as parsing methods.
+	refs := reg.AllRefs()
 	if len(refs) == 0 {
 		t.Fatal("builtin registry returned no templates")
 	}

@@ -81,6 +81,14 @@ const (
 	// memoryConsolidationCandidateTopN bounds the near-duplicate candidates one
 	// created observation is compared against one pair at a time.
 	memoryConsolidationCandidateTopN = 3
+	// memoryConsolidationRecallExtra is how many observations the batch's own
+	// similarity search may add on top of the recent window. A long conversation
+	// pushes an older subject out of the window; without this extra budget the
+	// model creates a second observation for it instead of updating the first.
+	memoryConsolidationRecallExtra = 15
+	// memoryConsolidationProbeRows bounds how many of the batch's newest rows make
+	// up the probe text used to recall those observations.
+	memoryConsolidationProbeRows = 6
 	// memoryConsolidationCandidateSimilarity is the cosine floor a candidate must
 	// clear before the verify exchange is worth a model call.
 	memoryConsolidationCandidateSimilarity = 0.90
@@ -163,8 +171,12 @@ type consolidationSourceRow struct {
 	// world fact is never rewritten into an experience.
 	MergeGroup string
 	Content    string
-	ValidAt    string
-	InvalidAt  string
+	// ValidAt is when the statement happened; MentionedAt is when the
+	// conversation said it. A merged observation inherits the newest mention of
+	// anything it was built from, which is what orders it against its sources.
+	ValidAt     string
+	MentionedAt string
+	InvalidAt   string
 	// Meta is the row's own state as stored before this pass. Stamping a merged
 	// row adds the observation id to it; the fact's classification and entities
 	// must survive, because nothing else keeps them.
@@ -505,6 +517,11 @@ func (s *MemoryMessageService) consolidateRows(ctx context.Context, mem *CreateM
 	if err != nil {
 		return 0, 0, fmt.Errorf("load observations: %w", err)
 	}
+	// The recent window alone loses the older observation a new row restates:
+	// a long conversation pushes the subject out of the newest 60, the model
+	// creates a second observation for it, and the two never merge. Recalling the
+	// observations nearest to this batch keeps the cross-session link reachable.
+	observations = s.augmentObservationsWithRecall(ctx, mem, group, rows, observations)
 
 	systemPrompt, userPrompt := buildConsolidationPrompt(mem, rows, observations)
 	reply, chatErr := s.consolidationChat(ctx, mem, systemPrompt, userPrompt)
@@ -627,6 +644,7 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 			MessageType: memoryStringParam(chunk["message_type"]),
 			Content:     memoryStringParam(chunk["content"]),
 			ValidAt:     memoryStringParam(chunk["valid_at"]),
+			MentionedAt: memoryStringParam(chunk["mentioned_at"]),
 			InvalidAt:   memoryStringParam(chunk["invalid_at"]),
 			MessageID:   memoryInt64Param(chunk["message_id"]),
 			Meta:        meta,
@@ -776,6 +794,52 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 	return observations, nil
 }
 
+// augmentObservationsWithRecall adds the observations nearest to this batch to
+// the recent window, so a row that extends an older subject can still reach it.
+// One embedding call per batch; a memory without an embedding model keeps the
+// recent window unchanged.
+func (s *MemoryMessageService) augmentObservationsWithRecall(ctx context.Context, mem *CreateMemoryResponse, group string, rows []consolidationSourceRow, observations []consolidationObservation) []consolidationObservation {
+	if s == nil || len(rows) == 0 {
+		return observations
+	}
+	budget := memoryConsolidationObservationLimit + memoryConsolidationRecallExtra
+	seen := make(map[string]struct{}, len(observations))
+	out := make([]consolidationObservation, 0, budget)
+	for _, observation := range observations {
+		seen[observation.ID] = struct{}{}
+		out = append(out, observation)
+	}
+	probe := consolidationProbeText(rows)
+	if probe == "" {
+		return out
+	}
+	for _, candidate := range s.recallObservationCandidates(ctx, mem, group, probe) {
+		if _, duplicate := seen[candidate.ID]; duplicate {
+			continue
+		}
+		if len(out) >= budget {
+			break
+		}
+		seen[candidate.ID] = struct{}{}
+		out = append(out, candidate)
+	}
+	return out
+}
+
+// consolidationProbeText is the batch's searchable gist: the newest rows, capped
+// so one long batch does not push the embedding past its window.
+func consolidationProbeText(rows []consolidationSourceRow) string {
+	parts := make([]string, 0, len(rows))
+	for index := len(rows) - 1; index >= 0 && len(parts) < memoryConsolidationProbeRows; index-- {
+		content := strings.TrimSpace(rows[index].Content)
+		if content == "" {
+			continue
+		}
+		parts = append(parts, content)
+	}
+	return strings.Join(parts, " | ")
+}
+
 // recallObservationCandidates finds the observations a statement may restate.
 // It is a vector search over the memory's observations, filtered to one merge
 // group; a memory without an embedding model simply has no candidates, and the
@@ -900,7 +964,7 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 				merged := mergeMessageIDs(target.SourceMessageIDs, sourceMessages)
 				history := appendSlices(target.History, target.Text)
 				if err := s.rewriteObservation(ctx, mem, indexName, *target, target.Text,
-					merged, history, stamp); err != nil {
+					merged, history, latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), stamp); err != nil {
 					return applied, err
 				}
 				for _, docID := range sourceDocIDs {
@@ -913,7 +977,9 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 			if key == "" {
 				key = observationKeyFromText(text)
 			}
-			docID, err := s.insertObservation(ctx, mem, group, key, text, sourceMessages, stamp)
+			docID, err := s.insertObservation(ctx, mem, group, key, text, sourceMessages,
+				latestSourceValidAt(sourceDocIDs, rowByDocID, stamp),
+				latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), stamp)
 			if err != nil {
 				return applied, err
 			}
@@ -936,7 +1002,8 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 				history = appendSlices(target.History, target.Text)
 			}
 			merged := mergeMessageIDs(target.SourceMessageIDs, sourceMessages)
-			if err := s.rewriteObservation(ctx, mem, indexName, target, text, merged, history, stamp); err != nil {
+			if err := s.rewriteObservation(ctx, mem, indexName, target, text, merged, history,
+				latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), stamp); err != nil {
 				return applied, err
 			}
 			for _, docID := range sourceDocIDs {
@@ -952,7 +1019,8 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 			// A restatement adds evidence and leaves the sentence alone: the
 			// wording already says it, and rewriting it would only churn.
 			merged := mergeMessageIDs(target.SourceMessageIDs, sourceMessages)
-			if err := s.rewriteObservation(ctx, mem, indexName, target, target.Text, merged, target.History, stamp); err != nil {
+			if err := s.rewriteObservation(ctx, mem, indexName, target, target.Text, merged, target.History,
+				latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), stamp); err != nil {
 				return applied, err
 			}
 			for _, docID := range sourceDocIDs {
@@ -1039,8 +1107,49 @@ func resolveObservationTarget(target string, byID map[string]consolidationObserv
 	return consolidationObservation{}, false
 }
 
+// latestSourceValidAt is when the merged statement became true: the newest of
+// the rows it was built from. Stamping an observation with the consolidation
+// clock instead would label a 2024 turn's statement as today's news and win
+// every "latest version" comparison on the read side.
+func latestSourceValidAt(sourceDocIDs []string, rowByDocID map[string]consolidationSourceRow, fallback string) string {
+	latest := ""
+	for _, docID := range sourceDocIDs {
+		row, ok := rowByDocID[docID]
+		if !ok {
+			continue
+		}
+		if row.ValidAt > latest {
+			latest = row.ValidAt
+		}
+	}
+	if latest == "" {
+		return fallback
+	}
+	return latest
+}
+
+// latestSourceMentionedAt is when the merged statement was last stated aloud,
+// which is what orders an observation against the rows it replaced. Rows written
+// before the column existed have none, so the merge is the fallback.
+func latestSourceMentionedAt(sourceDocIDs []string, rowByDocID map[string]consolidationSourceRow, fallback string) string {
+	latest := ""
+	for _, docID := range sourceDocIDs {
+		row, ok := rowByDocID[docID]
+		if !ok || row.MentionedAt == "" {
+			continue
+		}
+		if row.MentionedAt > latest {
+			latest = row.MentionedAt
+		}
+	}
+	if latest == "" {
+		return fallback
+	}
+	return latest
+}
+
 // insertObservation writes a new observation row.
-func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *CreateMemoryResponse, group, key, text string, sourceMessages []int64, stamp string) (string, error) {
+func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *CreateMemoryResponse, group, key, text string, sourceMessages []int64, validAt, mentionedAt, stamp string) (string, error) {
 	messageID := generateRawMessageID(ctx, s.kvrocksClient)
 	docID := fmt.Sprintf("%s_%d", mem.ID, messageID)
 	message := map[string]any{
@@ -1054,7 +1163,8 @@ func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *Creat
 		"agent_id":        "",
 		"session_id":      "",
 		"content":         text,
-		"valid_at":        stamp,
+		"valid_at":        validAt,
+		"mentioned_at":    mentionedAt,
 		"invalid_at":      nil,
 		"forget_at":       nil,
 		"status":          true,
@@ -1068,13 +1178,14 @@ func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *Creat
 }
 
 // rewriteObservation stores the current wording and evidence of an observation.
-func (s *MemoryMessageService) rewriteObservation(ctx context.Context, mem *CreateMemoryResponse, indexName string, target consolidationObservation, text string, sourceMessages []int64, history []string, stamp string) error {
+func (s *MemoryMessageService) rewriteObservation(ctx context.Context, mem *CreateMemoryResponse, indexName string, target consolidationObservation, text string, sourceMessages []int64, history []string, mentionedAt, stamp string) error {
 	history = stripDuplicates(history)
 	if len(history) > memoryConsolidationHistoryLimit {
 		history = history[len(history)-memoryConsolidationHistoryLimit:]
 	}
 	updates := map[string]interface{}{
 		"content":         text,
+		"mentioned_at":    mentionedAt,
 		"meta":            encodeMemoryRowMeta(observationMeta(target.Key, target.MergeGroup, sourceMessages, history)),
 		"consolidated_at": stamp,
 	}
@@ -1437,7 +1548,30 @@ func oneLine(text string) string {
 
 // extractJSONObject returns the first JSON object in a model reply, tolerating
 // code fences and surrounding prose.
+// stripReasoningBlocks removes the reasoning a thinking model may wrap around
+// its answer. The merge prompt asks for one JSON object, but a model that always
+// thinks (MiniMax-M3.1-Flash rejects the disabled flag) emits its reasoning in a
+// `think` block first, and that reasoning can contain braces of its own — taking
+// the first `{` to the last `}` would then splice reasoning into the payload.
+// An unterminated block means the reply was cut off inside the reasoning, so
+// there is nothing trustworthy after it.
+func stripReasoningBlocks(reply string) string {
+	for {
+		lower := strings.ToLower(reply)
+		start := strings.Index(lower, "<think")
+		if start < 0 {
+			return reply
+		}
+		end := strings.Index(lower[start:], "</think>")
+		if end < 0 {
+			return reply[:start]
+		}
+		reply = reply[:start] + reply[start+end+len("</think>"):]
+	}
+}
+
 func extractJSONObject(reply string) string {
+	reply = stripReasoningBlocks(reply)
 	start := strings.Index(reply, "{")
 	end := strings.LastIndex(reply, "}")
 	if start < 0 || end <= start {
@@ -1548,28 +1682,61 @@ func (s *MemoryMessageService) chatWithMemoryModel(ctx context.Context, mem *Cre
 	}
 	jsonMode := true
 	temperature := 0.0
-	config := &models.ChatConfig{JSONMode: &jsonMode, Temperature: &temperature}
+	// Consolidation is a structured merge, not a reasoning task: thinking only
+	// buys latency and wraps the payload in a block the parser must strip. Models
+	// that always think ignore this, which is why extractJSONObject strips too.
+	noThinking := false
+	config := &models.ChatConfig{JSONMode: &jsonMode, Temperature: &temperature, Thinking: &noThinking}
 	answer := ""
-	err := dao.InvokeWithGroupFailover(ctx, s.memories.db, mem.TenantID, entity.ModelTypeChat, llmRef,
-		func(ctx context.Context) (*models.ChatModel, error) {
-			return NewModelFactory().NewChatModel(permission.WithTenantID(ctx, mem.TenantID), llmRef)
-		}, nil,
-		func(ctx context.Context, chatModel *models.ChatModel) error {
-			resp, callErr := chatModel.ChatWithMessages(ctx, messages, config, nil)
-			if callErr != nil {
-				return callErr
-			}
-			if resp == nil || resp.Answer == nil || strings.TrimSpace(*resp.Answer) == "" {
-				return fmt.Errorf("%w: consolidation reply is empty", errMemoryChatCall)
-			}
-			answer = *resp.Answer
-			return nil
-		}, func(m *models.ChatModel) string { return m.ModelID },
-		AuxChatFailoverCanRetry)
-	if err != nil {
-		return "", err
+	var err error
+	for attempt := 0; attempt < memoryChatAttempts; attempt++ {
+		answer = ""
+		err = dao.InvokeWithGroupFailover(ctx, s.memories.db, mem.TenantID, entity.ModelTypeChat, llmRef,
+			func(ctx context.Context) (*models.ChatModel, error) {
+				return NewModelFactory().NewChatModel(permission.WithTenantID(ctx, mem.TenantID), llmRef)
+			}, nil,
+			func(ctx context.Context, chatModel *models.ChatModel) error {
+				resp, callErr := chatModel.ChatWithMessages(ctx, messages, config, nil)
+				if callErr != nil {
+					return callErr
+				}
+				if resp == nil || resp.Answer == nil || strings.TrimSpace(*resp.Answer) == "" {
+					return fmt.Errorf("%w: consolidation reply is empty", errMemoryChatCall)
+				}
+				answer = *resp.Answer
+				return nil
+			}, func(m *models.ChatModel) string { return m.ModelID },
+			AuxChatFailoverCanRetry)
+		if err == nil {
+			return answer, nil
+		}
+		// A single-model reference has no group to fail over to, so a rate limit
+		// or a timeout surfaces here. Those rows would otherwise be stamped as
+		// failed and skipped by every later pass, which is how a backfill ends up
+		// half consolidated.
+		if attempt+1 == memoryChatAttempts || !memoryChatTransient(err) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Duration(2<<attempt) * time.Second):
+		}
 	}
-	return answer, nil
+	return "", err
+}
+
+// memoryChatAttempts bounds the retries of one consolidation exchange.
+const memoryChatAttempts = 3
+
+// memoryChatTransient reports whether an exchange is worth repeating: a missing
+// model never resolves, and a rejected request is the caller's fault, not the
+// provider's throughput.
+func memoryChatTransient(err error) bool {
+	if err == nil || errors.Is(err, errModelConfigUnavailable) {
+		return false
+	}
+	return !models.IsRequestRejected(err)
 }
 
 // GetConsolidation reports the consolidation state of one memory.

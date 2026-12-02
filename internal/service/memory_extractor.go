@@ -57,6 +57,29 @@ import (
 // server-local wall-clock string ("YYYY-MM-DD HH:MM:SS"), never UTC-shifted.
 const memoryTimeLayout = "2006-01-02 15:04:05"
 
+// NormalizeConversationAt accepts the wire formats a client may use for the
+// moment a turn happened and returns it in memoryTimeLayout. Imported history
+// is the reason this exists: extraction resolves relative dates against the
+// turn time, and without it the model anchors "March 29" to its own clock.
+func NormalizeConversationAt(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", nil
+	}
+	for _, layout := range []string{
+		memoryTimeLayout,
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	} {
+		if parsed, err := time.ParseInLocation(layout, value, time.Local); err == nil {
+			return parsed.Format(memoryTimeLayout), nil
+		}
+	}
+	return "", fmt.Errorf("conversation_at %q is not a valid timestamp", value)
+}
+
 const (
 	memoryTaskLeaseTTL            = 2 * time.Minute
 	memoryTaskRetryInitialDelay   = 5 * time.Second
@@ -475,7 +498,7 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 		common.Warn(fmt.Sprintf("memory: chat model call failed while extracting task %s: %v", task.TaskID, err))
 		return []extractedMemory{}, nil
 	}
-	materialized := materializeMemoryExtraction(ctx, extracted, memoryNow(), s.kvrocksClient)
+	materialized := materializeMemoryExtraction(ctx, extracted, memoryReferenceTime(msg), s.kvrocksClient)
 	// Dedupe repeats before the checkpoint is persisted: one message often yields
 	// the same statement twice, and a resumed task must not store it twice.
 	return dedupeExtractedFacts(materialized), nil
@@ -520,7 +543,10 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 	// so it reads the candidate rows once for the whole batch (see
 	// memory_entity_resolver.go). A resolver that cannot read them degrades to
 	// the plain canonical key instead of failing the extraction.
-	now := memoryNow().Format(memoryTimeLayout)
+	// Entity and link rows are stamped with the same clock as the facts they
+	// describe, so an imported turn does not scatter 2024 facts across a 2026
+	// graph.
+	now := memoryReferenceTime(msg).Format(memoryTimeLayout)
 	recent := s.loadRecentMemoryRows(ctx, mem, factTypesOf(extracted), memoryRecentRowWindow)
 	resolver := s.resolveMemoryEntities(ctx, mem, entityNamesOf(extracted), now)
 	s.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(extracted, resolver), now)
@@ -537,12 +563,11 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 // customization. Adding or retuning a memory type is a template change, not a
 // change here.
 func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds, sections []string, msg MemoryMessage, taskID string) ([]extractedMemory, error) {
-	// The turn's own time is the reference for relative dates. Without it the
-	// template would have to guess "yesterday" from the model's clock.
-	conversation := fmt.Sprintf("User Input: %s\nAgent Response: %s", msg.UserInput, msg.AgentResponse)
-	if msg.CreatedAt != "" {
-		conversation = "Conversation time: " + msg.CreatedAt + "\n" + conversation
-	}
+	// Every turn carries its own time: that is the reference for relative dates.
+	// Without it the template would have to guess "yesterday" from the model's
+	// clock. A batched session renders as one multi-turn transcript, so a later
+	// turn can refine or contradict an earlier one inside a single extraction.
+	conversation := renderTranscript(msg.turns())
 	// The compiler stamps provenance with the chunk id; one conversation is one
 	// chunk, so the task id identifies it.
 	sourceID := taskID
@@ -575,7 +600,7 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 			window = "Earlier conversation (context only — do not extract from it):\n" + context + "\n\n" + window
 		}
 		for _, kind := range kinds {
-			items, err := s.compileMemoryKind(runCtx, mem, kind, sections, window, llmRef, sourceID, taskID)
+			items, err := s.compileMemoryKind(runCtx, mem, kind, sections, window, llmRef, sourceID, taskID, memoryReferenceTime(msg))
 			if err != nil {
 				// A model that cannot be resolved (deleted, no access, malformed
 				// provider config) will never resolve on retry: keep it permanent.
@@ -590,19 +615,40 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	return collected, nil
 }
 
-func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemory, now time.Time, kv *kvrocks.Client) []extractedMemory {
+func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemory, reference time.Time, kv *kvrocks.Client) []extractedMemory {
+	anchor := reference.Format(memoryTimeLayout)
 	materialized := make([]extractedMemory, len(extracted))
 	for i, item := range extracted {
 		item.MessageID = generateRawMessageID(ctx, kv)
-		item.ValidAt = formatMemoryTime(item.ValidAt, now)
+		item.ValidAt = formatMemoryTime(item.ValidAt, reference)
+		// A fact cannot start being true after the turn that states it, but the
+		// extractor resolves bare dates ("March 29") against its own calendar and
+		// answers with the current year. Clamping to the turn keeps the stored
+		// timeline ordered by conversation instead of by extraction day, which is
+		// what the reading side compares when it has to pick the latest version.
+		if parsed, err := time.ParseInLocation(memoryTimeLayout, item.ValidAt, time.Local); err == nil && parsed.After(reference) {
+			item.ValidAt = anchor
+		}
 		// An invalid_at the model made up normalizes to "", which persists as
 		// nil and leaves the memory valid (Python stores nothing via
-		// fallback=""). Falling back to now here would instead expire the
-		// memory at extraction time. valid_at keeps its now fallback above.
+		// fallback=""). Falling back to reference here would instead expire the
+		// memory at extraction time. valid_at keeps its reference fallback above.
 		item.InvalidAt, _ = normalizeMemoryTime(item.InvalidAt)
 		materialized[i] = item
 	}
 	return materialized
+}
+
+// memoryReferenceTime is the clock a turn's facts are anchored to: the turn's
+// own time when the client supplied one (imported history), otherwise the
+// moment extraction runs (a live turn).
+func memoryReferenceTime(msg MemoryMessage) time.Time {
+	if msg.CreatedAt != "" {
+		if parsed, err := time.ParseInLocation(memoryTimeLayout, msg.CreatedAt, time.Local); err == nil {
+			return parsed
+		}
+	}
+	return memoryNow()
 }
 
 // encodeMemoryExtraction converts typed extraction output to the JSON column type.
@@ -666,11 +712,46 @@ func memoryMessageFromTaskInput(input entity.JSONMap) (MemoryMessage, error) {
 		UserInput:     stringFromJSONMap(input, "user_input"),
 		AgentResponse: stringFromJSONMap(input, "agent_response"),
 		CreatedAt:     stringFromJSONMap(input, "conversation_at"),
+		Turns:         turnsFromTaskInput(input["turns"]),
 	}
 	if msg.AgentID == "" {
 		return MemoryMessage{}, errors.New("agent_id is required")
 	}
+	if anchor := msg.lastTurnAt(); anchor > msg.CreatedAt {
+		msg.CreatedAt = anchor
+	}
 	return msg, nil
+}
+
+// turnsFromTaskInput decodes the optional session batch carried by a task. The
+// value arrives either as the decoded JSON form ([]any of map[string]any) or as
+// the typed form a test builds, so both are accepted.
+func turnsFromTaskInput(value any) []MemoryTurn {
+	var raw []map[string]any
+	switch typed := value.(type) {
+	case nil:
+		return nil
+	case []map[string]any:
+		raw = typed
+	case []any:
+		raw = make([]map[string]any, 0, len(typed))
+		for _, item := range typed {
+			if turn, ok := item.(map[string]any); ok {
+				raw = append(raw, turn)
+			}
+		}
+	default:
+		return nil
+	}
+	turns := make([]MemoryTurn, 0, len(raw))
+	for _, turn := range raw {
+		turns = append(turns, MemoryTurn{
+			UserInput:     stringFromJSONMap(turn, "user_input"),
+			AgentResponse: stringFromJSONMap(turn, "agent_response"),
+			CreatedAt:     stringFromJSONMap(turn, "conversation_at"),
+		})
+	}
+	return turns
 }
 
 // stringFromJSONMap returns the named string value or an empty string.
@@ -687,6 +768,17 @@ func buildExtractedMessage(sourceID int64, memoryID string, msg MemoryMessage, i
 	if item.InvalidAt != "" {
 		storedInvalidAt = item.InvalidAt
 	}
+	mentionedAt := memoryReferenceTime(msg).Format(memoryTimeLayout)
+	// valid_at is when the statement happened (occurred_start for a fact),
+	// mentioned_at is when the conversation said it. A statement with no
+	// occurrence window (a conversation fact, a note) is valid from the moment it
+	// was said: falling back to mentioned_at keeps the time arm and the as-of
+	// filter from skipping every such row, because a row with no valid_at at all
+	// matches neither a range nor a recency comparison.
+	validAt := item.ValidAt
+	if strings.TrimSpace(validAt) == "" {
+		validAt = mentionedAt
+	}
 	message := map[string]any{
 		"id":           fmt.Sprintf("%s_%d", memoryID, item.MessageID),
 		"message_id":   item.MessageID,
@@ -694,23 +786,24 @@ func buildExtractedMessage(sourceID int64, memoryID string, msg MemoryMessage, i
 		// fact_type is the classification half of the consolidation merge
 		// partition. It is written once here instead of being re-derived from
 		// meta on every pass, so a pass can select one partition server-side.
-		"fact_type":  memoryFactTypeOf(item),
-		"source_id":  sourceID,
-		"memory_id":  memoryID,
-		"user_id":    msg.UserID,
-		"agent_id":   msg.AgentID,
-		"session_id": msg.SessionID,
-		"content":    item.Content,
-		"valid_at":   item.ValidAt,
-		"invalid_at": storedInvalidAt,
-		"forget_at":  nil,
-		"status":     true,
+		"fact_type":    memoryFactTypeOf(item),
+		"source_id":    sourceID,
+		"memory_id":    memoryID,
+		"user_id":      msg.UserID,
+		"agent_id":     msg.AgentID,
+		"session_id":   msg.SessionID,
+		"content":      item.Content,
+		"valid_at":     validAt,
+		"mentioned_at": mentionedAt,
+		"invalid_at":   storedInvalidAt,
+		"forget_at":    nil,
+		"status":       true,
 	}
 	// The numeric companions are what the engines range-filter on: an as-of or
 	// window query is a comparison on these two, not a parse of the display
 	// strings. A row without an end is open-ended, so its end is the far-future
 	// sentinel and a half-open query stays a plain range.
-	if seconds, ok := memoryEpochSeconds(item.ValidAt); ok {
+	if seconds, ok := memoryEpochSeconds(validAt); ok {
 		message["valid_at_flt"] = seconds
 	}
 	if item.InvalidAt != "" {

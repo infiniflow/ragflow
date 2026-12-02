@@ -185,6 +185,8 @@ func buildConsolidationPrompt(mem *CreateMemoryResponse, rows []consolidationSou
 		"",
 		"An observation is one durable statement about a subject and one attribute: what is true, who or what is involved, and how it stands now. Rows arrive one message at a time; an observation is the merged, current understanding of those rows.",
 		"",
+		"Observations may have been written from earlier conversations. When the new rows continue, refine or contradict one of them, update that observation; never create a second observation for a subject and attribute an existing one already covers.",
+		"",
 		"Rules:",
 		"- Only use the rows below. Never invent facts, names, numbers or dates.",
 		"- Each observation has a stable ASCII kebab-case key describing subject and attribute, e.g. \"alice-employer\" or \"project-atlas-deadline\".",

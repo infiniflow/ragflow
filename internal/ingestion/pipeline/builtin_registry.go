@@ -58,6 +58,10 @@ type BuiltinPipelineMeta struct {
 	Title       string `json:"title"`
 	Description string `json:"description,omitempty"`
 	Filename    string `json:"filename"`
+	// memory marks a memory pipeline: its entry component is MemoryMessage and
+	// it declares no file family, so the dataset catalog and parser_id
+	// validation leave it out while the DSL stays resolvable by id.
+	memory bool
 }
 
 // BuiltinPipelineListResponse wraps the builtin pipeline list for
@@ -184,7 +188,7 @@ func (r *Registry) List() *BuiltinPipelineListResponse {
 	}
 	out := make([]*BuiltinPipelineMeta, 0, len(r.list))
 	for _, item := range r.list {
-		if item == nil {
+		if item == nil || item.memory {
 			continue
 		}
 		cp := *item
@@ -196,13 +200,28 @@ func (r *Registry) List() *BuiltinPipelineListResponse {
 	}
 }
 
+// Refs returns the dataset parsing pipeline refs in canonical order. Memory
+// pipelines are builtin too, but they are not parsing methods, so they stay out
+// of every dataset-facing surface: the API catalog, parser_id validation and
+// the "input should be ..." message built from this list.
 func (r *Registry) Refs() []string {
+	return r.refs(false)
+}
+
+// AllRefs returns every builtin template ref, dataset parsing and memory
+// pipelines alike. Maintenance tests use it so a shipped template is never left
+// uncovered; request validation must use Refs/IsValid instead.
+func (r *Registry) AllRefs() []string {
+	return r.refs(true)
+}
+
+func (r *Registry) refs(includeMemory bool) []string {
 	if r == nil {
 		return nil
 	}
 	out := make([]string, 0, len(r.list))
 	for _, item := range r.list {
-		if item == nil {
+		if item == nil || (item.memory && !includeMemory) {
 			continue
 		}
 		out = append(out, item.ParserID)
@@ -223,19 +242,26 @@ func (r *Registry) Get(ref string) (*BuiltinPipeline, bool) {
 	return &cp, true
 }
 
-// IsValid reports whether ref names a builtin template, either directly or
-// through an alias. Use this for parser_id validation so legacy values
+// IsValid reports whether ref names a dataset parsing pipeline, either directly
+// or through an alias. Use this for parser_id validation so legacy values
 // (e.g. "naive") stay accepted after the hardcoded allow-list is removed.
+//
+// A memory pipeline is builtin as well, but it consumes memory messages and
+// declares no file family, so it must never be accepted as a document parser.
 func (r *Registry) IsValid(ref string) bool {
-	if r == nil {
-		return false
-	}
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return false
-	}
-	_, ok := r.templates[r.canonicalRef(ref)]
+	_, ok := r.DatasetTemplate(ref)
 	return ok
+}
+
+// DatasetTemplate resolves ref to a dataset parsing template, aliases included.
+// Memory pipelines resolve to false here even though Get returns them: only the
+// ingestion pipeline canvas and the DSL loader address those by id.
+func (r *Registry) DatasetTemplate(ref string) (*BuiltinPipeline, bool) {
+	tpl, ok := r.Get(ref)
+	if !ok || tpl.memory {
+		return nil, false
+	}
+	return tpl, true
 }
 
 func parseTemplate(filename string, raw []byte) (*BuiltinPipeline, error) {
@@ -259,6 +285,7 @@ func parseTemplate(filename string, raw []byte) (*BuiltinPipeline, error) {
 			Title:       englishText(data["title"], ref),
 			Description: englishText(data["description"], ""),
 			Filename:    filename,
+			memory:      strings.HasPrefix(filepath.Base(filename), builtinMemoryPipelinePrefix),
 		},
 		DSL: dsl,
 	}

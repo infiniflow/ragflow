@@ -47,7 +47,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"ragflow/internal/common"
@@ -208,8 +210,28 @@ func memoryCompileScope(memoryID string) string {
 	return "memory:" + memoryID
 }
 
+// withObservationTime pins a template config to the moment the conversation
+// happened. The structure prompt renders guideline.rules_for_time with this
+// value, and falls back to the wall clock when it is absent — which turns every
+// "March 29" in an imported 2024 conversation into a 2026 date.
+func withObservationTime(config map[string]any, at time.Time) map[string]any {
+	pinned := make(map[string]any, len(config)+1)
+	for key, value := range config {
+		pinned[key] = value
+	}
+	options := make(map[string]any)
+	if existing, ok := config["options"].(map[string]any); ok {
+		for key, value := range existing {
+			options[key] = value
+		}
+	}
+	options["observation_time"] = at.Format("2006-01-02")
+	pinned["options"] = options
+	return pinned
+}
+
 // compileMemoryKind runs one memory pipeline over one conversation.
-func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *CreateMemoryResponse, kind string, sections []string, conversation, llmRef, sourceID, taskID string) ([]extractedMemory, error) {
+func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *CreateMemoryResponse, kind string, sections []string, conversation, llmRef, sourceID, taskID string, conversationAt time.Time) ([]extractedMemory, error) {
 	template, err := builtinMemoryTemplate(kind)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errPermanentMemoryTask, err)
@@ -227,6 +249,7 @@ func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *Creat
 		}
 		templateConfig = narrowed
 	}
+	templateConfig = withObservationTime(templateConfig, conversationAt)
 
 	deps, err := kccommon.ResolveDeps(ctx, mem.TenantID, llmRef, mem.EmbdID)
 	if err != nil {
@@ -340,12 +363,15 @@ func memoryNoteStatementRow(payload map[string]any, messageType string) (extract
 // memoryFactRow reads one fact: `name` is the statement, and the temporal and
 // classification fields are the template's output_fields.
 //
-// Only three things survive the parse: the statement, its fact_type (the
-// consolidation merge axis) and its occurrence window. fact_kind, when, where,
-// who and why are prompt scaffolding: fact_kind only decides whether the window
-// is parsed (Hindsight does not store it either), and the rest are free text
-// nothing reads back. occurred_end ends the row's validity, so it lands in
-// invalid_at instead of a meta key of its own.
+// The row's searchable text is built the way hindsight stores a fact:
+// "what | when | where | who | why", followed by the entity names. Both the
+// embedding and the full-text index are produced from this one string by the
+// tokenizer, so dropping when/where/who/why would leave a query that names a
+// time, a place or a participant unable to reach the row. fact_kind stays prompt
+// scaffolding: it only decides whether the window is parsed. occurred_end ends
+// the row's validity, so it lands in invalid_at instead of a meta key of its own.
+// `description` (the source-grounded evidence) stays in meta: hindsight keeps it
+// out of the indexed text as well.
 func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
 	statement := strings.TrimSpace(anyStringValue(payload["name"]))
 	if statement == "" {
@@ -359,20 +385,65 @@ func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
 	if invalidAt == "" {
 		invalidAt = strings.TrimSpace(anyStringValue(payload["occurred_end"]))
 	}
+	entities := anyStringList(payload["entities"])
 	return extractedMemory{
 		MessageType: "memory_facts",
-		Content:     statement,
+		Content:     memoryFactText(statement, payload, entities),
 		ValidAt:     strings.TrimSpace(anyStringValue(payload["occurred_start"])),
 		InvalidAt:   invalidAt,
 		Meta: memoryRowMeta{
 			FactType:   factType,
-			Entities:   anyStringList(payload["entities"]),
+			Entities:   entities,
 			Evidence:   strings.TrimSpace(anyStringValue(payload["description"])),
-			EntityKeys: entityKeysOf(anyStringList(payload["entities"])),
+			EntityKeys: entityKeysOf(entities),
 			Supersedes: anyStringList(payload["supersedes"]),
 			CausedBy:   anyStringList(payload["caused_by"]),
 		},
 	}, true
+}
+
+// memoryFactText renders the searchable text of one fact: the statement, then
+// the when/where/who/why facets, then the entity names in brackets. The shape is
+// hindsight's `what | when | where | who | why` plus its `[entities]` suffix,
+// because the same string feeds the embedding and the lexical index. Empty and
+// "N/A" facets are skipped so they do not become noise tokens.
+func memoryFactText(statement string, payload map[string]any, entities []string) string {
+	parts := []string{statement}
+	for _, field := range []string{"when", "where", "who", "why"} {
+		value := strings.TrimSpace(anyStringValue(payload[field]))
+		if value == "" || strings.EqualFold(value, "n/a") || value == "-" {
+			continue
+		}
+		parts = append(parts, value)
+	}
+	text := strings.Join(parts, " | ")
+	if names := memoryFactEntityNames(entities); len(names) > 0 {
+		text += " [" + strings.Join(names, ", ") + "]"
+	}
+	return text
+}
+
+// memoryFactEntityNames de-duplicates entity names by their canonical key while
+// keeping the spelling the extractor used, sorted so the same fact always
+// renders the same text (the embedding is content-addressed off it).
+func memoryFactEntityNames(names []string) []string {
+	seen := make(map[string]string, len(names))
+	for _, name := range names {
+		trimmed := strings.TrimSpace(name)
+		key := entityKey(trimmed)
+		if key == "" {
+			continue
+		}
+		if _, duplicate := seen[key]; !duplicate {
+			seen[key] = trimmed
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // memoryProcedureRow reads one procedure: a task label, the prose that carries its steps, and

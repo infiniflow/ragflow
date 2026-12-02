@@ -880,7 +880,7 @@ export function collectCanvasIssues({
       const groupId = form?.compilation_template_group_id;
       const hasDirectSelector = Boolean(
         form?.compilation_template_id?.trim() ||
-          form?.builtin_compiler_id?.trim(),
+        form?.builtin_compiler_id?.trim(),
       );
       if (!hasDirectSelector && !groupId?.trim()) {
         issues.push({
