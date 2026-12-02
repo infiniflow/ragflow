@@ -22,11 +22,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"ragflow/internal/license"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
-	"ragflow/internal/utility"
 
 	"github.com/gin-gonic/gin"
 )
@@ -124,7 +124,7 @@ type pipelinePreviewHandler struct{}
 func (h *AgentHandler) initPipelinePreview() {}
 
 func (h *AgentHandler) runPipelinePreview(c *gin.Context, _ *entity.User, _ *agentChatCompletionsRequest) {
-	respondFeatureDisabled(c, utility.ErrFeatureDisabled)
+	respondFeatureDisabled(c, license.ErrFeatureDisabled)
 }
 
 func (h *AgentHandler) mergePipelinePreviewResult(context.Context, string, string, any) {}

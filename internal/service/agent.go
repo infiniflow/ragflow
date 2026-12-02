@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"ragflow/internal/license"
 
 	"ragflow/internal/permission"
 	"ragflow/internal/service/file"
@@ -1824,7 +1825,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		return nil, err
 	}
 	if canvasRow.CanvasCategory == "dataflow_canvas" {
-		return nil, fmt.Errorf("ingestion pipelines require canvas preview: %w", utility.ErrFeatureDisabled)
+		return nil, fmt.Errorf("ingestion pipelines require canvas preview: %w", license.ErrFeatureDisabled)
 	}
 
 	agentTenantID := canvasRow.EffectiveTenantID()
@@ -2106,7 +2107,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		}
 	}
 	if hasIngestionComponents(dsl) {
-		return nil, fmt.Errorf("ingestion components require canvas preview: %w", utility.ErrFeatureDisabled)
+		return nil, fmt.Errorf("ingestion components require canvas preview: %w", license.ErrFeatureDisabled)
 	}
 
 	if err := validateAgentChatModels(ctx, agentTenantID, dsl); err != nil {
