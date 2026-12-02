@@ -629,12 +629,12 @@ The REST API data source is used to synchronize data returned by custom business
 - **Query Parameters**: Enter query parameters as `key=value`, one per line.
 - **Items Path**: Specify the path to the records in the response, such as `$.items`.
 - **ID Field**: Specify the field that uniquely identifies each record.
-- **Auth Type**: Select the authentication method and complete the fields that appear. For APIs that use the OAuth 2.0 client credentials grant, select **OAuth 2.0 Client Credentials** and enter:
-  - **Token URL**: The token endpoint. It must be reachable from the RAGFlow server and must not redirect. RAGFlow applies the same address checks as for **Base URL**.
+- **Auth Type**: Select the authentication method and complete the fields that appear. For APIs that use the OAuth 2.0 client credentials grant, select **OAuth 2.0 client credentials** and enter:
+  - **Token URL**: The token endpoint. It must use HTTPS, be reachable from the RAGFlow server, and not redirect. RAGFlow applies the same address checks as for **Base URL**, which must also use HTTPS with this auth type.
   - **Client ID** and **Client Secret**: The client credentials. RAGFlow requests an access token before the first API call, caches it, requests a new one shortly before it expires, and retries a request once with a new token when the API returns `401`. Only Bearer access tokens are supported.
   - **Scope** (optional): Space-separated scopes to request.
-  - **Client Authentication**: Send the credentials in the request body (default) or as an HTTP Basic header. With HTTP Basic, RAGFlow form-encodes the client ID and secret first, as RFC 6749 requires; if the provider rejects a secret that contains `+`, `/`, or `=`, use the request body option.
-  - **Extra Token Parameters** (optional): Additional token request parameters as `key=value`, one per line, such as `audience=https://api.example.com`.
+  - **Client authentication**: Send the credentials in the request body (default) or as an HTTP Basic header. With HTTP Basic, RAGFlow form-encodes the client ID and secret first, as RFC 6749 requires; if the provider rejects a secret that contains `+`, `/`, or `=`, use the request body option.
+  - **Extra token parameters** (optional): Additional token request parameters as `key=value`, one per line, such as `audience=https://api.example.com`. These values are not encrypted, so do not put secrets here.
 - **Content Fields**: Specify the fields to use as document content.
 - **Metadata Fields**: Specify the fields to retain as metadata.
 - **Pagination Type**: Select the pagination method and complete its settings.

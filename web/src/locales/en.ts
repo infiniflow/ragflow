@@ -1654,8 +1654,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldBearerToken: 'Bearer Token',
       dataSourceFieldTokenUrl: 'Token URL',
       dataSourceFieldScope: 'Scope',
-      dataSourceFieldClientAuthMethod: 'Client Authentication',
-      dataSourceFieldTokenParams: 'Extra Token Parameters',
+      dataSourceFieldClientAuthMethod: 'Client authentication',
+      dataSourceFieldTokenParams: 'Extra token parameters',
       dataSourceFieldContentFields: 'Content Fields',
       dataSourceFieldMetadataFields: 'Metadata Fields',
       dataSourceFieldPaginationType: 'Pagination Type',
@@ -1737,7 +1737,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceOptionApiKeyHeader: 'API Key (Header)',
       dataSourceOptionBearerToken: 'Bearer Token',
       dataSourceOptionBasicAuth: 'Basic Auth',
-      dataSourceOptionOAuth2ClientCredentials: 'OAuth 2.0 Client Credentials',
+      dataSourceOptionOAuth2ClientCredentials: 'OAuth 2.0 client credentials',
       dataSourceOptionClientAuthBody: 'Credentials in request body',
       dataSourceOptionClientAuthBasic: 'HTTP Basic',
       dataSourceOptionPage: 'Page',
@@ -2184,13 +2184,13 @@ Example: Virtual Hosted Style`,
       restApiValidationBasicPasswordRequired:
         'Password is required when Auth Type is Basic Auth.',
       restApiValidationTokenUrlRequired:
-        'Token URL is required when Auth Type is OAuth 2.0 Client Credentials.',
+        'Token URL is required when auth type is OAuth 2.0 client credentials.',
       restApiValidationClientIdRequired:
-        'Client ID is required when Auth Type is OAuth 2.0 Client Credentials.',
+        'Client ID is required when auth type is OAuth 2.0 client credentials.',
       restApiValidationClientSecretRequired:
-        'Client Secret is required when Auth Type is OAuth 2.0 Client Credentials.',
+        'Client secret is required when auth type is OAuth 2.0 client credentials.',
       restApiTokenUrlTip:
-        'OAuth 2.0 token endpoint. RAGFlow exchanges the client ID and secret here for an access token and requests a new one before it expires.',
+        'OAuth 2.0 token endpoint. RAGFlow exchanges the client ID and secret here for an access token and requests a new one before it expires. The token URL and base URL must use HTTPS.',
       restApiScopeTip:
         'Optional space-separated scopes to request with the access token.',
       restApiTokenParamsTip:

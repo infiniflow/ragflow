@@ -398,6 +398,25 @@ func TestRestAPIOAuth2ConfigValidation(t *testing.T) {
 		t.Fatalf("err = %v, want unsupported client_auth_method", err)
 	}
 
+	// The client secret and the access token must not travel over plain HTTP.
+	plainAPI := base(map[string]any{"token_url": "https://example.com/token"}, creds)
+	plainAPI["url"] = "http://example.com/items"
+	for name, cfg := range map[string]map[string]any{
+		"token_url": base(map[string]any{"token_url": "http://example.com/token"}, creds),
+		"url":       plainAPI,
+	} {
+		_, err := NewRestAPIConnector(cfg)
+		if !errors.As(err, &valErr) || !strings.Contains(err.Error(), "HTTPS") {
+			t.Errorf("%s over http: err = %v, want an HTTPS validation error", name, err)
+		}
+	}
+	plainBearer := base(nil, map[string]any{"token": "secret"})
+	plainBearer["url"] = "http://example.com/items"
+	plainBearer["auth_type"] = "bearer"
+	if _, err := NewRestAPIConnector(plainBearer); err != nil {
+		t.Errorf("bearer over http: err = %v, want other auth types unchanged", err)
+	}
+
 	missing := []struct {
 		name       string
 		authConfig map[string]any

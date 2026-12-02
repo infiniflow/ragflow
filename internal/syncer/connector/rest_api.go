@@ -158,8 +158,16 @@ func NewRestAPIConnector(config map[string]any) (*RestAPIConnector, error) {
 		return nil, err
 	}
 	if cfg.AuthType == restAPIAuthOAuth2 {
+		// The client secret goes to token_url and the access token to the API
+		// URL, so both must use HTTPS.
+		if err := assertRestAPIURLHTTPS(cfg.URL); err != nil {
+			return nil, err
+		}
 		if tokenURL := strings.TrimSpace(stringConfig(cfg.AuthConfig["token_url"])); tokenURL != "" {
 			if err := validateRestAPIURLForSSRF(tokenURL); err != nil {
+				return nil, err
+			}
+			if err := assertRestAPIURLHTTPS(tokenURL); err != nil {
 				return nil, err
 			}
 		}
@@ -868,6 +876,19 @@ func restAPIEncodeParams(params map[string]any) string {
 // hostname. The per-request path re-validates and DNS-pins every hop.
 func validateRestAPIURLForSSRF(rawURL string) error {
 	return validateConnectorURL(rawURL)
+}
+
+// assertRestAPIURLHTTPS rejects a URL that does not use HTTPS. OAuth 2.0
+// client credentials use it for the API URL and token_url.
+func assertRestAPIURLHTTPS(rawURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return &ConnectorValidationError{Message: "Invalid REST API URL"}
+	}
+	if err := assertConnectorSchemeHTTPS(parsed); err != nil {
+		return &ConnectorValidationError{Message: "REST API OAuth2 " + err.Error()}
+	}
+	return nil
 }
 
 // assertRestAPIURLSafe mirrors ssrf_guard.assert_url_is_safe: every resolved

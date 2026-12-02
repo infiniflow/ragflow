@@ -1743,7 +1743,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       restApiValidationClientSecretRequired:
         '认证类型为 OAuth 2.0 客户端凭证时，客户端密钥为必填项。',
       restApiTokenUrlTip:
-        'OAuth 2.0 令牌端点。RAGFlow 在此用客户端 ID 和密钥换取访问令牌，并在令牌过期前重新获取。',
+        'OAuth 2.0 令牌端点。RAGFlow 在此用客户端 ID 和密钥换取访问令牌，并在令牌过期前重新获取。令牌 URL 和基础 URL 必须使用 HTTPS。',
       restApiScopeTip: '可选，请求访问令牌时使用的作用域，多个用空格分隔。',
       restApiTokenParamsTip:
         '可选，额外的令牌请求参数，每行一个 key=value，例如 audience。',
