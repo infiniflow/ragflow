@@ -4024,8 +4024,8 @@ This process aggregates variables from multiple branches into a single variable 
       createDialogDescription: 'Complete the form to continue.',
       createCompilationOperator: 'Create compilation operator',
       tabList: {
-        ingestionPipeline: 'Ingestion pipeline',
-        compilationOperator: 'Compilation operator',
+        ingestionPipeline: 'Pipeline',
+        compilationOperator: 'Compilation',
         workflow: 'Workflow',
       },
       parser: 'Parser',

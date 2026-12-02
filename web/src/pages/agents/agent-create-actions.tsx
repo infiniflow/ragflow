@@ -33,21 +33,19 @@ export function AgentCreateMenu({
   // dropdown and creates directly.
   directOnClick?: () => void;
 }) {
+  const createButton = (
+    <Button data-testid="create-agent" size="icon" onClick={directOnClick}>
+      <Plus className="size-4" />
+    </Button>
+  );
+
   if (directOnClick) {
-    return (
-      <Button data-testid="create-agent" size={'icon'} onClick={directOnClick}>
-        <Plus className="size-[1em]" />
-      </Button>
-    );
+    return createButton;
   }
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger data-testid="create-agent" asChild>
-        <Button>
-          <Plus className="size-[1em]" size={'icon'} />
-        </Button>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild>{createButton}</DropdownMenuTrigger>
       <DropdownMenuContent data-testid="agent-create-menu">
         {actions.map((action) => (
           <DropdownMenuItem
