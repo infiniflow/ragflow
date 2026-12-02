@@ -14,13 +14,13 @@
 //  limitations under the License.
 //
 
-// Package progressstore persists a per-run ingestion progress snapshot in
+// Package ingestprogress persists a per-run ingestion progress snapshot in
 // Kvrocks. It is shared by the ingestor (writer) and the API server (reader).
 //
 // The snapshot is a running-state convenience, not a system of record: the
 // authoritative task status lives in MySQL. A missing or expired key is a
 // normal condition and must degrade to that authoritative state.
-package progressstore
+package ingestprogress
 
 import (
 	"context"

@@ -35,10 +35,10 @@ import (
 	taskpkg "ragflow/internal/ingestion/task"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
-	"ragflow/internal/progressstore"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/service/datasetversion"
 	documentpkg "ragflow/internal/service/document"
+	"ragflow/internal/service/ingestprogress"
 	"ragflow/internal/utility"
 
 	"github.com/cenkalti/backoff/v5"
@@ -646,7 +646,7 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		// the worker that claimed this task, so we carry the per-task worker
 		// identity on the context here (before the call) rather than only on the
 		// task-scheduling context used for terminal events below.
-		runCtx = progressstore.WithAttempt(e.ctx, uuid.NewString())
+		runCtx = ingestprogress.WithAttempt(e.ctx, uuid.NewString())
 		if w != nil {
 			runCtx = observability.WithWorkerName(runCtx, fmt.Sprintf("worker-%d", w.id))
 		}
@@ -655,7 +655,7 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		// document was reset; every later write is fenced by this attempt.
 		starter := e.progressAttemptStarter
 		if starter == nil && e.deps != nil && e.deps.KV != nil {
-			starter = progressstore.New(e.deps.KV)
+			starter = ingestprogress.New(e.deps.KV)
 		}
 		if starter != nil {
 			e.beginProgressAttempt(runCtx, task, starter)
@@ -1400,7 +1400,7 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	// Progress positions/phases are buffered in memory and drained by the sink's
 	// flusher, keeping KV I/O off the emitMu-guarded emit path. A nil/disabled
 	// client degrades to a no-op inside the store.
-	sink.installProgressWriter(progressstore.New(e.deps.KV), pipelineLogID, ingestionTask.DocumentID, ingestionTask.DatasetID, progressstore.AttemptFromContext(ctx))
+	sink.installProgressWriter(ingestprogress.New(e.deps.KV), pipelineLogID, ingestionTask.DocumentID, ingestionTask.DatasetID, ingestprogress.AttemptFromContext(ctx))
 	sink.detailEmitter = func(component, unit string, current, total uint32) {
 		log := observability.BuildProgressIngestLog(ctx, ingestionTask, &docTaskCtx.Doc, progressRun, component, unit, current, total)
 		common.LogIngest(&log)

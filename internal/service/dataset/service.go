@@ -6,8 +6,8 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
-	"ragflow/internal/progressstore"
 	"ragflow/internal/service"
+	"ragflow/internal/service/ingestprogress"
 	"ragflow/internal/utility"
 )
 
@@ -55,7 +55,7 @@ func NewDatasetService() *DatasetService {
 		ingestionTaskSvc: service.NewIngestionTaskService(),
 		docEngine:        engine.Get(),
 		embeddingCache:   utility.NewEmbeddingLRU(1000),
-		progressReader:   progressstore.Default(),
+		progressReader:   ingestprogress.Default(),
 	}
 	if loader, ok := engine.GetMessageQueueEngine().(syncCheckpointLoader); ok {
 		datasetService.checkpointLoader = loader

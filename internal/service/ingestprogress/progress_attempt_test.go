@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package progressstore
+package ingestprogress
 
 import (
 	"context"
