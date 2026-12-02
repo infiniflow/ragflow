@@ -2118,6 +2118,10 @@ const generateDataSourceFormFields = (t: TFunction) => ({
         },
         { label: t('setting.dataSourceOptionBearerToken'), value: 'bearer' },
         { label: t('setting.dataSourceOptionBasicAuth'), value: 'basic' },
+        {
+          label: t('setting.dataSourceOptionOAuth2ClientCredentials'),
+          value: 'oauth2_client_credentials',
+        },
       ],
       defaultValue: 'none',
     },
@@ -2194,6 +2198,95 @@ const generateDataSourceFormFields = (t: TFunction) => ({
         }
         return true;
       },
+    },
+    {
+      label: t('setting.dataSourceFieldTokenUrl'),
+      name: 'config.auth_config.token_url',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'https://auth.example.com/oauth/token',
+      tooltip: t('setting.restApiTokenUrlTip'),
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === 'oauth2_client_credentials',
+      customValidate: (val: string, values: any) => {
+        if (
+          values?.config?.auth_type === 'oauth2_client_credentials' &&
+          !(val != null && String(val).trim())
+        ) {
+          return t('setting.restApiValidationTokenUrlRequired');
+        }
+        return true;
+      },
+    },
+    {
+      label: t('setting.dataSourceFieldClientId'),
+      name: 'config.credentials.client_id',
+      type: FormFieldType.Text,
+      required: false,
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === 'oauth2_client_credentials',
+      customValidate: (val: string, values: any) => {
+        if (
+          values?.config?.auth_type === 'oauth2_client_credentials' &&
+          !(val != null && String(val).trim())
+        ) {
+          return t('setting.restApiValidationClientIdRequired');
+        }
+        return true;
+      },
+    },
+    {
+      label: t('setting.dataSourceFieldClientSecret'),
+      name: 'config.credentials.client_secret',
+      type: FormFieldType.Password,
+      required: false,
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === 'oauth2_client_credentials',
+      customValidate: (val: string, values: any) => {
+        if (values?.config?.auth_type === 'oauth2_client_credentials' && !val) {
+          return t('setting.restApiValidationClientSecretRequired');
+        }
+        return true;
+      },
+    },
+    {
+      label: t('setting.dataSourceFieldScope'),
+      name: 'config.auth_config.scope',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'read:items',
+      tooltip: t('setting.restApiScopeTip'),
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === 'oauth2_client_credentials',
+    },
+    {
+      label: t('setting.dataSourceFieldClientAuthMethod'),
+      name: 'config.auth_config.client_auth_method',
+      type: FormFieldType.Select,
+      required: false,
+      options: [
+        {
+          label: t('setting.dataSourceOptionClientAuthBody'),
+          value: 'body',
+        },
+        {
+          label: t('setting.dataSourceOptionClientAuthBasic'),
+          value: 'basic',
+        },
+      ],
+      defaultValue: 'body',
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === 'oauth2_client_credentials',
+    },
+    {
+      label: t('setting.dataSourceFieldTokenParams'),
+      name: 'config.auth_config.token_params',
+      type: FormFieldType.Textarea,
+      required: false,
+      placeholder: 'audience=https://api.example.com',
+      tooltip: t('setting.restApiTokenParamsTip'),
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === 'oauth2_client_credentials',
     },
     {
       label: t('setting.dataSourceFieldContentFields'),
@@ -2884,7 +2977,10 @@ export const DataSourceFormDefaultValues = {
       query_params: '',
       headers: '',
       auth_type: 'none',
-      auth_config: {},
+      auth_config: {
+        token_url: '',
+        client_auth_method: 'body',
+      },
       items_path: '',
       id_field: '',
       content_fields: '',
@@ -2901,6 +2997,8 @@ export const DataSourceFormDefaultValues = {
         token: '',
         username: '',
         password: '',
+        client_id: '',
+        client_secret: '',
       },
     },
   },
