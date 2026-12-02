@@ -1848,7 +1848,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 			if !trustedFirstTouch {
 				return nil, fmt.Errorf("RunAgent: session %q not found: %w", sessionID, dao.ErrUserCanvasNotFound)
 			}
-		} else if err := checkAgentSessionRunPermission(ctx, sessionID); err != nil {
+		} else if err := checkAgentSessionRunPermission(ctx, existingSession); err != nil {
 			return nil, fmt.Errorf("RunAgent: session %q not found: %w", sessionID, err)
 		}
 	}
@@ -1865,7 +1865,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		if session == nil {
 			return nil
 		}
-		if err := checkAgentSessionRunPermission(ctx, sessionID); err != nil {
+		if err := checkAgentSessionRunPermission(ctx, session); err != nil {
 			return fmt.Errorf("RunAgent: session %q not found: %w", sessionID, err)
 		}
 		if err := s.persistAgentRunQuestion(ctx, canvasID, sessionID, messageID, userInput, receivedAt); err != nil {
@@ -2091,7 +2091,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 			return nil, fmt.Errorf("RunAgent: load session %q: %w: %w", sessionID, err, ErrAgentStorageError)
 		}
 		if existingSession != nil {
-			if err := checkAgentSessionRunPermission(ctx, sessionID); err != nil {
+			if err := checkAgentSessionRunPermission(ctx, existingSession); err != nil {
 				return nil, fmt.Errorf("RunAgent: session %q not found: %w", sessionID, err)
 			}
 		}
@@ -2311,19 +2311,18 @@ func validateAgentChatModelReferences(ctx context.Context, tenantID string, dsl 
 	return nil
 }
 
-func checkAgentSessionRunPermission(ctx context.Context, sessionID string) error {
-	if grant, ok := ctx.Value(channelAgentSessionContextKey{}).(channelAgentSession); ok && grant.sessionID == sessionID {
-		session, err := dao.NewAPI4ConversationDAO().GetMetadataBySessionID(ctx, dao.DB, sessionID, grant.targetID)
-		if err != nil {
-			return fmt.Errorf("check channel agent session: %w: %w", err, ErrAgentStorageError)
-		}
-		if session != nil && session.Source != nil && *session.Source == string(entity.AgentSessionSourceChatChannel) {
-			return nil
-		}
+func checkAgentSessionRunPermission(ctx context.Context, session *entity.API4Conversation) error {
+	if session.IsEmbedWeb() && ctx.Value(agentEmbedWebContextKey{}) != true {
+		return errEmbedWebSessionReadOnly
+	}
+	if grant, ok := ctx.Value(channelAgentSessionContextKey{}).(channelAgentSession); ok &&
+		grant.sessionID == session.ID && grant.targetID == session.DialogID &&
+		session.Source != nil && *session.Source == string(entity.AgentSessionSourceChatChannel) {
+		return nil
 	}
 	err := permission.NewDatabaseChecker(dao.DB).CheckResource(
 		ctx,
-		permission.ResourceRef{Kind: permission.ResourceKindAgentSession, ID: sessionID},
+		permission.ResourceRef{Kind: permission.ResourceKindAgentSession, ID: session.ID},
 		permission.OperationRun,
 	)
 	if errors.Is(err, permission.ErrPermissionDenied) || errors.Is(err, permission.ErrResourceNotFound) {
@@ -2854,12 +2853,15 @@ func (s *AgentService) createAgentRunSession(
 		return permission.ErrUnauthenticated
 	}
 	source := string(entity.AgentSessionSourceAgent)
+	name := deriveAgentSessionName(userInput)
 	if channelRun, _ := ctx.Value(channelAgentRunContextKey{}).(bool); channelRun {
 		source = string(entity.AgentSessionSourceChatChannel)
-	}
-	name := deriveAgentSessionName(userInput)
-	if channelName := agentChannelNameFromContext(ctx); channelName != "" {
-		name = channelSessionName(name, channelName)
+		if channelName := agentChannelNameFromContext(ctx); channelName != "" {
+			name = channelSessionName(name, channelName)
+		}
+	} else if ctx.Value(agentEmbedWebContextKey{}) == true {
+		source = string(entity.AgentSessionSourceEmbedWeb)
+		name = embedWebSessionName(name)
 	}
 	session := &entity.API4Conversation{
 		ID:        sessionID,

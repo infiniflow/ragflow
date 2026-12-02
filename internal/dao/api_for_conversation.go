@@ -95,25 +95,30 @@ func (dao *API4ConversationDAO) Stats(ctx context.Context, db *gorm.DB, tenantID
 	if db.Dialector.Name() == "sqlite" {
 		dateExpr = "strftime('%Y-%m-%d 00:00:00', a.create_date, 'localtime')"
 	}
-	query := db.WithContext(ctx).Table("api_4_conversation AS a").
-		Select(dateExpr+` AS dt,
+	filter := func(table string) *gorm.DB {
+		return db.WithContext(ctx).Table(table).
+			Joins("JOIN dialog AS d ON a.dialog_id = d.id AND d.tenant_id = ?", tenantID).
+			Where("a.create_date >= ? AND a.create_date <= ?", fromDate, toDate)
+	}
+	apiSessions := filter("api_4_conversation AS a").Select("a.id, a.user_id, a.create_date, a.tokens, a.duration, a.round, a.thumb_up")
+	var sessions *gorm.DB
+	if source == nil {
+		embedSessions := filter("conversation AS a").
+			Select("a.id, a.user_id, a.create_date, 0 AS tokens, 0 AS duration, 0 AS round, 0 AS thumb_up").
+			Where("a.source = ?", entity.ChatSessionSourceEmbedWeb)
+		sessions = db.Raw("? UNION ALL ?", apiSessions.Where("a.source IS NULL"), embedSessions)
+	} else {
+		sessions = apiSessions.Where("a.source = ?", *source)
+	}
+
+	err := db.WithContext(ctx).Table("(?) AS a", sessions).Select(dateExpr + ` AS dt,
 			COUNT(a.id) AS pv,
 			COUNT(DISTINCT a.user_id) AS uv,
 			COALESCE(SUM(a.tokens), 0) AS tokens,
 			COALESCE(SUM(a.duration), 0) AS duration,
 			COALESCE(AVG(a.round), 0) AS round,
 			COALESCE(SUM(a.thumb_up), 0) AS thumb_up
-		`).
-		Joins("JOIN dialog AS d ON a.dialog_id = d.id AND d.tenant_id = ?", tenantID).
-		Where("a.create_date >= ? AND a.create_date <= ?", fromDate, toDate)
-
-	if source == nil {
-		query = query.Where("a.source IS NULL")
-	} else {
-		query = query.Where("a.source = ?", *source)
-	}
-
-	err := query.Group(dateExpr).
+		`).Group(dateExpr).
 		Order(dateExpr).
 		Scan(&rows).Error
 	return rows, err

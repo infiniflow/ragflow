@@ -34,16 +34,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"ragflow/internal/dao"
 	"strings"
 	"time"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/compliance"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
@@ -316,13 +317,6 @@ func (s *BotService) ChatbotCompletion(
 	}
 
 	// 2. Resolve or create the session row.
-	//
-	// API4ConversationDAO.GetBySessionID returns (nil, nil) on miss
-	// (not an error) — see internal/dao/api_token.go:146. We MUST
-	// check the pointer before dereferencing, otherwise the
-	// session-tenant check below nil-derefs. Plan Risk R7.
-	//
-	// API4 conversation history is owned by the caller's user ID.
 	if req.SessionID == "" {
 		// Seed a new session. An empty question is the opening handshake;
 		// a supplied question continues through the normal generation path.
@@ -342,13 +336,15 @@ func (s *BotService) ChatbotCompletion(
 				"created_at": time.Now().Unix(),
 			},
 		})
-		session := &entity.API4Conversation{
+		session := &entity.ChatSession{
 			ID:       common.GenerateUUID(),
 			DialogID: dialogID,
-			UserID:   userID,
+			Name:     new(embedWebSessionName(req.Question)),
+			UserID:   &userID,
 			Message:  seedMsg,
+			Source:   entity.ChatSessionSourceEmbedWeb,
 		}
-		if err = s.api4ConversationDAO.Create(ctx, dao.DB, session); err != nil {
+		if err = s.chatDAO.Create(ctx, dao.DB, session); err != nil {
 			return nil, common.CodeServerError, err
 		}
 
@@ -375,11 +371,14 @@ func (s *BotService) ChatbotCompletion(
 		}
 	}
 
-	session, err := s.api4ConversationDAO.GetBySessionID(ctx, dao.DB, req.SessionID, dialogID, true)
+	session, err := s.chatDAO.GetBySessionIDAndChatID(ctx, dao.DB, req.SessionID, dialogID)
 	if err != nil {
+		if dao.IsNotFoundErr(err) {
+			return nil, common.CodeDataError, errors.New("session not found")
+		}
 		return nil, common.CodeServerError, err
 	}
-	if session == nil || session.UserID != userID {
+	if session.Source != entity.ChatSessionSourceEmbedWeb || session.UserID == nil || *session.UserID != userID {
 		return nil, common.CodeDataError, errors.New("session not found")
 	}
 
@@ -464,7 +463,7 @@ func (s *BotService) ChatbotCompletion(
 //     answer is persisted instead.
 func (s *BotService) streamChatbotTurn(
 	ctx context.Context,
-	session *entity.API4Conversation,
+	session *entity.ChatSession,
 	question, messageID string,
 	results <-chan AsyncChatResult,
 ) <-chan ChatbotSSEFrame {
@@ -513,7 +512,7 @@ func (s *BotService) streamChatbotTurn(
 					if persisted == "" || res.AnswerIsAuthoritative {
 						persisted = fullAnswer
 					}
-					saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 					if pErr := s.persistChatbotTurn(saveCtx, session, question, persisted, messageID, finalRef, completedAt); pErr != nil {
 						common.Error("bot: ChatbotCompletion session update failed", pErr, zap.String("dialog_id", session.DialogID), zap.String("session_id", session.ID))
 					}
@@ -649,15 +648,19 @@ func parseChatbotTurns(raw json.RawMessage) []map[string]any {
 	return turns
 }
 
-func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity.API4Conversation, question, messageID string, receivedAt float64) error {
+func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity.ChatSession, question, messageID string, receivedAt float64) error {
 	message := map[string]interface{}{"role": "user", "content": question, "id": messageID, "created_at": receivedAt}
-	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, session.ID, session.DialogID, session.UserID, nil, dao.ConversationHistoryUpdate{Message: message})
+	updates := map[string]interface{}{"history_update": dao.ConversationHistoryUpdate{Message: message}}
+	if session.Name == nil || *session.Name == embedWebSessionNamePrefix {
+		updates["name"] = gorm.Expr("CASE WHEN name IS NULL OR name = ? THEN ? ELSE name END", embedWebSessionNamePrefix, embedWebSessionName(question))
+	}
+	return s.chatDAO.UpdateByID(ctx, dao.DB, session.ID, updates)
 }
 
 // persistChatbotTurn completes an already-persisted user turn with its
 // assistant message and immutable retrieval reference.
 func (s *BotService) persistChatbotTurn(
-	ctx context.Context, session *entity.API4Conversation, question, answer, messageID string, reference map[string]any,
+	ctx context.Context, session *entity.ChatSession, question, answer, messageID string, reference map[string]any,
 	completedAt float64,
 ) error {
 	if reference == nil {
@@ -665,7 +668,9 @@ func (s *BotService) persistChatbotTurn(
 	}
 	message := map[string]interface{}{"role": "assistant", "content": answer, "id": messageID, "created_at": completedAt}
 	message["reference"] = reference
-	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, session.ID, session.DialogID, session.UserID, nil, dao.ConversationHistoryUpdate{Message: message, QuestionID: messageID})
+	return s.chatDAO.UpdateByID(ctx, dao.DB, session.ID, map[string]interface{}{
+		"history_update": dao.ConversationHistoryUpdate{Message: message, QuestionID: messageID},
+	})
 }
 
 // normalizeBotBoolFlag coerces the JSON-encoded reasoning / internet

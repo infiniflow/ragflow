@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"ragflow/internal/license"
+	"strings"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/dsl"
@@ -38,6 +39,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/utility"
 )
 
 // BotService coordinates chatbot + agentbot reads and the matching
@@ -47,22 +49,20 @@ import (
 // stateless — it does not own the LLM or canvas runner; it just
 // sequences them.
 type BotService struct {
-	chatDAO             *dao.ChatSessionDAO
-	canvasDAO           *dao.UserCanvasDAO
-	api4ConversationDAO *dao.API4ConversationDAO
-	agentService        *AgentService
-	pipeline            *ChatPipelineService
+	chatDAO      *dao.ChatSessionDAO
+	canvasDAO    *dao.UserCanvasDAO
+	agentService *AgentService
+	pipeline     chatPipelineRunner
 }
 
 // NewBotService wires a fresh BotService. agentSvc is required for
 // AgentbotCompletion and is nullable in unit tests.
 func NewBotService(agentSvc *AgentService) *BotService {
 	return &BotService{
-		chatDAO:             dao.NewChatSessionDAO(),
-		canvasDAO:           dao.NewUserCanvasDAO(),
-		api4ConversationDAO: dao.NewAPI4ConversationDAO(),
-		agentService:        agentSvc,
-		pipeline:            NewChatPipelineService(),
+		chatDAO:      dao.NewChatSessionDAO(),
+		canvasDAO:    dao.NewUserCanvasDAO(),
+		agentService: agentSvc,
+		pipeline:     NewChatPipelineService(),
 	}
 }
 
@@ -157,6 +157,7 @@ func (s *BotService) AgentbotCompletion(
 		return nil, common.CodeDataError, err
 	}
 	userInput := NormalizeAgentInput(question, req.UserInput)
+	ctx = context.WithValue(ctx, agentEmbedWebContextKey{}, true)
 	var ch <-chan canvas.RunEvent
 	if req.Release != nil && *req.Release {
 		ch, err = s.agentService.runReleasedAgent(ctx, agentID,
@@ -169,6 +170,20 @@ func (s *BotService) AgentbotCompletion(
 		return nil, common.CodeDataError, err
 	}
 	return ch, common.CodeSuccess, nil
+}
+
+type agentEmbedWebContextKey struct{}
+
+var errEmbedWebSessionReadOnly = errors.New("web embed sessions are read-only")
+
+const embedWebSessionNamePrefix = "(embed web)"
+
+func embedWebSessionName(subject string) string {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return embedWebSessionNamePrefix
+	}
+	return utility.TruncateRunes(embedWebSessionNamePrefix+" "+subject, common.NameLimit255)
 }
 
 // AgentbotLogs returns the stored execution timeline for an agentbot run.

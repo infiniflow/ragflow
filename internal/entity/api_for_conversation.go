@@ -24,6 +24,7 @@ type AgentSessionSource string
 const (
 	AgentSessionSourceAgent       AgentSessionSource = "agent"
 	AgentSessionSourceChatChannel AgentSessionSource = "chat_channel"
+	AgentSessionSourceEmbedWeb    AgentSessionSource = "embed_web"
 )
 
 // API4Conversation API for conversation model. Messages are
@@ -49,4 +50,9 @@ type API4Conversation struct {
 // TableName specify table name
 func (API4Conversation) TableName() string {
 	return "api_4_conversation"
+}
+
+// IsEmbedWeb reports whether the conversation was created through a web embed.
+func (c *API4Conversation) IsEmbedWeb() bool {
+	return c.Source != nil && *c.Source == string(AgentSessionSourceEmbedWeb)
 }
