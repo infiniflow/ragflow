@@ -8,6 +8,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { SearchInput } from '@/components/ui/input';
+import { ChatSessionSource } from '@/constants/chat';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import {
   useFetchChat,
@@ -114,34 +115,38 @@ export function ChatSidebar({
     });
   }, []);
 
+  const canDeleteConversation = useCallback(
+    (conversation: IConversation) =>
+      conversation.source !== ChatSessionSource.EmbedWeb &&
+      (canManageAllSessions ||
+        (canDeleteOwnSession &&
+          (conversation.user_id === userInfo.id || conversation.is_new))),
+    [canManageAllSessions, canDeleteOwnSession, userInfo.id],
+  );
+
+  const getDisplayName = useCallback(
+    (conversation: IConversation) =>
+      conversation.source === ChatSessionSource.EmbedWeb
+        ? conversation.name || t('common.embedIntoSite')
+        : conversation.name,
+    [t],
+  );
+
   // Selected items that are still visible under the current search filter.
   // Batch deletion and the selected count must act on this set — selectedIds
   // alone would include items filtered out of view by the search.
   const visibleSelectedIds = useMemo(
     () =>
       conversationList
-        .filter(
-          (x) =>
-            selectedIds.has(x.id) &&
-            (canManageAllSessions ||
-              (canDeleteOwnSession && (x.user_id === userInfo.id || x.is_new))),
-        )
+        .filter((x) => selectedIds.has(x.id) && canDeleteConversation(x))
         .map((x) => x.id),
-    [
-      conversationList,
-      selectedIds,
-      canManageAllSessions,
-      canDeleteOwnSession,
-      userInfo.id,
-    ],
+    [conversationList, selectedIds, canDeleteConversation],
   );
 
   // Toggle select all
   const toggleSelectAll = useCallback(() => {
     const deletableConversations = conversationList.filter(
-      (item) =>
-        canManageAllSessions ||
-        (canDeleteOwnSession && (item.user_id === userInfo.id || item.is_new)),
+      canDeleteConversation,
     );
     setSelectedIds((prev) => {
       const allVisibleSelected =
@@ -152,12 +157,7 @@ export function ChatSidebar({
       }
       return new Set(deletableConversations.map((x) => x.id));
     });
-  }, [
-    conversationList,
-    canManageAllSessions,
-    canDeleteOwnSession,
-    userInfo.id,
-  ]);
+  }, [conversationList, canDeleteConversation]);
 
   // Batch delete
   const handleBatchDelete = useCallback(async () => {
@@ -232,12 +232,7 @@ export function ChatSidebar({
 
   const renderConversationActions = useCallback(
     (conversation: IConversation, trigger: ReactNode) => {
-      const canDelete =
-        canManageAllSessions ||
-        (canDeleteOwnSession &&
-          (conversation.user_id === userInfo.id || conversation.is_new));
-
-      if (!canDelete) {
+      if (!canDeleteConversation(conversation)) {
         return null;
       }
 
@@ -250,12 +245,7 @@ export function ChatSidebar({
         </ConversationDropdown>
       );
     },
-    [
-      canDeleteOwnSession,
-      canManageAllSessions,
-      removeTemporaryConversation,
-      userInfo.id,
-    ],
+    [canDeleteConversation, removeTemporaryConversation],
   );
 
   const collapseSidebars = useCallback(() => {
@@ -411,16 +401,12 @@ export function ChatSidebar({
                     <Checkbox
                       checked={selectedIds.has(x.id)}
                       onCheckedChange={() => toggleSelection(x.id)}
-                      disabled={
-                        !canManageAllSessions &&
-                        (!canDeleteOwnSession ||
-                          (x.user_id !== userInfo.id && !x.is_new))
-                      }
+                      disabled={!canDeleteConversation(x)}
                       data-testid="chat-detail-session-checkbox"
                       data-session-id={x.id}
                     />
 
-                    <span className="truncate">{x.name}</span>
+                    <span className="truncate">{getDisplayName(x)}</span>
                   </label>
                 </li>
               ))}
@@ -432,6 +418,7 @@ export function ChatSidebar({
               selectedId={conversationId}
               onSelect={handleConversationClick}
               renderActions={renderConversationActions}
+              getDisplayName={getDisplayName}
               testIdPrefix="chat-detail-session"
             />
           )}

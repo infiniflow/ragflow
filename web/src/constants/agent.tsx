@@ -82,6 +82,7 @@ export enum AgentSessionSource {
   Agent = 'agent',
   Workflow = 'workflow',
   ChatChannel = 'chat_channel',
+  EmbedWeb = 'embed_web',
 }
 
 export enum AgentQuery {

@@ -53,7 +53,10 @@ export function SingleChatBox({ conversation }: IProps) {
     useCreateConversationBeforeUploadDocument();
   const disabled = useGetSendButtonDisabled();
   const sendDisabled = useSendButtonDisabled(value);
-  const isChannelConversation =
+  const isEmbedConversation =
+    conversation.source === ChatSessionSource.EmbedWeb;
+  const isReadOnlyConversation =
+    isEmbedConversation ||
     conversation.source === ChatSessionSource.ChatChannel;
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
     useClickDrawer();
@@ -111,14 +114,14 @@ export function SingleChatBox({ conversation }: IProps) {
               index={i}
               isLast={(messages?.length ?? 0) - 1 === i}
               removeMessageById={
-                isChannelConversation || !sessionAccess.canDeleteMessages
+                isReadOnlyConversation || !sessionAccess.canDeleteMessages
                   ? undefined
                   : removeMessageById
               }
-              showLikeButton={sessionAccess.canFeedback}
+              showLikeButton={!isEmbedConversation && sessionAccess.canFeedback}
               deleteDisabled={message.awaitingServerId}
               regenerateMessage={
-                isChannelConversation || !sessionAccess.canSend
+                isReadOnlyConversation || !sessionAccess.canSend
                   ? undefined
                   : regenerateMessage
               }
@@ -130,9 +133,11 @@ export function SingleChatBox({ conversation }: IProps) {
 
       <div className="p-5 pt-0">
         <NextMessageInput
-          disabled={disabled || isChannelConversation || !sessionAccess.canSend}
+          disabled={
+            disabled || isReadOnlyConversation || !sessionAccess.canSend
+          }
           sendDisabled={
-            sendDisabled || isChannelConversation || !sessionAccess.canSend
+            sendDisabled || isReadOnlyConversation || !sessionAccess.canSend
           }
           sendLoading={sendLoading}
           value={value}

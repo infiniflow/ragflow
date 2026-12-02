@@ -249,7 +249,7 @@ func (dao *ChatSessionDAO) ListAgentSessionNames(ctx context.Context, db *gorm.D
 
 	var rows []map[string]interface{}
 	err := query.
-		Select("id", "name").
+		Select("id", "name", "source").
 		Order("create_date DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).

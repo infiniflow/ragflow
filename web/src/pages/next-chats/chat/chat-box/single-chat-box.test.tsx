@@ -150,6 +150,7 @@ describe('SingleChatBox conversation hydration', () => {
   it.each([
     { source: ChatSessionSource.Normal, expectedDisabled: false },
     { source: ChatSessionSource.ChatChannel, expectedDisabled: true },
+    { source: ChatSessionSource.EmbedWeb, expectedDisabled: true },
   ])(
     'sets the message input disabled state for $source conversations',
     ({ source, expectedDisabled }) => {
@@ -171,6 +172,7 @@ describe('SingleChatBox conversation hydration', () => {
   it.each([
     { source: ChatSessionSource.Normal, expectedActions: true },
     { source: ChatSessionSource.ChatChannel, expectedActions: false },
+    { source: ChatSessionSource.EmbedWeb, expectedActions: false },
   ])(
     'sets message actions for $source conversations',
     ({ source, expectedActions }) => {
@@ -186,6 +188,7 @@ describe('SingleChatBox conversation hydration', () => {
       expect(messageItemProps).toMatchObject({
         regenerateMessage: expectedAction,
         removeMessageById: expectedAction,
+        showLikeButton: source !== ChatSessionSource.EmbedWeb,
       });
     },
   );

@@ -113,6 +113,7 @@ describe('SessionChat message input source', () => {
     { source: AgentSessionSource.Workflow, expectedDisabled: false },
     { source: null, expectedDisabled: false },
     { source: AgentSessionSource.ChatChannel, expectedDisabled: true },
+    { source: AgentSessionSource.EmbedWeb, expectedDisabled: true },
   ])(
     'sets input disabled state for source $source',
     ({ source, expectedDisabled }) => {

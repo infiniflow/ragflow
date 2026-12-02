@@ -38,19 +38,23 @@ function isSessionInputDisabled({
   isNew,
   isWaiting,
 }: SessionInputState) {
-  const isChannelSession =
+  const isReadOnlySession =
     session?.id === sessionId &&
-    session?.source === AgentSessionSource.ChatChannel;
+    (session?.source === AgentSessionSource.ChatChannel ||
+      session?.source === AgentSessionSource.EmbedWeb);
   const isSessionDetailPending = Boolean(
     sessionId && !isNew && session?.id !== sessionId,
   );
-  return isWaiting || isChannelSession || isSessionDetailPending;
+  return isWaiting || isReadOnlySession || isSessionDetailPending;
 }
 
 export function SessionChat({ session }: SessionChatProps) {
   const { t } = useTranslation();
   const { data: userInfo } = useFetchUserInfo();
   const { sessionId, isNew } = useExploreUrlParams();
+  const isEmbedSession =
+    session?.id === sessionId &&
+    session?.source === AgentSessionSource.EmbedWeb;
   const hasLocalMessageRef = useRef(false);
 
   const sessionLoading = false;
@@ -199,6 +203,8 @@ export function SessionChat({ session }: SessionChatProps) {
                   const hasUserFillUpInputs =
                     message.role === MessageType.Assistant &&
                     inputList.length > 0;
+                  const canSubmitInputs =
+                    !isEmbedSession && derivedMessages.length - 1 === i;
 
                   return (
                     <MessageItem
@@ -221,30 +227,28 @@ export function SessionChat({ session }: SessionChatProps) {
                       sendLoading={isStreamingActiveSession}
                       showLog={false}
                     >
-                      {hasUserFillUpInputs &&
-                        derivedMessages.length - 1 === i && (
-                          <DebugContent
-                            parameters={inputList}
-                            message={message}
-                            ok={handleOk(message)}
-                            isNext={false}
-                            btnText={t('common.submit')}
-                          ></DebugContent>
-                        )}
-                      {hasUserFillUpInputs &&
-                        derivedMessages.length - 1 !== i && (
+                      {hasUserFillUpInputs && canSubmitInputs && (
+                        <DebugContent
+                          parameters={inputList}
+                          message={message}
+                          ok={handleOk(message)}
+                          isNext={false}
+                          btnText={t('common.submit')}
+                        ></DebugContent>
+                      )}
+                      {hasUserFillUpInputs && !canSubmitInputs && (
+                        <div>
+                          <MarkdownContent
+                            content={message?.data?.tips}
+                            loading={false}
+                          ></MarkdownContent>
                           <div>
-                            <MarkdownContent
-                              content={message?.data?.tips}
-                              loading={false}
-                            ></MarkdownContent>
-                            <div>
-                              {inputList.map((item) => (
-                                <div key={item.key}>{item.value}</div>
-                              ))}
-                            </div>
+                            {inputList.map((item) => (
+                              <div key={item.key}>{item.value}</div>
+                            ))}
                           </div>
-                        )}
+                        </div>
+                      )}
                     </MessageItem>
                   );
                 }}
@@ -273,7 +277,7 @@ export function SessionChat({ session }: SessionChatProps) {
         </section>
       </section>
 
-      {parameterDialogVisible && beginInputs.length > 0 && (
+      {!isEmbedSession && parameterDialogVisible && beginInputs.length > 0 && (
         <ParameterDialog
           ok={handleParametersOk}
           data={beginInputs.reduce(

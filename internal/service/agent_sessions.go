@@ -379,6 +379,9 @@ func (s *AgentService) DeleteAgentSessionItem(ctx context.Context, agentID, sess
 	if !canDeleteAll && conv.UserID != userID {
 		return false, common.CodeOperatingError, errors.New("you can only delete your own sessions")
 	}
+	if conv.IsEmbedWeb() {
+		return false, common.CodeForbidden, errEmbedWebSessionReadOnly
+	}
 	row, err := s.api4ConversationDAO.DeleteBySessionIDAndAgentID(ctx, dao.DB, sessionID, agentID)
 	if err != nil {
 		return false, common.CodeServerError, err
@@ -403,6 +406,7 @@ func (s *AgentService) DeleteAgentSessions(ctx context.Context, agentID string, 
 		return nil, common.CodeServerError, fmt.Errorf("check agent session deletion permission: %w", err)
 	}
 
+	deletingAll := len(ids) == 0 && deleteAll
 	if len(ids) == 0 {
 		if !deleteAll {
 			return &DeleteAgentSessionsResult{}, common.CodeSuccess, nil
@@ -444,6 +448,12 @@ func (s *AgentService) DeleteAgentSessions(ctx context.Context, agentID string, 
 		}
 		if !canDeleteAll && conv.UserID != userID {
 			errorsList = append(errorsList, fmt.Sprintf("You can only delete your own session %s", sessionID))
+			continue
+		}
+		if conv.IsEmbedWeb() {
+			if !deletingAll {
+				errorsList = append(errorsList, fmt.Sprintf("%s: %s", errEmbedWebSessionReadOnly, sessionID))
+			}
 			continue
 		}
 
@@ -693,7 +703,7 @@ func (s *AgentService) CreateAgentSession(ctx context.Context, req *CreateAgentS
 	}
 	var namePtr = &name
 	source := strings.TrimSpace(req.Source)
-	if source == "" || source == string(entity.AgentSessionSourceChatChannel) {
+	if source == "" || source == string(entity.AgentSessionSourceChatChannel) || source == string(entity.AgentSessionSourceEmbedWeb) {
 		source = string(entity.AgentSessionSourceAgent)
 	}
 
