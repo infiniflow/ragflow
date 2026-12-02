@@ -152,8 +152,8 @@ func TestWikiPageRestoreFieldsWritesOnlyWhatTheSnapshotCarries(t *testing.T) {
 	if got := fields["slug_kwd"]; got != "entity/alpha" {
 		t.Errorf("slug_kwd = %v, want the page key", got)
 	}
-	if got := fields["page_type_kwd"]; got != "entity" {
-		t.Errorf("page_type_kwd = %v, want the page type", got)
+	if got := fields["entity_type_kwd"]; got != "entity" {
+		t.Errorf("entity_type_kwd = %v, want the page type", got)
 	}
 	// Only merged pages are read and restored, so a rebuilt one has to say so.
 	if got := fields["available_int"]; got != 1 {
