@@ -27,7 +27,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import BackendServiceApi from './backend-service-api';
+import BackendServiceApi, { type ApiServiceInfo } from './backend-service-api';
 import MarkdownToc from './markdown-toc';
 
 const LazyMarkdownPreview = lazy(() => import('./progressive-markdown'));
@@ -45,11 +45,19 @@ const removeFrontmatter = (content: string): string => {
 
 interface ApiContentProps {
   source: string;
+  additionalSource?: string;
+  service?: ApiServiceInfo;
   renderApiKeyModal: (hideModal: () => void) => ReactNode;
   footer?: ReactNode;
 }
 
-const ApiContent = ({ source, renderApiKeyModal, footer }: ApiContentProps) => {
+const ApiContent = ({
+  source,
+  additionalSource,
+  service,
+  renderApiKeyModal,
+  footer,
+}: ApiContentProps) => {
   const { t } = useTranslate('setting');
 
   const {
@@ -66,7 +74,13 @@ const ApiContent = ({ source, renderApiKeyModal, footer }: ApiContentProps) => {
 
   const isDarkTheme = useIsDarkTheme();
 
-  const cleanDoc = useMemo(() => removeFrontmatter(source), [source]);
+  const cleanDoc = useMemo(
+    () =>
+      additionalSource
+        ? `${removeFrontmatter(source).trimEnd()}\n\n${removeFrontmatter(additionalSource)}`
+        : removeFrontmatter(source),
+    [source, additionalSource],
+  );
 
   // Ref wrapping the lazily-mounted markdown preview. The TOC scopes its heading
   // queries to this element, and only mounts once the preview is actually in the
@@ -80,7 +94,7 @@ const ApiContent = ({ source, renderApiKeyModal, footer }: ApiContentProps) => {
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-      <BackendServiceApi show={showApiKeyModal} />
+      <BackendServiceApi show={showApiKeyModal} service={service} />
 
       <div className="text-left py-4">
         <Button onClick={tocVisible ? hideToc : showToc}>

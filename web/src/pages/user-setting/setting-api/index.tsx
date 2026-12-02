@@ -24,13 +24,14 @@ const renderApiKeyModal = (hideModal: () => void) => (
   <ChatApiKeyModal hideModal={hideModal} idKey="dialogId" />
 );
 
-const ApiPage = () => {
+const ApiPage = ({ additionalSource }: { additionalSource?: string }) => {
   return (
     <section className="relative size-full min-w-0 pt-16">
       <UserSettingCloseButton />
       <div className="flex size-full min-h-0 min-w-0 overflow-hidden px-4 pb-6 md:px-8">
         <ApiContent
           source={apiDoc}
+          additionalSource={additionalSource}
           renderApiKeyModal={renderApiKeyModal}
           footer={<LangfuseCard />}
         />
