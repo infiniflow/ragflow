@@ -58,6 +58,14 @@ os:
   hosts: 'http://${OS_HOST:-opensearch39}:9201'
   username: '${OS_USER:-admin}'
   password: '${OPENSEARCH_PASSWORD:-infini_rag_flow_OS_01}'
+  # Authentication mode: 'basic' (default) uses username/password above;
+  # 'aws_sigv4' signs every request with the AWS default credential chain and
+  # ignores username/password.
+  auth_type: '${OS_AUTH_TYPE:-basic}'
+  # Optional aws_sigv4 overrides. Leave them commented so the AWS default
+  # chain resolves the region/service.
+  # aws_region: '${OS_AWS_REGION:-}'
+  # aws_service: 'es'
   # Optional: skip TLS certificate verification for a self-signed development
   # cluster. Leave it off (the default) for any HTTPS deployment.
   # insecure_skip_verify: false
