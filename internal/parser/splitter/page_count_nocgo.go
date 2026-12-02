@@ -16,8 +16,10 @@
 
 package splitter
 
+import "context"
+
 // pdfiumPageCount reports 0 because PDFium needs cgo; GetPDFPageCount falls
 // back to the pure-Go reader.
-func pdfiumPageCount([]byte) int {
+func pdfiumPageCount(context.Context, []byte) int {
 	return 0
 }
