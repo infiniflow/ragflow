@@ -991,3 +991,84 @@ func TestPretokenPunctPattern(t *testing.T) {
 		}
 	}
 }
+
+// TestPretokenBoundarySentinel pins the query-side fix for the Chinese
+// "entity + stop word + predicate" zero-recall bug: where Pretoken drops a
+// token that the index keeps (stop word, stripped digit), it must leave a
+// mergeBreak so TokenMerge cannot build a phrase across the gap.
+func TestPretokenBoundarySentinel(t *testing.T) {
+	d := NewTermWeightDealer("")
+
+	t.Run("dropped stop word and digit leave a sentinel", func(t *testing.T) {
+		got := d.Pretoken("是 5", false, true, "")
+		want := []string{mergeBreak, mergeBreak}
+		if !slices.Equal(got, want) {
+			t.Errorf("Pretoken(\"是 5\") = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("kept tokens stay in place", func(t *testing.T) {
+		got := d.Pretoken("是 干", true, true, "")
+		want := []string{mergeBreak, "干"}
+		if !slices.Equal(got, want) {
+			t.Errorf("Pretoken(\"是 干\") = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("stpwd=false emits no sentinel", func(t *testing.T) {
+		got := d.Pretoken("是 干", true, false, "")
+		if slices.Contains(got, mergeBreak) {
+			t.Errorf("Pretoken(stpwd=false) leaked mergeBreak: %v", got)
+		}
+	})
+}
+
+// TestTokenMergeNeverSpansRemovedStopWord pins the merge side of the boundary
+// contract: a phrase may never span a mergeBreak, because the removed token
+// stays in the indexed token stream and the spanning phrase can never match.
+func TestTokenMergeNeverSpansRemovedStopWord(t *testing.T) {
+	d := NewTermWeightDealer("")
+
+	got := d.TokenMerge([]string{"谢", "国", "良", mergeBreak, "干"})
+	want := []string{"谢 国 良", "干"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("TokenMerge = %v, want %v", got, want)
+	}
+
+	merged := d.TokenMerge(d.Pretoken("是 干", true, true, ""))
+	if !reflect.DeepEqual(merged, []string{"干"}) {
+		t.Errorf("TokenMerge(Pretoken(\"是 干\")) = %v, want [干]", merged)
+	}
+}
+
+// TestTokenMergeSegmentBoundaries pins the segment handling around sentinels:
+// within a segment the original merging rules apply unchanged, across segments
+// nothing merges, and no sentinel leaks into the output.
+func TestTokenMergeSegmentBoundaries(t *testing.T) {
+	d := NewTermWeightDealer("")
+
+	tests := []struct {
+		name string
+		tks  []string
+		want []string
+	}{
+		{"segment rules unchanged", []string{"a", "b", "c", mergeBreak, "d", "e"}, []string{"a b c", "d e"}},
+		{"leading sentinel", []string{mergeBreak, "a", "b"}, []string{"a b"}},
+		{"trailing sentinel", []string{"a", "b", mergeBreak}, []string{"a b"}},
+		{"consecutive sentinels", []string{"a", mergeBreak, mergeBreak, "b"}, []string{"a", "b"}},
+		{"sentinel between special-case pair", []string{"多", mergeBreak, "工位"}, []string{"多", "工位"}},
+		{"special case applies per segment", []string{mergeBreak, "多", "工位"}, []string{"多 工位"}},
+		{"sentinel only", []string{mergeBreak}, []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := d.TokenMerge(tt.tks)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("TokenMerge(%q) = %v, want %v", tt.tks, got, tt.want)
+			}
+			if slices.Contains(got, mergeBreak) {
+				t.Errorf("TokenMerge leaked mergeBreak: %v", got)
+			}
+		})
+	}
+}

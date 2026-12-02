@@ -169,7 +169,15 @@ func loadDict(fnm string) map[string]int {
 	return res
 }
 
-// Pretoken preprocesses and tokenizes text with the dataset language.
+// mergeBreak marks where Pretoken removed a token (a stop word or a stripped
+// digit). TokenMerge never merges phrases across it: those tokens stay in the
+// indexed token stream, so a phrase spanning the removed position can never
+// match. It never leaks into either method's return value.
+const mergeBreak = "\x00"
+
+// Pretoken preprocesses and tokenizes text with the dataset language. Removed
+// stop words and stripped digits leave a mergeBreak so TokenMerge cannot build
+// a phrase across the gap.
 // Reference: term_weight.py L92-114
 func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang string) []string {
 	res := []string{}
@@ -184,11 +192,13 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang strin
 		// Check stop words
 		if stpwd {
 			if _, isStop := d.stopWords[tk]; isStop {
+				res = append(res, mergeBreak)
 				continue
 			}
 		}
 		// Check single digit (unless num is true)
 		if rePretokenDigit.MatchString(tk) && !num {
+			res = append(res, mergeBreak)
 			continue
 		}
 		// Only the first character is checked: a token starting with punctuation
@@ -203,7 +213,8 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang strin
 	return res
 }
 
-// TokenMerge merges short tokens into phrases
+// TokenMerge merges short tokens into phrases, never across a mergeBreak left
+// by Pretoken.
 // Reference: term_weight.py L116-143
 func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 	oneTerm := func(t string) bool {
@@ -216,62 +227,79 @@ func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 		return reShortAlnum.MatchString(t)
 	}
 
+	// mergeSegment applies the original merging rules within one
+	// boundary-delimited segment.
+	mergeSegment := func(seg []string) []string {
+		res := []string{}
+		i := 0
+		for i < len(seg) {
+			// Special case: first term is single char and next is multi-char Chinese
+			if i == 0 && len(seg) > 1 && oneTerm(seg[i]) {
+				nextLen := len([]rune(seg[i+1]))
+				isNextMultiChar := nextLen > 1
+				isNextNotAlnum := reLeadingAlnum.MatchString(seg[i+1])
+				if isNextMultiChar && !isNextNotAlnum {
+					res = append(res, seg[0]+" "+seg[1])
+					i = 2
+					continue
+				}
+			}
+
+			j := i
+			for j < len(seg) && seg[j] != "" {
+				if _, isStop := d.stopWords[seg[j]]; isStop {
+					break
+				}
+				if !oneTerm(seg[j]) {
+					break
+				}
+				j++
+			}
+
+			if j-i > 1 {
+				if j-i < 5 {
+					res = append(res, strings.Join(seg[i:j], " "))
+					i = j
+				} else {
+					// Split into pairs for 5+ consecutive short tokens
+					for k := i; k < j; k += 2 {
+						if k+1 < j {
+							res = append(res, seg[k]+" "+seg[k+1])
+						} else {
+							res = append(res, seg[k])
+						}
+					}
+					i = j
+				}
+			} else {
+				if len(seg[i]) > 0 {
+					res = append(res, seg[i])
+				}
+				i++
+			}
+		}
+		return res
+	}
+
 	if len(tks) == 0 {
 		return []string{}
 	}
 
-	res := []string{}
-	i := 0
-	for i < len(tks) {
-		// Special case: first term is single char and next is multi-char Chinese
-		if i == 0 && len(tks) > 1 && oneTerm(tks[i]) {
-			nextLen := len([]rune(tks[i+1]))
-			isNextMultiChar := nextLen > 1
-			isNextNotAlnum := reLeadingAlnum.MatchString(tks[i+1])
-			if isNextMultiChar && !isNextNotAlnum {
-				res = append(res, tks[0]+" "+tks[1])
-				i = 2
-				continue
-			}
+	out := []string{}
+	seg := []string{}
+	for _, t := range tks {
+		if t == mergeBreak {
+			out = append(out, mergeSegment(seg)...)
+			seg = seg[:0]
+			continue
 		}
-
-		j := i
-		for j < len(tks) && tks[j] != "" {
-			if _, isStop := d.stopWords[tks[j]]; isStop {
-				break
-			}
-			if !oneTerm(tks[j]) {
-				break
-			}
-			j++
-		}
-
-		if j-i > 1 {
-			if j-i < 5 {
-				res = append(res, strings.Join(tks[i:j], " "))
-				i = j
-			} else {
-				// Split into pairs for 5+ consecutive short tokens
-				for k := i; k < j; k += 2 {
-					if k+1 < j {
-						res = append(res, tks[k]+" "+tks[k+1])
-					} else {
-						res = append(res, tks[k])
-					}
-				}
-				i = j
-			}
-		} else {
-			if len(tks[i]) > 0 {
-				res = append(res, tks[i])
-			}
-			i++
-		}
+		seg = append(seg, t)
 	}
+	out = append(out, mergeSegment(seg)...)
 
 	// Filter empty strings
 	filtered := []string{}
-	for _, t := range res {
+	for _, t := range out {
 		if t != "" {
 			filtered = append(filtered, t)
 		}
