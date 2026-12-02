@@ -15,7 +15,11 @@
 
 package tokenizer
 
-import "testing"
+import (
+	"testing"
+
+	"golang.org/x/text/unicode/norm"
+)
 
 func TestTokenize_KeepsAccentedLatinWordsWhole(t *testing.T) {
 	prepareCloseRaceTest(t)
@@ -94,5 +98,54 @@ func TestTokenize_LanguageWithoutStemmerResetsAnalyzerState(t *testing.T) {
 		if want := "bữa sáng run dog"; got != want {
 			t.Errorf("Tokenize(Vietnamese) after %s = %q, want %q", previous, got, want)
 		}
+	}
+}
+
+// Decomposed (NFD) text, as macOS file names and some input methods produce it,
+// gives the same tokens as its composed (NFC) form.
+func TestTokenize_ComposesDecomposedInput(t *testing.T) {
+	prepareCloseRaceTest(t)
+	if err := Init(smallPoolConfig()); err != nil {
+		t.Fatalf("Failed to initialize pool: %v", err)
+	}
+	defer Close()
+
+	tests := []struct {
+		lang  string
+		input string
+		want  string
+	}{
+		{"Vietnamese", "tôi đang học tiếng Việt", "tôi đang học tiếng việt"},
+		{"Vietnamese", "CÀ PHÊ SỮA ĐÁ", "cà phê sữa đá"},
+		{"English", "naïve café façade", "naïve café façade"},
+		{"English", "中文 tiếng việt 学习", "中文 tiếng việt 学习"},
+		{"French", "résumés cafés ÉQUIPE", "résum caf équip"},
+		{"German", "Häuser Straße", "haus strass"},
+		{"Spanish", "mañana señor", "mañan señor"},
+		// Diacritics folding sees the composed letter too.
+		{"Slovak", "Žltý kôň", "zlty kon"},
+	}
+	for _, tt := range tests {
+		decomposed := norm.NFD.String(tt.input)
+		if decomposed == tt.input {
+			t.Fatalf("%q has no decomposed form", tt.input)
+		}
+		for _, input := range []string{tt.input, decomposed} {
+			got, err := New(tt.lang).Tokenize(input)
+			if err != nil {
+				t.Fatalf("Tokenize(%s, %q) unexpected error: %v", tt.lang, input, err)
+			}
+			if got != tt.want {
+				t.Errorf("Tokenize(%s, %+q) = %q, want %q", tt.lang, input, got, tt.want)
+			}
+		}
+	}
+
+	fine, err := New("Vietnamese").FineGrainedTokenize(norm.NFD.String("中文 ngày 学习"))
+	if err != nil {
+		t.Fatalf("FineGrainedTokenize unexpected error: %v", err)
+	}
+	if want := "中文 ngày 学习"; fine != want {
+		t.Errorf("FineGrainedTokenize(NFD) = %+q, want %+q", fine, want)
 	}
 }
