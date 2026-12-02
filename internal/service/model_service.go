@@ -92,6 +92,10 @@ type ModelProviderService struct {
 	modelGroupMapDAO *dao.TenantModelGroupMapDAO
 }
 
+var resolveModelListTenantForAccessUser = func(_ context.Context, requestedTenantID, _ string) (string, error) {
+	return requestedTenantID, nil
+}
+
 // CheckConnectionModelInfo describes a model whose provider connectivity is
 // being verified.
 type CheckConnectionModelInfo struct {
@@ -1868,6 +1872,12 @@ func (m *ModelProviderService) ShowTask(ctx context.Context, providerName, insta
 // requested tenant context. ownerIDs filters by resource owner, while
 // accessUserID intersects visibility with another user's permissions.
 func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, requestedTenantID string, ownerIDs []string, accessUserID, modelTypeFilter string) ([]map[string]interface{}, common.ErrorCode, error) {
+	var err error
+	requestedTenantID, err = resolveModelListTenantForAccessUser(ctx, requestedTenantID, accessUserID)
+	if err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
+	}
 	tenant, code, err := m.resolveModelListTenant(ctx, requestedTenantID)
 	if err != nil {
 		return nil, code, err
@@ -1919,10 +1929,6 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
-	if len(providers) == 0 {
-		return []map[string]interface{}{}, common.CodeSuccess, nil
-	}
-
 	providerIDs := make([]string, 0, len(providers))
 	providerInfoByID := make(map[string]*entity.TenantModelProvider, len(providers))
 	for _, p := range providers {
@@ -1933,9 +1939,6 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	instances, err := m.modelInstanceDAO.ListSummariesByProviderIDs(ctx, dao.DB, providerIDs)
 	if err != nil {
 		return nil, common.CodeServerError, err
-	}
-	if len(instances) == 0 {
-		return []map[string]interface{}{}, common.CodeSuccess, nil
 	}
 
 	instanceInfoByID := make(map[string]*dao.TenantModelInstanceSummary, len(instances))
@@ -1955,11 +1958,14 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
-	modelRecords, err := m.modelDAO.ListByTenantIDAndModelType(ctx, dao.DB, tenantID, int(modelTypeFilterBin), func(query *gorm.DB) *gorm.DB {
-		return modelScope.Apply(query).Where("tenant_model.provider_id IN ?", providerIDs)
-	})
-	if err != nil {
-		return nil, common.CodeServerError, err
+	var modelRecords []*entity.TenantModel
+	if len(providerIDs) > 0 && len(instances) > 0 {
+		modelRecords, err = m.modelDAO.ListByTenantIDAndModelType(ctx, dao.DB, tenantID, int(modelTypeFilterBin), func(query *gorm.DB) *gorm.DB {
+			return modelScope.Apply(query).Where("tenant_model.provider_id IN ?", providerIDs)
+		})
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
 	}
 
 	// Derive model types for legacy zero-type rows in this response. Before the
@@ -2074,6 +2080,9 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 				})
 			}
 		}
+	}
+	if err := m.appendRoleDefaultModelsEE(ctx, tenantID, tenantName, tenant.RoleID, accessUserID, modelTypeFilter, modelRankMap, &added, providerInfoByID); err != nil {
+		return nil, common.CodeServerError, err
 	}
 	if err := m.setModelOwnerInfoEE(ctx, added, providerInfoByID); err != nil {
 		return nil, common.CodeServerError, err

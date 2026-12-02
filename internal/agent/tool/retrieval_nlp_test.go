@@ -571,7 +571,7 @@ func (s *stubRankFeatureEnhancer) CrossLanguages(context.Context, string, string
 }
 
 func (s *stubRankFeatureEnhancer) FilterDocuments(
-	context.Context, map[string]any, string, *modelModule.ChatModel, []string, []string,
+	context.Context, map[string]any, string, string, *modelModule.ChatModel, []string, []string,
 ) ([]string, error) {
 	return nil, nil
 }

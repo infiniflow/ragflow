@@ -1,0 +1,66 @@
+package chunker
+
+import (
+	"testing"
+
+	"ragflow/internal/ingestion/component/schema"
+)
+
+// TestQAStripPrefixIgnoresLeadingWhitespace pins rmPrefix parity: the reference
+// strips the cell before removing the Q/A label, so leading whitespace must not
+// leave the label in the chunk text (which would duplicate the prefix the
+// chunker adds itself).
+func TestQAStripPrefixIgnoresLeadingWhitespace(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"Q: foo", "foo"},
+		{" Q: foo", "foo"},
+		{"\t Question: foo", "foo"},
+		{"  A: bar", "bar"},
+		{" 回答： 检索增强生成。", "检索增强生成。"},
+		{" 问题： 什么是RAG？", "什么是RAG？"},
+		{"plain", "plain"},
+		{"Q:: answer", "answer"},
+	}
+	for _, tc := range cases {
+		if got := rmQAPrefix(tc.in); got != tc.want {
+			t.Errorf("rmQAPrefix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestQATableCellKeepsNoDuplicatedLabel drives the table/JSON path end to end:
+// cells that carry the label after a leading space must come out as one
+// "问题：…\t回答：…" pair, not "问题：问题：…".
+func TestQATableCellKeepsNoDuplicatedLabel(t *testing.T) {
+	comp, err := NewQAChunker(map[string]any{"lang": "chinese"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := comp.Invoke(t.Context(), nil, map[string]any{
+		"name":          "qa.xlsx",
+		"file_type":     "xlsx",
+		"output_format": "json",
+		"json": []map[string]any{spreadsheetSegmentItem("Sheet1",
+			[]string{"q", "a"},
+			[][]string{{" 问题： 什么是RAG？", " 回答： 检索增强生成。"}}, 1, 1)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	var got string
+	for _, c := range chunks {
+		text, _ := c["text"].(string)
+		if text == "问题：什么是RAG？\t回答：检索增强生成。" {
+			got = text
+		}
+	}
+	if got == "" {
+		var texts []string
+		for _, c := range chunks {
+			text, _ := c["text"].(string)
+			texts = append(texts, text)
+		}
+		t.Fatalf("chunks = %q, want one pair without a duplicated label", texts)
+	}
+}

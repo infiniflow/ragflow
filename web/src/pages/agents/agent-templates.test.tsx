@@ -39,7 +39,7 @@ jest.mock('@/hooks/logic-hooks/navigate-hooks', () => ({
 
 // The dialog path is covered by create-agent-dialog tests; stub it so these
 // tests stay focused on template scoping and its opening interaction.
-jest.mock('./create-agent-dialog', () => ({
+jest.mock('@/components/agent-creation/create-agent-dialog', () => ({
   CreateAgentDialog: ({ template }: { template?: { id: string } }) => (
     <div data-testid="agent-create-modal">{template?.id}</div>
   ),
@@ -85,7 +85,10 @@ function renderTemplates() {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  agentRequest.useFetchAgentTemplates.mockReturnValue(templates);
+  agentRequest.useFetchAgentTemplates.mockReturnValue({
+    data: templates,
+    loading: false,
+  });
 });
 
 describe('AgentTemplates', () => {

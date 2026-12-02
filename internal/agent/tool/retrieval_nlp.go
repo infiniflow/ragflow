@@ -122,6 +122,7 @@ type retrievalEnhancer interface {
 		ctx context.Context,
 		filter map[string]any,
 		query string,
+		tenantID string,
 		chatModel *modelModule.ChatModel,
 		baseDocIDs []string,
 		kbIDs []string,
@@ -258,7 +259,7 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 			return nil, fmt.Errorf("retrieval: metadata filter service is not configured")
 		}
 		docIDs, err = a.enhancer.FilterDocuments(
-			ctx, req.MetaDataFilter, query, chatModel, docIDs, datasets.kbIDs,
+			ctx, req.MetaDataFilter, query, datasets.kbs[0].TenantID, chatModel, docIDs, datasets.kbIDs,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("retrieval: filter documents: %w", err)
@@ -347,6 +348,13 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 				}
 				res = r
 				return nil
+			}, func(m *retrievalModels) string {
+				// Name the model this failover type actually invokes: the
+				// flip retires exactly that member, never a re-picked one.
+				if failoverType == entity.ModelTypeEmbedding {
+					return m.embedding.ModelID
+				}
+				return m.rerank.ModelID
 			}, failoverCanRetry)
 		if retErr != nil {
 			return nil, retErr

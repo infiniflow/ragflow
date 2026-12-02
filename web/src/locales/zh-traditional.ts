@@ -14,6 +14,7 @@ export default {
       next: '下一步',
       create: '創建',
       edit: '編輯',
+      configuration: '配置',
       upload: '上傳',
       english: '英語',
       portugueseBr: '葡萄牙語 (巴西)',
@@ -102,7 +103,6 @@ export default {
       dataset: '數據集',
       retrievalTesting: '檢索',
       testing: '檢索',
-      configuration: '配置',
       knowledgeGraph: '知識圖譜',
       files: '文件',
       name: '名稱',
@@ -845,6 +845,7 @@ export default {
       azure_devopsDescription: '連接 Azure DevOps 以同步儲存庫檔案和拉取請求。',
       bitbucketDescription: '連接 Bitbucket，同步 PR 內容。',
       zendeskDescription: '連接 Zendesk，同步工單、文章及其他內容。',
+      maydayDescription: '連接 Mayday 知識庫，同步客戶服務文章和合集。',
       bitbucketTopWorkspaceTip:
         '要索引的 Bitbucket 工作區（例如：https://bitbucket.org/atlassian/workspace 中的 "atlassian"）',
       bitbucketWorkspaceTip: '此連接器將索引工作區下的所有倉庫。',
@@ -914,6 +915,7 @@ export default {
     },
     flow: {
       historyVersion: '版本',
+      setting: '設定',
       line: '單行文本',
       paragraph: '段落文字',
       options: '選項',

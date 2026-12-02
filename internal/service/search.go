@@ -373,8 +373,20 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, 
 
 	modelID, _ := stringFromSearchConfig(searchConfig["chat_id"])
 	if modelID == "" {
-		if info, infoErr := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat); infoErr == nil {
-			modelID = ModelReference(info)
+		factory := NewModelFactory()
+		tenantCtx := permission.WithTenantID(ctx, tenantID)
+		// A gp- default must keep its group reference: resolving it here
+		// would pin a single member ID into the completion plan and strip
+		// the streaming adapter's ability to fail over across the group.
+		if ref, refErr := factory.defaultModelReference(tenantCtx, entity.ModelTypeChat); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+				modelID = ref
+			}
+		}
+		if modelID == "" {
+			if info, infoErr := factory.ResolveDefaultInfo(tenantCtx, entity.ModelTypeChat); infoErr == nil {
+				modelID = ModelReference(info)
+			}
 		}
 	}
 

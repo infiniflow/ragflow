@@ -18,9 +18,20 @@ function renderSidebar(
   entry: string,
   onMenuSelect: jest.Mock = jest.fn(),
   onCollapse: jest.Mock = jest.fn(),
+  returnTo?: string,
 ) {
+  const [pathname, search] = entry.split('?');
+
   render(
-    <MemoryRouter initialEntries={[entry]}>
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname,
+          search: search ? `?${search}` : '',
+          state: returnTo ? { listReturnTo: returnTo } : null,
+        },
+      ]}
+    >
       <RouterRoutes>
         <Route
           path="/agent/:id/*"
@@ -32,6 +43,7 @@ function renderSidebar(
             />
           }
         />
+        <Route path="/agents" element={<div>Agent list</div>} />
       </RouterRoutes>
     </MemoryRouter>,
   );
@@ -108,6 +120,28 @@ describe('AgentSidebar', () => {
       'aria-current',
       'page',
     );
+  });
+
+  it('keeps the list back button after switching detail sections', () => {
+    renderSidebar(
+      '/agent/agent-1',
+      jest.fn(),
+      jest.fn(),
+      '/agents?canvas_category=agent',
+    );
+
+    fireEvent.click(screen.getByRole('link', { name: 'flow.setting' }));
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Agent list')).toBeInTheDocument();
+  });
+
+  it('does not show the back button without a list return location', () => {
+    renderSidebar('/agent/agent-1');
+
+    expect(
+      screen.queryByRole('button', { name: 'common.back' }),
+    ).not.toBeInTheDocument();
   });
 
   it('notifies menu selection and secondary sidebar collapse separately', () => {

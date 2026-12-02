@@ -145,6 +145,7 @@ func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 		var chat entity.Chat
 		if err := dao.DB.Where("id = ?", scope.chatID).First(&chat).Error; err == nil {
 			if id := resolvedDecisionID(chat.TenantDecisionID, chat.DecisionID); id != "" {
+				warnDecisionGroupRef(ctx, id)
 				return id
 			}
 		}
@@ -160,11 +161,25 @@ func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 		}
 		if err == nil && membership != nil {
 			if id := resolvedDecisionID(membership.TenantDecisionID, membership.DecisionID); id != "" {
+				warnDecisionGroupRef(ctx, id)
 				return id
 			}
 		}
 	}
 	return ""
+}
+
+// warnDecisionGroupRef surfaces a configuration gap: the decision backend
+// does not participate in model groups — it looks the id up as a single
+// tenant_model row and has no group failover — so a gp- reference can never
+// resolve to a member and the judge falls back to the environment decision
+// model. The warning makes that visible instead of silently swallowing the
+// misconfiguration.
+func warnDecisionGroupRef(ctx context.Context, id string) {
+	if _, isGroup := common.ParseGroupModelRef(id); isGroup {
+		common.WarnCtx(ctx, "decision: a gp- model-group reference is configured, but the decision backend does not support model groups or their failover; it will fall back to the environment decision model",
+			zap.String("decision_ref", id))
+	}
 }
 
 // resolvedDecisionID prefers the resolved tenant_model row id over the value the

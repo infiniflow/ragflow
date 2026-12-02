@@ -121,6 +121,12 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		return nil, err
 	}
 
+	for _, spec := range specs {
+		if err := common.RequireCompilationFeature(spec.Kind); err != nil {
+			return nil, err
+		}
+	}
+
 	// The eino wiring does not auto-merge run-level metadata into every
 	// component's input map, so doc_id may arrive only via CanvasState.Globals
 	// (seeded by the pipeline at run start) rather than inputs["doc_id"].

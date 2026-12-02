@@ -54,7 +54,7 @@ function formatDatasetCreateTime(createTime?: number) {
   if (!createTime) {
     return '';
   }
-  return dayjs(createTime).format('DD/MM/YYYY HH:mm:ss');
+  return dayjs(createTime).format('YYYY-MM-DD HH:mm:ss');
 }
 
 export type DatasetTableProps = Pick<

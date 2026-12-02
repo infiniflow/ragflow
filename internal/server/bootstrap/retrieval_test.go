@@ -230,6 +230,8 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 
 type emptyMetadataStore struct{ engine.DocEngine }
 
+func (emptyMetadataStore) GetType() string { return string(engine.EngineElasticsearch) }
+
 func (emptyMetadataStore) SearchMetadata(context.Context, *types.SearchMetadataRequest) (*types.SearchMetadataResult, error) {
 	return &types.SearchMetadataResult{}, nil
 }

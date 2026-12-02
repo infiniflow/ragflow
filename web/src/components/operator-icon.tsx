@@ -88,6 +88,7 @@ export const SVGIconMap = {
   [Operator.AnySearchSearch]: 'anysearch',
   [Operator.AnySearchDiscover]: 'anysearch',
   [Operator.AnySearchExtract]: 'anysearch',
+  [Operator.Datacircle]: 'datacircle',
   [Operator.Wikipedia]: 'wikipedia',
   [Operator.YahooFinance]: 'yahoo-finance',
   [Operator.WenCai]: 'wencai',

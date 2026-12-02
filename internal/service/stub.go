@@ -21,6 +21,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
@@ -31,6 +32,35 @@ import (
 
 	"gorm.io/gorm"
 )
+
+func init() {
+	resolveModelListTenantForAccessUser = resolveCommunityModelListTenantForAccessUser
+}
+
+func resolveCommunityModelListTenantForAccessUser(ctx context.Context, requestedTenantID, accessUserID string) (string, error) {
+	accessUserID = strings.TrimSpace(accessUserID)
+	if accessUserID == "" {
+		return requestedTenantID, nil
+	}
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if currentUserID == "" {
+		return "", permission.ErrUnauthenticated
+	}
+	ownerMembership, err := dao.NewUserTenantDAO().GetOwnerByUserID(ctx, dao.DB, accessUserID)
+	if err != nil {
+		if dao.IsNotFoundErr(err) {
+			return "", permission.ErrResourceNotFound
+		}
+		return "", err
+	}
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, currentUserID, ownerMembership.TenantID); err != nil {
+		if dao.IsNotFoundErr(err) {
+			return "", permission.ErrResourceNotFound
+		}
+		return "", err
+	}
+	return ownerMembership.TenantID, nil
+}
 
 func checkAgentSessionDeleteAccess(ctx context.Context, agentID string) (string, bool, error) {
 	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
@@ -99,6 +129,10 @@ func (s *ModelFactory) pickGroupModel(_ context.Context, _, _ string, _ entity.M
 	return nil, fmt.Errorf("%w: model group references are not supported", errModelConfigUnavailable)
 }
 
+func applyRoleDefaultModelReferences(context.Context, *entity.UserTenant, map[entity.ModelType]string) error {
+	return nil
+}
+
 // modelGroupDisplayName is unsupported in the community edition: model groups
 // are an enterprise feature, so a gp- reference has no group name to resolve.
 func modelGroupDisplayName(_ context.Context, _, _ string) (string, error) {
@@ -107,6 +141,10 @@ func modelGroupDisplayName(_ context.Context, _, _ string) (string, error) {
 
 func authorizeNonOwnerModelConfiguration(context.Context, *entity.TenantModelProvider, *entity.TenantModelInstance, []*entity.TenantModel) error {
 	return errModelConfigUnavailable
+}
+
+func allowSystemModelProviderForRoleDefault(context.Context, *entity.TenantModelProvider, string, string) bool {
+	return false
 }
 
 func authorizeModelMetadataReadEE(_ context.Context, identity *modelIdentity) error {
@@ -128,6 +166,10 @@ func (*ModelProviderService) setModelOwnerInfoEE(context.Context, []map[string]i
 	return nil
 }
 
+func (*ModelProviderService) appendRoleDefaultModelsEE(context.Context, string, string, *int32, string, string, map[string]int, *[]map[string]interface{}, map[string]*entity.TenantModelProvider) error {
+	return nil
+}
+
 func (m *ModelProviderService) listReadableModelProvidersForUserEE(ctx context.Context, tenantID, userID string) ([]*entity.TenantModelProvider, error) {
 	return m.modelProviderDAO.ListByTenantIDAndUserID(ctx, dao.DB, tenantID, userID)
 }
@@ -140,8 +182,57 @@ func (m *ModelProviderService) providersForInstanceList(ctx context.Context, pro
 	return []*entity.TenantModelProvider{provider}, nil
 }
 
-func queryScopeForAccessUser(ctx context.Context, checker *permission.Checker, query permission.ScopeQuery, _ string) (permission.QueryScope, error) {
-	return checker.QueryScope(ctx, query)
+func queryScopeForAccessUser(ctx context.Context, checker *permission.Checker, query permission.ScopeQuery, accessUserID string) (permission.QueryScope, error) {
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	accessUserID = strings.TrimSpace(accessUserID)
+	if accessUserID == "" || accessUserID == currentUserID {
+		return checker.QueryScope(ctx, query)
+	}
+	if currentUserID == "" {
+		return permission.QueryScope{}, permission.ErrMembershipNotFound
+	}
+	if query.Kind != permission.ResourceKindModelProvider && query.Kind != permission.ResourceKindModel {
+		tenantID := permission.TenantIDFromContext(ctx)
+		if tenantID == "" {
+			return permission.QueryScope{}, permission.ErrMembershipNotFound
+		}
+		if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
+			if dao.IsNotFoundErr(err) {
+				return permission.QueryScope{}, permission.ErrResourceNotFound
+			}
+			return permission.QueryScope{}, err
+		}
+		accessCtx := permission.WithIdentity(ctx, accessUserID, tenantID)
+		currentScope, err := checker.QueryScope(ctx, query)
+		if err != nil {
+			return permission.QueryScope{}, err
+		}
+		accessScope, err := checker.QueryScope(accessCtx, query)
+		if err != nil {
+			return permission.QueryScope{}, err
+		}
+		return currentScope.Intersect(accessScope), nil
+	}
+	ownerMembership, err := dao.NewUserTenantDAO().GetOwnerByUserID(ctx, dao.DB, accessUserID)
+	if err != nil {
+		if dao.IsNotFoundErr(err) {
+			return permission.QueryScope{}, permission.ErrResourceNotFound
+		}
+		return permission.QueryScope{}, err
+	}
+	tenantID := ownerMembership.TenantID
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, currentUserID, tenantID); err != nil {
+		if dao.IsNotFoundErr(err) {
+			return permission.QueryScope{}, permission.ErrResourceNotFound
+		}
+		return permission.QueryScope{}, err
+	}
+	accessCtx := permission.WithIdentity(ctx, accessUserID, tenantID)
+	accessScope, err := checker.QueryScope(accessCtx, query)
+	if err != nil {
+		return permission.QueryScope{}, err
+	}
+	return accessScope, nil
 }
 
 // EnrichMessage leaves the heartbeat unchanged in the community edition.
@@ -289,4 +380,51 @@ func (s *ChatPipelineService) codexAgent(
 	quote bool,
 ) (<-chan AsyncChatResult, error) {
 	return nil, fmt.Errorf("codex (mode 8) is not available in the community edition")
+}
+
+func chatSessionListOwner(_ context.Context, _, requestedOwnerID string, _ chatSessionPermissionChecker) (string, error) {
+	return requestedOwnerID, nil
+}
+
+func chatSessionOwnerFilter(ctx context.Context, chatID string, crossUserOperation permission.Operation, requestedOwnerID string, _ chatSessionPermissionChecker) (string, error) {
+	return requestedOwnerID, nil
+}
+
+func authorizeChatSessionOwner(ctx context.Context, _ string, session *entity.ChatSession, operation permission.Operation, checker chatSessionPermissionChecker) error {
+	if session == nil {
+		return permission.ErrResourceNotFound
+	}
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, operation)
+}
+
+func authorizeChatSessionConversation(context.Context, string, *entity.ChatSession, chatSessionPermissionChecker) error {
+	return nil
+}
+
+func authorizeChatSessionFeedback(ctx context.Context, _ string, session *entity.ChatSession, checker chatSessionPermissionChecker) error {
+	if session == nil {
+		return permission.ErrResourceNotFound
+	}
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, permission.OperationUpdate)
+}
+
+func additionalBuiltinTemplates() ([]*BuiltinTemplate, error) { return nil, nil }
+
+var additionalDatasetStructureKinds map[string]string
+
+func IngestionPipelinePreviewEnabled() bool { return false }
+
+func checkSearchUpdatePermission(ctx context.Context, searchID string) error {
+	return permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
+		Kind: permission.ResourceKindSearchApp,
+		ID:   searchID,
+	}, permission.OperationUpdate)
+}
+
+func deleteEvaluationsEE(context.Context, *gorm.DB, string, string, *DeleteUserResult) error {
+	return nil
+}
+
+func deleteFileCommitsEE(context.Context, *gorm.DB, string, []string, []string, *DeleteUserResult) error {
+	return nil
 }

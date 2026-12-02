@@ -22,6 +22,7 @@ export default {
       next: 'Avanti',
       create: 'Crea',
       edit: 'Modifica',
+      configuration: 'Configurazione',
       upload: 'Carica',
       english: 'Inglese',
       portugueseBr: 'Portoghese (Brasile)',
@@ -367,7 +368,6 @@ Esempio: un messaggio di 1 KB con embedding a 1024 dimensioni usa ~9 KB. Il limi
       },
       sideBar: {
         messages: 'Messaggi',
-        configuration: 'Configurazione',
       },
     },
     knowledgeList: {
@@ -489,7 +489,6 @@ Esempio: un messaggio di 1 KB con embedding a 1024 dimensioni usa ~9 KB. Il limi
       dataset: 'Dataset',
       testing: 'Recupero',
       files: 'file',
-      configuration: 'Configurazione',
       knowledgeGraph: 'Grafo della conoscenza',
       name: 'Nome',
       namePlaceholder: 'Inserisci il nome!',
@@ -2601,7 +2600,6 @@ Questo processo aggrega variabili da più rami in una singola variabile per otte
       parserDescription:
         "Estrae testo grezzo e struttura dai file per l'elaborazione a valle.",
       tokenizer: 'Indicizzatore',
-      tokenizerRequired: 'Aggiungi prima il nodo Indicizzatore',
       tokenizerDescription:
         'Trasforma il testo nella struttura dati richiesta (es. embedding vettoriali per la ricerca Embedding) a seconda del metodo di ricerca scelto.',
       tokenChunker: 'Token Chunker',
@@ -2646,8 +2644,6 @@ L'Indicizzatore memorizzerà il contenuto nelle corrispondenti strutture dati pe
       markdownImageResponseType: 'Tipo risposta immagine Markdown',
       systemPromptPlaceholder:
         "Inserisci il prompt di sistema per l'analisi dell'immagine, se vuoto sarà usato il valore predefinito del sistema",
-      exportJson: 'Esporta JSON',
-      viewResult: 'Visualizza risultato',
       running: 'In esecuzione',
       summary: 'Riepilogo',
       keywords: 'Parole chiave',

@@ -150,7 +150,7 @@ export function DatasetActionCell({
           <MoreButton aria-label={t('knowledgeDetails.action')} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-40">
-          <DropdownMenuLabel className="flex items-center justify-between gap-4 font-normal">
+          <DropdownMenuLabel className="flex items-center justify-between gap-4 font-normal text-text-secondary hover:text-text-primary">
             <span className="flex items-center gap-2">
               <span
                 className={cn(
