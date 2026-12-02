@@ -64,6 +64,12 @@ import (
 type EinoChatModel struct {
 	chain  []*ChatModel
 	labels []string // human-readable tag per chain entry (model @ instance), logs only
+	// onMemberFailure, when set, is invoked for every chain entry that
+	// failed a provider-wide failure while carrying a tenant-model ID. The
+	// service layer wires it to the model-group flip so an agentic/codex
+	// failure persists into group membership — the same convergence the
+	// regular chat path gets from dao.InvokeWithGroupFailover.
+	onMemberFailure func(ctx context.Context, memberID string, err error)
 	// sweep caches the outcome of the last FULL-CHAIN failure. A provider
 	// quota wall does not recover within one question, and an agentic turn
 	// issues tens of Generate calls — without this, one dead roster costs
@@ -139,6 +145,21 @@ func NewEinoChatModel(cm *ChatModel, chatConfig *ChatConfig) *EinoChatModel {
 // returned. Use NewEinoChatModel for a single model.
 func NewFailoverEinoChatModel(models []*ChatModel, chatConfig *ChatConfig) (*EinoChatModel, error) {
 	return NewFailoverEinoChatModelWithLabels(models, nil, chatConfig)
+}
+
+// NewFailoverEinoChatModelWithFlip is NewFailoverEinoChatModel plus a flip
+// callback: every chain entry that fails a provider-wide failure while
+// carrying a tenant-model ID reports that ID to onMemberFailure, which the
+// service layer binds to the model-group flip (dao.MarkGroupMemberInactive).
+// Entries without a tenant-model ID — hand-picked drivers in tests — never
+// trigger it.
+func NewFailoverEinoChatModelWithFlip(models []*ChatModel, labels []string, chatConfig *ChatConfig, onMemberFailure func(ctx context.Context, memberID string, err error)) (*EinoChatModel, error) {
+	m, err := NewFailoverEinoChatModelWithLabels(models, labels, chatConfig)
+	if err != nil {
+		return nil, err
+	}
+	m.onMemberFailure = onMemberFailure
+	return m, nil
 }
 
 // NewFailoverEinoChatModelWithLabels is NewFailoverEinoChatModel plus a
@@ -355,6 +376,7 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 		}
 		lastErr = err
 		cacheable = cacheable && cacheableSweepFailure(err)
+		m.reportMemberFailure(ctx, cm, err)
 		next := (idx + 1) % len(m.chain)
 		common.WarnCtx(ctx, "models: eino generate failed, failing over to next model",
 			zap.String("failed_model", m.labelOf(idx)),
@@ -378,6 +400,33 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 		zap.Int("models", len(m.chain)), zap.Duration("cooldown", failoverCooldown),
 		zap.Bool("cached", cached), zap.Error(lastErr))
 	return nil, lastErr
+}
+
+// flipWorthyFailure reports whether a failed chain entry may retire its
+// model-group member. It applies the same criterion as every other
+// model-call flip path (AuxChatFailoverCanRetry, groupModelFailoverCanRetry,
+// both built on IsRequestRejected): transport failures, the member-health
+// rejections 401/402/403 (bad or expired key, quota, permission), the
+// transient 408/429 and 5xx flip; the remaining 4xx are request-level
+// rejections that would fail identically on any member. A cancelled context
+// is the caller's doing, not the member's health.
+func flipWorthyFailure(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	return !IsRequestRejected(err)
+}
+
+// reportMemberFailure forwards a chain-entry failure to the model-group flip
+// callback when the failure says something about the member's health (see
+// flipWorthyFailure). Request-specific rejections (bad payload, context
+// overflow) never reach the callback: they fail identically on every member
+// and flipping would retire a healthy provider.
+func (m *EinoChatModel) reportMemberFailure(ctx context.Context, cm *ChatModel, err error) {
+	if m.onMemberFailure == nil || cm == nil || cm.ModelID == "" || !flipWorthyFailure(err) {
+		return
+	}
+	m.onMemberFailure(ctx, cm.ModelID, err)
 }
 
 // labelOf returns the human-readable chain entry tag (model @ instance).
@@ -949,6 +998,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			}
 			lastErr = err
 			cacheable = cacheable && cacheableSweepFailure(err)
+			m.reportMemberFailure(ctx, cm, err)
 			sendMu.Lock()
 			sentAfter := sentAny
 			sendMu.Unlock()
@@ -999,13 +1049,18 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 	cursor := m.cursor
 	m.mu.Unlock()
 	// Field-by-field copy: EinoChatModel contains a sync.Mutex, which must
-	// never be copied (go vet copylocks).
+	// never be copied (go vet copylocks). onMemberFailure MUST travel with the
+	// copy: the ReAct agent binds tools through WithTools per call, so the
+	// instance that actually issues Generate/Stream is the copy — dropping the
+	// callback here silently disabled the model-group flip for every
+	// tool-bound turn.
 	cp := EinoChatModel{
-		chain:      m.chain,
-		labels:     m.labels,
-		chatCfg:    m.chatCfg,
-		toolChoice: m.toolChoice,
-		cursor:     cursor,
+		chain:           m.chain,
+		labels:          m.labels,
+		chatCfg:         m.chatCfg,
+		toolChoice:      m.toolChoice,
+		onMemberFailure: m.onMemberFailure,
+		cursor:          cursor,
 	}
 	cp.tools = append([]*schema.ToolInfo(nil), tools...)
 	return &cp, nil
@@ -1024,11 +1079,12 @@ func (m *EinoChatModel) WithToolChoice(choice string) *EinoChatModel {
 	// the sync.Mutex (go vet copylocks) and could hand back a model whose mutex
 	// is permanently locked, deadlocking its next Generate/Stream/WithTools.
 	cp := EinoChatModel{
-		chain:   m.chain,
-		labels:  m.labels,
-		chatCfg: m.chatCfg,
-		tools:   append([]*schema.ToolInfo(nil), m.tools...),
-		cursor:  cursor,
+		chain:           m.chain,
+		labels:          m.labels,
+		chatCfg:         m.chatCfg,
+		tools:           append([]*schema.ToolInfo(nil), m.tools...),
+		onMemberFailure: m.onMemberFailure,
+		cursor:          cursor,
 	}
 	if choice == "" {
 		cp.toolChoice = nil

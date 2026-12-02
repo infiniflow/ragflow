@@ -1,0 +1,218 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+
+package models
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"testing"
+
+	"github.com/cloudwego/eino/schema"
+
+	"ragflow/internal/common"
+)
+
+// failoverFlipDriver is a two-behaviour stub: the failing entries return a
+// configurable error, the serving entry answers "ok". It embeds the shared
+// captureToolDriver stub so it satisfies the full ModelDriver interface.
+type failoverFlipDriver struct {
+	*captureToolDriver
+	invoke func() error
+	calls  int
+}
+
+func (d *failoverFlipDriver) ChatWithMessages(_ context.Context, _ string, _ []Message, _ *APIConfig, _ *ChatConfig, _ *common.ModelUsage) (*ChatResponse, error) {
+	d.calls++
+	if d.invoke != nil {
+		if err := d.invoke(); err != nil {
+			return nil, err
+		}
+	}
+	answer := "ok"
+	return &ChatResponse{Answer: &answer}, nil
+}
+
+func (d *failoverFlipDriver) ChatStreamlyWithSender(_ context.Context, _ string, _ []Message, _ *APIConfig, _ *ChatConfig, _ *common.ModelUsage, sender func(*string, *string) error) error {
+	d.calls++
+	if d.invoke != nil {
+		if err := d.invoke(); err != nil {
+			return err
+		}
+	}
+	answer := "ok"
+	return sender(&answer, nil)
+}
+
+// TestFailoverChainFlipReportsFailedMember checks the flip contract across
+// both generation paths: a chain entry carrying a tenant-model ID that fails
+// a member-health failure reports that ID to the flip callback, while the
+// serving entry triggers nothing. The status set mirrors the criterion every
+// other model-call flip path applies (IsRequestRejected): the member-health
+// 401/402/403, the transient 408/429, and 5xx all flip.
+func TestFailoverChainFlipReportsFailedMember(t *testing.T) {
+	for _, status := range []int{
+		http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden,
+		http.StatusRequestTimeout, http.StatusTooManyRequests,
+		http.StatusInternalServerError, http.StatusServiceUnavailable,
+	} {
+		for _, streaming := range []bool{false, true} {
+			t.Run(fmt.Sprintf("status=%d/stream=%v", status, streaming), func(t *testing.T) {
+				failed := &failoverFlipDriver{invoke: func() error {
+					return &APIStatusError{Status: status, Body: "down"}
+				}}
+				succeeded := &failoverFlipDriver{}
+				var flipped []string
+				model, err := NewFailoverEinoChatModelWithFlip([]*ChatModel{
+					{ModelDriver: failed, ModelName: ptr("primary"), ModelID: "member-a"},
+					{ModelDriver: succeeded, ModelName: ptr("fallback"), ModelID: "member-b"},
+				}, nil, nil, func(_ context.Context, memberID string, err error) {
+					if memberID != "member-a" {
+						t.Errorf("flip memberID = %q, want member-a", memberID)
+					}
+					if err == nil {
+						t.Error("flip err = nil, want the provider failure")
+					}
+					flipped = append(flipped, memberID)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				messages := []*schema.Message{schema.SystemMessage("hi")}
+				if streaming {
+					stream, serr := model.Stream(t.Context(), messages)
+					if serr != nil {
+						t.Fatal(serr)
+					}
+					defer stream.Close()
+					for {
+						if _, err := stream.Recv(); err == io.EOF {
+							break
+						} else if err != nil {
+							break
+						}
+					}
+				} else if _, gerr := model.Generate(t.Context(), messages); gerr != nil {
+					t.Fatal(gerr)
+				}
+				if len(flipped) != 1 || flipped[0] != "member-a" {
+					t.Fatalf("flipped = %v, want exactly [member-a]", flipped)
+				}
+				if failed.calls != 1 || succeeded.calls != 1 {
+					t.Fatalf("calls: failed=%d succeeded=%d, want 1 and 1", failed.calls, succeeded.calls)
+				}
+			})
+		}
+	}
+}
+
+// TestFailoverChainFlipSkipsRequestSpecificFailures checks the flip gate: a
+// request-specific rejection (plain 4xx-class error) must NOT reach the flip
+// callback — it fails identically on every member and flipping would retire
+// a healthy provider. Entries without a tenant-model ID never report either.
+func TestFailoverChainFlipSkipsRequestSpecificFailures(t *testing.T) {
+	for _, streaming := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%v", streaming), func(t *testing.T) {
+			failed := &failoverFlipDriver{invoke: func() error {
+				return &APIStatusError{Status: http.StatusBadRequest, Body: "bad request"}
+			}}
+			anonymous := &failoverFlipDriver{invoke: func() error {
+				return errors.New("plain failure without member identity")
+			}}
+			succeeded := &failoverFlipDriver{}
+			model, err := NewFailoverEinoChatModelWithFlip([]*ChatModel{
+				{ModelDriver: failed, ModelName: ptr("bad-request"), ModelID: "member-a"},
+				{ModelDriver: anonymous, ModelName: ptr("no-identity")},
+				{ModelDriver: succeeded, ModelName: ptr("fallback"), ModelID: "member-b"},
+			}, nil, nil, func(_ context.Context, memberID string, err error) {
+				t.Errorf("flip callback fired for %q, want no callback at all", memberID)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages := []*schema.Message{schema.SystemMessage("hi")}
+			if streaming {
+				stream, serr := model.Stream(t.Context(), messages)
+				if serr != nil {
+					t.Fatal(serr)
+				}
+				defer stream.Close()
+				for {
+					if _, err := stream.Recv(); err == io.EOF {
+						break
+					} else if err != nil {
+						break
+					}
+				}
+			} else if _, gerr := model.Generate(t.Context(), messages); gerr != nil {
+				t.Fatal(gerr)
+			}
+			if failed.calls != 1 || anonymous.calls != 1 || succeeded.calls != 1 {
+				t.Fatalf("calls: %d/%d/%d, want 1/1/1", failed.calls, anonymous.calls, succeeded.calls)
+			}
+		})
+	}
+}
+
+// TestFailoverChainFlipSurvivesWithToolsCopy guards the agentic path: the
+// ReAct agent binds tools per call through WithTools, and WithToolChoice
+// derives another copy the same way. Those copies must carry the flip
+// callback — a dropped callback means the chain still fails over in memory
+// while the dead member is never marked inactive in the model group.
+func TestFailoverChainFlipSurvivesWithToolsCopy(t *testing.T) {
+	failed := &failoverFlipDriver{invoke: func() error {
+		return &APIStatusError{Status: http.StatusServiceUnavailable, Body: "down"}
+	}}
+	succeeded := &failoverFlipDriver{}
+	var flipped []string
+	model, err := NewFailoverEinoChatModelWithFlip([]*ChatModel{
+		{ModelDriver: failed, ModelName: ptr("primary"), ModelID: "member-a"},
+		{ModelDriver: succeeded, ModelName: ptr("fallback"), ModelID: "member-b"},
+	}, nil, nil, func(_ context.Context, memberID string, _ error) {
+		flipped = append(flipped, memberID)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tools, terr := model.WithTools([]*schema.ToolInfo{{Name: "search_semantic_chunks"}})
+	if terr != nil {
+		t.Fatal(terr)
+	}
+	withTools, ok := tools.(*EinoChatModel)
+	if !ok {
+		t.Fatalf("WithTools returned %T, want *EinoChatModel", tools)
+	}
+
+	withChoice := model.WithToolChoice("auto")
+
+	messages := []*schema.Message{schema.SystemMessage("hi")}
+	for name, derived := range map[string]*EinoChatModel{"WithTools": withTools, "WithToolChoice": withChoice} {
+		if _, gerr := derived.Generate(t.Context(), messages); gerr != nil {
+			t.Fatalf("%s copy: %v", name, gerr)
+		}
+		if len(flipped) != 1 || flipped[0] != "member-a" {
+			t.Fatalf("%s copy: flipped = %v, want exactly [member-a]", name, flipped)
+		}
+		flipped = nil
+		if failed.calls != 1 || succeeded.calls != 1 {
+			t.Fatalf("%s copy: calls: failed=%d succeeded=%d, want 1 and 1", name, failed.calls, succeeded.calls)
+		}
+		failed.calls, succeeded.calls = 0, 0
+	}
+}

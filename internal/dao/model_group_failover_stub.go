@@ -33,3 +33,9 @@ import (
 func MarkGroupMemberInactive(_ context.Context, _ *gorm.DB, _, _, _ string, _ entity.ModelType) (bool, error) {
 	return false, nil
 }
+
+// MarkModelMemberInactive is unsupported in the community edition: there are
+// no group memberships to retire. Reports false — nothing was flipped.
+func MarkModelMemberInactive(_ context.Context, _ *gorm.DB, _, _ string, _ entity.ModelType) (bool, error) {
+	return false, nil
+}
