@@ -179,6 +179,28 @@ func queryScopeForAccessUser(ctx context.Context, checker *permission.Checker, q
 	if currentUserID == "" {
 		return permission.QueryScope{}, permission.ErrMembershipNotFound
 	}
+	if query.Kind != permission.ResourceKindModelProvider && query.Kind != permission.ResourceKindModel {
+		tenantID := permission.TenantIDFromContext(ctx)
+		if tenantID == "" {
+			return permission.QueryScope{}, permission.ErrMembershipNotFound
+		}
+		if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
+			if dao.IsNotFoundErr(err) {
+				return permission.QueryScope{}, permission.ErrResourceNotFound
+			}
+			return permission.QueryScope{}, err
+		}
+		accessCtx := permission.WithIdentity(ctx, accessUserID, tenantID)
+		currentScope, err := checker.QueryScope(ctx, query)
+		if err != nil {
+			return permission.QueryScope{}, err
+		}
+		accessScope, err := checker.QueryScope(accessCtx, query)
+		if err != nil {
+			return permission.QueryScope{}, err
+		}
+		return currentScope.Intersect(accessScope), nil
+	}
 	ownerMembership, err := dao.NewUserTenantDAO().GetOwnerByUserID(ctx, dao.DB, accessUserID)
 	if err != nil {
 		if dao.IsNotFoundErr(err) {
@@ -193,20 +215,12 @@ func queryScopeForAccessUser(ctx context.Context, checker *permission.Checker, q
 		}
 		return permission.QueryScope{}, err
 	}
-	teamCtx := permission.WithIdentity(ctx, currentUserID, tenantID)
 	accessCtx := permission.WithIdentity(ctx, accessUserID, tenantID)
-	currentScope, err := checker.QueryScope(teamCtx, query)
-	if err != nil {
-		return permission.QueryScope{}, err
-	}
 	accessScope, err := checker.QueryScope(accessCtx, query)
 	if err != nil {
 		return permission.QueryScope{}, err
 	}
-	if query.Kind == permission.ResourceKindModelProvider || query.Kind == permission.ResourceKindModel {
-		return accessScope, nil
-	}
-	return currentScope.Intersect(accessScope), nil
+	return accessScope, nil
 }
 
 // EnrichMessage leaves the heartbeat unchanged in the community edition.

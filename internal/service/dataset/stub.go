@@ -38,12 +38,14 @@ func accessUserContext(ctx context.Context, accessUserID string) (context.Contex
 	if currentUserID == "" {
 		return permission.WithIdentity(ctx, "", ""), true
 	}
-	ownerMembership, err := dao.NewUserTenantDAO().GetOwnerByUserID(ctx, dao.DB, accessUserID)
-	if err != nil {
+	tenantID := permission.TenantIDFromContext(ctx)
+	if tenantID == "" {
 		return permission.WithIdentity(ctx, "", ""), true
 	}
-	tenantID := ownerMembership.TenantID
 	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, currentUserID, tenantID); err != nil {
+		return permission.WithIdentity(ctx, "", ""), true
+	}
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
 		return permission.WithIdentity(ctx, "", ""), true
 	}
 	return permission.WithIdentity(ctx, accessUserID, tenantID), true
