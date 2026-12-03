@@ -234,6 +234,16 @@ func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 	// into a single phrase that can never match the indexed token stream
 	// (issue #23055). Uses a local copy so the caller's slice is untouched.
 	if hasBreak := containsMergeBreak(tks); hasBreak {
+		// A marker in first position means the query began with a stop word:
+		// nothing precedes it, so drop it rather than leave a boundary. This
+		// lets the merge loop's i==0 short-token special case still apply to the
+		// first real token (e.g. "多 工位"), matching Pretoken output of the same
+		// segment without a leading stop word.
+		start := 0
+		for start < len(tks) && tks[start] == mergeBreak {
+			start++
+		}
+		tks = tks[start:]
 		bounded := make([]string, len(tks))
 		for i, t := range tks {
 			if t == mergeBreak {

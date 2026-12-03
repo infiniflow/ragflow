@@ -345,6 +345,33 @@ func TestTokenMergeMergeBreak(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("leading-markers-dropped", func(t *testing.T) {
+		// A leading marker means the query began with a stop word; it must not
+		// block the i==0 special-case merge that the same segment without the
+		// leading stop word would get (CodeRabbit review on #23086).
+		got := d.TokenMerge([]string{mergeBreak, "多", "工位"})
+		want := []string{"多 工位"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("TokenMerge([brk 多 工位]) = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("interior-break-splits-special-pair", func(t *testing.T) {
+		// An interior marker still splits the special-case pair: the original
+		// position carried a stop word, so no phrase may span it.
+		got := d.TokenMerge([]string{"多", mergeBreak, "工位"})
+		want := []string{"多", "工位"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("TokenMerge([多 brk 工位]) = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("markers-only", func(t *testing.T) {
+		if got := d.TokenMerge([]string{mergeBreak, mergeBreak}); len(got) != 0 {
+			t.Fatalf("TokenMerge([brk brk]) = %v, want empty", got)
+		}
+	})
 }
 
 // TestPretokenInsertsMergeBreakOnStopWord verifies Pretoken leaves a
