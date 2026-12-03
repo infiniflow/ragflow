@@ -57,6 +57,9 @@ func TestChunkManagementDatasetPermissions(t *testing.T) {
 			if err := testsupport.PrepareEnterprisePermissionFixture(db, "owner", "owner", "member"); err != nil {
 				t.Fatalf("prepare permission fixture: %v", err)
 			}
+			if tt.name == "member team" {
+				grantChunkDocumentReadWrite(t, db, "owner", "member", "doc-1")
+			}
 			ctx := permission.WithIdentity(t.Context(), tt.userID, "owner")
 			for _, op := range []struct {
 				name string
@@ -93,12 +96,27 @@ func TestChunkManagementDatasetPermissions(t *testing.T) {
 					_, err := s.RemoveChunks(ctx, &service.RemoveChunksRequest{DatasetID: "kb-1", DocID: "doc-1", DeleteAll: true})
 					return err
 				}},
+				{"add", func(s *ChunkService) error {
+					s.docEngine = &addChunkTestEngine{}
+					s.getKnowledgebaseByIDFunc = func(id string) (*entity.Knowledgebase, error) {
+						return &entity.Knowledgebase{ID: id, TenantID: "owner", EmbdID: "embedding"}, nil
+					}
+					s.numTokensFunc = func(text string) int { return len(text) }
+					s.incrementChunkStatsFunc = func(string, string, int64, int64, float64) error { return nil }
+					s.markWikiDirtyFunc = func(string, string, string, []string) {}
+					_, err := s.AddChunk(ctx, &service.AddChunkRequest{
+						DatasetID: "kb-1", DocumentID: "doc-1", Content: "chunk body",
+					})
+					return err
+				}},
 			} {
 				t.Run(op.name, func(t *testing.T) {
 					svc := &ChunkService{
 						kbDAO:             dao.NewKnowledgebaseDAO(),
 						documentDAO:       dao.NewDocumentDAO(),
 						markWikiDirtyFunc: func(string, string, string, []string) {},
+						// These cases test authorization only, not derivation.
+						postProcessDerivedFunc: noOpDerivedFunc(),
 					}
 					err := op.run(svc)
 					if tt.allowed {

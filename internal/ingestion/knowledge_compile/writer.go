@@ -32,9 +32,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
-	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/file"
 	"ragflow/internal/tokenizer"
 )
 
@@ -125,9 +123,11 @@ type StructureBucket struct {
 // rather than in this package. A writer without an engine fails fast instead
 // of silently reporting successful writes.
 type engineWriter struct {
-	eng           engine.DocEngine
-	db            *gorm.DB
-	commitService pageCommitter
+	eng engine.DocEngine
+	db  *gorm.DB
+	// pageVersionRecorder is the edition's wiki page history recorder. Nil lets
+	// versionRecorder() ask the build; tests may inject a fake.
+	pageVersionRecorder pageVersionRecorder
 	// resolveLanguage returns the dataset language the dataset-level rows are
 	// tokenized with; nil reads it from the dataset row via db, defaulting to
 	// English when db is nil.
@@ -151,10 +151,6 @@ func (w engineWriter) datasetTokenizer(ctx context.Context, kb string) (tokenize
 	return tokenizer.New(language), nil
 }
 
-type pageCommitter interface {
-	RecordPageEdit(context.Context, file.PageEditCommitInput) (*entity.FileCommit, error)
-}
-
 func (w engineWriter) DeleteMergedWikiPages(ctx context.Context, tenant, kb string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -164,11 +160,24 @@ func (w engineWriter) DeleteMergedWikiPages(ctx context.Context, tenant, kb stri
 	}
 	eng := w.eng
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	// The pages are named before they go: a delete leaves nothing behind to say
+	// which page it was. The enterprise page history records them first; the
+	// community build has no recorder and skips this.
+	if recorder := w.versionRecorder(); recorder != nil {
+		recorder.RecordRemovals(ctx, tenant, kb, ids, pageRemovalByCompilation)
+	}
 	_, err := eng.DeleteChunks(ctx, map[string]interface{}{
 		"id": ids, "kb_id": kb, "available_int": 1, "scope_kwd": "dataset", "type_kwd": compileKwdWikiPage,
 	}, baseName, kb)
 	return err
 }
+
+// Comments put on the commits that record a page leaving the dataset. They are
+// what tells a removal apart from an edit in the page history.
+const (
+	pageRemovalByCompilation = "Removed by artifact compilation"
+	pageRemovalByDocDelete   = "Removed because its source document was deleted"
+)
 
 // datasetStructureSupported reports whether the running doc engine can filter
 // the dataset-structure fields (type_kwd + scope_kwd + raw
@@ -213,17 +222,17 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 		return nil
 	}
 	var existingWikiPageContent map[string]string
-	canRecordWikiCommits := w.commitService != nil
-	if canRecordWikiCommits {
+	recorder := w.versionRecorder()
+	if recorder != nil {
 		var err error
-		existingWikiPageContent, err = w.loadWikiPageContent(ctx, tenant, kb, products)
+		existingWikiPageContent, err = recorder.ExistingContent(ctx, tenant, kb, products)
 		if err != nil {
 			// The compiled page write must not fail because the audit lookup is
 			// unavailable. Skip auditing this batch rather than recording an
 			// incorrect add commit for a page whose old content is unknown.
 			common.Warn("knowledge_compile: failed to load Wiki page content for version history",
 				zap.String("kb_id", kb), zap.Error(err))
-			canRecordWikiCommits = false
+			recorder = nil
 		}
 	}
 	// Dataset-level telemetry: break the merged set down by compile_kwd so a
@@ -304,177 +313,10 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	if err := runCompilerJobs(ctx, jobs); err != nil {
 		return err
 	}
-	if canRecordWikiCommits {
-		w.recordWikiPageCommits(ctx, kb, products, existingWikiPageContent)
+	if recorder != nil {
+		recorder.RecordGenerated(ctx, kb, products, existingWikiPageContent)
 	}
 	return nil
-}
-
-type wikiPageCommitTarget struct {
-	key      string
-	fullSlug string
-	bareSlug string
-	pageType string
-}
-
-// loadWikiPageContent returns the currently persisted content for the page
-// products in products. A missing key means that this is the page's first
-// generated version, while an empty value means an existing page currently has
-// empty content; callers must preserve that distinction.
-func (w engineWriter) loadWikiPageContent(ctx context.Context, tenant, kb string, products []kccommon.Product) (map[string]string, error) {
-	if w.eng == nil {
-		return nil, errEngineNotConfigured
-	}
-	eng := w.eng
-	result := make(map[string]string)
-
-	pageSlugs := make(map[string]struct{})
-	for _, product := range products {
-		target, ok := wikiPageCommitTargetForProduct(product)
-		if ok {
-			pageSlugs[target.fullSlug] = struct{}{}
-		}
-	}
-	if len(pageSlugs) == 0 {
-		return result, nil
-	}
-
-	slugs := make([]string, 0, len(pageSlugs))
-	for slug := range pageSlugs {
-		slugs = append(slugs, slug)
-	}
-	sort.Strings(slugs)
-	baseName := fmt.Sprintf("ragflow_%s", tenant)
-	const pageBatchSize = 2000
-	for offset := 0; ; offset += pageBatchSize {
-		res, err := eng.Search(ctx, &types.SearchRequest{
-			IndexNames: []string{baseName},
-			KbIDs:      []string{kb},
-			Offset:     offset,
-			Limit:      pageBatchSize,
-			SelectFields: []string{
-				"id", "slug_kwd", "page_type_kwd", "compile_kwd", "entity_type_kwd", "type_kwd", "content_with_weight",
-			},
-			Filter: map[string]interface{}{
-				"type_kwd":      compileKwdWikiPage,
-				"available_int": 1,
-				"kb_id":         kb,
-				"slug_kwd":      slugs,
-			},
-			OrderBy: (&types.OrderByExpr{}).Asc("slug_kwd"),
-		})
-		if err != nil {
-			return nil, err
-		}
-		if res == nil || len(res.Chunks) == 0 {
-			break
-		}
-		for _, row := range res.Chunks {
-			target, ok := wikiPageCommitTargetForRow(
-				types.WikiPageCategory(row),
-				pageEngineString(row["slug_kwd"]),
-			)
-			if !ok {
-				continue
-			}
-			content := types.WikiPageContent(row)
-			if content == "" {
-				raw, err := eng.GetChunk(ctx, baseName, pageEngineString(row["id"]), []string{kb})
-				if err != nil {
-					return nil, err
-				}
-				stored, _ := raw.(map[string]interface{})
-				content = types.WikiPageContent(stored)
-			}
-			result[target.key] = content
-		}
-		if len(res.Chunks) < pageBatchSize {
-			break
-		}
-	}
-	return result, nil
-}
-
-// recordWikiPageCommits records generated page revisions after their merged
-// rows have been written. Sections and other Wiki products are intentionally
-// excluded because generated-page history is page-level only
-func (w engineWriter) recordWikiPageCommits(ctx context.Context, kb string, products []kccommon.Product, existing map[string]string) {
-	if w.commitService == nil {
-		return
-	}
-	seen := make(map[string]struct{})
-	for _, product := range products {
-		target, ok := wikiPageCommitTargetForProduct(product)
-		if !ok {
-			continue
-		}
-		if _, duplicate := seen[target.key]; duplicate {
-			continue
-		}
-		seen[target.key] = struct{}{}
-
-		_, err := w.commitService.RecordPageEdit(ctx, file.PageEditCommitInput{
-			DatasetID:  kb,
-			Slug:       target.bareSlug,
-			PageType:   target.pageType,
-			Title:      "Regenerated by artifact compilation",
-			Comments:   "Auto-update via incremental wiki compilation",
-			OldContent: existing[target.key],
-			NewContent: product.Content,
-		})
-		if err != nil {
-			common.Warn("knowledge_compile: failed to record generated Wiki page version",
-				zap.String("kb_id", kb),
-				zap.String("slug", target.fullSlug),
-				zap.Error(err))
-		}
-	}
-}
-
-func wikiPageCommitTargetForProduct(product kccommon.Product) (wikiPageCommitTarget, bool) {
-	if product.Variant != kccommon.VariantWiki || strings.ToLower(strings.TrimSpace(kccommon.MetaString(product.Meta, "kind"))) != "page" {
-		return wikiPageCommitTarget{}, false
-	}
-	return wikiPageCommitTargetForRow(
-		kccommon.MetaString(product.Meta, "page_type"),
-		kccommon.MetaString(product.Meta, "slug"),
-	)
-}
-
-func wikiPageCommitTargetForRow(pageType, slug string) (wikiPageCommitTarget, bool) {
-	pageType = strings.TrimSpace(pageType)
-	slug = strings.TrimSpace(slug)
-	if pageType == "" || slug == "" {
-		return wikiPageCommitTarget{}, false
-	}
-	bareSlug := strings.TrimPrefix(slug, pageType+"/")
-	if bareSlug == "" {
-		return wikiPageCommitTarget{}, false
-	}
-	return wikiPageCommitTarget{
-		key:      pageType + "\x00" + bareSlug,
-		fullSlug: pageType + "/" + bareSlug,
-		bareSlug: bareSlug,
-		pageType: pageType,
-	}, true
-}
-
-func pageEngineString(value any) string {
-	switch typed := value.(type) {
-	case string:
-		return typed
-	case []string:
-		if len(typed) > 0 {
-			return typed[0]
-		}
-	case []any:
-		if len(typed) > 0 {
-			if text, ok := typed[0].(string); ok {
-				return text
-			}
-		}
-	}
-	return ""
 }
 
 // WriteMergedStructure writes the dataset-level structure merged rows for a KB
@@ -1109,8 +951,11 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 				"source_doc_ids": deletedDocIDs,
 			},
 			SelectFields: []string{"id", "source_doc_ids"},
-			Limit:        batchSize,
-			Offset:       offset,
+			// Same reason as the clear sweep: an unordered offset scan can miss a
+			// row, and the survivor keeps a deleted document in its sources.
+			OrderBy: (&types.OrderByExpr{}).Asc("id"),
+			Limit:   batchSize,
+			Offset:  offset,
 		})
 		if err != nil {
 			return err
@@ -1156,6 +1001,11 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 		return err
 	}
 	if len(toDeleteIDs) > 0 {
+		// A page that lost its last source document leaves the dataset here, so the
+		// timeline has to record the removal with the same fidelity as a delete.
+		if recorder := w.versionRecorder(); recorder != nil {
+			recorder.RecordRemovals(ctx, tenant, kb, toDeleteIDs, pageRemovalByDocDelete)
+		}
 		if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
 			"id":    toDeleteIDs,
 			"kb_id": kb,
@@ -1505,6 +1355,9 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 		if !w.datasetStructureSupported() {
 			return w.errDatasetStructureUnsupported()
 		}
+		if recorder := w.versionRecorder(); recorder != nil {
+			recorder.RecordAllRemovals(ctx, tenant, kb, pageRemovalByCompilation, false)
+		}
 		_, err := eng.DeleteChunks(ctx, map[string]interface{}{
 			"kb_id": kb,
 			"or": []map[string]interface{}{
@@ -1531,6 +1384,9 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 		case kccommon.VariantWiki:
 			// wiki merged rows are tagged available_int=1 (distinct from
 			// doc-level available_int=0); scope the wiki delete to them only.
+			if recorder := w.versionRecorder(); recorder != nil {
+				recorder.RecordAllRemovals(ctx, tenant, kb, pageRemovalByCompilation, false)
+			}
 			if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
 				"kb_id":         kb,
 				"available_int": 1,

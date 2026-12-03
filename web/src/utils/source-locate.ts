@@ -19,19 +19,16 @@ import {
   ExceptiveType,
   VideoExtensions,
 } from '@/constants/common';
+import { supportsAdditionalSourceLocate } from '@/ee/utils/source-locate-private';
+
+const SourceLocateExtensions = new Set([
+  ...ExceptiveType.filter((ext) => ext !== 'html' && ext !== 'htm'),
+  'json',
+  ...AudioExtensions,
+  ...VideoExtensions,
+]);
 
 /** True when the citation should open the in-app preview locate drawer. */
-export const supportsSourceLocate = (ext?: string) => {
-  const filteredExceptiveType = ExceptiveType.filter((item) => item !== 'html');
-
-  return (
-    !!ext &&
-    (
-      [
-        ...filteredExceptiveType,
-        ...AudioExtensions,
-        ...VideoExtensions,
-      ] as readonly string[]
-    ).includes(ext.toLowerCase())
-  );
-};
+export const supportsSourceLocate = (ext?: string) =>
+  supportsAdditionalSourceLocate(ext) ||
+  SourceLocateExtensions.has(ext?.toLowerCase() ?? '');

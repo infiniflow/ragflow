@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,7 +32,6 @@ import (
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/file"
 	"ragflow/internal/service/nav"
 
 	"go.uber.org/zap"
@@ -112,7 +113,7 @@ func NewConsumer(scheduler Claimer, opts ...Option) *Consumer {
 	c := &Consumer{
 		scheduler:      scheduler,
 		reader:         engineReader{},
-		writer:         engineWriter{commitService: file.NewFileCommitService()},
+		writer:         engineWriter{},
 		factory:        defaultDeduperFactory,
 		contributions:  newWikiContributionStore(nil),
 		ttl:            2 * time.Minute,
@@ -1497,12 +1498,10 @@ func variantsContain(variants []string, wanted string) bool {
 }
 
 func sortedStringSet(values map[string]struct{}) []string {
-	result := make([]string, 0, len(values))
-	for value := range values {
-		result = append(result, value)
+	if len(values) == 0 {
+		return []string{}
 	}
-	sort.Strings(result)
-	return result
+	return slices.Sorted(maps.Keys(values))
 }
 
 // candidateIdentity returns a compact identity string for a product, preferring

@@ -5,12 +5,18 @@ import { useTranslation } from 'react-i18next';
 
 type ApplyParserConfigDialogProps = {
   datasetId: string;
+  // What the operator tabs started from, in the shape the configuration is
+  // stored in. The applied diff is computed on write, so the values have to
+  // travel with the request: without them a switch the form filled in as "off"
+  // reads as one the user turned off.
+  parserConfigDefaults?: Record<string, any>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 };
 
 export function ApplyParserConfigDialog({
   datasetId,
+  parserConfigDefaults,
   open,
   onOpenChange,
 }: ApplyParserConfigDialogProps) {
@@ -31,7 +37,7 @@ export function ApplyParserConfigDialog({
       return;
     }
     try {
-      await mutateAsync();
+      await mutateAsync(parserConfigDefaults);
       message.success(t('knowledgeConfiguration.parserSettingsApplied'));
       onOpenChange(false);
     } catch {

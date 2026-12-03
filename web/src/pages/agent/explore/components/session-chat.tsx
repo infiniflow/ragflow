@@ -5,6 +5,7 @@ import MessageItem from '@/components/next-message-item';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
 import { VirtualMessageList } from '@/components/virtual-message-list';
+import { AgentSessionSource } from '@/constants/agent';
 import { MessageType } from '@/constants/chat';
 import { useUploadAgentFileWithProgress } from '@/hooks/use-agent-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
@@ -24,10 +25,36 @@ interface SessionChatProps {
   session?: IAgentLogResponse;
 }
 
+interface SessionInputState {
+  session?: IAgentLogResponse;
+  sessionId?: string;
+  isNew: boolean;
+  isWaiting: boolean;
+}
+
+function isSessionInputDisabled({
+  session,
+  sessionId,
+  isNew,
+  isWaiting,
+}: SessionInputState) {
+  const isReadOnlySession =
+    session?.id === sessionId &&
+    (session?.source === AgentSessionSource.ChatChannel ||
+      session?.source === AgentSessionSource.EmbedWeb);
+  const isSessionDetailPending = Boolean(
+    sessionId && !isNew && session?.id !== sessionId,
+  );
+  return isWaiting || isReadOnlySession || isSessionDetailPending;
+}
+
 export function SessionChat({ session }: SessionChatProps) {
   const { t } = useTranslation();
   const { data: userInfo } = useFetchUserInfo();
   const { sessionId, isNew } = useExploreUrlParams();
+  const isEmbedSession =
+    session?.id === sessionId &&
+    session?.source === AgentSessionSource.EmbedWeb;
   const hasLocalMessageRef = useRef(false);
 
   const sessionLoading = false;
@@ -54,11 +81,17 @@ export function SessionChat({ session }: SessionChatProps) {
     streamSessionId,
     requestedSessionId,
     reapplyStreamedAnswer,
-  } = useSendSessionMessage();
+  } = useSendSessionMessage(session);
 
   const { buildInputList, handleOk, isWaiting } = useAwaitComponentData({
     derivedMessages,
     sendFormMessage,
+  });
+  const inputDisabled = isSessionInputDisabled({
+    session,
+    sessionId,
+    isNew: isNew === 'true',
+    isWaiting,
   });
   // An in-flight stream only renders a loading state on the session it
   // belongs to, not on whichever session the user switched to. Before the
@@ -140,7 +173,7 @@ export function SessionChat({ session }: SessionChatProps) {
 
   return (
     <>
-      <section className="flex flex-col h-full">
+      <section className="flex h-full min-h-0 flex-col gap-4">
         {!hasActiveSession && (
           <div className="flex-1 flex items-center justify-center text-text-secondary">
             {t('explore.noSessionSelected')}
@@ -150,7 +183,7 @@ export function SessionChat({ session }: SessionChatProps) {
         {hasActiveSession && (
           <div
             ref={messageContainerRef}
-            className="flex-1 overflow-auto min-h-0 p-5"
+            className="scrollbar-auto min-h-0 flex-1 overflow-auto p-5"
           >
             {sessionLoading ? (
               <div className="flex items-center justify-center h-full">
@@ -170,6 +203,8 @@ export function SessionChat({ session }: SessionChatProps) {
                   const hasUserFillUpInputs =
                     message.role === MessageType.Assistant &&
                     inputList.length > 0;
+                  const canSubmitInputs =
+                    !isEmbedSession && derivedMessages.length - 1 === i;
 
                   return (
                     <MessageItem
@@ -192,30 +227,28 @@ export function SessionChat({ session }: SessionChatProps) {
                       sendLoading={isStreamingActiveSession}
                       showLog={false}
                     >
-                      {hasUserFillUpInputs &&
-                        derivedMessages.length - 1 === i && (
-                          <DebugContent
-                            parameters={inputList}
-                            message={message}
-                            ok={handleOk(message)}
-                            isNext={false}
-                            btnText={t('common.submit')}
-                          ></DebugContent>
-                        )}
-                      {hasUserFillUpInputs &&
-                        derivedMessages.length - 1 !== i && (
+                      {hasUserFillUpInputs && canSubmitInputs && (
+                        <DebugContent
+                          parameters={inputList}
+                          message={message}
+                          ok={handleOk(message)}
+                          isNext={false}
+                          btnText={t('common.submit')}
+                        ></DebugContent>
+                      )}
+                      {hasUserFillUpInputs && !canSubmitInputs && (
+                        <div>
+                          <MarkdownContent
+                            content={message?.data?.tips}
+                            loading={false}
+                          ></MarkdownContent>
                           <div>
-                            <MarkdownContent
-                              content={message?.data?.tips}
-                              loading={false}
-                            ></MarkdownContent>
-                            <div>
-                              {inputList.map((item) => (
-                                <div key={item.key}>{item.value}</div>
-                              ))}
-                            </div>
+                            {inputList.map((item) => (
+                              <div key={item.key}>{item.value}</div>
+                            ))}
                           </div>
-                        )}
+                        </div>
+                      )}
                     </MessageItem>
                   );
                 }}
@@ -223,7 +256,7 @@ export function SessionChat({ session }: SessionChatProps) {
             )}
           </div>
         )}
-        <section className="p-4">
+        <section className="p-5 pt-0">
           {/* The SSE stream and its message state are shared by every
               session of this canvas, so the input stays disabled while any
               session is streaming: a second concurrent stream would
@@ -231,8 +264,8 @@ export function SessionChat({ session }: SessionChatProps) {
           <NextMessageInput
             value={value}
             sendLoading={sendLoading}
-            disabled={isWaiting}
-            sendDisabled={sendLoading || isWaiting}
+            disabled={inputDisabled}
+            sendDisabled={sendLoading || inputDisabled}
             isUploading={isUploading || isWaiting}
             onPressEnter={handleSessionPressEnter}
             onInputChange={handleInputChange}
@@ -244,7 +277,7 @@ export function SessionChat({ session }: SessionChatProps) {
         </section>
       </section>
 
-      {parameterDialogVisible && beginInputs.length > 0 && (
+      {!isEmbedSession && parameterDialogVisible && beginInputs.length > 0 && (
         <ParameterDialog
           ok={handleParametersOk}
           data={beginInputs.reduce(

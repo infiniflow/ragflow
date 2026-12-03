@@ -1,5 +1,6 @@
 import { NodeCollapsible } from '@/components/collapse';
 import { RAGFlowAvatar } from '@/components/ragflow-avatar';
+import { RetrievalFrom } from '@/constants/agent';
 import {
   useFetchDatasetsByIds,
   useStaleDatasetIds,
@@ -13,7 +14,7 @@ import { TriangleAlert } from 'lucide-react';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
-import { NodeHandleId, RetrievalFrom } from '../../constant';
+import { NodeHandleId } from '../../constant';
 import { RetrievalFormSchemaType } from '../../form/retrieval-form/next';
 import { useGetVariableLabelOrTypeByValue } from '../../hooks/use-get-begin-query';
 import { LabelCard } from './card';
@@ -56,7 +57,7 @@ function InnerRetrievalNode({
   // the node as well. Stays empty while the lookup is in flight.
   const { staleDatasetIds } = useStaleDatasetIds(persistedDatasetIds, canvasID);
 
-  const memoryList = useFetchAllMemoryList(canvasID);
+  const memoryList = useFetchAllMemoryList();
 
   return (
     <ToolBar selected={selected} id={id} label={data.label}>

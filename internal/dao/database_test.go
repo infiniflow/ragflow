@@ -26,6 +26,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/server/config"
 
 	"github.com/glebarez/sqlite"
 	"github.com/lib/pq"
@@ -106,6 +107,41 @@ func TestAutoMigrateRuntimeModelsCreatesGoRuntimeTables(t *testing.T) {
 	// Verify idempotency
 	if err = autoMigrateRuntimeModels(ctx, db); err != nil {
 		t.Fatalf("second autoMigrateRuntimeModels failed: %v", err)
+	}
+}
+
+// TestAutoMigrateRuntimeModelsCreatesEditionRuntimeTables guards the edition seam
+// that adds the chunk edit history and chunk embedding-state tables to the
+// server-mode migration. Those rows are written on every chunk mutation while
+// the data-model migrations only run as the standalone --migrate action, so a
+// server started against a database that never ran them must create the tables
+// itself; otherwise the best-effort writes would fail and the history would be
+// lost silently.
+func TestAutoMigrateRuntimeModelsCreatesEditionRuntimeTables(t *testing.T) {
+	models := chunkVersionRuntimeModelsEE()
+	if len(models) == 0 {
+		t.Skip("edition declares no chunk-version runtime tables")
+	}
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	migrator := db.Migrator()
+	for _, m := range models {
+		if migrator.HasTable(m) {
+			t.Fatalf("expected %T to not exist initially", m)
+		}
+	}
+
+	ctx := context.Background()
+	if err = autoMigrateRuntimeModels(ctx, db); err != nil {
+		t.Fatalf("autoMigrateRuntimeModels failed: %v", err)
+	}
+	for _, m := range models {
+		if !migrator.HasTable(m) {
+			t.Fatalf("expected %T to exist after autoMigrateRuntimeModels", m)
+		}
 	}
 }
 
@@ -610,5 +646,36 @@ func TestAutoMigrateLeavesEnterpriseEvaluationHistoryUntouched(t *testing.T) {
 		if db.Migrator().HasColumn(table, "user_id") {
 			t.Fatalf("OSS altered %s", table)
 		}
+	}
+}
+
+func TestBuildMySQLMetaDSN(t *testing.T) {
+	base := config.MySQLConfig{
+		User:         "ragflow",
+		Password:     "secret",
+		Host:         "mysql",
+		Port:         3306,
+		DatabaseName: "rag_flow",
+		Charset:      "utf8mb4",
+	}
+
+	got, err := buildMySQLMetaDSN(base)
+	if err != nil {
+		t.Fatalf("default DSN: %v", err)
+	}
+	want := "ragflow:secret@tcp(mysql:3306)/rag_flow?charset=utf8mb4&loc=Local&parseTime=True"
+	if got != want {
+		t.Fatalf("default DSN = %q, want %q", got, want)
+	}
+
+	tlsConfig := base
+	tlsConfig.TLS = "skip-verify"
+	got, err = buildMySQLMetaDSN(tlsConfig)
+	if err != nil {
+		t.Fatalf("TLS DSN: %v", err)
+	}
+	want = "ragflow:secret@tcp(mysql:3306)/rag_flow?charset=utf8mb4&loc=Local&parseTime=True&tls=skip-verify"
+	if got != want {
+		t.Fatalf("TLS DSN = %q, want %q", got, want)
 	}
 }

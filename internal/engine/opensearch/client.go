@@ -20,13 +20,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
@@ -36,33 +36,58 @@ import (
 
 	"github.com/opensearch-project/opensearch-go/v4"
 	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
-	"go.uber.org/zap"
 )
 
 type Engine struct {
-	client              *opensearch.Client
-	apiClient           *opensearchapi.Client
-	config              *config.OpenSearchConfig
-	hybridSearchEnabled bool
-	hybridPipelineName  string
+	client    *opensearch.Client
+	apiClient *opensearchapi.Client
+	config    *config.OpenSearchConfig
 }
 
 func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, error) {
+	tlsConfig := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: osConfig.InsecureSkipVerify,
+	}
+
+	if osConfig.CACertPath != "" {
+		caData, err := os.ReadFile(osConfig.CACertPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read OpenSearch CA certificate %q: %w", osConfig.CACertPath, err)
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(caData) {
+			return nil, fmt.Errorf("failed to append OpenSearch CA certificate from %q", osConfig.CACertPath)
+		}
+		tlsConfig.RootCAs = pool
+	}
+
+	if osConfig.ClientCertPath != "" || osConfig.ClientKeyPath != "" {
+		if osConfig.ClientCertPath == "" || osConfig.ClientKeyPath == "" {
+			return nil, fmt.Errorf("both client_cert_path and client_key_path must be provided for OpenSearch mTLS")
+		}
+		cert, err := tls.LoadX509KeyPair(osConfig.ClientCertPath, osConfig.ClientKeyPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load OpenSearch client certificate key pair: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{cert}
+	}
+
 	transport := &http.Transport{
 		MaxIdleConns:          1000,
 		MaxIdleConnsPerHost:   300,
 		MaxConnsPerHost:       500,
 		IdleConnTimeout:       60 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
-		TLSClientConfig: &tls.Config{
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: osConfig.InsecureSkipVerify,
-		},
-		ForceAttemptHTTP2: true,
+		TLSClientConfig:       tlsConfig,
+		ForceAttemptHTTP2:     true,
 	}
 
 	osCfg := opensearch.Config{
-		Addresses: []string{osConfig.Hosts},
+		Addresses: parseAddresses(osConfig.Hosts),
 		Username:  osConfig.Username,
 		Password:  osConfig.Password,
 		Transport: transport,
@@ -91,23 +116,26 @@ func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, 
 		return nil, fmt.Errorf("OpenSearch returned nil info response")
 	}
 
+	if err := validateOpenSearchVersion(infoResp.Version.Distribution, infoResp.Version.Number); err != nil {
+		return nil, err
+	}
+
 	engine := &Engine{
-		client:             client,
-		apiClient:          apiClient,
-		config:             &osConfig,
-		hybridPipelineName: "ragflow_hybrid_pipeline",
+		client:    client,
+		apiClient: apiClient,
+		config:    &osConfig,
 	}
 
-	if err = engine.initHybridSearch(newCtx, infoResp.Version.Number); err != nil {
-		common.Warn("OpenSearch hybrid search is disabled",
-			zap.String("version", infoResp.Version.Number), zap.Error(err))
-	} else {
-		engine.hybridSearchEnabled = true
-	}
-
+	// Create two index templates for different index types
+	// Template for chunk indices (ragflow_*) - priority 1
 	if err = engine.CreateIndexTemplate(newCtx, "ragflow_mapping", "ragflow_*", "os_mapping.json", 1); err != nil {
 		return nil, fmt.Errorf("failed to create chunk index template: %w", err)
 	}
+	// Template for doc_meta indices (ragflow_doc_meta_*) - priority 2 (higher than ragflow_*)
+	if err = engine.CreateIndexTemplate(newCtx, "ragflow_doc_meta_mapping", "ragflow_doc_meta_*", "doc_meta_es_mapping.json", 2); err != nil {
+		return nil, fmt.Errorf("failed to create doc_meta index template: %w", err)
+	}
+	engine.EnsureMetadataFieldMappings(newCtx)
 
 	return engine, nil
 }
@@ -132,62 +160,94 @@ func (e *Engine) Close() error {
 	return nil
 }
 
-func (e *Engine) initHybridSearch(ctx context.Context, version string) error {
+// parseAddresses splits comma-separated OpenSearch host URLs and trims whitespace.
+func parseAddresses(hosts string) []string {
+	var addrs []string
+	for _, h := range strings.Split(hosts, ",") {
+		h = strings.TrimSpace(h)
+		if h != "" {
+			addrs = append(addrs, h)
+		}
+	}
+	if len(addrs) == 0 {
+		addrs = []string{"http://localhost:1201"}
+	}
+	return addrs
+}
+
+const (
+	minOpenSearchMajor = 2
+	minOpenSearchMinor = 19
+)
+
+// parseOpenSearchMajorMinor parses the leading major.minor integers from an
+// OpenSearch version string (e.g. "2.19.7" or "3.9.0").
+func parseOpenSearchMajorMinor(version string) (major, minor int, ok bool) {
 	parts := strings.Split(version, ".")
 	if len(parts) < 2 {
-		return fmt.Errorf("cannot parse OpenSearch version %q", version)
+		return 0, 0, false
 	}
 	major, err := strconv.Atoi(parts[0])
 	if err != nil {
-		return fmt.Errorf("cannot parse OpenSearch major version %q: %w", parts[0], err)
+		return 0, 0, false
 	}
-	minor, err := strconv.Atoi(parts[1])
+	minor, err = strconv.Atoi(parts[1])
 	if err != nil {
-		return fmt.Errorf("cannot parse OpenSearch minor version %q: %w", parts[1], err)
+		return 0, 0, false
 	}
-	if major < 2 || (major == 2 && minor < 10) {
-		return fmt.Errorf("hybrid search requires OpenSearch >= 2.10, got %s", version)
-	}
+	return major, minor, true
+}
 
-	weights := []float64{0.5, 0.5}
-	pipelineBody := map[string]interface{}{
-		"description": "RAGFlow hybrid search normalization pipeline (BM25 + KNN).",
-		"phase_results_processors": []interface{}{
-			map[string]interface{}{
-				"normalization-processor": map[string]interface{}{
-					"normalization": map[string]interface{}{"technique": "min_max"},
-					"combination": map[string]interface{}{
-						"technique":  "arithmetic_mean",
-						"parameters": map[string]interface{}{"weights": weights},
-					},
-				},
-			},
-		},
+// isSupportedOpenSearchVersion reports whether the OpenSearch cluster version
+// meets the minimum supported baseline (>= 2.19, including 2.19 LTS and 3.x).
+// OpenSearch 2.19 is the first release where RAGFlow's top-level cosinesimil
+// knn_vector mappings work on the default Faiss engine with a unified
+// (1 + cos) / 2 score space, radial min_score support, and sorted hybrid fixes.
+func isSupportedOpenSearchVersion(version string) bool {
+	major, minor, ok := parseOpenSearchMajorMinor(version)
+	if !ok {
+		return false
 	}
-
-	bodyBytes, err := json.Marshal(pipelineBody)
-	if err != nil {
-		return fmt.Errorf("failed to marshal pipeline body: %w", err)
+	// Guard against Elasticsearch 7.10.2 compatibility mode where major is reported as 7.
+	if major == 7 {
+		return false
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "/_search/pipeline/"+e.hybridPipelineName, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return fmt.Errorf("failed to create pipeline request: %w", err)
+	if major > minOpenSearchMajor {
+		return true
 	}
-	req.Header.Set("Content-Type", "application/json")
+	return major == minOpenSearchMajor && minor >= minOpenSearchMinor
+}
 
-	resp, err := e.client.Perform(req)
-	if err != nil {
-		return fmt.Errorf("failed to create search pipeline: %w", err)
+// validateOpenSearchVersion enforces the minimum OpenSearch version (>= 2.19)
+// at engine startup and returns an actionable error for unsupported versions
+// or clusters reporting Elasticsearch compatibility mode.
+func validateOpenSearchVersion(distribution, version string) error {
+	if distribution != "" && !strings.EqualFold(distribution, "opensearch") {
+		return fmt.Errorf("unsupported OpenSearch distribution %q (version %q): RAGFlow requires OpenSearch >= %d.%d",
+			distribution, version, minOpenSearchMajor, minOpenSearchMinor)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("failed to create search pipeline (status %d): %s", resp.StatusCode, string(respBody))
+	major, _, ok := parseOpenSearchMajorMinor(version)
+	if ok && major == 7 {
+		return fmt.Errorf("unsupported OpenSearch version %q (Elasticsearch compatibility mode detected): disable compatibility.override_main_response_version and use OpenSearch >= %d.%d",
+			version, minOpenSearchMajor, minOpenSearchMinor)
 	}
-
+	if !isSupportedOpenSearchVersion(version) {
+		return fmt.Errorf("unsupported OpenSearch version %q: RAGFlow requires OpenSearch >= %d.%d (2.19 LTS or 3.x)",
+			version, minOpenSearchMajor, minOpenSearchMinor)
+	}
 	return nil
+}
+
+// normalizeDynamicMapping rewrites ES-only "dynamic": "runtime" to true so
+// OpenSearch accepts metadata mappings and index templates.
+func normalizeDynamicMapping(mapping map[string]interface{}) {
+	mappings, ok := mapping["mappings"].(map[string]interface{})
+	if !ok {
+		return
+	}
+	if dyn, ok := mappings["dynamic"].(string); ok && dyn == "runtime" {
+		mappings["dynamic"] = true
+	}
 }
 
 func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPattern, mappingFileName string, priority ...int) error {
@@ -218,6 +278,8 @@ func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPat
 	if err = json.Unmarshal(data, &mapping); err != nil {
 		return fmt.Errorf("failed to parse mapping file %q: %w", *mappingPath, err)
 	}
+
+	normalizeDynamicMapping(mapping)
 
 	templateBody := map[string]interface{}{
 		"index_patterns": []string{indexPattern},

@@ -17,10 +17,13 @@
 import {
   Dialog,
   DialogContent,
-  DialogHeader,
+  DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { ICompilationTemplateGroup } from '@/interfaces/database/compilation-template';
+import {
+  ICompilationTemplateBuiltin,
+  ICompilationTemplateGroup,
+} from '@/interfaces/database/compilation-template';
 import { CompilationTemplateGroupEditor } from '@/components/compilation-template-group';
 import { CompilationTemplateGroupSaveResult } from '@/components/compilation-template-group/hooks/use-compilation-template-group-submit';
 import { CompilationTemplateGroupKeys } from '@/hooks/use-compilation-template-group-request';
@@ -32,12 +35,14 @@ type CreateCompilationTemplateGroupDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (group: ICompilationTemplateGroup) => void;
+  lockedTemplate?: ICompilationTemplateBuiltin;
 };
 
 export function CreateCompilationTemplateGroupDialog({
   open,
   onOpenChange,
   onCreated,
+  lockedTemplate,
 }: CreateCompilationTemplateGroupDialogProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -73,12 +78,14 @@ export function CreateCompilationTemplateGroupDialog({
         className="max-w-5xl h-[85vh] flex flex-col gap-0 p-0"
         onPointerDownOutside={handlePointerDownOutside}
       >
-        <DialogHeader className="mx-0 mt-0 shrink-0 px-5 py-4">
-          <DialogTitle>
-            {t('knowledgeCompilation.addTemplateGroup')}
-          </DialogTitle>
-        </DialogHeader>
+        <DialogTitle className="sr-only">
+          {t('knowledgeCompilation.addTemplateGroup')}
+        </DialogTitle>
+        <DialogDescription className="sr-only">
+          {t('knowledgeCompilation.addTemplateGroupDescription')}
+        </DialogDescription>
         <CompilationTemplateGroupEditor
+          lockedTemplate={lockedTemplate}
           onSuccess={handleSuccess}
           onCancel={handleCancel}
           cancelText={t('common.cancel')}
