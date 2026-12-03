@@ -6,11 +6,24 @@
   },
   "url_suffix": {
     "chat": "chat/completions",
+    "decision": "decisions",
     "models": "models",
     "embedding": "embeddings"
   },
   "class": "shengsuanyun",
   "models": [
+    {
+      "name": "typesafe/jev-latest",
+      "model_types": [
+        "decision"
+      ]
+    },
+    {
+      "name": "codiv/openjev-latest",
+      "model_types": [
+        "decision"
+      ]
+    },
     {
       "name": "openai/text-embedding-3-small",
       "max_tokens": 8191,

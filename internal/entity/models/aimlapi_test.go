@@ -68,14 +68,14 @@ func TestAimlapiName(t *testing.T) {
 	}
 }
 
-func TestAimlapiDecideUnsupported(t *testing.T) {
+func TestAimlapiDecideRequiresCredentials(t *testing.T) {
 	var driver ModelDriver = newAimlapiForTest("http://unused")
 	response, err := driver.Decide(t.Context(), nil, nil, nil, nil)
 	if response != nil {
 		t.Fatalf("Decide response=%v, want nil", response)
 	}
-	if err == nil || err.Error() != "aimlapi.com: no such method: Decide" {
-		t.Fatalf("Decide error=%v, want unsupported-method error", err)
+	if err == nil || err.Error() != "api key is required" {
+		t.Fatalf("Decide error=%v, want missing-credential error", err)
 	}
 }
 

@@ -68,7 +68,7 @@ func TestSystemOneListModelsProbesBaseURL(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"object": "list",
-			"data":   []map[string]any{{"id": "qwen-flash", "object": "model"}},
+			"data":   []map[string]any{{"id": "qwen-flash", "object": "model"}, {"id": "test-decision-model", "object": "model"}},
 		})
 	}))
 	defer srv.Close()
@@ -83,10 +83,8 @@ func TestSystemOneListModelsProbesBaseURL(t *testing.T) {
 	if !probed {
 		t.Fatal("ListModels did not probe the base URL")
 	}
-	// Exactly one model, whatever the host's catalog advertises: the catalog is
-	// not this protocol's model list, and everything in it would otherwise show
-	// up as a decision model.
-	if len(models) != 1 || models[0].Name != "decision-model-preview" {
+	// Only the advertised decision model is offered; chat models stay excluded.
+	if len(models) != 1 || models[0].Name != "test-decision-model" {
 		t.Fatalf("models=%v", models)
 	}
 	if len(models[0].ModelTypes) != 1 || models[0].ModelTypes[0] != "decision" {

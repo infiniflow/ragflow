@@ -259,6 +259,8 @@ func aimlapiModelFamily(rowType string) string {
 	switch strings.TrimSpace(rowType) {
 	case "openai/chat-completions", "anthropic/messages":
 		return "chat"
+	case "internal/decisions":
+		return "decision"
 	case "openai/embeddings":
 		return "embedding"
 	case "":
@@ -318,11 +320,11 @@ func (a *AimlapiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 	// The gateway says which rows are embeddings; do not leave that to a
 	// guess from the model name.
 	for i := range models {
-		if familyByID[models[i].Name] == "embedding" {
-			models[i].ModelTypes = []string{"embedding"}
+		if family := familyByID[models[i].Name]; family == "embedding" || family == "decision" {
+			models[i].ModelTypes = []string{family}
 		}
 	}
-	return models, nil
+	return decisionCatalogTypes("aimlapi.com", models), nil
 }
 
 // Balance returns the key's own record from GET /v1/key: its scopes, its
@@ -398,7 +400,7 @@ func (a *AimlapiModel) ShowTask(ctx context.Context, taskID string, apiConfig *A
 	return nil, fmt.Errorf("%s, no such method", a.Name())
 }
 
-// Decide is not supported by the AI/ML API provider.
+// Decide evaluates typed questions through the dedicated decisions endpoint.
 func (a *AimlapiModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
-	return nil, fmt.Errorf("%s: no such method: Decide", a.Name())
+	return a.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, "v1/decisions", false, 0)
 }
