@@ -122,7 +122,7 @@ func TestChatChannelCompletionRESTAgentRefreshAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg.Text = "second"
-	run("updated")
+	run("first")
 	var resumed entity.API4Conversation
 	if err := dao.DB.Take(&resumed, "id = ?", first.ID).Error; err != nil {
 		t.Fatal(err)
@@ -142,6 +142,7 @@ func TestChatChannelCompletionRESTAgentRefreshAndResume(t *testing.T) {
 	if err := dao.DB.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(paused)).Error; err != nil {
 		t.Fatal(err)
 	}
+	msg.ChatID = "paused"
 	msg.Text = "start paused run"
 	run("Your answer?")
 	if err := dao.DB.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(channelCompletionDSL("after pause"))).Error; err != nil {
@@ -150,9 +151,11 @@ func TestChatChannelCompletionRESTAgentRefreshAndResume(t *testing.T) {
 	msg.Text = "answer"
 	run("got: answer")
 	msg.Text = "fresh"
+	run("Your answer?")
+	msg.ChatID = "new"
 	run("after pause")
 	var count int64
-	if err := dao.DB.Model(&entity.API4Conversation{}).Count(&count).Error; err != nil || count != 1 {
+	if err := dao.DB.Model(&entity.API4Conversation{}).Count(&count).Error; err != nil || count != 3 {
 		t.Fatalf("conversation count=%d err=%v", count, err)
 	}
 }

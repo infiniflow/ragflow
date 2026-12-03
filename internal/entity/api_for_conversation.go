@@ -39,14 +39,13 @@ type API4Conversation struct {
 	Tokens         int             `gorm:"column:tokens" json:"tokens"`
 	Source         *string         `gorm:"column:source;size:16" json:"source,omitempty"`
 	AgentVersionID *string         `gorm:"column:agent_version_id;size:32;index" json:"agent_version_id"`
-	LegacyDSL      *string         `gorm:"column:dsl;type:longtext;->:false;<-:false" json:"-"`
 	RuntimeState   JSONMap         `gorm:"column:runtime_state;type:longtext" json:"-"`
 	DSL            JSONMap         `gorm:"-" json:"dsl,omitempty"`
 	Duration       float64         `gorm:"column:duration" json:"duration"`
 	Round          int             `gorm:"column:round" json:"round"`
 	ThumbUp        int             `gorm:"column:thumb_up" json:"thumb_up"`
 	Errors         *string         `gorm:"column:errors;type:text" json:"errors,omitempty"`
-	VersionTitle   *string         `gorm:"column:version_title;size:255" json:"version_title,omitempty"`
+	VersionTitle   *string         `gorm:"-" json:"version_title,omitempty"`
 	BaseModel
 }
 

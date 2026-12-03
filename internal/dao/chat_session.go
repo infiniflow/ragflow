@@ -284,7 +284,7 @@ func normalizeAgentSessionOrderBy(orderBy string) string {
 }
 
 func (dao *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, params ListAgentSessionsParams) (int64, []*entity.API4Conversation, error) {
-	query := db.WithContext(ctx).Model(&entity.API4Conversation{}).Omit("dsl", "runtime_state").Where("dialog_id = ?", params.AgentID)
+	query := db.WithContext(ctx).Model(&entity.API4Conversation{}).Omit("runtime_state").Where("dialog_id = ?", params.AgentID)
 
 	if params.SessionID != "" {
 		query = query.Where("id = ?", params.SessionID)

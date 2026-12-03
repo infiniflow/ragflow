@@ -43,7 +43,7 @@ Startup order in `InitDB` for `ragflow_server --migrate` ([database.go](https://
 13. `migrateConversationReferences` — move answer references into message rows and record `v1.0.0-rc3.dev7`.
 14. `migrateResourceUserIDs` — backfills resource `user_id` values from their owner columns and records `v1.0.0.1`. `AutoMigrate` creates the columns before this step runs.
 15. `migrateIngestionLegacyConfigs` — normalizes top-level flat and component-node legacy ingestion params in datasets, documents, and custom canvas DSLs, then records `v1.0.0.2`.
-16. `migrateAgentSessionDSL` — backfills agent session runtime state and version IDs, clears the old DSL column, and records `v1.0.0.3`. Desktop SQLite runs this step after adding the new columns.
+16. `migrateAgentSessionVersions` — pins sessions to immutable workflow versions, removes obsolete workflow storage, and records `v1.0.0.5`. Desktop SQLite runs this step after converging the schema.
 
 After the migration or runtime schema path, `InitDB` ensures `user.last_login_tenant` exists. This unversioned column is shared by both editions and is added during normal server startup as well; it has no data backfill.
 
@@ -67,7 +67,7 @@ Normal startup also runs `SeedCanvasTemplates` without a version gate. It seeds 
 | `v1.0.0-rc3.dev7` | Store conversation references in each assistant message | `conversationReferenceTargetVersion` |
 | `v1.0.0.1` | Backfill resource-owner `user_id` values from `created_by` or `tenant_id` | `resourceUserIDMigrationTargetVersion` |
 | `v1.0.0.2` | Normalize legacy Extractor / TitleChunker / TokenChunker params in `knowledgebase`, `document`, `user_canvas`, and `user_canvas_version` | `ingestionLegacyConfigTargetVersion` |
-| `v1.0.0.3` | Add agent session version bindings and move session state out of `api_4_conversation.dsl` | `agentSessionDSLTargetVersion` |
+| `v1.0.0.5` | Pin agent sessions to immutable versions and remove their old DSL and checkpoint storage | `agentSessionVersionTargetVersion` |
 | Unversioned | Preserve the precision of existing MySQL `datetime` columns during `AutoMigrate` | Stored column type checked on each run; no version marker |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v1.0.0-rc1` step, and a database at or above `v1.0.0-rc1` runs neither.
@@ -410,11 +410,11 @@ A skipped `user_canvas_version` row is a historical snapshot; the live `user_can
 
 ---
 
-## v1.0.0.3
+## v1.0.0.5
 
-`api_4_conversation.agent_version_id` references a saved version of the session's agent. A NULL value selects the current agent draft for each new turn. The new `runtime_state` column holds conversation state and the workflow needed to resume a paused turn.
+`api_4_conversation.agent_version_id` is the sole workflow reference for runnable sessions. Creating a session without a version ID saves the current draft as an immutable row in `user_canvas_version`. Identical drafts for the same agent share a session version. Session versions are omitted from the agent version history and do not count toward its limit.
 
-The migration pins a legacy session when its recorded version title uniquely identifies a version of the same agent and the saved workflow matches. Other legacy sessions follow the draft. The migration copies readable snapshots into runtime state so any existing checkpoint can still use its original graph. Each session releases its migrated graph when a turn completes. The migration sets the old `dsl` column to SQL NULL, including for unreadable values. Run the migration with old server processes stopped.
+The migration accepts the earlier layouts with an embedded checkpoint or a reference into `agent_checkpoint_workflow`. It pins sessions to their saved checkpoint workflow where available, preserves valid existing pins otherwise, and snapshots the current draft for remaining sessions. Legacy DSL is backfilled into a version and any session state it contains is moved to `runtime_state`. The migration then drops the old checkpoint table and the `dsl` and `version_title` columns from `api_4_conversation`. Existing transcript rows remain available. Run the migration with old server processes stopped.
 
 ## Version-less steps
 

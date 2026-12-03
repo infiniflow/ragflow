@@ -316,8 +316,8 @@ func TestRunAgent_SessionHistoryFeedsSysHistoryAndPersists(t *testing.T) {
 		t.Fatalf("first content = %q, want JSON-rendered sys.history", first.Content)
 	}
 	afterFirst := getAPIConversationForTest(t, testDB, "session-history")
-	if _, ok := afterFirst.RuntimeState["checkpoint_dsl"]; ok {
-		t.Fatalf("completed turn kept a checkpoint workflow: %#v", afterFirst.RuntimeState)
+	if afterFirst.RuntimeState["checkpoint_workflow_id"] != nil {
+		t.Fatalf("completed turn kept a checkpoint workflow reference: %#v", afterFirst.RuntimeState)
 	}
 	second := run("again")
 	var secondHistory []string

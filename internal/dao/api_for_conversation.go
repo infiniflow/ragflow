@@ -150,12 +150,22 @@ func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB,
 
 // GetMetadataBySessionID loads session metadata without the runtime state or transcript.
 func (dao *API4ConversationDAO) GetMetadataBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
-	return dao.getSession(ctx, db.Omit("dsl", "runtime_state"), sessionID, agentID)
+	return dao.getSession(ctx, db.Omit("runtime_state"), sessionID, agentID)
 }
 
 // GetRunSession loads the metadata and state needed to continue a run.
 func (dao *API4ConversationDAO) GetRunSession(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
-	return dao.getSession(ctx, db.Omit("dsl"), sessionID, agentID)
+	return dao.getSession(ctx, db, sessionID, agentID)
+}
+
+func (dao *API4ConversationDAO) PinVersion(ctx context.Context, db *gorm.DB, sessionID, agentID, versionID string) error {
+	result := db.WithContext(ctx).Model(&entity.API4Conversation{}).
+		Where("id = ? AND dialog_id = ? AND agent_version_id IS NULL", sessionID, agentID).
+		UpdateColumn("agent_version_id", versionID)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 func (dao *API4ConversationDAO) getSession(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
@@ -178,7 +188,7 @@ func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id str
 		historyOptions = options[0]
 	}
 	var result entity.API4Conversation
-	tx := db.WithContext(ctx).Omit("dsl").Take(&result, "id = ?", id)
+	tx := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Take(&result, "id = ?", id)
 	if tx.Error != nil {
 		if errors.Is(tx.Error, gorm.ErrRecordNotFound) {
 			return nil, nil

@@ -1810,8 +1810,7 @@ func hasIngestionComponents(dsl map[string]any) bool {
 // __resume_data__) into root so the RunFunc can call
 // compose.ResumeWithData(ctx, id, data) before invoking the workflow.
 //
-// The handler reuses the session ID on follow-up requests. A first run may
-// pin the session to a saved version. Unpinned sessions follow the draft.
+// The handler reuses the session ID and its pinned version on follow-up requests.
 //
 // The per-run RunFunc is built by buildRunFunc — see its doc comment
 // for the full production chain (real Compile/Invoke, resume path,
@@ -2026,12 +2025,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		releaseRegistration()
 	}()
 
-	var (
-		versionRow      *entity.UserCanvasVersion
-		existingSession *entity.API4Conversation
-		sessionState    entity.JSONMap
-		dsl             map[string]any
-	)
+	var existingSession *entity.API4Conversation
 	if s.api4ConversationDAO != nil && dao.DB != nil {
 		row, err := s.api4ConversationDAO.GetRunSession(ctx, dao.DB, sessionID, canvasID)
 		if err != nil {
@@ -2046,7 +2040,6 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 				version = *row.AgentVersionID
 			}
 			existingSession = row
-			sessionState = row.RuntimeState
 		}
 	}
 
@@ -2054,7 +2047,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 	var resumeInterruptID string
 	if userInput != nil && s.runTracker != nil {
 		interruptID, ok, err := s.runTracker.GetInterruptID(ctx, runID)
-		if err != nil && version == "" && !paused {
+		if err != nil && !paused {
 			return nil, fmt.Errorf("RunAgent: load pending interrupt: %w: %w", err, ErrAgentStorageError)
 		}
 		if err == nil && ok {
@@ -2063,43 +2056,34 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		}
 	}
 
-	if version != "" {
-		row, err := s.getAgentSessionVersion(ctx, canvasID, version)
-		if err != nil {
-			if errors.Is(err, dao.ErrUserCanvasVersionNotFound) {
-				return nil, fmt.Errorf("RunAgent: load version %q: %w", version, err)
-			}
-			return nil, fmt.Errorf("RunAgent: load version %q: %w: %w", version, err, ErrAgentStorageError)
+	var versionRow *entity.UserCanvasVersion
+	if version == "" {
+		if paused {
+			return nil, fmt.Errorf("RunAgent: session %q has no version for its checkpoint: %w", sessionID, ErrAgentStorageError)
 		}
-		versionRow = row
-		dsl = normalisedDSLForRun(versionRow)
-	} else {
-		if waitedForSession && !paused {
+		if waitedForSession {
 			canvasRow, err = s.loadCanvasForUser(ctx, canvasID, permission.OperationRun)
 			if err != nil {
 				return nil, err
 			}
 		}
-		dsl = dslpkg.NormalizeForRun(canvasRow.DSL)
+		versionRow, err = s.versionDAO.SaveSessionSnapshot(ctx, dao.DB, canvasID, canvasRow.DSL, nil)
+	} else {
+		versionRow, err = s.getAgentSessionVersion(ctx, canvasID, version)
 	}
-
-	switch {
-	case paused:
-		checkpointDSL, ok := sessionState["checkpoint_dsl"].(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("RunAgent: session %q has no workflow for its checkpoint: %w", sessionID, ErrAgentStorageError)
-		}
-		dsl = dslpkg.NormalizeForRun(checkpointDSL)
-		dslpkg.RestoreSessionState(dsl, sessionState)
-	case len(sessionState) == 0:
+	if errors.Is(err, dao.ErrUserCanvasVersionNotFound) {
+		return nil, fmt.Errorf("RunAgent: load version %q: %w", version, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("RunAgent: resolve session version: %w: %w", err, ErrAgentStorageError)
+	}
+	version = versionRow.ID
+	dsl := normalisedDSLForRun(versionRow)
+	if len(dsl) > 0 {
 		dsl = dslpkg.ResetForNewSession(dsl)
-	case version == "":
-		dsl = refreshDraftAgentDSL(dsl, sessionState)
-	default:
-		if dsl == nil {
-			dsl = map[string]any{}
+		if existingSession != nil {
+			dslpkg.RestoreSessionState(dsl, existingSession.RuntimeState)
 		}
-		dslpkg.RestoreSessionState(dsl, sessionState)
 	}
 	if hasIngestionComponents(dsl) {
 		return nil, fmt.Errorf("ingestion components require canvas preview: %w", license.ErrFeatureDisabled)
@@ -2117,6 +2101,10 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		if err = s.createAgentRunSession(ctx, sessionID, canvasID, versionRow, userInput); err != nil {
 			return nil, fmt.Errorf("RunAgent: create session %q: %w: %w", sessionID, err, ErrAgentStorageError)
 		}
+	} else if existingSession.AgentVersionID == nil {
+		if err := s.api4ConversationDAO.PinVersion(ctx, dao.DB, sessionID, canvasID, version); err != nil {
+			return nil, fmt.Errorf("RunAgent: pin session %q: %w: %w", sessionID, err, ErrAgentStorageError)
+		}
 	}
 
 	if err := persistQuestion(); err != nil {
@@ -2131,7 +2119,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		"session_id":     sessionID,
 		"user_id":        userID,
 	}
-	if version == "" && !paused {
+	if !paused {
 		root["__force_new_run__"] = true
 	}
 	// Drop failed first-touch sessions only when there was no user question.
@@ -2337,15 +2325,8 @@ func checkAgentSessionRunPermission(ctx context.Context, session *entity.API4Con
 // workflow, and surfaces real output through the Runner's existing
 // answer-extraction contract.
 //
-// Nil-versionRow guard: the RunAgent call site treats "no version
-// published" as a legal state and passes nil. We extract sessionID
-// safely and, when both versionRow and dsl are empty, fall back to
-// a graceful "no published version" placeholder so the SSE surface
-// still flows (TestRunAgent_NoVersionPublishedPlaceholder pins this
-// behavior). The placeholder is written into state.Outputs under
-// (cpn="answer", bucket="answer") so the answer extraction in
-// first-pass lookup picks it up; the same trick the V1 placeholder
-// used (the v3.5.2 fix landed this, and we keep it).
+// An empty draft snapshot emits the existing "no published version"
+// placeholder through the same answer extraction path as a compiled run.
 //
 // Resume path: Runner.Run injects (__resume_interrupt_id__,
 // __resume_data__) into root when userInput arrives on a session
@@ -2458,13 +2439,13 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		state := canvas.NewCanvasState(runID, sessionID)
 
 		// Complete filtered requests and unpublished canvases without running nodes.
-		if filteredResponse != "" || (versionRow == nil && len(dsl) == 0) {
+		if filteredResponse != "" || (len(dsl) == 0 && (versionRow == nil || versionRow.SessionSnapshot)) {
 			answer := filteredResponse
 			if answer == "" {
 				answer = fmt.Sprintf("No published version found for canvas %q — publish a version before running.", canvasID)
 			}
 			state.RecordOutput("answer", "answer", answer)
-			if err := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, "", nil, dsl, state, true, false); err != nil {
+			if err := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, "", nil, dsl, state, true); err != nil {
 				return nil, canvas.NewInternalRunError(fmt.Errorf("persist agent session: %w: %w", err, ErrAgentStorageError))
 			}
 			// Emit a message event so the SSE surface matches the
@@ -2721,7 +2702,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				if answer != "" {
 					appendAssistantHistory(state, partialAssistantOutput(answer, downloads, attachment))
 				}
-				if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, thinking, referencePayload, dsl, state, answer != "", true); persistErr != nil {
+				if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, thinking, referencePayload, dsl, state, answer != ""); persistErr != nil {
 					return nil, canvas.NewInternalRunError(
 						fmt.Errorf("persist interrupted agent session: %w: %w", persistErr, ErrAgentStorageError),
 					)
@@ -2749,7 +2730,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 					emitAgentMessageEvents(emit, failureText, thinking, referencePayload)
 					visibleAnswer = failureText
 				}
-				if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, visibleAnswer, thinking, referencePayload, dsl, state, visibleAnswer != "", false); persistErr != nil {
+				if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, visibleAnswer, thinking, referencePayload, dsl, state, visibleAnswer != ""); persistErr != nil {
 					s.markAgentSessionFailed(ctx2, canvasID, sessionID, "persist session: "+persistErr.Error())
 					s.markRunFailed(ctx2, runID, "persist session: "+persistErr.Error())
 					return nil, canvas.NewInternalRunError(
@@ -2777,7 +2758,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		// template literals; retaining it in the prompt history makes the model
 		// reproduce and amplify those literals on later turns.
 		appendAssistantHistory(state, partialAssistantOutput(answer, downloads, attachment))
-		if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, thinking, referencePayload, dsl, state, true, false); persistErr != nil {
+		if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, thinking, referencePayload, dsl, state, true); persistErr != nil {
 			s.markAgentSessionFailed(ctx2, canvasID, sessionID, "persist session: "+persistErr.Error())
 			s.markRunFailed(ctx2, runID, "persist session: "+persistErr.Error())
 			return nil, canvas.NewInternalRunError(
@@ -2864,7 +2845,6 @@ func (s *AgentService) createAgentRunSession(
 	}
 	if versionRow != nil {
 		session.AgentVersionID = &versionRow.ID
-		session.VersionTitle = versionRow.Title
 	}
 	return s.api4ConversationDAO.Create(ctx, dao.DB, session)
 }
@@ -2979,7 +2959,6 @@ func (s *AgentService) persistAgentRunSession(
 	runDSL map[string]any,
 	state *canvas.CanvasState,
 	appendAssistantMessage bool,
-	interrupted bool,
 ) error {
 	now := float64(time.Now().UnixNano()) / 1e9
 	if sessionID == "" || s == nil || s.api4ConversationDAO == nil || dao.DB == nil {
@@ -2999,48 +2978,13 @@ func (s *AgentService) persistAgentRunSession(
 		"errors": nil,
 	}
 	if state != nil {
-		updates["runtime_state"] = buildAgentSessionState(runDSL, state, interrupted)
+		updates["runtime_state"] = buildAgentSessionState(runDSL, state)
 	}
 	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, agentID, userID, updates, history)
 }
 
-// refreshDraftAgentDSL keeps compatible conversation state after a draft edit.
-func refreshDraftAgentDSL(dsl, previous map[string]any) map[string]any {
-	dsl = dslpkg.ResetForNewSession(dsl)
-	for _, key := range []string{"history", "memory"} {
-		if value, ok := previous[key]; ok {
-			dsl[key] = value
-		}
-	}
-	globals, _ := dsl["globals"].(map[string]any)
-	if globals == nil {
-		globals = map[string]any{}
-		dsl["globals"] = globals
-	}
-	oldGlobals, _ := previous["globals"].(map[string]any)
-	variables, _ := dsl["variables"].(map[string]any)
-	oldVariables, _ := previous["variables"].(map[string]any)
-	for key, value := range oldGlobals {
-		switch key {
-		case "sys.history", "sys.conversation_turns":
-			globals[key] = value
-		default:
-			if !strings.HasPrefix(key, "env.") {
-				continue
-			}
-			name := strings.TrimPrefix(key, "env.")
-			if current, ok := globals[key]; ok &&
-				reflect.TypeOf(current) == reflect.TypeOf(value) &&
-				reflect.DeepEqual(variables[name], oldVariables[name]) {
-				globals[key] = value
-			}
-		}
-	}
-	return dsl
-}
-
-func buildAgentSessionState(runDSL map[string]any, state *canvas.CanvasState, interrupted bool) entity.JSONMap {
-	saved := dslpkg.ExtractSessionState(runDSL, interrupted)
+func buildAgentSessionState(runDSL map[string]any, state *canvas.CanvasState) entity.JSONMap {
+	saved := dslpkg.ExtractSessionState(runDSL)
 	globals := make(map[string]any)
 	if existing, ok := runDSL["globals"].(map[string]any); ok {
 		for key, value := range existing {

@@ -4194,7 +4194,7 @@ curl --request POST \
 
 - `agent_id`: (*Path parameter*)
   The ID of the associated agent.
-- `agent_version_id`: (*Body parameter*), `string` or `null`, optional. A saved version ID pins the session to that version of the agent. Omit it or pass `null` to follow the current draft on each new turn. A paused turn resumes with the workflow that created its checkpoint. To use a custom workflow, save it as an agent version and pass its ID.
+- `agent_version_id`: (*Body parameter*), `string` or `null`, optional. A saved version ID pins the session to that version of the agent. Omit it or pass `null` to snapshot the current draft when creating the session. All turns, including resumes, use the pinned version. To use a custom workflow, save it as an agent version and pass its ID.
 - `user_id`: (*Body or query parameter*), `string`, *Optional*
   A user-defined ID associated with the created session. It can be provided either in the JSON request body or as a URL query parameter. If both are provided, the value in the request body takes precedence. If omitted, the tenant ID associated with the current API key is used.
 
@@ -4781,7 +4781,7 @@ curl --request GET \
 - `user_id`: (*Query parameter*), `string`
   The optional user-defined ID passed in when creating session.
 - `dsl`: (*Query parameter*), `boolean`
-  Includes the selected workflow DSL from the session's saved version or the current draft. Defaults to `true`. Use `include_dsl=true` on the single-session endpoint to request the same field.
+  Includes the selected workflow DSL from the session's pinned version. Defaults to `true`. Use `include_dsl=true` on the single-session endpoint to request the same field.
 - `keywords`: (*Query parameter*), `string`
   Fuzzy-searches the session ID, session name, and session messages.
 - `from_date`: (*Query parameter*), `string`

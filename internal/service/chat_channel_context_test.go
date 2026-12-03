@@ -201,9 +201,9 @@ func TestPrepareChatChannelCompletionAgentRefreshAndResume(t *testing.T) {
 	if len(messages) != 1 || messages[0].Content != "got: answer" {
 		t.Fatalf("paused graph was replaced: %+v", messages)
 	}
-	messages, _ = run("next")
-	if len(messages) != 1 || messages[0].Content != "updated" {
-		t.Fatalf("fresh turn did not refresh graph: %+v", messages)
+	_, waiting = run("next")
+	if len(waiting) != 1 {
+		t.Fatalf("fresh turn did not reuse the pinned workflow: %+v", waiting)
 	}
 	session := getAPIConversationForTest(t, db, channelSessionID("workflow", "channel", "external"))
 	if session.Source == nil || *session.Source != string(entity.AgentSessionSourceChatChannel) ||

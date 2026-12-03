@@ -188,22 +188,19 @@ func TestGetAgentSessionIncludeDSL(t *testing.T) {
 			if err := db.Create(&entity.UserCanvas{ID: "agent", UserID: "user-1", DSL: entity.JSONMap{"components": map[string]any{}}}).Error; err != nil {
 				t.Fatal(err)
 			}
-			var versionID *string
-			if tt.pinned {
-				version := entity.UserCanvasVersion{ID: "pinned", UserCanvasID: "agent", DSL: entity.JSONMap{"components": map[string]any{"pinned": map[string]any{}}}}
-				if err := db.Create(&version).Error; err != nil {
-					t.Fatal(err)
-				}
-				versionID = &version.ID
+			var workflow entity.JSONMap
+			if err := json.Unmarshal([]byte(tt.dsl), &workflow); err != nil {
+				t.Fatal(err)
+			}
+			version := entity.UserCanvasVersion{ID: "pinned", UserCanvasID: "agent", DSL: workflow, SessionSnapshot: !tt.pinned}
+			if err := db.Create(&version).Error; err != nil {
+				t.Fatal(err)
 			}
 			if err := dao.NewAPI4ConversationDAO().Create(c.Request.Context(), db, &entity.API4Conversation{
 				ID: "session", DialogID: "agent", UserID: "user-1",
-				AgentVersionID: versionID,
+				AgentVersionID: &version.ID,
 				Message:        json.RawMessage(`[{"id":"answer","role":"assistant","content":"answer"}]`),
 			}); err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Table("api_4_conversation").Where("id = ?", "session").Update("dsl", `"invalid legacy DSL"`).Error; err != nil {
 				t.Fatal(err)
 			}
 			var sessionSQL string

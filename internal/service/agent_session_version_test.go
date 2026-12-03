@@ -40,6 +40,14 @@ func TestAgentSessionWorkflowSelection(t *testing.T) {
 	}
 	draft := create(nil)
 	pinned := create(new("saved"))
+	sameDraft := create(nil)
+	if draft.AgentVersionID == nil || sameDraft.AgentVersionID == nil || *draft.AgentVersionID != *sameDraft.AgentVersionID {
+		t.Fatalf("identical drafts did not share their session version")
+	}
+	versions, err := svc.ListVersions(ctx, "agent")
+	if err != nil || len(versions) != 1 || versions[0].ID != "saved" {
+		t.Fatalf("public version history = %+v, err = %v", versions, err)
+	}
 	if _, code, err := svc.CreateAgentSession(ctx, &CreateAgentSessionRequest{AgentID: "agent", AgentVersionID: new("foreign")}); err == nil || code != common.CodeNotFound {
 		t.Fatalf("foreign version = %d, %v", code, err)
 	}
@@ -62,19 +70,19 @@ func TestAgentSessionWorkflowSelection(t *testing.T) {
 	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "agent").Update("dsl", entity.JSONMap(channelMessageDSL("updated"))).Error; err != nil {
 		t.Fatal(err)
 	}
-	run(draft.ID, "updated")
+	run(draft.ID, "original")
+	run(create(nil).ID, "updated")
 	run(pinned.ID, "original")
 
 	draft = getAPIConversationForTest(t, db, draft.ID)
 	pinned = getAPIConversationForTest(t, db, pinned.ID)
-	if draft.AgentVersionID != nil || pinned.AgentVersionID == nil || *pinned.AgentVersionID != "saved" {
+	if draft.AgentVersionID == nil || pinned.AgentVersionID == nil || *pinned.AgentVersionID != "saved" {
 		t.Fatalf("unexpected session pins: %v, %v", draft.AgentVersionID, pinned.AgentVersionID)
 	}
 	if history, _ := draft.RuntimeState["history"].([]any); len(history) != 4 {
 		t.Fatalf("draft history = %#v", history)
 	}
-	var legacyCount int64
-	if err := db.Table("api_4_conversation").Where("dsl IS NOT NULL").Count(&legacyCount).Error; err != nil || legacyCount != 0 {
-		t.Fatalf("legacy DSL count = %d, err = %v", legacyCount, err)
+	if db.Migrator().HasColumn(&entity.API4Conversation{}, "dsl") {
+		t.Fatal("new session schema contains a DSL column")
 	}
 }

@@ -19,27 +19,13 @@ package dsl
 
 var sessionStateFields = [...]string{"globals", "history", "memory"}
 
-// ExtractSessionState retains the mutable state and, for an interrupted turn,
-// the workflow needed to resume its checkpoint.
-func ExtractSessionState(dsl map[string]any, interrupted bool) map[string]any {
+// ExtractSessionState retains the mutable state carried across turns.
+func ExtractSessionState(dsl map[string]any) map[string]any {
 	state := make(map[string]any)
 	for _, key := range sessionStateFields {
 		if value, ok := dsl[key]; ok {
 			state[key] = value
 		}
-	}
-	if variables, ok := dsl["variables"]; ok {
-		state["variables"] = variables
-	}
-	if interrupted {
-		graph := make(map[string]any, len(dsl))
-		for key, value := range dsl {
-			graph[key] = value
-		}
-		for _, key := range sessionStateFields {
-			delete(graph, key)
-		}
-		state["checkpoint_dsl"] = graph
 	}
 	return state
 }

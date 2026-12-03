@@ -1443,6 +1443,7 @@ export function useFetchSessionManually() {
       const { data } = await fetchAgentLogsById(canvasId, sessionId, {
         include_reference: true,
         include_prompt: true,
+        include_dsl: true,
       });
 
       return data?.data;
