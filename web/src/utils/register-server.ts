@@ -29,13 +29,17 @@ type Service<T extends string> = Record<
 const Methods = ['post', 'delete', 'put', 'patch'];
 
 const registerServer = <T extends string>(
-  opt: Record<T, { url: string; method: string }>,
+  opt: Record<
+    T,
+    { url: string | ((params?: any) => string); method: string }
+  >,
   request: RequestMethod,
 ) => {
   const server: Service<T> = {} as Service<T>;
   for (const key in opt) {
     server[key] = (params?: any, urlAppendix?: string) => {
-      let url = opt[key].url;
+      const source = opt[key].url;
+      let url = typeof source === 'function' ? source(params) : source;
       const requestOptions = opt[key];
       if (urlAppendix) {
         url = url + '/' + urlAppendix;
