@@ -253,7 +253,10 @@ export const fetchAgentLogsByCanvasId = (
 export const fetchAgentLogsById = (
   canvasId: string,
   sessionId: string,
-  params?: Pick<IAgentLogsRequest, 'include_reference' | 'include_prompt'>,
+  params?: Pick<
+    IAgentLogsRequest,
+    'include_reference' | 'include_prompt' | 'include_dsl'
+  >,
 ) => {
   return request.get(api.fetchAgentSessionById(canvasId, sessionId), {
     params,
