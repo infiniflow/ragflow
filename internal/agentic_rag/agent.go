@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"sort"
@@ -938,12 +939,21 @@ func Run(ctx context.Context, in Input) (string, error) {
 	explorerHead := sess.explorer.head(ctx)
 	// The turn hands over only the current question and lets the managed
 	// session replay the caller's history.
-	question := schema.UserMessage(lastUserQuestion(in.Messages))
 	seed := in.Messages
+	var question *schema.Message
 	if len(seed) > 0 {
-		// The final user message is the new turn and must be appended exactly
-		// once by turnMessages.
+		last := seed[len(seed)-1]
 		seed = seed[:len(seed)-1]
+		if last != nil && last.Role == schema.User {
+			cp := *last
+			if last.Extra != nil {
+				cp.Extra = maps.Clone(last.Extra)
+			}
+			question = &cp
+		}
+	}
+	if question == nil {
+		question = schema.UserMessage(lastUserQuestion(in.Messages))
 	}
 	runMessages := sess.explorer.turnMessages(seed, "", question)
 	// Everything the ReAct loop calls the model for is the exploration phase:
