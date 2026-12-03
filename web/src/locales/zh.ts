@@ -1662,6 +1662,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceFieldApiKeyHeaderName: 'API Key 请求头名称',
       dataSourceFieldApiKeyValue: 'API Key 值',
       dataSourceFieldBearerToken: 'Bearer 令牌',
+      dataSourceFieldTokenUrl: '令牌 URL',
+      dataSourceFieldScope: '作用域',
+      dataSourceFieldClientAuthMethod: '客户端认证方式',
+      dataSourceFieldTokenParams: '额外令牌参数',
       dataSourceFieldContentFields: '内容字段',
       dataSourceFieldMetadataFields: '元数据字段',
       dataSourceFieldPaginationType: '分页类型',
@@ -1743,6 +1747,20 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceOptionApiKeyHeader: 'API Key（请求头）',
       dataSourceOptionBearerToken: 'Bearer 令牌',
       dataSourceOptionBasicAuth: 'Basic 认证',
+      dataSourceOptionOAuth2ClientCredentials: 'OAuth 2.0 客户端凭证',
+      dataSourceOptionClientAuthBody: '凭证放在请求体中',
+      dataSourceOptionClientAuthBasic: 'HTTP Basic',
+      restApiValidationTokenUrlRequired:
+        '认证类型为 OAuth 2.0 客户端凭证时，令牌 URL 为必填项。',
+      restApiValidationClientIdRequired:
+        '认证类型为 OAuth 2.0 客户端凭证时，客户端 ID 为必填项。',
+      restApiValidationClientSecretRequired:
+        '认证类型为 OAuth 2.0 客户端凭证时，客户端密钥为必填项。',
+      restApiTokenUrlTip:
+        'OAuth 2.0 令牌端点。RAGFlow 在此用客户端 ID 和密钥换取访问令牌，并在令牌过期前重新获取。令牌 URL 和基础 URL 必须使用 HTTPS。',
+      restApiScopeTip: '可选，请求访问令牌时使用的作用域，多个用空格分隔。',
+      restApiTokenParamsTip:
+        '可选，额外的令牌请求参数，每行一个 key=value，例如 audience。',
       dataSourceOptionPage: '页码',
       dataSourceOptionOffset: '偏移量',
       dataSourceOptionCursor: '游标',
