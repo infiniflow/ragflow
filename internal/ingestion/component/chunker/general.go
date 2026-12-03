@@ -157,6 +157,20 @@ func (c *GeneralChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, input
 			zap.String("name", upstream.Name), zap.String("file_type", fileType))
 	}
 
+	if preserveParserUnits(fileType) {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("GeneralChunker: %w", err)
+		}
+		units := upstream.JSONResult
+		if upstream.OutputFormat == schema.PayloadFormatChunks {
+			units = upstream.Chunks
+		}
+		for i := range units {
+			units[i].TKNums = new(tokenizeStr(units[i].Text))
+		}
+		return chunkOutputs(units), nil
+	}
+
 	strategy := generalStrategyForFileType(fileType)
 	if strategy == generalStrategyText && !isKnownGeneralFileType(fileType) {
 		common.Debug("GeneralChunker: unknown file_type; using text fallback", zap.String("file_type", fileType))

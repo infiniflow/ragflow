@@ -174,3 +174,5 @@ func RecordReplayedDocumentStatusAtVersionEE(_ context.Context, _ *gorm.DB, _ in
 func RestoreDocumentStatusAtEE(_ context.Context, _ *gorm.DB, _ string, _ int64) ([]DocumentStatusChange, error) {
 	return nil, nil
 }
+
+func requireDocumentParserFeature(context.Context, *entity.Document) error { return nil }
