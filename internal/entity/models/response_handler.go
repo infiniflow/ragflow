@@ -47,6 +47,7 @@ func HandleNonStreamingResponse(ctx context.Context, body []byte, modelUsage *co
 
 	// Extract content / reasoning_content / tool_calls / finish_reason.
 	content, reasonContent, toolCalls, finishReason := extractContentAndChoices(result)
+	finishReason = normalizeOpenAIFinishReason(finishReason)
 
 	if content == nil && len(toolCalls) == 0 {
 		return nil, fmt.Errorf("no choices in response")
@@ -163,7 +164,13 @@ func HandleStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, chat
 	if chatConfig != nil {
 		setSortedToolCallsResult(chatConfig, accumulatedToolCalls)
 		if chatConfig.FinishReasonResult != nil && streamFinishReason != "" {
-			*chatConfig.FinishReasonResult = streamFinishReason
+			// Normalize for the out-param only: streamFinishReason keeps
+			// its raw value so an unrecognized reason still counts as a
+			// terminal event for the stream-completeness check below.
+			normalized := normalizeOpenAIFinishReason(streamFinishReason)
+			if normalized != "" {
+				*chatConfig.FinishReasonResult = normalized
+			}
 		}
 	}
 
@@ -181,6 +188,24 @@ func HandleStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, chat
 
 	endOfStream := "[DONE]"
 	return sender(&endOfStream, nil)
+}
+
+// normalizeOpenAIFinishReason maps a provider-reported finish_reason onto
+// the OpenAI vocabulary promised by ChatResponse.FinishReason: "stop",
+// "length", "tool_calls", "content_filter". Legacy "function_call" maps
+// onto "tool_calls". Any unrecognized value maps to "" so the response
+// reports unknown rather than leaking a provider-specific string that
+// violates the contract.
+func normalizeOpenAIFinishReason(finishReason string) string {
+	switch finishReason {
+	case "stop", "length", "tool_calls", "content_filter":
+		return finishReason
+	case "function_call":
+		// Legacy OpenAI tool-calling finish reason, pre tool_calls.
+		return "tool_calls"
+	default:
+		return ""
+	}
 }
 
 // extractContentAndChoices extracts content, reasoning_content, tool_calls,
