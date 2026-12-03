@@ -426,7 +426,7 @@ func extractEPUBTextItems(ctx context.Context, r *zip.Reader, opf *opfManifest, 
 				stripEPUBNavTOC(doc)
 			}
 			readChapter = true
-			if candidate.Type == "image/svg+xml" && i+1 < len(candidates) && !epubSVGHasChapterText(doc, false) {
+			if candidate.Type == "image/svg+xml" && i+1 < len(candidates) && !epubSVGHasChapterText(doc, chapterEntry) {
 				continue
 			}
 			// Image sources are relative to the chapter, not to the OPF.
@@ -751,24 +751,101 @@ func (s *htmlWalkState) loadEPUBMedia(name, mime string, entry *zip.File) (*enti
 
 // A title or description can label a drawing without supplying chapter text.
 // Prefer a fallback unless the SVG itself has a text run or foreignObject prose.
-func epubSVGHasChapterText(n *html.Node, inText bool) bool {
-	switch n.Type {
-	case html.TextNode:
-		return inText && strings.TrimSpace(n.Data) != ""
-	case html.ElementNode:
-		switch n.Data {
-		case "title", "desc", "metadata", "defs", "symbol", "script", "style", "noscript", "template":
-			return false
-		case "text", "foreignObject":
-			inText = true
-		}
+func epubSVGHasChapterText(doc *html.Node, chapterEntry string) bool {
+	type visit struct {
+		node     *html.Node
+		inText   bool
+		instance bool // a symbol is rendered only when instantiated by use
 	}
-	for child := n.FirstChild; child != nil; child = child.NextSibling {
-		if epubSVGHasChapterText(child, inText) {
-			return true
+	pending := []visit{{node: doc}}
+	seen := make(map[visit]bool)
+	var targets map[string]*html.Node
+	for len(pending) > 0 {
+		v := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		n := v.node
+		switch n.Type {
+		case html.TextNode:
+			if v.inText && strings.TrimSpace(n.Data) != "" {
+				return true
+			}
+		case html.ElementNode:
+			switch n.Data {
+			case "title", "desc", "metadata", "defs", "script", "style", "noscript", "template":
+				continue
+			case "symbol":
+				if !v.instance {
+					continue
+				}
+			case "text", "foreignObject":
+				v.inText = true
+			case "use":
+				id := epubSVGUseID(n, chapterEntry)
+				if id == "" {
+					continue
+				}
+				if targets == nil {
+					targets = epubSVGTargets(doc)
+				}
+				if target := targets[id]; target != nil {
+					pending = append(pending, visit{node: target, inText: v.inText, instance: true})
+				}
+				continue
+			}
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			pending = append(pending, visit{node: child, inText: v.inText})
 		}
 	}
 	return false
+}
+
+// SVG 2 href takes precedence over the older xlink:href, even if it is empty.
+// A fragment in another ZIP entry belongs to a different SVG document.
+func epubSVGUseID(n *html.Node, chapterEntry string) string {
+	var href string
+	for _, a := range n.Attr {
+		if a.Key != "href" {
+			continue
+		}
+		if a.Namespace == "" {
+			href = a.Val
+			break
+		}
+		if a.Namespace == "xlink" {
+			href = a.Val
+		}
+	}
+	ref, fragment, ok := strings.Cut(strings.TrimSpace(href), "#")
+	if !ok || fragment == "" {
+		return ""
+	}
+	if ref != "" {
+		if entry, ok := resolveEPUBEntry(path.Dir(chapterEntry), ref); !ok || entry != chapterEntry {
+			return ""
+		}
+	}
+	id, err := url.PathUnescape(fragment)
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
+func epubSVGTargets(doc *html.Node) map[string]*html.Node {
+	targets := make(map[string]*html.Node)
+	for n := range doc.Descendants() {
+		if n.Type == html.ElementNode && n.Namespace == "svg" {
+			if id, ok := epubAttr(n, "id"); ok && id != "" && targets[id] == nil {
+				targets[id] = n
+			}
+		}
+	}
+	return targets
 }
 
 // appendEPUBChapter keeps continuous chapter prose together, splitting only

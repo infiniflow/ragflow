@@ -345,6 +345,12 @@ func TestEPUBParserSVGTextFallback(t *testing.T) {
 	}{
 		{"description only", graphic, "Chapter prose"},
 		{"unused text definition", graphic + `<defs><text>Legend</text></defs>`, "Chapter prose"},
+		{"used text definition", `<use href="#label"/><defs><text id="label">May sales</text></defs>`, "May sales"},
+		{"same file and encoded fragment", `<defs><text id="may-sales">May sales</text></defs><use href="./plot.svg#may%2Dsales"/>`, "May sales"},
+		{"nested symbol and xlink", `<defs><symbol id="legend"><use xlink:href="#label"/></symbol><text id="label">May sales</text></defs><use href="#legend"/>`, "May sales"},
+		{"reference cycle", `<defs><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></defs><use href="#a"/>`, "Chapter prose"},
+		{"external reference", `<defs><text id="label">Legend</text></defs><use href="other.svg#label"/>`, "Chapter prose"},
+		{"href takes precedence", `<defs><text id="label">Legend</text></defs><use xlink:href="#label" href="#missing"/>`, "Chapter prose"},
 		{"drawn label", graphic + `<g><text><tspan>May sales</tspan></text></g>`, "May sales"},
 		{"foreign object", graphic + `<foreignObject><p>Sales details</p></foreignObject>`, "Sales details"},
 	} {
