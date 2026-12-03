@@ -672,10 +672,33 @@ func (b *BedrockModel) ChatWithMessages(ctx context.Context, modelName string, m
 	if usage := bedrockUsageFromMap(bedrockUsageToMap(parsed.Usage)); usage != nil {
 		recordResponseUsage(modelUsage, "", usage, "chat")
 	}
-	return &ChatResponse{
+	chatResp := &ChatResponse{
 		Answer:        &answer,
 		ReasonContent: &reason,
-	}, nil
+	}
+	if fr := normalizeBedrockStopReason(parsed.StopReason); fr != "" {
+		chatResp.FinishReason = &fr
+	}
+	return chatResp, nil
+}
+
+// normalizeBedrockStopReason maps a Bedrock Converse stopReason onto the
+// OpenAI vocabulary used by ChatResponse.FinishReason. An empty or
+// unknown value maps to "" so the response reports unknown rather than
+// inventing a reason.
+func normalizeBedrockStopReason(stopReason string) string {
+	switch stopReason {
+	case "end_turn", "stop_sequence":
+		return "stop"
+	case "max_tokens":
+		return "length"
+	case "tool_use":
+		return "tool_calls"
+	case "guardrail_content":
+		return "content_filter"
+	default:
+		return ""
+	}
 }
 
 // ChatStreamlyWithSender sends a Converse-Stream request and forwards
@@ -754,16 +777,25 @@ func (b *BedrockModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 	// and the clickhouse collection path are both populated, matching
 	// the unified streaming behaviour used by other drivers.
 	var streamUsage *TokenUsage
+	var streamStopReason string
 	onMetadata := func(meta map[string]any) error {
 		if u, ok := meta["usage"].(map[string]any); ok {
 			streamUsage = bedrockUsageFromMap(u)
 		}
 		return nil
 	}
-	if err := decodeBedrockEventStream(resp.Body, sender, onMetadata); err != nil {
+	onStop := func(stopReason string) {
+		streamStopReason = stopReason
+	}
+	if err := decodeBedrockEventStream(resp.Body, sender, onMetadata, onStop); err != nil {
 		return err
 	}
 	applyStreamUsage(chatModelConfig, modelUsage, streamUsage)
+	if chatModelConfig != nil && chatModelConfig.FinishReasonResult != nil {
+		if fr := normalizeBedrockStopReason(streamStopReason); fr != "" {
+			*chatModelConfig.FinishReasonResult = fr
+		}
+	}
 	done := "[DONE]"
 	return sender(&done, nil)
 }
@@ -783,7 +815,12 @@ func (b *BedrockModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 // onMetadata is invoked with the JSON-decoded payload of each
 // "metadata" lifecycle frame. Bedrock sends final token usage inside
 // such a frame; pass nil when the caller does not need that data.
-func decodeBedrockEventStream(r io.Reader, sender func(*string, *string) error, onMetadata func(map[string]any) error) error {
+//
+// onStop is invoked with the raw stopReason carried by the messageStop
+// payload ("end_turn", "max_tokens", ...) so the caller can surface the
+// normalized stop reason via ChatConfig.FinishReasonResult; pass nil to
+// ignore it.
+func decodeBedrockEventStream(r io.Reader, sender func(*string, *string) error, onMetadata func(map[string]any) error, onStop func(string)) error {
 	dec := eventstream.NewDecoder()
 	payload := make([]byte, 0, 8*1024)
 	sawTerminal := false
@@ -820,6 +857,14 @@ func decodeBedrockEventStream(r io.Reader, sender func(*string, *string) error, 
 			// post-messageStop "metadata" frame (which carries
 			// final token usage) still reaches onMetadata.
 			sawTerminal = true
+			if onStop != nil {
+				var stop struct {
+					StopReason string `json:"stopReason"`
+				}
+				if err := json.Unmarshal(msg.Payload, &stop); err == nil {
+					onStop(stop.StopReason)
+				}
+			}
 		case "metadata":
 			if onMetadata == nil {
 				continue

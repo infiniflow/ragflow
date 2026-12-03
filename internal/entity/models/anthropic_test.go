@@ -688,6 +688,51 @@ func TestAnthropicListModelsRejectsProviderError(t *testing.T) {
 	}
 }
 
+func TestParseAnthropicChatResponseFinishReason(t *testing.T) {
+	body := []byte(`{
+		"id": "msg_1",
+		"content": [{"type": "text", "text": "partial"}],
+		"stop_reason": "max_tokens",
+		"usage": {"input_tokens": 3, "output_tokens": 2}
+	}`)
+	parts, err := parseAnthropicChatResponse(body, nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if parts.FinishReason != "length" {
+		t.Errorf("FinishReason=%q, want length (max_tokens normalized)", parts.FinishReason)
+	}
+
+	body = []byte(`{
+		"id": "msg_2",
+		"content": [{"type": "text", "text": "done"}],
+		"stop_reason": "end_turn",
+		"usage": {"input_tokens": 3, "output_tokens": 2}
+	}`)
+	parts, err = parseAnthropicChatResponse(body, nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if parts.FinishReason != "stop" {
+		t.Errorf("FinishReason=%q, want stop", parts.FinishReason)
+	}
+
+	// An unknown provider value must report unknown, not a guess.
+	body = []byte(`{
+		"id": "msg_3",
+		"content": [{"type": "text", "text": "x"}],
+		"stop_reason": "mystery",
+		"usage": {"input_tokens": 1, "output_tokens": 1}
+	}`)
+	parts, err = parseAnthropicChatResponse(body, nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if parts.FinishReason != "" {
+		t.Errorf("FinishReason=%q, want empty for unknown stop_reason", parts.FinishReason)
+	}
+}
+
 func TestAnthropicFactoryRegistration(t *testing.T) {
 	driver, err := NewModelFactory().CreateModelDriver("Anthropic", map[string]string{"default": "http://unused"}, URLSuffix{})
 	if err != nil {

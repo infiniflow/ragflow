@@ -61,6 +61,80 @@ func TestHandleStreamingResponseBareRootFinishReason(t *testing.T) {
 	}
 }
 
+// TestHandleNonStreamingResponseCapturesFinishReason verifies the shared
+// non-streaming handler carries the first choice's finish_reason through
+// to ChatResponse.FinishReason instead of dropping it.
+func TestHandleNonStreamingResponseCapturesFinishReason(t *testing.T) {
+	body := []byte(`{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"length"}]}`)
+	resp, err := HandleNonStreamingResponse(nil, body, nil, nil, OpenAIParserConfig)
+	if err != nil {
+		t.Fatalf("HandleNonStreamingResponse: %v", err)
+	}
+	if resp.FinishReason == nil || *resp.FinishReason != "length" {
+		t.Errorf("FinishReason=%v, want length", resp.FinishReason)
+	}
+}
+
+// TestHandleNonStreamingResponseFinishReasonAbsent verifies a response
+// without finish_reason reports unknown (nil), not an invented value.
+func TestHandleNonStreamingResponseFinishReasonAbsent(t *testing.T) {
+	body := []byte(`{"choices":[{"message":{"role":"assistant","content":"hi"}}]}`)
+	resp, err := HandleNonStreamingResponse(nil, body, nil, nil, OpenAIParserConfig)
+	if err != nil {
+		t.Fatalf("HandleNonStreamingResponse: %v", err)
+	}
+	if resp.FinishReason != nil {
+		t.Errorf("FinishReason=%v, want nil when the provider omits it", resp.FinishReason)
+	}
+}
+
+// TestHandleStreamingResponseWritesFinishReasonResult verifies the shared
+// streaming handler writes the per-choice finish_reason into the
+// FinishReasonResult out-param, following the UsageResult pattern.
+func TestHandleStreamingResponseWritesFinishReasonResult(t *testing.T) {
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"length\"}]}\n" +
+		"data: {\"choices\":[{\"delta\":{},\"finish_reason\":null}]}\n" +
+		"data: [DONE]\n"
+
+	var fr string
+	cfg := &ChatConfig{FinishReasonResult: &fr}
+	err := HandleStreamingResponse(
+		io.NopCloser(bytes.NewBufferString(sse)),
+		nil,
+		cfg,
+		OpenAIParserConfig,
+		func(*string, *string) error { return nil },
+	)
+	if err != nil {
+		t.Fatalf("HandleStreamingResponse: %v", err)
+	}
+	if fr != "length" {
+		t.Errorf("FinishReasonResult=%q, want length", fr)
+	}
+}
+
+// TestHandleStreamingResponseRootFinishReasonResult verifies the root-level
+// terminal event variant (no choices) also lands in FinishReasonResult.
+func TestHandleStreamingResponseRootFinishReasonResult(t *testing.T) {
+	sse := "data: {\"finish_reason\":\"content_filter\"}\n"
+
+	var fr string
+	cfg := &ChatConfig{FinishReasonResult: &fr}
+	err := HandleStreamingResponse(
+		io.NopCloser(bytes.NewBufferString(sse)),
+		nil,
+		cfg,
+		OpenAIParserConfig,
+		func(*string, *string) error { return nil },
+	)
+	if err != nil {
+		t.Fatalf("HandleStreamingResponse: %v", err)
+	}
+	if fr != "content_filter" {
+		t.Errorf("FinishReasonResult=%q, want content_filter", fr)
+	}
+}
+
 // TestHandleStreamingResponseTruncatedStream verifies a stream that ends
 // without [DONE], a root-level finish_reason, or a per-choice finish_reason
 // is rejected as truncated. This is the counterpart of the bare

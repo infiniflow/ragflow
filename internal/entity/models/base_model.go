@@ -103,6 +103,10 @@ type chatResponseParts struct {
 	ReasonContent *string
 	ToolCalls     []map[string]any
 	Usage         *TokenUsage
+	// FinishReason is the provider's stop reason, already normalized by
+	// the provider-specific extractor to the OpenAI vocabulary used by
+	// ChatResponse.FinishReason. Empty means unknown.
+	FinishReason string
 }
 
 // chatResponseExtractor parses one provider-specific response and maps it
@@ -119,12 +123,16 @@ func parseChatCompletionResponse(body []byte, chatConfig *ChatConfig, modelUsage
 
 	recordResponseUsage(modelUsage, parts.RequestID, parts.Usage, "chat")
 
-	return &ChatResponse{
+	resp := &ChatResponse{
 		Answer:        parts.Content,
 		ReasonContent: parts.ReasonContent,
 		ToolCalls:     parts.ToolCalls,
 		Usage:         parts.Usage,
-	}, nil
+	}
+	if parts.FinishReason != "" {
+		resp.FinishReason = &parts.FinishReason
+	}
+	return resp, nil
 }
 
 // recordResponseUsage records the request ID and token usage returned by a

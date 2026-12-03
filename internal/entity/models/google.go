@@ -514,7 +514,32 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 	answer := response.Text()
 	recordResponseUsage(modelUsage, response.ResponseID, googleUsageFromMetadata(response.UsageMetadata), "chat")
 
-	return &ChatResponse{Answer: &answer, ToolCalls: googleToolCalls(response.FunctionCalls())}, nil
+	resp := &ChatResponse{Answer: &answer, ToolCalls: googleToolCalls(response.FunctionCalls())}
+	if len(response.Candidates) > 0 {
+		if fr := normalizeGeminiFinishReason(response.Candidates[0].FinishReason); fr != "" {
+			resp.FinishReason = &fr
+		}
+	}
+	return resp, nil
+}
+
+// normalizeGeminiFinishReason maps a Gemini FinishReason onto the OpenAI
+// vocabulary used by ChatResponse.FinishReason. Unspecified or unknown
+// values map to "" so the response reports unknown rather than inventing
+// a reason. Gemini reports STOP both for natural ends and tool-call
+// turns; the tool loop keys on ToolCalls, not on the finish reason, so
+// the plain "stop" mapping is safe.
+func normalizeGeminiFinishReason(reason genai.FinishReason) string {
+	switch reason {
+	case genai.FinishReasonStop:
+		return "stop"
+	case genai.FinishReasonMaxTokens:
+		return "length"
+	case genai.FinishReasonSafety, genai.FinishReasonProhibitedContent, genai.FinishReasonBlocklist, genai.FinishReasonRecitation, genai.FinishReasonSPII:
+		return "content_filter"
+	default:
+		return ""
+	}
 }
 
 // ChatStreamlyWithSender sends messages and streams response via sender function (best performance, no channel)
@@ -557,6 +582,7 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	// carry partial counts; the SDK's authoritative total is in the
 	// final chunk's UsageMetadata.
 	var streamUsage *TokenUsage
+	var streamFinishReason genai.FinishReason
 	for response, err := range client.Models.GenerateContentStream(
 		ctx,
 		modelName,
@@ -597,6 +623,12 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 		if u := googleUsageFromMetadata(response.UsageMetadata); u != nil {
 			streamUsage = u
 		}
+		// The final chunk carries the terminal FinishReason; keep the
+		// last seen value so the out-param reports the stream's end
+		// state, mirroring the UsageMetadata capture above.
+		if len(response.Candidates) > 0 {
+			streamFinishReason = response.Candidates[0].FinishReason
+		}
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -613,6 +645,11 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 
 	if chatModelConfig != nil && len(toolCalls) > 0 {
 		chatModelConfig.ToolCallsResult = &toolCalls
+	}
+	if chatModelConfig != nil && chatModelConfig.FinishReasonResult != nil {
+		if fr := normalizeGeminiFinishReason(streamFinishReason); fr != "" {
+			*chatModelConfig.FinishReasonResult = fr
+		}
 	}
 
 	return err
