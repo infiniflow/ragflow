@@ -50,6 +50,12 @@ const pretokenPunctPattern = `^[~—\t @#%!<>,\.\?":;'\{\}\[\]_=\(\)\|，。？�
 
 var rePretokenPunct = regexp.MustCompile(pretokenPunctPattern)
 
+// mergeBreak is a sentinel inserted by Pretoken wherever a stop word or bare
+// digit was removed. TokenMerge splits on it so that a phrase never spans a
+// deleted position — the indexed token stream preserves stop words, so a
+// cross-boundary phrase would produce zero recall.
+const mergeBreak = "\x00"
+
 // TermWeightDealer calculates term weights for text processing
 // Reference: rag/nlp/term_weight.py
 type TermWeightDealer struct {
@@ -184,11 +190,13 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang strin
 		// Check stop words
 		if stpwd {
 			if _, isStop := d.stopWords[tk]; isStop {
+				res = append(res, mergeBreak)
 				continue
 			}
 		}
 		// Check single digit (unless num is true)
 		if rePretokenDigit.MatchString(tk) && !num {
+			res = append(res, mergeBreak)
 			continue
 		}
 		// Only the first character is checked: a token starting with punctuation
@@ -203,8 +211,14 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang strin
 	return res
 }
 
-// TokenMerge merges short tokens into phrases
+// TokenMerge merges short tokens into phrases.
 // Reference: term_weight.py L116-143
+//
+// Tokens are split into segments at mergeBreak sentinels (inserted by
+// Pretoken wherever a stop word or bare digit was removed). The original
+// merging rules apply within each segment; a phrase never spans a
+// sentinel boundary, preventing zero-recall phrases that bridge deleted
+// stop words.
 func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 	oneTerm := func(t string) bool {
 		// Use rune count for proper Unicode handling
@@ -220,58 +234,84 @@ func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 		return []string{}
 	}
 
-	res := []string{}
-	i := 0
-	for i < len(tks) {
-		// Special case: first term is single char and next is multi-char Chinese
-		if i == 0 && len(tks) > 1 && oneTerm(tks[i]) {
-			nextLen := len([]rune(tks[i+1]))
-			isNextMultiChar := nextLen > 1
-			isNextNotAlnum := reLeadingAlnum.MatchString(tks[i+1])
-			if isNextMultiChar && !isNextNotAlnum {
-				res = append(res, tks[0]+" "+tks[1])
-				i = 2
-				continue
-			}
+	// mergeSegment applies the original merging rules within one
+	// boundary-delimited segment.
+	mergeSegment := func(seg []string) []string {
+		if len(seg) == 0 {
+			return nil
 		}
-
-		j := i
-		for j < len(tks) && tks[j] != "" {
-			if _, isStop := d.stopWords[tks[j]]; isStop {
-				break
-			}
-			if !oneTerm(tks[j]) {
-				break
-			}
-			j++
-		}
-
-		if j-i > 1 {
-			if j-i < 5 {
-				res = append(res, strings.Join(tks[i:j], " "))
-				i = j
-			} else {
-				// Split into pairs for 5+ consecutive short tokens
-				for k := i; k < j; k += 2 {
-					if k+1 < j {
-						res = append(res, tks[k]+" "+tks[k+1])
-					} else {
-						res = append(res, tks[k])
-					}
+		res := []string{}
+		i := 0
+		for i < len(seg) {
+			// Special case: first term is single char and next is multi-char Chinese
+			if i == 0 && len(seg) > 1 && oneTerm(seg[i]) {
+				nextLen := len([]rune(seg[i+1]))
+				isNextMultiChar := nextLen > 1
+				isNextNotAlnum := reLeadingAlnum.MatchString(seg[i+1])
+				if isNextMultiChar && !isNextNotAlnum {
+					res = append(res, seg[0]+" "+seg[1])
+					i = 2
+					continue
 				}
-				i = j
+			}
+
+			j := i
+			for j < len(seg) && seg[j] != "" {
+				if _, isStop := d.stopWords[seg[j]]; isStop {
+					break
+				}
+				if !oneTerm(seg[j]) {
+					break
+				}
+				j++
+			}
+
+			if j-i > 1 {
+				if j-i < 5 {
+					res = append(res, strings.Join(seg[i:j], " "))
+					i = j
+				} else {
+					// Split into pairs for 5+ consecutive short tokens
+					for k := i; k < j; k += 2 {
+						if k+1 < j {
+							res = append(res, seg[k]+" "+seg[k+1])
+						} else {
+							res = append(res, seg[k])
+						}
+					}
+					i = j
+				}
+			} else {
+				if len(seg[i]) > 0 {
+					res = append(res, seg[i])
+				}
+				i++
+			}
+		}
+		return res
+	}
+
+	// Split on mergeBreak sentinels so a phrase never spans a removed stop
+	// word; within each segment the merging rules are unchanged.
+	out := []string{}
+	seg := []string{}
+	for _, t := range tks {
+		if t == mergeBreak {
+			if len(seg) > 0 {
+				out = append(out, mergeSegment(seg)...)
+				seg = nil
 			}
 		} else {
-			if len(tks[i]) > 0 {
-				res = append(res, tks[i])
-			}
-			i++
+			seg = append(seg, t)
 		}
+	}
+	if len(seg) > 0 {
+		out = append(out, mergeSegment(seg)...)
 	}
 
 	// Filter empty strings
 	filtered := []string{}
-	for _, t := range res {
+	for _, t := range out {
 		if t != "" {
 			filtered = append(filtered, t)
 		}
