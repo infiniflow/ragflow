@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -732,24 +733,30 @@ func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, n
 	if len(candidate) <= common.NameLimit255 && !store.ObjExist(ctx, bucket, candidate) {
 		return candidate
 	}
-	// Deterministic fallback. Truncate the base name to leave room for
-	// suffix underscores within the location column limit.
+	// Deterministic fallback. Truncate the base name in bytes (respecting
+	// UTF-8 boundaries) so that a suffix-bearing candidate never exceeds the
+	// location column byte limit.
 	base := name
-	if len(base) >= common.NameLimit255 {
-		runes := []rune(base)
-		if len(runes) > 1 {
-			base = string(runes[:len(runes)-1])
+	// Ensure base + at least one underscore fits within the byte limit.
+	for len(base) >= common.NameLimit255 {
+		_, size := utf8.DecodeLastRuneInString(base)
+		if size == 0 {
+			break
 		}
+		base = base[:len(base)-size]
 	}
 	candidate = base + "_"
 	for store.ObjExist(ctx, bucket, candidate) {
 		if len(candidate)+1 > common.NameLimit255 {
 			// No room for another underscore; shorten the base name.
-			runes := []rune(base)
-			if len(runes) <= 1 {
+			_, size := utf8.DecodeLastRuneInString(base)
+			if size == 0 {
+				// Exhausted deterministic naming. Fall back to a unique
+				// timestamp-based suffix to avoid overwriting an existing key.
+				candidate = base + "_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 				break
 			}
-			base = string(runes[:len(runes)-1])
+			base = base[:len(base)-size]
 			candidate = base + "_"
 		} else {
 			candidate += "_"
