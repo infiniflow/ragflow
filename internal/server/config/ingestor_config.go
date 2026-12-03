@@ -361,5 +361,10 @@ func (c *Config) GetIngestorHostConfig() (string, int, error) {
 		return "", 0, fmt.Errorf("ingestor.port %d out of range [0, %d] (0 disables the endpoint)",
 			port, MaxPort)
 	}
+
+	if port == 0 {
+		return "", 0, fmt.Errorf("ingestor port is disabled (0)")
+	}
+
 	return host, port, nil
 }
