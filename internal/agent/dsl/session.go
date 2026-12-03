@@ -17,6 +17,11 @@
 
 package dsl
 
+import (
+	"reflect"
+	"strings"
+)
+
 var sessionStateFields = [...]string{"globals", "history", "memory"}
 
 // ExtractSessionState retains the mutable state carried across turns.
@@ -50,6 +55,24 @@ func RestoreConversationState(dsl, state map[string]any) {
 	previous, _ := state["globals"].(map[string]any)
 	for _, key := range []string{"sys.history", "sys.conversation_turns"} {
 		if value, ok := previous[key]; ok {
+			globals[key] = value
+		}
+	}
+	variables, _ := dsl["variables"].(map[string]any)
+	for key, value := range previous {
+		name, isEnv := strings.CutPrefix(key, "env.")
+		if !isEnv {
+			continue
+		}
+		initial, hasGlobal := globals[key]
+		definition, hasDefinition := variables[name].(map[string]any)
+		if !hasGlobal && !hasDefinition {
+			continue
+		}
+		if initial == nil {
+			initial = definition["value"]
+		}
+		if initial == nil || value == nil || reflect.TypeOf(initial) == reflect.TypeOf(value) {
 			globals[key] = value
 		}
 	}

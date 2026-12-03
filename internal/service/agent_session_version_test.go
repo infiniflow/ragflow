@@ -90,3 +90,69 @@ func TestAgentSessionWorkflowSelection(t *testing.T) {
 		t.Fatal("new session schema contains a DSL column")
 	}
 }
+
+func TestAgentSessionRestoresConversationVariables(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ctx := serviceTestContext(t, "owner", "owner")
+	draft := channelMessageDSL("{{env.remembered}}:{{env.counter}}")
+	draft["globals"] = map[string]any{
+		"env.counter": 0,
+		"env.removed": "old",
+		"env.retyped": "old",
+	}
+	variables := map[string]any{"remembered": map[string]any{"type": "string", "value": ""}}
+	draft["variables"] = variables
+	components := draft["components"].(map[string]any)
+	components["begin"].(map[string]any)["downstream"] = []any{"assign"}
+	components["message"].(map[string]any)["upstream"] = []any{"assign"}
+	components["assign"] = map[string]any{
+		"upstream":   []any{"begin"},
+		"downstream": []any{"message"},
+		"obj": map[string]any{
+			"component_name": "VariableAssigner",
+			"params": map[string]any{"variables": []any{
+				map[string]any{"variable": "env.remembered", "operator": "set", "parameter": "kept"},
+				map[string]any{"variable": "env.counter", "operator": "+=", "parameter": 1},
+			}},
+		},
+	}
+	makeCanvasWithDSL(t, "agent", "owner", "owner", "saved", draft)
+	session, code, err := NewAgentService().CreateAgentSession(ctx, &CreateAgentSessionRequest{AgentID: "agent"})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("create session = %d, %v", code, err)
+	}
+	run := func(want string) {
+		t.Helper()
+		events, err := NewAgentService().RunAgent(ctx, "agent", session.ID, "", "question", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages, waiting, runErrors, _, done := drainAgentEvents(t, events)
+		if !done || len(waiting) != 0 || len(runErrors) != 0 || len(messages) != 1 || messages[0].Content != want {
+			t.Fatalf("run = %+v, %v, %v, %v; want %q", messages, waiting, runErrors, done, want)
+		}
+	}
+
+	run("kept:1")
+	saved := getAPIConversationForTest(t, db, session.ID)
+	globals, _ := saved.RuntimeState["globals"].(map[string]any)
+	if globals["env.remembered"] != "kept" || globals["env.counter"] != float64(1) {
+		t.Fatalf("saved conversation variables = %#v", globals)
+	}
+	run("kept:2")
+
+	edited := channelMessageDSL("{{env.remembered}}:{{env.counter}}:{{env.retyped}}")
+	edited["globals"] = map[string]any{"env.counter": 10, "env.retyped": 4}
+	edited["variables"] = variables
+	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "agent").
+		Update("dsl", entity.JSONMap(edited)).Error; err != nil {
+		t.Fatal(err)
+	}
+	run("kept:2:4")
+	saved = getAPIConversationForTest(t, db, session.ID)
+	globals, _ = saved.RuntimeState["globals"].(map[string]any)
+	if _, exists := globals["env.removed"]; exists {
+		t.Fatal("removed conversation variable was restored")
+	}
+}

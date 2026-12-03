@@ -3024,14 +3024,16 @@ func buildAgentSessionState(runDSL map[string]any, state *canvas.CanvasState) en
 				globals[key] = value
 			}
 		case strings.HasPrefix(key, "env."):
-			if value, exists := envValues[strings.TrimPrefix(key, "env.")]; exists {
-				globals[key] = value
-			}
+			continue
 		default:
 			if value, exists := globalValues[key]; exists {
 				globals[key] = value
 			}
 		}
+	}
+	// Save variables assigned by workflow nodes even when the DSL has no default.
+	for key, value := range envValues {
+		globals["env."+key] = value
 	}
 	for key, value := range globalValues {
 		if strings.HasPrefix(key, "begin@") {
