@@ -190,27 +190,6 @@ export const formatBytes = (x: string | number) => {
   return n.toFixed(n < 10 && l > 0 ? 1 : 0) + ' ' + Units[l];
 };
 
-export const downloadJsonFile = async (
-  data: Record<string, any>,
-  fileName: string,
-) => {
-  // Pretty-print with 2-space indent + sort keys at every depth so
-  // the downloaded file is human-readable AND byte-stable across
-  // re-exports: a user exporting the same canvas twice gets the
-  // exact same bytes (modulo round-trip edits), which makes the
-  // file easy to diff in version control and easy to hand-edit.
-  // Mirrors the `sort_keys=True` we apply to the testdata fixtures
-  // fixtures, so an exported dsl imported in v2 mode and re-
-  // exported stays identical at the byte level.
-  //
-  // JSON.stringify already leaves non-ASCII un-escaped by default,
-  // so no `ensure_ascii` toggle is needed.
-  const blob = new Blob([JSON.stringify(sortKeysDeep(data), null, 2)], {
-    type: FileMimeType.Json,
-  });
-  downloadFileFromBlob(blob, fileName);
-};
-
 // sortKeysDeep returns a structural copy of `value` with every
 // plain-object key sorted alphabetically. Array element order is
 // preserved (semantic — nodes/edges are not interchangeable), but
@@ -230,13 +209,34 @@ const sortKeysDeep = (value: any): any => {
       return value;
     }
     return Object.keys(value)
-      .sort()
-      .reduce<Record<string, any>>((acc, key) => {
-        acc[key] = sortKeysDeep(value[key]);
-        return acc;
-      }, {});
+        .sort()
+        .reduce<Record<string, any>>((acc, key) => {
+          acc[key] = sortKeysDeep(value[key]);
+          return acc;
+        }, {});
   }
   return value;
+};
+
+export const downloadJsonFile = async (
+  data: Record<string, any>,
+  fileName: string,
+) => {
+  // Pretty-print with 2-space indent + sort keys at every depth so
+  // the downloaded file is human-readable AND byte-stable across
+  // re-exports: a user exporting the same canvas twice gets the
+  // exact same bytes (modulo round-trip edits), which makes the
+  // file easy to diff in version control and easy to hand-edit.
+  // Mirrors the `sort_keys=True` we apply to the testdata fixtures
+  // fixtures, so an exported dsl imported in v2 mode and re-
+  // exported stays identical at the byte level.
+  //
+  // JSON.stringify already leaves non-ASCII un-escaped by default,
+  // so no `ensure_ascii` toggle is needed.
+  const blob = new Blob([JSON.stringify(sortKeysDeep(data), null, 2)], {
+    type: FileMimeType.Json,
+  });
+  downloadFileFromBlob(blob, fileName);
 };
 
 export function transformBase64ToFileWithPreview(
