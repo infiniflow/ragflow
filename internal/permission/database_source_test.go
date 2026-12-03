@@ -342,6 +342,11 @@ func TestDatasetAndDocumentQueryScopesUseResourceOwners(t *testing.T) {
 	}
 
 	checker := newEditionDatabaseChecker(db)
+	tenantOwnerCanReadTeamDataset := !teamDatasetRequiresResourceACL()
+	var tenantOwnerDatasetIDs []string
+	if tenantOwnerCanReadTeamDataset {
+		tenantOwnerDatasetIDs = []string{"team-dataset"}
+	}
 	for _, tc := range []struct {
 		userID    string
 		wantIDs   []string
@@ -349,7 +354,7 @@ func TestDatasetAndDocumentQueryScopesUseResourceOwners(t *testing.T) {
 		wantDocs  map[string]bool
 	}{
 		{userID: "dataset-owner", wantIDs: []string{"private-dataset", "team-dataset"}, wantCheck: map[string]bool{"private-dataset": true, "team-dataset": true}, wantDocs: map[string]bool{"private-owned-document": true, "private-other-document": false, "team-document": true}},
-		{userID: "tenant-owner", wantIDs: []string{"team-dataset"}, wantCheck: map[string]bool{"private-dataset": false, "team-dataset": true}, wantDocs: map[string]bool{"private-owned-document": false, "private-other-document": false, "team-document": true}},
+		{userID: "tenant-owner", wantIDs: tenantOwnerDatasetIDs, wantCheck: map[string]bool{"private-dataset": false, "team-dataset": tenantOwnerCanReadTeamDataset}, wantDocs: map[string]bool{"private-owned-document": false, "private-other-document": false, "team-document": tenantOwnerCanReadTeamDataset}},
 		{userID: "team-reader", wantIDs: []string{"team-dataset"}, wantCheck: map[string]bool{"private-dataset": false, "team-dataset": true}, wantDocs: map[string]bool{"private-owned-document": false, "private-other-document": false, "team-document": true}},
 	} {
 		t.Run(tc.userID, func(t *testing.T) {
@@ -389,7 +394,7 @@ func TestDatasetAndDocumentQueryScopesUseResourceOwners(t *testing.T) {
 				parentRead bool
 			}{
 				{datasetID: "private-dataset", wantIDs: []string{"private-owned-document"}, parentRead: tc.userID == "dataset-owner"},
-				{datasetID: "team-dataset", wantIDs: []string{"team-document"}, parentRead: tc.userID == "dataset-owner" || tc.userID == "tenant-owner" || tc.userID == "team-reader"},
+				{datasetID: "team-dataset", wantIDs: []string{"team-document"}, parentRead: tc.userID == "dataset-owner" || tc.userID == "team-reader" || (tc.userID == "tenant-owner" && tenantOwnerCanReadTeamDataset)},
 			} {
 				documentScope, err := checker.QueryScope(ctx, ScopeQuery{
 					Kind: ResourceKindDocument, Parent: ResourceRef{Kind: ResourceKindDataset, ID: documentCase.datasetID}, Operation: OperationRead,
