@@ -2261,7 +2261,7 @@ Example: Virtual Hosted Style`,
       password: 'Password',
       passwordDescription:
         'Please enter your current password to change your password.',
-      model: 'Model providers',
+      model: 'Models',
       systemModelDescription: 'Please complete these settings before beginning',
       dataSources: 'Data sources',
       team: 'Team',

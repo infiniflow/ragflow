@@ -1885,7 +1885,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       maxTokensMinMessage: '最大令牌数不能小于 0。',
       password: '密码',
       passwordDescription: '请输入您当前的密码以更改您的密码。',
-      model: '模型供应商',
+      model: '模型',
       systemModelDescription: '请在开始之前完成这些设置',
       dataSources: '数据源',
       team: '团队',
