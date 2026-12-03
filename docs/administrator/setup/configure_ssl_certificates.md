@@ -48,7 +48,7 @@ docker cp ./fullchain.pem docker-ragflow-cpu-1:/tmp/fullchain.pem
 docker cp ./privkey.pem docker-ragflow-cpu-1:/tmp/privkey.pem
 ```
 
-The image does not include the HTTPS template, so copy it from the repository as well:
+The image does not include the HTTPS template, so copy it from the repository as well. Run this from the root of the RAGFlow repository:
 
 ```bash
 docker cp docker/nginx/ragflow.https.conf docker-ragflow-cpu-1:/tmp/ragflow.https.conf
