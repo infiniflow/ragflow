@@ -21,15 +21,21 @@ package admin
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"ragflow/internal/common"
 	"ragflow/internal/server"
+	"ragflow/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
 
-// SetupEERouter adds no enterprise middleware in the community edition.
-func SetupEERouter(engine *gin.Engine) {}
+// SetupEERouter returns the community admin handler.
+func SetupEERouter(engine *gin.Engine) http.Handler { return engine }
+
+func (h *Handler) resolveAdminIdentity(c *gin.Context, token string) (*service.AuthIdentity, common.ErrorCode, error) {
+	return h.userService.ResolveAccessToken(c.Request.Context(), token)
+}
 
 // RegisterEERouter registers no enterprise admin routes in the community
 // edition.

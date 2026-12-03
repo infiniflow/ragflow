@@ -552,10 +552,10 @@ jobs:
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
                # outbound connection from the host can transiently squat on a port
                # inside that range, and `docker compose up` then fails with
-               # "address already in use" even though the reservation succeeded —
-               # the reservation cannot see it because `docker ps` only lists
-               # container-published ports. Largest base is 23820, so offsets must
-               # stay under 8948 for the ceiling to clear 32768.
+               # "address already in use" if a socket appears after the reservation
+               # scan. Host-bound ports are now scanned too, but a bind between the
+               # scan and `docker compose up` remains a race. Largest base is 23820,
+               # so offsets must stay under 8948 for the ceiling to clear 32768.
                case "${DOC_ENGINE}" in
                  elasticsearch) PARTITION_BASE=1000 ;;   # offsets 1000-3999 -> ports <= 27819
                  infinity) PARTITION_BASE=4000 ;;        # offsets 4000-6999 -> ports <= 30819
@@ -572,14 +572,36 @@ jobs:
                #     can claim a given port. This is per-PORT, not per-offset, because different
                #     (base, offset) pairs can produce the same host port (e.g. 6380+5999 ==
                #     9380+2999 == 12379); a per-offset guard cannot prevent that collision.
-               #   - port availability = docker ps published ports (sees every container on the
-               #     shared daemon regardless of which runner started it).
-               # No file-system sharing required, no host netns required.
+               #   - port availability = docker ps published ports PLUS a --network host
+               #     helper that reads the host's /proc/net/tcp{,6}. docker ps cannot see
+               #     host processes, host-network containers or leftover docker-proxy binds,
+               #     all of which still make `docker compose up` fail with "address already in use".
+
+               # The runner itself is a container with its own netns, so `ss` here
+               # cannot see the ports Docker binds on the host. Read the host's
+               # /proc/net/tcp{,6} from a short-lived --network host container.
+               host_bound_ports() {
+                 local hex hex_ports
+                 if ! sudo docker image inspect busybox:1.36 >/dev/null 2>&1; then
+                   sudo docker pull busybox:1.36 >/dev/null 2>&1 || {
+                     echo "  WARNING: cannot pull busybox:1.36; host-port scan disabled" >&2
+                     return 0
+                   }
+                 fi
+                 hex_ports=$(sudo docker run --rm --network host --entrypoint cat busybox:1.36 \
+                   /proc/net/tcp /proc/net/tcp6 2>/dev/null \
+                   | awk '$1 ~ /^[0-9]+:$/ {split($2,a,":"); print a[2]}' | sort -u || true)
+                 for hex in ${hex_ports}; do
+                   printf '%d\n' "$((16#${hex}))"
+                 done
+               }
 
                cleanup_stale_port_locks() {
                  local now stale_after net ts before after
                  now=$(date -u +%s)
-                 stale_after=$((60 * 60))
+                 # Outlive the longest job (Go API tests alone allow 60m); a guard
+                 # deleted mid-job lets another runner claim still-bound ports.
+                 stale_after=$((8 * 60 * 60))
                  before=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' | wc -l)
                  for net in $(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}'); do
                    ts=$(sudo docker network inspect --format '{{ index .Labels "ragflow-ci-created" }}' "${net}" 2>/dev/null || true)
@@ -614,7 +636,7 @@ jobs:
                    candidate=$(( PARTITION_BASE + ((GITHUB_RUN_ID + RUNNER_NUM * 1000 + attempt * 97) % PARTITION_SIZE) ))
                    # Refresh snapshots on first attempt and after a failed reservation.
                    if [[ ${need_refresh} -eq 1 ]]; then
-                     used=$(sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-' | sort -u || true)
+                     used=$( { sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-'; host_bound_ports; } | sort -u || true)
                      # Strip both ragflow-ci-port- (current) and ragflow-ci-portguard- (legacy) prefixes.
                      guarded=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' 2>/dev/null | sed 's/^ragflow-ci-port\(guard\)\?-//' | sort -u || true)
                      used_n=$(echo "${used}" | grep -c . 2>/dev/null || true)
@@ -698,12 +720,12 @@ jobs:
                INFINITY_THRIFT_PORT=$((23817 + PORT_OFFSET))
                INFINITY_HTTP_PORT=$((23820 + PORT_OFFSET))
                INFINITY_PSQL_PORT=$((5432 + PORT_OFFSET))
-               EXPOSE_MYSQL_PORT=$((5455 + PORT_OFFSET))
+               MYSQL_PORT=$((5455 + PORT_OFFSET))
                MINIO_PORT=$((9000 + PORT_OFFSET))
                MINIO_CONSOLE_PORT=$((9001 + PORT_OFFSET))
                REDIS_PORT=$((6379 + PORT_OFFSET))
-               EXPOSE_NATS_PORT=$((4222 + PORT_OFFSET))
-               EXPOSE_NATS_MONITORING_PORT=$((8222 + PORT_OFFSET))
+               NATS_PORT=$((4222 + PORT_OFFSET))
+               NATS_MONITORING_PORT=$((8222 + PORT_OFFSET))
                TEI_PORT=$((6380 + PORT_OFFSET))
                KVROCKS_PORT=$((6381 + PORT_OFFSET))
                KIBANA_PORT=$((6601 + PORT_OFFSET))
@@ -712,12 +734,12 @@ jobs:
                SVR_MCP_PORT=$((9382 + PORT_OFFSET))
                SVR_WEB_HTTP_PORT=$((80 + PORT_OFFSET))
                SVR_WEB_HTTPS_PORT=$((443 + PORT_OFFSET))
-               EXPOSE_CLICKHOUSE_TCP_PORT=$((9900 + PORT_OFFSET))
+               CLICKHOUSE_TCP_PORT=$((9900 + PORT_OFFSET))
                CLICKHOUSE_HTTP_PORT=$((8123 + PORT_OFFSET))
 
           # Persist computed ports into .env so docker-compose uses the correct host bindings.
           # Remove previous CI overrides first; docker compose uses the last duplicate key.
-               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^EXPOSE_MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^EXPOSE_NATS_PORT=/d;/^EXPOSE_NATS_MONITORING_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^EXPOSE_CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
+               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
           # docker-compose-go.yml uses env_file: .env-go for the ragflow-cpu
           # container, so the Go server process reads COMPOSE_PROFILES and
           # TEI_MODEL from .env (not .env). Without syncing these two,
@@ -733,13 +755,13 @@ jobs:
                  echo "INFINITY_THRIFT_PORT=${INFINITY_THRIFT_PORT}"
                  echo "INFINITY_HTTP_PORT=${INFINITY_HTTP_PORT}"
                  echo "INFINITY_PSQL_PORT=${INFINITY_PSQL_PORT}"
-                 echo "EXPOSE_MYSQL_PORT=${EXPOSE_MYSQL_PORT}"
+                 echo "MYSQL_PORT=${MYSQL_PORT}"
                  echo "MINIO_PORT=${MINIO_PORT}"
                  echo "MINIO_CONSOLE_PORT=${MINIO_CONSOLE_PORT}"
                  echo "REDIS_PORT=${REDIS_PORT}"
                  echo "KVROCKS_PORT=${KVROCKS_PORT}"
-                 echo "EXPOSE_NATS_PORT=${EXPOSE_NATS_PORT}"
-                 echo "EXPOSE_NATS_MONITORING_PORT=${EXPOSE_NATS_MONITORING_PORT}"
+                 echo "NATS_PORT=${NATS_PORT}"
+                 echo "NATS_MONITORING_PORT=${NATS_MONITORING_PORT}"
                  echo "TEI_PORT=${TEI_PORT}"
                  echo "KIBANA_PORT=${KIBANA_PORT}"
                  echo "SVR_HTTP_PORT=${SVR_HTTP_PORT}"
@@ -747,7 +769,7 @@ jobs:
                  echo "SVR_MCP_PORT=${SVR_MCP_PORT}"
                  echo "SVR_WEB_HTTP_PORT=${SVR_WEB_HTTP_PORT}"
                  echo "SVR_WEB_HTTPS_PORT=${SVR_WEB_HTTPS_PORT}"
-                 echo "EXPOSE_CLICKHOUSE_TCP_PORT=${EXPOSE_CLICKHOUSE_TCP_PORT}"
+                 echo "CLICKHOUSE_TCP_PORT=${CLICKHOUSE_TCP_PORT}"
                  echo "CLICKHOUSE_HTTP_PORT=${CLICKHOUSE_HTTP_PORT}"
                  echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
@@ -1068,10 +1090,10 @@ jobs:
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
                # outbound connection from the host can transiently squat on a port
                # inside that range, and `docker compose up` then fails with
-               # "address already in use" even though the reservation succeeded —
-               # the reservation cannot see it because `docker ps` only lists
-               # container-published ports. Largest base is 23820, so offsets must
-               # stay under 8948 for the ceiling to clear 32768.
+               # "address already in use" if a socket appears after the reservation
+               # scan. Host-bound ports are now scanned too, but a bind between the
+               # scan and `docker compose up` remains a race. Largest base is 23820,
+               # so offsets must stay under 8948 for the ceiling to clear 32768.
                case "${DOC_ENGINE}" in
                  elasticsearch) PARTITION_BASE=1000 ;;   # offsets 1000-3999 -> ports <= 27819
                  infinity) PARTITION_BASE=4000 ;;        # offsets 4000-6999 -> ports <= 30819
@@ -1088,14 +1110,36 @@ jobs:
                #     can claim a given port. This is per-PORT, not per-offset, because different
                #     (base, offset) pairs can produce the same host port (e.g. 6380+5999 ==
                #     9380+2999 == 12379); a per-offset guard cannot prevent that collision.
-               #   - port availability = docker ps published ports (sees every container on the
-               #     shared daemon regardless of which runner started it).
-               # No file-system sharing required, no host netns required.
+               #   - port availability = docker ps published ports PLUS a --network host
+               #     helper that reads the host's /proc/net/tcp{,6}. docker ps cannot see
+               #     host processes, host-network containers or leftover docker-proxy binds,
+               #     all of which still make `docker compose up` fail with "address already in use".
+
+               # The runner itself is a container with its own netns, so `ss` here
+               # cannot see the ports Docker binds on the host. Read the host's
+               # /proc/net/tcp{,6} from a short-lived --network host container.
+               host_bound_ports() {
+                 local hex hex_ports
+                 if ! sudo docker image inspect busybox:1.36 >/dev/null 2>&1; then
+                   sudo docker pull busybox:1.36 >/dev/null 2>&1 || {
+                     echo "  WARNING: cannot pull busybox:1.36; host-port scan disabled" >&2
+                     return 0
+                   }
+                 fi
+                 hex_ports=$(sudo docker run --rm --network host --entrypoint cat busybox:1.36 \
+                   /proc/net/tcp /proc/net/tcp6 2>/dev/null \
+                   | awk '$1 ~ /^[0-9]+:$/ {split($2,a,":"); print a[2]}' | sort -u || true)
+                 for hex in ${hex_ports}; do
+                   printf '%d\n' "$((16#${hex}))"
+                 done
+               }
 
                cleanup_stale_port_locks() {
                  local now stale_after net ts before after
                  now=$(date -u +%s)
-                 stale_after=$((60 * 60))
+                 # Outlive the longest job (Go API tests alone allow 60m); a guard
+                 # deleted mid-job lets another runner claim still-bound ports.
+                 stale_after=$((8 * 60 * 60))
                  before=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' | wc -l)
                  for net in $(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}'); do
                    ts=$(sudo docker network inspect --format '{{ index .Labels "ragflow-ci-created" }}' "${net}" 2>/dev/null || true)
@@ -1130,7 +1174,7 @@ jobs:
                    candidate=$(( PARTITION_BASE + ((GITHUB_RUN_ID + RUNNER_NUM * 1000 + attempt * 97) % PARTITION_SIZE) ))
                    # Refresh snapshots on first attempt and after a failed reservation.
                    if [[ ${need_refresh} -eq 1 ]]; then
-                     used=$(sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-' | sort -u || true)
+                     used=$( { sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-'; host_bound_ports; } | sort -u || true)
                      # Strip both ragflow-ci-port- (current) and ragflow-ci-portguard- (legacy) prefixes.
                      guarded=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' 2>/dev/null | sed 's/^ragflow-ci-port\(guard\)\?-//' | sort -u || true)
                      used_n=$(echo "${used}" | grep -c . 2>/dev/null || true)
@@ -1214,12 +1258,12 @@ jobs:
                INFINITY_THRIFT_PORT=$((23817 + PORT_OFFSET))
                INFINITY_HTTP_PORT=$((23820 + PORT_OFFSET))
                INFINITY_PSQL_PORT=$((5432 + PORT_OFFSET))
-               EXPOSE_MYSQL_PORT=$((5455 + PORT_OFFSET))
+               MYSQL_PORT=$((5455 + PORT_OFFSET))
                MINIO_PORT=$((9000 + PORT_OFFSET))
                MINIO_CONSOLE_PORT=$((9001 + PORT_OFFSET))
                REDIS_PORT=$((6379 + PORT_OFFSET))
-               EXPOSE_NATS_PORT=$((4222 + PORT_OFFSET))
-               EXPOSE_NATS_MONITORING_PORT=$((8222 + PORT_OFFSET))
+               NATS_PORT=$((4222 + PORT_OFFSET))
+               NATS_MONITORING_PORT=$((8222 + PORT_OFFSET))
                TEI_PORT=$((6380 + PORT_OFFSET))
                KVROCKS_PORT=$((6381 + PORT_OFFSET))
                KIBANA_PORT=$((6601 + PORT_OFFSET))
@@ -1228,12 +1272,12 @@ jobs:
                SVR_MCP_PORT=$((9382 + PORT_OFFSET))
                SVR_WEB_HTTP_PORT=$((80 + PORT_OFFSET))
                SVR_WEB_HTTPS_PORT=$((443 + PORT_OFFSET))
-               EXPOSE_CLICKHOUSE_TCP_PORT=$((9900 + PORT_OFFSET))
+               CLICKHOUSE_TCP_PORT=$((9900 + PORT_OFFSET))
                CLICKHOUSE_HTTP_PORT=$((8123 + PORT_OFFSET))
 
           # Persist computed ports into .env so docker-compose uses the correct host bindings.
           # Remove previous CI overrides first; docker compose uses the last duplicate key.
-               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^EXPOSE_MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^EXPOSE_NATS_PORT=/d;/^EXPOSE_NATS_MONITORING_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^EXPOSE_CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
+               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
           # docker-compose-go.yml uses env_file: .env-go for the ragflow-cpu
           # container, so the Go server process reads COMPOSE_PROFILES and
           # TEI_MODEL from .env (not .env). Without syncing these two,
@@ -1249,13 +1293,13 @@ jobs:
                  echo "INFINITY_THRIFT_PORT=${INFINITY_THRIFT_PORT}"
                  echo "INFINITY_HTTP_PORT=${INFINITY_HTTP_PORT}"
                  echo "INFINITY_PSQL_PORT=${INFINITY_PSQL_PORT}"
-                 echo "EXPOSE_MYSQL_PORT=${EXPOSE_MYSQL_PORT}"
+                 echo "MYSQL_PORT=${MYSQL_PORT}"
                  echo "MINIO_PORT=${MINIO_PORT}"
                  echo "MINIO_CONSOLE_PORT=${MINIO_CONSOLE_PORT}"
                  echo "REDIS_PORT=${REDIS_PORT}"
                  echo "KVROCKS_PORT=${KVROCKS_PORT}"
-                 echo "EXPOSE_NATS_PORT=${EXPOSE_NATS_PORT}"
-                 echo "EXPOSE_NATS_MONITORING_PORT=${EXPOSE_NATS_MONITORING_PORT}"
+                 echo "NATS_PORT=${NATS_PORT}"
+                 echo "NATS_MONITORING_PORT=${NATS_MONITORING_PORT}"
                  echo "TEI_PORT=${TEI_PORT}"
                  echo "KIBANA_PORT=${KIBANA_PORT}"
                  echo "SVR_HTTP_PORT=${SVR_HTTP_PORT}"
@@ -1263,7 +1307,7 @@ jobs:
                  echo "SVR_MCP_PORT=${SVR_MCP_PORT}"
                  echo "SVR_WEB_HTTP_PORT=${SVR_WEB_HTTP_PORT}"
                  echo "SVR_WEB_HTTPS_PORT=${SVR_WEB_HTTPS_PORT}"
-                 echo "EXPOSE_CLICKHOUSE_TCP_PORT=${EXPOSE_CLICKHOUSE_TCP_PORT}"
+                 echo "CLICKHOUSE_TCP_PORT=${CLICKHOUSE_TCP_PORT}"
                  echo "CLICKHOUSE_HTTP_PORT=${CLICKHOUSE_HTTP_PORT}"
                  echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
@@ -1614,10 +1658,10 @@ jobs:
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
                # outbound connection from the host can transiently squat on a port
                # inside that range, and `docker compose up` then fails with
-               # "address already in use" even though the reservation succeeded —
-               # the reservation cannot see it because `docker ps` only lists
-               # container-published ports. Largest base is 23820, so offsets must
-               # stay under 8948 for the ceiling to clear 32768.
+               # "address already in use" if a socket appears after the reservation
+               # scan. Host-bound ports are now scanned too, but a bind between the
+               # scan and `docker compose up` remains a race. Largest base is 23820,
+               # so offsets must stay under 8948 for the ceiling to clear 32768.
                case "${DOC_ENGINE}" in
                  elasticsearch) PARTITION_BASE=1000 ;;   # offsets 1000-3999 -> ports <= 27819
                  infinity) PARTITION_BASE=4000 ;;        # offsets 4000-6999 -> ports <= 30819
@@ -1634,14 +1678,36 @@ jobs:
                #     can claim a given port. This is per-PORT, not per-offset, because different
                #     (base, offset) pairs can produce the same host port (e.g. 6380+5999 ==
                #     9380+2999 == 12379); a per-offset guard cannot prevent that collision.
-               #   - port availability = docker ps published ports (sees every container on the
-               #     shared daemon regardless of which runner started it).
-               # No file-system sharing required, no host netns required.
+               #   - port availability = docker ps published ports PLUS a --network host
+               #     helper that reads the host's /proc/net/tcp{,6}. docker ps cannot see
+               #     host processes, host-network containers or leftover docker-proxy binds,
+               #     all of which still make `docker compose up` fail with "address already in use".
+
+               # The runner itself is a container with its own netns, so `ss` here
+               # cannot see the ports Docker binds on the host. Read the host's
+               # /proc/net/tcp{,6} from a short-lived --network host container.
+               host_bound_ports() {
+                 local hex hex_ports
+                 if ! sudo docker image inspect busybox:1.36 >/dev/null 2>&1; then
+                   sudo docker pull busybox:1.36 >/dev/null 2>&1 || {
+                     echo "  WARNING: cannot pull busybox:1.36; host-port scan disabled" >&2
+                     return 0
+                   }
+                 fi
+                 hex_ports=$(sudo docker run --rm --network host --entrypoint cat busybox:1.36 \
+                   /proc/net/tcp /proc/net/tcp6 2>/dev/null \
+                   | awk '$1 ~ /^[0-9]+:$/ {split($2,a,":"); print a[2]}' | sort -u || true)
+                 for hex in ${hex_ports}; do
+                   printf '%d\n' "$((16#${hex}))"
+                 done
+               }
 
                cleanup_stale_port_locks() {
                  local now stale_after net ts before after
                  now=$(date -u +%s)
-                 stale_after=$((60 * 60))
+                 # Outlive the longest job (Go API tests alone allow 60m); a guard
+                 # deleted mid-job lets another runner claim still-bound ports.
+                 stale_after=$((8 * 60 * 60))
                  before=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' | wc -l)
                  for net in $(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}'); do
                    ts=$(sudo docker network inspect --format '{{ index .Labels "ragflow-ci-created" }}' "${net}" 2>/dev/null || true)
@@ -1676,7 +1742,7 @@ jobs:
                    candidate=$(( PARTITION_BASE + ((GITHUB_RUN_ID + RUNNER_NUM * 1000 + attempt * 97) % PARTITION_SIZE) ))
                    # Refresh snapshots on first attempt and after a failed reservation.
                    if [[ ${need_refresh} -eq 1 ]]; then
-                     used=$(sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-' | sort -u || true)
+                     used=$( { sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-'; host_bound_ports; } | sort -u || true)
                      # Strip both ragflow-ci-port- (current) and ragflow-ci-portguard- (legacy) prefixes.
                      guarded=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' 2>/dev/null | sed 's/^ragflow-ci-port\(guard\)\?-//' | sort -u || true)
                      used_n=$(echo "${used}" | grep -c . 2>/dev/null || true)
@@ -1760,12 +1826,12 @@ jobs:
                INFINITY_THRIFT_PORT=$((23817 + PORT_OFFSET))
                INFINITY_HTTP_PORT=$((23820 + PORT_OFFSET))
                INFINITY_PSQL_PORT=$((5432 + PORT_OFFSET))
-               EXPOSE_MYSQL_PORT=$((5455 + PORT_OFFSET))
+               MYSQL_PORT=$((5455 + PORT_OFFSET))
                MINIO_PORT=$((9000 + PORT_OFFSET))
                MINIO_CONSOLE_PORT=$((9001 + PORT_OFFSET))
                REDIS_PORT=$((6379 + PORT_OFFSET))
-               EXPOSE_NATS_PORT=$((4222 + PORT_OFFSET))
-               EXPOSE_NATS_MONITORING_PORT=$((8222 + PORT_OFFSET))
+               NATS_PORT=$((4222 + PORT_OFFSET))
+               NATS_MONITORING_PORT=$((8222 + PORT_OFFSET))
                TEI_PORT=$((6380 + PORT_OFFSET))
                KVROCKS_PORT=$((6381 + PORT_OFFSET))
                KIBANA_PORT=$((6601 + PORT_OFFSET))
@@ -1774,12 +1840,12 @@ jobs:
                SVR_MCP_PORT=$((9382 + PORT_OFFSET))
                SVR_WEB_HTTP_PORT=$((80 + PORT_OFFSET))
                SVR_WEB_HTTPS_PORT=$((443 + PORT_OFFSET))
-               EXPOSE_CLICKHOUSE_TCP_PORT=$((9900 + PORT_OFFSET))
+               CLICKHOUSE_TCP_PORT=$((9900 + PORT_OFFSET))
                CLICKHOUSE_HTTP_PORT=$((8123 + PORT_OFFSET))
 
           # Persist computed ports into .env so docker-compose uses the correct host bindings.
           # Remove previous CI overrides first; docker compose uses the last duplicate key.
-               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^EXPOSE_MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^EXPOSE_NATS_PORT=/d;/^EXPOSE_NATS_MONITORING_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^EXPOSE_CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
+               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
           # docker-compose-go.yml uses env_file: .env-go for the ragflow-cpu
           # container, so the Go server process reads COMPOSE_PROFILES and
           # TEI_MODEL from .env (not .env). Without syncing these two,
@@ -1795,13 +1861,13 @@ jobs:
                  echo "INFINITY_THRIFT_PORT=${INFINITY_THRIFT_PORT}"
                  echo "INFINITY_HTTP_PORT=${INFINITY_HTTP_PORT}"
                  echo "INFINITY_PSQL_PORT=${INFINITY_PSQL_PORT}"
-                 echo "EXPOSE_MYSQL_PORT=${EXPOSE_MYSQL_PORT}"
+                 echo "MYSQL_PORT=${MYSQL_PORT}"
                  echo "MINIO_PORT=${MINIO_PORT}"
                  echo "MINIO_CONSOLE_PORT=${MINIO_CONSOLE_PORT}"
                  echo "REDIS_PORT=${REDIS_PORT}"
                  echo "KVROCKS_PORT=${KVROCKS_PORT}"
-                 echo "EXPOSE_NATS_PORT=${EXPOSE_NATS_PORT}"
-                 echo "EXPOSE_NATS_MONITORING_PORT=${EXPOSE_NATS_MONITORING_PORT}"
+                 echo "NATS_PORT=${NATS_PORT}"
+                 echo "NATS_MONITORING_PORT=${NATS_MONITORING_PORT}"
                  echo "TEI_PORT=${TEI_PORT}"
                  echo "KIBANA_PORT=${KIBANA_PORT}"
                  echo "SVR_HTTP_PORT=${SVR_HTTP_PORT}"
@@ -1809,7 +1875,7 @@ jobs:
                  echo "SVR_MCP_PORT=${SVR_MCP_PORT}"
                  echo "SVR_WEB_HTTP_PORT=${SVR_WEB_HTTP_PORT}"
                  echo "SVR_WEB_HTTPS_PORT=${SVR_WEB_HTTPS_PORT}"
-                 echo "EXPOSE_CLICKHOUSE_TCP_PORT=${EXPOSE_CLICKHOUSE_TCP_PORT}"
+                 echo "CLICKHOUSE_TCP_PORT=${CLICKHOUSE_TCP_PORT}"
                  echo "CLICKHOUSE_HTTP_PORT=${CLICKHOUSE_HTTP_PORT}"
                  # NOTE: the engine profile (${DOC_ENGINE} -> "infinity") MUST be
                  # first, otherwise the engine service never starts. We drop
@@ -1960,15 +2026,15 @@ jobs:
           _port() { grep -E "^$1=" docker/.env | head -1 | cut -d= -f2-; }
           INFINITY_THRIFT_PORT=$(_port INFINITY_THRIFT_PORT)
           INFINITY_HTTP_PORT=$(_port INFINITY_HTTP_PORT)
-          EXPOSE_MYSQL_PORT=$(_port EXPOSE_MYSQL_PORT)
+          MYSQL_PORT=$(_port MYSQL_PORT)
           MINIO_PORT=$(_port MINIO_PORT)
           REDIS_PORT=$(_port REDIS_PORT)
           KVROCKS_PORT=$(_port KVROCKS_PORT)
-          EXPOSE_NATS_PORT=$(_port EXPOSE_NATS_PORT)
-          EXPOSE_CLICKHOUSE_TCP_PORT=$(_port EXPOSE_CLICKHOUSE_TCP_PORT)
+          NATS_PORT=$(_port NATS_PORT)
+          CLICKHOUSE_TCP_PORT=$(_port CLICKHOUSE_TCP_PORT)
           export RAGFLOW_INFINITY_URI="host.docker.internal:${INFINITY_THRIFT_PORT}"
           export RAGFLOW_MYSQL_HOST=host.docker.internal
-          export RAGFLOW_MYSQL_PORT="${EXPOSE_MYSQL_PORT}"
+          export RAGFLOW_MYSQL_PORT="${MYSQL_PORT}"
           export RAGFLOW_MINIO_HOST="host.docker.internal:${MINIO_PORT}"
           export RAGFLOW_REDIS_HOST="host.docker.internal:${REDIS_PORT}"
           # Test-only Kvrocks endpoint. Do not export RAGFLOW_KVROCKS_HOST here:
@@ -1976,9 +2042,9 @@ jobs:
           export RAGFLOW_TEST_KVROCKS_ADDR="host.docker.internal:${KVROCKS_PORT}"
           export KVROCKS_TEST_ADDR="${RAGFLOW_TEST_KVROCKS_ADDR}"
           export RAGFLOW_NATS_HOST=host.docker.internal
-          export RAGFLOW_NATS_PORT="${EXPOSE_NATS_PORT}"
+          export RAGFLOW_NATS_PORT="${NATS_PORT}"
           export RAGFLOW_CLICKHOUSE_HOST=host.docker.internal
-          export RAGFLOW_CLICKHOUSE_PORT="${EXPOSE_CLICKHOUSE_TCP_PORT}"
+          export RAGFLOW_CLICKHOUSE_PORT="${CLICKHOUSE_TCP_PORT}"
           # The model-backed native DeepDoc tests under internal/deepdoc/**
           # register the in-process backend from within their own packages and are
           # covered separately by the ragflow_native_backend job (--test-native),

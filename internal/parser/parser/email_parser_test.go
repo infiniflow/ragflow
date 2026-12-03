@@ -38,6 +38,35 @@ func mustParseEML(t *testing.T, reader io.Reader, fields []string) map[string]an
 	return content
 }
 
+func TestEmailParserMultipartDefaultBodyType(t *testing.T) {
+	for _, tc := range []struct {
+		name, subtype, part, want string
+	}{
+		{"mixed", "mixed", "\r\nService window moved to Friday.", "Service window moved to Friday."},
+		{"nested alternative", "mixed", "Content-Type: multipart/alternative; boundary=alt\r\n\r\n" +
+			"--alt\r\nContent-Transfer-Encoding: base64\r\n\r\nRnJpZGF5\r\n--alt--", "Friday"},
+		{"digest message", "digest", "\r\nSubject: forwarded\r\n\r\nDigest body", ""},
+		{"unselected attachment", "mixed", "Content-Disposition: attachment; filename=note.txt\r\n\r\nAttachment", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := "MIME-Version: 1.0\r\nContent-Type: multipart/" + tc.subtype + "; boundary=parts\r\n\r\n" +
+				"--parts\r\n" + tc.part + "\r\n--parts--\r\n"
+			p := NewEmailParser()
+			p.ConfigureFromSetup(map[string]any{"fields": []string{"body"}})
+			result := p.ParseWithResult(t.Context(), "message.eml", []byte(message))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			if len(result.JSON) != 1 {
+				t.Fatalf("got %d items, want the body item", len(result.JSON))
+			}
+			if got := result.JSON[0].ToMap()["text"]; got != tc.want {
+				t.Errorf("body = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEmailParser_EmlJSON(t *testing.T) {
 	ctx := t.Context()
 	raw := strings.Join([]string{
@@ -1155,7 +1184,10 @@ func TestEmailParser_RechunkAttachmentTextPath(t *testing.T) {
 	}
 
 	p := NewEmailParser()
-	extra := p.rechunkEmailAttachments(ctx, content, 0)
+	extra, err := p.rechunkEmailAttachments(ctx, content, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if len(extra) != 1 {
 		t.Fatalf("expected 1 indexed attachment, got %d: %#v", len(extra), extra)
@@ -1196,7 +1228,10 @@ func TestRechunkEmailAttachments_ContextCancelled(t *testing.T) {
 			{"filename": "note.txt", "payload": "must not be re-chunked"},
 		},
 	}
-	extra := NewEmailParser().rechunkEmailAttachments(ctx, content, 0)
+	extra, err := NewEmailParser().rechunkEmailAttachments(ctx, content, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(extra) != 0 {
 		t.Errorf("cancelled context should short-circuit re-chunk: extra=%#v", extra)
 	}
@@ -1240,20 +1275,26 @@ func TestEmailParser_RechunkPrefersRaw(t *testing.T) {
 	ctx := t.Context()
 	p := NewEmailParser()
 
-	withRaw := p.rechunkEmailAttachments(ctx, map[string]any{
+	withRaw, err := p.rechunkEmailAttachments(ctx, map[string]any{
 		"attachments": []map[string]any{
 			{"filename": "note.txt", "payload": "WORLD", "raw": "HELLO"},
 		},
 	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(withRaw) != 1 || withRaw[0]["text"] != "HELLO" {
 		t.Fatalf("raw not preferred: extra=%#v", withRaw)
 	}
 
-	fallback := p.rechunkEmailAttachments(ctx, map[string]any{
+	fallback, err := p.rechunkEmailAttachments(ctx, map[string]any{
 		"attachments": []map[string]any{
 			{"filename": "note.txt", "payload": "WORLD"},
 		},
 	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(fallback) != 1 || fallback[0]["text"] != "WORLD" {
 		t.Fatalf("payload fallback broken: extra=%#v", fallback)
 	}

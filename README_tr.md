@@ -75,7 +75,7 @@
 
 Bulut hizmetimizi [https://cloud.ragflow.io](https://cloud.ragflow.io) adresinden deneyin.
 
-Yerel dağıtım için [Kendi Sunucusunda Barındırma](#-yerel-dağıtım) bölümüne bakın.
+Yerel dağıtım için [Yerel Dağıtım](#-yerel-dağıtım) bölümüne bakın.
 
 <div align="center" style="margin-top:20px;margin-bottom:20px;">
 <img alt="Chunking demonstration" src="https://raw.githubusercontent.com/infiniflow/ragflow-docs/refs/heads/image/image/chunking.gif" width="1200"/>
@@ -140,7 +140,7 @@ Diğer güncellemeler için [tam sürüm notlarına](https://ragflow.io/docs/dev
 
 ## 🏠 Yerel Dağıtım
 
-Docker hızlı değerlendirme, entegrasyon testi ve üretim; kaynak kod ise geliştirme ve hata ayıklama için uygundur. Docker Go gerektirmez. Kaynak kod `go.mod` içindeki Go sürümünü, ön yüz ise Node.js ve npm'i gerektirir.
+Docker; hızlı değerlendirme, entegrasyon testi ve üretim ortamları için, kaynak kod ise geliştirme ve hata ayıklama için uygundur. Docker Go gerektirmez. Kaynak kod `go.mod` içindeki Go sürümünü, ön yüz ise Node.js ve npm'i gerektirir.
 
 ### 🐳 Docker Dağıtımı
 

@@ -33,3 +33,10 @@ import (
 func PickModelFromGroup(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (*entity.TenantModel, error) {
 	return nil, errors.New("model group references are not supported")
 }
+
+// ListActiveGroupMembers is unsupported in the community edition: model
+// groups are enterprise-only and a gp- reference never resolves, so the
+// expansion path is never reached. Returns no members.
+func ListActiveGroupMembers(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) ([]*entity.TenantModel, error) {
+	return nil, nil
+}

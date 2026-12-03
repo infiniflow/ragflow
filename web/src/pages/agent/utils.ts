@@ -1,5 +1,6 @@
 import { FileType } from '@/constants/file';
 import { extraExtractorParams } from '@/ee/pages/agent/extractor-params-private';
+import { pickAdditionalParserSetupParams } from '@/ee/utils/parser-setup-params';
 import {
   DSL,
   DSLComponents,
@@ -278,20 +279,34 @@ export function transformParserParams(params: ParserFormSchemaType) {
 
       switch (cur.fileFormat) {
         case FileType.PDF:
+          // A switch the form never touched has no value of its own, and an
+          // undefined one drops out of the saved JSON. Writing it out keeps the
+          // key on both sides, so the saved values can be compared with the ones
+          // the form started from: without the key, a switch nobody touched
+          // cannot be told apart from one the user turned on - which is how
+          // turning multi-column detection on went unrecorded.
+          //
+          // The written value is the one the parser itself uses when the key is
+          // absent, so the explicit value never turns a default on or off: the
+          // MinerU extraction switches and the page guard are enabled by default
+          // (`readMinerUExtractionOptions`, `getBoolOr(..., true)`), everything
+          // else - the template-baked remove_toc / enable_multi_column included,
+          // since a template that bakes `true` carries the key on its node - is
+          // off.
           filteredSetup = {
             ...filteredSetup,
             parse_method: cur.parse_method,
             mineru_parse_method: cur.mineru_parse_method,
             mineru_lang: cur.mineru_lang,
-            mineru_formula_enable: cur.mineru_formula_enable,
-            mineru_table_enable: cur.mineru_table_enable,
+            mineru_formula_enable: cur.mineru_formula_enable ?? true,
+            mineru_table_enable: cur.mineru_table_enable ?? true,
             unlimited_ocr_crop_mode: cur.unlimited_ocr_crop_mode,
             unlimited_ocr_no_repeat_ngram_size:
               cur.unlimited_ocr_no_repeat_ngram_size,
-            unlimited_ocr_page_guard: cur.unlimited_ocr_page_guard,
+            unlimited_ocr_page_guard: cur.unlimited_ocr_page_guard ?? true,
             lang: cur.lang,
-            enable_multi_column: cur.enable_multi_column,
-            remove_toc: cur.remove_toc,
+            enable_multi_column: cur.enable_multi_column || false,
+            remove_toc: cur.remove_toc || false,
             remove_header_footer: cur.remove_header_footer || false,
             pages: cur.pages?.map((x) => [x.from, x.to]) ?? [],
           };
@@ -329,7 +344,7 @@ export function transformParserParams(params: ParserFormSchemaType) {
         case FileType.Image:
           filteredSetup = {
             ...filteredSetup,
-            ocr_enabled: cur.ocr_enabled,
+            ocr_enabled: cur.ocr_enabled || false,
             ocr_model_id: cur.ocr_model_id,
           };
           break;
@@ -366,6 +381,7 @@ export function transformParserParams(params: ParserFormSchemaType) {
           };
           break;
         default:
+          filteredSetup = pickAdditionalParserSetupParams(cur);
           break;
       }
 

@@ -32,7 +32,6 @@ import (
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/file"
 	"ragflow/internal/service/nav"
 
 	"go.uber.org/zap"
@@ -114,7 +113,7 @@ func NewConsumer(scheduler Claimer, opts ...Option) *Consumer {
 	c := &Consumer{
 		scheduler:      scheduler,
 		reader:         engineReader{},
-		writer:         engineWriter{commitService: file.NewFileCommitService()},
+		writer:         engineWriter{},
 		factory:        defaultDeduperFactory,
 		contributions:  newWikiContributionStore(nil),
 		ttl:            2 * time.Minute,

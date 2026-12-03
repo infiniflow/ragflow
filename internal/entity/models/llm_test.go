@@ -21,7 +21,7 @@ func TestChatThinkingDefaultsAcrossInvocationPaths(t *testing.T) {
 				driver := &captureToolDriver{resp: &ChatResponse{Answer: new("done")}}
 				chat := NewChatModelWithInfo(driver, new("chat"), &APIConfig{}, &ModelInfo{
 					Thinking: &ModelThinking{DefaultValue: true},
-				})
+				}, "")
 				cfg := &ChatConfig{Thinking: thinking}
 				messages := []Message{{Role: "user", Content: "hi"}}
 				sender := func(*string, *string) error { return nil }

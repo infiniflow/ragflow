@@ -13,6 +13,7 @@ export default {
       next: 'Siguiente',
       create: 'Crear',
       edit: 'Editar',
+      configuration: 'Configuración',
       upload: 'Subir',
       english: 'Ingles',
       spanish: 'Español',
@@ -81,9 +82,9 @@ export default {
       reselectParserAfterUploadHint:
         'Continúa con la carga y el sistema cambiará automáticamente estos archivos a una configuración de análisis integrada compatible.',
       dataset: 'Conjunto de datos',
-      testing: 'Pruebas de recuperación',
+      retrievalTesting: 'Recuperación',
+      testing: 'Recuperación',
       files: 'Archivos',
-      configuration: 'Configuración',
       name: 'Nombre',
       namePlaceholder: '¡Por favor ingresa un nombre',
       doc: 'Documentos',
@@ -544,6 +545,8 @@ export default {
       destinationFolder: 'Carpeta de destino',
     },
     flow: {
+      historyVersion: 'Versiones',
+      setting: 'Ajustes',
       cite: 'Mostrar citas',
       citeTip: 'Consejo de cita',
       name: 'Nombre',

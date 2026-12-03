@@ -1,3 +1,4 @@
+import { RetrievalFrom } from '@/constants/agent';
 import { Collapse } from '@/components/collapse';
 import { CrossLanguageFormField } from '@/components/cross-language-form-field';
 import { KnowledgeBaseFormField } from '@/components/knowledge-base-item';
@@ -35,7 +36,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { z } from 'zod';
-import { RetrievalFrom, initialRetrievalValues } from '../../constant';
+import { initialRetrievalValues } from '../../constant';
 import { useResourceTenantId } from '../../context';
 import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';

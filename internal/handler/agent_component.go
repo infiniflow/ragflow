@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"ragflow/internal/license"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -45,6 +46,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+	"ragflow/internal/service"
 )
 
 // GetComponentInputForm GET /api/v1/agents/:canvas_id/components/:component_id/input-form
@@ -158,6 +160,11 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 			return
 		}
 		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+
+	if service.IsIngestionCanvas(cv) && !service.IngestionPipelinePreviewEnabled() {
+		respondFeatureDisabled(c, license.ErrFeatureDisabled)
 		return
 	}
 
