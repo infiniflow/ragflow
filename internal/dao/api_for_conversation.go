@@ -158,16 +158,6 @@ func (dao *API4ConversationDAO) GetRunSession(ctx context.Context, db *gorm.DB, 
 	return dao.getSession(ctx, db, sessionID, agentID)
 }
 
-func (dao *API4ConversationDAO) PinVersion(ctx context.Context, db *gorm.DB, sessionID, agentID, versionID string) error {
-	result := db.WithContext(ctx).Model(&entity.API4Conversation{}).
-		Where("id = ? AND dialog_id = ? AND agent_version_id IS NULL", sessionID, agentID).
-		UpdateColumn("agent_version_id", versionID)
-	if result.Error == nil && result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return result.Error
-}
-
 func (dao *API4ConversationDAO) getSession(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
 	var result entity.API4Conversation
 	tx := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Where("id = ? AND dialog_id = ?", sessionID, agentID).Find(&result)

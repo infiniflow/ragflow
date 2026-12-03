@@ -153,10 +153,6 @@ func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 	if err != nil || !strings.Contains(answer, "Your answer?") {
 		t.Fatalf("waiting: %q %v", answer, err)
 	}
-	updated := channelMessageDSL("updated")
-	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(updated)).Error; err != nil {
-		t.Fatal(err)
-	}
 	if mode == "different-process" {
 		// Recover the persisted interrupt without the first process's Runner.
 		runner = NewAgentServiceWithOptions(canvas.NewKvrocksCheckPointStoreWithClient(client, time.Hour), nil, tracker)
@@ -171,8 +167,8 @@ func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 	if session.Source == nil || *session.Source != string(entity.AgentSessionSourceChatChannel) {
 		t.Fatalf("session source = %v, want %q", session.Source, entity.AgentSessionSourceChatChannel)
 	}
-	if session.AgentVersionID == nil || session.RuntimeState["checkpoint_dsl"] != nil || session.RuntimeState["checkpoint_workflow_id"] != nil {
-		t.Fatal("paused session should keep only a workflow reference")
+	if session.AgentVersionID != nil || session.RuntimeState["draft_fingerprint"] == nil {
+		t.Fatal("paused draft session should keep a fingerprint and no version id")
 	}
 	msg.Text = "hello"
 	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
@@ -182,6 +178,13 @@ func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
 	if err != nil || !strings.Contains(answer, "Your answer?") {
 		t.Fatalf("fresh turn after resume: %q %v", answer, err)
+	}
+	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(channelMessageDSL("updated"))).Error; err != nil {
+		t.Fatal(err)
+	}
+	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
+	if err != nil || answer != "updated" {
+		t.Fatalf("restart against edited draft: %q %v", answer, err)
 	}
 	msg.ChatID = "external-two"
 	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
@@ -213,7 +216,7 @@ func channelMessageDSL(text string) map[string]any {
 	}
 }
 
-func TestChatChannelAgentDraftEditsPreservePinnedConversation(t *testing.T) {
+func TestChatChannelAgentDraftEditsPreserveConversation(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	createChatChannelTestAPIKey(t, db, "owner")
@@ -243,7 +246,7 @@ func TestChatChannelAgentDraftEditsPreservePinnedConversation(t *testing.T) {
 	if len(beforeHistory) != 2 {
 		t.Fatalf("first turn history = %#v", beforeHistory)
 	}
-	// Every existing session stays pinned across draft edits.
+	// Explicit versions stay pinned across draft edits.
 	run := func(id, version, want string) {
 		t.Helper()
 		events, err := runner.RunAgent(WithAgentSessionID(ctx, id), "workflow", id, version, "probe", nil)
@@ -261,8 +264,8 @@ func TestChatChannelAgentDraftEditsPreservePinnedConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg.Text = "second"
-	if answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg); err != nil || answer != "v1" {
-		t.Fatalf("pinned conversation: %q %v", answer, err)
+	if answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg); err != nil || answer != "v2" {
+		t.Fatalf("updated draft conversation: %q %v", answer, err)
 	}
 	session = getAPIConversationForTest(t, db, sessionID)
 	history := session.RuntimeState["history"].([]any)
@@ -272,7 +275,7 @@ func TestChatChannelAgentDraftEditsPreservePinnedConversation(t *testing.T) {
 	if session.RuntimeState["checkpoint_workflow_id"] != nil {
 		t.Fatalf("completed turn kept a checkpoint workflow reference: %#v", session.RuntimeState)
 	}
-	run("ordinary", "", "v1")
+	run("ordinary", "", "v2")
 	run("explicit-version", "released", "v1")
 	run("explicit-version", "", "v1")
 	run("new-ordinary", "", "v2")

@@ -35,11 +35,11 @@ export const useSendSessionMessage = (session?: IAgentLogResponse) => {
       ? beginParameters.inputs
       : EmptyBeginInputs;
 
-  const workflow = sessionId
-    ? session?.id === sessionId
-      ? session?.dsl
-      : undefined
-    : canvasInfo?.dsl;
+  const activeSession =
+    sessionId && session?.id === sessionId ? session : undefined;
+  const workflow = activeSession?.agent_version_id
+    ? activeSession.dsl
+    : (canvasInfo?.dsl ?? activeSession?.dsl);
   const beginNode = workflow?.graph?.nodes?.find((node) => node.id === BeginId);
   const prologue = get(beginNode, 'data.form.enablePrologue')
     ? get(beginNode, 'data.form.prologue')

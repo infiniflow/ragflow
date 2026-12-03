@@ -38,3 +38,19 @@ func RestoreSessionState(dsl, state map[string]any) {
 		}
 	}
 }
+
+// RestoreConversationState carries the conversation across a draft change.
+func RestoreConversationState(dsl, state map[string]any) {
+	for _, key := range []string{"history", "memory"} {
+		if value, ok := state[key]; ok {
+			dsl[key] = value
+		}
+	}
+	globals, _ := dsl["globals"].(map[string]any)
+	previous, _ := state["globals"].(map[string]any)
+	for _, key := range []string{"sys.history", "sys.conversation_turns"} {
+		if value, ok := previous[key]; ok {
+			globals[key] = value
+		}
+	}
+}

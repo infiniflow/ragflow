@@ -18,16 +18,17 @@ package dao
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	dslpkg "ragflow/internal/agent/dsl"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
-const agentSessionVersionTargetVersion = "v1.0.0.5"
+const agentSessionVersionTargetVersion = "v1.0.0.6"
 
 func migrateAgentSessionVersions(ctx context.Context, db *gorm.DB) error {
 	version, err := GetDatabaseMigrationVersion(ctx, db)
@@ -41,40 +42,68 @@ func migrateAgentSessionVersions(ctx context.Context, db *gorm.DB) error {
 			return err
 		}
 	}
+	if !shouldSkipMigration(version, "v1.0.0.5") {
+		if err := removeLegacyAgentSessionWorkflows(scoped); err != nil {
+			return err
+		}
+	}
+
+	columns, err := migrator.ColumnTypes(&entity.UserCanvasVersion{})
+	if err != nil {
+		return err
+	}
+	for _, column := range columns {
+		if column.Name() != "session_snapshot" {
+			continue
+		}
+		if err := scoped.Transaction(func(tx *gorm.DB) error {
+			snapshots := tx.Model(&entity.UserCanvasVersion{}).Where("session_snapshot = ?", true)
+			if err := tx.Model(&entity.API4Conversation{}).
+				Where("agent_version_id IN (?)", snapshots.Select("id")).
+				UpdateColumn("agent_version_id", nil).Error; err != nil {
+				return fmt.Errorf("unpin sessions from automatic draft versions: %w", err)
+			}
+			return tx.Where("session_snapshot = ?", true).Delete(&entity.UserCanvasVersion{}).Error
+		}); err != nil {
+			return err
+		}
+		if err := scoped.Exec("ALTER TABLE user_canvas_version DROP COLUMN session_snapshot").Error; err != nil {
+			return fmt.Errorf("drop automatic draft version flag: %w", err)
+		}
+		break
+	}
+	return setDatabaseMigrationVersion(ctx, db, agentSessionVersionTargetVersion)
+}
+
+func removeLegacyAgentSessionWorkflows(db *gorm.DB) error {
+	migrator := db.Migrator()
 	columns, err := migrator.ColumnTypes(&entity.API4Conversation{})
 	if err != nil {
 		return err
 	}
-	fields := []string{"s.id", "a.id AS agent_id", "v.id AS version_id", "s.runtime_state"}
+	fields := []string{"id", "runtime_state"}
 	var drops []string
 	for _, column := range columns {
 		switch column.Name() {
-		case "dsl", "version_title":
-			fields = append(fields, "s."+column.Name())
-			drops = append(drops, column.Name())
+		case "dsl":
+			fields = append(fields, "dsl")
+			drops = append(drops, "dsl")
+		case "version_title":
+			drops = append(drops, "version_title")
 		}
 	}
-	const checkpointTable = "agent_checkpoint_workflow"
-	hasCheckpointTable := migrator.HasTable(checkpointTable)
 	type session struct {
 		ID           string
-		AgentID      *string
-		VersionID    *string
 		RuntimeState entity.JSONMap
 		DSL          *string
-		VersionTitle *string
 	}
 	const batchSize = 100
 	lastID := ""
-	versions := NewUserCanvasVersionDAO()
 	for {
 		var rows []session
-		query := scoped.Table("api_4_conversation AS s").Select(fields).
-			Joins("LEFT JOIN user_canvas a ON a.id = s.dialog_id").
-			Joins("LEFT JOIN user_canvas_version v ON v.id = s.agent_version_id AND v.user_canvas_id = a.id").
-			Order("s.id").Limit(batchSize)
+		query := db.Table("api_4_conversation").Select(fields).Order("id").Limit(batchSize)
 		if lastID != "" {
-			query = query.Where("s.id > ?", lastID)
+			query = query.Where("id > ?", lastID)
 		}
 		if err := query.Find(&rows).Error; err != nil {
 			return err
@@ -82,67 +111,22 @@ func migrateAgentSessionVersions(ctx context.Context, db *gorm.DB) error {
 		if len(rows) == 0 {
 			break
 		}
-
-		if err := scoped.Transaction(func(tx *gorm.DB) error {
-			drafts := make(map[string]string)
+		if err := db.Transaction(func(tx *gorm.DB) error {
 			for _, row := range rows {
 				state := row.RuntimeState
-				workflow, hasWorkflow := state["checkpoint_dsl"].(map[string]any)
-				checkpointID, _ := state["checkpoint_workflow_id"].(string)
+				if len(state) == 0 && row.DSL != nil {
+					var legacy entity.JSONMap
+					if err := legacy.Scan(*row.DSL); err != nil {
+						common.Warn("Clearing unreadable legacy agent session DSL", zap.String("session_id", row.ID))
+					} else {
+						state = dslpkg.ExtractSessionState(legacy)
+					}
+				}
 				delete(state, "checkpoint_dsl")
 				delete(state, "checkpoint_workflow_id")
 				delete(state, "variables")
-				if row.AgentID != nil {
-					agentID := *row.AgentID
-					if !hasWorkflow && checkpointID != "" {
-						var checkpoint struct{ DSL entity.JSONMap }
-						if !hasCheckpointTable {
-							return fmt.Errorf("session %s references a missing checkpoint table", row.ID)
-						}
-						if err := tx.Table(checkpointTable).Select("dsl").
-							Take(&checkpoint, "id = ? AND agent_id = ?", checkpointID, agentID).Error; err != nil {
-							return fmt.Errorf("load checkpoint workflow for session %s: %w", row.ID, err)
-						}
-						workflow, hasWorkflow = checkpoint.DSL, true
-					}
-					if !hasWorkflow && row.VersionID == nil && row.DSL != nil {
-						var legacy entity.JSONMap
-						if err := legacy.Scan(*row.DSL); err == nil && len(legacy) > 0 {
-							if len(state) == 0 {
-								state = dslpkg.ExtractSessionState(legacy)
-							}
-							for _, key := range []string{"globals", "history", "memory"} {
-								delete(legacy, key)
-							}
-							workflow, hasWorkflow = legacy, true
-						}
-					}
-					if hasWorkflow {
-						snapshot, err := versions.SaveSessionSnapshot(ctx, tx, agentID, workflow, row.VersionTitle)
-						if err != nil {
-							return err
-						}
-						row.VersionID = &snapshot.ID
-					} else if row.VersionID == nil {
-						id, ok := drafts[agentID]
-						if !ok {
-							var agent entity.UserCanvas
-							if err := tx.Select("dsl").Take(&agent, "id = ?", agentID).Error; err != nil {
-								return err
-							}
-							snapshot, err := versions.SaveSessionSnapshot(ctx, tx, agentID, agent.DSL, nil)
-							if err != nil {
-								return err
-							}
-							id = snapshot.ID
-							drafts[agentID] = id
-						}
-						row.VersionID = &id
-					}
-				}
-				if err := tx.Table("api_4_conversation").Where("id = ?", row.ID).
-					Updates(map[string]any{"agent_version_id": row.VersionID, "runtime_state": state}).Error; err != nil {
-					return fmt.Errorf("pin workflow for agent session %s: %w", row.ID, err)
+				if err := tx.Table("api_4_conversation").Where("id = ?", row.ID).Update("runtime_state", state).Error; err != nil {
+					return fmt.Errorf("migrate agent session state %s: %w", row.ID, err)
 				}
 			}
 			return nil
@@ -152,14 +136,12 @@ func migrateAgentSessionVersions(ctx context.Context, db *gorm.DB) error {
 		lastID = rows[len(rows)-1].ID
 	}
 	for _, column := range drops {
-		if err := scoped.Exec("ALTER TABLE api_4_conversation DROP COLUMN " + column).Error; err != nil {
+		if err := db.Exec("ALTER TABLE api_4_conversation DROP COLUMN " + column).Error; err != nil {
 			return fmt.Errorf("drop obsolete agent session column %s: %w", column, err)
 		}
 	}
-	if hasCheckpointTable {
-		if err := migrator.DropTable(checkpointTable); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
+	if migrator.HasTable("agent_checkpoint_workflow") {
+		return migrator.DropTable("agent_checkpoint_workflow")
 	}
-	return setDatabaseMigrationVersion(ctx, db, agentSessionVersionTargetVersion)
+	return nil
 }

@@ -37,6 +37,7 @@ func TestMigrateAgentSessionVersions(t *testing.T) {
 	for _, statement := range []string{
 		"ALTER TABLE api_4_conversation ADD COLUMN dsl TEXT",
 		"ALTER TABLE api_4_conversation ADD COLUMN version_title TEXT",
+		"ALTER TABLE user_canvas_version ADD COLUMN session_snapshot BOOLEAN NOT NULL DEFAULT FALSE",
 		"CREATE TABLE agent_checkpoint_workflow (id TEXT PRIMARY KEY, agent_id TEXT, dsl TEXT)",
 		"INSERT INTO agent_checkpoint_workflow VALUES ('checkpoint', 'agent', '{\"graph\":\"paused\"}')",
 	} {
@@ -50,9 +51,13 @@ func TestMigrateAgentSessionVersions(t *testing.T) {
 	if err := db.Create(&entity.UserCanvasVersion{ID: "saved", UserCanvasID: "agent", DSL: entity.JSONMap{"graph": "version"}}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Exec("INSERT INTO user_canvas_version (id, user_canvas_id, dsl, session_snapshot) VALUES (?, ?, ?, ?)", "snapshot", "agent", `{"graph":"old draft"}`, true).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Create(&[]entity.API4Conversation{
 		{ID: "legacy", DialogID: "agent", UserID: "owner"},
 		{ID: "draft", DialogID: "agent", UserID: "owner"},
+		{ID: "auto-pinned", DialogID: "agent", UserID: "owner", AgentVersionID: new("snapshot")},
 		{ID: "pinned", DialogID: "agent", UserID: "owner", AgentVersionID: new("saved")},
 		{ID: "embedded", DialogID: "agent", UserID: "owner", RuntimeState: entity.JSONMap{"checkpoint_dsl": map[string]any{"graph": "paused"}}},
 		{ID: "reference", DialogID: "agent", UserID: "owner", AgentVersionID: new("saved"), RuntimeState: entity.JSONMap{"checkpoint_workflow_id": "checkpoint", "history": []any{"history"}}},
@@ -78,16 +83,17 @@ func TestMigrateAgentSessionVersions(t *testing.T) {
 		t.Fatalf("message count = %d, err = %v", messages, err)
 	}
 
-	ids := make(map[string]string)
-	for id, graph := range map[string]string{"legacy": "legacy", "draft": "draft", "pinned": "version", "embedded": "paused", "reference": "paused"} {
+	for _, id := range []string{"legacy", "draft", "auto-pinned", "pinned", "embedded", "reference"} {
 		session, err := NewAPI4ConversationDAO().GetRunSession(ctx, db, id, "agent")
-		if err != nil || session == nil || session.AgentVersionID == nil {
-			t.Fatalf("session %s missing version: %+v %v", id, session, err)
+		if err != nil || session == nil {
+			t.Fatalf("session %s: %+v %v", id, session, err)
 		}
-		ids[id] = *session.AgentVersionID
-		version, err := NewUserCanvasVersionDAO().GetByID(ctx, db, ids[id])
-		if err != nil || version.DSL["graph"] != graph {
-			t.Fatalf("session %s: wanted graph %s, got %+v %v", id, graph, version, err)
+		if id == "pinned" || id == "reference" {
+			if session.AgentVersionID == nil || *session.AgentVersionID != "saved" {
+				t.Fatalf("session %s lost its explicit version", id)
+			}
+		} else if session.AgentVersionID != nil {
+			t.Fatalf("session %s should follow the draft", id)
 		}
 		if session.RuntimeState["checkpoint_dsl"] != nil || session.RuntimeState["checkpoint_workflow_id"] != nil {
 			t.Fatalf("session %s retained old checkpoint fields", id)
@@ -96,7 +102,8 @@ func TestMigrateAgentSessionVersions(t *testing.T) {
 			t.Fatalf("lost session state for %s", id)
 		}
 	}
-	if ids["pinned"] != "saved" || ids["embedded"] != ids["reference"] {
-		t.Fatalf("unexpected migrated version IDs: %#v", ids)
+	var count int64
+	if err := db.Model(&entity.UserCanvasVersion{}).Count(&count).Error; err != nil || count != 1 || db.Migrator().HasColumn(&entity.UserCanvasVersion{}, "session_snapshot") {
+		t.Fatalf("automatic versions or their column remain: %d, %v", count, err)
 	}
 }

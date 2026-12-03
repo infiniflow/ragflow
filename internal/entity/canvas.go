@@ -75,14 +75,14 @@ func (CanvasTemplate) TableName() string {
 
 // UserCanvasVersion user canvas version model
 type UserCanvasVersion struct {
-	ID              string  `gorm:"column:id;primaryKey;size:32" json:"id"`
-	UserCanvasID    string  `gorm:"column:user_canvas_id;size:255;not null;index" json:"user_canvas_id"`
-	Title           *string `gorm:"column:title;size:255" json:"title,omitempty"`
-	Description     *string `gorm:"column:description;type:longtext" json:"description,omitempty"`
-	Release         bool    `gorm:"column:release;not null;default:false;index" json:"release"`
-	DSL             JSONMap `gorm:"column:dsl;type:longtext" json:"dsl,omitempty"`
-	Alias           *string `gorm:"column:alias;size:255" json:"alias,omitempty"`
-	SessionSnapshot bool    `gorm:"column:session_snapshot;not null;default:false" json:"-"`
+	ID           string  `gorm:"column:id;primaryKey;size:32" json:"id"`
+	UserCanvasID string  `gorm:"column:user_canvas_id;size:255;not null;index" json:"user_canvas_id"`
+	Title        *string `gorm:"column:title;size:255" json:"title,omitempty"`
+	Description  *string `gorm:"column:description;type:longtext" json:"description,omitempty"`
+	Release      bool    `gorm:"column:release;not null;default:false;index" json:"release"`
+	DSL          JSONMap `gorm:"column:dsl;type:longtext" json:"dsl,omitempty"`
+	Alias        *string `gorm:"column:alias;size:255" json:"alias,omitempty"`
+
 	BaseModel
 }
 

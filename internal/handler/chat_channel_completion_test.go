@@ -122,7 +122,7 @@ func TestChatChannelCompletionRESTAgentRefreshAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg.Text = "second"
-	run("first")
+	run("updated")
 	var resumed entity.API4Conversation
 	if err := dao.DB.Take(&resumed, "id = ?", first.ID).Error; err != nil {
 		t.Fatal(err)
@@ -149,9 +149,9 @@ func TestChatChannelCompletionRESTAgentRefreshAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg.Text = "answer"
-	run("got: answer")
+	run("after pause")
 	msg.Text = "fresh"
-	run("Your answer?")
+	run("after pause")
 	msg.ChatID = "new"
 	run("after pause")
 	var count int64

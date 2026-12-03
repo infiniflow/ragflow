@@ -41,8 +41,8 @@ func TestAgentSessionWorkflowSelection(t *testing.T) {
 	draft := create(nil)
 	pinned := create(new("saved"))
 	sameDraft := create(nil)
-	if draft.AgentVersionID == nil || sameDraft.AgentVersionID == nil || *draft.AgentVersionID != *sameDraft.AgentVersionID {
-		t.Fatalf("identical drafts did not share their session version")
+	if draft.AgentVersionID != nil || sameDraft.AgentVersionID != nil {
+		t.Fatal("draft sessions should not have version IDs")
 	}
 	versions, err := svc.ListVersions(ctx, "agent")
 	if err != nil || len(versions) != 1 || versions[0].ID != "saved" {
@@ -70,17 +70,21 @@ func TestAgentSessionWorkflowSelection(t *testing.T) {
 	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "agent").Update("dsl", entity.JSONMap(channelMessageDSL("updated"))).Error; err != nil {
 		t.Fatal(err)
 	}
-	run(draft.ID, "original")
+	run(draft.ID, "updated")
 	run(create(nil).ID, "updated")
 	run(pinned.ID, "original")
 
 	draft = getAPIConversationForTest(t, db, draft.ID)
 	pinned = getAPIConversationForTest(t, db, pinned.ID)
-	if draft.AgentVersionID == nil || pinned.AgentVersionID == nil || *pinned.AgentVersionID != "saved" {
+	if draft.AgentVersionID != nil || pinned.AgentVersionID == nil || *pinned.AgentVersionID != "saved" {
 		t.Fatalf("unexpected session pins: %v, %v", draft.AgentVersionID, pinned.AgentVersionID)
 	}
 	if history, _ := draft.RuntimeState["history"].([]any); len(history) != 4 {
 		t.Fatalf("draft history = %#v", history)
+	}
+	var versionCount int64
+	if err := db.Model(&entity.UserCanvasVersion{}).Where("user_canvas_id = ?", "agent").Count(&versionCount).Error; err != nil || versionCount != 1 {
+		t.Fatalf("agent version count = %d, err = %v", versionCount, err)
 	}
 	if db.Migrator().HasColumn(&entity.API4Conversation{}, "dsl") {
 		t.Fatal("new session schema contains a DSL column")

@@ -632,14 +632,27 @@ func (s *AgentService) getAgentSessionVersion(ctx context.Context, agentID, vers
 func (s *AgentService) loadAgentSessionVersions(ctx context.Context, agentID string, sessions []*entity.API4Conversation, includeDSL bool) error {
 	versionsByID := make(map[string]entity.UserCanvasVersion)
 	var ids []string
+	var draftSessions []*entity.API4Conversation
 	for _, session := range sessions {
 		if session.AgentVersionID == nil {
+			if includeDSL {
+				draftSessions = append(draftSessions, session)
+			}
 			continue
 		}
 		id := *session.AgentVersionID
 		if _, exists := versionsByID[id]; !exists {
 			ids = append(ids, id)
 			versionsByID[id] = entity.UserCanvasVersion{}
+		}
+	}
+	if len(draftSessions) > 0 {
+		canvas, err := s.canvasDAO.GetByID(ctx, dao.DB, agentID)
+		if err != nil {
+			return fmt.Errorf("load agent session draft: %w", err)
+		}
+		for _, session := range draftSessions {
+			session.DSL = canvas.DSL
 		}
 	}
 	if len(ids) == 0 {
@@ -676,7 +689,7 @@ type CreateAgentSessionRequest struct {
 	AgentVersionID *string
 }
 
-// CreateAgentSession pins the session to a saved version or a snapshot of the current draft.
+// CreateAgentSession uses the current draft unless the caller pins a saved version.
 func (s *AgentService) CreateAgentSession(ctx context.Context, req *CreateAgentSessionRequest) (*entity.API4Conversation, common.ErrorCode, error) {
 	if req == nil {
 		return nil, common.CodeArgumentError, errors.New("create agent session: nil request")
@@ -748,13 +761,6 @@ func (s *AgentService) CreateAgentSession(ctx context.Context, req *CreateAgentS
 		source = string(entity.AgentSessionSourceAgent)
 	}
 
-	if version == nil {
-		version, err = s.versionDAO.SaveSessionSnapshot(ctx, dao.DB, req.AgentID, dsl, nil)
-		if err != nil {
-			return nil, common.CodeServerError, fmt.Errorf("save agent session draft: %w", err)
-		}
-	}
-
 	id := common.GenerateUUID()
 
 	// CreateTime / UpdateTime / CreateDate / UpdateDate are filled in
@@ -768,9 +774,11 @@ func (s *AgentService) CreateAgentSession(ctx context.Context, req *CreateAgentS
 		ExpUserID:      &userID,
 		Message:        messages,
 		Source:         &source,
-		DSL:            version.DSL,
-		AgentVersionID: &version.ID,
-		VersionTitle:   version.Title,
+		DSL:            dsl,
+		AgentVersionID: req.AgentVersionID,
+	}
+	if version != nil {
+		row.VersionTitle = version.Title
 	}
 	if err := s.api4ConversationDAO.Create(ctx, dao.DB, row); err != nil {
 		if errors.Is(err, dao.ErrUserCanvasVersionNotFound) {

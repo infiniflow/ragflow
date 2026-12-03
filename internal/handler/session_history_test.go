@@ -192,13 +192,17 @@ func TestGetAgentSessionIncludeDSL(t *testing.T) {
 			if err := json.Unmarshal([]byte(tt.dsl), &workflow); err != nil {
 				t.Fatal(err)
 			}
-			version := entity.UserCanvasVersion{ID: "pinned", UserCanvasID: "agent", DSL: workflow, SessionSnapshot: !tt.pinned}
-			if err := db.Create(&version).Error; err != nil {
-				t.Fatal(err)
+			var versionID *string
+			if tt.pinned {
+				version := entity.UserCanvasVersion{ID: "pinned", UserCanvasID: "agent", DSL: workflow}
+				if err := db.Create(&version).Error; err != nil {
+					t.Fatal(err)
+				}
+				versionID = &version.ID
 			}
 			if err := dao.NewAPI4ConversationDAO().Create(c.Request.Context(), db, &entity.API4Conversation{
 				ID: "session", DialogID: "agent", UserID: "user-1",
-				AgentVersionID: &version.ID,
+				AgentVersionID: versionID,
 				Message:        json.RawMessage(`[{"id":"answer","role":"assistant","content":"answer"}]`),
 			}); err != nil {
 				t.Fatal(err)
