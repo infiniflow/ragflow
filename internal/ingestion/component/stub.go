@@ -38,13 +38,6 @@ func bindDocumentPreview(ctx context.Context, _ string, _ *string) context.Conte
 	return ctx
 }
 
-// defaultMarkGroupMemberInactive is a no-op in the community edition: model
-// groups are enterprise-only, so gp- references never resolve and no member
-// can be flipped. It reports false — nothing was retired.
-func defaultMarkGroupMemberInactive(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _, _ string) (bool, error) {
-	return false, nil
-}
-
 func publishPreviewFile(map[string]any, fileInputs)       {}
 func previewFileInputs(map[string]any) (fileInputs, bool) { return fileInputs{}, false }
 
