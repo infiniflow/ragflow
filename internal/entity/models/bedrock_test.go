@@ -222,8 +222,8 @@ func TestMapChatConfigToInferenceForwardsAllFields(t *testing.T) {
 	if inf == nil {
 		t.Fatal("expected non-nil inferenceConfig")
 	}
-	if inf.MaxTokens != nil {
-		t.Errorf("maxTokens should be omitted, got %v", inf.MaxTokens)
+	if inf.MaxTokens == nil || *inf.MaxTokens != 4096 {
+		t.Errorf("maxTokens=%v, want 4096", inf.MaxTokens)
 	}
 	if inf.Temperature == nil || *inf.Temperature != 0.5 {
 		t.Errorf("temperature=%v", inf.Temperature)
@@ -242,6 +242,37 @@ func TestMapChatConfigToInferenceReturnsNilWhenUnset(t *testing.T) {
 	}
 	if got := mapChatConfigToInference(&ChatConfig{}); got != nil {
 		t.Errorf("empty cfg: want nil, got %+v", got)
+	}
+}
+
+func TestBuildConverseRequestForwardsMaxTokens(t *testing.T) {
+	// Regression for the Bedrock max_tokens gap: a caller-set MaxTokens
+	// must reach the Converse inferenceConfig on the wire, like every
+	// other driver forwards it. Unset still means "model default" — the
+	// field must stay omitted, not serialized as a zero.
+	mt := 4096
+	req, err := buildConverseRequest([]Message{{Role: "user", Content: "Hi"}}, &ChatConfig{MaxTokens: &mt})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(body), `"maxTokens":4096`) {
+		t.Errorf("maxTokens missing from request body: %s", body)
+	}
+
+	req, err = buildConverseRequest([]Message{{Role: "user", Content: "Hi"}}, nil)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	body, err = json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(body), "maxTokens") {
+		t.Errorf("maxTokens should stay omitted when unset: %s", body)
 	}
 }
 
