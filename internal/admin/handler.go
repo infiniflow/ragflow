@@ -566,7 +566,7 @@ func (h *Handler) GetServicesByType(c *gin.Context) {
 		return
 	}
 
-	services, err := h.service.GetServicesByType(serviceType)
+	services, err := h.service.GetServicesByType(c.Request.Context(), serviceType)
 	if err != nil {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return

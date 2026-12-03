@@ -34,7 +34,6 @@ import (
 	"ragflow/internal/compliance"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
-	"ragflow/internal/engine/clickhouse"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
@@ -791,8 +790,25 @@ func (s *Service) ListServices(ctx context.Context) ([]ServiceStatus, error) {
 }
 
 // GetServicesByType get services by type
-func (s *Service) GetServicesByType(serviceType string) ([]map[string]interface{}, error) {
-	return nil, errors.New("get_services_by_type: not implemented")
+func (s *Service) GetServicesByType(ctx context.Context, serviceType string) ([]ServiceStatus, error) {
+	services, err := s.ListServices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return filterServicesByType(services, serviceType), nil
+}
+
+// filterServicesByType returns the services whose Type matches serviceType.
+// An empty serviceType matches nothing — the handler rejects that case
+// before reaching here.
+func filterServicesByType(services []ServiceStatus, serviceType string) []ServiceStatus {
+	var filtered []ServiceStatus
+	for _, svc := range services {
+		if svc.Type == serviceType {
+			filtered = append(filtered, svc)
+		}
+	}
+	return filtered
 }
 
 // getMySQLStatus gets MySQL service status
@@ -865,113 +881,6 @@ func (s *Service) getKvrocksStatus(ctx context.Context) ServiceStatus {
 	}
 
 	return newServiceStatus(serviceType, name, kvrocksConfig.Host, kvrocksConfig.Port, "timeout", startTime, "Kvrocks health check failed")
-}
-
-// getESClusterStats gets Elasticsearch cluster stats
-func (s *Service) getESClusterStats(ctx context.Context, serviceType string) map[string]interface{} {
-	name := "elasticsearch"
-	startTime := time.Now()
-
-	// The backend registers its own probe; this package never imports one. A
-	// build that does not link Elasticsearch — the desktop edition — has no
-	// probe for it and reports the backend as absent, which is the truth: the
-	// process has nowhere to dial.
-	clusterStats, err := engine.ProbeService(ctx, name, server.GetConfig())
-	if err != nil {
-		return map[string]interface{}{
-			"type":    serviceType,
-			"name":    name,
-			"status":  "timeout",
-			"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-			"message": fmt.Sprintf("error: %s", err.Error()),
-		}
-	}
-
-	return map[string]interface{}{
-		"type":    serviceType,
-		"name":    name,
-		"status":  "alive",
-		"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-		"message": clusterStats,
-	}
-}
-
-// getInfinityStatus gets Infinity service status
-func (s *Service) getInfinityStatus(serviceType string) map[string]interface{} {
-	name := "infinity"
-	startTime := time.Now()
-	// TODO: Implement actual Infinity health check
-	return map[string]interface{}{
-		"type":    serviceType,
-		"name":    name,
-		"status":  "unknown",
-		"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-		"message": "Infinity health check not implemented",
-	}
-}
-
-// checkTaskExecutorAlive checks if task executor is alive
-func (s *Service) checkTaskExecutorAlive(name string) (map[string]interface{}, error) {
-	// TODO: Implement actual task executor health check
-	return map[string]interface{}{
-		"service_name": name,
-		"status":       "unknown",
-		"message":      "Task executor health check not implemented",
-	}, nil
-}
-
-// checkNatsAlive checks if NATS is alive
-func (s *Service) checkNatsAlive(name string, ip string, port int) (map[string]interface{}, error) {
-
-	msgQueueEngine := engine.GetMessageQueueEngine()
-	if msgQueueEngine == nil {
-		return map[string]interface{}{
-			"service_name": name,
-			"status":       "Message queue engine not initialized",
-		}, nil
-	}
-
-	status := msgQueueEngine.CheckStatus()
-
-	return map[string]interface{}{
-		"service_name": name,
-		"status":       status,
-	}, nil
-}
-
-// checkTracingAlive checks if tracing is alive
-func (s *Service) checkTracingAlive(name string) (map[string]interface{}, error) {
-	return map[string]interface{}{
-		"service_name": name,
-		"status":       "unknown",
-		"message":      "Tracing health check not implemented",
-	}, nil
-}
-
-// checkOlapAlive checks if ClickHouse is alive
-func (s *Service) checkOlapAlive(name string) (map[string]interface{}, error) {
-	clickhouseDriver := clickhouse.GetDriver()
-	if clickhouseDriver == nil {
-		return map[string]interface{}{
-			"service_name": name,
-			"status":       "unknown",
-		}, nil
-	}
-
-	status, err := clickhouseDriver.Status()
-	if err != nil {
-		return map[string]interface{}{
-			"service_name": name,
-			"status":       "timeout",
-			"message":      fmt.Sprintf("error: %s", err.Error()),
-		}, nil
-	}
-
-	return map[string]interface{}{
-		"service_name": name,
-		"status":       "alive",
-		"message":      status,
-	}, nil
 }
 
 // ShutdownService shutdown service
