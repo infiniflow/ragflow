@@ -682,6 +682,11 @@ func (p *wikiPipeline) wikiMode() string {
 	return "entity"
 }
 
+func (p *wikiPipeline) configuredEntityPagesOnly() bool {
+	configuredOnly, _ := p.param.TemplateConfig["configured_entity_pages_only"].(bool)
+	return configuredOnly && p.wikiMode() == "entity"
+}
+
 func runMapBatches(
 	ctx context.Context,
 	batches [][]common.Chunk,
@@ -751,7 +756,7 @@ func (p *wikiPipeline) runEntityPlan() (wikiPlan, error) {
 	}
 
 	var entityTypes map[string]struct{}
-	if onlyConfigured, _ := p.param.TemplateConfig["configured_entity_pages_only"].(bool); onlyConfigured {
+	if p.configuredEntityPagesOnly() {
 		var names []string
 		for _, raw := range wikiTemplateFields(p.param.TemplateConfig, "entity") {
 			if field, ok := raw.(map[string]any); ok {
@@ -937,7 +942,7 @@ func (p *wikiPipeline) runLegacyPlan() (wikiPlan, error) {
 // order regardless of completion order (no concurrent append to a shared slice).
 // When no submitter is wired, jobs run serially (historic default).
 func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
-	if len(p.plan.Pages) == 0 {
+	if len(p.plan.Pages) == 0 && p.configuredEntityPagesOnly() {
 		return nil, nil
 	}
 	allPages := normalizeWikiPlanPages(p.plan.Pages, p.reduced)
