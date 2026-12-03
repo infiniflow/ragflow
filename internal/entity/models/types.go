@@ -34,6 +34,9 @@ type Message struct {
 	FunctionCall interface{}              `json:"function_call,omitempty"`
 	Refusal      interface{}              `json:"refusal,omitempty"`
 	Audio        interface{}              `json:"audio,omitempty"`
+
+	// Providers that support replaying reasoning serialize it alongside the assistant turn.
+	ReasoningContent string `json:"-"`
 }
 
 // ToolCallSession mirrors Python's common.mcp_tool_call_conn.ToolCallSession protocol.

@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"github.com/cloudwego/eino/schema"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -737,5 +738,56 @@ func TestMinimaxValidatesInputs(t *testing.T) {
 				t.Fatalf("expected %q error, got %v", tt.want, err)
 			}
 		})
+	}
+}
+
+func TestMinimaxM4Request(t *testing.T) {
+	thinking := false
+	history := toInternalMessages([]*schema.Message{
+		{Role: schema.Assistant, ReasoningContent: "saved reasoning", ToolCalls: []schema.ToolCall{{ID: "call-1", Type: "function", Function: schema.FunctionCall{Name: "lookup", Arguments: "{}"}}}},
+		{Role: schema.Tool, ToolCallID: "call-1", Content: "blue"},
+	})
+	for _, effort := range []string{"default", "none", "low", "medium", "high", "xhigh", "max"} {
+		t.Run(effort, func(t *testing.T) {
+			for _, stream := range []bool{false, true} {
+				body := buildMinimaxRequestBody(&ChatConfig{Thinking: &thinking, Effort: &effort}, "MiniMax-M4", history, stream)
+				if body["thinking"].(map[string]any)["type"] != "adaptive" || body["stream"] != stream {
+					t.Fatalf("unexpected thinking or streaming settings: %#v", body)
+				}
+				wantEffort := effort != "default" && effort != "none"
+				if got, ok := body["reasoning_effort"]; ok != wantEffort || (ok && got != effort) {
+					t.Errorf("unexpected reasoning_effort %v for %q", got, effort)
+				}
+				messages := body["messages"].([]map[string]any)
+				if messages[0]["reasoning_content"] != "saved reasoning" || messages[0]["tool_calls"] == nil || messages[1]["tool_call_id"] != "call-1" {
+					t.Errorf("tool history was not preserved: %#v", messages)
+				}
+			}
+		})
+	}
+}
+
+func TestMinimaxEarlierModelsKeepThinkingBehavior(t *testing.T) {
+	thinking, effort := false, "xhigh"
+	cfg := &ChatConfig{Thinking: &thinking, Effort: &effort}
+	messages := []Message{{Role: "assistant", ReasoningContent: "previous thought"}}
+	plain, err := json.Marshal(messages)
+	if err != nil || strings.Contains(string(plain), "previous thought") {
+		t.Fatalf("shared messages serialized provider-specific reasoning: %s, %v", plain, err)
+	}
+	if got := buildRequestBody(cfg, "another-model", messages, false)["messages"].([]map[string]any)[0]; got["reasoning_content"] != nil {
+		t.Fatalf("unexpected reasoning on generic OpenAI-compatible route: %#v", got)
+	}
+	for _, model := range []string{"MiniMax-M3", "MiniMax-M3.1-Flash"} {
+		body := buildMinimaxRequestBody(cfg, model, messages, false)
+		if body["reasoning_effort"] != nil || body["messages"].([]map[string]any)[0]["reasoning_content"] != nil {
+			t.Fatalf("%s received M4 settings: %#v", model, body)
+		}
+		if model == "MiniMax-M3" && body["thinking"].(map[string]any)["type"] != "disabled" {
+			t.Errorf("M3 should disable thinking")
+		}
+		if model == "MiniMax-M3.1-Flash" && body["thinking"] != nil {
+			t.Errorf("Flash should omit disabled thinking")
+		}
 	}
 }

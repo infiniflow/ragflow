@@ -3338,6 +3338,8 @@ optionsLoop:
 				effort = "medium"
 			case TokenHigh:
 				effort = "high"
+			case TokenXHigh:
+				effort = "xhigh"
 			case TokenMax:
 				effort = "max"
 			default:

@@ -170,6 +170,36 @@ func extractMinimaxErrorBody(body []byte) string {
 	return string(body)
 }
 
+// buildMinimaxRequestBody applies MiniMax thinking controls on both chat paths.
+func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
+	body := buildRequestBody(config, modelName, messages, stream)
+	if modelName == "MiniMax-M4" {
+		body["thinking"] = map[string]any{"type": "adaptive"}
+		if config != nil && config.Effort != nil {
+			switch effort := *config.Effort; effort {
+			case "low", "medium", "high", "xhigh", "max":
+				body["reasoning_effort"] = effort
+			}
+		}
+
+		// Keep the model's own reasoning alongside its tool call on the next turn.
+		history := body["messages"].([]map[string]any)
+		for i, message := range messages {
+			if message.Role == "assistant" && message.ReasoningContent != "" {
+				history[i]["reasoning_content"] = message.ReasoningContent
+			}
+		}
+	} else if config != nil && config.Thinking != nil {
+		if *config.Thinking {
+			body["thinking"] = map[string]any{"type": "adaptive"}
+			body["reasoning_split"] = true
+		} else if modelName != "MiniMax-M3.1-Flash" {
+			body["thinking"] = map[string]any{"type": "disabled"}
+		}
+	}
+	return body
+}
+
 // ChatWithMessages sends multiple messages with roles and returns response
 func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if err := m.APIConfigCheck(apiConfig); err != nil {
@@ -188,24 +218,7 @@ func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, m
 		return nil, err
 	}
 
-	// Build request body
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, false)
-
-	if chatModelConfig != nil {
-		if chatModelConfig.Thinking != nil {
-			if *chatModelConfig.Thinking {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "adaptive",
-				}
-				reqBody["reasoning_split"] = true
-			} else if modelName != "MiniMax-M3.1-Flash" { // always thinks; rejects "disabled"
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
-			}
-		}
-
-	}
+	reqBody := buildMinimaxRequestBody(chatModelConfig, modelName, messages, false)
 
 	body, err := m.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
@@ -247,25 +260,7 @@ func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		return err
 	}
 
-	// Build request body with streaming enabled
-	reqBody := buildRequestBody(modelConfig, modelName, messages, true)
-
-	if modelConfig != nil {
-		if modelConfig.Thinking != nil {
-			if *modelConfig.Thinking {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "adaptive",
-				}
-				reqBody["reasoning_split"] = true
-			} else if modelName != "MiniMax-M3.1-Flash" { // always thinks; rejects "disabled"
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
-			}
-		}
-
-	}
-
+	reqBody := buildMinimaxRequestBody(modelConfig, modelName, messages, true)
 	reqBody["stream_options"] = map[string]interface{}{"include_usage": true}
 
 	return m.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {

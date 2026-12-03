@@ -662,3 +662,13 @@ func TestParseAPICreateGroup(t *testing.T) {
 		})
 	}
 }
+
+func TestParseThinkChatExtraHighEffort(t *testing.T) {
+	cmd, err := NewParser("think chat message 'hi' effort xhigh;").Parse(APIMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Params["effort"] != "xhigh" || cmd.Params["thinking"] != true {
+		t.Fatalf("unexpected chat settings: %#v", cmd.Params)
+	}
+}

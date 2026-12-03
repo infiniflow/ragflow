@@ -335,6 +335,8 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenMedium, Value: ident}
 	case "HIGH":
 		return Token{Type: TokenHigh, Value: ident}
+	case "XHIGH":
+		return Token{Type: TokenXHigh, Value: ident}
 	case "MAX":
 		return Token{Type: TokenMax, Value: ident}
 	case "STORE":
