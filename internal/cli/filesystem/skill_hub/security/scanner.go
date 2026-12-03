@@ -501,6 +501,7 @@ func hasOddTrailingBackslash(text string) bool {
 // while the body expands, so the text inside `$(...)` and backticks is also
 // returned as code.
 func appendHeredocBody(content string, pos, number int, term heredocTerm, lines *[]logicalLine) (int, int) {
+	var expansion heredocExpansion
 	for pos < len(content) {
 		text, next, hasEOL := readPhysicalLine(content, pos)
 		match, nextPos, matchEOL, used := text, next, hasEOL, 1
@@ -525,21 +526,22 @@ func appendHeredocBody(content string, pos, number int, term heredocTerm, lines 
 			if !matchEOL {
 				number--
 			}
+			*lines = append(*lines, expansion.flush()...)
 			return pos, number
 		}
 		if !term.quoted {
-			for _, sub := range heredocSubstitutions(match) {
-				*lines = append(*lines, logicalLine{number: number, text: sub})
-			}
+			*lines = append(*lines, expansion.feed(match, number)...)
 		}
 		*lines = append(*lines, logicalLine{number: number, text: text, data: true})
 		pos = nextPos
 		number += used
 		if !matchEOL {
 			number--
+			*lines = append(*lines, expansion.flush()...)
 			return pos, number
 		}
 	}
+	*lines = append(*lines, expansion.flush()...)
 	return pos, number
 }
 
@@ -553,54 +555,94 @@ func readPhysicalLine(content string, pos int) (string, int, bool) {
 	return content[pos : pos+eol], pos + eol + 1, true
 }
 
-// heredocSubstitutions returns the text of every command substitution an
-// unquoted here-document body would run: `$(...)`, backticks and nested
-// substitutions. An escaped `$(` or backtick is literal text.
-func heredocSubstitutions(s string) []string {
-	var subs []string
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			i++
-		case '`':
-			j := i + 1
-			for j < len(s) && s[j] != '`' {
-				if s[j] == '\\' {
-					j++
+// heredocExpansion carries an open command substitution across the physical
+// lines of an unquoted here-document body. The shell expands the whole body as
+// one text, so a `$(` or backtick that is still open at the end of a line
+// continues into the following ones; tracking it per line would drop the
+// operand of a command written several lines below the opener.
+type heredocExpansion struct {
+	active bool
+	paren  bool // `$(` rather than a backtick
+	depth  int
+	start  int
+	buf    []byte
+}
+
+// feed consumes one physical body line and returns the substitutions that
+// closed on it. A newline inside an open substitution separates two commands,
+// so it becomes `;` — the same boundary a folded command line uses — which
+// keeps the inner commands visible to the rule scanner.
+func (h *heredocExpansion) feed(line string, number int) []logicalLine {
+	var out []logicalLine
+	for i := 0; i < len(line); i++ {
+		if !h.active {
+			switch line[i] {
+			case '\\':
+				// An escaped `$(` or backtick is literal text.
+				i++
+			case '`':
+				h.open(false, 0, number)
+			case '$':
+				if i+1 < len(line) && line[i+1] == '(' {
+					h.open(true, 1, number)
+					i++
 				}
-				j++
 			}
-			end := min(j, len(s))
-			subs = append(subs, s[i+1:end])
-			i = end
-		case '$':
-			if i+1 >= len(s) || s[i+1] != '(' {
-				continue
-			}
-			depth, j := 1, i+2
-			for j < len(s) && depth > 0 {
-				switch s[j] {
-				case '\\':
-					j++
-				case '(':
-					depth++
-				case ')':
-					depth--
-				}
-				j++
-			}
-			end := j
-			if depth == 0 {
-				end = j - 1
-			}
-			if end > len(s) {
-				end = len(s)
-			}
-			subs = append(subs, s[i+2:end])
-			i = j - 1
+			continue
 		}
+		if line[i] == '\\' && i+1 < len(line) {
+			// The escape belongs to the substitution text and hides the next
+			// byte from the delimiter search.
+			h.buf = append(h.buf, line[i], line[i+1])
+			i++
+			continue
+		}
+		if h.paren {
+			switch line[i] {
+			case '(':
+				h.depth++
+			case ')':
+				h.depth--
+				if h.depth == 0 {
+					out = append(out, h.close())
+					continue
+				}
+			}
+			h.buf = append(h.buf, line[i])
+			continue
+		}
+		if line[i] == '`' {
+			out = append(out, h.close())
+			continue
+		}
+		h.buf = append(h.buf, line[i])
 	}
-	return subs
+	if h.active {
+		h.buf = append(h.buf, ';')
+	}
+	return out
+}
+
+// flush returns the text still open when the body ends. An unterminated
+// substitution makes the shell reject the body, but reporting its text keeps
+// a body that only the closing delimiter hides from going uninspected.
+func (h *heredocExpansion) flush() []logicalLine {
+	if !h.active {
+		return nil
+	}
+	return []logicalLine{h.close()}
+}
+
+func (h *heredocExpansion) open(paren bool, depth, number int) {
+	h.active, h.paren, h.depth, h.start = true, paren, depth, number
+	h.buf = h.buf[:0]
+}
+
+func (h *heredocExpansion) close() logicalLine {
+	out := logicalLine{number: h.start, text: string(h.buf)}
+	h.active, h.paren, h.depth = false, false, 0
+	h.buf = h.buf[:0]
+	return out
 }
 
 // parseHeredocDelimiter reads the `<<` or `<<-` introducer at pos and returns
@@ -741,11 +783,14 @@ func scanQuotedRmExpansionDepth(line string, depth int) (string, bool) {
 				if close, ok := matchingParen(line, i); ok {
 					// Every level rescans its own slice, so nesting is bounded
 					// like the env -S rescan: a hostile line cannot grow the
-					// stack or the scan time without limit.
-					if depth < maxSplitDepth {
-						if operand, found := scanQuotedRmExpansionDepth(line[i+1:close], depth+1); found {
-							return operand, true
-						}
+					// stack or the scan time without limit. At the bound the
+					// body is no longer inspected, so its text is reported
+					// instead of silently dropping a command it may contain.
+					if depth >= maxSplitDepth {
+						return line[i+1 : close], true
+					}
+					if operand, found := scanQuotedRmExpansionDepth(line[i+1:close], depth+1); found {
+						return operand, true
 					}
 					i = close
 					continue
@@ -915,10 +960,13 @@ func scanCommandSegment(line string, start, end int, chain prefixChain, inCase, 
 			for _, span := range shellWordSpans(scanText, word.end, end) {
 				words = append(words, cmdWord{text: span.text})
 			}
-			if depth < maxSplitDepth {
-				if operand, found := scanArgvForQuotedRm(words, depth+1); found {
-					return operand, true, lastWordEnd, chain, inCase
-				}
+			// At the recursion bound the rebuilt argv is not inspected, so it
+			// is reported instead of silently dropping a command it may hold.
+			if depth >= maxSplitDepth {
+				return argvText(words), true, lastWordEnd, chain, inCase
+			}
+			if operand, found := scanArgvForQuotedRm(words, depth+1); found {
+				return operand, true, lastWordEnd, chain, inCase
 			}
 			continue
 		}
@@ -1155,10 +1203,10 @@ func scanArgvForQuotedRm(words []cmdWord, depth int) (string, bool) {
 				next = append(next, cmdWord{text: v, literal: true})
 			}
 			next = append(next, words[i+1:]...)
-			if depth < maxSplitDepth {
-				return scanArgvForQuotedRm(next, depth+1)
+			if depth >= maxSplitDepth {
+				return argvText(next), true
 			}
-			return "", false
+			return scanArgvForQuotedRm(next, depth+1)
 		}
 		if !chain.wrapperConsumes(word.text) && isRmArgvWord(word.text) {
 			return quotedRmArgvOperands(words[i+1:])
@@ -1166,6 +1214,16 @@ func scanArgvForQuotedRm(words []cmdWord, depth int) (string, bool) {
 		chain.feed(word.text)
 	}
 	return "", false
+}
+
+// argvText joins an argv back into one operand for a report, so a finding
+// raised at the recursion bound still carries the text left uninspected.
+func argvText(words []cmdWord) string {
+	texts := make([]string, len(words))
+	for i, word := range words {
+		texts[i] = word.text
+	}
+	return strings.Join(texts, " ")
 }
 
 // isRmArgvWord reports whether an argv word names the rm executable. An argv

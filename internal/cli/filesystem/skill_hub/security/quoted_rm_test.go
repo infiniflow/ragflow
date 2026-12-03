@@ -382,6 +382,40 @@ func TestScanSkillInspectsSubstitutionsInUnquotedHeredoc(t *testing.T) {
 	}
 }
 
+// An unquoted here-document expands as one text, so a substitution that opens
+// on one body line and closes on a later one still runs the command written
+// between them; the operand must not be dropped with the line that opened it.
+func TestScanSkillInspectsHeredocSubstitutionAcrossLines(t *testing.T) {
+	dollar := "#!/bin/sh\ncat <<EOF\n$(\nrm -rf \"x; $T\"\n)\nEOF\n"
+	if findings := scanContent(dollar); !hasPattern(findings, "rm_quoted_expansion") {
+		t.Fatalf("multi-line substitution in the here-document body was not inspected: %v", findings)
+	}
+	backtick := "#!/bin/sh\ncat <<EOF\n`\nrm -rf \"x; $T\"\n`\nEOF\n"
+	if findings := scanContent(backtick); !hasPattern(findings, "rm_quoted_expansion") {
+		t.Fatalf("multi-line backtick substitution in the here-document body was not inspected: %v", findings)
+	}
+	quoted := "#!/bin/sh\ncat <<'EOF'\n$(\nrm -rf \"x; $T\"\n)\nEOF\n"
+	if findings := scanContent(quoted); hasPattern(findings, "rm_quoted_expansion") {
+		t.Fatalf("quoted here-document body raised rm_quoted_expansion: %v", findings)
+	}
+}
+
+// The recursion bound must not hide a command: a substitution body that is no
+// longer rescanned is reported instead of being dropped. One level under the
+// bound is still inspected normally.
+func TestScanSkillReportsSubstitutionAtRecursionBound(t *testing.T) {
+	build := func(levels int) string {
+		return "#!/bin/sh\ncat > " + strings.Repeat(">(", levels) +
+			`rm -rf "a; $T"` + strings.Repeat(")", levels) + "\n"
+	}
+	if findings := scanContent(build(maxSplitDepth)); !hasPattern(findings, "rm_quoted_expansion") {
+		t.Fatalf("nested substitution under the bound was not inspected: %v", findings)
+	}
+	if findings := scanContent(build(maxSplitDepth + 1)); !hasPattern(findings, "rm_quoted_expansion") {
+		t.Fatalf("substitution body at the recursion bound was dropped: %v", findings)
+	}
+}
+
 // `<<<` is a here-string with no body, so the next line is code.
 func TestScanSkillKeepsCodeAfterHereString(t *testing.T) {
 	content := "#!/bin/sh\ncat <<< foo\nrm -rf \"a; $T\"\n"
