@@ -8,7 +8,7 @@ import {
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { IBuiltinPipelineListItem } from '@/interfaces/database/agent';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
-import { Copy } from 'lucide-react';
+import { CopyPlus } from 'lucide-react';
 import { useCallback, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useCopyBuiltinPipeline } from '@/components/agent-creation/hooks/use-copy-builtin-pipeline';
@@ -60,7 +60,7 @@ export function BuiltinPipelineCard({
               aria-label={t('common.copy')}
               onClick={handleCopyClick}
             >
-              <Copy className="size-4" />
+              <CopyPlus className="size-4" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>{t('common.copy')}</TooltipContent>
