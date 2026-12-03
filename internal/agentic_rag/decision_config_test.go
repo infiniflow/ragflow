@@ -18,13 +18,17 @@ package agentic_rag
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
@@ -272,5 +276,57 @@ func TestDecisionBackendCacheIsScopedToTenant(t *testing.T) {
 	}
 	if got := resolveDecisionBackend(withDecisionScope(context.Background(), "tenant-b", "")); got != nil {
 		t.Fatalf("tenant B received a cached backend it does not own (key %q)", got.key)
+	}
+}
+
+func TestResolvedDecisionBackendUsesSelectedProviderProtocol(t *testing.T) {
+	setupDecisionConfigDB(t)
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	t.Setenv(common.EnvDecisionPhrasings, "1")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/decisions" {
+			t.Errorf("request = %s %s, want POST /v1/decisions", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer key-gpt-6-luna" {
+			t.Errorf("incorrect instance credential")
+		}
+		var payload struct {
+			Model     string `json:"model"`
+			Input     string `json:"input"`
+			Questions []struct {
+				Name string `json:"name"`
+				Type string `json:"type"`
+			} `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(400)
+			return
+		}
+		if payload.Model != "gpt-6-luna" || payload.Input == "" || len(payload.Questions) != 1 || payload.Questions[0].Type != "predicate" {
+			t.Errorf("incorrect provider payload: %+v", payload)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"answers": []map[string]any{{"name": "p0_t0", "type": "predicate", "probability": 0.8}}})
+	}))
+	defer server.Close()
+	providerID, instanceID, modelID := seedDecisionModel(t, dao.DB, "tenant-1", "gpt-6-luna", int(entity.ModelTypeDecision))
+	if err := dao.DB.Model(&entity.TenantModelProvider{}).Where("id = ?", providerID).Update("provider_name", "OpenAI").Error; err != nil {
+		t.Fatal(err)
+	}
+	extra, _ := json.Marshal(map[string]string{"base_url": server.URL + "/v1"})
+	if err := dao.DB.Model(&entity.TenantModelInstance{}).Where("id = ?", instanceID).Update("extra", string(extra)).Error; err != nil {
+		t.Fatal(err)
+	}
+	seedTenantDecisionDefault(t, dao.DB, "tenant-1", modelID, nil)
+	backend := resolveDecisionBackend(withDecisionScope(t.Context(), "tenant-1", ""))
+	if backend == nil {
+		t.Fatal("selected provider did not resolve")
+	}
+	result, err := backend.askBatch(t.Context(), "Where is my order?", "", []string{"Your order ships tomorrow."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.probs) != 1 || result.probs[0] != 0.8 || !result.judged[0] {
+		t.Fatalf("incorrect normalized verdict: %+v", result)
 	}
 }
