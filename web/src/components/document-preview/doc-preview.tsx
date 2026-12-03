@@ -352,7 +352,13 @@ export const DocPreviewer: React.FC<DocPreviewerProps> = ({
               <DocxEditorViewer
                 editor={editor}
                 mode="read-only"
-                pageVirtualization={{ enabled: false }}
+                // The library virtualizes pages by default; upstream disabled
+                // it together with the importDocxFile dependency fix for the
+                // #19464 update loop, but the loop cause was the unstable
+                // callback (already ref'd above). Re-enabled so long DOCXs
+                // only mount pages near the viewport instead of every page
+                // canvas.
+                pageVirtualization={{ overscan: 3 }}
                 loadingState={
                   <div className="flex items-center justify-center p-8">
                     <Spin />
@@ -367,3 +373,9 @@ export const DocPreviewer: React.FC<DocPreviewerProps> = ({
     </div>
   );
 };
+
+// --- enterprise overlay note ---
+// Upstream-file edit in this OSS-synced file: pageVirtualization re-enabled
+// (overscan 3) so large DOCX previews mount a window of pages instead of all
+// pages; the #19464 loop fix that disabled it is the importDocxFile ref,
+// which is kept. Re-apply on upstream re-sync if dropped.
