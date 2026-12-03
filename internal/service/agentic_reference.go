@@ -38,7 +38,7 @@ import (
 // With no resolvable citations both come back unchanged: an empty reference
 // keeps the SSE shape the UI expects, and the untouched text is the honest state
 // of an answer whose sources could not be loaded.
-func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, datasetIDs []string, final string, registry *agentic_rag.EvidenceRegistry) (map[string]interface{}, string) {
+func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, datasetIDs, docIDs []string, final string, registry *agentic_rag.EvidenceRegistry) (map[string]interface{}, string) {
 	// Normalize the answer's markers BEFORE anything reads them. A reasoning
 	// model parks the whole answer inside <think>, so the normalization covers
 	// the entire text rather than a post-`</think>` tail: a handle sitting in
@@ -110,7 +110,8 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 			corpusIDs = append(corpusIDs, id)
 		}
 	}
-	rows := fetchChunksByIDs(ctx, datasetIDs, corpusIDs)
+	citationCtx := agentic_rag.WithDocumentScope(ctx, docIDs)
+	rows := fetchChunksByIDs(citationCtx, datasetIDs, corpusIDs)
 	for _, r := range rows {
 		if id, ok := r["id"].(string); ok {
 			byID[id] = r

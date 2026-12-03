@@ -123,6 +123,24 @@ func TestBuildCodexReferenceAppliesDocumentScope(t *testing.T) {
 	}
 }
 
+func TestBuildAgenticReferenceAppliesDocumentScope(t *testing.T) {
+	de := &fakeCitationEngine{chunks: []map[string]interface{}{
+		{"id": "c-pdf", "doc_id": "allowed-doc", "docnm_kwd": "allowed.pdf"},
+	}}
+	useCitationTestEngine(t, de)
+	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb1": "tenant-1"})
+	docIDs := []string{"allowed-doc"}
+	answer := `PDF evidence. (doc: allowed.pdf, doc_id: allowed-doc, chunk_id: c-pdf, snippet: "PDF evidence")`
+	ref, marked := (&ChatPipelineService{}).buildAgenticReference(ctx, []string{"kb1"}, docIDs, answer, agentic_rag.NewEvidenceRegistry())
+	if len(de.requests) != 1 || !reflect.DeepEqual(de.requests[0].Filter["doc_id"], docIDs) {
+		t.Fatalf("citation lookup did not apply document scope %v: %v", docIDs, de.requests)
+	}
+	chunks, ok := ref["chunks"].([]map[string]interface{})
+	if !ok || len(chunks) != 1 || chunks[0]["id"] != "c-pdf" || marked != "PDF evidence. [ID:0]" {
+		t.Fatalf("expected the allowed chunk at citation index 0, got reference %v and answer %q", ref, marked)
+	}
+}
+
 func TestBuildAgenticReferenceRetainsWebChunkCitations(t *testing.T) {
 	for _, answer := range []string{
 		"Public facts. [ID:1]",
@@ -135,7 +153,7 @@ func TestBuildAgenticReferenceRetainsWebChunkCitations(t *testing.T) {
 			registry.StampWebResult(web)
 			registry.StampWebResult(agentic_rag.WebResult{URL: "https://example.com/uncited", Content: "Other facts."})
 			s := &ChatPipelineService{}
-			reference, marked := s.buildAgenticReference(t.Context(), []string{"kb"}, answer, registry)
+			reference, marked := s.buildAgenticReference(t.Context(), []string{"kb"}, nil, answer, registry)
 			if !strings.Contains(marked, "[ID:0]") || strings.Contains(marked, "[ID:1]") {
 				t.Errorf("citation was not compacted to its reference position: %q", marked)
 			}
