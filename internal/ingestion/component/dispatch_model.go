@@ -35,40 +35,14 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/utility/modelcontext"
 
-	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
-// markGroupMemberInactive deactivates a gp- reference's currently picked
-// member of modelType so the next resolve of the same reference picks the
-// next member. Exposed as a package var for failover tests; the enterprise
-// build implements it, the community build is a no-op because gp-
-// references never resolve there.
-var markGroupMemberInactive = defaultMarkGroupMemberInactive
-
-// noteGroupMemberFailure flips the gp- group member an invocation just failed
-// against (memberName: the invoked target's model name) inactive, so a retry
-// that re-resolves the same reference picks the next member. Best-effort:
-// non-group references are ignored and failures are logged without masking
-// the invocation error. An empty memberName flips nothing — retiring
-// "the currently picked member" instead would risk a false kill.
-func noteGroupMemberFailure(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, modelRef, memberName string) {
-	if db == nil || strings.TrimSpace(modelRef) == "" {
-		return
-	}
-	if _, err := markGroupMemberInactive(ctx, db, tenantID, modelType, modelRef, memberName); err != nil {
-		common.WarnCtx(ctx, "model group failover: failed to mark member inactive",
-			zap.String("model_ref", modelRef),
-			zap.Error(err))
-	}
-}
-
-// groupModelFailoverCanRetry reports whether a failed media-model invocation
-// (ASR transcription, VLM description) should flip a gp- reference's current
-// member inactive and replay on the next member. A rejected request (payload
-// too large, unsupported parameter, HTTP 4xx other than the transient 408/429
-// and the member-health 401/402/403) would fail identically on any member, so
-// it must not flip one.
+// groupModelFailoverCanRetry reports whether a failed model invocation should
+// flip a gp- reference's current member inactive and replay on the next
+// member. A rejected request (payload too large, unsupported parameter, HTTP
+// 4xx other than the transient 408/429 and the member-health 401/402/403)
+// would fail identically on any member, so it must not flip one.
 func groupModelFailoverCanRetry(err error) bool {
 	return err != nil && !modelModule.IsRequestRejected(err)
 }
