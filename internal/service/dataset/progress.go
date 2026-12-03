@@ -27,7 +27,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
-	"ragflow/internal/progressstore"
+	"ragflow/internal/service/ingestprogress"
 )
 
 // IngestionProgressResponse is the one-screen summary served to the UI.
@@ -51,7 +51,7 @@ type IngestionProgressResponse struct {
 // latestActiveStage returns the newest stage with a valid active unit. When
 // skipTerminal is set, completed/failed stages are ignored so a later running
 // stage supplies the summary.
-func latestActiveStage(snap *progressstore.Snapshot, skipTerminal bool) *progressstore.Stage {
+func latestActiveStage(snap *ingestprogress.Snapshot, skipTerminal bool) *ingestprogress.Stage {
 	for i := len(snap.Stages) - 1; i >= 0; i-- {
 		stage := &snap.Stages[i]
 		if stage.Active == "" {
@@ -60,7 +60,7 @@ func latestActiveStage(snap *progressstore.Snapshot, skipTerminal bool) *progres
 		if _, ok := stage.Units[stage.Active]; !ok {
 			continue
 		}
-		if skipTerminal && (stage.Phase == progressstore.PhaseDone || stage.Phase == progressstore.PhaseFailed) {
+		if skipTerminal && (stage.Phase == ingestprogress.PhaseDone || stage.Phase == ingestprogress.PhaseFailed) {
 			continue
 		}
 		return stage
@@ -71,9 +71,9 @@ func latestActiveStage(snap *progressstore.Snapshot, skipTerminal bool) *progres
 // latestRunningStage returns the newest stage that is still running, even when
 // it has no Active unit yet. It lets the summary identify the current component
 // without borrowing a completed stage's position.
-func latestRunningStage(snap *progressstore.Snapshot) *progressstore.Stage {
+func latestRunningStage(snap *ingestprogress.Snapshot) *ingestprogress.Stage {
 	for i := len(snap.Stages) - 1; i >= 0; i-- {
-		if snap.Stages[i].Phase == progressstore.PhaseRunning {
+		if snap.Stages[i].Phase == ingestprogress.PhaseRunning {
 			return &snap.Stages[i]
 		}
 	}
@@ -83,7 +83,7 @@ func latestRunningStage(snap *progressstore.Snapshot) *progressstore.Stage {
 // mergeProgressSnapshot combines the authoritative run state with the latest
 // running-state snapshot. A missing snapshot — or one with no active unit —
 // marks fallback instead of presenting a fabricated 0/0 position.
-func mergeProgressSnapshot(run *entity.PipelineOperationLog, snap *progressstore.Snapshot, chunkNum int64, attemptStartedAt *time.Time) *IngestionProgressResponse {
+func mergeProgressSnapshot(run *entity.PipelineOperationLog, snap *ingestprogress.Snapshot, chunkNum int64, attemptStartedAt *time.Time) *IngestionProgressResponse {
 	resp := &IngestionProgressResponse{ChunkNum: chunkNum}
 	if run != nil {
 		resp.Status = run.OperationStatus
@@ -153,7 +153,7 @@ func mergeProgressSnapshot(run *entity.PipelineOperationLog, snap *progressstore
 
 // progressReader is the read-only seam for the running-state snapshot.
 type progressReader interface {
-	Load(ctx context.Context, id string) (*progressstore.Snapshot, bool)
+	Load(ctx context.Context, id string) (*ingestprogress.Snapshot, bool)
 }
 
 // SetProgressReader installs a reader (tests inject a fake; production uses
@@ -186,7 +186,7 @@ func (d *DatasetService) GetIngestionProgress(ctx context.Context, datasetID, lo
 		return nil, common.CodeDataError, errors.New("log not found")
 	}
 
-	var snap *progressstore.Snapshot
+	var snap *ingestprogress.Snapshot
 	if d.progressReader != nil {
 		snap, _ = d.progressReader.Load(ctx, logID)
 	}
