@@ -24,11 +24,12 @@ import (
 	"strings"
 	"testing"
 
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 )
 
 func TestBuildQueryStringQueryMapsSkillFieldsToTokenFields(t *testing.T) {
-	query := buildQueryStringQuery(&types.MatchTextExpr{
+	query := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{
 		MatchingText: "test",
 		Fields:       []string{"name^10", "tags^5", "description^3", "content^1"},
 	}, true, false)
@@ -42,7 +43,7 @@ func TestBuildQueryStringQueryMapsSkillFieldsToTokenFields(t *testing.T) {
 }
 
 func TestBuildQueryStringQueryKeepsDocumentFieldsUnchanged(t *testing.T) {
-	query := buildQueryStringQuery(&types.MatchTextExpr{
+	query := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{
 		MatchingText: "test",
 		Fields:       []string{"name^10"},
 	}, false, false)
@@ -57,7 +58,7 @@ func TestBuildQueryStringQueryKeepsDocumentFieldsUnchanged(t *testing.T) {
 func TestBuildQueryStringQueryLowercasesMatchingText(t *testing.T) {
 	// The *_tks/*_ltks fields are whitespace-analyzed and store lowercase
 	// tokens; a capitalized query term must not silently match nothing.
-	query := buildQueryStringQuery(&types.MatchTextExpr{
+	query := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{
 		MatchingText: "Isabel Wood co-lead Ross Feldner Bob Musil Bird Watch Wonder Program",
 	}, false, false)
 
@@ -73,7 +74,7 @@ func TestBuildQueryStringQueryKeepsBooleanOperators(t *testing.T) {
 	// Only AND/OR/NOT are operators, and only in upper case: a folded "or" is a
 	// term clause, which re-bases minimum_should_match and turns a 94-hit search
 	// into a 32-hit one (see lowerCaseQueryText).
-	query := buildQueryStringQuery(&types.MatchTextExpr{
+	query := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{
 		MatchingText: `(病毒 OR 勒索)^0.3 (系统)^0.2 ("系统 因为 勒索"~2)^1.5 OR ("MES"^0.7)`,
 	}, false, false)
 
@@ -196,6 +197,269 @@ func TestSearchKNNFilterCarriesMustNot(t *testing.T) {
 	}
 }
 
+func TestSearchPureVectorAppliesCosineMinScore(t *testing.T) {
+	tests := []struct {
+		name            string
+		extraOptions    map[string]interface{}
+		orderBy         *types.OrderByExpr
+		wantMinScore    *float64
+		wantTrackScores bool
+	}{
+		{
+			name:         "similarity option maps cosine threshold to cosinesimil score",
+			extraOptions: map[string]interface{}{"similarity": 0.2},
+			wantMinScore: ptrFloat64(0.6),
+		},
+		{
+			name:         "min_score option supported for knowledge_compile reader",
+			extraOptions: map[string]interface{}{"min_score": 0.8},
+			wantMinScore: ptrFloat64(0.9),
+		},
+		{
+			name:         "threshold string option supported",
+			extraOptions: map[string]interface{}{"threshold": "0.5"},
+			wantMinScore: ptrFloat64(0.75),
+		},
+		{
+			name:         "zero similarity omits min_score",
+			extraOptions: map[string]interface{}{"similarity": 0.0},
+			wantMinScore: nil,
+		},
+		{
+			name:         "negative similarity omits min_score",
+			extraOptions: map[string]interface{}{"similarity": -0.2},
+			wantMinScore: nil,
+		},
+		{
+			name:         "absent similarity omits min_score",
+			extraOptions: nil,
+			wantMinScore: nil,
+		},
+		{
+			name:            "explicit sort with min_score enables track_scores",
+			extraOptions:    map[string]interface{}{"similarity": 0.6},
+			orderBy:         (&types.OrderByExpr{}).Desc("create_timestamp_flt"),
+			wantMinScore:    ptrFloat64(0.8),
+			wantTrackScores: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var searchQuery map[string]interface{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&searchQuery); err != nil {
+					t.Errorf("decode search query: %v", err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"hits":{"total":{"value":0},"hits":[]}}`))
+			}))
+			defer server.Close()
+
+			engine := newTestEngine(t, server.URL)
+			_, err := engine.Search(t.Context(), &types.SearchRequest{
+				IndexNames: []string{"ragflow_tenant"},
+				KbIDs:      []string{"kb-1"},
+				Limit:      16,
+				OrderBy:    tc.orderBy,
+				MatchExprs: []interface{}{&types.MatchDenseExpr{
+					VectorColumnName: "q_2_vec",
+					EmbeddingData:    []float64{1.0, 0.0},
+					TopN:             64,
+					ExtraOptions:     tc.extraOptions,
+				}},
+			})
+			if err != nil {
+				t.Fatalf("Search: %v", err)
+			}
+
+			knn := searchQuery["query"].(map[string]interface{})["knn"].(map[string]interface{})["q_2_vec"].(map[string]interface{})
+			if knn["k"] != float64(64) {
+				t.Fatalf("knn k = %v, want 64 (must keep top-k instead of radial search)", knn["k"])
+			}
+			if _, hasClauseMinScore := knn["min_score"]; hasClauseMinScore {
+				t.Fatalf("pure vector knn clause must not emit radial min_score: %#v", knn)
+			}
+
+			gotMin, hasMin := searchQuery["min_score"]
+			if tc.wantMinScore == nil {
+				if hasMin {
+					t.Fatalf("unexpected top-level min_score = %v", gotMin)
+				}
+			} else {
+				gotFloat, ok := gotMin.(float64)
+				if !hasMin || !ok || gotFloat < *tc.wantMinScore-1e-9 || gotFloat > *tc.wantMinScore+1e-9 {
+					t.Fatalf("top-level min_score = %#v, want %v", gotMin, *tc.wantMinScore)
+				}
+			}
+
+			gotTrack, _ := searchQuery["track_scores"].(bool)
+			if gotTrack != tc.wantTrackScores {
+				t.Fatalf("track_scores = %v, want %v", gotTrack, tc.wantTrackScores)
+			}
+		})
+	}
+}
+
+func TestSearchChunkHybridLeavesTopKRecallUnfiltered(t *testing.T) {
+	var searchQuery map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&searchQuery); err != nil {
+			t.Errorf("decode search query: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"hits":{"total":{"value":0},"hits":[]}}`))
+	}))
+	defer server.Close()
+
+	engine := newTestEngine(t, server.URL)
+	_, err := engine.Search(t.Context(), &types.SearchRequest{
+		IndexNames: []string{"ragflow_tenant"},
+		KbIDs:      []string{"kb-1"},
+		Limit:      64,
+		MatchExprs: []interface{}{
+			&types.MatchTextExpr{Fields: []string{"content_ltks"}, MatchingText: "hello", TopN: 64},
+			&types.MatchDenseExpr{
+				VectorColumnName: "q_2_vec",
+				EmbeddingData:    []float64{1.0, 0.0},
+				TopN:             1024,
+				ExtraOptions:     map[string]interface{}{"similarity": 0.5},
+			},
+			&types.FusionExpr{Method: "weighted_sum", TopN: 64, FusionParams: map[string]interface{}{"weights": "0.001,1"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if _, hasTopMin := searchQuery["min_score"]; hasTopMin {
+		t.Fatalf("chunk hybrid search must not set top-level min_score (would filter BM25 leg): %#v", searchQuery)
+	}
+	queries := searchQuery["query"].(map[string]interface{})["hybrid"].(map[string]interface{})["queries"].([]interface{})
+	knn := queries[1].(map[string]interface{})["knn"].(map[string]interface{})["q_2_vec"].(map[string]interface{})
+	if knn["k"] != float64(1024) {
+		t.Fatalf("chunk hybrid knn k = %v, want 1024", knn["k"])
+	}
+	if _, hasClauseMin := knn["min_score"]; hasClauseMin {
+		t.Fatalf("chunk hybrid knn clause must not switch to radial min_score: %#v", knn)
+	}
+}
+
+func TestSearchMemoryHybridAppliesVectorMinScore(t *testing.T) {
+	tests := []struct {
+		name            string
+		similarity      float64
+		wantHybrid      bool
+		wantClauseMin   *float64
+		wantClauseK     *float64
+		wantKeywordOnly bool
+	}{
+		{
+			name:          "positive threshold switches memory knn leg to min_score",
+			similarity:    0.2,
+			wantHybrid:    true,
+			wantClauseMin: ptrFloat64(0.6),
+		},
+		{
+			name:          "cosine 1.0 clamps to highest valid knn clause min_score",
+			similarity:    1.0,
+			wantHybrid:    true,
+			wantClauseMin: ptrFloat64(maxOpenSearchKNNClauseMinScore),
+		},
+		{
+			name:        "zero similarity keeps top-k knn leg",
+			similarity:  0.0,
+			wantHybrid:  true,
+			wantClauseK: ptrFloat64(5),
+		},
+		{
+			name:            "similarity above 1.0 drops impossible knn leg and runs keyword query",
+			similarity:      1.2,
+			wantKeywordOnly: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var searchQuery map[string]interface{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodHead {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/_mapping") {
+					_, _ = w.Write([]byte(`{"memory_tenant":{"mappings":{"properties":{"q_2_vec":{"type":"knn_vector","dimension":2,"space_type":"cosinesimil"}}}}}`))
+					return
+				}
+				if err := json.NewDecoder(r.Body).Decode(&searchQuery); err != nil {
+					t.Errorf("decode search query: %v", err)
+				}
+				_, _ = w.Write([]byte(`{"hits":{"total":{"value":0},"hits":[]}}`))
+			}))
+			defer server.Close()
+
+			engine := newTestEngine(t, server.URL)
+			_, err := engine.Search(t.Context(), &types.SearchRequest{
+				IndexNames: []string{"memory_tenant"},
+				Limit:      5,
+				Filter:     map[string]interface{}{"memory_id": []string{"mem-1"}, "status": 1},
+				OrderBy:    (&types.OrderByExpr{}).Desc("valid_at"),
+				MatchExprs: []interface{}{
+					&types.MatchTextExpr{Fields: []string{"content"}, MatchingText: "hello", TopN: 100},
+					&types.MatchDenseExpr{
+						VectorColumnName: "q_2_vec",
+						EmbeddingData:    []float64{1.0, 0.0},
+						TopN:             5,
+						ExtraOptions:     map[string]interface{}{"similarity": tc.similarity},
+					},
+					&types.FusionExpr{Method: "weighted_sum", TopN: 5, FusionParams: map[string]interface{}{"weights": "0.7,0.3"}},
+				},
+			})
+			if err != nil {
+				t.Fatalf("Search: %v", err)
+			}
+			if _, hasTopMin := searchQuery["min_score"]; hasTopMin {
+				t.Fatalf("memory hybrid search must not set top-level min_score: %#v", searchQuery)
+			}
+
+			query := searchQuery["query"].(map[string]interface{})
+			if tc.wantKeywordOnly {
+				if _, hasHybrid := query["hybrid"]; hasHybrid {
+					t.Fatalf("expected keyword-only query when similarity > 1.0, got %#v", query)
+				}
+				if _, hasBool := query["bool"]; !hasBool {
+					t.Fatalf("expected bool keyword query, got %#v", query)
+				}
+				return
+			}
+
+			queries := query["hybrid"].(map[string]interface{})["queries"].([]interface{})
+			knn := queries[1].(map[string]interface{})["knn"].(map[string]interface{})["q_2_vec"].(map[string]interface{})
+			if tc.wantClauseMin != nil {
+				if _, hasK := knn["k"]; hasK {
+					t.Fatalf("knn clause must omit k when min_score is set: %#v", knn)
+				}
+				gotMin, ok := knn["min_score"].(float64)
+				if !ok || gotMin < *tc.wantClauseMin-1e-9 || gotMin > *tc.wantClauseMin+1e-9 {
+					t.Fatalf("knn min_score = %#v, want %v", knn["min_score"], *tc.wantClauseMin)
+				}
+			}
+			if tc.wantClauseK != nil {
+				if _, hasMin := knn["min_score"]; hasMin {
+					t.Fatalf("unexpected knn min_score = %v", knn["min_score"])
+				}
+				if knn["k"] != *tc.wantClauseK {
+					t.Fatalf("knn k = %v, want %v", knn["k"], *tc.wantClauseK)
+				}
+			}
+		})
+	}
+}
+
+func ptrFloat64(v float64) *float64 {
+	return &v
+}
+
 func TestDeleteChunksRequiresDatasetID(t *testing.T) {
 	engine := newTestEngine(t, "http://127.0.0.1:1")
 	if _, err := engine.DeleteChunks(t.Context(), map[string]interface{}{"id": []string{"a"}}, "ragflow_tenant", ""); err == nil {
@@ -240,12 +504,12 @@ func TestDeleteChunksScopesToDataset(t *testing.T) {
 
 func TestElideQueryVectorRedactsOpenSearchKNNBody(t *testing.T) {
 	body := []byte(`{"query":{"knn":{"q_2_vec":{"vector":[0.1,0.2],"k":3}}}}`)
-	elided := elideQueryVector(body)
+	elided := esoscommon.ElideQueryVector(body, esoscommon.VectorFieldName)
 	if strings.Contains(elided, "0.1") {
-		t.Fatalf("elideQueryVector left the embedding in %s", elided)
+		t.Fatalf("ElideQueryVector left the embedding in %s", elided)
 	}
 	if !strings.Contains(elided, `"vector":"<elided>"`) {
-		t.Fatalf("elideQueryVector = %s, want the vector replaced", elided)
+		t.Fatalf("ElideQueryVector = %s, want the vector replaced", elided)
 	}
 }
 
@@ -799,7 +1063,7 @@ func assertEqual(t *testing.T, got, want interface{}) {
 // their storage counterparts and content is tokenized before write,
 // mirroring Python memory/utils/es_conn.py:map_message_to_es_fields.
 func TestMapMemoryMessageToESDoc(t *testing.T) {
-	doc := mapMemoryMessageToESDoc(map[string]interface{}{
+	doc := esoscommon.MapMemoryMessageToESDoc(map[string]interface{}{
 		"id":           "mem-1_42",
 		"doc_id":       "mem-1",
 		"message_id":   int64(42),
@@ -845,7 +1109,7 @@ func TestMapMemoryMessageToESDoc(t *testing.T) {
 // the update path recomputes tokenized_content_ltks before write, same
 // as the Python update path.
 func TestMapMemoryMessageESUpdateFieldsRefreshesTokens(t *testing.T) {
-	doc := mapMemoryMessageESUpdateFields(map[string]interface{}{
+	doc := esoscommon.MapMemoryMessageESUpdateFields(map[string]interface{}{
 		"content": "fresh content",
 		"status":  0,
 	})
@@ -856,4 +1120,66 @@ func TestMapMemoryMessageESUpdateFieldsRefreshesTokens(t *testing.T) {
 		t.Fatalf("tokenized_content_ltks = %#v, want refreshed tokenized string", doc["tokenized_content_ltks"])
 	}
 	assertEqual(t, doc["status_int"], 0)
+}
+
+// A memory keyword search publishes "session_id_contains"; the filter must
+// land on the mapped "session_id" keyword field with query metacharacters
+// escaped, never on the unmapped "session_id_contains" key.
+func TestOpenSearchSessionIDContainsFiltersOnSessionID(t *testing.T) {
+	query := buildBoolQueryFromConditionRaw(map[string]interface{}{
+		"session_id_contains": `ready*set?`,
+	}, nil, false, true)
+	if query == nil {
+		t.Fatal("buildBoolQueryFromConditionRaw returned nil for session_id_contains")
+	}
+	raw, err := json.Marshal(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, string(raw), `{"bool":{"filter":[{"wildcard":{"session_id":"*ready\\*set\\?*"}}]}}`)
+
+	query = buildBoolQueryFromConditionRaw(map[string]interface{}{
+		"session_id": "sess-42",
+	}, nil, false, true)
+	if query == nil {
+		t.Fatal("buildBoolQueryFromConditionRaw returned nil for session_id")
+	}
+	raw, err = json.Marshal(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, string(raw), `{"bool":{"filter":[{"wildcard":{"session_id":"*sess-42*"}}]}}`)
+
+	// A non-string contains value has no wildcard form; it must be dropped
+	// rather than turned into a term on the unmapped key.
+	if query = buildBoolQueryFromConditionRaw(map[string]interface{}{
+		"session_id_contains": 42,
+	}, nil, false, true); query != nil {
+		t.Fatalf("non-string session_id_contains produced %#v, want nil", query)
+	}
+}
+
+// rank_features values arrive as nested objects; the projection must keep
+// them parseable as the JSON string the reranker reads.
+func TestOpenSearchGetFieldsMarshalsRankFeatures(t *testing.T) {
+	engine := &Engine{}
+	tags := map[string]interface{}{"ml": float64(3), "kb": float64(1)}
+	got := engine.GetFields([]map[string]interface{}{
+		{"id": "chunk-1", "tag_feas": tags},
+	}, []string{"id", "tag_feas"})
+
+	fieldMap, ok := got["chunk-1"]
+	if !ok {
+		t.Fatalf("GetFields keys=%v, want chunk-1", got)
+	}
+	raw, ok := fieldMap["tag_feas"].(string)
+	if !ok {
+		t.Fatalf("tag_feas = %#v (%T), want JSON string", fieldMap["tag_feas"], fieldMap["tag_feas"])
+	}
+	var parsed map[string]float64
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatalf("tag_feas %q is not the JSON form the reranker parses: %v", raw, err)
+	}
+	assertEqual(t, parsed["ml"], float64(3))
+	assertEqual(t, parsed["kb"], float64(1))
 }

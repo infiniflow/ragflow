@@ -111,6 +111,44 @@ describe('getWebSearchApiKey', () => {
     expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
   });
 
+  it('uses only the selected Keirolabs key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Keirolabs,
+      keirolabs_api_key: 'keirolabs-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('keirolabs-test');
+  });
+
+  it('does not fall back to Tavily when Keirolabs is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Keirolabs,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
+  it('uses only the selected Perplexity key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Perplexity,
+      perplexity_api_key: 'pplx-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('pplx-test');
+  });
+
+  it('does not fall back to Tavily when Perplexity is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Perplexity,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
   it('uses only the selected SearchApi key', () => {
     const promptConfig = {
       web_search_provider: WebSearchProvider.SearchApi,
@@ -124,6 +162,25 @@ describe('getWebSearchApiKey', () => {
   it('does not fall back to Tavily when SearchApi is selected without a key', () => {
     const promptConfig = {
       web_search_provider: WebSearchProvider.SearchApi,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
+  it('uses only the selected SpecStream key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.SpecStream,
+      specstream_api_key: 'specstream-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('specstream-test');
+  });
+
+  it('does not fall back to Tavily when SpecStream is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.SpecStream,
       tavily_api_key: 'tvly-test',
     } as PromptConfig;
 
@@ -306,11 +363,17 @@ describe('provider key field mapping', () => {
     expect(getWebSearchApiKeyField(WebSearchProvider.Firecrawl)).toBe(
       'firecrawl_api_key',
     );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Keirolabs)).toBe(
+      'keirolabs_api_key',
+    );
     expect(getWebSearchApiKeyField(WebSearchProvider.Linkup)).toBe(
       'linkup_api_key',
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Parallel)).toBe(
       'parallel_api_key',
+    );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Perplexity)).toBe(
+      'perplexity_api_key',
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Querit)).toBe(
       'querit_api_key',
@@ -323,6 +386,9 @@ describe('provider key field mapping', () => {
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Serply)).toBe(
       'serply_api_key',
+    );
+    expect(getWebSearchApiKeyField(WebSearchProvider.SpecStream)).toBe(
+      'specstream_api_key',
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Tavily)).toBe(
       'tavily_api_key',

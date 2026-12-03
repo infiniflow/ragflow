@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -170,6 +171,38 @@ func (p *Pipeline) WithComponentFactory(factory runtime.ComponentFactory) *Pipel
 	return p
 }
 
+// imageContextOverrides gives a shared parser the smallest image window
+// requested by its immediate consumers. Each chunker still applies its own
+// window. A consumer without a GeneralChunker window opts out of VLM context.
+func (p *Pipeline) imageContextOverrides(overrides map[string]any) map[string]any {
+	result := cloneMapOrEmpty(overrides)
+	for id, node := range p.canvas.Components {
+		if !strings.EqualFold(node.Obj.ComponentName, schema.ComponentNameParser) || len(node.Downstream) == 0 {
+			continue
+		}
+		budget := math.MaxInt
+		for _, target := range node.Downstream {
+			child := p.canvas.Components[target]
+			if !strings.EqualFold(child.Obj.ComponentName, schema.ComponentNameGeneralChunker) {
+				budget = 0
+				break
+			}
+			v := child.Obj.Params["image_context_size"]
+			childOverride, _ := overrides[target].(map[string]any)
+			if n, ok := childOverride["image_context_size"]; ok {
+				v = n
+			}
+			n, _ := schema.NumericFromAny(v)
+			budget = min(budget, max(0, int(n)))
+		}
+		orig, _ := overrides[id].(map[string]any)
+		params := cloneMapOrEmpty(orig)
+		params[schema.DOCXImageContextSize] = budget
+		result[id] = params
+	}
+	return result
+}
+
 func mergeInto(dst, src map[string]any) map[string]any {
 	if src == nil {
 		return dst
@@ -232,8 +265,8 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	var compileOpts []canvas.CompileOption
 	// Run-level setups (keyed by cpnID) override the DSL-baked component
 	// setups at compile time (higher priority; see canvas.WithOverrideParams).
-	if overrideParams != nil {
-		compileOpts = append(compileOpts, canvas.WithOverrideParams(overrideParams))
+	if effective := p.imageContextOverrides(overrideParams); len(effective) > 0 {
+		compileOpts = append(compileOpts, canvas.WithOverrideParams(effective))
 	}
 	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)
 	if err != nil {
@@ -259,6 +292,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	runCtx = runtime.WithProgressCallback(runCtx, p.componentProgressCallback(ctx))
 	runCtx = runtime.WithProgressMessageCallback(runCtx, p.componentProgressMessageCallback(ctx))
 	runCtx = runtime.WithProgressFractionCallback(runCtx, p.componentFractionCallback(ctx))
+	runCtx = runtime.WithProgressDetailCallback(runCtx, p.componentDetailCallback(ctx))
 
 	current := cloneMapOrEmpty(inputs)
 
@@ -453,6 +487,25 @@ type detailedProgressSink interface {
 // not implement it simply receives no fraction channel.
 type fractionProgressSink interface {
 	OnComponentFraction(ctx context.Context, component string, fraction float64)
+}
+
+// detailProgressSink is the optional interface through which the pipeline
+// forwards structured progress positions (page/chunk/batch) to the sink's
+// ingestion-log emitter. A sink that does not implement it receives no detail
+// channel.
+type detailProgressSink interface {
+	OnProgressDetail(ctx context.Context, component, unit string, current, total uint32)
+}
+
+// componentDetailCallback forwards structured progress reports to the sink.
+func (p *Pipeline) componentDetailCallback(ctx context.Context) runtime.ProgressDetailCallback {
+	sink, ok := p.sink.(detailProgressSink)
+	if !ok {
+		return nil
+	}
+	return func(component string, detail runtime.ProgressDetail) {
+		sink.OnProgressDetail(ctx, component, detail.Unit, detail.Current, detail.Total)
+	}
 }
 
 // componentFractionCallback forwards fraction reports to the sink. The sink

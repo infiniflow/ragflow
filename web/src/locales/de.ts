@@ -22,6 +22,7 @@ export default {
       next: 'Weiter',
       create: 'Erstellen',
       edit: 'Bearbeiten',
+      configuration: 'Konfiguration',
       upload: 'Hochladen',
       english: 'Englisch',
       portugueseBr: 'Portugiesisch (Brasilien)',
@@ -179,7 +180,6 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
       },
       sideBar: {
         messages: 'Nachrichten',
-        configuration: 'Konfiguration',
       },
     },
     knowledgeList: {
@@ -290,14 +290,13 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
       chunkMethodTab: 'Chunk-Methode',
       testResults: 'Ergebnisse',
       testSetting: 'Einstellung',
-      retrievalTesting: 'Abruftest',
+      retrievalTesting: 'Abruf',
       retrievalTestingDescription:
-        'Führen Sie einen Abruftest durch, um zu prüfen, ob RAGFlow die beabsichtigten Inhalte für das LLM wiederherstellen kann.',
+        'Führen Sie einen Abruf durch, um zu prüfen, ob RAGFlow die beabsichtigten Inhalte für das LLM wiederherstellen kann.',
       Parse: 'Analysieren',
       dataset: 'Datensatz',
-      testing: 'Abruftest',
+      testing: 'Abruf',
       files: 'Dateien',
-      configuration: 'Konfiguration',
       knowledgeGraph: 'Wissensgraph',
       name: 'Name',
       namePlaceholder: 'Bitte Namen eingeben!',
@@ -326,7 +325,7 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
       noTestResultsForNotRuned:
         'Es wurde noch kein Test durchgeführt. Ergebnisse werden hier angezeigt.',
       testingDescription:
-        'Führen Sie einen Abruftest durch, um zu prüfen, ob RAGFlow die beabsichtigten Inhalte für das LLM wiederherstellen kann.',
+        'Führen Sie einen Abruf durch, um zu prüfen, ob RAGFlow die beabsichtigten Inhalte für das LLM wiederherstellen kann.',
       similarityThreshold: 'Ähnlichkeitsschwelle',
       similarityThresholdTip:
         'RAGFlow verwendet beim Abruf entweder eine Kombination aus gewichteter Schlüsselwortähnlichkeit und gewichteter Vektorkosinusähnlichkeit oder, wenn ein Reranker-Modell ausgewählt ist, eine Kombination aus gewichteter Schlüsselwortähnlichkeit und gewichtetem Reranking-Score. Dieser Parameter legt den Schwellenwert für die Ähnlichkeit zwischen der Benutzeranfrage und den Chunks fest. Jeder Chunk mit einem Ähnlichkeitswert unter diesem Schwellenwert wird aus den Ergebnissen ausgeschlossen. Standardmäßig ist der Schwellenwert auf 20 festgelegt. Das bedeutet, dass nur Chunks mit einem hybriden Ähnlichkeitswert von 20 oder höher abgerufen werden. Wenn die Gewichtung der Vektorähnlichkeit auf 0 gesetzt ist, gilt dieser Schwellenwert nicht.',
@@ -1030,8 +1029,6 @@ Beispiel: Virtual Hosted Style`,
         'Verbinden Sie GitHub, um Pull Requests und Issues zur Recherche zu synchronisieren.',
       airtableDescription:
         'Verbinden Sie sich mit Airtable und synchronisieren Sie Dateien aus einer bestimmten Tabelle in einem vorgesehenen Arbeitsbereich.',
-      dingtalkAITableDescription:
-        'Verbinden Sie sich mit Dingtalk AI Table und synchronisieren Sie Datensätze aus einer bestimmten Tabelle.',
       asanaDescription:
         'Verbinden Sie sich mit Asana und synchronisieren Sie Dateien aus einem bestimmten Arbeitsbereich.',
       imapDescription:
@@ -1390,7 +1387,7 @@ Beispiel: Virtual Hosted Style`,
         rerank: 'Rerank',
         sequence2text: 'ASR',
         tts: 'TTS',
-        image2text: 'Img2txt',
+        image2text: 'VLM',
         speech2text: 'ASR',
         decision: 'Decision',
       },
@@ -1595,6 +1592,19 @@ Beispiel: Virtual Hosted Style`,
         'Eine Komponente, die das LLM auffordert, Antworten zu generieren. Stellen Sie sicher, dass der Prompt korrekt eingestellt ist.',
       categorizeDescription:
         'Eine Komponente, die das LLM verwendet, um Benutzereingaben in vordefinierte Kategorien zu klassifizieren. Stellen Sie sicher, dass Sie für jede Kategorie den Namen, die Beschreibung und Beispiele sowie die entsprechende nächste Komponente angeben.',
+      scoredSwitchQuestionRequired:
+        'Jede zusätzliche Frage braucht eine Anweisung',
+      scoredSwitchLevelMinimum: 'Fügen Sie mindestens zwei Stufen hinzu',
+      scoredSwitchFieldMinimum: 'Fügen Sie mindestens ein Feld hinzu',
+      scoredSwitchFieldNameInvalid:
+        'Der Feldname muss mit einem Buchstaben oder Unterstrich beginnen',
+      scoredSwitchListItemsRequired: 'Eine Liste braucht einen Eintragstyp',
+      scoredSwitchEstimateBoundsRequired:
+        'Eine Schätzung braucht ein Minimum und ein Maximum',
+      scoredSwitchForecastRequired:
+        'Eine Prognose braucht einen Horizont und ein Intervall',
+      scoredSwitchDecimalsRange:
+        'Dezimalstellen müssen zwischen 0 und 6 liegen',
       relevantDescription:
         'Eine Komponente, die das LLM verwendet, um zu beurteilen, ob die vorgelagerte Ausgabe für die neueste Anfrage des Benutzers relevant ist. Stellen Sie sicher, dass Sie die nächste Komponente für jedes Beurteilungsergebnis angeben.',
       rewriteQuestionDescription:
@@ -2044,7 +2054,7 @@ Beispiel: Virtual Hosted Style`,
       }`,
       datatype: 'MIME-Typ der HTTP-Anfrage',
       insertVariableTip: 'Eingabe / Variablen einfügen',
-      historyVersion: 'Versionsverlauf',
+      historyVersion: 'Versionen',
       version: {
         created: 'Erstellt',
         details: 'Versionsdetails',
@@ -2185,14 +2195,13 @@ Dieser Prozess aggregiert Variablen aus mehreren Zweigen in eine einzelne Variab
       parserDescription:
         'Extrahiert Rohtext und Struktur aus Dateien für die nachgelagerte Verarbeitung.',
       tokenizer: 'Indexer',
-      tokenizerRequired: 'Bitte fügen Sie zuerst den Indexer-Knoten hinzu',
       tokenizerDescription:
         'Transformiert Text in die erforderliche Datenstruktur (z.B. Vektoreinbettungen für die Embedding-Suche) abhängig von der gewählten Suchmethode.',
       tokenChunkerDescription:
         'Teilt Text in Chunks nach Token-Länge mit optionalen Trennzeichen und Überlappung.',
       titleChunkerDescription:
         'Teilt Dokumente in Abschnitte nach Titelhierarchie mit Regex-Regeln für feinere Kontrolle.',
-      extractor: 'Transformer',
+      extractor: 'Extractor',
       extractorDescription:
         'Verwendet ein LLM, um strukturierte Erkenntnisse aus Dokument-Chunks zu extrahieren – wie Zusammenfassungen, Klassifizierungen usw.',
       outputFormat: 'Ausgabeformat',
@@ -2223,8 +2232,6 @@ Der Indexer speichert den Inhalt in den entsprechenden Datenstrukturen für die 
       markdownImageResponseType: 'Markdown-Bildantworttyp',
       systemPromptPlaceholder:
         'System-Prompt für Bildanalyse eingeben, wenn leer, wird der Systemstandardwert verwendet',
-      exportJson: 'JSON exportieren',
-      viewResult: 'Ergebnis anzeigen',
       running: 'Läuft',
       summary: 'Zusammenfassung',
       keywords: 'Schlüsselwörter',

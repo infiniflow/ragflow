@@ -301,7 +301,7 @@ func TestRunAgent_ToolHistoryPersists(t *testing.T) {
 				if toolCalls.Load() != 1 || summaryCalls.Load() != 0 || (tc.fail && runErrors == 0) {
 					t.Fatalf("failed/canceled run: attempted=%d summaries=%d errors=%d", toolCalls.Load(), summaryCalls.Load(), runErrors)
 				}
-				if memory := getAPIConversationForTest(t, db, sessionID).DSL["memory"]; memory != nil {
+				if memory := getAPIConversationForTest(t, db, sessionID).RuntimeState["memory"]; memory != nil {
 					if raw, _ := json.Marshal(memory); string(raw) != "[]" && string(raw) != "null" {
 						t.Errorf("failed run persisted memory: %s", raw)
 					}
@@ -336,13 +336,13 @@ func TestRunAgent_ToolHistoryPersists(t *testing.T) {
 				}
 			}
 			session := getAPIConversationForTest(t, db, sessionID)
-			memory, _ := session.DSL["memory"].([]any)
+			memory, _ := session.RuntimeState["memory"].([]any)
 			wantMemory := 1
 			if tc.direct {
 				wantMemory = 0
 			}
 			if summaryCalls.Load() != int32(wantMemory) || len(memory) != wantMemory {
-				t.Fatalf("executed tool lost from persisted memory: summary calls=%d memory=%#v", summaryCalls.Load(), session.DSL["memory"])
+				t.Fatalf("executed tool lost from persisted memory: summary calls=%d memory=%#v", summaryCalls.Load(), session.RuntimeState["memory"])
 			}
 			raw, _ := json.Marshal(memory)
 			if wantMemory > 0 && !strings.Contains(string(raw), summary) {
@@ -357,7 +357,7 @@ func TestRunAgent_ToolHistoryPersists(t *testing.T) {
 			if len(errs) != 0 || (deferred && len(messages) == 0) {
 				t.Fatalf("next turn failed: %+v", errs)
 			}
-			nextMemory, _ := json.Marshal(getAPIConversationForTest(t, db, sessionID).DSL["memory"])
+			nextMemory, _ := json.Marshal(getAPIConversationForTest(t, db, sessionID).RuntimeState["memory"])
 			if string(nextMemory) != string(raw) || summaryCalls.Load() != int32(wantMemory) || toolCalls.Load() != wantCalls {
 				t.Fatalf("next direct turn reused old calls: memory=%s summaries=%d tools=%d", nextMemory, summaryCalls.Load(), toolCalls.Load())
 			}

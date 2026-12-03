@@ -265,8 +265,13 @@ func (r *Runner) Run(
 	root map[string]any,
 ) <-chan RunEvent {
 	out := make(chan RunEvent, 8)
+	if root == nil {
+		root = make(map[string]any)
+	}
 
 	if run == nil {
+		_, eventRun := startAgentEvents(ctx, canvasID, sessionID, "", root)
+		eventRun.finish(nil, errors.New("agent: nil RunFunc"))
 		pushErr(ctx, out, "agent: nil RunFunc", sessionID)
 		close(out)
 		return out
@@ -308,7 +313,9 @@ func (r *Runner) Run(
 		// invoking the workflow. The sentinel keys are deleted from
 		// root inside the RunFunc — see service/agent.go's
 		// buildRunFunc.
-		if userInput != nil {
+		if forceNewRun, _ := root["__force_new_run__"].(bool); forceNewRun {
+			r.getInterruptID(canvasID, sessionID)
+		} else if userInput != nil {
 			id := r.getInterruptID(canvasID, sessionID)
 			if _, hasPersistedID := root["__resume_interrupt_id__"]; !hasPersistedID && id != "" {
 				root["__resume_interrupt_id__"] = id
@@ -316,7 +323,9 @@ func (r *Runner) Run(
 			}
 		}
 
-		_, runErr := safeInvoke(ctx, run, root)
+		ctx, eventRun := startAgentEvents(ctx, canvasID, sessionID, messageID, root)
+		runState, runErr := safeInvoke(ctx, run, root)
+		eventRun.finish(runState, runErr)
 		if runErr != nil {
 			if errors.Is(runErr, context.Canceled) {
 				push(ctx, out, RunEvent{
@@ -443,6 +452,9 @@ func PushEvent(ctx context.Context, ch chan<- RunEvent, ev RunEvent) {
 		return
 	}
 	defer func() { _ = recover() }()
+	if pushFilteredEvent(ctx, ch, ev) {
+		return
+	}
 	eventCtx := getEventContext(ctx)
 	if eventCtx.Err() != nil {
 		return

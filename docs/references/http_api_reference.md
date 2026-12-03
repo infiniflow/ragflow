@@ -522,6 +522,28 @@ Failure:
 }
 ```
 
+## Recent apps
+
+`GET /api/v1/recent-apps` returns up to ten apps the authenticated caller can read, ordered from most to least recently updated. Apps without an update timestamp are ranked by creation time. The limit applies across all five app types combined.
+
+```shell
+curl --request GET 'http://localhost:9380/api/v1/recent-apps' \
+  --header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+Each entry contains an app `id` and a `type` of `dataset`, `memory`, `chat`, `search`, or `agent`. The response contains `data: []` when the caller has no readable apps.
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {"id": "e56ee3bda4c9478a8af79b7c7577d00f", "type": "dataset"},
+    {"id": "62ee46a11b224913a0c74635bb6aaf32", "type": "agent"}
+  ]
+}
+```
+
 ## DATASET MANAGEMENT
 
 ---
@@ -1643,6 +1665,10 @@ Failure:
 
 Starts, cancels, or reruns ingestion for documents. Use this endpoint for documents in datasets configured with an ingestion pipeline.
 
+:::note
+Each document is ingested with the parser selection stored on its own record: its `parser_id`, or the pipeline and pinned version captured when parser settings were last applied to it. This is not necessarily the dataset's current parsing mode. After changing the dataset's parsing mode, call `POST /api/v1/datasets/{dataset_id}/documents/apply-parser-config` to update the dataset's existing documents. Otherwise, ingestion continues with each document's previously saved selection.
+:::
+
 #### Request
 
 - Method: POST
@@ -1890,6 +1916,8 @@ curl --request GET \
   The maximum number of chunks on each page. Defaults to `30`.
 - `id`(*Query parameter*), `string`
   The ID of the chunk to retrieve. You can also use `GET /api/v1/datasets/{dataset_id}/documents/{document_id}/chunks/{chunk_id}` to retrieve one chunk.
+- `chunk_id_prefix`(*Query parameter*), `string`
+  A 1 to 16 hexadecimal character prefix of a chunk ID. Chunks whose ID starts with it are returned; an invalid or repeated value matches nothing. Supported by the Elasticsearch and Infinity document engines.
 
 #### Response
 
@@ -2688,18 +2716,21 @@ curl --request POST \
   - `"refine_multiturn"`: `boolean`
   - `"reasoning"`: `boolean`
   - `"cross_languages"`: `list[string]`
-  - `"web_search_provider"`: `string` The web search service to use. Supported values are `"anysearch"`, `"brave"`, `"exa"`, `"firecrawl"`, `"linkup"`, `"parallel"`, `"querit"`, `"search1api"`, `"searchapi"`, `"serply"`, `"tavily"`, and `"youcom"`. If omitted, Tavily is selected only when `"tavily_api_key"` is configured; otherwise web search is disabled.
+  - `"web_search_provider"`: `string` The web search service to use. Supported values are `"anysearch"`, `"brave"`, `"exa"`, `"firecrawl"`, `"keirolabs"`, `"linkup"`, `"parallel"`, `"perplexity"`, `"querit"`, `"search1api"`, `"searchapi"`, `"serply"`, `"specstream"`, `"tavily"`, and `"youcom"`. If omitted, Tavily is selected only when `"tavily_api_key"` is configured; otherwise web search is disabled.
   - `"anysearch_api_key"`: `string` The optional [AnySearch](https://anysearch.com/console/api-keys) API key. Set `web_search_provider` to `"anysearch"` when using this field. Omit it or leave it blank for anonymous search; service limits apply.
   - `"tavily_api_key"`: `string`
   - `"brave_api_key"`: `string` The Brave Search API key. Set `web_search_provider` to `"brave"` when using this field.
   - `"exa_api_key"`: `string` The Exa API key. Set `web_search_provider` to `"exa"` when using this field.
   - `"firecrawl_api_key"`: `string` The [Firecrawl](https://www.firecrawl.dev/search) API key. Set `web_search_provider` to `"firecrawl"` when using this field. See the [Firecrawl Search API reference](https://docs.firecrawl.dev/api-reference/endpoint/search) for details.
+  - `"keirolabs_api_key"`: `string` The [Keirolabs](https://www.keirolabs.cloud) API key. Set `web_search_provider` to `"keirolabs"` when using this field.
   - `"linkup_api_key"`: `string` The Linkup API key. Set `web_search_provider` to `"linkup"` when using this field.
   - `"parallel_api_key"`: `string` The Parallel API key. Set `web_search_provider` to `"parallel"` when using this field.
+  - `"perplexity_api_key"`: `string` The [Perplexity](https://www.perplexity.ai/account/api/keys) API key. Set `web_search_provider` to `"perplexity"` when using this field. Results come from the Perplexity Search API. See the [Perplexity Search API documentation](https://docs.perplexity.ai/docs/search/quickstart) for details.
   - `"querit_api_key"`: `string` The Querit API key. Set `web_search_provider` to `"querit"` when using this field.
   - `"search1api_api_key"`: `string` The [Search1API](https://s1.dev) API key. Set `web_search_provider` to `"search1api"` when using this field. See the [Search1API documentation](https://s1.dev/docs/basic/search) for details.
   - `"searchapi_api_key"`: `string` The [SearchApi](https://www.searchapi.io) API key. Set `web_search_provider` to `"searchapi"` when using this field. Results come from its Google engine. See the [SearchApi Google documentation](https://www.searchapi.io/docs/google) for details.
   - `"serply_api_key"`: `string` The [Serply](https://serply.io) API key. Set `web_search_provider` to `"serply"` when using this field. See the [Serply documentation](https://serply.io/docs) for details.
+  - `"specstream_api_key"`: `string` The [SpecStream](https://specstream.ai) API key. Set `web_search_provider` to `"specstream"` when using this field. See the [SpecStream Search API documentation](https://specstream.ai/search-api) for details.
   - `"youcom_api_key"`: `string` The You.com API key. Set `web_search_provider` to `"youcom"` when using this field. Optional: You.com serves a rate-limited keyless endpoint, so `"youcom"` works with this field omitted, and a key lifts those limits.
 - `"similarity_threshold"`: `float`
 - `"keywords_similarity_weight"`: `float`
@@ -3864,6 +3895,7 @@ Starts a chat completion request. The same endpoint supports three modes:
   - `"chat_id"`: `string` (optional)
   - `"session_id"`: `string` (optional)
   - `"llm_id"`: `string` (optional)
+  - `"reasoning"`: `integer` (optional)
   - `"legacy"`: `boolean` (optional)
 
 ##### Request example
@@ -3921,6 +3953,12 @@ curl --request POST \
   Optional session ID. If `chat_id` is provided but `session_id` is omitted, a new session will be generated automatically.
 - `"llm_id"`: `string`
   Optional model override when a specific chat model should be used for this request.
+- `"reasoning"`: `integer`
+  Selects the retrieval mode:
+  - `0`: Naive RAG (standard retrieval).
+  - `5`: Agentic RAG (agent-driven retrieval).
+
+  Defaults to `0` (Naive RAG) when omitted.
 - `"legacy"`: `boolean`
   Defaults to `false`. Enables backward compatibility with RAGFlow v0.23.0 for streaming responses. When set to `true`:
   - Cumulative output: The `"answer"` field in each chunk returns the entire text generated so far, rather than just the new tokens (deltas).
@@ -4156,6 +4194,7 @@ curl --request POST \
 
 - `agent_id`: (*Path parameter*)
   The ID of the associated agent.
+- `agent_version_id`: (*Body parameter*), `string` or `null`, optional. A saved version ID pins the session to that version of the agent. Omit it or pass `null` to use the current draft for every turn and resume. Draft edits can make a paused checkpoint incompatible. To use a custom workflow, save it as an agent version and pass its ID.
 - `user_id`: (*Body or query parameter*), `string`, *Optional*
   A user-defined ID associated with the created session. It can be provided either in the JSON request body or as a URL query parameter. If both are provided, the value in the request body takes precedence. If omitted, the tenant ID associated with the current API key is used.
 
@@ -4742,7 +4781,7 @@ curl --request GET \
 - `user_id`: (*Query parameter*), `string`
   The optional user-defined ID passed in when creating session.
 - `dsl`: (*Query parameter*), `boolean`
-  Indicates whether to include the dsl field of the sessions in the response. Defaults to `true`.
+  Includes the workflow DSL from the session's saved version or the current draft. Defaults to `true`. Use `include_dsl=true` on the single-session endpoint to request the same field.
 - `keywords`: (*Query parameter*), `string`
   Fuzzy-searches the session ID, session name, and session messages.
 - `from_date`: (*Query parameter*), `string`
@@ -5318,7 +5357,7 @@ Create an agent.
 - Method: POST
 - URL: `/api/v1/agents`
 - Headers:
-  - `'Content-Type: application/json`
+  - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`
 - Body:
   - `"title"`: `string`
@@ -5327,18 +5366,16 @@ Create an agent.
 
 ##### Request example
 
+Use [an exported workflow](../guides/agent/import_and_export_workflows.md#export-workflow) as the `dsl` object. Save the export as `workflow.json` in your current directory. The following example uses `jq` to put the exported JSON object under the `dsl` field.
+
 ```bash
-curl --request POST \
+jq --null-input --slurpfile workflow workflow.json \
+     '{title: "Test Agent", description: "A test agent", dsl: $workflow[0]}' |
+     curl --request POST \
      --url http://{address}/api/v1/agents \
      --header 'Content-Type: application/json' \
      --header 'Authorization: Bearer <YOUR_API_KEY>' \
-     --data '{
-         "title": "Test Agent",
-         "description": "A test agent",
-         "dsl": {
-           // ... Canvas DSL here ...
-         }
-     }'
+     --data-binary @-
 ```
 
 ##### Body parameters
@@ -5397,17 +5434,15 @@ Update an agent by id.
 
 ##### Request example
 
+This example updates only the description. To update the canvas, send the exported workflow as the `dsl` object, as shown in [Create agent](#create-agent).
+
 ```bash
 curl --request PUT \
      --url http://{address}/api/v1/agents/58af890a2a8911f0a71a11b922ed82d6 \
      --header 'Content-Type: application/json' \
      --header 'Authorization: Bearer <YOUR_API_KEY>' \
      --data '{
-         "title": "Test Agent",
-         "description": "A test agent",
-         "dsl": {
-           // ... Canvas DSL here ...
-         }
+         "description": "Updated agent description"
      }'
 ```
 
@@ -7503,552 +7538,6 @@ or
 {
     "code": 404,
     "message": "Can't find this dataset!"
-}
-```
-
----
-
-### Create commit
-
-**POST** `/api/v1/workspaces/{workspace_id}/commits`
-
-Creates a new snapshot commit for the specified workspace. This endpoint also supports:
-- `/api/v1/datasets/{dataset_id}/commits` (resolves dataset to its workspace)
-
-#### Request
-
-- Method: POST
-- URL: `/api/v1/workspaces/{workspace_id}/commits`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-- Body:
-  - `'message'`: `string` (required)
-    The commit message.
-  - `'files'`: `list[object]` (required)
-    The list of file changes. Each file change is an object with the following fields:
-
-##### Request example
-
-```bash
-curl --request POST \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits \
-     --header 'Content-Type: application/json' \
-     --header 'Authorization: Bearer <YOUR_API_KEY>' \
-     --data '{
-          "message": "update config files",
-          "files": [
-               {"file_id": "file_uuid", "file_name": "config.json", "operation": "modify", "content": "{\"key\": \"value\"}"},
-               {"file_id": "file_uuid", "file_name": "readme.md", "operation": "add", "content": "# New README"}
-          ]
-     }'
-```
-
-##### Body parameters
-
-- `"message"`: `string`, *Required*
-  The commit message describing the changes.
-- `"files"`: `list[object]`, *Required*
-  Each file change object supports the following fields:
-
-  | Field | Type | Required | Description |
-  |-------|------|----------|-------------|
-  | `file_id` | `string` | Yes | The file ID |
-  | `file_name` | `string` | Only for add/rename | The file name |
-  | `operation` | `string` | Yes | `"add"`, `"modify"`, `"delete"`, or `"rename"` |
-  | `content` | `string` | Only for add/modify | The file content |
-  | `old_name` | `string` | Only for rename | The old file name |
-  | `new_name` | `string` | Only for rename | The new file name |
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "id": "commit_uuid",
-        "folder_id": "folder_uuid",
-        "parent_id": null,
-        "message": "update config files",
-        "author_id": "user_uuid",
-        "file_count": 2,
-        "tree_state": "{\"file_uuid\": {\"hash\": \"abcd1234\", \"location\": \".objects/abcd1234\", \"name\": \"config.json\", \"size\": 1024, \"status\": \"1\", \"parent_id\": \"folder_uuid\"}}",
-        "create_time": 1718200000000
-    }
-}
-```
-
-:::note
-`tree_state` is a JSON string containing a flat map of file entries. Each entry includes `parent_id` to track which sub-folder the file belonged to at commit time. Sub-folders are inferred from `parent_id` values.
-:::
-
-Failure:
-
-```json
-{
-    "code": 101,
-    "message": "required argument are missing: message"
-}
-```
-
----
-
-### List commits
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits`
-
-Lists all commits for the specified folder with pagination. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-- Query:
-  - `'page'`: `int` (optional, default: 1)
-  - `'page_size'`: `int` (optional, default: 30)
-  - `'order_by'`: `string` (optional, default: `"create_time"`)
-  - `'desc'`: `bool` (optional, default: `true`)
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url 'http://{address}/api/v1/workspaces/{workspace_id}/commits?page=1&page_size=15' \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-##### Query parameters
-
-- `"page"`: `int`, *Optional*
-  Page number. Defaults to 1.
-- `"page_size"`: `int`, *Optional*
-  Number of items per page. Defaults to 15.
-- `"order_by"`: `string`, *Optional*
-  Sort field. Defaults to `"create_time"`.
-- `"desc"`: `bool`, *Optional*
-  Sort descending. Defaults to `true`.
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "total": 2,
-        "page": 1,
-        "page_size": 15,
-        "commits": [
-            {
-                "id": "commit_uuid",
-                "folder_id": "folder_uuid",
-                "parent_id": null,
-                "message": "first commit",
-                "author_id": "user_uuid",
-                "file_count": 3,
-                "create_time": 1718200000000
-            }
-        ]
-    }
-}
-```
-
----
-
-### Get commit
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}`
-
-Retrieves the details of a specific commit, including its file changes. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id} \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-##### Path parameters
-
-- `"workspace_id"`: `string`, *Required*
-  The workspace ID.
-- `"commit_id"`: `string`, *Required*
-  The commit ID.
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "id": "commit_uuid",
-        "folder_id": "folder_uuid",
-        "parent_id": null,
-        "message": "added config files",
-        "author_id": "user_uuid",
-        "file_count": 2,
-        "create_time": 1718200000000,
-        "files": [
-            {
-                "file_id": "file_uuid",
-                "operation": "add",
-                "old_hash": null,
-                "new_hash": "abcd1234",
-                "old_name": null,
-                "new_name": null
-            }
-        ]
-    }
-}
-```
-
-Failure:
-
-```json
-{
-    "code": 102,
-    "message": "Commit not found in workspace"
-}
-```
-
----
-
-### List commit files
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files`
-
-Lists the file changes associated with a specific commit. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}/files`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "id": "item_uuid",
-            "file_id": "file_uuid",
-            "operation": "add",
-            "old_hash": null,
-            "new_hash": "abcd1234",
-            "old_location": null,
-            "new_location": ".objects/abcd1234",
-            "old_name": null,
-            "new_name": null
-        }
-    ]
-}
-```
-
----
-
-### Diff commits
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/diff?from={commit_id}&to={commit_id}`
-
-Compares two commits and returns the differences. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits/diff?from=...&to=...`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/diff`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-- Query:
-  - `'from'`: `string` (required)
-    The source commit ID.
-  - `'to'`: `string` (required)
-    The target commit ID.
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url 'http://{address}/api/v1/workspaces/{workspace_id}/commits/diff?from=from_commit_id&to=to_commit_id' \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-##### Query parameters
-
-- `"from"`: `string`, *Required*
-  The source commit ID.
-- `"to"`: `string`, *Required*
-  The target commit ID.
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "file_id": "file_uuid",
-            "file_name": "config.json",
-            "operation": "modify",
-            "old_hash": "abc123",
-            "new_hash": "def456",
-            "old_location": ".objects/abc123",
-            "new_location": ".objects/def456"
-        }
-    ]
-}
-```
-
-Failure:
-
-```json
-{
-    "code": 102,
-    "message": "Commit not found in workspace"
-}
-```
-
----
-
-### Get uncommitted changes
-
-**GET** `/api/v1/workspaces/{workspace_id}/changes`
-
-Returns the uncommitted changes for the specified folder (similar to `git status`). Also, available at:
-- `/api/v1/datasets/{dataset_id}/changes`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/changes`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/changes \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "file_id": "file_uuid",
-            "file_name": "new.txt",
-            "operation": "add"
-        },
-        {
-            "file_id": "file_uuid",
-            "file_name": "config.json",
-            "operation": "modify"
-        },
-        {
-            "file_id": "file_uuid",
-            "file_name": "old.md",
-            "operation": "delete"
-        }
-    ]
-}
-```
-
----
-
-### Get commit tree
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/tree`
-
-Retrieves the full folder tree snapshot as it existed at a specific commit. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}/tree`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/tree`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id}/tree \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "id": "folder_uuid",
-        "name": "workspace_name",
-        "type": "folder",
-        "children": [
-            {
-                "id": "file_uuid",
-                "name": "config.json",
-                "type": "file",
-                "hash": "abcd1234",
-                "size": 1024,
-                "status": "1",
-                "location": ".objects/abcd1234"
-            },
-            {
-                "id": "sub_folder_uuid",
-                "name": "sub_folder_name",
-                "type": "folder",
-                "children": [
-                    {
-                        "id": "file_uuid_2",
-                        "name": "nested.txt",
-                        "type": "file",
-                        "hash": "ef5678",
-                        "size": 512,
-                        "status": "1",
-                        "location": ".objects/ef5678"
-                    }
-                ]
-            }
-        ]
-    }
-}
-```
-
----
-
-### Get commit file content
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files/{file_id}/content`
-
-Retrieves the file content as it existed at a specific commit. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}/files/{file_id}/content`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files/{file_id}/content`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files/{file_id}/content \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "content": "file content as it existed in that commit"
-    }
-}
-```
-
-Failure:
-
-```json
-{
-    "code": 102,
-    "message": "File not found in this commit"
-}
-```
-
----
-
-### Get a workspace file version history
-
-**GET** `/api/v1/workspace-files/{file_id}/versions`
-
-Returns the version history for a specific file across all commits.
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspace-files/{file_id}/versions`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspace-files/{file_id}/versions \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "commit_id": "commit_uuid",
-            "operation": "modify",
-            "hash": "def456",
-            "create_time": 1718200000000,
-            "message": "updated file"
-        },
-        {
-            "commit_id": "commit_uuid",
-            "operation": "add",
-            "hash": "abc123",
-            "create_time": 1718100000000,
-            "message": "initial commit"
-        }
-    ]
 }
 ```
 

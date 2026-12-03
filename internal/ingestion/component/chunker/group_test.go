@@ -288,6 +288,42 @@ func TestResolveGroupTargetLevel_UsesMostLevelDirectly(t *testing.T) {
 	}
 }
 
+// TestGroupChunker_MergeCeilingFollowsChunkTokenCap pins that the group merge
+// ceiling is the configured chunk_token_cap, as in Python's
+// group_chunker.build_chunks (`cap = self.param.chunk_token_cap or 0`). The Go
+// port merged against a hard-coded 1024 instead, so a cap above that split the
+// section earlier than configured, and a cap below it merged records past the
+// configured ceiling and let the post-build cap re-split them at token
+// boundaries instead of at record boundaries.
+func TestGroupChunker_MergeCeilingFollowsChunkTokenCap(t *testing.T) {
+	line := strings.TrimSpace(strings.Repeat("lorem ipsum dolor sit amet ", 120)) // ~600 tokens
+	mk := func(cap int) []map[string]any {
+		c, err := NewGroupTitleChunker(map[string]any{
+			"levels":          [][]string{{`^# `}},
+			"chunk_token_cap": cap,
+		})
+		if err != nil {
+			t.Fatalf("NewGroupTitleChunker(cap=%d): %v", cap, err)
+		}
+		text := "# Section A\n" + line + "\n" + line + "\n" + line
+		out, err := c.Invoke(t.Context(), nil, map[string]any{
+			"name": "doc.md",
+			"text": text,
+		})
+		if err != nil {
+			t.Fatalf("Invoke(cap=%d): %v", cap, err)
+		}
+		chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+		return chunks
+	}
+
+	// ~1800 tokens in one section: under a 2048 ceiling the whole section is one
+	// chunk; the hard-coded 1024 ceiling produced two.
+	if got := len(mk(2048)); got != 1 {
+		t.Errorf("chunk_token_cap=2048: got %d chunks, want 1", got)
+	}
+}
+
 // TestGroupChunker_StructuredMetadata pins Gap E: for a structured
 // (output_format=chunks) payload, non-text records keep their
 // doc_type_kwd and img_id on the emitted chunk.
