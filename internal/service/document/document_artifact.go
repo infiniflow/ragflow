@@ -104,6 +104,10 @@ func (s *DocumentService) GetDocumentImageForDocument(ctx context.Context, docID
 	if len(data) == 0 {
 		return nil, ErrDocumentImageNotFound
 	}
+	data, _, err = convertTIFFToPNG(data)
+	if err != nil {
+		return nil, fmt.Errorf("convert document image for preview: %w", err)
+	}
 	return data, nil
 }
 
@@ -136,6 +140,10 @@ func (s *DocumentService) GetDocumentThumbnail(ctx context.Context, docID string
 	}
 	if len(data) == 0 {
 		return nil, ErrDocumentImageNotFound
+	}
+	data, _, err = convertTIFFToPNG(data)
+	if err != nil {
+		return nil, fmt.Errorf("convert document thumbnail for preview: %w", err)
 	}
 	return data, nil
 }
@@ -366,6 +374,15 @@ func (s *DocumentService) GetDocumentPreview(ctx context.Context, docID string) 
 		}
 	}
 
+	data, converted, err := convertTIFFToPNG(data)
+	if err != nil {
+		return nil, fmt.Errorf("convert document preview image: %w", err)
+	}
+	if converted {
+		contentType = "image/png"
+		fileName = previewFileNameWithExtension(fileName, ".png")
+	}
+
 	return &DocumentPreview{
 		Data:        data,
 		ContentType: contentType,
@@ -431,8 +448,16 @@ func previewFileName(fileName, contentType string) string {
 	if contentType == "application/json" {
 		extension = ".json"
 	}
+	return previewFileNameWithExtension(fileName, extension)
+}
+
+func previewFileNameWithExtension(fileName, extension string) string {
 	if strings.TrimSpace(fileName) == "" {
 		return "preview" + extension
 	}
-	return strings.TrimSuffix(fileName, filepath.Ext(fileName)) + extension
+	ext := filepath.Ext(fileName)
+	if ext == "" {
+		return fileName + extension
+	}
+	return strings.TrimSuffix(fileName, ext) + extension
 }

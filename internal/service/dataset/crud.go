@@ -273,11 +273,23 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	name = dedupedName
 
 	llmID := ""
-	chatInfo, chatErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeChat)
-	if chatErr == nil {
-		llmID = service.ModelReference(chatInfo)
-	} else if !errors.Is(chatErr, service.ErrNoDefaultModel) {
-		return nil, common.CodeServerError, chatErr
+	// A gp- default must keep its group reference: ResolveDefaultInfo picks
+	// the group's first active member and stamps that member's name into the
+	// extractor/compiler llm_id — the UI then echoes a member name where the
+	// group name is expected, and parse time loses the group's failover
+	// provenance. Same pattern as search.go's completion-plan default.
+	if ref, refErr := modelFactory.DefaultModelReference(modelCtx, entity.ModelTypeChat); refErr == nil {
+		if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+			llmID = ref
+		}
+	}
+	if llmID == "" {
+		chatInfo, chatErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeChat)
+		if chatErr == nil {
+			llmID = service.ModelReference(chatInfo)
+		} else if !errors.Is(chatErr, service.ErrNoDefaultModel) {
+			return nil, common.CodeServerError, chatErr
+		}
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 

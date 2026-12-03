@@ -1250,25 +1250,45 @@ func (s *ChatSessionService) ChatCompletions(
 		dialog.LLMID = llmID
 		dialog.LLMSetting = genConfig
 	} else if dialog.LLMID == "" {
-		modelInfo, err := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, dialog.TenantID), entity.ModelTypeChat)
-		if err != nil {
-			return fail(errors.New("no default chat model for tenant"))
+		modelCtx := permission.WithTenantID(ctx, dialog.TenantID)
+		// A gp- group default must stay un-picked: resolving it to a member
+		// pins the dialog to one model at creation time and strips the chat
+		// pipeline's group failover. The group reference flows into
+		// dialog.LLMID verbatim (TenantLLMID stays nil — there is no single
+		// member behind a group default).
+		if groupRef, gerr := NewModelFactory().DefaultModelReference(modelCtx, entity.ModelTypeChat); gerr == nil {
+			if _, isGroup := common.ParseGroupModelRef(groupRef); isGroup {
+				dialog.LLMID = groupRef
+				dialog.TenantLLMID = nil
+				if dialog.LLMSetting == nil {
+					dialog.LLMSetting = entity.JSONMap{}
+				}
+				for k, v := range genConfig {
+					dialog.LLMSetting[k] = v
+				}
+			}
 		}
-		if modelInfo.InstanceName == "" {
-			dialog.LLMID = fmt.Sprintf("%s@%s", modelInfo.Name, modelInfo.ProviderName)
-		} else {
-			dialog.LLMID = fmt.Sprintf("%s@%s@%s", modelInfo.Name, modelInfo.InstanceName, modelInfo.ProviderName)
-		}
-		dialog.TenantLLMID = nil
-		if modelInfo.ID != "" {
-			modelID := modelInfo.ID
-			dialog.TenantLLMID = &modelID
-		}
-		if dialog.LLMSetting == nil {
-			dialog.LLMSetting = entity.JSONMap{}
-		}
-		for k, v := range genConfig {
-			dialog.LLMSetting[k] = v
+		if dialog.LLMID == "" {
+			modelInfo, err := NewModelFactory().ResolveDefaultInfo(modelCtx, entity.ModelTypeChat)
+			if err != nil {
+				return fail(errors.New("no default chat model for tenant"))
+			}
+			if modelInfo.InstanceName == "" {
+				dialog.LLMID = fmt.Sprintf("%s@%s", modelInfo.Name, modelInfo.ProviderName)
+			} else {
+				dialog.LLMID = fmt.Sprintf("%s@%s@%s", modelInfo.Name, modelInfo.InstanceName, modelInfo.ProviderName)
+			}
+			dialog.TenantLLMID = nil
+			if modelInfo.ID != "" {
+				modelID := modelInfo.ID
+				dialog.TenantLLMID = &modelID
+			}
+			if dialog.LLMSetting == nil {
+				dialog.LLMSetting = entity.JSONMap{}
+			}
+			for k, v := range genConfig {
+				dialog.LLMSetting[k] = v
+			}
 		}
 	}
 

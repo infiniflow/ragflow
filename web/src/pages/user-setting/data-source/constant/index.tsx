@@ -94,6 +94,19 @@ export enum DataSourceCategory {
   Other = 'other',
 }
 
+export enum RestApiAuthType {
+  None = 'none',
+  ApiKeyHeader = 'api_key_header',
+  Bearer = 'bearer',
+  Basic = 'basic',
+  OAuth2ClientCredentials = 'oauth2_client_credentials',
+}
+
+export enum OAuth2ClientAuthMethod {
+  Body = 'body',
+  Basic = 'basic',
+}
+
 export const DataSourceCategoryGroups: Array<{
   category: DataSourceCategory;
   sources: DataSourceKey[];
@@ -2111,15 +2124,28 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       type: FormFieldType.Select,
       required: true,
       options: [
-        { label: t('setting.dataSourceOptionNone'), value: 'none' },
+        {
+          label: t('setting.dataSourceOptionNone'),
+          value: RestApiAuthType.None,
+        },
         {
           label: t('setting.dataSourceOptionApiKeyHeader'),
-          value: 'api_key_header',
+          value: RestApiAuthType.ApiKeyHeader,
         },
-        { label: t('setting.dataSourceOptionBearerToken'), value: 'bearer' },
-        { label: t('setting.dataSourceOptionBasicAuth'), value: 'basic' },
+        {
+          label: t('setting.dataSourceOptionBearerToken'),
+          value: RestApiAuthType.Bearer,
+        },
+        {
+          label: t('setting.dataSourceOptionBasicAuth'),
+          value: RestApiAuthType.Basic,
+        },
+        {
+          label: t('setting.dataSourceOptionOAuth2ClientCredentials'),
+          value: RestApiAuthType.OAuth2ClientCredentials,
+        },
       ],
-      defaultValue: 'none',
+      defaultValue: RestApiAuthType.None,
     },
     {
       label: t('setting.dataSourceFieldApiKeyHeaderName'),
@@ -2128,10 +2154,10 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       required: false,
       placeholder: 'X-API-Key',
       shouldRender: (values: any) =>
-        values?.config?.auth_type === 'api_key_header',
+        values?.config?.auth_type === RestApiAuthType.ApiKeyHeader,
       customValidate: (val: string, values: any) => {
         if (
-          values?.config?.auth_type === 'api_key_header' &&
+          values?.config?.auth_type === RestApiAuthType.ApiKeyHeader &&
           !(val != null && String(val).trim())
         ) {
           return t('setting.restApiValidationApiKeyHeaderNameRequired');
@@ -2145,9 +2171,12 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       type: FormFieldType.Password,
       required: false,
       shouldRender: (values: any) =>
-        values?.config?.auth_type === 'api_key_header',
+        values?.config?.auth_type === RestApiAuthType.ApiKeyHeader,
       customValidate: (val: string, values: any) => {
-        if (values?.config?.auth_type === 'api_key_header' && !val) {
+        if (
+          values?.config?.auth_type === RestApiAuthType.ApiKeyHeader &&
+          !val
+        ) {
           return t('setting.restApiValidationApiKeyRequired');
         }
         return true;
@@ -2158,9 +2187,10 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.token',
       type: FormFieldType.Password,
       required: false,
-      shouldRender: (values: any) => values?.config?.auth_type === 'bearer',
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.Bearer,
       customValidate: (val: string, values: any) => {
-        if (values?.config?.auth_type === 'bearer' && !val) {
+        if (values?.config?.auth_type === RestApiAuthType.Bearer && !val) {
           return t('setting.restApiValidationBearerTokenRequired');
         }
         return true;
@@ -2171,10 +2201,11 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.username',
       type: FormFieldType.Text,
       required: false,
-      shouldRender: (values: any) => values?.config?.auth_type === 'basic',
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.Basic,
       customValidate: (val: string, values: any) => {
         if (
-          values?.config?.auth_type === 'basic' &&
+          values?.config?.auth_type === RestApiAuthType.Basic &&
           !(val != null && String(val).trim())
         ) {
           return t('setting.restApiValidationBasicUsernameRequired');
@@ -2187,13 +2218,109 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.password',
       type: FormFieldType.Password,
       required: false,
-      shouldRender: (values: any) => values?.config?.auth_type === 'basic',
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.Basic,
       customValidate: (val: string, values: any) => {
-        if (values?.config?.auth_type === 'basic' && !val) {
+        if (values?.config?.auth_type === RestApiAuthType.Basic && !val) {
           return t('setting.restApiValidationBasicPasswordRequired');
         }
         return true;
       },
+    },
+    {
+      label: t('setting.dataSourceFieldTokenUrl'),
+      name: 'config.auth_config.token_url',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'https://auth.example.com/oauth/token',
+      tooltip: t('setting.restApiTokenUrlTip'),
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
+      customValidate: (val: string, values: any) => {
+        if (
+          values?.config?.auth_type ===
+            RestApiAuthType.OAuth2ClientCredentials &&
+          !(val != null && String(val).trim())
+        ) {
+          return t('setting.restApiValidationTokenUrlRequired');
+        }
+        return true;
+      },
+    },
+    {
+      label: t('setting.dataSourceFieldClientId'),
+      name: 'config.credentials.client_id',
+      type: FormFieldType.Text,
+      required: false,
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
+      customValidate: (val: string, values: any) => {
+        if (
+          values?.config?.auth_type ===
+            RestApiAuthType.OAuth2ClientCredentials &&
+          !(val != null && String(val).trim())
+        ) {
+          return t('setting.restApiValidationClientIdRequired');
+        }
+        return true;
+      },
+    },
+    {
+      label: t('setting.dataSourceFieldClientSecret'),
+      name: 'config.credentials.client_secret',
+      type: FormFieldType.Password,
+      required: false,
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
+      customValidate: (val: string, values: any) => {
+        if (
+          values?.config?.auth_type ===
+            RestApiAuthType.OAuth2ClientCredentials &&
+          !val
+        ) {
+          return t('setting.restApiValidationClientSecretRequired');
+        }
+        return true;
+      },
+    },
+    {
+      label: t('setting.dataSourceFieldScope'),
+      name: 'config.auth_config.scope',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'read:items',
+      tooltip: t('setting.restApiScopeTip'),
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
+    },
+    {
+      label: t('setting.dataSourceFieldClientAuthMethod'),
+      name: 'config.auth_config.client_auth_method',
+      type: FormFieldType.Select,
+      required: false,
+      options: [
+        {
+          label: t('setting.dataSourceOptionClientAuthBody'),
+          value: OAuth2ClientAuthMethod.Body,
+        },
+        {
+          label: t('setting.dataSourceOptionClientAuthBasic'),
+          value: OAuth2ClientAuthMethod.Basic,
+        },
+      ],
+      defaultValue: OAuth2ClientAuthMethod.Body,
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
+    },
+    {
+      label: t('setting.dataSourceFieldTokenParams'),
+      name: 'config.auth_config.token_params',
+      type: FormFieldType.Textarea,
+      required: false,
+      placeholder: 'audience=https://api.example.com',
+      tooltip: t('setting.restApiTokenParamsTip'),
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
     },
     {
       label: t('setting.dataSourceFieldContentFields'),
@@ -2883,8 +3010,11 @@ export const DataSourceFormDefaultValues = {
       method: 'GET',
       query_params: '',
       headers: '',
-      auth_type: 'none',
-      auth_config: {},
+      auth_type: RestApiAuthType.None,
+      auth_config: {
+        token_url: '',
+        client_auth_method: OAuth2ClientAuthMethod.Body,
+      },
       items_path: '',
       id_field: '',
       content_fields: '',
@@ -2901,6 +3031,8 @@ export const DataSourceFormDefaultValues = {
         token: '',
         username: '',
         password: '',
+        client_id: '',
+        client_secret: '',
       },
     },
   },
