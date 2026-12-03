@@ -1131,6 +1131,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	var req service.SearchDatasetsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1228,6 +1229,7 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	datasetID := c.Param("dataset_id")
 	if datasetID == "" {

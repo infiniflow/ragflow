@@ -337,6 +337,13 @@ func TestDatasetAndDocumentQueryScopesUseResourceOwners(t *testing.T) {
 	if documentIDs, err := ListReadableDocumentIDs(WithIdentity(context.Background(), "team-reader", "tenant-1"), db, []string{"team-dataset"}, []string{}); err != nil || len(documentIDs) != 0 {
 		t.Fatalf("ListReadableDocumentIDs(team dataset, empty selection) = %v, %v, want no documents", documentIDs, err)
 	}
+	ctx := WithIdentity(context.Background(), "dataset-owner", "tenant-1")
+	documentIDs, err := ListReadableDocumentIDs(ctx, db,
+		[]string{" team-dataset ", "private-dataset", "team-dataset"},
+		[]string{"private-owned-document", "private-other-document", "team-document"})
+	if err != nil || strings.Join(documentIDs, ",") != "team-document,private-owned-document" {
+		t.Fatalf("ListReadableDocumentIDs across datasets = %v, %v", documentIDs, err)
+	}
 
 	checker := newEditionDatabaseChecker(db)
 	for _, tc := range []struct {
@@ -529,7 +536,7 @@ func TestCheckerQueryScopeFallsBackToAuthorizedIDs(t *testing.T) {
 		},
 		candidates: []ResourceRef{chatRef},
 	}
-	queryScope, err := NewChecker(source).QueryScope(WithIdentity(context.Background(), "member", ""), ScopeQuery{
+	queryScope, err := newChecker(source).QueryScope(WithIdentity(context.Background(), "member", ""), ScopeQuery{
 		Kind: ResourceKindChat, Operation: OperationRead,
 	})
 	if err != nil {
