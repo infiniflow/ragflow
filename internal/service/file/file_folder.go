@@ -716,6 +716,12 @@ func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName
 // unpredictable suffix also narrows the check-then-move window in which another
 // writer could claim the probed name. A token collision falls back to the
 // original deterministic naming so correctness never depends on the clock.
+//
+// When the name is at or near the location column byte limit, the base is
+// truncated so that a suffix-bearing candidate never exceeds the limit.
+// Without this guard, a 255-byte name with a collision would produce a
+// 256-byte key: the storage move succeeds but the DB update rejects the
+// over-long location, orphaning the file.
 func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, name string) string {
 	if !store.ObjExist(ctx, bucket, name) {
 		return name
@@ -726,9 +732,28 @@ func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, n
 	if len(candidate) <= common.NameLimit255 && !store.ObjExist(ctx, bucket, candidate) {
 		return candidate
 	}
-	candidate = name + "_"
+	// Deterministic fallback. Truncate the base name to leave room for
+	// suffix underscores within the location column limit.
+	base := name
+	if len(base) >= common.NameLimit255 {
+		runes := []rune(base)
+		if len(runes) > 1 {
+			base = string(runes[:len(runes)-1])
+		}
+	}
+	candidate = base + "_"
 	for store.ObjExist(ctx, bucket, candidate) {
-		candidate += "_"
+		if len(candidate)+1 > common.NameLimit255 {
+			// No room for another underscore; shorten the base name.
+			runes := []rune(base)
+			if len(runes) <= 1 {
+				break
+			}
+			base = string(runes[:len(runes)-1])
+			candidate = base + "_"
+		} else {
+			candidate += "_"
+		}
 	}
 	return candidate
 }
