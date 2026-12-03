@@ -21,6 +21,7 @@ export default {
       next: 'التالي',
       create: 'إنشاء',
       edit: 'تعديل',
+      configuration: 'إعدادات',
       upload: 'رفع',
       english: 'الإنجليزية',
       portugueseBr: 'البرتغالية (البرازيل)',
@@ -213,7 +214,6 @@ export default {
       },
       sideBar: {
         messages: 'رسائل',
-        configuration: 'إعدادات',
       },
     },
     knowledgeList: {
@@ -329,7 +329,6 @@ export default {
       dataset: 'مجموعة البيانات',
       testing: 'الاسترجاع',
       files: 'ملفات',
-      configuration: 'إعدادات',
       knowledgeGraph: 'الرسم البياني المعرفي',
       name: 'اسم',
       namePlaceholder: 'الرجاء إدخال الاسم!',
@@ -2118,7 +2117,6 @@ export default {
       parserDescription:
         'يستخرج النص الخام والبنية من الملفات للمعالجة النهائية.',
       tokenizer: 'مفهرس',
-      tokenizerRequired: 'الرجاء إضافة عقدة المفهرس أولاً',
       tokenizerDescription:
         'يحول النص إلى بنية البيانات المطلوبة (على سبيل المثال، التضمينات المتجهة لبحث التضمين) اعتمادًا على طريقة البحث المختارة.',
       tokenChunkerDescription:
@@ -2156,8 +2154,6 @@ export default {
       markdownImageResponseType: 'نوع استجابة الصورة Markdown',
       systemPromptPlaceholder:
         'أدخل موجه النظام لتحليل الصور، إذا كان فارغًا، فسيتم استخدام القيمة الافتراضية للنظام',
-      exportJson: 'تصدير JSON',
-      viewResult: 'عرض النتيجة',
       running: 'جري',
       summary: 'ملخص',
       keywords: 'الكلمات الرئيسية',

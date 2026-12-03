@@ -98,9 +98,9 @@ func TestGrepAndBm25SearchEveryDatasetTenant(t *testing.T) {
 }
 
 // TestDeepReadSearchesEveryDatasetTenant covers list_chunks: the deep read is a
-// doc-scoped read, and it must still address the shared dataset's index.
+// doc-scoped metadata read, and it must still address the shared dataset's index.
 func TestDeepReadSearchesEveryDatasetTenant(t *testing.T) {
-	fe := &grepFakeEngine{regexpChunks: []map[string]interface{}{
+	fe := &grepFakeEngine{searchChunks: []map[string]interface{}{
 		{"id": "c1", "doc_id": "d1", "kb_id": "kb-a", "content_with_weight": "shared text", "chunk_order_int": 0},
 	}}
 	if _, err := NewGrepAdapter(fe).ListByDocIDs(sharedScopeCtx(), runtime.GrepRequest{
@@ -109,10 +109,13 @@ func TestDeepReadSearchesEveryDatasetTenant(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ListByDocIDs: %v", err)
 	}
-	if fe.lastRegexpReq == nil {
-		t.Fatal("deep read sent no regexp request")
+	if fe.lastRegexpReq != nil {
+		t.Fatalf("deep read must not use regexp pushdown, got %+v", fe.lastRegexpReq)
 	}
-	names := fe.lastRegexpReq.IndexNames
+	if fe.lastReq == nil {
+		t.Fatal("deep read sent no search request")
+	}
+	names := fe.lastReq.IndexNames
 	if len(names) != 2 || names[0] != "ragflow_tenant-a" || names[1] != "ragflow_tenant-b" {
 		t.Fatalf("deep read IndexNames = %v, want both dataset tenants", names)
 	}

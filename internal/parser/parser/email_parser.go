@@ -28,6 +28,7 @@ import (
 	"mime/quotedprintable"
 	"net/mail"
 	"path/filepath"
+	"ragflow/internal/license"
 	"regexp"
 	"strings"
 	"time"
@@ -726,7 +727,7 @@ func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[s
 			})
 		} else {
 			np, actual, err := GetTextOnlyParser(ft, []byte(payload))
-			if errors.Is(err, utility.ErrFeatureDisabled) {
+			if errors.Is(err, license.ErrFeatureDisabled) {
 				return nil, fmt.Errorf("email attachment %q: %w", fn, err)
 			}
 			if err != nil {
@@ -746,7 +747,7 @@ func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[s
 			// parseMSG recover.
 			common.Warn("email: attachment re-parse panicked, skipping", zap.String("file", fn))
 		}
-		if errors.Is(res.Err, utility.ErrFeatureDisabled) {
+		if errors.Is(res.Err, license.ErrFeatureDisabled) {
 			return nil, fmt.Errorf("email attachment %q: %w", fn, res.Err)
 		}
 		if panicked || res.Err != nil {

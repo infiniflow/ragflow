@@ -64,7 +64,7 @@ export function SearchSidebar({
       {
         key: SearchMenuKey.Settings,
         icon: <LucideSettings className="size-4 shrink-0" />,
-        label: t('search.settings'),
+        label: t('common.configuration'),
         active: settingsActive,
         onSelect: handleShowSettings,
         testId: `search-menu-${SearchMenuKey.Settings}`,

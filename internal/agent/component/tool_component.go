@@ -140,6 +140,7 @@ var toolComponentRegistrations = []struct {
 	{componentName: "AnySearchExtract", toolName: "anysearch_extract"},
 	{componentName: "AnySearchSearch", toolName: "anysearch_search"},
 	{componentName: "ArXiv", toolName: "arxiv"},
+	{componentName: "Datacircle", toolName: "datacircle"},
 	{componentName: "DuckDuckGo", toolName: "duckduckgo"},
 	{componentName: "Email", toolName: "email"},
 	{componentName: "ExeSQL", toolName: "execute_sql"},

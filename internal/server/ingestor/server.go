@@ -21,15 +21,20 @@ package ingestor
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/http"
+	"strconv"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
-	kvrocks "ragflow/internal/engine/kvrocks"
+	"ragflow/internal/engine/kvrocks"
 	ingestioncore "ragflow/internal/ingestion"
+	ingestorServer "ragflow/internal/ingestion/ingestor"
 	"ragflow/internal/ingestion/knowledge_compile"
 	ingestion "ragflow/internal/ingestion/service"
 	"ragflow/internal/server"
@@ -58,7 +63,7 @@ func logTokenizerCounters() {
 // Run starts the RAGFlow ingestion worker. It blocks until ctx is cancelled
 // (OS shutdown signal) or the ingestor receives a shutdown command from the
 // admin, then gracefully stops the ingestor.
-func Run(ctx context.Context, serverType common.ServerType, cancel context.CancelFunc, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
+func Run(ctx context.Context, serverType common.ServerType, serverName string, cancel context.CancelFunc, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
 	globalConfig := server.GetConfig()
 	logTokenizerCounters()
 
@@ -115,6 +120,52 @@ func Run(ctx context.Context, serverType common.ServerType, cancel context.Cance
 		return err
 	}
 
+	ingestorService := ingestorServer.NewService(ingestor)
+	ingestorHandler := ingestorServer.NewHandler(ingestorService)
+
+	// Initialize router
+	r := ingestorServer.NewRouter(ingestorHandler)
+
+	// Create Gin engine
+	ginEngine := gin.New()
+	ginEngine.RemoveExtraSlash = true
+	if err = common.ConfigureTrustedProxies(ginEngine, globalConfig.GetAPIServerConfig().TrustedProxies); err != nil {
+		return fmt.Errorf("configure trusted proxies: %w", err)
+	}
+
+	// Middleware
+	ginEngine.Use(common.GinLogger())
+	ginEngine.Use(gin.CustomRecovery(func(c *gin.Context, recovered interface{}) {
+		if !c.Writer.Written() {
+			common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, fmt.Sprint(recovered))
+		}
+		c.Abort()
+	}))
+
+	// Setup routes
+	handler := r.Setup(ginEngine)
+
+	host, ingestorPort, err := globalConfig.GetIngestorHostConfig()
+	if err != nil {
+		return err
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(ingestorPort))
+	srv := &http.Server{
+		Addr:    addr,
+		Handler: handler,
+	}
+	ingestorListener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen ingestor server on %s: %w", addr, err)
+	}
+	defer ingestorListener.Close()
+
+	// Start HTTP server in a goroutine
+	errorChannel := make(chan error, 2)
+	common.Info(fmt.Sprintf("Starting RAGFlow admin HTTP server on port: %d", ingestorPort))
+
+	go bootstrap.Serve(serverName, srv, ingestorListener, errorChannel)
+
 	if serverType == common.ServerTypeIngestion {
 		common.Info("\n    ____                      __  _\n" +
 			"   /  _/___  ____ ____  _____/ /_(_)___  ____     ________  ______   _____  _____\n" +
@@ -154,11 +205,20 @@ func Run(ctx context.Context, serverType common.ServerType, cancel context.Cance
 	case <-ingestor.ShutdownCh:
 		common.Info(fmt.Sprintf("Received shutdown command from admin, stopping ingestor %s ...", *arguments.Name))
 		cancel()
+	case runErr := <-errorChannel:
+		common.Error("Server failed; shutting down", runErr)
+		return runErr
 	}
 
 	// Create context with timeout for graceful shutdown
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+
+	// Shutdown HTTP server
+	if err = srv.Shutdown(shutdownCtx); err != nil {
+		srv.Close()
+		return fmt.Errorf("shutdown admin server: %w", err)
+	}
 
 	ingestor.Stop(shutdownCtx)
 

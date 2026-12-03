@@ -935,9 +935,17 @@ func createAgentSessionTestCanvas(t *testing.T, id, userID string) {
 
 func TestMergedAgentsRespectRequestedTimestamp(t *testing.T) {
 	setupAgentSessionServiceTest(t)
-	items := []*AgentItem{
-		{ID: "old", CreateTime: new(int64(1)), UpdateTime: new(int64(20))},
-		{ID: "new", CreateTime: new(int64(2)), UpdateTime: new(int64(10))},
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	createAgentSessionTestCanvas(t, "old", "user-1")
+	createAgentSessionTestCanvas(t, "new", "user-1")
+	for _, row := range []struct {
+		id                     string
+		createTime, updateTime int64
+	}{{"old", 1, 20}, {"new", 2, 10}} {
+		if err := dao.DB.Model(&entity.UserCanvas{}).Where("id = ?", row.id).
+			UpdateColumns(map[string]any{"create_time": row.createTime, "update_time": row.updateTime}).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -951,7 +959,7 @@ func TestMergedAgentsRespectRequestedTimestamp(t *testing.T) {
 		{"default", nil, "new"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, code, err := NewAgentService().mergeAgentsAndGroups(permission.WithIdentity(t.Context(), "user-1", ""), items, "", tc.terms, 1, 1)
+			resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 1, tc.terms, nil, "", "", nil)
 			if err != nil || code != common.CodeSuccess || resp.Total != 2 || len(resp.Canvas) != 1 {
 				t.Fatalf("merge: response=%+v code=%v err=%v", resp, code, err)
 			}
@@ -1031,8 +1039,13 @@ func TestListAgentSessionsServiceSuccess(t *testing.T) {
 	createdAt := time.Unix(1, 0)
 	for i := 0; i < 41; i++ {
 		id := fmt.Sprintf("exp-session-%02d", i)
+		var source *string
+		if i == 40 {
+			source = sptr(string(entity.AgentSessionSourceEmbedWeb))
+		}
 		if err := dao.DB.Create(&entity.API4Conversation{
 			ID: id, Name: sptr(id), DialogID: "canvas-1", UserID: "user-1", ExpUserID: sptr("exp-user"),
+			Source:    source,
 			BaseModel: entity.BaseModel{CreateDate: &createdAt},
 		}).Error; err != nil {
 			t.Fatalf("failed to create explore session: %v", err)
@@ -1050,8 +1063,14 @@ func TestListAgentSessionsServiceSuccess(t *testing.T) {
 		}
 		for i, row := range resp.Data {
 			wantID := fmt.Sprintf("exp-session-%02d", 40-(page.number-1)*page.size-i)
-			if len(row) != 2 || row["id"] != wantID {
-				t.Fatalf("explore page %d row %d: got %v, want id/name for %s", page.number, i, row, wantID)
+			wantSource := ""
+			if wantID == "exp-session-40" {
+				wantSource = string(entity.AgentSessionSourceEmbedWeb)
+			}
+			name, _ := row["name"].(*string)
+			source, _ := row["source"].(*string)
+			if len(row) != 3 || row["id"] != wantID || botDerefStr(name) != wantID || botDerefStr(source) != wantSource {
+				t.Fatalf("explore page %d row %d: id=%v name=%q source=%q, want %s %q %q", page.number, i, row["id"], botDerefStr(name), botDerefStr(source), wantID, wantID, wantSource)
 			}
 		}
 	}
@@ -2661,28 +2680,75 @@ func TestListAgents_MergesCompilationTemplateGroups(t *testing.T) {
 	}
 }
 
-// TestSlicePage_NoOverflowPanic guards the review-Critical integer overflow:
-// an unbounded positive page/page_size must never overflow (page-1)*pageSize to
-// a negative start and panic; out-of-range pages return nil.
-func TestSlicePage_NoOverflowPanic(t *testing.T) {
-	s := []int{1, 2, 3, 4, 5}
-	// A huge page must return nil, not panic on an overflowing offset.
-	if got := slicePage(s, 1<<40, 1<<40); got != nil {
-		t.Fatalf("huge page/pageSize = %v, want nil", got)
+func TestListAgents_MergedPagesKeepTimestampTiesAndTotal(t *testing.T) {
+	setupAgentSessionServiceTest(t)
+	const userID, tenantID = "user-1", "tenant-1"
+	ctx := serviceTestContext(t, userID, tenantID)
+	for _, row := range []struct {
+		id   string
+		time *int64
+	}{
+		{"canvas-a", new(int64(-1))}, {"canvas-b", nil}, {"canvas-c", new(int64(0))},
+		{"group-a", new(int64(-2))}, {"group-b", new(int64(0))}, {"group-c", new(int64(9))},
+	} {
+		var model any
+		if strings.HasPrefix(row.id, "canvas") {
+			createAgentSessionTestCanvas(t, row.id, userID)
+			model = &entity.UserCanvas{}
+		} else {
+			createAgentSessionTestCompilationGroup(t, row.id, userID, tenantID, 10)
+			model = &entity.CompilationTemplateGroup{}
+		}
+		fields := map[string]any{"create_time": 10, "update_time": row.time}
+		if strings.HasPrefix(row.id, "canvas") {
+			fields["tenant_id"] = tenantID
+		}
+		if err := dao.DB.Model(model).Where("id = ?", row.id).UpdateColumns(fields).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := slicePage(s, 2, 3); len(got) != 2 || got[0] != 4 || got[1] != 5 {
-		t.Fatalf("page2/size3 = %v, want [4 5]", got)
+	for _, tc := range []struct {
+		terms []dao.OrderTerm
+		want  []string
+	}{
+		{nil, []string{"group-a", "canvas-a", "canvas-b", "canvas-c", "group-b", "group-c"}},
+		{[]dao.OrderTerm{{Column: "update_time", Desc: true}}, []string{"group-c", "canvas-c", "canvas-b", "group-b", "canvas-a", "group-a"}},
+		{[]dao.OrderTerm{{Column: "create_time"}, {Column: "id", Desc: true}}, []string{"canvas-c", "canvas-b", "canvas-a", "group-a", "group-b", "group-c"}},
+	} {
+		for page := 1; page <= 4; page++ {
+			resp, code, err := NewAgentService().ListAgents(ctx, "", page, 2, tc.terms, nil, "", "", nil)
+			if err != nil || code != common.CodeSuccess {
+				t.Fatalf("page %d with %v: code=%v, err=%v", page, tc.terms, code, err)
+			}
+			var got []string
+			for _, raw := range resp.Canvas {
+				var row struct{ ID string }
+				if err := json.Unmarshal(raw, &row); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, row.ID)
+			}
+			var want []string
+			if start := (page - 1) * 2; start < len(tc.want) {
+				want = tc.want[start:min(start+2, len(tc.want))]
+			}
+			if resp.Total != 6 || !reflect.DeepEqual(got, want) {
+				t.Fatalf("page %d with %v: got %v, total %d; want %v, total 6", page, tc.terms, got, resp.Total, want)
+			}
+		}
 	}
-	if got := slicePage(s, 3, 2); len(got) != 1 || got[0] != 5 {
-		t.Fatalf("page3/size2 (start 4) = %v, want [5]", got)
-	}
-	if got := slicePage(s, 4, 2); got != nil {
-		t.Fatalf("page4/size2 (start 6 >= len 5) = %v, want nil", got)
-	}
-	// Empty/no-paging semantics preserved (empty input returns the empty slice,
-	// never a panic).
-	if got := slicePage([]int{}, 1, 10); len(got) != 0 {
-		t.Fatalf("empty slice = %v, want empty", got)
+}
+
+func TestMergedAgentsPaginationRejectsOverflow(t *testing.T) {
+	setupAgentSessionServiceTest(t)
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	createAgentSessionTestCanvas(t, "canvas", "user-1")
+	createAgentSessionTestCompilationGroup(t, "group", "user-1", "user-1", 10)
+	for _, category := range []string{"", CompilationTemplateGroupCategory} {
+		resp, code, err := NewAgentService().ListAgents(ctx, "", 1<<40, 1<<40, nil, nil, category, "", nil)
+		if err != nil || code != common.CodeSuccess || len(resp.Canvas) != 0 || resp.Total == 0 {
+			t.Fatalf("overflow page for category %q: response=%+v code=%v err=%v", category, resp, code, err)
+		}
 	}
 }
 

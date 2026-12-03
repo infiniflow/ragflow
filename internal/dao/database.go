@@ -18,9 +18,12 @@ package dao
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -38,6 +41,7 @@ import (
 	// The desktop build's metadata store. The driver is pure Go, so it needs no
 	// cgo and builds for every platform the desktop binary targets.
 	"github.com/glebarez/sqlite"
+	mysqldriver "github.com/go-sql-driver/mysql"
 
 	// The vastbase metadata connection speaks lib/pq (DriverName "postgres"),
 	// matching the document engine's client; the import registers the
@@ -49,6 +53,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/migrator"
 	"gorm.io/gorm/schema"
 )
@@ -68,8 +73,8 @@ var DB *gorm.DB
 // usually surfacing as a runtime panic mid-migration.
 type migrationAwareDialector struct {
 	*mysql.Dialector
-	datetimeColumn string
-	datetimeType   string
+	column     *schema.Field
+	columnType string
 }
 
 // The capabilities gorm discovers by type assertion on db.Dialector.
@@ -97,47 +102,143 @@ func (d migrationAwareDialector) Migrator(db *gorm.DB) gorm.Migrator {
 	}
 	// Keep this dialector's scoped type mapping when the driver builds DDL.
 	migrator.Migrator.Config.Dialector = d
-	return namedIndexMigrator{Migrator: migrator}
+	return namedIndexMigrator{Migrator: migrator, column: d.column}
 }
 
 func (d migrationAwareDialector) DataTypeOf(field *schema.Field) string {
-	if d.datetimeType != "" && field.DBName == d.datetimeColumn {
-		return d.datetimeType
+	if d.column != nil && field.DBName == d.column.DBName {
+		return d.columnType
 	}
-	return d.Dialector.DataTypeOf(field)
+	if field.Schema == nil {
+		return d.Dialector.DataTypeOf(field)
+	}
+	fieldCopy := *field
+	kind, _ := mysqlColumnPolicy(field.Schema.Table, field.DBName)
+	if kind == "" || !mysqlStoredColumnTypes[kind].MatchString(d.Dialector.DataTypeOf(field)) {
+		return d.Dialector.DataTypeOf(field)
+	}
+	switch kind {
+	case "integer":
+		fieldCopy.Size = 32
+	case "login", "string":
+		fieldCopy.Size = 255
+	}
+	dataType := d.Dialector.DataTypeOf(&fieldCopy)
+	if kind == "integer" && !field.NotNull {
+		dataType += " NOT NULL"
+	}
+	return dataType
 }
 
 // namedIndexMigrator preserves stored datetime precision and leaves uniqueness
 // to the named indexes declared with uniqueIndex tags and manual migrations.
 type namedIndexMigrator struct {
 	mysql.Migrator
+	column *schema.Field
 }
 
 var _ migrator.BuildIndexOptionsInterface = namedIndexMigrator{}
 
 var mysqlDatetimeType = regexp.MustCompile(`(?i)^datetime(?:\([0-6]\))?$`)
 
-// MigrateColumn keeps a datetime column's stored precision. A precision change
-// rebuilds MySQL tables even when the application can already use the column.
-// Scope the stored type to this column's migration so other schema changes can
-// proceed without changing precision or mutating GORM's cached schema fields.
+// MigrateColumn preserves accepted stored definitions without changing cached
+// fields or the declarations used for new tables and columns.
 func (m namedIndexMigrator) MigrateColumn(dst interface{}, field *schema.Field, columnType gorm.ColumnType) error {
 	storedType, ok := columnType.ColumnType()
-	if !field.IgnoreMigration && ok && mysqlDatetimeType.MatchString(storedType) {
-		fieldCopy := *field
-		if mysqlDatetimeType.MatchString(strings.TrimSuffix(m.Migrator.Migrator.DataTypeOf(&fieldCopy), " NULL")) {
-			dialector := migrationAwareDialector{
-				Dialector:      &m.Dialector,
-				datetimeColumn: field.DBName,
-				datetimeType:   storedType,
-			}
-			db := m.DB.Session(&gorm.Session{})
-			db.Dialector = dialector
-			m.Migrator.Migrator.Config.DB = db
-			m.Migrator.Migrator.Config.Dialector = dialector
-		}
+	if field.IgnoreMigration || !ok {
+		return m.Migrator.MigrateColumn(dst, field, columnType)
 	}
-	return m.Migrator.MigrateColumn(dst, field, columnType)
+	fieldCopy := *field
+	preserve := mysqlDatetimeType.MatchString(storedType) &&
+		mysqlDatetimeType.MatchString(strings.TrimSuffix(m.Migrator.Migrator.DataTypeOf(&fieldCopy), " NULL"))
+	if err := m.RunWithValue(dst, func(stmt *gorm.Statement) error {
+		kind, defaultValue := mysqlColumnPolicy(stmt.Table, field.DBName)
+		if kind == "" {
+			return nil
+		}
+		types := mysqlStoredColumnTypes[kind]
+		nullable, known := columnType.Nullable()
+		value, hasDefault := columnType.DefaultValue()
+		if !types.MatchString(storedType) || !types.MatchString(m.Dialector.DataTypeOf(field)) {
+			return nil
+		}
+		if !known {
+			return fmt.Errorf("cannot inspect nullability of %s.%s", stmt.Table, field.DBName)
+		}
+		if kind == "integer" {
+			fieldCopy.NotNull = !nullable
+		}
+		if !hasDefault || value == defaultValue {
+			fieldCopy.HasDefaultValue = hasDefault
+			fieldCopy.DefaultValue = value
+			fieldCopy.DefaultValueInterface = nil
+			if hasDefault {
+				fieldCopy.DefaultValueInterface = value
+			}
+		}
+		if length, known := columnType.Length(); known && length > 0 {
+			fieldCopy.Size = int(length)
+		}
+		preserve = true
+		return nil
+	}); err != nil {
+		return err
+	}
+	if preserve {
+		dialector := migrationAwareDialector{Dialector: &m.Dialector, column: &fieldCopy, columnType: storedType}
+		db := m.DB.Session(&gorm.Session{})
+		db.Dialector = dialector
+		m.Migrator.Migrator.Config.DB = db
+		m.Migrator.Migrator.Config.Dialector = dialector
+	}
+	return m.Migrator.MigrateColumn(dst, &fieldCopy, columnType)
+}
+
+// AlterColumn uses the same scoped field for DDL as for comparison; GORM's
+// cached model would otherwise reintroduce the attributes we preserved.
+func (m namedIndexMigrator) AlterColumn(dst any, name string) error {
+	if m.column == nil || name != m.column.DBName {
+		return m.Migrator.AlterColumn(dst, name)
+	}
+	return m.RunWithValue(dst, func(stmt *gorm.Statement) error {
+		definition := m.FullDataTypeOf(m.column)
+		if m.DontSupportRenameColumnUnique {
+			definition.SQL = strings.Replace(definition.SQL, " UNIQUE ", " ", 1)
+		}
+		return m.DB.Exec("ALTER TABLE ? MODIFY COLUMN ? ?",
+			clause.Table{Name: stmt.Table}, clause.Column{Name: name}, definition).Error
+	})
+}
+
+var mysqlStoredColumnTypes = map[string]*regexp.Regexp{
+	"integer":  regexp.MustCompile(`(?i)^(?:int|bigint)(?:\([0-9]+\))?$`),
+	"login":    regexp.MustCompile(`(?i)^varchar\((?:191|255)\)$`),
+	"string":   regexp.MustCompile(`(?i)^(?:varchar\(255\)|longtext)$`),
+	"text":     regexp.MustCompile(`(?i)^(?:text|longtext)$`),
+	"boolean":  regexp.MustCompile(`(?i)^(?:bool|boolean|tinyint\(1\))$`),
+	"category": regexp.MustCompile(`(?i)^varchar\(32\)$`),
+}
+
+func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
+	switch table + "." + column {
+	case "tenant.credit":
+		return "integer", "512"
+	case "file_commit.file_count", "knowledgebase.chunk_num", "api_4_conversation.tokens",
+		"api_4_conversation.round", "api_4_conversation.thumb_up":
+		return "integer", "0"
+	case "chat_channel.status":
+		return "integer", "1"
+	case "user.login_channel":
+		return "login", ""
+	case "canvas_template.avatar", "tenant_llm.api_key":
+		return "text", ""
+	case "user_canvas_version.release":
+		return "boolean", "0"
+	case "user_canvas.canvas_category":
+		return "category", "agent_canvas"
+	default:
+		return mysqlColumnPolicyEE(table, column)
+	}
 }
 
 // MigrateColumnUnique drops a unique constraint only once it exists. The stock
@@ -256,18 +357,37 @@ func quoteMetaDSNValue(v string) string {
 	return "'" + r + "'"
 }
 
+// customMySQLTLSConfig is the name under which the CA-backed tls.Config is
+// registered with go-sql-driver/mysql.
+const customMySQLTLSConfig = "ragflow-mysql-custom"
+
 // buildMySQLMetaDSN builds the go-sql-driver/mysql DSN for the metadata
 // database. `tls` is optional: managed MySQL offerings often require TLS
-// (issue #22714). go-sql-driver has no allowPublicKeyRetrieval option: it
-// requests the RSA public key itself during plaintext caching_sha2_password
-// authentication, and an unknown DSN parameter would be sent as a system
-// variable and rejected.
-func buildMySQLMetaDSN(cfg config.MySQLConfig) string {
+// (issue #22714). The built-in modes are passed through verbatim; `custom`
+// verifies the server certificate against a PEM CA bundle in `tls_ca_file`
+// in addition to the system roots. go-sql-driver has no
+// allowPublicKeyRetrieval option: it requests the RSA public key itself
+// during plaintext caching_sha2_password authentication, and an unknown DSN
+// parameter would be sent as a system variable and rejected.
+func buildMySQLMetaDSN(cfg config.MySQLConfig) (string, error) {
 	params := url.Values{}
 	params.Set("charset", cfg.Charset)
 	params.Set("parseTime", "True")
 	params.Set("loc", "Local")
-	if cfg.TLS != "" {
+	switch cfg.TLS {
+	case "", "false":
+		// No TLS, as before TLS was configurable.
+	case "custom":
+		if cfg.TLSCAFile == "" {
+			return "", errors.New(`mysql.tls "custom" requires mysql.tls_ca_file`)
+		}
+		if err := registerMySQLCATLSConfig(cfg.TLSCAFile); err != nil {
+			return "", err
+		}
+		params.Set("tls", customMySQLTLSConfig)
+	default:
+		// "true", "skip-verify" and "preferred" are recognized directly by
+		// the driver. Anything else would be sent as a system variable.
 		params.Set("tls", cfg.TLS)
 	}
 	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?%s",
@@ -277,7 +397,25 @@ func buildMySQLMetaDSN(cfg config.MySQLConfig) string {
 		cfg.Port,
 		cfg.DatabaseName,
 		params.Encode(),
-	)
+	), nil
+}
+
+// registerMySQLCATLSConfig registers a tls.Config that verifies the MySQL
+// server certificate against the system root CAs plus the PEM bundle in
+// caFile. Registering again on startup replaces the previous registration.
+func registerMySQLCATLSConfig(caFile string) error {
+	pemBytes, err := os.ReadFile(caFile)
+	if err != nil {
+		return fmt.Errorf("read mysql.tls_ca_file: %w", err)
+	}
+	rootCAs, err := x509.SystemCertPool()
+	if err != nil || rootCAs == nil {
+		rootCAs = x509.NewCertPool()
+	}
+	if !rootCAs.AppendCertsFromPEM(pemBytes) {
+		return fmt.Errorf("mysql.tls_ca_file contains no valid PEM certificates: %s", caFile)
+	}
+	return mysqldriver.RegisterTLSConfig(customMySQLTLSConfig, &tls.Config{RootCAs: rootCAs})
 }
 
 // buildVastbaseMetaDSN builds the lib/pq keyword DSN for the Vastbase metadata
@@ -355,8 +493,6 @@ func autoMigrateModels() []interface{} {
 		&entity.TenantModelProvider{},
 		&entity.IngestionTask{},
 		&entity.IngestionTaskLog{},
-		&entity.FileCommit{},
-		&entity.FileCommitItem{},
 		&entity.KnowledgeCompileDataset{},
 		&entity.KnowledgeCompileBacklog{},
 		&entity.KnowledgeCompileInflight{},
@@ -372,6 +508,7 @@ func autoMigrateModels() []interface{} {
 	dataModels = append(dataModels, permissionDataModelsEE()...)
 	dataModels = append(dataModels, billingDataModelsEE()...)
 	dataModels = append(dataModels, chunkVersionDataModelsEE()...)
+	dataModels = append(dataModels, fileCommitDataModelsEE()...)
 	dataModels = append(dataModels, datasetVersionDataModelsEE()...)
 	return dataModels
 }
@@ -410,7 +547,11 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 		staleTimeout = 0
 	default:
 		databaseConfig := globalConfig.GetMySQLConfig()
-		dialector = newMigrationAwareDialector(buildMySQLMetaDSN(databaseConfig))
+		dsn, err := buildMySQLMetaDSN(databaseConfig)
+		if err != nil {
+			return fmt.Errorf("build mysql dsn: %w", err)
+		}
+		dialector = newMigrationAwareDialector(dsn)
 		maxConnections = databaseConfig.MaxConnections
 		staleTimeout = databaseConfig.StaleTimeout
 	}
@@ -459,6 +600,9 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 		common.Info("Migrating the desktop SQLite store...")
 		if err = migrateSQLiteStore(ctx, DB, dataModels); err != nil {
 			return err
+		}
+		if err = migrateAgentSessionVersions(ctx, DB); err != nil {
+			return fmt.Errorf("failed to migrate agent session versions: %w", err)
 		}
 	} else if migrateDB {
 		// Mirror the Python flow, where tools/scripts/run_migrations.sh runs before
@@ -532,11 +676,12 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 			return fmt.Errorf("failed to backfill resource user IDs: %w", err)
 		}
 		// Normalize the Python / early-Go ingestion shapes that the earlier
-		// parser-config step deliberately left in component nodes and custom
-		// canvas DSLs. It runs last because its target version sorts above every
-		// other version-gated step.
+		// parser-config step deliberately left in component nodes and custom canvas DSLs.
 		if err = migrateIngestionLegacyConfigs(ctx, DB); err != nil {
 			return fmt.Errorf("failed to normalize legacy ingestion configs: %w", err)
+		}
+		if err = migrateAgentSessionVersions(ctx, DB); err != nil {
+			return fmt.Errorf("failed to migrate agent session versions: %w", err)
 		}
 		common.Info("Database schema migrated successfully")
 	} else {
@@ -555,6 +700,13 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 		// unknown-column error.
 		if err = requireDatasetVersionColumnEE(ctx, DB); err != nil {
 			return err
+		}
+		version, err := GetDatabaseMigrationVersion(ctx, DB)
+		if err != nil {
+			return fmt.Errorf("read agent session migration version: %w", err)
+		}
+		if !shouldSkipMigration(version, agentSessionVersionTargetVersion) {
+			return fmt.Errorf("agent sessions need migration: run ragflow_server --migrate")
 		}
 		// Ensure the Go-exclusive runtime tables exist. The manual migrations are
 		// performed by the standalone --migrate action, so a server-mode process

@@ -36,6 +36,12 @@ import { useCatchDocumentError } from './hooks';
 type PdfLoaderProps = React.ComponentProps<typeof PdfLoader> & {
   httpHeaders?: Record<string, string>;
   standardFontDataUrl?: string;
+  // PdfLoader spreads its props straight into pdf.js getDocument, so these
+  // are real pdf.js parameters: skip the full-document auto prefetch on long
+  // PDFs (falls back to a single full download when the server has no Range
+  // support, so it is safe either way).
+  disableAutoFetch?: boolean;
+  rangeChunkSize?: number;
 };
 
 const Loader = PdfLoader as React.ComponentType<PdfLoaderProps>;
@@ -115,6 +121,67 @@ const PdfPreview = ({
     };
   }, [state]);
 
+  // Large-PDF page eviction. pdf.js keeps every page it has rendered (canvas
+  // ~8MB each plus its text layer) alive for the whole document lifetime, so
+  // jumping between chunk positions across a big PDF eventually crashes the
+  // tab. After scrolling settles, reset pages outside a window around the
+  // viewport; pdf.js re-renders them on demand when scrolled back into view.
+  useEffect(() => {
+    const viewer = highlighterRef.current?.viewer;
+    if (!viewer || readyPDF?.url !== url) return;
+
+    const RENDERING_FINISHED = 3;
+    const KEEP_WINDOW = 8;
+    const container = viewer.container;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const evictDistantPages = () => {
+      timer = null;
+      // _getVisiblePages is pdf.js internals but the only reliable way to
+      // know which pages sit in the viewport after a scroll settles.
+      const visible = (
+        viewer as unknown as {
+          _getVisiblePages?: () => {
+            first: number | null;
+            last: number | null;
+          };
+        }
+      )._getVisiblePages?.();
+      const anchor =
+        visible?.first && visible?.last
+          ? Math.round((visible.first + visible.last) / 2)
+          : viewer.currentPageNumber;
+      if (!anchor) return;
+      for (let i = 0; i < viewer.pagesCount; i++) {
+        const pageNumber = i + 1;
+        if (
+          pageNumber >= anchor - KEEP_WINDOW &&
+          pageNumber <= anchor + KEEP_WINDOW
+        ) {
+          continue;
+        }
+        const pageView = viewer.getPageView(i) as
+          | { renderingState: number; reset?: () => void }
+          | undefined;
+        // Only drop fully rendered pages; in-flight renders are handled by
+        // the rendering queue itself.
+        if (pageView?.reset && pageView.renderingState === RENDERING_FINISHED) {
+          pageView.reset();
+        }
+      }
+    };
+
+    const onScroll = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(evictDistantPages, 500);
+    };
+    container.addEventListener('scroll', onScroll);
+    return () => {
+      container.removeEventListener('scroll', onScroll);
+      if (timer) clearTimeout(timer);
+    };
+  }, [readyPDF, url]);
+
   const httpHeaders = {
     [Authorization]: getAuthorization(),
   };
@@ -140,6 +207,8 @@ const PdfPreview = ({
         cMapUrl="/pdfjs-dist/cmaps/"
         cMapPacked={true}
         standardFontDataUrl="/pdfjs-dist/standard_fonts/"
+        disableAutoFetch={true}
+        rangeChunkSize={64 * 1024}
         errorMessage={<FileError>{error}</FileError>}
       >
         {(pdfDocument) => {
@@ -212,3 +281,9 @@ const PdfPreview = ({
 
 export default memo(PdfPreview);
 export { PdfPreview };
+
+// --- enterprise overlay note ---
+// Upstream-file edits in this OSS-synced file (beyond the existing locatePage
+// support): disableAutoFetch/rangeChunkSize Loader passthrough and scroll-based
+// eviction of off-viewport page canvases, to bound renderer memory on large
+// PDFs (tab-crash fix). Re-apply on upstream re-sync if dropped.

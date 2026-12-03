@@ -37,6 +37,7 @@ mysql:
   stale_timeout: 300
   max_allowed_packet: ${MYSQL_MAX_PACKET:-1073741824}
   tls: '${MYSQL_TLS:-}'
+  tls_ca_file: '${MYSQL_TLS_CA_FILE:-}'
 minio:
   user: '${MINIO_USER:-rag_flow}'
   password: '${MINIO_PASSWORD:-infini_rag_flow}'
@@ -129,6 +130,8 @@ otel:
   stdout: false
   enable: false
 ingestor:
+  host: 0.0.0.0
+  port: 9383
   mq_type: 'nats'
   # NATS consumer worker count (K). How many ingestion tasks run in parallel.
   # Override with RAGFLOW_INGESTOR_CONCURRENT_WORKERS (highest precedence).

@@ -351,6 +351,11 @@ const (
 	// including retries and backoff. It does not apply to tag extraction.
 	EnvExtractorChatTimeout = "EXTRACTOR_CHAT_TIMEOUT"
 
+	// EnvVisionChatTimeout sets the per-image vision-model call timeout in
+	// seconds for parser media enhancement. Local inference endpoints can need
+	// far longer than the 30s default for one image.
+	EnvVisionChatTimeout = "VISION_CHAT_TIMEOUT"
+
 	// EnvDeepDocModelDir points the in-process (Go) DeepDoc backend at the
 	// model snapshot (see common.DeepDocModelFiles); mirrors
 	// the RAGFlow default model dir (internal/rag/res/deepdoc).
@@ -383,6 +388,13 @@ const (
 	// edition-specific: the community build accepts only the default lane, the
 	// enterprise build accepts its full high/medium/low set.
 	EnvIngestorTier = "RAGFLOW_INGESTOR_TIER"
+
+	// EnvIngestorHost / EnvIngestorPort configure the ingestor control HTTP
+	// endpoint. These live in the ingestor namespace, so no "control" prefix
+	// is needed. Port 0 disables the endpoint.
+	EnvIngestorHost = "RAGFLOW_INGESTOR_HOST"
+	EnvIngestorPort = "RAGFLOW_INGESTOR_PORT"
+
 	// EnvDeepDocInferenceCPUCores bounds the CPU-core budget N for DeepDoc
 	// in-process inference (0 = all cores). It overrides the
 	// ingestor.inference_cpu_cores config key and is itself overridden by the

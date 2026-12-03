@@ -22,6 +22,7 @@ export enum MessageType {
 export enum ChatSessionSource {
   Normal = 'normal',
   ChatChannel = 'chat_channel',
+  EmbedWeb = 'embed_web',
 }
 
 export enum ChatVariableEnabledField {

@@ -55,7 +55,7 @@ import (
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
+	"ragflow/internal/utility/modelcontext"
 
 	"go.uber.org/zap"
 )
@@ -144,7 +144,10 @@ type AgentParam struct {
 	// modelGroup carries gp- failover wiring for this invocation: the
 	// original reference, the tenant, and the pre-resolution credentials.
 	// nil when the model is not a gp- group reference.
-	modelGroup    *agentModelGroup
+	modelGroup *agentModelGroup
+	// memberModelID is the tenant-model ID resolution picked for this
+	// invocation; the failover flip retires exactly it.
+	memberModelID string
 	contextLength int
 }
 
@@ -243,7 +246,7 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 		// member is retried with a freshly resolved chat model. The wrapper
 		// sits outside the limiter so the per-member retry budget (and the
 		// round budget) stays intact per member.
-		toolCallingModel = newGroupFailoverChatModel(toolCallingModel, *p.modelGroup, func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error) {
+		toolCallingModel = newGroupFailoverChatModel(toolCallingModel, p.memberModelID, *p.modelGroup, func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error) {
 			member := p
 			member.ModelID, member.Driver, member.APIKey, member.BaseURL = modelName, driver, apiKey, baseURL
 			return buildAgentChatModel(ctx, member)
@@ -1326,7 +1329,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 
 	var err error
 	preDriver, preKey, preURL := p.Driver, p.APIKey, p.BaseURL
-	p.ModelID, p.Driver, p.APIKey, p.BaseURL, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
+	p.ModelID, p.Driver, p.APIKey, p.BaseURL, p.memberModelID, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
 	if err != nil {
 		return nil, err
 	}

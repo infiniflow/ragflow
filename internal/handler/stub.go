@@ -22,9 +22,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"ragflow/internal/license"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 
 	"github.com/gin-gonic/gin"
 )
@@ -109,9 +111,38 @@ func eeDocAnalyzers(_ context.Context) []DocAnalyzerInfo {
 	return nil
 }
 
+func documentOperatorPermissions(context.Context, []*entity.DocumentListItem) (map[string]int32, error) {
+	return nil, nil
+}
+
+func documentOperatorPermission(context.Context, string) (int32, error) {
+	return 0, nil
+}
+
+type pipelinePreviewHandler struct{}
+
+func (h *AgentHandler) initPipelinePreview() {}
+
+func (h *AgentHandler) runPipelinePreview(c *gin.Context, _ *entity.User, _ *agentChatCompletionsRequest) {
+	respondFeatureDisabled(c, license.ErrFeatureDisabled)
+}
+
+func (h *AgentHandler) mergePipelinePreviewResult(context.Context, string, string, any) {}
+
+func filterLicensedPipelines(catalog *pipelinepkg.BuiltinPipelineListResponse) *pipelinepkg.BuiltinPipelineListResponse {
+	return catalog
+}
+
 // parserConfigDefaultsFromRequest returns none: the community edition keeps no
 // version history, so there is nothing to compare the saved settings against
 // and the request body is not read at all.
 func parserConfigDefaultsFromRequest(_ *gin.Context) (entity.JSONMap, error) {
 	return nil, nil
+}
+
+// recordWikiPageEditVersionEE does nothing in the community edition: wiki page
+// history is an enterprise feature, and the page body itself was already saved
+// by the caller.
+func recordWikiPageEditVersionEE(_ context.Context, _ wikiPageEditVersionInput) error {
+	return nil
 }

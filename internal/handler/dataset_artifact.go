@@ -26,24 +26,20 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	dataset "ragflow/internal/service/dataset"
-	"ragflow/internal/service/datasetversion"
-	"ragflow/internal/service/file"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 )
 
 // DatasetArtifactHandler exposes the knowledge-compilation artifact REST APIs
 // backed by DatasetArtifactService.
 type DatasetArtifactHandler struct {
-	svc           *service.DatasetArtifactService
-	datasetSvc    *dataset.DatasetService
-	fileCommitSvc *file.FileCommitService
+	svc        *service.DatasetArtifactService
+	datasetSvc *dataset.DatasetService
 }
 
 // NewDatasetArtifactHandler creates a DatasetArtifactHandler.
-func NewDatasetArtifactHandler(svc *service.DatasetArtifactService, datasetSvc *dataset.DatasetService, fileCommitSvc *file.FileCommitService) *DatasetArtifactHandler {
-	return &DatasetArtifactHandler{svc: svc, datasetSvc: datasetSvc, fileCommitSvc: fileCommitSvc}
+func NewDatasetArtifactHandler(svc *service.DatasetArtifactService, datasetSvc *dataset.DatasetService) *DatasetArtifactHandler {
+	return &DatasetArtifactHandler{svc: svc, datasetSvc: datasetSvc}
 }
 
 // datasetOwner resolves the dataset and returns its tenant id. It also enforces
@@ -274,16 +270,7 @@ func (h *DatasetArtifactHandler) UpdateArtifact(c *gin.Context) {
 		return
 	}
 
-	// Read the current page before mutating so an audit commit can record an
-	// accurate old-to-new diff. Only record when the prior state was read
-	// successfully; a failed read must not produce a diff against an unknown
-	// old value.
-	var oldContent string
-	canRecordAudit := false
-	if req.ContentMd != "" {
-		oldContent = before.ContentMd
-		canRecordAudit = true
-	}
+	oldContent := before.ContentMd
 
 	detail, err := h.svc.UpdateWikiPage(c.Request.Context(), tenantID, datasetID, pageType, slug, req.ContentMd, req.Title, req.Outlinks)
 	if err != nil {
@@ -295,85 +282,25 @@ func (h *DatasetArtifactHandler) UpdateArtifact(c *gin.Context) {
 		return
 	}
 
-	// Record a wiki-page edit audit commit (git-style parent chain) when the
-	// content actually changed. Best-effort: a commit write failure must not
-	// roll back the page edit already persisted above.
-	//
-	// The commit id is kept so the version entry below can name the commit that
-	// explains it: the diff a page edit produced is stored on that commit's item,
-	// and the versions panel reads it back instead of diffing by timestamp.
-	var pageCommitID string
-	if canRecordAudit && req.ContentMd != oldContent && h.fileCommitSvc != nil {
+	// Only a body change is a version. The body has already been written, so a
+	// history failure is reported rather than rolled back; the edition decides
+	// whether there is any history at all.
+	if req.ContentMd != "" && req.ContentMd != oldContent {
 		title := req.Title
 		if title == "" {
 			title = detail.Title
 		}
-		// The snapshot is the whole page, not only the body it just wrote: a restore
-		// of this version has to bring the summary, links and entities back with the
-		// text, and a body-only snapshot cannot.
-		page := map[string]any{
-			"content_with_weight":  detail.ContentMd,
-			"title_kwd":            detail.Title,
-			"summary_with_weight":  detail.Summary,
-			"topic_kwd":            detail.Topic,
-			"entity_names_kwd":     detail.EntityNames,
-			"outlinks_kwd":         detail.Outlinks,
-			"related_kb_pages_kwd": detail.RelatedKbPages,
-			"source_chunk_ids":     detail.SourceChunkIDs,
-			"source_doc_ids":       detail.SourceDocIDs,
-			"slug_kwd":             pageType + "/" + slug,
-			"page_type_kwd":        pageType,
-			"kb_id":                datasetID,
-		}
-		commit, cerr := h.fileCommitSvc.RecordPageEdit(c.Request.Context(), dao.DB, file.PageEditCommitInput{
-			DatasetID:  datasetID,
-			Slug:       slug,
-			PageType:   pageType,
-			Title:      title,
-			Comments:   req.Comments,
-			AuthorID:   user.ID,
-			OldContent: oldContent,
-			NewContent: req.ContentMd,
-			Page:       page,
-		})
-		if cerr != nil {
-			common.Warn("failed to record wiki page edit commit", zap.Error(cerr))
-		} else if commit != nil {
-			pageCommitID = commit.ID
-		}
-	}
-
-	// The page edit is a version of the dataset, not only of the page: the
-	// versions page lists it beside the document edits that happened around it,
-	// and a restore of any later version puts the page back with the documents
-	// (see datasetcontent.restoreWikiPagesAtEE).
-	//
-	// Recorded on the same condition as the page's own commit - the content
-	// actually moved, and the prior body was read - because a version that only
-	// repeats the previous body marks a moment that did not happen. Unlike the
-	// commit this does not need the commit service: a deployment without page
-	// history still has a timeline.
-	if canRecordAudit && req.ContentMd != oldContent {
-		pageTitle := req.Title
-		if pageTitle == "" {
-			pageTitle = detail.Title
-		}
-		if _, verr := datasetversion.RecordContentVersionChangesOwnTx(c.Request.Context(), datasetID,
-			entity.DatasetVersionKindArtifactEdit,
-			[]entity.DatasetVersionChange{{
-				// The page id is the same one the page history keys on, so the
-				// timeline entry and the commit that explains it name one thing.
-				DocID:  datasetID + "/" + pageType + "/" + slug,
-				Entity: entity.DatasetVersionChangeEntityArtifact,
-				Action: entity.DatasetVersionChangeActionUpdate,
-				Name:   pageTitle,
-				// Which commit holds this edit's diff; empty when the page
-				// history could not be written, and the panel then reads the
-				// page's newest commit at the version's anchor instead.
-				CommitID: pageCommitID,
-			}}); verr != nil {
-			// The page body was written, but the edit is not on the timeline: the
-			// caller is told rather than given a success whose version is missing.
+		if verr := recordWikiPageEditVersionEE(c.Request.Context(), wikiPageEditVersionInput{
+			DatasetID: datasetID,
+			PageType:  pageType,
+			Slug:      slug,
+			Title:     title,
+			Comments:  req.Comments,
+			AuthorID:  user.ID,
+			OldBody:   oldContent,
+			NewBody:   req.ContentMd,
+			Page:      detail,
+		}); verr != nil {
 			common.RespondError(c, common.CodeServerError, verr.Error())
 			return
 		}

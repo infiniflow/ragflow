@@ -314,6 +314,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
       },
     },
   ];
+  const showBulkOperateBar = !readOnly && !rowSelectionIsEmpty;
   return (
     <>
       <Modal
@@ -338,7 +339,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
         }}
       >
         <>
-          <div className="flex flex-col gap-2">
+          <div className="relative flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <div className="w-1/2 text-truncate">
                 {secondTitle || t('knowledgeDetails.metadata.metadata')}
@@ -365,13 +366,6 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
               </div>
             </div>
 
-            {readOnly || rowSelectionIsEmpty || (
-              <BulkOperateBar
-                list={operateList}
-                count={selectedCount}
-                unit={t('knowledgeDetails.metadata.fields')}
-              ></BulkOperateBar>
-            )}
             <MetadataManagedFieldsHint
               metadataType={metadataType}
               doc={otherData}
@@ -513,6 +507,14 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
                 rowClassName="group"
                 emptyContent={<Empty type={EmptyType.Data} />}
               />
+            )}
+
+            {showBulkOperateBar && (
+              <BulkOperateBar
+                list={operateList}
+                count={selectedCount}
+                unit={t('knowledgeDetails.metadata.fields')}
+              ></BulkOperateBar>
             )}
           </div>
           {metadataType === MetadataType.Manage && (

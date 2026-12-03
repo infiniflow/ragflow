@@ -17,10 +17,43 @@
 import { CompilationTemplateKind } from '@/constants/compilation';
 import {
   buildConfigFromBuiltin,
+  buildFormFromLockedTemplate,
   sortSectionNames,
   transformDetailToForm,
   transformTemplateToPayload,
 } from './utils';
+
+describe('buildFormFromLockedTemplate', () => {
+  it('preserves the selected builtin name, kind, and complete config', () => {
+    const form = buildFormFromLockedTemplate({
+      id: 'general',
+      kind: 'general',
+      display_name: 'General compilation',
+      description: 'Compile a knowledge base',
+      config: {
+        global_rules: 'Keep the source meaning',
+        entity: {
+          description: 'Entities',
+          fields: [{ type: 'string', description: 'Entity name' }],
+        },
+      },
+    });
+
+    expect(form.name).toBe('General compilation');
+    expect(form.templates[0]).toMatchObject({
+      name: 'General compilation',
+      description: 'Compile a knowledge base',
+      kind: 'general',
+      config: {
+        kind: 'general',
+        global_rules: 'Keep the source meaning',
+        entity: {
+          fields: [{ type: 'string', description: 'Entity name' }],
+        },
+      },
+    });
+  });
+});
 
 describe('sortSectionNames', () => {
   it('prioritizes known sections and preserves remaining order and duplicates', () => {
