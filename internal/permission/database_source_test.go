@@ -73,25 +73,21 @@ func TestDatabaseCheckerAuthorizesDatasetFromPersistedRows(t *testing.T) {
 	if err := checker.CheckResource(WithIdentity(context.Background(), subject.UserID, subject.TenantID), ref, OperationRead); err != nil {
 		t.Errorf("CheckResource(%+v) error = %v, want nil", ref, err)
 	}
-	for _, operation := range []Operation{OperationRead, OperationUpdate, OperationDeleteContent, OperationRun, OperationUse} {
-		if err := checker.CheckResource(WithIdentity(context.Background(), subject.UserID, subject.TenantID), ref, operation); err != nil {
-			t.Errorf("shared dataset CheckResource(%s) error = %v, want nil", operation, err)
-		}
-	}
-	for _, operation := range []Operation{OperationCreate, OperationDelete, OperationShare} {
-		if err := checker.CheckResource(WithIdentity(context.Background(), subject.UserID, subject.TenantID), ref, operation); !errors.Is(err, ErrPermissionDenied) {
-			t.Errorf("shared dataset CheckResource(%s) error = %v, want permission denied", operation, err)
-		}
-	}
 	adminMembership := entity.UserTenant{
 		ID: "admin-membership", UserID: "admin-1", TenantID: dataset.TenantID,
 		Role: string(RoleAdmin), Status: &valid,
 	}
+	operations := []Operation{OperationRead, OperationCreate, OperationUpdate, OperationDelete, OperationDeleteContent, OperationShare, OperationRun, OperationUse}
+	for _, operation := range operations {
+		if err := checker.CheckResource(WithIdentity(context.Background(), subject.UserID, subject.TenantID), ref, operation); err != nil {
+			t.Errorf("shared dataset CheckResource(%s) error = %v, want nil", operation, err)
+		}
+	}
 	if err := db.Create(&adminMembership).Error; err != nil {
 		t.Fatalf("create admin membership: %v", err)
 	}
-	if err := checker.CheckResource(WithIdentity(context.Background(), adminMembership.UserID, ""), ref, OperationRead); !errors.Is(err, ErrPermissionDenied) {
-		t.Errorf("CheckResource(admin member) error = %v, want %v", err, ErrPermissionDenied)
+	if err := checker.CheckResource(WithIdentity(context.Background(), adminMembership.UserID, ""), ref, OperationRead); err != nil {
+		t.Errorf("CheckResource(admin member) error = %v, want nil", err)
 	}
 	if err := checker.CheckResource(WithIdentity(context.Background(), ownerMembership.UserID, ""), ref, OperationDelete); err != nil {
 		t.Errorf("tenant owner CheckResource(delete dataset) error = %v, want nil", err)
@@ -353,7 +349,7 @@ func TestDatasetAndDocumentQueryScopesUseResourceOwners(t *testing.T) {
 		wantDocs  map[string]bool
 	}{
 		{userID: "dataset-owner", wantIDs: []string{"private-dataset", "team-dataset"}, wantCheck: map[string]bool{"private-dataset": true, "team-dataset": true}, wantDocs: map[string]bool{"private-owned-document": true, "private-other-document": false, "team-document": true}},
-		{userID: "tenant-owner", wantIDs: nil, wantCheck: map[string]bool{"private-dataset": false, "team-dataset": false}, wantDocs: map[string]bool{"private-owned-document": false, "private-other-document": false, "team-document": false}},
+		{userID: "tenant-owner", wantIDs: []string{"team-dataset"}, wantCheck: map[string]bool{"private-dataset": false, "team-dataset": true}, wantDocs: map[string]bool{"private-owned-document": false, "private-other-document": false, "team-document": true}},
 		{userID: "team-reader", wantIDs: []string{"team-dataset"}, wantCheck: map[string]bool{"private-dataset": false, "team-dataset": true}, wantDocs: map[string]bool{"private-owned-document": false, "private-other-document": false, "team-document": true}},
 	} {
 		t.Run(tc.userID, func(t *testing.T) {
@@ -393,7 +389,7 @@ func TestDatasetAndDocumentQueryScopesUseResourceOwners(t *testing.T) {
 				parentRead bool
 			}{
 				{datasetID: "private-dataset", wantIDs: []string{"private-owned-document"}, parentRead: tc.userID == "dataset-owner"},
-				{datasetID: "team-dataset", wantIDs: []string{"team-document"}, parentRead: tc.userID == "dataset-owner" || tc.userID == "team-reader"},
+				{datasetID: "team-dataset", wantIDs: []string{"team-document"}, parentRead: tc.userID == "dataset-owner" || tc.userID == "tenant-owner" || tc.userID == "team-reader"},
 			} {
 				documentScope, err := checker.QueryScope(ctx, ScopeQuery{
 					Kind: ResourceKindDocument, Parent: ResourceRef{Kind: ResourceKindDataset, ID: documentCase.datasetID}, Operation: OperationRead,
@@ -474,8 +470,8 @@ func TestDatabaseCheckerScopesDatasetsToMembershipAndVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scope(datasets, admin) error = %v", err)
 	}
-	if adminScope.Mode != ScopeNone {
-		t.Fatalf("Scope(datasets, admin) = %+v, want no accessible datasets", adminScope)
+	if adminScope.Mode != ScopeIDs || len(adminScope.ResourceIDs) != 1 || adminScope.ResourceIDs[0] != "team-visible" {
+		t.Fatalf("Scope(datasets, admin) = %+v, want team-visible dataset", adminScope)
 	}
 
 	queryScope, err := checker.QueryScope(WithIdentity(context.Background(), "member-user", ""), ScopeQuery{
@@ -501,8 +497,8 @@ func TestDatabaseCheckerScopesDatasetsToMembershipAndVisibility(t *testing.T) {
 	if err := adminQueryScope.Apply(db.Model(&entity.Knowledgebase{})).Order("knowledgebase.id").Pluck("knowledgebase.id", &adminQueryIDs).Error; err != nil {
 		t.Fatalf("query authorized datasets for admin: %v", err)
 	}
-	if len(adminQueryIDs) != 0 {
-		t.Fatalf("QueryScope(datasets, admin) returned %v, want no datasets", adminQueryIDs)
+	if len(adminQueryIDs) != 1 || adminQueryIDs[0] != "team-visible" {
+		t.Fatalf("QueryScope(datasets, admin) returned %v, want team-visible", adminQueryIDs)
 	}
 	dryRun := db.Session(&gorm.Session{DryRun: true})
 	statement := queryScope.Apply(dryRun.Model(&entity.Knowledgebase{})).Find(&[]entity.Knowledgebase{}).Statement

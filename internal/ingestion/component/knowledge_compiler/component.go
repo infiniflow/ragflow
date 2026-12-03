@@ -163,6 +163,9 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		specParam.TemplateID = spec.ID
 		specParam.TemplateConfig = spec.Config
 		overlayTemplateConfig(&specParam, spec.Config)
+		if specParam.EmbeddingModel == "" {
+			specParam.EmbeddingModel = globals.GlobalOrInput(ctx, inputs, "__dataset_embedding_model", "")
+		}
 
 		deps, err := common.ResolveDeps(ctx, tenantID, specParam.LLMID, specParam.EmbeddingModel)
 		if err != nil {
