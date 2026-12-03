@@ -51,8 +51,8 @@ func TestImageHandoffAlwaysEmitsJSON(t *testing.T) {
 	t.Cleanup(func() { resolveTenantModelByType = origResolver })
 
 	drv := &imagePromptCaptureDriver{}
-	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return drv, "img-model", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "img-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	// OCR off, so the only text source is the vision model: a non-empty item

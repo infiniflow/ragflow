@@ -37,18 +37,17 @@ import { useAvailableKindOptions } from '../hooks/use-available-kind-options';
 import { useBuiltinTemplate } from '../hooks/use-builtin-template';
 import { useFieldArrayHandlers } from '../hooks/use-field-array-handlers';
 import { useFieldModal } from '../hooks/use-field-modal';
-import { useTemplatePreviewSheets } from '../hooks/use-template-preview-sheets';
 import { useTemplateSectionData } from '../hooks/use-template-section-data';
 
 import { AddFieldModal } from './add-field-modal';
 import { SectionFieldGrid } from './section-field-grid';
-import { TemplatePreviewHeader } from './template-preview-header';
 
 type TemplateConfigurationProps = {
   form: UseFormReturn<FormSchemaType>;
   builtins: ICompilationTemplateBuiltin[];
   kindOptions: { label: string; value: string }[];
   selectedTemplateIndex: number;
+  templateSelectionDisabled?: boolean;
   children?: ReactNode;
 };
 
@@ -57,6 +56,7 @@ export function TemplateConfiguration({
   builtins,
   kindOptions,
   selectedTemplateIndex,
+  templateSelectionDisabled = false,
   children,
 }: TemplateConfigurationProps) {
   const { t } = useTranslation();
@@ -86,15 +86,6 @@ export function TemplateConfiguration({
   );
 
   const { builtinTemplate, sectionNames } = useBuiltinTemplate(builtins, kind);
-
-  const {
-    jsonSheetOpen,
-    setJsonSheetOpen,
-    workflowSheetOpen,
-    setWorkflowSheetOpen,
-    allFormValues,
-    templateName,
-  } = useTemplatePreviewSheets(form, selectedTemplateIndex);
 
   const { activeSectionTab, setActiveSectionTab } =
     useActiveSectionTab(sectionNames);
@@ -146,153 +137,143 @@ export function TemplateConfiguration({
 
   return (
     <>
-      <TemplatePreviewHeader
-        templateName={templateName}
-        jsonSheetOpen={jsonSheetOpen}
-        onJsonSheetOpenChange={setJsonSheetOpen}
-        workflowSheetOpen={workflowSheetOpen}
-        onWorkflowSheetOpenChange={setWorkflowSheetOpen}
-        allFormValues={allFormValues}
-      />
-      <div className="flex-1 min-h-0 overflow-y-auto p-5">
-        <div className="max-w-4xl mx-auto space-y-6">
-          <RAGFlowFormItem
-            name={`templates.${selectedTemplateIndex}.name`}
-            label={t('common.name')}
-            required
-          >
-            <Input placeholder={t('common.namePlaceholder')} />
-          </RAGFlowFormItem>
+      <div className="w-full space-y-6">
+        <RAGFlowFormItem
+          name={`templates.${selectedTemplateIndex}.name`}
+          label={t('common.name')}
+          required
+        >
+          <Input placeholder={t('common.namePlaceholder')} />
+        </RAGFlowFormItem>
 
-          <RAGFlowFormItem
-            name={`templates.${selectedTemplateIndex}.description`}
-            label={t('knowledgeCompilation.description')}
-          >
-            <Textarea
-              placeholder={t('common.descriptionPlaceholder')}
-              rows={2}
-              resize="vertical"
+        <RAGFlowFormItem
+          name={`templates.${selectedTemplateIndex}.description`}
+          label={t('knowledgeCompilation.description')}
+        >
+          <Textarea
+            placeholder={t('common.descriptionPlaceholder')}
+            rows={2}
+            resize="vertical"
+          />
+        </RAGFlowFormItem>
+
+        <RAGFlowFormItem
+          name={`templates.${selectedTemplateIndex}.kind`}
+          label={t('knowledgeCompilation.builtinTemplates')}
+          required
+        >
+          {(field) => (
+            <SelectWithSearch
+              value={field.value}
+              onChange={(value) => handleKindChange(field, value)}
+              disabled={templateSelectionDisabled || field.disabled}
+              options={availableKindOptions}
+              placeholder={t('common.selectPlaceholder')}
             />
-          </RAGFlowFormItem>
+          )}
+        </RAGFlowFormItem>
 
+        <RAGFlowFormItem
+          name={`templates.${selectedTemplateIndex}.config.global_rules`}
+          label={t('knowledgeCompilation.globalRules')}
+        >
+          <Textarea
+            placeholder={t('knowledgeCompilation.globalRulesPlaceholder')}
+            rows={8}
+            resize="vertical"
+          />
+        </RAGFlowFormItem>
+
+        {kind === CompilationTemplateKind.Artifacts && (
           <RAGFlowFormItem
-            name={`templates.${selectedTemplateIndex}.kind`}
-            label={t('knowledgeCompilation.builtinTemplates')}
-            required
+            name={`templates.${selectedTemplateIndex}.config.mode`}
+            label={t('knowledgeCompilation.wikiMode')}
+            tooltip={t('knowledgeCompilation.wikiModeTip')}
           >
             {(field) => (
               <SelectWithSearch
-                value={field.value}
-                onChange={(value) => handleKindChange(field, value)}
+                value={typeof field.value === 'string' ? field.value : ''}
+                onChange={field.onChange}
                 disabled={field.disabled}
-                options={availableKindOptions}
-                placeholder={t('common.selectPlaceholder')}
+                options={[
+                  {
+                    label: t('knowledgeCompilation.entityMode'),
+                    value: 'entity',
+                  },
+                  {
+                    label: t('knowledgeCompilation.topicMode'),
+                    value: 'topic',
+                  },
+                ]}
               />
             )}
           </RAGFlowFormItem>
+        )}
 
-          <RAGFlowFormItem
-            name={`templates.${selectedTemplateIndex}.config.global_rules`}
-            label={t('knowledgeCompilation.globalRules')}
-          >
-            <Textarea
-              placeholder={t('knowledgeCompilation.globalRulesPlaceholder')}
-              rows={8}
-              resize="vertical"
-            />
-          </RAGFlowFormItem>
-
-          {kind === CompilationTemplateKind.Artifacts && (
-            <RAGFlowFormItem
-              name={`templates.${selectedTemplateIndex}.config.mode`}
-              label={t('knowledgeCompilation.wikiMode')}
-              tooltip={t('knowledgeCompilation.wikiModeTip')}
-            >
-              {(field) => (
-                <SelectWithSearch
-                  value={typeof field.value === 'string' ? field.value : ''}
-                  onChange={field.onChange}
-                  disabled={field.disabled}
-                  options={[
-                    {
-                      label: t('knowledgeCompilation.entityMode'),
-                      value: 'entity',
-                    },
-                    {
-                      label: t('knowledgeCompilation.topicMode'),
-                      value: 'topic',
-                    },
-                  ]}
+        {kind === CompilationTemplateKind.Tree ? (
+          <TreeTemplateFields index={selectedTemplateIndex} />
+        ) : (
+          <>
+            {kind !== CompilationTemplateKind.Artifacts && !isEmpty(kind) && (
+              <>
+                <SwitchFormField
+                  name={`templates.${selectedTemplateIndex}.config.rechunk`}
+                  label={t('knowledgeCompilation.rechunkInput')}
+                  tooltip={t('knowledgeCompilation.rechunkInputTip')}
+                  vertical={false}
                 />
-              )}
-            </RAGFlowFormItem>
-          )}
-
-          {kind === CompilationTemplateKind.Tree ? (
-            <TreeTemplateFields index={selectedTemplateIndex} />
-          ) : (
-            <>
-              {kind !== CompilationTemplateKind.Artifacts && !isEmpty(kind) && (
-                <>
-                  <SwitchFormField
-                    name={`templates.${selectedTemplateIndex}.config.rechunk`}
-                    label={t('knowledgeCompilation.rechunkInput')}
-                    tooltip={t('knowledgeCompilation.rechunkInputTip')}
-                    vertical={false}
-                  />
-                  {rechunk && (
-                    <RAGFlowFormItem
-                      name={`templates.${selectedTemplateIndex}.config.rechunk_rules`}
-                      label={t('knowledgeCompilation.rechunkRules')}
-                    >
-                      <Textarea
-                        placeholder={t(
-                          'knowledgeCompilation.rechunkRulesPlaceholder',
-                        )}
-                        rows={6}
-                        resize="vertical"
-                      />
-                    </RAGFlowFormItem>
-                  )}
-                </>
-              )}
-              {sectionNames.length > 0 && activeSectionTab && (
-                <Tabs
-                  value={activeSectionTab}
-                  onValueChange={setActiveSectionTab}
-                  className="w-full"
-                >
-                  <TabsList className="w-full justify-start">
-                    {sectionNames.map((sectionName) => (
-                      <TabsTrigger
-                        key={sectionName}
-                        value={sectionName}
-                        className="flex-1"
-                      >
-                        {t(
-                          SectionTitleKeyMap[sectionName] ??
-                            startCase(sectionName),
-                        )}
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
-
+                {rechunk && (
+                  <RAGFlowFormItem
+                    name={`templates.${selectedTemplateIndex}.config.rechunk_rules`}
+                    label={t('knowledgeCompilation.rechunkRules')}
+                  >
+                    <Textarea
+                      placeholder={t(
+                        'knowledgeCompilation.rechunkRulesPlaceholder',
+                      )}
+                      rows={6}
+                      resize="vertical"
+                    />
+                  </RAGFlowFormItem>
+                )}
+              </>
+            )}
+            {sectionNames.length > 0 && activeSectionTab && (
+              <Tabs
+                value={activeSectionTab}
+                onValueChange={setActiveSectionTab}
+                className="w-full"
+              >
+                <TabsList className="w-full justify-start">
                   {sectionNames.map((sectionName) => (
-                    <TabsContent
+                    <TabsTrigger
                       key={sectionName}
                       value={sectionName}
-                      className="mt-4"
+                      className="flex-1"
                     >
-                      {renderSectionTabs(sectionName)}
-                    </TabsContent>
+                      {t(
+                        SectionTitleKeyMap[sectionName] ??
+                          startCase(sectionName),
+                      )}
+                    </TabsTrigger>
                   ))}
-                </Tabs>
-              )}
-            </>
-          )}
+                </TabsList>
 
-          {children}
-        </div>
+                {sectionNames.map((sectionName) => (
+                  <TabsContent
+                    key={sectionName}
+                    value={sectionName}
+                    className="mt-4"
+                  >
+                    {renderSectionTabs(sectionName)}
+                  </TabsContent>
+                ))}
+              </Tabs>
+            )}
+          </>
+        )}
+
+        {children}
       </div>
 
       <AddFieldModal

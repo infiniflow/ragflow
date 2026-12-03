@@ -27,8 +27,11 @@ func TestEmitLifecycleEventCarriesContextIdentity(t *testing.T) {
 	// Case 1: no identity on ctx -> empty name/identity fields.
 	rec := &recordingEmitter{}
 	svc := &IngestionTaskService{eventEmitter: rec}
-	svc.emitLifecycleEvent(context.Background(), task, "completed", "COMPLETED", "")
+	svc.emitLifecycleEvent(context.Background(), task, "COMPLETED", "")
 
+	if !waitForEmitCount(rec.count, 1) {
+		t.Fatalf("event not emitted (async) within timeout")
+	}
 	if rec.count() != 1 {
 		t.Fatalf("expected exactly 1 emitted event, got %d", rec.count())
 	}
@@ -56,8 +59,11 @@ func TestEmitLifecycleEventCarriesContextIdentity(t *testing.T) {
 		NatsQueue:    "tasks.RAGFLOW",
 		WorkerName:   "worker-3",
 	})
-	svc2.emitLifecycleEvent(ctx, task, "running", "RUNNING", "")
+	svc2.emitLifecycleEvent(ctx, task, "RUNNING", "")
 
+	if !waitForEmitCount(rec2.count, 1) {
+		t.Fatalf("event not emitted (async) within timeout")
+	}
 	if rec2.count() != 1 {
 		t.Fatalf("expected exactly 1 emitted event, got %d", rec2.count())
 	}

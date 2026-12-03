@@ -1,0 +1,632 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package chunk
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component"
+	"ragflow/internal/ingestion/pipeline"
+	"ragflow/internal/service"
+
+	"gorm.io/gorm"
+)
+
+// This file is the shared "post-chunker" stage used by both the API server's
+// asynchronous chunk edit/add path and the ingestor pipeline. It resolves the
+// nodes downstream of a document's chunker from the pipeline DSL, runs them in
+// order (Extractor -> Tokenizer, Compiler deliberately excluded), and merges
+// the produced derived fields back into the engine rows. Keeping this logic in
+// one place is what makes the two callers agree on field names and ordering.
+
+// PostChunkNode is one resolved post-chunker node to execute.
+type PostChunkNode struct {
+	ID     string // component instance id in the DSL (cpnID), e.g. Extractor:AutoExtractDefault
+	Name   string
+	Params map[string]any
+}
+
+// PostChunkRequest carries the inputs shared by API and ingestor callers.
+type PostChunkRequest struct {
+	DSL       entity.JSONMap
+	TenantID  string
+	DatasetID string
+	DocName   string
+	Language  string
+	// ComponentParams carries the document's effective per-component params
+	// (DSL defaults overlaid with doc.ParserConfig), keyed by cpnID. When nil,
+	// the DSL node params are used as-is.
+	ComponentParams entity.JSONMap
+}
+
+type postChunkComponentFactory func(name string, params map[string]any) (runtime.Component, error)
+
+type dslComponent struct {
+	Upstream   []string `json:"upstream"`
+	Downstream []string `json:"downstream"`
+	Obj        struct {
+		ComponentName string         `json:"component_name"`
+		Params        map[string]any `json:"params"`
+	} `json:"obj"`
+}
+
+type parsedDSL struct {
+	Components map[string]dslComponent `json:"components"`
+}
+
+// ResolvePostChunkNodes parses the pipeline DSL and returns the nodes that run
+// after the chunker, in execution order. Compiler nodes are never returned:
+// wiki compilation is a separate, asynchronous concern and must not run here.
+func ResolvePostChunkNodes(dsl entity.JSONMap) ([]PostChunkNode, error) {
+	if len(dsl) == 0 {
+		return nil, fmt.Errorf("post-process: empty pipeline DSL")
+	}
+	raw, err := json.Marshal(dsl)
+	if err != nil {
+		return nil, fmt.Errorf("post-process: encode DSL: %w", err)
+	}
+	var parsed parsedDSL
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("post-process: decode DSL: %w", err)
+	}
+	if len(parsed.Components) == 0 {
+		return nil, fmt.Errorf("post-process: DSL has no components")
+	}
+
+	// Locate the chunker node: the one whose component name is a chunker and
+	// that has a downstream edge. Walking downstream from it keeps the order
+	// authored in the pipeline rather than Go map iteration order.
+	var start string
+	for id, comp := range parsed.Components {
+		if common.IsComponentKey(id) && isChunkerName(comp.Obj.ComponentName) && len(comp.Downstream) > 0 {
+			start = id
+			break
+		}
+	}
+	if start == "" {
+		return nil, fmt.Errorf("post-process: DSL has no chunker with downstream nodes")
+	}
+
+	// Collect nodes reachable from the chunker (Compiler is traversed but not
+	// executed). Only reachable nodes are valid post-chunker stages; an
+	// unconnected Tokenizer is a broken pipeline, not something to run via a
+	// map-order fallback.
+	// BFS discovery order is the authored downstream order. Keep it in a slice
+	// as well as the map: ranging the map directly made node order depend on Go's
+	// randomized map iteration, so the same pipeline could derive different
+	// fields across runs.
+	reachable := map[string]dslComponent{}
+	order := make([]string, 0, 2)
+	visited := map[string]bool{start: true}
+	queue := append([]string(nil), parsed.Components[start].Downstream...)
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if visited[id] {
+			continue
+		}
+		visited[id] = true
+		comp, ok := parsed.Components[id]
+		if !ok {
+			continue
+		}
+		reachable[id] = comp
+		order = append(order, id)
+		queue = append(queue, comp.Downstream...)
+	}
+
+	// Emit Extractors first, then Tokenizers. The Tokenizer's embedding input
+	// can depend on fields the Extractor produces, so declaration order in the
+	// Downstream list must not let a Tokenizer run before its Extractor. Within
+	// each group, keep the authored BFS discovery order.
+	nodes := make([]PostChunkNode, 0, len(order))
+	for _, wantExtractor := range []bool{true, false} {
+		for _, id := range order {
+			comp := reachable[id]
+			isExtractor := comp.Obj.ComponentName == common.ComponentNameExtractor
+			isTokenizer := comp.Obj.ComponentName == common.ComponentNameTokenizer
+			if wantExtractor != isExtractor {
+				continue
+			}
+			if !isExtractor && !isTokenizer {
+				continue
+			}
+			nodes = append(nodes, PostChunkNode{ID: id, Name: comp.Obj.ComponentName, Params: copyParams(comp.Obj.Params)})
+		}
+	}
+	if !containsNode(nodes, common.ComponentNameTokenizer) {
+		return nil, fmt.Errorf("post-process: DSL has no reachable Tokenizer node")
+	}
+	return nodes, nil
+}
+
+// checkChunkEditableDSL verifies that a document's pipeline can run the
+// post-chunker derivation a manual add/edit needs. A manual write resolves the
+// DSL and runs its Extractor/Tokenizer chain; with no reachable Tokenizer the
+// background write would fail deterministically after the request was already
+// acknowledged. The precheck calls this so the rejection reaches the caller
+// synchronously. It loads the DSL through the same seam and entry point used
+// by deriveFieldsFromDSL, keeping the foreground and background views aligned.
+func (s *ChunkService) checkChunkEditableDSL(ctx context.Context, doc *entity.Document) error {
+	if doc == nil {
+		return fmt.Errorf("post-process: document is nil")
+	}
+	loadDSL := s.loadPipelineDSLFunc
+	if loadDSL == nil {
+		loadDSL = service.LoadPipelineDSL
+	}
+	selection := service.CurrentSelection(doc.ParserID, doc.PipelineID)
+	var dslJSON []byte
+	var err error
+	if selection.IsPipeline() {
+		pid := selection.PipelineID
+		dslJSON, err = loadDSL(ctx, true, doc.ParserID, &pid, doc.PipelineVersionID)
+	} else {
+		dslJSON, err = loadDSL(ctx, false, doc.ParserID, nil, nil)
+	}
+	if err != nil {
+		return fmt.Errorf("post-process: load DSL: %w", err)
+	}
+	dsl := make(entity.JSONMap)
+	if err := json.Unmarshal(dslJSON, &dsl); err != nil {
+		return fmt.Errorf("post-process: decode DSL: %w", err)
+	}
+	if _, err := ResolvePostChunkNodes(dsl); err != nil {
+		return err
+	}
+	return nil
+}
+
+func isChunkerName(name string) bool {
+	return strings.HasSuffix(name, "Chunker")
+}
+
+func containsNode(nodes []PostChunkNode, name string) bool {
+	for _, n := range nodes {
+		if n.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func copyParams(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// ProjectEngineRowToChunk converts an engine row into the shape a component
+// expects: "text" carries the body, "keywords"/"questions" carry the joined
+// string form used by tokenizeChunks/concatFields. Engine-only columns that
+// the components do not consume are dropped: the engine stores some of them
+// in shapes (e.g. scalar top_int) that ChunkDoc cannot decode, so carrying
+// them into a component would fail the input decode. Engine fields are
+// preserved on the original row and restored by MergeChunkIntoEngineRow.
+func ProjectEngineRowToChunk(row map[string]any) map[string]any {
+	out := make(map[string]any, 8)
+	// Identity and content the components need.
+	for k, v := range row {
+		if componentInputField(k) {
+			out[k] = v
+		}
+	}
+	out["text"] = engineText(row)
+	// Keep both shapes: the Extractor's skip check looks for important_kwd /
+	// question_kwd lists (so a user's existing values are not re-extracted),
+	// while the Tokenizer reads the joined keywords / questions strings.
+	out["important_kwd"] = stringListValue(row["important_kwd"])
+	out["question_kwd"] = stringListValue(row["question_kwd"])
+	out["keywords"] = strings.Join(stringListValue(row["important_kwd"]), ",")
+	out["questions"] = strings.Join(stringListValue(row["question_kwd"]), "\n")
+	return out
+}
+
+// componentInputField reports whether an engine column is safe and useful to
+// hand to an ingestion component. Geometry/ordering/visibility columns are
+// engine-owned (see isEngineOwned) and are excluded; so are stale derived
+// columns that the components recompute.
+func componentInputField(key string) bool {
+	switch key {
+	case "id", "docnm_kwd", "doc_type_kwd", "img_id",
+		"summary", "important_tks", "question_tks", "content_ltks", "content_sm_ltks",
+		"title_tks", "title_sm_tks":
+		return true
+	}
+	// Vector columns are re-derived by the Tokenizer. An engine vector is not
+	// component input (and in ES can be a string that ChunkDoc cannot decode),
+	// so it is deliberately excluded here. isDerivedColumn still recognizes
+	// vector fields so the freshly computed vector is written back.
+	return false
+}
+
+func engineText(row map[string]any) string {
+	if s, ok := row["content_with_weight"].(string); ok {
+		return s
+	}
+	if s, ok := row["text"].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func stringListValue(v any) []string {
+	switch typed := v.(type) {
+	case []string:
+		out := make([]string, len(typed))
+		copy(out, typed)
+		return out
+	case []interface{}:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// MergeChunkIntoEngineRow applies the derived fields a component produced onto
+// the original engine row. Engine-owned columns (identity, scope, ordering,
+// geometry, visibility, timing) are deliberately NOT copied from the component
+// output, even when present there, so a component can never overwrite them.
+func MergeChunkIntoEngineRow(original, processed map[string]any) map[string]any {
+	out := make(map[string]any, len(original)+len(processed))
+	for k, v := range original {
+		// Vectors are always re-derived by the Tokenizer. Carrying an engine
+		// vector over from the original would leave stale text/vector pairs
+		// when the current pipeline does not embed.
+		if common.IsVectorColumn(k) {
+			continue
+		}
+		out[k] = v
+	}
+	for k, v := range processed {
+		if isEngineOwned(k) {
+			continue
+		}
+		if k == "text" {
+			out["content_with_weight"] = v
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func isEngineOwned(key string) bool {
+	switch key {
+	case "id", "doc_id", "kb_id", "chunk_order_int", "position_int", "page_num_int",
+		"top_int", "available_int", "create_time", "create_timestamp_flt", "img_id",
+		"doc_type_kwd", "pagerank_fea", "tag_kwd", "docnm_kwd":
+		return true
+	}
+	return false
+}
+
+// runPostChunkNodes executes the resolved nodes over the given engine rows.
+// Each node receives the previous node's output chunks, so an Extractor's
+// produced fields (keywords/questions/summary) are visible to the Tokenizer's
+// embedding input. The factory is injected so both callers share one code path
+// while tests can substitute stubs.
+func runPostChunkNodes(
+	ctx context.Context,
+	db *gorm.DB,
+	req PostChunkRequest,
+	rows []map[string]any,
+	factory postChunkComponentFactory,
+	direct component.PostChunkDirectFunc,
+) ([]map[string]any, error) {
+	if len(rows) == 0 {
+		return rows, nil
+	}
+	nodes, err := ResolvePostChunkNodes(req.DSL)
+	if err != nil {
+		return nil, err
+	}
+	// Apply the document's effective component params (DSL defaults overlaid
+	// with doc.ParserConfig) so an edit honors the same settings as a parse.
+	if req.ComponentParams != nil {
+		for i := range nodes {
+			if over, ok := req.ComponentParams[nodes[i].ID].(map[string]any); ok {
+				merged := make(map[string]any, len(nodes[i].Params)+len(over))
+				for k, v := range nodes[i].Params {
+					merged[k] = v
+				}
+				for k, v := range over {
+					merged[k] = v
+				}
+				nodes[i].Params = merged
+			}
+		}
+	}
+
+	chunks := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		chunks = append(chunks, ProjectEngineRowToChunk(row))
+	}
+
+	inputs := map[string]any{
+		"tenant_id":     req.TenantID,
+		"kb_id":         req.DatasetID,
+		"name":          req.DocName,
+		"lang":          req.Language,
+		"output_format": "chunks",
+		"chunks":        chunks,
+	}
+
+	for _, node := range nodes {
+		var out map[string]any
+		if node.Name == common.ComponentNameExtractor {
+			// Extractor runs through the explicit-param executor: TenantID,
+			// LLMID and DSL params travel as named fields, never hidden in a
+			// CanvasState on the context (the bug that made real LLM-backed
+			// extraction silently fail). No progress windows / cache warmup.
+			llmID, _ := node.Params["llm_id"].(string)
+			out, err = direct(ctx, component.PostChunkDirectRequest{
+				DB:              db,
+				TenantID:        req.TenantID,
+				LLMID:           llmID,
+				Lang:            req.Language,
+				ExtractorParams: node.Params,
+				Chunks:          chunks,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("post-process: %s: %w", node.Name, err)
+			}
+		} else {
+			comp, buildErr := factory(node.Name, node.Params)
+			if buildErr != nil {
+				return nil, fmt.Errorf("post-process: build %s: %w", node.Name, buildErr)
+			}
+			out, err = comp.Invoke(ctx, db, inputs)
+			if err != nil {
+				return nil, fmt.Errorf("post-process: %s: %w", node.Name, err)
+			}
+		}
+		outChunks, ok := chunkOutput(out)
+		if !ok {
+			return nil, fmt.Errorf("post-process: %s returned no chunks", node.Name)
+		}
+		if len(outChunks) != len(chunks) {
+			return nil, fmt.Errorf("post-process: %s returned %d chunks, want %d", node.Name, len(outChunks), len(chunks))
+		}
+		next := make([]map[string]any, 0, len(chunks))
+		for i := range chunks {
+			merged := mergeComponentChunk(chunks[i], outChunks[i])
+			// The Extractor writes important_kwd / question_kwd arrays; the
+			// Tokenizer reads the joined keywords / questions strings. Bridge
+			// the generated lists into those strings so freshly extracted
+			// terms are tokenized and embedded.
+			if node.Name == common.ComponentNameExtractor {
+				bridgeKeywordLists(merged)
+			}
+			next = append(next, merged)
+		}
+		chunks = next
+		inputs["chunks"] = chunks
+	}
+
+	result := make([]map[string]any, 0, len(rows))
+	for i, row := range rows {
+		result = append(result, MergeChunkIntoEngineRow(row, chunks[i]))
+	}
+	return result, nil
+}
+
+func chunkOutput(out map[string]any) ([]map[string]any, bool) {
+	if out == nil {
+		return nil, false
+	}
+	raw, ok := out["chunks"]
+	if !ok {
+		return nil, false
+	}
+	switch typed := raw.(type) {
+	case []map[string]any:
+		return typed, true
+	case []any:
+		result := make([]map[string]any, 0, len(typed))
+		for _, item := range typed {
+			m, ok := item.(map[string]any)
+			if !ok {
+				return nil, false
+			}
+			result = append(result, m)
+		}
+		return result, true
+	default:
+		return nil, false
+	}
+}
+
+func mergeComponentChunk(previous, produced map[string]any) map[string]any {
+	out := make(map[string]any, len(previous)+len(produced))
+	for k, v := range previous {
+		out[k] = v
+	}
+	for k, v := range produced {
+		out[k] = v
+	}
+	return out
+}
+
+// defaultPostChunkComponentFactory resolves a component from the shared runtime
+// registry — the same factory the ingestor canvas uses. This is the seam that
+// makes API and ingestor run identical Extractor/Tokenizer implementations.
+func defaultPostChunkComponentFactory(name string, params map[string]any) (runtime.Component, error) {
+	factory, _, _, ok := runtime.DefaultRegistry.Lookup(name)
+	if !ok {
+		return nil, fmt.Errorf("post-process: component %q is not registered", name)
+	}
+	return factory(name, params)
+}
+
+// deriveFieldsFromDSL is the production implementation of the derived-field
+// seam. It runs the document's post-chunker node chain (the same logic the
+// ingestor uses) on the row being written and copies the derived columns back
+// into the update dict. Both BuiltIn (parser_id) and custom-canvas
+// (pipeline_id) documents are supported through the shared LoadPipelineDSL
+// entry point, so an edit re-derives fields the same way the parse did.
+func (s *ChunkService) deriveFieldsFromDSL(
+	ctx context.Context,
+	doc *entity.Document,
+	kb *entity.Knowledgebase,
+	language string,
+	d, existing map[string]interface{},
+) error {
+	if doc == nil {
+		return fmt.Errorf("post-process: document is nil")
+	}
+	if kb == nil {
+		return fmt.Errorf("post-process: knowledgebase is nil")
+	}
+
+	// Load the DSL through the same entry point the ingestion pipeline uses:
+	// BuiltIn documents carry a parser_id (embedded DSL), custom-canvas ones a
+	// pipeline_id (canvas DSL), optionally pinned to a specific version.
+	loadDSL := s.loadPipelineDSLFunc
+	if loadDSL == nil {
+		loadDSL = service.LoadPipelineDSL
+	}
+	selection := service.CurrentSelection(doc.ParserID, doc.PipelineID)
+	var dslJSON []byte
+	var err error
+	if selection.IsPipeline() {
+		pid := selection.PipelineID
+		dslJSON, err = loadDSL(ctx, true, doc.ParserID, &pid, doc.PipelineVersionID)
+	} else {
+		dslJSON, err = loadDSL(ctx, false, doc.ParserID, nil, nil)
+	}
+	if err != nil {
+		return fmt.Errorf("post-process: load DSL: %w", err)
+	}
+	dsl := make(entity.JSONMap)
+	if err := json.Unmarshal(dslJSON, &dsl); err != nil {
+		return fmt.Errorf("post-process: decode DSL: %w", err)
+	}
+	factory := s.postChunkFactoryFunc
+	if factory == nil {
+		factory = defaultPostChunkComponentFactory
+	}
+	direct := s.postChunkDirectFunc
+	if direct == nil {
+		direct = component.RunPostChunkDirect
+	}
+
+	// Merge the document's component-scoped overrides onto the DSL defaults,
+	// exactly as the parse path does, so edits honor customized settings.
+	var componentParams entity.JSONMap
+	if len(doc.ParserConfig) > 0 {
+		merged, err := pipeline.BuildParserConfig(dslJSON, doc.ParserConfig)
+		if err != nil {
+			return fmt.Errorf("post-process: merge component params: %w", err)
+		}
+		componentParams = merged
+	}
+
+	docName := ""
+	if doc.Name != nil {
+		docName = *doc.Name
+	}
+	// Build the engine-shaped row from the stored row overlaid with the pending
+	// update. A content-only edit must still feed the previously stored keywords
+	// and questions to the tokenizer, otherwise their token columns are wiped.
+	// Only derived columns are copied back; engine-owned fields stay put.
+	row := make(map[string]any, len(existing)+len(d))
+	for k, v := range existing {
+		row[k] = v
+	}
+	for k, v := range d {
+		row[k] = v
+	}
+	updated, err := runPostChunkNodes(ctx, dao.DB, PostChunkRequest{
+		DSL: dsl, TenantID: kb.TenantID, DatasetID: kb.ID, DocName: docName, Language: language,
+		ComponentParams: componentParams,
+	}, []map[string]any{row}, factory, direct)
+	if err != nil {
+		return err
+	}
+	if len(updated) != 1 {
+		return fmt.Errorf("post-process: unexpected row count %d", len(updated))
+	}
+	for key, value := range updated[0] {
+		if isDerivedColumn(key) {
+			d[key] = value
+		}
+	}
+	// When the user explicitly clears important_keywords/questions, the update
+	// carries an empty list. The Tokenizer skips an empty joined string and
+	// emits no *_tks column, so MergeChunkIntoEngineRow restores the pre-edit
+	// value. Without this the deleted terms keep ranking for the chunk: clear
+	// the token columns explicitly whenever the list field is present-but-empty.
+	for _, field := range []struct{ list, tokens string }{
+		{"important_kwd", "important_tks"},
+		{"question_kwd", "question_tks"},
+	} {
+		if raw, ok := d[field.list]; ok && len(stringListValue(raw)) == 0 {
+			d[field.tokens] = ""
+		}
+	}
+	// If this pipeline does not embed (full_text only) or the text produced no
+	// embeddable content, no new vector was written. Clear any stale engine
+	// vector so the row is never left with new text and an old vector.
+	for key := range d {
+		if !common.IsVectorColumn(key) {
+			continue
+		}
+		if _, fresh := updated[0][key]; !fresh {
+			delete(d, key)
+		}
+	}
+	return nil
+}
+
+func isDerivedColumn(key string) bool {
+	switch key {
+	case "content_ltks", "content_sm_ltks", "title_tks", "title_sm_tks",
+		"important_tks", "question_tks", "summary", "important_kwd", "question_kwd",
+		common.TAG_FLD:
+		return true
+	}
+	return common.IsVectorColumn(key)
+}
+
+// bridgeKeywordLists refreshes the joined keyword/question strings from the
+// canonical list fields after an Extractor run. The Tokenizer reads the joined
+// strings (tokenizeChunks / concatFields), so generated terms must be copied
+// there or they are silently dropped from tokens and embedding input.
+func bridgeKeywordLists(chunk map[string]any) {
+	if list, ok := chunk["important_kwd"]; ok {
+		chunk["keywords"] = strings.Join(stringListValue(list), ",")
+	}
+	if list, ok := chunk["question_kwd"]; ok {
+		chunk["questions"] = strings.Join(stringListValue(list), "\n")
+	}
+}

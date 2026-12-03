@@ -254,6 +254,19 @@ def pdfium_url(goos: str, goarch: str) -> str:
     return f"{gh_proxy()}https://github.com/kognitos/pdfium-static/releases/download/chromium%2F{PDFIUM_VERSION}/{PDFIUM_STATIC_ASSETS[(goos, goarch)]}"
 
 
+def pdfium_required_files(goos: str) -> list[str]:
+    """Required files inside the pdfium-static archive for `goos`.
+
+    kognitos/pdfium-static bundles lib/libc++.a and lib/libc++abi.a only in the
+    Linux tarballs (which build.sh links with -fuse-ld=lld on Linux); the macOS
+    tarballs ship lib/libpdfium.a and include/fpdfview.h and rely on the system
+    libc++ from the macOS SDK.
+    """
+    if goos == "linux":
+        return ["lib/libpdfium.a", "lib/libc++.a", "lib/libc++abi.a", "include/fpdfview.h"]
+    return ["lib/libpdfium.a", "include/fpdfview.h"]
+
+
 def pdfium_local_asset_name(goos: str, goarch: str) -> str:
     """Local deps/ filename for the pdfium tarball, suffixed with the resolved
     chromium build number so two pdfium versions never share a path.
@@ -307,19 +320,63 @@ def ort_extracted_dir(version: str, target: str) -> str:
     return f"onnxruntime-v{version}-{target}"
 
 
-def ort_normalized_dir(version: str, goos: str, goarch: str) -> str:
+ORT_VARIANT_SUFFIXES = ("-glibc2_28", "-full")
+
+
+def requested_ort_variant() -> str:
+    """Read and validate DEEPDOC_ORT_VARIANT, mirroring tools/scripts/ort_variant.sh.
+
+    Unset means the legacy default (cpu). An explicitly empty or unknown value
+    must fail loudly instead of silently falling back to the minimal archive,
+    which would reintroduce the minimal/full selection ambiguity build.sh guards
+    against.
+    """
+    raw = os.environ.get("DEEPDOC_ORT_VARIANT")
+    if raw is None:
+        return "cpu"
+    if raw in ("cpu", "gpu", "full"):
+        return raw
+    raise ValueError(f"unknown DEEPDOC_ORT_VARIANT={raw!r} (expected cpu, gpu or full)")
+
+
+def ort_dir_variant_base(name: str) -> str | None:
+    """Strip a known ORT variant suffix from a normalized dir name.
+
+    Returns the shared version+platform base, or None when the name carries no
+    recognized suffix (e.g. the macOS minimal dir).
+    """
+    for suffix in ORT_VARIANT_SUFFIXES:
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return None
+
+
+def ort_normalized_dir(version: str, goos: str, goarch: str, variant: str | None = None) -> str:
     """Directory name build.sh's `find ... -name '*.a'` glob expects under static_lib.
 
     Not the zip's own top-level dir: build.sh matches the onnxruntime release
     layout (onnxruntime-<os>-<arch>-static_lib-<version>[-glibc2_28]), so
     extract_onnxruntime() renames the extracted dir to this. The glibc suffix
     exists on Linux only.
+
+    `variant` (cpu/gpu/full) selects the archive-dir suffix; None keeps the
+    legacy minimal name so existing 3-argument callers are unchanged. The zip
+    itself always holds the minimal archive, so extraction still targets the
+    minimal dir -- a requested full variant only changes which dir is expected
+    to be present (and therefore protected from pruning).
     """
+    if variant is None:
+        variant = "cpu"
+    if variant not in ("cpu", "gpu", "full"):
+        raise ValueError(f"unknown DEEPDOC_ORT_VARIANT={variant!r} (expected cpu, gpu or full)")
+    full_variant = variant in ("gpu", "full")
     if goos == "linux":
         arch_token = "x64" if goarch == "amd64" else "aarch64"
-        return f"onnxruntime-linux-{arch_token}-static_lib-{version}-glibc2_28"
+        suffix = "-full" if full_variant else "-glibc2_28"
+        return f"onnxruntime-linux-{arch_token}-static_lib-{version}{suffix}"
     arch_token = "universal" if goarch == "amd64" else "arm64"
-    return f"onnxruntime-osx-{arch_token}-static_lib-{version}"
+    suffix = "-full" if full_variant else ""
+    return f"onnxruntime-osx-{arch_token}-static_lib-{version}{suffix}"
 
 
 def _repo_root() -> str:
@@ -480,15 +537,26 @@ def _stamp_present(data, version, stamp_format):
     return needle in data
 
 
-def native_lib_provisioned(directory, required_files, version=None, stamp_format="null"):
-    """True when DIRECTORY already holds every file in REQUIRED_FILES (non-empty)
-    and, for .a files when VERSION is set, the expected version stamp.
+def native_lib_provisioned(directory, required_files, version=None, stamp_format="null", *, platform=None, archive_hash=None):
+    """Check required files and version stamps in a provisioned native library.
 
-    This is the same check _extract_native_archive.complete() performs, lifted to
-    module scope so the download pass can skip fetching a lib whose version-keyed
-    cache dir is already populated (e.g. a CI builder's mounted pre-baked native
-    libs cache) instead of re-downloading it every run. pdfium passes VERSION
-    None (its .a carries no stamp), so only file presence is checked there."""
+    PDFium callers also supply the target platform and, when available, the
+    archive hash so download and extraction use the same cache validation.
+    """
+    if platform is not None or archive_hash is not None:
+        stamp_path = os.path.join(directory, ".ragflow_platform")
+        if not os.path.isfile(stamp_path):
+            return False
+        with open(stamp_path, encoding="utf-8") as stamp_file:
+            lines = stamp_file.read().splitlines()
+        stamp_platform = lines[0].strip() if lines else ""
+        stamp_hash = lines[1].strip() if len(lines) > 1 else ""
+        if platform is not None:
+            platform_token = f"{platform[0]}/{platform[1]}" if isinstance(platform, tuple) else str(platform)
+            if stamp_platform != platform_token:
+                return False
+        if archive_hash is not None and stamp_hash != archive_hash:
+            return False
     for name in required_files:
         path = os.path.join(directory, name)
         if not os.path.isfile(path) or os.path.getsize(path) == 0:
@@ -500,7 +568,7 @@ def native_lib_provisioned(directory, required_files, version=None, stamp_format
     return True
 
 
-def _extract_native_archive(archive_path, target, required_files, version=None, stamp_format="null"):
+def _extract_native_archive(archive_path, target, required_files, version=None, stamp_format="null", *, platform=None, archive_hash=None):
     """Extract ARCHIVE_PATH into TARGET, verifying REQUIRED_FILES (and, for .a
     files, an optional VERSION stamp) before promoting the staged tree.
 
@@ -512,11 +580,11 @@ def _extract_native_archive(archive_path, target, required_files, version=None, 
     Path-traversal / absolute / non-regular members are rejected before
     extraction, and an incomplete archive raises instead of replacing a
     previously good directory."""
+    platform_token = None
+    if platform is not None:
+        platform_token = f"{platform[0]}/{platform[1]}" if isinstance(platform, tuple) else str(platform)
 
-    def complete(directory):
-        return native_lib_provisioned(directory, required_files, version, stamp_format)
-
-    if complete(target):
+    if native_lib_provisioned(target, required_files, version, stamp_format, platform=platform, archive_hash=archive_hash):
         print(f"  ✓ {os.path.basename(target)} already extracted to {target}")
         return
     os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -528,8 +596,16 @@ def _extract_native_archive(archive_path, target, required_files, version=None, 
                 if os.path.isabs(member.name) or ".." in member.name.split("/") or not (member.isfile() or member.isdir()):
                     raise tarfile.TarError(f"Unsafe native archive member: {member.name}")
             archive.extractall(staging, members=members)
-        if not complete(staging):
+        if not native_lib_provisioned(staging, required_files, version, stamp_format):
             raise RuntimeError(f"{archive_path} is missing required native files or version {version}")
+        if platform_token is not None or archive_hash is not None:
+            with open(os.path.join(staging, ".ragflow_platform"), "w", encoding="utf-8") as stamp_file:
+                if platform_token is not None:
+                    stamp_file.write(f"{platform_token}\n")
+                else:
+                    stamp_file.write("\n")
+                if archive_hash is not None:
+                    stamp_file.write(f"{archive_hash}\n")
         if os.path.isdir(target):
             shutil.rmtree(target)
         os.replace(staging, target)
@@ -542,7 +618,7 @@ def _extract_native_archive(archive_path, target, required_files, version=None, 
     print(f"  ✓ extracted {os.path.basename(archive_path)} to {target}")
 
 
-def extract_native_lib(archive_path, subdir, dir_version, required_files, stamp_version=None, stamp_format="null"):
+def extract_native_lib(archive_path, subdir, dir_version, required_files, stamp_version=None, stamp_format="null", *, platform=None):
     """Extract a native static archive into the version-keyed cache dir
     ~/ragflow-native-libs/<subdir>/<dir_version>/.
 
@@ -554,8 +630,8 @@ def extract_native_lib(archive_path, subdir, dir_version, required_files, stamp_
     no-op for an already-provisioned cache.
 
     STAMP_FORMAT is forwarded to _extract_native_archive (see its docstring):
-    "null" for office_oxide, "text" for pdf_oxide. pdfium passes stamp_version
-    None and is not stamp-checked.
+    "null" for office_oxide, "text" for pdf_oxide. PDFium has no embedded version
+    stamp. It passes PLATFORM to key cache reuse on the target and archive hash.
 
     Returns True when extraction ran or was skipped-successfully (the dir is in
     place afterwards), False when the archive is absent (caller must then
@@ -565,8 +641,9 @@ def extract_native_lib(archive_path, subdir, dir_version, required_files, stamp_
         print(f"  Skipping extraction: {os.path.basename(archive_path)} not found")
         return False
     target = os.path.join(native_libs_dir(), subdir, dir_version)
+    archive_hash = _sha256_of(archive_path) if platform is not None else None
     try:
-        _extract_native_archive(archive_path, target, required_files, stamp_version, stamp_format)
+        _extract_native_archive(archive_path, target, required_files, stamp_version, stamp_format, platform=platform, archive_hash=archive_hash)
     except (tarfile.TarError, EOFError, RuntimeError):
         os.unlink(archive_path)
         raise
@@ -574,17 +651,37 @@ def extract_native_lib(archive_path, subdir, dir_version, required_files, stamp_
 
 
 def prune_stale_onnxruntime(static_lib_dir, expected_dir):
-    """Remove ONNX Runtime version dirs under static_lib that do NOT match
-    `expected_dir`. Without this, a version bump (or a foreign-arch run on a
-    shared cache) leaves a stale dir next to the new one and build.sh's
-    `find ... -name '*.a'` links BOTH (duplicate symbols / wrong version,
-    silently)."""
+    """Remove genuinely stale ONNX Runtime dirs under static_lib, but keep the
+    supported variants of the pinned version+platform.
+
+    A version bump or a foreign-arch run on a shared cache must not leave two
+    different ORT builds for build.sh's `find ... -name '*.a'` to link (duplicate
+    symbols / wrong version). However, the -glibc2_28 (minimal) and -full dirs
+    of the SAME pinned version are now both supported variants: the minimal one
+    is what the bundled zip produces, while the full one is pre-staged manually
+    for accelerated builds. Deleting the sibling variant would destroy that
+    manual, non-downloadable input on every downloader run.
+
+    The `DEEPDOC_ORT_VARIANT` the build requested is derived here so the variant
+    dir it depends on is explicitly in the keep set, independent of which dir
+    the zip extraction populates."""
     if not os.path.isdir(static_lib_dir):
         return
+    keep_base = ort_dir_variant_base(expected_dir) or expected_dir
+    requested_variant = requested_ort_variant()
+    keep = {expected_dir}
+    if requested_variant in ("gpu", "full"):
+        keep.add(f"{keep_base}-full")
     for name in os.listdir(static_lib_dir):
         if not name.startswith("onnxruntime-"):
             continue
-        if name == expected_dir:
+        if name in keep:
+            continue
+        name_base = ort_dir_variant_base(name)
+        if name_base is not None and name_base == keep_base:
+            # Another supported variant of the same pinned version/platform.
+            # A suffix-less stray dir is NOT a supported variant and must be
+            # pruned: the default wildcard link glob would otherwise link it.
             continue
         stale = os.path.join(static_lib_dir, name)
         print(f"  Removing stale ONNX Runtime dir: {stale}")
@@ -911,7 +1008,7 @@ def native_lib_specs(goos, goarch):
             pdfium_url(goos, goarch),
             pdfium_local_asset_name(goos, goarch),
             "v" + PDFIUM_VERSION,
-            ["lib/libpdfium.a", "lib/libc++.a", "lib/libc++abi.a", "include/fpdfview.h"],
+            pdfium_required_files(goos),
             None,
             "null",
         ),
@@ -941,11 +1038,13 @@ def download_native_archives(goos, goarch):
     version-keyed cache dir (~/ragflow-native-libs/<lib>/v<ver>/) is already
     provisioned (e.g. a CI builder's mounted pre-baked native-libs cache) — the
     download pass consults that cache, not just the transient deps/ archive, so a
-    pre-baked lib is never re-fetched. Falls back to the deps/ archive check,
+    valid pre-baked lib is not re-fetched. Falls back to the deps/ archive check,
     then network."""
     for subdir, url, archive, dir_version, required_files, stamp_version, stamp_format in native_lib_specs(goos, goarch):
         target = os.path.join(native_libs_dir(), subdir, dir_version)
-        if native_lib_provisioned(target, required_files, stamp_version, stamp_format):
+        platform = (goos, goarch) if subdir == "pdfium-static" else None
+        archive_hash = _sha256_of(archive) if platform is not None and os.path.isfile(archive) else None
+        if native_lib_provisioned(target, required_files, stamp_version, stamp_format, platform=platform, archive_hash=archive_hash):
             print(f"  ✓ {subdir} {dir_version} already provisioned at {target}; skipping download")
             continue
         print(f"Downloading {archive} from {url}...")
@@ -956,6 +1055,20 @@ def download_native_archives(goos, goarch):
         if not _valid_download(archive):
             os.unlink(archive)
             raise RuntimeError(f"Invalid downloaded dependency: {archive}")
+
+
+def _run_ee_native_downloads(goos: str, goarch: str) -> None:
+    """Invoke the optional native-library download extension hook when defined."""
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    try:
+        import download_dev_deps_ee  # type: ignore[import-not-found]
+    except ImportError:
+        return
+    fn = getattr(download_dev_deps_ee, "download_ee_native_libs", None)
+    if callable(fn):
+        fn(goos, goarch)
 
 
 def main():
@@ -982,8 +1095,15 @@ def main():
 
     goos, goarch = host_platform(args.target_os, args.target_arch)
     print(f"Target platform: {goos}/{goarch}")
+    # Validate the variant before any download/extraction so a misconfiguration
+    # fails immediately rather than after a pointless network round-trip.
+    requested_variant = requested_ort_variant()
     ort_zip = ort_asset_name(ORT_VERSION, ort_target(goos, goarch))
+    # The bundled zip always contains the minimal archive, so extraction still
+    # targets the minimal dir; `variant_dir` is the one an accelerated build
+    # links and therefore expects to find pre-staged in the cache.
     ort_dir = ort_normalized_dir(ORT_VERSION, goos, goarch)
+    variant_dir = ort_normalized_dir(ORT_VERSION, goos, goarch, requested_variant)
 
     # Anchor the downloaded archives to deps/ regardless of the
     # caller's working directory (build.sh invokes this from the repo root).
@@ -1002,11 +1122,21 @@ def main():
     # avoided re-fetching it), so a pre-baked native-libs cache is a no-op here.
     for subdir, _url, archive, dir_version, required_files, stamp_version, stamp_format in native_lib_specs(goos, goarch):
         target = os.path.join(native_libs_dir(), subdir, dir_version)
-        if native_lib_provisioned(target, required_files, stamp_version, stamp_format):
+        platform = (goos, goarch) if subdir == "pdfium-static" else None
+        archive_hash = _sha256_of(archive) if platform is not None and os.path.isfile(archive) else None
+        if native_lib_provisioned(target, required_files, stamp_version, stamp_format, platform=platform, archive_hash=archive_hash):
             print(f"  ✓ {subdir} {dir_version} already provisioned at {target}; skipping extraction")
             continue
         archive_path = os.path.join(RAGFLOW_DEPS_DIR, archive)
-        extract_native_lib(archive_path, subdir, dir_version, required_files, stamp_version, stamp_format)
+        extract_native_lib(
+            archive_path,
+            subdir,
+            dir_version,
+            required_files,
+            stamp_version,
+            stamp_format,
+            platform=platform,
+        )
 
     if not extract_onnxruntime(
         os.path.join(native_libs_dir(), "onnxruntime", "static_lib"),
@@ -1020,7 +1150,8 @@ def main():
         print(
             f"  ERROR: ONNX Runtime static archives for {ort_dir} were not "
             f"extracted to {os.path.join(native_libs_dir(), 'onnxruntime', 'static_lib')}. "
-            f"Check the download above; build.sh will refuse to link without them.",
+            f"Check the download above; build.sh will refuse to link without them."
+            + (f" The {requested_variant} build also needs the full archive at {variant_dir}; the bundled installer does not produce it, so pre-stage it manually." if variant_dir != ort_dir else ""),
             file=sys.stderr,
         )
         sys.exit(1)
@@ -1037,6 +1168,8 @@ def main():
     else:
         print(f"  ERROR: ONNX Runtime .a files still missing under {ort_static_dir} after extraction; build.sh will refuse to link.", file=sys.stderr)
         sys.exit(1)
+
+    _run_ee_native_downloads(goos, goarch)
 
     # The Go server also needs the runtime resources (cl100k BPE table, the
     # DeepDoc .ort weights for in-process PDF/table parsing, the embedding

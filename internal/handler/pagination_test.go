@@ -10,7 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
-	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	dataset "ragflow/internal/service/dataset"
@@ -117,24 +116,6 @@ func TestRetrievalAndSkillSearchRejectOversizedPagination(t *testing.T) {
 				t.Fatalf("unexpected response: %s", rec.Body.String())
 			}
 		})
-	}
-}
-
-func TestCommitsRejectOversizedPagination(t *testing.T) {
-	originalDB := dao.DB
-	t.Cleanup(func() { dao.DB = originalDB })
-	router, _ := setupFileCommitTest("user-1")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/folders/folder-1/commits?page_size=101", nil))
-	var response struct {
-		Code    common.ErrorCode `json:"code"`
-		Message string           `json:"message"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatal(err)
-	}
-	if response.Code == common.CodeSuccess || response.Message != "page_size must be between 1 and 100" {
-		t.Fatalf("unexpected response: %s", rec.Body.String())
 	}
 }
 

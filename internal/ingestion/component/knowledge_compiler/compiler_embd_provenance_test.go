@@ -134,7 +134,7 @@ func TestKnowledgeCompilerInvokeStampsCompilerEmbdID(t *testing.T) {
 	const embdID = "emb@Builtin"
 	t.Run("wiki marked", func(t *testing.T) {
 		common.SetDepsResolver(func(_ context.Context, tenantID, _, _ string) (common.Deps, error) {
-			return common.Deps{Chat: proseChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID, EmbeddingModelID: embdID}, nil
+			return common.Deps{Chat: proseChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID, EmbeddingModelID: embdID, ModelContextLen: common.DefaultLLMContextLength}, nil
 		})
 		t.Cleanup(func() { common.SetDepsResolver(nil) })
 		installVariantTemplateResolver(t, "wiki")
@@ -151,7 +151,7 @@ func TestKnowledgeCompilerInvokeStampsCompilerEmbdID(t *testing.T) {
 	})
 	t.Run("structure unmarked", func(t *testing.T) {
 		common.SetDepsResolver(func(_ context.Context, tenantID, _, _ string) (common.Deps, error) {
-			return common.Deps{Chat: mockChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID, EmbeddingModelID: embdID}, nil
+			return common.Deps{Chat: mockChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID, EmbeddingModelID: embdID, ModelContextLen: common.DefaultLLMContextLength}, nil
 		})
 		t.Cleanup(func() { common.SetDepsResolver(nil) })
 		installVariantTemplateResolver(t, "structure")

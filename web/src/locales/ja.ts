@@ -14,6 +14,7 @@ export default {
       next: '次',
       create: '作成',
       edit: '編集',
+      configuration: '設定',
       upload: 'アップロード',
       english: '英語',
       portugueseBr: 'ポルトガル語 (ブラジル)',
@@ -153,9 +154,8 @@ export default {
       reselectParserAfterUploadHint:
         'アップロードを続行すると、これらのファイルは対応する組み込み解析設定に自動的に切り替わります。',
       dataset: 'データセット',
-      testing: '検索テスト',
+      testing: '検索',
       files: 'ファイル',
-      configuration: '設定',
       name: '名前',
       namePlaceholder: '名前を入力してください',
       doc: 'ドキュメント',
@@ -356,9 +356,9 @@ export default {
       chunkMethodTab: 'チャンク方法',
       testResults: '結果',
       testSetting: '設定',
-      retrievalTesting: '検索テスト',
+      retrievalTesting: '検索',
       retrievalTestingDescription:
-        '検索テストを実行し、RAGFlowがLLMに必要な内容を正しく取得できるかを確認します。',
+        '検索を実行し、RAGFlowがLLMに必要な内容を正しく取得できるかを確認します。',
       Parse: 'パース',
       knowledgeGraph: 'ナレッジグラフ',
       compilation: 'コンパイル',
@@ -752,7 +752,6 @@ export default {
         knowledge_graph: 'ナレッジグラフ',
         mind_map: 'マインドマップ',
         page_index: 'ページインデックス',
-        timeline: 'タイムライン',
         tree: 'ツリー',
         raptor: 'RAPTOR',
       },
@@ -1219,9 +1218,6 @@ export default {
 
       modelsToBeAddedTooltip:
         'モデルプロバイダーがリストにないが「OpenAI互換」を謳っている場合は、OpenAI-API-compatible カードを選択して関連モデルを追加してください。',
-
-      dingtalkAITableDescription:
-        'Dingtalk AI Table に接続し、指定されたテーブルからレコードを同期します。',
 
       Verify: '検証',
       keyValid: 'APIキーは有効です。',
@@ -1897,6 +1893,15 @@ export default {
       retrievalDescription: `指定されたナレッジベースから情報を取得し、情報が見つからない場合は「空の応答」を返すコンポーネント。正しいナレッジベースが選択されていることを確認してください。`,
       generateDescription: `LLMに応答を生成させるコンポーネント。プロンプトが正しく設定されていることを確認してください。`,
       categorizeDescription: `LLMを使用してユーザーの入力を事前定義されたカテゴリに分類するコンポーネント。各カテゴリの名前、説明、例、および対応する次のコンポーネントを指定してください。`,
+      scoredSwitchQuestionRequired: '追加の質問には説明が必要です',
+      scoredSwitchLevelMinimum: '少なくとも2つのレベルを追加してください',
+      scoredSwitchFieldMinimum: 'フィールドを1つ以上追加してください',
+      scoredSwitchFieldNameInvalid:
+        'フィールド名は文字またはアンダースコアで始める必要があります',
+      scoredSwitchListItemsRequired: 'リストには項目の種類が必要です',
+      scoredSwitchEstimateBoundsRequired: '推定には最小値と最大値が必要です',
+      scoredSwitchForecastRequired: '予測には期間と間隔が必要です',
+      scoredSwitchDecimalsRange: '小数点以下の桁数は0から6です',
       relevantDescription: `LLMを使用して、上流の出力がユーザーの最新のクエリに関連しているかどうかを評価するコンポーネント。各判定結果に対して次のコンポーネントを指定してください。`,
       rewriteQuestionDescription: `ナレッジベースから関連情報を取得できなかった場合にユーザーのクエリを修正するコンポーネント。定義されたループの上限に達するまでこのプロセスを繰り返します。上流が「Relevant」、下流が「Retrieval」であることを確認してください。`,
 
@@ -2577,7 +2582,7 @@ export default {
       mergePath: 'パスをマージ',
       mergePathTip:
         '有効にすると、変数の直後にあるドット付きのサフィックスが、{node@result.name}のようなパスクエリにマージされます。',
-      historyVersion: 'バージョン履歴',
+      historyVersion: 'バージョン',
 
       version: {
         created: '作成日時',
@@ -2737,7 +2742,6 @@ export default {
       parserDescription:
         '後続処理のために、ファイルから生のテキストと構造を抽出します。',
       tokenizer: 'インデクサー',
-      tokenizerRequired: '先にインデクサーノードを追加してください',
       tokenizerDescription:
         '選択した検索方法に応じて、テキストを必要なデータ構造(埋め込み検索の場合はベクトル埋め込みなど)に変換します。',
       tokenChunker: 'トークンチャンカー',
@@ -2746,7 +2750,7 @@ export default {
       titleChunkerDescription:
         '見出しの階層構造に基づいてドキュメントをセクションに分割します。正規表現ルールで見出しレベルを定義し、階層モードまたはグループモードを選択してチャンクの構成方法を制御します。',
       titleChunker: 'タイトルチャンカー',
-      extractor: 'トランスフォーマー',
+      extractor: '抽出器',
       extractorDescription:
         'LLMを使用して、ドキュメントチャンクから要約や分類などの構造化された知見を抽出します。',
       compiler: 'コンパイル',
@@ -2787,8 +2791,6 @@ export default {
       markdownImageResponseType: 'Markdown画像レスポンスタイプ',
       systemPromptPlaceholder:
         '画像解析用のシステムプロンプトを入力してください。空欄の場合はシステムのデフォルト値が使用されます',
-      exportJson: 'JSONをエクスポート',
-      viewResult: '結果を表示',
       running: '実行中',
       summary: '要約',
       keywords: 'キーワード',
@@ -3318,7 +3320,6 @@ export default {
 
       sideBar: {
         messages: 'メッセージ',
-        configuration: '設定',
       },
     },
 
