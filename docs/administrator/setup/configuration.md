@@ -244,7 +244,8 @@ For other S3-compatible backends (AWS S3, Alibaba Cloud OSS, Azure Blob, Google 
 
 > **NOTE**:
 >
-> - Kvrocks must be configured with the `noeviction` eviction policy and given sufficient memory for the workload. If Kvrocks runs out of memory under the default eviction policy, cached media may be silently evicted, causing intermittent failures.
+> - The bundled Kvrocks (2.16.0) is disk-backed and does not accept the `maxmemory-policy` directive. No eviction-policy configuration is needed for the bundled deployment.
+> - When using an external memory-backed Redis-compatible service (e.g., Redis, KeyDB), set the eviction policy to `noeviction` and provision sufficient memory for the workload. If the service runs out of memory under the default eviction policy, cached media may be silently evicted, causing intermittent failures.
 > - Non-cluster (single-node) mode is the supported deployment shape because the media-cache Lua script accesses multiple keys in a single call. Cluster-mode and Serverless script compatibility has not been verified.
 
 ### Configure model providers
