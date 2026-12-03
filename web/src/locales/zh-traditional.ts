@@ -612,6 +612,8 @@ export default {
       keirolabsApiKeyMessage: '請輸入你的 Keirolabs API Key',
       linkupApiKeyTip: '選擇 Linkup 後，將使用其搜尋結果補充知識庫檢索。',
       linkupApiKeyMessage: '請輸入你的 Linkup API Key',
+      olostepApiKeyTip: '選擇 Olostep 後，將使用其搜尋結果補充知識庫檢索。',
+      olostepApiKeyMessage: '請輸入你的 Olostep API Key',
       parallelApiKeyTip: '選擇 Parallel 後，將使用其搜尋摘錄補充知識庫檢索。',
       parallelApiKeyMessage: '請輸入你的 Parallel API Key',
       queritApiKeyTip:

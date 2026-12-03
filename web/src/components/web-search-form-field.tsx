@@ -20,6 +20,7 @@ import exaLogo from '@/assets/exa.png';
 import firecrawlLogo from '@/assets/firecrawl.png';
 import keirolabsLogo from '@/assets/keirolabs.png';
 import linkupLogo from '@/assets/linkup.png';
+import olostepLogo from '@/assets/olostep.png';
 import parallelLogo from '@/assets/svg/parallel.svg';
 import perplexityLogo from '@/assets/svg/perplexity.svg';
 import queritLogo from '@/assets/querit.png';
@@ -74,6 +75,11 @@ const webSearchProviderCatalog = [
     name: 'Linkup',
     logo: linkupLogo,
     value: WebSearchProvider.Linkup,
+  },
+  {
+    name: 'Olostep',
+    logo: olostepLogo,
+    value: WebSearchProvider.Olostep,
   },
   {
     name: 'Parallel',
@@ -183,6 +189,12 @@ const providerKeyConfig = {
     tip: 'linkupApiKeyTip',
     placeholder: 'linkupApiKeyMessage',
     helpUrl: 'https://app.linkup.so',
+  },
+  [WebSearchProvider.Olostep]: {
+    name: 'prompt_config.olostep_api_key',
+    tip: 'olostepApiKeyTip',
+    placeholder: 'olostepApiKeyMessage',
+    helpUrl: 'https://www.olostep.com/dashboard/api-keys',
   },
   [WebSearchProvider.Parallel]: {
     name: 'prompt_config.parallel_api_key',
