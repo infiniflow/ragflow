@@ -3386,7 +3386,7 @@ optionsLoop:
 	cmd.Params["videos"] = videos
 	cmd.Params["audios"] = audios
 	cmd.Params["files"] = files
-	cmd.Params["thinking"] = effort != "default"
+	cmd.Params["thinking"] = effort != "default" && effort != "none"
 	cmd.Params["stream"] = false
 	cmd.Params["effort"] = effort
 	cmd.Params["verbosity"] = verbosity

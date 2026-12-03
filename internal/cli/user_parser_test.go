@@ -670,7 +670,9 @@ func TestParseChatEffort(t *testing.T) {
 		thinking bool
 	}{
 		{"chat message 'hi';", "default", false},
+		{"chat message 'hi' effort none;", "none", false},
 		{"think chat message 'hi';", "default", true},
+		{"think chat message 'hi' effort none;", "none", true},
 		{"think chat message 'hi' effort xHiGh;", "xhigh", true},
 		{"chat message 'hi' effort xhigh;", "xhigh", true},
 		{"stream chat message 'hi' effort low;", "low", true},
