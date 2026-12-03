@@ -263,6 +263,11 @@ func (s *CompilationTemplateGroupService) listSavedGroupsForAccessUser(ctx conte
 	if tenantID == "" {
 		tenantID = currentUserID
 	}
+	if tenantID != currentUserID {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantMember); err != nil {
+			return "", nil, err
+		}
+	}
 	groups, err := s.groupDAO.ListTenantSaved(ctx, dao.DB, tenantID, keywords, scope, terms)
 	return tenantID, groups, err
 }
