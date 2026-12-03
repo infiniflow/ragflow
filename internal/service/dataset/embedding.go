@@ -379,6 +379,11 @@ const (
 // populated column: such columns can only disagree after a switch this check
 // let through, and any of them still tells whether the candidate lands in the
 // space the dataset is indexed in.
+//
+// The scan reads disabled chunks as well. They are out of the retrieval path,
+// but their vectors are still stored: re-enabling one through SwitchChunks
+// puts it back without re-embedding, which would serve old-space vectors under
+// the new model. Only an empty dataset, disabled rows included, proves absence.
 func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, datasetID string) (int, string, error) {
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
 	scanned := 0
@@ -388,9 +393,14 @@ func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, da
 			KbIDs:      []string{datasetID},
 			Offset:     scanned,
 			Limit:      vectorScanPageSize,
+			// A disabled chunk keeps its vector. SwitchChunks re-enables chunks
+			// without re-embedding them, so a vector that only sits in a
+			// disabled row returns to the index in the old space once that row
+			// is enabled again. The proof of absence must therefore cover every
+			// row, not just the retrievable ones.
+			IncludeUnavailable: true,
 			Filter: map[string]interface{}{
-				"kb_id":         datasetID,
-				"available_int": 1,
+				"kb_id": datasetID,
 			},
 		})
 		if err != nil {

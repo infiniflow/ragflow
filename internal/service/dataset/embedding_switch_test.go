@@ -39,13 +39,33 @@ type switchProbeEngine struct {
 	chunks     []map[string]interface{}
 	searchErr  error
 	searchHits int
+	// includeUnavailable records whether the scan asked the engine for the rows
+	// the retrieval path hides.
+	includeUnavailable bool
 	// onGetChunk runs after the stored chunk was read, inside the preflight
 	// window before the update takes its row lock.
 	onGetChunk func()
 }
 
+// scanSeesRow mirrors how the engines treat availability: an explicit
+// available_int filter keeps only the rows it matches, and a caller that does
+// not opt out of the retrieval default never sees a disabled chunk.
+func scanSeesRow(row map[string]interface{}, req *types.SearchRequest) bool {
+	avail, ok := row["available_int"].(int)
+	if !ok {
+		return true
+	}
+	if wanted, explicit := req.Filter["available_int"]; explicit {
+		if w, ok := wanted.(int); ok {
+			return avail == w
+		}
+	}
+	return req.IncludeUnavailable || avail != 0
+}
+
 func (e *switchProbeEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.searchHits++
+	e.includeUnavailable = req.IncludeUnavailable
 	if e.searchErr != nil {
 		return nil, e.searchErr
 	}
@@ -53,6 +73,13 @@ func (e *switchProbeEngine) Search(_ context.Context, req *types.SearchRequest) 
 	if rows == nil && e.chunk != nil {
 		rows = []map[string]interface{}{e.chunk}
 	}
+	visible := make([]map[string]interface{}, 0, len(rows))
+	for _, row := range rows {
+		if scanSeesRow(row, req) {
+			visible = append(visible, row)
+		}
+	}
+	rows = visible
 	total := len(rows)
 	start := req.Offset
 	if start > total {
@@ -420,5 +447,29 @@ func TestValidateEmbeddingSwitchFindsVectorOnALaterPage(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "384-dimensional") {
 		t.Fatalf("error %q does not name the stored dimension", err)
+	}
+}
+
+// A disabled chunk keeps its vector. SwitchChunks re-enables chunks without
+// re-embedding them, so a vector that only sits in a disabled row comes back
+// into the index in the old space. The proof of absence must cover it.
+func TestValidateEmbeddingSwitchCountsVectorOfDisabledChunk(t *testing.T) {
+	disabled := chunkWithVector(384)
+	disabled["id"] = "chunk-disabled"
+	disabled["available_int"] = 0
+	rows := append(vectorlessChunks(3), disabled)
+	engine := &switchProbeEngine{chunks: rows}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(int64(len(rows))), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the disabled chunk's vector to block the switch", code, err)
+	}
+	if !strings.Contains(err.Error(), "384-dimensional") {
+		t.Fatalf("error %q does not name the stored dimension", err)
+	}
+	if !engine.includeUnavailable {
+		t.Fatal("the scan must ask the engine for disabled rows, not only the retrievable ones")
 	}
 }
