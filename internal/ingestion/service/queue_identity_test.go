@@ -183,3 +183,50 @@ func TestHandleAndExecute_TerminalEventCarriesMessageSubject(t *testing.T) {
 	}
 	t.Fatal("expected a terminal FAILED lifecycle event")
 }
+
+// TestHandleAndExecute_CancelPathEventCarriesMessageSubject guards the
+// cancel-before-pipeline branch: its terminal STOPPED event must still report
+// the observed subject. A detached context must preserve values, not drop them.
+func TestHandleAndExecute_CancelPathEventCarriesMessageSubject(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+
+	_, _, _, taskID := testutil.SeedTestData(t, db)
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("status", common.RUNNING).Error; err != nil {
+		t.Fatalf("set task RUNNING: %v", err)
+	}
+
+	rec := &runningEventRecorder{}
+	ingestor := newUnitIngestor("test-queue-identity-cancel", 1)
+	ingestor.ingestionTaskSvc.SetEventEmitter(rec)
+	ingestor.cancelCheck = func(context.Context, string) bool { return true }
+	ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+		t.Fatal("pipeline must not run when cancelled before start")
+		return nil
+	}
+
+	handle := &subjectTaskHandle{
+		msg:     common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask},
+		subject: "high.tasks.RAGFLOW",
+	}
+	ingestor.handleAndExecute(nil, handle)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		rec.mu.Lock()
+		for _, ev := range rec.events {
+			if ev.Status == common.STOPPED {
+				rec.mu.Unlock()
+				if ev.NatsQueue != "high.tasks.RAGFLOW" {
+					t.Errorf("cancel-path STOPPED event NatsQueue = %q, want %q", ev.NatsQueue, "high.tasks.RAGFLOW")
+				}
+				return
+			}
+		}
+		rec.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("expected a STOPPED lifecycle event on the cancel path")
+}

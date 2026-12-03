@@ -956,9 +956,13 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 		}
 		common.Info(fmt.Sprintf("Task %s cancelled", task.ID))
 		e.markTerminalProgress(task)
-		stopped := e.markStopped(context.Background(), task.ID)
+		// The cancel branch runs with an already-cancelled context. Detach it
+		// without dropping per-task identity (e.g. the observed subject), so
+		// terminal events keep their routing metadata.
+		detachedCtx := context.WithoutCancel(ctx)
+		stopped := e.markStopped(detachedCtx, task.ID)
 		if stopped {
-			e.recordTerminalPipelineLog(context.Background(), task, string(entity.TaskStatusCancel), "Task stopped by user.")
+			e.recordTerminalPipelineLog(detachedCtx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
 		}
 		return stopped
 	default:
