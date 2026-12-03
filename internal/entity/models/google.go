@@ -599,6 +599,10 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if streamUsage != nil {
 		// Use the shared applyStreamUsage path so chatConfig.UsageResult
 		// and the clickhouse collection happen together — matching the

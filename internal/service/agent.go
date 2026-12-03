@@ -17,7 +17,6 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,7 +27,6 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/service/file"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -590,22 +588,19 @@ func (s *AgentService) ListAgentFilters(ctx context.Context, canvasCategory stri
 		return s.listCompilationGroupFilters(ctx)
 	}
 
-	canvasScope, err := permission.NewDatabaseChecker(dao.DB).Scope(ctx, permission.ScopeQuery{
+	canvasScope, err := permission.NewDatabaseChecker(dao.DB).QueryScope(ctx, permission.ScopeQuery{
 		Kind:      permission.ResourceKindCanvas,
 		Operation: permission.OperationRead,
 	})
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to scope accessible canvases: %w", err)
 	}
-	canvasIDs := canvasScope.ResourceIDs
-	if canvasScope.Mode == permission.ScopeNone {
-		canvasIDs = []string{}
-	}
-	owners, err := s.canvasDAO.GetOwnerFilterByCanvasIDs(ctx, dao.DB, canvasIDs, canvasCategory)
+	canvasQuery := canvasScope.Apply(dao.DB.Model(&entity.UserCanvas{}))
+	owners, err := s.canvasDAO.GetOwnerFilterByQuery(ctx, canvasQuery, canvasCategory)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to aggregate agent owners: %w", err)
 	}
-	categories, err := s.canvasDAO.GetCategoryFilterByCanvasIDs(ctx, dao.DB, canvasIDs)
+	categories, err := s.canvasDAO.GetCategoryFilterByQuery(ctx, canvasQuery)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to aggregate agent categories: %w", err)
 	}
@@ -730,16 +725,12 @@ func toAgentItem(c *dao.UserCanvasListItem) *AgentItem {
 func (s *AgentService) ListAgents(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string, canvasCategory, canvasType string, tags []string) (*ListAgentsResponse, common.ErrorCode, error) {
 	userID := permission.UserIDFromContext(ctx)
 	checker := permission.NewDatabaseChecker(dao.DB)
-	canvasScope, err := checker.Scope(ctx, permission.ScopeQuery{
+	canvasScope, err := checker.QueryScope(ctx, permission.ScopeQuery{
 		Kind:      permission.ResourceKindCanvas,
 		Operation: permission.OperationRead,
 	})
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to scope accessible canvases: %w", err)
-	}
-	canvasIDs := canvasScope.ResourceIDs
-	if canvasScope.Mode == permission.ScopeNone {
-		canvasIDs = []string{}
 	}
 	effectiveOwnerIDs := ownerIDs
 
@@ -764,57 +755,61 @@ func (s *AgentService) ListAgents(ctx context.Context, keywords string, page, pa
 		return s.listAgentsGroupsOnly(ctx, keywords, terms, page, pageSize)
 	}
 
-	// Fetch agents. In merge/mixed modes we disable SQL pagination (page=0) and
-	// paginate in Go after interleaving with groups, matching Python.
+	includeGroups := len(ownerIDs) == 0 || sliceContains(effectiveOwnerIDs, userID)
+	mergeGroups := includeGroups && (mergeMode || wantsGroups)
 	listPage, listSize := page, pageSize
 	if mergeMode || (wantsGroups && len(agentCategories) > 0) {
 		listPage, listSize = 0, 0
 	}
-	canvases, total, err := s.canvasDAO.ListByIDs(
-		ctx,
-		dao.DB,
-		canvasIDs,
-		effectiveOwnerIDs,
-		listPage,
-		listSize,
-		terms,
-		keywords,
-		agentCategories,
-		canvasType,
-		tags,
-	)
+	if mergeGroups {
+		return s.listMergedAgents(ctx, checker, canvasScope, effectiveOwnerIDs, terms, keywords, agentCategories, canvasType, tags, page, pageSize)
+	}
+	canvases, total, err := s.canvasDAO.ListByQueryScope(ctx, dao.DB, canvasScope,
+		effectiveOwnerIDs, listPage, listSize, terms, keywords, agentCategories, canvasType, tags)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to list agents: %w", err)
 	}
 
 	agentItems := make([]*AgentItem, len(canvases))
-	for i, c := range canvases {
-		access, accessErr := checker.ResolveAccess(ctx, permission.ResourceRef{
-			Kind: permission.ResourceKindCanvas,
-			ID:   c.ID,
-		})
-		if accessErr != nil {
-			return nil, common.CodeServerError, fmt.Errorf("resolve agent permissions: %w", accessErr)
-		}
-		c.OperatorPermission = access.PermissionMask
-		agentItems[i] = toAgentItem(c)
-	}
-	s.attachReleaseTimes(ctx, agentItems)
-
-	// Groups are owner-only (no team sharing) and scoped to the caller, so they
-	// are merged only when the caller's own tenant is an effective owner
-	// (Python include_template_groups).
-	includeGroups := len(ownerIDs) == 0 || sliceContains(effectiveOwnerIDs, userID)
-	if includeGroups && (mergeMode || wantsGroups) {
-		return s.mergeAgentsAndGroups(ctx, agentItems, keywords, terms, page, pageSize)
+	for i, canvas := range canvases {
+		agentItems[i] = toAgentItem(canvas)
 	}
 
+	if err := s.enrichAgentList(ctx, checker, agentItems); err != nil {
+		return nil, common.CodeServerError, err
+	}
 	raw := make([]json.RawMessage, len(agentItems))
 	for i, item := range agentItems {
 		item.Type = AgentItemTypeAgent
 		raw[i] = marshalAgentItem(item)
 	}
 	return &ListAgentsResponse{Canvas: raw, Total: total}, common.CodeSuccess, nil
+}
+
+func (s *AgentService) enrichAgentList(ctx context.Context, checker *permission.Checker, items []*AgentItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	refs := make([]permission.ResourceRef, 0, len(items))
+	for _, item := range items {
+		refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: item.ID})
+	}
+	accesses, err := checker.ResolveAccesses(ctx, refs)
+	if err != nil {
+		return fmt.Errorf("resolve agent permissions: %w", err)
+	}
+	for i, item := range items {
+		access, ok := accesses[refs[i]]
+		if !ok {
+			access, err = checker.ResolveAccess(ctx, refs[i])
+			if err != nil {
+				return fmt.Errorf("resolve agent permissions: %w", err)
+			}
+		}
+		item.OperatorPermission = access.PermissionMask
+	}
+	s.attachReleaseTimes(ctx, items)
+	return nil
 }
 
 // listAgentsGroupsOnly returns only the caller's compilation template groups
@@ -825,92 +820,103 @@ func (s *AgentService) listAgentsGroupsOnly(ctx context.Context, keywords string
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to resolve current tenant: %w", err)
 	}
-	groups, err := s.compilationTemplateGroupDAO.ListSaved(ctx, dao.DB, tenantID, userID, keywords, "", terms)
+	groups, total, err := s.compilationTemplateGroupDAO.ListSavedPage(ctx, dao.DB, tenantID, userID, keywords, terms, page, pageSize)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to list compilation template groups: %w", err)
 	}
-	total := int64(len(groups))
-	groups = slicePage(groups, page, pageSize)
+	groupItems, err := s.loadGroupListItems(ctx, groups)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to load group items: %w", err)
+	}
 	raw := make([]json.RawMessage, 0, len(groups))
-	for _, g := range groups {
-		item, err := s.marshalMergeGroupItem(ctx, g)
-		if err != nil {
-			return nil, common.CodeServerError, fmt.Errorf("failed to build group item: %w", err)
-		}
-		raw = append(raw, item)
+	for _, group := range groups {
+		raw = append(raw, groupItems[group.ID])
 	}
 	return &ListAgentsResponse{Canvas: raw, Total: total}, common.CodeSuccess, nil
 }
 
-// mergeAgentsAndGroups combines agents and the caller's compilation template
-// groups into a single list ordered by the requested timestamp, then pages in Go.
-// A stable sort retains the original
-// agent-before-group order when timestamps are equal.
-func (s *AgentService) mergeAgentsAndGroups(ctx context.Context, agentItems []*AgentItem, keywords string, terms []dao.OrderTerm, page, pageSize int) (*ListAgentsResponse, common.ErrorCode, error) {
+func (s *AgentService) listMergedAgents(ctx context.Context, checker *permission.Checker, scope permission.QueryScope, ownerIDs []string, terms []dao.OrderTerm, keywords string, categories []string, canvasType string, tags []string, page, pageSize int) (*ListAgentsResponse, common.ErrorCode, error) {
 	userID := permission.UserIDFromContext(ctx)
 	tenantID, err := requireCurrentTenantID(ctx)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to resolve current tenant: %w", err)
 	}
-	groups, err := s.compilationTemplateGroupDAO.ListSaved(ctx, dao.DB, tenantID, userID, keywords, "", terms)
+	keys, total, err := s.canvasDAO.ListMergedAgentKeys(ctx, dao.DB, scope, tenantID, userID,
+		ownerIDs, terms, keywords, categories, canvasType, tags, page, pageSize)
 	if err != nil {
-		return nil, common.CodeServerError, fmt.Errorf("failed to list compilation template groups: %w", err)
+		return nil, common.CodeServerError, fmt.Errorf("failed to page agents and compilation template groups: %w", err)
 	}
-	merged := make([]mergeCanvasItem, 0, len(agentItems)+len(groups))
-	byCreation := len(terms) > 0 && terms[0].Column == "create_time"
-	for _, item := range agentItems {
+	var canvasIDs, groupIDs []string
+	for _, key := range keys {
+		if key.SourceKind == 0 {
+			canvasIDs = append(canvasIDs, key.ID)
+		} else {
+			groupIDs = append(groupIDs, key.ID)
+		}
+	}
+	canvases, err := s.canvasDAO.LoadListItemsByIDs(ctx, dao.DB, scope, canvasIDs)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to load agent page: %w", err)
+	}
+	items := make([]*AgentItem, 0, len(canvases))
+	agentsByID := make(map[string]*AgentItem, len(canvases))
+	for _, canvas := range canvases {
+		item := toAgentItem(canvas)
 		item.Type = AgentItemTypeAgent
-		timestamp := item.UpdateTime
-		if byCreation {
-			timestamp = item.CreateTime
-		}
-		merged = append(merged, mergeCanvasItem{
-			item: item,
-			time: intValuePtr(timestamp),
-		})
+		items = append(items, item)
+		agentsByID[item.ID] = item
 	}
-	for _, g := range groups {
-		raw, err := s.marshalMergeGroupItem(ctx, g)
-		if err != nil {
-			return nil, common.CodeServerError, fmt.Errorf("failed to build group item: %w", err)
-		}
-		timestamp := g.UpdateTime
-		if byCreation {
-			timestamp = g.CreateTime
-		}
-		merged = append(merged, mergeCanvasItem{
-			raw:  raw,
-			time: intValuePtr(timestamp),
-		})
+	if err := s.enrichAgentList(ctx, checker, items); err != nil {
+		return nil, common.CodeServerError, err
 	}
-	descending := len(terms) > 0 && terms[0].Desc
-	slices.SortStableFunc(merged, func(a, b mergeCanvasItem) int {
-		if descending {
-			return cmp.Compare(b.time, a.time)
-		}
-		return cmp.Compare(a.time, b.time)
-	})
-	total := int64(len(merged))
-	merged = slicePage(merged, page, pageSize)
-	raw := make([]json.RawMessage, 0, len(merged))
-	for _, m := range merged {
-		if m.raw != nil {
-			raw = append(raw, m.raw)
-		} else if m.item != nil {
-			raw = append(raw, marshalAgentItem(m.item))
+	groups, err := s.compilationTemplateGroupDAO.ListSavedByIDs(ctx, dao.DB, tenantID, userID, groupIDs)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to load compilation template group page: %w", err)
+	}
+	groupItems, err := s.loadGroupListItems(ctx, groups)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to load group items: %w", err)
+	}
+	raw := make([]json.RawMessage, 0, len(keys))
+	for _, key := range keys {
+		if key.SourceKind == 0 {
+			if agent := agentsByID[key.ID]; agent != nil {
+				raw = append(raw, marshalAgentItem(agent))
+			}
+		} else if group := groupItems[key.ID]; group != nil {
+			raw = append(raw, group)
 		}
 	}
 	return &ListAgentsResponse{Canvas: raw, Total: total}, common.CodeSuccess, nil
 }
 
-// marshalMergeGroupItem renders a compilation template group as a merged /agents
-// canvas item: the group shape (ICompilationTemplateGroup) plus the "type" and
-// "title" discriminators the frontend union expects (Python _group_to_dict).
-func (s *AgentService) marshalMergeGroupItem(ctx context.Context, g *entity.CompilationTemplateGroup) (json.RawMessage, error) {
-	children, err := s.compilationTemplateDAO.ListByGroup(ctx, dao.DB, g.ID)
+func (s *AgentService) loadGroupListItems(ctx context.Context, groups []*entity.CompilationTemplateGroup) (map[string]json.RawMessage, error) {
+	ids := make([]string, 0, len(groups))
+	for _, group := range groups {
+		ids = append(ids, group.ID)
+	}
+	children, err := s.compilationTemplateDAO.ListByGroupIDs(ctx, dao.DB, ids)
 	if err != nil {
 		return nil, err
 	}
+	childrenByGroup := make(map[string][]*entity.CompilationTemplate, len(groups))
+	for _, child := range children {
+		if child.GroupID != nil {
+			childrenByGroup[*child.GroupID] = append(childrenByGroup[*child.GroupID], child)
+		}
+	}
+	items := make(map[string]json.RawMessage, len(groups))
+	for _, group := range groups {
+		item, err := marshalGroupListItem(group, childrenByGroup[group.ID])
+		if err != nil {
+			return nil, err
+		}
+		items[group.ID] = item
+	}
+	return items, nil
+}
+
+func marshalGroupListItem(g *entity.CompilationTemplateGroup, children []*entity.CompilationTemplate) (json.RawMessage, error) {
 	templates := make([]json.RawMessage, 0, len(children))
 	for _, c := range children {
 		templates = append(templates, marshalGroupTemplate(c))
@@ -931,14 +937,6 @@ func (s *AgentService) marshalMergeGroupItem(ctx context.Context, g *entity.Comp
 		return nil, err
 	}
 	return b, nil
-}
-
-// mergeCanvasItem is an entry in the merged /agents list. Exactly one of item
-// (an agent) or raw (a marshalled group) is set.
-type mergeCanvasItem struct {
-	item *AgentItem
-	raw  json.RawMessage
-	time int64
 }
 
 // attachReleaseTimes populates ReleaseTime for each agent item from the latest
@@ -1022,26 +1020,6 @@ func sliceContains[T comparable](s []T, v T) bool {
 		}
 	}
 	return false
-}
-
-// slicePage returns a shallow copy of s bounded to the requested page window.
-// A page <= 0 or pageSize <= 0 returns s unchanged (caller did not ask to page).
-// The page bound is checked arithmetically before computing the offset so an
-// unbounded positive page/page_size can never overflow to a negative start and
-// panic (review Critical).
-func slicePage[T any](s []T, page, pageSize int) []T {
-	if page <= 0 || pageSize <= 0 || len(s) == 0 {
-		return s
-	}
-	// page-1 must be <= (len(s)-1)/pageSize, i.e. start must be < len(s).
-	if page-1 > (len(s)-1)/pageSize {
-		return nil
-	}
-	start := (page - 1) * pageSize
-	if pageSize >= len(s)-start {
-		return s[start:]
-	}
-	return s[start : start+pageSize]
 }
 
 // intValuePtr dereferences a *int64 to a plain int64 (0 when nil), used for the

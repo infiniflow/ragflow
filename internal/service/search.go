@@ -76,32 +76,40 @@ type SearchShareDetail struct {
 
 // ListSearches list search apps with advanced filtering (equivalent to list_search_app)
 func (s *SearchService) ListSearches(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string) (*ListSearchAppsResponse, error) {
-	scope, err := permission.NewDatabaseChecker(dao.DB).Scope(ctx, permission.ScopeQuery{
+	checker := permission.NewDatabaseChecker(dao.DB)
+	scope, err := checker.QueryScope(ctx, permission.ScopeQuery{
 		Kind:      permission.ResourceKindSearchApp,
 		Operation: permission.OperationRead,
 	})
 	if err != nil {
 		return nil, err
 	}
-	var resourceIDs []string
-	if scope.Mode == permission.ScopeIDs {
-		resourceIDs = scope.ResourceIDs
-	}
-	searches, total, err := s.searchDAO.ListByResourceIDs(ctx, dao.DB, resourceIDs, ownerIDs, page, pageSize, terms, keywords)
+	searches, total, err := s.searchDAO.ListByQueryScope(ctx, dao.DB, scope, ownerIDs, page, pageSize, terms, keywords)
 	if err != nil {
 		return nil, err
 	}
 
 	// Convert to response format
 	searchApps := make([]map[string]interface{}, len(searches))
-	checker := permission.NewDatabaseChecker(dao.DB)
-	for i, search := range searches {
-		access, err := checker.ResolveAccess(ctx, permission.ResourceRef{
+	refs := make([]permission.ResourceRef, 0, len(searches))
+	for _, search := range searches {
+		refs = append(refs, permission.ResourceRef{
 			Kind: permission.ResourceKindSearchApp,
 			ID:   search.ID,
 		})
-		if err != nil {
-			return nil, err
+	}
+	accesses, err := checker.ResolveAccesses(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	for i, search := range searches {
+		ref := permission.ResourceRef{Kind: permission.ResourceKindSearchApp, ID: search.ID}
+		access, ok := accesses[ref]
+		if !ok {
+			access, err = checker.ResolveAccess(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
 		}
 		searchApps[i] = s.toSearchAppResponse(search)
 		searchApps[i]["operator_permission"] = access.PermissionMask

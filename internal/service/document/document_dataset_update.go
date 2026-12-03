@@ -50,6 +50,13 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 	for _, doc := range documents {
 		documentByID[doc.ID] = doc
 	}
+	inDataset := make([]string, 0, len(documentIDs))
+	for _, id := range documentIDs {
+		if doc := documentByID[id]; doc != nil && doc.KbID == datasetID {
+			inDataset = append(inDataset, id)
+		}
+	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationUpdate, permission.OperationUpdate)
 	accessibleDocuments := make(map[string]*entity.Document, len(documentIDs))
 	var permissionDenied error
 	otherFailures := 0
@@ -61,7 +68,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 			hasError = true
 			continue
 		}
-		if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
+		if err := checkWrite(doc.ID); err != nil {
 			_, normalizedErr := permissionresponse.Normalize(err)
 			result[docID] = map[string]string{"error": normalizedErr.Error()}
 			if permissionresponse.IsPermissionError(err) {
@@ -269,10 +276,10 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 	}
 
 	if (sel != nil || present["parser_config"]) && isPipeline && effPipelineID != nil && strings.TrimSpace(*effPipelineID) != "" {
-		accessErr := permission.NewDatabaseChecker(dao.DB).CheckDependency(
+		accessErr := permission.NewDatabaseChecker(dao.DB).CheckDependencies(
 			ctx,
 			permission.ResourceRef{Kind: permission.ResourceKindDocument, ID: doc.ID},
-			permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: strings.TrimSpace(*effPipelineID)},
+			[]permission.ResourceRef{{Kind: permission.ResourceKindCanvas, ID: strings.TrimSpace(*effPipelineID)}},
 			permission.OperationUpdate,
 			permission.OperationUse,
 		)

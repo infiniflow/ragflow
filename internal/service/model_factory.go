@@ -914,18 +914,45 @@ func (s *ModelFactory) resolveModelRecords(ctx context.Context, requestedType en
 	}
 	if userID != "" && !nonOwnerPermissionsChecked {
 		checker := permission.NewDatabaseChecker(dao.DB)
-		if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindModelProvider, ID: provider.ID}, permission.OperationRead); err != nil {
-			return nil, fmt.Errorf("%w: user %s cannot read model provider %q: %w", errModelConfigUnavailable, userID, provider.ProviderName, err)
-		}
-		if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID}, permission.OperationUse); err != nil {
-			return nil, fmt.Errorf("%w: user %s cannot use model instance %q: %w", errModelConfigUnavailable, userID, instance.InstanceName, err)
+		resourceRefs := []permission.ResourceRef{
+			{Kind: permission.ResourceKindModelProvider, ID: provider.ID},
+			{Kind: permission.ResourceKindModelInstance, ID: instance.ID},
 		}
 		for _, candidate := range checkedModels {
-			if !strings.EqualFold(candidate.Status, "active") {
-				continue
+			if strings.EqualFold(candidate.Status, "active") {
+				resourceRefs = append(resourceRefs, permission.ResourceRef{Kind: permission.ResourceKindModel, ID: candidate.ID})
 			}
-			if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindModel, ID: candidate.ID}, permission.OperationUse); err != nil {
-				return nil, fmt.Errorf("%w: user %s cannot use model %q: %w", errModelConfigUnavailable, userID, modelRef, err)
+		}
+		checkResource := func(ref permission.ResourceRef) error {
+			operation := permission.OperationUse
+			if ref.Kind == permission.ResourceKindModelProvider {
+				operation = permission.OperationRead
+			}
+			if err := checker.CheckResource(ctx, ref, operation); err != nil {
+				switch ref.Kind {
+				case permission.ResourceKindModelProvider:
+					return fmt.Errorf("%w: user %s cannot read model provider %q: %w", errModelConfigUnavailable, userID, provider.ProviderName, err)
+				case permission.ResourceKindModelInstance:
+					return fmt.Errorf("%w: user %s cannot use model instance %q: %w", errModelConfigUnavailable, userID, instance.InstanceName, err)
+				default:
+					return fmt.Errorf("%w: user %s cannot use model %q: %w", errModelConfigUnavailable, userID, modelRef, err)
+				}
+			}
+			return nil
+		}
+		accesses, accessErr := checker.ResolveAccesses(ctx, resourceRefs)
+		for _, ref := range resourceRefs {
+			operation := permission.OperationUse
+			if ref.Kind == permission.ResourceKindModelProvider {
+				operation = permission.OperationRead
+			}
+			if accessErr == nil {
+				if access, ok := accesses[ref]; ok && access.Allows(operation) {
+					continue
+				}
+			}
+			if err := checkResource(ref); err != nil {
+				return nil, err
 			}
 		}
 	}
