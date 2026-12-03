@@ -1005,6 +1005,56 @@ export default {
     },
 
     setting: {
+            gpustack: {
+        serverUrl: 'GPUStack サーバー URL',
+        serverUrlTip: 'RAGFlow コンテナから到達できる必要があります。',
+        loopbackWarning:
+          'localhost は RAGFlow コンテナ自体を指します。代わりに IP アドレスまたは host.docker.internal を使用してください。',
+        apiKey: 'API キー',
+        apiKeyTip:
+          'GPUStack の「Access Control > API Keys」で作成してください。',
+        apiKeyKeep: '保存済みのキーを使う場合は空欄のままにしてください',
+        connect: '接続',
+        connecting: '接続中...',
+        connected: '接続しました。実行中のモデルが {{count}} 件見つかりました。',
+        connectedShort: '{{count}} 件実行中',
+        errorAuth:
+          'GPUStack がこの API キーを拒否しました。「Access Control > API Keys」でキーを確認してください。',
+        errorUnreachable:
+          'RAGFlow からこのサーバーに到達できません。URL と、ポートが RAGFlow コンテナに対して開いているかを確認してください。',
+        errorOther: 'モデル一覧を取得できませんでした: {{message}}',
+        emptyTitle: '実行中のモデルが見つかりません',
+        emptyBody:
+          'GPUStack は、実行中でルートが有効なモデルだけを公開します。「Enable model route」をオンにしてモデルをデプロイしてから、更新してください。',
+        emptyLink: '連携ガイドを読む',
+        addModels: '{{count}} 件のモデルを追加',
+        addSelected: '選択した {{count}} 件を追加',
+        adding: '追加中...',
+        refresh: '更新',
+        editInstance: 'インスタンスを編集',
+        saveInstance: 'インスタンスを保存',
+        cancel: 'キャンセル',
+        availableTitle: 'GPUStack で利用可能なモデル',
+        addedTitle: '追加済みモデル',
+        modelsLoadFailed:
+          'このインスタンスのモデルを読み込めませんでした。ページを再読み込みして、もう一度お試しください。',
+        notRunning: '停止中',
+        notRunningTip:
+          'GPUStack は現在このモデルを提供していないため、呼び出しは失敗します。',
+        tokens: '{{count}} トークン',
+        changeType: '{{name}} のモデルタイプ',
+        select: '{{name}} を選択',
+        remove: '{{name}} を削除',
+        noAdded: 'まだモデルが追加されていません。',
+        kind_chat: 'チャット',
+        kind_vision: 'チャット + 画像',
+        kind_embedding: '埋め込み',
+        kind_rerank: 'リランク',
+        kind_asr: '音声認識',
+        kind_tts: '音声合成',
+        typeHint:
+          'タイプは GPUStack 由来です。GPUStack はモデルが画像を受け付けるかどうかを判別できないため、画像対応モデルでは「チャット + 画像」を選択してください。',
+      },
       profile: 'プロファイル',
       avatar: 'アバター‌',
       profileDescription: 'ここで写真と個人情報を更新してください。',
