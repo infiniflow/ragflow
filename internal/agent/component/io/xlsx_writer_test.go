@@ -17,6 +17,7 @@
 package io
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -63,6 +64,34 @@ func TestWriteXLSX_ParsesTablesIntoSheets(t *testing.T) {
 	report := sheets[1]
 	if v, err := f.GetCellValue(report, "B2"); err != nil || v != "42.5" {
 		t.Errorf("report B2 = %q (%v), want 42.5", v, err)
+	}
+}
+
+func TestWriteXLSX_PreservesEmptyColumns(t *testing.T) {
+	const content = `## Invoices
+| Invoice | | Amount |
+|---|---|---|
+| INV-7 | | 125 |
+|| paid | 250`
+
+	payload, err := WriteXLSX(content, XLSXOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := excelize.OpenReader(bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	for cell, want := range map[string]string{
+		"A1": "Invoice", "B1": "", "C1": "Amount",
+		"A2": "INV-7", "B2": "", "C2": "125",
+		"A3": "", "B3": "paid", "C3": "250",
+	} {
+		if got, err := f.GetCellValue("Invoices", cell); err != nil || got != want {
+			t.Errorf("Invoices!%s = %q (%v), want %q", cell, got, err, want)
+		}
 	}
 }
 

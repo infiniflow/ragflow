@@ -149,22 +149,18 @@ func parseMarkdownTables(content string) []xlsxTable {
 		var header []string
 		var rows [][]any
 		for i, line := range t.lines {
+			// Strip only the table borders. Empty cells still occupy a column.
+			line = strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|")
 			cells := strings.Split(line, "|")
-			// Python drops empty cells ([c for c in cells if c]);
-			// mirror that.
-			kept := make([]string, 0, len(cells))
-			for _, c := range cells {
-				c = strings.TrimSpace(c)
-				if c != "" {
-					kept = append(kept, c)
-				}
+			for j := range cells {
+				cells[j] = strings.TrimSpace(cells[j])
 			}
 			if i == 0 {
-				header = kept
+				header = cells
 				continue
 			}
-			row := make([]any, len(kept))
-			for j, c := range kept {
+			row := make([]any, len(cells))
+			for j, c := range cells {
 				row[j] = xlsxCell(c)
 			}
 			rows = append(rows, row)
