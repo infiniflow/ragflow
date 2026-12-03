@@ -142,32 +142,12 @@ export const getBase64FromUploadFileList = async (fileList?: UploadFile[]) => {
   return '';
 };
 
-async function fetchPreviewBlob(
-  id: string,
-  resource: 'document' | 'files',
-  mimeType?: FileMimeType,
-) {
+async function fetchPreviewBlob(id: string, resource: 'document' | 'files') {
   const response =
     resource === 'files'
       ? await fileManagerService.getFile({}, id)
       : await fileManagerService.getDocumentFile({}, id);
-  const blob = new Blob([response.data], {
-    type: mimeType || response.data.type,
-  });
-
-  return blob;
-}
-
-export async function previewHtmlFile(
-  id: string,
-  resource: 'document' | 'files' = 'document',
-) {
-  const blob = await fetchPreviewBlob(id, resource, FileMimeType.Html);
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.click();
-  URL.revokeObjectURL(url);
+  return new Blob([response.data], { type: response.data.type });
 }
 
 export const downloadFileFromBlob = (blob: Blob, name?: string) => {
