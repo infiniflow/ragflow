@@ -5357,7 +5357,7 @@ Create an agent.
 - Method: POST
 - URL: `/api/v1/agents`
 - Headers:
-  - `'Content-Type: application/json`
+  - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`
 - Body:
   - `"title"`: `string`
@@ -5366,18 +5366,16 @@ Create an agent.
 
 ##### Request example
 
+Use [an exported workflow](../guides/agent/import_and_export_workflows.md#export-workflow) as the `dsl` object. Save the export as `workflow.json` in your current directory. The following example uses `jq` to put the exported JSON object under the `dsl` field.
+
 ```bash
-curl --request POST \
+jq --null-input --slurpfile workflow workflow.json \
+     '{title: "Test Agent", description: "A test agent", dsl: $workflow[0]}' |
+     curl --request POST \
      --url http://{address}/api/v1/agents \
      --header 'Content-Type: application/json' \
      --header 'Authorization: Bearer <YOUR_API_KEY>' \
-     --data '{
-         "title": "Test Agent",
-         "description": "A test agent",
-         "dsl": {
-           // ... Canvas DSL here ...
-         }
-     }'
+     --data-binary @-
 ```
 
 ##### Body parameters
@@ -5436,17 +5434,15 @@ Update an agent by id.
 
 ##### Request example
 
+This example updates only the description. To update the canvas, send the exported workflow as the `dsl` object, as shown in [Create agent](#create-agent).
+
 ```bash
 curl --request PUT \
      --url http://{address}/api/v1/agents/58af890a2a8911f0a71a11b922ed82d6 \
      --header 'Content-Type: application/json' \
      --header 'Authorization: Bearer <YOUR_API_KEY>' \
      --data '{
-         "title": "Test Agent",
-         "description": "A test agent",
-         "dsl": {
-           // ... Canvas DSL here ...
-         }
+         "description": "Updated agent description"
      }'
 ```
 

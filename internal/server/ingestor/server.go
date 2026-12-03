@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -119,7 +120,7 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 		return err
 	}
 
-	ingestorService := ingestorServer.NewService()
+	ingestorService := ingestorServer.NewService(ingestor)
 	ingestorHandler := ingestorServer.NewHandler(ingestorService)
 
 	// Initialize router
@@ -144,8 +145,11 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 	// Setup routes
 	handler := r.Setup(ginEngine)
 
-	_, ingestorPort, err := globalConfig.GetIngestorHostConfig()
-	addr := fmt.Sprintf(":%d", ingestorPort)
+	host, ingestorPort, err := globalConfig.GetIngestorHostConfig()
+	if err != nil {
+		return err
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(ingestorPort))
 	srv := &http.Server{
 		Addr:    addr,
 		Handler: handler,
@@ -203,6 +207,7 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 		cancel()
 	case runErr := <-errorChannel:
 		common.Error("Server failed; shutting down", runErr)
+		return runErr
 	}
 
 	// Create context with timeout for graceful shutdown
