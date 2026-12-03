@@ -115,10 +115,10 @@ func TestHandleNonStreamingResponseFinishReasonNormalized(t *testing.T) {
 // TestHandleStreamingResponseFinishReasonNormalized verifies an
 // unrecognized streamed finish_reason still counts as a terminal event
 // (the stream does not fail the completeness check) while the
-// FinishReasonResult out-param reports unknown.
+// FinishReasonResult out-param reports unknown. No [DONE] sentinel is
+// sent, so the unknown reason alone must terminate the stream cleanly.
 func TestHandleStreamingResponseFinishReasonNormalized(t *testing.T) {
-	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"mystery\"}]}\n" +
-		"data: [DONE]\n"
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"mystery\"}]}\n"
 
 	var fr string
 	cfg := &ChatConfig{FinishReasonResult: &fr}
