@@ -816,6 +816,21 @@ func emitAgentModelStreams(ctx context.Context, future react.MessageFuture, cite
 	return done
 }
 
+// stripInlineThinkBlock removes the inline <think>...</think> section (or a
+// trailing unclosed <think> tail) from a held answer that was already streamed
+// as thinking deltas.
+func stripInlineThinkBlock(content string) string {
+	start := strings.Index(content, "<think>")
+	if start < 0 {
+		return content
+	}
+	rest := content[start+len("<think>"):]
+	if end := strings.Index(rest, "</think>"); end >= 0 {
+		return content[:start] + rest[end+len("</think>"):]
+	}
+	return content[:start]
+}
+
 // thinkClosingTagPrefixLen returns the length of the longest suffix of s that
 // is a strict prefix of "</think>" — text that may still complete the closing
 // tag when the next delta arrives.
@@ -1635,9 +1650,11 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 	case !contentStreamed:
 		// No answer content has reached the client yet. When only thinking
 		// was streamed (e.g., citation grounding held the answer), avoid
-		// re-emitting the thinking delta at the end.
+		// re-emitting the thinking delta at the end. An inline think block
+		// already streamed incrementally must also be stripped, or the
+		// emitter's think parser replays it as a second reasoning window.
 		if runtime.AgentMessageEventsEmitted(ctx) {
-			runtime.EmitAgentMessage(ctx, content+artifactMD, "")
+			runtime.EmitAgentMessage(ctx, stripInlineThinkBlock(content)+artifactMD, "")
 		} else {
 			runtime.EmitAgentMessage(ctx, content+artifactMD, thinking)
 		}

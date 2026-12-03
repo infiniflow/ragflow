@@ -390,6 +390,47 @@ func TestGrounding_HeldContentEmittedOnce(t *testing.T) {
 	}
 }
 
+// When cite mode already streamed the inline <think> reasoning incrementally,
+// the terminal emission must not re-send it inside the content — the service
+// emitter's think parser would replay it as a second reasoning window.
+func TestGrounding_InlineThinkNotEmittedTwice(t *testing.T) {
+	inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{"<think>reasoning</think>[ID:0] grounded"}}}
+	prev := getDefaultChatInvoker()
+	SetDefaultChatInvoker(inv)
+	defer SetDefaultChatInvoker(prev)
+
+	var contentEvents []string
+	withAgentRunner(t, func(runCtx context.Context, _ AgentParam) (*schema.Message, error) {
+		// Simulate the cite stream already emitting the reasoning incrementally.
+		runtime.EmitAgentMessage(runCtx, "", "reasoning")
+		return &schema.Message{
+			Role:    schema.Assistant,
+			Content: "<think>reasoning</think>original answer",
+		}, nil
+	})
+
+	state := canvas.NewCanvasState("r1", "t1")
+	state.SetRetrievalChunks([]map[string]any{{"id": "0", "content": "x"}})
+	ctx := runtime.WithState(t.Context(), state)
+	ctx = runtime.WithAgentMessageEmitter(ctx, func(content, _ string) {
+		if content != "" {
+			contentEvents = append(contentEvents, content)
+		}
+	})
+
+	c := NewAgentComponent(AgentParam{ModelID: "stub", Cite: true})
+	if _, err := c.Invoke(ctx, nil, map[string]any{"user_prompt": "q"}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	joined := strings.Join(contentEvents, "")
+	if strings.Contains(joined, "reasoning") || strings.Contains(joined, "<think>") {
+		t.Fatalf("content events replay inline thinking: %q", joined)
+	}
+	if joined != "[ID:0] grounded" {
+		t.Fatalf("content events=%q, want [ID:0] grounded", joined)
+	}
+}
+
 func TestGrounding_PartialStreamFailure_FallsBack(t *testing.T) {
 	prev := getDefaultChatInvoker()
 	SetDefaultChatInvoker(&groundingPartialFailureInvoker{})
