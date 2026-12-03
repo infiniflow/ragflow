@@ -1454,12 +1454,14 @@ func (c *ExtractorComponent) callRaw(ctx context.Context, db *gorm.DB, in extrac
 	var resp *extractorChatResponse
 	var attemptedIDs []string
 	// resolveThroughCache is the first-attempt resolver: it may serve the
-	// per-run cached target. The RE-resolver must not: after a flip the cache
-	// still holds the retired member, and serving it makes the orchestrator
-	// see nextID == lastID and stop the cascade right after the first
-	// failure ("exhausted: 1 member invocation(s) failed" with the flip
-	// already applied). Evicting before the DB re-query is what turns the
-	// flip into the next member.
+	// per-run cached target. The RE-resolver must not touch the cache at all:
+	// after a flip it still holds the retired member (serving it makes the
+	// orchestrator see nextID == lastID and stop the cascade right after the
+	// first failure), and invalidate alone is not enough — a concurrent pool
+	// job that started resolving BEFORE the flip publishes the retired member
+	// back into the cache AFTER the invalidation. Going through
+	// resolveExtractorChatTargetUncached turns the flip into the next member
+	// regardless of what the other jobs are doing.
 	resolveThroughCache := func(ctx context.Context) (extractorChatTarget, error) {
 		driver, modelName, memberID, apiKey, baseURL, rerr := resolveExtractorChatTarget(ctx, db, in.llmID)
 		return extractorChatTarget{driver: driver, modelName: modelName, memberID: memberID, apiKey: apiKey, baseURL: baseURL}, rerr
@@ -1468,7 +1470,8 @@ func (c *ExtractorComponent) callRaw(ctx context.Context, db *gorm.DB, in extrac
 		if cache := extractorModelCacheFromCtx(ctx); cache != nil {
 			cache.invalidate(in.llmID)
 		}
-		return resolveThroughCache(ctx)
+		driver, modelName, memberID, apiKey, baseURL, rerr := resolveExtractorChatTargetUncached(ctx, db, in.llmID)
+		return extractorChatTarget{driver: driver, modelName: modelName, memberID: memberID, apiKey: apiKey, baseURL: baseURL}, rerr
 	}
 	err := dao.InvokeWithGroupFailover(ctx, db, extractorTenantIDFromCtx(ctx), entity.ModelTypeChat, in.llmID,
 		resolveThroughCache, resolveAfterFlip,
