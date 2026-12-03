@@ -663,13 +663,27 @@ func TestParseAPICreateGroup(t *testing.T) {
 	}
 }
 
-func TestParseThinkChatExtraHighEffort(t *testing.T) {
-	cmd, err := NewParser("think chat message 'hi' effort xHiGh;").Parse(APIMode)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cmd.Params["effort"] != "xhigh" || cmd.Params["thinking"] != true {
-		t.Fatalf("unexpected chat settings: %#v", cmd.Params)
+func TestParseChatEffort(t *testing.T) {
+	for _, tc := range []struct {
+		input    string
+		effort   string
+		thinking bool
+	}{
+		{"chat message 'hi';", "default", false},
+		{"think chat message 'hi';", "default", true},
+		{"think chat message 'hi' effort xHiGh;", "xhigh", true},
+		{"chat message 'hi' effort xhigh;", "xhigh", true},
+		{"stream chat message 'hi' effort low;", "low", true},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			cmd, err := NewParser(tc.input).Parse(APIMode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cmd.Params["effort"] != tc.effort || cmd.Params["thinking"] != tc.thinking {
+				t.Fatalf("unexpected chat settings: %#v", cmd.Params)
+			}
+		})
 	}
 }
 
