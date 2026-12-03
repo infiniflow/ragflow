@@ -72,6 +72,7 @@ func (s *DocumentService) documentKnowledgeCompileTypes(ctx context.Context, ten
 			SelectFields:       []string{"compile_kwd", "compilation_template_kind_kwd", "type_kwd"},
 			Filter:             map[string]any{"doc_id": []string{documentID}},
 			IncludeUnavailable: true,
+			OrderBy:            (&types.OrderByExpr{}).Asc("id"),
 		})
 		cancel()
 		if err != nil {
