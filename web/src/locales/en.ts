@@ -1667,6 +1667,10 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldApiKeyHeaderName: 'API Key Header Name',
       dataSourceFieldApiKeyValue: 'API Key Value',
       dataSourceFieldBearerToken: 'Bearer Token',
+      dataSourceFieldTokenUrl: 'Token URL',
+      dataSourceFieldScope: 'Scope',
+      dataSourceFieldClientAuthMethod: 'Client authentication',
+      dataSourceFieldTokenParams: 'Extra token parameters',
       dataSourceFieldContentFields: 'Content Fields',
       dataSourceFieldMetadataFields: 'Metadata Fields',
       dataSourceFieldPaginationType: 'Pagination Type',
@@ -1748,6 +1752,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceOptionApiKeyHeader: 'API Key (Header)',
       dataSourceOptionBearerToken: 'Bearer Token',
       dataSourceOptionBasicAuth: 'Basic Auth',
+      dataSourceOptionOAuth2ClientCredentials: 'OAuth 2.0 client credentials',
+      dataSourceOptionClientAuthBody: 'Credentials in request body',
+      dataSourceOptionClientAuthBasic: 'HTTP Basic',
       dataSourceOptionPage: 'Page',
       dataSourceOptionOffset: 'Offset',
       dataSourceOptionCursor: 'Cursor',
@@ -2191,6 +2198,18 @@ Example: Virtual Hosted Style`,
         'Username is required when Auth Type is Basic Auth.',
       restApiValidationBasicPasswordRequired:
         'Password is required when Auth Type is Basic Auth.',
+      restApiValidationTokenUrlRequired:
+        'Token URL is required when auth type is OAuth 2.0 client credentials.',
+      restApiValidationClientIdRequired:
+        'Client ID is required when auth type is OAuth 2.0 client credentials.',
+      restApiValidationClientSecretRequired:
+        'Client secret is required when auth type is OAuth 2.0 client credentials.',
+      restApiTokenUrlTip:
+        'OAuth 2.0 token endpoint. RAGFlow exchanges the client ID and secret here for an access token and requests a new one before it expires. The token URL and base URL must use HTTPS.',
+      restApiScopeTip:
+        'Optional space-separated scopes to request with the access token.',
+      restApiTokenParamsTip:
+        'Optional extra token request parameters as key=value, one per line, such as audience.',
       restApiTestConnection: 'Test connection',
       restApiTestSuccess: 'REST API connector validated successfully.',
       restApiTestFailed:
