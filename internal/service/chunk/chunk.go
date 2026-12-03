@@ -2053,10 +2053,30 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	if _, err = insertChunksForBackground(s.docEngine, ctx, []map[string]interface{}{chunkData}, indexName, req.DatasetID, datasetLanguageOf(kb)); err != nil {
 		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("insert chunk: %v", err)}
 	}
-	// The baseline is anchored at the dataset version the add produced, so the
-	// version is taken first. A restore replays the chunk history and only knows
-	// the chunks its timeline has, so a manually added chunk without a baseline
-	// row would be missing from every restored version that held it.
+	// The vector above was derived for the model the dataset was bound to when
+	// this add started, and an embedding switch only refuses a dataset that has
+	// no chunks yet. Counting the chunk here is what makes the dataset non-empty,
+	// so the count is taken before the baseline: a switch that committed while
+	// this chunk was being written leaves a different binding and the add
+	// withdraws the chunk it just inserted instead of leaving a vector of the
+	// previous model behind.
+	tokenNum := int64(s.numTokens(req.Content))
+	if err = s.commitAddedChunk(req.DocumentID, req.DatasetID, kb.EmbdID, tokenNum); err != nil {
+		if errors.Is(err, errDatasetEmbeddingChanged) {
+			if _, delErr := s.docEngine.DeleteChunks(ctx,
+				map[string]interface{}{"id": []interface{}{chunkID}, "doc_id": req.DocumentID},
+				indexName, req.DatasetID); delErr != nil {
+				return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("%v; withdrawing the chunk written for the previous embedding model failed: %v", err, delErr)}
+			}
+		}
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("count the new chunk: %v", err)}
+	}
+
+	// The baseline is anchored at the dataset version the add produced, so it is
+	// recorded for a chunk the dataset already counts. A restore replays the
+	// chunk history and only knows the chunks its timeline has, so a manually
+	// added chunk without a baseline row would be missing from every restored
+	// version that held it.
 	historyVersion, err := chunkHistoryVersion(ctx, req.DatasetID,
 		[]entity.DatasetVersionChange{chunkVersionChange(entity.DatasetVersionChangeActionAdd, req.DocumentID, chunkID)})
 	if err != nil {
@@ -2065,11 +2085,6 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	if historyVersion > 0 {
 		chunkversion.AppendAddBaseline(ctx, dao.DB, req.DatasetID, req.DocumentID, chunkID, historyVersion,
 			chunkSnapshotMeta(kb, datasetLanguageOf(kb)), chunkData, permission.UserIDFromContext(ctx))
-	}
-
-	tokenNum := int64(s.numTokens(req.Content))
-	if err = s.incrementChunkStats(req.DocumentID, req.DatasetID, tokenNum, 1, 0); err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("increment chunk stats: %v", err)}
 	}
 	s.markWikiDirty(ctx, kb.TenantID, req.DatasetID, req.DocumentID, []string{chunkID})
 
@@ -2270,6 +2285,59 @@ func (s *ChunkService) numTokens(text string) int {
 		return s.numTokensFunc(text)
 	}
 	return tokenizer.NumTokensFromString(text)
+}
+
+// errDatasetEmbeddingChanged reports that the dataset switched its embedding
+// model while a chunk was being added, so the vector derived for that chunk
+// belongs to a model the dataset no longer uses.
+var errDatasetEmbeddingChanged = errors.New("the dataset's embedding model changed while the chunk was being added; retry the request")
+
+// commitAddedChunk moves the chunk counters for a chunk that is already written
+// to the engine, but only while the dataset is still bound to the model that
+// derived its vector. The conditional update is the serialisation point against
+// commitEmbeddingBinding, which updates the same row and only matches a dataset
+// with no chunks: a switch that committed first leaves a different embd_id here
+// and the add reports errDatasetEmbeddingChanged, while an add that commits
+// first leaves a non-zero chunk count there and the switch reports the dataset
+// as no longer empty.
+func (s *ChunkService) commitAddedChunk(docID, kbID, embdID string, tokenNum int64) error {
+	if s.incrementChunkStatsFunc != nil {
+		return s.incrementChunkStatsFunc(docID, kbID, tokenNum, 1, 0)
+	}
+	return dao.DB.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&entity.Knowledgebase{}).
+			Where("id = ? AND embd_id = ?", kbID, embdID).
+			Updates(map[string]interface{}{
+				"token_num": gorm.Expr("token_num + ?", tokenNum),
+				"chunk_num": gorm.Expr("chunk_num + ?", 1),
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			var found int64
+			if err := tx.Model(&entity.Knowledgebase{}).Where("id = ?", kbID).Count(&found).Error; err != nil {
+				return err
+			}
+			if found == 0 {
+				return fmt.Errorf("knowledgebase not found")
+			}
+			return errDatasetEmbeddingChanged
+		}
+		result = tx.Model(&entity.Document{}).
+			Where("id = ? AND kb_id = ?", docID, kbID).
+			Updates(map[string]interface{}{
+				"token_num": gorm.Expr("token_num + ?", tokenNum),
+				"chunk_num": gorm.Expr("chunk_num + ?", 1),
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return fmt.Errorf("document not found")
+		}
+		return nil
+	})
 }
 
 func (s *ChunkService) incrementChunkStats(docID, kbID string, tokenNum, chunkNum int64, duration float64) error {

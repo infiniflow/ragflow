@@ -117,3 +117,77 @@ func TestAddChunkDerivationFailure_NoWrite(t *testing.T) {
 		t.Fatalf("inserted chunks = %d, want 0 on derivation failure", len(engine.insertedChunks))
 	}
 }
+
+// TestAddChunkWithdrawsChunkWhenEmbeddingSwitched pins the interleaving an
+// embedding switch is allowed to win: the switch only refuses a dataset that
+// already has chunks, so a chunk whose vector is still being derived is not
+// counted yet. When the switch commits inside that window, the add must not
+// keep a vector of the previous model in the store nor count the chunk.
+func TestAddChunkWithdrawsChunkWhenEmbeddingSwitched(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+
+	engine := &addChunkTestEngine{}
+	svc := &ChunkService{
+		docEngine:   engine,
+		kbDAO:       dao.NewKnowledgebaseDAO(),
+		documentDAO: dao.NewDocumentDAO(),
+		getKnowledgebaseByIDFunc: func(id string) (*entity.Knowledgebase, error) {
+			lang := "English"
+			return &entity.Knowledgebase{ID: id, TenantID: "tenant-1", EmbdID: "embedding-model", Language: &lang}, nil
+		},
+		postProcessDerivedFunc: func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, _ string, d, _ map[string]interface{}) error {
+			d[common.VectorColumnName(2)] = []float64{0.1, 0.2}
+			// The switch commits while this add sits between derivation and
+			// insert: the dataset is still empty, so its guard lets it through.
+			if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").
+				Update("embd_id", "embedding-model-b").Error; err != nil {
+				t.Fatalf("simulate the embedding switch: %v", err)
+			}
+			return nil
+		},
+	}
+
+	if _, err := svc.AddChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.AddChunkRequest{
+		DatasetID:  "kb-1",
+		DocumentID: "doc-1",
+		Content:    "chunk body",
+	}); err == nil {
+		t.Fatal("AddChunk must fail when the dataset switched its embedding model mid-add")
+	}
+
+	if len(engine.insertedChunks) != 1 {
+		t.Fatalf("inserted chunks = %d, want the one insert this add performed", len(engine.insertedChunks))
+	}
+	if engine.deleteChunksCalls != 1 {
+		t.Fatalf("delete calls = %d, want the written chunk withdrawn", engine.deleteChunksCalls)
+	}
+	ids, ok := engine.deleteChunksCondition["id"].([]interface{})
+	if !ok || len(ids) != 1 {
+		t.Fatalf("withdrawal condition = %#v, want the inserted chunk id", engine.deleteChunksCondition)
+	}
+	if engine.deleteChunksCondition["doc_id"] != "doc-1" {
+		t.Fatalf("withdrawal doc_id = %v, want doc-1", engine.deleteChunksCondition["doc_id"])
+	}
+
+	var kb entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").First(&kb).Error; err != nil {
+		t.Fatalf("reload dataset: %v", err)
+	}
+	if kb.ChunkNum != 0 {
+		t.Fatalf("dataset chunk_num = %d, want 0: the withdrawn chunk must not be counted", kb.ChunkNum)
+	}
+	if kb.EmbdID != "embedding-model-b" {
+		t.Fatalf("dataset embd_id = %s, want the switch to stand", kb.EmbdID)
+	}
+	var doc entity.Document
+	if err := dao.DB.Where("id = ?", "doc-1").First(&doc).Error; err != nil {
+		t.Fatalf("reload document: %v", err)
+	}
+	if doc.ChunkNum != 7 {
+		t.Fatalf("document chunk_num = %d, want the seeded 7 unchanged", doc.ChunkNum)
+	}
+}
