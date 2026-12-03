@@ -209,11 +209,11 @@ const sortKeysDeep = (value: any): any => {
       return value;
     }
     return Object.keys(value)
-        .sort()
-        .reduce<Record<string, any>>((acc, key) => {
-          acc[key] = sortKeysDeep(value[key]);
-          return acc;
-        }, {});
+      .sort()
+      .reduce<Record<string, any>>((acc, key) => {
+        acc[key] = sortKeysDeep(value[key]);
+        return acc;
+      }, {});
   }
   return value;
 };
