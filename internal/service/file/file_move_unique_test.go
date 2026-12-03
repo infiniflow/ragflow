@@ -188,3 +188,51 @@ func TestMoveFilesProbeCountIsIndependentOfCollisionCount(t *testing.T) {
 		}
 	}
 }
+
+// A name at exactly the 255-byte limit with a collision must not produce
+// a location exceeding the limit. Before the fix, the deterministic walk
+// appended an underscore to a 255-byte name, yielding a 256-byte key that
+// the DB rejected after the storage move had already succeeded.
+func TestMoveFilesBoundary255ByteName(t *testing.T) {
+	boundaryName := strings.Repeat("a", common.NameLimit255)
+	setupFolderTestDB(t)
+	for _, f := range []*entity.File{
+		{ID: "pf1", ParentID: "pf1", TenantID: "tenant-1", CreatedBy: "tenant-1", Name: "root", Type: FileTypeFolder},
+		{ID: "d1", ParentID: "pf1", TenantID: "tenant-1", CreatedBy: "tenant-1", Name: "dest", Type: FileTypeFolder},
+		{ID: "s1", ParentID: "pf1", TenantID: "tenant-1", CreatedBy: "tenant-1", Name: boundaryName, Location: sptr(boundaryName), Type: "pdf"},
+	} {
+		if err := dao.DB.Create(f).Error; err != nil {
+			t.Fatalf("seed %s: %v", f.ID, err)
+		}
+	}
+
+	ctx := t.Context()
+	mem := storage.NewMemoryStorage()
+	if err := mem.Put(ctx, "pf1", boundaryName, []byte("payload")); err != nil {
+		t.Fatalf("seed source object: %v", err)
+	}
+	// Seed the destination with an object keyed by the same 255-byte name,
+	// forcing uniqueStorageLocation into the collision fallback path.
+	if err := mem.Put(ctx, "d1", boundaryName, []byte("taken")); err != nil {
+		t.Fatalf("seed colliding object: %v", err)
+	}
+	store := &countingObjExistStorage{Storage: mem}
+	factory := storage.GetStorageFactory()
+	original := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(original) })
+
+	if err := testFileService().MoveFiles(fileTestContext(t, "tenant-1", "tenant-1"), []string{"s1"}, "d1", ""); err != nil {
+		t.Fatalf("MoveFiles: %v", err)
+	}
+	location := movedUniqueLocation(t)
+	if len(location) > common.NameLimit255 {
+		t.Errorf("location length = %d, want at most %d", len(location), common.NameLimit255)
+	}
+	if location == boundaryName {
+		t.Error("location still collides with the existing object")
+	}
+	if !store.Storage.ObjExist(ctx, "d1", location) {
+		t.Errorf("no object at the recorded location %q", location)
+	}
+}
