@@ -1084,10 +1084,10 @@ func TestTokenMergeStopWordBoundary(t *testing.T) {
 			}
 		}
 		if !containsEntity {
-			t.Error("TokenMerge should still form the entity phrase "谢 国 良"")
+			t.Error(`TokenMerge should still form the entity phrase "谢 国 良"`)
 		}
 		if !containsPredicate {
-			t.Error("TokenMerge should keep "干" as a separate term")
+			t.Error(`TokenMerge should keep "干" as a separate term`)
 		}
 
 		// No sentinel should leak into the output
