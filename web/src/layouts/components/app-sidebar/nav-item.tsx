@@ -71,7 +71,7 @@ export type NavGroupChild = {
   key: string;
   path: string;
   labelKey: string;
-  icon: NavIcon;
+  icon?: NavIcon;
 };
 
 type CollapsibleNavGroupProps = {
@@ -184,7 +184,7 @@ export function CollapsibleNavGroup({
                       isChildActive && 'bg-bg-card text-text-primary',
                     )}
                   >
-                    <ChildIcon className="size-4 shrink-0" />
+                    {ChildIcon && <ChildIcon className="size-4 shrink-0" />}
                     <span
                       className={cn(
                         'hidden truncate',
