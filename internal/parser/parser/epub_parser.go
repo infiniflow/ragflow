@@ -426,6 +426,9 @@ func extractEPUBTextItems(ctx context.Context, r *zip.Reader, opf *opfManifest, 
 				stripEPUBNavTOC(doc)
 			}
 			readChapter = true
+			if candidate.Type == "image/svg+xml" && i+1 < len(candidates) && !epubSVGHasChapterText(doc, false) {
+				continue
+			}
 			// Image sources are relative to the chapter, not to the OPF.
 			state.resolveMedia = epubMediaResolver(entries, state, chapterEntry, opf.Images)
 			before := len(items)
@@ -744,6 +747,28 @@ func (s *htmlWalkState) loadEPUBMedia(name, mime string, entry *zip.File) (*enti
 	})
 	s.err = err
 	return ref, ref != nil
+}
+
+// A title or description can label a drawing without supplying chapter text.
+// Prefer a fallback unless the SVG itself has a text run or foreignObject prose.
+func epubSVGHasChapterText(n *html.Node, inText bool) bool {
+	switch n.Type {
+	case html.TextNode:
+		return inText && strings.TrimSpace(n.Data) != ""
+	case html.ElementNode:
+		switch n.Data {
+		case "title", "desc", "metadata", "defs", "symbol", "script", "style", "noscript", "template":
+			return false
+		case "text", "foreignObject":
+			inText = true
+		}
+	}
+	for child := n.FirstChild; child != nil; child = child.NextSibling {
+		if epubSVGHasChapterText(child, inText) {
+			return true
+		}
+	}
+	return false
 }
 
 // appendEPUBChapter keeps continuous chapter prose together, splitting only

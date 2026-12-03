@@ -334,6 +334,37 @@ func TestEPUBParserGraphicsOnlySVGFallback(t *testing.T) {
 	}
 }
 
+func TestEPUBParserSVGTextFallback(t *testing.T) {
+	const manifest = `<item id="plot" href="plot.svg" media-type="image/svg+xml" fallback="prose"/>
+		<item id="prose" href="prose.xhtml" media-type="application/xhtml+xml"/>`
+	const graphic = `<g><title>Sales chart</title><desc>Weekly totals</desc><rect width="4" height="4"/></g>`
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"description only", graphic, "Chapter prose"},
+		{"unused text definition", graphic + `<defs><text>Legend</text></defs>`, "Chapter prose"},
+		{"drawn label", graphic + `<g><text><tspan>May sales</tspan></text></g>`, "May sales"},
+		{"foreign object", graphic + `<foreignObject><p>Sales details</p></foreignObject>`, "Sales details"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			book := buildTestEPUBWithManifest(t, manifest, `<itemref idref="plot"/>`, []epubTestChapter{
+				{name: "plot.svg", content: `<svg xmlns="http://www.w3.org/2000/svg">` + tc.body + `</svg>`},
+				{name: "prose.xhtml", content: epubTestHTML("<p>Chapter prose</p>")},
+			}, nil, epubTestPackageOptions{})
+			res := NewEPUBParser().ParseWithResult(t.Context(), "chart.epub", book)
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			text := epubTestText(res)
+			if !strings.Contains(text, tc.want) || (tc.want != "Chapter prose" && strings.Contains(text, "Chapter prose")) {
+				t.Errorf("spine text = %q, want candidate containing %q", text, tc.want)
+			}
+		})
+	}
+}
+
 func TestEPUBParserUnreadableXHTMLFallback(t *testing.T) {
 	const manifest = `<item id="data" href="data.csv" media-type="text/csv" fallback="chapter"/>
 		<item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>`
