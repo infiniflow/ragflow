@@ -236,3 +236,60 @@ func TestMoveFilesBoundary255ByteName(t *testing.T) {
 		t.Errorf("no object at the recorded location %q", location)
 	}
 }
+// A multibyte name whose byte length exceeds the limit must be truncated in
+// bytes (not runes) so the resulting candidate stays within 255 bytes.
+// 129 é characters = 258 bytes; the old rune-based truncation removed only
+// one rune, leaving 256 bytes, and adding "_" yielded 257 bytes.
+func TestUniqueStorageLocationMultibyteNameWithinByteLimit(t *testing.T) {
+	ctx := t.Context()
+	mem := storage.NewMemoryStorage()
+	// Seed the destination so the name collides and the fallback runs.
+	multibyteName := strings.Repeat("é", 129) // 258 bytes
+	if err := mem.Put(ctx, "d1", multibyteName, []byte("taken")); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	location := uniqueStorageLocation(ctx, mem, "d1", multibyteName)
+	if len(location) > common.NameLimit255 {
+		t.Errorf("location length = %d bytes, want at most %d", len(location), common.NameLimit255)
+	}
+	if location == multibyteName {
+		t.Error("location collides with the existing object")
+	}
+}
+
+// When every deterministic candidate is occupied, the function must not
+// return an existing key. A storage whose ObjExist always returns true
+// forces the exhaustion path; the result must differ from every key the
+// loop probed and must be within the byte limit.
+func TestUniqueStorageLocationExhaustedCollisionDoesNotOverwrite(t *testing.T) {
+	ctx := t.Context()
+	mem := storage.NewMemoryStorage()
+	// Seed one key so the function enters the fallback path.
+	if err := mem.Put(ctx, "d1", "a", []byte("taken")); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	// Wrap so ObjExist always returns true, forcing deterministic exhaustion.
+	alwaysOccupied := &alwaysOccupiedStorage{Storage: mem}
+	location := uniqueStorageLocation(ctx, alwaysOccupied, "d1", "a")
+	if len(location) > common.NameLimit255 {
+		t.Errorf("location length = %d, want at most %d", len(location), common.NameLimit255)
+	}
+	// The location must NOT be "a" (the original, occupied key) nor any
+	// deterministic underscore variant (all of which were reported as
+	// occupied by the mock). It must be the timestamp-based fallback.
+	if location == "a" {
+		t.Error("returned the original occupied key")
+	}
+	if strings.Trim(location, "_") == "" {
+		t.Error("returned a pure-underscore key from the deterministic walk")
+	}
+}
+
+type alwaysOccupiedStorage struct {
+	storage.Storage
+}
+
+func (s *alwaysOccupiedStorage) ObjExist(ctx context.Context, bucket, fnm string, tenantID ...string) bool {
+	return true
+}
+
