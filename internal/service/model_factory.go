@@ -621,6 +621,27 @@ func (f *ModelFactory) DefaultModelReference(ctx context.Context, modelType enti
 	return f.defaultModelReference(ctx, modelType)
 }
 
+// DefaultModelRefPreservingGroup resolves the tenant's default model reference
+// of modelType while keeping a gp- group default UN-picked. ResolveDefaultInfo
+// + ModelReference collapse a group default to its first active member, which
+// both shows a member name where the UI expects the group name and pins the
+// consuming feature to one member at creation time, stripping the group's
+// failover provenance. Group defaults come back as the raw gp- reference;
+// anything else falls through to the resolved member reference. The error is
+// ErrNoDefaultModel-wrapped when no default is configured.
+func (f *ModelFactory) DefaultModelRefPreservingGroup(ctx context.Context, modelType entity.ModelType) (string, error) {
+	if ref, err := f.defaultModelReference(ctx, modelType); err == nil {
+		if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+			return ref, nil
+		}
+	}
+	info, err := f.ResolveDefaultInfo(ctx, modelType)
+	if err != nil {
+		return "", err
+	}
+	return ModelReference(info), nil
+}
+
 func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
 	if modelType == 0 {
 		return "", fmt.Errorf("%w: model type is required", errModelConfigUnavailable)
