@@ -1,9 +1,11 @@
 package models
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/components/tool/utils"
+	"github.com/cloudwego/eino/compose"
+	"github.com/cloudwego/eino/flow/agent/react"
+	"github.com/cloudwego/eino/schema"
 	"google.golang.org/genai"
 )
 
@@ -581,6 +588,145 @@ func TestGoogleChatContentsConvertsToolHistory(t *testing.T) {
 	}
 }
 
+func TestGeminiReActReplaysThoughtSignatures(t *testing.T) {
+	withSSRFBypass(t)
+	type searchInput struct {
+		Query string `json:"query"`
+	}
+	search, err := utils.InferTool("search_my_datasets", "Search datasets.",
+		func(_ context.Context, input searchInput) (map[string]string, error) {
+			return map[string]string{"result": input.Query}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	toolPart := func(query string, signature []byte) *genai.Part {
+		return &genai.Part{
+			FunctionCall:     &genai.FunctionCall{Name: "search_my_datasets", Args: map[string]any{"query": query}},
+			ThoughtSignature: signature,
+		}
+	}
+	rounds := [][]*genai.Part{
+		{toolPart("initial", []byte{0xff, 0, 0x80})},
+		{toolPart("first", []byte{0x80, 0, 0xfe}), toolPart("second", nil)},
+		{{Text: "Search complete."}},
+	}
+
+	for _, mode := range []string{"generate", "stream"} {
+		t.Run(mode, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Contents []*genai.Content
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode Gemini request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				round := len(request.Contents) / 2
+				if len(request.Contents) != 2*round+1 || round >= len(rounds) {
+					t.Errorf("unexpected history length: %d", len(request.Contents))
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				for previous := range round {
+					calls, results := request.Contents[2*previous+1], request.Contents[2*previous+2]
+					wantParts := rounds[previous]
+					if calls.Role != genai.RoleModel || results.Role != genai.RoleUser ||
+						len(calls.Parts) != len(wantParts) || len(results.Parts) != len(wantParts) {
+						t.Errorf("round %d: expected %d calls and matching results in successive turns", previous, len(wantParts))
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					seenIDs := make(map[string]bool)
+					for i, want := range wantParts {
+						part := calls.Parts[i]
+						if !bytes.Equal(part.ThoughtSignature, want.ThoughtSignature) {
+							t.Errorf("round %d call %d: thought signature = %x, want %x", previous, i, part.ThoughtSignature, want.ThoughtSignature)
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusBadRequest)
+							fmt.Fprint(w, `{"error":{"code":400,"message":"Function call is missing a thought_signature","status":"INVALID_ARGUMENT"}}`)
+							return
+						}
+						call, result := part.FunctionCall, results.Parts[i].FunctionResponse
+						query := want.FunctionCall.Args["query"]
+						if call == nil || call.Name != want.FunctionCall.Name || call.Args["query"] != query ||
+							call.ID == "" || seenIDs[call.ID] || result == nil || result.ID != call.ID ||
+							result.Name != call.Name || result.Response["result"] != query {
+							t.Errorf("round %d call %d: unexpected function call or result: %+v / %+v", previous, i, call, result)
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						seenIDs[call.ID] = true
+					}
+				}
+
+				streaming := strings.HasSuffix(r.URL.Path, ":streamGenerateContent")
+				if streaming != (mode == "stream" && round > 0) {
+					t.Errorf("round %d unexpected endpoint %s", round, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				response := func(parts []*genai.Part) *genai.GenerateContentResponse {
+					return &genai.GenerateContentResponse{Candidates: []*genai.Candidate{{
+						Content: &genai.Content{Role: genai.RoleModel, Parts: parts},
+					}}}
+				}
+				if !streaming {
+					w.Header().Set("Content-Type", "application/json")
+					if err := json.NewEncoder(w).Encode(response(rounds[round])); err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, part := range rounds[round] {
+					chunk, err := json.Marshal(response([]*genai.Part{part}))
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					fmt.Fprintf(w, "data: %s\n\n", chunk)
+				}
+			}))
+			defer server.Close()
+
+			driver := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
+			chat := NewChatModel(driver, new("gemini-3-flash-preview"), &APIConfig{ApiKey: new("test-key")})
+			agent, err := react.NewAgent(t.Context(), &react.AgentConfig{
+				ToolCallingModel: NewEinoChatModel(chat, nil),
+				ToolsConfig:      compose.ToolsNodeConfig{Tools: []tool.BaseTool{search}},
+				StreamToolCallChecker: func(_ context.Context, stream *schema.StreamReader[*schema.Message]) (bool, error) {
+					message, err := schema.ConcatMessageStream(stream)
+					return message != nil && len(message.ToolCalls) > 0, err
+				},
+				MaxStep: 6,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := []*schema.Message{schema.UserMessage("Search the datasets.")}
+			var answer *schema.Message
+			if mode == "generate" {
+				answer, err = agent.Generate(t.Context(), input)
+			} else {
+				stream, streamErr := agent.Stream(t.Context(), input)
+				if streamErr != nil {
+					t.Fatal(streamErr)
+				}
+				answer, err = schema.ConcatMessageStream(stream)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if answer.Content != "Search complete." {
+				t.Fatalf("final answer = %q, want Search complete.", answer.Content)
+			}
+		})
+	}
+}
+
 func TestGoogleSystemInstructionExtractedFromMessages(t *testing.T) {
 	messages := []Message{
 		{Role: "system", Content: "You are a helpful assistant."},
@@ -660,11 +806,15 @@ func TestGoogleSystemInstructionRejectsImageContent(t *testing.T) {
 }
 
 func TestGoogleToolCallsConvertsFunctionCalls(t *testing.T) {
-	toolCalls := googleToolCalls([]*genai.FunctionCall{{
+	call := &genai.FunctionCall{
 		ID:   "call-1",
 		Name: "search_my_dataset",
 		Args: map[string]any{"query": "marigold"},
-	}})
+	}
+	response := &genai.GenerateContentResponse{Candidates: []*genai.Candidate{{
+		Content: &genai.Content{Parts: []*genai.Part{{Text: "Searching."}, {FunctionCall: call}}},
+	}}}
+	toolCalls := appendGoogleToolCalls(nil, response)
 	if len(toolCalls) != 1 {
 		t.Fatalf("tool calls len = %d, want 1", len(toolCalls))
 	}

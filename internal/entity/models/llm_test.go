@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -765,5 +766,43 @@ func TestToolCallsFromInternalSetsIndex(t *testing.T) {
 		if tc.ID != fmt.Sprintf("call_a_%d", i+1) {
 			t.Fatalf("call %d ID = %q", i, tc.ID)
 		}
+	}
+}
+
+func TestToolCallExtraSurvivesInternalJSON(t *testing.T) {
+	extra := map[string]any{"provider_metadata": "opaque"}
+	messages := toInternalMessages([]*schema.Message{{
+		Role: schema.Assistant,
+		ToolCalls: []schema.ToolCall{{
+			ID:    "call-1",
+			Type:  "function",
+			Extra: extra,
+			Function: schema.FunctionCall{
+				Name:      "lookup",
+				Arguments: `{"query":"flower"}`,
+			},
+		}},
+	}})
+	const wantPayload = `[{"content":"","role":"assistant","tool_calls":[{"function":{"arguments":"{\"query\":\"flower\"}","name":"lookup"},"id":"call-1","type":"function"}]}]`
+	for range 2 {
+		payload, err := json.Marshal(buildChatMessages(messages))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(payload) != wantPayload {
+			t.Fatalf("OpenAI-compatible payload = %s, want %s", payload, wantPayload)
+		}
+	}
+	encoded, err := json.Marshal(messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored []Message
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	message := fromInternalResponse(&ChatResponse{ToolCalls: restored[0].ToolCalls})
+	if got := message.ToolCalls[0].Extra; !reflect.DeepEqual(got, extra) {
+		t.Fatalf("replayed Extra = %#v, want %#v", got, extra)
 	}
 }
