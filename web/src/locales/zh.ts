@@ -1321,6 +1321,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       specstreamApiKeyTip:
         '选择 SpecStream 后，将使用 SpecStream 的网络搜索结果补充知识库检索。',
       specstreamApiKeyMessage: '请输入 SpecStream API Key',
+      taplineApiKeyTip:
+        '选择 Tapline 后，将使用 Tapline 的 Brave 网络搜索结果补充知识库检索。',
+      taplineApiKeyMessage: '请输入 Tapline API Key',
       youcomApiKeyTip:
         '可选。You.com 在限速端点上无需 API Key 即可使用；填写 Key 可解除限速。',
       youcomApiKeyMessage: '可选 —— 留空则使用免费额度',
