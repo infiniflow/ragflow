@@ -327,6 +327,9 @@ If you want your instance to be available under `https`, follow these steps:
    # CentOS/RHEL
    sudo yum install certbot
 
+   # openSUSE
+   sudo zypper install certbot
+
    # Obtain certificates (replace with your actual domain)
    sudo certbot certonly --standalone -d your-ragflow-domain.com
    ```
