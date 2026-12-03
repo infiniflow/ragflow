@@ -763,6 +763,8 @@ func describeInternalMessages(msgs []Message) string {
 	return b.String()
 }
 
+const toolCallExtraKey = "extra"
+
 func toolCallsToInternal(calls []schema.ToolCall) []map[string]interface{} {
 	out := make([]map[string]interface{}, 0, len(calls))
 	for _, call := range calls {
@@ -770,11 +772,15 @@ func toolCallsToInternal(calls []schema.ToolCall) []map[string]interface{} {
 			"name":      call.Function.Name,
 			"arguments": call.Function.Arguments,
 		}
-		out = append(out, map[string]interface{}{
+		internal := map[string]interface{}{
 			"id":       call.ID,
 			"type":     call.Type,
 			"function": fn,
-		})
+		}
+		if len(call.Extra) > 0 {
+			internal[toolCallExtraKey] = call.Extra
+		}
+		out = append(out, internal)
 	}
 	return out
 }
@@ -812,10 +818,12 @@ func toolCallsFromInternal(calls []map[string]interface{}) []schema.ToolCall {
 		// are orphaned, and a provider replay (gate repair turn) rejects the
 		// sequence with `tool result's tool id(X) not found`.
 		idx := i
+		extra, _ := call[toolCallExtraKey].(map[string]any)
 		out = append(out, schema.ToolCall{
 			ID:    id,
 			Type:  callType,
 			Index: &idx,
+			Extra: extra,
 			Function: schema.FunctionCall{
 				Name:      fnName,
 				Arguments: fnArgs,

@@ -678,7 +678,16 @@ func buildChatMessages(messages []Message) []map[string]any {
 			apiMsg["tool_call_id"] = msg.ToolCallID
 		}
 		if len(msg.ToolCalls) > 0 {
-			apiMsg["tool_calls"] = msg.ToolCalls
+			calls := make([]map[string]any, len(msg.ToolCalls))
+			for j, call := range msg.ToolCalls {
+				// Eino metadata is internal to the adapter and native drivers.
+				if _, ok := call[toolCallExtraKey]; ok {
+					call = maps.Clone(call)
+					delete(call, toolCallExtraKey)
+				}
+				calls[j] = call
+			}
+			apiMsg["tool_calls"] = calls
 		}
 		if msg.FunctionCall != nil {
 			apiMsg["function_call"] = msg.FunctionCall

@@ -18,6 +18,7 @@ package models
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -27,6 +28,8 @@ import (
 
 	"google.golang.org/genai"
 )
+
+const googleThoughtSignatureKey = "gemini_thought_signature"
 
 type googleModelPage struct {
 	items         []ModelListItem
@@ -220,16 +223,20 @@ func googleChatContents(messages []Message) []*genai.Content {
 			if name == "" {
 				name = msg.ToolCallID
 			}
-			contents = append(contents, &genai.Content{
-				Role: genai.RoleUser,
-				Parts: []*genai.Part{{
-					FunctionResponse: &genai.FunctionResponse{
-						ID:       msg.ToolCallID,
-						Name:     name,
-						Response: googleFunctionResponse(msg.Content),
-					},
-				}},
-			})
+			part := &genai.Part{FunctionResponse: &genai.FunctionResponse{
+				ID:       msg.ToolCallID,
+				Name:     name,
+				Response: googleFunctionResponse(msg.Content),
+			}}
+			// Gemini expects the results of parallel calls in one user turn.
+			if len(contents) > 0 {
+				last := contents[len(contents)-1]
+				if last.Parts[0].FunctionResponse != nil {
+					last.Parts = append(last.Parts, part)
+					continue
+				}
+			}
+			contents = append(contents, genai.NewContentFromParts([]*genai.Part{part}, genai.RoleUser))
 			continue
 		}
 
@@ -256,11 +263,18 @@ func googleChatContents(messages []Message) []*genai.Content {
 			if id != "" {
 				toolCallNames[id] = name
 			}
-			parts = append(parts, &genai.Part{FunctionCall: &genai.FunctionCall{
+			part := &genai.Part{FunctionCall: &genai.FunctionCall{
 				ID:   id,
 				Name: name,
 				Args: args,
-			}})
+			}}
+			extra, _ := toolCall[toolCallExtraKey].(map[string]any)
+			if encoded, ok := extra[googleThoughtSignatureKey].(string); ok {
+				if signature, err := base64.StdEncoding.DecodeString(encoded); err == nil {
+					part.ThoughtSignature = signature
+				}
+			}
+			parts = append(parts, part)
 		}
 		if len(parts) > 0 {
 			contents = append(contents, genai.NewContentFromParts(parts, role))
@@ -415,31 +429,40 @@ func normalizeToolList(rawTools interface{}) []interface{} {
 	}
 }
 
-func googleToolCalls(functionCalls []*genai.FunctionCall) []map[string]interface{} {
-	if len(functionCalls) == 0 {
-		return nil
+func appendGoogleToolCalls(toolCalls []map[string]any, response *genai.GenerateContentResponse) []map[string]any {
+	if len(response.Candidates) == 0 || response.Candidates[0] == nil || response.Candidates[0].Content == nil {
+		return toolCalls
 	}
-	toolCalls := make([]map[string]interface{}, 0, len(functionCalls))
-	for idx, functionCall := range functionCalls {
+	for _, part := range response.Candidates[0].Content.Parts {
+		if part == nil {
+			continue
+		}
+		functionCall := part.FunctionCall
 		if functionCall == nil || functionCall.Name == "" {
 			continue
 		}
 		id := functionCall.ID
 		if id == "" {
-			id = fmt.Sprintf("gemini-call-%d", idx)
+			id = fmt.Sprintf("gemini-call-%d", len(toolCalls))
 		}
 		arguments, err := json.Marshal(functionCall.Args)
 		if err != nil {
 			arguments = []byte("{}")
 		}
-		toolCalls = append(toolCalls, map[string]interface{}{
+		call := map[string]any{
 			"id":   id,
 			"type": "function",
 			"function": map[string]interface{}{
 				"name":      functionCall.Name,
 				"arguments": string(arguments),
 			},
-		})
+		}
+		if len(part.ThoughtSignature) > 0 {
+			call[toolCallExtraKey] = map[string]any{
+				googleThoughtSignatureKey: base64.StdEncoding.EncodeToString(part.ThoughtSignature),
+			}
+		}
+		toolCalls = append(toolCalls, call)
 	}
 	return toolCalls
 }
@@ -514,7 +537,7 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 	answer := response.Text()
 	recordResponseUsage(modelUsage, response.ResponseID, googleUsageFromMetadata(response.UsageMetadata), "chat")
 
-	return &ChatResponse{Answer: &answer, ToolCalls: googleToolCalls(response.FunctionCalls())}, nil
+	return &ChatResponse{Answer: &answer, ToolCalls: appendGoogleToolCalls(nil, response)}, nil
 }
 
 // ChatStreamlyWithSender sends messages and streams response via sender function (best performance, no channel)
@@ -567,7 +590,7 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 			return err
 		}
 
-		toolCalls = append(toolCalls, googleToolCalls(response.FunctionCalls())...)
+		toolCalls = appendGoogleToolCalls(toolCalls, response)
 
 		content := response.Text()
 
