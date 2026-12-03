@@ -60,9 +60,8 @@ func TestNewChunkerByName_TokenChunkerOneMode(t *testing.T) {
 // faithful to rag/app/one.py (whole file = one chunk).
 func TestOneChunker_Text(t *testing.T) {
 	chunks := oneChunksOf(t, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "first paragraph\n\nsecond paragraph",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "first paragraph\n\nsecond paragraph", "doc_type_kwd": "text"}},
 	})
 	if len(chunks) != 1 {
 		t.Fatalf("want 1 chunk, got %d", len(chunks))
