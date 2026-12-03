@@ -770,11 +770,15 @@ func toolCallsToInternal(calls []schema.ToolCall) []map[string]interface{} {
 			"name":      call.Function.Name,
 			"arguments": call.Function.Arguments,
 		}
-		out = append(out, map[string]interface{}{
+		toolCall := map[string]interface{}{
 			"id":       call.ID,
 			"type":     call.Type,
 			"function": fn,
-		})
+		}
+		if signature, ok := call.Extra["thought_signature"]; ok {
+			toolCall["thought_signature"] = signature
+		}
+		out = append(out, toolCall)
 	}
 	return out
 }
@@ -812,7 +816,7 @@ func toolCallsFromInternal(calls []map[string]interface{}) []schema.ToolCall {
 		// are orphaned, and a provider replay (gate repair turn) rejects the
 		// sequence with `tool result's tool id(X) not found`.
 		idx := i
-		out = append(out, schema.ToolCall{
+		toolCall := schema.ToolCall{
 			ID:    id,
 			Type:  callType,
 			Index: &idx,
@@ -820,7 +824,11 @@ func toolCallsFromInternal(calls []map[string]interface{}) []schema.ToolCall {
 				Name:      fnName,
 				Arguments: fnArgs,
 			},
-		})
+		}
+		if signature, ok := call["thought_signature"]; ok {
+			toolCall.Extra = map[string]any{"thought_signature": signature}
+		}
+		out = append(out, toolCall)
 	}
 	return out
 }

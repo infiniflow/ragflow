@@ -18,6 +18,7 @@ package models
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -256,11 +257,20 @@ func googleChatContents(messages []Message) []*genai.Content {
 			if id != "" {
 				toolCallNames[id] = name
 			}
-			parts = append(parts, &genai.Part{FunctionCall: &genai.FunctionCall{
-				ID:   id,
-				Name: name,
-				Args: args,
-			}})
+			var signature []byte
+			if encoded, ok := toolCall["thought_signature"].(string); ok && encoded != "" {
+				if decoded, err := base64.StdEncoding.DecodeString(encoded); err == nil {
+					signature = decoded
+				}
+			}
+			parts = append(parts, &genai.Part{
+				ThoughtSignature: signature,
+				FunctionCall: &genai.FunctionCall{
+					ID:   id,
+					Name: name,
+					Args: args,
+				},
+			})
 		}
 		if len(parts) > 0 {
 			contents = append(contents, genai.NewContentFromParts(parts, role))
@@ -415,31 +425,43 @@ func normalizeToolList(rawTools interface{}) []interface{} {
 	}
 }
 
-func googleToolCalls(functionCalls []*genai.FunctionCall) []map[string]interface{} {
-	if len(functionCalls) == 0 {
+// googleToolCalls extracts tool calls from the response parts so each call
+// keeps its own ThoughtSignature. response.FunctionCalls() returns the bare
+// FunctionCall values and drops the signature, which Gemini requires when the
+// call is replayed in a later turn.
+func googleToolCalls(response *genai.GenerateContentResponse) []map[string]interface{} {
+	if response == nil || len(response.Candidates) == 0 ||
+		response.Candidates[0].Content == nil {
 		return nil
 	}
-	toolCalls := make([]map[string]interface{}, 0, len(functionCalls))
-	for idx, functionCall := range functionCalls {
-		if functionCall == nil || functionCall.Name == "" {
+	var toolCalls []map[string]interface{}
+	callIndex := 0
+	for _, part := range response.Candidates[0].Content.Parts {
+		if part == nil || part.FunctionCall == nil || part.FunctionCall.Name == "" {
 			continue
 		}
+		functionCall := part.FunctionCall
 		id := functionCall.ID
 		if id == "" {
-			id = fmt.Sprintf("gemini-call-%d", idx)
+			id = fmt.Sprintf("gemini-call-%d", callIndex)
 		}
+		callIndex++
 		arguments, err := json.Marshal(functionCall.Args)
 		if err != nil {
 			arguments = []byte("{}")
 		}
-		toolCalls = append(toolCalls, map[string]interface{}{
+		toolCall := map[string]interface{}{
 			"id":   id,
 			"type": "function",
 			"function": map[string]interface{}{
 				"name":      functionCall.Name,
 				"arguments": string(arguments),
 			},
-		})
+		}
+		if len(part.ThoughtSignature) > 0 {
+			toolCall["thought_signature"] = base64.StdEncoding.EncodeToString(part.ThoughtSignature)
+		}
+		toolCalls = append(toolCalls, toolCall)
 	}
 	return toolCalls
 }
@@ -514,7 +536,7 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 	answer := response.Text()
 	recordResponseUsage(modelUsage, response.ResponseID, googleUsageFromMetadata(response.UsageMetadata), "chat")
 
-	return &ChatResponse{Answer: &answer, ToolCalls: googleToolCalls(response.FunctionCalls())}, nil
+	return &ChatResponse{Answer: &answer, ToolCalls: googleToolCalls(response)}, nil
 }
 
 // ChatStreamlyWithSender sends messages and streams response via sender function (best performance, no channel)
@@ -567,7 +589,7 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 			return err
 		}
 
-		toolCalls = append(toolCalls, googleToolCalls(response.FunctionCalls())...)
+		toolCalls = append(toolCalls, googleToolCalls(response)...)
 
 		content := response.Text()
 

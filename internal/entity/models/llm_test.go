@@ -767,3 +767,38 @@ func TestToolCallsFromInternalSetsIndex(t *testing.T) {
 		}
 	}
 }
+
+// TestToolCallsSignatureRoundTripsThroughInternal: Gemini's thought_signature
+// must survive the bridge to eino's schema.ToolCall and back, otherwise the
+// agent loop strips it between turns and Gemini rejects the replay.
+func TestToolCallsSignatureRoundTripsThroughInternal(t *testing.T) {
+	internal := []map[string]interface{}{
+		{
+			"id":                "call_a",
+			"type":              "function",
+			"thought_signature": "c2lnLWE=",
+			"function":          map[string]interface{}{"name": "t1", "arguments": "{}"},
+		},
+		{
+			"id":       "call_b",
+			"type":     "function",
+			"function": map[string]interface{}{"name": "t2", "arguments": "{}"},
+		},
+	}
+
+	out := toolCallsFromInternal(internal)
+	if got := out[0].Extra["thought_signature"]; got != "c2lnLWE=" {
+		t.Fatalf("Extra[thought_signature] = %v, want c2lnLWE=", got)
+	}
+	if out[1].Extra != nil {
+		t.Fatalf("Extra = %#v, want nil for call without a signature", out[1].Extra)
+	}
+
+	back := toolCallsToInternal(out)
+	if got := back[0]["thought_signature"]; got != "c2lnLWE=" {
+		t.Fatalf("round-tripped thought_signature = %v, want c2lnLWE=", got)
+	}
+	if _, ok := back[1]["thought_signature"]; ok {
+		t.Fatalf("thought_signature present on signature-less call: %#v", back[1])
+	}
+}

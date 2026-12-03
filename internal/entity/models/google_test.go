@@ -544,6 +544,107 @@ func TestGoogleGenerateContentConfigRejectsMaxTokensOverflow(t *testing.T) {
 	}
 }
 
+func TestGoogleToolCallsCaptureThoughtSignatures(t *testing.T) {
+	response := &genai.GenerateContentResponse{
+		Candidates: []*genai.Candidate{{
+			Content: &genai.Content{
+				Role: genai.RoleModel,
+				Parts: []*genai.Part{
+					{
+						ThoughtSignature: []byte("sig-a"),
+						FunctionCall:     &genai.FunctionCall{ID: "call-a", Name: "search", Args: map[string]any{"q": "a"}},
+					},
+					{
+						ThoughtSignature: []byte("sig-b"),
+						FunctionCall:     &genai.FunctionCall{ID: "call-b", Name: "search", Args: map[string]any{"q": "b"}},
+					},
+					{Text: "thinking out loud"},
+				},
+			},
+		}},
+	}
+
+	toolCalls := googleToolCalls(response)
+	if len(toolCalls) != 2 {
+		t.Fatalf("toolCalls len = %d, want 2", len(toolCalls))
+	}
+	want := map[string]string{"call-a": "c2lnLWE=", "call-b": "c2lnLWI="}
+	for _, toolCall := range toolCalls {
+		id, _ := toolCall["id"].(string)
+		encoded, ok := toolCall["thought_signature"].(string)
+		if !ok || encoded != want[id] {
+			t.Fatalf("toolCall %s thought_signature = %v, want %q", id, toolCall["thought_signature"], want[id])
+		}
+	}
+}
+
+func TestGoogleToolCallsWithoutSignatureOmitsKey(t *testing.T) {
+	response := &genai.GenerateContentResponse{
+		Candidates: []*genai.Candidate{{
+			Content: &genai.Content{
+				Role:  genai.RoleModel,
+				Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{Name: "search"}}},
+			},
+		}},
+	}
+
+	toolCalls := googleToolCalls(response)
+	if len(toolCalls) != 1 {
+		t.Fatalf("toolCalls len = %d, want 1", len(toolCalls))
+	}
+	if _, ok := toolCalls[0]["thought_signature"]; ok {
+		t.Fatalf("thought_signature present without a signature part: %#v", toolCalls[0])
+	}
+	if toolCalls[0]["id"] != "gemini-call-0" {
+		t.Fatalf("fallback id = %v, want gemini-call-0", toolCalls[0]["id"])
+	}
+}
+
+func TestGoogleChatContentsRestoresThoughtSignature(t *testing.T) {
+	contents := googleChatContents([]Message{{
+		Role: "assistant",
+		ToolCalls: []map[string]interface{}{{
+			"id":                "call-1",
+			"type":              "function",
+			"thought_signature": "c2lnLWE=",
+			"function": map[string]interface{}{
+				"name":      "search_my_dataset",
+				"arguments": `{"query":"marigold"}`,
+			},
+		}},
+	}})
+	if len(contents) != 1 || len(contents[0].Parts) != 1 {
+		t.Fatalf("contents = %#v, want one part", contents)
+	}
+	part := contents[0].Parts[0]
+	if part.FunctionCall == nil || part.FunctionCall.ID != "call-1" {
+		t.Fatalf("function call = %#v", part.FunctionCall)
+	}
+	if string(part.ThoughtSignature) != "sig-a" {
+		t.Fatalf("ThoughtSignature = %q, want sig-a", part.ThoughtSignature)
+	}
+}
+
+func TestGoogleChatContentsSkipsInvalidSignature(t *testing.T) {
+	contents := googleChatContents([]Message{{
+		Role: "assistant",
+		ToolCalls: []map[string]interface{}{{
+			"id":                "call-1",
+			"thought_signature": "!!!not-base64!!!",
+			"function": map[string]interface{}{
+				"name":      "search",
+				"arguments": `{}`,
+			},
+		}},
+	}})
+	if len(contents) != 1 || len(contents[0].Parts) != 1 {
+		t.Fatalf("contents = %#v, want one part", contents)
+	}
+	if contents[0].Parts[0].ThoughtSignature != nil {
+		t.Fatalf("ThoughtSignature = %q, want nil for invalid input", contents[0].Parts[0].ThoughtSignature)
+	}
+}
+
 func TestGoogleChatContentsConvertsToolHistory(t *testing.T) {
 	contents := googleChatContents([]Message{
 		{
@@ -658,11 +759,20 @@ func TestGoogleSystemInstructionRejectsImageContent(t *testing.T) {
 }
 
 func TestGoogleToolCallsConvertsFunctionCalls(t *testing.T) {
-	toolCalls := googleToolCalls([]*genai.FunctionCall{{
-		ID:   "call-1",
-		Name: "search_my_dataset",
-		Args: map[string]any{"query": "marigold"},
-	}})
+	toolCalls := googleToolCalls(&genai.GenerateContentResponse{
+		Candidates: []*genai.Candidate{{
+			Content: &genai.Content{
+				Role: genai.RoleModel,
+				Parts: []*genai.Part{{
+					FunctionCall: &genai.FunctionCall{
+						ID:   "call-1",
+						Name: "search_my_dataset",
+						Args: map[string]any{"query": "marigold"},
+					},
+				}},
+			},
+		}},
+	})
 	if len(toolCalls) != 1 {
 		t.Fatalf("tool calls len = %d, want 1", len(toolCalls))
 	}
