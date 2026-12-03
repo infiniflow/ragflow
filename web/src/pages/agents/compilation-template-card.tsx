@@ -2,7 +2,6 @@ import { MoreButton } from '@/components/more-button';
 import { RAGFlowAvatar } from '@/components/ragflow-avatar';
 import { TruncatedText } from '@/components/truncated-text';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { ICompilationTemplateGroup } from '@/interfaces/database/compilation-template';
 import { formatDate } from '@/utils/date';
@@ -10,8 +9,6 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { formatKindLabel } from '@/utils/compilation-template-util';
-import { FlowType } from '@/constants/agent';
-import { FlowTypeConfig } from '@/constants/flow-type';
 import { CompilationTemplateDropdown } from './compilation-template-dropdown';
 
 type CompilationTemplateCardProps = {
@@ -19,9 +16,6 @@ type CompilationTemplateCardProps = {
   onClick?: () => void;
   onDelete: (id: string) => void;
 };
-
-const CompilerConfig = FlowTypeConfig[FlowType.Compiler];
-const CompilerIcon = CompilerConfig.icon;
 
 export function CompilationTemplateCard({
   data,
@@ -52,10 +46,6 @@ export function CompilationTemplateCard({
             >
               {data.name}
             </TruncatedText>
-
-            <Button variant="ghost" size="sm">
-              <CompilerIcon style={{ color: CompilerConfig.color }} />
-            </Button>
 
             <CompilationTemplateDropdown data={data} onDelete={onDelete}>
               <MoreButton />
