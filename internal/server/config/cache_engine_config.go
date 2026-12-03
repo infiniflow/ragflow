@@ -38,6 +38,13 @@ type KvrocksConfig struct {
 	Username string `mapstructure:"username"`
 	Password string `mapstructure:"password"`
 	DB       int    `mapstructure:"db"`
+	// TLS enables TLS for the Kvrocks/Redis connection. Default false keeps
+	// the plain-TCP behaviour. Set true for managed Redis-compatible services
+	// that require in-transit encryption (e.g. Amazon ElastiCache).
+	TLS bool `mapstructure:"tls"`
+	// TLSCAFile is an optional PEM bundle added to the system root CAs when
+	// TLS is enabled. Empty uses the system roots.
+	TLSCAFile string `mapstructure:"tls_ca_file"`
 }
 
 func (c *Config) ParseCacheEngineConfig(v *viper.Viper) error {
@@ -105,6 +112,14 @@ func (c *Config) parseKvrocksConfig(v *viper.Viper) error {
 		c.cacheEngine.Kvrocks.Password = sub.GetString("password")
 	}
 
+	if sub.IsSet("tls") {
+		c.cacheEngine.Kvrocks.TLS = sub.GetBool("tls")
+	}
+
+	if sub.IsSet("tls_ca_file") {
+		c.cacheEngine.Kvrocks.TLSCAFile = sub.GetString("tls_ca_file")
+	}
+
 	return nil
 }
 
@@ -125,5 +140,7 @@ func (r KvrocksConfig) ExportConfigs() map[string]interface{} {
 	kvrocksConfigs["username"] = r.Username
 	kvrocksConfigs["password"] = r.Password
 	kvrocksConfigs["db"] = r.DB
+	kvrocksConfigs["tls"] = r.TLS
+	kvrocksConfigs["tls_ca_file"] = r.TLSCAFile
 	return kvrocksConfigs
 }

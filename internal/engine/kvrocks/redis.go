@@ -154,6 +154,35 @@ const (
 	`
 )
 
+// buildRedisOptions translates KvrocksConfig into go-redis options, passing
+// the ACL username that Init previously dropped and enabling TLS for managed
+// Redis-compatible services that require in-transit encryption.
+func buildRedisOptions(cfg config.KvrocksConfig) (*redis.Options, error) {
+	opts := &redis.Options{
+		Addr:     fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
+		Username: cfg.Username,
+		Password: cfg.Password,
+		DB:       cfg.DB,
+	}
+	if cfg.TLS {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if cfg.TLSCAFile != "" {
+			pem, err := os.ReadFile(cfg.TLSCAFile)
+			if err != nil {
+				return nil, fmt.Errorf("read kvrocks.tls_ca_file: %w", err)
+			}
+			if !pool.AppendCertsFromPEM(pem) {
+				return nil, fmt.Errorf("kvrocks.tls_ca_file has no valid PEM certificates: %s", cfg.TLSCAFile)
+			}
+		}
+		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
+	}
+	return opts, nil
+}
+
 // Init initializes the Kvrocks client. Kvrocks is the only supported cache/queue
 // backend for the Go services; if it is unreachable the process fails fast.
 func Init(ctx context.Context) error {
@@ -167,11 +196,12 @@ func Init(ctx context.Context) error {
 			return
 		}
 
-		client := redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%d", kvrocksConfig.Host, kvrocksConfig.Port),
-			Password: kvrocksConfig.Password,
-			DB:       kvrocksConfig.DB,
-		})
+		opts, err := buildRedisOptions(kvrocksConfig)
+		if err != nil {
+			initErr = err
+			return
+		}
+		client := redis.NewClient(opts)
 
 		// Test connection
 		redisCtx, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)
