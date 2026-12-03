@@ -416,7 +416,7 @@ Sessions with `api_4_conversation.agent_version_id` set to NULL read the current
 
 Older layouts can contain `api_4_conversation.dsl` and stored checkpoint workflows. The migration keeps conversation state in `runtime_state`, removes the legacy workflow fields and table, and preserves message rows and explicit version bindings. Run the migration with old server processes stopped.
 
-The runtime keeps a draft fingerprint in session state to check resume compatibility. If the draft changed while waiting or a pre-upgrade draft checkpoint has no fingerprint, the next input starts a fresh turn on the current draft. The conversation history carries forward.
+Paused draft sessions resume with the current draft. If an edit changes the graph expected by the checkpoint, the resume can fail. Explicitly pinned sessions resume with their saved version.
 
 ## Version-less steps
 

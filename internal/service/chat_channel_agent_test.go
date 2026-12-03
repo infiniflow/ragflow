@@ -167,8 +167,8 @@ func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 	if session.Source == nil || *session.Source != string(entity.AgentSessionSourceChatChannel) {
 		t.Fatalf("session source = %v, want %q", session.Source, entity.AgentSessionSourceChatChannel)
 	}
-	if session.AgentVersionID != nil || session.RuntimeState["draft_fingerprint"] == nil {
-		t.Fatal("paused draft session should keep a fingerprint and no version id")
+	if session.AgentVersionID != nil || session.RuntimeState["draft_fingerprint"] != nil {
+		t.Fatal("paused draft session should use the live draft without a fingerprint")
 	}
 	msg.Text = "hello"
 	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
@@ -179,12 +179,19 @@ func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 	if err != nil || !strings.Contains(answer, "Your answer?") {
 		t.Fatalf("fresh turn after resume: %q %v", answer, err)
 	}
-	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(channelMessageDSL("updated"))).Error; err != nil {
+	components := dsl["components"].(map[string]any)
+	message := components["message"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+	message["text"] = "updated: {{fill@user_input}}"
+	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(dsl)).Error; err != nil {
 		t.Fatal(err)
 	}
+	msg.Text = "again"
 	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
-	if err != nil || answer != "updated" {
-		t.Fatalf("restart against edited draft: %q %v", answer, err)
+	if err != nil || answer != "updated: again" {
+		t.Fatalf("resume against edited draft: %q %v", answer, err)
+	}
+	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(channelMessageDSL("updated"))).Error; err != nil {
+		t.Fatal(err)
 	}
 	msg.ChatID = "external-two"
 	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)

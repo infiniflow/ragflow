@@ -145,13 +145,18 @@ func TestChatChannelCompletionRESTAgentRefreshAndResume(t *testing.T) {
 	msg.ChatID = "paused"
 	msg.Text = "start paused run"
 	run("Your answer?")
-	if err := dao.DB.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(channelCompletionDSL("after pause"))).Error; err != nil {
+	params := components["message"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+	params["text"] = "edited: {{fill@user_input}}"
+	if err := dao.DB.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(paused)).Error; err != nil {
 		t.Fatal(err)
 	}
 	msg.Text = "answer"
-	run("after pause")
+	run("edited: answer")
 	msg.Text = "fresh"
-	run("after pause")
+	run("Your answer?")
+	if err := dao.DB.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(channelCompletionDSL("after pause"))).Error; err != nil {
+		t.Fatal(err)
+	}
 	msg.ChatID = "new"
 	run("after pause")
 	var count int64

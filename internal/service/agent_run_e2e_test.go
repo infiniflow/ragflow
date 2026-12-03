@@ -566,10 +566,11 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 	}
 	makeCanvasWithDSL(t, "canvas-fillup", "user-1", "tenant-1", "v-fillup", dsl)
 	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
-		ID:       "session-fillup",
-		DialogID: "canvas-fillup",
-		UserID:   "user-1",
-		Message:  json.RawMessage(`[]`),
+		ID:             "session-fillup",
+		DialogID:       "canvas-fillup",
+		UserID:         "user-1",
+		AgentVersionID: new("v-fillup"),
+		Message:        json.RawMessage(`[]`),
 	}); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
@@ -622,6 +623,10 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 	interruptedHistory, _ := interrupted.RuntimeState["history"].([]any)
 	if len(interruptedHistory) != 1 {
 		t.Fatalf("run 1: persisted history = %#v, want only the user turn", interrupted.RuntimeState["history"])
+	}
+	if err := testDB.Model(&entity.UserCanvas{}).Where("id = ?", "canvas-fillup").
+		Update("dsl", entity.JSONMap(channelMessageDSL("edited draft"))).Error; err != nil {
+		t.Fatal(err)
 	}
 
 	// Run 2: with the checkpoint store wired, eino loads the

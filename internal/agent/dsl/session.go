@@ -44,7 +44,7 @@ func RestoreSessionState(dsl, state map[string]any) {
 	}
 }
 
-// RestoreConversationState carries the conversation across a draft change.
+// RestoreConversationState overlays history and compatible variables onto the live draft.
 func RestoreConversationState(dsl, state map[string]any) {
 	for _, key := range []string{"history", "memory"} {
 		if value, ok := state[key]; ok {

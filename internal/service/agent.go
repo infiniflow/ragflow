@@ -19,7 +19,6 @@ package service
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2059,7 +2058,6 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 
 	var versionRow *entity.UserCanvasVersion
 	var dsl map[string]any
-	var draftFingerprint string
 	if version == "" {
 		if waitedForSession {
 			canvasRow, err = s.loadCanvasForUser(ctx, canvasID, permission.OperationRun)
@@ -2067,11 +2065,6 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 				return nil, err
 			}
 		}
-		raw, err := json.Marshal(canvasRow.DSL)
-		if err != nil {
-			return nil, fmt.Errorf("RunAgent: fingerprint agent draft: %w: %w", err, ErrAgentStorageError)
-		}
-		draftFingerprint = fmt.Sprintf("%x", sha256.Sum256(raw))
 		dsl = dslpkg.NormalizeForRun(canvasRow.DSL)
 	} else {
 		versionRow, err = s.getAgentSessionVersion(ctx, canvasID, version)
@@ -2087,10 +2080,9 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 	if existingSession != nil {
 		sessionState = existingSession.RuntimeState
 	}
-	draftChanged := version == "" && sessionState["draft_fingerprint"] != draftFingerprint
 	if len(dsl) > 0 {
 		dsl = dslpkg.ResetForNewSession(dsl)
-		if draftChanged {
+		if version == "" {
 			dslpkg.RestoreConversationState(dsl, sessionState)
 		} else {
 			dslpkg.RestoreSessionState(dsl, sessionState)
@@ -2119,24 +2111,12 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 	}
 	run := s.buildRunFunc(canvasID, versionRow, dsl)
 
-	if paused && draftChanged {
-		// The checkpoint addresses nodes in the previous draft.
-		if s.runTracker != nil {
-			if err := s.runTracker.ClearInterruptID(ctx, runID); err != nil {
-				return nil, fmt.Errorf("RunAgent: clear stale draft checkpoint: %w: %w", err, ErrAgentStorageError)
-			}
-		}
-		paused = false
-		resumeInterruptID = ""
-	}
-
 	root := map[string]any{
-		"__message_id__":        messageID,
-		"canvas_id":             canvasID,
-		"version_id":            version,
-		"session_id":            sessionID,
-		"user_id":               userID,
-		"__draft_fingerprint__": draftFingerprint,
+		"__message_id__": messageID,
+		"canvas_id":      canvasID,
+		"version_id":     version,
+		"session_id":     sessionID,
+		"user_id":        userID,
 	}
 	if !paused {
 		root["__force_new_run__"] = true
@@ -2458,14 +2438,13 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		state := canvas.NewCanvasState(runID, sessionID)
 
 		// Complete filtered requests and unpublished canvases without running nodes.
-		draftFingerprint, _ := root["__draft_fingerprint__"].(string)
 		if filteredResponse != "" || (versionRow == nil && len(dsl) == 0) {
 			answer := filteredResponse
 			if answer == "" {
 				answer = fmt.Sprintf("No published version found for canvas %q — publish a version before running.", canvasID)
 			}
 			state.RecordOutput("answer", "answer", answer)
-			if err := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, "", nil, dsl, state, true, draftFingerprint); err != nil {
+			if err := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, "", nil, dsl, state, true); err != nil {
 				return nil, canvas.NewInternalRunError(fmt.Errorf("persist agent session: %w: %w", err, ErrAgentStorageError))
 			}
 			// Emit a message event so the SSE surface matches the
@@ -2722,7 +2701,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				if answer != "" {
 					appendAssistantHistory(state, partialAssistantOutput(answer, downloads, attachment))
 				}
-				if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, thinking, referencePayload, dsl, state, answer != "", draftFingerprint); persistErr != nil {
+				if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, thinking, referencePayload, dsl, state, answer != ""); persistErr != nil {
 					return nil, canvas.NewInternalRunError(
 						fmt.Errorf("persist interrupted agent session: %w: %w", persistErr, ErrAgentStorageError),
 					)
@@ -2750,7 +2729,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 					emitAgentMessageEvents(emit, failureText, thinking, referencePayload)
 					visibleAnswer = failureText
 				}
-				if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, visibleAnswer, thinking, referencePayload, dsl, state, visibleAnswer != "", draftFingerprint); persistErr != nil {
+				if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, visibleAnswer, thinking, referencePayload, dsl, state, visibleAnswer != ""); persistErr != nil {
 					s.markAgentSessionFailed(ctx2, canvasID, sessionID, "persist session: "+persistErr.Error())
 					s.markRunFailed(ctx2, runID, "persist session: "+persistErr.Error())
 					return nil, canvas.NewInternalRunError(
@@ -2778,7 +2757,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		// template literals; retaining it in the prompt history makes the model
 		// reproduce and amplify those literals on later turns.
 		appendAssistantHistory(state, partialAssistantOutput(answer, downloads, attachment))
-		if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, thinking, referencePayload, dsl, state, true, draftFingerprint); persistErr != nil {
+		if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, answer, thinking, referencePayload, dsl, state, true); persistErr != nil {
 			s.markAgentSessionFailed(ctx2, canvasID, sessionID, "persist session: "+persistErr.Error())
 			s.markRunFailed(ctx2, runID, "persist session: "+persistErr.Error())
 			return nil, canvas.NewInternalRunError(
@@ -2979,7 +2958,6 @@ func (s *AgentService) persistAgentRunSession(
 	runDSL map[string]any,
 	state *canvas.CanvasState,
 	appendAssistantMessage bool,
-	draftFingerprint string,
 ) error {
 	now := float64(time.Now().UnixNano()) / 1e9
 	if sessionID == "" || s == nil || s.api4ConversationDAO == nil || dao.DB == nil {
@@ -2999,11 +2977,7 @@ func (s *AgentService) persistAgentRunSession(
 		"errors": nil,
 	}
 	if state != nil {
-		saved := buildAgentSessionState(runDSL, state)
-		if draftFingerprint != "" {
-			saved["draft_fingerprint"] = draftFingerprint
-		}
-		updates["runtime_state"] = saved
+		updates["runtime_state"] = buildAgentSessionState(runDSL, state)
 	}
 	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, agentID, userID, updates, history)
 }

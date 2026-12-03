@@ -4194,7 +4194,7 @@ curl --request POST \
 
 - `agent_id`: (*Path parameter*)
   The ID of the associated agent.
-- `agent_version_id`: (*Body parameter*), `string` or `null`, optional. A saved version ID pins the session to that version of the agent. Omit it or pass `null` to use the current draft on each turn. If the draft was edited while waiting for input, the next input starts a fresh turn on the edited draft. To use a custom workflow, save it as an agent version and pass its ID.
+- `agent_version_id`: (*Body parameter*), `string` or `null`, optional. A saved version ID pins the session to that version of the agent. Omit it or pass `null` to use the current draft for every turn and resume. Draft edits can make a paused checkpoint incompatible. To use a custom workflow, save it as an agent version and pass its ID.
 - `user_id`: (*Body or query parameter*), `string`, *Optional*
   A user-defined ID associated with the created session. It can be provided either in the JSON request body or as a URL query parameter. If both are provided, the value in the request body takes precedence. If omitted, the tenant ID associated with the current API key is used.
 

@@ -193,17 +193,20 @@ func TestPrepareChatChannelCompletionAgentRefreshAndResume(t *testing.T) {
 	if len(waiting) != 1 {
 		t.Fatalf("expected paused run: %+v", waiting)
 	}
-	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(channelMessageDSL("updated"))).Error; err != nil {
+	components := dsl["components"].(map[string]any)
+	message := components["message"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+	message["text"] = "updated: {{fill@user_input}}"
+	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(dsl)).Error; err != nil {
 		t.Fatal(err)
 	}
 	runner = newRunner()
-	messages, _ := run("answer")
-	if len(messages) != 1 || messages[0].Content != "updated" {
-		t.Fatalf("edited draft did not restart the paused turn: %+v", messages)
+	messages, waiting := run("answer")
+	if len(waiting) != 0 || len(messages) != 1 || messages[0].Content != "updated: answer" {
+		t.Fatalf("paused turn did not resume on edited draft: %+v, %+v", messages, waiting)
 	}
-	messages, _ = run("next")
-	if len(messages) != 1 || messages[0].Content != "updated" {
-		t.Fatalf("fresh turn did not use the current draft: %+v", messages)
+	_, waiting = run("next")
+	if len(waiting) != 1 {
+		t.Fatalf("fresh turn did not wait for input: %+v", waiting)
 	}
 	session := getAPIConversationForTest(t, db, channelSessionID("workflow", "channel", "external"))
 	if session.Source == nil || *session.Source != string(entity.AgentSessionSourceChatChannel) ||
