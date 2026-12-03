@@ -177,10 +177,8 @@ func finishDecisionResponse(response *DecideResponse, request *DecideRequest, us
 		if _, requested := request.Questions[id]; !requested {
 			return nil, fmt.Errorf("decision: unexpected answer %q", id)
 		}
-		if answer.Type == "noul" || answer.Type == "choice" || answer.Type == "score" {
-			if answer.Type != questions[id]["type"] {
-				return nil, fmt.Errorf("decision: wrong answer type for question %q", id)
-			}
+		if answer.Type != "refusal" && answer.Type != questions[id]["type"] {
+			return nil, fmt.Errorf("decision: wrong answer type for question %q", id)
 		}
 		switch answer.Type {
 		case "noul":

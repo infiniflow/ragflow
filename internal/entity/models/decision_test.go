@@ -33,6 +33,8 @@ func TestDecisionResponseRejectsInvalidAnswers(t *testing.T) {
 		answer   DecisionAnswer
 	}{
 		{"missing probability", "urgent", DecisionAnswer{Type: "noul"}},
+		{"missing answer type", "urgent", DecisionAnswer{Noul: new(0.1)}},
+		{"unknown answer type", "urgent", DecisionAnswer{Type: "unexpected", Noul: new(0.1)}},
 		{"negative probability", "urgent", DecisionAnswer{Type: "noul", Noul: new(-0.1)}},
 		{"probability above one", "urgent", DecisionAnswer{Type: "noul", Noul: new(1.1)}},
 		{"nonfinite probability", "urgent", DecisionAnswer{Type: "noul", Noul: new(math.NaN())}},

@@ -626,3 +626,41 @@ func TestAimlapiProviderConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestAimlapiListModelsMergesDecisionAndChatFamilies(t *testing.T) {
+	withSSRFBypass(t)
+	for _, order := range [][]string{
+		{"internal/decisions", "openai/chat-completions"},
+		{"openai/chat-completions", "internal/decisions"},
+		{"", "internal/decisions", "openai/chat-completions", ""},
+		{"", "openai/chat-completions", "internal/decisions", "anthropic/messages"},
+	} {
+		t.Run(strings.Join(order, "/"), func(t *testing.T) {
+			server := newAimlapiServer(t, "/v1/models", nil, func(t *testing.T, _ map[string]interface{}, w http.ResponseWriter) {
+				rows := make([]map[string]any, 0, len(order))
+				for _, family := range order {
+					contextLength := 0
+					if family != "" {
+						contextLength = 8192
+					}
+					rows = append(rows, map[string]any{"id": "vendor/multi-capability", "type": family, "info": map[string]any{"contextLength": contextLength}})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": rows})
+			})
+			defer server.Close()
+			models, err := newAimlapiForTest(server.URL).ListModels(t.Context(), &APIConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(models) != 1 {
+				t.Fatalf("models=%v, want one merged model", models)
+			}
+			if got := models[0].ModelTypes; len(got) != 2 || got[0] != "chat" || got[1] != "decision" {
+				t.Fatalf("types=%v, want [chat decision]", got)
+			}
+			if got := models[0].ContextLength; got == nil || *got != 8192 {
+				t.Fatalf("context=%v, want typed metadata 8192", got)
+			}
+		})
+	}
+}

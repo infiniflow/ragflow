@@ -23,8 +23,10 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"ragflow/internal/common"
+	"slices"
 	"strings"
+
+	"ragflow/internal/common"
 )
 
 // AimlapiModel implements ModelDriver for AI/ML API (aimlapi.com), an
@@ -250,7 +252,7 @@ type aimlapiModelRow struct {
 }
 
 // aimlapiModelFamily maps a gateway row type onto how this driver lists it:
-// "chat" and "embedding" for the families it can call, "infer" for a row the
+// "chat", "embedding", and "decision" for supported families, "infer" for a row the
 // gateway published without a type (kept, typed from its name like any other
 // catalog miss), and "" for families it cannot call (image, video, audio,
 // batches, responses). "openai/chat-completions" and "anthropic/messages" are
@@ -269,7 +271,7 @@ func aimlapiModelFamily(rowType string) string {
 	return ""
 }
 
-// ListModels returns the live chat and embedding roster. GET /v1/models needs
+// ListModels returns the live chat, embedding, and decision roster. GET /v1/models needs
 // no key; the request still goes through the shared helper, so it carries
 // attribution like every other call.
 func (a *AimlapiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
@@ -292,7 +294,7 @@ func (a *AimlapiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 
 	// The same id is published once per family, so merge by id: the two
 	// chat types would otherwise list one model twice.
-	familyByID := map[string]string{}
+	familiesByID := map[string][]string{}
 	indexByID := map[string]int{}
 	list := ModelList{Object: "list"}
 	for _, row := range parsed.Data {
@@ -302,29 +304,44 @@ func (a *AimlapiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 			continue
 		}
 		item := ModelListItem{ID: id, ContextLength: row.Info.ContextLength}
-		if prev, seen := familyByID[id]; seen {
-			// A typed row outranks an untyped one for the same id: it decides
-			// the family and replaces the retained entry, metadata included.
-			if prev == "infer" && family != "infer" {
-				familyByID[id] = family
+		if previous, seen := familiesByID[id]; seen {
+			if family == "infer" {
+				continue
+			}
+			if slices.Contains(previous, "infer") {
+				familiesByID[id] = []string{family}
 				list.Models[indexByID[id]] = item
+			} else if !slices.Contains(previous, family) {
+				familiesByID[id] = append(previous, family)
 			}
 			continue
 		}
-		familyByID[id] = family
+		familiesByID[id] = []string{family}
 		indexByID[id] = len(list.Models)
 		list.Models = append(list.Models, item)
 	}
 
-	models := ParseListModel(list)
-	// The gateway says which rows are embeddings; do not leave that to a
-	// guess from the model name.
+	models := decisionCatalogTypes("aimlapi.com", ParseListModel(list))
 	for i := range models {
-		if family := familyByID[models[i].Name]; family == "embedding" || family == "decision" {
-			models[i].ModelTypes = []string{family}
+		families := familiesByID[models[i].Name]
+		if slices.Contains(families, "infer") {
+			continue
 		}
+		types := make([]string, 0, len(families)+1)
+		if slices.Contains(families, "chat") {
+			types = append(types, "chat")
+			if slices.Contains(models[i].ModelTypes, "vision") {
+				types = append(types, "vision")
+			}
+		}
+		for _, family := range []string{"embedding", "decision"} {
+			if slices.Contains(families, family) {
+				types = append(types, family)
+			}
+		}
+		models[i].ModelTypes = types
 	}
-	return decisionCatalogTypes("aimlapi.com", models), nil
+	return models, nil
 }
 
 // Balance returns the key's own record from GET /v1/key: its scopes, its
