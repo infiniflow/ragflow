@@ -273,11 +273,23 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	name = dedupedName
 
 	llmID := ""
-	chatInfo, chatErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeChat)
-	if chatErr == nil {
-		llmID = service.ModelReference(chatInfo)
-	} else if !errors.Is(chatErr, service.ErrNoDefaultModel) {
-		return nil, common.CodeServerError, chatErr
+	// A gp- default must keep its group reference: ResolveDefaultInfo picks
+	// the group's first active member and stamps that member's name into the
+	// extractor/compiler llm_id — the UI then echoes a member name where the
+	// group name is expected, and parse time loses the group's failover
+	// provenance. Same pattern as search.go's completion-plan default.
+	if ref, refErr := modelFactory.DefaultModelReference(modelCtx, entity.ModelTypeChat); refErr == nil {
+		if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+			llmID = ref
+		}
+	}
+	if llmID == "" {
+		chatInfo, chatErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeChat)
+		if chatErr == nil {
+			llmID = service.ModelReference(chatInfo)
+		} else if !errors.Is(chatErr, service.ErrNoDefaultModel) {
+			return nil, common.CodeServerError, chatErr
+		}
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 
@@ -746,7 +758,7 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 			if entry == nil {
 				return checker.CheckResource(checkCtx, dependency, operation)
 			}
-			return checker.CheckDependency(checkCtx, *entry, dependency, permission.OperationRun, operation)
+			return checker.CheckDependencies(checkCtx, *entry, []permission.ResourceRef{dependency}, permission.OperationRun, operation)
 		}
 		checkAccess := func(datasetID string) error {
 			if err := checkAccessAs(ctx, datasetID); err != nil {
@@ -768,9 +780,36 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 			}
 			listQuery = listQuery.Where("knowledgebase.id = ?", id)
 		case len(ids) > 0:
+			refs := make([]permission.ResourceRef, 0, len(ids))
+			for _, datasetID := range ids {
+				refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID})
+			}
+			filterAs := func(checkCtx context.Context, refs []permission.ResourceRef) ([]permission.ResourceRef, error) {
+				if entry != nil {
+					return checker.FilterDependencies(checkCtx, *entry, refs, permission.OperationRun, operation)
+				}
+				return checker.FilterResources(checkCtx, refs, operation)
+			}
+			visible, err := filterAs(ctx, refs)
+			if err == nil && hasAccessUser && len(visible) > 0 {
+				visible, err = filterAs(accessCtx, visible)
+			}
+			var allowed map[permission.ResourceRef]bool
+			if err == nil {
+				allowed = make(map[permission.ResourceRef]bool, len(visible))
+				for _, ref := range visible {
+					allowed[ref] = true
+				}
+			}
+
 			resourceIDs = make([]string, 0, len(ids))
 			for _, datasetID := range ids {
-				checkErr := checkAccess(datasetID)
+				var checkErr error
+				if allowed == nil || strings.TrimSpace(datasetID) == "" {
+					checkErr = checkAccess(datasetID)
+				} else if !allowed[permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}] {
+					checkErr = permission.ErrPermissionDenied
+				}
 				if checkErr == nil {
 					resourceIDs = append(resourceIDs, datasetID)
 					continue
@@ -817,18 +856,29 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 			return err
 		}
 		kbs, total = listed, count
+		refs := make([]permission.ResourceRef, 0, len(kbs))
 		for _, kb := range kbs {
-			if kb == nil {
-				continue
+			if kb != nil {
+				refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: kb.ID})
 			}
-			access, accessErr := checker.ResolveAccess(ctx, permission.ResourceRef{
-				Kind: permission.ResourceKindDataset,
-				ID:   kb.ID,
-			})
-			if accessErr != nil {
-				return accessErr
+		}
+		if len(refs) == 0 {
+			return nil
+		}
+		accesses, err := checker.ResolveAccesses(ctx, refs)
+		if err != nil {
+			return err
+		}
+		for _, ref := range refs {
+			access, ok := accesses[ref]
+			if !ok {
+				// Preserve the list error when a resource changed after pagination.
+				access, err = checker.ResolveAccess(ctx, ref)
+				if err != nil {
+					return err
+				}
 			}
-			operatorPermissions[kb.ID] = access.PermissionMask
+			operatorPermissions[ref.ID] = access.PermissionMask
 		}
 		return nil
 	})
@@ -880,14 +930,11 @@ func (d *DatasetService) ListDatasetFilters(ctx context.Context, canvasID string
 			query.Entry = &permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID}
 			query.EntryOp = permission.OperationRun
 		}
-		scope, err := permission.NewDatabaseChecker(tx).Scope(ctx, query)
+		scope, err := permission.NewDatabaseChecker(tx).QueryScope(ctx, query)
 		if err != nil {
 			return err
 		}
-		if scope.Mode == permission.ScopeNone {
-			return nil
-		}
-		owners, err = d.kbDAO.GetOwnerFilterByResourceIDs(ctx, tx, scope.ResourceIDs)
+		owners, err = d.kbDAO.GetOwnerFilterByQuery(ctx, scope.Apply(tx.Model(&entity.Knowledgebase{})))
 		return err
 	})
 	if err != nil {

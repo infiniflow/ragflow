@@ -287,102 +287,40 @@ func (dao *MemoryDAO) GetWithOwnerNameByID(ctx context.Context, db *gorm.DB, id 
 	}, nil
 }
 
-// GetByFilter retrieves authorized memories with optional business filters.
-// memoryIDs must come from the permission layer; ownerIDs only narrows that
-// authorized set. Results include owner_name from the user table.
-//
-// Parameters:
-//   - memoryIDs: Authorized memory IDs (empty means no results)
-//   - ownerIDs: Optional user IDs to filter the authorized results by
-//   - memoryTypes: Array of memory type names to filter by (empty means all types)
-//   - storageType: Storage type to filter by (empty means all types)
-//   - keywords: Keywords to search in memory names (empty means no keyword filter)
-//   - page: Page number (1-based)
-//   - pageSize: Number of items per page
-//
-// Returns:
-//   - []*model.MemoryListItem: Memory list items with owner name populated
-//   - int64: Total count of matching memories
-//   - error: Database operation error
-//
-// Example:
-//
-//	memories, total, err := dao.GetByFilter(ctx, db, authorizedIDs, nil, []string{"semantic"}, "table", "test", 1, 10)
-func (dao *MemoryDAO) GetByFilter(ctx context.Context, db *gorm.DB, memoryIDs, ownerIDs, memoryTypes []string, storageType string, keywords string, page int, pageSize int) ([]*entity.MemoryListItem, int64, error) {
-	if len(memoryIDs) == 0 {
-		return []*entity.MemoryListItem{}, 0, nil
-	}
-	conditions := []string{"m.id IN ?"}
-	args := []interface{}{memoryIDs}
-
+// ListByQuery applies memory filters before counting and paginating.
+func (dao *MemoryDAO) ListByQuery(query *gorm.DB, ownerIDs, memoryTypes []string, storageType, keywords string, page, pageSize int) ([]*entity.MemoryListItem, int64, error) {
 	if len(ownerIDs) > 0 {
-		conditions = append(conditions, "(m.user_id IN ? OR (m.user_id = '' AND m.tenant_id IN ?))")
-		args = append(args, ownerIDs)
-		args = append(args, ownerIDs)
+		query = query.Where("(memory.user_id IN ? OR (memory.user_id = '' AND memory.tenant_id IN ?))", ownerIDs, ownerIDs)
 	}
-
 	if len(memoryTypes) > 0 {
-		memoryTypeInt := CalculateMemoryType(memoryTypes)
-		conditions = append(conditions, "m.memory_type & ? > 0")
-		args = append(args, memoryTypeInt)
+		query = query.Where("(memory.memory_type & ?) > 0", CalculateMemoryType(memoryTypes))
 	}
-
 	if storageType != "" {
-		conditions = append(conditions, "m.storage_type = ?")
-		args = append(args, storageType)
+		query = query.Where("memory.storage_type = ?", storageType)
 	}
-
 	if keywords != "" {
-		conditions = append(conditions, "m.name LIKE ?")
-		args = append(args, "%"+keywords+"%")
+		query = query.Where("memory.name LIKE ?", "%"+keywords+"%")
 	}
 
-	whereClause := ""
-	if len(conditions) > 0 {
-		whereClause = "WHERE " + strings.Join(conditions, " AND ")
-	}
-
-	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM memory m %s", whereClause)
 	var total int64
-	if err := db.WithContext(ctx).Raw(countSQL, args...).Scan(&total).Error; err != nil {
+	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-
-	querySQL := fmt.Sprintf(`
-		SELECT m.id, m.name, m.avatar, m.user_id, m.tenant_id, m.memory_type,
-			m.storage_type, m.embd_id, m.tenant_embd_id, m.llm_id, m.tenant_llm_id,
-			m.decision_id, m.tenant_decision_id, m.rerank_id, m.tenant_rerank_id,
-			m.permissions, m.description, m.memory_size, m.forgetting_policy,
-			m.temperature, m.system_prompt, m.user_prompt, m.create_time, m.create_date,
-			m.update_time, m.update_date,
-			u.nickname as owner_name
-		FROM memory m
-		LEFT JOIN user u ON COALESCE(NULLIF(m.user_id, ''), m.tenant_id) = u.id
-		%s
-		ORDER BY m.create_time DESC
-	`, whereClause)
-	queryArgs := args
+	query = query.Select(`memory.id, memory.name, memory.avatar, memory.user_id, memory.tenant_id, memory.memory_type,
+			memory.storage_type, memory.embd_id, memory.tenant_embd_id, memory.llm_id, memory.tenant_llm_id,
+			memory.decision_id, memory.tenant_decision_id, memory.rerank_id, memory.tenant_rerank_id,
+			memory.permissions, memory.description, memory.memory_size, memory.forgetting_policy,
+			memory.temperature, memory.system_prompt, memory.user_prompt, memory.create_time, memory.create_date,
+			memory.update_time, memory.update_date, owner.nickname AS owner_name`).
+		Joins("LEFT JOIN user AS owner ON COALESCE(NULLIF(memory.user_id, ''), memory.tenant_id) = owner.id").
+		Order("memory.create_time DESC")
 	if pageSize > 0 {
-		querySQL += " LIMIT ? OFFSET ?"
-		queryArgs = append(queryArgs, pageSize, (page-1)*pageSize)
+		query = query.Limit(pageSize).Offset((page - 1) * pageSize)
 	}
 
-	var rawResults []struct {
-		entity.Memory
-		OwnerName *string `gorm:"column:owner_name"`
-	}
-
-	if err := db.WithContext(ctx).Raw(querySQL, queryArgs...).Scan(&rawResults).Error; err != nil {
+	memories := make([]*entity.MemoryListItem, 0)
+	if err := query.Scan(&memories).Error; err != nil {
 		return nil, 0, err
 	}
-
-	memories := make([]*entity.MemoryListItem, len(rawResults))
-	for i, r := range rawResults {
-		memories[i] = &entity.MemoryListItem{
-			Memory:    r.Memory,
-			OwnerName: r.OwnerName,
-		}
-	}
-
 	return memories, total, nil
 }

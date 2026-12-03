@@ -1367,25 +1367,33 @@ func (s *ConnectorService) ListLog(ctx context.Context, connectorID string, page
 	}
 
 	checker := permission.NewDatabaseChecker(dao.DB)
-	connectorRef := permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}
-	if err := checker.CheckResource(ctx, connectorRef, permission.OperationRead); err != nil {
-		code, permissionErr := permissionresponse.NormalizeHidden(err)
-		return nil, 0, code, permissionErr
-	}
-	taskScope, err := checker.Scope(ctx, permission.ScopeQuery{
-		Kind:      permission.ResourceKindSyncTask,
-		Parent:    connectorRef,
-		Operation: permission.OperationRead,
-		Entry:     &connectorRef,
-		EntryOp:   permission.OperationRead,
-	})
+	queryScope, scoped, err := checker.SyncLogQueryScope(ctx, connectorID)
 	if err != nil {
 		code, permissionErr := permissionresponse.NormalizeHidden(err)
 		return nil, 0, code, permissionErr
 	}
-	taskIDs := taskScope.ResourceIDs
-	if taskScope.Mode != permission.ScopeIDs {
-		taskIDs = []string{}
+	var taskIDs []string
+	if !scoped {
+		connectorRef := permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}
+		if err := checker.CheckResource(ctx, connectorRef, permission.OperationRead); err != nil {
+			code, permissionErr := permissionresponse.NormalizeHidden(err)
+			return nil, 0, code, permissionErr
+		}
+		taskScope, err := checker.Scope(ctx, permission.ScopeQuery{
+			Kind:      permission.ResourceKindSyncTask,
+			Parent:    connectorRef,
+			Operation: permission.OperationRead,
+			Entry:     &connectorRef,
+			EntryOp:   permission.OperationRead,
+		})
+		if err != nil {
+			code, permissionErr := permissionresponse.NormalizeHidden(err)
+			return nil, 0, code, permissionErr
+		}
+		taskIDs = taskScope.ResourceIDs
+		if taskScope.Mode != permission.ScopeIDs {
+			taskIDs = []string{}
+		}
 	}
 
 	if page < 1 {
@@ -1396,7 +1404,7 @@ func (s *ConnectorService) ListLog(ctx context.Context, connectorID string, page
 	}
 	offset := (page - 1) * pageSize
 
-	logs, total, err := s.connectorDAO.ListLogsByTaskIDs(ctx, dao.DB, taskIDs, "", offset, pageSize)
+	logs, total, err := s.listScopedSyncLogs(ctx, queryScope, scoped, taskIDs, "", offset, pageSize)
 	if err != nil {
 		return nil, 0, common.CodeServerError, fmt.Errorf("failed to fetch connector logs: %w", err)
 	}
@@ -1420,36 +1428,47 @@ func (s *ConnectorService) ListLogs(ctx context.Context, datasetID string, page,
 		}
 	}
 	checker := permission.NewDatabaseChecker(dao.DB)
-	connectorScope, err := checker.Scope(ctx, permission.ScopeQuery{
-		Kind:      permission.ResourceKindConnector,
-		Operation: permission.OperationRead,
-	})
+	queryScope, scoped, err := checker.SyncLogQueryScope(ctx, "")
 	if err != nil {
 		return nil, 0, common.CodeServerError, err
 	}
-	connectorIDs := connectorScope.ResourceIDs
-	if connectorScope.Mode != permission.ScopeIDs {
-		connectorIDs = []string{}
-	}
 	var taskIDs []string
-	for _, connectorID := range connectorIDs {
-		connectorRef := permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}
-		taskScope, err := checker.Scope(ctx, permission.ScopeQuery{
-			Kind:      permission.ResourceKindSyncTask,
-			Parent:    connectorRef,
+	if !scoped {
+		connectorScope, err := checker.Scope(ctx, permission.ScopeQuery{
+			Kind:      permission.ResourceKindConnector,
 			Operation: permission.OperationRead,
-			Entry:     &connectorRef,
-			EntryOp:   permission.OperationRead,
 		})
 		if err != nil {
-			code, permissionErr := permissionresponse.NormalizeHidden(err)
-			return nil, 0, code, permissionErr
+			return nil, 0, common.CodeServerError, err
 		}
-		if taskScope.Mode == permission.ScopeIDs {
-			taskIDs = append(taskIDs, taskScope.ResourceIDs...)
+		connectorIDs := connectorScope.ResourceIDs
+		if connectorScope.Mode != permission.ScopeIDs {
+			connectorIDs = []string{}
+		}
+		if len(connectorIDs) > 0 {
+			taskRefs, err := s.connectorDAO.ListLinkedSyncTasksByConnectorIDs(ctx, dao.DB, connectorIDs, datasetID)
+			if err != nil {
+				return nil, 0, common.CodeServerError, fmt.Errorf("list sync task candidates: %w", err)
+			}
+			tasksByConnector := make(map[string][]permission.ResourceRef, len(connectorIDs))
+			for _, task := range taskRefs {
+				tasksByConnector[task.ConnectorID] = append(tasksByConnector[task.ConnectorID], permission.ResourceRef{
+					Kind: permission.ResourceKindSyncTask, ID: task.ID,
+				})
+			}
+			for _, connectorID := range connectorIDs {
+				entry := permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}
+				accessible, err := checker.FilterDependencies(ctx, entry, tasksByConnector[connectorID], permission.OperationRead, permission.OperationRead)
+				if err != nil {
+					code, permissionErr := permissionresponse.NormalizeHidden(err)
+					return nil, 0, code, permissionErr
+				}
+				for _, task := range accessible {
+					taskIDs = append(taskIDs, task.ID)
+				}
+			}
 		}
 	}
-
 	offset, limit := 0, pageSize
 	if pageSize <= 0 {
 		// pageSize == 0 means no pagination: return every matching row.
@@ -1464,7 +1483,7 @@ func (s *ConnectorService) ListLogs(ctx context.Context, datasetID string, page,
 		offset = (page - 1) * limit
 	}
 
-	logs, total, err := s.connectorDAO.ListLogsByTaskIDs(ctx, dao.DB, taskIDs, datasetID, offset, limit)
+	logs, total, err := s.listScopedSyncLogs(ctx, queryScope, scoped, taskIDs, datasetID, offset, limit)
 	if err != nil {
 		return nil, 0, common.CodeServerError, fmt.Errorf("failed to fetch sync logs: %w", err)
 	}
@@ -1472,6 +1491,13 @@ func (s *ConnectorService) ListLogs(ctx context.Context, datasetID string, page,
 		logs = []*entity.ConnectorSyncLog{}
 	}
 	return logs, total, common.CodeSuccess, nil
+}
+
+func (s *ConnectorService) listScopedSyncLogs(ctx context.Context, scope permission.QueryScope, scoped bool, taskIDs []string, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
+	if scoped {
+		return s.connectorDAO.ListLogsByQueryScope(ctx, dao.DB, scope, datasetID, offset, limit)
+	}
+	return s.connectorDAO.ListLogsByTaskIDs(ctx, dao.DB, taskIDs, datasetID, offset, limit)
 }
 
 func (s *ConnectorService) StartBoxWebOAuth(ctx context.Context, req *StartBoxWebOAuthRequest) (*StartBoxWebOAuthResponse, common.ErrorCode, error) {

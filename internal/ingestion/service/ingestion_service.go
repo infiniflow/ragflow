@@ -35,10 +35,10 @@ import (
 	taskpkg "ragflow/internal/ingestion/task"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
-	"ragflow/internal/progressstore"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/service/datasetversion"
 	documentpkg "ragflow/internal/service/document"
+	"ragflow/internal/service/ingestprogress"
 	"ragflow/internal/utility"
 
 	"github.com/cenkalti/backoff/v5"
@@ -565,6 +565,7 @@ func (e *Ingestor) compileLoop(id int32) {
 // runs only in the worker that received the handle through its private inbox.
 func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	startTime := time.Now()
+	taskRootCtx := observability.WithNatsQueue(e.ctx, handle.Subject())
 	taskMessage := handle.GetMessage()
 	common.Info(fmt.Sprintf("Received task id: %s, type: %s", taskMessage.TaskID, taskMessage.TaskType),
 		zap.String("task_id", taskMessage.TaskID),
@@ -597,8 +598,8 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 			e.ackHandle(hb, handle, taskMessage.TaskID)
 			return
 		}
-		taskCtx := taskpkg.NewMemoryTaskContextForScheduling(e.ctx, taskMessage.TaskID, handle)
-		e.executeMemoryTaskWithHeartbeat(e.ctx, taskCtx, hb)
+		taskCtx := taskpkg.NewMemoryTaskContextForScheduling(taskRootCtx, taskMessage.TaskID, handle)
+		e.executeMemoryTaskWithHeartbeat(taskRootCtx, taskCtx, hb)
 		return
 	}
 
@@ -612,7 +613,7 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		return
 	}
 
-	task, err := e.ingestionTaskSvc.TransitionTaskToRunning(e.ctx, taskMessage.TaskID)
+	task, err := e.ingestionTaskSvc.TransitionTaskToRunning(taskRootCtx, taskMessage.TaskID)
 	if err != nil {
 		if errors.Is(err, common.ErrTaskNotFound) {
 			common.Warn(fmt.Sprintf("task %s not found, skipping", taskMessage.TaskID))
@@ -631,20 +632,20 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 
 	// Carries the worker's attempt identity for RUNNING executions; other
 	// branches settle the message without starting a progress window.
-	runCtx := e.ctx
+	runCtx := taskRootCtx
 	switch task.Status {
 	case common.COMPLETED, common.STOPPED, common.FAILED:
 		common.Info(fmt.Sprintf("task %s is already %s", taskMessage.TaskID, task.Status))
 		e.ackHandle(hb, handle, taskMessage.TaskID)
 		return
 	case common.RUNNING:
-		validatedTask, validateErr := e.ingestionTaskSvc.ReloadAndValidateRunIdentity(e.ctx, task.ID)
+		validatedTask, validateErr := e.ingestionTaskSvc.ReloadAndValidateRunIdentity(taskRootCtx, task.ID)
 		if validateErr != nil {
 			var identityErr *servicepkg.InvalidRunIdentityError
 			if errors.As(validateErr, &identityErr) {
 				common.Error(fmt.Sprintf("task %s has permanent run identity error: %s", task.ID, identityErr.Reason), validateErr)
-				if e.markFailed(e.ctx, task.ID, fmt.Sprintf("Task rejected: invalid run identity (%s).", identityErr.Reason)) {
-					e.recordTerminalPipelineLog(e.ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task rejected: invalid run identity (%s).", identityErr.Reason))
+				if e.markFailed(taskRootCtx, task.ID, fmt.Sprintf("Task rejected: invalid run identity (%s).", identityErr.Reason)) {
+					e.recordTerminalPipelineLog(taskRootCtx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task rejected: invalid run identity (%s).", identityErr.Reason))
 					e.ackHandle(hb, handle, taskMessage.TaskID)
 				} else {
 					e.nackHandle(hb, handle, taskMessage.TaskID)
@@ -670,7 +671,7 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		// the worker that claimed this task, so we carry the per-task worker
 		// identity on the context here (before the call) rather than only on the
 		// task-scheduling context used for terminal events below.
-		runCtx = progressstore.WithAttempt(e.ctx, uuid.NewString())
+		runCtx = ingestprogress.WithAttempt(taskRootCtx, uuid.NewString())
 		if w != nil {
 			runCtx = observability.WithWorkerName(runCtx, fmt.Sprintf("worker-%d", w.id))
 		}
@@ -679,7 +680,7 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		// document was reset; every later write is fenced by this attempt.
 		starter := e.progressAttemptStarter
 		if starter == nil && e.deps != nil && e.deps.KV != nil {
-			starter = progressstore.New(e.deps.KV)
+			starter = ingestprogress.New(e.deps.KV)
 		}
 		if starter != nil {
 			e.beginProgressAttempt(runCtx, task, starter)
@@ -707,7 +708,7 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	if w != nil {
 		taskCtx.Ctx = observability.WithWorkerName(taskCtx.Ctx, fmt.Sprintf("worker-%d", w.id))
 	}
-	e.executeTaskWithHeartbeat(e.ctx, taskCtx, hb)
+	e.executeTaskWithHeartbeat(taskRootCtx, taskCtx, hb)
 }
 
 func (e *Ingestor) ackHandle(hb *Heartbeat, handle common.TaskHandle, taskID string) {
@@ -979,9 +980,13 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 		}
 		common.Info(fmt.Sprintf("Task %s cancelled", task.ID))
 		e.markTerminalProgress(task)
-		stopped := e.markStopped(context.Background(), task.ID)
+		// The cancel branch runs with an already-cancelled context. Detach it
+		// without dropping per-task identity (e.g. the observed subject), so
+		// terminal events keep their routing metadata.
+		detachedCtx := context.WithoutCancel(ctx)
+		stopped := e.markStopped(detachedCtx, task.ID)
 		if stopped {
-			e.recordTerminalPipelineLog(context.Background(), task, string(entity.TaskStatusCancel), "Task stopped by user.")
+			e.recordTerminalPipelineLog(detachedCtx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
 		}
 		return stopped
 	default:
@@ -1424,7 +1429,7 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	// Progress positions/phases are buffered in memory and drained by the sink's
 	// flusher, keeping KV I/O off the emitMu-guarded emit path. A nil/disabled
 	// client degrades to a no-op inside the store.
-	sink.installProgressWriter(progressstore.New(e.deps.KV), pipelineLogID, ingestionTask.DocumentID, ingestionTask.DatasetID, progressstore.AttemptFromContext(ctx))
+	sink.installProgressWriter(ingestprogress.New(e.deps.KV), pipelineLogID, ingestionTask.DocumentID, ingestionTask.DatasetID, ingestprogress.AttemptFromContext(ctx))
 	sink.detailEmitter = func(component, unit string, current, total uint32) {
 		log := observability.BuildProgressIngestLog(ctx, ingestionTask, &docTaskCtx.Doc, progressRun, component, unit, current, total)
 		common.LogIngest(&log)

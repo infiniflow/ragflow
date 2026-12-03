@@ -4194,6 +4194,7 @@ curl --request POST \
 
 - `agent_id`: (*Path parameter*)
   The ID of the associated agent.
+- `agent_version_id`: (*Body parameter*), `string` or `null`, optional. A saved version ID pins the session to that version of the agent. Omit it or pass `null` to use the current draft for every turn and resume. Draft edits can make a paused checkpoint incompatible. To use a custom workflow, save it as an agent version and pass its ID.
 - `user_id`: (*Body or query parameter*), `string`, *Optional*
   A user-defined ID associated with the created session. It can be provided either in the JSON request body or as a URL query parameter. If both are provided, the value in the request body takes precedence. If omitted, the tenant ID associated with the current API key is used.
 
@@ -4780,7 +4781,7 @@ curl --request GET \
 - `user_id`: (*Query parameter*), `string`
   The optional user-defined ID passed in when creating session.
 - `dsl`: (*Query parameter*), `boolean`
-  Indicates whether to include the dsl field of the sessions in the response. Defaults to `true`.
+  Includes the workflow DSL from the session's saved version or the current draft. Defaults to `true`. Use `include_dsl=true` on the single-session endpoint to request the same field.
 - `keywords`: (*Query parameter*), `string`
   Fuzzy-searches the session ID, session name, and session messages.
 - `from_date`: (*Query parameter*), `string`
@@ -5356,7 +5357,7 @@ Create an agent.
 - Method: POST
 - URL: `/api/v1/agents`
 - Headers:
-  - `'Content-Type: application/json`
+  - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`
 - Body:
   - `"title"`: `string`
@@ -5365,18 +5366,16 @@ Create an agent.
 
 ##### Request example
 
+Use [an exported workflow](../guides/agent/import_and_export_workflows.md#export-workflow) as the `dsl` object. Save the export as `workflow.json` in your current directory. The following example uses `jq` to put the exported JSON object under the `dsl` field.
+
 ```bash
-curl --request POST \
+jq --null-input --slurpfile workflow workflow.json \
+     '{title: "Test Agent", description: "A test agent", dsl: $workflow[0]}' |
+     curl --request POST \
      --url http://{address}/api/v1/agents \
      --header 'Content-Type: application/json' \
      --header 'Authorization: Bearer <YOUR_API_KEY>' \
-     --data '{
-         "title": "Test Agent",
-         "description": "A test agent",
-         "dsl": {
-           // ... Canvas DSL here ...
-         }
-     }'
+     --data-binary @-
 ```
 
 ##### Body parameters
@@ -5435,17 +5434,15 @@ Update an agent by id.
 
 ##### Request example
 
+This example updates only the description. To update the canvas, send the exported workflow as the `dsl` object, as shown in [Create agent](#create-agent).
+
 ```bash
 curl --request PUT \
      --url http://{address}/api/v1/agents/58af890a2a8911f0a71a11b922ed82d6 \
      --header 'Content-Type: application/json' \
      --header 'Authorization: Bearer <YOUR_API_KEY>' \
      --data '{
-         "title": "Test Agent",
-         "description": "A test agent",
-         "dsl": {
-           // ... Canvas DSL here ...
-         }
+         "description": "Updated agent description"
      }'
 ```
 

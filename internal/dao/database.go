@@ -602,6 +602,9 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 		if err = migrateSQLiteStore(ctx, DB, dataModels); err != nil {
 			return err
 		}
+		if err = migrateAgentSessionVersions(ctx, DB); err != nil {
+			return fmt.Errorf("failed to migrate agent session versions: %w", err)
+		}
 	} else if migrateDB {
 		// Mirror the Python flow, where tools/scripts/run_migrations.sh runs before
 		// the ORM creates and converges the schema: the manual migrations have to see
@@ -681,11 +684,12 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 			return fmt.Errorf("failed to backfill resource user IDs: %w", err)
 		}
 		// Normalize the Python / early-Go ingestion shapes that the earlier
-		// parser-config step deliberately left in component nodes and custom
-		// canvas DSLs. It runs last because its target version sorts above every
-		// other version-gated step.
+		// parser-config step deliberately left in component nodes and custom canvas DSLs.
 		if err = migrateIngestionLegacyConfigs(ctx, DB); err != nil {
 			return fmt.Errorf("failed to normalize legacy ingestion configs: %w", err)
+		}
+		if err = migrateAgentSessionVersions(ctx, DB); err != nil {
+			return fmt.Errorf("failed to migrate agent session versions: %w", err)
 		}
 		common.Info("Database schema migrated successfully")
 	} else {
@@ -704,6 +708,13 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 		// unknown-column error.
 		if err = requireDatasetVersionColumnEE(ctx, DB); err != nil {
 			return err
+		}
+		version, err := GetDatabaseMigrationVersion(ctx, DB)
+		if err != nil {
+			return fmt.Errorf("read agent session migration version: %w", err)
+		}
+		if !shouldSkipMigration(version, agentSessionVersionTargetVersion) {
+			return fmt.Errorf("agent sessions need migration: run ragflow_server --migrate")
 		}
 		// Ensure the Go-exclusive runtime tables exist. The manual migrations are
 		// performed by the standalone --migrate action, so a server-mode process

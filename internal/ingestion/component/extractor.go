@@ -54,15 +54,16 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/modelcontext"
 	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
+	"ragflow/internal/utility/modelcontext"
 )
 
 // componentNameExtractor is the canonical Extractor component name; the value
@@ -1409,23 +1410,37 @@ func setMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, s
 	chunkcache.Set(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID), string(data))
 }
 
+// extractorChatTarget is one resolved chat endpoint: the driver, the invoked
+// model name, and the tenant-model ID the failover flip retires.
+type extractorChatTarget struct {
+	driver    string
+	modelName string
+	memberID  string
+	apiKey    string
+	baseURL   string
+}
+
 // callRaw runs one chat call against the LLM (per chunk in the normal path)
-// and returns the raw response. It holds the shared plumbing — driver/target
-// resolution, message assembly, temperature override, retry — but deliberately
-// does NOT clean or parse the response. Callers pick the view they need:
+// and returns the raw response. It holds the shared plumbing — target
+// resolution through the group-failover orchestrator, message assembly,
+// temperature override, retry — but deliberately does NOT clean or parse the
+// response. Callers pick the view they need:
 //
 //   - callText wraps callRaw with the LLM-layer two-step cleanup (think +
 //     tool_call) and returns a plain string.
 //   - callStructured wraps callRaw with cleanup + explicit JSON parsing and
 //
 // returns a map — the metadata path, matching gen_metadata
+//
+// Target resolution runs through dao.InvokeWithGroupFailover: a gp- llm_id
+// resolves to the group's current member, and a member whose invocation fails
+// retryably (member-health errors only; a rejected request fails identically
+// on any member) is retired inactive and the call replays on the next member
+// with a fresh per-call budget. Non-group references collapse to a single
+// resolve+invoke attempt.
 func (c *ExtractorComponent) callRaw(ctx context.Context, db *gorm.DB, in extractorInputs, systemPrompt, chunkText string) (*extractorChatResponse, error) {
 	if strings.TrimSpace(chunkText) == "" {
 		return nil, fmt.Errorf("extractor: chunk text is empty")
-	}
-	driver, modelName, memberID, apiKey, baseURL, err := resolveExtractorChatTarget(ctx, db, in.llmID)
-	if err != nil {
-		return nil, err
 	}
 	msgs := buildExtractorMessages(systemPrompt, chunkText)
 	fitted, fitErr := fitExtractorMessages(ctx, db, in.llmID, msgs)
@@ -1435,43 +1450,82 @@ func (c *ExtractorComponent) callRaw(ctx context.Context, db *gorm.DB, in extrac
 	msgs = fitted
 	userTrimmed := userTurnTrimmed(chunkText, fitted)
 	inv := getExtractorChatInvoker()
-	req := extractorChatRequest{
-		Driver:    driver,
-		ModelName: modelName,
-		ModelID:   memberID,
-		APIKey:    apiKey,
-		BaseURL:   baseURL,
-		Messages:  msgs,
-	}
-	// Only override the temperature when the caller set one. A nil
-	// Temperature lets the model / chat-model default decide, matching
-	// generic Extractor path; keyword/question helpers set
-	// extractorTemperature (0.2) to mirror
-	if in.temperature != nil {
-		temp := *in.temperature
-		req.Temperature = &temp
-	}
+
 	var resp *extractorChatResponse
-	// One hung-call ceiling per LLM request (see extractorChatTimeout).
-	// RetryWithBackoff treats a budget expiry as terminal (no retry), so a
-	// hung call burns at most one attempt. The pool jobs map the expiry to
-	// a per-chunk skip; anything else keeps fail-fast semantics.
-	budget := extractorChatTimeout()
-	callCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	if err := common.RetryWithBackoff(callCtx, extractorRetryMax, extractorRetryDelay, func() error {
-		r, e := inv.Chat(callCtx, req)
-		resp = r
-		return e
-	}, isRetryableLLMError); err != nil {
-		// The resolved chat target failed after retries: flip the exact gp-
-		// member the invocation used (req.ModelID) inactive and evict the
-		// cached target, so a retry that re-resolves picks the next member.
-		noteGroupMemberFailure(ctx, db, extractorTenantIDFromCtx(ctx), entity.ModelTypeChat, in.llmID, req.ModelID)
+	var attemptedIDs []string
+	// resolveThroughCache is the first-attempt resolver: it may serve the
+	// per-run cached target. The RE-resolver must not touch the cache at all:
+	// after a flip it still holds the retired member (serving it makes the
+	// orchestrator see nextID == lastID and stop the cascade right after the
+	// first failure), and invalidate alone is not enough — a concurrent pool
+	// job that started resolving BEFORE the flip publishes the retired member
+	// back into the cache AFTER the invalidation. Going through
+	// resolveExtractorChatTargetUncached turns the flip into the next member
+	// regardless of what the other jobs are doing.
+	resolveThroughCache := func(ctx context.Context) (extractorChatTarget, error) {
+		driver, modelName, memberID, apiKey, baseURL, rerr := resolveExtractorChatTarget(ctx, db, in.llmID)
+		return extractorChatTarget{driver: driver, modelName: modelName, memberID: memberID, apiKey: apiKey, baseURL: baseURL}, rerr
+	}
+	resolveAfterFlip := func(ctx context.Context) (extractorChatTarget, error) {
+		if cache := extractorModelCacheFromCtx(ctx); cache != nil {
+			cache.invalidate(in.llmID)
+		}
+		driver, modelName, memberID, apiKey, baseURL, rerr := resolveExtractorChatTargetUncached(ctx, db, in.llmID)
+		return extractorChatTarget{driver: driver, modelName: modelName, memberID: memberID, apiKey: apiKey, baseURL: baseURL}, rerr
+	}
+	err := dao.InvokeWithGroupFailover(ctx, db, extractorTenantIDFromCtx(ctx), entity.ModelTypeChat, in.llmID,
+		resolveThroughCache, resolveAfterFlip,
+		func(ctx context.Context, t extractorChatTarget) error {
+			attemptedIDs = append(attemptedIDs, t.memberID)
+			req := extractorChatRequest{
+				Driver:    t.driver,
+				ModelName: t.modelName,
+				ModelID:   t.memberID,
+				APIKey:    t.apiKey,
+				BaseURL:   t.baseURL,
+				Messages:  msgs,
+			}
+			// Only override the temperature when the caller set one. A nil
+			// Temperature lets the model / chat-model default decide, matching
+			// generic Extractor path; keyword/question helpers set
+			// extractorTemperature (0.2) to mirror
+			if in.temperature != nil {
+				temp := *in.temperature
+				req.Temperature = &temp
+			}
+			// One hung-call ceiling per LLM request (see
+			// extractorChatTimeout), applied per member: RetryWithBackoff
+			// treats a budget expiry as terminal (no retry), so a hung call
+			// burns at most one attempt on this member, and the failover
+			// cascade moves on to the next member with a fresh budget. The
+			// pool jobs map the expiry to a per-chunk skip; anything else
+			// keeps fail-fast semantics.
+			budget := extractorChatTimeout()
+			callCtx, cancel := context.WithTimeout(ctx, budget)
+			defer cancel()
+			return common.RetryWithBackoff(callCtx, extractorRetryMax, extractorRetryDelay, func() error {
+				r, e := inv.Chat(callCtx, req)
+				resp = r
+				return e
+			}, isRetryableLLMError)
+		},
+		func(t extractorChatTarget) string { return t.memberID },
+		groupModelFailoverCanRetry)
+	if err != nil {
+		// The invocation failed (after the cascade, if any): evict the cached
+		// target so the next chunk re-resolves — the flip, if any, already
+		// retired the member in the database.
 		if cache := extractorModelCacheFromCtx(ctx); cache != nil {
 			cache.invalidate(in.llmID)
 		}
 		return nil, err
+	}
+	if len(attemptedIDs) > 1 {
+		// The cascade succeeded on a later member: evict too, or the cache
+		// keeps serving the retired member the flip just retired.
+		if cache := extractorModelCacheFromCtx(ctx); cache != nil {
+			cache.invalidate(in.llmID)
+		}
 	}
 	if resp == nil {
 		// Defensive: a provider adapter returning (nil, nil) would otherwise

@@ -81,7 +81,7 @@ export function SessionChat({ session }: SessionChatProps) {
     streamSessionId,
     requestedSessionId,
     reapplyStreamedAnswer,
-  } = useSendSessionMessage();
+  } = useSendSessionMessage(session);
 
   const { buildInputList, handleOk, isWaiting } = useAwaitComponentData({
     derivedMessages,

@@ -30,8 +30,8 @@ import (
 	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
 	"ragflow/internal/permission"
+	"ragflow/internal/utility/modelcontext"
 )
 
 // modelTarget is the private result of resolving a model reference. Callers
@@ -621,6 +621,27 @@ func (f *ModelFactory) DefaultModelReference(ctx context.Context, modelType enti
 	return f.defaultModelReference(ctx, modelType)
 }
 
+// DefaultModelRefPreservingGroup resolves the tenant's default model reference
+// of modelType while keeping a gp- group default UN-picked. ResolveDefaultInfo
+// + ModelReference collapse a group default to its first active member, which
+// both shows a member name where the UI expects the group name and pins the
+// consuming feature to one member at creation time, stripping the group's
+// failover provenance. Group defaults come back as the raw gp- reference;
+// anything else falls through to the resolved member reference. The error is
+// ErrNoDefaultModel-wrapped when no default is configured.
+func (f *ModelFactory) DefaultModelRefPreservingGroup(ctx context.Context, modelType entity.ModelType) (string, error) {
+	if ref, err := f.defaultModelReference(ctx, modelType); err == nil {
+		if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+			return ref, nil
+		}
+	}
+	info, err := f.ResolveDefaultInfo(ctx, modelType)
+	if err != nil {
+		return "", err
+	}
+	return ModelReference(info), nil
+}
+
 func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
 	if modelType == 0 {
 		return "", fmt.Errorf("%w: model type is required", errModelConfigUnavailable)
@@ -914,18 +935,45 @@ func (s *ModelFactory) resolveModelRecords(ctx context.Context, requestedType en
 	}
 	if userID != "" && !nonOwnerPermissionsChecked {
 		checker := permission.NewDatabaseChecker(dao.DB)
-		if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindModelProvider, ID: provider.ID}, permission.OperationRead); err != nil {
-			return nil, fmt.Errorf("%w: user %s cannot read model provider %q: %w", errModelConfigUnavailable, userID, provider.ProviderName, err)
-		}
-		if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID}, permission.OperationUse); err != nil {
-			return nil, fmt.Errorf("%w: user %s cannot use model instance %q: %w", errModelConfigUnavailable, userID, instance.InstanceName, err)
+		resourceRefs := []permission.ResourceRef{
+			{Kind: permission.ResourceKindModelProvider, ID: provider.ID},
+			{Kind: permission.ResourceKindModelInstance, ID: instance.ID},
 		}
 		for _, candidate := range checkedModels {
-			if !strings.EqualFold(candidate.Status, "active") {
-				continue
+			if strings.EqualFold(candidate.Status, "active") {
+				resourceRefs = append(resourceRefs, permission.ResourceRef{Kind: permission.ResourceKindModel, ID: candidate.ID})
 			}
-			if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindModel, ID: candidate.ID}, permission.OperationUse); err != nil {
-				return nil, fmt.Errorf("%w: user %s cannot use model %q: %w", errModelConfigUnavailable, userID, modelRef, err)
+		}
+		checkResource := func(ref permission.ResourceRef) error {
+			operation := permission.OperationUse
+			if ref.Kind == permission.ResourceKindModelProvider {
+				operation = permission.OperationRead
+			}
+			if err := checker.CheckResource(ctx, ref, operation); err != nil {
+				switch ref.Kind {
+				case permission.ResourceKindModelProvider:
+					return fmt.Errorf("%w: user %s cannot read model provider %q: %w", errModelConfigUnavailable, userID, provider.ProviderName, err)
+				case permission.ResourceKindModelInstance:
+					return fmt.Errorf("%w: user %s cannot use model instance %q: %w", errModelConfigUnavailable, userID, instance.InstanceName, err)
+				default:
+					return fmt.Errorf("%w: user %s cannot use model %q: %w", errModelConfigUnavailable, userID, modelRef, err)
+				}
+			}
+			return nil
+		}
+		accesses, accessErr := checker.ResolveAccesses(ctx, resourceRefs)
+		for _, ref := range resourceRefs {
+			operation := permission.OperationUse
+			if ref.Kind == permission.ResourceKindModelProvider {
+				operation = permission.OperationRead
+			}
+			if accessErr == nil {
+				if access, ok := accesses[ref]; ok && access.Allows(operation) {
+					continue
+				}
+			}
+			if err := checkResource(ref); err != nil {
+				return nil, err
 			}
 		}
 	}

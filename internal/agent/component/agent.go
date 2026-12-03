@@ -55,7 +55,7 @@ import (
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
+	"ragflow/internal/utility/modelcontext"
 
 	"go.uber.org/zap"
 )

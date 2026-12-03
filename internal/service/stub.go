@@ -79,6 +79,10 @@ func checkAgentDeleteAccess(ctx context.Context, canvasID string) error {
 	}, permission.OperationDelete)
 }
 
+func documentWriteOperations(datasetOperation, documentOperation permission.Operation) (permission.Operation, permission.Operation) {
+	return datasetOperation, documentOperation
+}
+
 // CheckDocumentWrite checks whether the caller can write the document.
 func CheckDocumentWrite(ctx context.Context, documentID, datasetID string, datasetOperation, documentOperation permission.Operation) error {
 	checker := permission.NewDatabaseChecker(dao.DB)

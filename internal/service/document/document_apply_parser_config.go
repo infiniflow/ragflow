@@ -68,8 +68,8 @@ func (s *DocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetI
 			return normalized
 		}
 		if kb.PipelineID != nil && strings.TrimSpace(*kb.PipelineID) != "" {
-			if err := checker.CheckDependency(ctx, ref,
-				permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: *kb.PipelineID},
+			if err := checker.CheckDependencies(ctx, ref,
+				[]permission.ResourceRef{{Kind: permission.ResourceKindCanvas, ID: *kb.PipelineID}},
 				permission.OperationUpdate, permission.OperationUse); err != nil {
 				var normalized error
 				code, normalized = permissionresponse.Normalize(err)
