@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
@@ -59,50 +60,39 @@ func (s *DocumentService) documentKnowledgeCompileTypes(ctx context.Context, ten
 	if s.docEngine == nil {
 		return nil, nil, nil
 	}
-	indexName := fmt.Sprintf("ragflow_%s", tenantID)
 	seenVariants := make(map[string]struct{})
 	seenTaskTypes := make(map[string]struct{})
-	for offset := 0; ; offset += 1000 {
-		searchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
-		result, err := s.docEngine.Search(searchCtx, &types.SearchRequest{
-			IndexNames:         []string{indexName},
-			KbIDs:              []string{datasetID},
-			Offset:             offset,
-			Limit:              1000,
-			SelectFields:       []string{"compile_kwd", "compilation_template_kind_kwd", "type_kwd"},
-			Filter:             map[string]any{"doc_id": []string{documentID}},
-			IncludeUnavailable: true,
-		})
-		cancel()
-		if err != nil {
-			return nil, nil, err
+	err := engine.VisitChunkGroups(ctx, s.docEngine, types.ChunkGroupRequest{
+		IndexName:          fmt.Sprintf("ragflow_%s", tenantID),
+		DatasetID:          datasetID,
+		Fields:             []string{"compile_kwd", "compilation_template_kind_kwd", "type_kwd"},
+		Filter:             map[string]any{"doc_id": []string{documentID}},
+		RequireAnyField:    []string{"compile_kwd", "compilation_template_kind_kwd"},
+		IncludeUnavailable: true,
+	}, cleanupBatchTimeout, func(group types.ChunkGroup) error {
+		row := group.Fields
+		if types.IsNavigationRow(row) {
+			return nil
 		}
-		if result == nil || len(result.Chunks) == 0 {
-			break
+		kind := types.CompilationKind(row)
+		variant, variantErr := kccommon.KindToVariant(kind)
+		if variantErr != nil {
+			variant, variantErr = knowledge_compile.KwdToVariant(strings.TrimSpace(documentStoreString(row["compile_kwd"])))
 		}
-		for _, row := range result.Chunks {
-			if types.IsNavigationRow(row) {
-				continue
+		if variantErr == nil {
+			seenVariants[string(variant)] = struct{}{}
+			taskType, taskTypeErr := kccommon.KindToTaskType(kind)
+			if taskTypeErr != nil {
+				taskType = kccommon.VariantToTaskType(variant)
 			}
-			kind := types.CompilationKind(row)
-			variant, variantErr := kccommon.KindToVariant(kind)
-			if variantErr != nil {
-				variant, variantErr = knowledge_compile.KwdToVariant(strings.TrimSpace(documentStoreString(row["compile_kwd"])))
-			}
-			if variantErr == nil {
-				seenVariants[string(variant)] = struct{}{}
-				taskType, taskTypeErr := kccommon.KindToTaskType(kind)
-				if taskTypeErr != nil {
-					taskType = kccommon.VariantToTaskType(variant)
-				}
-				if taskType != "" {
-					seenTaskTypes[taskType] = struct{}{}
-				}
+			if taskType != "" {
+				seenTaskTypes[taskType] = struct{}{}
 			}
 		}
-		if int64(offset+len(result.Chunks)) >= result.Total {
-			break
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	variants := make([]string, 0, len(seenVariants))
 	for variant := range seenVariants {

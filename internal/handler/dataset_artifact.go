@@ -22,6 +22,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
@@ -349,6 +350,18 @@ func (h *DatasetArtifactHandler) ListArtifactTopics(c *gin.Context) {
 	}
 	datasetID := c.Param("dataset_id")
 	keywords := strings.TrimSpace(c.Query("keywords"))
+	if keywords == "" {
+		items, err := h.svc.ListWikiTopicsWithSourceAccess(c.Request.Context(), tenantID, datasetID,
+			func(groups [][]string) ([]bool, error) { return readableArtifactSources(c, datasetID, groups) })
+		if err == nil {
+			common.RespondSuccess(c, gin.H{"total": int64(len(items)), "items": items}, "success")
+			return
+		}
+		if !errors.Is(err, types.ErrChunkGroupingUnsupported) {
+			common.RespondError(c, common.CodeDataError, err.Error())
+			return
+		}
+	}
 	pages := make([]service.WikiPageItem, 0)
 	for _, pageType := range []string{"concept", "entity", "topic"} {
 		visiblePages, _, err := h.svc.ListWikiPagesWithSourceAccess(c.Request.Context(), tenantID, datasetID, pageType, "", "", 1, 1000000,
