@@ -3,12 +3,7 @@ import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import { useVisibleIntegrationChildren } from '@/ee/hooks/use-visible-integration-children';
 import { cn } from '@/lib/utils';
 import { LucideChevronDown } from 'lucide-react';
-import {
-  useCallback,
-  useEffect,
-  useState,
-  type PropsWithChildren,
-} from 'react';
+import { useCallback, useState, type PropsWithChildren } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
 import {
@@ -16,6 +11,7 @@ import {
   IntegrationsNavItem,
   matchesPath,
   NavItem,
+  NavIcon,
   useActiveNavigation,
 } from './navigation';
 import { useSidebarCollapse } from './use-sidebar-collapse';
@@ -48,19 +44,21 @@ export function NavItemLink({ item }: { item: NavItem }) {
       <Button
         asLink
         to={item.path}
-        block
+        block={!collapsed}
         variant="ghost"
         aria-label={t(item.labelKey)}
         aria-current={isActive ? 'page' : undefined}
         className={cn(
-          'h-10 justify-start gap-2.5 px-3 text-base',
+          'h-10 justify-start gap-1 p-0 text-base',
           collapsed
             ? 'size-10 justify-center p-0'
             : 'max-md:size-10 max-md:justify-center max-md:p-0',
           isActive && 'bg-bg-card text-text-primary',
         )}
       >
-        <Icon className="size-5 shrink-0 stroke-[1.5]" />
+        <span className="flex size-10 shrink-0 items-center justify-center">
+          <Icon className="size-5 shrink-0 stroke-[1.5]" />
+        </span>
         <span className={cn('hidden truncate', !collapsed && 'md:inline')}>
           {t(item.labelKey)}
         </span>
@@ -69,65 +67,87 @@ export function NavItemLink({ item }: { item: NavItem }) {
   );
 }
 
-export function IntegrationsNavGroup() {
+export type NavGroupChild = {
+  key: string;
+  path: string;
+  labelKey: string;
+  icon?: NavIcon;
+};
+
+type CollapsibleNavGroupProps = {
+  id: string;
+  labelKey: string;
+  icon: NavIcon;
+  items: NavGroupChild[];
+};
+
+export function CollapsibleNavGroup({
+  id,
+  labelKey,
+  icon: Icon,
+  items,
+}: CollapsibleNavGroupProps) {
   const { t } = useTranslation();
   const { pathname } = useLocation();
   const { collapsed } = useSidebarCollapse();
-  const integrationChildren =
-    useVisibleIntegrationChildren(IntegrationChildren);
-  const activeIntegrationKey = integrationChildren.find((child) =>
+  const activeChildKey = items.find((child) =>
     matchesPath(pathname, child.path),
   )?.key;
-  const [expanded, setExpanded] = useState(Boolean(activeIntegrationKey));
+  const [expanded, setExpanded] = useState(Boolean(activeChildKey));
+  const [previousActiveChildKey, setPreviousActiveChildKey] =
+    useState(activeChildKey);
 
-  // Follow navigation into an integrations page even when the user
-  // collapsed the group before.
-  useEffect(() => {
-    if (activeIntegrationKey) {
+  // Follow navigation into a child page even when the user collapsed the group before.
+  // Synchronize during render to avoid committing the stale collapsed state first.
+  if (activeChildKey !== previousActiveChildKey) {
+    setPreviousActiveChildKey(activeChildKey);
+    if (activeChildKey) {
       setExpanded(true);
     }
-  }, [activeIntegrationKey]);
+  }
 
   const toggleExpanded = useCallback(() => {
     setExpanded((prev) => !prev);
   }, []);
 
-  const Icon = IntegrationsNavItem.icon;
-  const isActive = Boolean(activeIntegrationKey);
+  const isActive = Boolean(activeChildKey);
+
+  if (items.length === 0) {
+    return null;
+  }
 
   return (
     <div>
-      <NavItemTooltip
-        collapsed={collapsed}
-        label={t(IntegrationsNavItem.labelKey)}
-      >
+      <NavItemTooltip collapsed={collapsed} label={t(labelKey)}>
         <Button
-          block
+          block={!collapsed}
           variant="ghost"
-          aria-label={t(IntegrationsNavItem.labelKey)}
+          aria-label={t(labelKey)}
           aria-expanded={expanded}
-          aria-controls="integrations-nav-children"
+          aria-controls={id}
           onClick={toggleExpanded}
           className={cn(
-            'h-10 justify-start gap-2.5 px-3 text-base',
+            'h-10 justify-start gap-1 p-0 text-base',
             collapsed
               ? 'size-10 justify-center p-0'
               : 'max-md:size-10 max-md:justify-center max-md:p-0',
             isActive && 'text-text-primary',
           )}
         >
-          <Icon className="size-5 shrink-0 stroke-[1.5]" />
+          <span className="flex size-10 shrink-0 items-center justify-center">
+            <Icon className="size-5 shrink-0 stroke-[1.5]" />
+          </span>
           <span
             className={cn(
               'hidden flex-1 truncate text-start',
               !collapsed && 'md:inline',
             )}
           >
-            {t(IntegrationsNavItem.labelKey)}
+            {t(labelKey)}
           </span>
           <LucideChevronDown
             className={cn(
-              'hidden size-4 shrink-0 transition-transform',
+              'hidden size-4 shrink-0 transition-transform md:me-3',
               !collapsed && 'md:block',
               expanded && 'rotate-180',
             )}
@@ -137,32 +157,34 @@ export function IntegrationsNavGroup() {
 
       {expanded && (
         <ul
-          id="integrations-nav-children"
+          id={id}
           className={cn(
             'mt-1 flex flex-col gap-1',
-            collapsed ? 'items-center' : 'max-md:items-center',
+            collapsed ? 'items-center' : 'max-md:items-center md:ps-2.5',
           )}
         >
-          {integrationChildren.map((child) => {
-            const isChildActive = activeIntegrationKey === child.key;
+          {items.map((child) => {
+            const isChildActive = activeChildKey === child.key;
+            const ChildIcon = child.icon;
             return (
               <li key={child.key}>
                 <NavItemTooltip collapsed={collapsed} label={t(child.labelKey)}>
                   <Button
                     asLink
                     to={child.path}
-                    block
+                    block={!collapsed}
                     variant="ghost"
                     aria-label={t(child.labelKey)}
                     aria-current={isChildActive ? 'page' : undefined}
                     className={cn(
-                      'h-9 justify-start px-3 text-sm',
+                      'h-9 justify-start gap-2.5 px-3 text-sm',
                       collapsed
                         ? 'size-9 justify-center p-0'
-                        : 'max-md:size-9 max-md:justify-center max-md:p-0 md:ps-11',
+                        : 'max-md:size-9 max-md:justify-center max-md:p-0',
                       isChildActive && 'bg-bg-card text-text-primary',
                     )}
                   >
+                    {ChildIcon && <ChildIcon className="size-4 shrink-0" />}
                     <span
                       className={cn(
                         'hidden truncate',
@@ -170,9 +192,6 @@ export function IntegrationsNavGroup() {
                       )}
                     >
                       {t(child.labelKey)}
-                    </span>
-                    <span className={cn(!collapsed && 'md:hidden')} aria-hidden>
-                      {t(child.labelKey).charAt(0)}
                     </span>
                   </Button>
                 </NavItemTooltip>
@@ -182,6 +201,20 @@ export function IntegrationsNavGroup() {
         </ul>
       )}
     </div>
+  );
+}
+
+export function IntegrationsNavGroup() {
+  const integrationChildren =
+    useVisibleIntegrationChildren(IntegrationChildren);
+
+  return (
+    <CollapsibleNavGroup
+      id="integrations-nav-children"
+      labelKey={IntegrationsNavItem.labelKey}
+      icon={IntegrationsNavItem.icon}
+      items={integrationChildren}
+    />
   );
 }
 

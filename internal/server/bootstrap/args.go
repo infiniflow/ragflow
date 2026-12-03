@@ -21,15 +21,25 @@ package bootstrap
 // runners and the API server wiring can be moved into their own packages and
 // still receive the parsed arguments.
 type ServerArgs struct {
-	Mode          *string // admin | api | ingestor | syncer | chatter | deepdoc | migrate
-	HelpFlag      bool
-	VersionFlag   bool
-	LogLevel      *string
-	ConfigPath    *string      // Used by admin, api; user defined config path
+	Mode        *string // admin | api | ingestor | syncer | chatter | deepdoc | migrate
+	HelpFlag    *bool   // show help
+	VersionFlag *bool
+	LogLevel    *string
+	ConfigPath  *string // Used by admin, api; user defined config path
+	// DataDir is the desktop build's root directory for its in-process
+	// backends. nil means "unspecified": the desktop entry then falls back to
+	// RAGFLOW_DESKTOP_DATA_DIR, then ~/.ragflow/desktop. The server build
+	// never reads it.
+	DataDir *string
+	// UI, when set, serves the frontend bundled into the desktop build on a
+	// loopback port. UIReadyFile is where that port is published for the window
+	// shell; both are no-ops in the server build.
+	UI            *bool
+	UIReadyFile   *string
 	InitSuperUser bool         // Used by admin;
 	Port          *int         // Used by admin, api
 	Name          *string      // server name
-	EnablePProf   bool         // enable pprof
+	EnablePProf   *bool        // enable pprof
 	Ready         func() error // called after service startup
 
 	// DeepdocInferenceConcurrency, when set, overrides the DeepDoc inference
@@ -38,21 +48,18 @@ type ServerArgs struct {
 	// DeepdocInferenceCPUCores, when set, overrides the DeepDoc inference CPU-core
 	// budget from env/config. nil means "unspecified" (0 means "all cores").
 	DeepdocInferenceCPUCores *int
+	// DeepdocDevice, when set, selects the DeepDoc inference device
+	// (cpu | gpu[:id]). The OSS build accepts only cpu; gpu fails fast at
+	// startup with a "not supported" error (GPU is enterprise-only).
+	DeepdocDevice *string
 	// IngestorTier, when set, restricts which ingestion lanes the ingestor
 	// consumes. nil means "unspecified" (default: the lowest-priority lane).
 	IngestorTier *string
 }
 
-// SelectedLogLevel resolves the effective log level: an explicit --log-level
-// (non-nil) wins, otherwise the configured level, otherwise "info".
-func SelectedLogLevel(args *ServerArgs, configured string) string {
+func GetLogLevel(args *ServerArgs) string {
 	if args.LogLevel != nil {
 		return *args.LogLevel
 	}
-
-	if configured == "" {
-		return "info"
-	}
-
-	return configured
+	return "warn"
 }

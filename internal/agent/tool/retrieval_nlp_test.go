@@ -398,22 +398,16 @@ func TestNLPRetrievalAdapter_ResolveDatasetsRequiresEveryDataset(t *testing.T) {
 	}
 }
 
-func TestNLPRetrievalAdapter_SearchRejectsDatasetsFromMultipleTenants(t *testing.T) {
-	a := &NLPRetrievalAdapter{
-		svc: &nlp.RetrievalService{},
-		kbDAO: fakeKnowledgebaseLookup{
-			kbs: []*entity.Knowledgebase{
-				{ID: "kb-1", TenantID: "tenant-a", EmbdID: "embedding@provider"},
-				{ID: "kb-2", TenantID: "tenant-b", EmbdID: "embedding@provider"},
-			},
-		},
-	}
-	_, err := a.Search(t.Context(), nil, RetrievalRequest{
+func TestNLPRetrievalAdapter_RequestKeepsEveryDatasetTenant(t *testing.T) {
+	// Datasets bound to one conversation may live in different tenants (a
+	// team-shared dataset stays in the sharing tenant), and the retrieval request
+	// must carry all of them so the engine searches every dataset's index.
+	got := nlpRequestFromRetrieval(RetrievalRequest{
 		Query:      "hi",
 		DatasetIDs: []string{"kb-1", "kb-2"},
-	})
-	if err == nil || err.Error() != "retrieval: datasets span multiple tenants" {
-		t.Fatalf("Search error = %v, want multiple-tenant rejection", err)
+	}, []string{"tenant-a", "tenant-b"}, 3, &modelModule.EmbeddingModel{}, false)
+	if len(got.TenantIDs) != 2 || got.TenantIDs[0] != "tenant-a" || got.TenantIDs[1] != "tenant-b" {
+		t.Fatalf("TenantIDs = %v, want [tenant-a tenant-b]", got.TenantIDs)
 	}
 }
 
@@ -501,68 +495,6 @@ func TestNLPRetrievalAdapter_ResolveDatasetsUsesDatasetTenants(t *testing.T) {
 	}
 }
 
-func TestNLPRetrievalAdapter_ResolveEmbeddingModelPriority(t *testing.T) {
-	tenantEmbeddingID := "tenant-embedding-1"
-	tests := []struct {
-		name     string
-		kb       *entity.Knowledgebase
-		wantCall string
-	}{
-		{
-			name: "tenant embedding id",
-			kb: &entity.Knowledgebase{
-				ID:           "kb-1",
-				TenantID:     "tenant-1",
-				EmbdID:       "embedding@provider",
-				TenantEmbdID: &tenantEmbeddingID,
-			},
-			wantCall: "resolve:tenant-embedding-1",
-		},
-		{
-			name: "knowledge base embedding reference",
-			kb: &entity.Knowledgebase{
-				ID:       "kb-1",
-				TenantID: "tenant-1",
-				EmbdID:   "embedding@provider",
-			},
-			wantCall: "resolve:embedding@provider",
-		},
-		{
-			name: "tenant default only when knowledge base has no model",
-			kb: &entity.Knowledgebase{
-				ID:       "kb-1",
-				TenantID: "tenant-1",
-			},
-			wantCall: "resolve:",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			var gotRef string
-			adapter := &NLPRetrievalAdapter{
-				modelConstructors: RetrievalModelConstructors{
-					Embedding: func(_ context.Context, _ string, modelRef string) (*modelModule.EmbeddingModel, error) {
-						gotRef = modelRef
-						modelName := "resolved-model"
-						return modelModule.NewEmbeddingModel(&modelModule.DummyModel{}, &modelName, &modelModule.APIConfig{}, 512), nil
-					},
-				},
-			}
-			model, err := adapter.resolveEmbeddingModel(t.Context(), test.kb)
-			if err != nil {
-				t.Fatalf("resolveEmbeddingModel: %v", err)
-			}
-			if got := "resolve:" + gotRef; got != test.wantCall {
-				t.Fatalf("constructor model ref = %q, want %q", got, test.wantCall)
-			}
-			if model == nil || model.ModelName == nil || *model.ModelName != "resolved-model" {
-				t.Fatalf("resolved model = %#v", model)
-			}
-		})
-	}
-}
-
 func TestValidateEmbeddingModelsRejectsDifferentTenantModels(t *testing.T) {
 	firstID := "tenant-embedding-1"
 	secondID := "tenant-embedding-2"
@@ -639,7 +571,7 @@ func (s *stubRankFeatureEnhancer) CrossLanguages(context.Context, string, string
 }
 
 func (s *stubRankFeatureEnhancer) FilterDocuments(
-	context.Context, map[string]any, string, *modelModule.ChatModel, []string, []string,
+	context.Context, map[string]any, string, string, *modelModule.ChatModel, []string, []string,
 ) ([]string, error) {
 	return nil, nil
 }

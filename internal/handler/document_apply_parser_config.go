@@ -23,7 +23,15 @@ func (h *DocumentHandler) ApplyDatasetParserConfig(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "dataset_id is required")
 		return
 	}
-	result, code, err := h.documentService.ApplyDatasetParserConfig(c.Request.Context(), datasetID)
+	// The body is optional and only the enterprise build reads it: the open
+	// source build keeps no version history, so there is nothing to compare the
+	// saved settings against and the request body is not parsed at all.
+	parserConfigDefaults, parseErr := parserConfigDefaultsFromRequest(c)
+	if parseErr != nil {
+		common.RespondError(c, common.CodeArgumentError, parseErr.Error())
+		return
+	}
+	result, code, err := h.documentService.ApplyDatasetParserConfig(c.Request.Context(), datasetID, parserConfigDefaults)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return

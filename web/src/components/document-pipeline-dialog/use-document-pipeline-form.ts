@@ -21,6 +21,7 @@ import {
   useResetParserConfigOnPipelineChange,
 } from '@/hooks/use-pipeline-operator';
 import { useFetchPipelineVersionList } from '@/hooks/use-pipeline-version-request';
+import { useParserConfigDefaults } from '@/ee/hooks/use-parser-config-defaults';
 import { IChangeParserRequestBody } from '@/interfaces/request/document';
 import {
   getOperatorType,
@@ -200,6 +201,11 @@ export function useDocumentPipelineForm({
     operatorNodes,
   });
 
+  // The tabs' starting values, already in the shape the server stores. The
+  // enterprise seam supplies them for the version diff it writes; the
+  // open-source build gets undefined and the save carries no defaults at all.
+  const parserConfigDefaults = useParserConfigDefaults(operatorNodes);
+
   // Design section 8 (T37): an unpinned document still pre-selects the latest
   // concrete version once the version list resolves. The "switch pipeline
   // clears the pinned version" sync (design 5/B4) needs no effect here: the
@@ -239,26 +245,36 @@ export function useDocumentPipelineForm({
 
   const buildSubmitData = useCallback(
     (data: z.infer<typeof FormSchema>): IChangeParserRequestBody => {
-      const transformedConfig: Record<string, any> = {};
-      for (const [operatorId, config] of Object.entries(
-        data.parser_config ?? {},
-      )) {
-        transformedConfig[operatorId] = transformFormConfigToApi(
-          getOperatorType(operatorId),
-          config as Record<string, any>,
-        );
-      }
+      const transformAll = (config: Record<string, any>) => {
+        const transformed: Record<string, any> = {};
+        for (const [operatorId, operatorConfig] of Object.entries(
+          config ?? {},
+        )) {
+          transformed[operatorId] = transformFormConfigToApi(
+            getOperatorType(operatorId),
+            operatorConfig as Record<string, any>,
+          );
+        }
+        return transformed;
+      };
 
       const isPipeline = data.parse_type === ParseType.Pipeline;
       return {
         parser_id: isPipeline ? '' : (data.parser_id ?? ''),
         pipeline_id: isPipeline ? data.pipeline_id : '',
         pipeline_version_id: isPipeline ? (data.pipeline_version_id ?? '') : '',
-        parser_config: transformedConfig,
+        parser_config: transformAll(data.parser_config ?? {}),
+        // The tabs' starting values travel with the save: the state's diff is
+        // computed on the server while it is written, so a parameter the form
+        // filled in is not read back as one the user chose. Only the enterprise
+        // seam supplies them; the open-source build sends no defaults at all.
+        ...(parserConfigDefaults
+          ? { parser_config_defaults: parserConfigDefaults }
+          : {}),
         parse_type: data.parse_type,
       };
     },
-    [],
+    [operatorNodes, parserConfigDefaults],
   );
 
   return {

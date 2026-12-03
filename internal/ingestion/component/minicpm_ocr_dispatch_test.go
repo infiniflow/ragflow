@@ -61,12 +61,12 @@ func TestDispatch_PDFMiniCPMOCR_ModelUUID(t *testing.T) {
 		return tenantID == "test-tenant" && selector == modelID
 	}
 	baseURL, apiKey := server.URL+"/v1", "minicpm-secret"
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, tenantID string, modelType entity.ModelType, modelRef string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, tenantID string, modelType entity.ModelType, modelRef string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		if tenantID != "test-tenant" || modelType != entity.ModelTypeOCR || modelRef != modelID {
-			return nil, "", nil, 0, fmt.Errorf("unexpected model resolution: tenant=%q type=%v ref=%q", tenantID, modelType, modelRef)
+			return nil, "", "", nil, 0, fmt.Errorf("unexpected model resolution: tenant=%q type=%v ref=%q", tenantID, modelType, modelRef)
 		}
 		driver := modelModule.NewMiniCPMOCRModel(nil, modelModule.URLSuffix{OCR: "document-parse/jobs"})
-		return driver, "MiniCPM-OCR-1.0", &modelModule.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
+		return driver, "MiniCPM-OCR-1.0", "", &modelModule.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
 	}
 
 	for name, pdf := range map[string]map[string]string{
@@ -116,8 +116,8 @@ func TestIsMiniCPMOCRModelSelector(t *testing.T) {
 func TestDispatchMiniCPMOCRPDFRejectsOtherDrivers(t *testing.T) {
 	original := resolveModelConfig
 	t.Cleanup(func() { resolveModelConfig = original })
-	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return &paddleOCRFakeDriver{}, "PaddleOCR-VL-1.6", &modelModule.APIConfig{}, 0, nil
+	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return &paddleOCRFakeDriver{}, "PaddleOCR-VL-1.6", "", &modelModule.APIConfig{}, 0, nil
 	}
 	_, err := dispatchMiniCPMOCRPDF(t.Context(), nil, "sample.pdf", []byte("%PDF-1.4"), "tenant", "PaddleOCR-VL-1.6@default@PaddleOCR")
 	if err == nil || !strings.Contains(err.Error(), "requires a MiniCPM-OCR OCR model") {

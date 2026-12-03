@@ -14,10 +14,11 @@
 #  limitations under the License.
 #
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from test.testcases.test_sdk_api.test_chunk_management_within_dataset.conftest import raw_ids, wait_ids
 
 import pytest
 from ragflow_sdk import Chunk
+
+from test.testcases.test_sdk_api.test_chunk_management_within_dataset.conftest import raw_chunks, raw_ids, wait_ids
 
 
 def validate_chunk_details(dataset_id: str, document_id: str, payload: dict, chunk: Chunk):
@@ -205,5 +206,15 @@ class TestAddChunk:
             assert raw_ids(document) == set()
         else:
             chunk = document.add_chunk(content="Image boundary", image_base64=image)
-            assert chunk.image_id == (f"{dataset.id}-{chunk.id}" if image else "")
+            # The async ack carries no image_id: the real value embeds a hash of
+            # the uploaded bytes and is only known after the background store.
+            # Read it back from the chunk list instead of using a fabricated id.
             wait_ids(document, [chunk.id])
+            stored = next(row for row in raw_chunks(document) if row["chunk_id"] == chunk.id)
+            if image:
+                # "<dataset>-<chunk>-<sha256[:8]>" - the storage object key.
+                prefix = f"{dataset.id}-{chunk.id}-"
+                assert stored.get("image_id", "").startswith(prefix), stored
+                assert len(stored["image_id"]) > len(prefix), stored
+            else:
+                assert stored.get("image_id", "") == "", stored

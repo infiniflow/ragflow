@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package task
 
 import (
@@ -258,19 +274,6 @@ func TestNewPipelineExecutor_RejectsIncompleteTaskContext(t *testing.T) {
 				t.Fatal("expected validation error")
 			}
 		})
-	}
-}
-
-// TestNewPipelineExecutor_AcceptsDebugTaskContext verifies the canvas-debug
-// (dry-run) contract: a TaskContext with an empty KB.ID is valid because debug
-// mode carries no knowledgebase. KB.ID == "" never occurs in production
-// ingestion, which always supplies a KB.
-func TestNewPipelineExecutor_AcceptsDebugTaskContext(t *testing.T) {
-	ctx := makeTaskCtx()
-	ctx.KB = entity.Knowledgebase{ID: ""}
-	ctx.Doc.KbID = ""
-	if _, err := NewPipelineExecutor(ctx, "flow-1", 0, testPipelineDeps()); err != nil {
-		t.Fatalf("debug TaskContext rejected: %v", err)
 	}
 }
 
@@ -1307,6 +1310,45 @@ func TestCountOriginalChunkIDs(t *testing.T) {
 	}
 }
 
+// TestWrittenChunkIDsCoversEveryRowTheRunWrote pins the set the history
+// finalizer diffs against. A run writes source chunks, the parent rows
+// materialised from them and the compiler's products, and all of them exist in
+// the document's open chunk history. Diffing the source-only set would
+// tombstone the parent and compiled rows the same run just created, and
+// AppendParseBaseline never rewrites version 0, so that damage would be
+// permanent.
+func TestWrittenChunkIDsCoversEveryRowTheRunWrote(t *testing.T) {
+	chunks := []map[string]any{
+		{"id": "source-1"},
+		{"id": "source-1"}, // duplicate text: one engine row
+		{"id": "wiki-page-1", "compile_kwd": "wiki_page"},
+	}
+	parents := []map[string]any{
+		{"id": "parent-1"},
+		{"id": "parent-1"},
+	}
+	indexChunks := make([]map[string]any, 0, len(chunks)+len(parents))
+	indexChunks = append(indexChunks, chunks...)
+	indexChunks = append(indexChunks, parents...)
+
+	want := []string{"source-1", "wiki-page-1", "parent-1"}
+	got := writtenChunkIDs(indexChunks)
+	if len(got) != len(want) {
+		t.Fatalf("written ids = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("written ids = %v, want %v", got, want)
+		}
+	}
+
+	// The document counter keeps counting source chunks only: parent rows and
+	// compiled products are derived artifacts.
+	if n := countOriginalChunkIDs(chunks); n != 1 {
+		t.Fatalf("source chunk count = %d, want 1", n)
+	}
+}
+
 func TestMergeCompiledVariants(t *testing.T) {
 	if got := mergeCompiledVariants(nil, nil); got != nil {
 		t.Fatalf("empty variants = %v, want nil", got)
@@ -1474,47 +1516,6 @@ func TestBuildLogDSL_PersistStripsOutputs(t *testing.T) {
 	}
 	if _, ok := parsed["path"]; !ok {
 		t.Error("persisted log DSL must keep path")
-	}
-}
-
-// TestBuildLogDSL_PreviewKeepsOutputs locks the dry-run (ResultSink) branch:
-// buildLogDSL calls ResultSink.SetResult with the FULL result DSL (business
-// data in obj.params.outputs), while the DSL it returns for persistence still
-// carries no business data. Dry-run never persists (IsDebug() early-return),
-// so the outputs only travel to Redis via SetResult.
-func TestBuildLogDSL_PreviewKeepsOutputs(t *testing.T) {
-	const dsl = `{"components": {"a": {"obj": {"component_name": "my.Parser", "params": {}}, "downstream": ["b"]}}}`
-	output := map[string]any{
-		"a": map[string]any{"chunks": []any{map[string]any{"text": "hello"}}, "_elapsed_time": 0.35},
-	}
-
-	cap := &capturingSink{}
-	exec := &PipelineExecutor{progressSink: cap}
-	logDSL := exec.buildLogDSL(dsl, output)
-
-	// The ResultSink preview must carry the full outputs (business data).
-	if cap.got == nil {
-		t.Fatal("buildLogDSL must call ResultSink.SetResult for a dry-run (ResultSink) sink")
-	}
-	caps, _ := cap.got["components"].(map[string]any)
-	ca, _ := caps["a"].(map[string]any)
-	caObj, _ := ca["obj"].(map[string]any)
-	caParams, _ := caObj["params"].(map[string]any)
-	if _, ok := caParams["outputs"]; !ok {
-		t.Error("dry-run preview DSL must carry obj.params.outputs (business data)")
-	}
-
-	// Persisted copy returned by buildLogDSL still must NOT carry business data.
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(logDSL), &parsed); err != nil {
-		t.Fatalf("persisted log DSL must be valid JSON: %v", err)
-	}
-	pc, _ := parsed["components"].(map[string]any)
-	pa, _ := pc["a"].(map[string]any)
-	paObj, _ := pa["obj"].(map[string]any)
-	paParams, _ := paObj["params"].(map[string]any)
-	if _, ok := paParams["outputs"]; ok {
-		t.Error("persisted log DSL must NOT carry business data even when a ResultSink preview exists")
 	}
 }
 

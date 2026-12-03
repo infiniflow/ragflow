@@ -27,7 +27,8 @@ import GmailTokenField from '../component/gmail-token-field';
 import GoogleDriveTokenField from '../component/google-drive-token-field';
 import {
   eeDataSourceDefaultValues,
-  eeDataSourceFormFields,
+  EeDataSourceFeatureVisibility,
+  generateEeDataSourceFormFields,
   generateEeDataSourceInfo,
 } from '@/ee/pages/user-setting/data-source/ee-extensions';
 import { IDataSourceInfoMap } from '../interface';
@@ -64,7 +65,6 @@ export enum DataSourceKey {
   AIRTABLE = 'airtable',
   ASANA = 'asana',
   IMAP = 'imap',
-  DINGTALK_AI_TABLE = 'dingtalk_ai_table',
   SEAFILE = 'seafile',
   MYSQL = 'mysql',
   POSTGRESQL = 'postgresql',
@@ -79,7 +79,114 @@ export enum DataSourceKey {
   TEAMS = 'teams',
   SLACK = 'slack',
   SHAREPOINT = 'sharepoint',
+  MAYDAY = 'mayday',
 }
+
+export enum DataSourceCategory {
+  KnowledgeAndLearning = 'knowledgeAndLearning',
+  FileStorage = 'fileStorage',
+  ObjectStorage = 'objectStorage',
+  MessagingAndEmail = 'messagingAndEmail',
+  DevelopmentAndProjectManagement = 'developmentAndProjectManagement',
+  BusinessApplications = 'businessApplications',
+  DatabasesAndApis = 'databasesAndApis',
+  WebAndSocial = 'webAndSocial',
+  Other = 'other',
+}
+
+export enum RestApiAuthType {
+  None = 'none',
+  ApiKeyHeader = 'api_key_header',
+  Bearer = 'bearer',
+  Basic = 'basic',
+  OAuth2ClientCredentials = 'oauth2_client_credentials',
+}
+
+export enum OAuth2ClientAuthMethod {
+  Body = 'body',
+  Basic = 'basic',
+}
+
+export const DataSourceCategoryGroups: Array<{
+  category: DataSourceCategory;
+  sources: DataSourceKey[];
+}> = [
+  {
+    category: DataSourceCategory.KnowledgeAndLearning,
+    sources: [
+      DataSourceKey.NOTION,
+      DataSourceKey.CONFLUENCE,
+      DataSourceKey.SHAREPOINT,
+      DataSourceKey.MOODLE,
+      DataSourceKey.ZOTERO,
+    ],
+  },
+  {
+    category: DataSourceCategory.FileStorage,
+    sources: [
+      DataSourceKey.GOOGLE_DRIVE,
+      DataSourceKey.ONEDRIVE,
+      DataSourceKey.DROPBOX,
+      DataSourceKey.BOX,
+      DataSourceKey.SEAFILE,
+      DataSourceKey.WEBDAV,
+    ],
+  },
+  {
+    category: DataSourceCategory.ObjectStorage,
+    sources: [
+      DataSourceKey.S3,
+      DataSourceKey.R2,
+      DataSourceKey.GOOGLE_CLOUD_STORAGE,
+      DataSourceKey.AZURE_BLOB,
+      DataSourceKey.OCI_STORAGE,
+    ],
+  },
+  {
+    category: DataSourceCategory.MessagingAndEmail,
+    sources: [
+      DataSourceKey.SLACK,
+      DataSourceKey.TEAMS,
+      DataSourceKey.DISCORD,
+      DataSourceKey.GMAIL,
+      DataSourceKey.OUTLOOK,
+      DataSourceKey.IMAP,
+    ],
+  },
+  {
+    category: DataSourceCategory.DevelopmentAndProjectManagement,
+    sources: [
+      DataSourceKey.GITHUB,
+      DataSourceKey.GITLAB,
+      DataSourceKey.BITBUCKET,
+      DataSourceKey.AZURE_DEVOPS,
+      DataSourceKey.JIRA,
+      DataSourceKey.ASANA,
+    ],
+  },
+  {
+    category: DataSourceCategory.BusinessApplications,
+    sources: [
+      DataSourceKey.SALESFORCE,
+      DataSourceKey.ZENDESK,
+      DataSourceKey.AIRTABLE,
+      DataSourceKey.MAYDAY,
+    ],
+  },
+  {
+    category: DataSourceCategory.DatabasesAndApis,
+    sources: [
+      DataSourceKey.MYSQL,
+      DataSourceKey.POSTGRESQL,
+      DataSourceKey.BIGQUERY,
+      DataSourceKey.REST_API,
+    ],
+  },
+  {
+    category: DataSourceCategory.WebAndSocial,
+    sources: [DataSourceKey.SITEMAP, DataSourceKey.RSS, DataSourceKey.XQUIK],
+  },
+];
 
 type DataSourceFeatureVisibility = {
   syncDeletedFiles?: boolean;
@@ -144,13 +251,13 @@ export const DataSourceFeatureVisibilityMap: Partial<
   [DataSourceKey.AIRTABLE]: {
     syncDeletedFiles: true,
   },
-  [DataSourceKey.DINGTALK_AI_TABLE]: {
-    syncDeletedFiles: true,
-  },
   [DataSourceKey.WEBDAV]: {
     syncDeletedFiles: true,
   },
   [DataSourceKey.ZENDESK]: {
+    syncDeletedFiles: true,
+  },
+  [DataSourceKey.MAYDAY]: {
     syncDeletedFiles: true,
   },
   [DataSourceKey.ZOTERO]: {
@@ -201,6 +308,7 @@ export const DataSourceFeatureVisibilityMap: Partial<
   [DataSourceKey.BIGQUERY]: {
     syncDeletedFiles: true,
   },
+  ...EeDataSourceFeatureVisibility,
 };
 
 const isDataSourceFeatureVisible = (
@@ -333,11 +441,6 @@ export const generateDataSourceInfo = (t: TFunction) => {
       description: t(`setting.${DataSourceKey.AIRTABLE}Description`),
       icon: <SvgIcon name={'data-source/airtable'} width={38} />,
     },
-    [DataSourceKey.DINGTALK_AI_TABLE]: {
-      name: 'Dingtalk AI Table',
-      description: t(`setting.dingtalkAITableDescription`),
-      icon: <SvgIcon name={'data-source/dingtalk-ai-table'} width={38} />,
-    },
     [DataSourceKey.GITLAB]: {
       name: 'GitLab',
       description: t(`setting.${DataSourceKey.GITLAB}Description`),
@@ -378,6 +481,11 @@ export const generateDataSourceInfo = (t: TFunction) => {
       name: 'Zendesk',
       description: t(`setting.${DataSourceKey.ZENDESK}Description`),
       icon: <SvgIcon name={'data-source/zendesk'} width={38} />,
+    },
+    [DataSourceKey.MAYDAY]: {
+      name: 'Mayday',
+      description: t(`setting.${DataSourceKey.MAYDAY}Description`),
+      icon: <SvgIcon name={'data-source/mayday'} width={38} />,
     },
     [DataSourceKey.ZOTERO]: {
       name: 'Zotero',
@@ -1298,26 +1406,6 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       required: true,
     },
   ],
-  [DataSourceKey.DINGTALK_AI_TABLE]: [
-    {
-      label: t('setting.dataSourceFieldAccessToken'),
-      name: 'config.credentials.access_token',
-      type: FormFieldType.Password,
-      required: true,
-    },
-    {
-      label: t('setting.dataSourceFieldBaseId'),
-      name: 'config.table_id',
-      type: FormFieldType.Text,
-      required: true,
-    },
-    {
-      label: t('setting.dataSourceFieldOperatorId'),
-      name: 'config.operator_id',
-      type: FormFieldType.Text,
-      required: true,
-    },
-  ],
   [DataSourceKey.GITLAB]: [
     {
       label: t('setting.dataSourceFieldProjectOwner'),
@@ -1494,6 +1582,50 @@ const generateDataSourceFormFields = (t: TFunction) => ({
         { label: t('setting.dataSourceOptionArticles'), value: 'articles' },
         { label: t('setting.dataSourceOptionTickets'), value: 'tickets' },
       ],
+    },
+  ],
+  [DataSourceKey.MAYDAY]: [
+    {
+      label: t('setting.dataSourceFieldMaydayClientId'),
+      name: 'config.credentials.client_id',
+      type: FormFieldType.Text,
+      required: true,
+    },
+    {
+      label: t('setting.dataSourceFieldMaydayClientSecret'),
+      name: 'config.credentials.client_secret',
+      type: FormFieldType.Password,
+      required: true,
+    },
+    {
+      label: t('setting.dataSourceFieldMaydayBaseUrl'),
+      name: 'config.base_url',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'https://public-api.mayday.fr',
+    },
+    {
+      label: t('setting.dataSourceFieldMaydayTokenUrl'),
+      name: 'config.token_url',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'https://public-api.mayday.fr/auth/oauth2/token',
+    },
+    {
+      label: t('setting.dataSourceFieldMaydayCollections'),
+      name: 'config.collections',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'Billing, 64b7f0c2a1b2c3d4e5f60718',
+      tooltip: t('setting.dataSourceFieldMaydayCollectionsTip'),
+    },
+    {
+      label: t('setting.dataSourceFieldMaydayLanguages'),
+      name: 'config.languages',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'fr-fr, en-gb',
+      tooltip: t('setting.dataSourceFieldMaydayLanguagesTip'),
     },
   ],
   [DataSourceKey.ZOTERO]: [
@@ -1992,15 +2124,28 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       type: FormFieldType.Select,
       required: true,
       options: [
-        { label: t('setting.dataSourceOptionNone'), value: 'none' },
+        {
+          label: t('setting.dataSourceOptionNone'),
+          value: RestApiAuthType.None,
+        },
         {
           label: t('setting.dataSourceOptionApiKeyHeader'),
-          value: 'api_key_header',
+          value: RestApiAuthType.ApiKeyHeader,
         },
-        { label: t('setting.dataSourceOptionBearerToken'), value: 'bearer' },
-        { label: t('setting.dataSourceOptionBasicAuth'), value: 'basic' },
+        {
+          label: t('setting.dataSourceOptionBearerToken'),
+          value: RestApiAuthType.Bearer,
+        },
+        {
+          label: t('setting.dataSourceOptionBasicAuth'),
+          value: RestApiAuthType.Basic,
+        },
+        {
+          label: t('setting.dataSourceOptionOAuth2ClientCredentials'),
+          value: RestApiAuthType.OAuth2ClientCredentials,
+        },
       ],
-      defaultValue: 'none',
+      defaultValue: RestApiAuthType.None,
     },
     {
       label: t('setting.dataSourceFieldApiKeyHeaderName'),
@@ -2009,10 +2154,10 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       required: false,
       placeholder: 'X-API-Key',
       shouldRender: (values: any) =>
-        values?.config?.auth_type === 'api_key_header',
+        values?.config?.auth_type === RestApiAuthType.ApiKeyHeader,
       customValidate: (val: string, values: any) => {
         if (
-          values?.config?.auth_type === 'api_key_header' &&
+          values?.config?.auth_type === RestApiAuthType.ApiKeyHeader &&
           !(val != null && String(val).trim())
         ) {
           return t('setting.restApiValidationApiKeyHeaderNameRequired');
@@ -2026,9 +2171,12 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       type: FormFieldType.Password,
       required: false,
       shouldRender: (values: any) =>
-        values?.config?.auth_type === 'api_key_header',
+        values?.config?.auth_type === RestApiAuthType.ApiKeyHeader,
       customValidate: (val: string, values: any) => {
-        if (values?.config?.auth_type === 'api_key_header' && !val) {
+        if (
+          values?.config?.auth_type === RestApiAuthType.ApiKeyHeader &&
+          !val
+        ) {
           return t('setting.restApiValidationApiKeyRequired');
         }
         return true;
@@ -2039,9 +2187,10 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.token',
       type: FormFieldType.Password,
       required: false,
-      shouldRender: (values: any) => values?.config?.auth_type === 'bearer',
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.Bearer,
       customValidate: (val: string, values: any) => {
-        if (values?.config?.auth_type === 'bearer' && !val) {
+        if (values?.config?.auth_type === RestApiAuthType.Bearer && !val) {
           return t('setting.restApiValidationBearerTokenRequired');
         }
         return true;
@@ -2052,10 +2201,11 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.username',
       type: FormFieldType.Text,
       required: false,
-      shouldRender: (values: any) => values?.config?.auth_type === 'basic',
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.Basic,
       customValidate: (val: string, values: any) => {
         if (
-          values?.config?.auth_type === 'basic' &&
+          values?.config?.auth_type === RestApiAuthType.Basic &&
           !(val != null && String(val).trim())
         ) {
           return t('setting.restApiValidationBasicUsernameRequired');
@@ -2068,13 +2218,109 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.password',
       type: FormFieldType.Password,
       required: false,
-      shouldRender: (values: any) => values?.config?.auth_type === 'basic',
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.Basic,
       customValidate: (val: string, values: any) => {
-        if (values?.config?.auth_type === 'basic' && !val) {
+        if (values?.config?.auth_type === RestApiAuthType.Basic && !val) {
           return t('setting.restApiValidationBasicPasswordRequired');
         }
         return true;
       },
+    },
+    {
+      label: t('setting.dataSourceFieldTokenUrl'),
+      name: 'config.auth_config.token_url',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'https://auth.example.com/oauth/token',
+      tooltip: t('setting.restApiTokenUrlTip'),
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
+      customValidate: (val: string, values: any) => {
+        if (
+          values?.config?.auth_type ===
+            RestApiAuthType.OAuth2ClientCredentials &&
+          !(val != null && String(val).trim())
+        ) {
+          return t('setting.restApiValidationTokenUrlRequired');
+        }
+        return true;
+      },
+    },
+    {
+      label: t('setting.dataSourceFieldClientId'),
+      name: 'config.credentials.client_id',
+      type: FormFieldType.Text,
+      required: false,
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
+      customValidate: (val: string, values: any) => {
+        if (
+          values?.config?.auth_type ===
+            RestApiAuthType.OAuth2ClientCredentials &&
+          !(val != null && String(val).trim())
+        ) {
+          return t('setting.restApiValidationClientIdRequired');
+        }
+        return true;
+      },
+    },
+    {
+      label: t('setting.dataSourceFieldClientSecret'),
+      name: 'config.credentials.client_secret',
+      type: FormFieldType.Password,
+      required: false,
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
+      customValidate: (val: string, values: any) => {
+        if (
+          values?.config?.auth_type ===
+            RestApiAuthType.OAuth2ClientCredentials &&
+          !val
+        ) {
+          return t('setting.restApiValidationClientSecretRequired');
+        }
+        return true;
+      },
+    },
+    {
+      label: t('setting.dataSourceFieldScope'),
+      name: 'config.auth_config.scope',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'read:items',
+      tooltip: t('setting.restApiScopeTip'),
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
+    },
+    {
+      label: t('setting.dataSourceFieldClientAuthMethod'),
+      name: 'config.auth_config.client_auth_method',
+      type: FormFieldType.Select,
+      required: false,
+      options: [
+        {
+          label: t('setting.dataSourceOptionClientAuthBody'),
+          value: OAuth2ClientAuthMethod.Body,
+        },
+        {
+          label: t('setting.dataSourceOptionClientAuthBasic'),
+          value: OAuth2ClientAuthMethod.Basic,
+        },
+      ],
+      defaultValue: OAuth2ClientAuthMethod.Body,
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
+    },
+    {
+      label: t('setting.dataSourceFieldTokenParams'),
+      name: 'config.auth_config.token_params',
+      type: FormFieldType.Textarea,
+      required: false,
+      placeholder: 'audience=https://api.example.com',
+      tooltip: t('setting.restApiTokenParamsTip'),
+      shouldRender: (values: any) =>
+        values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
     },
     {
       label: t('setting.dataSourceFieldContentFields'),
@@ -2225,7 +2471,7 @@ const generateDataSourceFormFields = (t: TFunction) => ({
         !!values?.config?.show_advanced && values?.config?.method === 'POST',
     },
   ],
-  ...eeDataSourceFormFields,
+  ...generateEeDataSourceFormFields(t),
 });
 
 export const DataSourceFormDefaultValues = {
@@ -2495,17 +2741,6 @@ export const DataSourceFormDefaultValues = {
       },
     },
   },
-  [DataSourceKey.DINGTALK_AI_TABLE]: {
-    name: '',
-    source: DataSourceKey.DINGTALK_AI_TABLE,
-    config: {
-      table_id: '',
-      operator_id: '',
-      credentials: {
-        access_token: '',
-      },
-    },
-  },
   [DataSourceKey.GITLAB]: {
     name: '',
     source: DataSourceKey.GITLAB,
@@ -2600,6 +2835,20 @@ export const DataSourceFormDefaultValues = {
         zendesk_subdomain: '',
         zendesk_email: '',
         zendesk_token: '',
+      },
+    },
+  },
+  [DataSourceKey.MAYDAY]: {
+    name: '',
+    source: DataSourceKey.MAYDAY,
+    config: {
+      base_url: '',
+      token_url: '',
+      collections: '',
+      languages: '',
+      credentials: {
+        client_id: '',
+        client_secret: '',
       },
     },
   },
@@ -2761,8 +3010,11 @@ export const DataSourceFormDefaultValues = {
       method: 'GET',
       query_params: '',
       headers: '',
-      auth_type: 'none',
-      auth_config: {},
+      auth_type: RestApiAuthType.None,
+      auth_config: {
+        token_url: '',
+        client_auth_method: OAuth2ClientAuthMethod.Body,
+      },
       items_path: '',
       id_field: '',
       content_fields: '',
@@ -2779,6 +3031,8 @@ export const DataSourceFormDefaultValues = {
         token: '',
         username: '',
         password: '',
+        client_id: '',
+        client_secret: '',
       },
     },
   },

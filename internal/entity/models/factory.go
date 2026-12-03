@@ -228,6 +228,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewHostingerRouterModel(baseURL, urlSuffix), nil
 	case "wally":
 		return NewWallyModel(baseURL, urlSuffix), nil
+	case "onomeo":
+		return NewOnomeoModel(baseURL, urlSuffix), nil
 	case "synap":
 		return NewSynapModel(baseURL, urlSuffix), nil
 	case "wiro ai":
@@ -238,6 +240,12 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewHopBaseModel(baseURL, urlSuffix), nil
 	case "greennode":
 		return NewGreenNodeModel(baseURL, urlSuffix), nil
+	case "morse":
+		return NewMorseModel(baseURL, urlSuffix), nil
+	case "teamorouter":
+		return NewTeamoRouterModel(baseURL, urlSuffix), nil
+	case "straitly":
+		return NewStraitlyModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}

@@ -1,15 +1,19 @@
+import { IconFontFill } from '@/components/icon-font';
+import { cn } from '@/lib/utils';
 import { Routes } from '@/routes';
 import {
+  LucideBotMessageSquare,
+  LucideBox,
   LucideBoxes,
   LucideHome,
   LucideLibrary,
   LucideMessagesSquare,
   LucidePlug,
+  LucideServer,
   LucideSparkles,
-  LucideUsers,
-  type LucideIcon,
+  LucideUserGroup,
 } from 'lucide-react';
-import { useMemo } from 'react';
+import { createElement, useMemo, type ComponentType } from 'react';
 import { useLocation } from 'react-router';
 
 // Match on path-segment boundaries, not a loose substring, so e.g.
@@ -28,11 +32,20 @@ export enum NavItemKey {
   Team = 'team',
 }
 
+export type NavIcon = ComponentType<{ className?: string }>;
+
+export function McpIcon({ className }: { className?: string }) {
+  return createElement(IconFontFill, {
+    name: 'mcp',
+    className: cn('origin-center scale-[1.2]', className),
+  });
+}
+
 export interface NavItem {
   key: NavItemKey;
   path: string;
   labelKey: string;
-  icon: LucideIcon;
+  icon: NavIcon;
   // Path prefixes (besides the destination itself) that keep this item
   // highlighted, e.g. detail pages living outside the list route.
   activeAliases: string[];
@@ -84,7 +97,7 @@ export const NavItems: NavItem[] = [
     key: NavItemKey.Team,
     path: Routes.Team,
     labelKey: 'sidebar.team',
-    icon: LucideUsers,
+    icon: LucideUserGroup,
     activeAliases: [],
   },
 ];
@@ -93,6 +106,8 @@ export interface IntegrationChild {
   key: string;
   path: string;
   labelKey: string;
+  icon: NavIcon;
+  children?: Omit<IntegrationChild, 'children'>[];
 }
 
 export const IntegrationChildren: IntegrationChild[] = [
@@ -100,21 +115,25 @@ export const IntegrationChildren: IntegrationChild[] = [
     key: 'model',
     path: `${Routes.Integrations}${Routes.Model}`,
     labelKey: 'setting.model',
+    icon: LucideBox,
   },
   {
     key: 'data-source',
     path: `${Routes.Integrations}${Routes.DataSource}`,
     labelKey: 'setting.dataSources',
+    icon: LucideServer,
   },
   {
     key: 'chat-channel',
     path: `${Routes.Integrations}${Routes.ChatChannel}`,
     labelKey: 'setting.chatChannels',
+    icon: LucideBotMessageSquare,
   },
   {
     key: 'mcp',
     path: `${Routes.Integrations}${Routes.Mcp}`,
     labelKey: 'sidebar.mcp',
+    icon: McpIcon,
   },
 ];
 

@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -61,15 +63,12 @@ type ConnectorDatasetListItem struct {
 }
 
 // ListByTenantIDAndUserID returns connector summaries owned by a user in a tenant.
-func (dao *ConnectorDAO) ListByTenantIDAndUserID(ctx context.Context, db *gorm.DB, tenantID, userID string, authorize func(*gorm.DB) *gorm.DB) ([]*ConnectorListItem, error) {
-	if authorize == nil {
-		return nil, fmt.Errorf("connector list requires an authorization scope")
-	}
+func (dao *ConnectorDAO) ListByTenantIDAndUserID(ctx context.Context, db *gorm.DB, tenantID, userID string) ([]*ConnectorListItem, error) {
 	connectors := make([]*ConnectorListItem, 0)
-	query := db.WithContext(ctx).Model(&entity.Connector{}).
+	err := db.WithContext(ctx).Model(&entity.Connector{}).
 		Select("id", "name", "source", "status").
-		Where("tenant_id = ? AND user_id = ?", tenantID, userID)
-	err := authorize(query).Find(&connectors).Error
+		Where("tenant_id = ? AND user_id = ?", tenantID, userID).
+		Find(&connectors).Error
 
 	if err != nil {
 		return nil, err
@@ -530,20 +529,47 @@ func syncLogsStatusPriorityOrder() string {
 	)
 }
 
+// ListLinkedSyncTasksByConnectorIDs loads the linked log IDs for the supplied connectors.
+func (dao *ConnectorDAO) ListLinkedSyncTasksByConnectorIDs(ctx context.Context, db *gorm.DB, connectorIDs []string, datasetID string) ([]entity.SyncLogs, error) {
+	var tasks []entity.SyncLogs
+	for batch := range slices.Chunk(connectorIDs, 500) {
+		var rows []entity.SyncLogs
+		query := db.WithContext(ctx).Model(&entity.SyncLogs{}).
+			Select("sync_logs.id, sync_logs.connector_id").
+			Where("sync_logs.connector_id IN ?", batch).
+			Where("EXISTS (SELECT 1 FROM connector2kb JOIN knowledgebase ON knowledgebase.id = connector2kb.kb_id WHERE connector2kb.connector_id = sync_logs.connector_id AND connector2kb.kb_id = sync_logs.kb_id)")
+		if datasetID != "" {
+			query = query.Where("sync_logs.kb_id = ?", datasetID)
+		}
+		if err := query.Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, rows...)
+	}
+	return tasks, nil
+}
+
 // ListLogsByTaskIDs returns logs only for authorized sync task IDs.
 func (dao *ConnectorDAO) ListLogsByTaskIDs(ctx context.Context, db *gorm.DB, taskIDs []string, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
 	if len(taskIDs) == 0 {
 		return []*entity.ConnectorSyncLog{}, 0, nil
 	}
-	return dao.listLogs(ctx, db, taskIDs, datasetID, offset, limit)
+	return dao.listLogs(ctx, db, func(query *gorm.DB) *gorm.DB {
+		return query.Where("sync_logs.id IN ?", taskIDs)
+	}, datasetID, offset, limit)
 }
 
-func (dao *ConnectorDAO) listLogs(ctx context.Context, db *gorm.DB, taskIDs []string, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
+// ListLogsByQueryScope filters linked logs before counting and paginating.
+func (dao *ConnectorDAO) ListLogsByQueryScope(ctx context.Context, db *gorm.DB, scope permission.QueryScope, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
+	return dao.listLogs(ctx, db, scope.Apply, datasetID, offset, limit)
+}
+
+func (dao *ConnectorDAO) listLogs(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
 	baseQuery := db.WithContext(ctx).Model(&entity.SyncLogs{}).
 		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
 		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
-		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
-		Where("sync_logs.id IN ?", taskIDs)
+		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id")
+	baseQuery = applyScope(baseQuery)
 
 	if datasetID != "" {
 		baseQuery = baseQuery.Where("sync_logs.kb_id = ?", datasetID)

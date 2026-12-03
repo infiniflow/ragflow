@@ -101,6 +101,8 @@ type ResourceRef struct {
 // Feature identifies a feature whose availability is edition-dependent.
 type Feature string
 
+const FeatureDataset Feature = "dataset"
+
 // Action identifies a feature-level action.
 type Action string
 
@@ -177,6 +179,9 @@ const (
 // independent facts: the resource tenant, creator, and permission owner need
 // not be the same identity.
 type Resource struct {
+	rootFolder        bool
+	integrationItem   string
+	aclID             string // Optional resource ID used to look up grants.
 	Ref               ResourceRef
 	TenantID          string
 	CreatedBy         string
@@ -269,7 +274,9 @@ type policy interface {
 	CheckFeature(context.Context, Feature, Action) error
 	CheckTenant(context.Context, string, TenantRequirement) error
 	CheckResource(context.Context, ResourceRef, Operation) error
-	CheckDependency(context.Context, ResourceRef, ResourceRef, Operation, Operation) error
+	CheckResourcePermission(context.Context, ResourceRef, int32) error
+	CheckDependencies(context.Context, ResourceRef, []ResourceRef, Operation, Operation) error
+	checkDependencies(context.Context, ResourceRef, []ResourceRef, Operation, Operation, bool) ([]ResourceRef, error)
 	ResolveAccess(context.Context, ResourceRef) (Access, error)
 	Scope(context.Context, ScopeQuery) (Scope, error)
 	FilterResources(context.Context, []ResourceRef, Operation) ([]ResourceRef, error)
@@ -292,8 +299,8 @@ type Checker struct {
 	policy policy
 }
 
-// NewChecker creates a checker backed by normalized membership and resource facts.
-func NewChecker(source Source) *Checker {
+// newChecker creates a checker backed by normalized membership and resource facts.
+func newChecker(source Source) *Checker {
 	if source == nil {
 		return &Checker{}
 	}
@@ -338,12 +345,33 @@ func (c *Checker) CheckResource(ctx context.Context, resource ResourceRef, opera
 	return c.policy.CheckResource(ctx, resource, operation)
 }
 
-// CheckDependency checks entry access and the caller's and entry owner's access to a dependency.
-func (c *Checker) CheckDependency(ctx context.Context, entry, dependency ResourceRef, entryOperation, dependencyOperation Operation) error {
+// CheckResourcePermission checks the resource grant independently of feature-role actions.
+// A resource owner grant satisfies every requested level; otherwise the levels are
+// hierarchical, so write implies read and manage implies write and read.
+func (c *Checker) CheckResourcePermission(ctx context.Context, resource ResourceRef, required int32) error {
 	if c == nil || c.policy == nil {
 		return ErrSourceUnavailable
 	}
-	return c.policy.CheckDependency(ctx, entry, dependency, entryOperation, dependencyOperation)
+	return c.policy.CheckResourcePermission(ctx, resource, required)
+}
+
+// CheckDependencies checks entry access and both the caller's and the entry
+// owner's access to every dependency. A failed dependency check includes
+// the dependency reference in the returned error.
+func (c *Checker) CheckDependencies(ctx context.Context, entry ResourceRef, dependencies []ResourceRef, entryOperation, dependencyOperation Operation) error {
+	if c == nil || c.policy == nil {
+		return ErrSourceUnavailable
+	}
+	return c.policy.CheckDependencies(ctx, entry, dependencies, entryOperation, dependencyOperation)
+}
+
+// FilterDependencies returns the requested dependencies that both the caller
+// and the owner of the authorized entry can access.
+func (c *Checker) FilterDependencies(ctx context.Context, entry ResourceRef, dependencies []ResourceRef, entryOperation, dependencyOperation Operation) ([]ResourceRef, error) {
+	if c == nil || c.policy == nil {
+		return nil, ErrSourceUnavailable
+	}
+	return c.policy.checkDependencies(ctx, entry, dependencies, entryOperation, dependencyOperation, true)
 }
 
 // ResolveAccess resolves the effective access for the authenticated identity in ctx.
@@ -415,27 +443,6 @@ func (c *Checker) ResolveAccesses(ctx context.Context, resources []ResourceRef) 
 			return nil, err
 		}
 		accesses[resource] = access
-	}
-	return accesses, nil
-}
-
-// FilterAccesses resolves permissions for a batch of resources and returns the
-// effective access for each resource that allows operation.
-func (c *Checker) FilterAccesses(ctx context.Context, resources []ResourceRef, operation Operation) (map[ResourceRef]Access, error) {
-	if c == nil || c.policy == nil {
-		return nil, ErrSourceUnavailable
-	}
-	if !validOperation(operation) {
-		return nil, ErrInvalidPermission
-	}
-	accesses, err := c.ResolveAccesses(ctx, resources)
-	if err != nil {
-		return nil, err
-	}
-	for ref, access := range accesses {
-		if !access.Allows(operation) {
-			delete(accesses, ref)
-		}
 	}
 	return accesses, nil
 }

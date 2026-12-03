@@ -37,3 +37,6 @@ func tenantRoleMembershipEnabled(db *gorm.DB) bool { return false }
 func isTenantRoleID(ctx context.Context, db *gorm.DB, tenantID, roleValue string) (bool, error) {
 	return false, nil
 }
+
+// WithRequestCache keeps the shared search call site edition-independent.
+func WithRequestCache(ctx context.Context) context.Context { return ctx }

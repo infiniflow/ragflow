@@ -103,25 +103,6 @@ func (s *CompilationTemplateGroupService) ListSaved(ctx context.Context, accessU
 	if accessUserID == "" {
 		accessUserID = userID
 	}
-	if accessUserID != userID {
-		scope, err := queryScopeForAccessUser(ctx, permission.NewDatabaseChecker(dao.DB), permission.ScopeQuery{
-			TenantID:  tenantID,
-			Kind:      permission.ResourceKindCanvas,
-			Operation: permission.OperationRead,
-		}, accessUserID)
-		if err != nil {
-			return nil, err
-		}
-		var accessibleCanvasID string
-		if err := scope.Apply(dao.DB.WithContext(ctx).Model(&entity.UserCanvas{})).
-			Where("user_canvas.user_id = ? AND user_canvas.tenant_id = ?", accessUserID, tenantID).
-			Limit(1).Pluck("user_canvas.id", &accessibleCanvasID).Error; err != nil {
-			return nil, fmt.Errorf("check compilation template group access: %w", err)
-		}
-		if accessibleCanvasID == "" {
-			return nil, permission.ErrPermissionDenied
-		}
-	}
 	groups, err := s.groupDAO.ListSaved(ctx, dao.DB, tenantID, accessUserID, keywords, scope, terms)
 	if err != nil {
 		return nil, err
@@ -215,6 +196,9 @@ func (s *CompilationTemplateGroupService) UpdateGroup(ctx context.Context, group
 	if existing == nil {
 		return nil, nil
 	}
+	if err := authorizeCompilationTemplateGroupOwner(userID, existing); err != nil {
+		return nil, err
+	}
 
 	if err = validateGroupPayload(req, false); err != nil {
 		return nil, err
@@ -267,6 +251,9 @@ func (s *CompilationTemplateGroupService) DeleteGroup(ctx context.Context, group
 	}
 	if existing == nil {
 		return false, nil
+	}
+	if err := authorizeCompilationTemplateGroupOwner(userID, existing); err != nil {
+		return false, err
 	}
 	if err = s.templateDAO.UpdateStatusByGroup(ctx, dao.DB, groupID, string(entity.StatusInvalid)); err != nil {
 		return false, err

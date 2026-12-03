@@ -12,7 +12,7 @@ import { Routes } from '@/routes';
 import { useCallback, useEffect } from 'react';
 
 import { Outlet, useMatch } from 'react-router';
-import { SideBar } from './sidebar';
+import { DatasetSidebar } from './sidebar';
 
 export default function DatasetWrapper() {
   const { data, loading } = useFetchKnowledgeBaseConfiguration();
@@ -20,15 +20,6 @@ export default function DatasetWrapper() {
   const { setCollapsed: setPrimarySidebarCollapsed } = useSidebarCollapse();
   const isCompilation = Boolean(
     useMatch(`${Routes.DatasetBase}${Routes.Compilation}/:id`),
-  );
-  const isDatasetOverview = Boolean(
-    useMatch(`${Routes.DatasetBase}${Routes.DataSetOverview}/:id`),
-  );
-  const isDatasetFiles = Boolean(
-    useMatch(`${Routes.DatasetBase}${Routes.Files}/:id`),
-  );
-  const isDatasetTesting = Boolean(
-    useMatch(`${Routes.DatasetBase}${Routes.DatasetTesting}/:id`),
   );
 
   useEffect(() => {
@@ -54,7 +45,7 @@ export default function DatasetWrapper() {
 
   return (
     <ModelResourceTenantIdContext.Provider value={data?.tenant_id}>
-      <ModelResourceAccessUserIdContext.Provider value={data?.user_id}>
+      <ModelResourceAccessUserIdContext.Provider value={data?.user_id || null}>
         <ResourceTenantIdContext.Provider value={data?.tenant_id ?? ''}>
           <KnowledgeBaseProvider knowledgeBase={data} loading={loading}>
             <article
@@ -66,21 +57,14 @@ export default function DatasetWrapper() {
               )}
             >
               {!collapsed && (
-                <SideBar
+                <DatasetSidebar
                   dataset={data}
                   onCollapse={collapseSidebars}
                   onMenuSelect={collapsePrimarySidebar}
                 />
               )}
 
-              <div
-                className={cn(
-                  'min-h-0 min-w-0',
-                  isDatasetOverview || isDatasetFiles || isDatasetTesting
-                    ? 'pt-2.5'
-                    : 'pt-3',
-                )}
-              >
+              <div className="min-h-0 min-w-0 pt-2.5">
                 <Outlet />
               </div>
             </article>

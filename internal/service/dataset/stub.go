@@ -20,25 +20,55 @@ package dataset
 
 import (
 	"context"
-	"testing"
+	"strings"
+
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+
+	"gorm.io/gorm"
 )
 
-func accessUserContext(ctx context.Context, _ string) (context.Context, bool) {
-	return ctx, false
+func accessUserContext(ctx context.Context, accessUserID string) (context.Context, bool) {
+	accessUserID = strings.TrimSpace(accessUserID)
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if accessUserID == "" || accessUserID == currentUserID {
+		return ctx, false
+	}
+	if currentUserID == "" {
+		return permission.WithIdentity(ctx, "", ""), true
+	}
+	tenantID := permission.TenantIDFromContext(ctx)
+	if tenantID == "" {
+		return permission.WithIdentity(ctx, "", ""), true
+	}
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, currentUserID, tenantID); err != nil {
+		return permission.WithIdentity(ctx, "", ""), true
+	}
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
+		return permission.WithIdentity(ctx, "", ""), true
+	}
+	return permission.WithIdentity(ctx, accessUserID, tenantID), true
 }
 
-// datasetTestExtraModels adds no tables beyond the community schema.
-func datasetTestExtraModels() []interface{} { return nil }
-
-// datasetTestMembershipRole keeps the caller's membership role: the community
-// edition has no tenant role table.
-func datasetTestMembershipRole(_ *testing.T, _ string, role string) string { return role }
-
-// grantDatasetTestResource grants nothing: the community edition has no
-// per-resource permission table to seed.
-func grantDatasetTestResource(_ *testing.T, _ string, _ string, _ string, _ string, _ ...string) {
+func deleteDatasetChunkRuntimeTxEE(_ context.Context, _ *gorm.DB, _ string) error {
+	return nil
 }
 
-// enableDatasetTestModelAccess grants nothing: the community edition has no
-// model group access control.
-func enableDatasetTestModelAccess(_ *testing.T, _ string, _ string, _ string) {}
+func deleteDatasetMetadataStatesEE(_ context.Context, _ string) {}
+
+func (d *DatasetService) datasetConfigBindingsEE(_ context.Context, _ *gorm.DB, _ *entity.Knowledgebase) ([]entity.JSONMap, error) {
+	return nil, nil
+}
+
+func (d *DatasetService) seedDatasetBaselineVersionTxEE(_ context.Context, _ *gorm.DB, _ *entity.Knowledgebase, _ string) error {
+	return nil
+}
+
+func (d *DatasetService) recordDatasetConfigVersionTxEE(_ context.Context, _ *gorm.DB, _, _ *entity.Knowledgebase, _ []entity.JSONMap, _, _ string, _ int64, _ entity.JSONMap) (int64, error) {
+	return 0, nil
+}
+
+func (d *DatasetService) deleteDatasetVersionsTxEE(_ context.Context, _ *gorm.DB, _ string) error {
+	return nil
+}
