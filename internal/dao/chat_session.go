@@ -41,7 +41,6 @@ type ListAgentSessionsParams struct {
 	SessionID      string
 	UserID         string
 	TenantID       string
-	IncludeDSL     bool
 	NoHistory      bool
 	HistoryOptions ConversationHistoryOptions
 	Keywords       string
@@ -249,7 +248,7 @@ func (dao *ChatSessionDAO) ListAgentSessionNames(ctx context.Context, db *gorm.D
 
 	var rows []map[string]interface{}
 	err := query.
-		Select("id", "name").
+		Select("id", "name", "source").
 		Order("create_date DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
@@ -285,10 +284,7 @@ func normalizeAgentSessionOrderBy(orderBy string) string {
 }
 
 func (dao *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, params ListAgentSessionsParams) (int64, []*entity.API4Conversation, error) {
-	query := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Model(&entity.API4Conversation{}).Where("dialog_id = ?", params.AgentID)
-	if !params.IncludeDSL {
-		query = query.Omit("dsl")
-	}
+	query := db.WithContext(ctx).Model(&entity.API4Conversation{}).Omit("runtime_state").Where("dialog_id = ?", params.AgentID)
 
 	if params.SessionID != "" {
 		query = query.Where("id = ?", params.SessionID)

@@ -57,66 +57,17 @@ type regexpSearchable interface {
 
 // ListByDocIDs reads the full original chunks belonging to the given document
 // ids, skipping graph (relation/entity/location) chunks so callers get the
-// actual document text. It backs the list_chunks deep-read runtime.
-// It reads the docs' chunks through a metadata filter (doc_id scoped), never
-// through content matching, so it works on every index generation, no longer
-// needing a
-// content_ltks-based general recall.
+// actual document text. It reads through a pure metadata filter scoped by
+// doc_id, never through content matching.
 func (g *GrepAdapter) ListByDocIDs(ctx context.Context, req runtime.GrepRequest) ([]runtime.RetrievalChunk, error) {
 	if g == nil || g.docEngine == nil {
 		return nil, runtime.ErrGrepServiceMissing
 	}
-	docIDs := nonEmptyStrings(req.DocScope)
-	if len(docIDs) == 0 {
+	if len(nonEmptyStrings(req.DocScope)) == 0 {
 		return nil, nil
 	}
-	// Use a derived engine context with no per-query timeout, same rationale
-	// as Grep.
-	ectx, ecancel := engineCallContext(ctx)
-	defer ecancel()
-
-	se, ok := g.docEngine.(regexpSearchable)
-	if !ok {
-		return nil, runtime.ErrRegexpNotSupported
-	}
-	// Match-all on the (now keyword) content_with_weight, scoped to the docs,
-	// restricted to ordinary text chunks (available_int=1, no compile_kwd). When
-	// the caller requests a sort (e.g. reading order), push it down so the engine
-	// returns the deterministic first page.
-	res, err := se.SearchByRegexp(ectx, &enginetypes.RegexpSearchRequest{
-		TenantID:     req.TenantID,
-		KbIDs:        req.DatasetIDs,
-		Pattern:      ".*",
-		Sort:         sortExprFromFields(req.Sort), // reading order: doc_id, page_num_int, chunk_order_int
-		SelectFields: req.SelectFields,
-		ReturnAll:    true,
-		Filter: map[string]interface{}{
-			"available_int": 1,
-			"doc_id":        docIDs,
-			"must_not":      map[string]interface{}{"exists": "compile_kwd"},
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list_chunks: deep-read recall: %w", err)
-	}
-
-	out := make([]runtime.RetrievalChunk, 0, len(res.Chunks))
-	for _, raw := range res.Chunks {
-		content := contentWithWeightFromRaw(raw)
-		if content == "" || isGraphChunkContent(content) {
-			continue
-		}
-		out = append(out, runtime.RetrievalChunk{
-			ID:           runtime.FirstStringFromMap(raw, "id", "_id"),
-			Content:      content,
-			DocumentID:   runtime.StringFromMap(raw, "doc_id"),
-			DocumentName: runtime.StringFromMap(raw, "docnm_kwd"),
-			DatasetID:    runtime.StringFromMap(raw, "kb_id"),
-			ChunkIndex:   runtime.IntFromMap(raw, "chunk_order_int"),
-			PageNum:      runtime.IntFromMap(raw, "page_num_int"),
-		})
-	}
-	return out, nil
+	req.ChunkScope = nil
+	return g.fetchScoped(ctx, req, req.SelectFields, true)
 }
 
 // resolveDocumentOwner looks up a document row by id via MySQL. It is a
@@ -189,12 +140,14 @@ const deepReadPathFilterSearch = "filter_search"
 // chunks than this is reported as truncated rather than silently cut.
 const deepReadFetchLimit = common.MAX_RESULT_WINDOW
 
-// fetchScoped reads the chunks of one document — optionally narrowed to a set of
-// chunk ids. It prefers the engine's regexp pushdown and degrades to a pure
-// metadata filter when the engine rejects it; see the two paths below.
-// selectFields controls the _source payload, and withFullContent=false leaves
-// RetrievalChunk.Content empty so the index pass stays lightweight. Results come
-// back in reading order (page_num_int, chunk_order_int).
+// fetchScoped reads the chunks of scoped documents — optionally narrowed to a
+// set of chunk ids — via a pure metadata filter. Matching on content_with_weight
+// (e.g. a match-all regexp) silently drops chunks longer than an engine's
+// keyword ignore_above limit (10 000 chars on ES, 8 191 on OpenSearch), so
+// scoped deep reads must filter on doc_id/id metadata alone. selectFields
+// controls the _source payload, and withFullContent=false leaves
+// RetrievalChunk.Content empty so the index pass stays lightweight. Results
+// come back in reading order (doc_id, page_num_int, chunk_order_int).
 func (g *GrepAdapter) fetchScoped(
 	ctx context.Context, req runtime.GrepRequest,
 	selectFields []string, withFullContent bool,
@@ -211,9 +164,8 @@ func (g *GrepAdapter) fetchScoped(
 	ectx, ecancel := engineCallContext(ctx)
 	defer ecancel()
 
-	// Scope filter shared by both read paths: ordinary text chunks
-	// (available_int=1, no compile_kwd), narrowed to the requested docs and/or
-	// chunk ids when the caller scoped them.
+	// Scope filter: ordinary text chunks (available_int=1, no compile_kwd),
+	// narrowed to the requested docs and/or chunk ids.
 	filter := map[string]interface{}{
 		"available_int": 1,
 		"must_not":      map[string]interface{}{"exists": "compile_kwd"},
@@ -225,91 +177,52 @@ func (g *GrepAdapter) fetchScoped(
 		filter["id"] = chunkIDs
 	}
 
-	// Both passes only ever ask "which chunks belong to this document", so the
-	// row shape is identical and only the query differs.
-	toChunks := func(raws []map[string]interface{}) []runtime.RetrievalChunk {
-		out := make([]runtime.RetrievalChunk, 0, len(raws))
-		for _, raw := range raws {
-			content := ""
-			if withFullContent {
-				content = contentWithWeightFromRaw(raw)
-				if content == "" || isGraphChunkContent(content) {
-					continue
-				}
-			}
-			out = append(out, runtime.RetrievalChunk{
-				ID:           runtime.FirstStringFromMap(raw, "id", "_id"),
-				Content:      content,
-				DocumentID:   runtime.StringFromMap(raw, "doc_id"),
-				DocumentName: runtime.StringFromMap(raw, "docnm_kwd"),
-				DatasetID:    runtime.StringFromMap(raw, "kb_id"),
-				ChunkIndex:   runtime.IntFromMap(raw, "chunk_order_int"),
-				PageNum:      runtime.IntFromMap(raw, "page_num_int"),
-			})
-		}
-		sort.SliceStable(out, func(i, j int) bool { return readingOrderLess(out[i], out[j]) })
-		return out
+	sortFields := req.Sort
+	if len(sortFields) == 0 {
+		sortFields = grepChunksSortFields
 	}
 
-	// Path 1: native regexp pushdown, a match-all over content_with_weight. On a
-	// current mapping the field is a searchable keyword, so this is the cheapest
-	// read: the scope filter and the reading-order sort both go to the engine.
-	if se, ok := g.docEngine.(regexpSearchable); ok {
-		res, err := se.SearchByRegexp(ectx, &enginetypes.RegexpSearchRequest{
-			TenantID:     req.TenantID,
-			KbIDs:        req.DatasetIDs,
-			Pattern:      ".*",
-			Sort:         sortExprFromFields(grepChunksSortFields),
-			SelectFields: selectFields,
-			ReturnAll:    true,
-			Filter:       filter,
-		})
-		if err == nil {
-			return toChunks(res.Chunks), nil
-		}
-		// A cancelled or timed-out run must not pay for a second query against
-		// the same engine: the degradation below is for a query the engine
-		// rejected, not for one that never had a chance to run.
-		if cerr := ectx.Err(); cerr != nil {
-			return nil, fmt.Errorf("list_chunks: deep-read recall: %w", err)
-		}
-		// Fall through, not fatal: the field's mapping is not guaranteed. An index
-		// built before content_with_weight became a searchable keyword has it as
-		// text with index:false, and the engine rejects the query outright —
-		//
-		//	Cannot search on field [content_with_weight] since it is not indexed
-		//
-		// — while an engine may simply not implement the pushdown.
-		common.WarnCtx(ctx, "agentic_rag: list_chunks regexp pushdown rejected, degrading to metadata filter",
-			zap.String("path", deepReadPathFilterSearch), zap.Error(err))
-	}
-
-	// Path 2: a PURE METADATA FILTER. It answers the same question on every index
-	// generation, keeps chunks longer than a keyword's ignore_above limit
-	// visible, and needs no regex support from the engine. Reading order is
-	// restored in Go by toChunks.
 	res, err := g.docEngine.Search(ectx, &enginetypes.SearchRequest{
-		IndexNames:   []string{indexNameFor(req.TenantID, "")},
+		IndexNames:   IndexNamesFor(ctx, req.DatasetIDs),
 		KbIDs:        req.DatasetIDs,
 		Limit:        deepReadFetchLimit,
 		Filter:       filter,
 		SelectFields: selectFields,
-		OrderBy:      sortExprFromFields(grepChunksSortFields),
+		OrderBy:      sortExprFromFields(sortFields),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list_chunks: scoped recall: %w", err)
 	}
-	// The filter path pages at deepReadFetchLimit while the pushdown asks for
-	// everything, so a document with more chunks silently loses its tail here.
-	// Say so: the caller's neighbor math assumes a complete index, and a silent
-	// short read is indistinguishable from a short document.
+	// A document with more chunks than deepReadFetchLimit loses its tail;
+	// warn because neighbor math assumes a complete index.
 	if res.Total > int64(len(res.Chunks)) {
 		common.WarnCtx(ctx, "agentic_rag: list_chunks deep read TRUNCATED by the engine result window",
 			zap.String("path", deepReadPathFilterSearch),
 			zap.Int("returned", len(res.Chunks)), zap.Int64("total", res.Total),
 			zap.Int("limit", deepReadFetchLimit))
 	}
-	return toChunks(res.Chunks), nil
+
+	out := make([]runtime.RetrievalChunk, 0, len(res.Chunks))
+	for _, raw := range res.Chunks {
+		content := ""
+		if withFullContent {
+			content = contentWithWeightFromRaw(raw)
+			if content == "" || isGraphChunkContent(content) {
+				continue
+			}
+		}
+		out = append(out, runtime.RetrievalChunk{
+			ID:           runtime.FirstStringFromMap(raw, "id", "_id"),
+			Content:      content,
+			DocumentID:   runtime.StringFromMap(raw, "doc_id"),
+			DocumentName: runtime.StringFromMap(raw, "docnm_kwd"),
+			DatasetID:    runtime.StringFromMap(raw, "kb_id"),
+			ChunkIndex:   runtime.IntFromMap(raw, "chunk_order_int"),
+			PageNum:      runtime.IntFromMap(raw, "page_num_int"),
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return readingOrderLess(out[i], out[j]) })
+	return out, nil
 }
 
 // Grep regex-matches chunk content within the given scope.
@@ -352,8 +265,12 @@ func (g *GrepAdapter) Grep(ctx context.Context, req runtime.GrepRequest) ([]runt
 	// fallback (a pushdown failure is a real error the caller should surface,
 	// not silently "no matches").
 	if se, ok := g.docEngine.(regexpSearchable); ok {
+		indexNames := IndexNamesFor(ctx, req.DatasetIDs)
+		if len(indexNames) == 0 {
+			return nil, runtime.ErrCorpusScopeUnresolved
+		}
 		res, err := se.SearchByRegexp(ectx, &enginetypes.RegexpSearchRequest{
-			TenantID:     req.TenantID,
+			IndexNames:   indexNames,
 			KbIDs:        req.DatasetIDs,
 			Pattern:      req.Pattern,
 			Sort:         sortExprFromFields(req.Sort), // same reading order as list_chunks
@@ -438,7 +355,6 @@ func degradeGrep(
 				DatasetIDs: req.DatasetIDs,
 				DocScope:   req.DocScope,
 				TopN:       max(req.Limit, grepChunksMaxResults) * grepDegradeTopNFactor,
-				TenantID:   req.TenantID,
 			})
 			if bmErr == nil && len(chunks) > 0 {
 				common.WarnCtx(ctx, "agentic_rag: grep pushdown degraded to a lexical prefilter (approximate coverage)",

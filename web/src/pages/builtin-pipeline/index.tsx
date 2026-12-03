@@ -1,20 +1,23 @@
+import { PipelinePreview } from '@/ee/pages/agent/pipeline-preview';
 import { PageHeader } from '@/components/page-header';
 import { TruncatedText } from '@/components/truncated-text';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Spin } from '@/components/ui/spin';
+import { useDetailSidebarNavigation } from '@/hooks/logic-hooks/navigate-hooks';
 import { useFetchBuiltinPipelines } from '@/hooks/use-agent-request';
 import { ReactFlowProvider } from '@xyflow/react';
+import { ArrowLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import AgentCanvas from '../agent/canvas';
 import { DropdownProvider } from '../agent/canvas/context';
 import { useFetchBuiltinPipelineDataOnMount } from './use-fetch-builtin-pipeline-data';
 
-// Built-in pipelines use the shared read-only canvas without save/run/log
-// hooks. They have no secondary navigation or sidebar.
 export default function BuiltinPipelinePage() {
   const { id } = useParams();
   const { t } = useTranslation();
+  const { onBack } = useDetailSidebarNavigation();
   const { loading } = useFetchBuiltinPipelineDataOnMount();
   const { data } = useFetchBuiltinPipelines();
   const title = data.canvas.find((x) => x.id === id)?.title ?? '';
@@ -23,6 +26,18 @@ export default function BuiltinPipelinePage() {
     <section className="h-full" data-testid="builtin-pipeline-page">
       <PageHeader className="pl-0">
         <section className="flex min-w-0 items-center gap-2">
+          {onBack && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('common.back')}
+              title={t('common.back')}
+              onClick={onBack}
+            >
+              <ArrowLeft className="size-4" />
+            </Button>
+          )}
           <TruncatedText
             as="h3"
             className="min-w-0 truncate text-lg font-semibold text-text-primary"
@@ -34,6 +49,7 @@ export default function BuiltinPipelinePage() {
             {t('knowledgeConfiguration.builtInBadge')}
           </Badge>
         </section>
+        {!loading && <PipelinePreview readOnly title={title} />}
       </PageHeader>
       {loading ? (
         <div className="flex h-[calc(100%-64px)] items-center justify-center">

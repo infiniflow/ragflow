@@ -94,6 +94,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
+	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/tokenizer"
 )
@@ -432,11 +433,6 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	}
 	copyPipelineControlValues(out, inputs)
 
-	// Embedding requires a KB: the embedder (and its embd_id) is configured
-	// on the knowledgebase, so without kb_id there is nothing to resolve
-	// against. A canvas-debug (dry-run) run has kb_id == "" by construction,
-	// so embedding is skipped there — debug only exercises parse+chunk and
-	// must stay side-effect free.
 	if shouldHaveEmbedding(c.param.SearchMethod, kbID) {
 		chunks, tokenCount, err := c.embedChunks(ctx, tenantID, kbID, name, chunks, chunkcache.Client())
 		if err != nil {
@@ -632,6 +628,10 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 		return nil, 0, fmt.Errorf("tokenizer: embedder reported non-positive batch size %d", batchSize)
 	}
 	embedTotal := cacheHits + len(texts)
+	// One counter drives both the document fraction and the chunk:embed detail.
+	// It establishes 0/embedTotal before the first (slow) encode and pins the
+	// terminal position via Finish, replacing the special-case all-cached branch.
+	embedCounter := progress.NewCounter(ctx, progress.UnitChunkEmbed, uint32(embedTotal), progress.Window{Span: 1})
 	for start := 0; start < len(texts); start += batchSize {
 		end := start + batchSize
 		if end > len(texts) {
@@ -652,14 +652,9 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 			tokenCount += result.TokenCount
 		}
 		contentResults = append(contentResults, batchResults...)
-		runtime.ReportComponentFraction(ctx, float64(cacheHits+end)/float64(embedTotal))
+		embedCounter.Report(uint32(cacheHits+end), uint32(embedTotal))
 	}
-	if len(texts) == 0 && embedTotal > 0 {
-		// With no cache misses the batch loop never runs, so the phase would
-		// otherwise report nothing at all; every content embedding is already
-		// resolved, which is the loop's completion value.
-		runtime.ReportComponentFraction(ctx, 1)
-	}
+	embedCounter.Finish()
 
 	titleWeight := c.param.FilenameEmbdWeight
 	// Wire freshly embedded content into the resolved slice; cache hits already
@@ -1124,17 +1119,9 @@ func concatFields(ck schema.ChunkDoc, fields []string) string {
 	return b.String()
 }
 
-// shouldHaveEmbedding reports whether the tokenizer must attach embedding
-// vectors: the search method requests embedding AND a KB is present.
-//
-// go_intentional (A4): the kbID != "" guard is deliberate. Each dataset
-// configures its own embedding model, so an empty kb_id (e.g. a canvas-debug
-// dry run) must NOT fall back to the tenant's default embedding model — doing
-// so would produce vectors a dataset cannot actually use at retrieval time.
-// This is a deliberate, go_intentional divergence. Do NOT "align" this to a
-// path that injects a default embedding.
+// shouldHaveEmbedding reports whether this run needs embedding vectors.
 func shouldHaveEmbedding(searchMethods []string, kbID string) bool {
-	return slices.Contains(searchMethods, "embedding") && kbID != ""
+	return slices.Contains(searchMethods, "embedding") && embeddingEnabledForRun(kbID)
 }
 
 func validateTokenizerOutputs(chunks []schema.ChunkDoc, searchMethods, fields []string, kbID string) error {

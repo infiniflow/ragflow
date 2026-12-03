@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package component
 
 import (
@@ -32,7 +48,7 @@ func TestCompositeModelPropagatesLookupErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 			ref := fmt.Sprintf("decision-model-preview@%s@SystemOne", tc.instance)
-			_, _, _, _, _, err := resolveModelRefWithType(stateWithTenant("tenant-1"), db, ref, "", "", "", entity.ModelTypeDecision)
+			_, _, _, _, _, _, err := resolveModelRefWithType(stateWithTenant("tenant-1"), db, ref, "", "", "", entity.ModelTypeDecision)
 			if !errors.Is(err, lookupErr) {
 				t.Fatalf("resolveModelRefWithType error = %v, want %v", err, lookupErr)
 			}
@@ -48,7 +64,7 @@ func TestCompositeModelMissingRecordsRemainUnresolved(t *testing.T) {
 	for _, ref := range []string{"decision-model-preview@missing-provider"} {
 		t.Run(ref, func(t *testing.T) {
 			db := setupCategorizeDecisionModel(t, "https://example.invalid/v1")
-			_, _, key, baseURL, _, ok, err := resolveTenantCompositeModel(stateWithTenant("tenant-1"), db, ref, "override-key", "https://example.invalid/override", entity.ModelTypeDecision)
+			_, _, key, baseURL, _, _, ok, err := resolveTenantCompositeModel(stateWithTenant("tenant-1"), db, ref, "override-key", "https://example.invalid/override", entity.ModelTypeDecision)
 			if err != nil || ok || key != "override-key" || baseURL != "https://example.invalid/override" {
 				t.Fatalf("missing record resolution = %t, %v; overrides preserved = %t", ok, err, key == "override-key" && baseURL == "https://example.invalid/override")
 			}
@@ -63,7 +79,7 @@ func TestCompositeModelRejectsUnresolvedInstanceReference(t *testing.T) {
 	} {
 		t.Run(ref, func(t *testing.T) {
 			db := setupCategorizeDecisionModel(t, "https://example.invalid/v1")
-			_, _, _, _, _, err := resolveModelRefWithType(stateWithTenant("tenant-1"), db, ref, "", "override-key", "https://example.invalid/override", entity.ModelTypeDecision)
+			_, _, _, _, _, _, err := resolveModelRefWithType(stateWithTenant("tenant-1"), db, ref, "", "override-key", "https://example.invalid/override", entity.ModelTypeDecision)
 			if err == nil {
 				t.Fatal("unresolved three-part reference must not fall back to the legacy split")
 			}
@@ -76,7 +92,7 @@ func TestCompositeModelMissingDefaultUsesSoleActiveInstance(t *testing.T) {
 	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "decision-instance").Update("instance_name", "custom").Error; err != nil {
 		t.Fatal(err)
 	}
-	model, driver, _, baseURL, modelType, ok, err := resolveTenantCompositeModel(stateWithTenant("tenant-1"), db, "decision-model-preview@default@SystemOne", "", "", entity.ModelTypeDecision)
+	model, driver, _, baseURL, _, modelType, ok, err := resolveTenantCompositeModel(stateWithTenant("tenant-1"), db, "decision-model-preview@default@SystemOne", "", "", entity.ModelTypeDecision)
 	if err != nil || !ok || model != "decision-model-preview" || driver != "SystemOne" || baseURL != "https://example.invalid/v1" || modelType != entity.ModelTypeDecision {
 		t.Fatalf("default fallback = %q, %q, %q, %v, %t, %v", model, driver, baseURL, modelType, ok, err)
 	}
@@ -86,13 +102,13 @@ func TestCompositeModelMissingModelRowChecksInstanceStatus(t *testing.T) {
 	ref := "gone-model@default@SystemOne"
 	db := setupCategorizeDecisionModel(t, "https://example.invalid/v1")
 	// Active instance: the fallback to the instance credentials is kept.
-	if _, _, _, _, _, err := resolveModelRefWithType(stateWithTenant("tenant-1"), db, ref, "", "", "", entity.ModelTypeDecision); err != nil {
+	if _, _, _, _, _, _, err := resolveModelRefWithType(stateWithTenant("tenant-1"), db, ref, "", "", "", entity.ModelTypeDecision); err != nil {
 		t.Fatalf("active instance, missing model row: %v", err)
 	}
 	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "decision-instance").Update("status", "inactive").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, _, key, _, _, err := resolveModelRefWithType(stateWithTenant("tenant-1"), db, ref, "", "", "", entity.ModelTypeDecision); err == nil {
+	if _, _, key, _, _, _, err := resolveModelRefWithType(stateWithTenant("tenant-1"), db, ref, "", "", "", entity.ModelTypeDecision); err == nil {
 		t.Fatalf("inactive instance with a missing model row resolved (key %q)", key)
 	}
 }
@@ -177,7 +193,7 @@ func TestCompositeModelLeavesNonDecisionReferencesUntouched(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupLegacyProviderModels(t, tc.modelType, tc.status)
-			model, driver, key, baseURL, err := resolveChatModelRef(stateWithTenant("tenant-1"), db, tc.ref, "", tc.apiKey, tc.baseURL)
+			model, driver, key, baseURL, _, err := resolveChatModelRef(stateWithTenant("tenant-1"), db, tc.ref, "", tc.apiKey, tc.baseURL)
 			if err != nil {
 				t.Fatalf("resolveChatModelRef: %v", err)
 			}

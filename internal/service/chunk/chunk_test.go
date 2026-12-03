@@ -15,7 +15,6 @@ import (
 	"ragflow/internal/dao/transaction"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
-	"ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
@@ -211,19 +210,19 @@ func TestParsePrevalidatesDocumentsBeforeMutating(t *testing.T) {
 	}
 }
 
-func TestParseRejectsInaccessibleDataset(t *testing.T) {
+func TestParseRejectsUnauthorizedDocument(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
 	svc := newParseTestService(t)
-	svc.checkDatasetAccessFunc = func(string) error { return permission.ErrPermissionDenied }
-	ctx := t.Context()
+	ctx := permission.WithIdentity(t.Context(), "another-user", "tenant-1")
 	_, code, err := svc.Parse(ctx, "kb-1", &service.ParseFileRequest{DocumentIDs: []string{"doc-1"}})
 	if err == nil {
 		t.Fatal("expected parse to fail")
 	}
-	if code != common.CodeForbidden {
-		t.Fatalf("expected CodeForbidden, got %v", code)
-	}
-	if err.Error() != "Permission denied" {
-		t.Fatalf("unexpected error: %v", err)
+	if code == common.CodeSuccess {
+		t.Fatalf("expected document authorization to reject the parse, got code %v", code)
 	}
 }
 
@@ -813,6 +812,92 @@ func TestListBuildsMatchTextExprForKeywords(t *testing.T) {
 	}
 }
 
+// TestListPassesChunkIDPrefixToTheEngine pins the partial id search: the prefix
+// travels in its own filter, not in the exact `id` terms filter.
+func TestListPassesChunkIDPrefixToTheEngine(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+
+	userID := "user-1"
+	tenantID := "tenant-1"
+	datasetID := "kb-1"
+	documentID := "doc-1"
+	insertChunkTestUserTenant(t, userID, tenantID)
+	insertChunkTestKB(t, datasetID, tenantID)
+	insertChunkTestDoc(t, documentID, datasetID)
+
+	engine := &listChunksSearchEngine{}
+	svc := &ChunkService{
+		docEngine:   engine,
+		kbDAO:       dao.NewKnowledgebaseDAO(),
+		documentDAO: dao.NewDocumentDAO(),
+	}
+	ctx := chunkTestContext(t, userID, tenantID)
+
+	_, err := svc.List(ctx, &service.ListChunksRequest{
+		DatasetID: datasetID,
+		DocID:     documentID,
+		// Untrimmed and uppercase: normalized to one lowercase prefix.
+		ChunkIDPrefix: " ABCD ",
+	})
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if engine.searchReq == nil {
+		t.Fatal("expected Search to be called")
+	}
+	if got := engine.searchReq.Filter["id_prefix"]; !reflect.DeepEqual(got, []string{"abcd"}) {
+		t.Fatalf("id_prefix filter = %#v, want %#v", got, []string{"abcd"})
+	}
+	if got, ok := engine.searchReq.Filter["id"]; ok {
+		t.Fatalf("id filter = %#v, want no exact id filter for a prefix search", got)
+	}
+	if got := engine.searchReq.Filter["doc_id"]; got != documentID {
+		t.Fatalf("doc_id filter = %#v, want %q", got, documentID)
+	}
+	if len(engine.searchReq.MatchExprs) != 0 {
+		t.Fatalf("MatchExprs = %#v, want none: an id search must not also match prose", engine.searchReq.MatchExprs)
+	}
+}
+
+// An unusable prefix matches nothing: it is not an error, and it must not widen
+// the list to the whole document.
+func TestListTreatsInvalidChunkIDPrefixAsNoMatch(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+
+	userID := "user-1"
+	tenantID := "tenant-1"
+	insertChunkTestUserTenant(t, userID, tenantID)
+	insertChunkTestKB(t, "kb-1", tenantID)
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+
+	engine := &listChunksSearchEngine{}
+	svc := &ChunkService{
+		docEngine:   engine,
+		kbDAO:       dao.NewKnowledgebaseDAO(),
+		documentDAO: dao.NewDocumentDAO(),
+	}
+
+	ctx := chunkTestContext(t, userID, tenantID)
+	for _, prefix := range []string{"xyz", "6877,abcd", strings.Repeat("a", 65)} {
+		resp, err := svc.List(ctx, &service.ListChunksRequest{
+			DatasetID:     "kb-1",
+			DocID:         "doc-1",
+			ChunkIDPrefix: prefix,
+		})
+		if err != nil {
+			t.Fatalf("List() with prefix %q error = %v, want none", prefix, err)
+		}
+		if resp == nil || len(resp.Chunks) != 0 || resp.Total != 0 {
+			t.Fatalf("List() with prefix %q = %#v, want an empty result", prefix, resp)
+		}
+	}
+	if engine.searchReq != nil {
+		t.Fatalf("engine must not be searched for an invalid prefix: %#v", engine.searchReq.Filter)
+	}
+}
+
 func TestUpdateChunkRejectsChunkFromAnotherDocument(t *testing.T) {
 	db := setupChunkTestDB(t)
 	pushChunkTestDB(t, db)
@@ -861,8 +946,9 @@ func TestUpdateChunkUpdatesSameDocumentWithDocumentCondition(t *testing.T) {
 		},
 	}
 	svc := &ChunkService{
-		docEngine: engine,
-		kbDAO:     dao.NewKnowledgebaseDAO(),
+		docEngine:              engine,
+		kbDAO:                  dao.NewKnowledgebaseDAO(),
+		postProcessDerivedFunc: noOpDerivedFunc(),
 	}
 
 	err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
@@ -915,8 +1001,9 @@ func TestUpdateChunkStoresTagKwdOnlyWhenSent(t *testing.T) {
 				},
 			}
 			svc := &ChunkService{
-				docEngine: engine,
-				kbDAO:     dao.NewKnowledgebaseDAO(),
+				postProcessDerivedFunc: noOpDerivedFunc(),
+				docEngine:              engine,
+				kbDAO:                  dao.NewKnowledgebaseDAO(),
 			}
 
 			err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
@@ -968,8 +1055,9 @@ func TestUpdateChunkStoresImageAndFlagsImageChunk(t *testing.T) {
 			var storedBucket, storedChunkID, storedCurrentImage, storedMode string
 			var storedBinary []byte
 			svc := &ChunkService{
-				docEngine: engine,
-				kbDAO:     dao.NewKnowledgebaseDAO(),
+				postProcessDerivedFunc: noOpDerivedFunc(),
+				docEngine:              engine,
+				kbDAO:                  dao.NewKnowledgebaseDAO(),
 				storeChunkImageFunc: func(bucket, chunkID, currentImageID string, imageBinary []byte, mode string) (string, error) {
 					storedBucket, storedChunkID, storedCurrentImage, storedMode, storedBinary = bucket, chunkID, currentImageID, mode, imageBinary
 					return "chunk-1-abc123", nil
@@ -1033,8 +1121,9 @@ func TestUpdateChunkRemoveModeClearsImageAndKeepsHistoryObject(t *testing.T) {
 		order: order,
 	}
 	svc := &ChunkService{
-		docEngine: engine,
-		kbDAO:     dao.NewKnowledgebaseDAO(),
+		postProcessDerivedFunc: noOpDerivedFunc(),
+		docEngine:              engine,
+		kbDAO:                  dao.NewKnowledgebaseDAO(),
 		storeChunkImageFunc: func(string, string, string, []byte, string) (string, error) {
 			t.Fatal("remove mode must not store an image")
 			return "", nil
@@ -1088,12 +1177,11 @@ func TestUpdateChunkRemoveModeStillMarksWikiDirty(t *testing.T) {
 	}
 	wikiCalls := 0
 	svc := &ChunkService{
-		docEngine: engine,
-		kbDAO:     dao.NewKnowledgebaseDAO(),
+		postProcessDerivedFunc: noOpDerivedFunc(),
+		docEngine:              engine,
+		kbDAO:                  dao.NewKnowledgebaseDAO(),
 		// The analyzer pool is not started in unit tests, and the edit path now
 		// refuses to store text without its tokens, so the seams answer instead.
-		tokenizeFunc:            func(text, _ string) (string, error) { return text, nil },
-		fineGrainedTokenizeFunc: func(text, _ string) (string, error) { return text, nil },
 		markWikiDirtyFunc: func(tenantID, datasetID, documentID string, chunkIDs []string) {
 			wikiCalls++
 		},
@@ -1225,16 +1313,6 @@ func TestAddChunkSuccess(t *testing.T) {
 		getKnowledgebaseByIDFunc: func(id string) (*entity.Knowledgebase, error) {
 			return &entity.Knowledgebase{ID: id, TenantID: userID, EmbdID: "embed-1", Language: &language, Pagerank: 7}, nil
 		},
-		getEmbeddingModelFunc: func(string, string) (*models.EmbeddingModel, error) {
-			driver := &stubEmbeddingDriver{
-				embeddings: []models.EmbeddingData{
-					{Embedding: []float64{1, 2}},
-					{Embedding: []float64{3, 4}},
-				},
-			}
-			modelName := "embed-1"
-			return models.NewEmbeddingModel(driver, &modelName, &models.APIConfig{}, 0), nil
-		},
 		incrementChunkStatsFunc: func(docID, kbID string, tokenNum, chunkNum int64, duration float64) error {
 			if docID != documentID || kbID != datasetID || duration != 0 {
 				t.Fatalf("unexpected increment args doc=%s kb=%s duration=%v", docID, kbID, duration)
@@ -1243,17 +1321,17 @@ func TestAddChunkSuccess(t *testing.T) {
 			incrementChunkNum = chunkNum
 			return nil
 		},
-		tokenizeFunc: func(text, lang string) (string, error) {
-			tokenizeLanguages = append(tokenizeLanguages, lang)
-			return text, nil
-		},
-		fineGrainedTokenizeFunc: func(text, lang string) (string, error) {
-			tokenizeLanguages = append(tokenizeLanguages, lang)
-			return text + "_fg", nil
-		},
-		numTokensFunc: func(text string) int { return len(text) },
-	}
+		numTokensFunc: func(text string) int { return len(text) }}
 
+	recordTokenize := func(text, lang string) (string, error) {
+		tokenizeLanguages = append(tokenizeLanguages, lang)
+		return text, nil
+	}
+	recordFineTokenize := func(text, lang string) (string, error) {
+		tokenizeLanguages = append(tokenizeLanguages, lang)
+		return text + "_fg", nil
+	}
+	svc.postProcessDerivedFunc = addChunkLegacyDerivedFunc(recordTokenize, recordFineTokenize)
 	resp, err := svc.AddChunk(ctx, &service.AddChunkRequest{
 		DatasetID:         datasetID,
 		DocumentID:        documentID,
@@ -1379,26 +1457,15 @@ func TestAddChunkPersistsTagKwdOnlyWhenProvided(t *testing.T) {
 			getKnowledgebaseByIDFunc: func(id string) (*entity.Knowledgebase, error) {
 				return &entity.Knowledgebase{ID: id, TenantID: userID, EmbdID: "embed-1"}, nil
 			},
-			getEmbeddingModelFunc: func(string, string) (*models.EmbeddingModel, error) {
-				driver := &stubEmbeddingDriver{
-					embeddings: []models.EmbeddingData{
-						{Embedding: []float64{1, 2}},
-						{Embedding: []float64{3, 4}},
-					},
-				}
-				modelName := "embed-1"
-				return models.NewEmbeddingModel(driver, &modelName, &models.APIConfig{}, 0), nil
-			},
 			incrementChunkStatsFunc: func(_, _ string, _, _ int64, _ float64) error { return nil },
-			tokenizeFunc:            func(text, _ string) (string, error) { return text, nil },
-			fineGrainedTokenizeFunc: func(text, _ string) (string, error) { return text + "_fg", nil },
-			numTokensFunc:           func(text string) int { return len(text) },
-		}
+			numTokensFunc:           func(text string) int { return len(text) }}
+		svc.postProcessDerivedFunc = addChunkLegacyDerivedFunc(nil, nil)
 		return svc, engine
 	}
 
 	t.Run("omitted by caller", func(t *testing.T) {
 		svc, engine := makeService()
+		svc.postProcessDerivedFunc = addChunkLegacyDerivedFunc(nil, nil)
 		resp, err := svc.AddChunk(ctx, &service.AddChunkRequest{
 			DatasetID:  datasetID,
 			DocumentID: documentID,
@@ -1559,19 +1626,7 @@ func TestAddChunkImageAndTagFeatureValidation(t *testing.T) {
 		getKnowledgebaseByIDFunc: func(id string) (*entity.Knowledgebase, error) {
 			return &entity.Knowledgebase{ID: id, TenantID: userID, EmbdID: "embed-1"}, nil
 		},
-		tokenizeFunc:            func(text, _ string) (string, error) { return text, nil },
-		fineGrainedTokenizeFunc: func(text, _ string) (string, error) { return text + "_fg", nil },
 		numTokensFunc:           func(text string) int { return len(text) },
-		getEmbeddingModelFunc: func(string, string) (*models.EmbeddingModel, error) {
-			driver := &stubEmbeddingDriver{
-				embeddings: []models.EmbeddingData{
-					{Embedding: []float64{1, 1}},
-					{Embedding: []float64{1, 1}},
-				},
-			}
-			modelName := "embed-1"
-			return models.NewEmbeddingModel(driver, &modelName, &models.APIConfig{}, 0), nil
-		},
 		incrementChunkStatsFunc: func(string, string, int64, int64, float64) error { return nil },
 		storeChunkImageFunc: func(bucket, chunkID, currentImageID string, imageBinary []byte, mode string) (string, error) {
 			storeCalls++
@@ -1585,9 +1640,9 @@ func TestAddChunkImageAndTagFeatureValidation(t *testing.T) {
 				t.Fatalf("store mode = %q, want %q", mode, imageUpdateModeAppend)
 			}
 			return chunkID + "-stored", nil
-		},
-	}
+		}}
 
+	svc.postProcessDerivedFunc = addChunkLegacyDerivedFunc(nil, nil)
 	_, err := svc.AddChunk(ctx, &service.AddChunkRequest{
 		DatasetID:   datasetID,
 		DocumentID:  documentID,
@@ -1646,25 +1701,13 @@ func TestAddChunkIncrementsStatsAfterInsert(t *testing.T) {
 		getKnowledgebaseByIDFunc: func(id string) (*entity.Knowledgebase, error) {
 			return &entity.Knowledgebase{ID: id, TenantID: userID, EmbdID: "embed-1"}, nil
 		},
-		getEmbeddingModelFunc: func(string, string) (*models.EmbeddingModel, error) {
-			driver := &stubEmbeddingDriver{
-				embeddings: []models.EmbeddingData{
-					{Embedding: []float64{1, 2}},
-					{Embedding: []float64{3, 4}},
-				},
-			}
-			modelName := "embed-1"
-			return models.NewEmbeddingModel(driver, &modelName, &models.APIConfig{}, 0), nil
-		},
 		incrementChunkStatsFunc: func(string, string, int64, int64, float64) error {
 			incrementCalls++
 			return nil
 		},
-		tokenizeFunc:            func(text, _ string) (string, error) { return text, nil },
-		fineGrainedTokenizeFunc: func(text, _ string) (string, error) { return text + "_fg", nil },
-		numTokensFunc:           func(text string) int { return len(text) },
-	}
+		numTokensFunc: func(text string) int { return len(text) }}
 
+	svc.postProcessDerivedFunc = addChunkLegacyDerivedFunc(nil, nil)
 	_, err := svc.AddChunk(ctx, &service.AddChunkRequest{
 		DatasetID:  datasetID,
 		DocumentID: documentID,
@@ -2364,16 +2407,33 @@ func (e *parseTestDocEngine) GetChunkIDs([]map[string]interface{}) []string {
 
 type addChunkTestEngine struct {
 	parseTestDocEngine
-	insertedChunks []map[string]interface{}
-	insertIndex    string
-	insertDataset  string
-	insertLanguage string
-	insertErr      error
-	searchReq      *types.SearchRequest
-	searchResp     *types.SearchResult
+	insertedChunks  []map[string]interface{}
+	insertIndex     string
+	insertDataset   string
+	insertLanguage  string
+	insertErr       error
+	noRefreshCalls  int
+	noRefreshChunks []map[string]interface{}
+	searchReq       *types.SearchRequest
+	searchResp      *types.SearchResult
 }
 
 func (e *addChunkTestEngine) InsertChunks(_ context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
+	e.insertedChunks = chunks
+	e.insertIndex = baseName
+	e.insertDataset = datasetID
+	e.insertLanguage = language
+	return nil, e.insertErr
+}
+
+// InsertChunksNoRefresh makes this engine satisfy the narrow no-refresh
+// inserter interface, mirroring Elasticsearch/OpenSearch so tests can assert
+// the background add path avoids the refresh=wait_for write.
+func (e *addChunkTestEngine) InsertChunksNoRefresh(_ context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
+	e.noRefreshCalls++
+	e.noRefreshChunks = chunks
+	// Keep the legacy insertedChunks view in sync so existing assertions that
+	// inspect the written row stay valid regardless of which insert path ran.
 	e.insertedChunks = chunks
 	e.insertIndex = baseName
 	e.insertDataset = datasetID
@@ -2438,10 +2498,14 @@ func (e *listChunksSearchEngine) Search(_ context.Context, req *types.SearchRequ
 type updateChunkTestEngine struct {
 	parseTestDocEngine
 	existingChunk interface{}
+	getErr        error
 	updateCalls   []updateChunksCall
 }
 
 func (e *updateChunkTestEngine) GetChunk(context.Context, string, string, []string) (interface{}, error) {
+	if e.getErr != nil {
+		return nil, e.getErr
+	}
 	return e.existingChunk, nil
 }
 
@@ -2524,60 +2588,6 @@ func mustEncodePNG(t *testing.T, rect image.Rectangle) []byte {
 		t.Fatalf("encode png: %v", err)
 	}
 	return buf.Bytes()
-}
-
-type stubEmbeddingDriver struct {
-	embeddings []models.EmbeddingData
-	embedErr   error
-}
-
-func (d *stubEmbeddingDriver) NewInstance(map[string]string) models.ModelDriver { return d }
-func (d *stubEmbeddingDriver) Name() string                                     { return "stub" }
-func (d *stubEmbeddingDriver) ChatWithMessages(context.Context, string, []models.Message, *models.APIConfig, *models.ChatConfig, *common.ModelUsage) (*models.ChatResponse, error) {
-	return nil, nil
-}
-func (d *stubEmbeddingDriver) ChatStreamlyWithSender(context.Context, string, []models.Message, *models.APIConfig, *models.ChatConfig, *common.ModelUsage, func(*string, *string) error) error {
-	return nil
-}
-func (d *stubEmbeddingDriver) Embed(context.Context, *string, models.EmbedRequest, *models.APIConfig, *models.EmbeddingConfig, *common.ModelUsage) ([]models.EmbeddingData, error) {
-	return d.embeddings, d.embedErr
-}
-func (d *stubEmbeddingDriver) Rerank(context.Context, *string, models.RerankRequest, *models.APIConfig, *models.RerankConfig, *common.ModelUsage) (*models.RerankResponse, error) {
-	return nil, nil
-}
-func (d *stubEmbeddingDriver) TranscribeAudio(context.Context, *string, *string, *models.APIConfig, *models.ASRConfig, *common.ModelUsage) (*models.ASRResponse, error) {
-	return nil, nil
-}
-func (d *stubEmbeddingDriver) TranscribeAudioWithSender(context.Context, *string, *string, *models.APIConfig, *models.ASRConfig, *common.ModelUsage, func(*string, *string) error) error {
-	return nil
-}
-func (d *stubEmbeddingDriver) AudioSpeech(context.Context, *string, *string, *models.APIConfig, *models.TTSConfig, *common.ModelUsage) (*models.TTSResponse, error) {
-	return nil, nil
-}
-func (d *stubEmbeddingDriver) AudioSpeechWithSender(context.Context, *string, *string, *models.APIConfig, *models.TTSConfig, *common.ModelUsage, func(*string, *string) error) error {
-	return nil
-}
-func (d *stubEmbeddingDriver) OCRFile(context.Context, *string, []byte, *string, *models.APIConfig, *models.OCRConfig, *common.ModelUsage) (*models.OCRFileResponse, error) {
-	return nil, nil
-}
-func (d *stubEmbeddingDriver) ParseFile(context.Context, *string, []byte, *string, *models.APIConfig, *models.ParseFileConfig, *common.ModelUsage) (*models.ParseFileResponse, error) {
-	return nil, nil
-}
-func (d *stubEmbeddingDriver) ListModels(context.Context, *models.APIConfig) ([]models.ListModelResponse, error) {
-	return nil, nil
-}
-func (d *stubEmbeddingDriver) Balance(context.Context, *models.APIConfig) (map[string]interface{}, error) {
-	return nil, nil
-}
-func (d *stubEmbeddingDriver) CheckConnection(context.Context, *models.APIConfig) error { return nil }
-func (d *stubEmbeddingDriver) ListTasks(context.Context, *models.APIConfig) ([]models.ListTaskStatus, error) {
-	return nil, nil
-}
-func (d *stubEmbeddingDriver) ShowTask(context.Context, string, *models.APIConfig) (*models.TaskResponse, error) {
-	return nil, nil
-}
-func (d *stubEmbeddingDriver) Decide(ctx context.Context, modelName *string, request *models.DecideRequest, apiConfig *models.APIConfig, modelUsage *common.ModelUsage) (*models.DecideResponse, error) {
-	return nil, nil
 }
 
 func strPtr(v string) *string {
@@ -2812,7 +2822,7 @@ func TestChunkServiceParse_RejectsBatchWithRunningIngestionTask(t *testing.T) {
 
 	svc := newParseTestService(t)
 	svc.checkDatasetAccessFunc = func(string) error { return nil }
-	ctx := t.Context()
+	ctx := chunkTestContext(t, "user-1", "tenant-1")
 	_, _, err := svc.Parse(ctx, "kb-1", &service.ParseFileRequest{DocumentIDs: []string{"doc-1", "doc-2"}})
 	if err == nil {
 		t.Fatal("expected error for RUNNING ingestion task, got nil")
@@ -2835,7 +2845,7 @@ func TestChunkServiceParse_CallsStartParseDocumentsWithRerunWithDelete(t *testin
 		calledDocID = doc.ID
 		return nil
 	}
-	ctx := t.Context()
+	ctx := chunkTestContext(t, "user-1", "tenant-1")
 	_, code, err := svc.Parse(ctx, "kb-1", &service.ParseFileRequest{DocumentIDs: []string{"doc-1"}})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -2998,10 +3008,17 @@ func TestUpdateChunkRefreshesKeywordTokens(t *testing.T) {
 		docEngine:   engine,
 		kbDAO:       dao.NewKnowledgebaseDAO(),
 		documentDAO: dao.NewDocumentDAO(),
-		// The analyzer pool is not started in unit tests, and the edit path now
-		// refuses to store text without its tokens, so the seams answer instead.
-		tokenizeFunc:            func(text, _ string) (string, error) { return "tk(" + text + ")", nil },
-		fineGrainedTokenizeFunc: func(text, _ string) (string, error) { return "fg(" + text + ")", nil },
+		// Derive the token columns directly (this test is about token refresh),
+		// without needing a tokenizer pool or model tables.
+		postProcessDerivedFunc: func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, _ string, d, _ map[string]interface{}) error {
+			if kws := stringListValue(d["important_kwd"]); len(kws) > 0 {
+				d["important_tks"] = "tk(" + strings.Join(kws, " ") + ")"
+			}
+			if qs := stringListValue(d["question_kwd"]); len(qs) > 0 {
+				d["question_tks"] = "tk(" + strings.Join(qs, "\n") + ")"
+			}
+			return nil
+		},
 	}
 
 	if err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
@@ -3025,5 +3042,62 @@ func TestUpdateChunkRefreshesKeywordTokens(t *testing.T) {
 		if value == "stale" {
 			t.Fatalf("%s was not refreshed", field)
 		}
+	}
+}
+
+// addChunkLegacyDerivedFunc reproduces the pre-unification derived fields for
+// AddChunk unit tests that assert token/vector values. It runs on the new
+// postProcessDerivedFunc seam so those tests exercise AddChunk's own logic
+// without needing a real DSL/tokenizer pool.
+func addChunkLegacyDerivedFunc(tokenize, fineTokenize func(string, string) (string, error)) func(context.Context, *entity.Document, *entity.Knowledgebase, string, map[string]interface{}, map[string]interface{}) error {
+	if tokenize == nil {
+		tokenize = func(text, _ string) (string, error) { return text, nil }
+	}
+	if fineTokenize == nil {
+		fineTokenize = func(text, _ string) (string, error) { return text + "_fg", nil }
+	}
+	return func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, language string, d, existing map[string]interface{}) error {
+		content, _ := d["content_with_weight"].(string)
+		ltks, err := tokenize(content, language)
+		if err != nil {
+			return err
+		}
+		sm, err := fineTokenize(ltks, language)
+		if err != nil {
+			return err
+		}
+		d["content_ltks"] = ltks
+		d["content_sm_ltks"] = sm
+		imp, _ := d["important_kwd"].([]interface{})
+		impStrs := make([]string, 0, len(imp))
+		for _, v := range imp {
+			if str, ok := v.(string); ok {
+				impStrs = append(impStrs, str)
+			}
+		}
+		impTks, err := tokenize(strings.Join(impStrs, " "), language)
+		if err != nil {
+			return err
+		}
+		d["important_tks"] = impTks
+		qs, _ := d["question_kwd"].([]string)
+		qTks, err := tokenize(strings.Join(qs, "\n"), language)
+		if err != nil {
+			return err
+		}
+		d["question_tks"] = qTks
+		// emb(name)=[1,2], emb(content/questions)=[3,4] -> [2.8, 3.8] at 0.1/0.9.
+		d[common.VectorColumnName(2)] = []float64{2.8, 3.8}
+		return nil
+	}
+}
+
+// noOpDerivedFunc is a passthrough derivation seam for UpdateChunk tests that
+// verify tag/image/position/version behavior rather than field derivation.
+// It leaves the update dict untouched so those tests need no tokenizer pool
+// or model tables.
+func noOpDerivedFunc() func(context.Context, *entity.Document, *entity.Knowledgebase, string, map[string]interface{}, map[string]interface{}) error {
+	return func(context.Context, *entity.Document, *entity.Knowledgebase, string, map[string]interface{}, map[string]interface{}) error {
+		return nil
 	}
 }

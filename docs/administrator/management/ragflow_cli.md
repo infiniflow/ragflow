@@ -238,7 +238,7 @@ RAGFlow(admin)> SHOW ADMIN SERVER;
 
 ### 2. Service commands
 
-The Admin Service combines dependency health checks with heartbeat registrations from Go API servers, ingestors, and file syncers. The runtime service types are `api_server`, `ingestor`, and `file_syncer`. The former `task_executor` service type is not used.
+The Admin Service combines dependency health checks with heartbeat registrations from Go API servers, ingestors, and file syncers. The runtime service types are `api`, `ingestor`, and `syncer`. The former `task_executor` service type is not used.
 
 #### 2.1 LIST SERVICES
 
@@ -515,7 +515,7 @@ RAGFlow(admin)> LIST INGESTION TASKS;
 
 ### 6. API server commands
 
-`LIST API SERVER` and `SHOW API SERVER` inspect API server connections saved in the CLI configuration. They do not query the Admin Service heartbeat registry. To find running Go API servers registered by heartbeat, use `LIST SERVICES` and look for `type=api_server`.
+`LIST API SERVER` and `SHOW API SERVER` inspect API server connections saved in the CLI configuration. They do not query the Admin Service heartbeat registry. To find running Go API servers registered by heartbeat, use `LIST SERVICES` and look for `type=api`.
 
 #### 6.1 LIST API SERVER
 

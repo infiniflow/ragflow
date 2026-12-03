@@ -295,28 +295,37 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	// 5. Delete each document (non-critical failures are tolerated per doc)
 	// The names are read before the rows go: the version's change set shows
 	// which documents were removed, and a removed row has no name left to read.
-	names := documentNamesByID(ctx, ids)
+	// The open-source build keeps no history, so it reads no names either.
+	var names map[string]string
+	if documentHistoryEnabled {
+		names = documentNamesByID(ctx, dao.DB, ids)
+	}
 	deleted := 0
-	changes := make([]entity.DatasetVersionChange, 0, len(ids))
+	var changes []entity.DatasetVersionChange
+	if documentHistoryEnabled {
+		changes = make([]entity.DatasetVersionChange, 0, len(ids))
+	}
 	for _, docID := range ids {
 		if err := s.deleteDocumentFull(ctx, docID); err != nil {
 			common.Warn(fmt.Sprintf("DeleteDocuments: failed to delete %s: %v", docID, err))
 			continue
 		}
 		deleted++
-		changes = append(changes, entity.DatasetVersionChange{
-			Entity: entity.DatasetVersionChangeEntityDocument,
-			Action: entity.DatasetVersionChangeActionDelete,
-			DocID:  docID,
-			Name:   names[docID],
-		})
+		if documentHistoryEnabled {
+			changes = append(changes, entity.DatasetVersionChange{
+				Entity: entity.DatasetVersionChangeEntityDocument,
+				Action: entity.DatasetVersionChangeActionDelete,
+				DocID:  docID,
+				Name:   names[docID],
+			})
+		}
 	}
 
 	// One version per request: the caller asked for one deletion, and the
 	// history records that the dataset's content changed; the change set names
 	// the documents it took with it. A restore-driven removal is skipped: the
 	// restore's own version already describes where the dataset ended up.
-	if recordVersion && deleted > 0 {
+	if documentHistoryEnabled && recordVersion && deleted > 0 {
 		if _, err := datasetversion.RecordContentVersionChangesOwnTx(ctx, datasetID, entity.DatasetVersionKindDelete, changes); err != nil {
 			return deleted, err
 		}

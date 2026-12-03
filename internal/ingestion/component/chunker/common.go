@@ -324,18 +324,20 @@ func inputErrorOutput(err error) map[string]any {
 // step: every variant passes through this builder, so the folded text is what
 // the chunk id, the extractor, the tokenizer and the index write all see.
 func chunkOutputs(chunks []schema.ChunkDoc) map[string]any {
-	materialized := make([]schema.ChunkDoc, len(chunks))
-	for i := range chunks {
-		materialized[i] = materializeMediaContext(chunks[i])
+	wire := make([]map[string]any, len(chunks))
+	for i, ck := range chunks {
+		ck = materializeMediaContext(ck)
 		// Structural layout is chunker-internal: it is consumed by merge,
 		// split, and crop, and must not cross the output boundary. PDF model
 		// layouts (title/figure/equation/...) are not structural and pass
 		// through unchanged.
-		clearStructuralLayout(&materialized[i])
+		clearStructuralLayout(&ck)
+		wire[i] = ck.ToMap()
+		delete(wire[i], entity.DOCXCellContextKey)
 	}
 	return map[string]any{
 		"output_format": "chunks",
-		"chunks":        schema.ChunkDocsToMaps(materialized),
+		"chunks":        wire,
 	}
 }
 
