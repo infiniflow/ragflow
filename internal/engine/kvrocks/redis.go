@@ -18,11 +18,14 @@ package kvrocks
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"ragflow/internal/common"
 	"ragflow/internal/server/config"
 	"strconv"
