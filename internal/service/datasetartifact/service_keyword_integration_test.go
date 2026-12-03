@@ -1,7 +1,7 @@
 //go:build integration
 // +build integration
 
-package service
+package datasetartifact
 
 import (
 	"context"

@@ -1,4 +1,4 @@
-package service
+package datasetartifact
 
 import (
 	"reflect"
@@ -203,5 +203,19 @@ func TestGraphSourceDocIDsDocScopeFallback(t *testing.T) {
 	})
 	if !reflect.DeepEqual(got, []string{"d2"}) {
 		t.Fatalf("explicit source_doc_ids = %#v, want [d2]", got)
+	}
+}
+
+// TestCopyFilterNilMapIsWritable verifies copyFilter feeds call sites that write
+// into the returned map immediately, so a nil input must still produce a
+// writable (non-nil) map.
+func TestCopyFilterNilMapIsWritable(t *testing.T) {
+	got := copyFilter(nil)
+	if got == nil {
+		t.Fatal("copyFilter(nil) returned nil; callers that write to the result would panic")
+	}
+	got["knowledge_graph_kwd"] = []string{"entity"}
+	if len(got) != 1 {
+		t.Fatalf("copyFilter(nil) map has %d entries, want 1", len(got))
 	}
 }

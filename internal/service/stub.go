@@ -447,8 +447,6 @@ func authorizeChatSessionFeedback(ctx context.Context, _ string, session *entity
 
 func additionalBuiltinTemplates() ([]*BuiltinTemplate, error) { return nil, nil }
 
-var additionalDatasetStructureKinds map[string]string
-
 func IngestionPipelinePreviewEnabled() bool { return false }
 
 func checkSearchUpdatePermission(ctx context.Context, searchID string) error {

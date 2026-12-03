@@ -103,7 +103,7 @@ func TestChunkManagementDatasetPermissions(t *testing.T) {
 					}
 					s.numTokensFunc = func(text string) int { return len(text) }
 					s.incrementChunkStatsFunc = func(string, string, int64, int64, float64) error { return nil }
-					s.markWikiDirtyFunc = func(string, string, string, []string) {}
+					s.markWikiDirtyFunc = func(string, string, string, []string, int64) {}
 					_, err := s.AddChunk(ctx, &service.AddChunkRequest{
 						DatasetID: "kb-1", DocumentID: "doc-1", Content: "chunk body",
 					})
@@ -114,7 +114,7 @@ func TestChunkManagementDatasetPermissions(t *testing.T) {
 					svc := &ChunkService{
 						kbDAO:             dao.NewKnowledgebaseDAO(),
 						documentDAO:       dao.NewDocumentDAO(),
-						markWikiDirtyFunc: func(string, string, string, []string) {},
+						markWikiDirtyFunc: func(string, string, string, []string, int64) {},
 						// These cases test authorization only, not derivation.
 						postProcessDerivedFunc: noOpDerivedFunc(),
 					}
