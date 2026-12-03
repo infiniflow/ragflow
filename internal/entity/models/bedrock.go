@@ -694,9 +694,11 @@ func normalizeBedrockStopReason(stopReason string) string {
 		return "length"
 	case "tool_use":
 		return "tool_calls"
-	case "guardrail_content":
+	case "guardrail_intervened", "content_filtered":
 		return "content_filter"
 	default:
+		// model_context_window_exceeded and any future value report
+		// unknown rather than being squeezed into a wrong bucket.
 		return ""
 	}
 }

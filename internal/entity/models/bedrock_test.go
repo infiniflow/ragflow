@@ -700,8 +700,10 @@ func TestNormalizeBedrockStopReason(t *testing.T) {
 		{"stop_sequence", "stop"},
 		{"max_tokens", "length"},
 		{"tool_use", "tool_calls"},
-		{"guardrail_content", "content_filter"},
+		{"guardrail_intervened", "content_filter"},
+		{"content_filtered", "content_filter"},
 		{"", ""},
+		{"model_context_window_exceeded", ""},
 		{"mystery_reason", ""},
 	} {
 		if got := normalizeBedrockStopReason(tc.in); got != tc.want {

@@ -88,6 +88,55 @@ func TestHandleNonStreamingResponseFinishReasonAbsent(t *testing.T) {
 	}
 }
 
+// TestHandleNonStreamingResponseFinishReasonNormalized verifies an
+// unrecognized provider value reports unknown instead of leaking a
+// string that violates the four-value FinishReason contract, and that
+// the legacy "function_call" value maps onto tool_calls.
+func TestHandleNonStreamingResponseFinishReasonNormalized(t *testing.T) {
+	body := []byte(`{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"mystery"}]}`)
+	resp, err := HandleNonStreamingResponse(nil, body, nil, nil, OpenAIParserConfig)
+	if err != nil {
+		t.Fatalf("HandleNonStreamingResponse: %v", err)
+	}
+	if resp.FinishReason != nil {
+		t.Errorf("FinishReason=%v, want nil for an unrecognized value", resp.FinishReason)
+	}
+
+	body = []byte(`{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"function_call"}]}`)
+	resp, err = HandleNonStreamingResponse(nil, body, nil, nil, OpenAIParserConfig)
+	if err != nil {
+		t.Fatalf("HandleNonStreamingResponse: %v", err)
+	}
+	if resp.FinishReason == nil || *resp.FinishReason != "tool_calls" {
+		t.Errorf("FinishReason=%v, want tool_calls for legacy function_call", resp.FinishReason)
+	}
+}
+
+// TestHandleStreamingResponseFinishReasonNormalized verifies an
+// unrecognized streamed finish_reason still counts as a terminal event
+// (the stream does not fail the completeness check) while the
+// FinishReasonResult out-param reports unknown.
+func TestHandleStreamingResponseFinishReasonNormalized(t *testing.T) {
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"mystery\"}]}\n" +
+		"data: [DONE]\n"
+
+	var fr string
+	cfg := &ChatConfig{FinishReasonResult: &fr}
+	err := HandleStreamingResponse(
+		io.NopCloser(bytes.NewBufferString(sse)),
+		nil,
+		cfg,
+		OpenAIParserConfig,
+		func(*string, *string) error { return nil },
+	)
+	if err != nil {
+		t.Fatalf("HandleStreamingResponse: %v", err)
+	}
+	if fr != "" {
+		t.Errorf("FinishReasonResult=%q, want empty for an unrecognized value", fr)
+	}
+}
+
 // TestHandleStreamingResponseWritesFinishReasonResult verifies the shared
 // streaming handler writes the per-choice finish_reason into the
 // FinishReasonResult out-param, following the UsageResult pattern.
