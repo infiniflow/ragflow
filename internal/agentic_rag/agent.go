@@ -1007,14 +1007,23 @@ func Run(ctx context.Context, in Input) (string, error) {
 		// would reintroduce the failure this call exists to survive. The
 		// unbounded-work risk that WithoutCancel normally carries is covered
 		// by the bounded budget attached here.
-		synthCtx, synthCancel := context.WithTimeoutCause(context.WithoutCancel(ctx), finalizeTimeout, fmt.Errorf("final answer synthesis timed out after %s", finalizeTimeout))
+		synthModel := synthModelFor(in)
+		synthTimeout := finalizeTimeout
+		if !synthModel.StreamingDisabled() {
+			synthTimeout = max(finalizeTimeout, finalizeMaxTimeout)
+		}
+		synthCtx, synthCancel := context.WithTimeoutCause(context.WithoutCancel(ctx), synthTimeout, fmt.Errorf("final answer synthesis timed out after %s", synthTimeout))
 		defer synthCancel()
 		synthCtx = tokenizer.WithUsagePhase(synthCtx, "synth")
 		synthMessages := in.Messages
 		if tmpl.customContent {
 			synthMessages = append([]*schema.Message{schema.SystemMessage(tmpl.Content)}, synthMessages...)
 		}
-		synth, synthErr := finalizeAnswer(synthCtx, synthModelFor(in), synthMessages, final, evidence)
+		var onSynthThinking func(string)
+		if in.Stream {
+			onSynthThinking = func(d string) { emit(synthCtx, in.OnDelta, "", d) }
+		}
+		synth, synthErr := finalizeAnswer(synthCtx, synthModel, synthMessages, final, evidence, onSynthThinking)
 		if synthErr == nil && strings.TrimSpace(synth) == "" {
 			synthErr = errors.New("empty answer")
 		}
@@ -1039,8 +1048,11 @@ func Run(ctx context.Context, in Input) (string, error) {
 		}
 	}
 
+	if runErr != nil {
+		return "", runErr
+	}
 	emit(ctx, in.OnDelta, final, "")
-	return final, runErr
+	return final, nil
 }
 
 // Eino wraps ctx.Err(), which omits cancellation causes such as token exhaustion.
@@ -1283,6 +1295,10 @@ func emit(
 // budget with AGENTIC_FINALIZE_TIMEOUT (Go duration, e.g. "5m"); the default
 // stays 90s.
 var finalizeTimeout = durationFromEnv("AGENTIC_FINALIZE_TIMEOUT", 90*time.Second)
+
+// finalizeMaxTimeout caps total wall-clock time for streaming synthesis while
+// chunks keep arriving; finalizeTimeout acts as the per-chunk idle timeout.
+var finalizeMaxTimeout = 5 * time.Minute
 
 // finalizeEvidenceMaxRunes caps the evidence block handed to the synthesis
 // call. Tool outputs accumulate 4KB each; without a cap a long investigation
@@ -1676,6 +1692,7 @@ func finalizeAnswer(
 	m *models.EinoChatModel,
 	messages []*schema.Message,
 	partial, evidence string,
+	onThinking func(string),
 ) (string, error) {
 	question := lastUserQuestion(messages)
 	body := new(strings.Builder)
@@ -1693,14 +1710,14 @@ func finalizeAnswer(
 		Role:    schema.User,
 		Content: body.String(),
 	})
-	resp, err := m.Generate(ctx, finalMessages)
+	rawOut, err := finalizeOnce(ctx, m, finalMessages, onThinking)
 	if err != nil {
 		return "", err
 	}
-	if resp == nil || resp.Content == "" {
+	if rawOut == "" {
 		return "", errors.New("agentic_rag: finalizeAnswer produced empty output")
 	}
-	out := strings.TrimSpace(resp.Content)
+	out := strings.TrimSpace(rawOut)
 	// A forced answer is still an answer: a bare "1" is not one.
 	//
 	// The ceiling ends a run mid-investigation, and a model told to reply with
@@ -1715,13 +1732,87 @@ func finalizeAnswer(
 				"Answer the question in full sentences, naming the entities and the figures the evidence "+
 				"supports, and cite the chunk handles ([ID:n]) you relied on.", out),
 		})
-		if again, rerr := m.Generate(ctx, retry); rerr == nil && again != nil {
-			if longer := strings.TrimSpace(again.Content); len([]rune(longer)) > len([]rune(out)) {
+		if again, rerr := finalizeOnce(ctx, m, retry, onThinking); rerr == nil {
+			if longer := strings.TrimSpace(again); len([]rune(longer)) > len([]rune(out)) {
 				out = longer
 			}
 		}
 	}
 	return out, nil
+}
+
+// finalizeOnce runs a single synthesis call, falling back to non-streaming
+// Generate when ChatConfig explicitly sets stream=false.
+func finalizeOnce(ctx context.Context, m *models.EinoChatModel, msgs []*schema.Message, onThinking func(string)) (string, error) {
+	if m.StreamingDisabled() {
+		if _, ok := ctx.Deadline(); !ok && finalizeTimeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeoutCause(ctx, finalizeTimeout, fmt.Errorf("final answer synthesis timed out after %s", finalizeTimeout))
+			defer cancel()
+		}
+		resp, err := m.Generate(ctx, msgs)
+		if err != nil {
+			return "", withCancellationCause(ctx, err)
+		}
+		if resp == nil {
+			return "", nil
+		}
+		if resp.ReasoningContent != "" && onThinking != nil {
+			onThinking(resp.ReasoningContent)
+		}
+		return resp.Content, nil
+	}
+	return streamFinalizeOnce(ctx, m, msgs, onThinking)
+}
+
+// streamFinalizeOnce consumes one streaming synthesis call while resetting the
+// idle timer on each non-empty delta, so active thinking/content streams
+// survive past finalizeTimeout up to ctx's total deadline.
+func streamFinalizeOnce(ctx context.Context, m *models.EinoChatModel, msgs []*schema.Message, onThinking func(string)) (string, error) {
+	callCtx, callCancel := context.WithCancelCause(ctx)
+	defer callCancel(nil)
+
+	var idleTimer *time.Timer
+	if finalizeTimeout > 0 {
+		idleTimer = time.AfterFunc(finalizeTimeout, func() {
+			callCancel(fmt.Errorf("final answer synthesis timed out after %s", finalizeTimeout))
+		})
+		defer idleTimer.Stop()
+	}
+
+	sr, err := m.Stream(callCtx, msgs)
+	if err != nil {
+		return "", withCancellationCause(callCtx, err)
+	}
+	defer sr.Close()
+
+	var content strings.Builder
+	for {
+		chunk, err := sr.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", withCancellationCause(callCtx, err)
+		}
+		if chunk == nil {
+			continue
+		}
+		if idleTimer != nil && (chunk.Content != "" || chunk.ReasoningContent != "") {
+			idleTimer.Reset(finalizeTimeout)
+		}
+		if chunk.ReasoningContent != "" && onThinking != nil {
+			onThinking(chunk.ReasoningContent)
+		}
+		content.WriteString(chunk.Content)
+	}
+	if idleTimer != nil {
+		idleTimer.Stop()
+	}
+	if callCtx.Err() != nil {
+		return "", withCancellationCause(callCtx, callCtx.Err())
+	}
+	return content.String(), nil
 }
 
 // finalizeInstruction is what the synthesis call is asked to do. It no longer
