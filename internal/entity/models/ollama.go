@@ -297,10 +297,24 @@ type ollamaChatResponse struct {
 	Model           string            `json:"model"`
 	Message         ollamaChatMessage `json:"message"`
 	Done            bool              `json:"done"`
+	DoneReason      string            `json:"done_reason"`
 	PromptEvalCount int               `json:"prompt_eval_count"`
 	EvalCount       int               `json:"eval_count"`
 	TotalDuration   int64             `json:"total_duration"`
 	Error           any               `json:"error"`
+}
+
+// normalizeOllamaDoneReason maps an Ollama done_reason onto the OpenAI
+// vocabulary used by ChatResponse.FinishReason. Ollama uses "stop" and
+// "length" natively (same words as OpenAI); "load" and any unknown
+// value map to "" so the response reports unknown.
+func normalizeOllamaDoneReason(doneReason string) string {
+	switch doneReason {
+	case "stop", "length":
+		return doneReason
+	default:
+		return ""
+	}
 }
 
 // ollamaToolCallsToOpenAI converts Ollama-format tool_calls (function.arguments
@@ -362,12 +376,16 @@ func handleOllamaNonStreamingResponse(body []byte, modelUsage *common.ModelUsage
 	if content == "" && reasonContent == "" && len(toolCalls) == 0 {
 		return nil, fmt.Errorf("no message in response")
 	}
-	return &ChatResponse{
+	resp := &ChatResponse{
 		Answer:        &content,
 		ReasonContent: &reasonContent,
 		ToolCalls:     toolCalls,
 		Usage:         usage,
-	}, nil
+	}
+	if fr := normalizeOllamaDoneReason(result.DoneReason); fr != "" {
+		resp.FinishReason = &fr
+	}
+	return resp, nil
 }
 
 func handleOllamaStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, chatConfig *ChatConfig, sender func(*string, *string) error) error {
@@ -375,6 +393,7 @@ func handleOllamaStreamingResponse(body io.Reader, modelUsage *common.ModelUsage
 		return fmt.Errorf("sender is required")
 	}
 	var usage *TokenUsage
+	var doneReason string
 	sawDone := false
 	var accumulatedToolCalls []map[string]any
 	scanner := bufio.NewScanner(body)
@@ -407,6 +426,7 @@ func handleOllamaStreamingResponse(body io.Reader, modelUsage *common.ModelUsage
 		if event.Done {
 			sawDone = true
 			usage = ollamaTokenUsage(event)
+			doneReason = event.DoneReason
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -419,6 +439,11 @@ func handleOllamaStreamingResponse(body io.Reader, modelUsage *common.ModelUsage
 		recordResponseUsage(modelUsage, "", usage, "chat")
 		if chatConfig != nil {
 			chatConfig.UsageResult = usage
+		}
+	}
+	if chatConfig != nil && chatConfig.FinishReasonResult != nil {
+		if fr := normalizeOllamaDoneReason(doneReason); fr != "" {
+			*chatConfig.FinishReasonResult = fr
 		}
 	}
 	if len(accumulatedToolCalls) > 0 {

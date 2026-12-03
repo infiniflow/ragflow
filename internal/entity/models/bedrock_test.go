@@ -383,6 +383,9 @@ func TestBedrockChatHappyPath(t *testing.T) {
 	if *resp.ReasonContent != "" {
 		t.Errorf("reason=%q want empty", *resp.ReasonContent)
 	}
+	if resp.FinishReason == nil || *resp.FinishReason != "stop" {
+		t.Errorf("finishReason=%v, want stop (end_turn normalized)", resp.FinishReason)
+	}
 }
 
 func TestAuthorizeBedrockRequestAPIKey(t *testing.T) {
@@ -686,6 +689,64 @@ func TestBedrockStreamFailsWithoutTerminal(t *testing.T) {
 		func(*string, *string) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "stream ended before") {
 		t.Errorf("want truncation error, got %v", err)
+	}
+}
+
+func TestNormalizeBedrockStopReason(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"end_turn", "stop"},
+		{"stop_sequence", "stop"},
+		{"max_tokens", "length"},
+		{"tool_use", "tool_calls"},
+		{"guardrail_content", "content_filter"},
+		{"", ""},
+		{"mystery_reason", ""},
+	} {
+		if got := normalizeBedrockStopReason(tc.in); got != tc.want {
+			t.Errorf("normalizeBedrockStopReason(%q)=%q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestBedrockStreamSurfacesStopReason(t *testing.T) {
+	withSSRFBypass(t)
+	ctx := t.Context()
+	// A reply cut off at the output-token limit must be detectable: the
+	// messageStop stopReason is normalized onto the OpenAI vocabulary and
+	// written to the FinishReasonResult out-param (chat_tools.go reads it
+	// to warn about truncated answers).
+	frames := encodeBedrockEventFrames(t, []struct {
+		eventType   string
+		messageType string
+		payload     []byte
+	}{
+		{eventType: "contentBlockDelta", payload: []byte(`{"delta":{"text":"partial"},"contentBlockIndex":0}`)},
+		{eventType: "messageStop", payload: []byte(`{"stopReason":"max_tokens"}`)},
+	})
+	srv := newBedrockServer(t, http.MethodPost,
+		"/model/m/converse-stream",
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+			_, _ = w.Write(frames)
+		})
+	defer srv.Close()
+
+	m := newBedrockForTest(srv.URL)
+	key := validBedrockKey()
+	cfg := &ChatConfig{}
+	fr := ""
+	cfg.FinishReasonResult = &fr
+	err := m.ChatStreamlyWithSender(ctx, "m",
+		[]Message{{Role: "user", Content: "x"}},
+		&APIConfig{ApiKey: &key}, cfg, nil,
+		func(*string, *string) error { return nil })
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if fr != "length" {
+		t.Errorf("FinishReasonResult=%q, want length (max_tokens normalized)", fr)
 	}
 }
 
