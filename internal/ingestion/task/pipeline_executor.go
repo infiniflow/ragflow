@@ -994,7 +994,7 @@ func (s *PipelineExecutor) reconcileDocumentCompiledProducts(ctx context.Context
 		// one. Without it the previous baseline would keep describing products the
 		// parse just dropped, and a restore would resurrect them.
 		if version := s.historyAnchor.Version(); version > 0 {
-			chunkversion.AppendTombstones(ctx, dao.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, version, staleIDs[start:end], "")
+			chunkversion.AppendTombstones(ctx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, version, staleIDs[start:end], "")
 		}
 	}
 	return nil

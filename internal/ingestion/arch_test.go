@@ -63,6 +63,12 @@ var globalAccessWhitelist = map[string]string{
 	// kcDB. The explicit kcDB (installed by Provision with an injected db) is
 	// preferred; dao.DB is the API-process fallback.
 	"internal/ingestion/knowledge_compile/wiki_dirty.go": "package-level API for out-of-scope callers; kcDB is the explicit Provision-installed dependency",
+	// BeginRestoreLease/TouchRestoreLease/EndRestoreLease are package-level APIs
+	// whose only production caller is the content restore in
+	// internal/service/datasetcontent (out of scope for this guard). That caller
+	// runs in the API server process, owns the canonical DAO handle, and has no
+	// compile handle to thread through, so the lease reads dao.DB there.
+	"internal/ingestion/knowledge_compile/restore_lease.go": "package-level restore lease API for out-of-scope callers; the API server process owns dao.DB",
 	// testutil installs in-memory test doubles by swapping the process-wide
 	// singletons (ReplaceDBForTest). It is the sanctioned test seam, the only
 	// place besides the server assembly points that may touch the globals.

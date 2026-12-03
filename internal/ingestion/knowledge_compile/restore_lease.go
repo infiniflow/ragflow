@@ -30,6 +30,13 @@ import (
 	"ragflow/internal/entity"
 )
 
+// The three lease operations below resolve the process-wide dao.DB. They are
+// package-level APIs and their only production caller is the content restore in
+// internal/service/datasetcontent, an out-of-scope service package that owns the
+// canonical DAO handle in the API server process and carries no compile handle
+// to thread through. The access is declared in globalAccessWhitelist
+// (internal/ingestion/arch_test.go).
+
 // ErrRestoreLeaseBusy means the dataset's scheduling row could not be taken
 // because another writer holds it - a row that appeared between the lookup and
 // the insert, a lock wait, or a deadlock. It is a conflict the caller may retry,
