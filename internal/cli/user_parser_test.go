@@ -664,11 +664,27 @@ func TestParseAPICreateGroup(t *testing.T) {
 }
 
 func TestParseThinkChatExtraHighEffort(t *testing.T) {
-	cmd, err := NewParser("think chat message 'hi' effort xhigh;").Parse(APIMode)
+	cmd, err := NewParser("think chat message 'hi' effort xHiGh;").Parse(APIMode)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cmd.Params["effort"] != "xhigh" || cmd.Params["thinking"] != true {
 		t.Fatalf("unexpected chat settings: %#v", cmd.Params)
+	}
+}
+
+func TestXHighRemainsABareSearchTerm(t *testing.T) {
+	lexer := NewLexer("SEARCH xhigh ON DATASETS 'kb';")
+	lexer.NextToken() // SEARCH
+	if token := lexer.NextToken(); token.Type != TokenIdentifier || token.Value != "xhigh" {
+		t.Errorf("unexpected search term: %#v", token)
+	}
+
+	cmd, err := NewParser("RETRIEVE xhigh ON DATASETS 'kb';").Parse(APIMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Type != "search_on_datasets" || cmd.Params["question"] != "xhigh" || cmd.Params["datasets"] != "kb" {
+		t.Fatalf("unexpected search command: %#v", cmd)
 	}
 }

@@ -3338,12 +3338,13 @@ optionsLoop:
 				effort = "medium"
 			case TokenHigh:
 				effort = "high"
-			case TokenXHigh:
-				effort = "xhigh"
 			case TokenMax:
 				effort = "max"
 			default:
-				return nil, fmt.Errorf("invalid effort level")
+				if p.curToken.Type != TokenIdentifier || !strings.EqualFold(p.curToken.Value, "xhigh") {
+					return nil, fmt.Errorf("invalid effort level")
+				}
+				effort = "xhigh"
 			}
 			p.nextToken()
 			break optionsLoop

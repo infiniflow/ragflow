@@ -161,7 +161,6 @@ const (
 	TokenLow
 	TokenMedium
 	TokenHigh
-	TokenXHigh
 	TokenMax
 	TokenLS
 	TokenCat
