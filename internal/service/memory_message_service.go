@@ -433,7 +433,17 @@ func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context
 			continue
 		}
 		if active != nil {
+			// A live task owns the pass (or will, once it is claimed): the running
+			// state below it is not stale, it is in progress.
 			continue
+		}
+		// A running state with no task behind it is the crash footprint: its
+		// owner completed or vanished, so nothing will ever write idle back. It is
+		// recoverable exactly like a pending row, and the takeover in MarkRunning
+		// is what clears the dead owner.
+		if state.Status == entity.MemoryConsolidationRunning {
+			common.Warn(fmt.Sprintf("memory: consolidation state of %s is running with no live task (owner %q); re-queueing the pass",
+				state.MemoryID, state.OwnerTaskID))
 		}
 		mem, err := s.memories.getMemoryConfig(ctx, state.MemoryID)
 		if err != nil {

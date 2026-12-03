@@ -26,11 +26,7 @@ export const defaultBasicInfo = {
   name: '',
   avatar: '',
   description: '',
-  memory_type: [
-    MemoryType.Semantic,
-    MemoryType.Episodic,
-    MemoryType.Procedural,
-  ],
+  memory_type: [MemoryType.Facts],
 };
 export const BasicInfo = ({ readOnly = false }: { readOnly?: boolean }) => {
   return (

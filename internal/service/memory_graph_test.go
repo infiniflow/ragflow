@@ -190,14 +190,6 @@ func TestMemoryRowsKeepEvidenceEntitiesAndCausality(t *testing.T) {
 	if len(item.Meta.CausedBy) != 1 {
 		t.Fatalf("caused_by = %v", item.Meta.CausedBy)
 	}
-
-	note, ok := memoryNoteStatementRow(map[string]any{
-		"name":        "Alice is a data engineer",
-		"description": "she introduced herself",
-	}, "semantic")
-	if !ok || note.Meta.Evidence != "she introduced herself" {
-		t.Fatalf("note evidence = %+v", note.Meta)
-	}
 }
 
 func TestBuildExtractedMessageStampsNumericValidity(t *testing.T) {

@@ -430,9 +430,11 @@ func TestMemoryConsolidationStateTransitions(t *testing.T) {
 	}
 }
 
-// TestListStaleFindsRecoverableStates pins the recovery query: a pending or
-// failed state that has not moved for the cutoff is what the reconciler re-queues,
-// while a fresh or running one is left alone.
+// TestListStaleFindsRecoverableStates pins the recovery query: a pending state
+// that has not moved for the cutoff is what the reconciler re-queues, while a
+// fresh one is left alone. A running state past the cutoff is listed too: the
+// caller decides whether its owner is still alive, because a running row with no
+// task behind it is a crash footprint nobody else clears.
 func TestListStaleFindsRecoverableStates(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
@@ -454,13 +456,61 @@ func TestListStaleFindsRecoverableStates(t *testing.T) {
 	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-fresh", "task-running", now); err != nil || !acquired {
 		t.Fatalf("MarkRunning fresh = %v, %v", acquired, err)
 	}
+	if err := stateDAO.Request(t.Context(), db, "mem-stuck", old); err != nil {
+		t.Fatalf("Request stuck: %v", err)
+	}
+	want, err := stateDAO.MarkRunning(t.Context(), db, "mem-stuck", "task-stuck", old)
+	if err != nil || !want {
+		t.Fatalf("MarkRunning stuck = %v, %v", want, err)
+	}
+	if err := db.Model(&entity.MemoryConsolidation{}).
+		Where("memory_id = ?", "mem-stuck").
+		Updates(map[string]interface{}{"update_time": old.UnixMilli()}).Error; err != nil {
+		t.Fatalf("backdate stuck state: %v", err)
+	}
 
 	stale, err := stateDAO.ListStale(t.Context(), db, now.Add(-time.Minute), 10)
 	if err != nil {
 		t.Fatalf("ListStale: %v", err)
 	}
-	if len(stale) != 1 || stale[0].MemoryID != "mem-old" {
-		t.Fatalf("stale = %+v, want only mem-old", stale)
+	got := make([]string, 0, len(stale))
+	for _, state := range stale {
+		got = append(got, state.MemoryID)
+	}
+	if len(got) != 2 || got[0] != "mem-old" || got[1] != "mem-stuck" {
+		t.Fatalf("stale = %v, want [mem-old mem-stuck]", got)
+	}
+}
+
+// TestOwnerTaskActiveFollowsTheLease pins the liveness test the reconciler uses
+// to tell a pass that is still running from the row a dead worker left behind.
+func TestOwnerTaskActiveFollowsTheLease(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	db := testutil.SetupTestDB(t, &entity.MemoryConsolidation{}, &entity.MemoryTask{})
+	stateDAO := dao.NewMemoryConsolidationDAO()
+
+	if active, err := stateDAO.OwnerTaskActive(t.Context(), db, "", now); err != nil || active {
+		t.Fatalf("OwnerTaskActive(empty) = %v, %v", active, err)
+	}
+	live := now.Add(time.Minute)
+	dead := now.Add(-time.Minute)
+	for _, task := range []*entity.MemoryTask{
+		{TaskID: "live", MemoryID: "mem-1", Kind: entity.MemoryTaskKindConsolidate, State: entity.MemoryTaskStatePending, LeaseExpiresAt: &live, Input: entity.JSONMap{}},
+		{TaskID: "expired", MemoryID: "mem-2", Kind: entity.MemoryTaskKindConsolidate, State: entity.MemoryTaskStatePending, LeaseExpiresAt: &dead, Input: entity.JSONMap{}},
+		{TaskID: "done", MemoryID: "mem-3", Kind: entity.MemoryTaskKindConsolidate, State: entity.MemoryTaskStateCompleted, LeaseExpiresAt: &live, Input: entity.JSONMap{}},
+	} {
+		if err := db.Create(task).Error; err != nil {
+			t.Fatalf("create %s: %v", task.TaskID, err)
+		}
+	}
+	for taskID, want := range map[string]bool{"live": true, "expired": false, "done": false, "missing": false} {
+		active, err := stateDAO.OwnerTaskActive(t.Context(), db, taskID, now)
+		if err != nil {
+			t.Fatalf("OwnerTaskActive(%s): %v", taskID, err)
+		}
+		if active != want {
+			t.Fatalf("OwnerTaskActive(%s) = %v, want %v", taskID, active, want)
+		}
 	}
 }
 
@@ -624,7 +674,7 @@ func TestConsolidationPassWritesObservationAndStampsRows(t *testing.T) {
 					Entities: []string{"Alice", "Acme"},
 				}),
 			},
-			{"id": "mem-1_12", "message_id": int64(12), "message_type": "memory_notes",
+			{"id": "mem-1_12", "message_id": int64(12), "message_type": "memory_facts",
 				"content": "Thanks!", "valid_at": "2026-11-02 00:00:00"},
 		},
 	}

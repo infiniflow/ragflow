@@ -27,45 +27,11 @@ import (
 	"time"
 
 	"ragflow/internal/dao"
-	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
 )
 
-// TestMemoryNotesNarrowingDropsTheOtherShapes pins that a narrowed selection
-// reaches the prompt: selecting semantic must not leave the procedure
-// instructions in it, or the model would still produce procedures.
-func TestMemoryNotesNarrowingDropsTheOtherShapes(t *testing.T) {
-	template, err := builtinMemoryTemplate("memory_notes")
-	if err != nil {
-		t.Fatalf("builtinMemoryTemplate: %v", err)
-	}
-	cfg := map[string]any(template.Config)
-	full, _ := structure.HypergraphPrompts(cfg, "English")
-	for _, shape := range []string{"semantic", "episodic", "procedure"} {
-		if !strings.Contains(full, "- type: "+shape) {
-			t.Fatalf("full memory_notes prompt is missing the %s shape", shape)
-		}
-	}
-
-	semanticOnly, err := structure.FilterConfigFields(cfg, []string{"semantic"}, nil)
-	if err != nil {
-		t.Fatalf("FilterConfigFields: %v", err)
-	}
-	prompt, _ := structure.HypergraphPrompts(semanticOnly, "English")
-	if !strings.Contains(prompt, "- type: semantic") {
-		t.Fatalf("narrowed prompt lost the semantic shape:\n%s", prompt)
-	}
-	for _, shape := range []string{"episodic", "procedure"} {
-		if strings.Contains(prompt, "- type: "+shape) {
-			t.Fatalf("narrowed prompt still asks for %s:\n%s", shape, prompt)
-		}
-	}
-	for _, key := range []string{"- steps (list", "- goal (str", "- preconditions (list", "- tools (list"} {
-		if strings.Contains(prompt, key) {
-			t.Fatalf("narrowed prompt still asks for %q:\n%s", key, prompt)
-		}
-	}
-}
-
+// TestMemoryMessageTypesValidatesNames pins the accepted filter names: the two
+// stored pipelines plus the rows consolidation and topic tracking derived from
+// them. The retired semantic/episodic/procedural shapes are rejected.
 func TestMemoryMessageTypesValidatesNames(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -74,15 +40,14 @@ func TestMemoryMessageTypesValidatesNames(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "absent selects nothing", value: nil, want: ""},
-		{name: "single type", value: []string{"semantic"}, want: "semantic"},
-		{name: "list keeps canonical order", value: []string{"procedural", "semantic"}, want: "procedural,semantic"},
-		{name: "raw allowed", value: []string{"raw", "episodic"}, want: "raw,episodic"},
-		{name: "case and spaces normalised", value: []string{" Semantic "}, want: "semantic"},
-		{name: "duplicates collapse", value: []string{"semantic", "semantic"}, want: "semantic"},
+		{name: "single type", value: []string{"raw"}, want: "raw"},
+		{name: "keeps the caller order", value: []string{"memory_facts", "raw"}, want: "memory_facts,raw"},
 		{name: "pipeline id stays alone", value: []string{"memory_facts"}, want: "memory_facts"},
-		{name: "notes expands to its shapes", value: []string{"memory_notes"}, want: "semantic,episodic,procedural"},
-		{name: "notes does not repeat a named shape", value: []string{"memory_notes", "semantic"}, want: "semantic,episodic,procedural"},
-		{name: "unknown rejected", value: []string{"semantic", "working"}, wantErr: true},
+		{name: "derived rows are selectable", value: []string{"observation", "memory_topics"}, want: "observation,memory_topics"},
+		{name: "case and spaces normalised", value: []string{" Memory_Facts "}, want: "memory_facts"},
+		{name: "duplicates collapse", value: []string{"raw", "raw"}, want: "raw"},
+		{name: "retired shape rejected", value: []string{"semantic"}, wantErr: true},
+		{name: "unknown rejected", value: []string{"raw", "working"}, wantErr: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -108,9 +73,8 @@ func TestFactOnlyMessageTypesExcludesRaw(t *testing.T) {
 	if strings.Contains(got, "raw") {
 		t.Fatalf("FactOnlyMessageTypes() = %q, must not include raw", got)
 	}
-	// Rows carry the shape they were extracted as, so the derived set is the
-	// three shapes plus the fact graph and the observations they became.
-	for _, want := range []string{"semantic", "episodic", "procedural", "memory_facts"} {
+	// The derived set is the fact graph plus the observations it became.
+	for _, want := range []string{"memory_facts", "observation"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("FactOnlyMessageTypes() = %q, missing %q", got, want)
 		}
@@ -118,20 +82,12 @@ func TestFactOnlyMessageTypesExcludesRaw(t *testing.T) {
 }
 
 // TestFactMessageTypesFollowTheConfiguredPipelines pins the type filter: a
-// facts-only memory searches only fact rows, a notes memory only its shapes, and
-// both always see the observations consolidation wrote from them.
+// facts memory searches its fact rows, and always sees the observations
+// consolidation wrote from them.
 func TestFactMessageTypesFollowTheConfiguredPipelines(t *testing.T) {
 	facts := strings.Join(factMessageTypesFor(int64(dao.MemoryTypeRaw|dao.MemoryTypeFacts)), ",")
 	if facts != "memory_facts,observation" {
 		t.Fatalf("facts-only filter = %q", facts)
-	}
-	notes := strings.Join(factMessageTypesFor(int64(dao.MemoryTypeRaw|dao.MemoryTypeNotes)), ",")
-	if notes != "semantic,episodic,procedural,observation" {
-		t.Fatalf("notes filter = %q", notes)
-	}
-	both := strings.Join(factMessageTypesFor(int64(dao.MemoryTypeFacts|dao.MemoryTypeNotes)), ",")
-	if both != "memory_facts,semantic,episodic,procedural,observation" {
-		t.Fatalf("combined filter = %q", both)
 	}
 	// A memory whose rows predate its current selection keeps them reachable.
 	if got := strings.Join(factMessageTypesFor(int64(dao.MemoryTypeRaw)), ","); got != strings.Join(FactOnlyMessageTypes(), ",") {
@@ -139,12 +95,11 @@ func TestFactMessageTypesFollowTheConfiguredPipelines(t *testing.T) {
 	}
 }
 
-// TestDefaultMemoryTypesSelectsNotes pins the default pipeline: a memory created
-// without an explicit selection runs memory_notes only. memory_facts costs a
-// second extraction pass and must be opted into.
-func TestDefaultMemoryTypesSelectsNotes(t *testing.T) {
+// TestDefaultMemoryTypesSelectsFacts pins the default pipeline: a memory created
+// without an explicit selection runs memory_facts.
+func TestDefaultMemoryTypesSelectsFacts(t *testing.T) {
 	got := strings.Join(DefaultMemoryTypes(), ",")
-	if want := "memory_notes"; got != want {
+	if want := "memory_facts"; got != want {
 		t.Fatalf("DefaultMemoryTypes() = %q, want %q", got, want)
 	}
 }
@@ -156,9 +111,8 @@ func TestUpdateMemoryTypeRerendersSystemPrompt(t *testing.T) {
 	if got := assembler.AssembleSystemPrompt([]string{"memory_facts"}); !strings.Contains(got, "fact_type") && !strings.Contains(got, "polarity") {
 		t.Fatalf("memory_facts prompt = %q, want the fact graph rules", got)
 	}
-	notes := strings.Join(resolveMemoryCompileKinds([]string{"memory_notes"}), ",")
-	if notes != "memory_notes" {
-		t.Fatalf("resolveMemoryCompileKinds([memory_notes]) = %q", notes)
+	if got := strings.Join(resolveMemoryCompileKinds([]string{"memory_facts"}), ","); got != "memory_facts" {
+		t.Fatalf("resolveMemoryCompileKinds([memory_facts]) = %q", got)
 	}
 	if got := strings.Join(resolveMemoryCompileKinds([]string{"raw"}), ","); got != "" {
 		t.Fatalf("resolveMemoryCompileKinds([raw]) = %q, want no pipeline", got)
@@ -242,11 +196,11 @@ func TestMemoryValidityFilterRejectsBadTimestamp(t *testing.T) {
 
 func TestDedupeExtractedFacts(t *testing.T) {
 	items := []extractedMemory{
-		{MessageType: "semantic", Content: "The capital of France is Paris."},
-		{MessageType: "semantic", Content: "  the capital of france is paris.  "},
-		{MessageType: "episodic", Content: "The capital of France is Paris."},
-		{MessageType: "semantic", Content: "   "},
-		{MessageType: "semantic", Content: "x"},
+		{MessageType: "memory_facts", Content: "The capital of France is Paris."},
+		{MessageType: "memory_facts", Content: "  the capital of france is paris.  "},
+		{MessageType: "observation", Content: "The capital of France is Paris."},
+		{MessageType: "memory_facts", Content: "   "},
+		{MessageType: "memory_facts", Content: "x"},
 	}
 	got := dedupeExtractedFacts(items)
 	if len(got) != 2 {
@@ -255,7 +209,7 @@ func TestDedupeExtractedFacts(t *testing.T) {
 	if got[0].Content != "The capital of France is Paris." {
 		t.Errorf("content not trimmed/preserved: %q", got[0].Content)
 	}
-	if got[1].MessageType != "episodic" {
+	if got[1].MessageType != "observation" {
 		t.Errorf("type-specific repeat must survive: %+v", got[1])
 	}
 }
@@ -264,12 +218,12 @@ func TestFactKeyIsStableAcrossSpelling(t *testing.T) {
 	// Ingest only drops rows that are byte-identical after normalisation; the
 	// semantic duplicate of a stored fact is consolidation's job, so the key
 	// must not be so loose that ingest loses a restatement.
-	first := factKey("semantic", " water   boils at 100c. ")
-	second := factKey("semantic", "Water boils at 100C.")
+	first := factKey("memory_facts", " water   boils at 100c. ")
+	second := factKey("memory_facts", "Water boils at 100C.")
 	if first != second {
 		t.Fatalf("factKey() must normalise whitespace and case: %q vs %q", first, second)
 	}
-	if first == factKey("episodic", "Water boils at 100C.") {
+	if first == factKey("observation", "Water boils at 100C.") {
 		t.Fatal("factKey() must keep the row type in the identity")
 	}
 }
@@ -385,9 +339,6 @@ func TestMergeGroupKeyFollowsTheDeclaredAxes(t *testing.T) {
 	}{
 		{"memory_facts", "world", "world:statement"},
 		{"memory_facts", "assistant", "assistant:statement"},
-		{"semantic", "", "world:statement"},
-		{"episodic", "", "world:statement"},
-		{"procedural", "", "world:procedure"},
 		// An unknown classification must not silently open a new partition.
 		{"memory_facts", "other", "world:statement"},
 		{"memory_facts", "WORLD", "world:statement"},
@@ -399,143 +350,14 @@ func TestMergeGroupKeyFollowsTheDeclaredAxes(t *testing.T) {
 	}
 }
 
-// TestMemoryProcedureRowRendersTheSteps pins the notes pipeline: a procedure row keeps its
-// label, the prose that carries the steps, and the structured prerequisites.
-func TestMemoryProcedureRowRendersTheSteps(t *testing.T) {
-	item, ok := memoryRow(map[string]any{
-		"type":          "procedure",
-		"name":          "Cut a release",
-		"description":   "Branch from main, tag, push the tag.",
-		"goal":          "ship a version",
-		"steps":         []any{"branch", "tag", "push"},
-		"preconditions": []any{"green CI"},
-		"tools":         []any{"git"},
-	}, "memory_notes")
-	if !ok {
-		t.Fatal("a procedure row was dropped")
-	}
-	if item.MessageType != "procedural" {
-		t.Fatalf("procedure row = %+v", item)
-	}
-	for _, want := range []string{"Cut a release", "Branch from main", "goal: ship a version",
-		"steps: branch -> tag -> push", "preconditions: green CI", "tools: git"} {
-		if !strings.Contains(item.Content, want) {
-			t.Fatalf("procedure content missing %q:\n%s", want, item.Content)
-		}
-	}
-	if _, ok := memoryRow(map[string]any{"type": "relation", "name": "x"}, "memory_notes"); ok {
-		t.Fatal("a relation row is not a memory item")
-	}
-	if _, ok := memoryRow(map[string]any{"type": "procedure"}, "memory_notes"); ok {
-		t.Fatal("a procedure without text must not become a row")
-	}
-}
-
-// TestMemoryNoteRowKeepsTheShape pins the three shapes memory_notes emits: the
-// row keeps the shape it was extracted as, so a filter on semantic never returns
-// an event.
-func TestMemoryNoteRowKeepsTheShape(t *testing.T) {
-	tests := []struct {
-		name        string
-		payload     map[string]any
-		wantType    string
-		wantValid   string
-		wantInvalid string
-	}{
-		{
-			name: "semantic keeps its window",
-			payload: map[string]any{
-				"type": "semantic", "name": "Wang Wei is a data engineer based in Chengdu.",
-				"valid_at": "2026-11-30 10:00:00",
-			},
-			wantType: "semantic", wantValid: "2026-11-30 10:00:00",
-		},
-		{
-			name: "episodic keeps its window",
-			payload: map[string]any{
-				"type": "episodic", "name": "On 2026-11-29 the user passed the CKA exam.",
-				"valid_at": "2026-11-29 00:00:00", "invalid_at": "2026-11-29 00:00:00",
-			},
-			wantType:  "episodic",
-			wantValid: "2026-11-29 00:00:00", wantInvalid: "2026-11-29 00:00:00",
-		},
-		{
-			name: "unknown shape stays a procedure",
-			payload: map[string]any{
-				"name": "Cut a release", "description": "Run the script.",
-			},
-			wantType: "procedural",
-		},
-	}
-	for _, tc := range tests {
-		item, ok := memoryRow(tc.payload, "memory_notes")
-		if !ok {
-			t.Fatalf("%s: row dropped", tc.name)
-		}
-		if item.MessageType != tc.wantType ||
-			item.ValidAt != tc.wantValid || item.InvalidAt != tc.wantInvalid {
-			t.Fatalf("%s: row = %+v", tc.name, item)
-		}
-	}
-}
-
-// TestMemoryNoteSections pins the narrowing: the selection decides which shapes
-// the compiler is asked to produce, and memory_notes means all of them.
-func TestMemoryNoteSections(t *testing.T) {
-	tests := []struct {
-		types []string
-		want  string
-	}{
-		{nil, ""},
-		{[]string{"raw"}, ""},
-		{[]string{"memory_notes"}, ""},
-		{[]string{"memory_notes", "semantic"}, ""},
-		{[]string{"raw", "semantic"}, "semantic"},
-		{[]string{"raw", "procedural"}, "procedure"},
-		{[]string{"raw", "episodic", "semantic"}, "semantic,episodic"},
-		{[]string{"raw", "semantic", "episodic", "procedural"}, "semantic,episodic,procedure"},
-		{[]string{"raw", "memory_facts"}, ""},
-	}
-	for _, tc := range tests {
-		if got := strings.Join(memoryNoteSections(tc.types), ","); got != tc.want {
-			t.Errorf("memoryNoteSections(%v) = %q, want %q", tc.types, got, tc.want)
-		}
-	}
-}
-
-// TestMemoryShapeWanted pins the read-side guard: a row of a shape the memory did
-// not select is dropped even if the model produced it.
-func TestMemoryShapeWanted(t *testing.T) {
-	tests := []struct {
-		kind        string
-		sections    []string
-		messageType string
-		want        bool
-	}{
-		{"memory_notes", nil, "procedural", true},
-		{"memory_notes", []string{"semantic"}, "semantic", true},
-		{"memory_notes", []string{"semantic"}, "episodic", false},
-		{"memory_notes", []string{"semantic"}, "procedural", false},
-		{"memory_notes", []string{"procedure"}, "procedural", true},
-		{"memory_notes", []string{"episodic", "procedure"}, "procedural", true},
-		{"memory_facts", []string{"semantic"}, "memory_facts", true},
-	}
-	for _, tc := range tests {
-		if got := memoryShapeWanted(tc.kind, tc.sections, tc.messageType); got != tc.want {
-			t.Errorf("memoryShapeWanted(%q, %v, %q) = %v, want %v",
-				tc.kind, tc.sections, tc.messageType, got, tc.want)
-		}
-	}
-}
-
 func TestFactTypesOf(t *testing.T) {
 	got := factTypesOf([]extractedMemory{
-		{MessageType: "semantic"},
-		{MessageType: "SEMANTIC"},
-		{MessageType: "episodic"},
+		{MessageType: "memory_facts"},
+		{MessageType: "MEMORY_FACTS"},
+		{MessageType: "observation"},
 		{MessageType: ""},
 	})
-	if strings.Join(got, ",") != "semantic,episodic" {
-		t.Fatalf("factTypesOf() = %v, want [semantic episodic]", got)
+	if strings.Join(got, ",") != "memory_facts,observation" {
+		t.Fatalf("factTypesOf() = %v, want [memory_facts observation]", got)
 	}
 }

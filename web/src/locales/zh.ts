@@ -330,18 +330,12 @@ export default {
         '可选的兜底项。仅在未配置决策模型时用于对召回结果重排；两者都配置时以决策模型为准（判定更精确）。',
       embeddingModelError: '记忆类型为必填项，且"原始"类型不可删除。',
       memoryTypeTooltip: `原始: 用户与智能体之间的原始对话内容（默认必需）。
-语义记忆: 关于用户和世界的通用知识和事实。
-情景记忆: 带时间戳的特定事件和经历记录。
-程序记忆: 学习的技能、习惯和自动化程序。`,
+记忆事实: 抽取对话中的事实，并构建 hindsight 风格的事实图。`,
       raw: '原始',
-      memoryNotes: '记忆笔记',
       memoryFacts: '记忆事实',
       memoryPipeline: '编译流水线',
       memoryPipelineTip:
-        '选择用于抽取该记忆的内置流水线。默认使用记忆笔记；记忆事实会额外执行一次抽取并构建事实图。',
-      semantic: '语义',
-      episodic: '情景',
-      procedural: '程序',
+        '选择用于抽取该记忆的内置流水线。默认使用记忆事实：它抽取对话中的事实并构建事实图。',
       editName: '编辑名称',
       memory: '记忆',
       createMemory: '创建记忆',
@@ -3690,6 +3684,14 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
       },
       cancel: '取消',
       filenameEmbeddingWeight: '文件名 Embedding 权重',
+      memoryWindowChars: '窗口字符数',
+      memoryWindowCharsTip:
+        '一段对话按该字符数切成编译单元，切点落在段落、换行或句子边界，不会把一句话切开。默认 3000，与 hindsight 的 retain 分块一致。',
+      memoryWindowTurns: '窗口轮数上限',
+      memoryWindowTurnsTip: '单个窗口最多包含的对话轮数。默认 30。',
+      memoryWindowGapMinutes: '会话间隔（分钟）',
+      memoryWindowGapMinutesTip:
+        '两轮之间的静默超过该分钟数即视为另一次会话。默认 30。',
       switchPromptMessage: '提示词将发生变化，请确认是否放弃已有提示词？',
       structuredOutput: {
         configuration: '配置',

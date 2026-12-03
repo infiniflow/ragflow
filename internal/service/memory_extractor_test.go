@@ -284,7 +284,7 @@ func TestExtractByLLMMarksMissingModelPermanent(t *testing.T) {
 		TenantID: "tenant-1",
 		LLMID:    "deleted-model-id",
 	}}
-	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"semantic"}), memoryNoteSections([]string{"semantic"}), MemoryMessage{}, "task-X")
+	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, "task-X")
 	if !errors.Is(err, errPermanentMemoryTask) || !errors.Is(err, errModelConfigUnavailable) {
 		t.Fatalf("extractByLLM error = %v, want permanent missing-model error", err)
 	}
@@ -324,7 +324,7 @@ func TestExtractByLLMMarksInvalidModelConfigPermanent(t *testing.T) {
 		TenantID: "tenant-1",
 		LLMID:    "gpt-4o@default@OpenAI",
 	}}
-	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"semantic"}), memoryNoteSections([]string{"semantic"}), MemoryMessage{}, "task-X")
+	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, "task-X")
 	if !errors.Is(err, errPermanentMemoryTask) || !errors.Is(err, errModelConfigUnavailable) {
 		t.Fatalf("extractByLLM error = %v, want permanent invalid-model-config error", err)
 	}

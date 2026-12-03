@@ -247,7 +247,6 @@ func TestMemoryTemplatePromptsCarryTheirStructuredFields(t *testing.T) {
 			"fact_type", "fact_kind", "occurred_start", "occurred_end", "entities",
 			"when", "where", "who", "why",
 		},
-		"memory_notes": {"valid_at", "invalid_at", "goal", "steps", "preconditions", "tools"},
 	}
 	seen := make(map[string]bool, len(want))
 	for _, template := range templates {

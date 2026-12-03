@@ -370,15 +370,13 @@ func (p Param) PlanEnabled() bool {
 // KindToVariant maps a compilation_template.kind to the Go compiler Variant.
 //
 // The model uses richer kind values (mind_map, page_index
-// memory_notes, memory_facts, knowledge_graph, tree, wiki); the
+// memory_facts, knowledge_graph, tree, wiki); the
 // Go port collapses them onto its variants. Per the agreed mapping:
 //
 //	tree                            -> tree
 //	mind_map                        -> mindmap
 //	wiki                            -> wiki
-//	page_index / memory_notes /  -> structure (the graph/knowledge-graph path)
-//	memory_facts /               ->
-//	memory_facts /                 ->
+//	page_index / memory_facts /   -> structure (the graph/knowledge-graph path)
 //	knowledge_graph                 ->
 //
 // The canonical variant names are also accepted as identity (so a template kind
@@ -397,7 +395,7 @@ func KindToVariant(kind string) (Variant, error) {
 		return VariantMindmap, nil
 	case "wiki":
 		return VariantWiki, nil
-	case "page_index", "memory_notes", "memory_facts",
+	case "page_index", "memory_facts",
 		"knowledge_graph", "structure", "knowledgegraph", "graph":
 		return VariantStructure, nil
 	default:

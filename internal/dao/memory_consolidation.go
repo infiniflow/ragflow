@@ -159,13 +159,21 @@ func (d *MemoryConsolidationDAO) ownerTaskIsActive(ctx context.Context, db *gorm
 	return task.LeaseExpiresAt != nil && task.LeaseExpiresAt.After(now), nil
 }
 
-// ListStale returns memories whose consolidation state has been pending or
-// failed for longer than the caller's cutoff, oldest first.
+// ListStale returns memories whose consolidation state has not moved for longer
+// than the caller's cutoff, oldest first.
 //
 // A pending row only turns into a task when extraction (or an operator) asks for
 // one. If that wake-up is lost — the queue dropped it, the process died between
 // the two writes — nothing would ever look at the rows again. This query is what
 // makes the state recoverable.
+//
+// A running row is listed too. It usually means its owning pass is alive and the
+// caller is expected to skip it after checking the owner task's lease (see
+// ownerTaskIsActive), but the same row is what a pass leaves behind when its
+// worker dies between MarkRunning and the final write: the task either still
+// exists (and is republished on its own) or was already completed elsewhere, and
+// without this arm the state would read "running" forever — the poller in front
+// of it never settles and the memory never re-consolidates.
 func (d *MemoryConsolidationDAO) ListStale(ctx context.Context, db *gorm.DB, staleBefore time.Time, limit int) ([]*entity.MemoryConsolidation, error) {
 	if db == nil {
 		return nil, errors.New("memory consolidation: nil database")
@@ -178,6 +186,7 @@ func (d *MemoryConsolidationDAO) ListStale(ctx context.Context, db *gorm.DB, sta
 		Where("status IN ?", []entity.MemoryConsolidationStatus{
 			entity.MemoryConsolidationPending,
 			entity.MemoryConsolidationFailed,
+			entity.MemoryConsolidationRunning,
 		}).
 		Where("update_time IS NOT NULL AND update_time < ?", staleBefore.UnixMilli()).
 		Order("update_date ASC").
@@ -187,6 +196,19 @@ func (d *MemoryConsolidationDAO) ListStale(ctx context.Context, db *gorm.DB, sta
 		return nil, err
 	}
 	return rows, nil
+}
+
+// OwnerTaskActive reports whether the task holding a running pass is still
+// alive: it must exist, still be waiting to run, and hold a lease that has not
+// expired.
+func (d *MemoryConsolidationDAO) OwnerTaskActive(ctx context.Context, db *gorm.DB, taskID string, now time.Time) (bool, error) {
+	if db == nil {
+		return false, errors.New("memory consolidation: nil database")
+	}
+	if taskID == "" {
+		return false, nil
+	}
+	return d.ownerTaskIsActive(ctx, db, taskID, now)
 }
 
 // MarkConsolidated records a successful pass: everything stored at that moment

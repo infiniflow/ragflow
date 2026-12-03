@@ -308,11 +308,16 @@ export function getInitialExtractorValues() {
   return initialExtractorValues;
 }
 
-// The memory entry node has no parameters: which memory and which conversation
-// to read comes from the memory task that runs the pipeline, not from the node.
+// The message node reads the conversation from the memory task that runs the
+// pipeline, and cuts it into compile units. The window settings follow
+// hindsight's retain chunker (3000 characters, cut at a turn boundary); 30 turns
+// and a 30-minute silence bound one sitting.
 export const initialMemoryMessageValues = {
+  window_chars: 3000,
+  window_turns: 30,
+  window_gap_minutes: 30,
   outputs: {
-    messages: { type: 'Array<object>', value: [] },
+    chunks: { type: 'Array<Object>', value: [] },
   },
 };
 

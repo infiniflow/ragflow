@@ -207,6 +207,10 @@ type memoryRowMeta struct {
 	// History keeps the previous wording of an observation, newest last, so a
 	// rewritten value can be read back instead of being lost.
 	History []string `json:"history,omitempty"`
+	// TopicSeq is a topic row's 1-based position in its session's sequence. The
+	// row order already carries it; the field is what makes the position readable
+	// without relying on how the store happens to sort ties.
+	TopicSeq int `json:"topic_seq,omitempty"`
 
 	// FactType is the extraction template's classification (world | assistant).
 	// It is the merge axis, so it survives every rewrite.
@@ -256,7 +260,8 @@ func (m memoryRowMeta) empty() bool {
 		len(m.Entities) == 0 && m.Evidence == "" &&
 		len(m.EntityKeys) == 0 && m.SupersededBy == "" &&
 		len(m.CausedBy) == 0 && m.FirstSeen == "" && m.LastSeen == "" && len(m.Aliases) == 0 &&
-		m.When == "" && m.LinkFrom == 0 && m.LinkTo == 0 && m.LinkType == "" && m.LinkWeight == 0
+		m.When == "" && m.LinkFrom == 0 && m.LinkTo == 0 && m.LinkType == "" && m.LinkWeight == 0 &&
+		m.TopicSeq == 0
 }
 
 // encodeMemoryRowMeta renders a row's state for the `meta` column. An
@@ -1356,7 +1361,9 @@ func (s *MemoryMessageService) markRowsConsolidated(ctx context.Context, mem *Cr
 }
 
 // consolidationSourceTypes are the stored row types consolidation merges: the
-// extraction pipelines, never observations or raw conversations.
+// extraction pipelines, never observations or raw conversations. memory_notes
+// stays in the list so rows a memory stored before that pipeline merged into
+// memory_facts are still folded into observations.
 func consolidationSourceTypes() []string {
 	return []string{"memory_notes", "memory_facts"}
 }

@@ -1,6 +1,6 @@
 export interface IMessageInfo {
   message_id: number;
-  message_type: 'semantic' | 'raw' | 'procedural';
+  message_type: 'raw' | 'memory_facts' | 'observation' | 'memory_topics';
   source_id: string | '-';
   user_id: string;
   agent_id: string;

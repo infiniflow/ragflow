@@ -85,7 +85,7 @@ func TestMemoryAnswerContextRendersRankedRows(t *testing.T) {
 		{
 			"message_id":   "1001",
 			"source_id":    "conversation-7",
-			"message_type": "semantic",
+			"message_type": "memory_facts",
 			"content":      "Alice joined Acme in March 2021.",
 			"valid_at":     "2021-03-01T00:00:00Z",
 			"score":        0.91,
@@ -94,7 +94,7 @@ func TestMemoryAnswerContextRendersRankedRows(t *testing.T) {
 		},
 		{
 			"message_id":   "1002",
-			"message_type": "episodic",
+			"message_type": "observation",
 			"content":      "Alice left Acme in June 2023.",
 			"score":        0.42,
 		},
@@ -107,7 +107,7 @@ func TestMemoryAnswerContextRendersRankedRows(t *testing.T) {
 		t.Fatalf("references = %d, want 2", len(references))
 	}
 	first := references[0]
-	if first.MessageID != "1001" || first.SourceID != "conversation-7" || first.MessageType != "semantic" {
+	if first.MessageID != "1001" || first.SourceID != "conversation-7" || first.MessageType != "memory_facts" {
 		t.Fatalf("first reference identity = %+v", first)
 	}
 	if first.ValidAt != "2021-03-01T00:00:00Z" || first.Score != 0.91 || first.RerankScore != 0.77 {
@@ -126,10 +126,10 @@ func TestMemoryAnswerContextRendersRankedRows(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("context lines = %d, want 2: %q", len(lines), contextText)
 	}
-	if lines[0] != "[1] Alice joined Acme in March 2021. (valid at 2021-03-01T00:00:00Z) {semantic}" {
+	if lines[0] != "[1] Alice joined Acme in March 2021. (valid at 2021-03-01T00:00:00Z) {memory_facts}" {
 		t.Fatalf("first line = %q", lines[0])
 	}
-	if lines[1] != "[2] Alice left Acme in June 2023. {episodic}" {
+	if lines[1] != "[2] Alice left Acme in June 2023. {observation}" {
 		t.Fatalf("second line = %q", lines[1])
 	}
 }

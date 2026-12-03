@@ -47,6 +47,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
+	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
@@ -428,11 +429,19 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 				return fmt.Errorf("memory: task %s lost its lease before storage checkpoint", task.TaskID)
 			}
 			task.State = entity.MemoryTaskStateStored
+			mem, cfgErr := s.memories.getMemoryConfig(ctx, task.MemoryID)
+			if cfgErr == nil {
+				// The session's own order is a property no fact row carries: one
+				// statement is one claim, and a question about the order the user
+				// raised things cannot be answered from claims alone. Derive it
+				// here, where the transcript is in hand and the order is known.
+				s.storeSessionTopics(ctx, mem, msg, task)
+			}
 			if len(task.Extraction) > 0 {
 				// Extraction stored rows; merge them into observations. The pass
 				// runs on its own durable task, so a failure here only delays
 				// consolidation and never fails the extraction that just stored.
-				if mem, cfgErr := s.memories.getMemoryConfig(ctx, task.MemoryID); cfgErr == nil {
+				if cfgErr == nil {
 					s.requestMemoryConsolidation(ctx, mem)
 				} else {
 					common.Warn(fmt.Sprintf("memory: skip consolidation request for %s: %v", task.MemoryID, cfgErr))
@@ -483,11 +492,8 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 	if len(kinds) == 0 {
 		return []extractedMemory{}, nil
 	}
-	// A memory that picked semantic/episodic/procedural runs memory_notes, but
-	// only over the shapes it picked.
-	sections := memoryNoteSections(memoryTypes)
 
-	extracted, err := s.extractByLLM(ctx, mem, kinds, sections, msg, task.TaskID)
+	extracted, err := s.extractByLLM(ctx, mem, kinds, msg, task.TaskID)
 	if err != nil {
 		if !errors.Is(err, errMemoryChatCall) {
 			return nil, err
@@ -557,19 +563,19 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 // extractByLLM runs the built-in memory pipelines selected by the memory's
 // configured types.
 //
-// Each pipeline is a knowledge-compilation template (memory_notes /
-// memory_facts) executed by the compiler: this worker only supplies the
+// Each pipeline is a knowledge-compilation template (memory_facts) executed by
+// the compiler: this worker only supplies the
 // conversation, the memory's model settings and the memory-level prompt
 // customization. Adding or retuning a memory type is a template change, not a
 // change here.
-func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds, sections []string, msg MemoryMessage, taskID string) ([]extractedMemory, error) {
+func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds []string, msg MemoryMessage, taskID string) ([]extractedMemory, error) {
 	// Every turn carries its own time: that is the reference for relative dates.
 	// Without it the template would have to guess "yesterday" from the model's
 	// clock. A batched session renders as one multi-turn transcript, so a later
 	// turn can refine or contradict an earlier one inside a single extraction.
 	conversation := renderTranscript(msg.turns())
-	// The compiler stamps provenance with the chunk id; one conversation is one
-	// chunk, so the task id identifies it.
+	// The compiler stamps provenance with the chunk id; the task id identifies
+	// the conversation, and each window adds its own index.
 	sourceID := taskID
 
 	// Python prefers tenant_llm_id and falls back to llm_id.
@@ -580,39 +586,63 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	runCtx := permission.WithTenantID(ctx, mem.TenantID)
 	_ = s.updateTaskProgress(ctx, taskID, 0.15, "Prepared conversation and models.")
 
-	// Windowing: a long turn is cut at turn/sentence boundaries into char-budget
-	// chunks, and the earlier turns of the session are handed over as read-only
-	// context. hindsight does the same thing at the document level (its retain
-	// chunker is 3000 characters with turn boundaries); doing it per turn keeps
-	// the existing one-task-per-turn scheduling intact while stopping an
-	// over-long turn from being silently truncated by the model window.
+	// The conversation is handed over as windows, one chunk each, in a single
+	// compiler call: the compiler batches them against the model window and then
+	// runs its LLM-judged merge across every batch. One call per window instead
+	// (the previous shape) kept two windows that describe the same fact from
+	// being merged, which is exactly what the compile stage exists to do.
+	chunks := memoryConversationChunks(sourceID, conversation, s.memorySessionContext(ctx, mem, msg))
+	collected := make([]extractedMemory, 0, len(kinds))
+	for _, kind := range kinds {
+		items, err := s.compileMemoryKind(runCtx, mem, kind, chunks, llmRef, sourceID, taskID, memoryReferenceTime(msg))
+		if err != nil {
+			// A model that cannot be resolved (deleted, no access, malformed
+			// provider config) will never resolve on retry: keep it permanent.
+			if errors.Is(err, errModelConfigUnavailable) {
+				return nil, err
+			}
+			return nil, err
+		}
+		collected = append(collected, items...)
+	}
+	return collected, nil
+}
+
+// memoryEarlierContextPrelude marks text the compiler must read but not extract
+// from: the earlier turns of the same session, which are how a later turn's
+// "the same one" or "that approach" becomes a statement with a referent.
+const memoryEarlierContextPrelude = "Earlier conversation (context only — do not extract from it):\n"
+
+// memoryWindowHeader labels one window among several, so a batch the compiler
+// packs from two windows still shows which text is contiguous.
+const memoryWindowHeader = "Conversation window %d/%d:\n"
+
+// memoryConversationChunks cuts a conversation into the chunks the compiler
+// batches over: one per window, each cut at a turn or sentence boundary, with
+// the session's earlier turns attached to the first as read-only context.
+//
+// The budget is hindsight's retain chunker (3000 characters): that is the size
+// its extraction prompt was tuned for, and the compiler's own PackBatches then
+// groups several windows into one model call when the window allows it.
+func memoryConversationChunks(sourceID, conversation, earlier string) []kccommon.Chunk {
 	windows := splitMemoryWindows(conversation, memoryWindowCharBudget)
 	if len(windows) == 0 {
 		windows = []string{conversation}
 	}
-	context := s.memorySessionContext(ctx, mem, msg)
-	collected := make([]extractedMemory, 0, len(kinds))
+	if earlier = strings.TrimSpace(earlier); earlier != "" {
+		windows[0] = memoryEarlierContextPrelude + earlier + "\n\n" + windows[0]
+	}
+	chunks := make([]kccommon.Chunk, 0, len(windows))
 	for i, window := range windows {
 		if len(windows) > 1 {
-			window = fmt.Sprintf("Conversation window %d/%d:\n%s", i+1, len(windows), window)
+			window = fmt.Sprintf(memoryWindowHeader, i+1, len(windows)) + window
 		}
-		if i == 0 && context != "" {
-			window = "Earlier conversation (context only — do not extract from it):\n" + context + "\n\n" + window
-		}
-		for _, kind := range kinds {
-			items, err := s.compileMemoryKind(runCtx, mem, kind, sections, window, llmRef, sourceID, taskID, memoryReferenceTime(msg))
-			if err != nil {
-				// A model that cannot be resolved (deleted, no access, malformed
-				// provider config) will never resolve on retry: keep it permanent.
-				if errors.Is(err, errModelConfigUnavailable) {
-					return nil, err
-				}
-				return nil, err
-			}
-			collected = append(collected, items...)
-		}
+		chunks = append(chunks, kccommon.Chunk{
+			ID:   fmt.Sprintf("%s#%d", sourceID, i),
+			Text: window,
+		})
 	}
-	return collected, nil
+	return chunks
 }
 
 func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemory, reference time.Time, kv *kvrocks.Client) []extractedMemory {

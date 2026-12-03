@@ -360,18 +360,12 @@ export default {
       embeddingModelError:
         'Memory type is required and "raw" cannot be deleted.',
       memoryTypeTooltip: `Raw: The raw dialogue content between the user and the agent (Required by default).
-Semantic Memory: General knowledge and facts about the user and world.
-Episodic Memory: Time-stamped records of specific events and experiences.
-Procedural Memory: Learned skills, habits, and automated procedures.`,
+Memory facts: Facts extracted from the conversation, built into a hindsight-style fact graph.`,
       raw: 'raw',
-      memoryNotes: 'memory notes',
       memoryFacts: 'memory facts',
       memoryPipeline: 'Compilation pipeline',
       memoryPipelineTip:
-        'Which built-in pipeline extracts this memory. memory notes is the default; memory facts runs a second extraction pass and builds the fact graph.',
-      semantic: 'semantic',
-      episodic: 'episodic',
-      procedural: 'procedural',
+        'Which built-in pipeline extracts this memory. memory facts is the default: it extracts the facts in the conversation and builds the fact graph.',
       editName: 'Edit name',
       memory: 'Memory',
       createMemory: 'Create memory',
@@ -4228,6 +4222,15 @@ Important structured information may include: names, dates, locations, events, k
         embedding: 'Embedding',
       },
       filenameEmbeddingWeight: 'Filename embedding weight',
+      memoryWindowChars: 'Window characters',
+      memoryWindowCharsTip:
+        'A conversation is cut into compile units of this many characters, at a paragraph, line or sentence boundary — never mid-sentence. 3000 matches hindsight\'s retain chunker.',
+      memoryWindowTurns: 'Window turns',
+      memoryWindowTurnsTip:
+        'Most conversation turns one window may hold. Default 30.',
+      memoryWindowGapMinutes: 'Session gap (minutes)',
+      memoryWindowGapMinutesTip:
+        'A silence longer than this ends a window and starts another sitting. Default 30.',
       tokenizerFieldsOptions: {
         text: 'Processed text',
         keywords: 'Keywords',

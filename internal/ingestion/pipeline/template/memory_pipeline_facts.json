@@ -5,19 +5,35 @@
     "zh": "记忆事实"
   },
   "description": {
-    "en": "Extracts what the world is like and what the agent went through from memory messages and indexes the facts for retrieval.",
-    "zh": "从记忆消息中抽取世界状态与经历（事实），并写入索引供检索。"
+    "en": "Windows memory messages, compiles the aspects the conversation states into the fact graph, and indexes them for retrieval.",
+    "zh": "按窗口切分记忆消息，把对话陈述的事实编译成事实图谱并写入索引供检索。"
   },
   "canvas_type": "Ingestion Pipeline",
   "canvas_category": "dataflow_canvas",
   "dsl": {
     "components": {
-      "MemoryMessage:memory_facts": {
+      "Begin:memory_facts": {
         "obj": {
-          "component_name": "MemoryMessage",
+          "component_name": "Begin",
           "params": {}
         },
         "upstream": [],
+        "downstream": [
+          "MemoryMessage:memory_facts"
+        ]
+      },
+      "MemoryMessage:memory_facts": {
+        "obj": {
+          "component_name": "MemoryMessage",
+          "params": {
+            "window_chars": 3000,
+            "window_turns": 30,
+            "window_gap_minutes": 30
+          }
+        },
+        "upstream": [
+          "Begin:memory_facts"
+        ],
         "downstream": [
           "Compiler:memory_facts"
         ]
@@ -59,11 +75,11 @@
       "nodes": [
         {
           "data": {
-            "label": "MemoryMessage",
-            "name": "MemoryMessage:memory_facts",
+            "label": "Begin",
+            "name": "Begin:memory_facts",
             "form": {}
           },
-          "id": "MemoryMessage:memory_facts",
+          "id": "Begin:memory_facts",
           "measured": {
             "height": 49,
             "width": 200
@@ -75,6 +91,29 @@
           "sourcePosition": "left",
           "targetPosition": "right",
           "type": "beginNode"
+        },
+        {
+          "data": {
+            "label": "MemoryMessage",
+            "name": "MemoryMessage:memory_facts",
+            "form": {
+              "window_chars": 3000,
+              "window_turns": 30,
+              "window_gap_minutes": 30
+            }
+          },
+          "id": "MemoryMessage:memory_facts",
+          "measured": {
+            "height": 49,
+            "width": 200
+          },
+          "position": {
+            "x": 350,
+            "y": 200
+          },
+          "sourcePosition": "left",
+          "targetPosition": "right",
+          "type": "messageNode"
         },
         {
           "data": {
@@ -90,7 +129,7 @@
             "width": 200
           },
           "position": {
-            "x": 350,
+            "x": 650,
             "y": 200
           },
           "sourcePosition": "left",
@@ -117,7 +156,7 @@
             "width": 200
           },
           "position": {
-            "x": 650,
+            "x": 950,
             "y": 200
           },
           "sourcePosition": "left",
@@ -126,6 +165,13 @@
         }
       ],
       "edges": [
+        {
+          "id": "xy-edge__Begin:memory_factsstart-MemoryMessage:memory_factsend",
+          "source": "Begin:memory_facts",
+          "sourceHandle": "start",
+          "target": "MemoryMessage:memory_facts",
+          "targetHandle": "end"
+        },
         {
           "id": "xy-edge__MemoryMessage:memory_factsstart-Compiler:memory_factsend",
           "source": "MemoryMessage:memory_facts",

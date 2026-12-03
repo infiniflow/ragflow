@@ -66,8 +66,9 @@ func NewMemoryHandler(memoryService *service.MemoryService) *MemoryHandler {
 //
 // Request Parameters (JSON Body):
 //   - name (required): Memory name, max 128 characters
-//   - memory_type (optional): Memory type array, supports ["raw", "semantic", "episodic", "procedural", "memory_facts"];
-//     "semantic"/"episodic"/"procedural" select one shape of the memory_notes pipeline, "memory_notes" selects all three
+//   - memory_type (optional): Memory type array, supports ["raw", "memory_facts"];
+//     raw stores the conversation as it arrived, memory_facts compiles it into the
+//     hindsight-style fact graph. An omitted list selects the default pipeline.
 //   - embd_id (required): Embedding model ID
 //   - llm_id (required): LLM model ID
 //   - tenant_embd_id (optional): Tenant embedding model ID
@@ -110,7 +111,7 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 	}
 
 	// memory_type is optional: an omitted or empty list selects the default
-	// pipeline (memory_notes) inside the service, so the form can leave the
+	// pipeline (memory_facts) inside the service, so the form can leave the
 	// selector empty without failing the create.
 
 	// Validate required field: embd_id

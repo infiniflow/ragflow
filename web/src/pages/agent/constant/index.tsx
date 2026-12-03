@@ -1126,9 +1126,10 @@ export const NodeMap = {
   [Operator.ManualChunker]: 'chunkerNode',
   [Operator.Extractor]: 'contextNode',
   [Operator.Compiler]: 'compilationNode',
-  // The memory pipeline's entry: a begin node with a source handle only, since
-  // the conversation comes from the memory task, not from an upstream node.
-  [Operator.MemoryMessage]: 'beginNode',
+  // The memory pipeline's message node: Begin feeds it the conversation of the
+  // memory task, and it cuts that conversation into the windows the compiler
+  // batches over. It is not a begin node — Begin is.
+  [Operator.MemoryMessage]: 'messageNode',
   [Operator.DataOperations]: 'dataOperationsNode',
   [Operator.ListOperations]: 'listOperationsNode',
   [Operator.VariableAssigner]: 'variableAssignerNode',

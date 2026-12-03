@@ -5924,30 +5924,29 @@ func TestRenameDocumentChunkStore(t *testing.T) {
 // declared-family check has nothing to reject it against and the request used to
 // be accepted, leaving a document on a pipeline that never parses it.
 func TestUpdateDatasetDocumentRejectsMemoryPipelineParser(t *testing.T) {
+	method := "facts"
 	for _, selection := range []string{"chunk_method", "parser_id"} {
-		for _, method := range []string{"facts", "notes"} {
-			t.Run(selection+"/"+method, func(t *testing.T) {
-				db := setupServiceTestDB(t)
-				pushServiceDB(t, db)
-				insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
-				insertNamedTestDoc(t, "doc-1", "kb-1", "report.txt", 0, 0)
+		t.Run(selection+"/"+method, func(t *testing.T) {
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+			insertNamedTestDoc(t, "doc-1", "kb-1", "report.txt", 0, 0)
 
-				req := &UpdateDatasetDocumentRequest{}
-				present := map[string]bool{selection: true}
-				if selection == "parser_id" {
-					req.ParseType = new(1)
-					req.ParserID = &method
-					req.PipelineID = new("")
-					present["parse_type"] = true
-					present["pipeline_id"] = true
-				} else {
-					req.ChunkMethod = &method
-				}
-				_, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "doc-1", req, present)
-				if err == nil || code != common.CodeDataError {
-					t.Fatalf("%s=%s = (%v, %v), want a data error", selection, method, code, err)
-				}
-			})
-		}
+			req := &UpdateDatasetDocumentRequest{}
+			present := map[string]bool{selection: true}
+			if selection == "parser_id" {
+				req.ParseType = new(1)
+				req.ParserID = &method
+				req.PipelineID = new("")
+				present["parse_type"] = true
+				present["pipeline_id"] = true
+			} else {
+				req.ChunkMethod = &method
+			}
+			_, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "doc-1", req, present)
+			if err == nil || code != common.CodeDataError {
+				t.Fatalf("%s=%s = (%v, %v), want a data error", selection, method, code, err)
+			}
+		})
 	}
 }

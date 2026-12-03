@@ -24,7 +24,7 @@ import (
 	"ragflow/internal/common"
 )
 
-func TestMemoryMessageComponentNormalizesMessages(t *testing.T) {
+func TestMemoryMessageComponentRendersChunks(t *testing.T) {
 	component, err := NewMemoryMessageComponent(nil)
 	if err != nil {
 		t.Fatalf("new component: %v", err)
@@ -44,18 +44,18 @@ func TestMemoryMessageComponentNormalizesMessages(t *testing.T) {
 		t.Fatalf("invoke: %v", err)
 	}
 
-	messages, ok := out["messages"].([]map[string]any)
+	chunks, ok := out["chunks"].([]map[string]any)
 	if !ok {
-		t.Fatalf("messages has type %T", out["messages"])
+		t.Fatalf("chunks has type %T", out["chunks"])
 	}
-	if len(messages) != 2 {
-		t.Fatalf("got %d messages, want 2: %#v", len(messages), messages)
+	if len(chunks) != 1 {
+		t.Fatalf("got %d chunks, want 1: %#v", len(chunks), chunks)
 	}
-	if messages[0]["content"] != "I like tea" || messages[0]["role"] != "user" {
-		t.Errorf("first message = %#v", messages[0])
+	if chunks[0]["id"] != "memory-window-0" {
+		t.Errorf("chunk id = %v", chunks[0]["id"])
 	}
-	if messages[1]["content"] != "hi\nhello" || messages[1]["role"] != "user" {
-		t.Errorf("second message = %#v", messages[1])
+	if want := "user: I like tea\n\nuser: hi\nhello"; chunks[0]["text"] != want {
+		t.Errorf("chunk text = %q, want %q", chunks[0]["text"], want)
 	}
 	if out["memory_id"] != "mem-1" {
 		t.Errorf("memory_id = %v", out["memory_id"])
@@ -69,14 +69,17 @@ func TestMemoryMessageComponentAcceptsPlainConversation(t *testing.T) {
 	}
 
 	out, err := component.Invoke(context.Background(), nil, map[string]any{
-		"messages": "user: I like tea",
+		"messages": "I like tea",
 	})
 	if err != nil {
 		t.Fatalf("invoke: %v", err)
 	}
-	messages := out["messages"].([]map[string]any)
-	if len(messages) != 1 || messages[0]["content"] != "user: I like tea" {
-		t.Fatalf("messages = %#v", messages)
+	chunks, ok := out["chunks"].([]map[string]any)
+	if !ok {
+		t.Fatalf("chunks has type %T", out["chunks"])
+	}
+	if len(chunks) != 1 || chunks[0]["text"] != "user: I like tea" {
+		t.Fatalf("chunks = %#v", chunks)
 	}
 }
 
@@ -109,7 +112,7 @@ func TestMemoryMessageComponentIsRegisteredAsIngestion(t *testing.T) {
 	if metadata.Version == "" {
 		t.Error("registration carries no version")
 	}
-	if _, ok := metadata.Outputs["messages"]; !ok {
-		t.Error("registration does not declare the messages output")
+	if _, ok := metadata.Outputs["chunks"]; !ok {
+		t.Error("registration does not declare the chunks output")
 	}
 }

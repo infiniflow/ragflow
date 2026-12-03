@@ -369,16 +369,16 @@ func TestCountOutstandingTreatsEveryUnfinishedStateAsOutstanding(t *testing.T) {
 	seed("t-stored", entity.MemoryTaskKindExtract, entity.MemoryTaskStateStored)
 	seed("t-done", entity.MemoryTaskKindExtract, entity.MemoryTaskStateCompleted)
 	seed("t-failed", entity.MemoryTaskKindExtract, entity.MemoryTaskStateFailed)
-	// A consolidation task is a separate signal (the consolidation view reports
-	// it), so it must not leak into the extraction count.
+	// A pending consolidation pass is unfinished work too: it still rewrites
+	// rows, and a watcher that ignored it settled while the merge was running.
 	seed("t-consolidate", entity.MemoryTaskKindConsolidate, entity.MemoryTaskStatePending)
 
 	count, err := dao.CountOutstanding(t.Context(), db, "mem-1")
 	if err != nil {
 		t.Fatalf("count outstanding: %v", err)
 	}
-	if count != 3 {
-		t.Fatalf("outstanding = %d, want 3 (pending, extracted, stored)", count)
+	if count != 4 {
+		t.Fatalf("outstanding = %d, want 4 (pending, extracted, stored, consolidate)", count)
 	}
 
 	if _, err := dao.CountOutstanding(t.Context(), db, ""); err == nil {

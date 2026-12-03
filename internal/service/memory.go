@@ -118,7 +118,7 @@ type PromptAssembler struct{}
 // pipeline's own prompt in canonical order.
 //
 // Parameters:
-//   - memoryTypes: configured memory types (e.g. ["semantic", "episodic"]);
+//   - memoryTypes: configured memory types (e.g. ["raw", "memory_facts"]);
 //     nil means "the caller did not choose" and selects every built-in
 //     pipeline, while an explicit raw-only selection renders the preamble only.
 func (PromptAssembler) AssembleSystemPrompt(memoryTypes []string) string {
@@ -165,12 +165,9 @@ func (PromptAssembler) AssembleUserPrompt(conversation, conversationTime, curren
 }
 
 // DefaultMemoryTypes returns the pipeline a memory runs when the caller does not
-// choose one: memory_notes. It is the default because a conversation is
-// primarily worth remembering as notes; memory_facts (the hindsight-style fact
-// graph) costs a second extraction pass and stays opt-in. raw is always stored
-// and is added by the caller.
+// choose one: memory_facts. raw is always stored and is added by the caller.
 func DefaultMemoryTypes() []string {
-	return []string{"memory_notes"}
+	return []string{"memory_facts"}
 }
 
 // MemoryPipelines describes the built-in extraction pipelines for the API
@@ -242,9 +239,8 @@ type CreateMemoryRequest struct {
 	// Name is the memory name (required, max 128 characters)
 	Name string `json:"name" binding:"required"`
 	// MemoryType selects which built-in extraction pipelines run. Omitting it
-	// (or sending an empty list) runs the default, memory_notes; ["raw"] keeps
-	// raw storage only; memory_facts is opt-in because it costs a second
-	// extraction pass.
+	// (or sending an empty list) runs the default, memory_facts; ["raw"] keeps
+	// raw storage only.
 	MemoryType []string `json:"memory_type"`
 	// EmbdID is the embedding model ID (required)
 	EmbdID string `json:"embd_id" binding:"required"`
@@ -428,7 +424,7 @@ func filterOptionsInOrder(counts map[string]int64, canonicalOrder []string) []Me
 //
 // Example:
 //
-//	req := &CreateMemoryRequest{Name: "MyMemory", MemoryType: []string{"semantic"}, EmbdID: "embd1", LLMID: "llm1"}
+//	req := &CreateMemoryRequest{Name: "MyMemory", MemoryType: []string{"memory_facts"}, EmbdID: "embd1", LLMID: "llm1"}
 //	resp, err := service.CreateMemory(ctx, req)
 func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryRequest) (*CreateMemoryResponse, error) {
 	userID := permission.UserIDFromContext(ctx)
@@ -508,8 +504,8 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 		return nil, errors.New("memory type must be a list")
 	}
 
-	// No explicit selection means "run every built-in pipeline": the UI no
-	// longer asks for semantic/episodic/procedural, and raw is always stored.
+	// No explicit selection means "run every built-in pipeline"; raw is always
+	// stored.
 	requestedTypes := req.MemoryType
 	if len(requestedTypes) == 0 {
 		requestedTypes = append([]string{"raw"}, DefaultMemoryTypes()...)
@@ -1363,11 +1359,6 @@ func factMessageTypesFor(configured int64) []string {
 	if configured&int64(dao.MemoryTypeFacts) != 0 {
 		types = append(types, "memory_facts")
 	}
-	for _, name := range []string{"semantic", "episodic", "procedural"} {
-		if configured&int64(dao.MemoryTypeMap[name]) != 0 {
-			types = append(types, name)
-		}
-	}
 	if len(types) == 0 {
 		// A memory that selected neither pipeline still has whatever an earlier
 		// configuration produced; keep it reachable instead of returning nothing.
@@ -1394,9 +1385,10 @@ func memorySearchEmbeddingKey(memory *entity.Memory) string {
 }
 
 // memoryMessageExclusions returns the must_not value that hides the rows a
-// memory recall never considers: forgotten messages (forget_at is set), plus
-// the graph scaffolding rows (entity/link) when the caller named no message
-// type. Every memory retrieval skips both, whatever the backing engine.
+// memory recall never considers: forgotten messages (forget_at is set), plus the
+// derived rows — graph scaffolding (entity/link) and the session topic sequence —
+// when the caller named no message type. Every memory retrieval skips both,
+// whatever the backing engine.
 //
 // The exclusions are a list, not one merged map: must_not negates a condition
 // as a whole, so {"message_type": ..., "exists": "forget_at"} would read
@@ -1404,13 +1396,15 @@ func memorySearchEmbeddingKey(memory *entity.Memory) string {
 // through. Each element is negated on its own — ES/OpenSearch render one
 // must_not clause per element, Infinity and the SQL engines build one NOT(...)
 // per element.
-func memoryMessageExclusions(hideGraphRows bool) []interface{} {
+func memoryMessageExclusions(hideDerivedRows bool) []interface{} {
 	exclusions := []interface{}{
 		map[string]interface{}{"exists": "forget_at"},
 	}
-	if hideGraphRows {
+	if hideDerivedRows {
+		// topic rows are a reading aid, not evidence: an answer quotes a
+		// statement, and a sequence position is meaningless outside its session.
 		exclusions = append(exclusions, map[string]interface{}{
-			"message_type": []string{memoryEntityMessageType, memoryLinkMessageType},
+			"message_type": []string{memoryEntityMessageType, memoryLinkMessageType, memoryTopicsMessageType},
 		})
 	}
 	return exclusions
@@ -1437,7 +1431,7 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 
 	// Fact-type filter: the memory store keeps raw conversations and extracted
 	// facts in one index, so a caller that wants facts must say so. The names
-	// are the built-in pipeline ids (semantic/episodic/procedural) plus "raw".
+	// are the built-in pipeline ids plus "raw".
 	messageTypes, err := memoryMessageTypes(filterDict["message_type"])
 	if err != nil {
 		return nil, common.CodeArgumentError, err
@@ -1573,15 +1567,9 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
 }
 
-// memoryMessageTypes normalises the message_type filter. Values are extraction
-// shapes or "raw"; unknown names are rejected so a typo never turns into "search
+// memoryMessageTypes normalises the message_type filter. Values are a memory
+// type or "raw"; unknown names are rejected so a typo never turns into "search
 // everything" (an empty UNKNOWN filter would otherwise be dropped).
-//
-// Rows carry the shape they were extracted as (semantic, episodic, procedural,
-// memory_facts, observation), so a name matches itself. "memory_notes" is the
-// shorthand for the pipeline that produces the first three and expands to them:
-// filtering on the pipeline alone would return nothing, because no row is
-// labelled with it.
 func memoryMessageTypes(value interface{}) ([]string, error) {
 	values := splitFilterValues(value)
 	if len(values) == 0 {
@@ -1601,14 +1589,9 @@ func memoryMessageTypes(value interface{}) ([]string, error) {
 		if name == "" {
 			continue
 		}
-		if _, ok := dao.MemoryTypeMap[name]; !ok && name != memoryObservationType {
+		if _, ok := dao.MemoryTypeMap[name]; !ok &&
+			name != memoryObservationType && name != memoryTopicsMessageType {
 			return nil, fmt.Errorf("message_type '%s' is not supported", raw)
-		}
-		if name == "memory_notes" {
-			appendOnce("semantic")
-			appendOnce("episodic")
-			appendOnce("procedural")
-			continue
 		}
 		appendOnce(name)
 	}
@@ -2026,7 +2009,10 @@ func (s *MemoryService) getRecentMessage(ctx context.Context, memories []*entity
 	// MessageService.get_recent_messages which relies on hide_forgotten=True in
 	// the store connectors. Without this, non-OceanBase engines return records
 	// whose forget_at is set.
-	conditionDict["must_not"] = memoryMessageExclusions(false)
+	// Topic rows stay out of the recent-message feed: it is what the writer reads
+	// before answering, and a sequence position is not something the user said.
+	conditionDict["must_not"] = append(memoryMessageExclusions(false),
+		map[string]interface{}{"message_type": []string{memoryTopicsMessageType}})
 	req := &enginetypes.SearchRequest{
 		IndexNames:   indexNames,
 		Offset:       0,
@@ -2097,7 +2083,7 @@ func (s *MemoryService) memoryWithAccess(ctx context.Context, memoryID string, o
 //
 // Example:
 //
-//	resp, err := service.ListMemories(ctx, []string{}, []string{"semantic"}, "table", "test", 1, 10, "")
+//	resp, err := service.ListMemories(ctx, []string{}, []string{"memory_facts"}, "table", "test", 1, 10, "")
 func (s *MemoryService) ListMemories(ctx context.Context, ownerIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int, accessUserID string) (*ListMemoryResponse, error) {
 	scope, err := queryScopeForAccessUser(ctx, permission.NewDatabaseChecker(s.db), permission.ScopeQuery{
 		Kind:      permission.ResourceKindMemory,

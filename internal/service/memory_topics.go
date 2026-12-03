@@ -1,0 +1,228 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+// memory_topics.go — the ordered topic sequence of one conversation session.
+//
+// A fact row is one statement, and a session holds dozens of them. Asked "in
+// which order did I bring these up", a reader that only has statements has to
+// group them into aspects itself, and it merges the wrong ones: measured on
+// BEAM, every ordering answer named broader topics than the question's items and
+// lost the order doing it. The structure the question needs — one entry per
+// aspect, in the order the user raised them — is a property of the session, not
+// of any single statement, so it is derived once at write time and stored as its
+// own rows.
+//
+// The rows are derived from the transcript (not from the extracted facts): a
+// session whose extraction was thin still has an order worth answering from, and
+// the model sees the turns in the order they happened instead of the order the
+// fact extractor happened to emit. They are not consolidation sources and they
+// never merge into observations — a topic line is a position in a sequence, and
+// merging two of them is exactly the failure this exists to prevent.
+
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+)
+
+const (
+	// memoryTopicsMessageType is the message_type of a topic-sequence row. Like
+	// observation it is a derived row type, never a configurable memory pipeline.
+	memoryTopicsMessageType = "memory_topics"
+	// memorySessionTopicLimit is what the prompt asks for. An aspect per user
+	// question is already the dataset's own reading, and a long session holds
+	// more than that; asking for a small number made the model keep the opening
+	// setup lines and drop the follow-ups, which are the aspects a reader asks
+	// about.
+	memorySessionTopicLimit = 16
+	// memorySessionTopicMaxRows is the storage bound. The prompt is guidance, and
+	// a model that ignores it must not write an unbounded sequence.
+	memorySessionTopicMaxRows = 20
+)
+
+// memorySessionTopicSystemPrompt fixes the shape of the answer. It is separate
+// from the transcript so the rules survive a long session.
+const memorySessionTopicSystemPrompt = `You index ONE conversation session as the ordered sequence of aspects of the work in it.
+Return JSON: {"topics": ["...", "..."]}
+
+Rules:
+- One entry per distinct aspect, in the order it first came up in the transcript.
+- An aspect is a change made, a problem that showed up, or a decision taken — no matter who raised it. A limitation the assistant pointed out, or a failure a test exposed, is an aspect; do not keep only what the user asked for.
+- Name the concrete thing ("reduce API calls with a debounce timer", "answer times can exceed the debounce", "remove the listener to stop the leak"), not the fact that it was discussed. Never write "discussion about X".
+- Keep the numbers, names and identifiers the aspect is about: an error code, a threshold, an API version.
+- Never merge two aspects into one entry: the sequence is the answer, so a merged entry loses its position. Never split one aspect across entries either.
+- Skip greetings, thanks and acknowledgements.
+- At most %d entries, the ones that came first. Keep the transcript's own language; never translate.`
+
+// memorySessionTopicUserPrompt renders the transcript the sequence is read from.
+func memorySessionTopicUserPrompt(transcript string) string {
+	return "SESSION TRANSCRIPT\n" + transcript
+}
+
+// memorySessionTopicReply is the JSON body the model answers with.
+type memorySessionTopicReply struct {
+	Topics []string `json:"topics"`
+}
+
+// storeSessionTopics derives the session's ordered topic sequence and stores one
+// row per aspect. It is best-effort: a model that cannot answer costs the
+// sequence, never the extraction that already succeeded.
+func (s *MemoryMessageService) storeSessionTopics(ctx context.Context, mem *CreateMemoryResponse, msg MemoryMessage, task *entity.MemoryTask) {
+	if s == nil || mem == nil || task == nil || s.memories == nil {
+		return
+	}
+	transcript := strings.TrimSpace(renderTranscript(msg.turns()))
+	if transcript == "" {
+		return
+	}
+	// A memory configured for raw conversations only stores the transcript: the
+	// sequence is a compiled artifact, so there is nothing to write.
+	memoryTypes := mem.MemoryType
+	if len(memoryTypes) == 0 {
+		memoryTypes = dao.GetMemoryTypeHuman(mem.Memory.MemoryType)
+	}
+	if len(resolveMemoryCompileKinds(memoryTypes)) == 0 {
+		return
+	}
+
+	chat := s.consolidationChat
+	if chat == nil {
+		chat = s.chatForConsolidation
+	}
+	systemPrompt := fmt.Sprintf(memorySessionTopicSystemPrompt, memorySessionTopicLimit)
+	reply, err := chat(ctx, mem, systemPrompt, memorySessionTopicUserPrompt(transcript))
+	if err != nil {
+		common.Warn(fmt.Sprintf("memory: session topics for task %s failed: %v", task.TaskID, err))
+		return
+	}
+	topics := parseSessionTopics(reply)
+	if len(topics) == 0 {
+		return
+	}
+
+	reference := memoryReferenceTime(msg)
+	items := make([]extractedMemory, 0, len(topics))
+	for index, topic := range topics {
+		items = append(items, extractedMemory{
+			MessageType: memoryTopicsMessageType,
+			Content:     topic,
+			Meta:        memoryRowMeta{FactType: memoryFactTypeWorld, TopicSeq: index + 1},
+		})
+	}
+	materialized := materializeMemoryExtraction(ctx, items, reference, s.kvrocksClient)
+	messages := make([]map[string]any, 0, len(materialized))
+	for _, item := range materialized {
+		messages = append(messages, buildExtractedMessage(task.SourceID, task.MemoryID, msg, item))
+	}
+	save := s.saveMessages
+	if save == nil {
+		save = s.embedAndSaveMessages
+	}
+	if err := save(ctx, mem, messages); err != nil {
+		common.Warn(fmt.Sprintf("memory: store %d session topic(s) for task %s failed: %v", len(messages), task.TaskID, err))
+		return
+	}
+	common.Info(fmt.Sprintf("memory: wrote %d ordered topic(s) for task %s (session %q)", len(messages), task.TaskID, msg.SessionID))
+}
+
+// parseSessionTopics reads the model's reply into ordered, cleaned labels.
+//
+// The order is the contract, so nothing is sorted or deduplicated here: the
+// model's array order is the sequence, and a repeated label that survives
+// cleaning is a real second mention.
+func parseSessionTopics(reply string) []string {
+	payload := extractJSONObject(reply)
+	if payload == "" {
+		payload = strings.TrimSpace(reply)
+	}
+	var parsed memorySessionTopicReply
+	if err := json.Unmarshal([]byte(payload), &parsed); err == nil {
+		return cleanSessionTopics(parsed.Topics)
+	}
+	// A model that ignored the JSON envelope still usually answers one topic per
+	// line; keep that instead of losing the whole sequence.
+	var list []string
+	if err := json.Unmarshal([]byte(payload), &list); err == nil {
+		return cleanSessionTopics(list)
+	}
+	lines := make([]string, 0, memorySessionTopicLimit)
+	for _, line := range strings.Split(payload, "\n") {
+		if topic := cleanSessionTopic(line); topic != "" {
+			lines = append(lines, topic)
+		}
+	}
+	return lines
+}
+
+// cleanSessionTopics trims the labels, drops list markers and blanks, and caps
+// the sequence at the storage bound.
+func cleanSessionTopics(raw []string) []string {
+	topics := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if topic := cleanSessionTopic(item); topic != "" {
+			topics = append(topics, topic)
+		}
+		if len(topics) == memorySessionTopicMaxRows {
+			break
+		}
+	}
+	return topics
+}
+
+// cleanSessionTopic removes the bullet or number a model likes to add, and caps
+// one label at a length the reader can scan.
+func cleanSessionTopic(raw string) string {
+	topic := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(raw), "-*•`\"'"))
+	topic = sessionTopicWithoutMarker(topic)
+	topic = strings.TrimSpace(strings.Trim(topic, "\"'`"))
+	if utf8Len(topic) > 160 {
+		topic = string([]rune(topic)[:160])
+	}
+	return topic
+}
+
+// sessionTopicWithoutMarker drops a leading "1." / "2)" / "3]" list marker. A
+// leading number that is part of the label ("300ms debounce") is kept: only a
+// marker character directly after the digits makes it decoration.
+func sessionTopicWithoutMarker(topic string) string {
+	digits := 0
+	for digits < len(topic) && topic[digits] >= '0' && topic[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 {
+		return topic
+	}
+	rest := topic[digits:]
+	if rest == "" {
+		return ""
+	}
+	if !strings.ContainsRune(".)]:、", rune(rest[0])) {
+		return topic
+	}
+	return strings.TrimSpace(strings.TrimLeft(rest, ".)]:、"))
+}
+
+// utf8Len counts characters, so the cap below never cuts a multi-byte label.
+func utf8Len(value string) int {
+	return len([]rune(value))
+}

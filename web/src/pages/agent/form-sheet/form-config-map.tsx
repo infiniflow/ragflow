@@ -21,6 +21,7 @@ import InvokeForm from '../form/invoke-form';
 import IterationForm from '../form/iteration-form';
 import IterationStartForm from '../form/iteration-start-from';
 import KeenableForm from '../form/keenable-form';
+import MemoryMessageForm from '../form/memory-message-form';
 import SofyaForm from '../form/sofya-form';
 import DatacircleForm from '../form/datacircle-form';
 import Search1APICrawlForm from '../form/search1api-crawl-form';
@@ -241,10 +242,8 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   [Operator.Compiler]: {
     component: CompilationForm,
   },
-  // The memory entry node carries no parameters; the conversation it publishes
-  // comes from the memory task that runs the pipeline.
   [Operator.MemoryMessage]: {
-    component: () => <></>,
+    component: MemoryMessageForm,
   },
   [Operator.DataOperations]: {
     component: DataOperationsForm,

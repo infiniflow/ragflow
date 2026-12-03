@@ -84,11 +84,17 @@ func (d *MemoryTaskDAO) FindActiveByMemory(ctx context.Context, db *gorm.DB, mem
 	return &task, nil
 }
 
-// CountOutstanding reports how many extraction tasks a memory still has
-// unfinished. A task can sit in pending long before a worker claims it, so
-// "nothing active" is the only reliable answer to "has everything this memory
+// CountOutstanding reports how many tasks a memory still has unfinished,
+// whatever their kind. A task can sit in pending long before a worker claims it,
+// so "nothing active" is the only reliable answer to "has everything this memory
 // was told been compiled yet" — the fact set is empty during that window and a
 // caller watching it settles too early.
+//
+// Consolidation counts too. It writes observation rows after the extraction that
+// queued it is already done, so a caller that only watched extraction settled
+// while a merge pass was still rewriting rows — and when that pass then left the
+// state reading "running", the two signals contradicted each other and the
+// watcher waited until its timeout.
 func (d *MemoryTaskDAO) CountOutstanding(ctx context.Context, db *gorm.DB, memoryID string) (int64, error) {
 	if db == nil {
 		return 0, errors.New("memory task: nil database")
@@ -99,7 +105,7 @@ func (d *MemoryTaskDAO) CountOutstanding(ctx context.Context, db *gorm.DB, memor
 	var count int64
 	err := db.WithContext(ctx).
 		Model(&entity.MemoryTask{}).
-		Where("memory_id = ? AND kind = ? AND state IN ?", memoryID, entity.MemoryTaskKindExtract, activeMemoryTaskStates).
+		Where("memory_id = ? AND state IN ?", memoryID, activeMemoryTaskStates).
 		Count(&count).Error
 	if err != nil {
 		return 0, err
