@@ -250,6 +250,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewStraitlyModel(baseURL, urlSuffix), nil
 	case "sarvam":
 		return NewSarvamModel(baseURL, urlSuffix), nil
+	case "uncensoredlabs":
+		return NewUncensoredLabsModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}
