@@ -242,6 +242,11 @@ For other S3-compatible backends (AWS S3, Alibaba Cloud OSS, Azure Blob, Google 
 - `tls`: Set to `true` to enable TLS for the connection. Defaults to `false` (plain TCP).
 - `tls_ca_file`: Optional PEM CA bundle path added to the system roots when TLS is enabled. Empty uses the system roots.
 
+> **NOTE**:
+>
+> - Kvrocks must be configured with the `noeviction` eviction policy and given sufficient memory for the workload. If Kvrocks runs out of memory under the default eviction policy, cached media may be silently evicted, causing intermittent failures.
+> - Non-cluster (single-node) mode is the supported deployment shape because the media-cache Lua script accesses multiple keys in a single call. Cluster-mode and Serverless script compatibility has not been verified.
+
 ### Configure model providers
 
 Go to **User settings** **>** **Model providers** to configure provider credentials, add models, and select the default models for the current account. See [Configure Model API Key](../../guides/models/llm_api_key_setup.md) for instructions.
