@@ -106,6 +106,7 @@
     "next-themes": "^0.4.6",
     "openai-speech-stream-player": "^1.0.8",
     "papaparse": "^5.5.3",
+    "postal-mime": "^4.2.1",
     "pptx-preview": "^1.0.5",
     "rc-tween-one": "^3.0.6",
     "react": "^18.2.0",
