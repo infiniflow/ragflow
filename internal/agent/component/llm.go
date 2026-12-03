@@ -47,7 +47,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
+	"ragflow/internal/utility/modelcontext"
 
 	"go.uber.org/zap"
 )

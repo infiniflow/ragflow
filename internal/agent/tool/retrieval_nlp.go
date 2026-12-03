@@ -100,7 +100,7 @@ type NLPRetrievalAdapter struct {
 // RetrievalModelConstructors constructs typed models for retrieval without
 // exposing provider drivers or API credentials to the agent-tool package.
 type RetrievalModelConstructors struct {
-	Embedding func(ctx context.Context, tenantID, modelRef string) (*modelModule.EmbeddingModel, error)
+	Embedding func(ctx context.Context, dataset *entity.Knowledgebase) (*modelModule.EmbeddingModel, error)
 	Chat      func(ctx context.Context, tenantID, modelRef string) (*modelModule.ChatModel, error)
 	Rerank    func(ctx context.Context, tenantID, modelRef string) (*modelModule.RerankModel, error)
 }
@@ -580,11 +580,7 @@ func (a *NLPRetrievalAdapter) resolveEmbeddingModel(
 	if a == nil || a.modelConstructors.Embedding == nil {
 		return nil, fmt.Errorf("retrieval: embedding model constructor is not configured")
 	}
-	modelRef := kb.EmbdID
-	if kb.TenantEmbdID != nil && strings.TrimSpace(*kb.TenantEmbdID) != "" {
-		modelRef = *kb.TenantEmbdID
-	}
-	model, err := a.modelConstructors.Embedding(ctx, kb.TenantID, modelRef)
+	model, err := a.modelConstructors.Embedding(ctx, kb)
 	if err != nil {
 		return nil, fmt.Errorf("retrieval: resolve embedding model for dataset %s: %w", kb.ID, err)
 	}

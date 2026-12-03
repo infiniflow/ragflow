@@ -27,10 +27,11 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
 	"ragflow/internal/permission"
+	"ragflow/internal/utility/modelcontext"
 )
 
 // modelTarget is the private result of resolving a model reference. Callers
@@ -141,9 +142,7 @@ func (f *ModelFactory) NewEmbeddingModel(ctx context.Context, modelRef string) (
 	if err != nil {
 		return nil, err
 	}
-	info := modelInfoFromTarget(target)
-	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
+	return embeddingModelFromTarget(ctx, target), nil
 }
 
 // NewDefaultEmbeddingModel constructs the tenant's configured default embedding model.
@@ -152,9 +151,67 @@ func (f *ModelFactory) NewDefaultEmbeddingModel(ctx context.Context) (*modelModu
 	if err != nil {
 		return nil, err
 	}
+	return embeddingModelFromTarget(ctx, target), nil
+}
+
+// NewDatasetEmbeddingModel resolves the embedding configured on a dataset that
+// the caller has already authorized. Model access is checked independently.
+func (f *ModelFactory) NewDatasetEmbeddingModel(ctx context.Context, dataset *entity.Knowledgebase) (*modelModule.EmbeddingModel, error) {
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
+	if f == nil || f.modelDAO == nil || f.modelProviderDAO == nil || f.modelInstanceDAO == nil || dao.DB == nil || dataset == nil {
+		return nil, errModelConfigUnavailable
+	}
+
+	id, ref := transaction.EmbeddingModelRef(dataset)
+	// Names, default settings and model groups are tenant-qualified. Use
+	// the dataset tenant to look up those references, never as proof of access.
+	lookupCtx := permission.WithIdentity(ctx, userID, dataset.TenantID)
+	if id == "" {
+		if ref == "" {
+			return f.NewDefaultEmbeddingModel(lookupCtx)
+		}
+		return f.NewEmbeddingModel(lookupCtx, ref)
+	}
+	if _, group := common.ParseGroupModelRef(id); group {
+		return f.NewEmbeddingModel(lookupCtx, id)
+	}
+	if _, builtin := builtinEmbeddingName(ref); builtin && strings.TrimSpace(ptrStringValue(dataset.TenantEmbdID)) == "" {
+		return f.NewEmbeddingModel(lookupCtx, ref)
+	}
+
+	// A saved ID identifies the provider independently of the dataset. Do
+	// not fall back to the legacy name if that saved configuration is gone.
+	model, err := f.modelDAO.GetByID(ctx, dao.DB, id)
+	if err != nil {
+		return nil, fmt.Errorf("%w: embedding model lookup failed: %w", errModelConfigUnavailable, err)
+	}
+	provider, err := f.modelProviderDAO.GetByID(ctx, dao.DB, model.ProviderID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: embedding provider lookup failed: %w", errModelConfigUnavailable, err)
+	}
+
+	modelCtx := permission.WithIdentity(ctx, userID, provider.TenantID)
+	if err := f.authorize(modelCtx); err != nil {
+		return nil, err
+	}
+	identity, err := f.resolveModelRecords(modelCtx, entity.ModelTypeEmbedding, id, &modelIdentity{modelEntity: model, providerEntity: provider})
+	if err != nil {
+		return nil, err
+	}
+	target, err := f.resolveTenantModel(modelCtx, entity.ModelTypeEmbedding, identity)
+	if err != nil {
+		return nil, err
+	}
+	return embeddingModelFromTarget(modelCtx, target), nil
+}
+
+func embeddingModelFromTarget(ctx context.Context, target *modelTarget) *modelModule.EmbeddingModel {
 	info := modelInfoFromTarget(target)
 	attachUsageTemplate(ctx, target.APIConfig, info)
-	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
+	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID)
 }
 
 // NewRerankModel resolves and constructs a rerank model.
@@ -731,7 +788,6 @@ func (s *ModelFactory) resolveModelIdentity(ctx context.Context, requestedType e
 		return nil, fmt.Errorf("%w: model ref is required", errModelConfigUnavailable)
 	}
 	tenantID := strings.TrimSpace(permission.TenantIDFromContext(ctx))
-	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
 	if tenantID == "" {
 		return nil, fmt.Errorf("%w: tenant id is required", errModelConfigUnavailable)
 	}
@@ -758,18 +814,28 @@ func (s *ModelFactory) resolveModelIdentity(ctx context.Context, requestedType e
 			return nil, err
 		}
 	}
+	return s.resolveModelRecords(ctx, requestedType, modelRef, &modelIdentity{modelEntity: model, groupID: groupID})
+}
+
+// resolveModelRecords loads the remaining configuration and applies the same
+// provider, instance and model checks to all resolved references.
+func (s *ModelFactory) resolveModelRecords(ctx context.Context, requestedType entity.ModelType, modelRef string, identity *modelIdentity) (*modelIdentity, error) {
+	tenantID := strings.TrimSpace(permission.TenantIDFromContext(ctx))
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
 	owner, err := s.tenantOwnerMembership(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	identity := &modelIdentity{modelEntity: model, groupID: groupID}
 	var candidates []*entity.TenantModel
+	model := identity.modelEntity
 	if model != nil {
 		identity.modelName = model.ModelName
 		identity.modelType = entity.ModelType(model.ModelType)
-		identity.providerEntity, err = s.modelProviderDAO.GetByID(ctx, dao.DB, model.ProviderID)
-		if err != nil {
-			return nil, fmt.Errorf("%w: provider id=%s lookup failed: %w", errModelConfigUnavailable, model.ProviderID, err)
+		if identity.providerEntity == nil {
+			identity.providerEntity, err = s.modelProviderDAO.GetByID(ctx, dao.DB, model.ProviderID)
+			if err != nil {
+				return nil, fmt.Errorf("%w: provider id=%s lookup failed: %w", errModelConfigUnavailable, model.ProviderID, err)
+			}
 		}
 		identity.instanceEntity, err = s.modelInstanceDAO.GetByID(ctx, dao.DB, model.InstanceID)
 		if err != nil {
