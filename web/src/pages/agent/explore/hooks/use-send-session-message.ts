@@ -84,9 +84,11 @@ export const useSendSessionMessage = (session?: IAgentLogResponse) => {
     }
   }, [beginInputs, beginParams, showParameterDialog]);
 
-  const handlePressEnter = useCallback(async () => {
+  // Resolves to false when the message was not sent, e.g. the session
+  // created for it could not be created.
+  const handlePressEnter = useCallback(async (): Promise<boolean> => {
     if (isCreatingSession.current) {
-      return;
+      return false;
     }
 
     if (
@@ -120,11 +122,11 @@ export const useSendSessionMessage = (session?: IAgentLogResponse) => {
       } catch (error) {
         isCreatingSession.current = false;
         console.error('Failed to create session:', error);
-        return;
+        return false;
       }
     }
 
-    return handleSendPressEnter?.({ exploreSessionId });
+    return handleSendPressEnter?.({ exploreSessionId }) ?? false;
   }, [
     addPrologue,
     beginParams,
