@@ -1,0 +1,205 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"ragflow/internal/common"
+	"ragflow/internal/entity"
+)
+
+// TestAnswerMemoryRejectsAMissingQuestion pins the validation order: the
+// question is checked before the memory is loaded, so a bad request never
+// reaches the database and never costs a model call.
+func TestAnswerMemoryRejectsAMissingQuestion(t *testing.T) {
+	svc := &MemoryService{}
+	cases := []struct {
+		name string
+		req  *AnswerMemoryRequest
+	}{
+		{name: "nil request", req: nil},
+		{name: "empty question", req: &AnswerMemoryRequest{Question: ""}},
+		{name: "blank question", req: &AnswerMemoryRequest{Question: "   \n\t"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.AnswerMemory(context.Background(), "memory-1", tc.req)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			var coded ErrorCoder
+			if !errors.As(err, &coded) {
+				t.Fatalf("error %v is not a service.ErrorCoder", err)
+			}
+			if coded.Code() != common.CodeArgumentError {
+				t.Fatalf("code = %d, want %d", coded.Code(), common.CodeArgumentError)
+			}
+		})
+	}
+}
+
+// TestAnswerMemoryReportsAMissingChatModel covers the model half of the answer:
+// a memory that configured no chat model, and one whose tenant model reference
+// is an empty string, both fail as configuration errors instead of calling a
+// provider that does not exist.
+func TestAnswerMemoryReportsAMissingChatModel(t *testing.T) {
+	svc := &MemoryService{}
+	empty := ""
+	blank := "   "
+	memories := []*entity.Memory{
+		{ID: "memory-1"},
+		{ID: "memory-2", TenantLLMID: &empty},
+		{ID: "memory-3", LLMID: blank, TenantLLMID: &empty},
+	}
+	for _, memory := range memories {
+		_, _, err := svc.answerWithChatModel(context.Background(), memory, "", "question?", "", "[1] row")
+		if !errors.Is(err, errModelConfigUnavailable) {
+			t.Fatalf("memory %s: err = %v, want errModelConfigUnavailable", memory.ID, err)
+		}
+	}
+}
+
+// TestMemoryAnswerContextRendersRankedRows pins the rendering the model sees:
+// recall order preserved, one numbered line per row, with the validity date and
+// fact type appended where present, and the same fields available as citations.
+func TestMemoryAnswerContextRendersRankedRows(t *testing.T) {
+	rows := []map[string]interface{}{
+		{
+			"message_id":   "1001",
+			"source_id":    "conversation-7",
+			"message_type": "semantic",
+			"content":      "Alice joined Acme in March 2021.",
+			"valid_at":     "2021-03-01T00:00:00Z",
+			"score":        0.91,
+			"rerank_score": 0.77,
+			"retrieval":    "semantic,bm25",
+		},
+		{
+			"message_id":   "1002",
+			"message_type": "episodic",
+			"content":      "Alice left Acme in June 2023.",
+			"score":        0.42,
+		},
+	}
+	references, contextText, truncated := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens)
+	if truncated {
+		t.Fatal("context should fit in the default budget")
+	}
+	if len(references) != 2 {
+		t.Fatalf("references = %d, want 2", len(references))
+	}
+	first := references[0]
+	if first.MessageID != "1001" || first.SourceID != "conversation-7" || first.MessageType != "semantic" {
+		t.Fatalf("first reference identity = %+v", first)
+	}
+	if first.ValidAt != "2021-03-01T00:00:00Z" || first.Score != 0.91 || first.RerankScore != 0.77 {
+		t.Fatalf("first reference score/date = %+v", first)
+	}
+	if first.Arms != "semantic,bm25" {
+		t.Fatalf("first reference arms = %q", first.Arms)
+	}
+	// A row the reranker did not judge keeps a zero rerank score rather than
+	// borrowing the fused score.
+	if references[1].RerankScore != 0 {
+		t.Fatalf("second rerank score = %v, want 0", references[1].RerankScore)
+	}
+
+	lines := strings.Split(contextText, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("context lines = %d, want 2: %q", len(lines), contextText)
+	}
+	if lines[0] != "[1] Alice joined Acme in March 2021. (valid at 2021-03-01T00:00:00Z) {semantic}" {
+		t.Fatalf("first line = %q", lines[0])
+	}
+	if lines[1] != "[2] Alice left Acme in June 2023. {episodic}" {
+		t.Fatalf("second line = %q", lines[1])
+	}
+}
+
+// TestMemoryAnswerContextStopsAtTheTokenBudget pins the truncation contract:
+// rows are taken in ranked order until the character budget (tokens x 4) is
+// spent, and the rows left out are reported instead of silently dropped.
+func TestMemoryAnswerContextStopsAtTheTokenBudget(t *testing.T) {
+	rows := []map[string]interface{}{
+		{"message_id": "1001", "content": strings.Repeat("a", 60)},
+		{"message_id": "1002", "content": strings.Repeat("b", 60)},
+		{"message_id": "1003", "content": strings.Repeat("c", 60)},
+	}
+	// 10 tokens x 4 characters = 40 characters: not even the first 65-character
+	// line fits, so every row is left out and the flag reports it.
+	references, contextText, truncated := memoryAnswerContext(rows, 10)
+	if !truncated {
+		t.Fatal("expected truncation at a 40-character budget")
+	}
+	if len(references) != 0 || contextText != "" {
+		t.Fatalf("references = %d, context = %q, want empty", len(references), contextText)
+	}
+
+	// 20 tokens x 4 characters = 80 characters: the 65-character first line fits,
+	// the second does not.
+	references, contextText, truncated = memoryAnswerContext(rows, 20)
+	if !truncated {
+		t.Fatal("expected truncation with one row left out")
+	}
+	if len(references) != 1 || references[0].MessageID != "1001" {
+		t.Fatalf("references = %+v, want only the first row", references)
+	}
+	if strings.Contains(contextText, "bbbb") {
+		t.Fatalf("context leaked a row past the budget: %q", contextText)
+	}
+}
+
+// TestMemoryAnswerContextSkipsEmptyRows pins that a row without text is neither
+// cited nor counted against the budget, and that the numbering stays the recall
+// position rather than being compacted.
+func TestMemoryAnswerContextSkipsEmptyRows(t *testing.T) {
+	rows := []map[string]interface{}{
+		{"message_id": "1001", "content": ""},
+		{"message_id": "1002", "content": "  "},
+		{"message_id": "1003", "content": "The only fact."},
+	}
+	references, contextText, truncated := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens)
+	if truncated {
+		t.Fatal("empty rows must not consume the budget")
+	}
+	if len(references) != 1 || references[0].MessageID != "1003" {
+		t.Fatalf("references = %+v, want only the last row", references)
+	}
+	if contextText != "[3] The only fact." {
+		t.Fatalf("context = %q, want the recall position preserved", contextText)
+	}
+}
+
+// TestMemoryArmErrorCarriesAnArgumentCode pins that an unknown arm surfaces as
+// a caller mistake, which is what lets the answer endpoint answer 400.
+func TestMemoryArmErrorCarriesAnArgumentCode(t *testing.T) {
+	err := ValidateMemoryArms("semantic,telepathy")
+	if err == nil {
+		t.Fatal("expected an error for an unknown arm")
+	}
+	var coded ErrorCoder
+	if !errors.As(err, &coded) {
+		t.Fatalf("error %v is not a service.ErrorCoder", err)
+	}
+	if coded.Code() != common.CodeArgumentError {
+		t.Fatalf("code = %d, want %d", coded.Code(), common.CodeArgumentError)
+	}
+}

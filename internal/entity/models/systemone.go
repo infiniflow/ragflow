@@ -122,8 +122,22 @@ func (m *SystemOneModel) Decide(ctx context.Context, modelName *string, request 
 		return nil, fmt.Errorf("systemone: between 1 and %d questions are required", MaxDecisionQuestions)
 	}
 	for id, question := range request.Questions {
-		if _, ok := question.(Noul); !ok {
-			return nil, fmt.Errorf("systemone: question %q must be a noul question", id)
+		switch q := question.(type) {
+		case Noul, *Noul:
+		case Choice:
+			if err := validateChoiceCriteria(id, q.Criteria); err != nil {
+				return nil, err
+			}
+		case *Choice:
+			if q == nil {
+				return nil, fmt.Errorf("systemone: question %q cannot be nil", id)
+			}
+			if err := validateChoiceCriteria(id, q.Criteria); err != nil {
+				return nil, err
+			}
+		case Score, *Score, Box, *Box:
+		default:
+			return nil, fmt.Errorf("systemone: question %q has an unsupported type %T", id, question)
 		}
 	}
 	if apiConfig == nil || apiConfig.ApiKey == nil || strings.TrimSpace(*apiConfig.ApiKey) == "" {
@@ -153,6 +167,26 @@ func (m *SystemOneModel) Decide(ctx context.Context, modelName *string, request 
 	for id, answer := range response.Answers {
 		if answer.Noul != nil && (math.IsNaN(*answer.Noul) || math.IsInf(*answer.Noul, 0) || *answer.Noul < 0 || *answer.Noul > 1) {
 			return nil, fmt.Errorf("systemone: invalid probability for question %q", id)
+		}
+		for label, probability := range answer.Probabilities {
+			if math.IsNaN(probability) || math.IsInf(probability, 0) || probability < 0 || probability > 1 {
+				return nil, fmt.Errorf("systemone: invalid probability for option %q in question %q", label, id)
+			}
+		}
+	}
+	// A choice answer that names no label is unusable: the caller routes on the
+	// label, and treating a missing one as "the first option" would silently
+	// attribute a decision to an answer the endpoint never gave.
+	for id, question := range request.Questions {
+		if _, isChoice := choiceQuestion(question); !isChoice {
+			continue
+		}
+		answer, ok := response.Answers[id]
+		if !ok {
+			continue
+		}
+		if _, hasLabel := answer.ChosenLabel(); !hasLabel && len(answer.Probabilities) == 0 {
+			return nil, fmt.Errorf("systemone: choice question %q has no label in the response", id)
 		}
 	}
 	requestID := response.ID

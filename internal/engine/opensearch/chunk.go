@@ -1280,8 +1280,9 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
 			// OpenSearch omits _score (returns null) when explicit sort is
-			// combined with top-level min_score unless track_scores is enabled.
-			if _, hasTopMinScore := queryBody["min_score"]; hasTopMinScore {
+			// combined with top-level min_score unless track_scores is enabled;
+			// a caller that reads the score as relevance asks for it directly.
+			if _, hasTopMinScore := queryBody["min_score"]; hasTopMinScore || req.TrackScores {
 				queryBody["track_scores"] = true
 			}
 		}
@@ -1907,6 +1908,18 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 						},
 					},
 				})
+			}
+			continue
+		}
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range clause. The memory index answers as-of / window queries on its
+		// numeric timestamp companions this way, so OpenSearch has to render the
+		// same shape Elasticsearch does — dropping the value here would lose the
+		// clause silently and widen the query. Any other map value is refused
+		// instead of being turned into a term query the engine would reject.
+		if bounds, isMap := v.(map[string]interface{}); isMap && k != "must_not" {
+			if rangeClause, ok := esoscommon.NumericRangeClause(k, bounds); ok {
+				filterClauses = append(filterClauses, rangeClause)
 			}
 			continue
 		}

@@ -50,9 +50,9 @@ func TestFusePrefersRowsFoundByMoreArms(t *testing.T) {
 	solo := memoryTestRow("2", "solo", "2026-03-01 00:00:00", nil, nil)
 	arms := []memoryArmResult{
 		{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{solo, shared}},
-		{Name: "lexical", Weight: 1, Rows: []map[string]interface{}{shared}},
+		{Name: "bm25", Weight: 1, Rows: []map[string]interface{}{shared}},
 	}
-	fused := fuseMemoryArms(arms, memoryRRFDefaultK, memoryBoostSet{}, 0)
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0)
 	if len(fused) != 2 {
 		t.Fatalf("fused %d rows, want 2", len(fused))
 	}
@@ -82,7 +82,7 @@ func TestFuseDropsSourceRowsAlreadyFoldedIntoAnObservation(t *testing.T) {
 	arms := []memoryArmResult{
 		{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{observation, source, unrelated}},
 	}
-	fused := fuseMemoryArms(arms, memoryRRFDefaultK, memoryBoostSet{}, 0)
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0)
 	ids := make([]string, 0, len(fused))
 	for _, entry := range fused {
 		ids = append(ids, memoryStringParam(entry.Row["id"]))
@@ -96,37 +96,37 @@ func TestFuseDropsSourceRowsAlreadyFoldedIntoAnObservation(t *testing.T) {
 	}
 }
 
-// TestFuseQuotaSpreadsAcrossSubjects pins the breadth quota: one subject cannot
-// fill the page when the question names a period.
-func TestFuseQuotaSpreadsAcrossSubjects(t *testing.T) {
-	rows := make([]map[string]interface{}, 0, 9)
-	for index := 0; index < 6; index++ {
-		rows = append(rows, memoryTestRow("a"+string(rune('0'+index)), "alice row", "2026-03-01 00:00:00", []string{"alice"}, nil))
+// TestFuseKeepsPureReciprocalRankOrder pins what fusion no longer does: the page
+// is the arms' order, scored and merged, with no recency, proof-count, window or
+// speaker multiplier on top. Relevance is the reranker's decision, not a factor
+// hidden in fusion.
+func TestFuseKeepsPureReciprocalRankOrder(t *testing.T) {
+	first := memoryTestRow("1", "alice row", "2020-01-01 00:00:00", []string{"alice"}, nil)
+	second := memoryTestRow("2", "bob row", "2026-03-02 00:00:00", []string{"bob"}, nil)
+	third := memoryTestRow("3", "carol row", "2026-03-02 00:00:00", nil, map[string]interface{}{"fact_type": memoryFactTypeAssistant})
+	arms := []memoryArmResult{
+		{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{first, second}},
+		{Name: "bm25", Weight: 1, Rows: []map[string]interface{}{second, third}},
 	}
-	for index := 0; index < 3; index++ {
-		rows = append(rows, memoryTestRow("b"+string(rune('0'+index)), "bob row", "2026-03-02 00:00:00", []string{"bob"}, nil))
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0)
+	if len(fused) != 3 {
+		t.Fatalf("fused %d rows, want 3", len(fused))
 	}
-	window := memoryTimeWindow{From: time.Date(2026, 3, 1, 0, 0, 0, 0, time.Local), To: time.Date(2026, 3, 31, 0, 0, 0, 0, time.Local), HasFrom: true, HasTo: true}
-	arms := []memoryArmResult{{Name: "semantic", Weight: 1, Rows: rows}}
-	// Five slots, two subjects, nine candidates: the cap (5/3 = 2) must leave room
-	// for the other subject instead of filling all five with alice.
-	fused := fuseMemoryArms(arms, memoryRRFDefaultK, memoryBoostSet{Window: window, hasWindow: true}, 5)
-	alice, bob := 0, 0
+	// second is in both arms at index 1 and 0, so it leads; first and third tie on
+	// one contribution each and keep the deterministic newest-first tiebreak.
+	if fused[0].Row["id"] != "2" {
+		t.Fatalf("top row = %v, want the row both arms found", fused[0].Row["id"])
+	}
+	wantScores := map[string]float64{
+		"2": 1/float64(memoryRRFDefaultK+2) + 1/float64(memoryRRFDefaultK+1),
+		"1": 1 / float64(memoryRRFDefaultK+1),
+		"3": 1 / float64(memoryRRFDefaultK+2),
+	}
 	for _, entry := range fused {
-		switch memoryRowSubject(entry.Row) {
-		case "alice":
-			alice++
-		case "bob":
-			bob++
+		id := memoryStringParam(entry.Row["id"])
+		if diff := entry.Score - wantScores[id]; diff > 1e-12 || diff < -1e-12 {
+			t.Fatalf("row %s score = %v, want %v", id, entry.Score, wantScores[id])
 		}
-	}
-	// Without the quota the page is alice-only (her rows come first); with it both
-	// subjects are represented even though the page has to be full.
-	if bob < 2 {
-		t.Fatalf("quota returned only one subject: alice=%d bob=%d", alice, bob)
-	}
-	if alice > 3 || len(fused) != 5 {
-		t.Fatalf("quota page = alice %d / bob %d / %d rows", alice, bob, len(fused))
 	}
 }
 
@@ -166,56 +166,26 @@ func TestQuestionWindowReadsExplicitDates(t *testing.T) {
 	_ = reference
 }
 
-// TestWindowTightnessFavoursRowsInsideThePeriod pins the temporal boost: a row
-// inside the asked period outranks an identical row outside it, but the outside
-// row is penalised rather than removed.
-func TestWindowTightnessFavoursRowsInsideThePeriod(t *testing.T) {
-	window := memoryTimeWindow{
-		From:    time.Date(2026, 3, 1, 0, 0, 0, 0, time.Local),
-		To:      time.Date(2026, 3, 31, 23, 59, 59, 0, time.Local),
-		HasFrom: true,
-		HasTo:   true,
-	}
-	inside := memoryTestRow("1", "inside", "2026-03-14 10:00:00", nil, nil)
-	outside := memoryTestRow("2", "outside", "2026-06-14 10:00:00", nil, nil)
-	if got := window.tightness(inside); got <= window.tightness(outside) {
-		t.Fatalf("inside=%v outside=%v", got, window.tightness(outside))
-	}
-	if got := window.tightness(outside); got <= 0 {
-		t.Fatalf("an outside row must still be scoreable, got %v", got)
-	}
-}
-
-// TestRecencyBoostNeverDropsARow pins the floor: a much better match from an old
-// period must still be able to win.
-func TestRecencyBoostNeverDropsARow(t *testing.T) {
-	old := memoryTestRow("1", "old", "2019-01-01 00:00:00", nil, nil)
-	reference := time.Date(2026, 5, 1, 0, 0, 0, 0, time.Local)
-	if got := memoryRecencyBoost(old, reference); got < 0.5 {
-		t.Fatalf("recency boost = %v, want at least 0.5", got)
-	}
-}
-
 // TestArmSelectionSupportsAblation pins the `arms` knob: no value runs every arm,
 // a subset runs exactly that subset, and a typo is rejected at the API boundary
 // instead of silently dropping an arm.
 func TestArmSelectionSupportsAblation(t *testing.T) {
 	all := memoryArmSelection(nil)
-	for _, arm := range []memoryRetrievalArm{memoryArmSemantic, memoryArmLexical, memoryArmGraph, memoryArmTemporal} {
+	for _, arm := range []memoryRetrievalArm{memoryArmSemantic, memoryArmBm25, memoryArmGraph, memoryArmTemporal} {
 		if !all[arm] {
 			t.Fatalf("arm %s must be enabled by default", arm)
 		}
 	}
 
-	subset := memoryArmSelection(map[string]interface{}{"arms": "Lexical, graph"})
-	if !subset[memoryArmLexical] || !subset[memoryArmGraph] {
+	subset := memoryArmSelection(map[string]interface{}{"arms": "Bm25, graph"})
+	if !subset[memoryArmBm25] || !subset[memoryArmGraph] {
 		t.Fatalf("named arms missing: %+v", subset)
 	}
 	if subset[memoryArmSemantic] || subset[memoryArmTemporal] {
 		t.Fatalf("unnamed arms must not run: %+v", subset)
 	}
 
-	if err := ValidateMemoryArms("semantic,lexical"); err != nil {
+	if err := ValidateMemoryArms("semantic,bm25"); err != nil {
 		t.Fatalf("a known arm list was rejected: %v", err)
 	}
 	if err := ValidateMemoryArms(nil); err != nil {
@@ -246,47 +216,6 @@ func TestMessageIDScopeStaysNumeric(t *testing.T) {
 	}
 	if _, carried := scope["memory_id"]; !carried {
 		t.Fatal("narrowing the scope dropped the memory id")
-	}
-}
-
-// TestBoostSelectionSupportsAblation pins the `boosts` knob used to isolate one
-// correction, including "none" switching every factor off.
-func TestBoostSelectionSupportsAblation(t *testing.T) {
-	reference := time.Date(2026, 5, 1, 0, 0, 0, 0, time.Local)
-	row := memoryTestRow("1", "Alice leads infrastructure", "2026-04-30 00:00:00", nil, map[string]interface{}{
-		"meta": encodeMemoryRowMeta(memoryRowMeta{FactType: "world", SourceMessageIDs: []int64{1, 2}}),
-	})
-	window := memoryTimeWindow{
-		From:    time.Date(2026, 4, 1, 0, 0, 0, 0, time.Local),
-		To:      time.Date(2026, 4, 30, 23, 59, 59, 0, time.Local),
-		HasFrom: true,
-		HasTo:   true,
-	}
-	full := memoryBoostSet{Reference: reference, hasReference: true, Window: window, hasWindow: true}
-	if got := full.factor(row); got <= 1.05 {
-		t.Fatalf("every boost together = %v, want a positive correction", got)
-	}
-	none := full
-	none.applyBoostSelection(map[string]interface{}{"boosts": "none"})
-	if got := none.factor(row); got != 1 {
-		t.Fatalf("boosts=none = %v, want 1", got)
-	}
-	onlyPenalty := full
-	onlyPenalty.applyBoostSelection(map[string]interface{}{"boosts": "penalty"})
-	assistant := memoryTestRow("2", "experience", "2026-04-30 00:00:00", nil, map[string]interface{}{
-		"fact_type": memoryFactTypeAssistant,
-	})
-	if got := onlyPenalty.factor(assistant); got != memoryAssistantPenalty {
-		t.Fatalf("boosts=penalty on an assistant row = %v, want %v", got, memoryAssistantPenalty)
-	}
-	if err := ValidateMemoryBoosts("recency,temporal"); err != nil {
-		t.Fatalf("a known boost list was rejected: %v", err)
-	}
-	if err := ValidateMemoryBoosts("none"); err != nil {
-		t.Fatalf("boosts=none was rejected: %v", err)
-	}
-	if err := ValidateMemoryBoosts("recency,novelty"); err == nil || !strings.Contains(err.Error(), "novelty") {
-		t.Fatalf("unknown boost error = %v, want it to name the typo", err)
 	}
 }
 
@@ -419,7 +348,7 @@ func TestSearchFactsWithArmsBuildsTheGraphHop(t *testing.T) {
 		"Where does Alice work?",
 		10,
 		0,
-		map[string]interface{}{"arms": "lexical,graph"},
+		map[string]interface{}{"arms": "bm25,graph"},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("searchFactsWithArms() = %v, code %v", err, code)
@@ -428,7 +357,7 @@ func TestSearchFactsWithArmsBuildsTheGraphHop(t *testing.T) {
 		t.Fatalf("returned %d rows, want the two graph facts", len(rows))
 	}
 	if rows[0]["message_id"] != int64(12) {
-		t.Fatalf("top row = %v, want the row both lexical and graph found", rows[0]["message_id"])
+		t.Fatalf("top row = %v, want the row both bm25 and graph found", rows[0]["message_id"])
 	}
 	if arms, _ := rows[0]["retrieval"].(string); !strings.Contains(arms, "graph") {
 		t.Fatalf("row explanation = %v", rows[0]["retrieval"])
@@ -458,13 +387,13 @@ func TestSearchFactsWithArmsIsFailOpen(t *testing.T) {
 		"Who leads infrastructure?",
 		10,
 		0,
-		map[string]interface{}{"arms": "lexical,temporal"},
+		map[string]interface{}{"arms": "bm25,temporal"},
 	)
 	if err != nil {
 		t.Fatalf("a single failing arm must not fail the query: %v", err)
 	}
 	if len(rows) != 1 {
-		t.Fatalf("rows = %v, want the lexical hit", rows)
+		t.Fatalf("rows = %v, want the bm25 hit", rows)
 	}
 
 	_, code, err := service.searchFactsWithArms(

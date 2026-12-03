@@ -254,12 +254,17 @@ type CreateMemoryRequest struct {
 	TenantEmbdID *string `json:"tenant_embd_id"`
 	// TenantLLMID is the tenant-specific language model ID (optional)
 	TenantLLMID *string `json:"tenant_llm_id"`
-	// DecisionLLMID is the optional model that pre-screens consolidation rows
-	// (new / restate / contradict / chatter). Omitting it merges every row
-	// without a screening call.
-	DecisionLLMID *string `json:"decision_llm_id"`
-	// TenantDecisionLLMID is the tenant-specific id of that model (optional).
-	TenantDecisionLLMID *string `json:"tenant_decision_llm_id"`
+	// DecisionID is the optional decision model: it pre-screens consolidation
+	// rows (new / restate / contradict / chatter) and reranks recall. Omitting it
+	// merges every row without a screening call and leaves recall on RRF order.
+	DecisionID *string `json:"decision_id"`
+	// TenantDecisionID is the tenant-specific id of that model (optional).
+	TenantDecisionID *string `json:"tenant_decision_id"`
+	// RerankID is the optional reranking model, used for recall when no decision
+	// model is configured.
+	RerankID *string `json:"rerank_id"`
+	// TenantRerankID is the tenant-specific id of that model (optional).
+	TenantRerankID *string `json:"tenant_rerank_id"`
 }
 
 // UpdateMemoryRequest defines the request structure for updating a memory
@@ -277,11 +282,16 @@ type UpdateMemoryRequest struct {
 	TenantLLMID *string `json:"tenant_llm_id"`
 	// TenantEmbdID is the new tenant-specific embedding model ID (optional)
 	TenantEmbdID *string `json:"tenant_embd_id"`
-	// DecisionLLMID is the new consolidation decision model ID (optional). An
-	// empty string clears it, which turns screening off.
-	DecisionLLMID *string `json:"decision_llm_id"`
-	// TenantDecisionLLMID is the new tenant-specific id of that model (optional)
-	TenantDecisionLLMID *string `json:"tenant_decision_llm_id"`
+	// DecisionID is the new decision model ID (optional). An empty string clears
+	// it, which turns screening off and leaves recall on RRF order.
+	DecisionID *string `json:"decision_id"`
+	// TenantDecisionID is the new tenant-specific id of that model (optional)
+	TenantDecisionID *string `json:"tenant_decision_id"`
+	// RerankID is the new reranking model ID (optional). An empty string clears
+	// it, which leaves recall on RRF order when no decision model is configured.
+	RerankID *string `json:"rerank_id"`
+	// TenantRerankID is the new tenant-specific id of that model (optional)
+	TenantRerankID *string `json:"tenant_rerank_id"`
 	// MemoryType is the new array of memory type names (optional)
 	MemoryType []string `json:"memory_type"`
 	// MemorySize is the new memory size in bytes (optional, max 5MB)
@@ -456,15 +466,36 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 			req.TenantEmbdID = &tenantEmbdID
 		}
 	}
-	if req.DecisionLLMID != nil && strings.TrimSpace(*req.DecisionLLMID) != "" && req.TenantDecisionLLMID == nil {
-		info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat, *req.DecisionLLMID)
+	// The decision model is resolved as a decision model, not as a chat model:
+	// it is a probability judge on its own endpoint, and resolving it as chat
+	// either fails the type check or hands the caller a model that cannot answer
+	// the Decide call triage makes. Unlike the chat/embedding ids above, a
+	// decision id that does not resolve is fatal: storing it would leave the
+	// memory permanently configured with a model it can never call.
+	if req.DecisionID != nil && strings.TrimSpace(*req.DecisionID) != "" && req.TenantDecisionID == nil {
+		info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeDecision, *req.DecisionID)
 		if err != nil {
-			common.Warn("CreateMemory: failed to resolve tenant decision LLM id",
-				zap.String("tenant_id", tenantID), zap.String("decision_llm_id", *req.DecisionLLMID), zap.Error(err))
-		} else if info != nil && info.ID != "" {
-			tenantDecisionLLMID := info.ID
-			req.TenantDecisionLLMID = &tenantDecisionLLMID
+			return nil, fmt.Errorf("`decision_id` %s doesn't exist: %w", *req.DecisionID, err)
 		}
+		if info == nil || info.ID == "" {
+			return nil, fmt.Errorf("`decision_id` %s doesn't exist", *req.DecisionID)
+		}
+		tenantDecisionID := info.ID
+		req.TenantDecisionID = &tenantDecisionID
+	}
+	// The reranking model is optional and only consulted when no decision model
+	// is configured, but an id that does not resolve is still fatal for the same
+	// reason: it would sit on the memory forever without ever reranking anything.
+	if req.RerankID != nil && strings.TrimSpace(*req.RerankID) != "" && req.TenantRerankID == nil {
+		info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeRerank, *req.RerankID)
+		if err != nil {
+			return nil, fmt.Errorf("`rerank_id` %s doesn't exist: %w", *req.RerankID, err)
+		}
+		if info == nil || info.ID == "" {
+			return nil, fmt.Errorf("`rerank_id` %s doesn't exist", *req.RerankID)
+		}
+		tenantRerankID := info.ID
+		req.TenantRerankID = &tenantRerankID
 	}
 
 	if err := common.ValidateNameRunes(req.Name, MemoryNameLimit); err != nil {
@@ -538,9 +569,14 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 	}
 	// The decision model is optional: a memory without it merges every row and
 	// never pays for the screening call.
-	if req.DecisionLLMID != nil && strings.TrimSpace(*req.DecisionLLMID) != "" {
-		memory.DecisionLLMID = req.DecisionLLMID
-		memory.TenantDecisionLLMID = req.TenantDecisionLLMID
+	if req.DecisionID != nil && strings.TrimSpace(*req.DecisionID) != "" {
+		memory.DecisionID = req.DecisionID
+		memory.TenantDecisionID = req.TenantDecisionID
+	}
+	// So is the reranking model; it is only reached when no decision model is set.
+	if req.RerankID != nil && strings.TrimSpace(*req.RerankID) != "" {
+		memory.RerankID = req.RerankID
+		memory.TenantRerankID = req.TenantRerankID
 	}
 	if err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.memoryDAO.Create(ctx, tx, memory); err != nil {
@@ -672,26 +708,50 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	}
 
 	// The decision model is optional and clearable: an empty id turns the
-	// screening pass off, so the columns are written as NULL instead of "".
-	if req.DecisionLLMID != nil {
-		if decision := strings.TrimSpace(*req.DecisionLLMID); decision == "" {
-			updateDict["decision_llm_id"] = nil
-			updateDict["tenant_decision_llm_id"] = nil
+	// triage pass off, so the columns are written as NULL instead of "". A
+	// non-empty id that does not resolve is an error: writing it would leave the
+	// memory pointing at a model triage can never call, and the failure would
+	// only surface later as a silently disabled pass.
+	if req.DecisionID != nil {
+		if decision := strings.TrimSpace(*req.DecisionID); decision == "" {
+			updateDict["decision_id"] = nil
+			updateDict["tenant_decision_id"] = nil
 		} else {
-			updateDict["decision_llm_id"] = decision
-			if req.TenantDecisionLLMID == nil {
-				info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeChat, decision)
-				if err != nil {
-					common.Warn("UpdateMemory: failed to resolve tenant decision LLM id",
-						zap.String("tenant_id", ownerTenantID), zap.String("decision_llm_id", decision), zap.Error(err))
-				} else if info != nil && info.ID != "" {
-					updateDict["tenant_decision_llm_id"] = info.ID
-				}
+			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeDecision, decision)
+			if err != nil {
+				return nil, fmt.Errorf("`decision_id` %s doesn't exist: %w", decision, err)
 			}
+			if info == nil || info.ID == "" {
+				return nil, fmt.Errorf("`decision_id` %s doesn't exist", decision)
+			}
+			updateDict["decision_id"] = decision
+			updateDict["tenant_decision_id"] = info.ID
 		}
 	}
-	if req.TenantDecisionLLMID != nil {
-		updateDict["tenant_decision_llm_id"] = *req.TenantDecisionLLMID
+	if req.TenantDecisionID != nil {
+		updateDict["tenant_decision_id"] = *req.TenantDecisionID
+	}
+
+	// The reranking model follows the same rules: clearable, and an id that does
+	// not resolve is an error rather than a silent no-op.
+	if req.RerankID != nil {
+		if rerank := strings.TrimSpace(*req.RerankID); rerank == "" {
+			updateDict["rerank_id"] = nil
+			updateDict["tenant_rerank_id"] = nil
+		} else {
+			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeRerank, rerank)
+			if err != nil {
+				return nil, fmt.Errorf("`rerank_id` %s doesn't exist: %w", rerank, err)
+			}
+			if info == nil || info.ID == "" {
+				return nil, fmt.Errorf("`rerank_id` %s doesn't exist", rerank)
+			}
+			updateDict["rerank_id"] = rerank
+			updateDict["tenant_rerank_id"] = info.ID
+		}
+	}
+	if req.TenantRerankID != nil {
+		updateDict["tenant_rerank_id"] = *req.TenantRerankID
 	}
 
 	// An explicit list replaces the selection, and nil keeps it. raw is always
@@ -1259,9 +1319,6 @@ func (s *MemoryService) SearchFacts(ctx context.Context, memoryID string, filter
 	if err := ValidateMemoryArms(params["arms"]); err != nil {
 		return nil, common.CodeArgumentError, err
 	}
-	if err := ValidateMemoryBoosts(params["boosts"]); err != nil {
-		return nil, common.CodeArgumentError, err
-	}
 	scoped := make(map[string]interface{}, len(filterDict)+2)
 	for key, value := range filterDict {
 		scoped[key] = value
@@ -1420,12 +1477,18 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	// companions, which every engine now filters before ranking. The Go
 	// post-filter below stays the authority — rows written before the
 	// companions existed carry no bound there, and the pushdown keeps them
-	// through the "<= 0" arm — so a page is still correct, only cheaper.
+	// through the absent-column arms — so a page is still correct, only cheaper.
 	// The SQL-backed memory tables (OceanBase family, Vastbase) have no numeric
 	// companions — only forget_at_flt — so a range on them would be a query
 	// error, not a narrower read. They keep the Go post-filter above.
 	if !engine.IsOceanBaseFamily(s.docEngine.GetType()) && !engine.IsVastbase(s.docEngine.GetType()) {
-		for key, value := range validity.numericConditions() {
+		// Only the document stores leave an unwritten numeric field absent;
+		// every column-backed engine stores its default (0) there, which the
+		// "<= 0" arm already keeps. Spelling an existence test for them would
+		// compare a numeric column to the empty string.
+		absentColumn := engine.Type(s.docEngine) == engine.EngineElasticsearch ||
+			engine.Type(s.docEngine) == engine.EngineOpenSearch
+		for key, value := range validity.numericConditions(absentColumn) {
 			conditionDict[key] = value
 		}
 	}
@@ -1583,19 +1646,31 @@ func (f memoryValidityFilter) active() bool { return f.hasAsOf || f.hasFrom || f
 
 // numericConditions renders the same predicate as matches() on the numeric
 // timestamp companions, so the engine can filter before ranking. Each clause
-// keeps rows that carry no companion ("<= 0"), which is what matches() does for
-// an unparseable bound; a row with a companion is filtered exactly as matches()
+// keeps rows that carry no companion, which is what matches() does for an
+// unparseable bound; a row with a companion is filtered exactly as matches()
 // would filter it.
-func (f memoryValidityFilter) numericConditions() map[string]interface{} {
+//
+// absentColumn selects how "no companion" is spelled. A column-backed table
+// stores its declared default (0) in an unwritten numeric column, so the "<= 0"
+// arm is the whole story there and an existence test is not even expressible.
+// A document store keeps the field absent instead, where a range matches
+// nothing and only an existence check sees the row.
+func (f memoryValidityFilter) numericConditions(absentColumn bool) map[string]interface{} {
 	if !f.active() {
 		return nil
 	}
 	clauses := make([]interface{}, 0, 5)
 	possiblyMissing := func(field string, condition map[string]interface{}) map[string]interface{} {
-		return map[string]interface{}{"or": []interface{}{
+		arms := []interface{}{
 			map[string]interface{}{field: condition},
 			map[string]interface{}{field: map[string]interface{}{"lte": 0}},
-		}}
+		}
+		if absentColumn {
+			arms = append(arms, map[string]interface{}{
+				"must_not": map[string]interface{}{"exists": field},
+			})
+		}
+		return map[string]interface{}{"or": arms}
 	}
 	if f.hasAsOf {
 		bound := float64(f.asOf.Unix())
@@ -2224,7 +2299,27 @@ func (s *MemoryService) GetMemoryMessages(ctx context.Context, memoryID string, 
 		"storage_type":  memory.StorageType,
 		"observations":  observations,
 		"consolidation": s.consolidationView(ctx, memory),
+		"tasks":         s.memoryTaskProgress(ctx, memory),
 	}).(map[string]interface{}), nil
+}
+
+// memoryTaskProgress reports the extraction tasks that have not reached a
+// terminal state. Ingestion is asynchronous: the write returns before a worker
+// claims the task, and during that window the memory still has no facts, so a
+// client that only watches the row set concludes "settled" while the memory is
+// empty. This count is what makes that window visible.
+func (s *MemoryService) memoryTaskProgress(ctx context.Context, memory *entity.Memory) map[string]interface{} {
+	view := map[string]interface{}{"outstanding": int64(0)}
+	if s == nil || s.db == nil || memory == nil {
+		return view
+	}
+	outstanding, err := dao.NewMemoryTaskDAO().CountOutstanding(ctx, s.db, memory.ID)
+	if err != nil {
+		common.Warn("memory: count outstanding tasks for " + memory.ID + ": " + err.Error())
+		return view
+	}
+	view["outstanding"] = outstanding
+	return view
 }
 
 func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.Memory, agentIDs []string, keywords string, page int, pageSize int) (map[string]interface{}, error) {

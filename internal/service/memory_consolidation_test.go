@@ -21,6 +21,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"ragflow/internal/dao"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/testutil"
 
 	"gorm.io/gorm"
@@ -201,19 +203,125 @@ func TestParseConsolidationResponseRejectsNoise(t *testing.T) {
 	}
 }
 
-func TestParseDecisionResponse(t *testing.T) {
-	rows := []consolidationSourceRow{{MessageID: 11}, {MessageID: 12}, {MessageID: 13}}
-	reply := `prose before {"verdicts":[{"id":11,"verdict":"RESTATE"},{"id":12,"verdict":"chatter"},` +
-		`{"id":13,"verdict":"invented"},{"id":99,"verdict":"new"}]} prose after`
-	verdicts := parseDecisionResponse(reply, rows)
-	if len(verdicts) != 2 {
-		t.Fatalf("verdicts = %+v, want only the two known verdicts", verdicts)
+func TestTriageReadsAnswersByLabel(t *testing.T) {
+	label := "restates"
+	answer := modelModule.DecisionAnswer{
+		Type:          "choice",
+		Choice:        &label,
+		Probabilities: map[string]float64{"restates": 0.6, "new": 0.4},
 	}
-	if verdicts[11] != consolidationVerdictRestate || verdicts[12] != consolidationVerdictChatter {
-		t.Fatalf("verdicts = %+v", verdicts)
+	if got := triageAnswerLabel(answer); got != triageRelationRestates {
+		t.Fatalf("triageAnswerLabel = %q, want restates", got)
 	}
-	if len(parseDecisionResponse("no json", rows)) != 0 {
-		t.Fatal("a reply without JSON must screen nothing")
+	// A reply that carries only a distribution falls back to its argmax, which is
+	// what the endpoint would have picked anyway.
+	answer = modelModule.DecisionAnswer{Type: "choice", Probabilities: map[string]float64{"new": 0.2, "chatter": 0.8}}
+	if got := triageAnswerLabel(answer); got != triageRelationChatter {
+		t.Fatalf("triageAnswerLabel = %q, want chatter", got)
+	}
+	if got := triageAnswerLabel(modelModule.DecisionAnswer{Type: "choice"}); got != "" {
+		t.Fatalf("triageAnswerLabel on an empty answer = %q, want empty", got)
+	}
+}
+
+func TestTriageQuestionSetFitsTheQuestionCap(t *testing.T) {
+	row := consolidationSourceRow{Content: "The user moved to Berlin."}
+	candidates := []consolidationObservation{
+		{Text: "The user lives in Berlin."},
+		{Text: "The user works remotely."},
+		{Text: "The user has a dog."},
+	}
+	questions := triageQuestionSet(row, candidates)
+	// relation + match + 2 per candidate; the endpoint rejects a batch above
+	// MaxDecisionQuestions outright, so this has to hold before any call is made.
+	if len(questions) != 2+2*len(candidates) {
+		t.Fatalf("len(questions) = %d, want %d", len(questions), 2+2*len(candidates))
+	}
+	if len(questions) > modelModule.MaxDecisionQuestions {
+		t.Fatalf("len(questions) = %d exceeds the cap %d", len(questions), modelModule.MaxDecisionQuestions)
+	}
+	if _, ok := questions[triageRelationQuestion]; !ok {
+		t.Fatal("the relation question is what routes the row and must be present")
+	}
+	if _, ok := questions[triageMatchQuestion]; !ok {
+		t.Fatal("several candidates need a match question")
+	}
+	// A single candidate needs no match question: there is nothing to choose.
+	if got := triageQuestionSet(row, candidates[:1]); len(got) != 3 {
+		t.Fatalf("single-candidate questions = %d, want 3", len(got))
+	}
+}
+
+func TestTriageTouchesVetoesRelation(t *testing.T) {
+	yes, no := "yes", "no"
+	restates := "restates"
+	candidates := []consolidationObservation{{ID: "obs-1"}, {ID: "obs-2"}}
+
+	// A "touches" yes on the second candidate forces the row to the merge model
+	// even though the relation says restates.
+	answers := map[string]modelModule.DecisionAnswer{
+		triageRelationQuestion: {Type: "choice", Choice: &restates},
+		"covers_c0":            {Type: "choice", Choice: &yes},
+		"touches_c0":           {Type: "choice", Choice: &no},
+		"touches_c1":           {Type: "choice", Choice: &yes},
+	}
+	decision := triageDecisionFromAnswers(answers, candidates)
+	if decision.Relation != triageRelationChanges || decision.Match == nil || decision.Match.ID != "obs-2" {
+		t.Fatalf("decision = %+v, want changes on obs-2", decision)
+	}
+
+	// Without a veto the restatement attaches to the matched observation, but
+	// only because that observation also reports covers=yes.
+	match := "c0"
+	answers = map[string]modelModule.DecisionAnswer{
+		triageRelationQuestion: {Type: "choice", Choice: &restates},
+		triageMatchQuestion:    {Type: "choice", Choice: &match},
+		"covers_c0":            {Type: "choice", Choice: &yes},
+		"touches_c0":           {Type: "choice", Choice: &no},
+		"touches_c1":           {Type: "choice", Choice: &no},
+	}
+	decision = triageDecisionFromAnswers(answers, candidates)
+	if decision.Relation != triageRelationRestates || decision.Match == nil || decision.Match.ID != "obs-1" {
+		t.Fatalf("decision = %+v, want restates on obs-1", decision)
+	}
+
+	// A restatement with no usable target degrades to new: attaching it somewhere
+	// arbitrary would fold a fact into the wrong observation.
+	answers = map[string]modelModule.DecisionAnswer{triageRelationQuestion: {Type: "choice", Choice: &restates}}
+	if decision = triageDecisionFromAnswers(answers, candidates); decision.Relation != triageRelationNew {
+		t.Fatalf("decision = %+v, want new when no candidate matched", decision)
+	}
+
+	// The named target must also report covers=yes. "restates" is measured to
+	// over-fire once the candidates are in the state, so the per-candidate answer
+	// is what makes attaching safe.
+	answers = map[string]modelModule.DecisionAnswer{
+		triageRelationQuestion: {Type: "choice", Choice: &restates},
+		triageMatchQuestion:    {Type: "choice", Choice: &match},
+		"covers_c0":            {Type: "choice", Choice: &no},
+		"touches_c0":           {Type: "choice", Choice: &no},
+	}
+	if decision = triageDecisionFromAnswers(answers, candidates); decision.Relation != triageRelationNew {
+		t.Fatalf("decision = %+v, want new when the target does not cover the row", decision)
+	}
+}
+
+func TestTriageStateCarriesTheCandidates(t *testing.T) {
+	row := consolidationSourceRow{Content: "The user moved to Lisbon."}
+	candidates := []consolidationObservation{{ID: "obs-1", Text: "The user lives in Lisbon."}}
+
+	state := triageState(row, candidates)
+	if state["fact"] == "" {
+		t.Fatal("state must carry the row")
+	}
+	// Without the candidates the judge answers "new" for a row that is a
+	// near-duplicate of a stored observation: the question has to see them.
+	if state["observations"] != "c0: The user lives in Lisbon." {
+		t.Fatalf("state observations = %q", state["observations"])
+	}
+
+	if empty := triageState(row, nil); len(empty) != 1 {
+		t.Fatalf("state without candidates = %v, want only the fact", empty)
 	}
 }
 
@@ -554,6 +662,18 @@ func TestConsolidationPassWritesObservationAndStampsRows(t *testing.T) {
 	if observation["consolidated_at"] != now.Format(memoryTimeLayout) {
 		t.Fatalf("observation consolidated_at = %v", observation["consolidated_at"])
 	}
+	// The numeric companions are what the as-of / window pushdown filters on, so
+	// an observation without them is invisible to every time-scoped recall.
+	wantValid, ok := memoryEpochSeconds(memoryStringParam(observation["valid_at"]))
+	if !ok {
+		t.Fatalf("observation valid_at = %v", observation["valid_at"])
+	}
+	if observation["valid_at_flt"] != wantValid {
+		t.Fatalf("observation valid_at_flt = %v, want %v", observation["valid_at_flt"], wantValid)
+	}
+	if observation["invalid_at_flt"] != float64(memoryOpenEndEpochSeconds) {
+		t.Fatalf("observation invalid_at_flt = %v, want the open-end sentinel", observation["invalid_at_flt"])
+	}
 	observationID, _ := observation["id"].(string)
 
 	var assigned, skipped bool
@@ -814,9 +934,9 @@ func TestConsolidationFailureMarksSingleRow(t *testing.T) {
 	}
 }
 
-// TestConsolidationScreeningDropsChatter pins the optional pre-filter: rows the
+// TestConsolidationTriageDropsChatter pins the optional first exchange: rows the
 // decision model calls chatter are stamped without ever reaching the merge model.
-func TestConsolidationScreeningDropsChatter(t *testing.T) {
+func TestConsolidationTriageDropsChatter(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
 	db := setupConsolidationTestDB(t)
@@ -829,18 +949,18 @@ func TestConsolidationScreeningDropsChatter(t *testing.T) {
 	}
 	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
 	svc.saveMessages = func(context.Context, *CreateMemoryResponse, []map[string]any) error { return nil }
-	svc.decisionChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
-		return `{"verdicts":[{"id":11,"verdict":"chatter"}]}`, nil
+	svc.triageTarget = func(context.Context, *CreateMemoryResponse) (*modelTarget, error) {
+		return &modelTarget{ModelName: "decision-model-preview"}, nil
+	}
+	svc.triageJudge = func(_ context.Context, _ *modelTarget, row consolidationSourceRow, _ []consolidationObservation) (*triageDecision, error) {
+		if row.MessageID != 11 {
+			t.Fatalf("triage asked about row %d, want 11", row.MessageID)
+		}
+		return &triageDecision{Relation: triageRelationChatter}, nil
 	}
 	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
 		t.Fatal("a chattered row must not reach the merge model")
 		return "", nil
-	}
-	// The pre-filter only runs when the memory carries a decision model.
-	decisionModel := "decision-llm"
-	if err := db.Model(&entity.Memory{}).Where("id = ?", "mem-1").
-		Updates(map[string]interface{}{"decision_llm_id": decisionModel}).Error; err != nil {
-		t.Fatalf("attach decision model: %v", err)
 	}
 	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
 		t.Fatalf("seed consolidation state: %v", err)
@@ -856,6 +976,42 @@ func TestConsolidationScreeningDropsChatter(t *testing.T) {
 	}
 	if !stamped {
 		t.Fatalf("the chattered row was not stamped: %+v", docEngine.updates)
+	}
+}
+
+// TestConsolidationTriageFailsOpen pins the rule that triage may only make a pass
+// cheaper: a judge that errors leaves every row to the merge model.
+func TestConsolidationTriageFailsOpen(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	docEngine := &consolidationDocEngine{
+		rows: []map[string]interface{}{
+			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"content": "The user lives in Berlin.", "valid_at": "2026-11-01 00:00:00"},
+		},
+	}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(context.Context, *CreateMemoryResponse, []map[string]any) error { return nil }
+	svc.triageTarget = func(context.Context, *CreateMemoryResponse) (*modelTarget, error) {
+		return &modelTarget{ModelName: "decision-model-preview"}, nil
+	}
+	svc.triageJudge = func(context.Context, *modelTarget, consolidationSourceRow, []consolidationObservation) (*triageDecision, error) {
+		return nil, errors.New("decision endpoint is down")
+	}
+	merged := false
+	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		merged = true
+		return `{"actions":[{"action":"create","key":"home","text":"The user lives in Berlin.","source_message_ids":[11]}]}`, nil
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-failopen")
+
+	if !merged {
+		t.Fatal("a row the judge could not classify must still reach the merge model")
 	}
 }
 

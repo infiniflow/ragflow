@@ -342,6 +342,12 @@ export default {
         'Konuşma içeriğini analiz eder, temel bilgileri çıkarır ve yapılandırılmış bellek özetleri oluşturur.',
       embeddingModelTooltip:
         'Metni anlam benzerliği araması ve bellek alımı için sayısal vektörlere dönüştürür.',
+      decisionModel: 'Karar modeli',
+      decisionModelTooltip:
+        'İsteğe bağlı. Sohbet modeli değil, bir karar modelidir: etiket olasılıklarıyla yanıt verir, bu yüzden satırları birleştirmeden önce eler ve getirme sonuçlarını yeniden sıralar. Boş bırakılırsa eleme yapılmaz ve birleştirilmiş getirme sırası korunur.',
+      rerankModel: 'Yeniden sıralama modeli',
+      rerankModelTooltip:
+        'İsteğe bağlı yedek. Yalnızca karar modeli yapılandırılmadığında getirme sonuçlarını sıralamak için kullanılır; ikisi de ayarlanırsa daha keskin olan karar modeli kazanır.',
       embeddingModelError: 'Bellek türü zorunludur ve "ham" silinemez.',
       memoryTypeTooltip: `Ham: Kullanıcı ile ajan arasındaki ham diyalog içeriği (Varsayılan olarak zorunlu).
 Anlamsal Bellek: Kullanıcı ve dünya hakkında genel bilgi ve gerçekler.

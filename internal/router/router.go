@@ -448,6 +448,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.GET("", r.memoryHandler.ListMemories)
 				memory.GET("/:memory_id/config", r.memoryHandler.GetMemoryConfig)
 				memory.GET("/:memory_id/facts", r.memoryHandler.ListMemoryFacts)
+				memory.POST("/:memory_id/answer", r.memoryHandler.AnswerMemory)
 				memory.GET("/:memory_id/consolidation", r.memoryHandler.GetMemoryConsolidation)
 				memory.POST("/:memory_id/consolidate", r.memoryHandler.TriggerMemoryConsolidation)
 				memory.POST("/:memory_id/consolidation/reset", r.memoryHandler.ResetMemoryConsolidation)

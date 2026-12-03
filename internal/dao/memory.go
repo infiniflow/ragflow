@@ -287,7 +287,7 @@ func (dao *MemoryDAO) GetWithOwnerNameByID(ctx context.Context, db *gorm.DB, id 
 	querySQL := `
 		SELECT m.id, m.name, m.avatar, m.user_id, m.tenant_id, m.memory_type,
 			m.storage_type, m.embd_id, m.tenant_embd_id, m.llm_id, m.tenant_llm_id,
-			m.decision_llm_id, m.tenant_decision_llm_id,
+			m.decision_id, m.tenant_decision_id, m.rerank_id, m.tenant_rerank_id,
 			m.permissions, m.description, m.memory_size, m.forgetting_policy,
 			m.temperature, m.system_prompt, m.user_prompt, m.create_time, m.create_date,
 			m.update_time, m.update_date,
@@ -380,7 +380,7 @@ func (dao *MemoryDAO) GetByFilter(ctx context.Context, db *gorm.DB, memoryIDs, o
 	querySQL := fmt.Sprintf(`
 		SELECT m.id, m.name, m.avatar, m.user_id, m.tenant_id, m.memory_type,
 			m.storage_type, m.embd_id, m.tenant_embd_id, m.llm_id, m.tenant_llm_id,
-			m.decision_llm_id, m.tenant_decision_llm_id,
+			m.decision_id, m.tenant_decision_id, m.rerank_id, m.tenant_rerank_id,
 			m.permissions, m.description, m.memory_size, m.forgetting_policy,
 			m.temperature, m.system_prompt, m.user_prompt, m.create_time, m.create_date,
 			m.update_time, m.update_date,

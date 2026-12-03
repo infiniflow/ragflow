@@ -92,6 +92,13 @@ const (
 	// memoryConsolidationCandidateSimilarity is the cosine floor a candidate must
 	// clear before the verify exchange is worth a model call.
 	memoryConsolidationCandidateSimilarity = 0.90
+	// memoryConsolidationTriageSimilarity is the floor triage uses instead. The
+	// 0.90 gate above answers "is this close enough to be the same sentence", a
+	// question only an LLM can settle; triage answers the same question itself
+	// and is cheap, so it must see the paraphrases a merge gate would discard.
+	// Measured on BEAM: at 0.90 the judge found a restatement in 4 of 20 rows
+	// while recall handed it zero candidates, so the route never fired.
+	memoryConsolidationTriageSimilarity = 0.75
 	// memoryConsolidationHistoryLimit bounds the previous wording an observation
 	// keeps after rewrites.
 	memoryConsolidationHistoryLimit = 20
@@ -217,9 +224,6 @@ type memoryRowMeta struct {
 	// is the join the entity network traverses; keys live in meta because a
 	// memory index has no array column.
 	EntityKeys []string `json:"entity_keys,omitempty"`
-	// Supersedes lists the earlier statements this row replaces, verbatim. The
-	// replaced rows are closed by the consolidation pass.
-	Supersedes []string `json:"supersedes,omitempty"`
 	// SupersededBy is the message id of the row that replaced this one.
 	SupersededBy string `json:"superseded_by,omitempty"`
 	// CausedBy lists the statements from the same extraction that caused this
@@ -250,7 +254,7 @@ func (m memoryRowMeta) empty() bool {
 	return m.ObservationID == "" && m.ObservationKey == "" && m.MergeGroup == "" &&
 		len(m.SourceMessageIDs) == 0 && len(m.History) == 0 && m.FactType == "" &&
 		len(m.Entities) == 0 && m.Evidence == "" &&
-		len(m.EntityKeys) == 0 && len(m.Supersedes) == 0 && m.SupersededBy == "" &&
+		len(m.EntityKeys) == 0 && m.SupersededBy == "" &&
 		len(m.CausedBy) == 0 && m.FirstSeen == "" && m.LastSeen == "" && len(m.Aliases) == 0 &&
 		m.When == "" && m.LinkFrom == 0 && m.LinkTo == 0 && m.LinkType == "" && m.LinkWeight == 0
 }
@@ -407,9 +411,6 @@ func (s *MemoryMessageService) consolidateMemory(ctx context.Context, task *enti
 	if s.consolidationChat == nil {
 		s.consolidationChat = s.chatForConsolidation
 	}
-	if s.decisionChat == nil {
-		s.decisionChat = s.chatForConsolidationDecision
-	}
 	if s.mergeChat == nil {
 		s.mergeChat = s.chatForConsolidationVerify
 	}
@@ -487,21 +488,23 @@ func (s *MemoryMessageService) completeConsolidationTask(ctx context.Context, ta
 	return nil
 }
 
-// consolidateBatch screens one batch, then merges it. Screening is the optional
+// consolidateBatch triages one batch, then merges it. Triage is the optional
 // first exchange: rows it calls chatter are stamped and never reach the merge
-// prompt, which is what keeps small talk out of the observation context.
+// prompt, and rows it calls restatements attach to the observation they repeat,
+// which is what keeps small talk and duplicates out of the merge context.
 func (s *MemoryMessageService) consolidateBatch(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, now time.Time) (applied, failed int, err error) {
-	kept, chatter, screenErr := s.screenConsolidationRows(ctx, mem, rows, now)
-	if screenErr != nil {
-		return 0, 0, screenErr
+	kept, handled, triageErr := s.triageConsolidationRows(ctx, mem, rows, now)
+	if triageErr != nil {
+		return 0, 0, triageErr
 	}
-	if chatter > 0 {
-		common.Info(fmt.Sprintf("memory: consolidation screened %d chatter row(s) out of %d (memory %s)", chatter, len(rows), mem.ID))
+	if handled > 0 {
+		common.Info(fmt.Sprintf("memory: consolidation triage resolved %d row(s) out of %d without the merge model (memory %s)", handled, len(rows), mem.ID))
 	}
 	if len(kept) == 0 {
-		return 0, 0, nil
+		return handled, 0, nil
 	}
-	return s.consolidateRows(ctx, mem, kept, now)
+	applied, failed, err = s.consolidateRows(ctx, mem, kept, now)
+	return applied + handled, failed, err
 }
 
 // consolidateRows runs the merge exchange over one group. A batch the model
@@ -551,61 +554,6 @@ func (s *MemoryMessageService) consolidateRows(ctx context.Context, mem *CreateM
 	return applied, 0, err
 }
 
-// screenConsolidationRows asks the memory's decision model whether each row is
-// new, a restatement, a contradiction or chatter. A memory without a decision
-// model, or a model that fails, keeps every row: screening may only make the
-// pass cheaper, never lose knowledge.
-func (s *MemoryMessageService) screenConsolidationRows(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, now time.Time) ([]consolidationSourceRow, int, error) {
-	if s.decisionChat == nil || !memoryDecisionModelConfigured(mem) {
-		return rows, 0, nil
-	}
-	observations, err := s.memories.loadObservations(ctx, mem, rows[0].MergeGroup)
-	if err != nil {
-		common.Warn(fmt.Sprintf("memory: screening skipped for %s, observations unreadable: %v", mem.ID, err))
-		return rows, 0, nil
-	}
-	systemPrompt, userPrompt := buildDecisionPrompt(mem, rows, observations)
-	reply, err := s.decisionChat(ctx, mem, systemPrompt, userPrompt)
-	if err != nil {
-		common.Warn(fmt.Sprintf("memory: screening skipped for %s, the decision model failed: %v", mem.ID, err))
-		return rows, 0, nil
-	}
-	verdicts := parseDecisionResponse(reply, rows)
-	if len(verdicts) == 0 {
-		return rows, 0, nil
-	}
-	kept := make([]consolidationSourceRow, 0, len(rows))
-	var chatter []consolidationSourceRow
-	for _, row := range rows {
-		if verdicts[row.MessageID] == consolidationVerdictChatter {
-			chatter = append(chatter, row)
-			continue
-		}
-		kept = append(kept, row)
-	}
-	if len(chatter) == 0 {
-		return kept, 0, nil
-	}
-	// Chatter is stamped, not dropped: the row was considered, so no later pass
-	// may send it to the model again.
-	if err := s.markRowsConsolidated(ctx, mem, chatter, now); err != nil {
-		return kept, 0, err
-	}
-	return kept, len(chatter), nil
-}
-
-// memoryDecisionModelConfigured reports whether the memory carries a decision
-// model. A nil means the pre-filter is off, which is the default.
-func memoryDecisionModelConfigured(mem *CreateMemoryResponse) bool {
-	if mem == nil {
-		return false
-	}
-	if mem.TenantDecisionLLMID != nil && strings.TrimSpace(*mem.TenantDecisionLLMID) != "" {
-		return true
-	}
-	return mem.DecisionLLMID != nil && strings.TrimSpace(*mem.DecisionLLMID) != ""
-}
-
 // loadUnconsolidatedRows reads the oldest fact/note rows a memory has not merged
 // yet. Observations themselves are excluded: they are the output of this pass,
 // never its input.
@@ -618,7 +566,7 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 		Limit:      memoryConsolidationBatchSize,
 		SelectFields: []string{
 			"id", "message_id", "message_type", "fact_type", "content",
-			"valid_at", "invalid_at", "meta", "consolidation_failed_at",
+			"valid_at", "mentioned_at", "invalid_at", "meta", "consolidation_failed_at",
 		},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
@@ -813,7 +761,7 @@ func (s *MemoryMessageService) augmentObservationsWithRecall(ctx context.Context
 	if probe == "" {
 		return out
 	}
-	for _, candidate := range s.recallObservationCandidates(ctx, mem, group, probe) {
+	for _, candidate := range s.recallObservationCandidates(ctx, mem, group, probe, memoryConsolidationCandidateSimilarity) {
 		if _, duplicate := seen[candidate.ID]; duplicate {
 			continue
 		}
@@ -844,12 +792,12 @@ func consolidationProbeText(rows []consolidationSourceRow) string {
 // It is a vector search over the memory's observations, filtered to one merge
 // group; a memory without an embedding model simply has no candidates, and the
 // statement becomes a new observation.
-func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, mem *CreateMemoryResponse, group, statement string) []consolidationObservation {
+func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, mem *CreateMemoryResponse, group, statement string, similarity float64) []consolidationObservation {
 	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil || strings.TrimSpace(statement) == "" {
 		return nil
 	}
 	denseExpr, err := s.memories.memoryMessageDenseExpr(ctx, statement, &mem.Memory,
-		memoryConsolidationCandidateTopN, memoryConsolidationCandidateSimilarity)
+		memoryConsolidationCandidateTopN, similarity)
 	if err != nil {
 		common.Warn(fmt.Sprintf("memory: could not embed a statement for candidate recall in %s: %v", mem.ID, err))
 		return nil
@@ -960,7 +908,7 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 			// is cheap enough to ask, and it is the only stage that can catch a
 			// restatement worded differently.
 			if target := s.verifyMerge(ctx, mem, text,
-				s.recallObservationCandidates(ctx, mem, group, text)); target != nil {
+				s.recallObservationCandidates(ctx, mem, group, text, memoryConsolidationCandidateSimilarity)); target != nil {
 				merged := mergeMessageIDs(target.SourceMessageIDs, sourceMessages)
 				history := appendSlices(target.History, target.Text)
 				if err := s.rewriteObservation(ctx, mem, indexName, *target, target.Text,
@@ -997,14 +945,28 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 			if text == "" {
 				text = target.Text
 			}
+			replaced := text != target.Text
 			history := target.History
-			if text != target.Text {
+			if replaced {
 				history = appendSlices(target.History, target.Text)
 			}
 			merged := mergeMessageIDs(target.SourceMessageIDs, sourceMessages)
 			if err := s.rewriteObservation(ctx, mem, indexName, target, text, merged, history,
 				latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), stamp); err != nil {
 				return applied, err
+			}
+			if replaced {
+				// The value the observation used to state no longer holds, so the
+				// rows that supported it are closed here. This is the supersede
+				// judgement, and it belongs to this pass: extraction sees one chunk
+				// and cannot know which stored value it replaces, while the merge
+				// model sees both the observation and the rows that arrived.
+				supersededBy := int64(0)
+				if len(sourceMessages) > 0 {
+					supersededBy = sourceMessages[0]
+				}
+				s.invalidateSupersededRows(ctx, mem, indexName,
+					messageIDsWithout(target.SourceMessageIDs, sourceMessages), supersededBy, stamp)
 			}
 			for _, docID := range sourceDocIDs {
 				assigned[docID] = target.ID
@@ -1061,7 +1023,6 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 	// A row may declare the statements it replaces. The pass is the only place
 	// that closes them: at ingest the statement it quotes has not been merged
 	// yet, so an as-of read would still see it as current.
-	s.supersedeConsolidatedRows(ctx, mem, rows, stamp)
 	return applied, nil
 }
 
@@ -1171,6 +1132,13 @@ func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *Creat
 		"meta":            encodeMemoryRowMeta(observationMeta(key, group, sourceMessages, nil)),
 		"consolidated_at": stamp,
 	}
+	// The observation is a fact row, so it carries the same numeric companions
+	// the extractor writes. Without them an as_of / window pushdown cannot see
+	// the row at all: the range is over the companion column, not over valid_at.
+	if seconds, ok := memoryEpochSeconds(validAt); ok {
+		message["valid_at_flt"] = seconds
+	}
+	message["invalid_at_flt"] = float64(memoryOpenEndEpochSeconds)
 	if err := s.saveMessageRows(ctx, mem, []map[string]any{message}); err != nil {
 		return "", fmt.Errorf("insert observation %s: %w", key, err)
 	}
@@ -1250,40 +1218,79 @@ func (s *MemoryMessageService) stampObservationRows(ctx context.Context, mem *Cr
 	return nil
 }
 
-// supersedeConsolidatedRows closes the statements the batch says it replaces.
-// The pass reads them from the rows' own meta (the extraction model quotes the
-// earlier statement verbatim) and invalidates the matching row of the same
-// batch, so an as-of read no longer returns the replaced fact.
-func (s *MemoryMessageService) supersedeConsolidatedRows(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, stamp string) {
-	recent := make([]memoryRecentRow, 0, len(rows))
-	for _, row := range rows {
-		recent = append(recent, memoryRecentRow{
-			ID:        row.ID,
-			MessageID: row.MessageID,
-			Type:      row.MessageType,
-			Content:   row.Content,
-			ValidAt:   row.ValidAt,
-			InvalidAt: row.InvalidAt,
-			Meta:      row.Meta,
-		})
-	}
-	items := make([]extractedMemory, 0, len(rows))
-	for _, row := range rows {
-		if len(row.Meta.Supersedes) == 0 {
-			continue
-		}
-		items = append(items, extractedMemory{
-			MessageID:   row.MessageID,
-			MessageType: row.MessageType,
-			Content:     row.Content,
-			ValidAt:     row.ValidAt,
-			Meta:        row.Meta,
-		})
-	}
-	if len(items) == 0 {
+// invalidateSupersededRows closes the rows that supported a value an update
+// replaced, so an as-of read stops returning the old state.
+//
+// The merge pass is the only place that can make this judgement: extraction sees
+// one chunk and cannot know what the bank already holds, while the merge model
+// sees the observation it is rewriting and the rows that arrived. The rows are
+// selected by the message ids the observation recorded as its sources, which is
+// exact — no verbatim quoting and no text matching.
+func (s *MemoryMessageService) invalidateSupersededRows(ctx context.Context, mem *CreateMemoryResponse, indexName string, messageIDs []int64, supersededBy int64, stamp string) {
+	if len(messageIDs) == 0 || s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil {
 		return
 	}
-	s.supersedeMemoryFacts(ctx, mem, items, recent, stamp)
+	scope := memoryScopeWithMessageIDs(map[string]interface{}{"memory_id": []string{mem.ID}}, messageIDs)
+	searchResult, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
+		IndexNames:   []string{indexName},
+		Limit:        len(messageIDs),
+		SelectFields: []string{"id", "message_id", "valid_at", "invalid_at", "meta"},
+		Filter:       scope,
+	})
+	if err != nil || searchResult == nil {
+		if err != nil {
+			common.Warn(fmt.Sprintf("memory: could not read the rows superseded in memory %s: %v", mem.ID, err))
+		}
+		return
+	}
+	closed := 0
+	for _, chunk := range searchResult.Chunks {
+		docID := memoryStringParam(chunk["id"])
+		if docID == "" {
+			continue
+		}
+		if invalidAt := strings.TrimSpace(memoryStringParam(chunk["invalid_at"])); invalidAt != "" && invalidAt != memoryOpenEndText {
+			continue
+		}
+		meta := decodeMemoryRowMeta(memoryStringParam(chunk["meta"]))
+		meta.SupersededBy = fmt.Sprintf("%d", supersededBy)
+		updates := map[string]interface{}{
+			"invalid_at": stamp,
+			"meta":       encodeMemoryRowMeta(meta),
+		}
+		if invalidAtSeconds, ok := memoryEpochSeconds(stamp); ok {
+			updates["invalid_at_flt"] = invalidAtSeconds
+		}
+		if updateErr := s.memories.docEngine.UpdateChunks(ctx,
+			map[string]interface{}{"id": docID}, updates, indexName, mem.ID); updateErr != nil {
+			common.Warn(fmt.Sprintf("memory: could not close the superseded row '%s' in memory %s: %v", docID, mem.ID, updateErr))
+			continue
+		}
+		closed++
+	}
+	if closed > 0 {
+		common.Info(fmt.Sprintf("memory: %d row(s) closed by a merge update (memory %s)", closed, mem.ID))
+	}
+}
+
+// messageIDsWithout returns the ids in base that are not in remove, which is how
+// an update tells the rows behind the old value from the rows that just arrived.
+func messageIDsWithout(base, remove []int64) []int64 {
+	if len(base) == 0 {
+		return nil
+	}
+	drop := make(map[int64]struct{}, len(remove))
+	for _, id := range remove {
+		drop[id] = struct{}{}
+	}
+	out := make([]int64, 0, len(base))
+	for _, id := range base {
+		if _, removed := drop[id]; removed {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
 }
 
 // markConsolidationFailure records the rows a single-row retry could not merge.
@@ -1643,23 +1650,12 @@ func (s *MemoryMessageService) chatForConsolidation(ctx context.Context, mem *Cr
 	return s.chatWithMemoryModel(ctx, mem, mem.LLMID, mem.TenantLLMID, systemPrompt, userPrompt)
 }
 
-// chatForConsolidationDecision is the production chat invoker for the screening
-// exchange: the memory's decision model. It returns an error when the memory has
-// none, which the caller treats as "screening is off".
-func (s *MemoryMessageService) chatForConsolidationDecision(ctx context.Context, mem *CreateMemoryResponse, systemPrompt, userPrompt string) (string, error) {
-	if mem == nil || mem.DecisionLLMID == nil {
-		return "", fmt.Errorf("%w: memory %s has no decision model", errModelConfigUnavailable, "")
-	}
-	return s.chatWithMemoryModel(ctx, mem, *mem.DecisionLLMID, mem.TenantDecisionLLMID, systemPrompt, userPrompt)
-}
-
 // chatForConsolidationVerify is the production chat invoker for the pair
-// verification. A memory with a decision model uses it (it is the cheaper model
-// by convention); otherwise the memory's chat model answers.
+// verification. It always uses the memory's chat model: choosing a merge means
+// choosing the wording to keep, which is generation, and the decision model
+// cannot generate. The decision model's role in a pass is triage, where the
+// answer is a label.
 func (s *MemoryMessageService) chatForConsolidationVerify(ctx context.Context, mem *CreateMemoryResponse, systemPrompt, userPrompt string) (string, error) {
-	if memoryDecisionModelConfigured(mem) {
-		return s.chatWithMemoryModel(ctx, mem, *mem.DecisionLLMID, mem.TenantDecisionLLMID, systemPrompt, userPrompt)
-	}
 	return s.chatForConsolidation(ctx, mem, systemPrompt, userPrompt)
 }
 

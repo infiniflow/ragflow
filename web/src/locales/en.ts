@@ -351,9 +351,12 @@ export default {
         'Analyzes conversation content, extracts key information, and generates structured memory summaries.',
       embeddingModelTooltip:
         'Converts text into numerical vectors for meaning similarity search and memory retrieval.',
-      decisionModel: 'Consolidation decision model',
+      decisionModel: 'Decision model',
       decisionModelTooltip:
-        'Optional. Screens stored rows before they are merged, so a restatement, a contradiction or small talk is recognised instead of being written as a new observation. Leave empty to merge every row without screening.',
+        'Optional. A decision model — not a chat model. It answers with label probabilities, so it does two jobs: it screens stored rows before they are merged (a restatement, a contradiction or small talk is recognised instead of being written as a new observation), and it reranks what recall returns. Leave empty to merge every row unscreened and to keep the fused recall order.',
+      rerankModel: 'Rerank model',
+      rerankModelTooltip:
+        'Optional fallback. Used to order recall results only when no decision model is configured; a decision model, being the sharper of the two, wins when both are set.',
       embeddingModelError:
         'Memory type is required and "raw" cannot be deleted.',
       memoryTypeTooltip: `Raw: The raw dialogue content between the user and the agent (Required by default).

@@ -112,21 +112,27 @@ func TestMemoryValidityFilterRendersNumericRanges(t *testing.T) {
 	}
 
 	filter := memoryValidityFilter{asOf: asOf, hasAsOf: true}
-	conditions := filter.numericConditions()
+	conditions := filter.numericConditions(true)
 	clauses, _ := conditions["and"].([]interface{})
 	if len(clauses) != 2 {
 		t.Fatalf("as_of clauses = %#v", conditions)
 	}
 	// Both bounds keep rows without a companion: they predate the column and the
-	// Go post-filter is what decides them.
+	// Go post-filter is what decides them. One arm is the value test, one covers
+	// a column-backed default (0) and one covers a document engine, where an
+	// absent field cannot match a range at all.
 	for _, clause := range clauses {
 		or, _ := clause.(map[string]interface{})["or"].([]interface{})
-		if len(or) != 2 {
-			t.Fatalf("as_of clause is not a two-arm or: %#v", clause)
+		if len(or) != 3 {
+			t.Fatalf("as_of clause is not a three-arm or: %#v", clause)
+		}
+		absent, _ := or[2].(map[string]interface{})["must_not"].(map[string]interface{})
+		if absent["exists"] == nil {
+			t.Fatalf("as_of clause has no absent-column arm: %#v", clause)
 		}
 	}
 
-	upper := memoryValidityFilter{to: asOf, hasTo: true}.numericConditions()
+	upper := memoryValidityFilter{to: asOf, hasTo: true}.numericConditions(true)
 	upperClauses, _ := upper["and"].([]interface{})
 	if len(upperClauses) != 1 {
 		t.Fatalf("valid_at_to clauses = %#v", upper)
@@ -138,9 +144,30 @@ func TestMemoryValidityFilterRendersNumericRanges(t *testing.T) {
 	if _, missingArm := upperClauses[0].(map[string]interface{})["or"]; missingArm {
 		t.Fatal("an upper bound must not keep rows without a valid_at")
 	}
+
+	// A column-backed engine stores the declared default in an unwritten column,
+	// so the "<= 0" arm already keeps the row and the existence arm must not be
+	// spelled: those engines render it as a comparison against an empty string,
+	// which a numeric column rejects.
+	column := memoryValidityFilter{asOf: asOf, hasAsOf: true}.numericConditions(false)
+	columnClauses, _ := column["and"].([]interface{})
+	if len(columnClauses) != 2 {
+		t.Fatalf("column-engine as_of clauses = %#v", column)
+	}
+	for _, clause := range columnClauses {
+		or, _ := clause.(map[string]interface{})["or"].([]interface{})
+		if len(or) != 2 {
+			t.Fatalf("column-engine clause is not a two-arm or: %#v", clause)
+		}
+		for _, arm := range or {
+			if _, ok := arm.(map[string]interface{})["must_not"]; ok {
+				t.Fatalf("column-engine clause carries an existence arm: %#v", clause)
+			}
+		}
+	}
 }
 
-func TestMemoryRowsKeepEvidenceEntitiesAndSupersedes(t *testing.T) {
+func TestMemoryRowsKeepEvidenceEntitiesAndCausality(t *testing.T) {
 	payload := map[string]any{
 		"name":         "Alice moved to Shanghai",
 		"description":  "user said she moved last week",
@@ -148,7 +175,6 @@ func TestMemoryRowsKeepEvidenceEntitiesAndSupersedes(t *testing.T) {
 		"fact_kind":    "event",
 		"occurred_end": "2026-11-29",
 		"entities":     []any{"Alice", "Shanghai"},
-		"supersedes":   []any{"Alice lived in Chengdu"},
 		"caused_by":    []any{"Alice got a new job"},
 	}
 	item, ok := memoryFactRow(payload)
@@ -161,8 +187,8 @@ func TestMemoryRowsKeepEvidenceEntitiesAndSupersedes(t *testing.T) {
 	if len(item.Meta.EntityKeys) != 2 || item.Meta.EntityKeys[0] != "alice" {
 		t.Fatalf("entity keys = %v", item.Meta.EntityKeys)
 	}
-	if len(item.Meta.Supersedes) != 1 || len(item.Meta.CausedBy) != 1 {
-		t.Fatalf("supersedes/caused_by = %v / %v", item.Meta.Supersedes, item.Meta.CausedBy)
+	if len(item.Meta.CausedBy) != 1 {
+		t.Fatalf("caused_by = %v", item.Meta.CausedBy)
 	}
 
 	note, ok := memoryNoteStatementRow(map[string]any{
@@ -261,9 +287,8 @@ func TestMemoryGraphWritesEntitiesLinksAndExpiry(t *testing.T) {
 			Content:     "Alice moved to Shanghai",
 			ValidAt:     "2026-11-30 09:00:00",
 			Meta: memoryRowMeta{
-				Entities:   []string{"Alice", "Shanghai"},
-				Supersedes: []string{"Alice lived in Chengdu"},
-				CausedBy:   []string{"Alice got a new job"},
+				Entities: []string{"Alice", "Shanghai"},
+				CausedBy: []string{"Alice got a new job"},
 			},
 		},
 	}
@@ -274,20 +299,6 @@ func TestMemoryGraphWritesEntitiesLinksAndExpiry(t *testing.T) {
 	}
 
 	now := "2026-11-30 10:00:00"
-	if replaced := service.supersedeMemoryFacts(context.Background(), mem, items, recent, now); replaced != 1 {
-		t.Fatalf("replaced = %d, want 1", replaced)
-	}
-	if len(engine.updates) != 1 {
-		t.Fatalf("updates = %d", len(engine.updates))
-	}
-	update := engine.updates[0]
-	if update.value["invalid_at"] != "2026-11-30 09:00:00" {
-		t.Fatalf("invalid_at = %v", update.value["invalid_at"])
-	}
-	if _, ok := update.value["invalid_at_flt"]; !ok {
-		t.Fatal("the expiry did not stamp the numeric companion")
-	}
-
 	service.upsertMemoryEntities(context.Background(), mem, msg, memoryEntitiesFromItems(items, nil), now)
 	service.writeMemoryLinks(context.Background(), mem, msg, items, nil, recent, now)
 

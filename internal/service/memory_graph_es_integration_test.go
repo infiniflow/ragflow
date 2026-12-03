@@ -107,11 +107,10 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 			Content:     "Alice moved to Shanghai",
 			ValidAt:     "2026-11-30 09:00:00",
 			Meta: memoryRowMeta{
-				FactType:   "world",
-				Entities:   []string{"Alice", "Shanghai"},
-				Evidence:   "she said the move happened last week",
-				Supersedes: []string{"Alice lived in Chengdu"},
-				CausedBy:   []string{"Alice got a new job at Acme"},
+				FactType: "world",
+				Entities: []string{"Alice", "Shanghai"},
+				Evidence: "she said the move happened last week",
+				CausedBy: []string{"Alice got a new job at Acme"},
 			},
 		},
 	}
@@ -134,9 +133,10 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 	if len(recent) != 3 {
 		t.Fatalf("recent rows = %d, want 3", len(recent))
 	}
-	if replaced := messages.supersedeMemoryFacts(ctx, mem, items, recent, now); replaced != 1 {
-		t.Fatalf("replaced rows = %d, want 1", replaced)
-	}
+	// The merge pass owns the supersede judgement: extraction sees one chunk and
+	// cannot know what the bank already holds, so the row behind the replaced
+	// value (message 1) is closed here against the row that replaced it (3).
+	messages.invalidateSupersededRows(ctx, mem, index, []int64{1}, 3, "2026-11-30 09:00:00")
 	messages.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(items, nil), now)
 	messages.writeMemoryLinks(ctx, mem, msg, items, nil, recent, now)
 
@@ -241,7 +241,7 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 		"message_type": []string{"memory_facts"},
 		"status":       1,
 	}
-	for key, value := range validity.numericConditions() {
+	for key, value := range validity.numericConditions(true) {
 		filter[key] = value
 	}
 	live, err := docEngine.Search(ctx, &enginetypes.SearchRequest{
@@ -270,7 +270,7 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 	}
 	earlyFilter := map[string]interface{}{}
 	earlyValidity := memoryValidityFilter{asOf: early, hasAsOf: true}
-	for key, value := range earlyValidity.numericConditions() {
+	for key, value := range earlyValidity.numericConditions(true) {
 		earlyFilter[key] = value
 	}
 	earlyFilter["memory_id"] = []string{mem.ID}
@@ -295,7 +295,7 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 }
 
 // TestMemoryFourArmRecallAgainstRealES proves the recall path against a real
-// engine: the lexical, graph and temporal arms must all reach the same facts,
+// engine: the bm25, graph and temporal arms must all reach the same facts,
 // the graph arm's numeric message_id scope must match, and an unavailable
 // semantic arm (no embedding model here) must not fail the query.
 //
@@ -400,7 +400,7 @@ func TestMemoryFourArmRecallAgainstRealES(t *testing.T) {
 	recalled, code, err := service.searchFactsWithArms(
 		ctx, memories, condition, memoryValidityFilter{},
 		"Where does Alice Zhang work now?", 10, 0,
-		map[string]interface{}{"arms": "lexical,graph,temporal"},
+		map[string]interface{}{"arms": "bm25,graph,temporal"},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("four-arm recall = %v, code %v", err, code)
@@ -558,15 +558,15 @@ func TestMemoryArmAblationAgainstRealES(t *testing.T) {
 	work := "Where does Alice Zhang work?"
 	october := "What happened around early October 2026?"
 
-	lexicalOnly := recall("lexical", "", work)
+	bm25Only := recall("bm25", "", work)
 	graphOnly := recall("graph", "", work)
 	temporalOnly := recall("temporal", "", october)
-	fused := recall("lexical,graph,temporal", "", work)
+	fused := recall("bm25,graph,temporal", "", work)
 	withWindow := recall("temporal", "", october)
 	withoutBoosts := recall("temporal", "none", october)
 
-	if !containsID(lexicalOnly, "2") || containsID(lexicalOnly, "3") {
-		t.Fatalf("lexical-only should reach 2 but not 3: %v", lexicalOnly)
+	if !containsID(bm25Only, "2") || containsID(bm25Only, "3") {
+		t.Fatalf("bm25-only should reach 2 but not 3: %v", bm25Only)
 	}
 	if !containsID(graphOnly, "3") {
 		t.Fatalf("graph-only should reach the pronoun-wording fact 3: %v", graphOnly)

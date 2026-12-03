@@ -14,18 +14,20 @@
 //  limitations under the License.
 //
 
-// memory_consolidation_prompt.go — the three model exchanges of one
+// memory_consolidation_prompt.go — the two prompt-driven exchanges of one
 // consolidation pass.
 //
-//	decision   (optional) screen every row: new | restate | contradict | chatter
 //	merge      rewrite the batch into observations: create | update | merge | delete | skip
 //	verify     one candidate pair at a time: is this the same knowledge?
 //
 // They are separate prompts because they answer different questions at
-// different scopes: the decision model looks at rows alone, the merge model sees
-// the observations it may rewrite, and the verify model compares exactly two
-// sentences. Keeping them apart lets a memory run without the decision model and
-// keeps each contract small enough for a json-object reply.
+// different scopes: the merge model sees the observations it may rewrite, and the
+// verify model compares exactly two sentences. Keeping them apart keeps each
+// contract small enough for a json-object reply.
+//
+// Triage, the pass's optional third exchange, asks the decision model labelled
+// questions one row at a time and renders no prompt: see
+// memory_consolidation_triage.go.
 package service
 
 import (
@@ -35,95 +37,9 @@ import (
 	"strings"
 )
 
-// consolidationVerdict is the decision model's classification of one row.
-type consolidationVerdict string
-
-const (
-	// consolidationVerdictNew is information the memory does not track yet.
-	consolidationVerdictNew consolidationVerdict = "new"
-	// consolidationVerdictRestate says again what an observation already says.
-	consolidationVerdictRestate consolidationVerdict = "restate"
-	// consolidationVerdictContradict conflicts with a stored value.
-	consolidationVerdictContradict consolidationVerdict = "contradict"
-	// consolidationVerdictChatter carries no durable knowledge.
-	consolidationVerdictChatter consolidationVerdict = "chatter"
-)
-
 // memoryDefaultConsolidationMission scopes what an observation tracks when the
 // memory carries no description of its own.
 const memoryDefaultConsolidationMission = "Track anything notable in the stored rows — names, numbers, dates, places, events, decisions, claims, relationships, and recurring patterns — and keep one observation per subject and attribute."
-
-// buildDecisionPrompt renders the screening exchange. The rows are the batch the
-// pass is about to merge; the observations are what the memory already holds, so
-// "restate" and "contradict" are answerable at all.
-func buildDecisionPrompt(mem *CreateMemoryResponse, rows []consolidationSourceRow, observations []consolidationObservation) (string, string) {
-	system := strings.Join([]string{
-		"You screen memory rows before they are merged into observations.",
-		"",
-		"Classify every row as exactly one of:",
-		`- "new": knowledge the memory does not already hold.`,
-		`- "restate": the row says the same thing an existing observation already says.`,
-		`- "contradict": the row states a value that conflicts with an existing observation.`,
-		`- "chatter": no durable knowledge (greeting, thanks, small talk, a momentary screen state).`,
-		"",
-		"Judge only against the existing observations listed below. A row that adds a detail, a date or a name the observation does not have is \"new\", not \"restate\".",
-		"",
-		"Return JSON only, with this shape:",
-		`{"verdicts":[{"id":12,"verdict":"restate"}]}`,
-	}, "\n")
-
-	var user strings.Builder
-	user.WriteString("## Mission\n")
-	user.WriteString(consolidationMission(mem))
-	user.WriteString("\n\n## Existing observations\n")
-	if len(observations) == 0 {
-		user.WriteString("(none)\n")
-	}
-	for _, observation := range observations {
-		user.WriteString(fmt.Sprintf("- key: %s | text: %s\n", observation.Key, oneLine(observation.Text)))
-	}
-	user.WriteString("\n## Rows to classify\n")
-	for _, row := range rows {
-		user.WriteString(fmt.Sprintf("- id: %d | text: %s\n", row.MessageID, oneLine(row.Content)))
-	}
-	return system, user.String()
-}
-
-// parseDecisionResponse maps row ids to verdicts. Unknown ids and unknown
-// verdicts are ignored, so a sloppy reply can only make the pass less selective
-// — never invent knowledge.
-func parseDecisionResponse(reply string, rows []consolidationSourceRow) map[int64]consolidationVerdict {
-	payload := extractJSONObject(reply)
-	if payload == "" {
-		return nil
-	}
-	var wire struct {
-		Verdicts []struct {
-			ID      any    `json:"id"`
-			Verdict string `json:"verdict"`
-		} `json:"verdicts"`
-	}
-	if err := json.Unmarshal([]byte(payload), &wire); err != nil {
-		return nil
-	}
-	known := make(map[int64]struct{}, len(rows))
-	for _, row := range rows {
-		known[row.MessageID] = struct{}{}
-	}
-	verdicts := make(map[int64]consolidationVerdict, len(wire.Verdicts))
-	for _, item := range wire.Verdicts {
-		id := anyInt64(item.ID)
-		if _, ok := known[id]; !ok {
-			continue
-		}
-		switch verdict := consolidationVerdict(strings.ToLower(strings.TrimSpace(item.Verdict))); verdict {
-		case consolidationVerdictNew, consolidationVerdictRestate,
-			consolidationVerdictContradict, consolidationVerdictChatter:
-			verdicts[id] = verdict
-		}
-	}
-	return verdicts
-}
 
 // buildMergeDecisionPrompt renders the one-candidate-pair question. It sees
 // exactly two sentences, which is what makes a merge/keep answer reliable.

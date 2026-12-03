@@ -29,20 +29,25 @@ type Memory struct {
 	TenantEmbdID *string `gorm:"column:tenant_embd_id;size:35;index" json:"tenant_embd_id,omitempty"`
 	LLMID        string  `gorm:"column:llm_id;size:128;not null" json:"llm_id"`
 	TenantLLMID  *string `gorm:"column:tenant_llm_id;size:35;index" json:"tenant_llm_id,omitempty"`
-	// DecisionLLMID is the optional model that pre-filters consolidation:
-	// before a batch is merged it classifies each row as new knowledge, a
-	// restatement, a contradiction or chatter. Empty means the pass merges
-	// every row instead of screening it first.
-	DecisionLLMID       *string `gorm:"column:decision_llm_id;size:128" json:"decision_llm_id,omitempty"`
-	TenantDecisionLLMID *string `gorm:"column:tenant_decision_llm_id;size:35;index" json:"tenant_decision_llm_id,omitempty"`
-	Permissions         string  `gorm:"column:permissions;size:16;not null;default:me;index" json:"permissions"`
-	Description         *string `gorm:"column:description;type:longtext" json:"description,omitempty"`
-	MemorySize          int64   `gorm:"column:memory_size;default:5242880;not null" json:"memory_size"`
-	ForgettingPolicy    string  `gorm:"column:forgetting_policy;size:32;not null;default:FIFO" json:"forgetting_policy"`
-	Temperature         float64 `gorm:"column:temperature;default:0.5;not null" json:"temperature"`
-	SystemPrompt        *string `gorm:"column:system_prompt;type:longtext" json:"system_prompt,omitempty"`
-	UserPrompt          *string `gorm:"column:user_prompt;type:longtext" json:"user_prompt,omitempty"`
-	OperatorPermission  int32   `gorm:"-" json:"operator_permission,omitempty"`
+	// DecisionID is the optional decision model. It does two jobs: it
+	// pre-filters consolidation (each row classified as new knowledge, a
+	// restatement, a contradiction or chatter) and it reranks recall. It is a
+	// `decision` model, not a chat model — the endpoint answers with label
+	// probabilities, which is what both jobs need.
+	DecisionID       *string `gorm:"column:decision_id;size:256" json:"decision_id,omitempty"`
+	TenantDecisionID *string `gorm:"column:tenant_decision_id;size:35;index" json:"tenant_decision_id,omitempty"`
+	// RerankID is the optional reranking model used when no decision model is
+	// configured. Setting both is not an error: the decision model wins.
+	RerankID           *string `gorm:"column:rerank_id;size:128" json:"rerank_id,omitempty"`
+	TenantRerankID     *string `gorm:"column:tenant_rerank_id;size:35;index" json:"tenant_rerank_id,omitempty"`
+	Permissions        string  `gorm:"column:permissions;size:16;not null;default:me;index" json:"permissions"`
+	Description        *string `gorm:"column:description;type:longtext" json:"description,omitempty"`
+	MemorySize         int64   `gorm:"column:memory_size;default:5242880;not null" json:"memory_size"`
+	ForgettingPolicy   string  `gorm:"column:forgetting_policy;size:32;not null;default:FIFO" json:"forgetting_policy"`
+	Temperature        float64 `gorm:"column:temperature;default:0.5;not null" json:"temperature"`
+	SystemPrompt       *string `gorm:"column:system_prompt;type:longtext" json:"system_prompt,omitempty"`
+	UserPrompt         *string `gorm:"column:user_prompt;type:longtext" json:"user_prompt,omitempty"`
+	OperatorPermission int32   `gorm:"-" json:"operator_permission,omitempty"`
 	BaseModel
 }
 

@@ -68,6 +68,11 @@ export default function MemoryMessage() {
       user_prompt: data?.user_prompt || '',
       forgetting_policy: data?.forgetting_policy || 'FIFO',
       storage_type: data?.storage_type || 'Table',
+      // The decision model does two jobs (consolidation screening and recall
+      // reranking); the reranking model is only the fallback for it. Both are
+      // optional, and an empty value is what the backend reads as "not set".
+      decision_id: data?.decision_id || '',
+      rerank_id: data?.rerank_id || '',
       // raw is always stored server-side, so it is not part of the selection
       // the selector edits.
       memory_type: (data?.memory_type ?? []).filter((type) => type !== 'raw'),

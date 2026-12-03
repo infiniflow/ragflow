@@ -27,13 +27,6 @@ config:
           ISO 8601 instant this stopped being true. semantic: when it was repealed, corrected or
           disproven; episodic: when the event ended, equal to valid_at for a point event; procedure:
           when it became obsolete. Omit while it is still true — never predict an end.
-      - name: supersedes
-        type: list
-        required: false
-        description: >-
-          Earlier statements this row replaces, quoted verbatim from what memory already holds. Only
-          fill it when the conversation corrects or repeals a stored statement; never restate a
-          statement it agrees with.
     fields:
       - type: semantic
         description: A time-invariant fact, definition, concept or relationship.
@@ -112,7 +105,9 @@ config:
     What to drop:
     - Greetings, thanks, "ok", "sounds good".
     - Process chatter: "let me check", "one moment".
-    - Trivia nobody would need again in six months.
+    - Trivia nobody would need again in six months. This test decides WHETHER a claim is
+      stored, never how much of it: once a claim is worth keeping, its numbers, names and
+      dates are part of it.
 
     Rules:
     - One row per item; a different task, event or fact is a different row.

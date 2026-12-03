@@ -370,11 +370,19 @@ export interface IPipeLineListRequest {
   ext?: string;
 }
 
+// Builtin pipeline family. 'parsing' pipelines parse dataset documents and are
+// the only ones a dataset or document can select as parser_id; 'memory'
+// pipelines consume memory messages and declare no file family.
+export type BuiltinPipelineKind = 'parsing' | 'memory';
+
 export interface IBuiltinPipeline {
   id: string;
   title: string;
   description?: string;
   filename?: string;
+  // Absent on entries cached before the field existed, which are all parsing
+  // pipelines: the memory family was added later.
+  kind?: BuiltinPipelineKind;
 }
 
 export interface IBuiltinPipelineListResponse {

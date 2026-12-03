@@ -6729,6 +6729,100 @@ Failure
 }
 ```
 
+### Answer Memory
+
+**POST** `/api/v1/memories/{memory_id}/answer`
+
+Answers one question from one memory. Recall is the same four-arm path [List Memory Facts](#list-memory-facts) uses (semantic, BM25, graph, temporal), followed by the memory's reranker; the rows are then cut to a token budget and a chat model answers from those rows alone. When nothing is recalled the endpoint says so instead of letting the model fill the gap from its own knowledge, and `context_truncated` separates "the memory does not record it" from "the budget left it out".
+
+#### Request
+
+- Method: POST
+- URL: `/api/v1/memories/{memory_id}/answer`
+- Headers:
+  - `'Content-Type: application/json'`
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request example
+
+```bash
+curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53c7/answer' \
+--header 'Content-Type: application/json' \
+--header 'Authorization: Bearer <YOUR_API_KEY>' \
+--data '{
+    "question": "Where does the user live, and since when?",
+    "top_n": 8,
+    "max_tokens": 4096
+}'
+```
+
+##### Request parameters
+
+- `memory_id`: (*Path parameter*), `string`, *Required*
+
+  The memory to answer from.
+
+- `question`: `string`, *Required*
+
+  The question. It is answered only from the recalled rows.
+
+- `top_n`: `int`, *Optional*
+
+  How many recalled rows to consider, `1`–`50`. Defaults to `8`.
+
+- `max_tokens`: `int`, *Optional*
+
+  Context budget handed to the answer model. Rows are taken in ranked order until the budget is spent. Defaults to `4096`.
+
+- `query_date`: `string`, *Optional*
+
+  Anchors relative dates in the question ("last March") and the temporal arm to a date instead of today.
+
+- `llm_id`: `string`, *Optional*
+
+  Answers with this model instead of the memory's own `llm_id`, so extraction and answering can use different models.
+
+- `arms`: `string`, *Optional*
+
+  Restricts recall to a subset of `semantic,bm25,graph,temporal`.
+
+#### Response
+
+Success
+
+```json
+{
+    "code": 0,
+    "data": {
+        "answer": "The user lives in Berlin; the memory dates it to 2026-02-11.",
+        "based_on": [
+            {
+                "message_id": "a1b2c3d4e5f6",
+                "source_id": "9f8e7d6c5b4a",
+                "message_type": "semantic",
+                "text": "The user lives in Berlin.",
+                "valid_at": "2026-02-11 09:12:03",
+                "score": 0.83,
+                "rerank_score": 0.91,
+                "retrieval": "semantic,bm25"
+            }
+        ],
+        "context_truncated": false,
+        "usage": {
+            "prompt_tokens": 512,
+            "completion_tokens": 38,
+            "total_tokens": 550
+        }
+    },
+    "message": "success"
+}
+```
+
+- `answer`: the grounded answer.
+- `based_on`: the rows the context was built from, in the order the model saw them; `rerank_score` is present only when the reranker scored the row.
+- `context_truncated`: `true` when rows were left out for the budget.
+- `usage`: the answer model's token usage, when the provider reports it.
+
 ### Get Recent Messages
 
 **GET** `/api/v1/messages?memory_id={memory_id}&agent_id={agent_id}&session_id={session_id}&limit={limit}`

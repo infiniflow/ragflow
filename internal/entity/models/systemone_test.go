@@ -201,6 +201,55 @@ func TestSystemOneDecide(t *testing.T) {
 	}
 }
 
+// TestSystemOneDecideChoice pins the wire shape of a choice question and the
+// answer fields the caller routes on. The endpoint keys the question by a
+// `type` discriminator and takes criteria as a label-to-criteria map, so a
+// choice that marshals as anything else is rejected server-side.
+func TestSystemOneDecideChoice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Questions map[string]map[string]any `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		relation := request.Questions["relation"]
+		if relation["type"] != "choice" {
+			t.Errorf("relation.type = %v, want choice", relation["type"])
+		}
+		criteria, ok := relation["criteria"].(map[string]any)
+		if !ok || len(criteria) != 2 || criteria["restates"] == nil || criteria["chatter"] == nil {
+			t.Errorf("relation.criteria = %#v, want a restates/chatter map", relation["criteria"])
+		}
+		if _, hasNoul := relation["noul"]; hasNoul {
+			t.Errorf("a choice question must not carry a noul field")
+		}
+		_, _ = w.Write([]byte(`{"answers":{"relation":{"type":"choice","choice":"restates","confidence":0.91,"probabilities":{"restates":0.93,"chatter":0.07}}},"usage":{"input_tokens":40}}`))
+	}))
+	defer srv.Close()
+
+	key, name := "test-key", "decision-model-preview"
+	result, err := newSystemOneForTest(srv.URL).Decide(t.Context(), &name, &DecideRequest{
+		Questions: map[string]Question{
+			"relation": Choice{
+				Instructions: "Which relation holds?",
+				Criteria:     map[string]string{"restates": "Says the same thing.", "chatter": "No durable knowledge."},
+			},
+		},
+	}, &APIConfig{ApiKey: &key}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := result.Answers["relation"]
+	if answer.Type != "choice" || answer.Choice == nil || *answer.Choice != "restates" {
+		t.Fatalf("answer = %+v, want choice=restates", answer)
+	}
+	if answer.Probabilities["restates"] != 0.93 || answer.Confidence == nil || *answer.Confidence != 0.91 {
+		t.Fatalf("answer = %+v, want the distribution and confidence decoded", answer)
+	}
+}
+
 func TestSystemOneDecideValidation(t *testing.T) {
 	model := newSystemOneForTest("http://unused")
 	key, name := "test-key", "decision-model-preview"

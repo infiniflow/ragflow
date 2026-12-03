@@ -980,6 +980,20 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 		}
 		params["fusion"] = fusion
 	}
+	// The context guards are optional cut-offs between fusion and the caller:
+	// evidence_floor (absolute dense score, 0 disables), score_ratio (relative
+	// cut, 0..1) and observation_quota (share of observation rows, 0..1). All
+	// three default to off so the ranking stays exactly as the arms produced it.
+	for _, key := range []string{"evidence_floor", "score_ratio", "observation_quota"} {
+		if value := strings.TrimSpace(c.Query(key)); value != "" {
+			number, parseErr := strconv.ParseFloat(value, 64)
+			if parseErr != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number > 1 {
+				common.RespondError(c, common.CodeArgumentError, key+" must be a finite number between 0 and 1")
+				return
+			}
+			params[key] = number
+		}
+	}
 
 	res, code, err := h.memoryService.SearchFacts(c.Request.Context(), memoryID, filterDict, params)
 	if err != nil {
@@ -987,6 +1001,47 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 		return
 	}
 	common.RespondSuccessList(c, res, "success")
+}
+
+// AnswerMemory handles POST /api/v1/memories/:memory_id/answer.
+//
+// It answers one question from one memory: the same four-arm recall a fact
+// search runs, the memory's reranker, a token budget, and one chat completion
+// grounded on the recalled rows. The rows travel back in `based_on`, so a caller
+// can show what the answer rested on, and `context_truncated` distinguishes "the
+// memory does not record it" from "the budget left it out".
+//
+// Request Body (JSON):
+//   - question (required): the question to answer
+//   - top_n (optional): rows considered, default 8, max 50
+//   - max_tokens (optional): context budget, default 4096
+//   - query_date (optional): anchor for relative dates instead of today
+//   - llm_id (optional): answer with this chat model instead of the memory's
+//   - arms (optional): restrict recall, e.g. "semantic,bm25,graph,temporal"
+func (h *MemoryHandler) AnswerMemory(c *gin.Context) {
+	memoryID := strings.TrimSpace(c.Param("memory_id"))
+	if memoryID == "" {
+		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
+		return
+	}
+	var reqBody service.AnswerMemoryRequest
+	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		common.RespondError(c, common.CodeArgumentError, "body arguments is required: "+err.Error())
+		return
+	}
+	result, err := h.memoryService.AnswerMemory(c.Request.Context(), memoryID, &reqBody)
+	if err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
+		if strings.Contains(err.Error(), "not found") {
+			common.RespondError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		respondCodedError(c, err)
+		return
+	}
+	common.RespondSuccess(c, result, "success")
 }
 
 // GetMessages handles GET request for getting message list

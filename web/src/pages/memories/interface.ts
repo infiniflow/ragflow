@@ -31,8 +31,11 @@ export interface ICreateMemoryProps {
   memory_type?: MemoryType[];
   embd_id: string;
   llm_id: string;
-  // Optional consolidation decision model; empty means "screen nothing".
-  decision_llm_id?: string;
+  // Optional decision model: it pre-screens consolidation and reranks recall.
+  // Empty means "screen nothing" and keep the fused recall order.
+  decision_id?: string;
+  // Optional reranking model, reached only when no decision model is set.
+  rerank_id?: string;
 }
 export interface IMemory extends ICreateMemoryProps {
   id: string;

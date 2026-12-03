@@ -3309,6 +3309,19 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 			continue
 		}
 
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range predicate, spelled the same way the update/delete path spells it
+		// (see buildFilterFromCondition). Without this branch the fallback below
+		// stringifies the map into `valid_at_flt='map[lte:1.9e+09]'`, i.e.
+		// compares a numeric column to a string: the as-of / window filter is
+		// lost, and the whole search can fail on the type mismatch.
+		if bounds, ok := v.(map[string]interface{}); ok && k != "must_not" {
+			if expr := buildNumericRangeCondition(k, bounds); expr != "" {
+				cond = append(cond, expr)
+			}
+			continue
+		}
+
 		// Handle must_not specially. Each exclusion in the list form is
 		// negated on its own: negating their conjunction would let a row that
 		// satisfies only one of them through.

@@ -46,6 +46,8 @@ Startup order in `InitDB` for `ragflow_server --migrate` ([database.go](https://
 
 After the migration or runtime schema path, `InitDB` ensures `user.last_login_tenant` exists. This unversioned column is shared by both editions and is added during normal server startup as well; it has no data backfill.
 
+`migrateMemoryDecisionColumns` runs on normal startup before `AutoMigrate` and renames the memory table's decision model columns: `decision_llm_id` → `decision_id` and `tenant_decision_llm_id` → `tenant_decision_id`. The columns were named after a chat model, but a decision model is its own model type; the rename keeps an operator's configured model instead of letting `AutoMigrate` add the new columns empty. It is idempotent and needs no version gate: a table without the old column is skipped, and when both names exist the old values are copied into the new column and the stale column is left untouched.
+
 Normal startup also runs `SeedCanvasTemplates` without a version gate. It seeds only workflow templates and removes stale `canvas_template` rows. Ingestion pipelines, including Outline, Summary, and Enriched, are served from the embedded built-in catalog rather than seeded into that table. Existing user-owned pipeline copies are unchanged.
 
 ## Version overview

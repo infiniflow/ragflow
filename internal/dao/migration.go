@@ -32,6 +32,53 @@ import (
 	"gorm.io/gorm"
 )
 
+// migrateMemoryDecisionColumns renames the memory table's decision model columns.
+//
+// They were introduced as decision_llm_id / tenant_decision_llm_id while the
+// field was treated as a chat model, which it is not: a decision model is its own
+// model type, and chat, tenant and the agentic judge all name it decision_id. The
+// rename keeps an operator's configuration instead of letting AutoMigrate add the
+// correctly named columns empty.
+//
+// It runs before AutoMigrate and is idempotent: a fresh table has no old column
+// to rename, and a table that already carries the new name is left alone.
+func migrateMemoryDecisionColumns(ctx context.Context, db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.Memory{}) {
+		return nil
+	}
+	table := entity.Memory{}.TableName()
+	renames := [][2]string{
+		{"decision_llm_id", "decision_id"},
+		{"tenant_decision_llm_id", "tenant_decision_id"},
+	}
+	for _, rename := range renames {
+		oldColumn, newColumn := rename[0], rename[1]
+		if !migrator.HasColumn(&entity.Memory{}, oldColumn) {
+			continue
+		}
+		if migrator.HasColumn(&entity.Memory{}, newColumn) {
+			// A startup that skipped this step created the new column first. Copy
+			// what the old one holds rather than dropping the operator's choice;
+			// the orphan column stays, which AutoMigrate does not touch.
+			copySQL := fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s IS NULL", table, newColumn, oldColumn, newColumn)
+			if err := db.WithContext(ctx).Exec(copySQL).Error; err != nil {
+				return fmt.Errorf("copy %s into %s: %w", oldColumn, newColumn, err)
+			}
+			common.Warn(fmt.Sprintf("memory: both %s and %s exist, copied the old values into %s and left %s in place", oldColumn, newColumn, newColumn, oldColumn))
+			continue
+		}
+		if err := migrator.RenameColumn(&entity.Memory{}, oldColumn, newColumn); err != nil {
+			return fmt.Errorf("rename %s to %s: %w", oldColumn, newColumn, err)
+		}
+		common.Info(fmt.Sprintf("memory: renamed %s to %s", oldColumn, newColumn))
+	}
+	return nil
+}
+
 // RunMigrations runs all manual database migrations
 // These are migrations that cannot be handled by AutoMigrate alone
 func RunMigrations(ctx context.Context, db *gorm.DB) error {

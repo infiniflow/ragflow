@@ -354,8 +354,7 @@ func memoryNoteStatementRow(payload map[string]any, messageType string) (extract
 		ValidAt:     strings.TrimSpace(anyStringValue(payload["valid_at"])),
 		InvalidAt:   strings.TrimSpace(anyStringValue(payload["invalid_at"])),
 		Meta: memoryRowMeta{
-			Evidence:   strings.TrimSpace(anyStringValue(payload["description"])),
-			Supersedes: anyStringList(payload["supersedes"]),
+			Evidence: strings.TrimSpace(anyStringValue(payload["description"])),
 		},
 	}, true
 }
@@ -396,7 +395,6 @@ func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
 			Entities:   entities,
 			Evidence:   strings.TrimSpace(anyStringValue(payload["description"])),
 			EntityKeys: entityKeysOf(entities),
-			Supersedes: anyStringList(payload["supersedes"]),
 			CausedBy:   anyStringList(payload["caused_by"]),
 		},
 	}, true
@@ -477,8 +475,7 @@ func memoryProcedureRow(payload map[string]any) (extractedMemory, bool) {
 		MessageType: "procedural",
 		Content:     strings.Join(lines, "\n"),
 		Meta: memoryRowMeta{
-			Evidence:   strings.TrimSpace(anyStringValue(payload["description"])),
-			Supersedes: anyStringList(payload["supersedes"]),
+			Evidence: strings.TrimSpace(anyStringValue(payload["description"])),
 		},
 	}, true
 }

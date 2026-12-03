@@ -48,6 +48,21 @@ var builtinParserOrder = map[string]int{
 //go:embed template/*.json
 var builtinTemplateFS embed.FS
 
+// Builtin pipeline families. Every shipped template belongs to exactly one:
+// a parser pipeline parses dataset documents and can be a dataset/document
+// parser_id, a memory pipeline consumes memory messages and cannot.
+const (
+	// BuiltinPipelineKindParsing marks a dataset parsing pipeline: its entry
+	// component is a file Parser, it declares the file families it accepts, and
+	// parser_id validation accepts it.
+	BuiltinPipelineKindParsing = "parsing"
+	// BuiltinPipelineKindMemory marks a memory pipeline (memory_pipeline_*.json):
+	// its entry component is MemoryMessage and it declares no file family, so it
+	// is not a parsing method even though it is offered in the builtin pipeline
+	// catalog and its DSL resolves by id.
+	BuiltinPipelineKindMemory = "memory"
+)
+
 // BuiltinPipelineMeta is the API-facing metadata for one built-in ingestion
 // pipeline template. The ParserID field is the value stored in the dataset's
 // parser_id column for built-in pipelines.
@@ -58,10 +73,15 @@ type BuiltinPipelineMeta struct {
 	Title       string `json:"title"`
 	Description string `json:"description,omitempty"`
 	Filename    string `json:"filename"`
-	// memory marks a memory pipeline: its entry component is MemoryMessage and
-	// it declares no file family, so the dataset catalog and parser_id
-	// validation leave it out while the DSL stays resolvable by id.
-	memory bool
+	// Kind separates the two families above. Clients that pick a dataset or
+	// document parsing method (parser dropdowns, parser_id validation) must keep
+	// only the parser family; the builtin pipeline catalog lists both.
+	Kind string `json:"kind"`
+}
+
+// IsParserPipeline reports whether the template parses dataset documents.
+func (m *BuiltinPipelineMeta) IsParserPipeline() bool {
+	return m == nil || m.Kind != BuiltinPipelineKindMemory
 }
 
 // BuiltinPipelineListResponse wraps the builtin pipeline list for
@@ -182,13 +202,18 @@ func (r *Registry) canonicalRef(ref string) string {
 	return ref
 }
 
+// List returns the builtin pipeline catalog, both families included: a memory
+// pipeline is a canvas a user can open in the builtin pipeline UI, so hiding it
+// here makes it unreachable. Callers that pick a parsing method must filter on
+// Kind (see IsParserPipeline); parser_id validation uses Refs/IsValid, which are
+// parser-only.
 func (r *Registry) List() *BuiltinPipelineListResponse {
 	if r == nil {
 		return nil
 	}
 	out := make([]*BuiltinPipelineMeta, 0, len(r.list))
 	for _, item := range r.list {
-		if item == nil || item.memory {
+		if item == nil {
 			continue
 		}
 		cp := *item
@@ -202,8 +227,8 @@ func (r *Registry) List() *BuiltinPipelineListResponse {
 
 // Refs returns the dataset parsing pipeline refs in canonical order. Memory
 // pipelines are builtin too, but they are not parsing methods, so they stay out
-// of every dataset-facing surface: the API catalog, parser_id validation and
-// the "input should be ..." message built from this list.
+// of every dataset-facing surface: parser_id validation and the "input should be
+// ..." message built from this list.
 func (r *Registry) Refs() []string {
 	return r.refs(false)
 }
@@ -221,7 +246,7 @@ func (r *Registry) refs(includeMemory bool) []string {
 	}
 	out := make([]string, 0, len(r.list))
 	for _, item := range r.list {
-		if item == nil || (item.memory && !includeMemory) {
+		if item == nil || (!includeMemory && !item.IsParserPipeline()) {
 			continue
 		}
 		out = append(out, item.ParserID)
@@ -258,7 +283,7 @@ func (r *Registry) IsValid(ref string) bool {
 // ingestion pipeline canvas and the DSL loader address those by id.
 func (r *Registry) DatasetTemplate(ref string) (*BuiltinPipeline, bool) {
 	tpl, ok := r.Get(ref)
-	if !ok || tpl.memory {
+	if !ok || !tpl.IsParserPipeline() {
 		return nil, false
 	}
 	return tpl, true
@@ -279,13 +304,17 @@ func parseTemplate(filename string, raw []byte) (*BuiltinPipeline, error) {
 	if !ok {
 		return nil, fmt.Errorf("builtin template %q missing dsl", filename)
 	}
+	kind := BuiltinPipelineKindParsing
+	if strings.HasPrefix(filepath.Base(filename), builtinMemoryPipelinePrefix) {
+		kind = BuiltinPipelineKindMemory
+	}
 	tpl := &BuiltinPipeline{
 		BuiltinPipelineMeta: BuiltinPipelineMeta{
 			ParserID:    ref,
 			Title:       englishText(data["title"], ref),
 			Description: englishText(data["description"], ""),
 			Filename:    filename,
-			memory:      strings.HasPrefix(filepath.Base(filename), builtinMemoryPipelinePrefix),
+			Kind:        kind,
 		},
 		DSL: dsl,
 	}

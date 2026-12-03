@@ -407,7 +407,29 @@ func GetMemoryMessageMapping(vectorSize int, vf VectorFieldSpec) map[string]inte
 			"knn": true,
 		}
 	}
-	properties := map[string]interface{}{
+	properties := MemoryMessageBaseProperties()
+	properties[vectorField] = MemoryMessageVectorProperty(vectorSize, vf)
+	for name, property := range MemoryMessageExtraProperties() {
+		properties[name] = property
+	}
+	return map[string]interface{}{
+		"settings": settings,
+		"mappings": map[string]interface{}{
+			"properties": properties,
+		},
+	}
+}
+
+// MemoryMessageBaseProperties is the conversation envelope every memory row
+// carries, independent of the vector width. It is separate from the mapping
+// factory so an index that already exists can be told which of these columns it
+// is missing: a memory index created before a column joined the envelope
+// otherwise never gains it, and the first write leaves the type to dynamic
+// mapping (a date string with a space becomes text, which then cannot be turned
+// into a date in place). The vector field and MemoryMessageExtraProperties are
+// added by the callers that own them.
+func MemoryMessageBaseProperties() map[string]interface{} {
+	return map[string]interface{}{
 		"id": map[string]interface{}{
 			"type": "keyword",
 		},
@@ -466,16 +488,6 @@ func GetMemoryMessageMapping(vectorSize int, vf VectorFieldSpec) map[string]inte
 		"forget_at": map[string]interface{}{
 			"type":   "date",
 			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
-		},
-		vectorField: MemoryMessageVectorProperty(vectorSize, vf),
-	}
-	for name, property := range MemoryMessageExtraProperties() {
-		properties[name] = property
-	}
-	return map[string]interface{}{
-		"settings": settings,
-		"mappings": map[string]interface{}{
-			"properties": properties,
 		},
 	}
 }
@@ -661,6 +673,48 @@ func MapMemoryMessageESExclusions(value interface{}) interface{} {
 		return mapped
 	}
 	return value
+}
+
+// NumericRangeClause turns {"field": {"gte": x, "lt": y}} into the range clause
+// both document engines accept. Only the comparison operators are rendered, so a
+// filter carrying anything else cannot silently turn into a match-all. Callers
+// pass the already-mapped storage field name.
+func NumericRangeClause(field string, value interface{}) (map[string]interface{}, bool) {
+	bounds, ok := value.(map[string]interface{})
+	if !ok || len(bounds) == 0 {
+		return nil, false
+	}
+	body := make(map[string]interface{}, len(bounds))
+	for op, raw := range bounds {
+		switch op {
+		case "gte", "gt", "lte", "lt":
+			if number, ok := RangeBoundNumber(raw); ok {
+				body[op] = number
+			}
+		}
+	}
+	if len(body) == 0 {
+		return nil, false
+	}
+	return map[string]interface{}{"range": map[string]interface{}{field: body}}, true
+}
+
+// RangeBoundNumber reads one comparison bound. Integers arrive as float64 from
+// JSON, but service callers pass Go ints too.
+func RangeBoundNumber(value interface{}) (float64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		return typed, true
+	case float32:
+		return float64(typed), true
+	case int:
+		return float64(typed), true
+	case int32:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	}
+	return 0, false
 }
 
 func MapMemoryMessageESField(field string, useTokenizedContent bool) string {

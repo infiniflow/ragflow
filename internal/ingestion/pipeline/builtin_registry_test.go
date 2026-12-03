@@ -396,7 +396,7 @@ func TestRegistryDiscoversTemplatesWithEditionSuffix(t *testing.T) {
 	if list.Total != 4 || len(list.BuiltinPipelines) != 4 {
 		t.Fatalf("List() = %#v", list)
 	}
-	wantMeta := BuiltinPipelineMeta{ParserID: "alpha", Title: "Alpha", Description: "Additional pipeline", Filename: "ingestion_pipeline_alpha_ee.json"}
+	wantMeta := BuiltinPipelineMeta{ParserID: "alpha", Title: "Alpha", Description: "Additional pipeline", Filename: "ingestion_pipeline_alpha_ee.json", Kind: BuiltinPipelineKindParsing}
 	if got := list.BuiltinPipelines[2]; !reflect.DeepEqual(*got, wantMeta) {
 		t.Fatalf("listed metadata = %#v, want %#v", got, wantMeta)
 	}
@@ -448,12 +448,11 @@ func TestNewRegistryFromFSReadsNestedDirectory(t *testing.T) {
 }
 
 // TestRegistryKeepsMemoryPipelinesOutOfTheDatasetSurface pins the family split:
-// a memory pipeline (memory_pipeline_*.json) is a builtin template whose DSL the
-// loader resolves by id, but it is not a parsing method. Listing it in the
-// dataset catalog would offer it in the parser picker, and accepting it as a
-// parser_id would bind a document to a pipeline that never parses a file — its
-// entry component is MemoryMessage and it declares no file family, so the
-// declared-family check has nothing to fail against.
+// a memory pipeline (memory_pipeline_*.json) is a builtin template the catalog
+// lists and the DSL loader resolves by id, but it is not a parsing method —
+// accepting it as a parser_id would bind a document to a pipeline that never
+// parses a file, because its entry component is MemoryMessage and it declares no
+// file family for the declared-family check to fail against.
 func TestRegistryKeepsMemoryPipelinesOutOfTheDatasetSurface(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
@@ -473,6 +472,12 @@ func TestRegistryKeepsMemoryPipelinesOutOfTheDatasetSurface(t *testing.T) {
 	if !ok || tpl == nil || len(tpl.DSL) == 0 {
 		t.Fatalf("Get(facts) = (%v, %v), want the memory template with its DSL", tpl, ok)
 	}
+	if tpl.Kind != BuiltinPipelineKindMemory {
+		t.Fatalf("Get(facts).Kind = %q, want %q", tpl.Kind, BuiltinPipelineKindMemory)
+	}
+	if parser, ok := r.DatasetTemplate("general"); !ok || parser.Kind != BuiltinPipelineKindParsing {
+		t.Fatalf("DatasetTemplate(general) = (%v, %v), want the parsing template", parser, ok)
+	}
 	if _, ok := r.DatasetTemplate("facts"); ok {
 		t.Fatal("DatasetTemplate(facts) resolved a memory pipeline, want refusal")
 	}
@@ -485,11 +490,17 @@ func TestRegistryKeepsMemoryPipelinesOutOfTheDatasetSurface(t *testing.T) {
 	if all := r.AllRefs(); len(all) != 2 {
 		t.Fatalf("AllRefs() = %#v, want both families", all)
 	}
+	// The catalog keeps both: the builtin pipeline UI opens a memory pipeline as
+	// a canvas, so dropping it here makes it unreachable.
 	list := r.List()
-	if list.Total != 1 || len(list.BuiltinPipelines) != 1 {
-		t.Fatalf("List() = %#v, want the dataset template only", list)
+	if list.Total != 2 || len(list.BuiltinPipelines) != 2 {
+		t.Fatalf("List() = %#v, want both families", list)
 	}
-	if list.BuiltinPipelines[0].ParserID != "general" {
-		t.Fatalf("List()[0] = %q, want general", list.BuiltinPipelines[0].ParserID)
+	kinds := map[string]string{}
+	for _, item := range list.BuiltinPipelines {
+		kinds[item.ParserID] = item.Kind
+	}
+	if kinds["general"] != BuiltinPipelineKindParsing || kinds["facts"] != BuiltinPipelineKindMemory {
+		t.Fatalf("List() kinds = %#v, want general=parser facts=memory", kinds)
 	}
 }

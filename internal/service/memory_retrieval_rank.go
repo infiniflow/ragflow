@@ -20,14 +20,14 @@
 // whose scales differ (cosine vs lexical) is not comparable across engines or
 // across candidate depths. Recall fuses with reciprocal rank fusion instead:
 // what matters is how many arms put a row near the top, not the raw score of
-// any one arm. Three multiplicative boosts then nudge rows that a plain score
-// cannot express — near the question's clock, inside its time window, and
-// backed by more than one source.
+// any one arm. After fusion, two corrections apply before the reranker: the
+// per-row boosts below (recency, temporal, proof — hindsight's multipliers,
+// each within a few percent so they break ties rather than reorder the page)
+// and then the reranker's own probabilities (memory_rerank.go).
 
 package service
 
 import (
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -52,16 +52,32 @@ type memoryArmResult struct {
 // memoryFusionScore is one merged row: the fused score plus the arms that found
 // it, so a caller can explain why a row was returned.
 type memoryFusionScore struct {
-	Row    map[string]interface{}
-	Score  float64
-	Arms   []string
-	BestAt int
+	Row   map[string]interface{}
+	Score float64
+	Arms  []string
+	// ArmScores keeps each arm's own relevance for this row. The fused Score is
+	// a rank sum — it says how many arms placed the row high, never how close it
+	// is to the question — so it cannot answer "is there any evidence about this
+	// at all". ArmScores can, and it is also what an evidence floor reads.
+	ArmScores map[string]float64
+	BestAt    int
+	// RerankScore is the relevance the reranker gave the row, in [0,1] for the
+	// decision model and the model's own score for a reranking model. Reranked
+	// says whether it was set at all: 0 is a valid score.
+	RerankScore float64
+	Reranked    bool
 }
 
-// fuseMemoryArms merges the arms with weighted reciprocal rank fusion, applies
-// the boosts, drops rows an observation already covers, and caps the result by
-// subject so one entity cannot fill the page.
-func fuseMemoryArms(arms []memoryArmResult, k int, boosts memoryBoostSet, limit int) []*memoryFusionScore {
+// fuseMemoryArms merges the arms with weighted reciprocal rank fusion and drops
+// rows an observation already covers: a statement the page shows makes its raw
+// material redundant.
+//
+// Nothing else reorders the merged list. Recency, how many sources support a
+// row, how close it sits to the question's window and whether the speaker was
+// the assistant are attributes of a row, not votes for it; multiplying them into
+// the fused score is how a ranking stops being the ranking the arms produced.
+// Relevance is decided once, after fusion, by the reranker (see memory_rerank.go).
+func fuseMemoryArms(arms []memoryArmResult, k int, limit int) []*memoryFusionScore {
 	if k <= 0 {
 		k = memoryRRFDefaultK
 	}
@@ -85,6 +101,14 @@ func fuseMemoryArms(arms []memoryArmResult, k int, boosts memoryBoostSet, limit 
 			}
 			entry.Score += weight / float64(k+index+1)
 			entry.Arms = append(entry.Arms, arm.Name)
+			if raw := memoryRowRawScore(row); raw > 0 {
+				if entry.ArmScores == nil {
+					entry.ArmScores = make(map[string]float64, len(arms))
+				}
+				if raw > entry.ArmScores[arm.Name] {
+					entry.ArmScores[arm.Name] = raw
+				}
+			}
 			if index < entry.BestAt {
 				entry.BestAt = index
 			}
@@ -93,9 +117,7 @@ func fuseMemoryArms(arms []memoryArmResult, k int, boosts memoryBoostSet, limit 
 
 	scores := make([]*memoryFusionScore, 0, len(order))
 	for _, key := range order {
-		entry := merged[key]
-		entry.Score *= boosts.factor(entry.Row)
-		scores = append(scores, entry)
+		scores = append(scores, merged[key])
 	}
 	sort.SliceStable(scores, func(i, j int) bool {
 		if scores[i].Score != scores[j].Score {
@@ -105,23 +127,32 @@ func fuseMemoryArms(arms []memoryArmResult, k int, boosts memoryBoostSet, limit 
 	})
 
 	covered := observationIDs(scores)
-	out := make([]*memoryFusionScore, 0, limit)
+	out := make([]*memoryFusionScore, 0, len(scores))
 	for _, entry := range scores {
 		if foldedIntoObservation(entry.Row, covered) {
 			continue
 		}
 		out = append(out, entry)
-		if limit > 0 && len(out) >= limit && !boosts.hasWindow {
+		if limit > 0 && len(out) >= limit {
 			break
 		}
 	}
-	if boosts.hasWindow && limit > 0 {
-		out = memoryApplyScoreQuota(out, limit)
-	}
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
 	return out
+}
+
+// memoryRowRawScore is the arm's own relevance for the row: ES leaves the hit
+// score in "_score" (the cosine similarity for a dense-only search) and
+// Infinity reports "SCORE". The scale differs per arm, which is why the value is
+// kept per arm and never summed.
+func memoryRowRawScore(row map[string]interface{}) float64 {
+	for _, field := range []string{"_score", "SCORE", "score"} {
+		if value, ok := row[field]; ok {
+			if score := memoryNumberParam(value); score != 0 {
+				return score
+			}
+		}
+	}
+	return 0
 }
 
 // memoryRowKey identifies a row across arms: the stored id when present, the
@@ -178,203 +209,6 @@ func foldedIntoObservation(row map[string]interface{}, covered map[string]struct
 	return ok
 }
 
-// memoryApplySubjectQuota caps how many rows one subject may take. Summarisation
-// and ordering questions need breadth; a plain top-k on a long conversation is
-// usually a dozen near-identical sentences about the same person.
-func memoryApplyScoreQuota(scores []*memoryFusionScore, limit int) []*memoryFusionScore {
-	perSubject := limit / 3
-	if perSubject < 2 {
-		perSubject = 2
-	}
-	counts := make(map[string]int, limit)
-	picked := make([]*memoryFusionScore, 0, limit)
-	overflow := make([]*memoryFusionScore, 0, len(scores))
-	for _, entry := range scores {
-		subject := memoryRowSubject(entry.Row)
-		if subject == "" {
-			picked = append(picked, entry)
-			continue
-		}
-		if counts[subject] >= perSubject {
-			overflow = append(overflow, entry)
-			continue
-		}
-		counts[subject]++
-		picked = append(picked, entry)
-	}
-	// Fill the remaining slots breadth-first: each round takes the leftover whose
-	// subject is currently the least represented, so a page that must be full still
-	// spreads across subjects instead of returning to the first one.
-	for len(picked) < limit && len(overflow) > 0 {
-		bestIndex := -1
-		bestCount := 0
-		for index, entry := range overflow {
-			subject := memoryRowSubject(entry.Row)
-			count := 0
-			if subject != "" {
-				count = counts[subject]
-			}
-			if bestIndex < 0 || count < bestCount {
-				bestIndex, bestCount = index, count
-			}
-		}
-		entry := overflow[bestIndex]
-		overflow = append(overflow[:bestIndex], overflow[bestIndex+1:]...)
-		subject := memoryRowSubject(entry.Row)
-		if subject != "" {
-			counts[subject]++
-		}
-		picked = append(picked, entry)
-	}
-	return picked
-}
-
-// memoryRowSubject is the row's primary subject: its first entity key, else its
-// session. Rows without either are never capped.
-func memoryRowSubject(row map[string]interface{}) string {
-	meta := decodeMemoryRowMeta(row["meta"])
-	if len(meta.EntityKeys) > 0 {
-		return meta.EntityKeys[0]
-	}
-	if session := strings.TrimSpace(memoryStringParam(row["session_id"])); session != "" {
-		return "session:" + session
-	}
-	return ""
-}
-
-// memoryBoostSet is the multiplicative correction applied on top of rank fusion.
-// The zero value is neutral (every factor is 1).
-type memoryBoostSet struct {
-	// Reference is the clock recency is measured against (the question's date).
-	Reference time.Time
-	// hasReference turns recency on; without a question date there is nothing to
-	// be recent relative to.
-	hasReference bool
-	// Window is the question's time window. hasWindow also turns on the subject
-	// quota: a windowed question is usually the one that needs breadth.
-	Window    memoryTimeWindow
-	hasWindow bool
-	// recency/temporal/proof/penalty are on by default and only switchable so an
-	// ablation can isolate one correction; production never turns them off.
-	recency  bool
-	temporal bool
-	proof    bool
-	penalty  bool
-	selected bool
-}
-
-// factor is the product of the enabled boosts for one row.
-func (b memoryBoostSet) factor(row map[string]interface{}) float64 {
-	factor := 1.0
-	if b.hasReference && (!b.selected || b.recency) {
-		factor *= memoryRecencyBoost(row, b.Reference)
-	}
-	if b.hasWindow && (!b.selected || b.temporal) {
-		factor *= b.Window.tightness(row)
-	}
-	if !b.selected || b.proof {
-		factor *= memoryProofBoost(row)
-	}
-	if (!b.selected || b.penalty) && memoryFactTypeOfRow(row) == memoryFactTypeAssistant {
-		factor *= memoryAssistantPenalty
-	}
-	return factor
-}
-
-// memoryBoostNames lists the multiplicative corrections a request can enable.
-func memoryBoostNames() []string {
-	return []string{"recency", "temporal", "proof", "penalty"}
-}
-
-// applyBoostSelection restricts the set to the named corrections. It exists for
-// offline ablations ("boosts=recency" or "boosts=none"); an empty value keeps
-// every correction, and an unknown name is rejected by ValidateMemoryBoosts.
-func (b *memoryBoostSet) applyBoostSelection(params map[string]interface{}) {
-	requested := splitFilterValues(params["boosts"])
-	if len(requested) == 0 {
-		return
-	}
-	b.selected = true
-	b.recency, b.temporal, b.proof, b.penalty = false, false, false, false
-	for _, raw := range requested {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "recency":
-			b.recency = true
-		case "temporal":
-			b.temporal = true
-		case "proof":
-			b.proof = true
-		case "penalty":
-			b.penalty = true
-		}
-	}
-}
-
-// ValidateMemoryBoosts rejects an unknown boost name at the API boundary.
-func ValidateMemoryBoosts(value interface{}) error {
-	requested := splitFilterValues(value)
-	known := make(map[string]struct{}, len(memoryBoostNames()))
-	for _, name := range memoryBoostNames() {
-		known[name] = struct{}{}
-	}
-	for _, raw := range requested {
-		name := strings.ToLower(strings.TrimSpace(raw))
-		if name == "" || name == "none" {
-			continue
-		}
-		if _, ok := known[name]; !ok {
-			return &memoryBoostError{name: raw}
-		}
-	}
-	return nil
-}
-
-type memoryBoostError struct{ name string }
-
-func (e *memoryBoostError) Error() string {
-	return "boosts: unknown boost '" + e.name + "', expected none or " + strings.Join(memoryBoostNames(), ", ")
-}
-
-const (
-	// memoryAssistantPenalty keeps experiences from outranking world facts when
-	// nothing else separates them; the benchmark's questions are about the world.
-	memoryAssistantPenalty = 0.95
-	// memoryRecencyHalfLifeDays is how long it takes for the "closer to the
-	// question" bonus to fade to half. A year is long enough to matter inside one
-	// benchmark conversation and short enough not to drown older context.
-	memoryRecencyHalfLifeDays = 180.0
-)
-
-// memoryRecencyBoost favours rows whose window is close to the question's clock.
-// It never goes below 0.5, so a clearly better lexical match still wins.
-func memoryRecencyBoost(row map[string]interface{}, reference time.Time) float64 {
-	anchor, ok := memoryRowAnchor(row)
-	if !ok {
-		return 1
-	}
-	days := math.Abs(reference.Sub(anchor).Hours()) / 24
-	boost := 1 / (1 + days/memoryRecencyHalfLifeDays)
-	if boost < 0.5 {
-		return 0.5
-	}
-	return boost
-}
-
-// memoryProofBoost favours a statement more than one source supports. The log
-// keeps a heavily repeated sentence from taking over the page.
-func memoryProofBoost(row map[string]interface{}) float64 {
-	meta := decodeMemoryRowMeta(row["meta"])
-	proof := len(meta.SourceMessageIDs)
-	if proof <= 1 {
-		return 1
-	}
-	boost := 1 + 0.1*math.Log2(float64(proof))
-	if boost > 1.3 {
-		return 1.3
-	}
-	return boost
-}
-
 // memoryRowAnchor is when the row happened: valid_at, else mentioned_at.
 func memoryRowAnchor(row map[string]interface{}) (time.Time, bool) {
 	for _, field := range []string{"valid_at", "mentioned_at"} {
@@ -389,10 +223,169 @@ func memoryRowAnchor(row map[string]interface{}) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// memoryFactTypeOfRow reads the classification the row was written with.
-func memoryFactTypeOfRow(row map[string]interface{}) string {
-	if factType := strings.TrimSpace(memoryStringParam(row["fact_type"])); factType != "" {
-		return strings.ToLower(factType)
+// The post-fusion multipliers. Each is small on purpose: hindsight's boosts are
+// ±10% / ±10% / ±5%, which reorders rows the arms already ranked close and never
+// lifts an irrelevant row over a relevant one.
+const (
+	memoryRecencyAlpha  = 0.10
+	memoryTemporalAlpha = 0.05
+	memoryProofAlpha    = 0.05
+	memoryRecencyWindow = 365 * 24 * time.Hour
+	memoryProofCap      = 4
+)
+
+// memoryBoostSet is which post-fusion corrections apply to a request.
+type memoryBoostSet struct {
+	recency  bool
+	temporal bool
+	proof    bool
+	penalty  bool
+}
+
+func (set memoryBoostSet) any() bool {
+	return set.recency || set.temporal || set.proof || set.penalty
+}
+
+// memoryBoostSelection reads the request's `boosts` list: an explicit comma list
+// enables exactly what it names, and anything else ("none" or empty) leaves the
+// fused order alone.
+//
+// The multipliers are off by default because they were measured to cost more
+// than they earn here: with recency on, temporal reasoning fell 6/10 → 4/10 and
+// multi-session 3/10 → 2/10, since a question about an earlier period is
+// answered from the rows recency demoted. Kept as an ablation knob rather than a
+// default, and the story is in memory_rerank.go's history inlining, not here.
+func memoryBoostSelection(params map[string]interface{}) memoryBoostSet {
+	raw := strings.TrimSpace(memoryStringParam(params["boosts"]))
+	if raw == "" || strings.EqualFold(raw, "none") {
+		return memoryBoostSet{}
 	}
-	return strings.ToLower(strings.TrimSpace(decodeMemoryRowMeta(row["meta"]).FactType))
+	set := memoryBoostSet{}
+	for _, name := range strings.Split(raw, ",") {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "recency":
+			set.recency = true
+		case "temporal":
+			set.temporal = true
+		case "proof":
+			set.proof = true
+		case "penalty":
+			set.penalty = true
+		case "all":
+			set = memoryBoostSet{recency: true, temporal: true, proof: true, penalty: true}
+		}
+	}
+	return set
+}
+
+// applyMemoryRowBoosts multiplies each row's ranking score and re-sorts within
+// the rerank bands. The multipliers correct a score rather than replace a sort
+// key, and they never cross the reranked/unjudged boundary: a row the judge
+// ranked has its probability adjusted, a row it never saw keeps its fused score,
+// and neither is promoted over the other by recency alone.
+func applyMemoryRowBoosts(rows []*memoryFusionScore, params map[string]interface{}) {
+	selection := memoryBoostSelection(params)
+	if !selection.any() || len(rows) == 0 {
+		return
+	}
+	reference := memoryQueryReference(params)
+	factorOf := func(row map[string]interface{}) float64 {
+		factor := 1.0
+		if selection.recency {
+			factor *= memoryRecencyFactor(row, reference)
+		}
+		if selection.temporal {
+			factor *= memoryTemporalFactor(row)
+		}
+		if selection.proof {
+			factor *= memoryProofFactor(row)
+		}
+		if selection.penalty && !memoryRowHasTime(row) {
+			factor *= 1 - memoryTemporalAlpha
+		}
+		return factor
+	}
+	for _, row := range rows {
+		factor := factorOf(row.Row)
+		if row.Reranked {
+			row.RerankScore *= factor
+			continue
+		}
+		row.Score *= factor
+	}
+	sort.SliceStable(rows, func(a, b int) bool {
+		left, right := rows[a], rows[b]
+		if left.Reranked != right.Reranked {
+			return left.Reranked
+		}
+		if left.Reranked {
+			return left.RerankScore > right.RerankScore
+		}
+		return left.Score > right.Score
+	})
+}
+
+// memoryQueryReference is the moment the question is asked, which is what recency
+// is measured against. Without it the boost is skipped: measuring age against the
+// wall clock would make the same request rank differently tomorrow.
+func memoryQueryReference(params map[string]interface{}) time.Time {
+	for _, field := range []string{"query_date", "as_of"} {
+		value := strings.TrimSpace(memoryStringParam(params[field]))
+		if value == "" {
+			continue
+		}
+		if parsed, err := time.ParseInLocation(memoryTimeLayout, value, time.Local); err == nil {
+			return parsed
+		}
+	}
+	return time.Time{}
+}
+
+// memoryRecencyFactor is 1+alpha for a row from the reference moment, 1-alpha at
+// the end of the window, and linear in between.
+func memoryRecencyFactor(row map[string]interface{}, reference time.Time) float64 {
+	if reference.IsZero() {
+		return 1
+	}
+	at, ok := memoryRowAnchor(row)
+	if !ok {
+		return 1
+	}
+	age := reference.Sub(at)
+	if age < 0 {
+		age = 0
+	}
+	if age >= memoryRecencyWindow {
+		return 1 - memoryRecencyAlpha
+	}
+	position := float64(age) / float64(memoryRecencyWindow)
+	return 1 + memoryRecencyAlpha*(1-2*position)
+}
+
+// memoryTemporalFactor discounts a row whose validity has closed: it is history,
+// and history should not outrank the current statement it was replaced by.
+func memoryTemporalFactor(row map[string]interface{}) float64 {
+	if strings.TrimSpace(memoryStringParam(row["invalid_at"])) == "" {
+		return 1
+	}
+	return 1 - memoryTemporalAlpha
+}
+
+// memoryProofFactor lifts a row that several statements agree on. Only
+// observations carry the evidence ids, so this is the multiplier that lets a
+// consolidated observation edge out one of its own source facts.
+func memoryProofFactor(row map[string]interface{}) float64 {
+	count := len(decodeMemoryRowMeta(row["meta"]).SourceMessageIDs)
+	if count <= 0 {
+		return 1
+	}
+	if count > memoryProofCap {
+		count = memoryProofCap
+	}
+	return 1 + memoryProofAlpha*float64(count)/float64(memoryProofCap)
+}
+
+func memoryRowHasTime(row map[string]interface{}) bool {
+	_, ok := memoryRowAnchor(row)
+	return ok
 }

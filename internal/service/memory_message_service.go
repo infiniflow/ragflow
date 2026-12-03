@@ -196,10 +196,13 @@ type MemoryMessageService struct {
 	// memory's chat model. Injected so the consolidation worker can be tested
 	// without a provider; the constructor wires chatForConsolidation.
 	consolidationChat memoryConsolidationChat
-	// decisionChat answers the optional screening prompt (new / restate /
-	// contradict / chatter) with the memory's decision model. A nil value turns
-	// screening off; the constructor wires chatForConsolidationDecision.
-	decisionChat memoryConsolidationChat
+	// triageTarget resolves the memory's decision model. Injected so tests can
+	// exercise triage without a provider; a nil value falls back to
+	// memoryDecisionTarget, which reads the memory's configured model.
+	triageTarget func(ctx context.Context, mem *CreateMemoryResponse) (*modelTarget, error)
+	// triageJudge asks the decision model about one row. Injected for the same
+	// reason; a nil value falls back to judgeRow, which calls Decide.
+	triageJudge func(ctx context.Context, target *modelTarget, row consolidationSourceRow, candidates []consolidationObservation) (*triageDecision, error)
 	// mergeChat answers the one-pair "merge or keep" question that catches a
 	// restatement the merge prompt did not tie to an existing observation. The
 	// constructor wires chatForConsolidationVerify.
