@@ -286,7 +286,7 @@ function Chunk() {
 
   return (
     <main className="h-full flex flex-col">
-      <Card className="m-5 flex-1 h-0 p-0 bg-transparent shadow-none flex flex-col">
+      <Card className="m-2.5 ml-0 flex-1 h-0 p-0 bg-transparent shadow-none flex flex-col">
         <header className="flex shrink-0 items-center gap-2 p-5 border-b-0.5 border-b-border-button">
           <Button
             variant="ghost"
