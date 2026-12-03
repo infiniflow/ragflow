@@ -835,7 +835,7 @@ func (c *CLI) AdminSetLicenseConfigCommand(commandCount int, cmd *Command) (Resp
 		return nil, fmt.Errorf("failed to set license config: %w", err)
 	}
 
-	return HandleCommonDataResponse(resp, "set license config")
+	return HandleSimpleResponse(resp, "set license config")
 }
 
 // AdminSetVariableCommand updates a system variable (admin mode only).
