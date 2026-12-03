@@ -44,7 +44,7 @@ type switchProbeEngine struct {
 	onGetChunk func()
 }
 
-func (e *switchProbeEngine) Search(context.Context, *types.SearchRequest) (*types.SearchResult, error) {
+func (e *switchProbeEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.searchHits++
 	if e.searchErr != nil {
 		return nil, e.searchErr
@@ -53,15 +53,21 @@ func (e *switchProbeEngine) Search(context.Context, *types.SearchRequest) (*type
 	if rows == nil && e.chunk != nil {
 		rows = []map[string]interface{}{e.chunk}
 	}
-	if len(rows) == 0 {
-		return &types.SearchResult{}, nil
+	total := len(rows)
+	start := req.Offset
+	if start > total {
+		start = total
 	}
-	hits := make([]map[string]interface{}, 0, len(rows))
-	for _, row := range rows {
+	end := total
+	if req.Limit > 0 && start+req.Limit < end {
+		end = start + req.Limit
+	}
+	hits := make([]map[string]interface{}, 0, end-start)
+	for _, row := range rows[start:end] {
 		id, _ := row["id"].(string)
 		hits = append(hits, map[string]interface{}{"id": id, "chunk_id": id})
 	}
-	return &types.SearchResult{Chunks: hits, Total: int64(len(hits))}, nil
+	return &types.SearchResult{Chunks: hits, Total: int64(total)}, nil
 }
 
 func (e *switchProbeEngine) GetChunk(_ context.Context, _ string, chunkID string, _ []string) (interface{}, error) {
@@ -336,5 +342,83 @@ func TestUpdateDatasetRejectsSwitchWhenBindingMovesBeforeTheRowLock(t *testing.T
 	}
 	if persisted.EmbdID != "rebuilt-384@Builtin" {
 		t.Fatalf("embd_id = %q, want the concurrent binding kept", persisted.EmbdID)
+	}
+}
+
+// vectorlessChunks builds n stored chunks that carry no vector column, as a
+// dataset whose pipeline skipped embedding would hold.
+func vectorlessChunks(n int) []map[string]interface{} {
+	rows := make([]map[string]interface{}, n)
+	for i := range rows {
+		rows[i] = map[string]interface{}{
+			"id":                  fmt.Sprintf("chunk-%d", i),
+			"kb_id":               "kb-1",
+			"content_with_weight": "x",
+		}
+	}
+	return rows
+}
+
+// A scan that never meets a vector must not be read as proof that the dataset
+// holds none: approving the switch there strands the chunks the scan did not
+// reach.
+func TestValidateEmbeddingSwitchRejectsWhenTheScanCannotProveVectorless(t *testing.T) {
+	engine := &switchProbeEngine{chunks: vectorlessChunks(vectorScanRows + 100)}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	kb := switchTestKB(int64(vectorScanRows + 100))
+
+	code, err := svc.validateEmbeddingSwitch(context.Background(), kb, "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the switch rejected", code, err)
+	}
+	if !strings.Contains(err.Error(), "cannot be proven safe") {
+		t.Fatalf("error %q does not explain that the switch is unproven", err)
+	}
+	if engine.searchHits < 2 {
+		t.Fatalf("search hits = %d, want the scan to read past the first page", engine.searchHits)
+	}
+}
+
+// A dataset with no bound model never wrote a vector, so the check has nothing
+// to protect and must not spend a scan on it.
+func TestValidateEmbeddingSwitchSkipsDatasetWithoutABoundModel(t *testing.T) {
+	engine := &switchProbeEngine{chunks: vectorlessChunks(3)}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	kb := switchTestKB(3)
+	kb.EmbdID = ""
+
+	code, err := svc.validateEmbeddingSwitch(context.Background(), kb, "big-1024@Builtin")
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the switch accepted", code, err)
+	}
+	if engine.searchHits != 0 {
+		t.Fatalf("search hits = %d, want no scan for a dataset without a model", engine.searchHits)
+	}
+}
+
+// The vector may sit beyond the first page: the scan must keep reading instead
+// of reporting the dataset as vectorless after one bounded sample.
+func TestValidateEmbeddingSwitchFindsVectorOnALaterPage(t *testing.T) {
+	rows := vectorlessChunks(vectorScanPageSize + 5)
+	rows = append(rows, map[string]interface{}{
+		"id":                  "chunk-with-vector",
+		"kb_id":               "kb-1",
+		"q_384_vec":           make([]float64, 384),
+		"content_with_weight": "hello",
+	})
+	engine := &switchProbeEngine{chunks: rows}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(int64(len(rows))), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the 384-dimension vectors to block the switch", code, err)
+	}
+	if !strings.Contains(err.Error(), "384-dimensional") {
+		t.Fatalf("error %q does not name the stored dimension", err)
 	}
 }
