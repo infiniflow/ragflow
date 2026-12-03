@@ -2048,28 +2048,28 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		return nil, addChunkError{code: common.CodeServerError, message: "failed to derive the new chunk fields, nothing was saved: " + err.Error()}
 	}
 
+	// Reserve the count before writing the vector. The conditional update is the
+	// serialization point against an embedding switch: once this add has counted
+	// the chunk the dataset is no longer empty, so a switch cannot commit in the
+	// window between writing the vector and counting it. That removes the need to
+	// withdraw a row from the engine — delete-by-query may miss a no-refresh
+	// insert, is process-local to guard, and cannot be retried on a spent context.
+	// If the switch won first, the reservation fails and no row is written at all.
+	tokenNum := int64(s.numTokens(req.Content))
+	if err = s.commitAddedChunk(req.DocumentID, req.DatasetID, kb.EmbdID, tokenNum); err != nil {
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("count the new chunk: %v", err)}
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 600*time.Second)
 	defer cancel()
 	if _, err = insertChunksForBackground(s.docEngine, ctx, []map[string]interface{}{chunkData}, indexName, req.DatasetID, datasetLanguageOf(kb)); err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("insert chunk: %v", err)}
-	}
-	// The vector above was derived for the model the dataset was bound to when
-	// this add started, and an embedding switch only refuses a dataset that has
-	// no chunks yet. Counting the chunk here is what makes the dataset non-empty,
-	// so the count is taken before the baseline: a switch that committed while
-	// this chunk was being written leaves a different binding and the add
-	// withdraws the chunk it just inserted instead of leaving a vector of the
-	// previous model behind.
-	tokenNum := int64(s.numTokens(req.Content))
-	if err = s.commitAddedChunk(req.DocumentID, req.DatasetID, kb.EmbdID, tokenNum); err != nil {
-		if errors.Is(err, errDatasetEmbeddingChanged) {
-			if _, delErr := s.docEngine.DeleteChunks(ctx,
-				map[string]interface{}{"id": []interface{}{chunkID}, "doc_id": req.DocumentID},
-				indexName, req.DatasetID); delErr != nil {
-				return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("%v; withdrawing the chunk written for the previous embedding model failed: %v", err, delErr)}
-			}
+		// The count is already reserved, so release it with the same kind of
+		// deterministic DB update that reserved it. No engine row was stored.
+		if rbErr := s.decrementChunkStats(req.DocumentID, req.DatasetID, tokenNum, 1, 0); rbErr != nil {
+			common.Warn("Failed to release the reserved chunk count after insert failure",
+				zap.String("dataset_id", req.DatasetID), zap.String("document_id", req.DocumentID), zap.Error(rbErr))
 		}
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("count the new chunk: %v", err)}
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("insert chunk: %v", err)}
 	}
 
 	// The baseline is anchored at the dataset version the add produced, so it is
