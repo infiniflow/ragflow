@@ -72,6 +72,8 @@ type Ingestor struct {
 	heartbeatInterval        time.Duration
 	memoryReconcileInterval  time.Duration
 	memoryReconcileBatchSize int
+	staleReaperInterval     time.Duration
+	staleTaskTimeout        time.Duration
 
 	// ingestorTier restricts which ingestion lanes this ingestor consumes. It
 	// is set at construction from --ingestor-tier / RAGFLOW_INGESTOR_TIER and
@@ -126,6 +128,7 @@ type Ingestor struct {
 
 	compileWg         sync.WaitGroup
 	memoryReconcileWg sync.WaitGroup
+	staleReaperWg     sync.WaitGroup
 
 	// runDocumentTask dispatches to the migrated task handler path.
 	// Tests may override this to verify branch routing without invoking
@@ -227,6 +230,8 @@ func NewIngestor(name string, maxConcurrency int32, tier common.Tier, deps *inge
 		heartbeatInterval:        defaultHeartbeatInterval,
 		memoryReconcileInterval:  defaultMemoryTaskReconcileInterval,
 		memoryReconcileBatchSize: defaultMemoryTaskReconcileBatchSize,
+		staleReaperInterval:     defaultStaleReaperInterval,
+		staleTaskTimeout:        defaultStaleTaskTimeout,
 		deps:                     deps,
 	}
 	ingestor.runDocumentTask = ingestor.defaultRunDocumentTask
@@ -259,6 +264,22 @@ const consumeErrorBackoff = 1 * time.Second
 const (
 	defaultMemoryTaskReconcileInterval  = 10 * time.Second
 	defaultMemoryTaskReconcileBatchSize = 100
+
+	// defaultStaleReaperInterval paces the periodic sweep for stale RUNNING
+	// tasks. A shorter interval catches stuck tasks sooner but adds more DB
+	// load; 5 minutes is conservative because the stale threshold itself is
+	// generous (1 hour).
+	defaultStaleReaperInterval = 5 * time.Minute
+
+	// defaultStaleTaskTimeout is how long a task may stay in RUNNING without
+	// an update before the reaper considers it crashed. The heartbeat renews
+	// the broker lease every 2 s, but the DB update_time only advances on
+	// status transitions or component progress writes — not on every
+	// heartbeat tick. One hour is generous enough for large-document parses
+	// while still catching tasks left RUNNING after an OOM kill (SIGKILL
+	// bypasses every in-process failure path, so the row stays RUNNING
+	// forever without this reaper).
+	defaultStaleTaskTimeout = 1 * time.Hour
 )
 
 func (e *Ingestor) Start() error {
@@ -291,6 +312,13 @@ func (e *Ingestor) start() error {
 		if err := e.recoverStoppingTasks(e.ctx); err != nil {
 			common.Warn(fmt.Sprintf("recover STOPPING ingestion tasks at startup: %v", err))
 		}
+		// A task left in RUNNING after a crash (e.g. OOM SIGKILL) has no
+		// worker to write the terminal state; reap stale ones now so they
+		// cannot remain RUNNING forever. The periodic reaper loop also
+		// catches tasks that go stale during normal operation.
+		if err := e.reapStaleRunningTasks(e.ctx); err != nil {
+			common.Warn(fmt.Sprintf("reap stale RUNNING ingestion tasks at startup: %v", err))
+		}
 	}
 
 	// Start the task workers, memory reconciler, and dataset compile consumer as
@@ -301,6 +329,7 @@ func (e *Ingestor) start() error {
 	e.startMemoryTaskReconciler()
 	e.startEvaluationTaskReconciler()
 	e.startDatasetKnowledgeCompile()
+	e.startStaleRunningReaper()
 
 	// Run the main tasks.RAGFLOW dispatcher off the caller's goroutine so Start
 	// returns promptly. Stop joins it before cancelling task execution.
@@ -1554,6 +1583,7 @@ func (e *Ingestor) Stop(ctx context.Context) {
 		e.workerWg.Wait()
 		e.compileWg.Wait()
 		e.memoryReconcileWg.Wait()
+		e.staleReaperWg.Wait()
 		close(waitDone)
 	}()
 
@@ -1597,6 +1627,86 @@ func (e *Ingestor) recoverStoppingTasks(ctx context.Context) error {
 		if err := e.ingestionTaskSvc.FinalizeStoppingTask(ctx, task.ID); err != nil {
 			errs = append(errs, fmt.Errorf("finalize stopping task %s: %w", task.ID, err))
 		}
+	}
+	return errors.Join(errs...)
+}
+
+// startStaleRunningReaper launches the periodic background sweep that
+// transitions crashed RUNNING tasks to FAILED. It mirrors the memory-task
+// reconciler lifecycle: a goroutine joined by Stop via staleReaperWg.
+func (e *Ingestor) startStaleRunningReaper() {
+	if e.deps == nil || e.deps.DB == nil || e.ingestionTaskSvc == nil {
+		return
+	}
+	e.staleReaperWg.Add(1)
+	go e.staleRunningReaperLoop()
+}
+
+// staleRunningReaperLoop periodically calls reapStaleRunningTasks until the
+// ingestor context is cancelled. An initial sweep runs immediately so stale
+// tasks left by a previous crash are caught at startup without waiting for
+// the first tick.
+func (e *Ingestor) staleRunningReaperLoop() {
+	defer e.staleReaperWg.Done()
+	reap := func() {
+		if err := e.reapStaleRunningTasks(e.ctx); err != nil && !errors.Is(err, context.Canceled) {
+			common.Warn(fmt.Sprintf("reap stale RUNNING tasks: %v", err))
+		}
+	}
+
+	reap()
+	interval := e.staleReaperInterval
+	if interval <= 0 {
+		interval = defaultStaleReaperInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-ticker.C:
+			reap()
+		}
+	}
+}
+
+// reapStaleRunningTasks finds RUNNING tasks whose update_time is older than
+// the stale timeout and transitions them to FAILED. Tasks currently claimed
+// by this ingestor (in currentTasks) are skipped because they are actively
+// executing — their DB update_time may lag behind real progress. The
+// transition uses MarkFailed, which is idempotent and validates the
+// RUNNING -> FAILED path.
+func (e *Ingestor) reapStaleRunningTasks(ctx context.Context) error {
+	if e.deps == nil || e.deps.DB == nil || e.ingestionTaskSvc == nil {
+		return nil
+	}
+	timeout := e.staleTaskTimeout
+	if timeout <= 0 {
+		timeout = defaultStaleTaskTimeout
+	}
+	cutoff := time.Now().Add(-timeout).UnixMilli()
+	tasks, err := dao.NewIngestionTaskDAO().ListStaleByStatus(ctx, e.deps.DB, common.RUNNING, cutoff)
+	if err != nil {
+		return fmt.Errorf("list stale RUNNING tasks: %w", err)
+	}
+	var errs []error
+	for _, task := range tasks {
+		// Skip tasks this ingestor is actively executing.
+		e.tasksMu.RLock()
+		_, active := e.currentTasks[task.ID]
+		e.tasksMu.RUnlock()
+		if active {
+			continue
+		}
+		reason := fmt.Sprintf("Task timed out: no update for over %s (stale RUNNING reaper)", timeout)
+		if err := e.ingestionTaskSvc.MarkFailed(ctx, task.ID, reason); err != nil {
+			errs = append(errs, fmt.Errorf("reap stale task %s: %w", task.ID, err))
+			continue
+		}
+		common.Warn(fmt.Sprintf("Reaped stale RUNNING task %s (document %s): no update since before %s", task.ID, task.DocumentID, time.UnixMilli(cutoff).Format(time.RFC3339)))
+		e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), reason)
+		e.markTerminalProgress(task)
 	}
 	return errors.Join(errs...)
 }
