@@ -64,3 +64,35 @@ func TestQATableCellKeepsNoDuplicatedLabel(t *testing.T) {
 		t.Fatalf("chunks = %q, want one pair without a duplicated label", texts)
 	}
 }
+
+// TestQAPrefixFollowsDatasetLanguage: with no lang on the component, the
+// dataset language passed in inputs picks the prefixes, as in the Python qa.chunk.
+func TestQAPrefixFollowsDatasetLanguage(t *testing.T) {
+	cases := []struct{ lang, want string }{
+		{"English", "Question: What is RAG?\tAnswer: Retrieval."},
+		{"Chinese", "问题：What is RAG?\t回答：Retrieval."},
+		{"", "问题：What is RAG?\t回答：Retrieval."},
+	}
+	for _, tc := range cases {
+		comp, err := NewQAChunker(map[string]any{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := comp.Invoke(t.Context(), nil, map[string]any{
+			"name":          "qa.xlsx",
+			"file_type":     "xlsx",
+			"output_format": "json",
+			"lang":          tc.lang,
+			"json": []map[string]any{spreadsheetSegmentItem("Sheet1",
+				[]string{"q", "a"},
+				[][]string{{"What is RAG?", "Retrieval."}}, 1, 1)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+		if got, _ := chunks[len(chunks)-1]["text"].(string); got != tc.want {
+			t.Errorf("lang %q: text = %q, want %q", tc.lang, got, tc.want)
+		}
+	}
+}
