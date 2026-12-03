@@ -32,8 +32,8 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/modelcontext"
 	"ragflow/internal/permission"
+	"ragflow/internal/utility/modelcontext"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"

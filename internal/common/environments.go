@@ -388,6 +388,13 @@ const (
 	// edition-specific: the community build accepts only the default lane, the
 	// enterprise build accepts its full high/medium/low set.
 	EnvIngestorTier = "RAGFLOW_INGESTOR_TIER"
+
+	// EnvIngestorHost / EnvIngestorPort configure the ingestor control HTTP
+	// endpoint. These live in the ingestor namespace, so no "control" prefix
+	// is needed. Port 0 disables the endpoint.
+	EnvIngestorHost = "RAGFLOW_INGESTOR_HOST"
+	EnvIngestorPort = "RAGFLOW_INGESTOR_PORT"
+
 	// EnvDeepDocInferenceCPUCores bounds the CPU-core budget N for DeepDoc
 	// in-process inference (0 = all cores). It overrides the
 	// ingestor.inference_cpu_cores config key and is itself overridden by the
