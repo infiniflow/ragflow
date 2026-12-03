@@ -29,10 +29,7 @@ type Service<T extends string> = Record<
 const Methods = ['post', 'delete', 'put', 'patch'];
 
 const registerServer = <T extends string>(
-  opt: Record<
-    T,
-    { url: string | ((params?: any) => string); method: string }
-  >,
+  opt: Record<T, { url: string | ((params?: any) => string); method: string }>,
   request: RequestMethod,
 ) => {
   const server: Service<T> = {} as Service<T>;
