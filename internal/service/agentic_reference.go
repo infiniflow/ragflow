@@ -167,6 +167,8 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 	}, marked
 }
 
+var citationDocEngine = engine.Get
+
 // fetchChunksByIDs loads the cited chunks from the indexes holding the given
 // datasets, keeping the engine row shape (chunk_id / content_with_weight /
 // docnm_kwd / doc_id / kb_id / img_id / position_int) so chunksFormat can
@@ -174,8 +176,12 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 // agent's retrieval tools: a team-shared dataset lives in the sharing tenant's
 // index, not the chat's.
 func fetchChunksByIDs(ctx context.Context, datasetIDs, ids []string) []map[string]interface{} {
-	de := engine.Get()
+	de := citationDocEngine()
 	if de == nil || len(ids) == 0 {
+		return nil
+	}
+	docIDs := agentic_rag.DocumentScope(ctx)
+	if docIDs != nil && len(docIDs) == 0 {
 		return nil
 	}
 	req := &enginetypes.SearchRequest{
@@ -184,6 +190,9 @@ func fetchChunksByIDs(ctx context.Context, datasetIDs, ids []string) []map[strin
 		Filter:       map[string]interface{}{"id": ids},
 		SelectFields: []string{"content_with_weight", "docnm_kwd", "doc_id", "kb_id", "img_id", "position_int"},
 		Limit:        len(ids),
+	}
+	if docIDs != nil {
+		req.Filter["doc_id"] = docIDs
 	}
 	res, err := de.Search(ctx, req)
 	if err != nil {

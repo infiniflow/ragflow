@@ -2583,7 +2583,7 @@ var smartReasoningTimeout = 30 * time.Minute
 // rule.
 //
 // Verification differs by source, deliberately:
-//   - a corpus chunk_id must exist AND belong to the conversation's datasets
+//   - a corpus chunk_id must exist AND belong to the conversation's datasets and the turn's document scope
 //     (fetchChunksByIDs). That is the whole of the corpus check — there is no served-chunk
 //     ledger (see D12), so a chunk the model names but never retrieved still resolves as
 //     long as it is in scope;
