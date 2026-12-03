@@ -222,6 +222,27 @@ func TestReferenceRecordingTool_KeepsSameTitleDifferentDocumentIDs(t *testing.T)
 	}
 }
 
+// A renamed duplicate must keep the inner tool's ReferenceBuilder, or the
+// second same-named search node's citations silently stop being recorded.
+func TestWrapReferenceRecordingTools_SeesThroughRenameWrapper(t *testing.T) {
+	state := runtime.NewCanvasState("run-renamed", "task-renamed")
+	ctx := runtime.WithState(t.Context(), state)
+
+	inner := &referenceRecordingFakeTool{out: `{"results":["hit"]}`}
+	renamed := wrapRenamedTool(inner, "fake_search_2")
+
+	wrapped := wrapReferenceRecordingTools([]einotool.BaseTool{renamed})
+	if _, ok := wrapped[0].(*referenceRecordingTool); !ok {
+		t.Fatalf("tool type = %T, want *referenceRecordingTool", wrapped[0])
+	}
+	if _, err := wrapped[0].(einotool.InvokableTool).InvokableRun(ctx, `{"query":"q"}`); err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	if chunks := state.GetRetrievalChunks(); len(chunks) != 1 {
+		t.Fatalf("recorded chunks = %d, want 1 through the rename wrapper", len(chunks))
+	}
+}
+
 // TestWrapReferenceRecordingTools_WrapsReferenceBuilders asserts the ReAct
 // tool list is decorated while buildAgentTools keeps the raw tools.
 func TestWrapReferenceRecordingTools_WrapsReferenceBuilders(t *testing.T) {

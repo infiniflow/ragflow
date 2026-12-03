@@ -1000,7 +1000,7 @@ func (c *AgentComponent) GetInputForm() map[string]any {
 		if name == "" {
 			continue
 		}
-		if formGetter, ok := t.(interface{ InputForm() map[string]any }); ok {
+		if formGetter, ok := unwrapAgentTool(t).(interface{ InputForm() map[string]any }); ok {
 			out[name] = formGetter.InputForm()
 		}
 	}
@@ -1053,7 +1053,7 @@ func (c *AgentComponent) Reset() {
 		return
 	}
 	for _, t := range tools {
-		if r, ok := t.(interface{ Reset() }); ok {
+		if r, ok := unwrapAgentTool(t).(interface{ Reset() }); ok {
 			r.Reset()
 		}
 	}
@@ -1338,6 +1338,29 @@ type renamedTool struct {
 
 func (t *renamedTool) Info(ctx context.Context) (*schema.ToolInfo, error) {
 	return renamedToolInfo(ctx, t.BaseTool, t.name)
+}
+
+// Unwrap exposes the underlying tool so capability assertions such as
+// ReferenceBuilder, InputForm, and Reset still see the wrapped methods; the
+// embedding wrapper only overrides Info and would otherwise hide them.
+func (t *renamedInvokableTool) Unwrap() einotool.BaseTool         { return t.InvokableTool }
+func (t *renamedStreamableTool) Unwrap() einotool.BaseTool        { return t.StreamableTool }
+func (t *renamedEnhancedInvokableTool) Unwrap() einotool.BaseTool { return t.EnhancedInvokableTool }
+func (t *renamedEnhancedStreamableTool) Unwrap() einotool.BaseTool {
+	return t.EnhancedStreamableTool
+}
+func (t *renamedTool) Unwrap() einotool.BaseTool { return t.BaseTool }
+
+// unwrapAgentTool peels rename wrappers so optional interfaces implemented by
+// the underlying tool remain visible to callers.
+func unwrapAgentTool(t einotool.BaseTool) einotool.BaseTool {
+	for {
+		u, ok := t.(interface{ Unwrap() einotool.BaseTool })
+		if !ok {
+			return t
+		}
+		t = u.Unwrap()
+	}
 }
 
 func renamedToolInfo(ctx context.Context, tool einotool.BaseTool, name string) (*schema.ToolInfo, error) {
