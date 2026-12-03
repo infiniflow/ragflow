@@ -39,6 +39,9 @@ type switchProbeEngine struct {
 	chunks     []map[string]interface{}
 	searchErr  error
 	searchHits int
+	// unreadable lists chunk ids the search returns but the read cannot produce,
+	// which is how Infinity answers a failed table query: no row, no error.
+	unreadable map[string]bool
 	// includeUnavailable records whether the scan asked the engine for the rows
 	// the retrieval path hides.
 	includeUnavailable bool
@@ -100,6 +103,9 @@ func (e *switchProbeEngine) Search(_ context.Context, req *types.SearchRequest) 
 func (e *switchProbeEngine) GetChunk(_ context.Context, _ string, chunkID string, _ []string) (interface{}, error) {
 	if e.onGetChunk != nil {
 		e.onGetChunk()
+	}
+	if e.unreadable[chunkID] {
+		return nil, nil
 	}
 	if e.chunk != nil && e.chunk["id"] == chunkID {
 		return e.chunk, nil
@@ -471,5 +477,32 @@ func TestValidateEmbeddingSwitchCountsVectorOfDisabledChunk(t *testing.T) {
 	}
 	if !engine.includeUnavailable {
 		t.Fatal("the scan must ask the engine for disabled rows, not only the retrievable ones")
+	}
+}
+
+// A chunk the scan listed but the engine cannot read back must abort the proof
+// instead of counting as vectorless. Infinity answers a failed table query with
+// an empty result, so the vector such a chunk may hold would otherwise go
+// unseen and be stranded by the switch.
+func TestValidateEmbeddingSwitchRejectsUnreadableChunk(t *testing.T) {
+	hidden := chunkWithVector(384)
+	hidden["id"] = "chunk-unreadable"
+	rows := append(vectorlessChunks(3), hidden)
+	engine := &switchProbeEngine{
+		chunks:     rows,
+		unreadable: map[string]bool{"chunk-unreadable": true},
+	}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(int64(len(rows))), "big-1024@Builtin")
+	if err == nil {
+		t.Fatal("a chunk the engine cannot return must not prove the dataset vectorless")
+	}
+	if code != common.CodeServerError {
+		t.Fatalf("expected CodeServerError, got %v", code)
+	}
+	if !strings.Contains(err.Error(), "chunk-unreadable") {
+		t.Fatalf("error %q does not name the unreadable chunk", err)
 	}
 }

@@ -384,6 +384,11 @@ const (
 // but their vectors are still stored: re-enabling one through SwitchChunks
 // puts it back without re-embedding, which would serve old-space vectors under
 // the new model. Only an empty dataset, disabled rows included, proves absence.
+//
+// A row the scan listed but the engine cannot return aborts the scan instead of
+// counting as vectorless. Infinity answers a failed table read with an empty
+// result rather than an error, so the two states are indistinguishable here and
+// the check has to fail closed on both.
 func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, datasetID string) (int, string, error) {
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
 	scanned := 0
@@ -422,7 +427,18 @@ func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, da
 			if err != nil {
 				return 0, "", fmt.Errorf("failed to load chunk %s: %w", chunkID, err)
 			}
+			if raw == nil {
+				// Some engines answer a failed read with an empty result instead
+				// of an error, so a missing row here does not mean the chunk is
+				// gone. Reading it as vectorless would let a vector-bearing
+				// chunk pass the absence proof and be stranded by the switch.
+				return 0, "", fmt.Errorf(
+					"failed to load chunk %s: the engine returned no row for a chunk the scan just listed", chunkID)
+			}
 			chunk := datasetMap(raw)
+			if chunk == nil {
+				return 0, "", fmt.Errorf("failed to load chunk %s: unexpected stored row type %T", chunkID, raw)
+			}
 			if dim, field := datasetFirstStoredVector(chunk); dim > 0 {
 				return dim, field, nil
 			}
