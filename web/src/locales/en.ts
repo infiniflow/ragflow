@@ -1123,6 +1123,14 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       top: 'Top',
     },
     chunk: {
+      originalView: 'View original text',
+      renderedView: 'View rendered content',
+      expandContent: 'Expand content',
+      collapseContent: 'Collapse content',
+      formulaFailed:
+        'Some formulas could not be rendered. The original fragments are preserved; view the original text to check them.',
+      contentFailed:
+        'Content could not be rendered. The original text is shown.',
       type: 'Type',
       docType: {
         image: 'Image',
