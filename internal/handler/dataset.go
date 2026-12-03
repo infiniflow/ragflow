@@ -411,7 +411,9 @@ var createDatasetAllowedFields = map[string]bool{
 }
 
 // updateDatasetAllowedFields mirrors the field set of Python's UpdateDatasetReq
-// (CreateDatasetReq fields + dataset_id/pagerank/language/connectors).
+// (CreateDatasetReq fields + dataset_id/pagerank/language/connectors). The
+// enterprise build adds parser_config_defaults - the settings panel's starting
+// values, which its version diff reads while the version is written.
 var updateDatasetAllowedFields = map[string]bool{
 	"name": true, "avatar": true, "description": true, "embedding_model": true,
 	"permission": true, "parse_type": true, "pipeline_id": true, "pipeline_version_id": true, "chunk_method": true,
@@ -1129,6 +1131,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	var req service.SearchDatasetsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1206,6 +1209,9 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		return
 	}
 
+	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
+		return
+	}
 	common.RespondSuccess(c, resp, "success")
 }
 
@@ -1223,6 +1229,7 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	datasetID := c.Param("dataset_id")
 	if datasetID == "" {
@@ -1276,6 +1283,9 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		return
 	}
 
+	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
+		return
+	}
 	common.RespondSuccess(c, resp, "success")
 }
 

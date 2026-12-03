@@ -39,7 +39,8 @@ func ProbeEmbeddingDimension(ctx context.Context, factory *ModelFactory, tenantI
 			}
 			response = resp
 			return nil
-		}, nil)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return 0, err
 	}

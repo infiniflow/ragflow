@@ -61,6 +61,7 @@ export interface PromptConfig {
   search1api_api_key?: string;
   searchapi_api_key?: string;
   serply_api_key?: string;
+  specstream_api_key?: string;
   tavily_api_key?: string;
   youcom_api_key?: string;
   web_search_provider?: WebSearchProvider;
@@ -177,8 +178,8 @@ export interface IReferenceChunk {
   doc_id?: string;
   document_name: string;
   docnm_kwd?: string;
-  dataset_id: string;
-  kb_id?: string;
+  dataset_id: string | string[];
+  kb_id?: string | string[];
   image_id: string;
   img_id?: string;
   similarity: number;

@@ -28,6 +28,7 @@ import (
 	"mime/quotedprintable"
 	"net/mail"
 	"path/filepath"
+	"ragflow/internal/license"
 	"regexp"
 	"strings"
 	"time"
@@ -365,6 +366,11 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 			continue
 		}
 
+		// An untyped body part defaults to text/plain, except inside
+		// multipart/digest where the default is message/rfc822 (RFC 2046 §5.1).
+		if partCT == "" && mediaType != "multipart/digest" && !isAttachmentPart(part) {
+			partMedia = "text/plain"
+		}
 		raw, _ := io.ReadAll(part)
 		raw = decodeCTE(raw, part.Header.Get("Content-Transfer-Encoding"))
 		decoded := decodeMailPayload(raw, partParams["charset"])
@@ -721,7 +727,7 @@ func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[s
 			})
 		} else {
 			np, actual, err := GetTextOnlyParser(ft, []byte(payload))
-			if errors.Is(err, utility.ErrFeatureDisabled) {
+			if errors.Is(err, license.ErrFeatureDisabled) {
 				return nil, fmt.Errorf("email attachment %q: %w", fn, err)
 			}
 			if err != nil {
@@ -741,7 +747,7 @@ func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[s
 			// parseMSG recover.
 			common.Warn("email: attachment re-parse panicked, skipping", zap.String("file", fn))
 		}
-		if errors.Is(res.Err, utility.ErrFeatureDisabled) {
+		if errors.Is(res.Err, license.ErrFeatureDisabled) {
 			return nil, fmt.Errorf("email attachment %q: %w", fn, res.Err)
 		}
 		if panicked || res.Err != nil {

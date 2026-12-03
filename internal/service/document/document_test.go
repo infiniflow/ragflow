@@ -4521,7 +4521,10 @@ func TestUpdateDatasetDocumentParseTypeBuiltin(t *testing.T) {
 	// the builtin branch's canvas-clearing behavior would go undetected.
 	priorPipeline := "1234567890abcdef1234567890abcdef"
 	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").
-		Update("pipeline_id", priorPipeline).Error; err != nil {
+		Updates(map[string]any{
+			"pipeline_id":         priorPipeline,
+			"pipeline_version_id": "v-builtin-0001",
+		}).Error; err != nil {
 		t.Fatalf("seed prior pipeline: %v", err)
 	}
 
@@ -4552,6 +4555,12 @@ func TestUpdateDatasetDocumentParseTypeBuiltin(t *testing.T) {
 	}
 	if updated.PipelineID != nil && *updated.PipelineID != "" {
 		t.Fatalf("persisted pipeline_id = %q, want cleared", *updated.PipelineID)
+	}
+	// The pin goes with the canvas it was made on: a row that kept it would name
+	// a version of a pipeline it no longer runs under, and the history would read
+	// the switch as "tracking the latest version".
+	if updated.PipelineVersionID != nil {
+		t.Fatalf("persisted pipeline_version_id = %q, want cleared", *updated.PipelineVersionID)
 	}
 }
 
@@ -5561,7 +5570,7 @@ func TestFileDeleteRemovesLinkedDocument(t *testing.T) {
 	// We need a local-source file so the deletion path is exercised.
 	loc := "doc.pdf"
 	testFile := &entity.File{
-		ID: "file-1", ParentID: "kb-1", TenantID: "tenant-1", CreatedBy: "user-1",
+		ID: "file-1", ParentID: "kb-1", UserID: "user-1", TenantID: "tenant-1", CreatedBy: "user-1",
 		Name: "test.pdf", Location: &loc, SourceType: "", Type: "pdf",
 	}
 	if err := dao.DB.Create(testFile).Error; err != nil {

@@ -202,7 +202,7 @@ func (s *SkillIndexerService) indexSkill(ctx context.Context, tenantID, spaceID 
 	}
 
 	// ES document ID cannot contain '/' - replace with '_'
-	docID := strings.ReplaceAll(skill.ID, "/", "_")
+	docID := skillDocumentID(docEngine, skill.ID)
 
 	common.Info(fmt.Sprintf("Calling IndexDocument: indexName=%s, docID=%s, engineType=%s", indexName, docID, docEngine.GetType()))
 	if err := docEngine.IndexDocument(ctx, indexName, docID, doc); err != nil {
@@ -311,7 +311,7 @@ func (s *SkillIndexerService) batchIndexSkills(ctx context.Context, tenantID, sp
 		}
 
 		// ES document ID cannot contain '/' - replace with '_'
-		docID := strings.ReplaceAll(skill.ID, "/", "_")
+		docID := skillDocumentID(docEngine, skill.ID)
 
 		// Use skill.Version if available, otherwise default to "1.0.0"
 		skillVersion := skill.Version
@@ -379,6 +379,13 @@ func (s *SkillIndexerService) batchIndexSkills(ctx context.Context, tenantID, sp
 	return nil
 }
 
+func skillDocumentID(docEngine engine.DocEngine, id string) string {
+	if docEngine.GetType() == string(engine.EngineOpenGauss) {
+		return id
+	}
+	return strings.ReplaceAll(id, "/", "_")
+}
+
 // DeleteSkillIndex deletes a skill's index by skill ID
 // Returns nil if the document doesn't exist (idempotent delete)
 func (s *SkillIndexerService) DeleteSkillIndex(ctx context.Context, spaceID, skillID string, docEngine engine.DocEngine) error {
@@ -389,7 +396,7 @@ func (s *SkillIndexerService) DeleteSkillIndex(ctx context.Context, spaceID, ski
 	spaceID = normalizeSpaceID(spaceID)
 	indexName := SkillIndexName(tenantID, spaceID)
 	// ES document ID cannot contain '/' - replace with '_'
-	docID := strings.ReplaceAll(skillID, "/", "_")
+	docID := skillDocumentID(docEngine, skillID)
 	if err := docEngine.DeleteDocument(ctx, indexName, docID); err != nil {
 		// Check if it's a "not found" error - this is OK, document might not have been indexed
 		if strings.Contains(err.Error(), "not found") {
@@ -403,10 +410,14 @@ func (s *SkillIndexerService) DeleteSkillIndex(ctx context.Context, spaceID, ski
 }
 
 func (s *SkillIndexerService) deleteSkillByName(ctx context.Context, tenantID, spaceID, skillName string, docEngine engine.DocEngine) error {
+	// openGauss upserts by skill_id. A display name may be another skill's ID.
+	if engine.Type(docEngine) == engine.EngineOpenGauss {
+		return nil
+	}
 	spaceID = normalizeSpaceID(spaceID)
 	indexName := SkillIndexName(tenantID, spaceID)
 
-	docID := strings.ReplaceAll(skillName, "/", "_")
+	docID := skillDocumentID(docEngine, skillName)
 	if err := docEngine.DeleteDocument(ctx, indexName, docID); err != nil {
 		common.Debug(fmt.Sprintf("Document %s not found in index %s", skillName, indexName))
 	}
@@ -963,7 +974,8 @@ func (s *SkillIndexerService) generateEmbedding(ctx context.Context, text, embdI
 	}
 
 	// Group failover: a gp- reference whose member fails the embedding call
-	// flips inactive and retries once on the next member.
+	// flips inactive and retries once on the next member. A rejected payload
+	// fails identically on any member and must not flip one.
 	var response []models.EmbeddingData
 	err := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeEmbedding, embdID,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
@@ -979,7 +991,8 @@ func (s *SkillIndexerService) generateEmbedding(ctx context.Context, text, embdI
 			}
 			response = resp
 			return nil
-		}, nil)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -1002,7 +1015,8 @@ func (s *SkillIndexerService) generateEmbeddings(ctx context.Context, texts []st
 
 	common.Info(fmt.Sprintf("Getting embedding model for %s", embdID))
 	// Group failover: a gp- reference whose member fails the embedding call
-	// flips inactive and retries once on the next member.
+	// flips inactive and retries once on the next member. A rejected payload
+	// fails identically on any member and must not flip one.
 	var response []models.EmbeddingData
 	err := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeEmbedding, embdID,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
@@ -1017,7 +1031,8 @@ func (s *SkillIndexerService) generateEmbeddings(ctx context.Context, texts []st
 			}
 			response = resp
 			return nil
-		}, nil)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -1034,5 +1049,40 @@ func (s *SkillIndexerService) generateEmbeddings(ctx context.Context, texts []st
 // This follows Python's approach: use actual embedding result to determine dimension
 // If embedding API fails, returns error (cannot create table without knowing dimension)
 func (s *SkillIndexerService) getEmbeddingDimension(ctx context.Context, tenantID, embdID string) (int, error) {
-	return ProbeEmbeddingDimension(ctx, s.modelFactory, tenantID, embdID)
+	if s.modelFactory == nil {
+		return 0, fmt.Errorf("model provider not set")
+	}
+
+	if embdID == "" {
+		return 0, fmt.Errorf("embedding model ID not configured")
+	}
+
+	// Group failover: a gp- reference whose member fails the probe call
+	// flips inactive and retries once on the next member. A rejected payload
+	// fails identically on any member and must not flip one.
+	// Use simple test text like Python does: embedding_model.encode(["ok"])
+	var response []models.EmbeddingData
+	err := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeEmbedding, embdID,
+		func(ctx context.Context) (*models.EmbeddingModel, error) {
+			return s.modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)
+		}, nil,
+		func(ctx context.Context, embeddingModel *models.EmbeddingModel) error {
+			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{"ok"}}, nil, nil)
+			if invErr != nil {
+				return fmt.Errorf("failed to encode test text: %w", invErr)
+			}
+			if len(resp) == 0 || len(resp[0].Embedding) == 0 {
+				return fmt.Errorf("embedding returned empty vector")
+			}
+			response = resp
+			return nil
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
+	if err != nil {
+		return 0, err
+	}
+
+	dimension := len(response[0].Embedding)
+	common.Info(fmt.Sprintf("Got embedding dimension from API: %d", dimension))
+	return dimension, nil
 }

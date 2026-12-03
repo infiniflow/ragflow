@@ -18,6 +18,7 @@ export default {
       total: 'Total',
       top: 'Top {{top}}',
       rename: 'Rename',
+      renameDescription: 'Enter a new name for this item.',
       name: 'Name',
       save: 'Save',
       stop: 'Stop',
@@ -28,7 +29,9 @@ export default {
       descriptionMaxLength: 'Description must be at most {{max}} characters.',
       next: 'Next',
       create: 'Create',
+      createdAt: 'Created at',
       edit: 'Edit',
+      configuration: 'Configuration',
       upload: 'Upload',
       english: 'English',
       portugueseBr: 'Portuguese (Brazil)',
@@ -61,6 +64,21 @@ export default {
       download: 'Download',
       close: 'Close',
       preview: 'Preview',
+      documentPreview: {
+        htmlTitle: 'HTML document preview',
+        emailHtmlTitle: 'Email HTML preview',
+        decodeFailed: 'Failed to decode document content',
+        emailParseFallback:
+          'Failed to parse this email. Showing the original source instead.',
+        from: 'From',
+        to: 'To',
+        cc: 'CC',
+        date: 'Date',
+        noSubject: '(No subject)',
+        emptyEmailBody: '(No body content)',
+        attachments: 'Attachments ({{count}})',
+        unnamedAttachment: 'Unnamed attachment',
+      },
       move: 'Move',
       warn: 'Warn',
       action: 'Action',
@@ -140,6 +158,15 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: 'Help',
+    },
+    home: {
+      banner: 'Featured updates',
+      slide: 'Slide {{number}}',
+      recents: 'Recents',
+      noRecents: 'No recent applications',
+      templates: 'Templates',
+      loading: 'Loading templates...',
+      noTemplates: 'No templates available',
     },
     sidebar: {
       context: 'Context',
@@ -415,7 +442,6 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       },
       sideBar: {
         messages: 'Messages',
-        configuration: 'Configuration',
       },
     },
     knowledgeList: {
@@ -601,6 +627,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
           'chunk:tags': 'Tag extraction',
           'chunk:resume': 'Checkpoint recovery',
           'chunk:remaining': 'Information completion',
+          'image:crop': 'Image cropping',
           'chunk:embed': 'Embedding',
           'chunk:claim': 'Claim extraction',
           'batch:generate': 'Batch generation',
@@ -618,14 +645,13 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       chunkMethodTab: 'Chunk method',
       testResults: 'Results',
       testSetting: 'Setting',
-      retrievalTesting: 'Retrieval testing',
+      retrievalTesting: 'Retrieval',
       retrievalTestingDescription:
-        'Conduct a retrieval test to check if RAGFlow can recover the intended content for the LLM.',
+        'Run retrieval to check if RAGFlow can recover the intended content for the LLM.',
       Parse: 'Parse',
       dataset: 'Dataset',
-      testing: 'Retrieval testing',
+      testing: 'Retrieval',
       files: 'files',
-      configuration: 'Configuration',
       knowledgeGraph: 'Knowledge graph',
       compilation: 'Compilation',
       name: 'Name',
@@ -659,7 +685,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       noTestResultsForNotRuned:
         'No test has been run yet. Results will appear here.',
       testingDescription:
-        'Conduct a retrieval test to check if RAGFlow can recover the intended content for the LLM. If you have adjusted the default settings, such as keyword similarity weight or similarity threshold, to achieve the optimal results, be aware that these changes will not be automatically saved. You must apply them to your chat assistant settings or the Retrieval agent component settings.',
+        'Run retrieval to check if RAGFlow can recover the intended content for the LLM. If you have adjusted the default settings, such as keyword similarity weight or similarity threshold, to achieve the optimal results, be aware that these changes will not be automatically saved. You must apply them to your chat assistant settings or the Retrieval agent component settings.',
       similarityThreshold: 'Similarity threshold',
       similarityThresholdTip:
         'RAGFlow employs either a combination of weighted keyword similarity and weighted vector cosine similarity, or a combination of weighted keyword similarity and weighted reranking score during retrieval when a reranker model is selected. This parameter sets the threshold for similarities between the user query and chunks. Any chunk with a similarity score below this threshold will be excluded from the results. By default, the threshold is set to 20. This means that only chunks with hybrid similarity score of 20 or higher will be retrieved. If the vector similarity weight is set to 0, this threshold does not apply.',
@@ -1165,7 +1191,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       addPhotosAndFiles: 'Add photos and files',
       exit: 'Exit',
       multipleModels: 'Multiple models',
-      settings: 'Settings',
       applyModelConfigs:
         'Use this model and its settings in single-model Chat.',
       conversations: 'Conversations',
@@ -1281,7 +1306,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       thinkingDisabled: 'Disabled',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
-      thinkingLevelAgenticDescription: 'Self-directed corpus exploration',
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic template',
@@ -1412,6 +1436,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       serplyApiKeyTip:
         'When Serply is selected, its web search results supplement dataset retrieval.',
       serplyApiKeyMessage: 'Please enter your Serply API Key',
+      specstreamApiKeyTip:
+        'When SpecStream is selected, its web search results supplement dataset retrieval.',
+      specstreamApiKeyMessage: 'Please enter your SpecStream API Key',
       tavilyApiKeyTip:
         'If an API Key is correctly set here, Tavily-based web searches will be used to supplement dataset retrieval.',
       tavilyApiKeyMessage: 'Please enter your Tavily API Key',
@@ -1605,6 +1632,16 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldZendeskDomain: 'Zendesk Domain',
       dataSourceFieldZendeskEmail: 'Zendesk Email',
       dataSourceFieldZendeskToken: 'Zendesk Token',
+      dataSourceFieldMaydayClientId: 'Client ID',
+      dataSourceFieldMaydayClientSecret: 'Client secret',
+      dataSourceFieldMaydayBaseUrl: 'API base URL',
+      dataSourceFieldMaydayTokenUrl: 'OAuth token URL',
+      dataSourceFieldMaydayCollections: 'Collections',
+      dataSourceFieldMaydayCollectionsTip:
+        'Optional. Comma-separated collection IDs or names; sub-collections are included. Leave blank to sync all collections.',
+      dataSourceFieldMaydayLanguages: 'Languages',
+      dataSourceFieldMaydayLanguagesTip:
+        'Optional. Comma-separated Mayday locales such as fr-fr or en-gb. Leave blank to sync every language that has published articles.',
       dataSourceFieldContent: 'Content',
       dataSourceFieldDatabase: 'Database',
       dataSourceFieldSqlQuery: 'SQL Query',
@@ -1630,6 +1667,10 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldApiKeyHeaderName: 'API Key Header Name',
       dataSourceFieldApiKeyValue: 'API Key Value',
       dataSourceFieldBearerToken: 'Bearer Token',
+      dataSourceFieldTokenUrl: 'Token URL',
+      dataSourceFieldScope: 'Scope',
+      dataSourceFieldClientAuthMethod: 'Client authentication',
+      dataSourceFieldTokenParams: 'Extra token parameters',
       dataSourceFieldContentFields: 'Content Fields',
       dataSourceFieldMetadataFields: 'Metadata Fields',
       dataSourceFieldPaginationType: 'Pagination Type',
@@ -1711,6 +1752,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceOptionApiKeyHeader: 'API Key (Header)',
       dataSourceOptionBearerToken: 'Bearer Token',
       dataSourceOptionBasicAuth: 'Basic Auth',
+      dataSourceOptionOAuth2ClientCredentials: 'OAuth 2.0 client credentials',
+      dataSourceOptionClientAuthBody: 'Credentials in request body',
+      dataSourceOptionClientAuthBasic: 'HTTP Basic',
       dataSourceOptionPage: 'Page',
       dataSourceOptionOffset: 'Offset',
       dataSourceOptionCursor: 'Cursor',
@@ -1817,6 +1861,8 @@ Example: Virtual Hosted Style`,
         'Email address that has access to the Drive content being synced',
       zendeskDescription:
         'Connect your Zendesk to sync tickets, articles, and other content.',
+      maydayDescription:
+        'Connect your Mayday knowledge base to sync customer service articles and collections.',
       zoteroDescription:
         'Connect your Zotero library to sync PDF attachments from papers and references.',
       dataSourceFieldZoteroUserId: 'Zotero user ID',
@@ -2152,6 +2198,18 @@ Example: Virtual Hosted Style`,
         'Username is required when Auth Type is Basic Auth.',
       restApiValidationBasicPasswordRequired:
         'Password is required when Auth Type is Basic Auth.',
+      restApiValidationTokenUrlRequired:
+        'Token URL is required when auth type is OAuth 2.0 client credentials.',
+      restApiValidationClientIdRequired:
+        'Client ID is required when auth type is OAuth 2.0 client credentials.',
+      restApiValidationClientSecretRequired:
+        'Client secret is required when auth type is OAuth 2.0 client credentials.',
+      restApiTokenUrlTip:
+        'OAuth 2.0 token endpoint. RAGFlow exchanges the client ID and secret here for an access token and requests a new one before it expires. The token URL and base URL must use HTTPS.',
+      restApiScopeTip:
+        'Optional space-separated scopes to request with the access token.',
+      restApiTokenParamsTip:
+        'Optional extra token request parameters as key=value, one per line, such as audience.',
       restApiTestConnection: 'Test connection',
       restApiTestSuccess: 'REST API connector validated successfully.',
       restApiTestFailed:
@@ -2237,7 +2295,7 @@ Example: Virtual Hosted Style`,
       password: 'Password',
       passwordDescription:
         'Please enter your current password to change your password.',
-      model: 'Model providers',
+      model: 'Models',
       systemModelDescription: 'Please complete these settings before beginning',
       dataSources: 'Data sources',
       team: 'Team',
@@ -2596,8 +2654,8 @@ Example: Virtual Hosted Style`,
         decision: 'Decision',
         scoring: 'Scoring',
       },
-      showToc: 'Show content',
-      hideToc: 'Hide content',
+      showToc: 'Show table of contents',
+      hideToc: 'Hide table of contents',
       listModels: 'List models',
       allModels: 'All models',
       listModelsSearchPlaceholder: 'Search models…',
@@ -2661,6 +2719,8 @@ Example: Virtual Hosted Style`,
     },
     knowledgeCompilation: {
       addTemplateGroup: 'Add template',
+      addTemplateGroupDescription:
+        'Configure the template and save it to create a compilation template group.',
       editTemplateGroup: 'Edit template',
       deleteTemplateGroupTitle: 'Delete template group',
       deleteTemplateGroupDescription:
@@ -2846,6 +2906,7 @@ Example: Virtual Hosted Style`,
       uploadFolderTitle: 'Upload folder',
       folder: 'Folder',
       files: 'Files',
+      allFiles: 'All files',
       name: 'Name',
       uploadDate: 'Uploaded at',
       knowledgeBase: 'Dataset',
@@ -2883,6 +2944,9 @@ Example: Virtual Hosted Style`,
       includeHeadingContent: 'Separate parent-heading content',
       includeHeadingContentTip:
         'When enabled, chunks include only their heading path and content; content immediately following a parent heading is kept as a separate chunk.',
+      chunkTokenCap: 'Chunk token cap',
+      chunkTokenCapTip:
+        'Maximum tokens per text chunk. Chunks exceeding the cap are re-split on sentence boundaries; boundary-less runs are hard-split. Tables and images are not split.',
       rootAsHeading: 'Set first chunk as global context',
       rootAsHeadingTip:
         'Treats the first split as a global heading to maintain consistent context across the document hierarchy. Ideal for resumes where the first section identifies the subject.',
@@ -3327,6 +3391,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       search1APICrawlUrl: 'URL',
       search1APICrawlUrlTip:
         'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
+      specStreamSearch: 'SpecStream',
+      specStreamSearchDescription:
+        'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',
+      specStreamApiKeyTip: 'Required. Create an API Key at specstream.ai.',
+      specStreamPassages: 'Passages',
+      specStreamPassagesTip:
+        'Also return extracted text passages from the top matching pages, so no separate fetch is needed.',
+      specStreamExtract: 'SpecStream extract',
+      specStreamExtractDescription:
+        'Read a web page or document (PDF, Word, Excel) with the SpecStream Extract API and return its title and main text. An API Key is required.',
+      specStreamExtractUrl: 'URL',
+      specStreamExtractUrlTip:
+        'The absolute HTTP or HTTPS URL of the page or document to read. As an agent tool, the agent supplies the URL.',
       anySearchSearch: 'AnySearch',
       anySearchSearchDescription:
         'Web and vertical search through AnySearch: general web results, or finance, academic, code, legal and other verticals. Works without an API key.',
@@ -3350,6 +3427,18 @@ Best for: Documents with flowing, contextually connected content — such as boo
       anySearchLanguage: 'Language',
       anySearchLanguageTip:
         "The preferred result language, such as en or zh-CN. Leave it blank to use AnySearch's default. As an agent tool, the agent can pick a language for each call.",
+      datacircle: 'Datacircle',
+      datacircleDescription:
+        'Find the best GTM APIs with Datacircle: list every API, see who is best for each and search every plan. No API Key is needed.',
+      datacircleApi: 'API',
+      datacircleApiTip:
+        'The API whose plans to list, such as Employee email or email-finder. Leave it and the query empty to list every API with its best plan. As an agent tool, the agent picks the API for each call.',
+      datacircleSort: 'Sort by',
+      datacircleSortTip:
+        'Score puts the best plans first. Price puts the lowest price per 1,000 first. Provider sorts by name. As an agent tool, the agent can change the order for each call.',
+      datacircleSortScore: 'Score',
+      datacircleSortPrice: 'Price',
+      datacircleSortProvider: 'Provider',
       docGenerator: 'Doc Generator',
       docGeneratorDescription: `Generate a file from Markdown content.`,
       subtitle: 'Subtitle',
@@ -3716,8 +3805,6 @@ Best for: Documents with flowing, contextually connected content — such as boo
       noModelInputs: 'No model calls were captured in this run.',
       modelInputsUnavailable: 'Model inputs are unavailable for this run.',
       testRunError: 'Test run failed ({{code}}): {{message}}',
-      debugRunLimits:
-        'A debug run verifies that the flow executes without errors: PDF parses only the first 2 pages (other formats parse all pages); if a chunker node is present, only the first 3 chunks are previewed; if a knowledge-compiler node is present, it runs locally only and does not trigger a dataset rebuild or notification.',
       template: 'Template',
       templateDescription:
         'A component that formats the output of other components.1. Supports Jinja2 templates, will first convert the input to an object and then render the template, 2. Simultaneously retains the original method of using {parameter} string replacement',
@@ -3789,7 +3876,7 @@ This delimiter is used to split the input text into several text pieces echo of 
       mergePath: 'Merge path',
       mergePathTip:
         'When enabled, a dot suffix immediately after a variable is merged into a path query, such as {node@result.name}.',
-      historyVersion: 'Version history',
+      historyVersion: 'Versions',
       version: {
         created: 'Created',
         details: 'Version details',
@@ -3821,16 +3908,16 @@ This delimiter is used to split the input text into several text pieces echo of 
           'The current agent DSL will be replaced by this version. Save again to create a new version.',
       },
       canvas: 'Canvas',
-      setting: 'Setting',
+      setting: 'Settings',
       settings: {
         agentSetting: 'Agent settings',
-        title: 'title',
-        description: 'description',
+        title: 'Name',
+        description: 'Description',
         upload: 'Upload',
-        photo: 'Photo',
-        permissions: 'Permissions',
+        photo: 'Avatar',
+        permissions: 'Permission',
         permissionsTip: 'You can set the permissions of the team members here.',
-        me: 'me',
+        me: 'Only Me',
         team: 'Team',
       },
       noMoreData: 'No more data',
@@ -3968,17 +4055,17 @@ This process aggregates variables from multiple branches into a single variable 
       createPipeline: 'Ingestion pipeline',
       createIngestionPipeline: 'Create ingestion pipeline',
       createWorkflow: 'Create workflow',
+      createDialogDescription: 'Complete the form to continue.',
       createCompilationOperator: 'Create compilation operator',
       tabList: {
-        ingestionPipeline: 'Ingestion pipeline',
-        compilationOperator: 'Compilation operator',
+        ingestionPipeline: 'Pipeline',
+        compilationOperator: 'Compilation',
         workflow: 'Workflow',
       },
       parser: 'Parser',
       parserDescription:
         'Extracts raw text and structure from files for downstream processing.',
       tokenizer: 'Indexer',
-      tokenizerRequired: 'Please add the Indexer node first',
       nodeFormInvalid: 'Invalid settings, please fix them first',
       apiKeyRequired: 'Please enter the API Key',
       apiKeyMissing: 'No API key configured, please enter one first',
@@ -4032,7 +4119,7 @@ This process aggregates variables from multiple branches into a single variable 
         'No additional configuration is required for this chunker.',
       pageChunkerDescription:
         'No additional configuration is required for this chunker.',
-      extractor: 'Transformer',
+      extractor: 'Extractor',
       extractorDescription:
         'Use an LLM to extract structured insights from document chunks—such as summaries, classifications, etc.',
       compiler: 'Compiler',
@@ -4073,8 +4160,6 @@ The Indexer will store the content in the corresponding data structures for the 
       // systemPrompt: 'System Prompt',
       systemPromptPlaceholder:
         'Enter system prompt for image analysis, if empty the system default value will be used',
-      exportJson: 'Export JSON',
-      viewResult: 'View result',
       running: 'Running',
       summary: 'Summary',
       keywords: 'Auto keywords',
@@ -4309,7 +4394,6 @@ Important structured information may include: names, dates, locations, events, k
       copySuccess: 'Copy Success',
       welcomeBack: 'Welcome back',
       searchSettings: 'Search settings',
-      settings: 'Settings',
       name: 'Name',
       nameRequired: 'Name is required',
       avatar: 'Avatar',
@@ -4605,7 +4689,7 @@ Important structured information may include: names, dates, locations, events, k
     },
     explore: {
       title: 'Launch',
-      sessions: 'Sessions',
+      sessions: 'Conversation',
       newSession: 'New Session',
       newSessionLabel: 'Start a new conversation',
       deleteSession: 'Delete Session',

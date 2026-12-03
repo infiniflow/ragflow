@@ -20,11 +20,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/testutil"
@@ -105,7 +107,7 @@ func (s *deletionStorage) Remove(_ context.Context, bucket, name string, _ ...st
 }
 func setupUserDeletionDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db := testutil.SetupTestDB(t,
+	models := []interface{}{
 		&entity.User{}, &entity.Tenant{}, &entity.UserTenant{},
 		&entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.File{}, &entity.File2Document{},
 		&entity.Chat{}, &entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ConversationReference{},
@@ -116,10 +118,12 @@ func setupUserDeletionDB(t *testing.T) *gorm.DB {
 		&entity.CompilationTemplate{}, &entity.CompilationTemplateGroup{},
 		&entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{},
 		&entity.KnowledgeCompileDataset{}, &entity.WikiDocumentDirty{}, &entity.PipelineOperationLog{},
-		&entity.IngestionTask{}, &entity.IngestionTaskLog{}, &entity.FileCommit{}, &entity.FileCommitItem{},
+		&entity.IngestionTask{}, &entity.IngestionTaskLog{},
 		&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{},
 		&entity.TenantLangfuse{}, &entity.APIToken{}, &entity.InvitationCode{},
-	)
+	}
+	models = append(models, fileCommitTestModels()...)
+	db := testutil.SetupTestDB(t, models...)
 	t.Cleanup(testutil.ReplaceDBForTest(t, db))
 	return db
 }
@@ -172,10 +176,7 @@ func TestDeleteUserRemovesOwnedDataAndJoinedDocuments(t *testing.T) {
 	insert("INSERT INTO tenant_model_provider (id, provider_name, tenant_id) VALUES (?, ?, ?)", "provider", "custom", "user-1")
 	insert("INSERT INTO tenant_model_instance (id, instance_name, provider_id, api_key) VALUES (?, ?, ?, ?)", "instance", "custom", "provider", "secret")
 	insert("INSERT INTO tenant_model (id, model_name, provider_id, instance_id, model_type) VALUES (?, ?, ?, ?, ?)", "model", "model", "provider", "instance", 1)
-	insert("INSERT INTO file_commit (id, folder_id, message, author_id, file_count) VALUES (?, ?, ?, ?, ?)", "own-commit", "own-kb", "Own page edit", "user-2", 1)
-	insert("INSERT INTO file_commit_item (id, commit_id, file_id, operation) VALUES (?, ?, ?, ?)", "own-commit-item", "own-commit", "own-page", "add")
-	insert("INSERT INTO file_commit (id, folder_id, message, author_id, file_count) VALUES (?, ?, ?, ?, ?)", "other-commit", "team-kb", "Other page edit", "user-2", 1)
-	insert("INSERT INTO file_commit_item (id, commit_id, file_id, operation) VALUES (?, ?, ?, ?)", "other-commit-item", "other-commit", "other-page", "add")
+	insertFileCommitFixtures(t, insert)
 
 	for _, table := range []string{"evaluation_datasets", "evaluation_cases", "evaluation_runs", "evaluation_results"} {
 		insert("CREATE TABLE " + table + " (id TEXT, tenant_id TEXT, created_by TEXT, dataset_id TEXT, run_id TEXT, case_id TEXT)")
@@ -190,9 +191,12 @@ func TestDeleteUserRemovesOwnedDataAndJoinedDocuments(t *testing.T) {
 	service := UserDeletionService{}
 	service.engine = docEngine
 	service.storage = store
-	result, err := service.Delete(t.Context(), &entity.User{ID: "user-1", Email: "user@example.com"})
+	snapshot, result, err := service.DeleteTx(t.Context(), dao.DB, &entity.User{ID: "user-1", Email: "user@example.com"})
 	if err != nil {
-		t.Fatalf("DeleteUser: %v", err)
+		t.Fatalf("DeleteTx: %v", err)
+	}
+	if warnings := service.CleanupUserExternal(t.Context(), snapshot); len(warnings) != 0 {
+		t.Fatalf("CleanupUserExternal warnings: %v", warnings)
 	}
 	for _, table := range []string{"evaluation_datasets", "evaluation_cases", "evaluation_runs", "evaluation_results"} {
 		var count int64
@@ -206,15 +210,16 @@ func TestDeleteUserRemovesOwnedDataAndJoinedDocuments(t *testing.T) {
 	if result.UserCount != 1 || result.TenantCount != 1 {
 		t.Fatalf("unexpected deletion result: %+v", result)
 	}
-	for _, item := range [][2]string{
+	gone := [][2]string{
 		{"knowledgebase", "own-kb"}, {"document", "joined-doc"}, {"file", "own-file"}, {"file", "joined-file"},
 		{"search", "own-search"}, {"search", "joined-search"}, {"dialog", "own-chat"},
 		{"conversation", "own-conversation"}, {"conversation", "joined-conversation"}, {"api_4_conversation", "own-api-conversation"}, {"api_4_conversation", "agent-conversation"},
 		{"user_canvas", "agent"}, {"user_canvas_version", "agent-version"}, {"chat_channel", "channel"},
 		{"memory", "memory"}, {"tenant_model_provider", "provider"}, {"tenant_model_instance", "instance"},
-		{"tenant_model", "model"}, {"file_commit", "own-commit"},
-		{"file_commit_item", "own-commit-item"},
-	} {
+		{"tenant_model", "model"},
+	}
+	gone = append(gone, fileCommitCleanupGone()...)
+	for _, item := range gone {
 		var count int64
 		if err := db.Table(item[0]).Where("id = ?", item[1]).Count(&count).Error; err != nil {
 			t.Fatal(err)
@@ -233,7 +238,9 @@ func TestDeleteUserRemovesOwnedDataAndJoinedDocuments(t *testing.T) {
 			t.Fatalf("dependent rows remain in %s: count=%d, err=%v", table, count, err)
 		}
 	}
-	for _, tableID := range [][2]string{{"document", "other-doc"}, {"file", "other-file"}, {"search", "other-search"}, {"knowledgebase", "team-kb"}, {"dialog", "team-chat"}, {"conversation", "other-conversation"}, {"file_commit", "other-commit"}, {"file_commit_item", "other-commit-item"}} {
+	kept := [][2]string{{"document", "other-doc"}, {"file", "other-file"}, {"search", "other-search"}, {"knowledgebase", "team-kb"}, {"dialog", "team-chat"}, {"conversation", "other-conversation"}}
+	kept = append(kept, fileCommitCleanupKept()...)
+	for _, tableID := range kept {
 		var count int64
 		if err := db.Table(tableID[0]).Where("id = ?", tableID[1]).Count(&count).Error; err != nil || count != 1 {
 			t.Fatalf("shared resource %s/%s missing: count=%d, err=%v", tableID[0], tableID[1], count, err)
@@ -272,7 +279,7 @@ func TestDeleteUserRemovesOwnedDataAndJoinedDocuments(t *testing.T) {
 	}
 }
 
-func TestDeleteUserKeepsUserWhenExternalCleanupFails(t *testing.T) {
+func TestDeleteUserCommitsWhenExternalCleanupFails(t *testing.T) {
 	db := setupUserDeletionDB(t)
 	if err := db.Exec("INSERT INTO user (id, email, nickname, is_active, is_authenticated, is_anonymous) VALUES (?, ?, ?, ?, ?, ?)", "user-1", "user@example.com", "User", "0", "1", "0").Error; err != nil {
 		t.Fatal(err)
@@ -286,16 +293,21 @@ func TestDeleteUserKeepsUserWhenExternalCleanupFails(t *testing.T) {
 	service := UserDeletionService{}
 	service.engine = &deletionEngine{}
 	service.storage = &deletionStorage{err: errors.New("storage unavailable")}
-	if _, err := service.Delete(t.Context(), &entity.User{ID: "user-1", Email: "user@example.com"}); err == nil || !strings.Contains(err.Error(), "storage unavailable") {
-		t.Fatalf("DeleteUser error = %v", err)
+	snapshot, _, err := service.DeleteTx(t.Context(), dao.DB, &entity.User{ID: "user-1", Email: "user@example.com"})
+	if err != nil {
+		t.Fatalf("DeleteTx must commit despite external cleanup failure: %v", err)
 	}
 	var count int64
-	if err := db.Model(&entity.User{}).Where("id = ?", "user-1").Count(&count).Error; err != nil || count != 1 {
-		t.Fatalf("user was deleted after external failure: count=%d, err=%v", count, err)
+	if err := db.Model(&entity.User{}).Where("id = ?", "user-1").Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("user should be deleted after DB commit: count=%d, err=%v", count, err)
+	}
+	warnings := service.CleanupUserExternal(t.Context(), snapshot)
+	if len(warnings) == 0 || !strings.Contains(warnings[0], "storage unavailable") {
+		t.Fatalf("cleanup warnings = %v, want storage failure", warnings)
 	}
 }
 
-func TestDeleteUserKeepsUserWhenDatasetBucketRemovalFails(t *testing.T) {
+func TestDeleteUserCommitsWhenBucketRemovalFails(t *testing.T) {
 	db := setupUserDeletionDB(t)
 	if err := db.Exec("INSERT INTO user (id, email, nickname, is_active, is_authenticated, is_anonymous) VALUES (?, ?, ?, ?, ?, ?)", "user-1", "user@example.com", "User", "0", "1", "0").Error; err != nil {
 		t.Fatal(err)
@@ -306,12 +318,17 @@ func TestDeleteUserKeepsUserWhenDatasetBucketRemovalFails(t *testing.T) {
 	service := UserDeletionService{}
 	service.engine = &deletionEngine{}
 	service.storage = &deletionStorage{bucketErr: errors.New("storage unavailable")}
-	if _, err := service.Delete(t.Context(), &entity.User{ID: "user-1", Email: "user@example.com"}); err == nil || !strings.Contains(err.Error(), "remove dataset bucket Dataset (dataset): storage unavailable") {
-		t.Fatalf("DeleteUser error = %v", err)
+	snapshot, _, err := service.DeleteTx(t.Context(), dao.DB, &entity.User{ID: "user-1", Email: "user@example.com"})
+	if err != nil {
+		t.Fatalf("DeleteTx must commit despite bucket failure: %v", err)
 	}
 	var count int64
-	if err := db.Model(&entity.User{}).Where("id = ?", "user-1").Count(&count).Error; err != nil || count != 1 {
-		t.Fatalf("user deleted after bucket failure: count=%d, err=%v", count, err)
+	if err := db.Model(&entity.User{}).Where("id = ?", "user-1").Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("user should be deleted after DB commit: count=%d, err=%v", count, err)
+	}
+	warnings := service.CleanupUserExternal(t.Context(), snapshot)
+	if len(warnings) == 0 || !strings.Contains(warnings[0], "storage unavailable") {
+		t.Fatalf("cleanup warnings = %v, want bucket failure", warnings)
 	}
 }
 
@@ -330,8 +347,12 @@ func TestDeleteUserContinuesWhenStorageItemsAreMissing(t *testing.T) {
 	service := UserDeletionService{}
 	service.engine = &deletionEngine{}
 	service.storage = store
-	if _, err := service.Delete(t.Context(), &entity.User{ID: "user-1", Email: "user@example.com"}); err != nil {
-		t.Fatalf("DeleteUser with missing storage items: %v", err)
+	snapshot, _, err := service.DeleteTx(t.Context(), dao.DB, &entity.User{ID: "user-1", Email: "user@example.com"})
+	if err != nil {
+		t.Fatalf("DeleteTx with missing storage items: %v", err)
+	}
+	if warnings := service.CleanupUserExternal(t.Context(), snapshot); len(warnings) != 0 {
+		t.Fatalf("CleanupUserExternal warnings: %v", warnings)
 	}
 	// Storage backends treat a missing object/bucket as a successful removal,
 	// so the idempotent Remove calls are still issued without a pre-check.
@@ -357,7 +378,7 @@ func TestDeleteUserRollsBackDatabaseCleanup(t *testing.T) {
 	if err := db.Migrator().DropTable(&entity.Search{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (UserDeletionService{}).Delete(t.Context(), &entity.User{ID: "user-1", Email: "user@example.com"}); err == nil {
+	if _, _, err := (UserDeletionService{}).DeleteTx(t.Context(), dao.DB, &entity.User{ID: "user-1", Email: "user@example.com"}); err == nil {
 		t.Fatal("expected SQL cleanup failure")
 	}
 	for _, item := range [][2]string{{"user", "user-1"}, {"user_canvas", "agent"}, {"user_canvas_version", "version"}} {
@@ -365,5 +386,19 @@ func TestDeleteUserRollsBackDatabaseCleanup(t *testing.T) {
 		if err := db.Table(item[0]).Where("id = ?", item[1]).Count(&count).Error; err != nil || count != 1 {
 			t.Fatalf("transaction did not preserve %s/%s: count=%d, err=%v", item[0], item[1], count, err)
 		}
+	}
+}
+
+func TestDeleteExternalDataCommentMatchesPostCommitOrder(t *testing.T) {
+	src, err := os.ReadFile("user_delete.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	if strings.Contains(text, "Keep the user row until cleanup succeeds") {
+		t.Fatal("stale comment still claims the user row is kept until cleanup succeeds")
+	}
+	if !strings.Contains(text, "The user row is already committed before external cleanup") {
+		t.Fatal("comment must state that the DB row is committed before external cleanup")
 	}
 }

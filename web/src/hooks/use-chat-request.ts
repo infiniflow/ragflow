@@ -345,7 +345,7 @@ export const useFetchSessionList = () => {
   const data = useMemo(
     () =>
       keyword
-        ? result.data.filter((session) => session.name.includes(keyword))
+        ? result.data.filter((session) => session.name?.includes(keyword))
         : result.data,
     [result.data, keyword],
   );

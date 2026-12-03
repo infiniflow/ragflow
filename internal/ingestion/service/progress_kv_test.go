@@ -23,7 +23,7 @@ import (
 
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion"
-	"ragflow/internal/progressstore"
+	"ragflow/internal/service/ingestprogress"
 )
 
 type recordedBegin struct {
@@ -44,7 +44,7 @@ func TestBeginProgressAttemptUsesContextToken(t *testing.T) {
 	task := &entity.IngestionTask{DocumentID: "doc1", DatasetID: "ds1", PipelineLogID: &logID}
 	beginner := &fakeProgressBeginner{}
 
-	e.beginProgressAttempt(progressstore.WithAttempt(context.Background(), "attempt-7"), task, beginner)
+	e.beginProgressAttempt(ingestprogress.WithAttempt(context.Background(), "attempt-7"), task, beginner)
 
 	if len(beginner.calls) != 1 {
 		t.Fatalf("BeginAttempt calls = %d, want 1", len(beginner.calls))
@@ -66,7 +66,7 @@ func TestBeginProgressAttemptSkipsWithoutTokenOrRun(t *testing.T) {
 	// No attempt token means this caller predates attempt fencing.
 	e.beginProgressAttempt(context.Background(), &entity.IngestionTask{DocumentID: "doc1", DatasetID: "ds1", PipelineLogID: &logID}, beginner)
 	// No run identity means there is no KV key to open.
-	e.beginProgressAttempt(progressstore.WithAttempt(context.Background(), "attempt-7"), &entity.IngestionTask{DocumentID: "doc1", DatasetID: "ds1"}, beginner)
+	e.beginProgressAttempt(ingestprogress.WithAttempt(context.Background(), "attempt-7"), &entity.IngestionTask{DocumentID: "doc1", DatasetID: "ds1"}, beginner)
 
 	if len(beginner.calls) != 0 {
 		t.Fatalf("BeginAttempt calls = %+v, want none", beginner.calls)
@@ -95,9 +95,9 @@ func TestProgressTerminalStatusMapping(t *testing.T) {
 		status string
 		want   string
 	}{
-		{string(entity.TaskStatusDone), progressstore.StatusCompleted},
-		{string(entity.TaskStatusFail), progressstore.StatusFailed},
-		{string(entity.TaskStatusCancel), progressstore.StatusStopped},
+		{string(entity.TaskStatusDone), ingestprogress.StatusCompleted},
+		{string(entity.TaskStatusFail), ingestprogress.StatusFailed},
+		{string(entity.TaskStatusCancel), ingestprogress.StatusStopped},
 		{"UNKNOWN", ""}, // non-terminal must not flip the snapshot
 	}
 	for _, tc := range cases {

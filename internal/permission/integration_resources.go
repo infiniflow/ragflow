@@ -19,8 +19,6 @@ import (
 	"context"
 
 	"ragflow/internal/entity"
-
-	"gorm.io/gorm/clause"
 )
 
 type skillSpaceAuthorization struct {
@@ -43,9 +41,6 @@ func (s *databaseSource) loadMCPServerTenants(ctx context.Context, ids []string)
 	query := s.db.WithContext(ctx).Model(&entity.MCPServer{}).
 		Select("id", "tenant_id").
 		Where("id IN ?", ids)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var servers []struct {
 		ID       string
 		TenantID string
@@ -66,9 +61,6 @@ func (s *databaseSource) loadChatChannels(ctx context.Context, ids []string) (ma
 		return channelsByID, nil
 	}
 	query := s.db.WithContext(ctx).Where("id IN ?", ids)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var channels []*entity.ChatChannel
 	if err := query.Find(&channels).Error; err != nil {
 		return nil, err
@@ -88,9 +80,6 @@ func (s *databaseSource) loadSkillSpaces(ctx context.Context, ids []string) (map
 	query := s.db.WithContext(ctx).Model(&entity.SkillSpace{}).
 		Select("id", "tenant_id", "folder_id").
 		Where("id IN ? AND status IN ?", ids, []string{entity.SpaceStatusActive, entity.SpaceStatusDeleting})
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var spaces []skillSpaceAuthorization
 	if err := query.Scan(&spaces).Error; err != nil {
 		return nil, err
@@ -110,9 +99,6 @@ func (s *databaseSource) loadSkillSpaceFolders(ctx context.Context, ids []string
 	query := s.db.WithContext(ctx).Model(&entity.File{}).
 		Select("id", "tenant_id", "type").
 		Where("id IN ?", ids)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var folders []struct {
 		ID       string
 		TenantID string

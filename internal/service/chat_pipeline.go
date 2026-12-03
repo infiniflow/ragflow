@@ -25,6 +25,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"ragflow/internal/license"
 
 	"ragflow/internal/agentic_rag"
 	"ragflow/internal/common"
@@ -38,8 +39,8 @@ import (
 	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -835,8 +836,20 @@ func (s *ChatPipelineService) AsyncChat(
 
 		// keyword — extract top-N keywords from the question via LLM and
 		// append them to the question text to boost lexical retrieval recall.
+		// Group failover: a gp- chat_id whose member fails the keyword call
+		// flips inactive and retries on the next member. The keyword stage
+		// resolves fresh instead of reusing the pipeline's pre-resolved
+		// chatModel: earlier refinement stages (e.g. metadata filtering) may
+		// already have flipped that member inactive, and re-targeting it
+		// would fail and flip a healthy member behind it.
 		if useKW, _ := chat.PromptConfig["keyword"].(bool); useKW && chatModel != nil && len(questions) > 0 {
-			if kw, err := KeywordExtraction(ctx, chatModel, questions[len(questions)-1], 3); err == nil && kw != "" {
+			keywordRef := &ChatModelRef{TenantID: chat.TenantID, Ref: strings.TrimSpace(chat.LLMID)}
+			var kw string
+			if err := keywordRef.Invoke(ctx, func(ctx context.Context, model *modelModule.ChatModel) error {
+				extracted, xerr := KeywordExtraction(ctx, model, questions[len(questions)-1], 3)
+				kw = extracted
+				return xerr
+			}); err == nil && kw != "" {
 				original := questions[len(questions)-1]
 				questions[len(questions)-1] = AppendKeywords(original, kw)
 				common.Debug("keyword extraction applied",
@@ -893,7 +906,6 @@ func (s *ChatPipelineService) AsyncChat(
 
 					docEngine := engine.Get()
 					documentDAO := dao.NewDocumentDAO()
-					retrievalSvc := nlp.NewRetrievalService(docEngine, documentDAO)
 
 					top := int(chat.TopK)
 					threshold := chat.SimilarityThreshold
@@ -918,24 +930,107 @@ func (s *ChatPipelineService) AsyncChat(
 						Language:               entity.KnowledgebasesLanguage(kbs),
 					}
 
-					result, retErr := retrievalSvc.Retrieval(ctx, req)
-					if retErr != nil {
+					// runRetrieval executes one engine query with the given
+					// resolved models. The pipeline up to this point is
+					// read-only, so group failover can safely replay it on the
+					// next member.
+					runRetrieval := func(ctx context.Context, emb *modelModule.EmbeddingModel, rerank *modelModule.RerankModel) (*nlp.RetrievalResult, error) {
+						attempt := *req
+						attempt.EmbeddingModel = emb
+						attempt.RerankModel = rerank
+						return nlp.NewRetrievalService(docEngine, documentDAO).Retrieval(ctx, &attempt)
+					}
+
+					resetResult := func() {
 						kbinfos = map[string]interface{}{
 							"total":    0,
 							"chunks":   []map[string]interface{}{},
 							"doc_aggs": []interface{}{},
 						}
-						err = retErr
-					} else {
+					}
+					applyResult := func(result *nlp.RetrievalResult) {
 						docAggs := make([]interface{}, len(result.DocAggs))
 						for i, da := range result.DocAggs {
 							docAggs[i] = da
 						}
-
 						kbinfos = map[string]interface{}{
 							"total":    len(result.Chunks),
 							"chunks":   result.Chunks,
 							"doc_aggs": docAggs,
+						}
+					}
+
+					// Group failover: when exactly one of the embedding/rerank
+					// references is a gp- group, an invocation failure flips
+					// that group's current member inactive and the retrieval
+					// retries on the next member. With both behind groups the
+					// failing side cannot be attributed to one group, so
+					// failover covers the single-group case — the same
+					// contract as DatasetService.SearchDatasets.
+					embdRef := ""
+					if len(kbs) > 0 {
+						embdRef = kbs[0].EmbdID
+					}
+					failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, chat.RerankID)
+
+					if failoverType == 0 {
+						result, retErr := runRetrieval(ctx, embModel, rerankModel)
+						if retErr != nil {
+							resetResult()
+							err = retErr
+						} else {
+							applyResult(result)
+						}
+					} else {
+						type retrievalModels struct {
+							embedding *modelModule.EmbeddingModel
+							rerank    *modelModule.RerankModel
+						}
+						resolveModels := func(ctx context.Context) (*retrievalModels, error) {
+							var embeddingModel *modelModule.EmbeddingModel
+							if embdRef != "" {
+								m, rerr := s.ModelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, kbs[0].TenantID), embdRef)
+								if rerr != nil {
+									return nil, fmt.Errorf("failed to get embedding model: %w", rerr)
+								}
+								embeddingModel = m
+							}
+							var rerankModel *modelModule.RerankModel
+							if chat.RerankID != "" {
+								m, rerr := s.ModelFactory.NewRerankModel(permission.WithTenantID(ctx, chat.TenantID), chat.RerankID)
+								if rerr != nil {
+									return nil, fmt.Errorf("failed to get rerank model: %w", rerr)
+								}
+								rerankModel = m
+							}
+							return &retrievalModels{embedding: embeddingModel, rerank: rerankModel}, nil
+						}
+						// Only flip when the failing side is the model behind
+						// the group: document engine outages and request
+						// errors say nothing about the member's health, so
+						// they must not deactivate a healthy member.
+						failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
+						var result *nlp.RetrievalResult
+						retErr := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, failoverType, failoverRef,
+							resolveModels, nil,
+							func(ctx context.Context, resolved *retrievalModels) error {
+								r, invErr := runRetrieval(ctx, resolved.embedding, resolved.rerank)
+								if invErr != nil {
+									return invErr
+								}
+								result = r
+								return nil
+							}, func(m *retrievalModels) string {
+								if failoverType == entity.ModelTypeEmbedding {
+									return m.embedding.ModelID
+								}
+								return m.rerank.ModelID
+							}, failoverCanRetry)
+						if retErr != nil {
+							resetResult()
+							err = retErr
+						} else {
+							applyResult(result)
 						}
 					}
 				}
@@ -1483,6 +1578,7 @@ func (s *ChatPipelineService) AsyncChat(
 					}
 					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
 				if ctx.Err() != nil {
@@ -1581,6 +1677,7 @@ func (s *ChatPipelineService) AsyncChat(
 					}
 					return nil
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				nil)
 			timer.Exit(common.PhaseGenerateAnswer)
 
@@ -1918,6 +2015,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 					fullAnswer = ""
 					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
 				if ctx.Err() != nil {
@@ -2005,6 +2103,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 					resp = r
 					return nil
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				nil)
 			if err != nil {
 				sendResult(AsyncChatResult{
@@ -2040,23 +2139,6 @@ func (s *ChatPipelineService) AsyncChatSolo(
 	return out, nil
 }
 
-// flipChatGroupMember deactivates the currently picked member of a gp- chat
-// model reference (best-effort) so the next NewChatModel on the same
-// reference picks the next member, mirroring the ingestion dispatchers'
-// failover. No-op for non-group references; failures are logged without
-// masking the original model error.
-func (s *ChatPipelineService) flipChatGroupMember(ctx context.Context, tenantID, llmID string) {
-	groupID, ok := common.ParseGroupModelRef(llmID)
-	if !ok {
-		return
-	}
-	if _, err := dao.MarkGroupMemberInactive(ctx, dao.DB, strings.TrimSpace(tenantID), groupID, entity.ModelTypeChat); err != nil {
-		common.WarnCtx(ctx, "chat completions: model group failover flip failed",
-			zap.String("llm_id", llmID),
-			zap.Error(err))
-	}
-}
-
 // text content (entries joined by "\n\n") and image data URIs, reading
 // each blob from storage at most once.
 //
@@ -2076,7 +2158,7 @@ func (s *ChatPipelineService) splitChatAttachments(ctx context.Context, files in
 		fileSvc := file.NewFileService(nil)
 		texts, images, err := fileSvc.GetFileContents(ctx, fileDicts)
 		if err != nil {
-			if errors.Is(err, utility.ErrFeatureDisabled) {
+			if errors.Is(err, license.ErrFeatureDisabled) {
 				return "", nil, err
 			}
 			common.Warn("GetFileContents failed in splitChatAttachments",
@@ -2278,12 +2360,13 @@ func (s *ChatPipelineService) tavilyRetrieve(ctx context.Context, apiKey, questi
 	}, nil
 }
 
+var tokenizeWhitespaceRe = regexp.MustCompile(`\s+`)
+
 // tokenizeText is a lightweight tokenizer for Tavily content.
 // It lowercases and splits on whitespace, similar to rag_tokenizer.tokenize.
 func tokenizeText(text string) string {
 	// Collapse multiple whitespaces and split.
-	ws := regexp.MustCompile(`\s+`)
-	text = ws.ReplaceAllString(text, " ")
+	text = tokenizeWhitespaceRe.ReplaceAllString(text, " ")
 	// Convert to lowercase for tokenization.
 	return strings.ToLower(text)
 }
@@ -2412,7 +2495,16 @@ func (s *ChatPipelineService) getModels(ctx context.Context, chat *entity.Chat) 
 	// Rerank model.
 	var rerankModel *modelModule.RerankModel
 	if chat.RerankID != "" {
-		rerankModel, _ = s.ModelFactory.NewRerankModel(modelCtx, chat.RerankID)
+		m, rerr := s.ModelFactory.NewRerankModel(modelCtx, chat.RerankID)
+		if rerr != nil {
+			// A gp- group reference with no usable member (or a broken model
+			// configuration) must not degrade silently to "no rerank" — the
+			// dialog would return unranked results with no trace of why.
+			common.Warn("Failed to get rerank model; continuing without rerank",
+				zap.String("rerankID", chat.RerankID), zap.Error(rerr))
+		} else {
+			rerankModel = m
+		}
 	}
 
 	// TTS model.
@@ -2638,7 +2730,7 @@ func splitFileAttachments(ctx context.Context, files interface{}, raw bool) (tex
 		fileSvc := file.NewFileService(nil)
 		texts, images, err := fileSvc.GetFileContents(ctx, fileDicts)
 		if err != nil {
-			if errors.Is(err, utility.ErrFeatureDisabled) {
+			if errors.Is(err, license.ErrFeatureDisabled) {
 				return nil, nil, err
 			}
 			common.Warn("GetFileContents failed, falling back to string splitting", zap.Error(err))
@@ -2738,6 +2830,13 @@ func parseFileDicts(files interface{}) ([]map[string]interface{}, bool) {
 	return nil, false
 }
 
+var (
+	ttsControlRe    = regexp.MustCompile(`[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]`)
+	ttsEmojiRe      = regexp.MustCompile("[\U0001f600-\U0001f64f\U0001f300-\U0001f5ff\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff\U00002700-\U000027bf\U0001f900-\U0001f9ff\U0001fa70-\U0001faff\U0001fad0-\U0001faff]+")
+	ttsWhitespaceRe = regexp.MustCompile(`\s+`)
+	ttsTagRe        = regexp.MustCompile(`<(/?)([A-Za-z][A-Za-z0-9:-]*)(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\s*/?>`)
+)
+
 // cleanTTSText sanitizes text for TTS synthesis.
 func cleanTTSText(text string) string {
 	if text == "" {
@@ -2746,15 +2845,12 @@ func cleanTTSText(text string) string {
 	// Drop invalid UTF-8 before applying the character limit.
 	text = strings.ToValidUTF8(text, "")
 	// Strip control chars.
-	controlRe := regexp.MustCompile(`[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]`)
-	text = controlRe.ReplaceAllString(text, "")
+	text = ttsControlRe.ReplaceAllString(text, "")
 	// Strip emojis.
-	emojiRe := regexp.MustCompile("[\U0001f600-\U0001f64f\U0001f300-\U0001f5ff\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff\U00002700-\U000027bf\U0001f900-\U0001f9ff\U0001fa70-\U0001faff\U0001fad0-\U0001faff]+")
-	text = emojiRe.ReplaceAllString(text, "")
+	text = ttsEmojiRe.ReplaceAllString(text, "")
 	text = stripTTSTags(text)
 	// Collapse whitespace.
-	wsRe := regexp.MustCompile(`\s+`)
-	text = wsRe.ReplaceAllString(text, " ")
+	text = ttsWhitespaceRe.ReplaceAllString(text, " ")
 	text = strings.TrimSpace(text)
 	if r := []rune(text); len(r) > 500 {
 		text = string(r[:500])
@@ -2766,8 +2862,7 @@ func cleanTTSText(text string) string {
 // Unmatched tags stay literal so compact comparisons such as a<b>c survive.
 func stripTTSTags(text string) string {
 	// Quoted attributes may contain > without ending the tag.
-	tagRe := regexp.MustCompile(`<(/?)([A-Za-z][A-Za-z0-9:-]*)(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\s*/?>`)
-	matches := tagRe.FindAllStringSubmatchIndex(text, -1)
+	matches := ttsTagRe.FindAllStringSubmatchIndex(text, -1)
 	strip := make([]bool, len(matches))
 	open := make(map[string][]int)
 	for i, match := range matches {
@@ -3143,14 +3238,9 @@ func (s *ChatPipelineService) buildChatDriver(ctx context.Context, chat *entity.
 	return model
 }
 
-// HydrateChunkVectors fills the `vector` field on each chunk in `kbinfos`
-// that lacks one, by issuing a single batched fetch via
-// RetrievalService.FetchChunkVectors. Mirrors Python's
-// `async_chat._hydrate_chunk_vectors` at
-// api/db/services/dialog_service.py:62-106.
-//
-// The vector dimension is auto-detected from chunks that already carry a
-// vector. If no chunk has a vector yet, no fetch is attempted (returns 0).
+// HydrateChunkVectors fetches missing vectors for citation and retrieval hits.
+// For openGauss, each dataset uses its own batch and embedding dimension.
+// A stored vector takes precedence over the caller's model dimension.
 //
 // Returns the number of chunks that gained a vector.
 //
@@ -3170,11 +3260,8 @@ func (s *ChatPipelineService) buildChatDriver(ctx context.Context, chat *entity.
 //     "infer from the chunks"; the agentic evidence pool carries no chunk
 //     vectors at all, so its caller passes the model dimension explicitly.
 func HydrateChunkVectors(ctx context.Context, kbinfos map[string]interface{}, tenantIDs []string, kbIDs []string, dim int, docEngine engine.DocEngine) (int, error) {
-	if kbinfos == nil {
-		return 0, nil
-	}
-	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
-	if !ok || len(chunksRaw) == 0 {
+	chunks, _ := kbinfos["chunks"].([]map[string]interface{})
+	if len(chunks) == 0 || len(tenantIDs) == 0 {
 		return 0, nil
 	}
 	if docEngine == nil {
@@ -3192,51 +3279,71 @@ func HydrateChunkVectors(ctx context.Context, kbinfos map[string]interface{}, te
 	// only when `any(x for x in v)` (dialog_service.py:93-95). A length check
 	// alone skips exactly the chunks hydration exists for, leaving them at zero
 	// similarity where they can never be cited.
-	if dim <= 0 {
-		dim = firstChunkVectorDim(chunksRaw)
+	svc := nlp.NewRetrievalService(docEngine, dao.NewDocumentDAO())
+	if engine.Type(docEngine) != engine.EngineOpenGauss {
+		if dim <= 0 {
+			dim = firstChunkVectorDim(chunks)
+		}
+		if dim <= 0 {
+			return 0, nil
+		}
+		return hydrateVectorBatch(ctx, svc, chunks, tenantIDs, kbIDs, dim)
 	}
-	var missing []string
-	for _, cm := range chunksRaw {
-		if vectorHasSignal(chunkVector(cm)) {
+	batches := make(map[string][]map[string]any)
+	for _, chunk := range chunks {
+		kb := common.FirstEngineString(chunk["kb_id"])
+		if kb == "" {
+			kb = common.FirstEngineString(chunk["dataset_id"])
+		}
+		if kb == "" && len(kbIDs) == 1 {
+			kb = kbIDs[0]
+		}
+		if kb == "" || (len(kbIDs) > 0 && !slices.Contains(kbIDs, kb)) {
 			continue
 		}
-		if cid, ok := cm["chunk_id"].(string); ok && cid != "" {
-			missing = append(missing, cid)
+		batches[kb] = append(batches[kb], chunk)
+	}
+	hits := 0
+	var batchErr error
+	for kb, batch := range batches {
+		batchDim := dim
+		if storedDim := storedChunkVectorDim(batch); storedDim > 0 {
+			batchDim = storedDim
+		}
+		if batchDim <= 0 {
+			continue
+		}
+		n, err := hydrateVectorBatch(ctx, svc, batch, tenantIDs, []string{kb}, batchDim)
+		if err != nil {
+			batchErr = errors.Join(batchErr, err)
+		}
+		hits += n
+	}
+	return hits, batchErr
+}
+
+func hydrateVectorBatch(ctx context.Context, svc *nlp.RetrievalService, chunks []map[string]any, tenantIDs, kbIDs []string, dim int) (int, error) {
+	var ids []string
+	for _, chunk := range chunks {
+		if id, _ := chunk["chunk_id"].(string); id != "" && !vectorHasSignal(chunkVector(chunk)) {
+			ids = append(ids, id)
 		}
 	}
-	if len(missing) == 0 || dim <= 0 || len(tenantIDs) == 0 {
+	if len(ids) == 0 {
 		return 0, nil
 	}
-
-	// Use RetrievalService which mirrors Python's Dealer.fetch_chunk_vectors.
-	retrievalSvc := nlp.NewRetrievalService(docEngine, dao.NewDocumentDAO())
-	vectors, err := retrievalSvc.FetchChunkVectors(ctx, missing, tenantIDs, kbIDs, dim)
+	vectors, err := svc.FetchChunkVectors(ctx, ids, tenantIDs, kbIDs, dim)
 	if err != nil {
-		common.Warn("HydrateChunkVectors: FetchChunkVectors failed", zap.Error(err))
 		return 0, err
 	}
-
-	// Stitch the vectors back onto the chunks. FetchChunkVectors answers with
-	// zeros for chunks it could not resolve, so only a vector with signal counts
-	// as a hit.
 	hits := 0
-	for _, cm := range chunksRaw {
-		if vectorHasSignal(chunkVector(cm)) {
-			continue
+	for _, chunk := range chunks {
+		id, _ := chunk["chunk_id"].(string)
+		if vec := vectors[id]; vectorHasSignal(vec) && !vectorHasSignal(chunkVector(chunk)) {
+			chunk["vector"] = vec
+			hits++
 		}
-		cid, _ := cm["chunk_id"].(string)
-		if cid == "" {
-			continue
-		}
-		vec := vectors[cid]
-		if !vectorHasSignal(vec) {
-			continue
-		}
-		cm["vector"] = vec
-		hits++
 	}
-	common.Debug("HydrateChunkVectors complete",
-		zap.Int("hits", hits), zap.Int("requested", len(missing)))
 	return hits, nil
 }
 
@@ -3280,6 +3387,15 @@ func firstChunkVectorDim(chunksRaw []map[string]interface{}) int {
 	for _, cm := range chunksRaw {
 		if v := chunkVector(cm); len(v) > 0 {
 			return len(v)
+		}
+	}
+	return 0
+}
+
+func storedChunkVectorDim(chunks []map[string]any) int {
+	for _, chunk := range chunks {
+		if vec := chunkVector(chunk); vectorHasSignal(vec) {
+			return len(vec)
 		}
 	}
 	return 0
@@ -3363,13 +3479,16 @@ func (s *ChatPipelineService) decorateAnswer(
 			normalizedOutput := normalizeArabicDigits(think + ans)
 			// P7 — _hydrate_chunk_vectors. Mirrors
 			// dialog_service.py:794. Fetch the chunk embeddings insertCitations
-			// scores against, in one batched engine call. The agentic evidence
+			// scores against. The agentic evidence
 			// pool reaches here with no `vector` key at all and the naive path
 			// ships zero placeholders, so the dimension comes from the embedding
 			// model whenever no chunk carries one. Only needed when we'll
 			// actually call insertCitations (the LLM didn't emit markers).
 			if embModel != nil && !HasCitationMarkers(normalizedOutput) {
 				dim := firstChunkVectorDim(chunksRaw)
+				if engine.Type(engine.Get()) == engine.EngineOpenGauss {
+					dim = storedChunkVectorDim(chunksRaw)
+				}
 				if dim <= 0 {
 					// One short probe encode buys the q_{dim}_vec field name.
 					// Every citation-scored answer already pays for a full
@@ -3851,7 +3970,7 @@ func (s *ChatPipelineService) useSQL(
 	// scope). When the scope cannot be enforced safely, skip SQL retrieval so
 	// the caller falls back to vector search instead of running an unfiltered
 	// query.
-	if filtered, ok := addKBFilter(sqlText, engineName, kbs); ok {
+	if filtered, ok := scopeChatSQL(sqlText, docEngine, kbs); ok {
 		sqlText = filtered
 	} else {
 		common.Warn("SQL retrieval: SQL cannot be scoped to the authorized datasets; falling back")
@@ -3873,7 +3992,7 @@ func (s *ChatPipelineService) useSQL(
 			return nil, nil
 		}
 		// Re-apply the kb filter after the LLM-driven repair.
-		filtered, ok := addKBFilter(repaired, engineName, kbs)
+		filtered, ok := scopeChatSQL(repaired, docEngine, kbs)
 		if !ok {
 			common.Warn("SQL retrieval: repaired SQL cannot be scoped to the authorized datasets; falling back")
 			return nil, nil
@@ -3908,7 +4027,7 @@ func (s *ChatPipelineService) useSQL(
 			// Re-apply the kb filter after the LLM-driven repair. The current
 			// rows are already scope-safe, so when the repaired SQL cannot be
 			// scoped we keep them instead of running an unfiltered query.
-			filtered, ok := addKBFilter(repaired, engineName, kbs)
+			filtered, ok := scopeChatSQL(repaired, docEngine, kbs)
 			if !ok {
 				common.Warn("SQL retrieval: repaired SQL cannot be scoped to the authorized datasets; keeping the scoped result")
 			} else {
@@ -4038,7 +4157,7 @@ func sqlScanDialectFor(engineName string) sqlScanDialect {
 	switch {
 	case engine.IsOceanBaseFamily(engineName):
 		return sqlScanDialect{backslashEscapes: true, hashLineComments: true, executableComments: true}
-	case engine.IsVastbase(engineName), engineName == string(engine.EngineSereneDB):
+	case engine.IsVastbase(engineName), engineName == string(engine.EngineOpenGauss), engineName == string(engine.EngineSereneDB):
 		return sqlScanDialect{dollarQuotes: true, nestedBlockComments: true}
 	default:
 		// Elasticsearch / OpenSearch / unknown: standard literals only.
@@ -4207,6 +4326,24 @@ func scanScalarWords(sqlText string, dialect sqlScanDialect) (words []scalarWord
 		return nil, nil, false
 	}
 	return words, lineComments, true
+}
+
+func scopeChatSQL(sqlText string, docEngine engine.DocEngine, kbs []*entity.Knowledgebase) (string, bool) {
+	scoper, ok := docEngine.(interface {
+		ScopeChatSQL(string, map[string][]string) (string, bool)
+	})
+	if !ok {
+		return addKBFilter(sqlText, docEngine.GetType(), kbs)
+	}
+	datasets := make(map[string][]string)
+	for _, kb := range kbs {
+		if kb == nil || kb.TenantID == "" || !isValidUUID(kb.ID) {
+			return "", false
+		}
+		table := "ragflow_" + kb.TenantID
+		datasets[table] = append(datasets[table], kb.ID)
+	}
+	return scoper.ScopeChatSQL(sqlText, datasets)
 }
 
 // addKBFilter constrains sqlText to the caller's authorized kb_ids. Infinity is
@@ -4622,6 +4759,13 @@ func repairSQLForMissingColumns(
 	return chatForSQL(ctx, chatModel, sysPrompt, userPrompt, "sql missing-columns repair")
 }
 
+var (
+	sqlThinkRe        = regexp.MustCompile(`(?s)<think>.*?</think>`)
+	sqlChineseThinkRe = regexp.MustCompile(`(?s)思考\n.*?\n`)
+	sqlFenceRe        = regexp.MustCompile("(?i)```(?:sql)?\\s*")
+	sqlFenceEndRe     = regexp.MustCompile("```\\s*$")
+)
+
 // normalizeSQL strips LLM artifacts from a SQL response. Mirrors the
 // helper at dialog_service.py:976-990.
 func normalizeSQL(s string) string {
@@ -4629,18 +4773,14 @@ func normalizeSQL(s string) string {
 		return ""
 	}
 	// Remove <think>...</think> blocks.
-	thinkRe := regexp.MustCompile(`(?s)<think>.*?</think>`)
-	s = thinkRe.ReplaceAllString(s, "")
+	s = sqlThinkRe.ReplaceAllString(s, "")
 	// Also strip Chinese reasoning markers (思考...) — some models
 	// (notably Qwen) emit these instead of <think>. Mirrors
 	// dialog_service.py:985: `re.sub(r"思考\n.*?\n", "", ...)`.
-	chineseThinkRe := regexp.MustCompile(`(?s)思考\n.*?\n`)
-	s = chineseThinkRe.ReplaceAllString(s, "")
+	s = sqlChineseThinkRe.ReplaceAllString(s, "")
 	// Strip Markdown code fences.
-	fenceRe := regexp.MustCompile("(?i)```(?:sql)?\\s*")
-	s = fenceRe.ReplaceAllString(s, "")
-	fenceEnd := regexp.MustCompile("```\\s*$")
-	s = fenceEnd.ReplaceAllString(s, "")
+	s = sqlFenceRe.ReplaceAllString(s, "")
+	s = sqlFenceEndRe.ReplaceAllString(s, "")
 	// Trim trailing semicolons (ES SQL parser doesn't like them) and
 	// outer whitespace.
 	s = strings.TrimSpace(s)
@@ -4852,8 +4992,9 @@ func (s *ChatPipelineService) fetchAggregateChunks(
 	ctx context.Context,
 	docEngine engine.DocEngine,
 	tableName, originalSQL, expectedCol string,
-	kbIDs []string,
+	kbs []*entity.Knowledgebase,
 ) (chunks []map[string]interface{}, docAggs []map[string]interface{}) {
+	kbIDs := kbIDStrings(kbs)
 	multiKB := len(kbIDs) > 1
 
 	// Infinity's RunSQL rejects multi-KB (see infinity/sql.go:63-65).
@@ -4877,11 +5018,7 @@ func (s *ChatPipelineService) fetchAggregateChunks(
 	if len(kbIDs) == 0 {
 		return nil, nil
 	}
-	kbs := make([]*entity.Knowledgebase, len(kbIDs))
-	for i, kbID := range kbIDs {
-		kbs[i] = &entity.Knowledgebase{ID: kbID}
-	}
-	chunksSQL, ok = addKBFilter(chunksSQL, engineName, kbs)
+	chunksSQL, ok = scopeChatSQL(chunksSQL, docEngine, kbs)
 	if !ok {
 		common.Warn("SQL retrieval: aggregate secondary fetch cannot be scoped to the authorized datasets; skipping")
 		return nil, nil
@@ -5121,7 +5258,7 @@ func (s *ChatPipelineService) buildSQLReference(
 
 	// Source columns missing — try the aggregate secondary fetch.
 	if isAggregateSQL(originalSQL) {
-		chunks, docAggs := s.fetchAggregateChunks(ctx, docEngine, tableName, originalSQL, expectedCol, kbIDs)
+		chunks, docAggs := s.fetchAggregateChunks(ctx, docEngine, tableName, originalSQL, expectedCol, kbs)
 		if len(chunks) > 0 {
 			ref["chunks"] = chunksFormat(chunks)
 			ref["doc_aggs"] = docAggs

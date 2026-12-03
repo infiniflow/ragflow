@@ -23,6 +23,18 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestRecentAppsRouteRequiresAuth(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	(&Router{authHandler: handler.NewAuthHandler()}).Setup(engine)
+
+	resp := httptest.NewRecorder()
+	engine.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/v1/recent-apps", nil))
+	if resp.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s, want 401", resp.Code, resp.Body.String())
+	}
+}
+
 func TestRouterSetupRemovesActionRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	originalLogger := common.Logger

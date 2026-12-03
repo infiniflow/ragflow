@@ -33,6 +33,7 @@ import (
 	knowledgecompiler "ragflow/internal/ingestion/component/knowledge_compiler"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
+	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 
@@ -379,6 +380,9 @@ func replaceLockedDirtyWikiProducts(ctx context.Context, request knowledge_compi
 		}
 	}
 	if len(rows) > 0 {
+		for _, row := range rows {
+			indexdoc.RenameTextToContentWithWeight(row)
+		}
 		if _, err := docEngine.InsertChunks(ctx, rows, indexName, request.DatasetID, ""); err != nil {
 			return err
 		}
@@ -737,9 +741,11 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 	config := chatConfigForRequest(req)
 
 	// Group failover wraps the transient-retry loop: when every retry on the
-	// current member is exhausted (or the error is permanent, e.g. auth) and
-	// llmID is a gp- reference, that member flips inactive and the whole call
-	// replays once on the next member.
+	// current member is exhausted and llmID is a gp- reference, that member
+	// flips inactive and the whole call replays once on the next member.
+	// A rejected payload (HTTP 4xx other than the transient 408/429 and the
+	// member-health 401/402/403) fails identically on any member, so it
+	// must not flip one — hence the shared failover canRetry predicate.
 	var resp *models.ChatResponse
 	err := dao.InvokeWithGroupFailover(ctx, c.db, c.tenantID, entity.ModelTypeChat, llmID,
 		func(ctx context.Context) (*models.ChatModel, error) {
@@ -797,7 +803,8 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 				return call()
 			}
 			return appcommon.RetryWithBackoff(ctx, kcChatRetryMax, kcChatRetryDelay, call, appcommon.IsTransientError)
-		}, nil)
+		}, func(m *models.ChatModel) string { return m.ModelID },
+		service.AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -871,7 +878,9 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 		return nil, nil
 	}
 	// Group failover: a gp- reference whose member fails any batch flips
-	// inactive and the whole Encode replays once on the next member. An empty
+	// inactive and the whole Encode replays once on the next member. A
+	// rejected payload fails identically on any member and must not flip
+	// one — hence the shared failover canRetry predicate. An empty
 	// embdID resolves the tenant default (never a group reference), so the
 	// failover call degrades to a plain resolve+invoke.
 	var out [][]float32
@@ -886,7 +895,8 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 			}
 			out = embeds
 			return nil
-		}, nil)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID },
+		service.AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}

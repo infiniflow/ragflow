@@ -179,6 +179,9 @@ const (
 // independent facts: the resource tenant, creator, and permission owner need
 // not be the same identity.
 type Resource struct {
+	rootFolder        bool
+	integrationItem   string
+	aclID             string // Optional resource ID used to look up grants.
 	Ref               ResourceRef
 	TenantID          string
 	CreatedBy         string
@@ -272,7 +275,8 @@ type policy interface {
 	CheckTenant(context.Context, string, TenantRequirement) error
 	CheckResource(context.Context, ResourceRef, Operation) error
 	CheckResourcePermission(context.Context, ResourceRef, int32) error
-	CheckDependency(context.Context, ResourceRef, ResourceRef, Operation, Operation) error
+	CheckDependencies(context.Context, ResourceRef, []ResourceRef, Operation, Operation) error
+	checkDependencies(context.Context, ResourceRef, []ResourceRef, Operation, Operation, bool) ([]ResourceRef, error)
 	ResolveAccess(context.Context, ResourceRef) (Access, error)
 	Scope(context.Context, ScopeQuery) (Scope, error)
 	FilterResources(context.Context, []ResourceRef, Operation) ([]ResourceRef, error)
@@ -295,8 +299,8 @@ type Checker struct {
 	policy policy
 }
 
-// NewChecker creates a checker backed by normalized membership and resource facts.
-func NewChecker(source Source) *Checker {
+// newChecker creates a checker backed by normalized membership and resource facts.
+func newChecker(source Source) *Checker {
 	if source == nil {
 		return &Checker{}
 	}
@@ -351,37 +355,23 @@ func (c *Checker) CheckResourcePermission(ctx context.Context, resource Resource
 	return c.policy.CheckResourcePermission(ctx, resource, required)
 }
 
-// CheckDependency checks entry access and the caller's and entry owner's access to a dependency.
-func (c *Checker) CheckDependency(ctx context.Context, entry, dependency ResourceRef, entryOperation, dependencyOperation Operation) error {
-	if c == nil || c.policy == nil {
-		return ErrSourceUnavailable
-	}
-	return c.policy.CheckDependency(ctx, entry, dependency, entryOperation, dependencyOperation)
-}
-
-// dependencyBatchPolicy is implemented by policies that can authorize a whole
-// dependency set with a single resource load. Policies without it keep the
-// original per-dependency path through the optional-interface fallback below.
-type dependencyBatchPolicy interface {
-	CheckDependencies(context.Context, ResourceRef, []ResourceRef, Operation, Operation) error
-}
-
-// CheckDependencies checks entry access and the caller's and entry owner's
-// access to every dependency. It uses one batch load when the active policy
-// supports it and otherwise preserves the per-dependency check order.
+// CheckDependencies checks entry access and both the caller's and the entry
+// owner's access to every dependency. A failed dependency check includes
+// the dependency reference in the returned error.
 func (c *Checker) CheckDependencies(ctx context.Context, entry ResourceRef, dependencies []ResourceRef, entryOperation, dependencyOperation Operation) error {
 	if c == nil || c.policy == nil {
 		return ErrSourceUnavailable
 	}
-	if batch, ok := c.policy.(dependencyBatchPolicy); ok {
-		return batch.CheckDependencies(ctx, entry, dependencies, entryOperation, dependencyOperation)
+	return c.policy.CheckDependencies(ctx, entry, dependencies, entryOperation, dependencyOperation)
+}
+
+// FilterDependencies returns the requested dependencies that both the caller
+// and the owner of the authorized entry can access.
+func (c *Checker) FilterDependencies(ctx context.Context, entry ResourceRef, dependencies []ResourceRef, entryOperation, dependencyOperation Operation) ([]ResourceRef, error) {
+	if c == nil || c.policy == nil {
+		return nil, ErrSourceUnavailable
 	}
-	for _, dependency := range dependencies {
-		if err := c.policy.CheckDependency(ctx, entry, dependency, entryOperation, dependencyOperation); err != nil {
-			return err
-		}
-	}
-	return nil
+	return c.policy.checkDependencies(ctx, entry, dependencies, entryOperation, dependencyOperation, true)
 }
 
 // ResolveAccess resolves the effective access for the authenticated identity in ctx.
@@ -453,27 +443,6 @@ func (c *Checker) ResolveAccesses(ctx context.Context, resources []ResourceRef) 
 			return nil, err
 		}
 		accesses[resource] = access
-	}
-	return accesses, nil
-}
-
-// FilterAccesses resolves permissions for a batch of resources and returns the
-// effective access for each resource that allows operation.
-func (c *Checker) FilterAccesses(ctx context.Context, resources []ResourceRef, operation Operation) (map[ResourceRef]Access, error) {
-	if c == nil || c.policy == nil {
-		return nil, ErrSourceUnavailable
-	}
-	if !validOperation(operation) {
-		return nil, ErrInvalidPermission
-	}
-	accesses, err := c.ResolveAccesses(ctx, resources)
-	if err != nil {
-		return nil, err
-	}
-	for ref, access := range accesses {
-		if !access.Allows(operation) {
-			delete(accesses, ref)
-		}
 	}
 	return accesses, nil
 }
