@@ -22,6 +22,7 @@ import FileError from '@/pages/document-viewer/file-error';
 import request from '@/utils/request';
 import React, { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
+import type { PluggableList } from 'unified';
 
 interface MdProps {
   // filePath: string;
@@ -29,22 +30,17 @@ interface MdProps {
   url: string;
 }
 
-export const Md: React.FC<MdProps> = ({ url, className }) => {
+const MdContent: React.FC<MdProps> = ({ url, className }) => {
   const [content, setContent] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(url));
 
   useEffect(() => {
     if (!url) {
-      setContent('');
-      setError(null);
-      setLoading(false);
       return;
     }
 
     let cancelled = false;
-    setError(null);
-    setLoading(true);
 
     const fetchMarkdown = async () => {
       try {
@@ -96,8 +92,10 @@ export const Md: React.FC<MdProps> = ({ url, className }) => {
         </div>
       )}
       {!loading && (
-        <article className="prose max-w-none dark:prose-invert prose-headings:text-text-primary prose-p:text-text-primary prose-strong:text-text-primary prose-li:text-text-primary prose-blockquote:text-text-secondary prose-blockquote:border-border-secondary prose-a:text-accent-primary prose-a:no-underline hover:prose-a:underline prose-code:text-text-primary prose-code:bg-bg-elevated prose-code:rounded prose-code:px-1.5 prose-code:py-0.5 prose-code:before:content-[''] prose-code:after:content-[''] prose-pre:bg-bg-elevated prose-th:bg-bg-elevated prose-th:text-text-primary prose-td:text-text-primary prose-hr:border-border-secondary">
-          <ReactMarkdown remarkPlugins={MarkdownRemarkPluginsLite}>
+        <article className="prose max-w-none dark:prose-invert prose-headings:text-text-primary prose-p:text-text-primary prose-strong:text-text-primary prose-li:text-text-primary prose-blockquote:text-text-secondary prose-blockquote:border-border-secondary prose-a:text-accent-primary prose-a:no-underline hover:prose-a:underline prose-code:bg-bg-elevated prose-code:rounded prose-code:px-1.5 prose-code:py-0.5 prose-code:before:content-[''] prose-code:after:content-[''] prose-pre:bg-bg-elevated prose-th:bg-bg-elevated prose-th:text-text-primary prose-td:text-text-primary prose-hr:border-border-secondary">
+          <ReactMarkdown
+            remarkPlugins={MarkdownRemarkPluginsLite as PluggableList}
+          >
             {content}
           </ReactMarkdown>
         </article>
@@ -105,5 +103,9 @@ export const Md: React.FC<MdProps> = ({ url, className }) => {
     </div>
   );
 };
+
+export const Md: React.FC<MdProps> = (props) => (
+  <MdContent key={props.url} {...props} />
+);
 
 export default Md;
