@@ -240,16 +240,52 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	if len(documentIDs) > 0 {
 		docIDs = append([]string(nil), documentIDs...)
 	}
-	docIDs, err = service.ListReadableDocumentIDs(ctx, datasetIDs, docIDs)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
+	metadataApplied := false
+	var manualCandidates []string
+	if method, _ := metadataFilter["method"].(string); method == "manual" && len(docIDs) == 0 {
+		// A bounded metadata selection can be intersected with the ACL in SQL,
+		// avoiding a full readable-document list before the intersection.
+		meta, metaErr := service.NewMetadataService().GetFlattedMetaByKBs(ctx, datasetIDs)
+		if metaErr == nil {
+			manualCandidates = service.ApplyMetaDataFilter(ctx, metadataFilter, meta, question, nil, nil, datasetIDs)
+			const maxMetadataACLCandidates = 1000
+			if len(manualCandidates) > 0 && len(manualCandidates) <= maxMetadataACLCandidates && manualCandidates[0] != service.NoMatchDocIDSentinel {
+				readableIDs, err := service.ListReadableDocumentIDs(ctx, datasetIDs, manualCandidates)
+				if err != nil {
+					return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
+				}
+				if len(readableIDs) > 0 {
+					docIDs = readableIDs
+					metadataApplied = true
+				}
+			}
+		}
+	}
+	if !metadataApplied {
+		docIDs, err = service.ListReadableDocumentIDs(ctx, datasetIDs, docIDs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
+		}
 	}
 	includeDatasetProducts := (req.IncludeCompiledChunks == nil || *req.IncludeCompiledChunks) && req.KnowledgeCompilationScope != "document"
 	if len(docIDs) == 0 && !includeDatasetProducts {
 		emptyLabels := map[string]float64{}
 		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
-	if len(metadataFilter) > 0 && len(docIDs) > 0 {
+	if !metadataApplied && len(docIDs) > 0 && manualCandidates != nil {
+		matching := make(map[string]struct{}, len(manualCandidates))
+		for _, id := range manualCandidates {
+			matching[id] = struct{}{}
+		}
+		docIDs = slices.DeleteFunc(docIDs, func(id string) bool {
+			_, matched := matching[id]
+			return !matched
+		})
+		if len(docIDs) == 0 {
+			docIDs = []string{service.NoMatchDocIDSentinel}
+		}
+	}
+	if !metadataApplied && len(metadataFilter) > 0 && manualCandidates == nil && len(docIDs) > 0 {
 		metadataSvc := service.NewMetadataService()
 		flattedMeta, err := metadataSvc.GetFlattedMetaByKBs(ctx, datasetIDs)
 		if err != nil {

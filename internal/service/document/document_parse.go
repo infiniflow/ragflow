@@ -435,29 +435,41 @@ func (s *DocumentService) ParseDocuments(ctx context.Context, datasetID string, 
 
 	var responses []*service.ParseDocumentResponse
 
-	// query database, if the document ids are valid
-	for _, docID := range uniqueDocIDs {
-		doc, err := s.documentDAO.GetByID(ctx, dao.DB, docID)
+	documents := make(map[string]*entity.Document, len(uniqueDocIDs))
+	loadErrors := make(map[string]error)
+	for _, batch := range chunkDocumentIDs(uniqueDocIDs, cancelAllTaskBatchSize) {
+		rows, err := s.documentDAO.GetByIDs(ctx, dao.DB, batch)
 		if err != nil {
-			errorMessage := err.Error()
-			responses = append(responses, &service.ParseDocumentResponse{
-				DocumentID: docID,
-				Result:     errorMessage,
-			})
+			for _, id := range batch {
+				documents[id], loadErrors[id] = s.documentDAO.GetByID(ctx, dao.DB, id)
+			}
 			continue
 		}
+		for _, doc := range rows {
+			documents[doc.ID] = doc
+		}
+	}
+	inDataset := make([]string, 0, len(documents))
+	for _, id := range uniqueDocIDs {
+		if doc := documents[id]; doc != nil && doc.KbID == datasetID {
+			inDataset = append(inDataset, id)
+		}
+	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationRun, "")
+	for _, docID := range uniqueDocIDs {
+		doc := documents[docID]
 		if doc == nil {
-			errorMessage := "no such document"
-			responses = append(responses, &service.ParseDocumentResponse{
-				DocumentID: docID,
-				Result:     errorMessage,
-			})
+			err := loadErrors[docID]
+			if err == nil {
+				err = gorm.ErrRecordNotFound
+			}
+			responses = append(responses, &service.ParseDocumentResponse{DocumentID: docID, Result: err.Error()})
 			continue
 		}
 		if doc.KbID != datasetID {
 			return nil, fmt.Errorf("document %s not found in dataset", docID)
 		}
-		if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationRun, ""); err != nil {
+		if err := checkWrite(doc.ID); err != nil {
 			_, permissionErr := permissionresponse.Normalize(err)
 			return nil, permissionErr
 		}
@@ -505,8 +517,9 @@ func (s *DocumentService) StopParseDocuments(ctx context.Context, datasetID stri
 		}
 		return nil, err
 	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, deduped, permission.OperationRun, "")
 	for _, doc := range docs {
-		if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationRun, ""); err != nil {
+		if err := checkWrite(doc.ID); err != nil {
 			_, permissionErr := permissionresponse.Normalize(err)
 			return nil, permissionErr
 		}
@@ -608,11 +621,16 @@ func (s *DocumentService) StopParseDocumentsAll(ctx context.Context, datasetID s
 		if err != nil {
 			return nil, err
 		}
+		inDataset := make([]string, 0, len(docs))
 		for _, doc := range docs {
 			if doc == nil || doc.KbID != datasetID {
 				continue
 			}
-			if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationRun, ""); err != nil {
+			inDataset = append(inDataset, doc.ID)
+		}
+		checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationRun, "")
+		for _, id := range inDataset {
+			if err := checkWrite(id); err != nil {
 				_, permissionErr := permissionresponse.Normalize(err)
 				return nil, permissionErr
 			}
