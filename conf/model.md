@@ -213,6 +213,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **TogetherAI** | Open-source model hosting |
 | **TokenHub** | Multi-provider aggregator |
 | **TrustedRouter** | OpenAI-compatible router |
+| **UncensoredLabs** | Privacy-first OpenAI- and Anthropic-compatible API for standard and abliterated frontier models |
 | **Wally** | OpenAI-compatible API for open-weight models |
 | **Wiro AI** | Multi-provider LLM gateway with an OpenAI-compatible API |
 | **WorldRouter** | Multi-provider gateway with an OpenAI-compatible inference API |

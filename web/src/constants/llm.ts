@@ -139,6 +139,7 @@ export enum LLMFactory {
   TeamoRouter = 'TeamoRouter',
   Straitly = 'Straitly',
   Sarvam = 'Sarvam',
+  UncensoredLabs = 'UncensoredLabs',
 }
 
 // Please lowercase the file name
@@ -259,6 +260,7 @@ export const IconMap = {
   [LLMFactory.TeamoRouter]: 'teamorouter',
   [LLMFactory.Straitly]: 'straitly',
   [LLMFactory.Sarvam]: 'sarvam',
+  [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
 };
 
 /**
@@ -327,6 +329,7 @@ export const APIMapUrl = {
   [LLMFactory.TeamoRouter]: 'https://teamorouter.com/dashboard?tab=api-keys',
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
   [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
+  [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

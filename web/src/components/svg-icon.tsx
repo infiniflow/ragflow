@@ -154,6 +154,7 @@ const svgIcons = [
   LLMFactory.TeamoRouter,
   LLMFactory.Straitly,
   LLMFactory.Sarvam,
+  LLMFactory.UncensoredLabs,
 ];
 
 export const LlmIcon = ({

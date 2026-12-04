@@ -60,6 +60,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.TeamoRouter,
   LLMFactory.Straitly,
   LLMFactory.Sarvam,
+  LLMFactory.UncensoredLabs,
 
   // LLMFactory.HuggingFace,
   // LLMFactory.GoogleCloud,
