@@ -659,6 +659,7 @@ export default {
       passwordDescription: '請輸入您當前的密碼以更改您的密碼。',
       model: '模型供应商',
       modelDescription: '在此設置模型參數和 API Key。',
+      modelTypeFilter: '按模型類型過濾',
       team: '團隊',
       api: 'API',
       logout: '登出',

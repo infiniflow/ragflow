@@ -1868,6 +1868,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       save: '保存',
       search: '搜索',
       availableModels: '可选模型',
+      modelTypeFilter: '按模型类型过滤',
       recommended: '推荐',
       settings: '设置',
       profile: '账户',
