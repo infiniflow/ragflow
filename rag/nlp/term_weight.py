@@ -27,6 +27,13 @@ from common.file_utils import get_project_base_directory
 from rag.nlp import rag_tokenizer
 
 
+MERGE_BREAK = "\x00"
+"""Sentinel appended by `Dealer.pretoken` where a stop word (or stripped digit)
+was removed. `Dealer.token_merge` never merges tokens across it, mirroring the
+index side where stop words stay in the token stream. Never leaks into the
+return value of either method."""
+
+
 def _alphabetic_oov_frequency(term):
     """Estimate frequency for a Latin, Greek, or Cyrillic OOV term."""
     letter_count = 0
@@ -136,6 +143,7 @@ class Dealer:
         for t in rag_tokenizer.tokenize(txt).split():
             tk = t
             if (stpwd and tk in self.stop_words) or (re.match(r"[0-9]$", tk) and not num):
+                res.append(MERGE_BREAK)
                 continue
             for p in patt:
                 if re.match(p, t):
@@ -150,28 +158,41 @@ class Dealer:
         def one_term(t):
             return len(t) == 1 or re.match(r"[0-9a-z]{1,2}$", t)
 
-        res, i = [], 0
-        while i < len(tks):
-            j = i
-            if i == 0 and one_term(tks[i]) and len(tks) > 1 and (len(tks[i + 1]) > 1 and not re.match(r"[0-9a-zA-Z]", tks[i + 1])):  # 多 工位
-                res.append(" ".join(tks[0:2]))
-                i = 2
-                continue
+        def merge_segment(seg):
+            res, i = [], 0
+            while i < len(seg):
+                j = i
+                if i == 0 and one_term(seg[i]) and len(seg) > 1 and (len(seg[i + 1]) > 1 and not re.match(r"[0-9a-zA-Z]", seg[i + 1])):  # 多 工位
+                    res.append(" ".join(seg[0:2]))
+                    i = 2
+                    continue
 
-            while j < len(tks) and tks[j] and tks[j] not in self.stop_words and one_term(tks[j]):
-                j += 1
-            if j - i > 1:
-                if j - i < 5:
-                    res.append(" ".join(tks[i:j]))
-                    i = j
+                while j < len(seg) and seg[j] and seg[j] not in self.stop_words and one_term(seg[j]):
+                    j += 1
+                if j - i > 1:
+                    if j - i < 5:
+                        res.append(" ".join(seg[i:j]))
+                        i = j
+                    else:
+                        res.append(" ".join(seg[i : i + 2]))
+                        i = i + 2
                 else:
-                    res.append(" ".join(tks[i : i + 2]))
-                    i = i + 2
+                    if len(seg[i]) > 0:
+                        res.append(seg[i])
+                    i += 1
+            return res
+
+        out, seg = [], []
+        for t in tks:
+            if t == MERGE_BREAK:
+                if seg:
+                    out.extend(merge_segment(seg))
+                    seg = []
             else:
-                if len(tks[i]) > 0:
-                    res.append(tks[i])
-                i += 1
-        return [t for t in res if t]
+                seg.append(t)
+        if seg:
+            out.extend(merge_segment(seg))
+        return [t for t in out if t]
 
     def ner(self, t):
         if not self.ne:
