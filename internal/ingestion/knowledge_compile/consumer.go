@@ -1373,7 +1373,7 @@ func rewriteMergedWikiPages(ctx context.Context, tenant string, pages []kccommon
 			if response == nil {
 				return fmt.Errorf("rewrite Wiki page %q returned no response", kccommon.MetaString(page.Meta, "slug"))
 			}
-			content := strings.TrimSpace(response.Content)
+			content := kccommon.DeduplicateMarkdownBlocks(response.Content)
 			if content == "" {
 				return fmt.Errorf("rewrite Wiki page %q returned empty content", kccommon.MetaString(page.Meta, "slug"))
 			}
