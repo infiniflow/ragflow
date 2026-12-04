@@ -37,6 +37,12 @@ func TestListVersionCatalog(t *testing.T) {
 	for _, category := range []string{"dataflow", "agent"} {
 		t.Run(category, func(t *testing.T) {
 			c, w, db := setupGinContextWithUserAndDB(t, "GET", "/api/v1/agents/versions?category="+category)
+			if err := db.Create(&[]entity.User{
+				{ID: "user-1", Nickname: "Pipeline owner"},
+				{ID: "user-2", Nickname: "Shared owner"},
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
 			canvases := []entity.UserCanvas{
 				{ID: "pipe-1", UserID: "user-1", Title: sptr("Invoices"), Description: sptr("Invoice parser"), CanvasCategory: "dataflow_canvas"},
 				{ID: "pipe-empty", UserID: "user-1", CanvasCategory: "dataflow_canvas"},
@@ -88,7 +94,7 @@ func TestListVersionCatalog(t *testing.T) {
 				byID[item.ID] = item
 			}
 			want := service.AgentVersionCatalogItem{
-				ID: "pipe-1", Name: "Invoices",
+				ID: "pipe-1", Name: "Invoices", Nickname: "Pipeline owner",
 				Versions: []service.AgentVersionMetadata{
 					{ID: "v2", Name: "Version two"},
 					{ID: "v1", Name: "Version one", Alias: "production"},
@@ -103,7 +109,7 @@ func TestListVersionCatalog(t *testing.T) {
 				}
 			} else {
 				want = service.AgentVersionCatalogItem{
-					ID: "agent-1", Name: "Assistant",
+					ID: "agent-1", Name: "Assistant", Nickname: "Pipeline owner",
 					Versions: []service.AgentVersionMetadata{{ID: "agent-version", Name: "Agent version", Alias: "agent alias"}},
 				}
 				if !reflect.DeepEqual(byID["agent-1"], want) {
@@ -117,7 +123,7 @@ func TestListVersionCatalog(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, item := range raw.Data {
-				if len(item) != 3 || item["id"] == nil || item["name"] == nil || item["versions"] == nil {
+				if len(item) != 4 || item["id"] == nil || item["name"] == nil || item["nickname"] == nil || item["versions"] == nil {
 					t.Fatalf("unexpected pipeline fields: %v", item)
 				}
 				var rows []map[string]json.RawMessage
@@ -166,6 +172,12 @@ func TestListVersionCatalogEmpty(t *testing.T) {
 func TestListVersionCatalogSharedPipeline(t *testing.T) {
 	c, w, db := setupGinContextWithUserAndDB(t, "GET", "/api/v1/agents/versions?category=dataflow")
 	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "team"))
+	if err := db.Create(&[]entity.User{
+		{ID: "user-1", Nickname: "Caller"},
+		{ID: "user-2", Nickname: "Shared owner"},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Create(&entity.UserTenant{
 		ID: "membership", UserID: "user-1", TenantID: "team", Role: "normal", Status: sptr(string(entity.TenantMembershipStatusJoined)),
 	}).Error; err != nil {
@@ -189,7 +201,7 @@ func TestListVersionCatalogSharedPipeline(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != common.CodeSuccess || len(response.Data) != 1 || response.Data[0].ID != "shared" {
+	if response.Code != common.CodeSuccess || len(response.Data) != 1 || response.Data[0].ID != "shared" || response.Data[0].Nickname != "Shared owner" {
 		t.Fatalf("unexpected shared pipeline response: %s", w.Body.String())
 	}
 }

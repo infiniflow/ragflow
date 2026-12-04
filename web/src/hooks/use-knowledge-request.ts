@@ -897,7 +897,6 @@ export const KnowledgeListKeys = {
     shouldFilterListWithoutDocument: boolean,
     keywords: string,
     pageSize: number,
-    canvasID?: string,
     ownerIDs?: string[],
     accessUserID?: string,
   ) =>
@@ -906,16 +905,14 @@ export const KnowledgeListKeys = {
       shouldFilterListWithoutDocument,
       keywords,
       pageSize,
-      canvasID,
       ownerIDs,
       accessUserID,
     ] as const,
-  byIds: (ids: string[], canvasID?: string, accessUserID?: string) =>
+  byIds: (ids: string[], accessUserID?: string) =>
     [
       KnowledgeApiAction.FetchKnowledgeList,
       'byIds',
       ids,
-      canvasID,
       accessUserID,
     ] as const,
 };
@@ -924,9 +921,8 @@ export const useFetchKnowledgeList = (
   shouldFilterListWithoutDocument: boolean = false,
   keywords = '',
   pageSize: number = KNOWLEDGE_LIST_PAGE_SIZE,
-  canvasID?: string,
   ownerIDs?: string[],
-  accessUserID?: string,
+  accessUserID?: string | null,
 ): {
   list: IDataset[];
   loading: boolean;
@@ -935,16 +931,24 @@ export const useFetchKnowledgeList = (
   isFetchingNextPage: boolean;
   handleScroll: (e: React.UIEvent<HTMLDivElement>) => void;
 } => {
+  const contextAccessUserID = useContext(ModelResourceAccessUserIdContext);
+  const waitingForAccessUser =
+    accessUserID === null ||
+    (accessUserID === undefined && contextAccessUserID === null);
+  const resourceAccessUserID =
+    accessUserID === undefined
+      ? (contextAccessUserID ?? undefined)
+      : (accessUserID ?? undefined);
   const { data, fetchNextPage, hasNextPage, isFetching, isFetchingNextPage } =
     useInfiniteQuery<{ items: IDataset[]; total: number }>({
       queryKey: KnowledgeListKeys.list(
         shouldFilterListWithoutDocument,
         keywords,
         pageSize,
-        canvasID,
         ownerIDs,
-        accessUserID,
+        resourceAccessUserID,
       ),
+      enabled: !waitingForAccessUser,
       gcTime: 0,
       initialPageParam: 1,
       queryFn: async ({ pageParam }) => {
@@ -953,9 +957,10 @@ export const useFetchKnowledgeList = (
           page,
           page_size: pageSize,
           ...(keywords ? { keywords } : {}),
-          ...(canvasID ? { canvas_id: canvasID } : {}),
           ...(ownerIDs?.length ? { owner_ids: ownerIDs } : {}),
-          ...(accessUserID ? { access_user_id: accessUserID } : {}),
+          ...(resourceAccessUserID
+            ? { access_user_id: resourceAccessUserID }
+            : {}),
         });
         return {
           items: (data?.data ?? []) as IDataset[],
@@ -1014,7 +1019,6 @@ export const useFetchKnowledgeList = (
  */
 export const useFetchDatasetsByIds = (
   ids: string[],
-  canvasID?: string,
   accessUserID?: string | null,
 ) => {
   const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
@@ -1030,27 +1034,15 @@ export const useFetchDatasetsByIds = (
     [ids],
   );
   const { data, isFetching: loading } = useQuery<IDataset[]>({
-    queryKey: KnowledgeListKeys.byIds(
-      sortedIds,
-      canvasID,
-      resourceAccessUserID,
-    ),
+    queryKey: KnowledgeListKeys.byIds(sortedIds, resourceAccessUserID),
     enabled: sortedIds.length > 0 && !waitingForAccessUser,
     gcTime: 0,
-    // Keep the previous result across id-list changes in the same canvas, but
-    // never show resources from a different canvas while its lookup is in
-    // flight.
     placeholderData: (previousData, previousQuery) =>
-      previousQuery?.queryKey[3] === canvasID &&
-      previousQuery?.queryKey[4] === resourceAccessUserID
+      previousQuery?.queryKey[3] === resourceAccessUserID
         ? previousData
         : undefined,
     queryFn: async () => {
-      const { data } = await listDatasetByIds(
-        sortedIds,
-        canvasID,
-        resourceAccessUserID,
-      );
+      const { data } = await listDatasetByIds(sortedIds, resourceAccessUserID);
       return (data?.data ?? []) as IDataset[];
     },
   });
@@ -1066,7 +1058,6 @@ export const useFetchDatasetsByIds = (
  */
 export const useStaleDatasetIds = (
   datasetIds?: string[],
-  canvasID?: string,
   accessUserID?: string | null,
 ) => {
   // Variable references (e.g. `sys.query`) never resolve to datasets, so
@@ -1078,7 +1069,6 @@ export const useStaleDatasetIds = (
   );
   const { data: datasets, loading } = useFetchDatasetsByIds(
     persistedIds,
-    canvasID,
     accessUserID,
   );
 

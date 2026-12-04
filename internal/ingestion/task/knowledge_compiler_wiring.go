@@ -36,6 +36,8 @@ import (
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/service/chunkversion"
+	"ragflow/internal/service/datasetversion"
 
 	appcommon "ragflow/internal/common"
 
@@ -83,9 +85,122 @@ func init() {
 	kc.SetGroupResolver(newKnowledgeCompilerGroupResolver())
 	kc.SetTemplateResolver(newKnowledgeCompilerTemplateResolver())
 	knowledge_compile.SetWikiDirtyCompiler(compileDirtyWikiDocument)
+	// The four version recorders are installed by the build that keeps dataset
+	// history. Without them the compile batches record nothing, and the batch
+	// flush returns before it reads a version, so a build that keeps no history
+	// pays neither a write nor a lookup.
+}
+
+// datasetHeadVersion is the version a compile batch that moved no page hangs its
+// dataset-level rows on. Such a batch has no regeneration to version - a delete
+// retracting the rows it derived is already the delete's own version - and opening
+// one would leave an entry whose change list is empty.
+func datasetHeadVersion(ctx context.Context, datasetID string) (int64, error) {
+	if datasetID == "" || kcWiringDeps.DB == nil {
+		return 0, nil
+	}
+	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, kcWiringDeps.DB, datasetID)
+	if err != nil {
+		return 0, err
+	}
+	if kb == nil {
+		return 0, nil
+	}
+	return kb.Version, nil
+}
+
+// recordArtifactRegenDatasetVersion appends the dataset version a Wiki page
+// regeneration produced: the compiler rewrote page bodies, and a page has no
+// document row and no chunk, so nothing else on the timeline would say so.
+//
+// It is installed as a seam because the compile package cannot import the
+// version writer: datasetversion imports the dataset service, and the dataset
+// service imports the compile package. This package is the composition root that
+// already binds the compiler's other dependencies.
+func recordArtifactRegenDatasetVersion(ctx context.Context, datasetID string, changes []entity.DatasetVersionChange) (int64, error) {
+	if len(changes) == 0 && datasetID == "" {
+		return 0, nil
+	}
+	// The regeneration is the system's work, not the user's. Nobody hand-edited
+	// these pages: the change that scheduled the rebuild has a version of its own
+	// that already names its author, and this row names it as SourceVersion.
+	// Attributing the rebuild to that user as well made it read as a second hand
+	// edit of the pages.
+	ctx = datasetversion.WithActor(ctx, entity.DatasetVersionSystemActor)
+	return datasetversion.RecordContentVersionChangesOwnTx(ctx, datasetID, entity.DatasetVersionKindArtifactRegen, changes)
+}
+
+// recordDatasetArtifactVersions records the dataset-level compiled rows a merge
+// wrote, so a dataset restore has the "state at version N" the chunk history
+// gives a document. A merged row sits outside every document - its doc_id is the
+// dataset - and nothing else on the timeline records it.
+func recordDatasetArtifactVersions(ctx context.Context, datasetID string, datasetVersion int64, rows []map[string]any) error {
+	if datasetID == "" || len(rows) == 0 || kcWiringDeps.DB == nil {
+		return nil
+	}
+	version, meta, err := datasetArtifactHistorySubject(ctx, datasetID, datasetVersion)
+	if err != nil {
+		return err
+	}
+	if version <= 0 {
+		// No history to anchor to: the build keeps no dataset versions, so there is
+		// nothing to record against.
+		return nil
+	}
+	return chunkversion.AppendDatasetArtifactVersions(ctx, kcWiringDeps.DB, datasetID, version, meta, rows)
+}
+
+// recordDatasetArtifactRemovals records the dataset-level rows a merge retracted,
+// on the same axis recordDatasetArtifactVersions writes.
+func recordDatasetArtifactRemovals(ctx context.Context, datasetID string, datasetVersion int64, ids []string) {
+	if datasetID == "" || len(ids) == 0 || kcWiringDeps.DB == nil {
+		return
+	}
+	version, _, err := datasetArtifactHistorySubject(ctx, datasetID, datasetVersion)
+	if err != nil || version <= 0 {
+		return
+	}
+	chunkversion.AppendDatasetArtifactRemovals(ctx, kcWiringDeps.DB, datasetID, version, ids)
+}
+
+// datasetArtifactHistorySubject resolves what the artifact history needs from the
+// dataset: the metadata (embedding model, language) a snapshot records about the
+// body and vector it holds.
+//
+// A caller that named no version is not substituted with the dataset's head: the
+// head is a version that is already closed, and a change stamped onto it would make
+// a restore of it show a state it never had. The writer refuses those calls before
+// they reach here (see artifact_version.go); this stays a pass-through so the rule
+// lives in one place.
+func datasetArtifactHistorySubject(ctx context.Context, datasetID string, datasetVersion int64) (int64, chunkversion.SnapshotMeta, error) {
+	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, kcWiringDeps.DB, datasetID)
+	if err != nil {
+		return 0, chunkversion.SnapshotMeta{}, err
+	}
+	if kb == nil {
+		return 0, chunkversion.SnapshotMeta{}, nil
+	}
+	meta := chunkversion.SnapshotMeta{EmbeddingID: kb.EmbdID}
+	if kb.Language != nil {
+		meta.Language = strings.TrimSpace(*kb.Language)
+	}
+	return datasetVersion, meta, nil
 }
 
 func compileDirtyWikiDocument(ctx context.Context, request knowledge_compile.WikiDirtyRequest) error {
+	// The worker runs without a request user, so the version it records would name
+	// nobody. The edit that scheduled the regeneration left its user on the dirty
+	// row; naming it here attributes the regenerated version to the person whose
+	// change the pages describe. An empty actor (a restore or a sweep) leaves the
+	// context alone, and the version is written as the system actor.
+	// The version the pages are rebuilt from: the edit that marked the document
+	// dirty, or the version a restore brought back. The regenerated version names
+	// it so the timeline can say what the rebuild belongs to.
+	//
+	// request.Actor is deliberately not attached: the regenerated version is the
+	// system's work and is recorded as such. The dirty row still keeps the user, so
+	// an operator can tell who scheduled the rebuild.
+	ctx = datasetversion.WithSourceVersion(ctx, request.SourceVersion)
 	doc, err := dao.NewDocumentDAO().GetByID(ctx, kcWiringDeps.DB, request.DocumentID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
@@ -352,10 +467,13 @@ func replaceLockedDirtyWikiProducts(ctx context.Context, request knowledge_compi
 	}
 	indexName := fmt.Sprintf("ragflow_%s", request.TenantID)
 	existing, err := docEngine.Search(ctx, &enginetypes.SearchRequest{
-		IndexNames:   []string{indexName},
-		KbIDs:        []string{request.DatasetID},
-		Limit:        10000,
-		SelectFields: []string{"id", "compile_kwd", "type_kwd", "slug_kwd", "parent_kwd"},
+		IndexNames: []string{indexName},
+		KbIDs:      []string{request.DatasetID},
+		Limit:      10000,
+		SelectFields: []string{"id", "compile_kwd", "type_kwd", "slug_kwd", "parent_kwd",
+			"content_with_weight", "title_kwd", "summary_with_weight", "topic_kwd",
+			"entity_names_kwd", "outlinks_kwd", "related_kb_pages_kwd",
+			"source_chunk_ids", "source_doc_ids"},
 		Filter: map[string]any{
 			"doc_id":        []string{request.DocumentID},
 			"type_kwd":      []string{"wiki_page", "wiki_section"},
@@ -384,12 +502,43 @@ func replaceLockedDirtyWikiProducts(ctx context.Context, request knowledge_compi
 			}
 		}
 	}
+	// The rows whose body differs from what the engine already holds. A
+	// regeneration rewrites the whole plan, but only the changed pages belong in
+	// the chunk history: an unchanged page is already described by the newest row
+	// the history holds, and writing it again would grow the history on every edit
+	// without telling a restore anything new.
+	existingByID := make(map[string]map[string]any, len(existing.Chunks))
+	if existing != nil {
+		for _, row := range existing.Chunks {
+			if id := anyString(row["id"]); id != "" {
+				existingByID[id] = row
+			}
+		}
+	}
+	changedRows := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		previous, ok := existingByID[anyString(row["id"])]
+		if ok && sameWikiStagingRow(previous, row) {
+			continue
+		}
+		changedRows = append(changedRows, row)
+	}
 	if len(rows) > 0 {
 		for _, row := range rows {
 			indexdoc.RenameTextToContentWithWeight(row)
 		}
 		if _, err := docEngine.InsertChunks(ctx, rows, indexName, request.DatasetID, ""); err != nil {
 			return err
+		}
+	}
+	if len(changedRows) > 0 {
+		if err := recordWikiStagingVersions(ctx, request, changedRows); err != nil {
+			// The pages are already written; a history that misses them makes a
+			// later restore fall back to the last version that has them, which is
+			// stale but not silent data loss. Reported once per regeneration.
+			appcommon.Warn("Wiki dirty compile: failed to record the staging versions",
+				zap.String("document_id", request.DocumentID),
+				zap.Error(err))
 		}
 	}
 	affected := make(map[string]struct{}, len(affectedSlugs)+len(removedSlugs)+len(newPageSlugs))
@@ -461,6 +610,14 @@ func replaceLockedDirtyWikiProducts(ctx context.Context, request knowledge_compi
 		if _, err := docEngine.DeleteChunks(ctx, map[string]any{"id": staleIDs, "kb_id": request.DatasetID}, indexName, request.DatasetID); err != nil {
 			return err
 		}
+		// The pages the regeneration retracted have to leave the timeline as
+		// well, or the newest history row would still describe them and a restore
+		// of a later version would bring them back.
+		if err := recordWikiStagingRemovals(ctx, request, staleIDs); err != nil {
+			appcommon.Warn("Wiki dirty compile: failed to record the retracted pages",
+				zap.String("document_id", request.DocumentID),
+				zap.Error(err))
+		}
 	}
 	if fullReplace {
 		if err := clearWikiActiveStates(ctx, docEngine, request); err != nil {
@@ -470,6 +627,7 @@ func replaceLockedDirtyWikiProducts(ctx context.Context, request knowledge_compi
 	if err := putWikiActiveStates(ctx, docEngine, activeStates); err != nil {
 		return err
 	}
+	recordWikiActiveVersion(ctx, request, activeStates)
 	return nil
 }
 
@@ -1026,10 +1184,11 @@ func (s *kcWikiPageStore) FindSimilarPages(ctx context.Context, tenantID, datase
 		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenantID)},
 		KbIDs:        []string{datasetID},
 		Limit:        k,
-		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "plan_group_kwd", "summary_with_weight", "content_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
-		// Select pages, not sections, by their role within the Wiki compilation.
+		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "plan_group_kwd", "summary_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
+		// Select dataset-level pages, not document rows or sections, as plan matches.
 		Filter: map[string]interface{}{
-			"type_kwd": "wiki_page",
+			"type_kwd":      "wiki_page",
+			"available_int": 1,
 		},
 		MatchExprs: []interface{}{&enginetypes.MatchDenseExpr{
 			VectorColumnName:  vectorField,
@@ -1061,11 +1220,7 @@ func (s *kcWikiPageStore) FindSimilarPages(ctx context.Context, tenantID, datase
 	}
 	out := make([]kc.WikiPageCandidate, 0, len(res.Chunks))
 	for _, row := range res.Chunks {
-		candidate, err := s.loadPageCandidate(ctx, req.IndexNames[0], req.KbIDs, row)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, candidate)
+		out = append(out, wikiPageCandidateFromRow(row))
 	}
 	return out, nil
 }
@@ -1082,20 +1237,19 @@ func (s *kcWikiPageStore) GetPageBySlug(ctx context.Context, tenantID, datasetID
 		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenantID)},
 		KbIDs:        []string{datasetID},
 		Limit:        1,
-		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "plan_group_kwd", "summary_with_weight", "content_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
+		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "plan_group_kwd", "summary_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
 		Filter: map[string]interface{}{
 			"type_kwd": "wiki_page",
-			"slug_kwd": slug,
+			// A slug can also exist in document-level rows; use the merged KB row.
+			"available_int": 1,
+			"slug_kwd":      slug,
 		},
 	}
 	res, err := s.docEngine.Search(ctx, req)
 	if err != nil || res == nil || len(res.Chunks) == 0 {
 		return nil, err
 	}
-	page, err := s.loadPageCandidate(ctx, req.IndexNames[0], req.KbIDs, res.Chunks[0])
-	if err != nil {
-		return nil, err
-	}
+	page := wikiPageCandidateFromRow(res.Chunks[0])
 	return &page, nil
 }
 
@@ -1107,9 +1261,11 @@ func (s *kcWikiPageStore) FindPagesBySourceChunks(ctx context.Context, tenantID,
 		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenantID)},
 		KbIDs:        []string{datasetID},
 		Limit:        k,
-		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight", "content_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
+		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
 		Filter: map[string]interface{}{
-			"type_kwd":         "wiki_page",
+			"type_kwd": "wiki_page",
+			// Chunk co-occurrence is routed from document-level pages.
+			"available_int":    0,
 			"source_chunk_ids": chunkIDs,
 		},
 	}
@@ -1119,10 +1275,7 @@ func (s *kcWikiPageStore) FindPagesBySourceChunks(ctx context.Context, tenantID,
 	}
 	out := make([]kc.WikiPageCandidate, 0, len(res.Chunks))
 	for _, row := range res.Chunks {
-		candidate, err := s.loadPageCandidate(ctx, req.IndexNames[0], req.KbIDs, row)
-		if err != nil {
-			return nil, err
-		}
+		candidate := wikiPageCandidateFromRow(row)
 		if candidate.Score == 0 {
 			candidate.Score = 0.68
 		}
@@ -1131,24 +1284,7 @@ func (s *kcWikiPageStore) FindPagesBySourceChunks(ctx context.Context, tenantID,
 	return out, nil
 }
 
-func (s *kcWikiPageStore) loadPageCandidate(ctx context.Context, indexName string, datasetIDs []string, row map[string]interface{}) (kc.WikiPageCandidate, error) {
-	page := wikiPageCandidateFromRow(row)
-	if enginetypes.WikiPageContent(row) != "" {
-		return page, nil
-	}
-	raw, err := s.docEngine.GetChunk(ctx, indexName, page.ID, datasetIDs)
-	if err != nil {
-		return kc.WikiPageCandidate{}, err
-	}
-	stored, _ := raw.(map[string]interface{})
-	content := strings.TrimSpace(enginetypes.WikiPageContent(stored))
-	page.ContentMD = content
-	page.ContentMDRaw = content
-	return page, nil
-}
-
 func wikiPageCandidateFromRow(row map[string]interface{}) kc.WikiPageCandidate {
-	content := strings.TrimSpace(enginetypes.WikiPageContent(row))
 	return kc.WikiPageCandidate{
 		ID:             strings.TrimSpace(anyString(row["id"])),
 		Slug:           strings.TrimSpace(anyString(row["slug_kwd"])),
@@ -1157,8 +1293,6 @@ func wikiPageCandidateFromRow(row map[string]interface{}) kc.WikiPageCandidate {
 		Topic:          strings.TrimSpace(anyString(row["topic_kwd"])),
 		PlanGroup:      strings.TrimSpace(anyString(row["plan_group_kwd"])),
 		Summary:        strings.TrimSpace(anyString(row["summary_with_weight"])),
-		ContentMD:      content,
-		ContentMDRaw:   content,
 		EntityNames:    anyStrings(row["entity_names_kwd"]),
 		RelatedKBPages: anyStrings(row["related_kb_pages_kwd"]),
 		Outlinks:       anyStrings(row["outlinks_kwd"]),
@@ -1196,4 +1330,113 @@ func anyStrings(v interface{}) []string {
 func anyFloat(v interface{}) float64 {
 	f, _ := appcommon.ToFloat(v)
 	return f
+}
+
+// wikiStagingComparedFields are the staging fields whose change means the page
+// itself changed. Identity and timestamps are excluded because they do not
+// describe the body, and the vector is excluded because it is derived from the
+// body the same way every run.
+var wikiStagingComparedFields = []string{
+	"content_with_weight",
+	"title_kwd",
+	"summary_with_weight",
+	"topic_kwd",
+	"entity_names_kwd",
+	"entity_type_kwd",
+	"outlinks_kwd",
+	"related_kb_pages_kwd",
+	"source_chunk_ids",
+	"source_doc_ids",
+	"slug_kwd",
+	"parent_kwd",
+}
+
+// sameWikiStagingRow reports whether a regenerated row says the same thing as the
+// row the engine already holds, so the history does not grow for a page a compile
+// rewrote but did not change.
+func sameWikiStagingRow(previous, current map[string]any) bool {
+	for _, key := range wikiStagingComparedFields {
+		if canonicalWikiStagingValue(previous[key]) != canonicalWikiStagingValue(current[key]) {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalWikiStagingValue renders a field the same way whether it came from the
+// engine (which hands lists back as []interface{}) or from the compiler (which
+// writes []string).
+func canonicalWikiStagingValue(value any) string {
+	switch typed := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return typed
+	case []string:
+		return strings.Join(typed, "\x00")
+	case []any:
+		parts := make([]string, len(typed))
+		for i, item := range typed {
+			parts[i] = fmt.Sprint(item)
+		}
+		return strings.Join(parts, "\x00")
+	default:
+		return fmt.Sprint(typed)
+	}
+}
+
+// recordWikiStagingVersions puts the regenerated staging rows on the dataset
+// timeline at the version of the edit that caused the regeneration, not at the
+// version current when the worker eventually runs.
+func recordWikiStagingVersions(ctx context.Context, request knowledge_compile.WikiDirtyRequest, rows []map[string]any) error {
+	if kcWiringDeps.DB == nil || len(rows) == 0 {
+		return nil
+	}
+	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, kcWiringDeps.DB, request.DatasetID)
+	if err != nil {
+		return err
+	}
+	if kb == nil {
+		return nil
+	}
+	version := request.SourceVersion
+	if version <= 0 {
+		// A row written before the column existed: the dataset's current version
+		// is the closest answer, and it is what the old code used.
+		version = kb.Version
+	}
+	if version <= 0 {
+		return nil
+	}
+	language := ""
+	if kb.Language != nil {
+		language = *kb.Language
+	}
+	return chunkversion.AppendWikiStagingVersions(ctx, kcWiringDeps.DB, request.DatasetID, version,
+		chunkversion.SnapshotMeta{EmbeddingID: kb.EmbdID, Language: language}, rows)
+}
+
+// recordWikiStagingRemovals puts the retracted staging pages on the timeline at
+// the version of the edit that caused the regeneration, the same version their
+// rewritten siblings carry.
+func recordWikiStagingRemovals(ctx context.Context, request knowledge_compile.WikiDirtyRequest, ids []string) error {
+	if kcWiringDeps.DB == nil || len(ids) == 0 {
+		return nil
+	}
+	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, kcWiringDeps.DB, request.DatasetID)
+	if err != nil {
+		return err
+	}
+	if kb == nil {
+		return nil
+	}
+	version := request.SourceVersion
+	if version <= 0 {
+		version = kb.Version
+	}
+	if version <= 0 {
+		return nil
+	}
+	chunkversion.AppendTombstones(ctx, kcWiringDeps.DB, request.DatasetID, request.DocumentID, version, ids, "")
+	return nil
 }

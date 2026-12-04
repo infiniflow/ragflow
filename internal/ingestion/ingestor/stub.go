@@ -24,4 +24,4 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func SetupEERouter(engine *gin.Engine) http.Handler { return engine }
+func SetupEERouter(engine *gin.Engine, svc *Service) http.Handler { return engine }

@@ -30,9 +30,6 @@ import (
 // equivalence the Produced() gate must preserve for the FileTypeOTHER case.
 func TestBuildParserOutputs_FileTypeOTHER_NotProduced(t *testing.T) {
 	out := buildParserOutputs(context.Background(), parser.ParseResult{}, "f.bin", nil, "")
-	if out["output_format"] != "json" {
-		t.Errorf("output_format = %v, want json", out["output_format"])
-	}
 	items, ok := out["json"].([]parser.DocItem)
 	if !ok {
 		t.Fatalf("json has unexpected type %T", out["json"])
@@ -53,9 +50,6 @@ func TestBuildParserOutputs_MarkdownProducerBecomesJSON(t *testing.T) {
 		}),
 	}
 	out := buildParserOutputs(context.Background(), dispatched, "f.md", nil, "")
-	if out["output_format"] != "json" {
-		t.Errorf("output_format = %v, want json", out["output_format"])
-	}
 	items, ok := out["json"].([]parser.DocItem)
 	if !ok {
 		t.Fatalf("json has unexpected type %T", out["json"])

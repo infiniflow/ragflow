@@ -108,9 +108,6 @@ func TestTokenizerComponent_Invoke_HappyPath(t *testing.T) {
 			t.Errorf("chunk[%d].%s[0] = %v, want non-zero", i, key, v[0])
 		}
 	}
-	if out["output_format"] != "chunks" {
-		t.Errorf("output_format = %v, want chunks", out["output_format"])
-	}
 	if out["embedding_token_consumption"] == nil {
 		t.Error("embedding_token_consumption missing")
 	}
@@ -167,9 +164,8 @@ func TestTokenizerComponent_Invoke_TextPayload(t *testing.T) {
 		"search_method": []any{"full_text"},
 	})
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
-		"name":          "note.txt",
-		"output_format": "text",
-		"text":          "plain payload",
+		"name":   "note.txt",
+		"chunks": []map[string]any{{"text": "plain payload", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
