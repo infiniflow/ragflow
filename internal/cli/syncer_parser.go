@@ -67,7 +67,7 @@ func (p *Parser) parseSyncerLogout() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseSyncerPingServer() (*Command, error) {
+func (p *Parser) parseSyncerPing() (*Command, error) {
 	cmd := NewCommand("syncer_ping_server")
 	p.nextToken()
 	// Semicolon is optional
@@ -79,14 +79,16 @@ func (p *Parser) parseSyncerPingServer() (*Command, error) {
 
 // region LIST commands
 
-func (p *Parser) parseSyncerListCommands() (*Command, error) {
+func (p *Parser) parseSyncerList() (*Command, error) {
 	p.nextToken() // consume LIST
 
 	switch p.curToken.Type {
 	case TokenAPI:
-		return p.parseIngestorListAPIServers()
-	case TokenIngestor:
-		return p.parseIngestorListIngestorServers()
+		return p.parseIngestorListAPIs()
+	case TokenIngestors:
+		return p.parseIngestorListIngestors()
+	case TokenSyncers:
+		return p.parseSyncerListSyncers()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
@@ -103,7 +105,7 @@ func (p *Parser) parseSyncerListAPIServers() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseSyncerListSyncerServers() (*Command, error) {
+func (p *Parser) parseSyncerListSyncers() (*Command, error) {
 	cmd := NewCommand("syncer_list_syncer_servers")
 	p.nextToken() // consume DATASETS
 
@@ -118,19 +120,23 @@ func (p *Parser) parseSyncerListSyncerServers() (*Command, error) {
 
 // region SHOW commands
 
-func (p *Parser) parseSyncerShowCommands() (*Command, error) {
+func (p *Parser) parseSyncerShow() (*Command, error) {
 	p.nextToken() // consume SHOW
 	switch p.curToken.Type {
 	case TokenVersion:
 		return p.parseSyncerShowVersion()
+	case TokenCurrent:
+		return p.parseSyncerShowCurrent()
 	case TokenAdmin:
 		return p.parseSyncerShowAdmin()
 	case TokenAPI:
 		return p.parseSyncerShowAPI()
+	case TokenIngestor:
+		return p.parseSyncerShowIngestor()
 	case TokenSyncer:
-		return p.parseSyncerShowSyncerServers()
+		return p.parseSyncerShowSyncer()
 	case TokenLog:
-		return p.parseSyncerShowLogCommands()
+		return p.parseSyncerShowLogCommand()
 	case TokenHardware:
 		return p.parseSyncerShowHardware()
 	default:
@@ -146,6 +152,19 @@ func (p *Parser) parseSyncerShowVersion() (*Command, error) {
 		p.nextToken()
 	}
 	return NewCommand("syncer_show_version"), nil
+}
+
+// SHOW CURRENT
+func (p *Parser) parseSyncerShowCurrent() (*Command, error) {
+	p.nextToken() // consume CURRENT
+
+	cmd := NewCommand("syncer_show_current_server")
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
 }
 
 // SHOW ADMIN SERVER
@@ -197,8 +216,37 @@ func (p *Parser) parseSyncerShowAPI() (*Command, error) {
 	return cmd, nil
 }
 
+// SHOW INGESTOR SERVER <server_name>
+func (p *Parser) parseSyncerShowIngestor() (*Command, error) {
+	p.nextToken() // consume SYNCER
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenServer:
+		p.nextToken()
+		cmd = NewCommand("syncer_show_ingestor_server")
+
+		serverName, err := p.parseQuotedString()
+		if err != nil {
+			return nil, fmt.Errorf("expected Ingestor server name: %w", err)
+		}
+		cmd.Params["ingestor_server_name"] = serverName
+		p.nextToken()
+
+	default:
+		return nil, fmt.Errorf("expected SERVER after INGESTOR")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
 // SHOW SYNCER SERVER <server_name>
-func (p *Parser) parseSyncerShowSyncerServers() (*Command, error) {
+func (p *Parser) parseSyncerShowSyncer() (*Command, error) {
 	p.nextToken() // consume SYNCER
 
 	var cmd *Command
@@ -226,7 +274,7 @@ func (p *Parser) parseSyncerShowSyncerServers() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseSyncerShowLogCommands() (*Command, error) {
+func (p *Parser) parseSyncerShowLogCommand() (*Command, error) {
 	p.nextToken() // consume LOG
 
 	switch p.curToken.Type {
@@ -265,7 +313,7 @@ func (p *Parser) parseSyncerShowHardware() (*Command, error) {
 
 // region SET commands
 
-func (p *Parser) parseSyncerSetCommands() (*Command, error) {
+func (p *Parser) parseSyncerSet() (*Command, error) {
 	p.nextToken() // consume SET
 
 	switch p.curToken.Type {
@@ -319,16 +367,18 @@ func (p *Parser) parseSyncerSetLogLevel() (*Command, error) {
 
 // region RESET commands
 
-func (p *Parser) parseSyncerUseCommands() (*Command, error) {
+func (p *Parser) parseSyncerUse() (*Command, error) {
 	p.nextToken() // consume USE
 
 	switch p.curToken.Type {
 	case TokenAPI:
-		return p.parseIngestorUseAPIServer()
+		return p.parseSyncerUseAPIServer()
 	case TokenAdmin:
-		return p.parseIngestorUseAdminServer()
+		return p.parseSyncerUseAdminServer()
 	case TokenIngestor:
-		return p.parseIngestorUseAdminServer()
+		return p.parseSyncerUseIngestor()
+	case TokenSyncer:
+		return p.parseSyncerUseSyncer()
 	default:
 		return nil, fmt.Errorf("expected MODEL or SKILL after USE")
 	}
@@ -352,7 +402,25 @@ func (p *Parser) parseSyncerUseAPIServer() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseSyncerUseSyncerServer() (*Command, error) {
+func (p *Parser) parseSyncerUseIngestor() (*Command, error) {
+	p.nextToken() // consume Ingestor
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+	cmd := NewCommand("syncer_use_ingestor_server")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseSyncerUseSyncer() (*Command, error) {
 	p.nextToken() // consume Syncer
 
 	serverName, err := p.parseQuotedString()
