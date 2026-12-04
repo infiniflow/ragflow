@@ -81,7 +81,7 @@ func (t shengsuanyunTitleTransport) RoundTrip(request *http.Request) (*http.Resp
 func (m *ShengsuanyunModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
 	base := m.VllmModel.baseModel
 	base.AllowEmptyAPIKey = false
-	return base.decideMap(ctx, modelName, request, apiConfig, modelUsage, "decisions", false, 0)
+	return base.decideMap(ctx, modelName, request, apiConfig, modelUsage, "decisions", false, MaxDecisionQuestions)
 }
 
 func (m *ShengsuanyunModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {

@@ -324,6 +324,7 @@ func (a *AimlapiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 	models := decisionCatalogTypes("aimlapi.com", ParseListModel(list))
 	for i := range models {
 		families := familiesByID[models[i].Name]
+		catalogTypes := models[i].ModelTypes
 		if slices.Contains(families, "infer") {
 			continue
 		}
@@ -335,7 +336,7 @@ func (a *AimlapiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 			}
 		}
 		for _, family := range []string{"embedding", "decision"} {
-			if slices.Contains(families, family) {
+			if slices.Contains(families, family) || slices.Contains(catalogTypes, family) {
 				types = append(types, family)
 			}
 		}
@@ -419,5 +420,5 @@ func (a *AimlapiModel) ShowTask(ctx context.Context, taskID string, apiConfig *A
 
 // Decide evaluates typed questions through the dedicated decisions endpoint.
 func (a *AimlapiModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
-	return a.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, "v1/decisions", false, 0)
+	return a.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, "v1/decisions", false, MaxDecisionQuestions)
 }

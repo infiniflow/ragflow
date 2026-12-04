@@ -591,7 +591,7 @@ func (o *OpenRouterModel) ListModels(ctx context.Context, apiConfig *APIConfig) 
 	}
 	for i := range listed {
 		if decisions[listed[i].Name] {
-			listed[i].ModelTypes = []string{"decision"}
+			listed[i].ModelTypes = normalizeModelTypes(append(listed[i].ModelTypes, "decision"))
 		}
 	}
 	return listed, nil
@@ -668,5 +668,5 @@ func (o *OpenRouterModel) ShowTask(ctx context.Context, taskID string, apiConfig
 }
 
 func (o *OpenRouterModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
-	return o.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, "../alpha/decisions", false, 0)
+	return o.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, "../alpha/decisions", false, MaxDecisionQuestions)
 }
