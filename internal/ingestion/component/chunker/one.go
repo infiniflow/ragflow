@@ -83,7 +83,7 @@ func (c *OneChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs ma
 		return inputErrorOutput(err), nil
 	}
 
-	out, fallbackImg, ok := buildOneChunkFromItems(upstream.JSONResult, upstream.Chunks, isOneChunkPDFCandidate(upstream))
+	out, fallbackImg, ok := buildOneChunkFromItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), nil, isOneChunkPDFCandidate(upstream))
 	if !ok {
 		return emptyOutputs(), nil
 	}
@@ -103,8 +103,6 @@ func (c *OneChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs ma
 	}
 	return chunkOutputs(chunks), nil
 }
-
-// emitOne wraps a single text payload as one chunk.
 
 // emitOne wraps a single text payload as one chunk.
 func emitOne(text, docType string) map[string]any {

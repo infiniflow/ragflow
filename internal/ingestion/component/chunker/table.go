@@ -84,7 +84,7 @@ func (c *TableChunkerComponent) invoke(_ context.Context, inputs map[string]any)
 	}
 
 	// Row-structured payload: one chunk per upstream record.
-	items := tableItems(upstream.JSONResult, upstream.Chunks)
+	items := tableItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), nil)
 	if len(items) == 0 {
 		return emptyOutputs(), nil
 	}

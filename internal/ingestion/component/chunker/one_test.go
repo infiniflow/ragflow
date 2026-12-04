@@ -260,3 +260,20 @@ func TestOneChunker_NonPDFSkipsPDFPositionsAndRejectsMalformedFlatPositions(t *t
 		t.Fatalf("malformed row before valid row = %s, want [[1,10,100,20,80]]", gotMalformedFirst)
 	}
 }
+
+// TestOneChunker_PrefersChunksOverJSON pins the shared payload contract: when
+// an upstream chunker's chunks and the parser's raw json are both present, the
+// chunker-produced chunks win (the #16812 class of bug).
+func TestOneChunker_PrefersChunksOverJSON(t *testing.T) {
+	chunks := oneChunksOf(t, map[string]any{
+		"name":   "doc.txt",
+		"chunks": []map[string]any{{"text": "CURRENT", "doc_type_kwd": "text"}},
+		"json":   []map[string]any{{"text": "STALE", "doc_type_kwd": "text"}},
+	})
+	if len(chunks) != 1 {
+		t.Fatalf("chunks = %d, want 1", len(chunks))
+	}
+	if text, _ := chunks[0]["text"].(string); text != "CURRENT" {
+		t.Fatalf("chunk text = %q, want CURRENT (chunks must win over json)", text)
+	}
+}
