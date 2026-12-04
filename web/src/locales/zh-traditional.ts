@@ -497,7 +497,7 @@ export default {
       key: '關鍵字',
       optional: '可選的',
       operation: '操作',
-      model: '模型',
+      model: '大語言模型',
       modelTip: '大語言聊天模型',
       modelMessage: '請選擇',
       freedom: '自由度',

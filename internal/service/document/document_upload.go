@@ -442,7 +442,7 @@ func normalizeWebDocumentName(name, contentType string, blob []byte) (string, bo
 // newDatasetDocument builds a Document row for an upload, deriving suffix and
 // content hash. selection/parserConfig are resolved by the caller (see
 // resolveDocumentParser); blob may be nil for the empty/virtual document.
-func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID, filename, location, filetype string, selection *service.ParserSelection, parserConfig entity.JSONMap, src string, size int64, blob []byte) *entity.Document {
+func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, createdByID, filename, location, filetype string, selection *service.ParserSelection, parserConfig entity.JSONMap, src string, size int64, blob []byte) *entity.Document {
 	docID := common.GenerateToken()
 	parserConfig = cloneParserConfigForDocument(parserConfig)
 	status := "1"
@@ -455,12 +455,12 @@ func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID,
 	doc := &entity.Document{
 		ID:                docID,
 		KbID:              kb.ID,
-		UserID:            tenantID,
+		UserID:            datasetOwnerUserID(kb),
 		ParserID:          parserID,
 		PipelineID:        pipelineID,
 		PipelineVersionID: kb.PipelineVersionID,
 		ParserConfig:      parserConfig,
-		CreatedBy:         tenantID,
+		CreatedBy:         createdByID,
 		Type:              filetype,
 		SourceType:        src,
 		Name:              &filename,
@@ -474,6 +474,16 @@ func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID,
 		doc.ContentHash = &hash
 	}
 	return doc
+}
+
+func datasetOwnerUserID(kb *entity.Knowledgebase) string {
+	if kb == nil {
+		return ""
+	}
+	if userID := strings.TrimSpace(kb.UserID); userID != "" {
+		return userID
+	}
+	return strings.TrimSpace(kb.CreatedBy)
 }
 
 // cloneParserConfigForDocument copies a dataset's parser_config for a new

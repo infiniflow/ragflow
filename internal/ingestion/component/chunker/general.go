@@ -161,10 +161,7 @@ func (c *GeneralChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, input
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("GeneralChunker: %w", err)
 		}
-		units := upstream.JSONResult
-		if upstream.OutputFormat == schema.PayloadFormatChunks {
-			units = upstream.Chunks
-		}
+		units := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 		for i := range units {
 			setChunkText(&units[i], units[i].Text)
 		}
@@ -239,10 +236,7 @@ func (c *GeneralChunkerComponent) chunkPDF(ctx context.Context, db *gorm.DB, ups
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("GeneralChunker: %w", err)
 	}
-	units := upstream.JSONResult
-	if upstream.OutputFormat == schema.PayloadFormatChunks {
-		units = upstream.Chunks
-	}
+	units := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 	if len(units) == 0 {
 		return emptyOutputs(), nil
 	}
@@ -451,10 +445,7 @@ func (c *GeneralChunkerComponent) chunkDOCX(ctx context.Context, upstream schema
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("GeneralChunker: %w", err)
 	}
-	units := upstream.JSONResult
-	if upstream.OutputFormat == schema.PayloadFormatChunks {
-		units = upstream.Chunks
-	}
+	units := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 	if len(units) == 0 {
 		return emptyOutputs(), nil
 	}
@@ -780,10 +771,7 @@ func (c *GeneralChunkerComponent) chunkMarkdown(ctx context.Context, upstream sc
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("GeneralChunker: %w", err)
 	}
-	units := upstream.JSONResult
-	if upstream.OutputFormat == schema.PayloadFormatChunks {
-		units = upstream.Chunks
-	}
+	units := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 	if len(units) == 0 {
 		return emptyOutputs(), nil
 	}
@@ -1110,10 +1098,7 @@ func (c *GeneralChunkerComponent) chunkSpreadsheet(ctx context.Context, upstream
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("GeneralChunker: %w", err)
 	}
-	units := upstream.JSONResult
-	if upstream.OutputFormat == schema.PayloadFormatChunks {
-		units = upstream.Chunks
-	}
+	units := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 	if len(units) == 0 {
 		return emptyOutputs(), nil
 	}
@@ -1218,10 +1203,7 @@ func (c *GeneralChunkerComponent) chunkGeneral(ctx context.Context, upstream sch
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("GeneralChunker: %w", err)
 	}
-	units := upstream.JSONResult
-	if upstream.OutputFormat == schema.PayloadFormatChunks {
-		units = upstream.Chunks
-	}
+	units := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 	if len(units) == 0 {
 		return emptyOutputs(), nil
 	}

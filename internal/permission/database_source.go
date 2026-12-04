@@ -1004,6 +1004,7 @@ func datasetResource(dataset *entity.Knowledgebase, _ map[string]string) Resourc
 	if ownerUserID == "" {
 		ownerUserID = strings.TrimSpace(dataset.CreatedBy)
 	}
+	operations := []Operation{OperationRead, OperationCreate, OperationUpdate, OperationDelete, OperationDeleteContent, OperationShare, OperationRun, OperationUse}
 	visibility := VisibilityPrivate
 	switch dataset.Permission {
 	case string(entity.TenantPermissionMe):
@@ -1017,9 +1018,9 @@ func datasetResource(dataset *entity.Knowledgebase, _ map[string]string) Resourc
 		CreatedBy:         dataset.CreatedBy,
 		OwnerUserID:       ownerUserID,
 		Visibility:        visibility,
-		TenantRequirement: TenantNormalMember,
-		OwnerOperations:   []Operation{OperationRead, OperationCreate, OperationUpdate, OperationDelete, OperationDeleteContent, OperationShare, OperationRun, OperationUse},
-		TenantOperations:  []Operation{OperationRead, OperationUpdate, OperationDeleteContent, OperationRun, OperationUse},
+		TenantRequirement: TenantMember,
+		OwnerOperations:   operations,
+		TenantOperations:  operations,
 		Active:            dataset.Status != nil && *dataset.Status == string(entity.StatusValid),
 	}
 }

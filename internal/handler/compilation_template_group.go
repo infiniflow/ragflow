@@ -38,15 +38,15 @@ func NewCompilationTemplateGroupHandler(svc *service.CompilationTemplateGroupSer
 	return &CompilationTemplateGroupHandler{compilationTemplateGroupService: svc}
 }
 
-// List returns the selected user's compilation template groups in the current
-// tenant with their nested templates and pagination.
+// List returns compilation template groups selected by the requested user with
+// their nested templates and pagination.
 //
 //	@Summary List compilation template groups
 //	@Tags compilation template group
 //	@Security ApiKeyAuth
 //	@Param keywords query string false "name keyword filter"
 //	@Param scope query string false "scope filter (file|dataset)"
-//	@Param access_user_id query string false "user whose groups are listed (defaults to the current user)"
+//	@Param access_user_id query string false "user ID used to determine the group query scope (defaults to the current user)"
 //	@Param page query int false "page number" default(1)
 //	@Param page_size query int false "items per page" default(30)
 //	@Param orderby query string false "order field" default(create_time)

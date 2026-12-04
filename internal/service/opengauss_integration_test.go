@@ -36,6 +36,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/server/config"
+	"ragflow/internal/service/datasetartifact"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
 
@@ -196,7 +197,8 @@ func TestOpenGaussParentChunkAndWikiPages(t *testing.T) {
 	store := openGaussTestEngine(t)
 	ctx := t.Context()
 	tenant := strconv.FormatInt(time.Now().UnixNano(), 10)
-	table := wikiIndexName(tenant)
+	// Same tenant index the artifact service writes wiki pages into.
+	table := fmt.Sprintf("ragflow_%s", tenant)
 	defer store.DropChunkStore(ctx, table, "")
 	parent := map[string]any{"id": "parent", "doc_id": "doc", "doc_type_kwd": "table", "content_with_weight": "parent table", "img_id": "preview", "available_int": 0}
 	parent["q_3_vec"] = []float64{0, 1, 0}
@@ -209,7 +211,7 @@ func TestOpenGaussParentChunkAndWikiPages(t *testing.T) {
 		!slices.Equal(chunkVector(got[0]), []float64{0, 1, 0}) {
 		t.Fatalf("parent citation: %+v", got)
 	}
-	svc := &DatasetArtifactService{docEngine: store}
+	svc := datasetartifact.NewWithEngine(store)
 	page := map[string]any{"id": "new", "compile_kwd": "wiki", "type_kwd": "wiki_page", "entity_type_kwd": "entity", "slug_kwd": "entity/current", "page_type_kwd": "stale"}
 	if _, err := store.InsertChunks(ctx, []map[string]any{page}, table, "kb", ""); err != nil {
 		t.Fatal(err)
@@ -219,7 +221,20 @@ func TestOpenGaussParentChunkAndWikiPages(t *testing.T) {
 		t.Fatalf("page without optional sort columns: %v, total %d, %v", pages, n, err)
 	}
 	page["outlinks_int"] = 10
-	old := wikiIntRow("old", "entity", "previous", "Previous", "", "", 2)
+	// Shaped like the knowledge-compiler writer output ListWikiPages reads.
+	old := map[string]any{
+		"id":                  "old",
+		"doc_id":              "old",
+		"available_int":       1,
+		"scope_kwd":           "dataset",
+		"compile_kwd":         datasetartifact.CompileKwdWikiPage,
+		"slug_kwd":            "entity/previous",
+		"title_kwd":           "Previous",
+		"page_type_kwd":       "entity",
+		"topic_kwd":           "",
+		"summary_with_weight": "",
+		"outlinks_int":        2,
+	}
 	if _, err := store.InsertChunks(ctx, []map[string]any{page, old}, table, "kb", ""); err != nil {
 		t.Fatal(err)
 	}

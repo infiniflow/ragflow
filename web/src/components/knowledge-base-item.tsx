@@ -45,7 +45,6 @@ function DatasetLabel({ text }: { text: string }) {
 
 export function useDisableDifferenceEmbeddingDataset(
   name: string,
-  canvasID?: string,
   accessUserId?: string,
 ) {
   const form = useFormContext();
@@ -61,7 +60,6 @@ export function useDisableDifferenceEmbeddingDataset(
     false,
     debouncedSearchString,
     undefined,
-    canvasID,
     undefined,
     accessUserId,
   );
@@ -76,7 +74,6 @@ export function useDisableDifferenceEmbeddingDataset(
   // comes back missing and its badge falls back to the raw id.
   const { data: selectedDatasets } = useFetchDatasetsByIds(
     selectedDatasetIds,
-    canvasID,
     accessUserId,
   );
 
@@ -155,14 +152,12 @@ export function KnowledgeBaseFormField({
   name = 'dataset_ids',
   label,
   required = false,
-  canvasID,
   accessUserId,
 }: {
   showVariable?: boolean;
   name?: string;
   label?: ReactNode;
   required?: boolean;
-  canvasID?: string;
   accessUserId?: string;
 }) {
   const { t } = useTranslation();
@@ -174,7 +169,7 @@ export function KnowledgeBaseFormField({
     searchString,
     handleScroll,
     hasNextPage,
-  } = useDisableDifferenceEmbeddingDataset(name, canvasID, accessUserId);
+  } = useDisableDifferenceEmbeddingDataset(name, accessUserId);
 
   const nextOptions = buildQueryVariableOptionsByShowVariable(showVariable)();
 

@@ -412,5 +412,6 @@ export interface IAgentVersionMetadata {
 export interface IAgentVersionCatalogItem {
   id: string;
   name: string;
+  nickname: string;
   versions: IAgentVersionMetadata[];
 }

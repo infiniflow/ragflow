@@ -39,7 +39,7 @@ func TestTokenCustomCrossItemDelimiter(t *testing.T) {
 func TestTokenCustomBoundaryBeforeInternalDelimiter(t *testing.T) {
 	params := map[string]any{"delimiters": []string{"`a\na`"}}
 	got := chunkTexts(invokeTokenChunks(t, params, map[string]any{"name": "a.docx", "output_format": "json", "json": []map[string]any{{"text": "Xa", "doc_type_kwd": "text"}, {"text": "a\naY", "doc_type_kwd": "text"}}}))
-	want := chunkTexts(invokeTokenChunks(t, params, map[string]any{"name": "a.txt", "output_format": "text", "text": "Xa\na\naY"}))
+	want := chunkTexts(invokeTokenChunks(t, params, map[string]any{"name": "a.txt", "json": []map[string]any{{"text": "Xa\na\naY", "doc_type_kwd": "text"}}}))
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q want %q", got, want)
 	}
@@ -68,7 +68,7 @@ func TestTokenCustomWhitespaceAndTokenParity(t *testing.T) {
 	params := map[string]any{"delimiters": []string{"`#`"}}
 	for _, text := range []string{" A # B ", " # # ", " A "} {
 		jsonChunks := invokeTokenChunks(t, params, map[string]any{"name": "a.docx", "output_format": "json", "json": []map[string]any{{"text": text, "doc_type_kwd": "text"}}})
-		textChunks := invokeTokenChunks(t, params, map[string]any{"name": "a.txt", "output_format": "text", "text": text})
+		textChunks := invokeTokenChunks(t, params, map[string]any{"name": "a.txt", "json": []map[string]any{{"text": text, "doc_type_kwd": "text"}}})
 		if !reflect.DeepEqual(chunkTexts(jsonChunks), chunkTexts(textChunks)) {
 			t.Fatalf("text mismatch: %v / %v", jsonChunks, textChunks)
 		}
