@@ -1,4 +1,8 @@
-import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
+import {
+  ConfirmDeleteDialog,
+  ConfirmDeleteDialogNode,
+} from '@/components/confirm-delete-dialog';
+import { FileIcon } from '@/components/icon-font';
 import { MoreButton } from '@/components/more-button';
 import {
   DropdownMenu,
@@ -189,7 +193,19 @@ export function DatasetActionCell({
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />
-          <ConfirmDeleteDialog onOk={handleRemove}>
+          <ConfirmDeleteDialog
+            onOk={handleRemove}
+            title={t('deleteModal.delFile')}
+            content={{
+              title: t('common.deleteModalTitle'),
+              node: (
+                <ConfirmDeleteDialogNode
+                  icon={<FileIcon name={record.name} className="shrink-0" />}
+                  name={record.name}
+                />
+              ),
+            }}
+          >
             <DropdownMenuItem
               data-testid="document-delete"
               justifyBetween={false}
