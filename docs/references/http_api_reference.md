@@ -531,15 +531,15 @@ curl --request GET 'http://localhost:9380/api/v1/recent-apps' \
   --header 'Authorization: Bearer <YOUR_API_KEY>'
 ```
 
-Each entry contains an app `id` and a `type` of `dataset`, `memory`, `chat`, `search`, or `agent`. The response contains `data: []` when the caller has no readable apps.
+Each entry contains an app `id`, a `type` of `dataset`, `memory`, `chat`, `search`, or `agent`, and the card fields `name`, `description`, `avatar`, and `update_time` (a Unix timestamp in milliseconds; the creation time when the app has never been updated). `name`, `description`, and `avatar` are omitted when the app has no value for them. The response contains `data: []` when the caller has no readable apps.
 
 ```json
 {
   "code": 0,
   "message": "success",
   "data": [
-    {"id": "e56ee3bda4c9478a8af79b7c7577d00f", "type": "dataset"},
-    {"id": "62ee46a11b224913a0c74635bb6aaf32", "type": "agent"}
+    {"id": "e56ee3bda4c9478a8af79b7c7577d00f", "type": "dataset", "name": "Leases", "description": "Signed lease agreements", "update_time": 1797600000000},
+    {"id": "62ee46a11b224913a0c74635bb6aaf32", "type": "agent", "name": "Support triage", "update_time": 1797500000000}
   ]
 }
 ```
