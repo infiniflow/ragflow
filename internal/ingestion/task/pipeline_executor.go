@@ -515,12 +515,29 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
 		return nil, err
 	}
+	// The per-document wiki page rows are the input the dataset-level merge and
+	// the graph projection read, and they ride the document axis (doc_id = the
+	// document). Recording them here is what makes a restore able to put the
+	// pages back: without a row at the anchor the replay cannot tell a page the
+	// version had from one written after it. Best effort like the chunk history
+	// writes - the pages are already in the engine.
+	if err := s.recordDocumentWikiStagingVersions(ctx, chunks); err != nil {
+		common.Warn(fmt.Sprintf("failed to record the document wiki rows of %s: %v", s.taskCtx.Doc.ID, err))
+	}
 	activeStates, err := wikiActiveStates(pipelineOutput)
 	if err != nil {
 		return nil, err
 	}
 	if err := putWikiActiveStates(ctx, s.deps.Engine, activeStates); err != nil {
 		return nil, fmt.Errorf("persist Wiki active MAP state: %w", err)
+	}
+	// The active MAP state is the one compile input neither replay can produce:
+	// its engine row is overwritten in place by the next compile, so the version
+	// keeps its own copy. Best effort like the history writes above - the pages
+	// are already in the engine, and a missing pointer only costs the next
+	// compile a plan rebuild.
+	if err := knowledge_compile.RecordWikiActiveVersions(ctx, s.deps.DB, s.historyAnchor.Version(), activeStates); err != nil {
+		common.Warn(fmt.Sprintf("failed to record the wiki active state of %s: %v", s.taskCtx.Doc.ID, err))
 	}
 
 	// All chunks are now persisted. Defer the dataset-level post-processing
@@ -828,6 +845,50 @@ func markCompiledProductsHidden(chunks []map[string]any) {
 	}
 }
 
+// recordDocumentWikiStagingVersions puts the per-document wiki page rows a run
+// wrote on the document's history axis, stamped with the dataset version the run
+// belongs to.
+//
+// Those rows are the input the dataset-level merge and the graph projection read,
+// and they carry the document's doc_id: they ride the chunk axis without being
+// chunks. Without a row at the anchor a restore can only fall back to the row's
+// create stamp, which cannot tell a page the version had from one written after it.
+//
+// Pages and sections are both recorded. A section is planned by the model and
+// carries prose of its own, so it cannot be rebuilt from the page's text once the
+// document is gone: without a snapshot of its own a restore would put the page back
+// with nothing under it until the document is compiled again. Tree and mindmap rows
+// stay out - they have their own per-document strategy and are not replayed here.
+func (s *PipelineExecutor) recordDocumentWikiStagingVersions(ctx context.Context, chunks []map[string]any) error {
+	if s.deps.DB == nil || s.taskCtx.KB.ID == "" || s.taskCtx.Doc.ID == "" {
+		return nil
+	}
+	kb := &s.taskCtx.KB
+	// The rows belong to the version this run reserved, not to whatever the head
+	// is: the run's version row is written after the whole document is indexed, and
+	// recording them under the head would put them one version too early.
+	version := s.historyAnchor.number(ctx, s.deps.DB, kb.ID)
+	if version <= 0 {
+		return nil
+	}
+	rows := make([]map[string]any, 0)
+	for _, chunk := range chunks {
+		switch enginetypes.CompilationRowType(chunk) {
+		case "wiki_page", "wiki_section":
+			rows = append(rows, chunk)
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	language := ""
+	if kb.Language != nil {
+		language = *kb.Language
+	}
+	return chunkversion.AppendWikiStagingVersions(ctx, s.deps.DB, kb.ID, version,
+		chunkversion.SnapshotMeta{EmbeddingID: kb.EmbdID, Language: language}, rows)
+}
+
 // loadDocumentCompiledState snapshots the previous successful document
 // compiler generation before the new pipeline output is written. Reading first
 // avoids relying on immediate search visibility after a bulk index write.
@@ -926,6 +987,14 @@ func (s *PipelineExecutor) reconcileDocumentCompiledProducts(ctx context.Context
 		agentruntime.ReportIOProgress(ctx, "Indexer", message)
 		if deleteErr != nil {
 			return fmt.Errorf("delete stale document compiler products: %w", deleteErr)
+		}
+		// The removal belongs on the timeline at the version this parse writes:
+		// recorded under the new anchor, it is invisible to a restore of an older
+		// version (which still held these rows) and visible to a restore of this
+		// one. Without it the previous baseline would keep describing products the
+		// parse just dropped, and a restore would resurrect them.
+		if version := s.historyAnchor.Version(); version > 0 {
+			chunkversion.AppendTombstones(ctx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, version, staleIDs[start:end], "")
 		}
 	}
 	return nil

@@ -1,4 +1,4 @@
-package service
+package datasetartifact
 
 import (
 	"context"
@@ -27,6 +27,18 @@ type fakeWikiSearchEngine struct {
 
 func (e fakeWikiSearchEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	return e.search(ctx, req)
+}
+
+// wikiAlterationGroupEngine is a native ChunkGrouper that only records the
+// request, so the availability scope of the row scan can be pinned.
+type wikiAlterationGroupEngine struct {
+	engine.DocEngine
+	request types.ChunkGroupRequest
+}
+
+func (e *wikiAlterationGroupEngine) GroupChunks(_ context.Context, req types.ChunkGroupRequest, _ types.ChunkGroupVisitor) error {
+	e.request = req
+	return nil
 }
 
 // queryProbe records the SQL of executed queries and counts those touching the
@@ -156,6 +168,27 @@ func insertWikiDoc(t *testing.T, id, kbID, tenantID, status string, pipelineID *
 	}
 	if err := dao.DB.Create(d).Error; err != nil {
 		t.Fatalf("insert wiki doc %s: %v", id, err)
+	}
+}
+
+// TestGetWikiAlteration_CountsMergedPagesOnly pins the availability scope of the
+// row scan: merged dataset-level pages are the reference for "involved", the same
+// scope ListWikiTopics counts (wikiTopicGroupRequest). Per-document pages stay at
+// available_int=0 until they are merged, so counting them would report a document
+// as involved while no page it appears in is visible yet.
+func TestGetWikiAlteration_CountsMergedPagesOnly(t *testing.T) {
+	svc, _ := newWikiAlterationTest(t)
+	eng := &wikiAlterationGroupEngine{}
+	svc.docEngine = eng
+
+	if _, err := svc.GetWikiAlteration(t.Context(), "t1", "kb1"); err != nil {
+		t.Fatalf("GetWikiAlteration: %v", err)
+	}
+	if got := eng.request.Filter["available_int"]; got != 1 {
+		t.Fatalf("group filter[available_int] = %v; want 1 so per-document pages cannot look involved", got)
+	}
+	if got, ok := eng.request.Filter["type_kwd"].([]string); !ok || !slices.Equal(got, []string{CompileKwdWikiPage}) {
+		t.Fatalf("group filter[type_kwd] = %v; want [%s]", eng.request.Filter["type_kwd"], CompileKwdWikiPage)
 	}
 }
 

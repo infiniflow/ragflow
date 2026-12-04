@@ -11,7 +11,7 @@
 //  limitations under the License.
 //
 
-package service
+package datasetartifact
 
 import (
 	"context"
@@ -62,6 +62,13 @@ type DatasetArtifactService struct {
 // NewDatasetArtifactService creates a DatasetArtifactService.
 func NewDatasetArtifactService() *DatasetArtifactService {
 	return &DatasetArtifactService{}
+}
+
+// NewWithEngine builds the service over an engine the caller already holds.
+// Production goes through NewDatasetArtifactService; the integration tests open
+// their own store and need to hand it in.
+func NewWithEngine(docEngine engine.DocEngine) *DatasetArtifactService {
+	return &DatasetArtifactService{docEngine: docEngine}
 }
 
 // wikiIndexName returns the tenant document index name.
@@ -115,6 +122,31 @@ func (s *DatasetArtifactService) compiledSearchEngine() engine.DocEngine {
 		return s.docEngine
 	}
 	return engine.Get()
+}
+
+// walkCompiled visits every row a compiled read matches, one page at a time.
+//
+// It is the read for callers that need each row - folding a page set, replaying a
+// version - and not the one for a caller that only wants to know which pages
+// exist: that caller should let the engine count instead of reading every body.
+//
+// The dataset scope is pinned the way searchCompiled pins it: kb_id wins even if a
+// caller passes its own. pageSize is the hint per request; engine.WalkRows keeps
+// going until the result is read out, so a page the engine caps below the hint is
+// not the end.
+func (s *DatasetArtifactService) walkCompiled(ctx context.Context, tenantID, datasetID string, filter map[string]interface{}, selectFields []string, pageSize int, visit func(page []map[string]interface{}) error) error {
+	merged := make(map[string]interface{}, len(filter)+1)
+	for k, v := range filter {
+		merged[k] = v
+	}
+	merged["kb_id"] = []string{datasetID}
+	return engine.WalkRows(ctx, s.compiledSearchEngine(), &types.SearchRequest{
+		IndexNames:   []string{wikiIndexName(tenantID)},
+		KbIDs:        []string{datasetID},
+		SelectFields: selectFields,
+		Filter:       merged,
+		Limit:        pageSize,
+	}, visit)
 }
 
 // intValue coerces an engine field value into an int, tolerating the numeric
@@ -452,8 +484,12 @@ func loadWikiPageBody(ctx context.Context, docEngine engine.DocEngine, indexName
 // UpdateWikiPage performs a partial field update of a wiki page's content,
 // title and outlinks through the document engine, then returns the refreshed
 // page.
+//
+// A content change re-embeds the page: the merged row is KNN-matched by the
+// compile pass, so its vector has to describe the body being written (see
+// wikiPageEmbedding).
 func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, datasetID, pageType, slug, contentMd, title string, outlinks []string) (*WikiPageDetail, error) {
-	docEngine := engine.Get()
+	docEngine := s.compiledSearchEngine()
 	if docEngine == nil {
 		return nil, fmt.Errorf("document engine is not initialized")
 	}
@@ -476,9 +512,22 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 	if !ok || id == "" {
 		return nil, fmt.Errorf("wiki page chunk has no id")
 	}
+	// The body and the vector that describes it move in the same write. The compile
+	// pass KNN-matches new wiki products against this page's vector (see
+	// wikiPageEmbedding), so a page whose text changed under a vector that still
+	// describes the old text is merged against the topic it no longer has. The
+	// embedding runs before the engine is touched, so a provider failure refuses the
+	// edit instead of storing a body and a vector that disagree.
 	update := map[string]interface{}{}
 	if contentMd != "" {
+		field, vector, err := wikiPageEmbedding(ctx, tenantID, datasetID, contentMd)
+		if err != nil {
+			return nil, err
+		}
 		update["content_with_weight"] = contentMd
+		if field != "" {
+			update[field] = vector
+		}
 	}
 	if title != "" {
 		update["title_kwd"] = title
@@ -499,6 +548,10 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 // the ones a snapshot carries and the engine indexes: taking the snapshot's own
 // keys would also write back ids and hashes, which describe that moment's
 // document rather than the page.
+//
+// The vector column is absent on purpose: it is derived from the body being
+// restored (RestoreWikiPage), so a snapshot never has to carry one and a restore
+// never replays a vector that disagrees with the text it puts back.
 var restorableWikiPageFields = []string{
 	"content_with_weight",
 	"title_kwd",
@@ -621,20 +674,102 @@ func (s *DatasetArtifactService) CurrentWikiPages(ctx context.Context, tenantID,
 	}
 	state := make(map[string]WikiPageState, len(rows))
 	for _, row := range rows {
-		key := common.FirstEngineString(row["slug_kwd"])
-		if key == "" {
-			continue
-		}
-		state[key] = WikiPageState{
-			ID:       common.FirstEngineString(row["id"]),
-			Content:  common.FirstEngineString(row["content_with_weight"]),
-			Title:    common.FirstEngineString(row["title_kwd"]),
-			Summary:  common.FirstEngineString(row["summary_with_weight"]),
-			Topic:    common.FirstEngineString(row["topic_kwd"]),
-			Outlinks: canonicalWikiPageList(row["outlinks_kwd"]),
+		if key, pageState := wikiPageStateFromRow(row); key != "" {
+			state[key] = pageState
 		}
 	}
 	return state, nil
+}
+
+// wikiPageStateFromRow maps one merged engine row onto the page state a restore
+// compares and replays, keyed by slug_kwd (empty when the row carries no slug).
+func wikiPageStateFromRow(row map[string]interface{}) (string, WikiPageState) {
+	key := common.FirstEngineString(row["slug_kwd"])
+	if key == "" {
+		return "", WikiPageState{}
+	}
+	return key, WikiPageState{
+		ID:       common.FirstEngineString(row["id"]),
+		Content:  common.FirstEngineString(row["content_with_weight"]),
+		Title:    common.FirstEngineString(row["title_kwd"]),
+		Summary:  common.FirstEngineString(row["summary_with_weight"]),
+		Topic:    common.FirstEngineString(row["topic_kwd"]),
+		Outlinks: canonicalWikiPageList(row["outlinks_kwd"]),
+	}
+}
+
+// allWikiPagesBatch is how many merged pages AllWikiPageStates reads per request.
+const allWikiPagesBatch = 1000
+
+// AllWikiPageStates reads every merged wiki page the dataset holds now, keyed by
+// slug_kwd.
+//
+// A restore uses it to find the pages a version never had. The replay only writes
+// back what the version held, so a page compiled after the anchor has to be found
+// and removed separately - otherwise "return to version N" leaves a page the
+// dataset did not have at N, and the next restore that version is read against a
+// page set that never existed.
+func (s *DatasetArtifactService) AllWikiPageStates(ctx context.Context, tenantID, datasetID string) (map[string]WikiPageState, error) {
+	state := make(map[string]WikiPageState)
+	// Every merged page has to be visited, and the set can outgrow what an offset
+	// scan may reach. The order the offset loop asked for was Asc("id"), which the
+	// Elasticsearch path drops (the logical id is not sortable), so the paging had
+	// no total order to rely on - a page handed back twice was harmless, one
+	// skipped was read as a page the engine never held.
+	if err := s.walkCompiled(ctx, tenantID, datasetID, map[string]interface{}{
+		"type_kwd":      []string{CompileKwdWikiPage},
+		"available_int": 1, // merged dataset-level pages only
+	}, wikiPageStateFields, allWikiPagesBatch, func(rows []map[string]interface{}) error {
+		for _, row := range rows {
+			if key, pageState := wikiPageStateFromRow(row); key != "" {
+				state[key] = pageState
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+// deleteWikiPagesBatch is how many ids one delete request names. A dataset's page
+// set is read without a bound, so the ids are sent in chunks rather than one query
+// the engine may reject.
+const deleteWikiPagesBatch = 500
+
+// DeleteWikiPages removes the merged rows of the named engine ids and returns the
+// ids it removed. A restore uses it to retract the pages a version never held;
+// the per-document source rows (available_int=0) are left alone, because they are
+// the compiler's input rather than the page the dataset shows.
+//
+// The answer is the ids, not a count: the caller records the removal in each
+// page's own history, and a count would have to assume the deletion succeeded in
+// input order - the one thing a partially failed batch cannot guarantee. A batch
+// that fails is not named at all, so a page the engine may still hold gains no
+// "removed" entry: a missing history entry is recoverable (the next restore
+// rewrites the page), a false one is not.
+func (s *DatasetArtifactService) DeleteWikiPages(ctx context.Context, tenantID, datasetID string, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	docEngine := engine.Get()
+	if docEngine == nil {
+		return nil, fmt.Errorf("document engine is not initialized")
+	}
+	deleted := make([]string, 0, len(ids))
+	for start := 0; start < len(ids); start += deleteWikiPagesBatch {
+		end := start + deleteWikiPagesBatch
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[start:end]
+		cond := map[string]interface{}{"id": batch, "kb_id": datasetID}
+		if _, err := docEngine.DeleteChunks(ctx, cond, wikiIndexName(tenantID), datasetID); err != nil {
+			return deleted, err
+		}
+		deleted = append(deleted, batch...)
+	}
+	return deleted, nil
 }
 
 // ExistingWikiPages returns the ids of the pages the engine still holds, keyed by
@@ -761,8 +896,11 @@ func canonicalWikiPageList(value interface{}) string {
 // it, and an empty id rebuilds the page - a restore has to put back the pages the
 // version had and not only fix the ones that survived, and the snapshot is the only
 // thing that remembers them.
+//
+// The vector is the one piece not taken from the snapshot: a snapshot carries the
+// page, not its embedding, so the restored body is embedded on the way in.
 func (s *DatasetArtifactService) RestoreWikiPage(ctx context.Context, tenantID, datasetID string, page WikiPageIdentity, id string, snapshot map[string]interface{}) error {
-	docEngine := engine.Get()
+	docEngine := s.compiledSearchEngine()
 	if docEngine == nil {
 		return fmt.Errorf("document engine is not initialized")
 	}
@@ -770,6 +908,21 @@ func (s *DatasetArtifactService) RestoreWikiPage(ctx context.Context, tenantID, 
 		return nil
 	}
 	fields := wikiPageRestoreFields(page, snapshot)
+	// The snapshot records the page, not its vector, so the vector is derived from
+	// the body being put back: a replayed row has to be matched by the compile pass
+	// against the text the restore wrote, which is the one the version held, not the
+	// one it replaces. Doing it here - before either write - keeps a failed embedding
+	// from leaving the page restored under a vector that describes other text; the
+	// caller retries the page on the next restore of this version.
+	if content, ok := fields["content_with_weight"].(string); ok {
+		field, vector, err := wikiPageEmbedding(ctx, tenantID, datasetID, content)
+		if err != nil {
+			return err
+		}
+		if field != "" {
+			fields[field] = vector
+		}
+	}
 	indexName := wikiIndexName(tenantID)
 	if id != "" {
 		cond := map[string]interface{}{"id": id, "kb_id": datasetID}
@@ -1201,10 +1354,15 @@ type WikiAlteration struct {
 // GetWikiAlteration returns the wiki alteration summary for a dataset.
 func (s *DatasetArtifactService) GetWikiAlteration(ctx context.Context, tenantID, datasetID string) (*WikiAlteration, error) {
 	involved := map[string]struct{}{}
+	// Scope the read to merged dataset-level pages, the same availability scope
+	// ListWikiTopics uses (wikiTopicGroupRequest). Per-document pages stay at
+	// available_int=0 until the dataset-level consumer merges them, so counting
+	// them would mark a document involved before any page it appears in is
+	// visible, and that document would never surface as newly uploaded.
 	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), types.ChunkGroupRequest{
 		IndexName:     wikiIndexName(tenantID),
 		DatasetID:     datasetID,
-		Filter:        map[string]any{"type_kwd": []string{CompileKwdWikiPage}},
+		Filter:        map[string]any{"type_kwd": []string{CompileKwdWikiPage}, "available_int": 1},
 		Fields:        []string{"source_doc_ids"},
 		GroupByMember: true,
 	}, 0, func(group types.ChunkGroup) error {
@@ -1556,6 +1714,11 @@ func (s *DatasetArtifactService) GetSkillPage(ctx context.Context, tenantID, dat
 // SkillSourceDocGroups returns the complete source lists used to check access
 // to skills. An empty kwd selects all skill rows in the dataset.
 func (s *DatasetArtifactService) SkillSourceDocGroups(ctx context.Context, tenantID, datasetID, kwd string) ([][]string, error) {
+	// Deliberately no available_int scope: the skill reads these groups guard
+	// (GetSkillTree, GetSkillPage, HasSkill) all go through searchCompiled, which
+	// applies no availability filter. These groups must therefore cover the same
+	// rows; narrowing them to available_int=1 would let a skill row that is still
+	// displayed escape the permission check.
 	filter := map[string]interface{}{"compile_kwd": []string{CompileKwdSkillAll}}
 	if kwd != "" {
 		filter["kwd"] = []string{kwd}
