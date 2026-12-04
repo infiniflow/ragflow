@@ -395,6 +395,9 @@ const (
 	EnvIngestorHost = "RAGFLOW_INGESTOR_HOST"
 	EnvIngestorPort = "RAGFLOW_INGESTOR_PORT"
 
+	EnvFileSyncerHost = "RAGFLOW_SYNCER_HOST"
+	EnvFileSyncerPort = "RAGFLOW_SYNCER_PORT"
+
 	// EnvDeepDocInferenceCPUCores bounds the CPU-core budget N for DeepDoc
 	// in-process inference (0 = all cores). It overrides the
 	// ingestor.inference_cpu_cores config key and is itself overridden by the
