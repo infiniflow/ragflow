@@ -1015,6 +1015,18 @@ func (c *CLI) CommonShowCurrentCommand(commandCount int, cmd *Command) (Response
 			result.Data["model_instance"] = c.CurrentModel.Instance
 			result.Data["model_model"] = c.CurrentModel.Model
 		}
+	case IngestorMode:
+		response, err := c.GetIngestorServerInfo(c.Config.IngestorClientConfig.CurrentIngestorServer)
+		if err != nil {
+			return nil, err
+		}
+		result = response.(*CommonDataResponse)
+	case SyncerMode:
+		response, err := c.GetFileSyncerServerInfo(c.Config.FileSyncerClientConfig.CurrentFileSyncerServer)
+		if err != nil {
+			return nil, err
+		}
+		result = response.(*CommonDataResponse)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -1056,6 +1068,18 @@ func (c *CLI) CommonShowIngestorServerCommand(commandCount int, cmd *Command) (R
 		return nil, fmt.Errorf("ingestor_server_name not provided")
 	}
 	result, err := c.GetIngestorServerInfo(apiServerName)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (c *CLI) CommonShowSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["syncer_server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("syncer_server_name not provided")
+	}
+	result, err := c.GetFileSyncerServerInfo(apiServerName)
 	if err != nil {
 		return nil, err
 	}
