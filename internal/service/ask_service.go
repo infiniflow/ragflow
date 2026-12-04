@@ -147,13 +147,13 @@ func (s *AskService) StreamWithOptions(ctx context.Context, llm StreamingLLM, qu
 	if err != nil {
 		out <- AskDelta{Kind: AskDeltaError, Value: err.Error()}
 		close(out)
-		return out
+		return logSearchCompletion(ctx, opts.SearchID, question, out)
 	}
 	go func() {
 		defer close(out)
 		s.run(ctx, llm, question, datasetIDs, opts, out)
 	}()
-	return filterAskOutput(ctx, out)
+	return logSearchCompletion(ctx, opts.SearchID, question, filterAskOutput(ctx, out))
 }
 
 func (s *AskService) run(ctx context.Context, llm StreamingLLM, question string, datasetIDs []string, opts AskStreamOptions, out chan<- AskDelta) {
