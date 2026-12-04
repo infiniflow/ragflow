@@ -536,22 +536,20 @@ func (h *DatasetArtifactHandler) AnySkill(c *gin.Context) {
 	if tenantID == "" {
 		return
 	}
-	groups, err := h.svc.SkillSourceDocGroups(c.Request.Context(), tenantID, c.Param("dataset_id"), "")
+	datasetID := c.Param("dataset_id")
+	var accessErr error
+	has, err := h.svc.HasSkillWithSourceAccess(c.Request.Context(), tenantID, datasetID, func(groups [][]string) ([]bool, error) {
+		var visible []bool
+		visible, accessErr = readableArtifactSources(c, datasetID, groups)
+		return visible, accessErr
+	})
 	if err != nil {
-		common.RespondError(c, common.CodeDataError, err.Error())
-		return
-	}
-	visible, err := readableArtifactSources(c, c.Param("dataset_id"), groups)
-	if err != nil {
-		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
-		return
-	}
-	has := false
-	for _, allowed := range visible {
-		if allowed {
-			has = true
-			break
+		if accessErr != nil {
+			common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
+		} else {
+			common.RespondError(c, common.CodeDataError, err.Error())
 		}
+		return
 	}
 	if has {
 		c.Status(http.StatusOK)

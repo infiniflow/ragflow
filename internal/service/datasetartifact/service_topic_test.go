@@ -3,6 +3,7 @@ package datasetartifact
 import (
 	"context"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -97,6 +98,43 @@ func TestHasWikiWithSourceAccessGroupsBySourceList(t *testing.T) {
 	if !reflect.DeepEqual(eng.request.Fields, []string{"source_doc_ids"}) ||
 		!reflect.DeepEqual(eng.request.Filter, map[string]any{"type_kwd": []string{CompileKwdWikiPage}, "available_int": 1}) {
 		t.Fatalf("wiki existence grouped request = %#v", eng.request)
+	}
+}
+
+type skillSourceGroupEngine struct {
+	engine.DocEngine
+	request types.ChunkGroupRequest
+	visited int
+}
+
+func (e *skillSourceGroupEngine) GroupChunks(_ context.Context, req types.ChunkGroupRequest, visit types.ChunkGroupVisitor) error {
+	e.request = req
+	for i := range 600 {
+		e.visited++
+		group := types.ChunkGroup{Fields: map[string]any{"source_doc_ids": []string{"source", strconv.Itoa(i)}}, Count: 1}
+		if err := visit(group); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestHasSkillWithSourceAccessStopsAfterReadableGroup(t *testing.T) {
+	eng := &skillSourceGroupEngine{}
+	svc := NewWithEngine(eng)
+	found, err := svc.HasSkillWithSourceAccess(t.Context(), "tenant", "kb", func(sources [][]string) ([]bool, error) {
+		visible := make([]bool, len(sources))
+		for i, group := range sources {
+			visible[i] = reflect.DeepEqual(group, []string{"source", "300"})
+		}
+		return visible, nil
+	})
+	if err != nil || !found || eng.visited >= 600 {
+		t.Fatalf("has skill = %t, %v, visited %d groups", found, err, eng.visited)
+	}
+	if eng.request.GroupByMember || !reflect.DeepEqual(eng.request.Fields, []string{"source_doc_ids"}) ||
+		!reflect.DeepEqual(eng.request.Filter, map[string]any{"compile_kwd": []string{CompileKwdSkillAll}}) {
+		t.Fatalf("skill existence grouped request = %#v", eng.request)
 	}
 }
 

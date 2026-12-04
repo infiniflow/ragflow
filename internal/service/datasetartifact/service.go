@@ -207,15 +207,7 @@ func (s *DatasetArtifactService) HasWikiWithSourceAccess(ctx context.Context, te
 		Fields:    []string{"source_doc_ids"},
 		Filter:    map[string]any{"type_kwd": []string{CompileKwdWikiPage}, "available_int": 1},
 	}
-	found := false
-	err := s.visitReadableWikiGroups(ctx, req, canAccess, func(types.ChunkGroup) error {
-		found = true
-		return types.ErrStopWalk
-	})
-	if found && errors.Is(err, types.ErrStopWalk) {
-		return true, nil
-	}
-	return found, err
+	return s.hasReadableSourceGroup(ctx, req, canAccess)
 }
 
 // HasSkill reports whether the dataset has any compiled skill artifact.
@@ -226,6 +218,11 @@ func (s *DatasetArtifactService) HasSkill(ctx context.Context, tenantID, dataset
 		return false, err
 	}
 	return total > 0, nil
+}
+
+// HasSkillWithSourceAccess checks whether any skill has a readable source group.
+func (s *DatasetArtifactService) HasSkillWithSourceAccess(ctx context.Context, tenantID, datasetID string, canAccess func([][]string) ([]bool, error)) (bool, error) {
+	return s.hasReadableSourceGroup(ctx, skillSourceGroupRequest(tenantID, datasetID, ""), canAccess)
 }
 
 // WikiPageItem is a single wiki page summary returned by ListWikiPages.
@@ -1032,7 +1029,7 @@ func (s *DatasetArtifactService) ListWikiTopicsWithSourceAccess(ctx context.Cont
 	req := wikiTopicGroupRequest(tenantID, datasetID, []string{"topic_kwd", "source_doc_ids"})
 	req.ScalarFields = []string{"topic_kwd"}
 	topics := make(map[string]WikiTopicItem)
-	if err := s.visitReadableWikiGroups(ctx, req, canAccess, func(group types.ChunkGroup) error {
+	if err := s.visitReadableSourceGroups(ctx, req, canAccess, func(group types.ChunkGroup) error {
 		addWikiTopicGroup(topics, group)
 		return nil
 	}); err != nil {
@@ -1099,9 +1096,21 @@ func (s *DatasetArtifactService) SearchWikiTopicsWithSourceAccess(ctx context.Co
 	return filterWikiTopicItemsByKeyword(items, lowerKeyword, matched), nil
 }
 
-func (s *DatasetArtifactService) visitReadableWikiGroups(ctx context.Context, req types.ChunkGroupRequest, canAccess func([][]string) ([]bool, error), visit types.ChunkGroupVisitor) error {
+func (s *DatasetArtifactService) hasReadableSourceGroup(ctx context.Context, req types.ChunkGroupRequest, canAccess func([][]string) ([]bool, error)) (bool, error) {
+	found := false
+	err := s.visitReadableSourceGroups(ctx, req, canAccess, func(types.ChunkGroup) error {
+		found = true
+		return types.ErrStopWalk
+	})
+	if found && errors.Is(err, types.ErrStopWalk) {
+		return true, nil
+	}
+	return found, err
+}
+
+func (s *DatasetArtifactService) visitReadableSourceGroups(ctx context.Context, req types.ChunkGroupRequest, canAccess func([][]string) ([]bool, error), visit types.ChunkGroupVisitor) error {
 	if canAccess == nil {
-		return fmt.Errorf("wiki source access check is required")
+		return fmt.Errorf("artifact source access check is required")
 	}
 	const batchSize = 256
 	batch := make([]types.ChunkGroup, 0, batchSize)
@@ -1787,6 +1796,18 @@ func (s *DatasetArtifactService) GetSkillPage(ctx context.Context, tenantID, dat
 // SkillSourceDocGroups returns the complete source lists used to check access
 // to skills. An empty kwd selects all skill rows in the dataset.
 func (s *DatasetArtifactService) SkillSourceDocGroups(ctx context.Context, tenantID, datasetID, kwd string) ([][]string, error) {
+	groups := make([][]string, 0)
+	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), skillSourceGroupRequest(tenantID, datasetID, kwd), 0, func(group types.ChunkGroup) error {
+		groups = append(groups, toStringSlice(group.Fields["source_doc_ids"]))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return groups, nil
+}
+
+func skillSourceGroupRequest(tenantID, datasetID, kwd string) types.ChunkGroupRequest {
 	// Deliberately no available_int scope: the skill reads these groups guard
 	// (GetSkillTree, GetSkillPage, HasSkill) all go through searchCompiled, which
 	// applies no availability filter. These groups must therefore cover the same
@@ -1796,20 +1817,12 @@ func (s *DatasetArtifactService) SkillSourceDocGroups(ctx context.Context, tenan
 	if kwd != "" {
 		filter["kwd"] = []string{kwd}
 	}
-	groups := make([][]string, 0)
-	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), types.ChunkGroupRequest{
+	return types.ChunkGroupRequest{
 		IndexName: wikiIndexName(tenantID),
 		DatasetID: datasetID,
 		Fields:    []string{"source_doc_ids"},
 		Filter:    filter,
-	}, 0, func(group types.ChunkGroup) error {
-		groups = append(groups, toStringSlice(group.Fields["source_doc_ids"]))
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	return groups, nil
 }
 
 // DeleteSkills deletes skills of a dataset, optionally scoped by keyword.
