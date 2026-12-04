@@ -23,6 +23,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"ragflow/internal/dao"
+	"ragflow/internal/engine"
+	"ragflow/internal/engine/kvrocks"
 	"strconv"
 	"time"
 
@@ -30,9 +33,6 @@ import (
 	"go.uber.org/zap"
 
 	"ragflow/internal/common"
-	"ragflow/internal/dao"
-	"ragflow/internal/engine"
-	"ragflow/internal/engine/kvrocks"
 	ingestioncore "ragflow/internal/ingestion"
 	"ragflow/internal/ingestion/knowledge_compile"
 	ingestion "ragflow/internal/ingestion/service"
