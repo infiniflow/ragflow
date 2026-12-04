@@ -24,7 +24,7 @@ import (
 )
 
 func TestCommunityParserPreflightDoesNotGateDocuments(t *testing.T) {
-	for _, name := range []string{"drawing.dwg", "template.dwt", "drawing.dxf", "drawing.dxfb", "drawing.dgn", "building.rvt", "document.pdf", "notes.txt"} {
+	for _, name := range []string{"drawing.dwg", "template.dwt", "drawing.dxf", "drawing.dxfb", "document.pdf", "notes.txt"} {
 		t.Run(name, func(t *testing.T) {
 			if err := requireDocumentParserFeature(t.Context(), &entity.Document{Name: &name}); err != nil {
 				t.Fatalf("community preflight denied %q: %v", name, err)

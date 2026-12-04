@@ -22,7 +22,7 @@ import (
 )
 
 func TestChunkerSelectsPayloadByShape(t *testing.T) {
-	for _, format := range []string{"pdf", "dgn", "rvt", "txt"} {
+	for _, format := range []string{"pdf", "dwg", "dwt", "dxf", "dxfb", "txt"} {
 		t.Run(format, func(t *testing.T) {
 			input := map[string]any{"name": "drawing." + format, "file_type": format, "chunks": []map[string]any{{"text": "source element"}}}
 			for _, marker := range []string{"", "chunks"} {

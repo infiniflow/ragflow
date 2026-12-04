@@ -21,7 +21,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"mime"
 	"path/filepath"
 	"ragflow/internal/license"
 	"strings"
@@ -339,7 +338,7 @@ func (s *DocumentService) GetDocumentPreview(ctx context.Context, docID string) 
 		return &DocumentPreview{
 			Data:        previewData,
 			ContentType: previewType,
-			FileName:    previewFileName(fileName, previewType),
+			FileName:    previewFileName(fileName),
 		}, nil
 	}
 
@@ -443,14 +442,9 @@ func cleanupPreviewArtifacts(ctx context.Context, doc *entity.Document) {
 	cleanupPreviewArtifactsEE(ctx, doc)
 }
 
-// previewFileName keeps the source stem and matches the generated payload type.
-func previewFileName(fileName, contentType string) string {
-	extension := ".pdf"
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err == nil && mediaType == "application/json" {
-		extension = ".json"
-	}
-	return previewFileNameWithExtension(fileName, extension)
+// previewFileName keeps the source stem and matches the generated PDF payload.
+func previewFileName(fileName string) string {
+	return previewFileNameWithExtension(fileName, ".pdf")
 }
 
 func previewFileNameWithExtension(fileName, extension string) string {
