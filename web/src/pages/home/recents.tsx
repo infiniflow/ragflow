@@ -1,105 +1,78 @@
 import { CardContainer } from '@/components/card-container';
 import { HomeCard } from '@/components/home-card';
+import { Skeleton } from '@/components/ui/skeleton';
 import { AgentCategory } from '@/constants/agent';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
+import { useFetchRecentApps } from '@/hooks/use-recent-app-request';
+import { IRecentApp, RecentAppType } from '@/interfaces/database/recent-app';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
-enum RecentType {
-  Chat = 'chat',
-  Search = 'search',
-  Workflow = 'workflow',
-  Pipeline = 'pipeline',
-}
-
-interface RecentRecord {
-  id: string;
-  name: string;
-  description: string;
-  update_time: string;
-  type: RecentType;
-}
-
-const InitialRecents: RecentRecord[] = [
-  {
-    id: 'recent-chat-1',
-    name: 'Chat',
-    description: 'Recent chat conversation',
-    update_time: '2026-12-01T09:30:00Z',
-    type: RecentType.Chat,
-  },
-  {
-    id: 'recent-search-1',
-    name: 'Search',
-    description: 'Recent search activity',
-    update_time: '2026-11-30T16:45:00Z',
-    type: RecentType.Search,
-  },
-  {
-    id: 'recent-workflow-1',
-    name: 'Workflow',
-    description: 'Recent agent workflow',
-    update_time: '2026-11-29T11:15:00Z',
-    type: RecentType.Workflow,
-  },
-  {
-    id: 'recent-pipeline-1',
-    name: 'Pipeline',
-    description: 'Recent data pipeline',
-    update_time: '2026-11-28T08:00:00Z',
-    type: RecentType.Pipeline,
-  },
-];
-
 interface RecentCardProps {
-  recent: RecentRecord;
-  onOpen: (id: string) => void;
+  recent: IRecentApp;
+  onOpen: (recent: IRecentApp) => void;
 }
 
 function RecentCard({ recent, onOpen }: RecentCardProps) {
   const handleOpen = useCallback(() => {
-    onOpen(recent.id);
-  }, [onOpen, recent.id]);
+    onOpen(recent);
+  }, [onOpen, recent]);
 
   return (
     <HomeCard
       testId={`recent-card-${recent.id}`}
-      data={recent}
+      data={{
+        name: recent.name ?? '',
+        description: recent.description,
+        avatar: recent.avatar,
+        update_time: recent.update_time,
+      }}
       onClick={handleOpen}
       moreDropdown={null}
     />
   );
 }
 
+const SkeletonCardCount = 3;
+
 export function Recents() {
   const { t } = useTranslation();
-  const { navigateToAgent, navigateToChat, navigateToSearch } =
-    useNavigatePage();
-  const recents = InitialRecents;
+  const {
+    navigateToAgent,
+    navigateToChat,
+    navigateToDataset,
+    navigateToMemory,
+    navigateToSearch,
+  } = useNavigatePage();
+  const { recentApps, isLoading } = useFetchRecentApps();
 
   const handleOpen = useCallback(
-    (id: string) => {
-      const recent = recents.find((item) => item.id === id);
-      if (!recent) {
-        return;
-      }
-
+    (recent: IRecentApp) => {
       switch (recent.type) {
-        case RecentType.Chat:
+        case RecentAppType.Dataset:
+          navigateToDataset(recent.id)();
+          break;
+        case RecentAppType.Memory:
+          navigateToMemory(recent.id)();
+          break;
+        case RecentAppType.Chat:
           navigateToChat(recent.id)();
           break;
-        case RecentType.Search:
+        case RecentAppType.Search:
           navigateToSearch(recent.id)();
           break;
-        case RecentType.Workflow:
+        case RecentAppType.Agent:
           navigateToAgent(recent.id, AgentCategory.AgentCanvas)();
-          break;
-        case RecentType.Pipeline:
-          navigateToAgent(recent.id, AgentCategory.DataflowCanvas)();
           break;
       }
     },
-    [navigateToAgent, navigateToChat, navigateToSearch, recents],
+    [
+      navigateToAgent,
+      navigateToChat,
+      navigateToDataset,
+      navigateToMemory,
+      navigateToSearch,
+    ],
   );
 
   return (
@@ -113,13 +86,23 @@ export function Recents() {
         </h2>
       </header>
 
-      {recents.length > 0 ? (
+      {isLoading && (
         <CardContainer className="gap-4">
-          {recents.map((recent) => (
+          {Array.from({ length: SkeletonCardCount }, (_, index) => (
+            <Skeleton key={index} className="h-24 rounded-xl" />
+          ))}
+        </CardContainer>
+      )}
+
+      {!isLoading && (recentApps?.length ?? 0) > 0 && (
+        <CardContainer className="gap-4">
+          {recentApps?.map((recent) => (
             <RecentCard key={recent.id} recent={recent} onOpen={handleOpen} />
           ))}
         </CardContainer>
-      ) : (
+      )}
+
+      {!isLoading && (recentApps?.length ?? 0) === 0 && (
         <p className="text-sm text-text-secondary">{t('home.noRecents')}</p>
       )}
     </section>
