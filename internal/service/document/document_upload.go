@@ -292,8 +292,9 @@ func (s *DocumentService) addFileFromKB(ctx context.Context, doc *entity.Documen
 			if mapping.FileID == nil {
 				continue
 			}
+			// Linking an uploaded file must preserve its folder and owner.
 			if err := dao.DB.WithContext(ctx).Model(&entity.File{}).
-				Where("id = ? AND tenant_id = ?", *mapping.FileID, tenantID).
+				Where("id = ? AND tenant_id = ? AND source_type = ?", *mapping.FileID, tenantID, string(entity.FileSourceKnowledgebase)).
 				Updates(map[string]interface{}{"user_id": ownerUserID, "parent_id": kbFolderID}).Error; err != nil {
 				return err
 			}
