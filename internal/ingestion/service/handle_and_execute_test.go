@@ -28,8 +28,8 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/testutil"
-	"ragflow/internal/progressstore"
 	servicepkg "ragflow/internal/service"
+	"ragflow/internal/service/ingestprogress"
 )
 
 type capturingProgressBeginner struct{ attemptIDs []string }
@@ -63,7 +63,7 @@ func TestHandleAndExecute_RedeliveryOpensFreshAttemptAndPropagatesToken(t *testi
 
 	var propagated []string
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
-		propagated = append(propagated, progressstore.AttemptFromContext(ctx))
+		propagated = append(propagated, ingestprogress.AttemptFromContext(ctx))
 		return nil
 	}
 

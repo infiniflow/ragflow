@@ -25,7 +25,6 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/file"
 
 	"gorm.io/gorm"
 )
@@ -86,7 +85,7 @@ func WithWriter(w Writer) Option { return func(c *Consumer) { c.writer = w } }
 func WithStorage(eng engine.DocEngine, db *gorm.DB) Option {
 	return func(c *Consumer) {
 		c.reader = engineReader{eng: eng, db: db}
-		c.writer = engineWriter{eng: eng, db: db, commitService: file.NewFileCommitService()}
+		c.writer = engineWriter{eng: eng, db: db}
 		c.contributions = newWikiContributionStore(eng)
 		c.db = db
 		c.docEngine = eng

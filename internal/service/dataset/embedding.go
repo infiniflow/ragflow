@@ -197,6 +197,7 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 			run = r
 			return nil
 		},
+		func(m *modelModule.EmbeddingModel) string { return m.ModelID },
 		func(err error) bool {
 			// Flip only on embedding-provider failures: engine-side failures
 			// (document engine outage, missing sampled chunk) say nothing
@@ -257,7 +258,7 @@ func probeEmbeddingDimension(ctx context.Context, tenantID, embeddingID string) 
 			}
 			dimension = len(vectors[0])
 			return nil
-		}, nil)
+		}, func(m *modelModule.EmbeddingModel) string { return m.ModelID }, nil)
 	if err != nil {
 		return 0, err
 	}

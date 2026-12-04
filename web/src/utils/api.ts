@@ -215,10 +215,6 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/artifacts/topics`,
   getArtifactPage: (datasetId: string, pageType: string, slug: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/${pageType}/${slug}`,
-  listWikiCommits: (datasetId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits`,
-  getWikiCommit: (datasetId: string, commitId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits/${commitId}`,
   getArtifactGraph: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/graph`,
   artifactsStructure: (datasetId: string) =>
@@ -423,7 +419,6 @@ const apiEndpoints = {
   fetchExternalAgentInputs: (canvasId: string) =>
     `${restAPIv1}/agentbots/${canvasId}/inputs`,
   prompt: `${restAPIv1}/agents/prompts`,
-  cancelDataflow: (id: string) => `${restAPIv1}/tasks/${id}/cancel`,
   getAttachmentFileDownload: (docId: string) =>
     `${restAPIv1}/agents/attachments/${docId}/download`,
   getAttachmentFilePreview: ({
@@ -504,11 +499,6 @@ const apiEndpoints = {
     `${restAPIv1}/messages/${data.memory_id}:${data.message_id}`,
 
   // data pipeline
-  fetchDataflow: (id: string) => `${webAPI}/dataflow/get/${id}`,
-  setDataflow: `${webAPI}/dataflow/set`,
-  removeDataflow: `${webAPI}/dataflow/rm`,
-  listDataflow: `${webAPI}/dataflow/list`,
-  runDataflow: `${webAPI}/dataflow/run`,
   listBuiltinPipelines: `${restAPIv1}/pipelines`,
   getBuiltinPipeline: (id: string) => `${restAPIv1}/pipelines/${id}`,
 
@@ -538,7 +528,7 @@ const apiEndpoints = {
   adminListRoles: `${restAPIv1}/admin/roles`,
   adminListRolesWithPermission: `${restAPIv1}/admin/roles_with_permission`,
   adminGetRolePermissions: (roleName: string) =>
-    `${restAPIv1}/admin/roles/${roleName}/permissions`,
+    `${restAPIv1}/admin/roles/${roleName}/permission`,
   adminAssignRolePermissions: (roleName: string) =>
     `${restAPIv1}/admin/roles/${roleName}/permission`,
   adminRevokeRolePermissions: (roleName: string) =>
@@ -551,7 +541,7 @@ const apiEndpoints = {
   adminGetUserPermissions: (username: string) =>
     `${restAPIv1}/admin/users/${username}/permissions`,
 
-  adminListResources: `${restAPIv1}/admin/roles/resource`,
+  adminListResources: `${restAPIv1}/admin/roles/resources`,
 
   adminListWhitelist: `${restAPIv1}/admin/whitelist`,
   adminCreateWhitelistEntry: `${restAPIv1}/admin/whitelist/add`,

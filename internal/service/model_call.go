@@ -36,9 +36,11 @@ import (
 //
 // Every invocation goes through dao.InvokeWithGroupFailover: a gp- group
 // reference whose member fails the call flips inactive and the request retries
-// once on the next member. Streaming methods only retry when the sender has
-// not delivered anything yet; once data reached the client the error surfaces
-// as-is.
+// once on the next member. A rejected payload (HTTP 4xx other than the
+// transient 408/429 and the member-health 401/402/403) fails identically on
+// any member, so it never flips one. Streaming methods only retry when the
+// sender has not delivered anything yet; once data reached the client the
+// error surfaces as-is.
 type ModelCallService struct {
 	modelFactory *ModelFactory
 }
@@ -79,7 +81,9 @@ func (s *ModelCallService) ChatToModelWithMessages(ctx context.Context, modelRef
 			response = resp
 			callCode = common.CodeSuccess
 			return nil
-		}, nil)
+		},
+		func(m *modelModule.ChatModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, callCode, err
 	}
@@ -113,7 +117,8 @@ func (s *ModelCallService) ChatToModelStreamWithSender(ctx context.Context, mode
 			callCode = common.CodeSuccess
 			return nil
 		},
-		func(error) bool { return !delivered })
+		func(m *modelModule.ChatModel) string { return m.ModelID },
+		func(err error) bool { return !delivered && AuxChatFailoverCanRetry(err) })
 	if err != nil {
 		return callCode, err
 	}
@@ -161,7 +166,8 @@ func (s *ModelCallService) EmbedText(ctx context.Context, modelRef string, texts
 			callCode = common.CodeSuccess
 			return nil
 		},
-		func(error) bool { return !invalid })
+		func(m *modelModule.EmbeddingModel) string { return m.ModelID },
+		func(err error) bool { return !invalid && AuxChatFailoverCanRetry(err) })
 	if err != nil {
 		return nil, callCode, err
 	}
@@ -196,7 +202,9 @@ func (s *ModelCallService) RerankDocument(ctx context.Context, modelRef, query s
 			response = resp
 			callCode = common.CodeSuccess
 			return nil
-		}, nil)
+		},
+		func(m *modelModule.RerankModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, callCode, err
 	}
@@ -231,7 +239,9 @@ func (s *ModelCallService) TranscribeAudio(ctx context.Context, modelRef string,
 			response = resp
 			callCode = common.CodeSuccess
 			return nil
-		}, nil)
+		},
+		func(m *modelModule.ASRModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, callCode, err
 	}
@@ -264,7 +274,8 @@ func (s *ModelCallService) TranscribeAudioStream(ctx context.Context, modelRef s
 			callCode = common.CodeSuccess
 			return nil
 		},
-		func(error) bool { return !delivered })
+		func(m *modelModule.ASRModel) string { return m.ModelID },
+		func(err error) bool { return !delivered && AuxChatFailoverCanRetry(err) })
 	if err != nil {
 		return callCode, err
 	}
@@ -299,7 +310,9 @@ func (s *ModelCallService) AudioSpeech(ctx context.Context, modelRef string, aud
 			response = resp
 			callCode = common.CodeSuccess
 			return nil
-		}, nil)
+		},
+		func(m *modelModule.TTSModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, callCode, err
 	}
@@ -333,7 +346,9 @@ func (s *ModelCallService) AudioSpeechForTenant(ctx context.Context, modelRef, t
 			response = resp
 			callCode = common.CodeSuccess
 			return nil
-		}, nil)
+		},
+		func(m *modelModule.TTSModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, callCode, err
 	}
@@ -366,7 +381,8 @@ func (s *ModelCallService) AudioSpeechStream(ctx context.Context, modelRef strin
 			callCode = common.CodeSuccess
 			return nil
 		},
-		func(error) bool { return !delivered })
+		func(m *modelModule.TTSModel) string { return m.ModelID },
+		func(err error) bool { return !delivered && AuxChatFailoverCanRetry(err) })
 	if err != nil {
 		return callCode, err
 	}
@@ -401,7 +417,9 @@ func (s *ModelCallService) OCRFile(ctx context.Context, modelRef string, content
 			response = resp
 			callCode = common.CodeSuccess
 			return nil
-		}, nil)
+		},
+		func(m *modelModule.OCRModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, callCode, err
 	}

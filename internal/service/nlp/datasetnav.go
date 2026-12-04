@@ -56,6 +56,12 @@ const (
 	// docs-per-cluster and depth are all capped), so this is a guard against a
 	// pathological dataset rather than a paging budget.
 	navTreeReadLimit = 10000
+
+	// navChapterRowsPerHit scales the chapter leg's row budget by the page size:
+	// the doc hits share that page, and a page of hits must still be able to
+	// report the chapters each of them matched (a hit is one document, but its
+	// matched chapters are many rows).
+	navChapterRowsPerHit = 10
 )
 
 // navNodeSelectFields are the columns every nav tree read needs: the label
@@ -96,6 +102,12 @@ type NavService struct {
 	embed  NavEmbedder
 	engine engine.DocEngine // optional; falls back to engine.Get() when nil
 	llm    nav.NavMergeLLM  // optional; nil disables LLM merge/summary
+
+	// searchChapters widens a keyword search from the documents' own nav
+	// summaries to their structure chapters (see searchNavForest). It costs one
+	// extra lexical query per search, so a deployment with a very large corpus of
+	// chapters can switch it off and stay at document-level matching.
+	searchChapters bool
 }
 
 // EncodeQueryVector embeds one SEARCH QUERY for the tenant and returns it in the
@@ -120,8 +132,21 @@ func (s *NavService) EncodeQueryVector(ctx context.Context, tenantID, text strin
 
 // NewNavService builds the ES-backed NavService. embed may be nil when the
 // caller guarantees every UpsertDocInput carries a precomputed Embedd.
+//
+// Chapter-level search is ON by default — it is what makes a keyword found only
+// in a chapter's text surface its document — and the boot path turns it off when
+// the deployment says so (RAGFLOW_NAV_SEARCH_CHAPTERS=0, see bootstrap).
 func NewNavService(embed NavEmbedder) *NavService {
-	return &NavService{embed: embed}
+	return &NavService{embed: embed, searchChapters: true}
+}
+
+// SetSearchChapters enables or disables matching a document through one of its
+// structure chapters. With it off a keyword search only looks at each document's
+// own nav summary: cheaper (one lexical query instead of two, and no chapter
+// hits to resolve), but a term that appears only inside a chapter no longer
+// surfaces the document at all.
+func (s *NavService) SetSearchChapters(enabled bool) {
+	s.searchChapters = enabled
 }
 
 // SetNavMergeLLM installs the optional LLM used for cluster naming and
@@ -193,9 +218,10 @@ func (s *NavService) navSearch(ctx context.Context, tenantID, kbID string, filte
 }
 
 // ListClusters returns the depth-0 clusters (parent_kwd=root). When keywords is
-// non-empty it searches the dataset's documents and returns the pruned forest
-// around the hits (see searchNavForest) instead: one tree per root cluster,
-// holding only the cluster path down to each matched nav_doc leaf.
+// non-empty it searches the dataset's documents AND their structure chapters and
+// returns the pruned forest around the hits (see searchNavForest) instead: one
+// tree per root cluster, holding only the cluster path down to each matched
+// nav_doc leaf.
 //
 // The total is a cluster count in both modes: the depth-0 clusters when browsing,
 // the clusters holding a match when searching.
@@ -255,52 +281,126 @@ func (s *NavService) ListChildren(ctx context.Context, tenantID, kbID, name, key
 // branches that lead to a match. The rows carry parent_kwd (the tree edge) and
 // matched (hits only), so the caller nests the flat list without another request.
 //
+// A document is a hit when its own nav summary matches the keywords (a DOCUMENT
+// hit) or — unless SetSearchChapters(false) switched it off — when one of its
+// structure-graph chapters does (a CHAPTER hit) — the same two halves the tree
+// shows, since expanding a document leaf reveals its chapter tree. Every hit
+// carries MatchKind (see navMatchKind) to say which half matched, plus the names
+// of the chapters that matched: the tree marks those chapters and renders each of
+// their branches whole (the rows beside them are dropped, the ancestors that reach
+// them are the path), so the document row is marked for a document hit and the
+// chapter rows for a chapter hit.
+//
 // The total counts the clusters the hits landed in (see searchNavClusterCount):
-// the same quantity the header shows while browsing. Matching is document-level
-// on purpose (Python's tree search routes to documents too): a cluster appears
-// only as the path above a matched leaf, so a cluster's own summary text alone
-// does not surface a tree.
+// the same quantity the header shows while browsing. A cluster never becomes a
+// hit itself: it appears only as the path above a matched leaf, so a cluster's
+// own summary text alone does not surface a tree.
 func (s *NavService) searchNavForest(ctx context.Context, tenantID, kbID, keywords string, limit int) ([]nav.NavNode, int64, error) {
-	matches, _, err := s.navSearch(ctx, tenantID, kbID,
+	docMatches, _, err := s.navSearch(ctx, tenantID, kbID,
 		navFilter(map[string]interface{}{"type_kwd": []string{nav.TypeNavDoc}}),
 		navNodeSelectFields, 0, limit, navKeywordExpressions(keywords))
 	if err != nil {
 		return nil, 0, err
 	}
-	total := searchNavClusterCount(matches)
-	if len(matches) == 0 {
-		return []nav.NavNode{}, total, nil
-	}
-	// One read of the dataset's nav rows resolves every ancestor chain at once.
-	// A nav tree is small by construction (fanout, docs-per-cluster and depth are
-	// all capped), so this beats a parent-by-parent walk of navMaxDepth queries.
+	// One read of the dataset's nav rows resolves every ancestor chain at once
+	// and indexes the leaves a chapter hit has to be carried by. A nav tree is
+	// small by construction (fanout, docs-per-cluster and depth are all capped),
+	// so this beats a parent-by-parent walk of navMaxDepth queries.
 	rows, _, err := s.navSearch(ctx, tenantID, kbID, navFilter(nil), navNodeSelectFields, 0, navTreeReadLimit, nil)
 	if err != nil {
-		// The path lookup failed; the hits are still a valid — if flat — answer.
+		// The path lookup failed; the document hits are still a valid — if flat —
+		// answer. A chapter hit cannot be placed without its leaf row, so it is
+		// dropped rather than returned as an orphan.
 		common.Warn("datasetnav: nav path lookup for the search forest failed",
 			zap.String("kb_id", kbID), zap.Error(err))
-		return s.navNodesFromRows(matches), total, nil
+		return s.navNodesFromRows(docMatches), searchNavClusterCount(docMatches), nil
 	}
 	clusters := make(map[string]map[string]interface{}, len(rows))
+	leaves := make(map[string]map[string]interface{}, len(rows))
 	for _, r := range rows {
-		if common.FirstEngineString(r["type_kwd"]) != nav.TypeNavCluster {
-			continue
-		}
-		if key := navClusterRowKey(r); key != "" {
-			clusters[key] = r
+		switch common.FirstEngineString(r["type_kwd"]) {
+		case nav.TypeNavCluster:
+			if key := navClusterRowKey(r); key != "" {
+				clusters[key] = r
+			}
+		case nav.TypeNavDoc:
+			if docID := common.FirstEngineString(r["doc_id"]); docID != "" {
+				if _, seen := leaves[docID]; !seen {
+					leaves[docID] = r
+				}
+			}
 		}
 	}
-
-	kept := make(map[string]map[string]interface{}, len(matches))
-	hit := make(map[string]bool, len(matches))
-	for _, r := range matches {
+	if len(leaves) == 0 {
+		// The dataset has no nav tree yet, so no hit can be placed: the chapter
+		// leg would only burn a query.
+		return s.navNodesFromRows(docMatches), searchNavClusterCount(docMatches), nil
+	}
+	// A disabled chapter leg is the document-only search: same request, one
+	// lexical query, no chapter rows read at all (SetSearchChapters).
+	var chapterHits map[string][]string
+	if s.searchChapters {
+		chapterHits, err = s.searchNavChapterDocs(ctx, tenantID, kbID, keywords, chapterRowBudget(limit))
+		if err != nil {
+			// The chapter leg is best-effort: a document hit is still a valid
+			// answer when the chapter rows cannot be read.
+			common.Warn("datasetnav: chapter search for the nav forest failed",
+				zap.String("kb_id", kbID), zap.Error(err))
+			chapterHits = nil
+		}
+	}
+	// A document hit keeps the row the match search returned (it is the leaf row)
+	// and the engine's ranking, so the union stays within the caller's page size:
+	// document hits fill the page first, chapter-only hits follow in doc-id order
+	// (deterministic, since they come out of a map).
+	matched := make(map[string]map[string]interface{}, len(docMatches)+len(chapterHits))
+	docHit := make(map[string]bool, len(docMatches))
+	for _, r := range docMatches {
 		docID := common.FirstEngineString(r["doc_id"])
 		if docID == "" {
 			continue
 		}
+		if _, dup := matched[docID]; dup {
+			continue
+		}
+		if len(matched) >= limit {
+			break
+		}
+		matched[docID] = r
+		docHit[docID] = true
+	}
+	chapterOnly := make([]string, 0, len(chapterHits))
+	for docID := range chapterHits {
+		if _, ok := matched[docID]; ok {
+			continue
+		}
+		if _, ok := leaves[docID]; ok {
+			chapterOnly = append(chapterOnly, docID)
+		}
+	}
+	sort.Strings(chapterOnly)
+	for _, docID := range chapterOnly {
+		if len(matched) >= limit {
+			break
+		}
+		matched[docID] = leaves[docID]
+	}
+
+	kept := make(map[string]map[string]interface{}, len(matched))
+	hit := make(map[string]bool, len(matched))
+	matchKind := make(map[string]string, len(matched))
+	chapterNames := make(map[string][]string, len(matched))
+	hitRows := make([]map[string]interface{}, 0, len(matched))
+	for docID, r := range matched {
 		key := navDocRowKey(docID)
 		kept[key] = r
 		hit[key] = true
+		chapterNames[key] = chapterHits[docID]
+		// Presence in the chapter leg is what makes it a chapter hit; a chapter
+		// row without a name still matched, it just cannot be highlighted.
+		_, chapterHit := chapterHits[docID]
+		matchKind[key] = navMatchKind(docHit[docID], chapterHit)
+		hitRows = append(hitRows, r)
 		// Walk up to (but excluding) the root sentinel. navMaxDepth bounds the
 		// walk so a corrupt parent cycle can never spin.
 		parent := common.FirstEngineString(r["parent_kwd"])
@@ -329,9 +429,87 @@ func (s *NavService) searchNavForest(ctx context.Context, tenantID, kbID, keywor
 	for _, key := range keys {
 		node := s.nodeFromRow(kept[key], "doc")
 		node.Matched = hit[key]
+		node.MatchKind = matchKind[key]
+		node.MatchedChapters = chapterNames[key]
 		nodes = append(nodes, node)
 	}
-	return nodes, total, nil
+	return nodes, searchNavClusterCount(hitRows), nil
+}
+
+// navMatchKind names the half of a document a keyword search matched. A document
+// hit wins over a chapter hit: the document as a whole is relevant, so the tree
+// marks the document row, while a chapter-only hit leaves that row plain and
+// marks the chapters instead.
+func navMatchKind(docHit, chapterHit bool) string {
+	switch {
+	case docHit && chapterHit:
+		return nav.MatchKindBoth
+	case docHit:
+		return nav.MatchKindDoc
+	case chapterHit:
+		return nav.MatchKindChapter
+	}
+	return ""
+}
+
+// chapterRowBudget is the row budget of the chapter leg: the page size scaled by
+// navChapterRowsPerHit, since one hit contributes many chapter rows.
+func chapterRowBudget(pageSize int) int {
+	if budget := pageSize * navChapterRowsPerHit; budget < navTreeReadLimit {
+		return budget
+	}
+	return navTreeReadLimit
+}
+
+// searchNavChapterDocs returns, per document, the names of the structure chapters
+// that match keywords. A document is a chapter hit when its entry is present; the
+// names are what lets the tree mark and keep those chapters.
+//
+// A document's chapters are its doc-level structure-graph entity rows (one per
+// tree/page-index node), which are exactly what the nav tree expands a document
+// leaf into. The filter is passed bare, not through navFilter: navFilter pins
+// type_kwd to nav_doc/nav_cluster, which would exclude the entity rows this read
+// exists for. Two filters pin the row shape instead:
+//
+//   - knowledge_graph_kwd=entity: the engines expand it to
+//     "type_kwd IN (...) OR knowledge_graph_kwd IN (...)", which catches both the
+//     current writer (type_kwd=entity) and rows from older writers.
+//   - scope_kwd=doc: the dataset-level merged structure rows are entities too,
+//     but their doc_id is the dataset, not a document, so they must not become
+//     chapter hits.
+//
+// Names come from name_kwd (lowercased by the writer), the same identity the
+// frontend keys its chapter rows by, deduped per document. The caller re-checks
+// that the document has a nav_doc leaf before surfacing it.
+func (s *NavService) searchNavChapterDocs(ctx context.Context, tenantID, kbID, keywords string, limit int) (map[string][]string, error) {
+	rows, _, err := s.navSearch(ctx, tenantID, kbID,
+		map[string]interface{}{
+			"knowledge_graph_kwd": []string{"entity"},
+			"scope_kwd":           []string{"doc"},
+		},
+		[]string{"doc_id", "name_kwd"}, 0, limit, navKeywordExpressions(keywords))
+	if err != nil {
+		return nil, err
+	}
+	hits := make(map[string][]string, len(rows))
+	seen := make(map[string]map[string]bool, len(rows))
+	for _, r := range rows {
+		docID := common.FirstEngineString(r["doc_id"])
+		if docID == "" {
+			continue
+		}
+		names, ok := hits[docID]
+		if !ok {
+			seen[docID] = map[string]bool{}
+		}
+		name := strings.ToLower(strings.TrimSpace(common.FirstEngineString(r["name_kwd"])))
+		if name != "" && !seen[docID][name] {
+			seen[docID][name] = true
+			names = append(names, name)
+		}
+		hits[docID] = names
+	}
+	return hits, nil
 }
 
 // searchNavClusterCount returns the number of clusters a search's hits landed in

@@ -351,6 +351,11 @@ const (
 	// including retries and backoff. It does not apply to tag extraction.
 	EnvExtractorChatTimeout = "EXTRACTOR_CHAT_TIMEOUT"
 
+	// EnvVisionChatTimeout sets the per-image vision-model call timeout in
+	// seconds for parser media enhancement. Local inference endpoints can need
+	// far longer than the 30s default for one image.
+	EnvVisionChatTimeout = "VISION_CHAT_TIMEOUT"
+
 	// EnvDeepDocModelDir points the in-process (Go) DeepDoc backend at the
 	// model snapshot (see common.DeepDocModelFiles); mirrors
 	// the RAGFlow default model dir (internal/rag/res/deepdoc).
@@ -383,6 +388,13 @@ const (
 	// edition-specific: the community build accepts only the default lane, the
 	// enterprise build accepts its full high/medium/low set.
 	EnvIngestorTier = "RAGFLOW_INGESTOR_TIER"
+
+	// EnvIngestorHost / EnvIngestorPort configure the ingestor control HTTP
+	// endpoint. These live in the ingestor namespace, so no "control" prefix
+	// is needed. Port 0 disables the endpoint.
+	EnvIngestorHost = "RAGFLOW_INGESTOR_HOST"
+	EnvIngestorPort = "RAGFLOW_INGESTOR_PORT"
+
 	// EnvDeepDocInferenceCPUCores bounds the CPU-core budget N for DeepDoc
 	// in-process inference (0 = all cores). It overrides the
 	// ingestor.inference_cpu_cores config key and is itself overridden by the
@@ -420,6 +432,13 @@ const (
 	// only RAGFLOW_DECISION_DIR keeps filtering deep reads and nothing else.
 	EnvDecisionFilterDeepRead = "RAGFLOW_DECISION_FILTER_DEEP_READ"
 	EnvDecisionFilterSnippet  = "RAGFLOW_DECISION_FILTER_SNIPPET"
+	// EnvNavSearchChapters switches chapter-level matching in the dataset
+	// navigation tree search (GET /datasets/:id/navigation?keywords=...). On by
+	// default: a document is also a hit when one of its structure chapters
+	// matches. Off is the document-only search — one lexical query instead of
+	// two, and no chapter rows read — for a deployment whose chapters are too
+	// many for the extra query to stay cheap.
+	EnvNavSearchChapters = "RAGFLOW_NAV_SEARCH_CHAPTERS"
 	// EnvClaimSearch switches the claim-text retrieval leg: claim rows are searched
 	// by their own text and the hits are UNIONED onto the anchored page. Off means
 	// the page is the anchored claims only, which is the pre-existing behaviour.

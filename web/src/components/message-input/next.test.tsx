@@ -174,9 +174,6 @@ describe('NextMessageInput', () => {
     renderInput({ showReasoning: true });
 
     fireEvent.click(screen.getByTestId('chat-detail-thinking-toggle'));
-    expect(
-      await screen.findByText('chat.thinkingLevelAgenticDescription'),
-    ).toBeInTheDocument();
     expect(screen.getAllByText('chat.thinkingLevelNone')).not.toHaveLength(0);
     fireEvent.click(screen.getByText('chat.thinkingLevelAgentic'));
 

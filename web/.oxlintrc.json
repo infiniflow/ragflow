@@ -29,7 +29,7 @@
   },
   "overrides": [
     {
-      "files": ["src/pages/**/*.tsx"],
+      "files": ["src/pages/**/*.tsx", "src/ee/pages/**/*.tsx"],
       "rules": {
         "no-restricted-imports": [
           "warn",

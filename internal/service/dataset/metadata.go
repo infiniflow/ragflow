@@ -51,8 +51,8 @@ func (d *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, datas
 		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", tenantErr)
 	}
 	llmID := ""
-	if modelInfo, modelErr := service.NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
-		llmID = service.ModelReference(modelInfo)
+	if modelInfo, modelErr := service.NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
+		llmID = modelInfo
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 
@@ -160,8 +160,8 @@ func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID str
 	delete(parserConfig, "enable_metadata")
 	delete(parserConfig, "built_in_metadata")
 	llmID := ""
-	if modelInfo, modelErr := service.NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
-		llmID = service.ModelReference(modelInfo)
+	if modelInfo, modelErr := service.NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
+		llmID = modelInfo
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 

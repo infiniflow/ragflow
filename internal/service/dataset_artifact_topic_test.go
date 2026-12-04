@@ -1,25 +1,70 @@
 package service
 
 import (
+	"context"
+	"reflect"
 	"strings"
 	"testing"
+
+	"ragflow/internal/engine"
+	"ragflow/internal/engine/types"
 )
 
-func TestAggregateWikiTopicItemsUsesMaterializedPaths(t *testing.T) {
-	items := aggregateWikiTopicItems([]map[string]interface{}{
-		{"topic_kwd": " 三国演义 / 人物 / 蜀汉人物 "},
-		{"topic_kwd": "三国演义/人物/蜀汉人物"},
-		{"topic_kwd": "三国演义/人物/曹魏人物"},
-	})
-	if len(items) != 2 {
-		t.Fatalf("topics = %#v, want 2 complete paths", items)
+type wikiTopicGroupEngine struct {
+	engine.DocEngine
+	request types.ChunkGroupRequest
+}
+
+func (e *wikiTopicGroupEngine) GroupChunks(_ context.Context, req types.ChunkGroupRequest, visit types.ChunkGroupVisitor) error {
+	e.request = req
+	for _, group := range []types.ChunkGroup{
+		{Fields: map[string]any{"topic_kwd": "Visible", "source_doc_ids": []string{"allowed"}}, Count: 2500},
+		{Fields: map[string]any{"topic_kwd": "Visible", "source_doc_ids": []string{"allowed", "restricted"}}, Count: 40},
+		{Fields: map[string]any{"topic_kwd": "Hidden", "source_doc_ids": []string{"restricted"}}, Count: 90},
+	} {
+		if err := visit(group); err != nil {
+			return err
+		}
 	}
-	byTopic := make(map[string]WikiTopicItem, len(items))
-	for _, item := range items {
-		byTopic[item.Topic] = item
+	return nil
+}
+
+func TestListWikiTopicGroupsCountsOnlyAllowedSourceSets(t *testing.T) {
+	eng := &wikiTopicGroupEngine{}
+	svc := &DatasetArtifactService{docEngine: eng}
+	items, err := svc.ListWikiTopicsWithSourceAccess(t.Context(), "tenant", "kb", func(sources [][]string) ([]bool, error) {
+		if !reflect.DeepEqual(sources, [][]string{{"allowed"}, {"allowed", "restricted"}, {"restricted"}}) {
+			t.Fatalf("permission check lost the complete source sets: %#v", sources)
+		}
+		return []bool{true, false, false}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eng.request.GroupByMember || !reflect.DeepEqual(eng.request.Fields, []string{"topic_kwd", "source_doc_ids"}) ||
+		!reflect.DeepEqual(eng.request.ScalarFields, []string{"topic_kwd"}) {
+		t.Fatalf("grouping request = %#v, want topic and complete source list", eng.request)
+	}
+	if len(items) != 1 || items[0].Topic != "Visible" || items[0].PageCount != 2500 {
+		t.Fatalf("visible topic groups = %#v", items)
+	}
+}
+
+func TestAggregateWikiTopicItemsUsesMaterializedPaths(t *testing.T) {
+	byTopic := make(map[string]WikiTopicItem)
+	for _, group := range []types.ChunkGroup{
+		{Fields: map[string]any{"topic_kwd": " 三国演义 / 人物 / 蜀汉人物 "}, Count: 2000},
+		{Fields: map[string]any{"topic_kwd": "三国演义/人物/蜀汉人物"}, Count: 1},
+		{Fields: map[string]any{"topic_kwd": "三国演义/人物/曹魏人物"}, Count: 1},
+		{Fields: map[string]any{"topic_kwd": nil}, Count: 10},
+	} {
+		addWikiTopicGroup(byTopic, group)
+	}
+	if len(byTopic) != 2 {
+		t.Fatalf("topics = %#v, want 2 complete paths", byTopic)
 	}
 	shuhan := byTopic["三国演义/人物/蜀汉人物"]
-	if shuhan.Title != "蜀汉人物" || shuhan.Slug != shuhan.Topic || shuhan.PageCount != 2 {
+	if shuhan.Title != "蜀汉人物" || shuhan.Slug != shuhan.Topic || shuhan.PageCount != 2001 {
 		t.Fatalf("蜀汉人物 item = %#v", shuhan)
 	}
 	caowei := byTopic["三国演义/人物/曹魏人物"]
@@ -55,11 +100,10 @@ func TestWikiEntitySlugsSkipsBlankSlugs(t *testing.T) {
 }
 
 func TestAggregateWikiTopicItemsIgnoresPathCase(t *testing.T) {
-	items := aggregateWikiTopicItems([]map[string]interface{}{
-		{"topic_kwd": "Knowledge/Core"},
-		{"topic_kwd": "knowledge / core"},
-	})
-	if len(items) != 1 || items[0].PageCount != 2 {
+	items := make(map[string]WikiTopicItem)
+	addWikiTopicGroup(items, types.ChunkGroup{Fields: map[string]any{"topic_kwd": "Knowledge/Core"}, Count: 1})
+	addWikiTopicGroup(items, types.ChunkGroup{Fields: map[string]any{"topic_kwd": "knowledge / core"}, Count: 1})
+	if len(items) != 1 || items["knowledge/core"].PageCount != 2 {
 		t.Fatalf("topics = %#v, want one case-insensitive path", items)
 	}
 }

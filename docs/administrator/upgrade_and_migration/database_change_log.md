@@ -31,7 +31,7 @@ Startup order in `InitDB` for `ragflow_server --migrate` ([database.go](https://
 1. `RunMigrations` — manual, idempotent steps plus the two versioned tenant model steps. This includes `migrateColumnWidths`, which widens `pipeline_operation_log.pipeline_title`, `tenant.name`, and the `tenant_*id` model-reference columns only when the existing column is narrower. Runs *before* `AutoMigrate` because it has to observe the legacy schema.
 2. `migrateIngestionLogRunIdentity` — ingestion log columns and indexes.
 3. `migrateUserTenantDuplicates` — deduplicates memberships before `AutoMigrate` creates their unique index.
-4. `AutoMigrate` — converges every ORM model, including the compilation queue tables.
+4. `AutoMigrate` — converges every ORM model, including the compilation queue tables. Existing MySQL `datetime` columns retain their stored fractional-second precision.
 5. `migrateConversationHistory` — runs *after* `AutoMigrate`, which creates the child tables it backfills.
 6. `migrateIngestionParserConfigs` — converts ingestion settings on datasets and documents, then invokes the existing `migrateKnowledgebaseParserConfig` cleanup. Both run after the conversation split so the shared marker cannot skip that split.
 7. `migrateTenantModelMaxTokens` — backfills model context windows before advancing the marker to its target.
@@ -42,7 +42,8 @@ Startup order in `InitDB` for `ragflow_server --migrate` ([database.go](https://
 12. `MigrateDSLVersionColumns` and `BackfillDSLVersionBindings` — add pipeline version columns and bind existing dataflow canvases, then record `v1.0.0-rc3.dev6`.
 13. `migrateConversationReferences` — move answer references into message rows and record `v1.0.0-rc3.dev7`.
 14. `migrateResourceUserIDs` — backfills resource `user_id` values from their owner columns and records `v1.0.0.1`. `AutoMigrate` creates the columns before this step runs.
-15. `migrateIngestionLegacyConfigs` — normalizes top-level flat and component-node legacy ingestion params in datasets, documents, and custom canvas DSLs, then records `v1.0.0.2`. It runs last because its target version sorts above every earlier gated step.
+15. `migrateIngestionLegacyConfigs` — normalizes top-level flat and component-node legacy ingestion params in datasets, documents, and custom canvas DSLs, then records `v1.0.0.2`.
+16. `migrateAgentSessionVersions` — restores live drafts for automatically pinned sessions, removes obsolete workflow storage, and records `v1.0.0.6`. Desktop SQLite runs this step after converging the schema.
 
 After the migration or runtime schema path, `InitDB` ensures `user.last_login_tenant` exists. This unversioned column is shared by both editions and is added during normal server startup as well; it has no data backfill.
 
@@ -66,6 +67,8 @@ Normal startup also runs `SeedCanvasTemplates` without a version gate. It seeds 
 | `v1.0.0-rc3.dev7` | Store conversation references in each assistant message | `conversationReferenceTargetVersion` |
 | `v1.0.0.1` | Backfill resource-owner `user_id` values from `created_by` or `tenant_id` | `resourceUserIDMigrationTargetVersion` |
 | `v1.0.0.2` | Normalize legacy Extractor / TitleChunker / TokenChunker params in `knowledgebase`, `document`, `user_canvas`, and `user_canvas_version` | `ingestionLegacyConfigTargetVersion` |
+| `v1.0.0.6` | Restore live drafts for agent sessions and remove automatic draft snapshots and earlier checkpoint DSL storage | `agentSessionVersionTargetVersion` |
+| Unversioned | Preserve the precision of existing MySQL `datetime` columns during `AutoMigrate` | Stored column type checked on each run; no version marker |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v1.0.0-rc1` step, and a database at or above `v1.0.0-rc1` runs neither.
 
@@ -407,9 +410,26 @@ A skipped `user_canvas_version` row is a historical snapshot; the live `user_can
 
 ---
 
+## v1.0.0.6
+
+Sessions with `api_4_conversation.agent_version_id` set to NULL read the current `user_canvas.dsl` on each turn. An explicitly selected version ID continues to select that saved workflow. The migration clears references to previously generated draft snapshots, deletes those version rows, and drops `user_canvas_version.session_snapshot`.
+
+Older layouts can contain `api_4_conversation.dsl` and stored checkpoint workflows. The migration keeps conversation state in `runtime_state`, removes the legacy workflow fields and table, and preserves message rows and explicit version bindings. Run the migration with old server processes stopped.
+
+Paused draft sessions resume with the current draft. If an edit changes the graph expected by the checkpoint, the resume can fail. Explicitly pinned sessions resume with their saved version.
+
 ## Version-less steps
 
 These steps are not gated by the version marker. They use schema or data checks to make repeated execution safe. Steps in `RunMigrations` run during `ragflow_server --migrate`; ingestion helpers also run during server startup.
+
+MySQL `AutoMigrate` preserves the precision of existing `datetime`,
+`datetime(3)`, and `datetime(6)` columns (and the other valid precisions). A
+precision difference alone issues no `ALTER TABLE`; changes to defaults,
+nullability, or comments retain the stored precision. New tables and columns
+still use the model's declared type or the driver's default `datetime(3)`.
+Changing a model's precision tag does not change an existing column's precision;
+that requires an explicit migration. Manual migrations apply their declared
+column definitions.
 
 ### Schema changes
 

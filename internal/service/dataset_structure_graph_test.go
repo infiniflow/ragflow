@@ -185,3 +185,23 @@ func TestNormalizeRelationEndpoints_WhitespaceInsensitive(t *testing.T) {
 		t.Errorf("to = %q, want unchanged when no entity matches", out[0]["to"])
 	}
 }
+
+// TestGraphSourceDocIDsDocScopeFallback verifies doc-level structure rows use
+// their own doc_id as source provenance, while dataset-level rows never fall
+// back to the dataset id stored in doc_id.
+func TestGraphSourceDocIDsDocScopeFallback(t *testing.T) {
+	got := graphSourceDocIDs(nil, map[string]interface{}{"scope_kwd": "doc", "doc_id": "d1"})
+	if !reflect.DeepEqual(got, []string{"d1"}) {
+		t.Fatalf("doc-scope source_doc_ids = %#v, want [d1]", got)
+	}
+	got = graphSourceDocIDs(nil, map[string]interface{}{"scope_kwd": "dataset", "doc_id": "kb"})
+	if len(got) != 0 {
+		t.Fatalf("dataset-scope source_doc_ids = %#v, want empty", got)
+	}
+	got = graphSourceDocIDs(nil, map[string]interface{}{
+		"scope_kwd": "doc", "doc_id": "d1", "source_doc_ids": []string{"d2"},
+	})
+	if !reflect.DeepEqual(got, []string{"d2"}) {
+		t.Fatalf("explicit source_doc_ids = %#v, want [d2]", got)
+	}
+}

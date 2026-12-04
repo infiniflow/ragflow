@@ -47,7 +47,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
+	"ragflow/internal/utility/modelcontext"
 
 	"go.uber.org/zap"
 )
@@ -120,6 +120,10 @@ type LLMParam struct {
 
 	// Thinking enables reasoning only when explicitly set to "enabled".
 	Thinking string
+
+	// memberModelID is the tenant-model ID resolution picked for this
+	// invocation (gp- group member); the failover flip retires exactly it.
+	memberModelID string
 }
 
 // LLMInput is the resolved input map the factory / Invoke expects.
@@ -532,7 +536,7 @@ func NewResolvedInvoker(model *models.ChatModel) ChatInvoker {
 func (c *resolvedModelInvoker) resolvedChatWrapper(modelName string, req ChatInvokeRequest) (*models.EinoChatModel, *models.ChatModel, error) {
 	cm := c.model
 	if cm.ModelName == nil || *cm.ModelName != modelName {
-		cm = models.NewChatModelWithInfo(cm.ModelDriver, &modelName, cm.APIConfig, cm.Info())
+		cm = models.NewChatModelWithInfo(cm.ModelDriver, &modelName, cm.APIConfig, cm.Info(), cm.ModelID)
 	}
 	chatCfg := &models.ChatConfig{
 		Temperature: req.Temperature,
@@ -788,7 +792,7 @@ func (c *LLMComponent) prepareChatRequest(
 	// as this attempt did. Non-group references make the failover helpers
 	// collapse to a single attempt.
 	fo := chatGroupFailover{modelRef: originalModelID, driver: p.Driver, apiKey: p.APIKey, baseURL: p.BaseURL}
-	p.ModelID, p.Driver, p.APIKey, p.BaseURL, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
+	p.ModelID, p.Driver, p.APIKey, p.BaseURL, p.memberModelID, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
 	if err != nil {
 		return nil, ChatInvokeRequest{}, p, fo, nil, fmt.Errorf("component: LLM.Invoke: resolve model: %w", err)
 	}
@@ -962,6 +966,7 @@ func (c *LLMComponent) prepareChatRequest(
 		ModelName:        p.ModelID,
 		APIKey:           p.APIKey,
 		BaseURL:          p.BaseURL,
+		ModelID:          p.memberModelID,
 		Messages:         msgs,
 		Temperature:      p.Temperature,
 		TopP:             p.TopP,
@@ -1020,6 +1025,7 @@ func (c *LLMComponent) postProcessResponse(
 				ModelName:        p.ModelID,
 				APIKey:           p.APIKey,
 				BaseURL:          p.BaseURL,
+				ModelID:          p.memberModelID,
 				Messages:         buildStructuredRetryMessages(p.SystemPrompt, p.UserPrompt, p.VisualFiles, p.Cite, p.OutputStructure, resp.Content),
 				Temperature:      p.Temperature,
 				TopP:             p.TopP,

@@ -420,9 +420,18 @@ const datasetParserConfigProxy = registerNextServer({
   },
 });
 
-export const applyDatasetParserConfig = (datasetId: string) =>
+export const applyDatasetParserConfig = (
+  datasetId: string,
+  parserConfigDefaults?: Record<string, any>,
+) =>
   datasetParserConfigProxy.applyDatasetParserConfig(
-    { datasetId, skipGlobalErrorNotification: true },
+    {
+      datasetId,
+      data: parserConfigDefaults
+        ? { parser_config_defaults: parserConfigDefaults }
+        : undefined,
+      skipGlobalErrorNotification: true,
+    },
     true,
   );
 
@@ -612,22 +621,6 @@ export const updateArtifactPage = (
   slug: string,
   data: IUpdateArtifactPageRequestBody,
 ) => request.put(api.getArtifactPage(datasetId, pageType, slug), { data });
-
-export const listWikiCommits = (
-  datasetId: string,
-  pageType: string,
-  slug: string,
-  params?: { page?: number; page_size?: number },
-) =>
-  request.get(api.listWikiCommits(datasetId), {
-    params: {
-      ...params,
-      slug: slug.startsWith(`${pageType}/`) ? slug : `${pageType}/${slug}`,
-    },
-  });
-
-export const getWikiCommit = (datasetId: string, commitId: string) =>
-  request.get(api.getWikiCommit(datasetId, commitId));
 
 export const clearWiki = (datasetId: string) =>
   nextRequest.delete(api.clearWiki(datasetId), {});

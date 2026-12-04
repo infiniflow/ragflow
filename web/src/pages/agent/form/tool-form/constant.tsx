@@ -10,6 +10,7 @@ import GoogleForm from './google-form';
 import GoogleScholarForm from './google-scholar-form';
 import KeenableForm from './keenable-form';
 import SofyaForm from './sofya-form';
+import DatacircleForm from './datacircle-form';
 import Search1APIForm from './search1api-form';
 import SpecStreamForm from './specstream-form';
 import AnySearchDiscoverForm from './anysearch-discover-form';
@@ -60,4 +61,5 @@ export const ToolFormConfigMap = {
   [Operator.AnySearchSearch]: AnySearchSearchForm,
   [Operator.AnySearchDiscover]: AnySearchDiscoverForm,
   [Operator.AnySearchExtract]: AnySearchExtractForm,
+  [Operator.Datacircle]: DatacircleForm,
 };

@@ -89,8 +89,34 @@ const ValueInputItem = memo(
             <Input
               value={value as string}
               type={type === 'number' ? 'number' : 'text'}
-              onChange={(e) => onValueChange(index, e.target.value)}
-              onBlur={() => onBlur(index)}
+              onChange={(e) => onValueChange(index, String(e.target.value))}
+              onKeyDown={(e) => {
+                if (
+                  type === 'number' &&
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  !e.altKey &&
+                  e.key.length === 1 &&
+                  !/[\d.-]/.test(e.key)
+                ) {
+                  e.preventDefault();
+                }
+              }}
+              onPaste={(e) => {
+                if (type !== 'number') return;
+                const text = e.clipboardData.getData('text').trim();
+                if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) {
+                  e.preventDefault();
+                }
+              }}
+              onBlur={() => {
+                const trimmedValue = String(value).trim();
+                if (trimmedValue !== item) {
+                  onValueChange(index, trimmedValue, true);
+                } else {
+                  onBlur(index);
+                }
+              }}
             />
           )}
         </div>
@@ -356,3 +382,9 @@ export const ManageValuesModal = (props: IManageValuesProps) => {
     </Modal>
   );
 };
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - Restrict numeric value input across browsers and trim surrounding whitespace;
+ *   ValueInputItem has no enterprise overlay for its input event handling.
+ */
