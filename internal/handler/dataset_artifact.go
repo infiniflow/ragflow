@@ -22,7 +22,6 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
@@ -194,7 +193,7 @@ func (h *DatasetArtifactHandler) AnyArtifact(c *gin.Context) {
 	if tenantID == "" {
 		return
 	}
-	items, _, err := h.svc.ListWikiPagesWithSourceAccess(c.Request.Context(), tenantID, c.Param("dataset_id"), "", "", "", 1, 1,
+	found, err := h.svc.HasWikiWithSourceAccess(c.Request.Context(), tenantID, c.Param("dataset_id"),
 		func(groups [][]string) ([]bool, error) {
 			return readableArtifactSources(c, c.Param("dataset_id"), groups)
 		})
@@ -202,7 +201,7 @@ func (h *DatasetArtifactHandler) AnyArtifact(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	if len(items) > 0 {
+	if found {
 		c.Status(http.StatusOK)
 	} else {
 		c.Status(http.StatusNotFound)
@@ -350,62 +349,11 @@ func (h *DatasetArtifactHandler) ListArtifactTopics(c *gin.Context) {
 		return
 	}
 	datasetID := c.Param("dataset_id")
-	keywords := strings.TrimSpace(c.Query("keywords"))
-	if keywords == "" {
-		items, err := h.svc.ListWikiTopicsWithSourceAccess(c.Request.Context(), tenantID, datasetID,
-			func(groups [][]string) ([]bool, error) { return readableArtifactSources(c, datasetID, groups) })
-		if err == nil {
-			common.RespondSuccess(c, gin.H{"total": int64(len(items)), "items": items}, "success")
-			return
-		}
-		if !errors.Is(err, types.ErrChunkGroupingUnsupported) {
-			common.RespondError(c, common.CodeDataError, err.Error())
-			return
-		}
-	}
-	pages := make([]datasetartifact.WikiPageItem, 0)
-	for _, pageType := range []string{"concept", "entity", "topic"} {
-		visiblePages, _, err := h.svc.ListWikiPagesWithSourceAccess(c.Request.Context(), tenantID, datasetID, pageType, "", "", 1, 1000000,
-			func(groups [][]string) ([]bool, error) { return readableArtifactSources(c, datasetID, groups) })
-		if err != nil {
-			common.RespondError(c, common.CodeDataError, err.Error())
-			return
-		}
-		pages = append(pages, visiblePages...)
-	}
-	counts := make(map[string]int)
-	for _, page := range pages {
-		if page.Topic != "" {
-			counts[page.Topic]++
-		}
-	}
-	orderedTopics, _, err := h.svc.ListWikiTopics(c.Request.Context(), tenantID, datasetID, "")
+	items, err := h.svc.SearchWikiTopicsWithSourceAccess(c.Request.Context(), tenantID, datasetID, strings.TrimSpace(c.Query("keywords")),
+		func(groups [][]string) ([]bool, error) { return readableArtifactSources(c, datasetID, groups) })
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
-	}
-	items := make([]datasetartifact.WikiTopicItem, 0, len(counts))
-	lowerKeyword := strings.ToLower(keywords)
-	for _, item := range orderedTopics {
-		count, exists := counts[item.Topic]
-		if !exists {
-			continue
-		}
-		item.PageCount = count
-		topic := item.Topic
-		if keywords != "" && !strings.Contains(strings.ToLower(topic), lowerKeyword) && !strings.Contains(strings.ToLower(item.Title), lowerKeyword) {
-			matchedPage := false
-			for _, page := range pages {
-				if page.Topic == topic && (strings.Contains(strings.ToLower(page.Title), lowerKeyword) || strings.Contains(strings.ToLower(page.Slug), lowerKeyword) || strings.Contains(strings.ToLower(page.Summary), lowerKeyword)) {
-					matchedPage = true
-					break
-				}
-			}
-			if !matchedPage {
-				continue
-			}
-		}
-		items = append(items, item)
 	}
 	total := int64(len(items))
 	// Python's list_wiki_topics returns {total, items}; align the Go port so the

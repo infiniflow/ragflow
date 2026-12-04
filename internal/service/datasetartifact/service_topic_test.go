@@ -15,6 +15,22 @@ type wikiTopicGroupEngine struct {
 	request types.ChunkGroupRequest
 }
 
+type wikiTopicSearchEngine struct {
+	wikiTopicGroupEngine
+}
+
+func (e *wikiTopicSearchEngine) Walk(_ context.Context, _ *types.SearchRequest, visit func([]map[string]any) error) error {
+	for _, row := range []map[string]any{
+		{"topic_kwd": "Visible", "title_kwd": "Hidden keyword", "source_doc_ids": []string{"restricted"}},
+		{"topic_kwd": "Visible", "summary_with_weight": "A readable match", "source_doc_ids": []string{"allowed"}},
+	} {
+		if err := visit([]map[string]any{row}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *wikiTopicGroupEngine) GroupChunks(_ context.Context, req types.ChunkGroupRequest, visit types.ChunkGroupVisitor) error {
 	e.request = req
 	for _, group := range []types.ChunkGroup{
@@ -47,6 +63,40 @@ func TestListWikiTopicGroupsCountsOnlyAllowedSourceSets(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].Topic != "Visible" || items[0].PageCount != 2500 {
 		t.Fatalf("visible topic groups = %#v", items)
+	}
+}
+
+func TestSearchWikiTopicsNeedsReadableMatchAndKeepsFullCount(t *testing.T) {
+	svc := NewWithEngine(&wikiTopicSearchEngine{})
+	canAccess := func(sources [][]string) ([]bool, error) {
+		visible := make([]bool, len(sources))
+		for i, source := range sources {
+			visible[i] = reflect.DeepEqual(source, []string{"allowed"})
+		}
+		return visible, nil
+	}
+	items, err := svc.SearchWikiTopicsWithSourceAccess(t.Context(), "tenant", "kb", "hidden keyword", canAccess)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("restricted keyword returned %+v, %v", items, err)
+	}
+	items, err = svc.SearchWikiTopicsWithSourceAccess(t.Context(), "tenant", "kb", "READABLE MATCH", canAccess)
+	if err != nil || len(items) != 1 || items[0].Topic != "Visible" || items[0].PageCount != 2500 {
+		t.Fatalf("readable keyword returned %+v, %v", items, err)
+	}
+}
+
+func TestHasWikiWithSourceAccessGroupsBySourceList(t *testing.T) {
+	eng := &wikiTopicGroupEngine{}
+	svc := NewWithEngine(eng)
+	found, err := svc.HasWikiWithSourceAccess(t.Context(), "tenant", "kb", func(sources [][]string) ([]bool, error) {
+		return []bool{false, false, true}, nil
+	})
+	if err != nil || !found {
+		t.Fatalf("has wiki = %t, %v", found, err)
+	}
+	if !reflect.DeepEqual(eng.request.Fields, []string{"source_doc_ids"}) ||
+		!reflect.DeepEqual(eng.request.Filter, map[string]any{"type_kwd": []string{CompileKwdWikiPage}, "available_int": 1}) {
+		t.Fatalf("wiki existence grouped request = %#v", eng.request)
 	}
 }
 

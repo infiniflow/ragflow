@@ -32,6 +32,7 @@ if (value instanceof String) {
 
 const chunkGroupAggregation = "chunk_groups"
 const chunkGroupPageSize = 500
+const chunkGroupHasContent = "ragflow_group_has_content"
 
 type chunkGroupPage struct {
 	AfterKey map[string]any `json:"after_key"`
@@ -96,10 +97,22 @@ func chunkGroupQuery(req types.ChunkGroupRequest, filter map[string]any) (body, 
 		}})
 	}
 	composite = map[string]any{"size": chunkGroupPageSize, "sources": sources}
+	query := buildBoolQueryFromCondition(filter, []string{req.DatasetID}, false, false)
+	if req.RequireNonEmptyContent {
+		// An indexed-field exists check also matches empty strings.
+		runtimeFields[chunkGroupHasContent] = map[string]any{
+			"type":   "boolean",
+			"script": "def value = params['_source']['content_with_weight']; emit(value instanceof String && !value.isEmpty());",
+		}
+		query = map[string]any{"bool": map[string]any{"filter": []any{
+			query,
+			map[string]any{"term": map[string]bool{chunkGroupHasContent: true}},
+		}}}
+	}
 	body = map[string]any{
 		"size":             0,
 		"track_total_hits": false,
-		"query":            buildBoolQueryFromCondition(filter, []string{req.DatasetID}, false, false),
+		"query":            query,
 		"aggs":             map[string]any{chunkGroupAggregation: map[string]any{"composite": composite}},
 	}
 	if len(runtimeFields) > 0 {
