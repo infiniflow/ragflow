@@ -1,9 +1,7 @@
+import fs from 'fs';
+import path from 'path';
 import { ServerType } from './edit-mcp-form';
-import {
-  getMcpServerPreset,
-  McpServerPresetOptions,
-  McpServerPresets,
-} from './mcp-presets';
+import { getMcpServerPreset, McpServerPresets } from './mcp-presets';
 
 it('gives every preset a unique id and form-valid values', () => {
   const ids = McpServerPresets.map((x) => x.id);
@@ -16,10 +14,16 @@ it('gives every preset a unique id and form-valid values', () => {
   }
 });
 
-it('offers each preset in the select and finds it by id', () => {
-  expect(McpServerPresetOptions.map((x) => x.value)).toEqual(
-    McpServerPresets.map((x) => x.id),
-  );
+it('points every preset icon at an existing SVG', () => {
+  for (const { icon } of McpServerPresets) {
+    if (icon) {
+      const file = path.join(process.cwd(), 'src/assets/svg', `${icon}.svg`);
+      expect(fs.existsSync(file)).toBe(true);
+    }
+  }
+});
+
+it('finds a preset by id', () => {
   expect(getMcpServerPreset('aimlapi')).toMatchObject({
     url: 'https://mcp.aimlapi.com/mcp',
     server_type: ServerType.StreamableHttp,

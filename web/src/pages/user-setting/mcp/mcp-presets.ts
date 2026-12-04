@@ -27,6 +27,8 @@ export interface McpServerPreset {
   server_type: ServerType;
   // Where the user gets the token for the Authorization Token field.
   apiKeyUrl?: string;
+  // SVG under src/assets/svg, without the extension.
+  icon?: string;
 }
 
 // Well-known remote MCP servers offered as a quick start in the add dialog.
@@ -39,13 +41,9 @@ export const McpServerPresets: McpServerPreset[] = [
     url: 'https://mcp.aimlapi.com/mcp',
     server_type: ServerType.StreamableHttp,
     apiKeyUrl: 'https://aimlapi.com/app/keys',
+    icon: 'llm/aimlapi',
   },
 ];
-
-export const McpServerPresetOptions = McpServerPresets.map((x) => ({
-  label: x.label,
-  value: x.id,
-}));
 
 export function getMcpServerPreset(id: string) {
   return McpServerPresets.find((x) => x.id === id);

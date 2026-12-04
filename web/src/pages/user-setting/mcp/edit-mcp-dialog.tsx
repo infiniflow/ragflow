@@ -21,6 +21,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { DialogFooter } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
+import SvgIcon from '@/components/svg-icon';
 import { Modal } from '@/components/ui/modal/modal';
 import { useGetMcpServer, useTestMcpServer } from '@/hooks/use-mcp-request';
 import { IModalProps } from '@/interfaces/common';
@@ -47,7 +48,7 @@ import {
 } from './edit-mcp-form';
 import { McpToolCard } from './tool-card';
 import { connectionFields, TokenMask } from './mcp-connection';
-import { getMcpServerPreset, McpServerPresetOptions } from './mcp-presets';
+import { getMcpServerPreset, McpServerPresets } from './mcp-presets';
 
 function transferToolToArray(tools: IMCPToolObject) {
   return Object.entries(tools).reduce<IMCPTool[]>((pre, [name, tool]) => {
@@ -83,6 +84,20 @@ export function EditMcpDialog({
   const [fieldChanged, setFieldChanged] = useState(false);
   const [presetId, setPresetId] = useState('');
   const preset = getMcpServerPreset(presetId);
+  const presetOptions = useMemo(
+    () =>
+      McpServerPresets.map((x) => ({
+        value: x.id,
+        keywords: [x.label],
+        label: (
+          <span className="flex items-center gap-2">
+            {x.icon && <SvgIcon name={x.icon} width={16} height={16} />}
+            {x.label}
+          </span>
+        ),
+      })),
+    [],
+  );
 
   const tools = useMemo<IMCPTool[]>(() => {
     const tested = testData?.data;
@@ -191,7 +206,7 @@ export function EditMcpDialog({
           <Label htmlFor="mcp-preset">{t('mcp.preset')}</Label>
           <SelectWithSearch
             triggerId="mcp-preset"
-            options={McpServerPresetOptions}
+            options={presetOptions}
             value={presetId}
             onChange={handlePresetChange}
             placeholder={t('mcp.presetPlaceholder')}
