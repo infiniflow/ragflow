@@ -30,7 +30,7 @@ function SecondarySidebarMenuButton({
   item: SecondarySidebarMenuItem;
 }) {
   const className = cn(
-    'relative h-10 justify-start gap-2.5 px-3 text-base',
+    'relative h-10 justify-start gap-2.5 rounded-xl px-3 text-base',
     item.active && 'bg-bg-card text-text-primary',
   );
   const content = (

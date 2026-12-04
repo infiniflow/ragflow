@@ -28,7 +28,6 @@
   --nim-warning: rgb(var(--state-warning));
   --nim-error: rgb(var(--state-error));
   --nim-info: rgb(var(--accent-primary));
-  --nim-purple: var(--colors-outline-sentiment-primary);
   --nim-code-bg: var(--bg-component);
   --nim-code-text: rgb(var(--text-primary));
   --nim-code-border: var(--border-default);

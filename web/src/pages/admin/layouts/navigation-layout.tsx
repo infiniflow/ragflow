@@ -117,7 +117,7 @@ const AdminNavigationLayout = () => {
                   to={it.path}
                   className={({ isActive }) =>
                     cn(
-                      'px-4 py-3 rounded-lg',
+                      'px-4 py-3 rounded-xl',
                       'text-base w-full flex items-center justify-start text-text-secondary',
                       'hover:bg-bg-card focus:bg-bg-card focus-visible:bg-bg-card',
                       'hover:text-text-primary focus:text-text-primary focus-visible:text-text-primary',

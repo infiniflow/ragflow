@@ -103,7 +103,7 @@ export function Sidebar({ selection, onSelect }: SidebarProps) {
       <button
         type="button"
         className={cn(
-          'flex items-center justify-between px-3 py-2 rounded-md text-sm transition-colors border border-border-button',
+          'flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors border border-border-button',
           selection === 'default'
             ? 'bg-bg-input text-text-primary'
             : 'text-text-secondary hover:bg-bg-input hover:text-text-primary',
@@ -119,7 +119,7 @@ export function Sidebar({ selection, onSelect }: SidebarProps) {
         <button
           type="button"
           className={cn(
-            'flex items-center justify-between px-3 py-2 rounded-md text-sm transition-colors border border-border-button',
+            'flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors border border-border-button',
             selection === 'model-groups'
               ? 'bg-bg-input text-text-primary'
               : 'text-text-secondary hover:bg-bg-input hover:text-text-primary',
@@ -166,7 +166,7 @@ export function Sidebar({ selection, onSelect }: SidebarProps) {
               onClick={() => onSelect(provider.name)}
               data-testid={`sidebar-provider-${provider.name}`}
               className={cn(
-                'flex items-center gap-3 px-3 py-2 rounded-md text-left transition-colors',
+                'flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-colors',
                 isActive
                   ? 'bg-bg-input text-text-primary'
                   : 'text-text-secondary hover:bg-bg-input hover:text-text-primary',
