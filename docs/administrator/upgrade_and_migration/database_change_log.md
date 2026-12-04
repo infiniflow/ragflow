@@ -23,7 +23,9 @@ A record of the schema and data changes the Go backend applies to a RAGFlow data
 
 ## Explicit migration history
 
-Run `ragflow_server --migrate` before first startup or a schema upgrade.
+Standalone startup applies pending migrations before launching services.
+Run `ragflow_server --migrate` to apply them separately or before starting
+individual services against an uninitialized or older database.
 The runner records completed changes in `database_version`, using the
 highest ID as the database version. ID 0 records completion of the historical
 upgrade below. Application startup requires the same version as the binary.

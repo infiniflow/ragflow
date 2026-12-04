@@ -11,7 +11,7 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - Keep refactors centered on the owning abstraction, not on adjacent compatibility layers.
 
 ## Current stack
-- Backend: The OSS entrypoint `cmd/ragflow_server.go` runs Admin, API, Ingestor, Syncer, and Chatter in one Go process, with automatic superuser initialization; the database is migrated separately with `--migrate`; the CLI runs from `cmd/ragflow-cli.go`. The Docker entrypoint starts this same single-process server, and the frontend development server uses fixed Go backend proxy routes. The Python API, admin, and workers are still present pending removal.
+- Backend: The OSS entrypoint `cmd/ragflow_server.go` runs Admin, API, Ingestor, Syncer, and Chatter in one Go process, with automatic standalone database migrations and superuser initialization; the CLI runs from `cmd/ragflow-cli.go`. The Docker entrypoint starts this same single-process server, and the frontend development server uses fixed Go backend proxy routes. The Python API, admin, and workers are still present pending removal.
 - Frontend: React + TypeScript + Vite in `web/`. When working under `web/`, read and follow `web/AGENTS.md` for frontend conventions.
 - The Go module contains the server, ingestion, parsing, agent runtime, CLI, and supporting services.
 - Runtime services commonly include MySQL/PostgreSQL, Kvrocks, NATS JetStream, MinIO, ClickHouse, and Elasticsearch/Infinity/OpenSearch depending on configuration.

@@ -158,6 +158,7 @@ func printHelp(_ *bootstrap.ServerArgs) {
 	fmt.Fprintf(os.Stderr, "Usage: %s [OPTIONS]\n\n", os.Args[0])
 	fmt.Fprintln(os.Stderr, "RAGFlow Server - runs admin, API, ingestor, syncer and chatter in one process by default.")
 	fmt.Fprintln(os.Stderr, "Default startup initializes the superuser automatically.")
+	fmt.Fprintln(os.Stderr, "Default startup applies pending database migrations before starting services.")
 	fmt.Fprintln(os.Stderr, "Default ports: admin 9381, API 9380.")
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Select at most one mode:")
@@ -167,7 +168,7 @@ func printHelp(_ *bootstrap.ServerArgs) {
 	fmt.Fprintln(os.Stderr, "  --syncer           \tRun only the file syncer")
 	fmt.Fprintln(os.Stderr, "  --chatter          \tRun only the chat-channel service")
 	fmt.Fprintln(os.Stderr, "  --migrate          \tRun database migrations and exit")
-	fmt.Fprintln(os.Stderr, "Run --migrate before first startup and after a database schema upgrade.")
+	fmt.Fprintln(os.Stderr, "Run --migrate before starting individual services against an older or uninitialized database.")
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "  -f, --config string\tPath to configuration file")
 	fmt.Fprintln(os.Stderr, "  --data-dir string  \tData directory for in-process backends (desktop build only)")
@@ -356,15 +357,22 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	if err = database.Connect(); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}
-	// Migration mode exits before initializing dependencies used only by services.
-	if serverType == common.ServerTypeMigrate {
+	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate {
 		if err = migration.Migrate(ctx, dao.DB); err != nil {
-			return err
+			// Require the version error alone so lock cleanup failures still stop startup.
+			if _, newer := err.(*migration.NewerDatabaseError); serverType != common.ServerTypeStandalone || !newer {
+				return err
+			}
+			if err = migration.Check(ctx, dao.DB, arguments.AllowNewerDatabase); err != nil {
+				return err
+			}
+		} else {
+			common.Info("Database migrations completed")
 		}
-		common.Info("Database migrations completed")
-		return nil
-	}
-	if err = migration.Check(ctx, dao.DB, arguments.AllowNewerDatabase); err != nil {
+		if serverType == common.ServerTypeMigrate {
+			return nil
+		}
+	} else if err = migration.Check(ctx, dao.DB, arguments.AllowNewerDatabase); err != nil {
 		return err
 	}
 	if err = models.InitProviderManager(filepath.Join(utility.ConfDir(), "models")); err != nil {

@@ -57,8 +57,11 @@ func TestMigrateFreshSQLite(t *testing.T) {
 	if err := Check(ctx, db, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := Migrate(ctx, db); err == nil {
-		t.Fatal("older binary accepted migration of a newer schema")
+	if _, ok := Migrate(ctx, db).(*NewerDatabaseError); !ok {
+		t.Fatal("expected a newer database error")
+	}
+	if latest, _, err := readVersion(ctx, db); err != nil || latest != appDatabaseVersion+1 {
+		t.Fatalf("migration changed database version to %d, err=%v", latest, err)
 	}
 }
 

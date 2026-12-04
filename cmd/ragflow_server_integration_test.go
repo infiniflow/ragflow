@@ -58,13 +58,12 @@ func migrateIntegrationDatabase(t *testing.T, configPath string) {
 	}
 }
 
-// This configuration must point to isolated test infrastructure: the test explicitly runs migrations.
+// This configuration must point to isolated test infrastructure that standalone startup can migrate.
 func TestSingleProcessStartupAndShutdown(t *testing.T) {
 	configPath := os.Getenv("RAGFLOW_SINGLE_PROCESS_TEST_CONFIG")
 	if configPath == "" {
 		t.Skip("set RAGFLOW_SINGLE_PROCESS_TEST_CONFIG to an isolated service configuration")
 	}
-	migrateIntegrationDatabase(t, configPath)
 	args, err := parseArgsFrom([]string{"server", "--config", configPath, "--log-level", "warn"})
 	if err != nil {
 		t.Fatal(err)

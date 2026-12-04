@@ -35,14 +35,13 @@ docker compose -p docker -f docker/docker-compose.yml down
 
 ### 2. Start the target release
 
-Install the target release files and merge the required settings into its `docker/.env` template. For the default MySQL deployment, run the migration before starting the services.
+Install the target release files and merge the required settings into its `docker/.env` template. Standalone startup applies pending migrations before launching services.
 
 ```bash
-docker compose -p docker -f docker/docker-compose.yml run --rm ragflow-cpu --migrate
 docker compose -p docker -f docker/docker-compose.yml up -d
 ```
 
-If you use a different metadata backend, ensure it is ready before running the migration command.
+To apply migrations separately, ensure the metadata backend is ready and run `docker compose -p docker -f docker/docker-compose.yml run --rm ragflow-cpu --migrate` before starting the services.
 
 ### 3. Monitor the migration
 

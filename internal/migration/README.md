@@ -1,16 +1,22 @@
 # Metadata database migrations
 
-Run `ragflow_server --migrate` with application writers stopped and use the
-same configuration for the migration command and the server. Normal startup
-compares the highest applied ID in `database_version` with the highest
-migration ID in the binary. ID 0 records completion of the historical
-schema and data migrations, including the frozen AutoMigrate models in
-`legacy/snapshot`.
+Startup compares the highest applied ID in `database_version` with the
+highest migration ID in the binary. Standalone startup applies pending
+migrations before launching services. Use `ragflow_server --migrate` to
+apply migrations separately or before starting individual services. Stop
+application writers and use the same database configuration for migration
+and startup. ID 0 records completion of the historical schema and data
+migrations, including the frozen AutoMigrate models in `legacy/snapshot`.
 
 The next migration belongs in `v000001_description.go`. Use a version greater
 than every existing migration and register one step in its `init` function.
-The runner gets the ID from the filename in the compiled binary. An
-enterprise migration uses `vNNNNNN_description_ee.go` with the `ee` build tag
+Go compiles the migration and keeps its source filename in the binary's
+function metadata. At startup, the file's `init` calls `register`, which
+reads the caller filename with `runtime.Caller(1)` and parses the six digits.
+For example, `v000042_add_index.go` registers ID 42. The largest registered
+ID becomes `appDatabaseVersion`.
+
+An enterprise migration uses `vNNNNNN_description_ee.go` with the `ee` build tag
 and a matching `vNNNNNN_description_ee_stub.go` with `!ee`. Each edition
 registers that ID once.
 

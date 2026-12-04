@@ -19,6 +19,16 @@ import (
 
 const baselineVersion = 0
 
+// NewerDatabaseError reports a database version beyond the binary's migrations.
+type NewerDatabaseError struct {
+	databaseVersion    int
+	applicationVersion int
+}
+
+func (e *NewerDatabaseError) Error() string {
+	return fmt.Sprintf("application database version %06d is older than database version %06d", e.applicationVersion, e.databaseVersion)
+}
+
 // databaseVersion is an append-only record of a completed metadata migration.
 type databaseVersion struct {
 	ID         int       `gorm:"primaryKey;autoIncrement:false"`
@@ -75,14 +85,15 @@ func Check(ctx context.Context, db *gorm.DB, allowNewerDatabase bool) error {
 	if latest > appDatabaseVersion {
 		if allowNewerDatabase {
 			common.Warn(fmt.Sprintf("Starting with database version %06d and application database version %06d. The application may not work correctly", latest, appDatabaseVersion))
-			return nil
+		} else {
+			err := &NewerDatabaseError{databaseVersion: latest, applicationVersion: appDatabaseVersion}
+			return fmt.Errorf("%w. Upgrade the application before starting. Use --unsafe-start-without-check-database to override", err)
 		}
-		return fmt.Errorf("application database version %06d is older than database version %06d. Upgrade the application before starting. Use --unsafe-start-without-check-database to override", appDatabaseVersion, latest)
 	}
 	return nil
 }
 
-// Migrate is the database upgrade entry point for ragflow_server --migrate.
+// Migrate upgrades the metadata database for standalone startup or --migrate.
 func Migrate(ctx context.Context, db *gorm.DB) error {
 	ordered := make([]migrationStep, 0, len(steps))
 	for _, step := range steps {
@@ -104,7 +115,7 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 		target = ordered[len(ordered)-1].id
 	}
 	if initialized && latest > target {
-		return fmt.Errorf("application database version %06d is older than database version %06d", target, latest)
+		return &NewerDatabaseError{databaseVersion: latest, applicationVersion: target}
 	}
 	if !initialized {
 		if !db.Migrator().HasTable(&databaseVersion{}) {
