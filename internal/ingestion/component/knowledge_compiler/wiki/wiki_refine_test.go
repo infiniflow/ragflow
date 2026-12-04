@@ -203,7 +203,7 @@ func TestRunRefinePage_BatchesAllSourcesIntoOnePage(t *testing.T) {
 		if err := p.checkWikiRefineBudget(req); err != nil {
 			t.Fatalf("dispatched an oversized request: %v", err)
 		}
-		if draft != "" && (!strings.Contains(req.UserPrompt, draft) || !strings.Contains(req.UserPrompt, "UPDATE the following wiki page")) {
+		if draft != "" && (!strings.Contains(req.UserPrompt, draft) || !strings.Contains(req.UserPrompt, "Page identity action: UPDATE")) {
 			t.Fatal("next batch did not integrate the previous draft")
 		}
 		for _, match := range marker.FindAllStringSubmatch(req.UserPrompt, -1) {
@@ -237,7 +237,7 @@ func TestRunRefinePage_WithinBudgetKeepsSingleRequest(t *testing.T) {
 		want := renderWikiTemplate(wikiRefineWriterUserTemplate, map[string]string{
 			"action": "CREATE", "slug": "entity/alpha", "title": "Alpha", "page_type": "entity",
 			"all_plan_slugs": "(none — this is the only page)", "related_kb_pages": formatWikiRelatedKB(nil, nil),
-			"existing_section": "", "source_context": buildSourceContext(p.inputs.Chunks, []string{"c1"}),
+			"previous_draft_section": "", "source_context": buildSourceContext(p.inputs.Chunks, []string{"c1"}),
 			"evidence_count": fmt.Sprint(len(evidence)), "evidence_blocks": formatWikiEvidenceBlocks(evidence),
 		})
 		if req.UserPrompt != want || req.SystemPrompt != buildWikiRefineWriterSystem("") || req.LLMID != p.llmID || req.MaxTokens != nil {
@@ -254,7 +254,7 @@ func TestRunRefinePage_WithinBudgetKeepsSingleRequest(t *testing.T) {
 }
 
 func TestRunRefinePage_RejectsInfeasibleBudgetBeforeChat(t *testing.T) {
-	for _, name := range []string{"unknown context", "output fills context", "oversized chunk", "oversized evidence", "oversized existing page", "output override"} {
+	for _, name := range []string{"unknown context", "output fills context", "oversized chunk", "oversized evidence", "output override"} {
 		t.Run(name, func(t *testing.T) {
 			p := refinePipeline()
 			p.deps.ModelContextLen = 5000
@@ -269,15 +269,6 @@ func TestRunRefinePage_RejectsInfeasibleBudgetBeforeChat(t *testing.T) {
 				p.inputs.Chunks[0].Text = strings.Repeat("source ", 1000)
 			case "oversized evidence":
 				p.reduced.Claims[0].Statement = strings.Repeat("evidence ", 1000)
-			case "oversized existing page":
-				// Exercise the same guard on UPDATE's final merge request.
-				p.deps.Chat = chatFunc(func(context.Context, common.ChatRequest) (*common.ChatResponse, error) {
-					t.Fatal("oversized merge was dispatched")
-					return nil, nil
-				})
-				_, err := p.mergeWikiPageContent(strings.Repeat("old ", 1500), "new fact", "entity/alpha")
-				assertRefineBudgetError(t, err)
-				return
 			case "output override":
 				cap := 5000
 				p.param.ChatSettings.MaxTokens = &cap
@@ -456,13 +447,12 @@ func TestRunRefinePage_LaterSourceUsesUpdatedDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := refineSourcePipeline(2, 300)
-	p.inputs.Chunks[1].Text = strings.Repeat("2", 700)
-	stored := "# Alpha\n\n" + strings.Repeat("x", 1000)
-	draft := stored[:len(stored)-200]
-	section := "## Existing page content (UPDATE — integrate new evidence into this)\n\n" + stored + "\n"
+	p.inputs.Chunks[1].Text = strings.Repeat("2", 450)
+	stored := "Stale persisted content must not enter the rewrite."
+	draft := "# Alpha\n\nFirst source batch content."
 	p.deps.ModelMaxOutput = 2048
-	p.deps.ModelContextLen = fixed + len(section) + 600 + 2048 + wikiRefineSafetyTokens
-	p.deps.WikiPages = wikiStoreStub{slugHit: &common.WikiPageCandidate{Slug: "entity/alpha", ContentMDRaw: stored}}
+	p.deps.ModelContextLen = fixed + 650 + 2048 + wikiRefineSafetyTokens
+	p.deps.WikiPages = wikiStoreStub{slugHit: &common.WikiPageCandidate{Slug: "entity/alpha", Summary: stored}}
 	calls := 0
 	p.deps.Chat = chatFunc(func(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
 		calls++
@@ -473,17 +463,23 @@ func TestRunRefinePage_LaterSourceUsesUpdatedDraft(t *testing.T) {
 			if !strings.Contains(req.UserPrompt, "[CHUNK_ID c000]") || strings.Contains(req.UserPrompt, "[CHUNK_ID c001]") {
 				t.Fatal("first request should contain only the smaller source")
 			}
+			if strings.Contains(req.UserPrompt, stored) {
+				t.Fatal("rewrite included stale persisted page content")
+			}
 			return &common.ChatResponse{Content: draft}, nil
 		}
-		if calls != 2 || !strings.Contains(req.UserPrompt, "[CHUNK_ID c001]") || !strings.Contains(req.UserPrompt, draft) {
+		if calls != 2 || !strings.Contains(req.UserPrompt, "[CHUNK_ID c001]") || !strings.Contains(req.UserPrompt, draft) || !strings.Contains(req.UserPrompt, "Previous draft from earlier source batches") {
 			t.Fatal("later source was not checked with the new draft")
 		}
-		return &common.ChatResponse{Content: stored}, nil
+		if strings.Contains(req.UserPrompt, stored) {
+			t.Fatal("later rewrite included stale persisted page content")
+		}
+		return &common.ChatResponse{Content: "# Alpha\n\nFirst source batch content.\n\nSecond source batch content."}, nil
 	})
 	page, err := p.runRefinePage(wikiPlanPage{
 		Action: "UPDATE", Slug: "entity/alpha", Title: "Alpha", PageType: "entity", EntityNames: []string{"Alpha"},
 	}, []string{"entity/alpha"}, map[string]string{"entity/alpha": "Alpha"}, nil, buildWikiEntityLookup(p.reduced.Entities), nil)
-	if err != nil || calls != 2 || len(page.SourceChunkIDs) != 2 {
+	if err != nil || calls != 2 || len(page.SourceChunkIDs) != 2 || strings.Contains(page.ContentRaw, "Stale persisted content") {
 		t.Fatalf("UPDATE result: err=%v calls=%d sources=%v", err, calls, page.SourceChunkIDs)
 	}
 }

@@ -595,6 +595,12 @@ func filterWikiPageCandidates(candidates []kccommon.Product) []kccommon.Product 
 // returns an error if any reader/dedup/writer step fails so the caller can
 // leave the batch for reclamation instead of acking dropped work.
 func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, entries []BacklogEntry, taskTypes []string) error {
+	// Every page this batch writes or retracts belongs to one regeneration, and a
+	// reader restoring the version it leaves must get all of them together: the
+	// accumulator collects them across the writer calls below and the deferred
+	// flush records a single dataset version once the batch is done.
+	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb)
+	defer flushArtifactVersion()
 	if len(taskTypes) == 0 {
 		taskTypes = taskTypesForEntries(entries)
 	}
@@ -1373,7 +1379,7 @@ func rewriteMergedWikiPages(ctx context.Context, tenant string, pages []kccommon
 			if response == nil {
 				return fmt.Errorf("rewrite Wiki page %q returned no response", kccommon.MetaString(page.Meta, "slug"))
 			}
-			content := strings.TrimSpace(response.Content)
+			content := kccommon.DeduplicateMarkdownBlocks(response.Content)
 			if content == "" {
 				return fmt.Errorf("rewrite Wiki page %q returned empty content", kccommon.MetaString(page.Meta, "slug"))
 			}

@@ -60,6 +60,31 @@ func logTokenizerCounters() {
 	}
 }
 
+// shutdownIngestor drains HTTP, joins the self-heal loop, then stops the
+// ingestor — in that order. Timeouts are 5s for HTTP and 30s for worker drain.
+func shutdownIngestor(ctx context.Context, ingestor *ingestion.Ingestor, httpServer *http.Server, listener net.Listener) {
+	if httpServer != nil {
+		httpCtx, httpCancel := context.WithTimeout(ctx, 5*time.Second)
+
+		err := httpServer.Shutdown(httpCtx)
+		if err != nil {
+			common.Warn(fmt.Sprintf("ingestor HTTP shutdown: %v", err))
+		}
+		if listener != nil {
+			err = listener.Close()
+			if err != nil {
+				common.Warn(fmt.Sprintf("ingestor listener close: %v", err))
+			}
+		}
+		httpCancel()
+	}
+
+	ingestion.StopScalingReconciler(ingestor)
+	stopCtx, stopCancel := context.WithTimeout(ctx, 30*time.Second)
+	ingestor.Stop(stopCtx)
+	stopCancel()
+}
+
 // Run starts the RAGFlow ingestion worker. It blocks until ctx is cancelled
 // (OS shutdown signal) or the ingestor receives a shutdown command from the
 // admin, then gracefully stops the ingestor.
@@ -147,24 +172,27 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 
 	host, ingestorPort, err := globalConfig.GetIngestorHostConfig()
 	if err != nil {
-		return err
+		return fmt.Errorf("resolve ingestor endpoint: %w", err)
 	}
+
+	var httpServer *http.Server
+	var listener net.Listener
+	defer func() { shutdownIngestor(context.WithoutCancel(ctx), ingestor, httpServer, listener) }()
+
+	errorChannel := make(chan error, 2)
 	addr := net.JoinHostPort(host, strconv.Itoa(ingestorPort))
-	srv := &http.Server{
-		Addr:    addr,
-		Handler: handler,
+	httpServer = &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
-	ingestorListener, err := net.Listen("tcp", addr)
+	listener, err = net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen ingestor server on %s: %w", addr, err)
 	}
-	defer ingestorListener.Close()
-
-	// Start HTTP server in a goroutine
-	errorChannel := make(chan error, 2)
-	common.Info(fmt.Sprintf("Starting RAGFlow admin HTTP server on port: %d", ingestorPort))
-
-	go bootstrap.Serve(serverName, srv, ingestorListener, errorChannel)
+	common.Info(fmt.Sprintf("Starting RAGFlow ingestor HTTP server on %s", addr))
+	go bootstrap.Serve(serverName, httpServer, listener, errorChannel)
 
 	if serverType == common.ServerTypeIngestion {
 		common.Info("\n    ____                      __  _\n" +
@@ -185,8 +213,10 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 		0,
 		globalConfig.GetHeartbeatInterval(),
 	); hb != nil {
-		defer hb.Wait()
-		defer hb.Stop()
+		defer func() {
+			hb.Stop()
+			hb.Wait()
+		}()
 	}
 
 	var readyErr error
@@ -210,19 +240,7 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 		return runErr
 	}
 
-	// Create context with timeout for graceful shutdown
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-
-	// Shutdown HTTP server
-	if err = srv.Shutdown(shutdownCtx); err != nil {
-		srv.Close()
-		return fmt.Errorf("shutdown admin server: %w", err)
-	}
-
-	ingestor.Stop(shutdownCtx)
-
-	common.Info(fmt.Sprintf("Ingestor %s shutdown complete", *arguments.Name))
+	common.Info(fmt.Sprintf("Ingestor %s initiating shutdown", *arguments.Name))
 
 	return readyErr
 }

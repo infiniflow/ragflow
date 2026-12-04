@@ -316,7 +316,7 @@ func (dao *MemoryDAO) ListByQuery(query *gorm.DB, ownerIDs, memoryTypes []string
 			memory.permissions, memory.description, memory.memory_size, memory.forgetting_policy,
 			memory.temperature, memory.system_prompt, memory.user_prompt, memory.create_time, memory.create_date,
 			memory.update_time, memory.update_date, owner.nickname AS owner_name`).
-		Joins("LEFT JOIN user AS owner ON COALESCE(NULLIF(memory.user_id, ''), memory.tenant_id) = owner.id").
+		Joins("LEFT JOIN user AS owner ON memory.user_id = owner.id").
 		Order("memory.create_time DESC")
 	if pageSize > 0 {
 		query = query.Limit(pageSize).Offset((page - 1) * pageSize)

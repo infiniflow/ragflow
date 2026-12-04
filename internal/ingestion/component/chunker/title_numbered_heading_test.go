@@ -108,7 +108,7 @@ func TestHierarchyTitleChunker_LongNumberedParagraphNotRepeated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewHierarchyTitleChunker: %v", err)
 	}
-	out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "doc.txt", "text": b.String()})
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "doc.txt", "json": []map[string]any{{"text": b.String(), "doc_type_kwd": "text"}}})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestResolveTitleLevels_InlineChineseClauses(t *testing.T) {
 	}
 	out, err := chunker.Invoke(t.Context(), nil, map[string]any{
 		"name": "regulation.txt",
-		"text": records[0].text + "\n" + records[1].text,
+		"json": []map[string]any{{"text": records[0].text + "\n" + records[1].text, "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatal(err)

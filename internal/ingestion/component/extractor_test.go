@@ -123,9 +123,6 @@ func TestExtractorComponent_Registered(t *testing.T) {
 	if _, has := md.Outputs["chunks"]; !has {
 		t.Errorf("metadata.Outputs missing %q", "chunks")
 	}
-	if _, has := md.Outputs["output_format"]; !has {
-		t.Errorf("metadata.Outputs missing %q", "output_format")
-	}
 }
 
 // TestExtractorComponent_Invoke_HappyPath covers the per-chunk
@@ -161,9 +158,6 @@ func TestExtractorComponent_Invoke_HappyPath(t *testing.T) {
 	s1, _ := chunks[1]["summary"].(string)
 	if !((s0 == "answer for chunk 1" && s1 == "answer for chunk 2") || (s0 == "answer for chunk 2" && s1 == "answer for chunk 1")) {
 		t.Errorf("unexpected summaries: chunk0=%q, chunk1=%q", s0, s1)
-	}
-	if out["output_format"] != "chunks" {
-		t.Errorf("output_format = %v, want chunks", out["output_format"])
 	}
 }
 
@@ -567,9 +561,6 @@ func TestExtractorComponent_InputsOutputs_NonEmpty(t *testing.T) {
 	}
 	if _, ok := outs["chunks"]; !ok {
 		t.Errorf("Outputs() missing %q", "chunks")
-	}
-	if _, ok := outs["output_format"]; !ok {
-		t.Errorf("Outputs() missing %q", "output_format")
 	}
 }
 
