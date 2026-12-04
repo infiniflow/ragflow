@@ -41,7 +41,6 @@ import { citationMarkerReg } from '@/utils/citation-utils';
 import { getDirAttribute } from '@/utils/text-direction';
 import { isEmpty } from 'lodash';
 import { Atom, ChevronDown, ChevronUp } from 'lucide-react';
-import { useAppLogoSrc } from '../app-logo';
 import { DocumentDownloadButton } from '../document-download-button';
 import { LoadingDots } from '../loading-dots';
 import MarkdownContent from '../next-markdown-content';
@@ -103,7 +102,6 @@ function MessageItem({
   nickname,
 }: IProps) {
   const { theme } = useTheme();
-  const appLogoSrc = useAppLogoSrc();
   const isAssistant = item.role === MessageType.Assistant;
   const isUser = item.role === MessageType.User;
   const [showThinking, setShowThinking] = useState(false);
@@ -207,7 +205,7 @@ function MessageItem({
           {visibleAvatar &&
             (item.role === MessageType.User ? (
               <RAGFlowAvatar
-                avatar={avatar ?? appLogoSrc}
+                avatar={avatar ?? '/logo.svg'}
                 name={nickname}
                 isPerson
               />

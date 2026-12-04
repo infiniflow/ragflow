@@ -26,7 +26,6 @@ import { cn } from '@/lib/utils';
 import classNames from 'classnames';
 import { isEmpty } from 'lodash';
 import { memo, useCallback, useMemo } from 'react';
-import { useAppLogoSrc } from '../app-logo';
 import { DocumentDownloadButton } from '../document-download-button';
 import { LoadingDots } from '../loading-dots';
 import MarkdownContent from '../markdown-content';
@@ -75,7 +74,6 @@ const MessageItem = ({
   isLast = false,
 }: IProps) => {
   const { theme } = useTheme();
-  const appLogoSrc = useAppLogoSrc();
   const isAssistant = item.role === MessageType.Assistant;
   const isUser = item.role === MessageType.User;
 
@@ -115,7 +113,7 @@ const MessageItem = ({
             (item.role === MessageType.User ? (
               <RAGFlowAvatar
                 className="size-10"
-                avatar={avatar ?? appLogoSrc}
+                avatar={avatar ?? '/logo.svg'}
                 isPerson
                 name={nickname}
               />
