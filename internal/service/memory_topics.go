@@ -67,16 +67,22 @@ Return JSON: {"headline": "...", "topics": ["...", "..."]}
 
 - headline: the session's main work in one line, naming the concrete thing the session was about ("Set up the budget tracker's authentication, expense tracking and charts"). It is the line a reader would use to answer "what did I work on in this session", so it must not be a list of everything.
 
-- topics: one entry per aspect, in the order it first came up.
+- topics: the session told as an ordered list of self-contained sentences, earliest first.
 
 Rules:
-- One entry per distinct aspect, in the order it first came up in the transcript.
-- An aspect is a change made, a problem that showed up, or a decision taken — no matter who raised it. A limitation the assistant pointed out, or a failure a test exposed, is an aspect; do not keep only what the user asked for.
-- Name the concrete thing ("reduce API calls with a debounce timer", "answer times can exceed the debounce", "remove the listener to stop the leak"), not the fact that it was discussed. Never write "discussion about X".
-- Keep the numbers, names and identifiers the aspect is about: an error code, a threshold, an API version.
-- Never merge two aspects into one entry: the sequence is the answer, so a merged entry loses its position. Never split one aspect across entries either.
+- Order by time first. An entry happened before every entry after it: a decision taken,
+  a change made, a problem that showed up, a fix that followed. Do not group entries by
+  subject when that would jump backwards in time.
+- Each entry is a complete sentence that stands alone: name the thing, and keep the
+  numbers, names, versions, error codes and thresholds it carries. A reader who sees only
+  this list must be able to say what happened and when.
+- Write what happened, not that it was discussed: "added a 120-second Gunicorn timeout"
+  rather than "discussed Gunicorn". Never write "discussion about X" or "talked about Y".
+- Never merge two things into one entry: the order is the answer, and a merged entry
+  loses the position of both. Never split one thing across entries either.
+- Cover the whole session, including its last turns, not just the opening.
 - Skip greetings, thanks and acknowledgements.
-- At most %d entries, the ones that came first. Keep the transcript's own language; never translate.`
+- At most %d entries. Keep the transcript's own language; never translate.`
 
 // memorySessionTopicUserPrompt renders the transcript the sequence is read from.
 func memorySessionTopicUserPrompt(transcript string) string {

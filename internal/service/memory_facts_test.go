@@ -378,10 +378,10 @@ func TestMemoryTemplatePromptsCarrySpecificsAndCoverage(t *testing.T) {
 	cfg := map[string]any(template.Config)
 	prompt, _ := structure.HypergraphPrompts(cfg, "")
 	for _, want := range []string{
-		"Keep the numbers, dates, names and titles",
-		"drop filler words instead of specifics",
+		"Every specific inside a kept claim",
+		"dropping a specific",
 		"One row per claim",
-		"never a summary row over several claims",
+		"each claim that passes the test below as its own row",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("extraction prompt is missing %q", want)
