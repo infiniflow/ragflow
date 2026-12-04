@@ -42,11 +42,21 @@ import (
 const (
 	// memoryRerankDepthFactor is how much deeper than the page the fused pool
 	// goes. A reranker that only sees the rows RRF already picked for the page
-	// cannot change the page.
-	memoryRerankDepthFactor = 3
-	// memoryRerankPoolCap bounds that pool: the arms return at most
-	// memoryArmCandidateCap rows each, so four arms cannot produce more.
-	memoryRerankPoolCap = memoryArmCandidateCap * 4
+	// cannot change the page, and the arms are now deep enough that a second
+	// session's rows can appear below the page's head: on BEAM the evidence for
+	// many questions sat at rank 60-200 of the fused list, which a 3x pool never
+	// showed the judge.
+	memoryRerankDepthFactor = 5
+	// memoryNoRerankDepthFactor is the same idea for a memory with no decision
+	// model. Nothing reorders the pool there, but the date balance still has to
+	// cut from something deeper than the page or it has nothing to cut. Two times
+	// the page is enough for the balance to move rows between sessions without
+	// paying for a deeper fusion it cannot use.
+	memoryNoRerankDepthFactor = 2
+	// memoryRerankPoolCap bounds that pool. It is a fixed number rather than
+	// memoryArmCandidateCap*4 (480): every judged row is one decision-model
+	// question, so the cap is a cost ceiling, not a free depth increase.
+	memoryRerankPoolCap = 300
 	// memoryRerankMinProb is hindsight's relevance floor, from the calibration in
 	// internal/agentic_rag/decision_judge.go (0.80/0.71 relevance separation at
 	// this operating point). It separates the page's head from its tail; it does
@@ -377,10 +387,14 @@ const memoryDateCoverage = 0.9
 // session that has evidence represented; the rows it holds back still follow, so
 // an offset past the page keeps walking the same order.
 //
-// A pool no deeper than the page is returned untouched: nothing was fetched from
-// the other sessions, so there is nothing to rebalance.
+// A pool no deeper than the page is still balanced. The early return used to
+// skip it on the grounds that nothing had been fetched from the other sessions,
+// but the cap is a per-date share of the page, not of the pool: a pool of
+// exactly one page with 40 rows on its newest date still has to give the older
+// dates their share, and skipping it made the balance a no-op on every memory
+// without a reranker.
 func balanceMemoryPageByDate(rows []*memoryFusionScore, limit int) []*memoryFusionScore {
-	if limit <= 0 || len(rows) <= limit {
+	if limit <= 0 || len(rows) < 2 {
 		return rows
 	}
 	counts := make(map[string]int, len(rows))
@@ -441,6 +455,66 @@ func balanceMemoryPageByDate(rows []*memoryFusionScore, limit int) []*memoryFusi
 		page = append(page, row)
 	}
 	return append(page, rest...)
+}
+
+// groupMemoryPageByChronology keeps the page's selection relevance-driven but
+// its presentation chronological inside a session.
+//
+// Relevance alone picks the right rows and the wrong order: adjacent rows then
+// come from different sessions, and a summarization or "did this ever happen"
+// question reads a discontinuous page. Measured on BEAM, the share of adjacent
+// rows that shared a day fell from 0.72 to 0.53 when the arms stopped sorting by
+// time, and summarization/abstention/knowledge_update lost 7 questions between
+// them while page-head evidence density rose 41%. The page therefore keeps the
+// rows relevance chose, groups them by session and day, orders the groups by
+// their best fused score (so the most relevant session still leads) and the rows
+// inside a group by time.
+func groupMemoryPageByChronology(rows []*memoryFusionScore, limit int) []*memoryFusionScore {
+	if limit < 2 || len(rows) < 2 {
+		return rows
+	}
+	if limit > len(rows) {
+		limit = len(rows)
+	}
+	page := rows[:limit]
+	buckets := make(map[string][]*memoryFusionScore, len(page))
+	order := make([]string, 0, len(page))
+	best := make(map[string]float64, len(page))
+	for _, row := range page {
+		key := memoryRowChronologyKey(row.Row)
+		if _, ok := buckets[key]; !ok {
+			order = append(order, key)
+			best[key] = row.Score
+		}
+		if row.Score > best[key] {
+			best[key] = row.Score
+		}
+		buckets[key] = append(buckets[key], row)
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		if best[order[i]] != best[order[j]] {
+			return best[order[i]] > best[order[j]]
+		}
+		return order[i] < order[j]
+	})
+	grouped := make([]*memoryFusionScore, 0, len(page))
+	for _, key := range order {
+		bucket := buckets[key]
+		sort.SliceStable(bucket, func(i, j int) bool {
+			return memoryRowSortKey(bucket[i].Row) < memoryRowSortKey(bucket[j].Row)
+		})
+		grouped = append(grouped, bucket...)
+	}
+	return append(grouped, rows[limit:]...)
+}
+
+// memoryRowChronologyKey is the group a row is presented in: the session that
+// recorded it plus the day it happened. The session is the stronger signal
+// because one conversation's statements share a narrative; the day splits a
+// long session into the pieces it was told in.
+func memoryRowChronologyKey(row map[string]interface{}) string {
+	session := strings.TrimSpace(memoryStringParam(row["session_id"]))
+	return session + "\x00" + memoryRowDateKey(row)
 }
 
 // memoryRowDateKey is the day a row belongs to for balancing: when it happened,
@@ -739,8 +813,8 @@ const (
 // and transactions"; without its history a reader cannot tell that dashboard was
 // there before and transactions was added, which is exactly the update a
 // knowledge-update question asks about.
-func memoryEarlierStates(row map[string]interface{}) string {
-	history := decodeMemoryRowMeta(row["meta"]).History
+func memoryEarlierStates(meta memoryRowMeta) string {
+	history := meta.History
 	if len(history) == 0 {
 		return ""
 	}

@@ -609,7 +609,7 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// conversation instead of extracting it. Duplicates that per-window calls
 	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
 	// across conversations, by consolidation.
-	chunks := memoryConversationChunks(sourceID, conversation, s.memorySessionContext(ctx, mem, msg))
+	chunks := memoryConversationChunks(sourceID, conversation, s.memorySessionContext(ctx, mem, msg), memoryScopeContext(mem))
 	collected := make([]extractedMemory, 0, len(kinds))
 	for _, kind := range kinds {
 		items, err := s.compileMemoryKind(runCtx, mem, kind, chunks, llmRef, sourceID, taskID, memoryReferenceTime(msg))
@@ -635,14 +635,22 @@ const memoryEarlierContextPrelude = "Earlier conversation (context only — do n
 // packs from two windows still shows which text is contiguous.
 const memoryWindowHeader = "Conversation window %d/%d:\n"
 
+// memoryScopeHeader labels the memory's own scope. hindsight's retain request
+// carries the same line ahead of the chunk ("Context: ..."), and it is what lets
+// the extractor read "the app" as the bank's subject instead of leaving the
+// reference in the statement for a reader who no longer has the conversation.
+const memoryScopeHeader = "Context: "
+
 // memoryConversationChunks cuts a conversation into the chunks the compiler
 // batches over: one per window, each cut at a turn or sentence boundary, with
-// the session's earlier turns attached to the first as read-only context.
+// the session's earlier turns attached to the first as read-only context and the
+// memory's scope carried on every window (hindsight's per-request `Context:`
+// line).
 //
 // The budget is hindsight's retain chunker (3000 characters): that is the size
 // its extraction prompt was tuned for, and the compiler's own PackBatches then
 // groups several windows into one model call when the window allows it.
-func memoryConversationChunks(sourceID, conversation, earlier string) []kccommon.Chunk {
+func memoryConversationChunks(sourceID, conversation, earlier, scope string) []kccommon.Chunk {
 	windows := splitMemoryWindows(conversation, memoryWindowCharBudget)
 	if len(windows) == 0 {
 		windows = []string{conversation}
@@ -654,6 +662,9 @@ func memoryConversationChunks(sourceID, conversation, earlier string) []kccommon
 	for i, window := range windows {
 		if len(windows) > 1 {
 			window = fmt.Sprintf(memoryWindowHeader, i+1, len(windows)) + window
+		}
+		if scope != "" {
+			window = memoryScopeHeader + scope + "\n\n" + window
 		}
 		chunks = append(chunks, kccommon.Chunk{
 			ID:   fmt.Sprintf("%s#%d", sourceID, i),

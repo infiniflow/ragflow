@@ -69,13 +69,21 @@ const (
 //     which is what turns an abstention question into an abstention answer.
 //   - score_ratio: keep rows scoring at least ratio x the best fused score,
 //     never fewer than memoryGuardMinRows.
-//   - observation_quota: share of the list observation rows may occupy. A
+//   - observation_quota: share of the *page* observation rows may occupy. A
 //     consolidation pass can otherwise push the source facts out of a fixed
 //     window. Defaults to memoryGuardDefaultObservationQuota; 1 disables it.
-//   - fact_pool_tokens: character budget the source facts are read under.
-//     Observations are appended after them, so a summary never takes a slot a
-//     statement needed. Defaults to memoryGuardFactPoolTokens; 0 disables it.
-func applyMemoryContextGuards(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {
+//   - fact_pool_tokens: character budget the page's source facts are read
+//     under. Observations are appended after them, so a summary never takes a
+//     slot a statement needed. Defaults to memoryGuardFactPoolTokens; 0
+//     disables it.
+//
+// pageLen is how many rows the caller will actually return. The two share-based
+// guards are scoped to that page, not to the fused pool: the pool is deeper than
+// the page on purpose, and computing a share over it silently loosened the guard
+// as the pool grew (a 300-row pool allowed 120 observation rows on a 40-row
+// page, i.e. no cap at all). Rows past the page are returned untouched so the
+// caller's own cut still sees them.
+func applyMemoryContextGuards(rows []*memoryFusionScore, params map[string]interface{}, pageLen int) []*memoryFusionScore {
 	if len(rows) == 0 {
 		return rows
 	}
@@ -84,8 +92,18 @@ func applyMemoryContextGuards(rows []*memoryFusionScore, params map[string]inter
 		return rows
 	}
 	rows = memoryGuardScoreRatio(rows, params)
-	rows = memoryGuardObservationQuota(rows, params)
-	return memoryGuardFactPoolBudget(rows, params)
+	if pageLen <= 0 || pageLen > len(rows) {
+		pageLen = len(rows)
+	}
+	if pageLen == len(rows) {
+		rows = memoryGuardObservationQuota(rows, params)
+		return memoryGuardFactPoolBudget(rows, params)
+	}
+	page := make([]*memoryFusionScore, 0, len(rows))
+	page = append(page, rows[:pageLen]...)
+	page = memoryGuardObservationQuota(page, params)
+	page = memoryGuardFactPoolBudget(page, params)
+	return append(page, rows[pageLen:]...)
 }
 
 func memoryGuardEvidenceFloor(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {

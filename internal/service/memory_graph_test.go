@@ -177,7 +177,7 @@ func TestMemoryRowsKeepEvidenceEntitiesAndCausality(t *testing.T) {
 		"entities":     []any{"Alice", "Shanghai"},
 		"caused_by":    []any{"Alice got a new job"},
 	}
-	item, ok := memoryFactRow(payload)
+	item, ok := memoryFactRow(payload, time.Time{}, "")
 	if !ok {
 		t.Fatal("fact row rejected")
 	}

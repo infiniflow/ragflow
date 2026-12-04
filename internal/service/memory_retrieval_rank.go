@@ -66,6 +66,12 @@ type memoryFusionScore struct {
 	// says whether it was set at all: 0 is a valid score.
 	RerankScore float64
 	Reranked    bool
+	// FusionRank is the row's 1-based position in the fused list before the
+	// page cut. It is what tells "the balance pulled this row out of the pool"
+	// (rank 120 on a 40-row page) from "the arms already put it on the page"
+	// (rank 3); without it a pool-depth experiment cannot explain its own
+	// result. Only surfaced when the caller asks for debug output.
+	FusionRank int
 }
 
 // fuseMemoryArms merges the arms with weighted reciprocal rank fusion and drops
@@ -125,6 +131,10 @@ func fuseMemoryArms(arms []memoryArmResult, k int, limit int) []*memoryFusionSco
 		}
 		return memoryRowSortKey(scores[i].Row) > memoryRowSortKey(scores[j].Row)
 	})
+
+	for index, entry := range scores {
+		entry.FusionRank = index + 1
+	}
 
 	covered := observationIDs(scores)
 	out := make([]*memoryFusionScore, 0, len(scores))

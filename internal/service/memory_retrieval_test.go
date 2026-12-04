@@ -197,6 +197,84 @@ func TestArmSelectionSupportsAblation(t *testing.T) {
 	}
 }
 
+// TestTemporalArmOnlyRunsOnAWindow pins the gate added around the temporal arm.
+//
+// The arm answers "the newest rows", which on a timeless question is a vote for
+// whichever session happened last rather than a match. It therefore runs only
+// when the question names a period, or when the caller named the arm itself —
+// the second half is what keeps `arms=temporal` ablations and the integration
+// tests working.
+func TestTemporalArmOnlyRunsOnAWindow(t *testing.T) {
+	defaults := map[string]interface{}{}
+	if !memoryArmSelection(defaults)[memoryArmTemporal] {
+		t.Fatal("the temporal arm must still be selected by default before gating")
+	}
+	if memoryArmExplicitlyRequested(defaults, memoryArmTemporal) {
+		t.Fatal("an empty arms list must not count as an explicit request")
+	}
+
+	explicit := map[string]interface{}{"arms": "bm25, temporal"}
+	if !memoryArmExplicitlyRequested(explicit, memoryArmTemporal) {
+		t.Fatal("a named temporal arm must count as an explicit request")
+	}
+	if memoryArmExplicitlyRequested(explicit, memoryArmSemantic) {
+		t.Fatal("an unnamed arm must not count as an explicit request")
+	}
+
+	// A question with a year opens a window; a timeless one does not.
+	if _, ok := memoryQuestionWindow("what did I do in 2024", memoryValidityFilter{}); !ok {
+		t.Fatal("a year in the question must open a window")
+	}
+	if _, ok := memoryQuestionWindow("what is my favourite database", memoryValidityFilter{}); ok {
+		t.Fatal("a timeless question must not open a window")
+	}
+}
+
+// TestFusionDepthStaysDeeperThanThePage pins the pool depth for both reranker
+// states. It has to exceed the page or the date balance has nothing to cut from.
+func TestFusionDepthStaysDeeperThanThePage(t *testing.T) {
+	const topN = 60
+	if got := memoryFusionDepth(0, topN, false, 0); got <= topN {
+		t.Fatalf("depth without a reranker = %d, want more than the page %d", got, topN)
+	}
+	if got := memoryFusionDepth(0, topN, false, 0); got != topN*memoryNoRerankDepthFactor {
+		t.Fatalf("depth without a reranker = %d, want %d", got, topN*memoryNoRerankDepthFactor)
+	}
+	if got := memoryFusionDepth(0, topN, true, 0); got <= memoryFusionDepth(0, topN, false, 0) {
+		t.Fatalf("a reranker must deepen the pool, got %d", got)
+	}
+	if got := memoryFusionDepth(0, 10000, true, 0); got != memoryRerankPoolCap {
+		t.Fatalf("depth = %d, want the %d cap", got, memoryRerankPoolCap)
+	}
+	if got := memoryFusionDepth(60, 60, false, 0); got <= 60+60 {
+		t.Fatalf("an offset page must still fetch past itself, got %d", got)
+	}
+}
+
+// TestFusionDepthPoolOverrideSeparatesDepthFromThePage pins the knob an
+// ablation needs: the pool can be held at one depth while the page size varies,
+// which the offset+topN*factor formula never allowed.
+func TestFusionDepthPoolOverrideSeparatesDepthFromThePage(t *testing.T) {
+	if got := memoryFusionDepth(0, 8, false, 0); got != 8*memoryNoRerankDepthFactor {
+		t.Fatalf("depth without an override = %d, want the formula %d", got, 8*memoryNoRerankDepthFactor)
+	}
+	if got := memoryFusionDepth(0, 8, false, 300); got != 300 {
+		t.Fatalf("depth with pool=300 = %d, want 300", got)
+	}
+	if got := memoryFusionDepth(0, 40, false, 80); got != 80 {
+		t.Fatalf("depth with pool=80 = %d, want 80 even though the page is 40", got)
+	}
+	if got := memoryFusionDepth(0, 8, false, 10000); got != memoryRerankPoolCap {
+		t.Fatalf("an oversized pool = %d, want the %d cap", got, memoryRerankPoolCap)
+	}
+	if got := memoryPoolOverride(map[string]interface{}{"pool": "300"}); got != 300 {
+		t.Fatalf("pool read from the query string = %d, want 300", got)
+	}
+	if got := memoryPoolOverride(nil); got != 0 {
+		t.Fatalf("pool without the knob = %d, want 0", got)
+	}
+}
+
 // TestMessageIDScopeStaysNumeric pins the graph arm's filter type. The id list
 // must reach the engine as numbers: Infinity renders []interface{} of int64 as a
 // bare IN, while a []string would compare an integer column against text.
@@ -356,11 +434,22 @@ func TestSearchFactsWithArmsBuildsTheGraphHop(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("returned %d rows, want the two graph facts", len(rows))
 	}
-	if rows[0]["message_id"] != int64(12) {
-		t.Fatalf("top row = %v, want the row both bm25 and graph found", rows[0]["message_id"])
+	// The page is selected by relevance but presented chronologically inside a
+	// session (groupMemoryPageByChronology): these two rows share a session and a
+	// day, so they come out in message order even though 12 fused higher. What
+	// the assertion has to pin is that 12 is still on the page and still carries
+	// the graph arm; the head position belongs to the chronology, not the score.
+	var shared map[string]interface{}
+	for _, row := range rows {
+		if row["message_id"] == int64(12) {
+			shared = row
+		}
 	}
-	if arms, _ := rows[0]["retrieval"].(string); !strings.Contains(arms, "graph") {
-		t.Fatalf("row explanation = %v", rows[0]["retrieval"])
+	if shared == nil {
+		t.Fatalf("the row both bm25 and graph found is off the page: %v", rows)
+	}
+	if arms, _ := shared["retrieval"].(string); !strings.Contains(arms, "graph") {
+		t.Fatalf("row explanation = %v", shared["retrieval"])
 	}
 }
 
@@ -408,5 +497,66 @@ func TestSearchFactsWithArmsIsFailOpen(t *testing.T) {
 	)
 	if err == nil || code == 0 {
 		t.Fatalf("every arm failing must surface an error, got code %v err %v", code, err)
+	}
+}
+
+// TestMemoryTopicPageSpreadsAcrossSessions pins the distribution of the
+// ordered-aspect page. The sequence is the answer to an ordering question, so
+// every session it covers has to appear — spending the whole quota on the
+// earliest session is the same failure as a relevance page — while the order
+// inside one session survives.
+func TestMemoryTopicPageSpreadsAcrossSessions(t *testing.T) {
+	rows := []map[string]interface{}{
+		{"id": "t1", "session_id": "s1", "content": "authentication"},
+		{"id": "t2", "session_id": "s1", "content": "expense tracking"},
+		{"id": "t3", "session_id": "s1", "content": "charts"},
+		{"id": "t4", "session_id": "s2", "content": "transaction errors"},
+		{"id": "t5", "session_id": "s3", "content": "security before deploy"},
+	}
+	page := memoryTopicPage(rows, 4)
+	got := make([]string, 0, len(page))
+	for _, entry := range page {
+		got = append(got, memoryStringParam(entry.Row["id"]))
+	}
+	// Round-robin: one line per session first, then the next round.
+	want := []string{"t1", "t4", "t5", "t2"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("topic page = %v, want %v", got, want)
+	}
+
+	if page := memoryTopicPage(rows, 0); page != nil {
+		t.Fatalf("quota 0 must leave the page untouched, got %d rows", len(page))
+	}
+	// A quota past the sequence returns what exists instead of padding.
+	if page := memoryTopicPage(rows, 20); len(page) != len(rows) {
+		t.Fatalf("quota past the sequence produced %d rows, want %d", len(page), len(rows))
+	}
+	if page := memoryTopicPage(nil, 4); page != nil {
+		t.Fatalf("no rows must produce no page, got %d rows", len(page))
+	}
+}
+
+// TestMemoryTopicQuotaParam pins the knob: absent or non-positive means the page
+// stays relevance-only, which is the behaviour every existing caller relies on.
+func TestMemoryTopicQuotaParam(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]interface{}
+		want   int
+	}{
+		{name: "absent", params: map[string]interface{}{}, want: 0},
+		{name: "int", params: map[string]interface{}{"topic_quota": 6}, want: 6},
+		{name: "float", params: map[string]interface{}{"topic_quota": 8.0}, want: 8},
+		{name: "string", params: map[string]interface{}{"topic_quota": "12"}, want: 12},
+		{name: "zero", params: map[string]interface{}{"topic_quota": 0}, want: 0},
+		{name: "negative", params: map[string]interface{}{"topic_quota": -3}, want: 0},
+		{name: "garbage", params: map[string]interface{}{"topic_quota": "many"}, want: 0},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := memoryTopicQuotaParam(testCase.params); got != testCase.want {
+				t.Fatalf("topic_quota = %d, want %d", got, testCase.want)
+			}
+		})
 	}
 }

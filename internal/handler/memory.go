@@ -995,6 +995,37 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 			params[key] = number
 		}
 	}
+	// pool pins the fused-list depth. It exists for offline ablations that have
+	// to hold the pool fixed while the page size varies; absent, the depth
+	// follows the page (offset + top_n x factor).
+	if value := strings.TrimSpace(c.Query("pool")); value != "" {
+		pool, parseErr := strconv.Atoi(value)
+		if parseErr != nil || pool <= 0 {
+			common.RespondError(c, common.CodeArgumentError, "pool must be a positive integer")
+			return
+		}
+		params["pool"] = pool
+	}
+	// topic_quota spends part of the page on the ordered-aspect sequence, which
+	// relevance never ranks onto it. Without it an "in which order did I bring
+	// these up" question only has statements to read, and statements carry no
+	// order. 0 (absent) keeps the page relevance-only.
+	if value := strings.TrimSpace(c.Query("topic_quota")); value != "" {
+		quota, parseErr := strconv.Atoi(value)
+		if parseErr != nil || quota < 0 {
+			common.RespondError(c, common.CodeArgumentError, "topic_quota must be a non-negative integer")
+			return
+		}
+		if quota > 0 {
+			params["topic_quota"] = quota
+		}
+	}
+	// debug_rank adds fusion_rank to each row: its position in the fused list
+	// before the page cut, which is what an ablation needs to tell a row the
+	// arms ranked from one the date balance pulled out of the pool.
+	if value := strings.TrimSpace(c.Query("debug_rank")); value == "1" || strings.EqualFold(value, "true") {
+		params["debug_rank"] = true
+	}
 
 	res, code, err := h.memoryService.SearchFacts(c.Request.Context(), memoryID, filterDict, params)
 	if err != nil {

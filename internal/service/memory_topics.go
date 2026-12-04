@@ -63,7 +63,11 @@ const (
 // memorySessionTopicSystemPrompt fixes the shape of the answer. It is separate
 // from the transcript so the rules survive a long session.
 const memorySessionTopicSystemPrompt = `You index ONE conversation session as the ordered sequence of aspects of the work in it.
-Return JSON: {"topics": ["...", "..."]}
+Return JSON: {"headline": "...", "topics": ["...", "..."]}
+
+- headline: the session's main work in one line, naming the concrete thing the session was about ("Set up the budget tracker's authentication, expense tracking and charts"). It is the line a reader would use to answer "what did I work on in this session", so it must not be a list of everything.
+
+- topics: one entry per aspect, in the order it first came up.
 
 Rules:
 - One entry per distinct aspect, in the order it first came up in the transcript.
@@ -80,8 +84,17 @@ func memorySessionTopicUserPrompt(transcript string) string {
 }
 
 // memorySessionTopicReply is the JSON body the model answers with.
+//
+// Headline is the session's main work in one line. The aspect sequence answers
+// "which order did the aspects come up", but an ordering question asks for the
+// N things the user worked on, and BEAM's gold is one dominant theme per
+// session — the sequence's sixteen aspects hide that theme behind the order.
+// Measured on BEAM, a page carrying only aspects still failed the ordering
+// questions because the model picked a different aspect per session than the
+// gold named; the headline is the granularity the question expects.
 type memorySessionTopicReply struct {
-	Topics []string `json:"topics"`
+	Headline string   `json:"headline"`
+	Topics   []string `json:"topics"`
 }
 
 // storeSessionTopics derives the session's ordered topic sequence and stores one
@@ -115,13 +128,23 @@ func (s *MemoryMessageService) storeSessionTopics(ctx context.Context, mem *Crea
 		common.Warn(fmt.Sprintf("memory: session topics for task %s failed: %v", task.TaskID, err))
 		return
 	}
-	topics := parseSessionTopics(reply)
-	if len(topics) == 0 {
+	headline, topics := parseSessionTopics(reply)
+	if headline == "" && len(topics) == 0 {
 		return
 	}
 
 	reference := memoryReferenceTime(msg)
-	items := make([]extractedMemory, 0, len(topics))
+	items := make([]extractedMemory, 0, len(topics)+1)
+	// TopicSeq 0 marks the headline: it is written first, so a reader that
+	// simply follows the stored order sees the session's main work before its
+	// aspects, and the sequence stays 1-based for everything else.
+	if headline != "" {
+		items = append(items, extractedMemory{
+			MessageType: memoryTopicsMessageType,
+			Content:     headline,
+			Meta:        memoryRowMeta{FactType: memoryFactTypeWorld, TopicSeq: 0},
+		})
+	}
 	for index, topic := range topics {
 		items = append(items, extractedMemory{
 			MessageType: memoryTopicsMessageType,
@@ -150,20 +173,22 @@ func (s *MemoryMessageService) storeSessionTopics(ctx context.Context, mem *Crea
 // The order is the contract, so nothing is sorted or deduplicated here: the
 // model's array order is the sequence, and a repeated label that survives
 // cleaning is a real second mention.
-func parseSessionTopics(reply string) []string {
+func parseSessionTopics(reply string) (string, []string) {
 	payload := extractJSONObject(reply)
 	if payload == "" {
 		payload = strings.TrimSpace(reply)
 	}
 	var parsed memorySessionTopicReply
 	if err := json.Unmarshal([]byte(payload), &parsed); err == nil {
-		return cleanSessionTopics(parsed.Topics)
+		return cleanSessionTopic(parsed.Headline), cleanSessionTopics(parsed.Topics)
 	}
 	// A model that ignored the JSON envelope still usually answers one topic per
-	// line; keep that instead of losing the whole sequence.
+	// line; keep that instead of losing the whole sequence. The envelope carried
+	// the headline, so this fallback has none rather than mistaking the first
+	// line for one.
 	var list []string
 	if err := json.Unmarshal([]byte(payload), &list); err == nil {
-		return cleanSessionTopics(list)
+		return "", cleanSessionTopics(list)
 	}
 	lines := make([]string, 0, memorySessionTopicLimit)
 	for _, line := range strings.Split(payload, "\n") {
@@ -171,7 +196,7 @@ func parseSessionTopics(reply string) []string {
 			lines = append(lines, topic)
 		}
 	}
-	return lines
+	return "", lines
 }
 
 // cleanSessionTopics trims the labels, drops list markers and blanks, and caps

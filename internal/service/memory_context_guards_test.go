@@ -77,7 +77,7 @@ func TestFuseMemoryArmsKeepsPerArmScores(t *testing.T) {
 		t.Fatal("row c was not returned by the semantic arm and must not carry its score")
 	}
 
-	projected := projectMemoryRow(byID["b"])
+	projected := projectMemoryRow(byID["b"], false)
 	armScores, ok := projected["arm_scores"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("arm_scores missing from the projected row: %v", projected)
@@ -96,17 +96,17 @@ func TestEvidenceFloorEmptiesTheContext(t *testing.T) {
 	rows[0].ArmScores = map[string]float64{memoryArmSemantic.String(): 0.21}
 	rows[1].ArmScores = map[string]float64{memoryArmSemantic.String(): 0.18}
 
-	if got := applyMemoryContextGuards(rows, map[string]interface{}{"evidence_floor": 0.5}); len(got) != 0 {
+	if got := applyMemoryContextGuards(rows, map[string]interface{}{"evidence_floor": 0.5}, len(rows)); len(got) != 0 {
 		t.Fatalf("rows = %d, want none below the floor", len(got))
 	}
-	if got := applyMemoryContextGuards(rows, map[string]interface{}{"evidence_floor": 0.2}); len(got) != 3 {
+	if got := applyMemoryContextGuards(rows, map[string]interface{}{"evidence_floor": 0.2}, len(rows)); len(got) != 3 {
 		t.Fatalf("rows = %d, want all three above the floor", len(got))
 	}
 
 	// An ablation without the dense arm has no score to judge, so the floor must
 	// not fire: doing so would empty every context.
 	withoutDense := guardScores("a", "b")
-	if got := applyMemoryContextGuards(withoutDense, map[string]interface{}{"evidence_floor": 0.9}); len(got) != 2 {
+	if got := applyMemoryContextGuards(withoutDense, map[string]interface{}{"evidence_floor": 0.9}, len(withoutDense)); len(got) != 2 {
 		t.Fatalf("rows = %d, want the list untouched when no dense score exists", len(got))
 	}
 }
@@ -122,7 +122,7 @@ func TestScoreRatioCutsTheTail(t *testing.T) {
 			Score: 1 / float64(index+1),
 		})
 	}
-	kept := applyMemoryContextGuards(rows, map[string]interface{}{"score_ratio": 0.5})
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"score_ratio": 0.5}, len(rows))
 	if len(kept) != memoryGuardMinRows {
 		t.Fatalf("rows = %d, want the minimum of %d", len(kept), memoryGuardMinRows)
 	}
@@ -134,7 +134,7 @@ func TestScoreRatioCutsTheTail(t *testing.T) {
 	if kept[memoryGuardMinRows-1].Score != rows[memoryGuardMinRows-1].Score {
 		t.Fatal("the minimum rows must be kept in order")
 	}
-	if got := applyMemoryContextGuards(rows, map[string]interface{}{"score_ratio": 1.5}); len(got) != 10 {
+	if got := applyMemoryContextGuards(rows, map[string]interface{}{"score_ratio": 1.5}, len(rows)); len(got) != 10 {
 		t.Fatalf("rows = %d, an out-of-range ratio must not fire", len(got))
 	}
 }
@@ -149,7 +149,7 @@ func TestObservationQuotaKeepsSourceFacts(t *testing.T) {
 		{Row: guardRow(memoryObservationType, "o2"), Score: 0.8},
 		{Row: guardRow("memory_facts", "f2"), Score: 0.7},
 	}
-	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25})
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25}, len(rows))
 	observations := 0
 	for _, entry := range kept {
 		if memoryStringParam(entry.Row["message_type"]) == memoryObservationType {
@@ -179,7 +179,7 @@ func TestObservationQuotaDefaultsToFortyPercent(t *testing.T) {
 			Score: 1 / float64(index+1),
 		})
 	}
-	kept := applyMemoryContextGuards(rows, map[string]interface{}{"fact_pool_tokens": 0})
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"fact_pool_tokens": 0}, len(rows))
 	observations := 0
 	for _, entry := range kept {
 		if memoryStringParam(entry.Row["message_type"]) == memoryObservationType {
@@ -189,7 +189,7 @@ func TestObservationQuotaDefaultsToFortyPercent(t *testing.T) {
 	if want := int(float64(len(rows)) * memoryGuardDefaultObservationQuota); observations != want {
 		t.Fatalf("observations kept = %d, want %d (the default %v quota)", observations, want, memoryGuardDefaultObservationQuota)
 	}
-	off := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1})
+	off := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1}, len(rows))
 	if len(off) != len(rows) {
 		t.Fatalf("rows = %d, want %d: quota 1 must disable the cap", len(off), len(rows))
 	}
@@ -205,7 +205,7 @@ func TestFactPoolBudgetReadsStatementsFirst(t *testing.T) {
 		{Row: guardRow("memory_facts", "the user shipped the billing export"), Score: 0.9},
 		{Row: guardRow("memory_facts", "the user shipped the search rewrite"), Score: 0.8},
 	}
-	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1})
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1}, len(rows))
 	if len(kept) != 3 {
 		t.Fatalf("rows = %d, want 3", len(kept))
 	}
@@ -218,7 +218,7 @@ func TestFactPoolBudgetReadsStatementsFirst(t *testing.T) {
 
 	// A budget too small for even one row keeps the floor, so a question still
 	// sees the strongest statements instead of an empty context.
-	tight := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1, "fact_pool_tokens": 1})
+	tight := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1, "fact_pool_tokens": 1}, len(rows))
 	facts := 0
 	for _, entry := range tight {
 		if memoryStringParam(entry.Row["message_type"]) == "memory_facts" {
@@ -235,11 +235,96 @@ func TestFactPoolBudgetReadsStatementsFirst(t *testing.T) {
 // for, so an unmodified caller keeps the list fusion and the reranker produced.
 func TestContextGuardsAreOffByDefault(t *testing.T) {
 	rows := guardScores("a", "b", "c")
-	if got := applyMemoryContextGuards(rows, nil); len(got) != 3 {
+	if got := applyMemoryContextGuards(rows, nil, len(rows)); len(got) != 3 {
 		t.Fatalf("rows = %d, want 3", len(got))
 	}
 	empty := map[string]interface{}{}
-	if got := applyMemoryContextGuards(rows, empty); len(got) != 3 {
+	if got := applyMemoryContextGuards(rows, empty, len(rows)); len(got) != 3 {
 		t.Fatalf("rows = %d, want 3 with an empty param map", len(got))
+	}
+}
+
+// TestObservationQuotaIsScopedToThePage pins the guard's scope: the share is a
+// property of the page the caller returns, not of the fused pool behind it. Read
+// over the pool, a 300-row pool allowed 120 observation rows on a 40-row page,
+// which is no cap at all — the guard silently disappeared as recall got deeper.
+func TestObservationQuotaIsScopedToThePage(t *testing.T) {
+	rows := make([]*memoryFusionScore, 0, 12)
+	for index := 0; index < 4; index++ {
+		rows = append(rows, &memoryFusionScore{
+			Row:   guardRow(memoryObservationType, "observation"),
+			Score: 1 / float64(index+1),
+		})
+	}
+	for index := 0; index < 8; index++ {
+		rows = append(rows, &memoryFusionScore{
+			Row:   guardRow("memory_facts", "statement"),
+			Score: 1 / float64(index+5),
+		})
+	}
+
+	// A 4-row page at a 0.25 quota keeps one observation; the rows past the page
+	// are returned untouched so the caller's own cut still sees them.
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25}, 4)
+	if len(kept) != 9 {
+		t.Fatalf("rows = %d, want 9 (1 observation + 8 statements)", len(kept))
+	}
+	observations := 0
+	for _, entry := range kept {
+		if memoryStringParam(entry.Row["message_type"]) == memoryObservationType {
+			observations++
+		}
+	}
+	if observations != 1 {
+		t.Fatalf("observations kept = %d, want 1 for a 4-row page at 0.25", observations)
+	}
+
+	// The same guard read over the whole list allows three of the four: that is
+	// the behaviour that made the pool-depth experiment unreadable, since the
+	// allowance grew with the pool instead of with the page.
+	whole := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25}, len(rows))
+	wholeObservations := 0
+	for _, entry := range whole {
+		if memoryStringParam(entry.Row["message_type"]) == memoryObservationType {
+			wholeObservations++
+		}
+	}
+	if wholeObservations != 3 {
+		t.Fatalf("observations = %d over the whole list, want 3 (int(12 x 0.25))", wholeObservations)
+	}
+	if wholeObservations <= observations {
+		t.Fatal("the pool-scoped read must be looser than the page-scoped one; the fixture no longer separates them")
+	}
+}
+
+// TestFusionRankNamesThePoolPosition pins the diagnostic field a pool-depth
+// ablation reads: the row's position in the fused list before the page cut, so
+// "the balance pulled this row out of the pool" is distinguishable from "the
+// arms already ranked it on the page". It is debug-only; the default response
+// shape does not change.
+func TestFusionRankNamesThePoolPosition(t *testing.T) {
+	fused := fuseMemoryArms([]memoryArmResult{
+		{Name: memoryArmSemantic.String(), Weight: 1, Rows: []map[string]interface{}{
+			{"id": "a", "_score": 0.9, "content": "a"},
+			{"id": "b", "_score": 0.5, "content": "b"},
+		}},
+		{Name: memoryArmBm25.String(), Weight: 1, Rows: []map[string]interface{}{
+			{"id": "c", "_score": 4, "content": "c"},
+		}},
+	}, memoryRRFDefaultK, 10)
+	if len(fused) != 3 {
+		t.Fatalf("fused rows = %d, want 3", len(fused))
+	}
+	for index, entry := range fused {
+		if entry.FusionRank != index+1 {
+			t.Fatalf("row %d fusion rank = %d, want %d", index, entry.FusionRank, index+1)
+		}
+		projected := projectMemoryRow(entry, true)
+		if got := projected["fusion_rank"]; got != index+1 {
+			t.Fatalf("projected fusion_rank = %v, want %d", got, index+1)
+		}
+		if plain := projectMemoryRow(entry, false); plain["fusion_rank"] != nil {
+			t.Fatalf("fusion_rank must stay out of the default response: %v", plain["fusion_rank"])
+		}
 	}
 }

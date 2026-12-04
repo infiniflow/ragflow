@@ -31,7 +31,10 @@ func TestParseSessionTopicsKeepsTheModelOrder(t *testing.T) {
 	reply := "```json\n" +
 		`{"topics":["3. reduce API calls with a debounce timer","Handle slow API responses","- rapid input can bypass the debounce","\"dropdown limit and HTTP 401\""]}` +
 		"\n```"
-	topics := parseSessionTopics(reply)
+	headline, topics := parseSessionTopics(reply)
+	if headline != "" {
+		t.Fatalf("headline = %q, want none (the envelope carried no headline)", headline)
+	}
 	want := []string{
 		"reduce API calls with a debounce timer",
 		"Handle slow API responses",
@@ -51,16 +54,30 @@ func TestParseSessionTopicsKeepsTheModelOrder(t *testing.T) {
 // TestParseSessionTopicsAcceptsPlainShapes covers the replies a model produces
 // when it ignores the JSON envelope: a bare array or one topic per line.
 func TestParseSessionTopicsAcceptsPlainShapes(t *testing.T) {
-	if got := parseSessionTopics(`["first aspect","second aspect"]`); len(got) != 2 || got[1] != "second aspect" {
+	if _, got := parseSessionTopics(`["first aspect","second aspect"]`); len(got) != 2 || got[1] != "second aspect" {
 		t.Fatalf("bare array = %#v", got)
 	}
 	lines := "1. set up the CI pipeline\n2. fix the failing lint step\n\n"
-	got := parseSessionTopics(lines)
+	_, got := parseSessionTopics(lines)
 	if len(got) != 2 || got[0] != "set up the CI pipeline" || got[1] != "fix the failing lint step" {
 		t.Fatalf("line list = %#v", got)
 	}
-	if got := parseSessionTopics("   "); len(got) != 0 {
+	if _, got := parseSessionTopics("   "); len(got) != 0 {
 		t.Fatalf("blank reply = %#v, want none", got)
+	}
+}
+
+// TestParseSessionTopicsReadsTheHeadline pins the session headline: an ordering
+// question asks for the N things the user worked on, and the dominating theme of
+// a session is one line, not the sixteen positions of its aspect sequence.
+func TestParseSessionTopicsReadsTheHeadline(t *testing.T) {
+	reply := `{"headline":"Build the budget tracker's authentication, expense tracking and charts","topics":["set up Flask-Login","add the expense table"]}`
+	headline, topics := parseSessionTopics(reply)
+	if headline != "Build the budget tracker's authentication, expense tracking and charts" {
+		t.Fatalf("headline = %q", headline)
+	}
+	if len(topics) != 2 {
+		t.Fatalf("topics = %#v", topics)
 	}
 }
 

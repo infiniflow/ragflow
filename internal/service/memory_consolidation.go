@@ -69,6 +69,13 @@ const (
 	// each pass merges the oldest unconsolidated rows, and the next pass (queued by
 	// the next extraction) picks up where this one stopped.
 	memoryConsolidationBatchSize = 200
+	// memoryConsolidationMergeBatchSize bounds how many rows one merge exchange
+	// carries. The pass still loads memoryConsolidationBatchSize rows, but the
+	// model sees them a handful at a time: hindsight merges in calls of eight
+	// facts, and a prompt with a couple of hundred rows dilutes the instruction
+	// that every row id must appear exactly once in the reply — the failure mode
+	// is a reply that silently omits half the batch.
+	memoryConsolidationMergeBatchSize = 12
 	// memoryConsolidationObservationLimit bounds the observation context handed
 	// to the model. The model merges by key, so the most recent observations are
 	// the ones a new statement can restate or change.
@@ -225,9 +232,20 @@ type memoryRowMeta struct {
 	// without relying on how the store happens to sort ties.
 	TopicSeq int `json:"topic_seq,omitempty"`
 
+	// Context is the memory's own scope as the row was written (its description).
+	// hindsight stores a per-fact `context` for the same reason: a statement that
+	// says "the app" is only readable if the reader knows which app the bank is
+	// about. Empty when the memory carries no description.
+	Context string `json:"context,omitempty"`
 	// FactType is the extraction template's classification (world | assistant).
 	// It is the merge axis, so it survives every rewrite.
 	FactType string `json:"fact_type,omitempty"`
+	// FactKind is the template's second axis (event | conversation). The
+	// extractor already uses it to decide whether a missing window may be
+	// inferred; storing it keeps that decision readable at recall time, where
+	// "this row is an event with no date" and "this row is a preference" are
+	// otherwise indistinguishable.
+	FactKind string `json:"fact_kind,omitempty"`
 	// Entities are the entity mentions the row was extracted with. The canonical
 	// keys derived from them live in EntityKeys for the entity network to join on.
 	Entities []string `json:"entities,omitempty"`
@@ -270,7 +288,7 @@ type memoryRowMeta struct {
 func (m memoryRowMeta) empty() bool {
 	return m.ObservationID == "" && m.ObservationKey == "" && m.MergeGroup == "" &&
 		len(m.SourceMessageIDs) == 0 && len(m.History) == 0 && m.FactType == "" &&
-		len(m.Entities) == 0 && m.Evidence == "" &&
+		m.FactKind == "" && m.Context == "" && len(m.Entities) == 0 && m.Evidence == "" &&
 		len(m.EntityKeys) == 0 && m.SupersededBy == "" &&
 		len(m.CausedBy) == 0 && m.FirstSeen == "" && m.LastSeen == "" && len(m.Aliases) == 0 &&
 		m.When == "" && m.LinkFrom == 0 && m.LinkTo == 0 && m.LinkType == "" && m.LinkWeight == 0 &&
@@ -331,6 +349,10 @@ type consolidationObservation struct {
 	ProofCount       int
 	SourceMessageIDs []int64
 	History          []string
+	// Context is the memory scope the observation was written under. A rewrite
+	// re-encodes the whole meta row, so it has to carry this through or every
+	// merge would drop the scope the observation was readable by.
+	Context string
 }
 
 // consolidationAction is one instruction the merge model returned, resolved
@@ -525,11 +547,34 @@ func (s *MemoryMessageService) consolidateBatch(ctx context.Context, mem *Create
 	return applied + handled, failed, err
 }
 
-// consolidateRows runs the merge exchange over one group. A batch the model
-// cannot handle is split in half and retried, so one malformed reply costs a
-// smaller batch instead of the whole pass; a single row that still fails is
-// marked, not retried forever.
+// consolidateRows runs the merge exchange over one group, one bounded batch at a
+// time. The loop keeps the 200-row load window (a pass still picks up where the
+// previous one stopped) while every model call carries at most
+// memoryConsolidationMergeBatchSize rows, which is the size the merge contract
+// was tuned for.
 func (s *MemoryMessageService) consolidateRows(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, now time.Time) (applied, failed int, err error) {
+	for start := 0; start < len(rows); start += memoryConsolidationMergeBatchSize {
+		end := start + memoryConsolidationMergeBatchSize
+		if end > len(rows) {
+			end = len(rows)
+		}
+		batchApplied, batchFailed, batchErr := s.consolidateMergeExchange(ctx, mem, rows[start:end], now)
+		applied += batchApplied
+		failed += batchFailed
+		if batchErr != nil {
+			// Rows of later batches stay unconsolidated: the caller's queue picks
+			// them up, so a store failure does not lose the work already applied.
+			return applied, failed, batchErr
+		}
+	}
+	return applied, failed, nil
+}
+
+// consolidateMergeExchange runs one merge exchange over one batch of one group.
+// A batch the model cannot handle is split in half and retried, so one malformed
+// reply costs a smaller batch instead of the whole pass; a single row that still
+// fails is marked, not retried forever.
+func (s *MemoryMessageService) consolidateMergeExchange(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, now time.Time) (applied, failed int, err error) {
 	if len(rows) == 0 {
 		return 0, 0, nil
 	}
@@ -560,11 +605,11 @@ func (s *MemoryMessageService) consolidateRows(ctx context.Context, mem *CreateM
 		}
 		common.Warn(fmt.Sprintf("memory: consolidation retrying %d row(s) of %s in halves: %v", len(rows), mem.ID, chatErr))
 		mid := len(rows) / 2
-		leftApplied, leftFailed, leftErr := s.consolidateRows(ctx, mem, rows[:mid], now)
+		leftApplied, leftFailed, leftErr := s.consolidateMergeExchange(ctx, mem, rows[:mid], now)
 		if leftErr != nil {
 			return leftApplied, leftFailed, leftErr
 		}
-		rightApplied, rightFailed, rightErr := s.consolidateRows(ctx, mem, rows[mid:], now)
+		rightApplied, rightFailed, rightErr := s.consolidateMergeExchange(ctx, mem, rows[mid:], now)
 		return leftApplied + rightApplied, leftFailed + rightFailed, rightErr
 	}
 
@@ -745,6 +790,7 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 			ProofCount:       len(meta.SourceMessageIDs),
 			SourceMessageIDs: meta.SourceMessageIDs,
 			History:          meta.History,
+			Context:          meta.Context,
 		}
 		if observation.ID == "" || strings.TrimSpace(observation.Text) == "" {
 			continue
@@ -856,6 +902,7 @@ func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, 
 			ProofCount:       len(meta.SourceMessageIDs),
 			SourceMessageIDs: meta.SourceMessageIDs,
 			History:          meta.History,
+			Context:          meta.Context,
 		})
 		if len(candidates) >= memoryConsolidationCandidateTopN {
 			break
@@ -910,6 +957,7 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 		observationByKey[normalizeObservationKey(observation.Key)] = observation
 	}
 	group := rows[0].MergeGroup
+	batchContext := consolidationRowsContext(rows)
 
 	assigned := make(map[string]string, len(rows)) // source doc id -> observation doc id
 	applied := 0
@@ -927,6 +975,11 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 			// restatement worded differently.
 			if target := s.verifyMerge(ctx, mem, text,
 				s.recallObservationCandidates(ctx, mem, group, text, memoryConsolidationCandidateSimilarity)); target != nil {
+				if target.Context == "" {
+					// An observation written before rows carried a scope inherits
+					// the batch's on its next rewrite.
+					target.Context = batchContext
+				}
 				merged := mergeMessageIDs(target.SourceMessageIDs, sourceMessages)
 				history := appendSlices(target.History, target.Text)
 				if err := s.rewriteObservation(ctx, mem, indexName, *target, target.Text,
@@ -945,7 +998,7 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 			}
 			docID, err := s.insertObservation(ctx, mem, group, key, text, sourceMessages,
 				latestSourceValidAt(sourceDocIDs, rowByDocID, stamp),
-				latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), stamp)
+				latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), batchContext, stamp)
 			if err != nil {
 				return applied, err
 			}
@@ -958,6 +1011,9 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 			target, ok := resolveObservationTarget(action.TargetObservationID, observationByID, observationByKey)
 			if !ok || len(sourceDocIDs) == 0 {
 				continue
+			}
+			if target.Context == "" {
+				target.Context = batchContext
 			}
 			text := strings.TrimSpace(action.Text)
 			if text == "" {
@@ -995,6 +1051,9 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 			target, ok := resolveObservationTarget(action.TargetObservationID, observationByID, observationByKey)
 			if !ok || len(sourceDocIDs) == 0 {
 				continue
+			}
+			if target.Context == "" {
+				target.Context = batchContext
 			}
 			// A restatement adds evidence and leaves the sentence alone: the
 			// wording already says it, and rewriting it would only churn.
@@ -1127,10 +1186,24 @@ func latestSourceMentionedAt(sourceDocIDs []string, rowByDocID map[string]consol
 	return latest
 }
 
+// consolidationRowsContext is the memory scope the batch's rows were written
+// under. Rows of one memory share it, so the first non-empty value speaks for
+// the batch, and an observation built from them inherits it.
+func consolidationRowsContext(rows []consolidationSourceRow) string {
+	for _, row := range rows {
+		if context := strings.TrimSpace(row.Meta.Context); context != "" {
+			return context
+		}
+	}
+	return ""
+}
+
 // insertObservation writes a new observation row.
-func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *CreateMemoryResponse, group, key, text string, sourceMessages []int64, validAt, mentionedAt, stamp string) (string, error) {
+func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *CreateMemoryResponse, group, key, text string, sourceMessages []int64, validAt, mentionedAt, context, stamp string) (string, error) {
 	messageID := generateRawMessageID(ctx, s.kvrocksClient)
 	docID := fmt.Sprintf("%s_%d", mem.ID, messageID)
+	meta := observationMeta(key, group, sourceMessages, nil)
+	meta.Context = context
 	message := map[string]any{
 		"id":              docID,
 		"message_id":      messageID,
@@ -1147,7 +1220,7 @@ func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *Creat
 		"invalid_at":      nil,
 		"forget_at":       nil,
 		"status":          true,
-		"meta":            encodeMemoryRowMeta(observationMeta(key, group, sourceMessages, nil)),
+		"meta":            encodeMemoryRowMeta(meta),
 		"consolidated_at": stamp,
 	}
 	// The observation is a fact row, so it carries the same numeric companions
@@ -1169,10 +1242,12 @@ func (s *MemoryMessageService) rewriteObservation(ctx context.Context, mem *Crea
 	if len(history) > memoryConsolidationHistoryLimit {
 		history = history[len(history)-memoryConsolidationHistoryLimit:]
 	}
+	meta := observationMeta(target.Key, target.MergeGroup, sourceMessages, history)
+	meta.Context = target.Context
 	updates := map[string]interface{}{
 		"content":         text,
 		"mentioned_at":    mentionedAt,
-		"meta":            encodeMemoryRowMeta(observationMeta(target.Key, target.MergeGroup, sourceMessages, history)),
+		"meta":            encodeMemoryRowMeta(meta),
 		"consolidated_at": stamp,
 	}
 	if err := s.memories.docEngine.UpdateChunks(ctx,
@@ -1186,6 +1261,7 @@ func (s *MemoryMessageService) rewriteObservation(ctx context.Context, mem *Crea
 // read as current, and the row that replaced it (if any) is recorded in meta.
 func (s *MemoryMessageService) invalidateObservation(ctx context.Context, mem *CreateMemoryResponse, indexName string, target consolidationObservation, stamp string) error {
 	meta := observationMeta(target.Key, target.MergeGroup, target.SourceMessageIDs, target.History)
+	meta.Context = target.Context
 	meta.SupersededBy = consolidationActionDelete
 	updates := map[string]interface{}{
 		"invalid_at": stamp,

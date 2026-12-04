@@ -29,6 +29,7 @@ package service
 
 import (
 	"context"
+	"sort"
 	"strings"
 
 	"ragflow/internal/common"
@@ -37,10 +38,13 @@ import (
 )
 
 const (
-	// memoryArmCandidateCap bounds one arm. Four arms at 40 candidates is 160
-	// rows fused per query; deeper arms stop paying for themselves because the
-	// page is at most maxMessageLimit.
-	memoryArmCandidateCap = 40
+	// memoryArmCandidateCap bounds one arm. The pool has to be deep enough that a
+	// row from an earlier session can still reach the page: at 40 a single
+	// session's newest rows filled the whole arm and rows the question actually
+	// matched were never seen by the fusion (measured on BEAM: 49 of 60 retrieved
+	// rows came from the last session). 120 per arm is 480 fused candidates, from
+	// which the page and the reranker pool are cut.
+	memoryArmCandidateCap = 120
 	// memoryGraphEntityLimit is how many entity rows the graph arm may start
 	// from. Entity matching is lexical and noisy, so a few seeds are enough.
 	memoryGraphEntityLimit = 5
@@ -113,6 +117,20 @@ func memoryArmSelection(params map[string]interface{}) map[memoryRetrievalArm]bo
 	return enabled
 }
 
+// memoryArmExplicitlyRequested reports whether the caller named this arm.
+//
+// It separates "the caller asked for it" from "it is on because no list was
+// given": the temporal arm is gated behind a question window in the latter case
+// only, so an ablation that asks for `temporal` alone still gets it.
+func memoryArmExplicitlyRequested(params map[string]interface{}, arm memoryRetrievalArm) bool {
+	for _, raw := range splitFilterValues(params["arms"]) {
+		if strings.EqualFold(strings.TrimSpace(raw), arm.String()) {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateMemoryArms rejects an unknown arm name at the API boundary, so a typo
 // never silently narrows recall to fewer arms than the caller asked for.
 func ValidateMemoryArms(value interface{}) error {
@@ -146,6 +164,63 @@ func (e *memoryArmError) Code() common.ErrorCode { return common.CodeArgumentErr
 // searchFactsWithArms is the four-arm recall path. It assumes the caller has
 // already normalised the scope (memory ids, message types, exclusions) and the
 // validity filter; it only adds the arms and the Go-side fusion.
+// memoryFusionDepth is how many fused rows survive truncation.
+//
+// It is deeper than the page on purpose: the pool is what the date balance can
+// cut from and what a reranker can reorder. Without a reranker the old code used
+// offset+topN, which made balanceMemoryPageByDate a no-op on the default
+// configuration because it never saw a pool deeper than the page.
+//
+// poolOverride separates the two jobs the formula used to share: how deep the
+// fused list is read, and how many rows reach the page. hindsight keeps them
+// apart (a fixed 300-row pool, then a token budget over it), and so does a
+// caller that wants the pool held constant while the page size varies. A value
+// <= 0 keeps the formula, so nothing changes unless it is asked for.
+func memoryFusionDepth(offset, topN int, reranked bool, poolOverride int) int {
+	depth := offset + topN
+	if poolOverride > 0 {
+		depth = poolOverride
+	} else {
+		factor := memoryNoRerankDepthFactor
+		if reranked {
+			factor = memoryRerankDepthFactor
+		}
+		if deeper := offset + topN*factor; deeper > depth {
+			depth = deeper
+		}
+	}
+	if depth > memoryRerankPoolCap {
+		depth = memoryRerankPoolCap
+	}
+	return depth
+}
+
+// memoryPoolOverride reads the `pool` knob: an explicit fused-list depth for an
+// ablation that has to hold the pool fixed while the page size varies.
+func memoryPoolOverride(params map[string]interface{}) int {
+	if value, ok := memoryGuardParam(params, "pool"); ok {
+		return int(value)
+	}
+	return 0
+}
+
+// memoryDebugRank reads the `debug_rank` knob. It only adds fusion_rank to the
+// returned rows, so the default response shape is unchanged.
+func memoryDebugRank(params map[string]interface{}) bool {
+	switch typed := params["debug_rank"].(type) {
+	case bool:
+		return typed
+	case float64:
+		return typed != 0
+	case string:
+		switch strings.ToLower(strings.TrimSpace(typed)) {
+		case "1", "true", "yes":
+			return true
+		}
+	}
+	return false
+}
+
 func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, validity memoryValidityFilter, question string, topN, offset int, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
 	if len(memories) == 0 || memories[0] == nil {
 		return []map[string]interface{}{}, common.CodeSuccess, nil
@@ -154,6 +229,18 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	threshold := memoryFloatParam(params["similarity_threshold"], 0.2)
 	limit := memoryArmCandidateCap
 	enabled := memoryArmSelection(params)
+	// The temporal arm is not a relevance arm: it returns the newest rows in the
+	// window without reading the question, so on a static "what is the value of
+	// X" question it votes for whichever session happened last. Measured on
+	// BEAM, 42.9% of the rows it contributed carried the newest date while the
+	// older dates carried none. It only earns a vote when the question or the
+	// caller's filter actually names a time window; an explicit `arms=...` still
+	// wins, which is what the ablation runs and the integration tests rely on.
+	if enabled[memoryArmTemporal] && !memoryArmExplicitlyRequested(params, memoryArmTemporal) {
+		if _, hasWindow := memoryQuestionWindow(question, validity); !hasWindow {
+			delete(enabled, memoryArmTemporal)
+		}
+	}
 	arms := make([]memoryArmResult, 0, 4)
 	// attempted/succeeded drive the fail-open rule: one unavailable arm costs its
 	// own recall only, while every arm failing means the query could not run.
@@ -176,7 +263,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		attempted++
 		if denseExpr, err := s.memoryMessageDenseExpr(ctx, question, memories[0], limit, threshold); err != nil {
 			noteArmError(err)
-		} else if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, []interface{}{denseExpr}, limit); err != nil {
+		} else if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, []interface{}{denseExpr}, limit, nil); err != nil {
 			noteArmError(err)
 		} else {
 			succeeded++
@@ -185,7 +272,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	}
 	if enabled[memoryArmBm25] {
 		attempted++
-		if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, []interface{}{memoryMessageTextExpr(question, threshold)}, limit); err != nil {
+		if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, []interface{}{memoryMessageTextExpr(question, threshold)}, limit, nil); err != nil {
 			noteArmError(err)
 		} else {
 			succeeded++
@@ -206,7 +293,13 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	}
 	if enabled[memoryArmTemporal] {
 		attempted++
-		if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, nil, limit); err != nil {
+		// The temporal arm is the only one ordered by time: it answers "what
+		// happened around this window", so its newest rows ARE its ranking. The
+		// other three are ordered by their own relevance; sorting them by
+		// valid_at made every arm return "the newest rows that matched", which
+		// the fusion then read as the ranking (see searchMemoryArm).
+		orderBy := (&enginetypes.OrderByExpr{}).Desc("valid_at")
+		if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, nil, limit, orderBy); err != nil {
 			noteArmError(err)
 		} else {
 			succeeded++
@@ -219,15 +312,13 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 
 	// The pool handed to the reranker is deeper than the page: a reranker that
 	// only sees the rows RRF already chose for the page cannot change the page.
-	depth := offset + topN
-	if memoryRerankEnabled(memories[0]) {
-		if deeper := offset + topN*memoryRerankDepthFactor; deeper > depth {
-			depth = deeper
-		}
-		if depth > memoryRerankPoolCap {
-			depth = memoryRerankPoolCap
-		}
-	}
+	//
+	// The depth is also what the date balance can cut from. Without a reranker
+	// the pool used to equal the page, and balanceMemoryPageByDate returned early
+	// on "no deeper than the page", so the balance never ran on the default
+	// configuration. Both paths therefore fetch past the page; the arms already
+	// cap at memoryArmCandidateCap, so this only moves the truncation point.
+	depth := memoryFusionDepth(offset, topN, memoryRerankEnabled(memories[0]), memoryPoolOverride(params))
 
 	fused := fuseMemoryArms(arms, memoryRRFDefaultK, depth)
 	candidates := make([]*memoryFusionScore, 0, len(fused))
@@ -246,18 +337,43 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// session may take. Balancing here, before the page is cut, is what keeps a
 	// timeline question from being answered out of the last session only.
 	candidates = balanceMemoryPageByDate(candidates, offset+topN)
+	// Relevance decided which rows are on the page; chronology decides how they
+	// are read. Without this the page is a relevance-sorted sample whose
+	// neighbours come from different sessions, and summary-style questions lose
+	// the narrative a session carries (see groupMemoryPageByChronology).
+	candidates = groupMemoryPageByChronology(candidates, offset+topN)
 	// A denial and the claim it contradicts are ranked on their own merits, so
 	// relevance separates them; pairing them is what lets the answer report the
 	// conflict instead of quoting only the half that ranked first.
 	candidates = pairMemoryConflicts(candidates, offset+topN)
-	candidates = applyMemoryContextGuards(candidates, params)
+	candidates = applyMemoryContextGuards(candidates, params, offset+topN)
+
+	// The ordered-aspect sequence is not a relevance row and cannot win a place
+	// on the page: a topic line is a dozen words with none of the question's
+	// keywords, against thousands of fact rows, so every arm ranks it below the
+	// fusion depth. An "in which order did I bring these up" question cannot be
+	// answered from statements at all, so the sequence is read by type and put
+	// ahead of the page when the caller asks for it.
+	page := candidates
+	if quota := memoryTopicQuotaParam(params); quota > 0 && offset == 0 {
+		// The read has to cover every session of the memory: rows arrive oldest
+		// session first, so a limit of quota*4 was spent entirely on the first
+		// session's aspects and the round-robin below never saw the later ones
+		// (measured: a quota of 3 produced three lines from session 1).
+		limit := memorySessionTopicMaxRows * memoryTopicPageSessions
+		if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, limit); err != nil {
+			common.Warn("memory: ordered topics unavailable: " + err.Error())
+		} else if sequence := memoryTopicPage(topics, quota); len(sequence) > 0 {
+			page = append(sequence, candidates...)
+		}
+	}
 
 	messages := make([]map[string]interface{}, 0, topN)
-	for index, entry := range candidates {
+	for index, entry := range page {
 		if index < offset {
 			continue
 		}
-		messages = append(messages, projectMemoryRow(entry))
+		messages = append(messages, projectMemoryRow(entry, memoryDebugRank(params)))
 		if len(messages) >= topN {
 			break
 		}
@@ -265,19 +381,115 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
 }
 
+// memoryTopicQuotaParam reads `topic_quota`: how many of the page's rows the
+// caller is willing to spend on the ordered-aspect sequence. 0 keeps the page
+// exactly as it was (relevance only).
+func memoryTopicQuotaParam(params map[string]interface{}) int {
+	if value, ok := memoryGuardParam(params, "topic_quota"); ok && value > 0 {
+		return int(value)
+	}
+	return 0
+}
+
+// searchMemoryTopics reads a memory's ordered-aspect rows by type.
+//
+// Ordering is the only thing these rows are for: the writer derived them from
+// the transcript, where "which aspect came first" still existed, and stored one
+// row per aspect per session. Reading them through the relevance arms would
+// lose them (see the caller), so this reads the type directly, oldest session
+// first and write order inside a session.
+func (s *MemoryService) searchMemoryTopics(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, limit int) ([]map[string]interface{}, error) {
+	scope := make(map[string]interface{}, len(conditionDict)+1)
+	for key, value := range conditionDict {
+		scope[key] = value
+	}
+	scope["message_type"] = []string{memoryTopicsMessageType}
+	// One sort field: the engine's order builder takes a list, but two fields on
+	// this index path made the request hang (context canceled after the client's
+	// timeout while a direct ES query with the same two sorts returned in 80ms).
+	// The write order is what breaks ties inside a session, and sorting 160 rows
+	// in Go keeps that deterministic without depending on the builder.
+	orderBy := (&enginetypes.OrderByExpr{}).Asc("valid_at")
+	rows, err := s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		leftAt, rightAt := memoryStringParam(rows[i]["valid_at"]), memoryStringParam(rows[j]["valid_at"])
+		if leftAt != rightAt {
+			return leftAt < rightAt
+		}
+		return memoryFloatParam(rows[i]["message_id"], 0) < memoryFloatParam(rows[j]["message_id"], 0)
+	})
+	return rows, nil
+}
+
+// memoryTopicPageSessions bounds how many sessions one topic read covers. A
+// memory holds one sequence per session and each sequence is capped at
+// memorySessionTopicMaxRows; eight sessions is past every BEAM conversation.
+const memoryTopicPageSessions = 8
+
+// memoryTopicPage distributes the sequence across the sessions it holds.
+//
+// Taking the first N rows in order would spend the whole quota on the earliest
+// session, which is the same failure as a relevance page: the aspects raised
+// later never appear. One line per session, round-robin, keeps every session of
+// the sequence represented while the order inside a session is preserved.
+func memoryTopicPage(rows []map[string]interface{}, quota int) []*memoryFusionScore {
+	if quota <= 0 || len(rows) == 0 {
+		return nil
+	}
+	bySession := make(map[string][]map[string]interface{}, 4)
+	order := make([]string, 0, 4)
+	for _, row := range rows {
+		session := strings.TrimSpace(memoryStringParam(row["session_id"]))
+		if _, seen := bySession[session]; !seen {
+			order = append(order, session)
+		}
+		bySession[session] = append(bySession[session], row)
+	}
+	page := make([]*memoryFusionScore, 0, quota)
+	for round := 0; len(page) < quota; round++ {
+		progressed := false
+		for _, session := range order {
+			sessionRows := bySession[session]
+			if round >= len(sessionRows) {
+				continue
+			}
+			page = append(page, &memoryFusionScore{Row: sessionRows[round]})
+			progressed = true
+			if len(page) >= quota {
+				break
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	return page
+}
+
 // searchMemoryArm runs one retrieval with the shared scope, projecting the rows
 // the fusion needs (meta and fact_type are never returned to the caller).
-func (s *MemoryService) searchMemoryArm(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, matchExprs []interface{}, limit int) ([]map[string]interface{}, error) {
+//
+// “orderBy“ is pass-through and MUST stay nil for a relevance arm. The engine
+// applies an explicit order as the top-level sort over the matched set, so a
+// valid_at sort turns "the rows this question matched" into "the newest rows
+// that matched": the arm returns one session's tail and the fusion reads that
+// order as the ranking. That is what put every early-session row out of reach
+// (BEAM: 49 of 60 retrieved rows came from the last session). Only the temporal
+// arm, whose ranking IS recency, passes a sort.
+func (s *MemoryService) searchMemoryArm(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, matchExprs []interface{}, limit int, orderBy *enginetypes.OrderByExpr) ([]map[string]interface{}, error) {
 	request := &enginetypes.SearchRequest{
 		IndexNames:   memorySearchIndexNames(memories, s.docEngine),
 		Limit:        limit,
 		SelectFields: memoryArmSelectFields(),
 		Filter:       conditionDict,
 		MatchExprs:   matchExprs,
-		OrderBy:      (&enginetypes.OrderByExpr{}).Desc("valid_at"),
-		// The arm is sorted by valid_at, so the engine would report _score as
-		// null and every row would look equally (ir)relevant. ArmScores and the
-		// evidence floor read this score; without tracking they never fire.
+		OrderBy:      orderBy,
+		// A sorted arm reports _score as null, so ArmScores and the evidence
+		// floor read this. It is harmless (and required) for the unsorted arms
+		// too: their score IS the ranking the fusion consumes.
 		TrackScores: true,
 	}
 	result, err := s.docEngine.Search(ctx, request)
@@ -305,7 +517,9 @@ func (s *MemoryService) memoryGraphArm(ctx context.Context, memories []*entity.M
 		return nil, nil
 	}
 	entityScope := memoryEntitySeedScope(conditionDict)
-	entityRows, err := s.searchMemoryArm(ctx, memories, entityScope, []interface{}{memoryMessageTextExpr(question, 0)}, memoryGraphEntityLimit)
+	// The seeds are ranked by how well the entity name matches the question, so
+	// no recency sort here either.
+	entityRows, err := s.searchMemoryArm(ctx, memories, entityScope, []interface{}{memoryMessageTextExpr(question, 0)}, memoryGraphEntityLimit, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +557,11 @@ func (s *MemoryService) memoryGraphArm(ctx context.Context, memories []*entity.M
 		return nil, nil
 	}
 	factScope := memoryScopeWithMessageIDs(conditionDict, ids)
-	return s.searchMemoryArm(ctx, memories, factScope, nil, limit)
+	// These rows were selected by entity reachability, not by the question's own
+	// text, so there is no relevance score to rank them by. Newest first is the
+	// only meaningful order left; the fusion keeps them below the arms that
+	// actually matched the question.
+	return s.searchMemoryArm(ctx, memories, factScope, nil, limit, (&enginetypes.OrderByExpr{}).Desc("valid_at"))
 }
 
 // memoryScopeWithMessageTypes clones the scope and swaps the row types. The
@@ -442,8 +660,11 @@ func memoryArmRow(chunk map[string]interface{}) map[string]interface{} {
 }
 
 // projectMemoryRow keeps the response shape callers already get and adds the
-// fusion explanation: the fused score and the arms that returned the row.
-func projectMemoryRow(entry *memoryFusionScore) map[string]interface{} {
+// fusion explanation: the fused score and the arms that returned the row. When
+// debug is set it also carries fusion_rank, the row's position in the fused list
+// before the page cut — the only way an offline experiment can tell a row the
+// arms already ranked from one the balance pulled out of the pool.
+func projectMemoryRow(entry *memoryFusionScore, debug bool) map[string]interface{} {
 	message := make(map[string]interface{}, len(memoryMessageSelectFields())+2)
 	for _, field := range memoryMessageSelectFields() {
 		if value, ok := entry.Row[field]; ok {
@@ -451,6 +672,9 @@ func projectMemoryRow(entry *memoryFusionScore) map[string]interface{} {
 		}
 	}
 	message["score"] = entry.Score
+	if debug && entry.FusionRank > 0 {
+		message["fusion_rank"] = entry.FusionRank
+	}
 	if entry.Reranked {
 		message["rerank_score"] = entry.RerankScore
 	}
@@ -462,12 +686,28 @@ func projectMemoryRow(entry *memoryFusionScore) map[string]interface{} {
 	if conflict, ok := entry.Row["conflict_of"]; ok {
 		message["conflict_of"] = conflict
 	}
+	// meta is decoded once here: both the row's scope and the wording it
+	// replaced live in it, and decoding per field would parse the same JSON
+	// twice for every returned row.
+	meta := decodeMemoryRowMeta(entry.Row["meta"])
+	// context is the memory's own scope as the row was written. hindsight
+	// returns the per-fact `context` for the same purpose: "in this project"
+	// names nothing to a reader who cannot see which project the bank holds.
+	if meta.Context != "" {
+		message["context"] = meta.Context
+	}
+	// fact_kind separates "an event with no date" from "a preference": the two
+	// are otherwise the same shape on the page, and only the first is a gap the
+	// write side can still close.
+	if meta.FactKind != "" {
+		message["fact_kind"] = meta.FactKind
+	}
 	// An observation keeps the wording it replaced. Inlining it reads as "this is
 	// the current value; here is what it was", which is how an update stays
 	// readable without the reader having to find the superseded row — and that
 	// row is usually not on the page at all.
 	if content, ok := message["content"].(string); ok && content != "" {
-		if earlier := memoryEarlierStates(entry.Row); earlier != "" {
+		if earlier := memoryEarlierStates(meta); earlier != "" {
 			message["content"] = content + " (earlier: " + earlier + ")"
 		}
 	}

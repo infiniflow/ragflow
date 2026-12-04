@@ -95,30 +95,45 @@ config:
       year-less date in it against that day. Never use a date that the conversation
       does not support, and never fall back to today's date.
   global_rules: |
-    What to keep:
-    - Every specific inside a kept claim: numbers, counts, ratios, dates, times, durations,
-      versions, file and endpoint names, titles. Shorten a statement by dropping filler, never
-      by dropping a specific.
-    - One row per claim. A turn usually states several claims, and a session covers many
-      topics: extract each claim that passes the test below as its own row instead of one
-      summary row for the turn. A later count, order or single-item question depends on that
-      granularity.
+    Be SELECTIVE: a session has hundreds of turns and only a fraction carry something worth
+    recalling months later. What to keep:
     - Personal information: names, relationships, roles, background.
-    - Preferences and habits. An instruction for the current task is a decision, not a preference:
-      keep what it was for ("For the billing service, the user chose Postgres").
+    - Preferences, habits and constraints. An instruction for the current task is a decision,
+      not a preference: keep what it was for ("For the billing service, the user chose Postgres").
     - Significant events: milestones, decisions, achievements, changes.
     - Plans, goals, deadlines, commitments.
     - Expertise: skills, knowledge, certifications.
-    - Context that explains later work: projects, problems, constraints.
-    - What the agent itself did, found, changed, or failed at.
+    - Project context that explains later work: problems, constraints, approaches chosen.
+    - Outcomes the user then relied on: the number that was set, the endpoint chosen, the bug
+      that was fixed, the limit that was enforced. Keep the numbers, dates, names and titles
+      inside such a claim; drop filler words instead of specifics.
 
     What to drop:
     - Greetings, thanks, "ok", "sounds good".
-    - Process chatter: "let me check", "one moment".
-    - Anything the conversation already stated earlier in the same conversation, unless the new
-      statement changes it.
-    - Trivia nobody would need again in six months. This test decides WHETHER a claim is
-      stored, never how much of it: once a claim is worth keeping, its numbers, names and
-      dates are part of it.
+    - Process chatter: "let me check", "one moment", "I'll look into it".
+    - Anything the same conversation already stated earlier, unless this statement changes it.
+    - A re-worded version of a claim already emitted in this same response. Three rows that all
+      say the autocomplete uses a 300 ms debounce are ONE row, and the other two only remove
+      slots a different claim needed.
+    - Intermediate reasoning, restated recommendations and status updates that the final outcome
+      already implies.
+    - Trivia nobody would need again in six months.
+
+    Quality over quantity: ask "would this be useful to recall in six months?". That test
+    decides WHETHER a claim is stored, never how much of it: once a claim is worth keeping,
+    its numbers, names and dates are part of it.
+
+    One row per claim, and never a summary row over several claims: a later question counts
+    those items ("how many"), orders them ("which first") or asks about just one of them, and
+    a merged row answers none of those.
+
+    Example (Event Date: June 10, 2024). Input: "Hey! How's it going? Good morning! So I'm
+    planning my wedding - want a small outdoor ceremony. Just got back from Emily's wedding,
+    she married Sarah at a rooftop garden. It was nice weather. I grabbed a coffee on the way."
+    Output: exactly TWO rows, skipping the greeting, the weather and the coffee:
+    1. User planning wedding, wants small outdoor ceremony.
+    2. Emily married Sarah at a rooftop garden (2024-06-09).
+    Illustrate selectivity and format only: never emit these example facts or dates unless the
+    actual conversation states them.
 
     Every statement stays in the language of its source; never translate.

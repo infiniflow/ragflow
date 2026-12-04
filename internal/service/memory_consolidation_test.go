@@ -22,6 +22,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -1242,6 +1243,258 @@ func TestConsolidationPassQueuesNextBatchWhenRowsRemain(t *testing.T) {
 	}
 	if len(followUps) != 1 {
 		t.Fatalf("queued %d follow-up tasks, want 1", len(followUps))
+	}
+}
+
+// consolidationPromptRowIDs reads the row ids a merge prompt actually carried,
+// so a test can assert the batch size the model saw rather than the size the
+// pass loaded.
+func consolidationPromptRowIDs(userPrompt string) []int64 {
+	var ids []int64
+	inRows := false
+	for _, line := range strings.Split(userPrompt, "\n") {
+		switch {
+		case strings.HasPrefix(line, "## New rows"):
+			inRows = true
+			continue
+		case strings.HasPrefix(line, "## "):
+			inRows = false
+		}
+		if !inRows || !strings.HasPrefix(line, "- id: ") {
+			continue
+		}
+		var id int64
+		if _, err := fmt.Sscanf(strings.TrimPrefix(line, "- id: "), "%d", &id); err == nil && id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// consolidationTestRows builds n unconsolidated world-fact rows, one statement
+// each, as a stored engine result would carry them.
+func consolidationTestRows(n int) []map[string]interface{} {
+	rows := make([]map[string]interface{}, 0, n)
+	for i := 1; i <= n; i++ {
+		rows = append(rows, map[string]interface{}{
+			"id":           fmt.Sprintf("mem-1_%d", i),
+			"message_id":   int64(i),
+			"message_type": "memory_facts",
+			"fact_type":    "world",
+			"content":      fmt.Sprintf("Row %d states a durable fact.", i),
+			"valid_at":     "2026-11-01 00:00:00",
+		})
+	}
+	return rows
+}
+
+// TestConsolidationMergeCallsCarryBoundedBatches pins the call shape: the pass
+// still loads its 200-row window, but the model sees a bounded batch per call,
+// and every loaded row is still shown exactly once across the calls.
+func TestConsolidationMergeCallsCarryBoundedBatches(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	const rowCount = 30
+	docEngine := &consolidationDocEngine{rows: consolidationTestRows(rowCount)}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+		docEngine.inserted = append(docEngine.inserted, messages...)
+		return nil
+	}
+	var batches [][]int64
+	svc.consolidationChat = func(_ context.Context, _ *CreateMemoryResponse, _, userPrompt string) (string, error) {
+		ids := consolidationPromptRowIDs(userPrompt)
+		batches = append(batches, ids)
+		actions := make([]string, 0, len(ids))
+		for _, id := range ids {
+			actions = append(actions, fmt.Sprintf(
+				`{"action":"create","key":"row-%d","text":"row %d","source_message_ids":[%d]}`, id, id, id))
+		}
+		return `{"actions":[` + strings.Join(actions, ",") + `]}`, nil
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-bounded")
+
+	if len(batches) == 0 {
+		t.Fatal("the merge model was never called")
+	}
+	shown := make(map[int64]int, rowCount)
+	for index, ids := range batches {
+		if len(ids) > memoryConsolidationMergeBatchSize {
+			t.Fatalf("batch %d carried %d rows, want at most %d", index, len(ids), memoryConsolidationMergeBatchSize)
+		}
+		for _, id := range ids {
+			shown[id]++
+		}
+	}
+	for id := int64(1); id <= rowCount; id++ {
+		if shown[id] != 1 {
+			t.Fatalf("row %d was shown %d time(s) across the merge calls, want exactly once", id, shown[id])
+		}
+	}
+	if wantCalls := (rowCount + memoryConsolidationMergeBatchSize - 1) / memoryConsolidationMergeBatchSize; len(batches) != wantCalls {
+		t.Fatalf("merge calls = %d, want %d bounded batches", len(batches), wantCalls)
+	}
+}
+
+// TestConsolidationRetriesASplitBatch pins the downgrade: a reply the model
+// cannot produce for the whole batch is retried in halves, so a malformed
+// answer costs extra calls instead of costing facts.
+func TestConsolidationRetriesASplitBatch(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	const rowCount = 6
+	docEngine := &consolidationDocEngine{rows: consolidationTestRows(rowCount)}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+		docEngine.inserted = append(docEngine.inserted, messages...)
+		return nil
+	}
+	var sizes []int
+	svc.consolidationChat = func(_ context.Context, _ *CreateMemoryResponse, _, userPrompt string) (string, error) {
+		ids := consolidationPromptRowIDs(userPrompt)
+		sizes = append(sizes, len(ids))
+		if len(ids) > 1 {
+			return "not json", nil
+		}
+		if len(ids) == 0 {
+			return "not json", nil
+		}
+		return fmt.Sprintf(`{"actions":[{"action":"create","key":"row-%d","text":"row %d","source_message_ids":[%d]}]}`,
+			ids[0], ids[0], ids[0]), nil
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-retry")
+
+	if len(sizes) == 0 || sizes[0] != rowCount {
+		t.Fatalf("first call carried %v rows, want the whole batch of %d", sizes, rowCount)
+	}
+	for _, size := range sizes[1:] {
+		if size >= rowCount {
+			t.Fatalf("the retry never split the batch: call sizes = %v", sizes)
+		}
+	}
+	for _, update := range docEngine.updates {
+		if _, failed := update.value["consolidation_failed_at"]; failed {
+			t.Fatalf("a row was marked failed although the halves could merge: %+v", update)
+		}
+	}
+	stamped := make(map[string]struct{}, rowCount)
+	for _, update := range docEngine.updates {
+		ids, _ := update.condition["id"].([]string)
+		if _, ok := update.value["consolidated_at"]; !ok {
+			continue
+		}
+		for _, id := range ids {
+			stamped[id] = struct{}{}
+		}
+	}
+	for id := 1; id <= rowCount; id++ {
+		if _, ok := stamped[fmt.Sprintf("mem-1_%d", id)]; !ok {
+			t.Fatalf("row mem-1_%d was not stamped; stamped = %v", id, stamped)
+		}
+	}
+}
+
+// TestConsolidationObservationInheritsTheScopeContext pins the write half of the
+// observation scope: an observation built from scoped rows carries the scope, so
+// its "the app" stays readable when it is recalled on its own.
+func TestConsolidationObservationInheritsTheScopeContext(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	docEngine := &consolidationDocEngine{
+		rows: []map[string]interface{}{
+			{
+				"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"fact_type": "world", "content": "The app ships on Fridays.",
+				"valid_at": "2026-11-01 00:00:00",
+				"meta": encodeMemoryRowMeta(memoryRowMeta{
+					FactType: "world", Context: "Alice's budget tracker",
+				}),
+			},
+		},
+	}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+		docEngine.inserted = append(docEngine.inserted, messages...)
+		return nil
+	}
+	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return `{"actions":[{"action":"create","key":"app-release-day","text":"The app ships on Fridays.","source_message_ids":[11]}]}`, nil
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-scope-create")
+
+	if len(docEngine.inserted) != 1 {
+		t.Fatalf("wrote %d observation(s), want 1", len(docEngine.inserted))
+	}
+	meta := decodeMemoryRowMeta(docEngine.inserted[0]["meta"])
+	if meta.Context != "Alice's budget tracker" {
+		t.Fatalf("observation context = %q, want the batch's scope", meta.Context)
+	}
+}
+
+// TestConsolidationMergeKeepsTheObservationScope pins the rewrite half: a merge
+// re-encodes the observation's whole meta row, so the scope stored with it has
+// to survive the write instead of being dropped on every restatement.
+func TestConsolidationMergeKeepsTheObservationScope(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	targetMeta := observationMeta("app-release-day", "world:statement", []int64{9}, nil)
+	targetMeta.Context = "Alice's budget tracker"
+	docEngine := &consolidationDocEngine{
+		rows: []map[string]interface{}{
+			{
+				"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"fact_type": "world", "content": "The app ships on Fridays.",
+				"valid_at": "2026-11-02 00:00:00",
+			},
+		},
+		observations: []map[string]interface{}{
+			{
+				"id": "mem-1_90", "message_id": int64(90), "message_type": memoryObservationType,
+				"content": "The app ships on Fridays.", "valid_at": "2026-11-01 00:00:00",
+				"meta": encodeMemoryRowMeta(targetMeta),
+			},
+		},
+	}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(context.Context, *CreateMemoryResponse, []map[string]any) error { return nil }
+	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return `{"actions":[{"action":"merge","target_observation_id":"mem-1_90","source_message_ids":[11]}]}`, nil
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-scope-merge")
+
+	var rewritten bool
+	for _, update := range docEngine.updates {
+		if update.condition["id"] != "mem-1_90" {
+			continue
+		}
+		rewritten = true
+		meta := decodeMemoryRowMeta(update.value["meta"])
+		if meta.Context != "Alice's budget tracker" {
+			t.Fatalf("rewritten observation context = %q, want the stored scope", meta.Context)
+		}
+	}
+	if !rewritten {
+		t.Fatalf("the observation was not rewritten: %+v", docEngine.updates)
 	}
 }
 

@@ -191,6 +191,46 @@ func TestBalanceMemoryPageByDateCapsTheDominantSession(t *testing.T) {
 	}
 }
 
+// TestBalanceMemoryPageByDateCapsAPoolTheSizeOfThePage pins the case that used
+// to be skipped. The cap is a share of the page, so a pool of exactly one page
+// still has to give the older sessions their rows; returning early left every
+// memory without a reranker unbalanced.
+func TestBalanceMemoryPageByDateCapsAPoolTheSizeOfThePage(t *testing.T) {
+	days := make([]string, 0, 60)
+	for i := 0; i < 40; i++ {
+		days = append(days, "2024-04-25")
+	}
+	for i := 0; i < 20; i++ {
+		days = append(days, "2024-04-05")
+	}
+	rows := datedRerankRows(days...)
+
+	balanced := balanceMemoryPageByDate(rows, 60)
+	if len(balanced) != len(rows) {
+		t.Fatalf("balancing dropped rows: %d of %d", len(balanced), len(rows))
+	}
+	// The cap is 60/2 = 30 per date, so the 30th row onward is the other date
+	// before the dominant session's surplus resumes.
+	const capPerDate = 30
+	if day := memoryRowDateKey(balanced[capPerDate].Row); day != "2024-04-05" {
+		t.Fatalf("row %d is %s, want the other session", capPerDate, day)
+	}
+	// The balanced head is 30 + 20 rows; the dominant session's remaining 10
+	// rows follow it, so the head must hold exactly the cap and nothing more.
+	head := 0
+	for index := 0; index < capPerDate+20; index++ {
+		if day := memoryRowDateKey(balanced[index].Row); day == "2024-04-25" {
+			head++
+		}
+	}
+	if head != capPerDate {
+		t.Fatalf("dominant session kept %d rows in the head, want %d", head, capPerDate)
+	}
+	if day := memoryRowDateKey(balanced[capPerDate+20].Row); day != "2024-04-25" {
+		t.Fatalf("surplus row is %s, want the dominant session's remainder", day)
+	}
+}
+
 // TestBalanceMemoryPageByDateLeavesAShallowPoolAlone pins the no-op cases: a pool
 // no deeper than the page has nothing to rebalance, and a single session is not
 // a crowd.
@@ -433,7 +473,7 @@ func TestProjectMemoryRowInlinesEarlierStates(t *testing.T) {
 			History: []string{"templates include register, login", "templates include register, login and dashboard"},
 		}),
 	}}
-	projected := projectMemoryRow(entry)
+	projected := projectMemoryRow(entry, false)
 	content, _ := projected["content"].(string)
 	want := "templates include register, login, dashboard and transactions (earlier: templates include register, login and dashboard / templates include register, login)"
 	if content != want {

@@ -42,6 +42,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -139,6 +140,16 @@ func findMemoryTemplateDir() (string, error) {
 // memscope names the compile scope of one memory. The compiler keys its
 // dataset-scoped stores (wiki pages, navigation) by dataset id; memory rows are
 // not a dataset, so the memory id gives the compile a stable private scope.
+// memoryScopeContext is the memory's own description: the caller-supplied scope
+// its rows belong to ("what this bank is about"). It is hindsight's per-fact
+// `context` in our shape — the answer to "which project is 'this project'".
+func memoryScopeContext(mem *CreateMemoryResponse) string {
+	if mem == nil || mem.Description == nil {
+		return ""
+	}
+	return strings.TrimSpace(*mem.Description)
+}
+
 func memoryCompileScope(memoryID string) string {
 	return "memory:" + memoryID
 }
@@ -207,18 +218,18 @@ func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *Creat
 	if err != nil {
 		return nil, fmt.Errorf("%w: pipeline %s: %w", errMemoryChatCall, kind, err)
 	}
-	return memoryItemsFromProducts(outputs.Products, kind, sourceID, taskID), nil
+	return memoryItemsFromProducts(outputs.Products, kind, sourceID, taskID, conversationAt, memoryScopeContext(mem)), nil
 }
 
 // memoryItemsFromProducts turns compiled rows into memory items.
-func memoryItemsFromProducts(products []kccommon.Product, kind string, sourceID, taskID string) []extractedMemory {
+func memoryItemsFromProducts(products []kccommon.Product, kind string, sourceID, taskID string, conversationAt time.Time, context string) []extractedMemory {
 	items := make([]extractedMemory, 0, len(products))
 	for _, product := range products {
 		payload := map[string]any{}
 		if err := json.Unmarshal([]byte(product.Content), &payload); err != nil || payload == nil {
 			continue
 		}
-		if item, ok := memoryFactRow(payload); ok {
+		if item, ok := memoryFactRow(payload, conversationAt, context); ok {
 			items = append(items, item)
 		}
 	}
@@ -242,7 +253,7 @@ func memoryItemsFromProducts(products []kccommon.Product, kind string, sourceID,
 // invalid_at belongs to the consolidation pass alone (a superseded statement),
 // never to the extractor. `description` (the source-grounded evidence) stays in
 // meta: hindsight keeps it out of the indexed text as well.
-func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
+func memoryFactRow(payload map[string]any, conversationAt time.Time, context string) (extractedMemory, bool) {
 	statement := strings.TrimSpace(anyStringValue(payload["name"]))
 	if statement == "" {
 		statement = strings.TrimSpace(anyStringValue(payload["what"]))
@@ -251,23 +262,88 @@ func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
 		return extractedMemory{}, false
 	}
 	factType := strings.ToLower(strings.TrimSpace(anyStringValue(payload["fact_type"])))
+	factKind := strings.ToLower(strings.TrimSpace(anyStringValue(payload["fact_kind"])))
 	occurredStart := strings.TrimSpace(anyStringValue(payload["occurred_start"]))
 	occurredEnd := strings.TrimSpace(anyStringValue(payload["occurred_end"]))
 	entities := anyStringList(payload["entities"])
+	content := memoryFactText(statement, payload, entities)
+	// An event whose window the model left empty is not an event without a
+	// date: hindsight fills it from the row's own text (relative expressions
+	// against the turn's date) before storing, and a row with no window is
+	// unreachable for every "when did this happen" question afterwards. The
+	// inference only ever runs for fact_kind=event, so a preference or a trait
+	// is never given a date it does not have.
+	if factKind == "event" {
+		if occurredStart == "" {
+			occurredStart = inferMemoryOccurredStart(content, conversationAt)
+		}
+		// A point event spans the instant it happened, so the window closes on
+		// the same date when the model named only a start.
+		if occurredEnd == "" && occurredStart != "" {
+			occurredEnd = occurredStart
+		}
+	}
 	return extractedMemory{
 		MessageType:   "memory_facts",
-		Content:       memoryFactText(statement, payload, entities),
+		Content:       content,
 		ValidAt:       occurredStart,
 		OccurredStart: occurredStart,
 		OccurredEnd:   occurredEnd,
 		Meta: memoryRowMeta{
+			Context:    context,
 			FactType:   factType,
+			FactKind:   factKind,
 			Entities:   entities,
 			Evidence:   strings.TrimSpace(anyStringValue(payload["description"])),
 			EntityKeys: entityKeysOf(entities),
 			CausedBy:   anyStringList(payload["caused_by"]),
 		},
 	}, true
+}
+
+// memoryOccurredStartPatterns maps a relative expression to the day offset it
+// stands for. It is hindsight's `_infer_temporal_date` list, kept in its order:
+// the phrases are tried in this order, and the first match wins.
+var memoryOccurredStartPatterns = []struct {
+	pattern *regexp.Regexp
+	days    int
+}{
+	{regexp.MustCompile(`\blast night\b`), -1},
+	{regexp.MustCompile(`\byesterday\b`), -1},
+	{regexp.MustCompile(`\btoday\b`), 0},
+	{regexp.MustCompile(`\bthis morning\b`), 0},
+	{regexp.MustCompile(`\bthis afternoon\b`), 0},
+	{regexp.MustCompile(`\bthis evening\b`), 0},
+	{regexp.MustCompile(`\btonigh?t\b`), 0},
+	{regexp.MustCompile(`\btomorrow\b`), 1},
+	{regexp.MustCompile(`\blast week\b`), -7},
+	{regexp.MustCompile(`\bthis week\b`), 0},
+	{regexp.MustCompile(`\bnext week\b`), 7},
+	{regexp.MustCompile(`\blast month\b`), -30},
+	{regexp.MustCompile(`\bthis month\b`), 0},
+	{regexp.MustCompile(`\bnext month\b`), 30},
+}
+
+// inferMemoryOccurredStart fills an event's missing window from the row's own
+// text: hindsight's `_infer_temporal_date`, which resolves a relative expression
+// against the turn's date and stores midnight of that day.
+//
+// It exists because the template asks the model to resolve relative dates, and
+// a model that skips the field leaves the row undated — which is not a gap the
+// reader can repair, since the conversation it was relative to is gone. The
+// result is a date only when the text names one; nothing is invented.
+func inferMemoryOccurredStart(text string, conversationAt time.Time) string {
+	if conversationAt.IsZero() || strings.TrimSpace(text) == "" {
+		return ""
+	}
+	lower := strings.ToLower(text)
+	for _, candidate := range memoryOccurredStartPatterns {
+		if candidate.pattern.MatchString(lower) {
+			day := conversationAt.AddDate(0, 0, candidate.days)
+			return time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location()).Format(memoryTimeLayout)
+		}
+	}
+	return ""
 }
 
 // memoryFactText renders the searchable text of one fact: the statement, then

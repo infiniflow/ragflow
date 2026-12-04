@@ -248,7 +248,7 @@ func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 		"occurred_start": "",
 		"occurred_end":   "",
 		"entities":       []any{"infrastructure", "Alice Zhang", "Acme"},
-	})
+	}, time.Time{}, "")
 	if !ok {
 		t.Fatal("a fact row was dropped")
 	}
@@ -272,8 +272,14 @@ func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 	if len(item.Meta.Entities) != 3 {
 		t.Fatalf("fact entities = %v", item.Meta.Entities)
 	}
+	// fact_kind is kept on purpose: the extractor's event/preference decision is
+	// what makes an undated row diagnosable at recall time. The other prompt
+	// facets stay out of meta, since the row text already carries them.
+	if item.Meta.FactKind != "conversation" {
+		t.Fatalf("meta fact_kind = %q, want conversation", item.Meta.FactKind)
+	}
 	encoded := encodeMemoryRowMeta(item.Meta)
-	for _, retired := range []string{"fact_kind", "\"when\"", "\"where\"", "\"who\"", "\"why\"", "occurred_end"} {
+	for _, retired := range []string{"\"when\"", "\"where\"", "\"who\"", "\"why\"", "occurred_end"} {
 		if strings.Contains(encoded, retired) {
 			t.Fatalf("meta kept the retired key %s: %s", retired, encoded)
 		}
@@ -317,7 +323,7 @@ func TestMemoryFactRowKeepsTheEventWindow(t *testing.T) {
 		"fact_type":      "world",
 		"occurred_start": "2026-02-01T00:00:00",
 		"occurred_end":   "2026-02-28T23:59:59",
-	})
+	}, time.Time{}, "")
 	if !ok {
 		t.Fatal("an event fact was dropped")
 	}
@@ -330,7 +336,7 @@ func TestMemoryFactRowKeepsTheEventWindow(t *testing.T) {
 	if item.InvalidAt != "" {
 		t.Fatalf("invalid_at = %q, want empty: only consolidation closes a row", item.InvalidAt)
 	}
-	if _, ok := memoryFactRow(map[string]any{"description": "evidence only"}); ok {
+	if _, ok := memoryFactRow(map[string]any{"description": "evidence only"}, time.Time{}, ""); ok {
 		t.Fatal("a row without a statement must not become a fact")
 	}
 }
@@ -372,10 +378,10 @@ func TestMemoryTemplatePromptsCarrySpecificsAndCoverage(t *testing.T) {
 	cfg := map[string]any(template.Config)
 	prompt, _ := structure.HypergraphPrompts(cfg, "")
 	for _, want := range []string{
-		"Keep the numbers, dates, names and titles given",
-		"Every specific inside a kept claim",
+		"Keep the numbers, dates, names and titles",
+		"drop filler words instead of specifics",
 		"One row per claim",
-		"dropping a specific",
+		"never a summary row over several claims",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("extraction prompt is missing %q", want)
@@ -392,5 +398,178 @@ func TestFactTypesOf(t *testing.T) {
 	})
 	if strings.Join(got, ",") != "memory_facts,observation" {
 		t.Fatalf("factTypesOf() = %v, want [memory_facts observation]", got)
+	}
+}
+
+// TestMemoryFactRowInfersAnUndatedEventFromItsText pins the write-side fallback:
+// the template asks the model to resolve relative dates, and a model that skips
+// occurred_start leaves an event undated — which no reader can repair later,
+// because the turn it was relative to is gone. hindsight fills it from the row's
+// own text; so does the row builder.
+func TestMemoryFactRowInfersAnUndatedEventFromItsText(t *testing.T) {
+	turn := time.Date(2024, 4, 25, 18, 30, 0, 0, time.UTC)
+	item, ok := memoryFactRow(map[string]any{
+		"name":      "The user deployed the billing export yesterday",
+		"fact_kind": "event",
+		"fact_type": "world",
+	}, turn, "")
+	if !ok {
+		t.Fatal("an event fact was dropped")
+	}
+	if item.OccurredStart != "2024-04-24 00:00:00" {
+		t.Fatalf("occurred_start = %q, want the day before the turn", item.OccurredStart)
+	}
+	// A point event spans the instant it happened, so the window closes on the
+	// same date the model named only a start for.
+	if item.OccurredEnd != item.OccurredStart {
+		t.Fatalf("occurred_end = %q, want the inferred start", item.OccurredEnd)
+	}
+	if item.ValidAt != item.OccurredStart {
+		t.Fatalf("valid_at = %q, want the event's own date", item.ValidAt)
+	}
+	// The kind survives the write: without it a recall cannot tell an event
+	// whose window is missing from a preference that never had one.
+	if item.Meta.FactKind != "event" {
+		t.Fatalf("meta fact_kind = %q, want event", item.Meta.FactKind)
+	}
+}
+
+// TestMemoryFactRowLeavesAnUndatedEventUndated pins the negative half: no
+// relative expression means no date. The fallback must not invent one.
+func TestMemoryFactRowLeavesAnUndatedEventUndated(t *testing.T) {
+	turn := time.Date(2024, 4, 25, 18, 30, 0, 0, time.UTC)
+	item, ok := memoryFactRow(map[string]any{
+		"name":      "The user deployed the billing export",
+		"fact_kind": "event",
+		"fact_type": "world",
+	}, turn, "")
+	if !ok {
+		t.Fatal("an event fact was dropped")
+	}
+	if item.OccurredStart != "" || item.OccurredEnd != "" {
+		t.Fatalf("occurred window = %q..%q, want it empty", item.OccurredStart, item.OccurredEnd)
+	}
+}
+
+// TestMemoryFactRowDoesNotDateAConversationFact pins the fact_kind gate. A
+// preference or a trait is not an occurrence: giving it a date would let
+// "yesterday" in a quoted sentence rewrite its timeline.
+func TestMemoryFactRowDoesNotDateAConversationFact(t *testing.T) {
+	turn := time.Date(2024, 4, 25, 18, 30, 0, 0, time.UTC)
+	item, ok := memoryFactRow(map[string]any{
+		"name":      "The user prefers dark mode since yesterday",
+		"fact_kind": "conversation",
+		"fact_type": "world",
+	}, turn, "")
+	if !ok {
+		t.Fatal("a conversation fact was dropped")
+	}
+	if item.OccurredStart != "" || item.OccurredEnd != "" {
+		t.Fatalf("occurred window = %q..%q, want none for a non-event", item.OccurredStart, item.OccurredEnd)
+	}
+	if item.Meta.FactKind != "conversation" {
+		t.Fatalf("meta fact_kind = %q, want conversation", item.Meta.FactKind)
+	}
+}
+
+// TestProjectMemoryRowReturnsTheFactKind pins the read half: the classification
+// the extractor used to decide on a date comes back with the row, so a caller
+// can tell an undated event from a statement that is not an event at all.
+func TestProjectMemoryRowReturnsTheFactKind(t *testing.T) {
+	entry := &memoryFusionScore{Row: map[string]interface{}{
+		"content":      "The user deployed the billing export",
+		"message_type": "memory_facts",
+		"meta":         `{"fact_kind":"event","fact_type":"world"}`,
+	}}
+	if got := projectMemoryRow(entry, false)["fact_kind"]; got != "event" {
+		t.Fatalf("projected fact_kind = %v", got)
+	}
+
+	without := &memoryFusionScore{Row: map[string]interface{}{
+		"content":      "The user prefers dark mode",
+		"message_type": "memory_facts",
+	}}
+	if _, present := projectMemoryRow(without, false)["fact_kind"]; present {
+		t.Fatal("fact_kind must stay out of the response when the row carries none")
+	}
+}
+
+// TestMemoryFactRowKeepsAnExplicitWindowOverInference pins precedence: what the
+// model read from the conversation outranks a phrase match.
+func TestMemoryFactRowKeepsAnExplicitWindowOverInference(t *testing.T) {
+	turn := time.Date(2024, 4, 25, 18, 30, 0, 0, time.UTC)
+	item, ok := memoryFactRow(map[string]any{
+		"name":           "The user deployed the billing export yesterday",
+		"fact_kind":      "event",
+		"fact_type":      "world",
+		"occurred_start": "2024-04-20 09:00:00",
+	}, turn, "")
+	if !ok {
+		t.Fatal("an event fact was dropped")
+	}
+	if item.OccurredStart != "2024-04-20 09:00:00" {
+		t.Fatalf("occurred_start = %q, want the model's window", item.OccurredStart)
+	}
+}
+
+// TestMemoryConversationChunksCarryTheScope pins the request-side half of the
+// row context: every window reaches the extractor with the memory's own scope,
+// the way hindsight's retain message carries `Context: ...` ahead of the chunk.
+func TestMemoryConversationChunksCarryTheScope(t *testing.T) {
+	conversation := "User Input: what next?\nAgent Response: ship the export"
+	scoped := memoryConversationChunks("src", conversation, "", "Alice's budget tracker project")
+	if len(scoped) != 1 {
+		t.Fatalf("chunks = %d, want 1", len(scoped))
+	}
+	if !strings.HasPrefix(scoped[0].Text, "Context: Alice's budget tracker project") {
+		t.Fatalf("chunk text = %q, want the scope first", scoped[0].Text)
+	}
+	plain := memoryConversationChunks("src", conversation, "", "")
+	if strings.Contains(plain[0].Text, "Context: ") {
+		t.Fatalf("chunk text = %q, want no scope line when the memory has none", plain[0].Text)
+	}
+}
+
+// TestMemoryFactRowStampsTheScopeContext pins the stored half: the scope rides
+// in meta, so a recalled row can say which project it belongs to without being
+// re-embedded or re-read.
+func TestMemoryFactRowStampsTheScopeContext(t *testing.T) {
+	item, ok := memoryFactRow(map[string]any{
+		"name":      "The user shipped the billing export",
+		"fact_kind": "conversation",
+	}, time.Time{}, "Alice's budget tracker project")
+	if !ok {
+		t.Fatal("a fact row was dropped")
+	}
+	if item.Meta.Context != "Alice's budget tracker project" {
+		t.Fatalf("meta.context = %q, want the memory's scope", item.Meta.Context)
+	}
+	// The scope is not part of the indexed text: it is the same string on every
+	// row, so embedding it would make every row look alike.
+	if strings.Contains(item.Content, "budget tracker") {
+		t.Fatalf("content = %q, want the scope kept out of the searchable text", item.Content)
+	}
+}
+
+// TestProjectMemoryRowReturnsTheScopeContext pins the read half: the scope comes
+// back as its own field, so a caller can render it beside the row instead of
+// guessing what "the app" refers to.
+func TestProjectMemoryRowReturnsTheScopeContext(t *testing.T) {
+	entry := &memoryFusionScore{Row: map[string]interface{}{
+		"content":      "The user shipped the billing export",
+		"message_type": "memory_facts",
+		"meta":         `{"context":"Alice's budget tracker project"}`,
+	}}
+	projected := projectMemoryRow(entry, false)
+	if got := projected["context"]; got != "Alice's budget tracker project" {
+		t.Fatalf("projected context = %v", got)
+	}
+
+	without := &memoryFusionScore{Row: map[string]interface{}{
+		"content":      "The user shipped the billing export",
+		"message_type": "memory_facts",
+	}}
+	if _, present := projectMemoryRow(without, false)["context"]; present {
+		t.Fatal("context must stay out of the response when the row carries none")
 	}
 }
