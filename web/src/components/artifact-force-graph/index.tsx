@@ -20,10 +20,12 @@ import escape from 'lodash/escape';
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import ForceGraph2D, { type ForceGraphMethods } from 'react-force-graph-2d';
+import { ArtifactGraphLegend } from './graph-legend';
 import {
   getNodeColor as defaultGetNodeColor,
   getNodeRadius as defaultGetNodeRadius,
   MinNodeRadius,
+  NodeRelSize,
 } from './node-style';
 import {
   type ArtifactForceGraphProps,
@@ -145,7 +147,7 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
           width={dimensions.width}
           height={dimensions.height}
           graphData={graphData}
-          nodeRelSize={1}
+          nodeRelSize={NodeRelSize}
           nodeColor={nodeColor}
           nodeVal={nodeVal}
           cooldownTicks={100}
@@ -161,6 +163,10 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
           linkLabel={getLinkLabel}
         />
       )}
+      <ArtifactGraphLegend
+        nodes={graphData.nodes}
+        linkCount={graphData.links.length}
+      />
       {totalEntities !== undefined && returnedEntities !== undefined && (
         <div className="absolute top-2 right-2 z-10 rounded-md border border-border-button bg-bg-card px-2 py-1 text-xs text-text-secondary">
           {t('knowledgeCompilation.graphEntityCount', {
