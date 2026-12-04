@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"sort"
@@ -203,12 +202,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":           common.CodeSuccess,
-		"data":           data,
-		"message":        "success",
-		"total_datasets": total,
-	})
+	common.RespondSuccessList(c, data, "success", total)
 }
 
 // CreateDataset handles POST /api/v1/datasets.
