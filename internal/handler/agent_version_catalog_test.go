@@ -33,16 +33,26 @@ import (
 	"ragflow/internal/service"
 )
 
+func ensureAgentCatalogTestUser(t *testing.T, db *gorm.DB, id, nickname string) {
+	t.Helper()
+	result := db.Model(&entity.User{}).Where("id = ?", id).Update("nickname", nickname)
+	if result.Error != nil {
+		t.Fatalf("update test user %q: %v", id, result.Error)
+	}
+	if result.RowsAffected > 0 {
+		return
+	}
+	if err := db.Create(&entity.User{ID: id, Nickname: nickname}).Error; err != nil {
+		t.Fatalf("create test user %q: %v", id, err)
+	}
+}
+
 func TestListVersionCatalog(t *testing.T) {
 	for _, category := range []string{"dataflow", "agent"} {
 		t.Run(category, func(t *testing.T) {
 			c, w, db := setupGinContextWithUserAndDB(t, "GET", "/api/v1/agents/versions?category="+category)
-			if err := db.Create(&[]entity.User{
-				{ID: "user-1", Nickname: "Pipeline owner"},
-				{ID: "user-2", Nickname: "Shared owner"},
-			}).Error; err != nil {
-				t.Fatal(err)
-			}
+			ensureAgentCatalogTestUser(t, db, "user-1", "Pipeline owner")
+			ensureAgentCatalogTestUser(t, db, "user-2", "Shared owner")
 			canvases := []entity.UserCanvas{
 				{ID: "pipe-1", UserID: "user-1", Title: sptr("Invoices"), Description: sptr("Invoice parser"), CanvasCategory: "dataflow_canvas"},
 				{ID: "pipe-empty", UserID: "user-1", CanvasCategory: "dataflow_canvas"},
@@ -172,12 +182,8 @@ func TestListVersionCatalogEmpty(t *testing.T) {
 func TestListVersionCatalogSharedPipeline(t *testing.T) {
 	c, w, db := setupGinContextWithUserAndDB(t, "GET", "/api/v1/agents/versions?category=dataflow")
 	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "team"))
-	if err := db.Create(&[]entity.User{
-		{ID: "user-1", Nickname: "Caller"},
-		{ID: "user-2", Nickname: "Shared owner"},
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
+	ensureAgentCatalogTestUser(t, db, "user-1", "Caller")
+	ensureAgentCatalogTestUser(t, db, "user-2", "Shared owner")
 	if err := db.Create(&entity.UserTenant{
 		ID: "membership", UserID: "user-1", TenantID: "team", Role: "normal", Status: sptr(string(entity.TenantMembershipStatusJoined)),
 	}).Error; err != nil {

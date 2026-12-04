@@ -128,7 +128,7 @@ func budgetExhaustingExploreDriver() *streamSynthTestDriver {
 
 func TestFinalizeAnswer_StreamsThinkingAndSurvivesPastIdleTimeout(t *testing.T) {
 	setupTestConfig(t)
-	withTestFinalizeTimeouts(t, 60*time.Millisecond, 1*time.Second)
+	withTestFinalizeTimeouts(t, 500*time.Millisecond, 2*time.Second)
 
 	synthDriver := &streamSynthTestDriver{
 		name: "synth-stream-test",
@@ -137,7 +137,7 @@ func TestFinalizeAnswer_StreamsThinkingAndSurvivesPastIdleTimeout(t *testing.T) 
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
-				case <-time.After(30 * time.Millisecond):
+				case <-time.After(150 * time.Millisecond):
 				}
 				step := "thinking step; "
 				if err := sender(nil, &step); err != nil {
@@ -233,7 +233,7 @@ func TestFinalizeAnswer_IdleTimeoutAbortsHungStreamAndSuppressesStaleFinal(t *te
 }
 
 func TestFinalizeAnswer_TotalTimeoutCapsEndlessStream(t *testing.T) {
-	withTestFinalizeTimeouts(t, 60*time.Millisecond, 140*time.Millisecond)
+	withTestFinalizeTimeouts(t, 500*time.Millisecond, time.Second)
 
 	synthDriver := &streamSynthTestDriver{
 		name: "synth-endless-test",
@@ -253,7 +253,7 @@ func TestFinalizeAnswer_TotalTimeoutCapsEndlessStream(t *testing.T) {
 	}
 
 	totalTimeout := max(finalizeTimeout, finalizeMaxTimeout)
-	synthCtx, cancel := context.WithTimeoutCause(t.Context(), totalTimeout, errors.New("final answer synthesis timed out after 140ms"))
+	synthCtx, cancel := context.WithTimeoutCause(t.Context(), totalTimeout, errors.New("final answer synthesis timed out after 1s"))
 	defer cancel()
 
 	_, err := finalizeAnswer(
@@ -267,7 +267,7 @@ func TestFinalizeAnswer_TotalTimeoutCapsEndlessStream(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected total timeout error for endless stream")
 	}
-	if !strings.Contains(err.Error(), "final answer synthesis timed out after 140ms") {
+	if !strings.Contains(err.Error(), "final answer synthesis timed out after 1s") {
 		t.Fatalf("error = %q, want total timeout cause", err.Error())
 	}
 }

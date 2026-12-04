@@ -17,8 +17,6 @@ package knowledge_compile
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -1117,8 +1115,7 @@ func datasetLevelID(tenant, kb string, p kccommon.Product) string {
 }
 
 func hashStr(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
+	return common.SHA256Hex(s)
 }
 
 // mergedInputHash derives a canonical SHA-256 fingerprint of a WriteMerged
