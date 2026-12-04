@@ -40,6 +40,24 @@ const (
 	// strong hit still needs the rows around it: a date, a name, the sentence
 	// that states the outcome.
 	memoryGuardMinRows = 5
+	// memoryGuardDefaultObservationQuota is the share observations may occupy
+	// when the caller does not set one. A consolidation pass rewrites many facts
+	// into a handful of summaries, so an unbounded observation share pushes the
+	// source statements out of a fixed window: measured on BEAM, observations
+	// filled 35 of 41 rows. 0.4 leaves the statements the majority.
+	memoryGuardDefaultObservationQuota = 0.4
+	// memoryGuardFactPoolTokens is the budget the source facts are read under,
+	// in tokens: hindsight's recall budget. Observations are appended after the
+	// facts rather than competing with them for the same slots.
+	memoryGuardFactPoolTokens = 4096
+	// memoryGuardFactPoolCharsPerToken converts that budget into characters, the
+	// same rough ratio the answer path uses (memory rows are short and this path
+	// has no tokenizer).
+	memoryGuardFactPoolCharsPerToken = 4
+	// memoryGuardFactPoolFloor is how many facts survive even a very tight
+	// budget: a question needs the rows around the strongest hit (the date, the
+	// name, the sentence that states the outcome).
+	memoryGuardFactPoolFloor = 5
 )
 
 // applyMemoryContextGuards narrows a reranked candidate list with the knobs the
@@ -53,7 +71,10 @@ const (
 //     never fewer than memoryGuardMinRows.
 //   - observation_quota: share of the list observation rows may occupy. A
 //     consolidation pass can otherwise push the source facts out of a fixed
-//     window.
+//     window. Defaults to memoryGuardDefaultObservationQuota; 1 disables it.
+//   - fact_pool_tokens: character budget the source facts are read under.
+//     Observations are appended after them, so a summary never takes a slot a
+//     statement needed. Defaults to memoryGuardFactPoolTokens; 0 disables it.
 func applyMemoryContextGuards(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {
 	if len(rows) == 0 {
 		return rows
@@ -63,7 +84,8 @@ func applyMemoryContextGuards(rows []*memoryFusionScore, params map[string]inter
 		return rows
 	}
 	rows = memoryGuardScoreRatio(rows, params)
-	return memoryGuardObservationQuota(rows, params)
+	rows = memoryGuardObservationQuota(rows, params)
+	return memoryGuardFactPoolBudget(rows, params)
 }
 
 func memoryGuardEvidenceFloor(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {
@@ -116,7 +138,10 @@ func memoryGuardScoreRatio(rows []*memoryFusionScore, params map[string]interfac
 
 func memoryGuardObservationQuota(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {
 	quota, ok := memoryGuardParam(params, "observation_quota")
-	if !ok || quota < 0 || quota >= 1 {
+	if !ok {
+		quota = memoryGuardDefaultObservationQuota
+	}
+	if quota < 0 || quota >= 1 {
 		return rows
 	}
 	allowed := int(float64(len(rows)) * quota)
@@ -132,6 +157,52 @@ func memoryGuardObservationQuota(rows []*memoryFusionScore, params map[string]in
 		out = append(out, row)
 	}
 	return out
+}
+
+// memoryGuardFactPoolBudget splits the page into source facts and consolidated
+// observations and reads the facts under a token budget, then appends the
+// observations after them.
+//
+// A single relevance-ranked pool lets a summary outrank the statements it was
+// built from: the summary mentions many entities, so it scores high on every
+// arm, and the row that actually states the number the question asks for falls
+// off the page. Reading the facts first (under a budget, never below a floor)
+// keeps the statements reachable, and the observations still ride along as
+// context instead of being dropped.
+func memoryGuardFactPoolBudget(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {
+	tokens, ok := memoryGuardParam(params, "fact_pool_tokens")
+	if !ok {
+		tokens = memoryGuardFactPoolTokens
+	}
+	if tokens <= 0 {
+		return rows
+	}
+	budget := int(tokens) * memoryGuardFactPoolCharsPerToken
+	facts := make([]*memoryFusionScore, 0, len(rows))
+	observations := make([]*memoryFusionScore, 0, len(rows))
+	for _, row := range rows {
+		if strings.EqualFold(memoryStringParam(row.Row["message_type"]), memoryObservationType) {
+			observations = append(observations, row)
+			continue
+		}
+		facts = append(facts, row)
+	}
+	if len(observations) == 0 {
+		return rows
+	}
+	used := 0
+	keptFacts := make([]*memoryFusionScore, 0, len(facts))
+	for _, row := range facts {
+		size := len(memoryStringParam(row.Row["content"])) + 1
+		if used+size > budget && len(keptFacts) >= memoryGuardFactPoolFloor {
+			break
+		}
+		used += size
+		keptFacts = append(keptFacts, row)
+	}
+	out := make([]*memoryFusionScore, 0, len(keptFacts)+len(observations))
+	out = append(out, keptFacts...)
+	return append(out, observations...)
 }
 
 // memoryGuardParam reads a numeric knob that may arrive as JSON (float64), as a

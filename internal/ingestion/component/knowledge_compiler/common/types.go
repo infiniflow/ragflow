@@ -76,6 +76,12 @@ type Param struct {
 	EmbeddingModel string
 	ChatSettings   ChatSettings
 	Language       string
+	// ChunksPerBatch caps how many chunks one extraction call may carry.
+	// 0 keeps the window-packed default (a batch is as large as the model
+	// window allows). A caller that feeds one document section per chunk and
+	// wants each section extracted on its own — memory facts, where a batch of
+	// eighty windows makes the model summarise instead of extract — sets 1.
+	ChunksPerBatch int
 	// SimilarityThreshold defaults to 0.99 when not provided (see Defaults).
 	SimilarityThreshold   float64
 	MaxWorkers            int

@@ -97,11 +97,11 @@ var (
 var errPermanentMemoryTask = errors.New("memory: permanent task failure")
 
 // errMemoryChatCall marks a failed chat model call, for example an exhausted
-// quota. Python's chat models answer such failures in band ("**ERROR**: ..."),
-// which leaves the extraction empty and completes the task with
-// "No memory extracted from raw message." instead of failing it, so Go reports
-// the same outcome instead of retrying or failing the task. Embedding failures
-// are not marked: Python raises there and fails the task.
+// quota. It is transient: the task is retried with backoff instead of being
+// completed with no rows. Completing it would punch a permanent hole in the
+// bank (the window is never extracted again, so its facts cannot be recalled by
+// any later query), and a quota or gateway failure says nothing about the
+// conversation. Embedding failures are not marked: they fail the task directly.
 var errMemoryChatCall = errors.New("memory: chat model call failed")
 
 // memoryNoExtractionProgress is the task progress message Python reports when
@@ -144,19 +144,34 @@ type extractedMemory struct {
 	MessageType string `json:"message_type"`
 	// Meta is the rest of what the pipeline extracted (classification, entities,
 	// evidence). It is stored in the row's generic `meta` column.
-	Meta      memoryRowMeta `json:"meta,omitempty"`
-	Content   string        `json:"content"`
-	ValidAt   string        `json:"valid_at"`
-	InvalidAt string        `json:"invalid_at,omitempty"` // empty means still valid
+	Meta    memoryRowMeta `json:"meta,omitempty"`
+	Content string        `json:"content"`
+	// ValidAt is the row's as-of anchor: when the statement became true. It
+	// mirrors OccurredStart and falls back to the moment the conversation said
+	// the statement (mentioned_at) for a fact with no occurrence window.
+	ValidAt string `json:"valid_at"`
+	// InvalidAt is only ever written by the consolidation pass, when a newer
+	// statement supersedes this one. Extraction leaves it empty: an event that
+	// has ended is still a true statement about the past, and closing the row
+	// would hide it from every as-of read.
+	InvalidAt string `json:"invalid_at,omitempty"`
+	// OccurredStart/OccurredEnd are the event's own window, kept apart from the
+	// validity columns. "When did X happen" is answered from these, while
+	// valid_at/invalid_at answer "is this still the current state". An ongoing
+	// event omits OccurredEnd.
+	OccurredStart string `json:"occurred_start,omitempty"`
+	OccurredEnd   string `json:"occurred_end,omitempty"`
 }
 
 type memoryExtractionCheckpoint struct {
-	MessageID   string        `json:"message_id"`
-	MessageType string        `json:"message_type"`
-	Meta        memoryRowMeta `json:"meta,omitempty"`
-	Content     string        `json:"content"`
-	ValidAt     string        `json:"valid_at"`
-	InvalidAt   string        `json:"invalid_at,omitempty"`
+	MessageID     string        `json:"message_id"`
+	MessageType   string        `json:"message_type"`
+	Meta          memoryRowMeta `json:"meta,omitempty"`
+	Content       string        `json:"content"`
+	ValidAt       string        `json:"valid_at"`
+	InvalidAt     string        `json:"invalid_at,omitempty"`
+	OccurredStart string        `json:"occurred_start,omitempty"`
+	OccurredEnd   string        `json:"occurred_end,omitempty"`
 }
 
 // HandleSaveToMemoryTask claims and resumes one durable memory task. The NATS
@@ -495,14 +510,15 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 
 	extracted, err := s.extractByLLM(ctx, mem, kinds, msg, task.TaskID)
 	if err != nil {
-		if !errors.Is(err, errMemoryChatCall) {
-			return nil, err
+		if errors.Is(err, errMemoryChatCall) {
+			// A failed model call says nothing about the conversation, and the
+			// window it covered is never revisited once the task completes: the
+			// rows it would have produced become permanently unreachable. Retry
+			// the task with backoff instead of completing it with no rows; the
+			// attempt cap turns a lasting failure into a visible task failure.
+			common.Warn(fmt.Sprintf("memory: chat model call failed while extracting task %s: %v", task.TaskID, err))
 		}
-		// A failed chat model call leaves nothing to extract, and Python
-		// reports it as "No memory extracted from raw message." instead of a
-		// task failure.
-		common.Warn(fmt.Sprintf("memory: chat model call failed while extracting task %s: %v", task.TaskID, err))
-		return []extractedMemory{}, nil
+		return nil, err
 	}
 	materialized := materializeMemoryExtraction(ctx, extracted, memoryReferenceTime(msg), s.kvrocksClient)
 	// Dedupe repeats before the checkpoint is persisted: one message often yields
@@ -586,11 +602,13 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	runCtx := permission.WithTenantID(ctx, mem.TenantID)
 	_ = s.updateTaskProgress(ctx, taskID, 0.15, "Prepared conversation and models.")
 
-	// The conversation is handed over as windows, one chunk each, in a single
-	// compiler call: the compiler batches them against the model window and then
-	// runs its LLM-judged merge across every batch. One call per window instead
-	// (the previous shape) kept two windows that describe the same fact from
-	// being merged, which is exactly what the compile stage exists to do.
+	// The conversation is handed over as windows and each window gets its own
+	// extraction call (the compile stage is told ChunksPerBatch=1). Extraction
+	// volume is what decides whether a specific number, date or name survives:
+	// packing eighty windows into one call makes the model summarise the
+	// conversation instead of extracting it. Duplicates that per-window calls
+	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
+	// across conversations, by consolidation.
 	chunks := memoryConversationChunks(sourceID, conversation, s.memorySessionContext(ctx, mem, msg))
 	collected := make([]extractedMemory, 0, len(kinds))
 	for _, kind := range kinds {
@@ -659,6 +677,20 @@ func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemor
 		if parsed, err := time.ParseInLocation(memoryTimeLayout, item.ValidAt, time.Local); err == nil && parsed.After(reference) {
 			item.ValidAt = anchor
 		}
+		// The occurrence window shares valid_at's clamp: an event the model dated
+		// after the turn speaks about is dated at the turn, so the timeline stays
+		// ordered by conversation.
+		if strings.TrimSpace(item.OccurredStart) == "" {
+			item.OccurredStart = ""
+		} else {
+			item.OccurredStart = formatMemoryTime(item.OccurredStart, reference)
+			if parsed, err := time.ParseInLocation(memoryTimeLayout, item.OccurredStart, time.Local); err == nil && parsed.After(reference) {
+				item.OccurredStart = anchor
+			}
+		}
+		// An ended event keeps its end; a missing one stays missing (the event is
+		// still going on) and is not replaced by the extraction clock.
+		item.OccurredEnd, _ = normalizeMemoryTime(item.OccurredEnd)
 		// An invalid_at the model made up normalizes to "", which persists as
 		// nil and leaves the memory valid (Python stores nothing via
 		// fallback=""). Falling back to reference here would instead expire the
@@ -686,12 +718,14 @@ func encodeMemoryExtraction(extracted []extractedMemory) (entity.JSONSlice, erro
 	checkpoint := make([]memoryExtractionCheckpoint, len(extracted))
 	for i, item := range extracted {
 		checkpoint[i] = memoryExtractionCheckpoint{
-			MessageID:   strconv.FormatInt(item.MessageID, 10),
-			MessageType: item.MessageType,
-			Meta:        item.Meta,
-			Content:     item.Content,
-			ValidAt:     item.ValidAt,
-			InvalidAt:   item.InvalidAt,
+			MessageID:     strconv.FormatInt(item.MessageID, 10),
+			MessageType:   item.MessageType,
+			Meta:          item.Meta,
+			Content:       item.Content,
+			ValidAt:       item.ValidAt,
+			InvalidAt:     item.InvalidAt,
+			OccurredStart: item.OccurredStart,
+			OccurredEnd:   item.OccurredEnd,
 		}
 	}
 	data, err := json.Marshal(checkpoint)
@@ -722,12 +756,14 @@ func decodeMemoryExtraction(encoded entity.JSONSlice) ([]extractedMemory, error)
 			return nil, fmt.Errorf("parse message id %q: %w", item.MessageID, parseErr)
 		}
 		extracted[i] = extractedMemory{
-			MessageID:   messageID,
-			MessageType: item.MessageType,
-			Meta:        item.Meta,
-			Content:     item.Content,
-			ValidAt:     item.ValidAt,
-			InvalidAt:   item.InvalidAt,
+			MessageID:     messageID,
+			MessageType:   item.MessageType,
+			Meta:          item.Meta,
+			Content:       item.Content,
+			ValidAt:       item.ValidAt,
+			InvalidAt:     item.InvalidAt,
+			OccurredStart: item.OccurredStart,
+			OccurredEnd:   item.OccurredEnd,
 		}
 	}
 	return extracted, nil
@@ -805,8 +841,13 @@ func buildExtractedMessage(sourceID int64, memoryID string, msg MemoryMessage, i
 	// was said: falling back to mentioned_at keeps the time arm and the as-of
 	// filter from skipping every such row, because a row with no valid_at at all
 	// matches neither a range nor a recency comparison.
-	validAt := item.ValidAt
-	if strings.TrimSpace(validAt) == "" {
+	validAt := strings.TrimSpace(item.ValidAt)
+	if validAt == "" {
+		// A fact with no separate validity anchor takes the event's own start: the
+		// row became true when it happened, not when the conversation said it.
+		validAt = strings.TrimSpace(item.OccurredStart)
+	}
+	if validAt == "" {
 		validAt = mentionedAt
 	}
 	message := map[string]any{
@@ -842,6 +883,22 @@ func buildExtractedMessage(sourceID int64, memoryID string, msg MemoryMessage, i
 		}
 	} else {
 		message["invalid_at_flt"] = float64(memoryOpenEndEpochSeconds)
+	}
+	// The occurrence window is stored apart from the validity columns: it answers
+	// "when did this happen" (and an ended event is still a true statement about
+	// the past), while valid_at/invalid_at answer "is this still the current
+	// state". Both keep a numeric companion so a window question is a range.
+	if item.OccurredStart != "" {
+		message["occurred_start"] = item.OccurredStart
+		if seconds, ok := memoryEpochSeconds(item.OccurredStart); ok {
+			message["occurred_start_flt"] = seconds
+		}
+	}
+	if item.OccurredEnd != "" {
+		message["occurred_end"] = item.OccurredEnd
+		if seconds, ok := memoryEpochSeconds(item.OccurredEnd); ok {
+			message["occurred_end_flt"] = seconds
+		}
 	}
 	if !item.Meta.empty() {
 		message["meta"] = encodeMemoryRowMeta(item.Meta)

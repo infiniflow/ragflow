@@ -1886,7 +1886,8 @@ func memoryIntParam(value interface{}, fallback int) int {
 func memoryMessageSelectFields() []string {
 	return []string{
 		"message_id", "message_type", "source_id", "memory_id", "user_id", "agent_id", "session_id",
-		"valid_at", "mentioned_at", "invalid_at", "forget_at", "status", "content",
+		"valid_at", "mentioned_at", "invalid_at", "occurred_start", "occurred_end",
+		"forget_at", "status", "content",
 	}
 }
 

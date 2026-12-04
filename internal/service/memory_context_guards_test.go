@@ -164,8 +164,75 @@ func TestObservationQuotaKeepsSourceFacts(t *testing.T) {
 	}
 }
 
-// TestContextGuardsAreOffByDefault pins the compatibility rule: no params means
-// the list fusion and the reranker produced, untouched.
+// TestObservationQuotaDefaultsToFortyPercent pins the built-in default: the
+// consolidation pass can fill a window with observations, so the cap applies
+// without being asked for. Explicit 1 disables it.
+func TestObservationQuotaDefaultsToFortyPercent(t *testing.T) {
+	rows := make([]*memoryFusionScore, 0, 10)
+	for index := 0; index < 10; index++ {
+		kind := memoryObservationType
+		if index%2 == 0 {
+			kind = "memory_facts"
+		}
+		rows = append(rows, &memoryFusionScore{
+			Row:   guardRow(kind, memoryStringParam(int64(index))),
+			Score: 1 / float64(index+1),
+		})
+	}
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"fact_pool_tokens": 0})
+	observations := 0
+	for _, entry := range kept {
+		if memoryStringParam(entry.Row["message_type"]) == memoryObservationType {
+			observations++
+		}
+	}
+	if want := int(float64(len(rows)) * memoryGuardDefaultObservationQuota); observations != want {
+		t.Fatalf("observations kept = %d, want %d (the default %v quota)", observations, want, memoryGuardDefaultObservationQuota)
+	}
+	off := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1})
+	if len(off) != len(rows) {
+		t.Fatalf("rows = %d, want %d: quota 1 must disable the cap", len(off), len(rows))
+	}
+}
+
+// TestFactPoolBudgetReadsStatementsFirst pins the pool split: a summary that
+// outranks the statement it was built from must not take the page slot the
+// statement needed, and the statements are read under a character budget with a
+// floor so a tight budget still returns the strongest hits.
+func TestFactPoolBudgetReadsStatementsFirst(t *testing.T) {
+	rows := []*memoryFusionScore{
+		{Row: guardRow(memoryObservationType, "the user shipped six features"), Score: 1.0},
+		{Row: guardRow("memory_facts", "the user shipped the billing export"), Score: 0.9},
+		{Row: guardRow("memory_facts", "the user shipped the search rewrite"), Score: 0.8},
+	}
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1})
+	if len(kept) != 3 {
+		t.Fatalf("rows = %d, want 3", len(kept))
+	}
+	if memoryStringParam(kept[0].Row["message_type"]) == memoryObservationType {
+		t.Fatal("an observation outranked the statements on the page")
+	}
+	if memoryStringParam(kept[2].Row["message_type"]) != memoryObservationType {
+		t.Fatal("the observation must still ride along after the statements")
+	}
+
+	// A budget too small for even one row keeps the floor, so a question still
+	// sees the strongest statements instead of an empty context.
+	tight := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1, "fact_pool_tokens": 1})
+	facts := 0
+	for _, entry := range tight {
+		if memoryStringParam(entry.Row["message_type"]) == "memory_facts" {
+			facts++
+		}
+	}
+	if want := min(memoryGuardFactPoolFloor, 2); facts != want {
+		t.Fatalf("facts kept under a 1-token budget = %d, want the floor of %d", facts, want)
+	}
+}
+
+// TestContextGuardsAreOffByDefault pins the compatibility rule for the guards
+// that have no default: evidence_floor and score_ratio do nothing unless asked
+// for, so an unmodified caller keeps the list fusion and the reranker produced.
 func TestContextGuardsAreOffByDefault(t *testing.T) {
 	rows := guardScores("a", "b", "c")
 	if got := applyMemoryContextGuards(rows, nil); len(got) != 3 {

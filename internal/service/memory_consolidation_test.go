@@ -125,11 +125,11 @@ func TestBuildConsolidationPromptCarriesRowsAndObservations(t *testing.T) {
 
 func TestConsolidationMergeInstructionNamesThePartition(t *testing.T) {
 	tests := map[string]string{
-		"world:statement":     "world facts",
-		"assistant:statement": "experiences",
-		"world:procedure":     "procedures",
-		"assistant:procedure": "procedures the agent itself follows",
-		"":                    "world facts",
+		"world:statement":      "world facts",
+		"experience:statement": "experiences",
+		"world:procedure":      "procedures",
+		"experience:procedure": "procedures the agent itself follows",
+		"":                     "world facts",
 	}
 	for group, want := range tests {
 		if got := consolidationMergeInstruction(group); !strings.Contains(got, want) {
@@ -368,14 +368,60 @@ func TestExtractionRowUsesTheGenericColumns(t *testing.T) {
 		MemoryMessage{UserID: "user-1", AgentID: "agent-1", SessionID: "session-1"},
 		extractedMemory{MessageID: 11, MessageType: "memory_facts", Content: "Ran it",
 			Meta: memoryRowMeta{FactType: memoryFactTypeAssistant}})
-	if row["fact_type"] != memoryFactTypeAssistant {
-		t.Fatalf("row fact_type = %v, want %q", row["fact_type"], memoryFactTypeAssistant)
+	// The template's "assistant" is stored as "experience".
+	if row["fact_type"] != memoryFactTypeExperience {
+		t.Fatalf("row fact_type = %v, want %q", row["fact_type"], memoryFactTypeExperience)
 	}
 	for _, retired := range []string{
 		"pathway", "bucket", "observation_id", "observation_key", "proof_count", "source_ids",
 	} {
 		if _, ok := row[retired]; ok {
 			t.Fatalf("extraction row must not carry the per-feature column %q: %+v", retired, row)
+		}
+	}
+}
+
+// TestExtractionRowCarriesTheOccurrenceWindow pins the three time facts on the
+// stored row: valid_at anchors the as-of read, occurred_start/occurred_end answer
+// "when did it happen", and invalid_at stays open because only a superseding
+// statement closes a row — an ended event is still true about the past.
+func TestExtractionRowCarriesTheOccurrenceWindow(t *testing.T) {
+	row := buildExtractedMessage(7, "mem-1",
+		MemoryMessage{UserID: "user-1", CreatedAt: "2026-02-10 10:00:00"},
+		extractedMemory{
+			MessageID: 11, MessageType: "memory_facts", Content: "Alice visited Paris",
+			OccurredStart: "2026-02-01 00:00:00", OccurredEnd: "2026-02-28 23:59:59",
+		})
+	if row["valid_at"] != "2026-02-01 00:00:00" {
+		t.Fatalf("valid_at = %v, want the occurrence start", row["valid_at"])
+	}
+	if row["occurred_start"] != "2026-02-01 00:00:00" || row["occurred_end"] != "2026-02-28 23:59:59" {
+		t.Fatalf("occurred window = %v..%v", row["occurred_start"], row["occurred_end"])
+	}
+	if _, ok := row["occurred_start_flt"]; !ok {
+		t.Fatalf("occurred_start has no numeric companion: %+v", row)
+	}
+	if _, ok := row["occurred_end_flt"]; !ok {
+		t.Fatalf("occurred_end has no numeric companion: %+v", row)
+	}
+	if row["invalid_at"] != nil {
+		t.Fatalf("invalid_at = %v, want nil: extraction must not close a row", row["invalid_at"])
+	}
+	if row["invalid_at_flt"] == nil {
+		t.Fatalf("an open row must carry the far-future sentinel: %+v", row)
+	}
+
+	// A conversation fact states no occurrence window: valid_at falls back to
+	// when it was said, and no occurrence column is written.
+	conversation := buildExtractedMessage(7, "mem-1",
+		MemoryMessage{UserID: "user-1", CreatedAt: "2026-02-10 10:00:00"},
+		extractedMemory{MessageID: 12, MessageType: "memory_facts", Content: "Alice prefers tea"})
+	if conversation["valid_at"] != "2026-02-10 10:00:00" {
+		t.Fatalf("valid_at = %v, want the mentioned_at fallback", conversation["valid_at"])
+	}
+	for _, key := range []string{"occurred_start", "occurred_end", "occurred_start_flt", "occurred_end_flt"} {
+		if _, ok := conversation[key]; ok {
+			t.Fatalf("a fact with no event time wrote %q: %+v", key, conversation)
 		}
 	}
 }

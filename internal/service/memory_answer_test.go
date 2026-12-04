@@ -123,14 +123,49 @@ func TestMemoryAnswerContextRendersRankedRows(t *testing.T) {
 	}
 
 	lines := strings.Split(contextText, "\n")
-	if len(lines) != 2 {
-		t.Fatalf("context lines = %d, want 2: %q", len(lines), contextText)
+	// The row renders its statement, the window it occurred in, when it was said
+	// and its type, one facet per line: folding them into one line made the model
+	// read the date as part of the statement.
+	if len(lines) != 6 {
+		t.Fatalf("context lines = %d, want 6: %q", len(lines), contextText)
 	}
-	if lines[0] != "[1] Alice joined Acme in March 2021. (valid at 2021-03-01T00:00:00Z) {memory_facts}" {
+	if lines[0] != "[1] Alice joined Acme in March 2021." {
 		t.Fatalf("first line = %q", lines[0])
 	}
-	if lines[1] != "[2] Alice left Acme in June 2023. {observation}" {
-		t.Fatalf("second line = %q", lines[1])
+	if lines[1] != "Occurred: 2021-03-01T00:00:00Z" {
+		t.Fatalf("occurred line = %q", lines[1])
+	}
+	if lines[2] != "Type: memory_facts" {
+		t.Fatalf("type line = %q", lines[2])
+	}
+	// An observation's mentioned_at is the consolidation clock, not the
+	// conversation's, so it is not rendered at all.
+	if strings.Contains(contextText, "Mentioned: ") {
+		t.Fatalf("an observation rendered a mentioned_at: %q", contextText)
+	}
+	if lines[4] != "[2] Alice left Acme in June 2023." || lines[5] != "Type: observation" {
+		t.Fatalf("observation lines = %q", lines[4:])
+	}
+}
+
+// TestMemoryAnswerContextPutsStatementsBeforeObservations pins the pool split:
+// an observation restates several facts in one sentence, so it follows the
+// statements instead of outranking the row that states the asked detail.
+func TestMemoryAnswerContextPutsStatementsBeforeObservations(t *testing.T) {
+	rows := []map[string]interface{}{
+		{"message_id": "1", "message_type": "observation", "content": "The user shipped six features."},
+		{"message_id": "2", "message_type": "memory_facts", "content": "The user shipped the billing export."},
+		{"message_id": "3", "message_type": "observation", "content": "The user shipped the search rewrite."},
+	}
+	references, _, _ := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens)
+	if len(references) != 3 {
+		t.Fatalf("references = %d, want 3", len(references))
+	}
+	if references[0].MessageID != "2" {
+		t.Fatalf("first reference = %q, want the statement row", references[0].MessageID)
+	}
+	if references[1].MessageID != "1" || references[2].MessageID != "3" {
+		t.Fatalf("observation order = %q, %q, want the recall order kept", references[1].MessageID, references[2].MessageID)
 	}
 }
 
@@ -168,8 +203,7 @@ func TestMemoryAnswerContextStopsAtTheTokenBudget(t *testing.T) {
 }
 
 // TestMemoryAnswerContextSkipsEmptyRows pins that a row without text is neither
-// cited nor counted against the budget, and that the numbering stays the recall
-// position rather than being compacted.
+// cited nor counted against the budget.
 func TestMemoryAnswerContextSkipsEmptyRows(t *testing.T) {
 	rows := []map[string]interface{}{
 		{"message_id": "1001", "content": ""},
@@ -183,8 +217,8 @@ func TestMemoryAnswerContextSkipsEmptyRows(t *testing.T) {
 	if len(references) != 1 || references[0].MessageID != "1003" {
 		t.Fatalf("references = %+v, want only the last row", references)
 	}
-	if contextText != "[3] The only fact." {
-		t.Fatalf("context = %q, want the recall position preserved", contextText)
+	if contextText != "[1] The only fact." {
+		t.Fatalf("context = %q, want the empty rows skipped, not numbered", contextText)
 	}
 }
 

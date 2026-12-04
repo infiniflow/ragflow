@@ -125,7 +125,15 @@ Rules:
 - Rows carry dates. Convert relative statements into absolute ones when the question asks for a
   date, and compare dates numerically when it asks which came first.
 - For counting questions, list the items you found first, then count them. Count each item once.
-- When rows disagree, give both and say which is newer; do not silently pick one.
+- A row's Occurred window is when it happened; its Mentioned date is when the conversation said
+  it. Two rows about the same thing are ordered by Mentioned, and a span is computed from Occurred.
+- When the question asks what is true now and rows state different values for the same facet, give
+  the newest value and say the older one is history.
+- When the question asks about a past moment, or about what was said, planned or asked for, report
+  each value with its date instead of keeping only the newest one.
+- When a denial and a claim about the same topic cannot be ordered by Mentioned, say the memory is
+  inconsistent about that topic, quote both statements, and ask which one is correct. Do not
+  silently pick one side.
 - Answer in the language of the question, concisely, and name the items you used.`
 
 // AnswerMemory answers one question from one memory: four-arm recall, the
@@ -196,44 +204,115 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 
 // memoryAnswerContext renders the recalled rows into the model's context under a
 // character budget, in the order recall produced (the reranker's order).
+//
+// Statements are rendered before consolidated observations: an observation
+// restates several facts in one sentence, so it reads as a summary of the page
+// rather than as evidence for one detail the question asks about. Within each
+// group the recall order is kept.
 func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]MemoryAnswerReference, string, bool) {
 	budget := maxTokens * memoryAnswerCharsPerToken
+	facts, observations := partitionMemoryAnswerRows(rows)
 	references := make([]MemoryAnswerReference, 0, len(rows))
 	var rendered strings.Builder
 	truncated := false
-	for index, row := range rows {
-		text := strings.TrimSpace(memoryStringParam(row["content"]))
-		if text == "" {
-			continue
+	index := 0
+	for _, group := range [][]map[string]interface{}{facts, observations} {
+		for _, row := range group {
+			text := strings.TrimSpace(memoryStringParam(row["content"]))
+			if text == "" {
+				continue
+			}
+			index++
+			line := fmt.Sprintf("[%d] %s\n", index, text)
+			// Occurred answers "when did it happen"; Mentioned answers "when was
+			// it said". They are separate lines because a row can carry both and
+			// conflating them made every observation look like the newest
+			// statement. Old rows only have valid_at/invalid_at, which are the
+			// same window when occurred_* was not written yet.
+			occurredStart := memoryAnswerOccurredStart(row)
+			occurredEnd := memoryAnswerOccurredEnd(row)
+			if occurredStart != "" || occurredEnd != "" {
+				line += "Occurred: " + occurredSpan(occurredStart, occurredEnd) + "\n"
+			}
+			// An observation's mentioned_at is when the consolidator rewrote it,
+			// not when the conversation said it, so it would order the row as the
+			// newest statement. Only statements carry a usable mentioned_at.
+			mentionedAt := strings.TrimSpace(memoryStringParam(row["mentioned_at"]))
+			if mentionedAt != "" && !strings.EqualFold(memoryStringParam(row["message_type"]), memoryObservationType) {
+				line += "Mentioned: " + mentionedAt + "\n"
+			}
+			if typeName := strings.TrimSpace(memoryStringParam(row["message_type"])); typeName != "" {
+				line += "Type: " + typeName + "\n"
+			}
+			line += "\n"
+			if rendered.Len()+len(line) > budget {
+				truncated = true
+				break
+			}
+			rendered.WriteString(line)
+			reference := MemoryAnswerReference{
+				MessageID:   strings.TrimSpace(memoryStringParam(row["message_id"])),
+				SourceID:    strings.TrimSpace(memoryStringParam(row["source_id"])),
+				MessageType: strings.TrimSpace(memoryStringParam(row["message_type"])),
+				Text:        text,
+				ValidAt:     strings.TrimSpace(memoryStringParam(row["valid_at"])),
+				Score:       memoryNumberParam(row["score"]),
+				Arms:        strings.TrimSpace(memoryStringParam(row["retrieval"])),
+			}
+			if reranked, ok := row["rerank_score"]; ok {
+				reference.RerankScore = memoryNumberParam(reranked)
+			}
+			references = append(references, reference)
 		}
-		line := fmt.Sprintf("[%d] %s", index+1, text)
-		if validAt := strings.TrimSpace(memoryStringParam(row["valid_at"])); validAt != "" {
-			line += " (valid at " + validAt + ")"
-		}
-		if typeName := strings.TrimSpace(memoryStringParam(row["message_type"])); typeName != "" {
-			line += " {" + typeName + "}"
-		}
-		line += "\n"
-		if rendered.Len()+len(line) > budget {
-			truncated = true
+		if truncated {
 			break
 		}
-		rendered.WriteString(line)
-		reference := MemoryAnswerReference{
-			MessageID:   strings.TrimSpace(memoryStringParam(row["message_id"])),
-			SourceID:    strings.TrimSpace(memoryStringParam(row["source_id"])),
-			MessageType: strings.TrimSpace(memoryStringParam(row["message_type"])),
-			Text:        text,
-			ValidAt:     strings.TrimSpace(memoryStringParam(row["valid_at"])),
-			Score:       memoryNumberParam(row["score"]),
-			Arms:        strings.TrimSpace(memoryStringParam(row["retrieval"])),
-		}
-		if reranked, ok := row["rerank_score"]; ok {
-			reference.RerankScore = memoryNumberParam(reranked)
-		}
-		references = append(references, reference)
 	}
 	return references, strings.TrimSpace(rendered.String()), truncated
+}
+
+// partitionMemoryAnswerRows splits the page into statements and observations,
+// keeping the recall order inside each group.
+func partitionMemoryAnswerRows(rows []map[string]interface{}) (facts, observations []map[string]interface{}) {
+	facts = make([]map[string]interface{}, 0, len(rows))
+	observations = make([]map[string]interface{}, 0, len(rows))
+	for _, row := range rows {
+		if strings.EqualFold(memoryStringParam(row["message_type"]), memoryObservationType) {
+			observations = append(observations, row)
+			continue
+		}
+		facts = append(facts, row)
+	}
+	return facts, observations
+}
+
+// memoryAnswerOccurredStart reads the event's start, falling back to valid_at
+// for rows written before the occurrence window had its own column.
+func memoryAnswerOccurredStart(row map[string]interface{}) string {
+	if start := strings.TrimSpace(memoryStringParam(row["occurred_start"])); start != "" {
+		return start
+	}
+	return strings.TrimSpace(memoryStringParam(row["valid_at"]))
+}
+
+// memoryAnswerOccurredEnd reads the event's end, falling back to invalid_at for
+// rows written before the occurrence window had its own column.
+func memoryAnswerOccurredEnd(row map[string]interface{}) string {
+	if end := strings.TrimSpace(memoryStringParam(row["occurred_end"])); end != "" {
+		return end
+	}
+	return strings.TrimSpace(memoryStringParam(row["invalid_at"]))
+}
+
+// occurredSpan renders a window ("A to B") or a single instant.
+func occurredSpan(start, end string) string {
+	if start == "" {
+		return end
+	}
+	if end == "" || end == start {
+		return start
+	}
+	return start + " to " + end
 }
 
 // answerWithChatModel runs the one completion the answer needs, on the memory's

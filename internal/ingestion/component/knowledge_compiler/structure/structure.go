@@ -115,6 +115,9 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		Lang:         param.Language,
 		ParserConfig: parserConfig,
 		TemplateID:   param.TemplateID,
+		// A caller that wants one chunk per extraction call says so here; the
+		// env override below stays the global knob for the other variants.
+		ChunksPerBatch: param.ChunksPerBatch,
 	}
 
 	nodePrompt, edgePromptTmpl := HypergraphPrompts(parserConfig, param.Language)
@@ -139,12 +142,18 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		budget = 4096
 	}
 	batches := common.PackBatches(inputs.Chunks, budget, deps.Tokenizer)
-	// _STRUCT_MAX_CHUNKS_PER_BATCH: optional chunk-count cap
-	// per extraction batch (0 = window-packed only — a heading has to see its
-	// whole section to own it; the 4-per-batch rule belongs to tree's claim
-	// harvesting). Overridable for benchmarking, mirrored verbatim.
-	if cap := structureBatchCap(); cap > 0 {
-		batches = capBatchChunkCount(batches, cap)
+	// The per-run cap wins over the env knob: a caller that feeds one section
+	// per chunk (memory facts) asked for one call per chunk, and packing several
+	// of them into one call is exactly the summarising behaviour it is avoiding.
+	// _STRUCT_MAX_CHUNKS_PER_BATCH stays the global default for everything else
+	// (0 = window-packed only — a heading has to see its whole section to own it;
+	// the 4-per-batch rule belongs to tree's claim harvesting).
+	batchCap := cfg.ChunksPerBatch
+	if batchCap <= 0 {
+		batchCap = structureBatchCap()
+	}
+	if batchCap > 0 {
+		batches = capBatchChunkCount(batches, batchCap)
 	}
 	runtime.ReportProgressMessage(ctx, "Compiler", fmt.Sprintf(
 		"%s-template: %d chunk(s) -> %d batch(es)", compileType, len(inputs.Chunks), len(batches)))

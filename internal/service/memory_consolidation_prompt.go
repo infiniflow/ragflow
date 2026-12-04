@@ -156,11 +156,11 @@ func buildConsolidationPrompt(mem *CreateMemoryResponse, rows []consolidationSou
 // procedure, which is ordered steps rather than a statement.
 func consolidationMergeInstruction(group string) string {
 	switch group {
-	case memoryFactTypeAssistant + ":" + mergeShapeProcedure:
+	case memoryFactTypeExperience + ":" + mergeShapeProcedure:
 		return "These rows and observations are procedures the agent itself follows. State the goal and the ordered steps; never merge a one-off event into it."
 	case memoryFactTypeWorld + ":" + mergeShapeProcedure:
 		return "These rows and observations are procedures: a repeatable way of doing something. State the goal and the ordered steps; never merge a one-off event into it."
-	case memoryFactTypeAssistant + ":" + mergeShapeStatement:
+	case memoryFactTypeExperience + ":" + mergeShapeStatement:
 		return "These rows and observations are experiences: what the agent or the user went through. State the action and its outcome; never turn an experience into a general truth about the world."
 	default:
 		return "These rows and observations are world facts: what is or was true. State the current state of the world; keep an event's occurrence window when it has one, and never write what someone did or felt about it as a general truth."

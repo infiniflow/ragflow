@@ -485,6 +485,7 @@ func MemoryMessageBaseProperties() map[string]interface{} {
 			"type":   "date",
 			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
 		},
+
 		"forget_at": map[string]interface{}{
 			"type":   "date",
 			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
@@ -497,7 +498,7 @@ func MemoryMessageBaseProperties() map[string]interface{} {
 // consolidation pass that merges its rows share them:
 //
 //	consolidated_at  when the consolidation pass processed the row.
-//	fact_type_kwd    world | assistant | observation, written once by the
+//	fact_type_kwd    world | experience | observation, written once by the
 //	                 writer instead of being re-derived from meta.
 //	meta             JSON state of the row (observation id/key/evidence and
 //	                 whatever a future pipeline needs). It is never filtered
@@ -537,6 +538,18 @@ func MemoryMessageExtraProperties() map[string]interface{} {
 		// another. A row that never expires carries the far-future sentinel.
 		"valid_at_flt":   map[string]interface{}{"type": "double"},
 		"invalid_at_flt": map[string]interface{}{"type": "double"},
+		// The event's own window, kept apart from valid_at/invalid_at: those
+		// answer "is this still the current state", these answer "when did it
+		// happen" (an ended event is still a true statement about the past). They
+		// are declared here rather than in the envelope so an existing memory
+		// index gains them through the incremental mapping update, not only a
+		// freshly created one.
+		"occurred_start": dateField(),
+		"occurred_end":   dateField(),
+		// Numeric companions of the occurrence window, for the same reason: a
+		// "what happened between X and Y" question is a range pushdown.
+		"occurred_start_flt": map[string]interface{}{"type": "double"},
+		"occurred_end_flt":   map[string]interface{}{"type": "double"},
 	}
 }
 

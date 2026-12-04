@@ -185,6 +185,12 @@ func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *Creat
 		TemplateID:     template.ID,
 		TemplateConfig: templateConfig,
 		Variant:        kccommon.VariantStructure,
+		// One window per call. The windows are hindsight's 3000-character
+		// retain chunks; handing the whole conversation over in one window-packed
+		// batch makes the model summarise a hundred turns into a few dozen rows
+		// instead of extracting each claim, and a fact that was never written
+		// cannot be recalled later whatever the retrieval does.
+		ChunksPerBatch: 1,
 	}.Defaults()
 
 	inputs := kccommon.Inputs{
@@ -226,14 +232,16 @@ func memoryItemsFromProducts(products []kccommon.Product, kind string, sourceID,
 // classification fields are the template's output_fields.
 //
 // The row's searchable text is built the way hindsight stores a fact:
-// "what | when | where | who | why", followed by the entity names. Both the
-// embedding and the full-text index are produced from this one string by the
-// tokenizer, so dropping when/where/who/why would leave a query that names a
+// "what | When: ... | Where: ... | Involving: ... | why". Both the embedding and
+// the full-text index are produced from this one string by the tokenizer, so
+// dropping the when/where/participant facets would leave a query that names a
 // time, a place or a participant unable to reach the row. fact_kind stays prompt
-// scaffolding: it only decides whether the window is parsed. occurred_end ends
-// the row's validity, so it lands in invalid_at instead of a meta key of its own.
-// `description` (the source-grounded evidence) stays in meta: hindsight keeps it
-// out of the indexed text as well.
+// scaffolding: it only decides whether the window is parsed.
+//
+// occurred_start/occurred_end are the event's own window and are stored as such;
+// invalid_at belongs to the consolidation pass alone (a superseded statement),
+// never to the extractor. `description` (the source-grounded evidence) stays in
+// meta: hindsight keeps it out of the indexed text as well.
 func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
 	statement := strings.TrimSpace(anyStringValue(payload["name"]))
 	if statement == "" {
@@ -243,16 +251,15 @@ func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
 		return extractedMemory{}, false
 	}
 	factType := strings.ToLower(strings.TrimSpace(anyStringValue(payload["fact_type"])))
-	invalidAt := strings.TrimSpace(anyStringValue(payload["invalid_at"]))
-	if invalidAt == "" {
-		invalidAt = strings.TrimSpace(anyStringValue(payload["occurred_end"]))
-	}
+	occurredStart := strings.TrimSpace(anyStringValue(payload["occurred_start"]))
+	occurredEnd := strings.TrimSpace(anyStringValue(payload["occurred_end"]))
 	entities := anyStringList(payload["entities"])
 	return extractedMemory{
-		MessageType: "memory_facts",
-		Content:     memoryFactText(statement, payload, entities),
-		ValidAt:     strings.TrimSpace(anyStringValue(payload["occurred_start"])),
-		InvalidAt:   invalidAt,
+		MessageType:   "memory_facts",
+		Content:       memoryFactText(statement, payload, entities),
+		ValidAt:       occurredStart,
+		OccurredStart: occurredStart,
+		OccurredEnd:   occurredEnd,
 		Meta: memoryRowMeta{
 			FactType:   factType,
 			Entities:   entities,
@@ -264,24 +271,42 @@ func memoryFactRow(payload map[string]any) (extractedMemory, bool) {
 }
 
 // memoryFactText renders the searchable text of one fact: the statement, then
-// the when/where/who/why facets, then the entity names in brackets. The shape is
-// hindsight's `what | when | where | who | why` plus its `[entities]` suffix,
-// because the same string feeds the embedding and the lexical index. Empty and
-// "N/A" facets are skipped so they do not become noise tokens.
+// the labelled when/where/participant facets, then why. The shape is hindsight's
+// `what | When: ... | Where: ... | Involving: ... | why`: the labels keep a
+// facet from reading as part of the statement, and the participants ride in
+// `Involving:` instead of a trailing `[names]` block, which the lexical index
+// tokenised as one glued word. Empty and "N/A" facets are skipped so they do not
+// become noise tokens.
 func memoryFactText(statement string, payload map[string]any, entities []string) string {
 	parts := []string{statement}
-	for _, field := range []string{"when", "where", "who", "why"} {
-		value := strings.TrimSpace(anyStringValue(payload[field]))
+	for _, facet := range []struct {
+		field string
+		label string
+	}{
+		{"when", "When: "},
+		{"where", "Where: "},
+	} {
+		value := strings.TrimSpace(anyStringValue(payload[facet.field]))
 		if value == "" || strings.EqualFold(value, "n/a") || value == "-" {
 			continue
 		}
-		parts = append(parts, value)
+		parts = append(parts, facet.label+value)
 	}
-	text := strings.Join(parts, " | ")
-	if names := memoryFactEntityNames(entities); len(names) > 0 {
-		text += " [" + strings.Join(names, ", ") + "]"
+	// who names the participants with their relationship ("Emily (user's
+	// roommate)"), entities name what the statement is about; the union keeps
+	// both without repeating a name.
+	var involved []string
+	if who := strings.TrimSpace(anyStringValue(payload["who"])); who != "" && !strings.EqualFold(who, "n/a") && who != "-" {
+		involved = append(involved, who)
 	}
-	return text
+	involved = append(involved, entities...)
+	if names := memoryFactEntityNames(involved); len(names) > 0 {
+		parts = append(parts, "Involving: "+strings.Join(names, ", "))
+	}
+	if why := strings.TrimSpace(anyStringValue(payload["why"])); why != "" && !strings.EqualFold(why, "n/a") && why != "-" {
+		parts = append(parts, why)
+	}
+	return strings.Join(parts, " | ")
 }
 
 // memoryFactEntityNames de-duplicates entity names by their canonical key while

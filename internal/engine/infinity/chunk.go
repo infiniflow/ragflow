@@ -341,6 +341,13 @@ var memoryRowExtraColumns = []struct {
 	// mentioned_at is when the conversation said the row, as opposed to
 	// valid_at, which is when it happened.
 	{Name: "mentioned_at", Type: "varchar", Default: ""},
+	// occurred_start/occurred_end are the event's own window; valid_at and
+	// invalid_at answer "is this still the current state" instead. The _flt
+	// companions make a "what happened between X and Y" question a range.
+	{Name: "occurred_start", Type: "varchar", Default: ""},
+	{Name: "occurred_start_flt", Type: "float", Default: 0.0},
+	{Name: "occurred_end", Type: "varchar", Default: ""},
+	{Name: "occurred_end_flt", Type: "float", Default: 0.0},
 }
 
 // ensureMemoryConsolidationColumns adds the memory-row columns an existing

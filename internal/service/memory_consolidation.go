@@ -117,8 +117,14 @@ const (
 const (
 	// memoryFactTypeWorld is knowledge about the world: what is or was true.
 	memoryFactTypeWorld = "world"
-	// memoryFactTypeAssistant is knowledge about the agent itself: what it did,
-	// decided or saw. hindsight stores the same split as world/experience.
+	// memoryFactTypeExperience is knowledge about the agent itself: what it did,
+	// decided or saw. The stored value is hindsight's "experience"; the
+	// extraction template still classifies those rows as "assistant", and
+	// memoryFactTypeOf maps the two.
+	memoryFactTypeExperience = "experience"
+	// memoryFactTypeAssistant is the extraction template's name for an
+	// experience. It is read (never written) so rows extracted before the rename
+	// keep their partition.
 	memoryFactTypeAssistant = "assistant"
 	// memoryFactTypeObservation marks rows consolidation produced.
 	memoryFactTypeObservation = "observation"
@@ -146,22 +152,29 @@ const (
 // because a procedure's shape is not something the model classifies — it is
 // which template produced the row.
 func mergeGroupKey(messageType, factType string) string {
-	kind := strings.ToLower(strings.TrimSpace(factType))
-	if kind != memoryFactTypeAssistant {
-		kind = memoryFactTypeWorld
-	}
+	kind := normalizeMemoryFactType(factType)
 	if strings.EqualFold(strings.TrimSpace(messageType), "procedural") {
 		return kind + ":" + mergeShapeProcedure
 	}
 	return kind + ":" + mergeShapeStatement
 }
 
+// normalizeMemoryFactType maps a stored or extracted classification onto the two
+// partition values. "assistant" is the extraction template's older spelling of
+// an experience, so both spellings land in the same partition and a rename can
+// never split one facet across two passes.
+func normalizeMemoryFactType(factType string) string {
+	switch strings.ToLower(strings.TrimSpace(factType)) {
+	case memoryFactTypeExperience, memoryFactTypeAssistant:
+		return memoryFactTypeExperience
+	default:
+		return memoryFactTypeWorld
+	}
+}
+
 // memoryFactTypeOf is the classification written for one extracted row.
 func memoryFactTypeOf(item extractedMemory) string {
-	if strings.EqualFold(strings.TrimSpace(item.Meta.FactType), memoryFactTypeAssistant) {
-		return memoryFactTypeAssistant
-	}
-	return memoryFactTypeWorld
+	return normalizeMemoryFactType(item.Meta.FactType)
 }
 
 // memoryConsolidationChat calls a model with one system and one user message. It

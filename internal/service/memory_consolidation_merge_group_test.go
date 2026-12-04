@@ -58,10 +58,10 @@ func TestFirstMergeGroupBatchHandlesEmptyInput(t *testing.T) {
 // this pass' partition expresses, instead of leaving it to guess from the rows.
 func TestConsolidationPromptStatesTheMerge(t *testing.T) {
 	for group, want := range map[string]string{
-		"world:statement":     "are world facts",
-		"assistant:statement": "are experiences",
-		"world:procedure":     "are procedures",
-		"assistant:procedure": "are procedures the agent itself follows",
+		"world:statement":      "are world facts",
+		"experience:statement": "are experiences",
+		"world:procedure":      "are procedures",
+		"experience:procedure": "are procedures the agent itself follows",
 	} {
 		system, _ := buildConsolidationPrompt(nil,
 			[]consolidationSourceRow{{MessageID: 1, MergeGroup: group, Content: "x"}}, nil)

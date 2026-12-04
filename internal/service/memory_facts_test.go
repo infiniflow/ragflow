@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"ragflow/internal/dao"
+	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
 )
 
 // TestMemoryMessageTypesValidatesNames pins the accepted filter names: the two
@@ -229,10 +230,10 @@ func TestFactKeyIsStableAcrossSpelling(t *testing.T) {
 }
 
 // TestMemoryFactRowKeepsTheHindsightShape pins the fact row against the write pipeline it
-// is modelled on: the searchable text is "what | when | where | who | why" plus the entity
-// names (hindsight stores the same shape in its `text` column and builds both the embedding
-// and the lexical index from it), fact_type is the merge axis, entities feed the entity
-// network, and the evidence quote stays in meta.
+// is modelled on: the searchable text is "what | When: ... | Where: ... | Involving: ... | why"
+// (hindsight stores the same shape in its `text` column and builds both the embedding and the
+// lexical index from it), fact_type is the merge axis, entities feed the entity network, and
+// the evidence quote stays in meta.
 func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 	item, ok := memoryFactRow(map[string]any{
 		"type":           "fact",
@@ -255,7 +256,7 @@ func TestMemoryFactRowKeepsTheHindsightShape(t *testing.T) {
 		t.Fatalf("fact row = %+v", item)
 	}
 	want := "Alice Zhang leads the infrastructure team at Acme since March 2026" +
-		" | since March 2026 | Alice Zhang [Acme, Alice Zhang, infrastructure]"
+		" | When: since March 2026 | Involving: Acme, Alice Zhang, infrastructure"
 	if item.Content != want {
 		t.Fatalf("fact content = %q, want %q", item.Content, want)
 	}
@@ -296,7 +297,7 @@ func TestMemoryFactTextIsDeterministicAndSkipsEmptyFacets(t *testing.T) {
 	if first != second {
 		t.Fatalf("fact text is not deterministic: %q vs %q", first, second)
 	}
-	if want := "Alice moved to Berlin | 2026-03-01 | Berlin | Alice | a new role [Alice, Berlin]"; first != want {
+	if want := "Alice moved to Berlin | When: 2026-03-01 | Where: Berlin | Involving: Alice, Berlin | a new role"; first != want {
 		t.Fatalf("fact text = %q, want %q", first, want)
 	}
 	bare := memoryFactText("nothing else", map[string]any{"where": "N/A", "why": "-"}, nil)
@@ -305,7 +306,11 @@ func TestMemoryFactTextIsDeterministicAndSkipsEmptyFacets(t *testing.T) {
 	}
 }
 
-func TestMemoryFactRowKeepsTheEventSpan(t *testing.T) {
+// TestMemoryFactRowKeepsTheEventWindow pins the three time facts apart: valid_at
+// anchors the as-of read, the occurrence window answers "when did it happen", and
+// invalid_at belongs to consolidation alone. An ended event is still a true
+// statement about the past, so extraction must not close the row.
+func TestMemoryFactRowKeepsTheEventWindow(t *testing.T) {
 	item, ok := memoryFactRow(map[string]any{
 		"name":           "Alice visited Paris in February 2026",
 		"fact_kind":      "event",
@@ -319,10 +324,11 @@ func TestMemoryFactRowKeepsTheEventSpan(t *testing.T) {
 	if item.ValidAt != "2026-02-01T00:00:00" {
 		t.Fatalf("valid_at = %q, want the occurred_start", item.ValidAt)
 	}
-	// The occurrence window ends the row's validity, so it lands in the column the
-	// engines range-filter on instead of a meta key nothing queries.
-	if item.InvalidAt != "2026-02-28T23:59:59" {
-		t.Fatalf("invalid_at = %q, want the occurred_end", item.InvalidAt)
+	if item.OccurredStart != "2026-02-01T00:00:00" || item.OccurredEnd != "2026-02-28T23:59:59" {
+		t.Fatalf("occurred window = %q..%q, want the template's window", item.OccurredStart, item.OccurredEnd)
+	}
+	if item.InvalidAt != "" {
+		t.Fatalf("invalid_at = %q, want empty: only consolidation closes a row", item.InvalidAt)
 	}
 	if _, ok := memoryFactRow(map[string]any{"description": "evidence only"}); ok {
 		t.Fatal("a row without a statement must not become a fact")
@@ -338,7 +344,11 @@ func TestMergeGroupKeyFollowsTheDeclaredAxes(t *testing.T) {
 		want                  string
 	}{
 		{"memory_facts", "world", "world:statement"},
-		{"memory_facts", "assistant", "assistant:statement"},
+		// The template calls an experience "assistant", the row stores
+		// "experience"; both spellings must land in one partition.
+		{"memory_facts", "assistant", "experience:statement"},
+		{"memory_facts", "experience", "experience:statement"},
+		{"memory_facts", "EXPERIENCE", "experience:statement"},
 		// An unknown classification must not silently open a new partition.
 		{"memory_facts", "other", "world:statement"},
 		{"memory_facts", "WORLD", "world:statement"},
@@ -346,6 +356,29 @@ func TestMergeGroupKeyFollowsTheDeclaredAxes(t *testing.T) {
 	for _, tc := range tests {
 		if got := mergeGroupKey(tc.messageType, tc.factType); got != tc.want {
 			t.Errorf("mergeGroupKey(%q, %q) = %q, want %q", tc.messageType, tc.factType, got, tc.want)
+		}
+	}
+}
+
+// TestMemoryTemplatePromptsCarrySpecificsAndCoverage pins the two extraction
+// rules a lost specific or a folded claim depends on: neither the field rule nor
+// the global rules may drop them, because a fact that was never written cannot be
+// recovered by any retrieval.
+func TestMemoryTemplatePromptsCarrySpecificsAndCoverage(t *testing.T) {
+	template, err := builtinMemoryTemplate("memory_facts")
+	if err != nil {
+		t.Fatalf("builtin memory template: %v", err)
+	}
+	cfg := map[string]any(template.Config)
+	prompt, _ := structure.HypergraphPrompts(cfg, "")
+	for _, want := range []string{
+		"Keep the numbers, dates, names and titles given",
+		"Every specific inside a kept claim",
+		"One row per claim",
+		"dropping a specific",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("extraction prompt is missing %q", want)
 		}
 	}
 }

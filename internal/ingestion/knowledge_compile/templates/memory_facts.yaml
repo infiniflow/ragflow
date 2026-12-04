@@ -74,15 +74,13 @@ config:
         description: One durable statement the conversation supports.
         rule: |
           - `name` is the statement itself, one or two sentences that read on their own. Resolve
-            every relative time to an absolute date inside the statement ("yesterday" → "on
-            November 12, 2024").
+            every relative time to an absolute date inside it ("yesterday" → "on November 12, 2024").
           - `description` is the evidence: the source wording or the detail behind the statement,
             never a second statement.
           - `fact_type` decides the fold: "world" for objective truth and for the user's
             preferences, rules, corrections, constraints, plans and traits, even when stated in a
             conversation; "assistant" for what the agent itself did, tried, found or decided.
-          - `fact_kind` "event" needs occurred_start and occurred_end; "conversation" needs
-            neither.
+          - `fact_kind` "event" needs occurred_start and occurred_end; "conversation" needs neither.
           - Resolve generic references to names when both appear ("my roommate" + "Emily" →
             "Emily (user's roommate)").
           - One row is one claim: never fold two items, events or values; duplicates stay one row.
@@ -98,6 +96,13 @@ config:
       does not support, and never fall back to today's date.
   global_rules: |
     What to keep:
+    - Every specific inside a kept claim: numbers, counts, ratios, dates, times, durations,
+      versions, file and endpoint names, titles. Shorten a statement by dropping filler, never
+      by dropping a specific.
+    - One row per claim. A turn usually states several claims, and a session covers many
+      topics: extract each claim that passes the test below as its own row instead of one
+      summary row for the turn. A later count, order or single-item question depends on that
+      granularity.
     - Personal information: names, relationships, roles, background.
     - Preferences and habits. An instruction for the current task is a decision, not a preference:
       keep what it was for ("For the billing service, the user chose Postgres").
