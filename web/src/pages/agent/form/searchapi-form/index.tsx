@@ -7,11 +7,18 @@ import {
   FormItem,
   FormLabel,
   FormMessage,
+  useFormField,
 } from '@/components/ui/form';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { useTranslate } from '@/hooks/common-hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { memo, useMemo } from 'react';
+import {
+  type ComponentPropsWithoutRef,
+  type ComponentRef,
+  forwardRef,
+  memo,
+  useMemo,
+} from 'react';
 import { useForm, useFormContext } from 'react-hook-form';
 import { z } from 'zod';
 import { SearchApiTimePeriod, initialSearchApiValues } from '../../constant';
@@ -33,6 +40,14 @@ const SearchApiTimePeriodLabelKeys: Record<SearchApiTimePeriod, string> = {
   [SearchApiTimePeriod.LastMonth]: 'searchApiTimePeriodMonth',
   [SearchApiTimePeriod.LastYear]: 'searchApiTimePeriodYear',
 };
+
+const LabeledSelect = forwardRef<
+  ComponentRef<typeof SelectWithSearch>,
+  ComponentPropsWithoutRef<typeof SelectWithSearch>
+>(function LabeledSelect(props, ref) {
+  const { formItemId } = useFormField();
+  return <SelectWithSearch {...props} triggerId={formItemId} ref={ref} />;
+});
 
 export const SearchApiFormPartialSchema = {
   api_key: z.string().optional(),
@@ -72,7 +87,7 @@ export function SearchApiWidgets() {
               {t('searchApiTimePeriod')}
             </FormLabel>
             <FormControl>
-              <SelectWithSearch {...field} options={timePeriodOptions} />
+              <LabeledSelect {...field} options={timePeriodOptions} />
             </FormControl>
             <FormMessage />
           </FormItem>
@@ -85,7 +100,7 @@ export function SearchApiWidgets() {
           <FormItem>
             <FormLabel>{t('country')}</FormLabel>
             <FormControl>
-              <SelectWithSearch {...field} options={GoogleCountryOptions} />
+              <LabeledSelect {...field} options={GoogleCountryOptions} />
             </FormControl>
             <FormMessage />
           </FormItem>
@@ -98,7 +113,7 @@ export function SearchApiWidgets() {
           <FormItem>
             <FormLabel>{t('language')}</FormLabel>
             <FormControl>
-              <SelectWithSearch {...field} options={GoogleLanguageOptions} />
+              <LabeledSelect {...field} options={GoogleLanguageOptions} />
             </FormControl>
             <FormMessage />
           </FormItem>
