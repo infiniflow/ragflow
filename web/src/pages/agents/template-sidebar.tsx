@@ -38,7 +38,7 @@ export function SideBar({
                   variant="ghost"
                   aria-label={label}
                   className={cn(
-                    'h-10 text-base max-md:size-10 max-md:p-0 max-md:justify-center justify-start gap-2.5 px-2 md:px-3',
+                    'h-10 rounded-xl text-base max-md:size-10 max-md:p-0 max-md:justify-center justify-start gap-2.5 px-2 md:px-3',
                     active && 'bg-bg-card text-text-primary',
                   )}
                   onClick={handleMenuClick(item.key)}
