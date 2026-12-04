@@ -35,11 +35,11 @@ func (r *shutdownRecorder) record(name string) { r.order = append(r.order, name)
 // then ingestor stop — regardless of when the cleanup was registered.
 func TestShutdownSequenceOrder(t *testing.T) {
 	rec := &shutdownRecorder{}
-	shutdownIngestor(context.Background(), ingestorCleanup{
+	(&ingestorCleanup{
 		http:       func(context.Context) error { rec.record("http"); return nil },
 		reconciler: func() { rec.record("reconciler") },
 		stop:       func(context.Context) { rec.record("ingestor") },
-	})
+	}).run(context.Background())
 	want := []string{"http", "reconciler", "ingestor"}
 	if len(rec.order) != len(want) {
 		t.Fatalf("cleanup order = %v, want %v", rec.order, want)
@@ -55,11 +55,11 @@ func TestShutdownSequenceOrder(t *testing.T) {
 // reconciler join and ingestor stop.
 func TestShutdownSequenceWithNilHTTP(t *testing.T) {
 	rec := &shutdownRecorder{}
-	shutdownIngestor(context.Background(), ingestorCleanup{
+	(&ingestorCleanup{
 		http:       nil,
 		reconciler: func() { rec.record("reconciler") },
 		stop:       func(context.Context) { rec.record("ingestor") },
-	})
+	}).run(context.Background())
 	want := []string{"reconciler", "ingestor"}
 	if len(rec.order) != len(want) || rec.order[0] != want[0] || rec.order[1] != want[1] {
 		t.Fatalf("cleanup order = %v, want %v", rec.order, want)
@@ -70,13 +70,13 @@ func TestShutdownSequenceWithNilHTTP(t *testing.T) {
 // stuck worker cannot block shutdown forever.
 func TestShutdownSequenceIngestorStopHasDeadline(t *testing.T) {
 	var gotDeadline bool
-	shutdownIngestor(context.Background(), ingestorCleanup{
+	(&ingestorCleanup{
 		http:       nil,
 		reconciler: func() {},
 		stop: func(ctx context.Context) {
 			_, gotDeadline = ctx.Deadline()
 		},
-	})
+	}).run(context.Background())
 	if !gotDeadline {
 		t.Fatal("ingestor stop context has no deadline")
 	}
@@ -84,16 +84,18 @@ func TestShutdownSequenceIngestorStopHasDeadline(t *testing.T) {
 
 // Regression guard for the listener-fd leak: when Serve has already returned
 // (e.g. a non-ErrServerClosed serve error) its listener is untracked, so
-// Shutdown alone would leave it open. closeHTTPServer must close it explicitly.
-func TestCloseHTTPServerClosesListenerAfterServeExit(t *testing.T) {
+// Shutdown alone would leave it open. The http action must close it explicitly.
+func TestCleanupClosesListenerAfterServeExit(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("net.Listen: %v", err)
 	}
-	srv := &http.Server{} // Serve never ran, so the listener is untracked
+	c := newIngestorCleanup(nil) // e is unused by the http action
+	c.srv = &http.Server{}       // Serve never ran, so the listener is untracked
+	c.ln = ln
 
-	if err := closeHTTPServer(context.Background(), srv, ln); err != nil {
-		t.Fatalf("closeHTTPServer: %v", err)
+	if err := c.http(context.Background()); err != nil {
+		t.Fatalf("cleanup http: %v", err)
 	}
 	if _, err := ln.Accept(); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("listener Accept after cleanup = %v, want net.ErrClosed", err)
@@ -102,9 +104,10 @@ func TestCloseHTTPServerClosesListenerAfterServeExit(t *testing.T) {
 
 // Adversarial: a listen failure leaves srv set but listener nil; cleanup must
 // not panic and must still report success.
-func TestCloseHTTPServerWithNilListener(t *testing.T) {
-	srv := &http.Server{}
-	if err := closeHTTPServer(context.Background(), srv, nil); err != nil {
-		t.Fatalf("closeHTTPServer with nil listener: %v", err)
+func TestCleanupWithNilListener(t *testing.T) {
+	c := newIngestorCleanup(nil)
+	c.srv = &http.Server{}
+	if err := c.http(context.Background()); err != nil {
+		t.Fatalf("cleanup http with nil listener: %v", err)
 	}
 }
