@@ -80,7 +80,7 @@ const chunkAsyncTimeout = 30 * time.Minute
 
 // chunkAsyncMessage is returned once validation passes; the actual write runs
 // in the background and the user is asked to check the chunk content later.
-const chunkAsyncMessage = "处理中，请稍后查看 chunk 内容"
+const chunkAsyncMessage = "Processing, please check the chunk content later"
 
 // dispatchChunkWork routes the heavy service call through the dispatcher
 // configured at construction. Handlers must be built with NewChunkHandler (or
@@ -601,7 +601,7 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 		}
 	})
 
-	common.RespondSuccess(c, nil, chunkAsyncMessage)
+	common.RespondSuccess(c, map[string]interface{}{"status": "processing"}, chunkAsyncMessage)
 }
 
 // RemoveChunks handles chunk removal requests
@@ -776,6 +776,7 @@ func (h *ChunkHandler) AddChunk(c *gin.Context) {
 	// it with the acknowledgement. SDK/HTTP clients rely on data.chunk to track
 	// the pending chunk by id; only the derived fields arrive later.
 	common.RespondSuccess(c, map[string]interface{}{
-		"chunk": service.PendingChunk(&req),
+		"status": "processing",
+		"chunk":  service.PendingChunk(&req),
 	}, chunkAsyncMessage)
 }
