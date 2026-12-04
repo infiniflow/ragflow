@@ -436,8 +436,8 @@ func TestChunkHandlerUpdateChunkServiceErrorStillReturnsProcessing(t *testing.T)
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if msg, _ := resp["message"].(string); !strings.Contains(msg, "处理中") {
-		t.Fatalf("message = %q, want processing", msg)
+	if msg, _ := resp["message"].(string); msg != "Processing, please check the chunk content later" {
+		t.Fatalf("message = %q, want neutral processing message", msg)
 	}
 }
 
@@ -827,8 +827,8 @@ func TestChunkHandlerAddChunkCodedErrorStillReturnsProcessing(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if msg, _ := resp["message"].(string); !strings.Contains(msg, "处理中") {
-		t.Fatalf("message = %q, want processing", msg)
+	if msg, _ := resp["message"].(string); msg != "Processing, please check the chunk content later" {
+		t.Fatalf("message = %q, want neutral processing message", msg)
 	}
 }
 
@@ -990,8 +990,8 @@ func TestChunkHandlerAddChunkServerErrorStillReturnsProcessing(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if msg, _ := resp["message"].(string); !strings.Contains(msg, "处理中") {
-		t.Fatalf("message = %v, want processing", msg)
+	if msg, _ := resp["message"].(string); msg != "Processing, please check the chunk content later" {
+		t.Fatalf("message = %v, want neutral processing message", msg)
 	}
 }
 
@@ -1063,7 +1063,7 @@ func TestChunkHandlerUpdateChunkConflictStillReturnsProcessing(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if msg, _ := resp["message"].(string); !strings.Contains(msg, "处理中") {
-		t.Fatalf("message = %q, want processing", msg)
+	if msg, _ := resp["message"].(string); msg != "Processing, please check the chunk content later" {
+		t.Fatalf("message = %q, want neutral processing message", msg)
 	}
 }
