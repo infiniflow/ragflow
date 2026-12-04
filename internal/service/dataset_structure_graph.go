@@ -100,6 +100,19 @@ func graphRowSearch(ctx context.Context, tenantID, datasetID string, selectField
 	return byID, res.Total, nil
 }
 
+func visitGraphTemplateGroups(ctx context.Context, tenantID, datasetID string, filter map[string]any, visit func(map[string]any)) error {
+	return engine.VisitChunkGroups(ctx, engine.Get(), types.ChunkGroupRequest{
+		IndexName:    fmt.Sprintf("ragflow_%s", tenantID),
+		DatasetID:    datasetID,
+		Fields:       []string{"compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd"},
+		ScalarFields: []string{"compile_kwd", "compilation_template_kind_kwd"},
+		Filter:       filter,
+	}, 0, func(group types.ChunkGroup) error {
+		visit(group.Fields)
+		return nil
+	})
+}
+
 // graphLoadPayload parses content_with_weight into a dict.
 func graphLoadPayload(row map[string]interface{}) map[string]interface{} {
 	raw := common.FirstEngineString(row["content_with_weight"])
@@ -764,32 +777,12 @@ func (s *DatasetArtifactService) GetDocumentGraph(ctx context.Context, in Docume
 		return resp, nil
 	}
 
-	// normal mode: discover buckets from the authoritative entity/relation
-	// rows. The structure compiler no longer emits a synthetic graph row;
-	// page metadata only so large documents cannot hide later buckets.
-	metaFields := []string{"id", "compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd"}
-	metaRows := map[string]map[string]interface{}{}
-	const pageSize = 1000
-	for offset := 0; ; offset += pageSize {
-		page, _, searchErr := graphRowSearch(ctx, in.TenantID, in.DatasetID, metaFields,
-			map[string]interface{}{"doc_id": []string{in.DocumentID}, "knowledge_graph_kwd": []string{"entity", "relation"}}, nil, offset, pageSize, nil)
-		if searchErr != nil {
-			return nil, searchErr
-		}
-		if len(page) == 0 {
-			break
-		}
-		for id, row := range page {
-			metaRows[id] = row
-		}
-		if len(page) < pageSize {
-			break
-		}
-	}
+	// Discover template buckets from the authoritative entity/relation rows.
+	filter := map[string]any{"doc_id": []string{in.DocumentID}, "knowledge_graph_kwd": []string{"entity", "relation"}}
 	bucketMetas := map[string]map[string]interface{}{}
 	bucketScopes := map[string]map[string]interface{}{}
 	templateDAO := dao.NewCompilationTemplateDAO()
-	for _, row := range metaRows {
+	err = visitGraphTemplateGroups(ctx, in.TenantID, in.DatasetID, filter, func(row map[string]any) {
 		// Resolve template metadata from the persisted graph row. The template
 		// name is loaded only as display metadata; the row remains authoritative
 		// for whether the template exists in this document.
@@ -815,6 +808,9 @@ func (s *DatasetArtifactService) GetDocumentGraph(ctx context.Context, in Docume
 			bucketMetas[bid] = meta
 			bucketScopes[bid] = scope
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	grouped := map[string]DocumentStructureGraphTemplate{}
 	for bid, meta := range bucketMetas {
@@ -886,58 +882,47 @@ func (s *DatasetArtifactService) discoverDocumentGraphTemplateMeta(ctx context.C
 		seen[templateID] = true
 	}
 	templateDAO := dao.NewCompilationTemplateDAO()
-	fields := []string{"id", "compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd"}
 	filter := map[string]interface{}{
 		"doc_id":              []string{documentID},
 		"knowledge_graph_kwd": []string{"entity", "relation"},
 	}
-	for offset := 0; ; offset += 1000 {
-		rows, total, err := graphRowSearch(ctx, tenantID, datasetID, fields, filter, nil, offset, 1000, nil)
-		if err != nil {
-			return err
+	return visitGraphTemplateGroups(ctx, tenantID, datasetID, filter, func(row map[string]any) {
+		templateID := rowTemplateID(row)
+		kind := types.CompilationKind(row)
+		if kind == "" {
+			kind = common.FirstEngineString(row["compile_kwd"])
 		}
-		for _, row := range rows {
-			templateID := rowTemplateID(row)
-			kind := types.CompilationKind(row)
-			if kind == "" {
-				kind = common.FirstEngineString(row["compile_kwd"])
+		if templateID == "" {
+			compileKind := common.FirstEngineString(row["compile_kwd"])
+			if compileKind == "" {
+				return
 			}
-			if templateID == "" {
-				compileKind := common.FirstEngineString(row["compile_kwd"])
-				if compileKind == "" {
-					continue
-				}
-				templateID = "legacy:" + compileKind
-			}
-			if seen[templateID] {
-				continue
-			}
+			templateID = "legacy:" + compileKind
+		}
+		if seen[templateID] {
+			return
+		}
 
-			templateName := templateID
-			if !strings.HasPrefix(templateID, "legacy:") {
-				if template, loadErr := templateDAO.GetTemplate(ctx, dao.DB, tenantID, templateID); loadErr == nil && template != nil {
-					templateName = template.Name
-					kind = templateDisplayKind(kind, template.Kind)
-				}
-			} else {
-				templateName = "Legacy (" + strings.TrimPrefix(templateID, "legacy:") + ")"
+		templateName := templateID
+		if !strings.HasPrefix(templateID, "legacy:") {
+			if template, loadErr := templateDAO.GetTemplate(ctx, dao.DB, tenantID, templateID); loadErr == nil && template != nil {
+				templateName = template.Name
+				kind = templateDisplayKind(kind, template.Kind)
 			}
-			if templateName == "" {
-				templateName = templateID
-			}
-			templateMeta[templateID] = map[string]interface{}{
-				"template_id":   templateID,
-				"template_name": templateName,
-				"kind":          kind,
-			}
-			*templateIDs = append(*templateIDs, templateID)
-			seen[templateID] = true
+		} else {
+			templateName = "Legacy (" + strings.TrimPrefix(templateID, "legacy:") + ")"
 		}
-		if int64(offset+1000) >= total || len(rows) == 0 {
-			break
+		if templateName == "" {
+			templateName = templateID
 		}
-	}
-	return nil
+		templateMeta[templateID] = map[string]interface{}{
+			"template_id":   templateID,
+			"template_name": templateName,
+			"kind":          kind,
+		}
+		*templateIDs = append(*templateIDs, templateID)
+		seen[templateID] = true
+	})
 }
 
 // DatasetStructureGraphInput is the parsed request for the dataset-scope
@@ -975,14 +960,7 @@ func (s *DatasetArtifactService) GetDatasetStructure(ctx context.Context, in Dat
 	}
 	resp := &DatasetStructureGraphResponse{Kind: resolved, Templates: []DocumentStructureGraphTemplate{}}
 
-	// Discover templates from dataset entity rows of the requested kind.
 	templateIDs := map[string]struct{}{}
-	// "id" must be projected: graphRowSearch keys its result map by the row id,
-	// and Infinity only returns fields listed in SelectFields (it does not
-	// synthesize id), so omitting it silently drops every row (review Major).
-	// The resolved kind is pushed into the filter so the engine applies the
-	// predicate instead of scanning all entity rows and discarding them in Go.
-	metaFields := []string{"id", "compile_kwd", "compilation_template_kind_kwd", "compilation_template_ids"}
 	entityCountFilter := map[string]interface{}{
 		"knowledge_graph_kwd": []string{"entity"},
 		"scope_kwd":           []string{"dataset"},
@@ -1003,24 +981,17 @@ func (s *DatasetArtifactService) GetDatasetStructure(ctx context.Context, in Dat
 	}
 	resp.TotalEntities = int(entityTotal)
 	resp.TotalRelations = int(relationTotal)
-	for offset := 0; ; offset += 1000 {
-		rows, total, err := graphRowSearch(ctx, in.TenantID, in.DatasetID, metaFields, entityCountFilter, nil, offset, 1000, nil)
-		if err != nil {
-			return nil, err
+	err = visitGraphTemplateGroups(ctx, in.TenantID, in.DatasetID, entityCountFilter, func(row map[string]any) {
+		tkind := types.CompilationKind(row)
+		if tkind == "" || resolveDatasetStructureKind(tkind) != resolved {
+			return
 		}
-		for _, row := range rows {
-			tkind := types.CompilationKind(row)
-			if tkind == "" || resolveDatasetStructureKind(tkind) != resolved {
-				continue
-			}
-			tid := rowTemplateID(row)
-			if tid != "" {
-				templateIDs[tid] = struct{}{}
-			}
+		if tid := rowTemplateID(row); tid != "" {
+			templateIDs[tid] = struct{}{}
 		}
-		if int64(offset+1000) >= total || len(rows) == 0 {
-			break
-		}
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	if keywords := strings.TrimSpace(in.Keywords); keywords != "" {
