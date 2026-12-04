@@ -81,12 +81,12 @@ describe('MemorySidebar', () => {
     expect(screen.getByText('Memory list')).toBeInTheDocument();
   });
 
-  it('does not show the back button without a list return location', () => {
+  it('returns to the memory list without a list return location', () => {
     renderSidebar();
 
-    expect(
-      screen.queryByRole('button', { name: 'common.back' }),
-    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Memory list')).toBeInTheDocument();
   });
 
   it('marks the active route and forwards menu and collapse actions', () => {

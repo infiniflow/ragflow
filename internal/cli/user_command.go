@@ -1805,8 +1805,10 @@ func (c *CLI) APIChatToModelCommand(commandCount int, cmd *Command) (ResponseIf,
 		payload["model_id"] = modelID
 	}
 
-	if thinking {
+	if thinking || effort == "none" {
 		payload["effort"] = effort
+	}
+	if thinking {
 		payload["verbosity"] = verbosity
 	}
 

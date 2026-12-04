@@ -371,7 +371,6 @@ func (c *ExtractorComponent) Inputs() map[string]string {
 //	chunks         []map[string]any — input chunks, each augmented with
 //	                                 extracted modular fields (important_kwd,
 //	                                 question_kwd, tag_feas, summary, metadata).
-//	output_format  string          — always "chunks". Parity with
 //
 // set_output contract
 //
@@ -382,9 +381,8 @@ func (c *ExtractorComponent) Inputs() map[string]string {
 //	set_output("_ERROR", ...)).
 func (c *ExtractorComponent) Outputs() map[string]string {
 	return map[string]string{
-		"chunks":        "Extraction results — input chunks, each enriched with modular extraction fields (important_kwd, question_kwd, tag_feas, summary, metadata).",
-		"output_format": "Always \"chunks\". Parity marker for downstream consumers.",
-		"_ERROR":        "Optional short-circuit error message (reserved for the future TOC branch and other error paths).",
+		"chunks": "Extraction results — input chunks, each enriched with modular extraction fields (important_kwd, question_kwd, tag_feas, summary, metadata).",
+		"_ERROR": "Optional short-circuit error message (reserved for the future TOC branch and other error paths).",
 	}
 }
 
@@ -781,7 +779,6 @@ func extractorChunkList(v any) ([]map[string]any, bool) {
 // Outputs:
 //
 //	chunks        ([]map[string]any) — input chunks augmented with extraction results.
-//	output_format (string)          — always "chunks".
 //	_ERROR        (string, reserved) — populated when the component
 //	                                  short-circuits with an error.
 //	_created_time, _elapsed_time    — stamped by the canvas framework
@@ -816,8 +813,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	)
 	if len(in.chunks) == 0 {
 		return map[string]any{
-			"chunks":        []map[string]any{},
-			"output_format": "chunks",
+			"chunks": []map[string]any{},
 		}, nil
 	}
 
@@ -867,8 +863,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		zap.Int("output_chunks", len(in.chunks)),
 	)
 	return map[string]any{
-		"chunks":        in.chunks,
-		"output_format": "chunks",
+		"chunks": in.chunks,
 	}, nil
 }
 

@@ -531,15 +531,15 @@ curl --request GET 'http://localhost:9380/api/v1/recent-apps' \
   --header 'Authorization: Bearer <YOUR_API_KEY>'
 ```
 
-Each entry contains an app `id` and a `type` of `dataset`, `memory`, `chat`, `search`, or `agent`. The response contains `data: []` when the caller has no readable apps.
+Each entry contains an app `id`, a `type` of `dataset`, `memory`, `chat`, `search`, or `agent`, and the card fields `name`, `description`, `avatar`, and `update_time` (a Unix timestamp in milliseconds; the creation time when the app has never been updated). `name`, `description`, and `avatar` are omitted when the app has no value for them. The response contains `data: []` when the caller has no readable apps.
 
 ```json
 {
   "code": 0,
   "message": "success",
   "data": [
-    {"id": "e56ee3bda4c9478a8af79b7c7577d00f", "type": "dataset"},
-    {"id": "62ee46a11b224913a0c74635bb6aaf32", "type": "agent"}
+    {"id": "e56ee3bda4c9478a8af79b7c7577d00f", "type": "dataset", "name": "Leases", "description": "Signed lease agreements", "update_time": 1797600000000},
+    {"id": "62ee46a11b224913a0c74635bb6aaf32", "type": "agent", "name": "Support triage", "update_time": 1797500000000}
   ]
 }
 ```
@@ -566,6 +566,7 @@ Creates a dataset.
   - `"parse_type"`: `int`
   - `"parser_id"`: `string`
   - `"pipeline_id"`: `string`
+  - `"pipeline_version_id"`: `string`
   - `"language"`: `string`
   - `"embedding_model"`: `string`
   - `"permission"`: `string`
@@ -601,7 +602,8 @@ curl --request POST \
    "name": "test-sdk",
    "language": "English",
    "parse_type": 2,
-   "pipeline_id": "<PIPELINE_ID_32_HEX>"
+   "pipeline_id": "<PIPELINE_ID_32_HEX>",
+   "pipeline_version_id": "<PIPELINE_VERSION_ID>"
   }'
 ```
 
@@ -649,7 +651,7 @@ curl --request POST \
 - `"parse_type"`: `int`, *Required*
   The parser selection mode:
   - `1`: BuiltIn. Requires `"parser_id"`.
-  - `2`: Pipeline. Requires `"pipeline_id"`.
+  - `2`: Pipeline. Requires `"pipeline_id"` and `"pipeline_version_id"`.
 
 - `"pipeline_id"`: `string`
   The ingestion pipeline ID. Can be found in the corresponding URL in the RAGFlow UI.
@@ -657,11 +659,16 @@ curl --request POST \
   - Must be a 32-character lowercase hexadecimal string, e.g., `"d0bebe30ae2211f0970942010a8e0005"`.
   - Must be omitted when `"parse_type"` is `1`.
 
+- `"pipeline_version_id"`: `string`
+  The ID of a saved version of the pipeline selected by `"pipeline_id"`.
+  - Required when `"parse_type"` is `2`. Without it the request fails with `version information is missing`.
+  - Must be omitted when `"parse_type"` is `1`.
+
 :::caution WARNING
 `"parse_type"` is required when creating a dataset. Choose exactly one mode:
 
 - `"parse_type": 1` with `"parser_id"` for a builtin parser.
-- `"parse_type": 2` with `"pipeline_id"` for an ingestion pipeline.
+- `"parse_type": 2` with `"pipeline_id"` and `"pipeline_version_id"` for an ingestion pipeline.
 
 `"chunk_method"`, `"avatar"`, `"description"`, and `"auto_metadata_config"` are not accepted by the RAGFlow 1.0 create endpoint. Use `"parser_id"` instead of `"chunk_method"`; set avatar and description with the update endpoint, and metadata configuration with the metadata endpoint.
 :::
@@ -975,7 +982,7 @@ Success:
             "keywords_similarity_weight": 0.7
         }
     ],
-    "total_datasets": 1
+    "total": 1
 }
 ```
 
@@ -1018,7 +1025,7 @@ Success (with `include_parsing_status=true`):
             "keywords_similarity_weight": 0.7
         }
     ],
-    "total_datasets": 1
+    "total": 1
 }
 ```
 

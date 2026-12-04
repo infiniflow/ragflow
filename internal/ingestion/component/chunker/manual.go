@@ -94,9 +94,8 @@ func (c *ManualChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs
 	name := globals.GlobalOrInput(ctx, inputs, "name", "")
 	if name == "" {
 		return map[string]any{
-			"output_format": "chunks",
-			"chunks":        []map[string]any{},
-			"_ERROR":        "ManualChunker: missing required upstream field \"name\"",
+			"chunks": []map[string]any{},
+			"_ERROR": "ManualChunker: missing required upstream field \"name\"",
 		}, nil
 	}
 	return c.invoke(ctx, db, withName(inputs, name))

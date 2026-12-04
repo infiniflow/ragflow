@@ -147,6 +147,8 @@ ingestor:
     max_backups: 10         # retained rotated files
     max_age: 30             # days
 file_syncer:
+  host: 0.0.0.0
+  port: 9384
   max_concurrent_syncs: 5
 deepdoc:
   name: 'deepdoc'

@@ -166,9 +166,8 @@ func TestInvokeTextPayload_HardCapEndToEnd(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := comp.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          b.String(),
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": b.String(), "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)

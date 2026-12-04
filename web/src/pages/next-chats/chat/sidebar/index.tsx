@@ -20,6 +20,7 @@ import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IConversation } from '@/interfaces/database/chat';
 import { useChatSidebarCollapse } from '@/hooks/use-chat-sidebar-collapse';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
+import { Routes } from '@/routes';
 import {
   LucideActivity,
   LucideCopyX,
@@ -58,7 +59,7 @@ export function ChatSidebar({
   onShowSingleChat,
 }: ChatSidebarProps) {
   const { t } = useTranslation();
-  const { onBack } = useDetailSidebarNavigation();
+  const { onBack } = useDetailSidebarNavigation(Routes.Chats);
   const {
     list: conversationList,
     total,

@@ -19,9 +19,9 @@
 //
 // The process-wide singletons (doc engine, database handle, message-queue
 // engine, kvrocks client) are resolved exactly once, at the server assembly
-// points (internal/server/api, internal/server/ingestor), and passed down
-// explicitly through Deps. Orchestration code must never call engine.Get(),
-// dao.DB, or kvrocks.Get() itself; arch_test.go guards that rule.
+// point (cmd/ragflow_server.go), and passed down explicitly through Deps.
+// Orchestration code must never call engine.Get(), dao.DB, or kvrocks.Get()
+// itself; arch_test.go guards that rule.
 package ingestion
 
 import (

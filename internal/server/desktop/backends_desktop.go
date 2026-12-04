@@ -46,6 +46,23 @@ func StartDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) 
 		return nil, fmt.Errorf("resolve the data directory: %w", err)
 	}
 
+	// A desktop installation keeps its configuration next to its data unless
+	// -f points elsewhere.
+	if arguments.ConfigPath == nil {
+		cfg := filepath.Join(dataDir, "service_conf.yaml")
+		if _, statErr := os.Stat(cfg); statErr == nil {
+			arguments.ConfigPath = &cfg
+		}
+	}
+
+	if arguments.Mode != nil && *arguments.Mode == "migrate" {
+		if err := os.MkdirAll(dataDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create desktop data directory: %w", err)
+		}
+		bootstrap.SetDesktopEndpoints(bootstrap.DesktopEndpoints{DataDir: dataDir})
+		return func() {}, nil
+	}
+
 	runtime, err := desktop.Start(ctx, dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("start the backends in %s: %w", dataDir, err)
@@ -62,15 +79,6 @@ func StartDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) 
 		InfinityAddr:    runtime.InfinityAddr,
 		DataDir:         runtime.DataDir,
 	})
-
-	// A desktop installation keeps its configuration next to its data unless
-	// -f points elsewhere.
-	if arguments.ConfigPath == nil {
-		cfg := filepath.Join(dataDir, "service_conf.yaml")
-		if _, statErr := os.Stat(cfg); statErr == nil {
-			arguments.ConfigPath = &cfg
-		}
-	}
 
 	return func() {
 		if closeErr := runtime.Close(); closeErr != nil {

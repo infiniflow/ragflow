@@ -90,7 +90,6 @@ type ClaimResult struct {
 // enqueue (the two are now one atomic call site).
 type Publisher interface {
 	// Provision ensures the backing store (table + notify subject) exists.
-	Provision(ctx context.Context) error
 
 	// Publish records one doc event in the dataset's durable backlog and wakes
 	// idle workers. It is transactional so concurrent publishers do not clobber
@@ -181,17 +180,6 @@ type mysqlScheduler struct {
 // defaultClaimBatch is the closed-batch boundary when Claim is invoked without
 // an explicit size (the previous batchSize argument).
 const defaultClaimBatch = 32
-
-func (s *mysqlScheduler) Provision(ctx context.Context) error {
-	if s.db == nil {
-		return nil
-	}
-	return s.db.WithContext(ctx).AutoMigrate(
-		&entity.KnowledgeCompileDataset{},
-		&entity.KnowledgeCompileBacklog{},
-		&entity.KnowledgeCompileInflight{},
-	)
-}
 
 // appendQueueEntries requires the caller to hold the dataset scheduling row
 // lock. Positions preserve append order without deduplicating document events.
@@ -833,8 +821,6 @@ func NewFakeScheduler() *FakeScheduler {
 		leaseTTL: 2 * time.Minute,
 	}
 }
-
-func (f *FakeScheduler) Provision(_ context.Context) error { return nil }
 
 // Publish appends one doc event and pushes a notify (same contract as MySQL).
 func (f *FakeScheduler) Publish(_ context.Context, tenantID, datasetID, docID, eventType string, variants, taskTypes []string) error {

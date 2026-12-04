@@ -45,6 +45,23 @@ func (dao *CompilationTemplateGroupDAO) ListSaved(ctx context.Context, db *gorm.
 	return groups, nil
 }
 
+// ListTenantSaved returns valid groups in a tenant without filtering by their creator.
+func (dao *CompilationTemplateGroupDAO) ListTenantSaved(ctx context.Context, db *gorm.DB, tenantID, keywords, scope string, terms []OrderTerm) ([]*entity.CompilationTemplateGroup, error) {
+	q := db.WithContext(ctx).Model(&entity.CompilationTemplateGroup{}).
+		Where("tenant_id = ? AND status = ?", tenantID, string(entity.StatusValid))
+	if keywords != "" {
+		q = q.Where("name LIKE ?", "%"+keywords+"%")
+	}
+	if scope != "" {
+		q = q.Where("scope = ?", scope)
+	}
+	var groups []*entity.CompilationTemplateGroup
+	if err := q.Order(compilationTemplateGroupOrderClause(terms)).Find(&groups).Error; err != nil {
+		return nil, err
+	}
+	return groups, nil
+}
+
 // ListSavedPage returns a page of saved groups and their full matching count.
 func (dao *CompilationTemplateGroupDAO) ListSavedPage(ctx context.Context, db *gorm.DB, tenantID, userID, keywords string, terms []OrderTerm, page, pageSize int) ([]*entity.CompilationTemplateGroup, int64, error) {
 	query := savedCompilationGroupQuery(ctx, db, tenantID, userID, keywords, "")

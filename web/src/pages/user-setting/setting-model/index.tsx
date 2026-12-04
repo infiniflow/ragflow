@@ -15,7 +15,6 @@
  */
 
 import Spotlight from '@/components/spotlight';
-import { useShowModelGroupsEntry } from '@/ee/hooks/use-show-model-groups-entry';
 import { ModelGroupsView } from '@/ee/pages/user-setting/setting-model-group/model-groups-view';
 import { ProviderInstanceCardWithPrivilege } from '@/ee/pages/user-setting/setting-model/provider-instance-card-with-privilege';
 import { useTranslate } from '@/hooks/common-hooks';
@@ -56,12 +55,8 @@ import SystemSetting from './layout/system-setting';
  */
 const SettingModelV2: FC = () => {
   const { t: tSetting } = useTranslate('setting');
-  // Enterprise: tenants with the model_group feature land on the Model
-  // groups view; `selection` stays null until the user picks explicitly.
-  const showModelGroups = useShowModelGroupsEntry();
-  const [selection, setSelection] = useState<SidebarSelection | null>(null);
-  const activeSelection: SidebarSelection =
-    selection ?? (showModelGroups ? 'model-groups' : 'default');
+  const [activeSelection, setActiveSelection] =
+    useState<SidebarSelection>('default');
   // Stack of draft-instance identifiers, rendered as `ProviderInstanceCard`
   // entries below the persisted instances. Each draft is saved or
   // cancelled from its own card.
@@ -175,7 +170,7 @@ const SettingModelV2: FC = () => {
     <div className="flex w-full h-full border-[0.5px] border-border-button rounded-lg relative overflow-hidden">
       <Spotlight />
       <section className="flex flex-col gap-4 w-[320px] shrink-0 px-5 border-r-[0.5px] border-border-button overflow-auto scrollbar-auto">
-        <Sidebar selection={activeSelection} onSelect={setSelection} />
+        <Sidebar selection={activeSelection} onSelect={setActiveSelection} />
       </section>
       <section className="flex-1 flex flex-col overflow-hidden">
         {activeSelection === 'default' ? (
@@ -244,9 +239,8 @@ export default SettingModelV2;
 
 /*
  * ENTERPRISE OVERLAY (kept upstream-merge friendly):
- * - Imports `useShowModelGroupsEntry` and `ModelGroupsView` from `@/ee`
- *   (open source resolves both to inert ee-stub implementations).
- * - When the tenant has the model_group feature enabled, the page lands on
- *   the 'model-groups' selection and renders the enterprise Model groups
- *   view instead of the default-models form.
+ * - Imports `ModelGroupsView` from `@/ee` (open source resolves it to an
+ *   inert ee-stub implementation).
+ * - The page opens on default models; Model groups remains a sidebar choice
+ *   for tenants that have the feature enabled.
  */

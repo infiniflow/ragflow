@@ -88,12 +88,12 @@ describe('DatasetSidebar', () => {
     expect(onCollapse).not.toHaveBeenCalled();
   });
 
-  it('does not show a back button when opened outside the dataset list', () => {
+  it('returns to the dataset list when opened outside it', () => {
     renderSidebar(jest.fn(), jest.fn());
 
-    expect(
-      screen.queryByRole('button', { name: 'common.back' }),
-    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Dataset list')).toBeInTheDocument();
   });
 
   it('returns to the dataset list when opened from it', () => {

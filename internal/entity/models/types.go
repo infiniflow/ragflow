@@ -34,6 +34,9 @@ type Message struct {
 	FunctionCall interface{}              `json:"function_call,omitempty"`
 	Refusal      interface{}              `json:"refusal,omitempty"`
 	Audio        interface{}              `json:"audio,omitempty"`
+
+	// Providers that support replaying reasoning serialize it alongside the assistant turn.
+	ReasoningContent string `json:"-"`
 }
 
 // ToolCallSession mirrors Python's common.mcp_tool_call_conn.ToolCallSession protocol.
@@ -225,18 +228,34 @@ type NoulCriteria struct {
 }
 
 type Choice struct {
-	Instructions any
-	Criteria     any
+	Instructions any `json:"instructions"`
+	Criteria     any `json:"criteria"`
 }
 
 func (Choice) isQuestion() {}
 
+func (q Choice) MarshalJSON() ([]byte, error) {
+	type question Choice
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "choice", question: question(q)})
+}
+
 type Score struct {
-	Instructions any
-	Criteria     any
+	Instructions any `json:"instructions"`
+	Criteria     any `json:"criteria"`
 }
 
 func (Score) isQuestion() {}
+
+func (q Score) MarshalJSON() ([]byte, error) {
+	type question Score
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "score", question: question(q)})
+}
 
 type Box struct {
 	Instructions any
@@ -253,8 +272,13 @@ type DecideRequest struct {
 const MaxDecisionQuestions = 16
 
 type DecisionAnswer struct {
-	Type string   `json:"type"`
-	Noul *float64 `json:"noul"`
+	Type          string             `json:"type"`
+	Noul          *float64           `json:"noul,omitempty"`
+	Choice        *string            `json:"choice,omitempty"`
+	Score         *float64           `json:"score,omitempty"`
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	Confidence    *float64           `json:"confidence,omitempty"`
+	Legend        map[string]string  `json:"legend,omitempty"`
 }
 
 type DecideResponse struct {
@@ -318,6 +342,9 @@ type ChatConfig struct {
 	ModelClass       *string
 	Effort           *string
 	Verbosity        *string
+	// RequireThinkingOff distinguishes an explicit off request from the default
+	// false Thinking value supplied when no preference was given.
+	RequireThinkingOff bool `json:"-"`
 	// JSONMode asks an OpenAI-compatible provider for a JSON object reply
 	// (`response_format: {"type": "json_object"}`). Knowledge compilation sets
 	// it so a prose reply does not fail JSON parsing. nil leaves the request

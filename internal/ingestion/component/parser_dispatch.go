@@ -334,7 +334,6 @@ func ParserFileFamily(ext string) string {
 //
 //   - name           string        — from the upstream file/document name
 //     (or doc_id when no filename is available)
-//   - output_format  string        — always "json"
 //   - json           []map[string]any — normalized parser items
 //   - file           map[string]any — the parser-enriched file
 //     metadata, when present
@@ -346,7 +345,6 @@ func buildParserOutputs(ctx context.Context, dispatched parser.ParseResult, name
 		out["lang"] = lang
 	}
 	if dispatched.Produced() {
-		out["output_format"] = "json"
 		// Emit the parser's typed []DocItem directly. The chunker consumes
 		// it via schema.ChunkDocsFromDocItem (no ToMap round-trip); other
 		// consumers that still need the map form convert at their own
@@ -367,7 +365,6 @@ func buildParserOutputs(ctx context.Context, dispatched parser.ParseResult, name
 		txt := string(pageBytes)
 		fallbackItems = append(fallbackItems, parser.NewTextJSONItem(txt))
 	}
-	out["output_format"] = "json"
 	out["json"] = fallbackItems
 	return out
 }
