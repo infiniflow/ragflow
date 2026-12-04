@@ -216,8 +216,7 @@ export const useFetchNextKnowledgeListByPage = () => {
         filterValue,
       },
     ],
-    placeholderData: (previousData) =>
-      previousData ?? { kbs: [], total: 0 },
+    placeholderData: (previousData) => previousData ?? { kbs: [], total: 0 },
     gcTime: 0,
     queryFn: async () => {
       const { data } = await listDataset({
