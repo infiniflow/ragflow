@@ -163,6 +163,7 @@ func TestSarvamListModelsAndCheckConnection(t *testing.T) {
 				{"id": "sarvam-prism", "type": "decision"},
 				{"id": "embeddinggemma-2", "type": "embedding"},
 				{"id": "glm5.3"},
+				{"id": "clef"}, // no declared type, inferred as decision: dropped
 			},
 		})
 	}))
@@ -173,7 +174,8 @@ func TestSarvamListModelsAndCheckConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	// Decision and embedding models are dropped: this driver serves chat only.
+	// Decision and embedding models, declared or inferred, are dropped: this
+	// driver serves chat only.
 	if joinModelNames(list, ",") != "sarvam-105b,glm5.3-flash,kimi-k3.1-pro,glm5.3" {
 		t.Errorf("models=%v", list)
 	}

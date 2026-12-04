@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -42,7 +43,7 @@ type sarvamModelListItem struct {
 // (for example Provisioned Throughput models) keep their vision type. Only
 // chat models are returned, because this driver serves only chat completions:
 // decision and embedding models use other endpoints. Entries without a type
-// fall back to name-based inference.
+// fall back to name-based inference and are kept only if inferred as chat.
 func (m *SarvamModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
 	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
@@ -104,6 +105,9 @@ func (m *SarvamModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 		case "":
 			entry.ModelTypes = InferModelTypes(name)
 			entry.ModelTypesInferred = true
+			if !slices.Contains(entry.ModelTypes, modelTypeChat) {
+				continue
+			}
 		case modelTypeChat:
 			entry.ModelTypes = []string{modelTypeChat}
 			if item.SupportsImageInput {
