@@ -19,14 +19,62 @@ package task
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/entity/models"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
+
+type compilerChatDriver struct {
+	stubDriver
+	finishReason string
+	replyErr     error
+	calls        int
+}
+
+func (d *compilerChatDriver) ChatWithMessages(_ context.Context, _ string, _ []models.Message, _ *models.APIConfig, _ *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
+	d.calls++
+	if d.replyErr != nil {
+		return nil, d.replyErr
+	}
+	return &models.ChatResponse{Answer: new("content"), FinishReason: d.finishReason}, nil
+}
+
+func TestKnowledgeCompilerRejectsTokenLimitedReply(t *testing.T) {
+	for _, reason := range []string{"length", "max_tokens", "empty max_tokens", "stop", ""} {
+		t.Run(reason, func(t *testing.T) {
+			driver := &compilerChatDriver{finishReason: reason}
+			if reason == "empty max_tokens" {
+				driver.replyErr = models.ErrChatOutputTokenLimit
+			}
+			invoker := &kcChatInvoker{
+				tenantID: "tenant",
+				llmID:    "model",
+				newChatModel: func(context.Context, string) (*models.ChatModel, error) {
+					return models.NewChatModel(driver, nil, nil), nil
+				},
+			}
+
+			response, err := invoker.Chat(t.Context(), kc.ChatRequest{UserPrompt: "plan"})
+			if reason == "length" || strings.Contains(reason, "max_tokens") {
+				if !errors.Is(err, models.ErrChatOutputTokenLimit) || !strings.HasPrefix(err.Error(), "knowledge compiler: ") || response != nil {
+					t.Fatalf("want an output token limit error, got response=%v err=%v", response, err)
+				}
+			} else if err != nil || response == nil || response.Content != "content" {
+				t.Fatalf("want a normal reply, got response=%v err=%v", response, err)
+			}
+			if driver.calls != 1 {
+				t.Errorf("provider calls = %d, want 1", driver.calls)
+			}
+		})
+	}
+}
 
 // TestKnowledgeCompilerRegisteredByWiring locks the composition-root contract:
 // the task package imports the knowledge_compiler root package (via blank

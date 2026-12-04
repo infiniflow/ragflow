@@ -19,6 +19,9 @@ const defaultMaxRerankTokens = 8196
 // ErrRerankTokenLimitPolicy identifies invalid token-limit configuration or oversized rerank input.
 var ErrRerankTokenLimitPolicy = errors.New("rerank token limit policy")
 
+// ErrChatOutputTokenLimit identifies a reply that ran out of output tokens.
+var ErrChatOutputTokenLimit = errors.New("model reply reached the output token limit")
+
 // Message represents a chat message with role and content
 //
 //	is interface{} to support different formats:
@@ -84,6 +87,8 @@ type ChatResponse struct {
 	ReasonContent *string                  `json:"reason_content"`
 	ToolCalls     []map[string]interface{} `json:"tool_calls,omitempty"`
 	Usage         *TokenUsage              `json:"usage,omitempty"`
+	// FinishReason is the provider's reason for ending the response, if reported.
+	FinishReason string `json:"finish_reason,omitempty"`
 }
 
 // TokenUsage holds token usage split for one LLM call. Consumed by
@@ -333,6 +338,15 @@ type ChatConfig struct {
 	// non-nil) after the stream completes; callers read it the same
 	// way they read ToolCallsResult.
 	UsageResult *TokenUsage `json:"-"`
+	// FinishReasonResult optionally receives the provider's finish reason on a
+	// completed stream. Providers that do not report a reason leave it empty.
+	FinishReasonResult *string `json:"-"`
+}
+
+func (c *ChatConfig) setFinishReasonResult(reason string) {
+	if c != nil && c.FinishReasonResult != nil {
+		*c.FinishReasonResult = reason
+	}
 }
 
 type APIConfig struct {

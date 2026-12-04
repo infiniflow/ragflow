@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -126,6 +127,7 @@ func TestAnthropicChatHappyPath(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"stop_reason": "max_tokens",
 			"content": []map[string]interface{}{
 				{"type": "thinking", "thinking": "reasoning"},
 				{"type": "text", "text": "pong"},
@@ -152,6 +154,9 @@ func TestAnthropicChatHappyPath(t *testing.T) {
 	}
 	if resp.ReasonContent == nil || *resp.ReasonContent != "reasoning" {
 		t.Errorf("reason=%v, want reasoning", resp.ReasonContent)
+	}
+	if resp.FinishReason != "max_tokens" {
+		t.Errorf("finish reason = %q, want max_tokens", resp.FinishReason)
 	}
 }
 
@@ -343,6 +348,37 @@ func TestAnthropicChatRejectsMalformedResponse(t *testing.T) {
 	}
 }
 
+func TestAnthropicChatPreservesTokenLimitWithoutText(t *testing.T) {
+	withSSRFBypass(t)
+	apiKey := "test-key"
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{name: "thinking only", body: `{"stop_reason":"max_tokens","content":[{"type":"thinking","thinking":"partial"}]}`, wantErr: "output token limit"},
+		{name: "empty limited", body: `{"stop_reason":"max_tokens","content":[]}`, wantErr: "output token limit"},
+		{name: "unmarked empty", body: `{"stop_reason":"end_turn","content":[]}`, wantErr: "no content"},
+		{name: "unmarked thinking only", body: `{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"partial"}]}`, wantErr: "no text content"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newAnthropicServer(t, "/v1/messages", func(_ *testing.T, _ map[string]interface{}, w http.ResponseWriter) {
+				_, _ = w.Write([]byte(tc.body))
+			})
+			defer srv.Close()
+
+			resp, err := newAnthropicForTest(srv.URL).ChatWithMessages(t.Context(), "claude",
+				[]Message{{Role: "user", Content: "ping"}}, &APIConfig{ApiKey: &apiKey}, nil, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || resp != nil {
+				t.Fatalf("response=%+v error=%v, want nil response and error containing %q", resp, err, tc.wantErr)
+			}
+			if tc.wantErr == "output token limit" && (!errors.Is(err, ErrChatOutputTokenLimit) || IsRequestRejected(err)) {
+				t.Fatalf("want a token limit error that allows group failover, got %v", err)
+			}
+		})
+	}
+}
+
 func TestAnthropicChatStreamlyWithSenderHappyPath(t *testing.T) {
 	withSSRFBypass(t)
 	srv := newAnthropicServer(t, "/v1/messages", func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {
@@ -358,7 +394,7 @@ func TestAnthropicChatStreamlyWithSenderHappyPath(t *testing.T) {
 			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
 			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"pong"}}`,
 			`{"type":"content_block_stop","index":1}`,
-			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+			`{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":2}}`,
 			`{"type":"message_stop"}`,
 		}
 		for _, event := range events {
@@ -370,6 +406,7 @@ func TestAnthropicChatStreamlyWithSenderHappyPath(t *testing.T) {
 
 	apiKey := "test-key"
 	var answer, reasoning strings.Builder
+	var finishReason string
 	sawDone := false
 	modelUsage := &common.ModelUsage{}
 	err := newAnthropicForTest(srv.URL).ChatStreamlyWithSender(
@@ -377,7 +414,7 @@ func TestAnthropicChatStreamlyWithSenderHappyPath(t *testing.T) {
 		"claude-sonnet-4-5-20250929",
 		[]Message{{Role: "user", Content: "ping"}},
 		&APIConfig{ApiKey: &apiKey},
-		&ChatConfig{},
+		&ChatConfig{FinishReasonResult: &finishReason},
 		modelUsage,
 		func(text, reason *string) error {
 			if text != nil {
@@ -413,6 +450,9 @@ func TestAnthropicChatStreamlyWithSenderHappyPath(t *testing.T) {
 	}
 	if modelUsage.TotalTokens != 7 {
 		t.Errorf("TotalTokens=%d, want 7", modelUsage.TotalTokens)
+	}
+	if finishReason != "max_tokens" {
+		t.Errorf("finish reason = %q, want max_tokens", finishReason)
 	}
 }
 

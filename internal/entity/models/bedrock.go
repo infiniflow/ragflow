@@ -675,6 +675,7 @@ func (b *BedrockModel) ChatWithMessages(ctx context.Context, modelName string, m
 	return &ChatResponse{
 		Answer:        &answer,
 		ReasonContent: &reason,
+		FinishReason:  parsed.StopReason,
 	}, nil
 }
 
@@ -760,9 +761,11 @@ func (b *BedrockModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		}
 		return nil
 	}
-	if err := decodeBedrockEventStream(resp.Body, sender, onMetadata); err != nil {
+	var finishReason string
+	if err := decodeBedrockEventStream(resp.Body, sender, onMetadata, &finishReason); err != nil {
 		return err
 	}
+	chatModelConfig.setFinishReasonResult(finishReason)
 	applyStreamUsage(chatModelConfig, modelUsage, streamUsage)
 	done := "[DONE]"
 	return sender(&done, nil)
@@ -783,7 +786,7 @@ func (b *BedrockModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 // onMetadata is invoked with the JSON-decoded payload of each
 // "metadata" lifecycle frame. Bedrock sends final token usage inside
 // such a frame; pass nil when the caller does not need that data.
-func decodeBedrockEventStream(r io.Reader, sender func(*string, *string) error, onMetadata func(map[string]any) error) error {
+func decodeBedrockEventStream(r io.Reader, sender func(*string, *string) error, onMetadata func(map[string]any) error, finishReason *string) error {
 	dec := eventstream.NewDecoder()
 	payload := make([]byte, 0, 8*1024)
 	sawTerminal := false
@@ -820,6 +823,12 @@ func decodeBedrockEventStream(r io.Reader, sender func(*string, *string) error, 
 			// post-messageStop "metadata" frame (which carries
 			// final token usage) still reaches onMetadata.
 			sawTerminal = true
+			var stop struct {
+				Reason string `json:"stopReason"`
+			}
+			if err := json.Unmarshal(msg.Payload, &stop); err == nil {
+				*finishReason = stop.Reason
+			}
 		case "metadata":
 			if onMetadata == nil {
 				continue

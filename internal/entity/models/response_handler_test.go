@@ -18,6 +18,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"strings"
 	"testing"
@@ -32,10 +33,11 @@ func TestHandleStreamingResponseBareRootFinishReason(t *testing.T) {
 	sse := "data: {\"finish_reason\":\"stop\"}\n"
 
 	var contentChunks, reasonChunks []string
+	var finishReason string
 	err := HandleStreamingResponse(
 		io.NopCloser(bytes.NewBufferString(sse)),
 		nil,
-		nil,
+		&ChatConfig{FinishReasonResult: &finishReason},
 		OpenAIParserConfig,
 		func(content *string, reason *string) error {
 			if content != nil && *content != "" {
@@ -58,6 +60,33 @@ func TestHandleStreamingResponseBareRootFinishReason(t *testing.T) {
 	}
 	if len(reasonChunks) != 0 {
 		t.Errorf("reasoning=%q, want none for a finish_reason-only event", strings.Join(reasonChunks, ""))
+	}
+	if finishReason != "stop" {
+		t.Errorf("finish reason = %q, want stop", finishReason)
+	}
+}
+
+func TestHandleChatResponseKeepsOutputLimitReason(t *testing.T) {
+	response, err := HandleNonStreamingResponse(context.Background(),
+		[]byte(`{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}`),
+		nil, nil, OpenAIParserConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.FinishReason != "length" {
+		t.Errorf("finish reason = %q, want length", response.FinishReason)
+	}
+
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n" +
+		"data: {\"choices\":[{\"finish_reason\":\"length\"}]}\n\n"
+	var finishReason string
+	cfg := &ChatConfig{FinishReasonResult: &finishReason}
+	if err := HandleStreamingResponse(strings.NewReader(sse), nil, cfg, OpenAIParserConfig,
+		func(*string, *string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if finishReason != "length" {
+		t.Errorf("stream finish reason = %q, want length", finishReason)
 	}
 }
 
