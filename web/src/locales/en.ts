@@ -3417,6 +3417,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       search1APICrawlUrl: 'URL',
       search1APICrawlUrlTip:
         'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
+      searchApiSearch: 'SearchApi',
+      searchApiSearchDescription:
+        'A Google web search component powered by SearchApi. Each result carries a title, URL, snippet and, when known, a publication date. Requires an API Key.',
+      searchApiTimePeriod: 'Time period',
+      searchApiTimePeriodTip:
+        'Restrict results by how recently they were published.',
+      searchApiTimePeriodAny: 'Any time',
+      searchApiTimePeriodHour: 'Past hour',
+      searchApiTimePeriodDay: 'Past day',
+      searchApiTimePeriodWeek: 'Past week',
+      searchApiTimePeriodMonth: 'Past month',
+      searchApiTimePeriodYear: 'Past year',
+      searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',
