@@ -87,6 +87,7 @@ const themeIcons = [
   LLMFactory.MinerUNet,
   LLMFactory.JiekouAI,
   LLMFactory.Perplexity,
+  LLMFactory.Sarvam,
   LLMFactory.Scaleway,
 ];
 
@@ -152,6 +153,7 @@ const svgIcons = [
   LLMFactory.Scaleway,
   LLMFactory.TeamoRouter,
   LLMFactory.Straitly,
+  LLMFactory.Sarvam,
 ];
 
 export const LlmIcon = ({
