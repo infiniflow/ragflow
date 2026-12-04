@@ -133,9 +133,6 @@ func TestUpdateChunkAsync_DispatchesAndReturnsProcessing(t *testing.T) {
 	if msg != "Processing, please check the chunk content later" {
 		t.Fatalf("message = %q, want neutral processing message", msg)
 	}
-	if strings.Contains(msg, "处理中") {
-		t.Fatalf("message must not be hardcoded Chinese: %q", msg)
-	}
 	data, ok := resp["data"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("data missing in ack: %s", w.Body.String())
@@ -171,9 +168,6 @@ func TestAddChunkAsync_DispatchesAndReturnsProcessing(t *testing.T) {
 	msg, _ := resp["message"].(string)
 	if msg != "Processing, please check the chunk content later" {
 		t.Fatalf("message = %q, want neutral processing message", msg)
-	}
-	if strings.Contains(msg, "处理中") {
-		t.Fatalf("message must not be hardcoded Chinese: %q", msg)
 	}
 	data, ok := resp["data"].(map[string]interface{})
 	if !ok {
