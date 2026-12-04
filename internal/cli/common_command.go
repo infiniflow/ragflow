@@ -98,6 +98,9 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 	case APIMode:
 		baseURL = "/auth/login"
 		httpClient = c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
+	case IngestorMode:
+		baseURL = "/ingestor/login"
+		httpClient = c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
 	default:
 		return fmt.Errorf("invalid server type")
 	}
@@ -121,6 +124,10 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken = &token
 		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserName = &email
 		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserPassword = &password
+	case IngestorMode:
+		c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].LoginToken = &token
+		c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer].AdminName = &email
+		c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer].AdminPassword = &password
 	default:
 		return fmt.Errorf("invalid server type")
 	}
@@ -145,11 +152,11 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
 	case IngestorMode:
-		pingPath = "/ingestor/system/ping"
+		pingPath = "/ingestor/system/healthz"
 		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
 	case SyncerMode:
-		pingPath = "/syncer/system/ping"
+		pingPath = "/syncer/system/healthz"
 		httpClient := c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
 	default:
@@ -257,17 +264,17 @@ func (c *CLI) Logout() (ResponseIf, error) {
 		}
 		resp, err = httpClient.Request(1, "POST", "/auth/logout", httpClient.AuthKind(), nil, nil)
 	case IngestorMode:
-		httpClient := c.APIServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
 		if httpClient.LoginToken == nil {
 			return nil, fmt.Errorf("not logged in")
 		}
-		resp, err = httpClient.Request(1, "POST", "/auth/logout", httpClient.AuthKind(), nil, nil)
+		resp, err = httpClient.Request(1, "POST", "/ingestor/logout", httpClient.AuthKind(), nil, nil)
 	case SyncerMode:
 		httpClient := c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
 		if httpClient.LoginToken == nil {
 			return nil, fmt.Errorf("not logged in")
 		}
-		resp, err = httpClient.Request(1, "POST", "/auth/logout", httpClient.AuthKind(), nil, nil)
+		resp, err = httpClient.Request(1, "POST", "/syncer/logout", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
