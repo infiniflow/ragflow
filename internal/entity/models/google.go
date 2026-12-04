@@ -18,9 +18,13 @@ package models
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
+	"mime"
+	"net/url"
+	"path"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"strings"
@@ -194,8 +198,12 @@ func googleSystemInstruction(messages []Message) (*genai.Content, error) {
 		if msg.Role != "system" {
 			continue
 		}
-		for _, part := range googleMessageParts(msg.Content) {
-			if part.FileData != nil {
+		msgParts, err := googleMessageParts(msg.Content)
+		if err != nil {
+			return nil, err
+		}
+		for _, part := range msgParts {
+			if part.FileData != nil || part.InlineData != nil {
 				return nil, fmt.Errorf("gemini: system message must be text only, got image content")
 			}
 			parts = append(parts, part)
@@ -207,7 +215,7 @@ func googleSystemInstruction(messages []Message) (*genai.Content, error) {
 	return &genai.Content{Parts: parts}, nil
 }
 
-func googleChatContents(messages []Message) []*genai.Content {
+func googleChatContents(messages []Message) ([]*genai.Content, error) {
 	var contents []*genai.Content
 	toolCallNames := make(map[string]string)
 
@@ -241,7 +249,10 @@ func googleChatContents(messages []Message) []*genai.Content {
 			role = genai.RoleUser
 		}
 
-		parts := googleMessageParts(msg.Content)
+		parts, err := googleMessageParts(msg.Content)
+		if err != nil {
+			return nil, err
+		}
 		for _, toolCall := range msg.ToolCalls {
 			id, _ := toolCall["id"].(string)
 			fn, _ := toolCall["function"].(map[string]interface{})
@@ -267,16 +278,16 @@ func googleChatContents(messages []Message) []*genai.Content {
 		}
 	}
 
-	return contents
+	return contents, nil
 }
 
-func googleMessageParts(content interface{}) []*genai.Part {
+func googleMessageParts(content interface{}) ([]*genai.Part, error) {
 	switch c := content.(type) {
 	case string:
 		if c == "" {
-			return nil
+			return nil, nil
 		}
-		return []*genai.Part{genai.NewPartFromText(c)}
+		return []*genai.Part{genai.NewPartFromText(c)}, nil
 	case []interface{}:
 		var parts []*genai.Part
 		for _, item := range c {
@@ -292,16 +303,50 @@ func googleMessageParts(content interface{}) []*genai.Part {
 				}
 			case "image_url":
 				if imgMap, ok := itemMap["image_url"].(map[string]interface{}); ok {
-					if url, ok := imgMap["url"].(string); ok && url != "" {
-						parts = append(parts, genai.NewPartFromURI(url, "image/jpeg"))
+					if imageURL, ok := imgMap["url"].(string); ok && imageURL != "" {
+						part, err := googleImagePart(imageURL)
+						if err != nil {
+							return nil, err
+						}
+						parts = append(parts, part)
 					}
 				}
 			}
 		}
-		return parts
+		return parts, nil
 	default:
-		return nil
+		return nil, nil
 	}
+}
+
+// googleImagePart converts an OpenAI-style image URL into a Gemini part. A
+// base64 data URL, which is what the ingestion VLM paths send, becomes
+// inlineData with the data URL's own MIME type: Gemini cannot fetch a data:
+// URI as fileData. Any other URL stays a fileData reference, typed from its
+// extension.
+func googleImagePart(imageURL string) (*genai.Part, error) {
+	if !strings.HasPrefix(imageURL, "data:") {
+		return genai.NewPartFromURI(imageURL, googleImageURLMIMEType(imageURL)), nil
+	}
+	const marker = ";base64,"
+	header, payload, found := strings.Cut(strings.TrimPrefix(imageURL, "data:"), marker)
+	if !found || header == "" || payload == "" {
+		return nil, fmt.Errorf("gemini: unsupported image data URL, want data:<mime>;base64,<data>")
+	}
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return nil, fmt.Errorf("gemini: invalid base64 image data: %w", err)
+	}
+	return genai.NewPartFromBytes(data, header), nil
+}
+
+func googleImageURLMIMEType(imageURL string) string {
+	if parsed, err := url.Parse(imageURL); err == nil {
+		if mimeType := mime.TypeByExtension(strings.ToLower(path.Ext(parsed.Path))); strings.HasPrefix(mimeType, "image/") {
+			return mimeType
+		}
+	}
+	return "image/jpeg"
 }
 
 func googleFunctionResponse(content interface{}) map[string]any {
@@ -491,7 +536,10 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 		return nil, err
 	}
 
-	contents := googleChatContents(messages)
+	contents, err := googleChatContents(messages)
+	if err != nil {
+		return nil, err
+	}
 	if len(contents) == 0 {
 		return nil, fmt.Errorf("gemini: no conversational message after excluding system messages")
 	}
@@ -538,7 +586,10 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 		return err
 	}
 
-	contents := googleChatContents(messages)
+	contents, err := googleChatContents(messages)
+	if err != nil {
+		return err
+	}
 	if len(contents) == 0 {
 		return fmt.Errorf("gemini: no conversational message after excluding system messages")
 	}
