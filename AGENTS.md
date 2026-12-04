@@ -11,7 +11,7 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - Keep refactors centered on the owning abstraction, not on adjacent compatibility layers.
 
 ## Current stack
-- Backend: The OSS entrypoint `cmd/ragflow_server.go` runs Admin, API, Ingestor, Syncer, and Chatter in one Go process, with automatic database migration and superuser initialization; the CLI runs from `cmd/ragflow-cli.go`. The Docker entrypoint starts this same single-process server, and the frontend development server uses fixed Go backend proxy routes. The Python API, admin, and workers are still present pending removal.
+- Backend: The OSS entrypoint `cmd/ragflow_server.go` runs Admin, API, Ingestor, Syncer, and Chatter in one Go process, with automatic standalone database migrations and superuser initialization; the CLI runs from `cmd/ragflow-cli.go`. The Docker entrypoint starts this same single-process server, and the frontend development server uses fixed Go backend proxy routes. The Python API, admin, and workers are still present pending removal.
 - Frontend: React + TypeScript + Vite in `web/`. When working under `web/`, read and follow `web/AGENTS.md` for frontend conventions.
 - The Go module contains the server, ingestion, parsing, agent runtime, CLI, and supporting services.
 - Runtime services commonly include MySQL/PostgreSQL, Kvrocks, NATS JetStream, MinIO, ClickHouse, and Elasticsearch/Infinity/OpenSearch depending on configuration.
@@ -33,6 +33,7 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - `internal/binding/cpp/`: C++ tokenizer binding built by `build.sh` for the Go server.
 - `internal/cli/`: CLI parsing, HTTP transport, command execution, response formatting.
 - `internal/dao/`: Go data-access layer and persistence-facing helpers.
+- `internal/migration/`: explicit metadata migrations and the entry point for the historical baseline. Use `ragflow_server --migrate` for schema changes and upgrade backfills.
 - `internal/deepdoc/`: Go DeepDOC integrations, especially native-backed PDF/DOCX parsing.
 - `internal/engine/`: search/index backends such as Elasticsearch and Infinity.
 - `internal/entity/`: shared Go entities and model definitions.
@@ -101,7 +102,7 @@ Both sides reconcile by **column set, not by name**: Go's `hasUniqueIndex` (`int
 - Add a shared unique index to **both** sides (Go tag + Peewee `Meta.indexes` or `unique=True`), so each runtime recreates it when absent. Do not add a second index over a column set an existing one already covers.
 - In Go, declare single-column uniqueness with a named `uniqueIndex:`, not a bare `unique` tag. A bare `unique` becomes a table-level constraint in DDL, which SQLite materializes as an implicit index that cannot be dropped by name, and which GORM's `MigrateColumnUnique` then tries to drop under its own `uni_<table>_<column>` name — MySQL answers 1091 every startup. `namedIndexMigrator` (`internal/dao/database.go`) suppresses exactly that phantom drop; see `TestNamedIndexMigratorSkipsPhantomUniqueDrop`.
 - A Python model existing does not mean Python owns that table's constraints. `pipeline_operation_log` has no `run_count` column and no unique index in `db_models.py`; both are added only by `internal/dao/migration.go`.
-- When you add or change a migration — especially a version-gated step with a new target-version constant — update `docs/administrator/upgrade_and_migration/database_change_log.md` in the same change: the startup-order list in `InitDB` and the "Version overview" table must reflect what the code actually runs, including the new constant and gate.
+- When you add or change a migration — especially a version-gated step with a new target-version constant — update `docs/administrator/upgrade_and_migration/database_change_log.md` in the same change: the baseline execution order and the "Version overview" table must reflect what the code actually runs, including the new constant and gate.
 
 ## Go Test Tiers
 Go tests are classified by build tag. Tag a test file with `//go:build <tier>` placed before the `package` clause. Run them through `build.sh` so the required CGO configuration and native libraries are available.

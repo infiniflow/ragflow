@@ -278,7 +278,7 @@ For document-engine changes, configuration updates, restarting services, and ret
    ./bin/ragflow_server
    ```
 
-   The OSS server runs all services in one Go process. It migrates the database, starts Admin and initializes the
+   The OSS server applies pending database migrations and runs all services in one Go process. It starts Admin and initializes the
    superuser, then starts API, Ingestor, Syncer, and Chatter. Admin listens on
    `9381` and API on `9380` by default. Stop the process to stop all services.
    Configure service settings in `conf/service_conf.yaml` or environment variables.

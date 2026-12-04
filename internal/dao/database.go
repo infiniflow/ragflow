@@ -27,8 +27,6 @@ import (
 	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
-	"ragflow/internal/entity/models"
-	"ragflow/internal/utility"
 	"regexp"
 	"strings"
 	"time"
@@ -513,8 +511,8 @@ func autoMigrateModels() []interface{} {
 	return dataModels
 }
 
-// InitDB initialize database connection
-func InitDB(ctx context.Context, migrateDB bool) error {
+// InitDB opens the metadata database.
+func InitDB() error {
 	globalConfig := server.GetConfig()
 
 	// The metadata database dialect: mysql/oceanbase share the MySQL wire
@@ -588,74 +586,80 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 	sqlDB.SetMaxOpenConns(maxConnections)
 	sqlDB.SetConnMaxLifetime(time.Duration(staleTimeout) * time.Second)
 
+	return nil
+}
+
+// MigrateLegacy applies the historical metadata schema and data upgrades.
+func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
+	var err error
 	// Auto migrate all dataModels
 	dataModels := autoMigrateModels()
 
-	if globalConfig.DatabaseType() == "sqlite" {
+	if db.Dialector.Name() == "sqlite" {
 		// A desktop store is created by this binary and only ever upgraded by
 		// it, so it needs "create what is missing", not the convergence the
 		// other branches perform. AutoMigrate cannot do that on SQLite: it has
 		// no ALTER COLUMN, so GORM converges an existing table by rebuilding it,
 		// and the rebuild fails as soon as the model and the file disagree.
 		common.Info("Migrating the desktop SQLite store...")
-		if err = migrateSQLiteStore(ctx, DB, dataModels); err != nil {
+		if err = migrateSQLiteStore(ctx, db, dataModels); err != nil {
 			return err
 		}
-		if err = migrateAgentSessionVersions(ctx, DB); err != nil {
+		if err = migrateAgentSessionVersions(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate agent session versions: %w", err)
 		}
-	} else if migrateDB {
+	} else {
 		// Mirror the Python flow, where tools/scripts/run_migrations.sh runs before
 		// the ORM creates and converges the schema: the manual migrations have to see
 		// the legacy tables as they are. Running them after AutoMigrate would let
 		// AutoMigrate rewrite tenant_model.model_type from text to int before the
 		// model_type_merge step can read what the Python migration wrote.
-		if err = RunMigrations(ctx, DB); err != nil {
+		if err = RunMigrations(ctx, db); err != nil {
 			return fmt.Errorf("failed to run manual migrations: %w", err)
 		}
-		if err = migrateIngestionLogRunIdentity(ctx, DB); err != nil {
+		if err = migrateIngestionLogRunIdentity(ctx, db); err != nil {
 			return err
 		}
-		if err = migrateUserTenantDuplicates(ctx, DB); err != nil {
+		if err = migrateUserTenantDuplicates(ctx, db); err != nil {
 			return fmt.Errorf("failed to deduplicate user_tenant memberships: %w", err)
 		}
 
 		common.Info("Migrating database schema...")
 		for _, m := range dataModels {
-			if err = autoMigrateSafely(ctx, DB, m); err != nil {
+			if err = autoMigrateSafely(ctx, db, m); err != nil {
 				return fmt.Errorf("failed to migrate model %T: %w", m, err)
 			}
 		}
 
-		if err = migrateBillingSchemaEE(ctx, DB); err != nil {
+		if err = migrateBillingSchemaEE(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate billing schema: %w", err)
 		}
 
 		// Split the conversation message and reference payloads out of their
 		// parent tables. It has to run after AutoMigrate, which unlike
 		// RunMigrations creates the child tables this backfill writes to.
-		if err = migrateConversationHistory(ctx, DB); err != nil {
+		if err = migrateConversationHistory(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate conversation history: %w", err)
 		}
 		// Run ingestion conversion after the conversation split. It invokes the
 		// dataset cleanup last because both use the same version marker.
-		if err = migrateIngestionParserConfigs(ctx, DB); err != nil {
+		if err = migrateIngestionParserConfigs(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate ingestion parser configs: %w", err)
 		}
 
-		if err = migrateTenantModelMaxTokens(ctx, DB); err != nil {
+		if err = migrateTenantModelMaxTokens(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill tenant model max_tokens: %w", err)
 		}
-		if err = migratePermissions(ctx, DB); err != nil {
+		if err = migratePermissions(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate permissions: %w", err)
 		}
-		if err = migrateTenantDefaultModels(ctx, DB); err != nil {
+		if err = migrateTenantDefaultModels(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate tenant default models: %w", err)
 		}
-		if err = migrateTenantModelProviderUserUniqueIndex(ctx, DB); err != nil {
+		if err = migrateTenantModelProviderUserUniqueIndex(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate tenant model provider unique index: %w", err)
 		}
-		if err = migrateKnowledgeCompileQueues(ctx, DB); err != nil {
+		if err = migrateKnowledgeCompileQueues(ctx, db); err != nil {
 			return fmt.Errorf("failed to split knowledge compilation queues: %w", err)
 		}
 
@@ -663,95 +667,53 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 		// version. Runs after the lower-target migrations so the marker advances to
 		// v1.0.0-rc3.dev6 after every lower-target migration (notably the
 		// v1.0.0-rc3.dev5 tenant default-model column drop) has already run.
-		if err = MigrateDSLVersionColumns(ctx, DB); err != nil {
+		if err = MigrateDSLVersionColumns(ctx, db); err != nil {
 			return fmt.Errorf("failed to add DSL version columns: %w", err)
 		}
-		if err = BackfillDSLVersionBindings(ctx, DB); err != nil {
+		if err = BackfillDSLVersionBindings(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill DSL version bindings: %w", err)
 		}
-		if err = migrateConversationReferences(ctx, DB); err != nil {
+		if err = migrateConversationReferences(ctx, db); err != nil {
 			return fmt.Errorf("failed to move references into messages: %w", err)
 		}
-		if err = migrateResourceUserIDs(ctx, DB); err != nil {
+		if err = migrateResourceUserIDs(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill resource user IDs: %w", err)
 		}
 		// Normalize the Python / early-Go ingestion shapes that the earlier
 		// parser-config step deliberately left in component nodes and custom canvas DSLs.
-		if err = migrateIngestionLegacyConfigs(ctx, DB); err != nil {
+		if err = migrateIngestionLegacyConfigs(ctx, db); err != nil {
 			return fmt.Errorf("failed to normalize legacy ingestion configs: %w", err)
 		}
-		if err = migrateAgentSessionVersions(ctx, DB); err != nil {
+		if err = migrateAgentSessionVersions(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate agent session versions: %w", err)
 		}
 		common.Info("Database schema migrated successfully")
-	} else {
-		for _, column := range []string{"backlog_doc_ids", "inflight_doc_ids"} {
-			if DB.WithContext(ctx).Migrator().HasColumn(&entity.KnowledgeCompileDataset{}, column) {
-				return fmt.Errorf("knowledge compilation queues need migration: stop queue producers and ingestors, then run ragflow_server --migrate")
-			}
-		}
-		if err = migrateIngestionLogRunIdentity(ctx, DB); err != nil {
-			return err
-		}
-		// The version columns are written by every versioned change - a chunk
-		// edit, an upload, a dataset configuration change, a content restore - and
-		// only the full --migrate path creates them. Fail here, while the operator
-		// is watching the start, instead of at the first write with an
-		// unknown-column error.
-		if err = requireDatasetVersionColumnEE(ctx, DB); err != nil {
-			return err
-		}
-		version, err := GetDatabaseMigrationVersion(ctx, DB)
-		if err != nil {
-			return fmt.Errorf("read agent session migration version: %w", err)
-		}
-		if !shouldSkipMigration(version, agentSessionVersionTargetVersion) {
-			return fmt.Errorf("agent sessions need migration: run ragflow_server --migrate")
-		}
-		// Ensure the Go-exclusive runtime tables exist. The manual migrations are
-		// performed by the standalone --migrate action, so a server-mode process
-		// only converges the tables it needs itself.
-		if err = autoMigrateRuntimeModels(ctx, DB); err != nil {
-			return fmt.Errorf("failed to auto-migrate runtime models: %w", err)
-		}
 	}
-	if err = ensureLastLoginTenantColumn(ctx, DB); err != nil {
+	if err = ensureLastLoginTenantColumn(ctx, db); err != nil {
 		return fmt.Errorf("failed to ensure user.last_login_tenant: %w", err)
 	}
-	if err = SeedSystemSettings(ctx, DB); err != nil {
+	if err = SeedSystemSettings(ctx, db); err != nil {
 		return fmt.Errorf("failed to seed system settings: %w", err)
 	}
 	// Conversation lists filter by dialog and usually order by update time.
 	for _, table := range []string{"conversation", "api_4_conversation"} {
 		indexName := "idx_" + table + "_dialog_updated"
-		if !DB.WithContext(ctx).Migrator().HasIndex(table, indexName) {
-			if err = DB.WithContext(ctx).Exec("CREATE INDEX " + indexName + " ON " + table + " (dialog_id, update_time, id)").Error; err != nil {
-				common.Warn("Failed to create conversation list index", zap.String("table", table), zap.Error(err))
+		if !db.WithContext(ctx).Migrator().HasIndex(table, indexName) {
+			if err = db.WithContext(ctx).Exec("CREATE INDEX " + indexName + " ON " + table + " (dialog_id, update_time, id)").Error; err != nil {
+				return fmt.Errorf("create conversation list index for %s: %w", table, err)
 			}
 		}
 	}
-	// ingestion_task.pipeline_log_id cannot be added by AutoMigrate (see the
-	// helper for why), and every ingestion_task query selects all columns, so a
-	// missing column fails the whole API with Error 1054. Ensure it on both
-	// startup paths rather than trusting AutoMigrate.
-	if err = migrateIngestionTaskPipelineLogID(ctx, DB); err != nil {
+	// Older databases may still need this column after legacy schema convergence.
+	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
 	}
 	// Seed built-in agent templates so the Go backend can serve the
 	// "create agent from template" catalogue without relying on Python-side
 	// initialization.
-	if err = SeedCanvasTemplates(ctx, DB); err != nil {
-		common.Warn("Failed to seed canvas templates", zap.Error(err))
+	if err = SeedCanvasTemplates(ctx, db); err != nil {
+		return fmt.Errorf("seed canvas templates: %w", err)
 	}
-	common.Info("Database connected and migrated successfully")
-
-	err = models.InitProviderManager(filepath.Join(utility.ConfDir(), "models"))
-	if err != nil {
-		common.Fatal("Failed to load model providers", zap.Error(err))
-	}
-
-	common.Info("Model providers loaded successfully")
-
 	return nil
 }
 
@@ -871,40 +833,4 @@ func isPostgresDuplicateObjectErr(err error) bool {
 		return true
 	}
 	return false
-}
-
-// autoMigrateRuntimeModels ensures the Go-exclusive runtime tables exist. The
-// manual migrations run as the standalone --migrate action, so a server-mode
-// process never runs them itself.
-func autoMigrateRuntimeModels(ctx context.Context, db *gorm.DB) error {
-	goRuntimeModels := []interface{}{
-		&entity.IngestionTask{},
-		&entity.IngestionTaskLog{},
-		&entity.MemoryTask{},
-		&entity.KnowledgeCompileBacklog{},
-		&entity.KnowledgeCompileInflight{},
-		&entity.ConversationMessage{},
-		&entity.API4ConversationMessage{},
-		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
-		&entity.CodexThreadMap{},
-	}
-	// Edition-specific runtime tables: the chunk edit history and the dataset
-	// history are written on every chunk and dataset mutation, but the
-	// data-model migrations only run as the standalone --migrate action.
-	// Without them a server started against a database that never ran the new
-	// --migrate would lose that history silently (the writes are best-effort
-	// and only log).
-	goRuntimeModels = append(goRuntimeModels, chunkVersionRuntimeModelsEE()...)
-	goRuntimeModels = append(goRuntimeModels, datasetVersionRuntimeModelsEE()...)
-	goRuntimeModels = append(goRuntimeModels, permissionRuntimeModelsEE()...)
-	for _, m := range goRuntimeModels {
-		if err := autoMigrateSafely(ctx, db, m); err != nil {
-			tableName := fmt.Sprintf("%T", m)
-			if named, ok := m.(interface{ TableName() string }); ok {
-				tableName = named.TableName()
-			}
-			return fmt.Errorf("failed to auto-migrate runtime table %s: %w", tableName, err)
-		}
-	}
-	return nil
 }

@@ -107,7 +107,6 @@ type dirtyWikiReconcilePublisher struct {
 	publish func() error
 }
 
-func (*dirtyWikiReconcilePublisher) Provision(context.Context) error { return nil }
 func (p *dirtyWikiReconcilePublisher) Publish(context.Context, string, string, string, string, []string, []string) error {
 	p.calls++
 	if p.publish != nil {

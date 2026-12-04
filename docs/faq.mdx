@@ -356,7 +356,7 @@ For a Go Compose deployment:
    ```
 6. Check the service state and logs, then call `/api/v1/system/healthz` through the configured web endpoint to verify the dependencies.
 
-The OSS server runs migrations automatically before starting services. Keep the backup until the upgrade has been verified, and do not enable `RAGFLOW_DEV_MODE` in production to bypass downgrade protection. Never add `-v` to `docker compose down` unless you intend to delete the deployment's volumes.
+The OSS server runs migrations automatically before starting services. Keep the backup until the upgrade has been verified. Never add `-v` to `docker compose down` unless you intend to delete the deployment's volumes.
 
 ---
 
