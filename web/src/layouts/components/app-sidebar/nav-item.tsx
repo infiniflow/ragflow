@@ -49,7 +49,7 @@ export function NavItemLink({ item }: { item: NavItem }) {
         aria-label={t(item.labelKey)}
         aria-current={isActive ? 'page' : undefined}
         className={cn(
-          'h-10 justify-start gap-1 p-0 text-base',
+          'h-10 justify-start gap-1 rounded-xl p-0 text-base',
           collapsed
             ? 'size-10 justify-center p-0'
             : 'max-md:size-10 max-md:justify-center max-md:p-0',
@@ -127,7 +127,7 @@ export function CollapsibleNavGroup({
           aria-controls={id}
           onClick={toggleExpanded}
           className={cn(
-            'h-10 justify-start gap-1 p-0 text-base',
+            'h-10 justify-start gap-1 rounded-xl p-0 text-base',
             collapsed
               ? 'size-10 justify-center p-0'
               : 'max-md:size-10 max-md:justify-center max-md:p-0',
@@ -177,7 +177,7 @@ export function CollapsibleNavGroup({
                     aria-label={t(child.labelKey)}
                     aria-current={isChildActive ? 'page' : undefined}
                     className={cn(
-                      'h-9 justify-start gap-2.5 px-3 text-sm',
+                      'h-9 justify-start gap-2.5 rounded-xl px-3 text-sm',
                       collapsed
                         ? 'size-9 justify-center p-0'
                         : 'max-md:size-9 max-md:justify-center max-md:p-0',
