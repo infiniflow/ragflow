@@ -60,64 +60,32 @@ func logTokenizerCounters() {
 	}
 }
 
-// ingestorListenAddr builds the listen address from host and port; net.JoinHostPort
-// brackets IPv6 literals and preserves an empty host as the wildcard address.
-func ingestorListenAddr(host string, port int) string {
-	return net.JoinHostPort(host, strconv.Itoa(port))
+// closeHTTPServer drains the HTTP endpoint and closes the listener. Serve
+// untracks its listener on return, so Shutdown alone may leave it open on the
+// early-exit path; an explicit Close is idempotent and covers that case.
+func closeHTTPServer(ctx context.Context, srv *http.Server, ln net.Listener) error {
+	if srv == nil {
+		return nil
+	}
+	err := srv.Shutdown(ctx)
+	if ln != nil {
+		_ = ln.Close()
+	}
+	return err
 }
 
-// ingestorCleanup owns the resources released when the ingestor stops. The
-// action fields are replaceable in tests so cleanup order can be asserted
-// without running a real server.
-type ingestorCleanup struct {
-	srv *http.Server
-	ln  net.Listener
-
-	http       func(context.Context) error
-	reconciler func()
-	stop       func(context.Context)
-}
-
-// newIngestorCleanup wires the default shutdown actions once. Call sites only
-// hold the returned value and defer run(); resources are assigned to its fields
-// as they are acquired.
-func newIngestorCleanup(e *ingestion.Ingestor) *ingestorCleanup {
-	c := &ingestorCleanup{}
-	c.http = func(ctx context.Context) error {
-		if c.srv == nil {
-			return nil
-		}
-		err := c.srv.Shutdown(ctx)
-		// Serve untracks its listener on return, so Shutdown alone may leave
-		// it open; closing it again is harmless.
-		if c.ln != nil {
-			_ = c.ln.Close()
-		}
-		return err
+// shutdownIngestor drains HTTP, joins the self-heal loop, then stops the
+// ingestor — in that order. Timeouts are 5s for HTTP and 30s for worker drain.
+func shutdownIngestor(ctx context.Context, ingestor *ingestion.Ingestor, srv *http.Server, ln net.Listener) {
+	httpCtx, httpCancel := context.WithTimeout(ctx, 5*time.Second)
+	if err := closeHTTPServer(httpCtx, srv, ln); err != nil {
+		common.Warn(fmt.Sprintf("ingestor HTTP shutdown: %v", err))
 	}
-	c.reconciler = func() { ingestion.StopScalingReconciler(e) }
-	c.stop = func(ctx context.Context) { e.Stop(ctx) }
-	return c
-}
-
-// run drains HTTP, joins the self-heal loop, then stops the ingestor — in that
-// order. Timeouts are 5s for HTTP drain and 30s for worker drain.
-func (c *ingestorCleanup) run(ctx context.Context) {
-	if c.http != nil {
-		httpCtx, httpCancel := context.WithTimeout(ctx, 5*time.Second)
-		if err := c.http(httpCtx); err != nil {
-			common.Warn(fmt.Sprintf("ingestor HTTP shutdown: %v", err))
-		}
-		httpCancel()
-	}
-	if c.reconciler != nil {
-		c.reconciler()
-	}
-	if c.stop != nil {
-		stopCtx, stopCancel := context.WithTimeout(ctx, 30*time.Second)
-		c.stop(stopCtx)
-		stopCancel()
-	}
+	httpCancel()
+	ingestion.StopScalingReconciler(ingestor)
+	stopCtx, stopCancel := context.WithTimeout(ctx, 30*time.Second)
+	ingestor.Stop(stopCtx)
+	stopCancel()
 }
 
 // Run starts the RAGFlow ingestion worker. It blocks until ctx is cancelled
@@ -182,8 +150,10 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 
 	// Register cleanup immediately after Start succeeds so every return below
 	// drains HTTP, joins the self-heal loop and stops the ingestor in that order.
-	cleanup := newIngestorCleanup(ingestor)
-	defer cleanup.run(context.WithoutCancel(ctx))
+	// srv/listener are captured by reference so later assignments are visible.
+	var srv *http.Server
+	var ln net.Listener
+	defer func() { shutdownIngestor(context.WithoutCancel(ctx), ingestor, srv, ln) }()
 
 	ingestorService := ingestorServer.NewService(ingestor)
 	ingestorHandler := ingestorServer.NewHandler(ingestorService)
@@ -216,19 +186,19 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 	}
 
 	errorChannel := make(chan error, 2)
-	addr := ingestorListenAddr(host, ingestorPort)
-	cleanup.srv = &http.Server{
+	addr := net.JoinHostPort(host, strconv.Itoa(ingestorPort))
+	srv = &http.Server{
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	cleanup.ln, err = net.Listen("tcp", addr)
+	ln, err = net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen ingestor server on %s: %w", addr, err)
 	}
 	common.Info(fmt.Sprintf("Starting RAGFlow ingestor HTTP server on %s", addr))
-	go bootstrap.Serve(serverName, cleanup.srv, cleanup.ln, errorChannel)
+	go bootstrap.Serve(serverName, srv, ln, errorChannel)
 
 	if serverType == common.ServerTypeIngestion {
 		common.Info("\n    ____                      __  _\n" +
