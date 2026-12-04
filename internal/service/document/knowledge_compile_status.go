@@ -62,10 +62,12 @@ func (s *DocumentService) documentKnowledgeCompileTypes(ctx context.Context, ten
 	}
 	seenVariants := make(map[string]struct{})
 	seenTaskTypes := make(map[string]struct{})
+	fields := []string{"compile_kwd", "compilation_template_kind_kwd", "type_kwd"}
 	err := engine.VisitChunkGroups(ctx, s.docEngine, types.ChunkGroupRequest{
 		IndexName:          fmt.Sprintf("ragflow_%s", tenantID),
 		DatasetID:          datasetID,
-		Fields:             []string{"compile_kwd", "compilation_template_kind_kwd", "type_kwd"},
+		Fields:             fields,
+		ScalarFields:       fields,
 		Filter:             map[string]any{"doc_id": []string{documentID}},
 		RequireAnyField:    []string{"compile_kwd", "compilation_template_kind_kwd"},
 		IncludeUnavailable: true,

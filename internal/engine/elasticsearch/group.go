@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"ragflow/internal/engine/types"
@@ -45,7 +46,7 @@ func (e *Engine) GroupChunks(ctx context.Context, req types.ChunkGroupRequest, v
 	if len(req.RequireAnyField) > 0 {
 		filter = map[string]any{"and": []map[string]any{filter, types.AnyChunkFieldExists(req.RequireAnyField)}}
 	}
-	body, composite := chunkGroupQuery(req, filter)
+	body, composite, scriptedFields := chunkGroupQuery(req, filter)
 	for {
 		page, err := e.searchChunkGroups(ctx, req.IndexName, body)
 		if err != nil {
@@ -55,8 +56,8 @@ func (e *Engine) GroupChunks(ctx context.Context, req types.ChunkGroupRequest, v
 			return nil
 		}
 		for _, bucket := range page.Buckets {
-			if !req.GroupByMember {
-				for field, key := range bucket.Key {
+			for _, field := range scriptedFields {
+				if key, ok := bucket.Key[field]; ok {
 					bucket.Key[field] = decodeChunkGroupValue(key)
 				}
 			}
@@ -74,13 +75,14 @@ func (e *Engine) GroupChunks(ctx context.Context, req types.ChunkGroupRequest, v
 	}
 }
 
-func chunkGroupQuery(req types.ChunkGroupRequest, filter map[string]any) (map[string]any, map[string]any) {
+func chunkGroupQuery(req types.ChunkGroupRequest, filter map[string]any) (body, composite map[string]any, scriptedFields []string) {
 	sources := make([]map[string]any, 0, len(req.Fields))
 	runtimeFields := make(map[string]any)
 	for i, field := range req.Fields {
 		groupField := field
-		if !req.GroupByMember {
+		if !req.GroupByMember && !slices.Contains(req.ScalarFields, field) {
 			groupField = fmt.Sprintf("ragflow_group_value_%d", i)
+			scriptedFields = append(scriptedFields, field)
 			runtimeFields[groupField] = map[string]any{
 				"type": "keyword",
 				"script": map[string]any{
@@ -93,8 +95,8 @@ func chunkGroupQuery(req types.ChunkGroupRequest, filter map[string]any) (map[st
 			"terms": map[string]any{"field": groupField, "missing_bucket": true},
 		}})
 	}
-	composite := map[string]any{"size": chunkGroupPageSize, "sources": sources}
-	body := map[string]any{
+	composite = map[string]any{"size": chunkGroupPageSize, "sources": sources}
+	body = map[string]any{
 		"size":             0,
 		"track_total_hits": false,
 		"query":            buildBoolQueryFromCondition(filter, []string{req.DatasetID}, false, false),
@@ -103,7 +105,7 @@ func chunkGroupQuery(req types.ChunkGroupRequest, filter map[string]any) (map[st
 	if len(runtimeFields) > 0 {
 		body["runtime_mappings"] = runtimeFields
 	}
-	return body, composite
+	return body, composite, scriptedFields
 }
 
 func (e *Engine) searchChunkGroups(ctx context.Context, indexName string, body map[string]any) (*chunkGroupPage, error) {

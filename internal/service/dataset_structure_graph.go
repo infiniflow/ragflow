@@ -102,10 +102,11 @@ func graphRowSearch(ctx context.Context, tenantID, datasetID string, selectField
 
 func visitGraphTemplateGroups(ctx context.Context, tenantID, datasetID string, filter map[string]any, visit func(map[string]any)) error {
 	return engine.VisitChunkGroups(ctx, engine.Get(), types.ChunkGroupRequest{
-		IndexName: fmt.Sprintf("ragflow_%s", tenantID),
-		DatasetID: datasetID,
-		Fields:    []string{"compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd"},
-		Filter:    filter,
+		IndexName:    fmt.Sprintf("ragflow_%s", tenantID),
+		DatasetID:    datasetID,
+		Fields:       []string{"compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd"},
+		ScalarFields: []string{"compile_kwd", "compilation_template_kind_kwd"},
+		Filter:       filter,
 	}, 0, func(group types.ChunkGroup) error {
 		visit(group.Fields)
 		return nil

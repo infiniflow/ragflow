@@ -831,6 +831,7 @@ type WikiTopicItem struct {
 func (s *DatasetArtifactService) ListWikiTopics(ctx context.Context, tenantID, datasetID, keywords string) ([]WikiTopicItem, int64, error) {
 	topics := make(map[string]WikiTopicItem)
 	req := wikiTopicGroupRequest(tenantID, datasetID, []string{"topic_kwd"})
+	req.GroupByMember = true
 	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), req, 0, func(group types.ChunkGroup) error {
 		addWikiTopicGroup(topics, group)
 		return nil
@@ -863,6 +864,7 @@ func (s *DatasetArtifactService) ListWikiTopicsWithSourceAccess(ctx context.Cont
 		return nil, types.ErrChunkGroupingUnsupported
 	}
 	req := wikiTopicGroupRequest(tenantID, datasetID, []string{"topic_kwd", "source_doc_ids"})
+	req.ScalarFields = []string{"topic_kwd"}
 	topics := make(map[string]WikiTopicItem)
 	const batchSize = 256
 	batch := make([]types.ChunkGroup, 0, batchSize)

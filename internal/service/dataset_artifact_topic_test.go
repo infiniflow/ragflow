@@ -41,7 +41,8 @@ func TestListWikiTopicGroupsCountsOnlyAllowedSourceSets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if eng.request.GroupByMember || !reflect.DeepEqual(eng.request.Fields, []string{"topic_kwd", "source_doc_ids"}) {
+	if eng.request.GroupByMember || !reflect.DeepEqual(eng.request.Fields, []string{"topic_kwd", "source_doc_ids"}) ||
+		!reflect.DeepEqual(eng.request.ScalarFields, []string{"topic_kwd"}) {
 		t.Fatalf("grouping request = %#v, want topic and complete source list", eng.request)
 	}
 	if len(items) != 1 || items[0].Topic != "Visible" || items[0].PageCount != 2500 {

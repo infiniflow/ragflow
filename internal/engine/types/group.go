@@ -7,14 +7,18 @@ var ErrChunkGroupingUnsupported = errors.New("chunk grouping is unsupported")
 // ChunkGroupRequest groups a filter-only search within one dataset. Field values
 // retain their stored shape, except when grouping a single list field by member.
 type ChunkGroupRequest struct {
-	IndexName          string
-	DatasetID          string
-	Filter             map[string]any
-	Fields             []string
+	IndexName string
+	DatasetID string
+	Filter    map[string]any
+	Fields    []string
+
+	// ScalarFields identifies grouping fields that always hold a single value.
+	// Adapters can bucket those fields directly without preserving list shape.
+	ScalarFields       []string
 	RequireAnyField    []string
 	IncludeUnavailable bool
-	// GroupByMember allows an adapter to group a single list field by individual
-	// members. Consumers of this mode only use the union of values, not counts.
+	// GroupByMember allows an adapter to group a single field by individual values.
+	// For list fields, consumers of this mode use only the union of values.
 	GroupByMember bool
 }
 

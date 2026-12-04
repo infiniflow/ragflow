@@ -69,6 +69,7 @@ func TestGroupChunksElasticsearch(t *testing.T) {
 	err = eng.GroupChunks(ctx, types.ChunkGroupRequest{
 		IndexName: index, DatasetID: "kb", Filter: map[string]any{"doc_id": "doc-1"},
 		Fields:          []string{"topic_kwd", "compilation_template_ids"},
+		ScalarFields:    []string{"topic_kwd"},
 		RequireAnyField: []string{"compile_kwd", "compilation_template_kind_kwd"},
 	}, func(group types.ChunkGroup) error {
 		groups[common.FirstEngineString(group.Fields["topic_kwd"])] = group
