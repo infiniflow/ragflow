@@ -104,11 +104,8 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		qPrefix, aPrefix = "Question: ", "Answer: "
 	}
 
-	fileType := upstream.FileType
-	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
-		fileType = "csv"
-	}
-	qaPairs := extractQAJSON(schema.PickChunks(upstream.Chunks, upstream.JSONResult), fileType)
+	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
+	qaPairs := extractQAJSON(items, qaTableDelimiter(upstream))
 
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
 	lang, _ := inputs["lang"].(string)
@@ -182,8 +179,21 @@ func rmQAPrefix(txt string) string {
 	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(strings.TrimSpace(txt), ""))
 }
 
-func isCSV(name string) bool {
-	return strings.HasSuffix(strings.ToLower(name), ".csv")
+func qaTableDelimiter(upstream schema.ChunkerFromUpstream) string {
+	fileType := strings.ToLower(strings.TrimSpace(upstream.FileType))
+	// The parser registry classifies .tsv files as CSV.
+	ext := inferGeneralFileType(upstream)
+	if fileType == "" || (fileType == "csv" && ext == "tsv") {
+		fileType = ext
+	}
+	switch fileType {
+	case "csv":
+		return ","
+	case "tsv":
+		return "\t"
+	default:
+		return ""
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -369,9 +379,8 @@ func detectDelimiter(text string) string {
 // JSON / structured QA extraction
 // ---------------------------------------------------------------------------
 
-func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
+func extractQAJSON(items []schema.ChunkDoc, delimiter string) []qaPair {
 	var pairs []qaPair
-	strictCSV := strings.EqualFold(fileType, "csv")
 	for _, item := range items {
 		var tmp []qaPair
 		td := tableDataOf(item)
@@ -400,7 +409,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 			rows = tableutil.ResolveRows(td, tableutil.RowsQA)
 		}
 		if len(rows) > 0 {
-			tmp = qaPairsFromRows(rows, strictCSV, item.Positions, item.SheetIndex != nil || item.Sheet != "")
+			tmp = qaPairsFromRows(rows, delimiter, item.Positions, item.SheetIndex != nil || item.Sheet != "")
 		} else {
 			tmp = extractQAText(txt)
 		}
@@ -423,13 +432,9 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 	return pairs
 }
 
-// extractQATable turns table markup from an HTML payload into Q&A pairs: the
-// JSON dispatch routes on the same walker, so both paths share
-// qaPairsFromRows. These items carry no positions payload of their own.
-
 // qaPairsFromRows builds the pairs of one table: the first two non-empty
-// cells of a row become the question and the answer. strictPairs is the CSV
-// contract and requires a row to have exactly two cells
+// cells of a row become the question and the answer. CSV and TSV inputs
+// provide their delimiter and require a row to have exactly two cells
 // instead of taking the first two.
 //
 // positions is the item's own positions payload, and spreadsheetPositions
@@ -441,7 +446,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 // mirroring 's enumerate over the extracted pairs — PDF items
 // write layout boxes into the same field, so they must not be reinterpreted
 // as spreadsheet rows.
-func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessage, spreadsheetPositions bool) []qaPair {
+func qaPairsFromRows(rows [][]string, delimiter string, positions json.RawMessage, spreadsheetPositions bool) []qaPair {
 	var matrix [][]float64
 	if len(positions) > 0 {
 		if err := json.Unmarshal(positions, &matrix); err != nil {
@@ -459,10 +464,9 @@ func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessag
 	}
 	pairs := make([]qaPair, 0, len(rows))
 	for i, cells := range rows {
-		// requires exactly two fields for CSV pairs
-		if strictPairs && len(cells) != 2 {
+		if delimiter != "" && len(cells) != 2 {
 			if len(pairs) > 0 {
-				pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, ",")
+				pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, delimiter)
 			}
 			continue
 		}

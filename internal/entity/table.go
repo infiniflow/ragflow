@@ -59,6 +59,9 @@ type TableCell struct {
 	// Covered marks a position swallowed by an origin cell's span. Its Text is
 	// empty; readers must skip it (the real content is at the origin slot).
 	Covered bool `json:"covered,omitempty"`
+	// Padding marks an empty cell appended to align a short spreadsheet row
+	// with its header for display. It is absent from the source record.
+	Padding bool `json:"padding,omitempty"`
 	// OriginRow / OriginCol name the slot whose span produced this Covered
 	// marker. They are serialized because the table splitter clamps a header
 	// span after the parser payload has round-tripped through JSON; zero is a
