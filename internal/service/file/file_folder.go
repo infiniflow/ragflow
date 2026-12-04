@@ -746,7 +746,20 @@ func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, n
 		base = base[:len(base)-size]
 	}
 	candidate = base + "_"
-	for store.ObjExist(ctx, bucket, candidate) {
+	// Cache ObjExist results so shortening the base does not re-probe keys
+	// that were already checked. Without this cache, a name that shortens
+	// multiple times restarts probing from the new length, making the loop
+	// quadratic in the number of distinct keys.
+	occupied := make(map[string]bool)
+	probe := func(key string) bool {
+		if v, ok := occupied[key]; ok {
+			return v
+		}
+		v := store.ObjExist(ctx, bucket, key)
+		occupied[key] = v
+		return v
+	}
+	for probe(candidate) {
 		if len(candidate)+1 > common.NameLimit255 {
 			// No room for another underscore; shorten the base name.
 			_, size := utf8.DecodeLastRuneInString(base)
