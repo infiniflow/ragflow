@@ -226,7 +226,9 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		res, err := req.Do(ctx, e.client)
 		if err != nil {
 			common.Error("Failed to execute bulk request", err)
-			return fmt.Errorf("failed to execute bulk request: %w", err)
+			// The request may have reached the cluster before the transport
+			// failed, so the write is not known to be absent.
+			return fmt.Errorf("failed to execute bulk request: %w: %w", types.ErrInsertOutcomeUnknown, err)
 		}
 		defer res.Body.Close()
 
@@ -240,7 +242,9 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		var bulkResponse map[string]interface{}
 		if err := json.NewDecoder(res.Body).Decode(&bulkResponse); err != nil {
 			common.Error("Failed to parse bulk response", err)
-			return fmt.Errorf("failed to parse bulk response: %w", err)
+			// The bulk request was already executed: the documents are stored
+			// even though the response could not be read.
+			return fmt.Errorf("failed to parse bulk response: %w: %w", types.ErrInsertOutcomeUnknown, err)
 		}
 
 		// Check for errors in bulk response. ES reports a 200 at the

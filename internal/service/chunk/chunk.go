@@ -2063,8 +2063,21 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	ctx, cancel := context.WithTimeout(ctx, 600*time.Second)
 	defer cancel()
 	if _, err = insertChunksForBackground(s.docEngine, ctx, []map[string]interface{}{chunkData}, indexName, req.DatasetID, datasetLanguageOf(kb)); err != nil {
-		// The count is already reserved, so release it with the same kind of
-		// deterministic DB update that reserved it. No engine row was stored.
+		// An error raised after the engine accepted the request does not prove
+		// the row was left out, and the store cannot settle it either: a
+		// no-refresh insert stays invisible to search until the next refresh.
+		// Keep the reservation in that case, so the dataset stays non-empty and
+		// an embedding switch cannot commit while a row carrying the old
+		// model's vector may exist. The count then includes a chunk that may
+		// not be stored; over-counting is recoverable, a stale vector behind a
+		// new embedding binding is not.
+		if errors.Is(err, types.ErrInsertOutcomeUnknown) {
+			common.Warn("Kept the reserved chunk count after an insert with unknown outcome",
+				zap.String("dataset_id", req.DatasetID), zap.String("document_id", req.DocumentID), zap.Error(err))
+			return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("insert chunk: %v", err)}
+		}
+		// The engine rejected the write, so release the count with the same kind
+		// of deterministic DB update that reserved it. No engine row was stored.
 		if rbErr := s.decrementChunkStats(req.DocumentID, req.DatasetID, tokenNum, 1, 0); rbErr != nil {
 			common.Warn("Failed to release the reserved chunk count after insert failure",
 				zap.String("dataset_id", req.DatasetID), zap.String("document_id", req.DocumentID), zap.Error(rbErr))

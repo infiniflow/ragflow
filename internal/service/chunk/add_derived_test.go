@@ -19,10 +19,12 @@ package chunk
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
 )
@@ -192,9 +194,11 @@ func TestAddChunkWithdrawsChunkWhenEmbeddingSwitched(t *testing.T) {
 }
 
 // TestAddChunkReleasesCountWhenInsertFails pins the atomicity of the reordered
-// add: the count is reserved before the engine write, so a failed insert must
+// add: the count is reserved before the engine write, so a rejected insert must
 // release it with a DB-only inverse. No engine delete is involved — that path
-// raced Elasticsearch refresh and crossed process boundaries.
+// raced Elasticsearch refresh and crossed process boundaries. The counting
+// stubs are deliberately left out: the assertions below must read the real
+// reservation and release written by commitAddedChunk/decrementChunkStats.
 func TestAddChunkReleasesCountWhenInsertFails(t *testing.T) {
 	db := setupChunkTestDB(t)
 	pushChunkTestDB(t, db)
@@ -202,8 +206,7 @@ func TestAddChunkReleasesCountWhenInsertFails(t *testing.T) {
 	insertChunkTestKB(t, "kb-1", "tenant-1")
 	insertChunkTestDoc(t, "doc-1", "kb-1")
 
-	engine := &addChunkTestEngine{insertErr: errors.New("engine unavailable")}
-	reserved, released := 0, 0
+	engine := &addChunkTestEngine{insertErr: errors.New("engine rejected the write")}
 	svc := &ChunkService{
 		docEngine:   engine,
 		kbDAO:       dao.NewKnowledgebaseDAO(),
@@ -211,14 +214,6 @@ func TestAddChunkReleasesCountWhenInsertFails(t *testing.T) {
 		getKnowledgebaseByIDFunc: func(id string) (*entity.Knowledgebase, error) {
 			lang := "English"
 			return &entity.Knowledgebase{ID: id, TenantID: "tenant-1", EmbdID: "embedding-model", Language: &lang}, nil
-		},
-		incrementChunkStatsFunc: func(string, string, int64, int64, float64) error {
-			reserved++
-			return nil
-		},
-		decrementChunkStatsFunc: func(string, string, int64, int64, float64) error {
-			released++
-			return nil
 		},
 		postProcessDerivedFunc: func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, _ string, d, _ map[string]interface{}) error {
 			d[common.VectorColumnName(2)] = []float64{0.1, 0.2}
@@ -237,16 +232,13 @@ func TestAddChunkReleasesCountWhenInsertFails(t *testing.T) {
 	if engine.deleteChunksCalls != 0 {
 		t.Fatalf("delete calls = %d, want 0: a failed insert must not reach the engine delete path", engine.deleteChunksCalls)
 	}
-	if reserved != 1 || released != 1 {
-		t.Fatalf("count reserve/release = %d/%d, want 1/1: the reserved count must be released with a DB inverse", reserved, released)
-	}
 
 	var kb entity.Knowledgebase
 	if err := dao.DB.Where("id = ?", "kb-1").First(&kb).Error; err != nil {
 		t.Fatalf("reload dataset: %v", err)
 	}
 	if kb.ChunkNum != 0 {
-		t.Fatalf("dataset chunk_num = %d, want 0: the reserved count must be released", kb.ChunkNum)
+		t.Fatalf("dataset chunk_num = %d, want 0: a rejected insert must release the reservation", kb.ChunkNum)
 	}
 	var doc entity.Document
 	if err := dao.DB.Where("id = ?", "doc-1").First(&doc).Error; err != nil {
@@ -254,5 +246,74 @@ func TestAddChunkReleasesCountWhenInsertFails(t *testing.T) {
 	}
 	if doc.ChunkNum != 7 {
 		t.Fatalf("document chunk_num = %d, want the seeded 7 unchanged", doc.ChunkNum)
+	}
+}
+
+// TestAddChunkKeepsCountWhenInsertOutcomeUnknown pins the ambiguous-write rule:
+// a bulk request that reached the engine can be applied even when reading its
+// response fails, and a no-refresh insert is invisible to a read, so the add
+// cannot tell whether the row exists. The reservation must then stay in place:
+// the dataset remains non-empty, which is what keeps an embedding switch from
+// committing while a row with the old model's vector may be stored.
+func TestAddChunkKeepsCountWhenInsertOutcomeUnknown(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+
+	// The engine stores the row and only then fails to read the response.
+	engine := &addChunkTestEngine{
+		insertErr: fmt.Errorf("failed to parse bulk response: %w: %w", types.ErrInsertOutcomeUnknown, errors.New("unexpected EOF")),
+	}
+	svc := &ChunkService{
+		docEngine:   engine,
+		kbDAO:       dao.NewKnowledgebaseDAO(),
+		documentDAO: dao.NewDocumentDAO(),
+		getKnowledgebaseByIDFunc: func(id string) (*entity.Knowledgebase, error) {
+			lang := "English"
+			return &entity.Knowledgebase{ID: id, TenantID: "tenant-1", EmbdID: "embedding-model", Language: &lang}, nil
+		},
+		postProcessDerivedFunc: func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, _ string, d, _ map[string]interface{}) error {
+			d[common.VectorColumnName(2)] = []float64{0.1, 0.2}
+			return nil
+		},
+	}
+
+	if _, err := svc.AddChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.AddChunkRequest{
+		DatasetID:  "kb-1",
+		DocumentID: "doc-1",
+		Content:    "chunk body",
+	}); err == nil {
+		t.Fatal("AddChunk must report the ambiguous insert as an error")
+	}
+	if len(engine.insertedChunks) != 1 {
+		t.Fatalf("inserted chunks = %d, want 1: the row may be stored", len(engine.insertedChunks))
+	}
+
+	var kb entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").First(&kb).Error; err != nil {
+		t.Fatalf("reload dataset: %v", err)
+	}
+	if kb.ChunkNum != 1 {
+		t.Fatalf("dataset chunk_num = %d, want 1: an ambiguous insert must keep its reservation", kb.ChunkNum)
+	}
+	var doc entity.Document
+	if err := dao.DB.Where("id = ?", "doc-1").First(&doc).Error; err != nil {
+		t.Fatalf("reload document: %v", err)
+	}
+	if doc.ChunkNum != 8 {
+		t.Fatalf("document chunk_num = %d, want the seeded 7 plus the kept reservation", doc.ChunkNum)
+	}
+
+	// With the count held, the switch guard (chunk_num = 0) cannot commit.
+	result := dao.DB.Model(&entity.Knowledgebase{}).
+		Where("id = ? AND chunk_num = ?", "kb-1", 0).
+		Update("embd_id", "embedding-model-b")
+	if result.Error != nil {
+		t.Fatalf("probe the switch guard: %v", result.Error)
+	}
+	if result.RowsAffected != 0 {
+		t.Fatal("a switch must not commit while an ambiguous insert may have stored a row")
 	}
 }
