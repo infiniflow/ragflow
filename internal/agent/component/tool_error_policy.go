@@ -32,7 +32,8 @@ import (
 // result the model could reason about.
 //
 // The following errors are NOT converted and propagate as-is:
-//   - context.Canceled / context.DeadlineExceeded (the run was interrupted)
+//   - context.Canceled (the run was interrupted)
+//   - ctx.Err() != nil (parent context cancelled or deadline exceeded)
 //   - compose.ExtractInterruptInfo hits (human-in-the-loop interrupts)
 //
 // The tool invocation recorder (wrapToolInvocationRecording) sits inside
@@ -52,7 +53,7 @@ func (t *toolErrorAsResultTool) InvokableRun(ctx context.Context, argsJSON strin
 		return result, nil
 	}
 	// Propagate cancellation and deadline errors.
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return result, err
 	}
 	// Propagate human-in-the-loop interrupts.

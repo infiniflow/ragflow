@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	einotool "github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/schema"
 )
 
 // errorTool is a minimal InvokableTool that always returns the given error.
@@ -31,8 +32,8 @@ type errorTool struct {
 	err  error
 }
 
-func (t *errorTool) Info(_ context.Context) (*einotool.ToolInfo, error) {
-	return &einotool.ToolInfo{Name: t.name}, nil
+func (t *errorTool) Info(_ context.Context) (*schema.ToolInfo, error) {
+	return &schema.ToolInfo{Name: t.name}, nil
 }
 
 func (t *errorTool) InvokableRun(_ context.Context, _ string, _ ...einotool.Option) (string, error) {
@@ -45,8 +46,8 @@ type successTool struct {
 	result string
 }
 
-func (t *successTool) Info(_ context.Context) (*einotool.ToolInfo, error) {
-	return &einotool.ToolInfo{Name: t.name}, nil
+func (t *successTool) Info(_ context.Context) (*schema.ToolInfo, error) {
+	return &schema.ToolInfo{Name: t.name}, nil
 }
 
 func (t *successTool) InvokableRun(_ context.Context, _ string, _ ...einotool.Option) (string, error) {
@@ -134,6 +135,6 @@ type nonInvokableBaseTool struct {
 	name string
 }
 
-func (t *nonInvokableBaseTool) Info(_ context.Context) (*einotool.ToolInfo, error) {
-	return &einotool.ToolInfo{Name: t.name}, nil
+func (t *nonInvokableBaseTool) Info(_ context.Context) (*schema.ToolInfo, error) {
+	return &schema.ToolInfo{Name: t.name}, nil
 }
