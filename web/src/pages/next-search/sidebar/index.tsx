@@ -5,6 +5,7 @@ import {
 import { useDetailSidebarNavigation } from '@/hooks/logic-hooks/navigate-hooks';
 import { useSearchSidebarCollapse } from '@/hooks/use-search-sidebar-collapse';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
+import { Routes } from '@/routes';
 import { LucideSearch, LucideSettings } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -28,7 +29,7 @@ export function SearchSidebar({
   onShowSettings,
 }: SearchSidebarProps) {
   const { t } = useTranslation();
-  const { onBack } = useDetailSidebarNavigation();
+  const { onBack } = useDetailSidebarNavigation(Routes.Searches);
   const { setCollapsed } = useSearchSidebarCollapse();
   const { setCollapsed: setPrimarySidebarCollapsed } = useSidebarCollapse();
 
