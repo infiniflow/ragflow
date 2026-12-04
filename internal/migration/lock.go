@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"ragflow/internal/dao"
 )
 
 func withMigrationLock(ctx context.Context, db *gorm.DB, run func(*gorm.DB) error) error {
@@ -17,7 +19,7 @@ func withMigrationLock(ctx context.Context, db *gorm.DB, run func(*gorm.DB) erro
 		return db.Transaction(func(tx *gorm.DB) error {
 			// SQLite allows a single writer. Upgrade to a write transaction before
 			// inspecting the history. On a fresh store, CREATE TABLE takes the lock.
-			if tx.Migrator().HasTable(&databaseVersion{}) {
+			if tx.Migrator().HasTable(&dao.DatabaseVersion{}) {
 				if err := tx.Exec("UPDATE database_version SET id = id WHERE 1 = 0").Error; err != nil {
 					return fmt.Errorf("lock SQLite migration history: %w", err)
 				}

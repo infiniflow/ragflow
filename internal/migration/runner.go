@@ -14,20 +14,10 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
-	"ragflow/internal/migration/legacy"
+	"ragflow/internal/dao"
 )
 
 const baselineVersion = 0
-
-// databaseVersion is an append-only record of a completed metadata migration.
-type databaseVersion struct {
-	ID         int       `gorm:"primaryKey;autoIncrement:false"`
-	CreateDate time.Time `gorm:"not null"`
-	CreateTime int64     `gorm:"not null;autoCreateTime:false"`
-	Summary    string    `gorm:"size:255;not null"`
-}
-
-func (databaseVersion) TableName() string { return "database_version" }
 
 type migrationStep struct {
 	id      int
@@ -86,7 +76,7 @@ func Migrate(ctx context.Context, db *gorm.DB) error {
 	}
 	slices.SortFunc(ordered, func(a, b migrationStep) int { return a.id - b.id })
 	return withMigrationLock(ctx, db, func(locked *gorm.DB) error {
-		return migrate(ctx, locked, legacy.Run, ordered)
+		return migrate(ctx, locked, migrateLegacy, ordered)
 	})
 }
 
@@ -103,8 +93,8 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 		return fmt.Errorf("application database version %06d is older than database version %06d", target, latest)
 	}
 	if !initialized {
-		if !db.Migrator().HasTable(&databaseVersion{}) {
-			if err := db.Migrator().CreateTable(&databaseVersion{}); err != nil {
+		if !db.Migrator().HasTable(&dao.DatabaseVersion{}) {
+			if err := db.Migrator().CreateTable(&dao.DatabaseVersion{}); err != nil {
 				return fmt.Errorf("create database version table: %w", err)
 			}
 		}
@@ -131,10 +121,10 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 
 func readVersion(ctx context.Context, db *gorm.DB) (latest int, initialized bool, err error) {
 	db = db.WithContext(ctx)
-	if !db.Migrator().HasTable(&databaseVersion{}) {
+	if !db.Migrator().HasTable(&dao.DatabaseVersion{}) {
 		return 0, false, nil
 	}
-	var row databaseVersion
+	var row dao.DatabaseVersion
 	err = db.Select("id").Order("id DESC").Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return 0, false, nil
@@ -147,7 +137,7 @@ func readVersion(ctx context.Context, db *gorm.DB) (latest int, initialized bool
 
 func recordVersion(db *gorm.DB, id int, summary string) error {
 	now := time.Now().UTC()
-	row := databaseVersion{ID: id, CreateDate: now, CreateTime: now.UnixMilli(), Summary: summary}
+	row := dao.DatabaseVersion{ID: id, CreateDate: now, CreateTime: now.UnixMilli(), Summary: summary}
 	if err := db.Create(&row).Error; err != nil {
 		return fmt.Errorf("record database migration %06d: %w", id, err)
 	}

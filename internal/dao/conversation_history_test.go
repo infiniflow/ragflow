@@ -38,7 +38,7 @@ func TestFlattenMessageRoundTrip(t *testing.T) {
 		`{}`,
 	} {
 		t.Run(item, func(t *testing.T) {
-			fields, err := entity.FlattenMessage(json.RawMessage(item))
+			fields, err := flattenMessage(json.RawMessage(item))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -59,18 +59,18 @@ func TestFlattenMessageRoundTrip(t *testing.T) {
 		})
 	}
 	for _, item := range []string{`null`, `[]`, `"text"`} {
-		if _, err := entity.FlattenMessage(json.RawMessage(item)); err == nil {
+		if _, err := flattenMessage(json.RawMessage(item)); err == nil {
 			t.Fatalf("accepted non-object message %s", item)
 		}
 	}
 }
 
 func TestFlattenedMessagePersistence(t *testing.T) {
-	for _, table := range []string{entity.ConversationMessageTable, entity.ApiConversationMessageTable} {
+	for _, table := range []string{conversationMessageTable, apiConversationMessageTable} {
 		t.Run(table, func(t *testing.T) {
 			db := setupChatSessionDAOTestDB(t)
 			parent := "conversation"
-			if table == entity.ApiConversationMessageTable {
+			if table == apiConversationMessageTable {
 				parent = "api_4_conversation"
 			}
 			values := map[string]interface{}{"id": "session-1", "dialog_id": "dialog-1"}

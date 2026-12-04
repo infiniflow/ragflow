@@ -73,26 +73,27 @@ func main() {
 			continue
 		}
 		autoMigrateCalls := 0
-		legacyImports := make(map[string]bool)
+		daoImports := make(map[string]bool)
 		for _, spec := range source.Imports {
-			if spec.Path.Value == `"ragflow/internal/migration/legacy"` {
-				name := "legacy"
+			if spec.Path.Value == `"ragflow/internal/dao"` {
+				name := "dao"
 				if spec.Name != nil {
 					name = spec.Name.Name
 				}
-				legacyImports[name] = true
+				daoImports[name] = true
 			}
-		}
-		if legacyImports["."] {
-			fail("%s: dot import of legacy migrations is forbidden", file)
 		}
 		ast.Inspect(source, func(node ast.Node) bool {
 			switch expr := node.(type) {
+			case *ast.Ident:
+				if daoImports["."] && expr.Name == "MigrateLegacy" && file != migrationDir+"legacy.go" {
+					fail("%s: historical migrations must run through the migration runner", fset.Position(expr.Pos()))
+				}
 			case *ast.SelectorExpr:
 				if expr.Sel.Name == "AutoMigrate" {
 					autoMigrateCalls++
 				}
-				if name, ok := expr.X.(*ast.Ident); ok && legacyImports[name.Name] && expr.Sel.Name == "Run" && file != migrationDir+"runner.go" {
+				if name, ok := expr.X.(*ast.Ident); ok && daoImports[name.Name] && expr.Sel.Name == "MigrateLegacy" && file != migrationDir+"legacy.go" {
 					fail("%s: historical migrations must run through the migration runner", fset.Position(expr.Pos()))
 				}
 			}
@@ -100,7 +101,7 @@ func main() {
 		})
 		allow := 0
 		switch file {
-		case migrationDir + "legacy/schema.go", migrationDir + "legacy/conversation_history_migration.go":
+		case "internal/dao/database.go", "internal/dao/conversation_history_migration.go":
 			allow = 1
 		}
 		if autoMigrateCalls > allow {

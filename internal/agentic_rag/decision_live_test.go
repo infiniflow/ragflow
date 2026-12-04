@@ -23,7 +23,6 @@ import (
 	"testing"
 
 	"ragflow/internal/dao"
-	"ragflow/internal/database"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/utility"
 )
@@ -51,7 +50,7 @@ func TestDecisionLiveAgainstConfiguredModel(t *testing.T) {
 
 	orig := dao.DB
 	t.Cleanup(func() { dao.DB = orig })
-	if err := database.Connect(); err != nil {
+	if err := dao.InitDB(); err != nil {
 		t.Fatalf("init db: %v", err)
 	}
 

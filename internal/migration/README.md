@@ -6,7 +6,8 @@ migrations before launching services. Use `ragflow_server --migrate` to
 apply migrations separately or before starting individual services. Stop
 application writers and use the same database configuration for migration
 and startup. ID 0 records completion of the historical schema and data
-migrations, including the frozen AutoMigrate models in `legacy/snapshot`.
+migrations in `internal/dao`. The baseline runs through `legacy.go` and uses
+the existing DAO model list for AutoMigrate.
 
 The next migration belongs in `v000001_description.go`. Use a version greater
 than every existing migration and register one step in its `init` function.
@@ -31,6 +32,4 @@ To adapt one, copy it to a versioned filename, remove the example build tag,
 and add the registration shown beside the example. Keep the edition build
 tag for the community stub.
 
-The edition-specific historical schema hooks are in `legacy/stub.go` in
-the community build. Keep their enterprise implementations and baseline
-model definitions in the corresponding legacy package downstream.
+The edition-specific historical schema hooks stay in `internal/dao`.

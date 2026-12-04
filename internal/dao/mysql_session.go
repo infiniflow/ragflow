@@ -30,8 +30,8 @@ import (
 func OpenIndependentMySQLDB(db *gorm.DB) (*sql.DB, error) {
 	var config *mysql.Config
 	switch dialector := db.Dialector.(type) {
-	case interface{ MySQLConfig() *mysql.Config }:
-		config = dialector.MySQLConfig()
+	case migrationAwareDialector:
+		config = dialector.Config
 	case *mysql.Dialector:
 		config = dialector.Config
 	default:

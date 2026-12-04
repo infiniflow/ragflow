@@ -2,9 +2,6 @@ package dao
 
 import (
 	"context"
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-	"ragflow/internal/migration/legacy"
 	"regexp"
 	"testing"
 	"time"
@@ -70,7 +67,7 @@ func TestGetMembersByTenantIDOnSQLite(t *testing.T) {
 func TestSQLiteRegexpOperator(t *testing.T) {
 	// Registration has to precede the first connection: the driver copies the
 	// function table into each connection as it opens.
-	if err := legacy.RegisterSQLiteRegexp(); err != nil {
+	if err := registerSQLiteRegexp(); err != nil {
 		t.Fatalf("register regexp: %v", err)
 	}
 	db := newSQLiteTestDB(t)
@@ -91,21 +88,4 @@ func TestSQLiteRegexpOperator(t *testing.T) {
 			t.Errorf("regexp(%q) = %d, want %d", value, got, want)
 		}
 	}
-}
-
-func newSQLiteTestDB(t *testing.T) *gorm.DB {
-	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	// :memory: is per connection; a single pooled connection keeps the schema
-	// visible to every statement.
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("sql db: %v", err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	return db
 }

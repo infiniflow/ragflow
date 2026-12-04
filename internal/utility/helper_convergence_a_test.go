@@ -28,7 +28,7 @@ var helperConvergenceAFiles = []string{
 	"../agent/component/switch.go",
 	"../agent/canvas/scheduler.go",
 	"../harness/core/middlewares/dynamictool/toolsearch/toolsearch.go",
-	"../migration/legacy/model_migration.go",
+	"../dao/model_migration.go",
 	"../service/chat_session.go",
 	"../service/agent.go",
 	"../service/ingestion_task_service.go",
@@ -46,7 +46,7 @@ var legacyContainsFoldPatterns = map[string]string{
 	"../agent/component/switch.go":                                     "strings.Contains(strings.ToLower(ls), strings.ToLower(rs))",
 	"../agent/canvas/scheduler.go":                                     "strings.Contains(strings.ToLower(text), strings.ToLower(cpnID)+\"@\")",
 	"../harness/core/middlewares/dynamictool/toolsearch/toolsearch.go": "strings.Contains(strings.ToLower(part), kw)",
-	"../migration/legacy/model_migration.go":                           "strings.Contains(strings.ToLower(columnType.DatabaseTypeName()), \"int\")",
+	"../dao/model_migration.go":                                        "strings.Contains(strings.ToLower(columnType.DatabaseTypeName()), \"int\")",
 }
 
 // legacyTruncateRunesPatterns are the exact inline rune-slicing forms

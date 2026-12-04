@@ -9,6 +9,8 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"ragflow/internal/dao"
 )
 
 func openMigrationTestDB(t *testing.T) *gorm.DB {
@@ -31,7 +33,7 @@ func TestMigrateFreshSQLite(t *testing.T) {
 	if needed, err := NeedsMigration(ctx, db, false); err != nil || !needed {
 		t.Fatalf("fresh database needs migration = %v, err = %v", needed, err)
 	}
-	if db.Migrator().HasTable(&databaseVersion{}) {
+	if db.Migrator().HasTable(&dao.DatabaseVersion{}) {
 		t.Fatal("startup check created the version table")
 	}
 	if err := Migrate(ctx, db); err != nil {
@@ -108,7 +110,7 @@ func TestMigrateResumesFromLastRecordedStep(t *testing.T) {
 	if baselineRuns != 1 || firstRuns != 1 {
 		t.Fatalf("replayed completed work: baseline=%d, step one=%d", baselineRuns, firstRuns)
 	}
-	var versions []databaseVersion
+	var versions []dao.DatabaseVersion
 	if err := db.Order("id").Find(&versions).Error; err != nil {
 		t.Fatal(err)
 	}

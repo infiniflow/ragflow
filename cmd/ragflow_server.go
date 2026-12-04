@@ -35,7 +35,6 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/database"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity/models"
@@ -353,7 +352,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 	}()
 
-	if err = database.Connect(); err != nil {
+	if err = dao.InitDB(); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}
 	allowNewerDatabase := serverType != common.ServerTypeMigrate && arguments.AllowNewerDatabase
@@ -368,7 +367,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 			return err
 		}
 		common.Info("Database migrations completed")
-	} else {
+	} else if needsMigration {
 		return errors.New("database migration required. Run ragflow_server --migrate before starting")
 	}
 	if serverType == common.ServerTypeMigrate {

@@ -65,7 +65,7 @@ func (dao *API4ConversationDAO) Create(ctx context.Context, db *gorm.DB, conv *e
 		if err := tx.Create(conv).Error; err != nil {
 			return err
 		}
-		return createHistory(ctx, tx, entity.ApiConversationMessageTable, "message", conv.ID, conv.Message)
+		return createHistory(ctx, tx, apiConversationMessageTable, "message", conv.ID, conv.Message)
 	})
 }
 
@@ -91,7 +91,7 @@ func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, 
 		if err := query.Updates(updates).Error; err != nil {
 			return err
 		}
-		return updateConversationHistory(ctx, tx, entity.ApiConversationMessageTable, sessionID, history)
+		return updateConversationHistory(ctx, tx, apiConversationMessageTable, sessionID, history)
 	})
 }
 
@@ -215,7 +215,7 @@ func (dao *API4ConversationDAO) DeleteBySessionIDAndAgentID(ctx context.Context,
 		if err := tx.Model(&entity.API4Conversation{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND dialog_id = ?", sessionID, agentID).Order("id").Pluck("id", &ids).Error; err != nil {
 			return err
 		}
-		if err := deleteHistory(ctx, tx, []string{entity.ApiConversationMessageTable}, ids); err != nil {
+		if err := deleteHistory(ctx, tx, []string{apiConversationMessageTable}, ids); err != nil {
 			return err
 		}
 		result := tx.Where("id = ? AND dialog_id = ?", sessionID, agentID).Delete(&entity.API4Conversation{})
@@ -236,7 +236,7 @@ func (dao *API4ConversationDAO) DeleteByDialogIDs(ctx context.Context, db *gorm.
 		if err := tx.Model(&entity.API4Conversation{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("dialog_id IN ?", dialogIDs).Order("id").Pluck("id", &ids).Error; err != nil {
 			return err
 		}
-		if err := deleteHistory(ctx, tx, []string{entity.ApiConversationMessageTable}, ids); err != nil {
+		if err := deleteHistory(ctx, tx, []string{apiConversationMessageTable}, ids); err != nil {
 			return err
 		}
 		result := tx.Where("dialog_id IN ?", dialogIDs).Delete(&entity.API4Conversation{})

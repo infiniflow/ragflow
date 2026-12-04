@@ -28,7 +28,7 @@ var helperConvergenceCPatterns = map[string]string{
 	"../service/datasetartifact/structure_graph.go":                "out := make(map[string]interface{}, len(in))\n\tfor k, v := range in {",
 	"../service/memory_message_service.go":                         "out := make(map[string]interface{}, len(in))\n\tfor k, v := range in {",
 	"../agent/workflowx/loop.go":                                   "buf := make([]byte, len(v))\n\t\tcopy(buf, v)",
-	"../migration/legacy/model_migration.go":                       "sort.Strings(names)\n\treturn names",
+	"../dao/model_migration.go":                                    "sort.Strings(names)\n\treturn names",
 	"../agent/runtime/template.go":                                 "seen := make(map[string]struct{}, len(matches))",
 	"../tokenizer/embedlimit.go":                                   "func containsAnyMarker(msg string, markers []string) bool {\n\tfor _, marker := range markers {",
 	"../agent/retrievalbridge/memory.go":                           "seen := make(map[string]struct{}, len(values))",
