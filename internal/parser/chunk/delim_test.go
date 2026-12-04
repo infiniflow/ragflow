@@ -48,6 +48,32 @@ func TestParseDelimiterField(t *testing.T) {
 	}
 }
 
+// TestParseDelimiterFieldNormalizesCRLF covers the delimiter side of line-ending
+// normalization: the chunkers normalize document text to LF before splitting, so
+// a delimiter that still carries "\r" would never match and the whole document
+// would stay one chunk. Python's parse_delimiter_field normalizes the field the
+// same way.
+func TestParseDelimiterFieldNormalizesCRLF(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{"wrapped CRLF", "`\r\n\r\n`", []string{"`\n\n`"}},
+		{"wrapped CR", "`\r`", []string{"`\n`"}},
+		{"bare CR", "\r", []string{"\n"}},
+		{"bare CRLF", "\r\n", []string{"\n"}},
+		{"wrapped LF unchanged", "`\n\n`", []string{"`\n\n`"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ParseDelimiterField(tc.in); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ParseDelimiterField(%q) = %#v, want %#v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCompileDelimiterPattern(t *testing.T) {
 	if CompileDelimiterPattern(nil) != nil {
 		t.Fatal("empty list should yield nil")

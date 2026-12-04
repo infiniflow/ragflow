@@ -4,6 +4,7 @@ import (
 	"context"
 	"ragflow/internal/ingestion/component/schema"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -53,6 +54,134 @@ func assertPlainCustomDelimiterMetadata(t *testing.T, chunks []map[string]any) {
 	for i, chunk := range chunks {
 		if _, ok := chunk["doc_type_kwd"]; ok {
 			t.Errorf("chunk[%d] must not synthesize doc_type_kwd: %v", i, chunk)
+		}
+	}
+}
+
+// TestCustomDelimTextNormalizesCRLF covers a custom (backtick) delimiter applied
+// to a CRLF document. Python normalizes line endings before it branches
+// (naive_merge replaces "\r\n" and "\r" with "\n" on every section first), so a
+// "\n\n" delimiter still splits Windows text. The custom branch in Go split the
+// raw text: "\r\n\r\n" never matches "\n\n", the whole document stayed one
+// segment, and the chunk text kept its carriage returns.
+func TestCustomDelimTextNormalizesCRLF(t *testing.T) {
+	params := map[string]any{"chunk_token_size": float64(128), "delimiters": []string{"`\n\n`"}}
+	input := map[string]any{
+		"name": "crlf.txt", "output_format": "text",
+		"text": "Alpha\r\nstill one paragraph\r\n\r\nBeta paragraph\r\n",
+	}
+	chunks := invokeTokenChunks(t, params, input)
+	got := chunkTexts(chunks)
+	want := []string{"Alpha\nstill one paragraph", "Beta paragraph"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("chunk texts: want %q got %q", want, got)
+	}
+}
+
+// TestCustomDelimCRLFDelimiterStillSplits guards the delimiter side of the same
+// normalization: a delimiter that itself contains CRLF ("`\r\n\r\n`") must parse
+// to its LF twin, because the document text is normalized before splitting. With
+// the text normalized but the delimiter left as-is, the delimiter stopped
+// matching and the whole document collapsed into one chunk — a regression the
+// reviewer caught on this change.
+func TestCustomDelimCRLFDelimiterStillSplits(t *testing.T) {
+	params := map[string]any{"chunk_token_size": float64(128), "delimiters": []string{"`\r\n\r\n`"}}
+	input := map[string]any{
+		"name": "crlf.txt", "output_format": "text",
+		"text": "Alpha\r\nstill one paragraph\r\n\r\nBeta paragraph\r\n",
+	}
+	got := chunkTexts(invokeTokenChunks(t, params, input))
+	want := []string{"Alpha\nstill one paragraph", "Beta paragraph"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("chunk texts: want %q got %q", want, got)
+	}
+}
+
+// TestCustomDelimSpansTwoItemsNormalizesCRLF covers a delimiter that straddles an
+// item boundary. mergeCustomDelimiterItems decides that boundary from the raw
+// item text, so with CRLF items the window held "\r\n\r\n" and the "\n\n"
+// delimiter never matched: the CRLF document emitted one chunk while its LF twin
+// emitted two. The two twins must agree.
+func TestCustomDelimSpansTwoItemsNormalizesCRLF(t *testing.T) {
+	params := map[string]any{"chunk_token_size": float64(128), "delimiters": []string{"`\n\n`"}}
+	mk := func(sep string) []string {
+		items := []map[string]any{
+			{"text": "Alpha" + sep + "still one paragraph" + sep, "doc_type_kwd": "text"},
+			{"text": sep + "Beta paragraph" + sep, "doc_type_kwd": "text"},
+		}
+		return chunkTexts(invokeTokenChunks(t, params, map[string]any{
+			"name": "d.txt", "file_type": "txt", "output_format": "json", "json": items,
+		}))
+	}
+	lf := mk("\n")
+	crlf := mk("\r\n")
+	want := []string{"Alpha\nstill one paragraph", "Beta paragraph"}
+	if !slices.Equal(lf, want) {
+		t.Fatalf("LF twin: want %q got %q", want, lf)
+	}
+	if !slices.Equal(crlf, want) {
+		t.Fatalf("CRLF twin: want %q got %q", want, crlf)
+	}
+}
+
+// TestTokenJSONNoDelimiterKeepsItemVerbatim pins the no-delimiter JSON branch to
+// the reference behavior: naive_merge_with_images does not normalize a text item
+// when no delimiter is configured, so a CRLF item keeps its CR. An empty
+// delimiter list is passed explicitly because the parameter defaults to ["\n"].
+func TestTokenJSONNoDelimiterKeepsItemVerbatim(t *testing.T) {
+	out := invokeTokenChunks(t, map[string]any{
+		"chunk_token_size": float64(128), "delimiters": []string{},
+	}, map[string]any{
+		"name": "t.docx", "file_type": "docx", "output_format": "json",
+		"json": []map[string]any{{"text": "Alpha.\r\nBeta.", "doc_type_kwd": "text"}},
+	})
+	got := chunkTexts(out)
+	if len(got) != 1 || got[0] != "Alpha.\r\nBeta." {
+		t.Fatalf("chunks = %q, want [\"Alpha.\\r\\nBeta.\"]", got)
+	}
+}
+
+// TestTokenJSONBareDelimiterNormalizesCRLF covers the bare-delimiter JSON branch:
+// a "\n" delimiter splits the normalized text and the retained delimiters
+// reassemble it losslessly, without carriage returns.
+func TestTokenJSONBareDelimiterNormalizesCRLF(t *testing.T) {
+	out := invokeTokenChunks(t, map[string]any{
+		"chunk_token_size": float64(128), "delimiters": []string{"\n"},
+	}, map[string]any{
+		"name": "t.docx", "file_type": "docx", "output_format": "json",
+		"json": []map[string]any{{"text": "Alpha.\r\nBeta.\r\nGamma.", "doc_type_kwd": "text"}},
+	})
+	got := chunkTexts(out)
+	if len(got) != 1 || got[0] != "Alpha.\nBeta.\nGamma." {
+		t.Fatalf("chunks = %q, want [\"Alpha.\\nBeta.\\nGamma.\"]", got)
+	}
+}
+
+// TestCustomDelimJSONNormalizesCRLF is the JSON-path counterpart: a structured
+// text item carrying CRLF must be normalized before the delimiter split, as
+// naive_merge_with_images does.
+func TestCustomDelimJSONNormalizesCRLF(t *testing.T) {
+	params := map[string]any{"chunk_token_size": float64(128), "delimiters": []string{"`\n\n`"}}
+	input := map[string]any{
+		"name": "crlf.txt", "file_type": "txt", "output_format": "json",
+		"json": []map[string]any{
+			{"text": "Alpha\r\nstill one paragraph\r\n\r\nBeta paragraph\r\n", "doc_type_kwd": "text"},
+		},
+	}
+	chunks := invokeTokenChunks(t, params, input)
+	var got []string
+	for _, c := range chunkTexts(chunks) {
+		got = append(got, strings.ReplaceAll(c, "\r", ""))
+	}
+	// What matters here is that the CRLF document split on "\n\n" and no
+	// carriage return survived; the segments themselves are trimmed.
+	want := []string{"Alpha\nstill one paragraph", "Beta paragraph"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("chunk texts: want %q got %q (raw %q)", want, got, chunkTexts(chunks))
+	}
+	for i, c := range chunkTexts(chunks) {
+		if strings.Contains(c, "\r") {
+			t.Errorf("chunk[%d] still carries CR: %q", i, c)
 		}
 	}
 }

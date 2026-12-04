@@ -170,6 +170,40 @@ func TestSpreadsheetIndexPositionsKeepHeaderWhenNoData(t *testing.T) {
 	}
 }
 
+// TestSpreadsheetChildrenSplitNormalizesCRLF pins that the spreadsheet strategy
+// normalizes its text units before the children split, as the other general
+// strategies do: children delimiters are compiled from a normalized list, so a
+// CRLF children delimiter over a CRLF unit must still split it. Without the
+// normalization the "\r\n\r\n" unit never matches the "\n\n" pattern and the
+// child split silently disappears.
+func TestSpreadsheetChildrenSplitNormalizesCRLF(t *testing.T) {
+	mk := func(children []string, text string) []string {
+		component, err := NewGeneralChunker(map[string]any{
+			"file_type":           "xlsx",
+			"chunk_token_size":    128,
+			"children_delimiters": children,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := component.Invoke(t.Context(), nil, map[string]any{
+			"name": "test.xlsx", "file_type": "xlsx", "output_format": "json",
+			"json": []map[string]any{{"text": text, "doc_type_kwd": "text"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return chunkTexts(outputChunks(t, out))
+	}
+	want := []string{"Alpha\n\n", "Beta"}
+	if got := mk([]string{"`\n\n`"}, "Alpha\n\nBeta"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("LF: chunks = %q, want %q", got, want)
+	}
+	if got := mk([]string{"`\r\n\r\n`"}, "Alpha\r\n\r\nBeta"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("CRLF: chunks = %q, want %q", got, want)
+	}
+}
+
 func TestGeneralChunkerRegistered(t *testing.T) {
 	factory, category, metadata, ok := runtime.DefaultRegistry.Lookup(ComponentNameGeneralChunker)
 	if !ok {

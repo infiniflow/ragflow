@@ -1110,6 +1110,14 @@ func (c *GeneralChunkerComponent) chunkSpreadsheet(ctx context.Context, upstream
 			chunks = append(chunks, c.splitSpreadsheetTable(unit, upstream.DocID)...)
 			continue
 		}
+		if itemDocType(unit) == "text" {
+			// The children delimiter is compiled from a normalized list
+			// (compileDelimPattern), and the other general strategies normalize
+			// their text units before the finalize pass. Normalize here too, or a
+			// CRLF children delimiter stops matching a "\r\n\r\n" unit and the
+			// child split silently disappears.
+			unit.Text = normalizeGeneralNewlines(unit.Text)
+		}
 		chunks = append(chunks, cloneChunkDoc(unit))
 	}
 	childrenPattern := compileDelimPattern(c.param.ChildrenDelimiters)

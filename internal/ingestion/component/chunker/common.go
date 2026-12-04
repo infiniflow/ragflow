@@ -101,7 +101,34 @@ func stringListFromAny(in []any) []string {
 // configuration boundary; the shared regex helper only consumes canonical
 // delimiter lists.
 func compileDelimPattern(delims []string) *regexp.Regexp {
-	return chunk.CompileDelimiterPatternList(delims, true)
+	return chunk.CompileDelimiterPatternList(normalizeDelimiterList(delims), true)
+}
+
+// normalizeDelimiterList maps CRLF and standalone CR inside each delimiter to
+// LF, mirroring the field-level normalization in parse_delimiter_field. The
+// chunkers normalize document text to LF before splitting, so a delimiter that
+// still carries "\r" would never match — and the whole document would stay one
+// chunk. Pipeline-built delimiter lists are already normalized at their parse
+// boundary; this covers a list assembled directly (and keeps the two paths
+// agreeing).
+func normalizeDelimiterList(delims []string) []string {
+	if len(delims) == 0 {
+		return delims
+	}
+	out := make([]string, len(delims))
+	changed := false
+	for i, d := range delims {
+		norm := d
+		if strings.ContainsRune(d, '\r') {
+			norm = normalizeGeneralNewlines(d)
+			changed = true
+		}
+		out[i] = norm
+	}
+	if !changed {
+		return delims
+	}
+	return out
 }
 
 // splitByDelim splits text on every match of pattern.
