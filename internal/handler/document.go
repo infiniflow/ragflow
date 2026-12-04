@@ -352,9 +352,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -375,9 +373,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 
 	var req document.UpdateDocumentRequest
 	if err = c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -409,9 +405,7 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -431,15 +425,11 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	}
 
 	if err = h.documentService.DeleteDocument(ctx, id); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "deleted successfully",
-	})
+	common.RespondSuccess(c, nil, "deleted successfully")
 }
 
 // DeleteDocuments handles DELETE /api/v1/datasets/:dataset_id/documents

@@ -217,7 +217,7 @@ export const useFetchNextKnowledgeListByPage = () => {
       },
     ],
     placeholderData: (previousData) =>
-      previousData ?? { kbs: [], total_datasets: 0 },
+      previousData ?? { kbs: [], total: 0 },
     gcTime: 0,
     queryFn: async () => {
       const { data } = await listDataset({
@@ -227,7 +227,7 @@ export const useFetchNextKnowledgeListByPage = () => {
         owner_ids: filterValue.owner as string[],
       });
 
-      return { kbs: data?.data, total_datasets: data?.total_datasets };
+      return { kbs: data?.data, total: data?.total };
     },
   });
 
@@ -244,7 +244,7 @@ export const useFetchNextKnowledgeListByPage = () => {
     searchString,
     setSearchString,
     handleInputChange: onInputChange,
-    pagination: { ...pagination, total: data?.total_datasets },
+    pagination: { ...pagination, total: data?.total },
     setPagination,
     loading,
     filterValue,
@@ -964,7 +964,7 @@ export const useFetchKnowledgeList = (
         });
         return {
           items: (data?.data ?? []) as IDataset[],
-          total: data?.total_datasets ?? 0,
+          total: data?.total ?? 0,
         };
       },
       getNextPageParam: (lastPage, allPages) => {

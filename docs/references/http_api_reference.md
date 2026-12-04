@@ -975,7 +975,7 @@ Success:
             "keywords_similarity_weight": 0.7
         }
     ],
-    "total_datasets": 1
+    "total": 1
 }
 ```
 
@@ -1018,7 +1018,7 @@ Success (with `include_parsing_status=true`):
             "keywords_similarity_weight": 0.7
         }
     ],
-    "total_datasets": 1
+    "total": 1
 }
 ```
 
