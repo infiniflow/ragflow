@@ -268,6 +268,12 @@ func decodeChunkerFromUpstream(inputs map[string]any) (schema.ChunkerFromUpstrea
 	if err := json.Unmarshal(data, &out); err != nil {
 		return out, err
 	}
+	if out.OutputFormat == "" && len(out.Chunks) > 0 {
+		if len(out.JSONResult) > 0 || out.MarkdownResult != nil || out.TextResult != nil || out.HTMLResult != nil {
+			return out, fmt.Errorf("chunker: output_format is required when chunks and another payload are provided")
+		}
+		out.OutputFormat = schema.PayloadFormatChunks
+	}
 	if err := out.Validate(); err != nil {
 		return out, err
 	}

@@ -21,6 +21,10 @@ import "testing"
 func TestPreviewArtifactFileNameMatchesPayload(t *testing.T) {
 	for _, tt := range []struct{ name, source, contentType, want string }{
 		{"native DGN", "drawing.dgn", "application/json", "drawing.json"},
+		{"JSON with charset", "drawing.rvt", "application/json; charset=utf-8", "drawing.json"},
+		{"JSON mixed case", "drawing.dgn", "Application/JSON; Charset=UTF-8", "drawing.json"},
+		{"JSON prefix is not JSON", "drawing.rvt", "application/jsonx", "drawing.pdf"},
+		{"invalid media type", "drawing.rvt", "application/json; broken", "drawing.pdf"},
 		{"native RVT", "model.rvt", "application/json", "model.json"},
 		{"CAD DWG", "drawing.dwg", "application/pdf", "drawing.pdf"},
 		{"CAD template", "template.dwt", "application/pdf", "template.pdf"},

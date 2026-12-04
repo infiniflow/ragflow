@@ -166,7 +166,7 @@ func (c *GeneralChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, input
 			units = upstream.Chunks
 		}
 		for i := range units {
-			units[i].TKNums = new(tokenizeStr(units[i].Text))
+			setChunkText(&units[i], units[i].Text)
 		}
 		return chunkOutputs(units), nil
 	}

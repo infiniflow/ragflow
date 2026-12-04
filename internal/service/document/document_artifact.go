@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"mime"
 	"path/filepath"
 	"ragflow/internal/license"
 	"strings"
@@ -445,7 +446,8 @@ func cleanupPreviewArtifacts(ctx context.Context, doc *entity.Document) {
 // previewFileName keeps the source stem and matches the generated payload type.
 func previewFileName(fileName, contentType string) string {
 	extension := ".pdf"
-	if contentType == "application/json" {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err == nil && mediaType == "application/json" {
 		extension = ".json"
 	}
 	return previewFileNameWithExtension(fileName, extension)
