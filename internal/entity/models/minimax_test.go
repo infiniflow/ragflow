@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/cloudwego/eino/schema"
 	"io"
 	"net/http"
@@ -742,37 +743,63 @@ func TestMinimaxValidatesInputs(t *testing.T) {
 }
 
 func TestMinimaxM4Request(t *testing.T) {
-	thinking := false
 	history := toInternalMessages([]*schema.Message{
 		{Role: schema.Assistant, ReasoningContent: "saved reasoning", ToolCalls: []schema.ToolCall{{ID: "call-1", Type: "function", Function: schema.FunctionCall{Name: "lookup", Arguments: "{}"}}}},
 		{Role: schema.Tool, ToolCallID: "call-1", Content: "blue"},
 	})
-	for _, effort := range []string{"default", "none", "low", "medium", "high", "xhigh", "max"} {
-		t.Run(effort, func(t *testing.T) {
+	for _, thinking := range []bool{false, true} {
+		for _, effort := range []string{"", "default", "low", "medium", "high", "xhigh", "max"} {
 			for _, stream := range []bool{false, true} {
-				body := buildMinimaxRequestBody(&ChatConfig{Thinking: &thinking, Effort: &effort}, "MiniMax-M4", history, stream)
-				if body["thinking"].(map[string]any)["type"] != "adaptive" || body["stream"] != stream {
-					t.Fatalf("unexpected thinking or streaming settings: %#v", body)
-				}
-				wantEffort := effort != "default"
-				if got, ok := body["reasoning_effort"]; ok != wantEffort || (ok && got != effort) {
-					t.Errorf("unexpected reasoning_effort %v for %q", got, effort)
-				}
-				messages := body["messages"].([]map[string]any)
-				if messages[0]["reasoning_content"] != "saved reasoning" || messages[0]["tool_calls"] == nil || messages[1]["tool_call_id"] != "call-1" {
-					t.Errorf("tool history was not preserved: %#v", messages)
-				}
+				t.Run(fmt.Sprintf("thinking=%t/effort=%s/stream=%t", thinking, effort, stream), func(t *testing.T) {
+					cfg := &ChatConfig{Thinking: &thinking}
+					if effort != "" {
+						cfg.Effort = &effort
+					}
+					body, err := buildMinimaxRequestBody(cfg, "MiniMax-M4", history, stream)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if body["thinking"].(map[string]any)["type"] != "adaptive" || body["stream"] != stream {
+						t.Fatalf("unexpected thinking or streaming settings: %#v", body)
+					}
+					wantEffort := effort != "" && effort != "default"
+					if got, ok := body["reasoning_effort"]; ok != wantEffort || (ok && got != effort) {
+						t.Errorf("unexpected reasoning_effort %v for %q", got, effort)
+					}
+					messages := body["messages"].([]map[string]any)
+					if messages[0]["reasoning_content"] != "saved reasoning" || messages[0]["tool_calls"] == nil || messages[1]["tool_call_id"] != "call-1" {
+						t.Errorf("tool history was not preserved: %#v", messages)
+					}
+				})
 			}
-		})
+		}
 	}
 }
 
-func TestMinimaxM4ExplicitlyDisabledReasoning(t *testing.T) {
-	config := &ChatConfig{RequireThinkingOff: true}
-	for _, stream := range []bool{false, true} {
-		body := buildMinimaxRequestBody(config, "MiniMax-M4", nil, stream)
-		if body["reasoning_effort"] != "none" {
-			t.Fatal("an explicit off request must reach the provider")
+func TestMinimaxM4RejectsExplicitOffBeforeHTTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected HTTP request for unsupported effort none: %s", r.URL.Path)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	driver := newMinimaxForTest(srv.URL)
+	key, none := "test-key", "none"
+	on, off := true, false
+	apiConfig := &APIConfig{ApiKey: &key}
+	messages := []Message{{Role: "user", Content: "hello"}}
+	for _, cfg := range []*ChatConfig{
+		{Thinking: &off, RequireThinkingOff: true}, // Plain chat handler clears Effort and records the explicit off request.
+		{Thinking: &on, Effort: &none},
+	} {
+		_, err := driver.ChatWithMessages(t.Context(), "MiniMax-M4", messages, apiConfig, cfg, nil)
+		streamErr := driver.ChatStreamlyWithSender(t.Context(), "MiniMax-M4", messages, apiConfig, cfg, nil, func(*string, *string) error {
+			t.Error("unexpected stream event for unsupported effort none")
+			return nil
+		})
+		for _, got := range []error{err, streamErr} {
+			if got == nil || !strings.Contains(got.Error(), "MiniMax-M4 requires adaptive thinking") {
+				t.Errorf("expected a model capability error, got %v", got)
+			}
 		}
 	}
 }
@@ -789,7 +816,10 @@ func TestMinimaxEarlierModelsKeepThinkingBehavior(t *testing.T) {
 		t.Fatalf("unexpected reasoning on generic OpenAI-compatible route: %#v", got)
 	}
 	for _, model := range []string{"MiniMax-M3", "MiniMax-M3.1-Flash"} {
-		body := buildMinimaxRequestBody(cfg, model, messages, false)
+		body, err := buildMinimaxRequestBody(cfg, model, messages, false)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if body["reasoning_effort"] != effort || body["messages"].([]map[string]any)[0]["reasoning_content"] != nil {
 			t.Fatalf("%s received M4 settings: %#v", model, body)
 		}
@@ -798,6 +828,11 @@ func TestMinimaxEarlierModelsKeepThinkingBehavior(t *testing.T) {
 		}
 		if model == "MiniMax-M3.1-Flash" && body["thinking"] != nil {
 			t.Errorf("Flash should omit disabled thinking")
+		}
+		none := "none"
+		body, err = buildMinimaxRequestBody(&ChatConfig{Thinking: &thinking, Effort: &none, RequireThinkingOff: true}, model, messages, false)
+		if err != nil || body["reasoning_effort"] != none {
+			t.Errorf("%s explicit none changed: body=%v err=%v", model, body, err)
 		}
 	}
 }

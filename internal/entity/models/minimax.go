@@ -171,7 +171,12 @@ func extractMinimaxErrorBody(body []byte) string {
 }
 
 // buildMinimaxRequestBody applies MiniMax thinking controls on both chat paths.
-func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
+func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Message, stream bool) (map[string]any, error) {
+	if modelName == "MiniMax-M4" && config != nil {
+		if config.RequireThinkingOff || (config.Effort != nil && strings.EqualFold(strings.TrimSpace(*config.Effort), "none")) {
+			return nil, fmt.Errorf("%s requires adaptive thinking and does not support effort none", modelName)
+		}
+	}
 	body := buildRequestBody(config, modelName, messages, stream)
 	if config != nil && config.Effort != nil {
 		effort := *config.Effort
@@ -181,9 +186,6 @@ func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Me
 	}
 	if modelName == "MiniMax-M4" {
 		body["thinking"] = map[string]any{"type": "adaptive"}
-		if config != nil && config.RequireThinkingOff {
-			body["reasoning_effort"] = "none"
-		}
 		history := body["messages"].([]map[string]any)
 		for i, message := range messages {
 			if message.Role == "assistant" && message.ReasoningContent != "" {
@@ -198,7 +200,7 @@ func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Me
 			body["thinking"] = map[string]any{"type": "disabled"}
 		}
 	}
-	return body
+	return body, nil
 }
 
 // ChatWithMessages sends multiple messages with roles and returns response
@@ -219,7 +221,10 @@ func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, m
 		return nil, err
 	}
 
-	reqBody := buildMinimaxRequestBody(modelConfig, modelName, messages, false)
+	reqBody, err := buildMinimaxRequestBody(modelConfig, modelName, messages, false)
+	if err != nil {
+		return nil, err
+	}
 
 	body, err := m.baseModel.doRequest(ctx, modelUrl, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
@@ -261,7 +266,10 @@ func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		return err
 	}
 
-	reqBody := buildMinimaxRequestBody(modelConfig, modelName, messages, true)
+	reqBody, err := buildMinimaxRequestBody(modelConfig, modelName, messages, true)
+	if err != nil {
+		return err
+	}
 	reqBody["stream_options"] = map[string]interface{}{"include_usage": true}
 
 	return m.baseModel.doStreamRequest(ctx, modelUrl, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
