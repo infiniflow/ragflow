@@ -76,15 +76,6 @@ func wikiIndexName(tenantID string) string {
 	return fmt.Sprintf("ragflow_%s", tenantID)
 }
 
-// docEngineOrGlobal returns the engine this service writes through: the injected
-// one when a caller (tests) supplied it, else the process-wide engine.
-func (s *DatasetArtifactService) docEngineOrGlobal() engine.DocEngine {
-	if s != nil && s.docEngine != nil {
-		return s.docEngine
-	}
-	return engine.Get()
-}
-
 // searchCompiled runs a filtered search over the tenant's document index for
 // the given dataset, returning the matching chunks.
 func (s *DatasetArtifactService) searchCompiled(ctx context.Context, tenantID, datasetID string, filter map[string]interface{}, selectFields []string, offset, limit int, orderBy *types.OrderByExpr) ([]map[string]interface{}, int64, error) {
@@ -131,6 +122,31 @@ func (s *DatasetArtifactService) compiledSearchEngine() engine.DocEngine {
 		return s.docEngine
 	}
 	return engine.Get()
+}
+
+// walkCompiled visits every row a compiled read matches, one page at a time.
+//
+// It is the read for callers that need each row - folding a page set, replaying a
+// version - and not the one for a caller that only wants to know which pages
+// exist: that caller should let the engine count instead of reading every body.
+//
+// The dataset scope is pinned the way searchCompiled pins it: kb_id wins even if a
+// caller passes its own. pageSize is the hint per request; engine.WalkRows keeps
+// going until the result is read out, so a page the engine caps below the hint is
+// not the end.
+func (s *DatasetArtifactService) walkCompiled(ctx context.Context, tenantID, datasetID string, filter map[string]interface{}, selectFields []string, pageSize int, visit func(page []map[string]interface{}) error) error {
+	merged := make(map[string]interface{}, len(filter)+1)
+	for k, v := range filter {
+		merged[k] = v
+	}
+	merged["kb_id"] = []string{datasetID}
+	return engine.WalkRows(ctx, s.compiledSearchEngine(), &types.SearchRequest{
+		IndexNames:   []string{wikiIndexName(tenantID)},
+		KbIDs:        []string{datasetID},
+		SelectFields: selectFields,
+		Filter:       merged,
+		Limit:        pageSize,
+	}, visit)
 }
 
 // intValue coerces an engine field value into an int, tolerating the numeric
@@ -473,7 +489,7 @@ func loadWikiPageBody(ctx context.Context, docEngine engine.DocEngine, indexName
 // compile pass, so its vector has to describe the body being written (see
 // wikiPageEmbedding).
 func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, datasetID, pageType, slug, contentMd, title string, outlinks []string) (*WikiPageDetail, error) {
-	docEngine := s.docEngineOrGlobal()
+	docEngine := s.compiledSearchEngine()
 	if docEngine == nil {
 		return nil, fmt.Errorf("document engine is not initialized")
 	}
@@ -695,26 +711,25 @@ const allWikiPagesBatch = 1000
 // page set that never existed.
 func (s *DatasetArtifactService) AllWikiPageStates(ctx context.Context, tenantID, datasetID string) (map[string]WikiPageState, error) {
 	state := make(map[string]WikiPageState)
-	for offset := 0; ; offset += allWikiPagesBatch {
-		// Ordered by id: offset paging needs a total order, or the engine may hand
-		// a row back twice and skip another between requests - and a skipped page
-		// reads as one the engine never held.
-		rows, total, err := s.searchCompiled(ctx, tenantID, datasetID, map[string]interface{}{
-			"type_kwd":      []string{CompileKwdWikiPage},
-			"available_int": 1, // merged dataset-level pages only
-		}, wikiPageStateFields, offset, allWikiPagesBatch, (&types.OrderByExpr{}).Asc("id"))
-		if err != nil {
-			return nil, err
-		}
+	// Every merged page has to be visited, and the set can outgrow what an offset
+	// scan may reach. The order the offset loop asked for was Asc("id"), which the
+	// Elasticsearch path drops (the logical id is not sortable), so the paging had
+	// no total order to rely on - a page handed back twice was harmless, one
+	// skipped was read as a page the engine never held.
+	if err := s.walkCompiled(ctx, tenantID, datasetID, map[string]interface{}{
+		"type_kwd":      []string{CompileKwdWikiPage},
+		"available_int": 1, // merged dataset-level pages only
+	}, wikiPageStateFields, allWikiPagesBatch, func(rows []map[string]interface{}) error {
 		for _, row := range rows {
 			if key, pageState := wikiPageStateFromRow(row); key != "" {
 				state[key] = pageState
 			}
 		}
-		if len(rows) == 0 || int64(offset+len(rows)) >= total {
-			return state, nil
-		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
+	return state, nil
 }
 
 // deleteWikiPagesBatch is how many ids one delete request names. A dataset's page
@@ -885,7 +900,7 @@ func canonicalWikiPageList(value interface{}) string {
 // The vector is the one piece not taken from the snapshot: a snapshot carries the
 // page, not its embedding, so the restored body is embedded on the way in.
 func (s *DatasetArtifactService) RestoreWikiPage(ctx context.Context, tenantID, datasetID string, page WikiPageIdentity, id string, snapshot map[string]interface{}) error {
-	docEngine := s.docEngineOrGlobal()
+	docEngine := s.compiledSearchEngine()
 	if docEngine == nil {
 		return fmt.Errorf("document engine is not initialized")
 	}
@@ -1339,10 +1354,15 @@ type WikiAlteration struct {
 // GetWikiAlteration returns the wiki alteration summary for a dataset.
 func (s *DatasetArtifactService) GetWikiAlteration(ctx context.Context, tenantID, datasetID string) (*WikiAlteration, error) {
 	involved := map[string]struct{}{}
+	// Scope the read to merged dataset-level pages, the same availability scope
+	// ListWikiTopics uses (wikiTopicGroupRequest). Per-document pages stay at
+	// available_int=0 until the dataset-level consumer merges them, so counting
+	// them would mark a document involved before any page it appears in is
+	// visible, and that document would never surface as newly uploaded.
 	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), types.ChunkGroupRequest{
 		IndexName:     wikiIndexName(tenantID),
 		DatasetID:     datasetID,
-		Filter:        map[string]any{"type_kwd": []string{CompileKwdWikiPage}},
+		Filter:        map[string]any{"type_kwd": []string{CompileKwdWikiPage}, "available_int": 1},
 		Fields:        []string{"source_doc_ids"},
 		GroupByMember: true,
 	}, 0, func(group types.ChunkGroup) error {
@@ -1694,6 +1714,11 @@ func (s *DatasetArtifactService) GetSkillPage(ctx context.Context, tenantID, dat
 // SkillSourceDocGroups returns the complete source lists used to check access
 // to skills. An empty kwd selects all skill rows in the dataset.
 func (s *DatasetArtifactService) SkillSourceDocGroups(ctx context.Context, tenantID, datasetID, kwd string) ([][]string, error) {
+	// Deliberately no available_int scope: the skill reads these groups guard
+	// (GetSkillTree, GetSkillPage, HasSkill) all go through searchCompiled, which
+	// applies no availability filter. These groups must therefore cover the same
+	// rows; narrowing them to available_int=1 would let a skill row that is still
+	// displayed escape the permission check.
 	filter := map[string]interface{}{"compile_kwd": []string{CompileKwdSkillAll}}
 	if kwd != "" {
 		filter["kwd"] = []string{kwd}

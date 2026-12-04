@@ -1389,26 +1389,27 @@ func (w engineWriter) datasetArtifactRows(ctx context.Context, tenant, kb string
 	}
 	const pageSize = 1000
 	rows := make([]map[string]interface{}, 0, pageSize)
-	for offset := 0; ; offset += pageSize {
-		res, err := w.eng.Search(ctx, &types.SearchRequest{
-			IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenant)},
-			KbIDs:        []string{kb},
-			SelectFields: []string{"id", "type_kwd", "compile_kwd"},
-			Filter:       filter,
-			Limit:        pageSize,
-			Offset:       offset,
-		})
-		if err != nil {
-			return rows
-		}
-		if res == nil || len(res.Chunks) == 0 {
-			return rows
-		}
-		rows = append(rows, res.Chunks...)
-		if len(res.Chunks) < pageSize {
-			return rows
-		}
+	// Every row is needed: the history has to name each id the delete retracts, so
+	// this walks the rows rather than asking the engine to aggregate them. The walk
+	// is a cursor where the engine has one - an offset scan of a filter-only set has
+	// no total order and cannot pass index.max_result_window.
+	//
+	// A failed read keeps what was collected: a partial tombstone set still
+	// restores better than none.
+	err := engine.WalkRows(ctx, w.eng, &types.SearchRequest{
+		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenant)},
+		KbIDs:        []string{kb},
+		SelectFields: []string{"id", "type_kwd", "compile_kwd"},
+		Filter:       filter,
+		Limit:        pageSize,
+	}, func(page []map[string]interface{}) error {
+		rows = append(rows, page...)
+		return nil
+	})
+	if err != nil && len(rows) == 0 {
+		return nil
 	}
+	return rows
 }
 
 // datasetArtifactClearIDs scans the dataset-level rows a full clear removes, minus

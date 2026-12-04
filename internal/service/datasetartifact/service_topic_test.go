@@ -148,6 +148,29 @@ func TestWikiPageItemsFromChunksStripsPageTypePrefix(t *testing.T) {
 	}
 }
 
+// TestSkillSourceDocGroupsKeepsUnavailableRows pins that the group read behind the
+// skill permission checks stays unscoped by availability. Every skill read these
+// groups guard (GetSkillTree/GetSkillPage/HasSkill) goes through searchCompiled,
+// which applies no available_int filter, so narrowing the groups would let a row
+// that is still displayed escape the check.
+func TestSkillSourceDocGroupsKeepsUnavailableRows(t *testing.T) {
+	eng := &wikiTopicGroupEngine{}
+	svc := &DatasetArtifactService{docEngine: eng}
+	groups, err := svc.SkillSourceDocGroups(t.Context(), "tenant", "kb", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, scoped := eng.request.Filter["available_int"]; scoped {
+		t.Fatalf("group filter = %#v; want no available_int scope", eng.request.Filter)
+	}
+	if !reflect.DeepEqual(eng.request.Filter["compile_kwd"], []string{CompileKwdSkillAll}) {
+		t.Fatalf("group filter[compile_kwd] = %v; want [%s]", eng.request.Filter["compile_kwd"], CompileKwdSkillAll)
+	}
+	if len(groups) != 3 {
+		t.Fatalf("groups = %#v; want the three source sets the engine returned", groups)
+	}
+}
+
 func TestFilterWikiTopicItemsByKeyword(t *testing.T) {
 	items := []WikiTopicItem{
 		{Topic: "General", Title: "General"},
