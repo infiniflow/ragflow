@@ -614,27 +614,11 @@ func TestReconcilePlanPage_LowScoreSkipsLLM(t *testing.T) {
 	}
 }
 
-func TestMergeWikiPageContent_PreservesShortExistingPage(t *testing.T) {
-	p := &wikiPipeline{
-		ctx: context.Background(),
-		deps: common.Deps{
-			ModelContextLen: common.DefaultLLMContextLength,
-			Chat:            reconcileChatStub{resp: "# Alpha\n\nAlpha launched a new process in 2026.\n"},
-		},
-	}
-	merged, err := p.mergeWikiPageContent(
-		"# Alpha\n\nExisting fact.\n",
-		"# Alpha\n\nAlpha launched a new process in 2026.\n",
-		"entity/alpha",
-	)
-	if err != nil {
-		t.Fatalf("mergeWikiPageContent err = %v", err)
-	}
-	if !strings.Contains(merged, "Existing fact.") {
-		t.Fatalf("merged page dropped existing content: %q", merged)
-	}
-	if !strings.Contains(merged, "Alpha launched a new process in 2026.") {
-		t.Fatalf("merged page dropped incoming content: %q", merged)
+func TestDeduplicateMarkdownBlocksKeepsCodeFencesIntact(t *testing.T) {
+	input := "# Alpha\n\nRepeated fact.\n\nRepeated fact.\n\n```text\nline one\n\nline two\n```\n\n```text\nline one\n\nline two\n```"
+	want := "# Alpha\n\nRepeated fact.\n\n```text\nline one\n\nline two\n```"
+	if got := common.DeduplicateMarkdownBlocks(input); got != want {
+		t.Fatalf("DeduplicateMarkdownBlocks() = %q, want %q", got, want)
 	}
 }
 

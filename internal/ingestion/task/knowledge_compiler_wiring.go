@@ -1184,10 +1184,11 @@ func (s *kcWikiPageStore) FindSimilarPages(ctx context.Context, tenantID, datase
 		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenantID)},
 		KbIDs:        []string{datasetID},
 		Limit:        k,
-		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "plan_group_kwd", "summary_with_weight", "content_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
-		// Select pages, not sections, by their role within the Wiki compilation.
+		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "plan_group_kwd", "summary_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
+		// Select dataset-level pages, not document rows or sections, as plan matches.
 		Filter: map[string]interface{}{
-			"type_kwd": "wiki_page",
+			"type_kwd":      "wiki_page",
+			"available_int": 1,
 		},
 		MatchExprs: []interface{}{&enginetypes.MatchDenseExpr{
 			VectorColumnName:  vectorField,
@@ -1219,11 +1220,7 @@ func (s *kcWikiPageStore) FindSimilarPages(ctx context.Context, tenantID, datase
 	}
 	out := make([]kc.WikiPageCandidate, 0, len(res.Chunks))
 	for _, row := range res.Chunks {
-		candidate, err := s.loadPageCandidate(ctx, req.IndexNames[0], req.KbIDs, row)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, candidate)
+		out = append(out, wikiPageCandidateFromRow(row))
 	}
 	return out, nil
 }
@@ -1240,20 +1237,19 @@ func (s *kcWikiPageStore) GetPageBySlug(ctx context.Context, tenantID, datasetID
 		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenantID)},
 		KbIDs:        []string{datasetID},
 		Limit:        1,
-		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "plan_group_kwd", "summary_with_weight", "content_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
+		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "plan_group_kwd", "summary_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
 		Filter: map[string]interface{}{
 			"type_kwd": "wiki_page",
-			"slug_kwd": slug,
+			// A slug can also exist in document-level rows; use the merged KB row.
+			"available_int": 1,
+			"slug_kwd":      slug,
 		},
 	}
 	res, err := s.docEngine.Search(ctx, req)
 	if err != nil || res == nil || len(res.Chunks) == 0 {
 		return nil, err
 	}
-	page, err := s.loadPageCandidate(ctx, req.IndexNames[0], req.KbIDs, res.Chunks[0])
-	if err != nil {
-		return nil, err
-	}
+	page := wikiPageCandidateFromRow(res.Chunks[0])
 	return &page, nil
 }
 
@@ -1265,9 +1261,11 @@ func (s *kcWikiPageStore) FindPagesBySourceChunks(ctx context.Context, tenantID,
 		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenantID)},
 		KbIDs:        []string{datasetID},
 		Limit:        k,
-		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight", "content_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
+		SelectFields: []string{"id", "slug_kwd", "title_kwd", "page_type_kwd", "compile_kwd", "type_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight", "entity_names_kwd", "related_kb_pages_kwd", "outlinks_kwd", "source_chunk_ids", "_score"},
 		Filter: map[string]interface{}{
-			"type_kwd":         "wiki_page",
+			"type_kwd": "wiki_page",
+			// Chunk co-occurrence is routed from document-level pages.
+			"available_int":    0,
 			"source_chunk_ids": chunkIDs,
 		},
 	}
@@ -1277,10 +1275,7 @@ func (s *kcWikiPageStore) FindPagesBySourceChunks(ctx context.Context, tenantID,
 	}
 	out := make([]kc.WikiPageCandidate, 0, len(res.Chunks))
 	for _, row := range res.Chunks {
-		candidate, err := s.loadPageCandidate(ctx, req.IndexNames[0], req.KbIDs, row)
-		if err != nil {
-			return nil, err
-		}
+		candidate := wikiPageCandidateFromRow(row)
 		if candidate.Score == 0 {
 			candidate.Score = 0.68
 		}
@@ -1289,24 +1284,7 @@ func (s *kcWikiPageStore) FindPagesBySourceChunks(ctx context.Context, tenantID,
 	return out, nil
 }
 
-func (s *kcWikiPageStore) loadPageCandidate(ctx context.Context, indexName string, datasetIDs []string, row map[string]interface{}) (kc.WikiPageCandidate, error) {
-	page := wikiPageCandidateFromRow(row)
-	if enginetypes.WikiPageContent(row) != "" {
-		return page, nil
-	}
-	raw, err := s.docEngine.GetChunk(ctx, indexName, page.ID, datasetIDs)
-	if err != nil {
-		return kc.WikiPageCandidate{}, err
-	}
-	stored, _ := raw.(map[string]interface{})
-	content := strings.TrimSpace(enginetypes.WikiPageContent(stored))
-	page.ContentMD = content
-	page.ContentMDRaw = content
-	return page, nil
-}
-
 func wikiPageCandidateFromRow(row map[string]interface{}) kc.WikiPageCandidate {
-	content := strings.TrimSpace(enginetypes.WikiPageContent(row))
 	return kc.WikiPageCandidate{
 		ID:             strings.TrimSpace(anyString(row["id"])),
 		Slug:           strings.TrimSpace(anyString(row["slug_kwd"])),
@@ -1315,8 +1293,6 @@ func wikiPageCandidateFromRow(row map[string]interface{}) kc.WikiPageCandidate {
 		Topic:          strings.TrimSpace(anyString(row["topic_kwd"])),
 		PlanGroup:      strings.TrimSpace(anyString(row["plan_group_kwd"])),
 		Summary:        strings.TrimSpace(anyString(row["summary_with_weight"])),
-		ContentMD:      content,
-		ContentMDRaw:   content,
 		EntityNames:    anyStrings(row["entity_names_kwd"]),
 		RelatedKBPages: anyStrings(row["related_kb_pages_kwd"]),
 		Outlinks:       anyStrings(row["outlinks_kwd"]),
