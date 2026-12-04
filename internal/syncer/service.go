@@ -16,9 +16,14 @@
 
 package syncer
 
+import "ragflow/internal/dao"
+
 type Service struct {
+	userDAO *dao.UserDAO
 }
 
 func NewService() *Service {
-	return &Service{}
+	return &Service{
+		userDAO: dao.NewUserDAO(),
+	}
 }
