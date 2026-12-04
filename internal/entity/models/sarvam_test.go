@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"ragflow/internal/common"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -156,7 +157,11 @@ func TestSarvamListModelsAndCheckConnection(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{
-				{"id": "sarvam-105b"},
+				{"id": "sarvam-105b", "type": "chat", "supports_image_input": false, "context_length": 128000},
+				{"id": "glm5.3-flash", "type": "chat", "supports_image_input": true},
+				{"id": "kimi-k3.1-pro", "type": "chat", "supports_image_input": true},
+				{"id": "sarvam-prism", "type": "decision"},
+				{"id": "embeddinggemma-2", "type": "embedding"},
 				{"id": "glm5.3"},
 			},
 		})
@@ -168,8 +173,27 @@ func TestSarvamListModelsAndCheckConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	if joinModelNames(list, ",") != "sarvam-105b,glm5.3" {
+	// Decision and embedding models are dropped: this driver serves chat only.
+	if joinModelNames(list, ",") != "sarvam-105b,glm5.3-flash,kimi-k3.1-pro,glm5.3" {
 		t.Errorf("models=%v", list)
+	}
+	want := map[string]struct {
+		types    string
+		inferred bool
+	}{
+		"sarvam-105b":   {"chat", false},
+		"glm5.3-flash":  {"chat,vision", false},
+		"kimi-k3.1-pro": {"chat,vision", false},
+		"glm5.3":        {"chat", true}, // no declared type: inferred from the name
+	}
+	for _, m := range list {
+		w := want[m.Name]
+		if got := strings.Join(m.ModelTypes, ","); got != w.types || m.ModelTypesInferred != w.inferred {
+			t.Errorf("%s: types=%s inferred=%v, want %s inferred=%v", m.Name, got, m.ModelTypesInferred, w.types, w.inferred)
+		}
+	}
+	if list[0].ContextLength == nil || *list[0].ContextLength != 128000 {
+		t.Errorf("sarvam-105b context_length=%v", list[0].ContextLength)
 	}
 	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {
 		t.Fatalf("CheckConnection: %v", err)
