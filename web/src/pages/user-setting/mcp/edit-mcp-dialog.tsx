@@ -19,6 +19,8 @@ import { Button, ButtonLoading } from '@/components/ui/button';
 import { useMcpReadOnly } from '@/ee/pages/user-setting/mcp/use-mcp-read-only';
 import { Card, CardContent } from '@/components/ui/card';
 import { DialogFooter } from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
+import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { Modal } from '@/components/ui/modal/modal';
 import { useGetMcpServer, useTestMcpServer } from '@/hooks/use-mcp-request';
 import { IModalProps } from '@/interfaces/common';
@@ -26,7 +28,7 @@ import { IMCPTool, IMCPToolObject } from '@/interfaces/database/mcp';
 import { cn } from '@/lib/utils';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { isEmpty, omit, pick } from 'lodash';
-import { RefreshCw } from 'lucide-react';
+import { ExternalLink, RefreshCw } from 'lucide-react';
 import {
   MouseEventHandler,
   useCallback,
@@ -45,6 +47,7 @@ import {
 } from './edit-mcp-form';
 import { McpToolCard } from './tool-card';
 import { connectionFields, TokenMask } from './mcp-connection';
+import { getMcpServerPreset, McpServerPresetOptions } from './mcp-presets';
 
 function transferToolToArray(tools: IMCPToolObject) {
   return Object.entries(tools).reduce<IMCPTool[]>((pre, [name, tool]) => {
@@ -78,6 +81,8 @@ export function EditMcpDialog({
   const [collapseOpen, setCollapseOpen] = useState(true);
   const { data } = useGetMcpServer(id);
   const [fieldChanged, setFieldChanged] = useState(false);
+  const [presetId, setPresetId] = useState('');
+  const preset = getMcpServerPreset(presetId);
 
   const tools = useMemo<IMCPTool[]>(() => {
     const tested = testData?.data;
@@ -100,6 +105,23 @@ export function EditMcpDialog({
   const handleSave: MouseEventHandler<HTMLButtonElement> = useCallback(() => {
     setIsTriggeredBySaving(true);
   }, []);
+
+  const handlePresetChange = useCallback(
+    (value: string) => {
+      setPresetId(value);
+      const next = getMcpServerPreset(value);
+      if (next) {
+        // The token is left as is: the user enters their own.
+        form.setValue('name', next.name, { shouldValidate: true });
+        form.setValue('url', next.url, { shouldValidate: true });
+        form.setValue('server_type', next.server_type, {
+          shouldValidate: true,
+        });
+        setFieldChanged(true);
+      }
+    },
+    [form],
+  );
 
   const handleOk = async (values: z.infer<typeof FormSchema>) => {
     // A masked token is preserved by the backend when editing a saved server.
@@ -164,6 +186,32 @@ export function EditMcpDialog({
         </DialogFooter>
       }
     >
+      {!id && !isReadOnly && (
+        <div className="space-y-2 mb-6">
+          <Label htmlFor="mcp-preset">{t('mcp.preset')}</Label>
+          <SelectWithSearch
+            triggerId="mcp-preset"
+            options={McpServerPresetOptions}
+            value={presetId}
+            onChange={handlePresetChange}
+            placeholder={t('mcp.presetPlaceholder')}
+          />
+          {preset?.apiKeyUrl && (
+            <p className="text-sm text-text-secondary">
+              {t('mcp.presetTokenTip')}{' '}
+              <a
+                href={preset.apiKeyUrl}
+                className="inline-flex items-center gap-1 underline hover:text-text-primary"
+                target="_blank"
+                rel="noreferrer"
+              >
+                {t('mcp.getApiKey')}
+                <ExternalLink className="size-3" />
+              </a>
+            </p>
+          )}
+        </div>
+      )}
       <EditMcpForm
         onOk={handleOk}
         form={form}
