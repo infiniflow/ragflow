@@ -73,6 +73,11 @@ func TestScanSkillDetectsRmQuotedExpansion(t *testing.T) {
 		`env -S 'sudo -u root rm' -rf "a; $T"`,
 		`command -p rm -rf "a; $T"`,
 		`printf 'x\n' | xargs -I -n rm -rf "a; $T"`,
+		"echo \"$(rm -rf \"a; $T\")\"",
+		"echo \"`rm -rf \"a; $T\"`\"",
+		"echo \"prefix $(sudo rm -rf \"a; $T\") suffix\"",
+		"x=\"`sudo -u root rm -rf \"a; $T\"`\"",
+		"echo \"$(echo \"$(rm -rf \"a; $T\")\")\"",
 	}
 
 	for _, line := range lines {
@@ -102,6 +107,13 @@ func TestScanSkillIgnoresRmQuotedExpansion(t *testing.T) {
 		`echo 'rm -rf "a; $T"'`,
 		`echo "rm -rf \"a; $T\""`,
 		`echo "rm -rf a; $T"`,
+		"echo \"$(printf ok)\"",
+		"echo \"`printf ok`\"",
+		"echo \"$(rm -rf a)\"",
+		"echo \"$(rm -rf 'a; $T')\"",
+		"echo \"\\$(rm -rf \"a; $T\")\"",
+		"echo \"`rm -rf a; $T`\"",
+		"echo 'echo \"$(rm -rf \"a; $T\")\"'",
 		`echo rm -rf "a; $T"`,
 		`echo -n rm -rf "a; $T"`,
 		`sudo -u root echo rm -rf "a; $T"`,

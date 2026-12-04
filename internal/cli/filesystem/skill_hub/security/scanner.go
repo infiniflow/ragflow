@@ -787,6 +787,71 @@ func scanBacktickBodies(line string, depth int) (string, bool) {
 	return "", false
 }
 
+// scanDoubleQuotedSubstitutions reports a quoted rm operand hidden in a command
+// substitution that sits inside a double-quoted word. A `$(...)` or a backtick
+// substitution runs there exactly as it does unquoted, and quoting inside the
+// body restarts, so the body is scanned as a command of its own. The walk below
+// reads the whole double-quoted span as data, so it never reaches the body.
+// Single quotes and an escaped opener are literal text and are skipped.
+func scanDoubleQuotedSubstitutions(line string, depth int) (string, bool) {
+	inDouble, inSingle := false, false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inSingle {
+			// A single-quoted span is literal text: an apostrophe inside double
+			// quotes is data too, which is why this state is only entered here.
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if !inDouble {
+			switch c {
+			case '\\':
+				i++
+			case '\'':
+				inSingle = true
+			case '"':
+				inDouble = true
+			}
+			continue
+		}
+		switch c {
+		case '\\':
+			i++
+			continue
+		case '"':
+			inDouble = false
+			continue
+		}
+		var bodyStart, close int
+		var ok bool
+		switch {
+		case c == '$' && i+1 < len(line) && line[i+1] == '(':
+			close, ok = matchingParen(line, i+1)
+			bodyStart = i + 2
+		case c == '`':
+			close, ok = matchingBacktick(line, i)
+			bodyStart = i + 1
+		default:
+			continue
+		}
+		if !ok || bodyStart > close {
+			continue
+		}
+		// Same bound as the env -S rescan: past it the body is no longer
+		// inspected, so its text is reported instead of dropping a command.
+		if depth >= maxSplitDepth {
+			return line[bodyStart:close], true
+		}
+		if operand, found := scanQuotedRmExpansionDepth(line[bodyStart:close], depth+1); found {
+			return operand, true
+		}
+		i = close
+	}
+	return "", false
+}
+
 // matchingBacktick returns the offset of the backtick closing the one at pos.
 // Inside the body a backslash hides the next byte, so `\“ does not close it.
 func matchingBacktick(line string, pos int) (int, bool) {
@@ -813,6 +878,11 @@ func isEscapedAt(line string, pos int) bool {
 }
 
 func scanQuotedRmExpansionDepth(line string, depth int) (string, bool) {
+	// A substitution inside a double-quoted word runs like any other, but the
+	// walk below reads that span as data. Scan those bodies first.
+	if operand, found := scanDoubleQuotedSubstitutions(line, depth); found {
+		return operand, true
+	}
 	// A backtick substitution is a command context of its own, exactly like
 	// `$(...)`, but it carries no delimiter the walk below can key on: its body
 	// would otherwise be read as ordinary words of the enclosing command. Scan
