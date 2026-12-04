@@ -275,6 +275,14 @@ describe('Chat layout navigation', () => {
     expect(screen.getByText('Chat list')).toBeInTheDocument();
   });
 
+  it('returns to the chat list when opened without a list return location', () => {
+    renderChat();
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Chat list')).toBeInTheDocument();
+  });
+
   it('collapses both sidebars from the secondary sidebar header', () => {
     renderChat();
 

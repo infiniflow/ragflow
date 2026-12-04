@@ -136,7 +136,11 @@ describe('CompilationTemplateGroupEditor', () => {
 
     expect(screen.getByTestId('json-editor')).toHaveTextContent('Updated name');
     expect(screen.getByRole('button', { name: 'common.save' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'common.back' })).toBeVisible();
+    for (const button of screen.getAllByRole('button', {
+      name: 'common.back',
+    })) {
+      expect(button).toBeVisible();
+    }
     expect(
       screen.queryByRole('textbox', { name: 'Template name' }),
     ).not.toBeInTheDocument();
@@ -190,6 +194,15 @@ describe('CompilationTemplateGroupEditor', () => {
     expect(screen.getByText('Agent list')).toBeInTheDocument();
     expect(mockCancel).not.toHaveBeenCalled();
     expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('returns to the compilation template list without a recorded list location', () => {
+    renderEditor({ onSidebarCollapse: jest.fn() });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'common.back' })[0]);
+
+    expect(screen.getByText('Agent list')).toBeInTheDocument();
+    expect(mockCancel).not.toHaveBeenCalled();
   });
 
   it('forwards cancel from the shared footer', () => {

@@ -162,6 +162,14 @@ describe('Search detail layout', () => {
     expect(screen.getByText('Search list')).toBeInTheDocument();
   });
 
+  it('returns to the search list when opened without a list return location', () => {
+    renderSearchPage();
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Search list')).toBeInTheDocument();
+  });
+
   it('collapses both sidebars from the secondary sidebar header', () => {
     renderSearchPage();
 

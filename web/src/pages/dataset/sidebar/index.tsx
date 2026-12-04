@@ -35,7 +35,7 @@ export function DatasetSidebar({
   const pathName = useSecondPathName();
   const { id } = useParams();
   const { t } = useTranslation();
-  const { locationState, onBack } = useDetailSidebarNavigation();
+  const { locationState, onBack } = useDetailSidebarNavigation(Routes.Datasets);
   const extraItems = useDatasetSidebarExtraItems();
 
   const items = useMemo(() => {
