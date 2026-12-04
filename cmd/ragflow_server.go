@@ -32,13 +32,14 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"ragflow/internal/admin"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/kvrocks"
+	"ragflow/internal/ingestion/ingestor"
 	_ "ragflow/internal/ingestion/wire"
 	"ragflow/internal/server"
-	"ragflow/internal/server/admin"
 	apipkg "ragflow/internal/server/api"
 	"ragflow/internal/server/bootstrap"
 	chatterpkg "ragflow/internal/server/chatter"
@@ -46,11 +47,10 @@ import (
 	"ragflow/internal/server/deepdoc"
 	deepdocpkg "ragflow/internal/server/deepdoc"
 	"ragflow/internal/server/desktop"
-	ingestorpkg "ragflow/internal/server/ingestor"
 	"ragflow/internal/server/local"
-	syncerpkg "ragflow/internal/server/syncer"
 	"ragflow/internal/service/billing"
 	"ragflow/internal/storage"
+	"ragflow/internal/syncer"
 )
 
 func isStandaloneDeepDocServer(serverType common.ServerType) bool {
@@ -435,9 +435,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeAPI:
 		return apipkg.Run(ctx, serverName, arguments, services)
 	case common.ServerTypeIngestion:
-		return ingestorpkg.Run(ctx, serverType, serverName, cancel, arguments, services)
+		return ingestor.Run(ctx, serverType, serverName, cancel, arguments, services)
 	case common.ServerTypeFileSyncer:
-		return syncerpkg.Run(ctx, serverType, serverName, cancel, arguments)
+		return syncer.Run(ctx, serverType, serverName, cancel, arguments)
 	case common.ServerTypeChatter:
 		return chatterpkg.Run(ctx, serverType, arguments)
 	default:
@@ -513,9 +513,9 @@ func startStandaloneService(ctx context.Context, fail func(error), cancel contex
 		case "api":
 			runErr = apipkg.Run(ctx, "standalone_api", &serviceArgs, services)
 		case "ingestor":
-			runErr = ingestorpkg.Run(ctx, common.ServerTypeStandalone, "standalone_ingestor", cancel, &serviceArgs, services)
+			runErr = ingestor.Run(ctx, common.ServerTypeStandalone, "standalone_ingestor", cancel, &serviceArgs, services)
 		case "syncer":
-			runErr = syncerpkg.Run(ctx, common.ServerTypeStandalone, "standalone_syncer", cancel, &serviceArgs)
+			runErr = syncer.Run(ctx, common.ServerTypeStandalone, "standalone_syncer", cancel, &serviceArgs)
 		case "chatter":
 			runErr = chatterpkg.Run(ctx, common.ServerTypeStandalone, &serviceArgs)
 		}

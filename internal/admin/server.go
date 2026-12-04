@@ -29,7 +29,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	adminapi "ragflow/internal/admin"
 	"ragflow/internal/common"
 	"ragflow/internal/server"
 	"ragflow/internal/server/bootstrap"
@@ -40,10 +39,10 @@ import (
 func Run(ctx context.Context, serverType common.ServerType, serverName string, arguments *bootstrap.ServerArgs) error {
 	globalConfig := server.GetConfig()
 
-	adminService := adminapi.NewService()
-	adminHandler := adminapi.NewHandler(adminService)
+	adminService := NewService()
+	adminHandler := NewHandler(adminService)
 
-	if err := adminapi.InitLicense(ctx); err != nil {
+	if err := InitLicense(ctx); err != nil {
 		common.Warn("Failed to initialize license", zap.Error(err))
 	}
 
@@ -55,7 +54,7 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, a
 	}
 
 	// Initialize router
-	r := adminapi.NewRouter(adminHandler)
+	r := NewRouter(adminHandler)
 
 	// Create Gin engine
 	ginEngine := gin.New()
@@ -103,7 +102,7 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, a
 	// Print RAGFlow version
 	common.Info(fmt.Sprintf("RAGFlow admin version: %s", common.GetRAGFlowVersion()))
 
-	validator := utility.NewScheduledTask("Admin validator", globalConfig.GetHeartbeatInterval(), adminapi.CheckServicePeriodically)
+	validator := utility.NewScheduledTask("Admin validator", globalConfig.GetHeartbeatInterval(), CheckServicePeriodically)
 	validator.Start()
 	defer validator.Wait()
 	defer validator.Stop()
