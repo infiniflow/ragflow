@@ -177,6 +177,10 @@ INFINITY_EMBEDDED_RESOLVED=""
 INFINITY_EMBEDDED_LINK_FLAG=""
 # Set by prepare_infinity_embedded: the staged file itself, for reporting.
 INFINITY_EMBEDDED_STAGED=""
+# Set by build_infinity_embedded: the rustc wrapper cargo is configured to run but
+# cannot execute, so the build drops it instead of failing (see
+# _infinity_missing_rustc_wrapper).
+INFINITY_RUSTC_WRAPPER_MISSING=""
 
 # onnxruntime native library settings — static linking for the in-process
 # (Go) DeepDoc backend. libonnxruntime*.a is linked into the server binary
@@ -1602,6 +1606,68 @@ infinity_embedded_target_dir() {
     esac
 }
 
+# The `rustc-wrapper` a cargo config sets, if that config sets one.
+_cargo_config_rustc_wrapper() {
+    [ -f "$1" ] || return 1
+    local value
+    value="$(sed -n 's/^[[:space:]]*rustc[-_]wrapper[[:space:]]*=[[:space:]]*//p' "$1" | head -1)"
+    [ -n "$value" ] || return 1
+    # A TOML value: quoted, possibly followed by a comment.
+    printf '%s\n' "$value" \
+        | sed -e 's/[[:space:]]*#.*$//' -e "s/^[\"']//" -e "s/[\"']\$//" -e 's/[[:space:]]*$//'
+}
+
+# The `rustc-wrapper` cargo has been told to use but cannot execute, if any.
+#
+# Cargo treats a configured wrapper as required: with the binary absent every
+# build dies at "could not execute process `sccache` (never executed)" before a
+# single crate is compiled. The Infinity checkout pins sccache that way (its
+# .cargo/config.toml explains the cache), so a host that never installed it
+# cannot build the engine at all - although a wrapper only ever accelerates a
+# build. Prints the unusable program; returns 1 when cargo can build as
+# configured.
+_infinity_missing_rustc_wrapper() {
+    local root="$1" configured="" config dir
+    if [ -n "${RUSTC_WRAPPER:-}" ]; then
+        configured="$RUSTC_WRAPPER"
+    else
+        # Cargo merges the config files it finds from the working directory up to
+        # the filesystem root and then $CARGO_HOME, the closest one winning.
+        local candidates=()
+        dir="$root"
+        while :; do
+            candidates+=("${dir}/.cargo/config.toml" "${dir}/.cargo/config")
+            [ "$dir" = "/" ] && break
+            dir="$(dirname "$dir")"
+        done
+        candidates+=("${CARGO_HOME:-$HOME/.cargo}/config.toml" "${CARGO_HOME:-$HOME/.cargo}/config")
+        for config in "${candidates[@]}"; do
+            if configured="$(_cargo_config_rustc_wrapper "$config")" && [ -n "$configured" ]; then
+                break
+            fi
+            configured=""
+        done
+    fi
+    [ -n "$configured" ] || return 1
+    case "$configured" in
+        */*) [ -x "$configured" ] && return 1 ;;
+        *)   command -v "$configured" >/dev/null 2>&1 && return 1 ;;
+    esac
+    printf '%s\n' "$configured"
+}
+
+# `cargo "$@"` in the checkout, dropping a wrapper cargo cannot execute. An
+# empty RUSTC_WRAPPER cancels the config value for this run only, so the
+# checkout and the user's cargo setup stay untouched.
+_infinity_cargo() {
+    local root="$1"; shift
+    if [ -n "$INFINITY_RUSTC_WRAPPER_MISSING" ]; then
+        ( cd "$root" && RUSTC_WRAPPER='' cargo "$@" )
+    else
+        ( cd "$root" && cargo "$@" )
+    fi
+}
+
 # Build crates/embedded-ffi from the checkout. Cargo decides whether anything
 # has to be recompiled (it is a no-op in well under a second), so this is also
 # the freshness check — no mtime heuristic, which the checkout defeats by writing
@@ -1631,13 +1697,21 @@ build_infinity_embedded() {
     # library path.
     print_section "Building Infinity embedded engine (${INFINITY_EMBEDDED_PACKAGE})" >&2
     echo "  checkout: ${root}" >&2
+    INFINITY_RUSTC_WRAPPER_MISSING="$(_infinity_missing_rustc_wrapper "$root")"
+    if [ -n "$INFINITY_RUSTC_WRAPPER_MISSING" ]; then
+        echo -e "${YELLOW}Warning: rustc wrapper '${INFINITY_RUSTC_WRAPPER_MISSING}' is configured but cannot be executed; building without it.${NC}" >&2
+        case "$INFINITY_RUSTC_WRAPPER_MISSING" in
+            */*) ;;
+            *)   echo "  Install it for faster rebuilds (cargo install ${INFINITY_RUSTC_WRAPPER_MISSING}), or leave RUSTC_WRAPPER unset." >&2 ;;
+        esac
+    fi
     local cargo_target_args=()
     if [ -n "$INFINITY_CARGO_TARGET" ]; then
         cargo_target_args=(--target "$INFINITY_CARGO_TARGET")
         echo "  target: ${INFINITY_CARGO_TARGET} (matches the MinGW cgo toolchain)" >&2
     fi
     echo "  cargo build --release -p ${INFINITY_EMBEDDED_PACKAGE} --jobs ${jobs}" >&2
-    ( cd "$root" && cargo build --release -p "$INFINITY_EMBEDDED_PACKAGE" --jobs "$jobs" "${cargo_target_args[@]}" ) >&2 || {
+    _infinity_cargo "$root" build --release -p "$INFINITY_EMBEDDED_PACKAGE" --jobs "$jobs" "${cargo_target_args[@]}" >&2 || {
         echo -e "${RED}Error: cargo build -p ${INFINITY_EMBEDDED_PACKAGE} failed.${NC}" >&2
         echo "  Reproduce it directly:" >&2
         echo "    cd ${root} && cargo build --release -p ${INFINITY_EMBEDDED_PACKAGE} ${cargo_target_args[*]}" >&2
@@ -1864,6 +1938,7 @@ prepare_infinity_embedded() {
         echo "  Point RAGFLOW_INFINITY_DIR at infinitiflow/infinity (or its rust_engine/)," >&2
         echo "  set RAGFLOW_INFINITY_EMBEDDED_LIB to a pre-built libinfinity_embedded.a," >&2
         echo "  or pre-seed ${NATIVE_LIBS_DIR}/infinity-embedded/lib." >&2
+        echo "  Preparation is described in docs/develop/build_desktop_app.md." >&2
         return 1
     fi
     INFINITY_EMBEDDED_RESOLVED="$lib"
@@ -2477,7 +2552,9 @@ DEPENDENCIES:
         - macOS (Homebrew): pcre2
         - Windows: built from source by build_windows_native_dlls.sh (no system pcre2)
     - Rust/cargo (desktop builds only): Infinity's embedded engine is compiled
-      from a checkout; rustup installs the pinned nightly automatically.
+      from a checkout; rustup installs the pinned nightly automatically. See
+      docs/develop/build_desktop_app.md for preparing the engine (checkout or
+      pre-built archive), the frontend bundle and the analyzer resources.
 
 ENVIRONMENT:
     RAGFLOW_GO_TAGS=ee      # build the enterprise sources
