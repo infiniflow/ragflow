@@ -53,8 +53,8 @@ import (
 	"ragflow/internal/server/local"
 	"ragflow/internal/service/billing"
 	"ragflow/internal/storage"
-	"ragflow/internal/utility"
 	"ragflow/internal/syncer"
+	"ragflow/internal/utility"
 )
 
 func isStandaloneDeepDocServer(serverType common.ServerType) bool {
