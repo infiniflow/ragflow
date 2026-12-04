@@ -1,0 +1,437 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package knowledge_compile
+
+import (
+	"context"
+	"sort"
+	"testing"
+
+	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
+	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+)
+
+// artifactHistoryStub stands in for the dataset-level artifact history writer.
+type artifactHistoryStub struct {
+	version  int64
+	rows     map[int64][]map[string]any
+	removals map[int64][]string
+}
+
+func (s *artifactHistoryStub) recordVersions(_ context.Context, _ string, version int64, rows []map[string]any) error {
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if id, ok := row["id"].(string); ok {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	s.rows[version] = append(s.rows[version], rows...)
+	return nil
+}
+
+func (s *artifactHistoryStub) recordRemovals(_ context.Context, _ string, version int64, ids []string) {
+	sorted := append([]string(nil), ids...)
+	sort.Strings(sorted)
+	s.removals[version] = append(s.removals[version], sorted...)
+}
+
+// installArtifactHistory swaps the package-level recorders for a stub answering
+// with a fixed dataset version, the way the composition root installs the real
+// writers.
+func installArtifactHistory(t *testing.T, version int64) *artifactHistoryStub {
+	t.Helper()
+	stub := &artifactHistoryStub{version: version, rows: map[int64][]map[string]any{}, removals: map[int64][]string{}}
+	previousVersion, previousRows, previousRemovals := artifactRegenVersionRecorder, artifactVersionRecorder, artifactRemovalRecorder
+	artifactRegenVersionRecorder = func(context.Context, string, []entity.DatasetVersionChange) (int64, error) {
+		return version, nil
+	}
+	artifactVersionRecorder = stub.recordVersions
+	artifactRemovalRecorder = stub.recordRemovals
+	t.Cleanup(func() {
+		artifactRegenVersionRecorder, artifactVersionRecorder, artifactRemovalRecorder = previousVersion, previousRows, previousRemovals
+	})
+	return stub
+}
+
+// silentPageHistory stands in for the page commit chain, which the dataset-level
+// history test does not exercise.
+type silentPageHistory struct{}
+
+func (silentPageHistory) ExistingContent(context.Context, string, string, []kccommon.Product) (map[string]string, error) {
+	return nil, nil
+}
+
+func (silentPageHistory) RecordGenerated(context.Context, string, []kccommon.Product, map[string]string) {
+}
+
+func (silentPageHistory) RecordRemovals(context.Context, string, string, []string, string) {}
+
+func (silentPageHistory) RecordAllRemovals(context.Context, string, string, string, bool) {}
+
+func artifactRow(id, compileKwd string) map[string]any {
+	return map[string]any{
+		"id":                  id,
+		"compile_kwd":         compileKwd,
+		"doc_id":              "kb-1",
+		"kb_id":               "kb-1",
+		"available_int":       1,
+		"content_with_weight": id,
+	}
+}
+
+// TestDatasetArtifactHistoryRowsSkipsWikiPages pins the split between the two
+// page histories: a wiki page and a section belong to the page commit chain a
+// page edit writes, and recording them here as well would give one row two
+// timelines a restore could disagree about. Everything else a merge writes
+// outside a document has no other history.
+func TestDatasetArtifactHistoryRowsSkipsWikiPages(t *testing.T) {
+	rows := []map[string]any{
+		artifactRow("page-1", compileKwdWikiPage),
+		artifactRow("section-1", compileKwdWikiSection),
+		artifactRow("entity-1", compileKwdWikiEntity),
+		artifactRow("relation-1", "graph"),
+		// The projection of the page graph is a dataset-level row like the others.
+		artifactRow("graph-1", compileKwdWikiPageGraph),
+		// A structure bucket carries the raw compile kind in compile_kwd and the
+		// entity/relation discriminator in type_kwd.
+		{"id": "bucket-1", "compile_kwd": "timeline", "type_kwd": "entity"},
+	}
+
+	kept := datasetArtifactHistoryRows(rows)
+	ids := make([]string, 0, len(kept))
+	for _, row := range kept {
+		ids = append(ids, row["id"].(string))
+	}
+	sort.Strings(ids)
+	want := []string{"bucket-1", "entity-1", "graph-1", "relation-1"}
+	if len(ids) != len(want) {
+		t.Fatalf("kept ids = %v, want %v", ids, want)
+	}
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("kept ids = %v, want %v", ids, want)
+		}
+	}
+}
+
+// TestArtifactVersionBatchClosesRowsUnderTheBatchVersion pins why the rows wait
+// for the flush: the version does not exist until the batch closes, and a merge
+// that wrote dataset-level rows without touching a page still gets one. The pages
+// in the same batch are recorded by their own chain, not here.
+func TestArtifactVersionBatchClosesRowsUnderTheBatchVersion(t *testing.T) {
+	stub := installArtifactHistory(t, 7)
+	writer := engineWriter{}
+
+	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1")
+	writer.recordArtifactVersions(ctx, "kb-1", []map[string]any{
+		artifactRow("entity-1", compileKwdWikiEntity),
+		artifactRow("page-1", compileKwdWikiPage),
+	})
+	writer.recordArtifactRemovals(ctx, "kb-1", []string{"entity-2"})
+	if len(stub.rows) != 0 || len(stub.removals) != 0 {
+		t.Fatalf("rows were recorded before the batch closed: %v %v", stub.rows, stub.removals)
+	}
+	flush()
+
+	if got := len(stub.rows[7]); got != 1 {
+		t.Fatalf("rows at version 7 = %v, want only the entity row", stub.rows[7])
+	}
+	if id := stub.rows[7][0]["id"]; id != "entity-1" {
+		t.Fatalf("recorded row id = %v, want entity-1 (the page has its own history)", id)
+	}
+	if len(stub.removals[7]) != 1 || stub.removals[7][0] != "entity-2" {
+		t.Fatalf("removals at version 7 = %v, want [entity-2]", stub.removals[7])
+	}
+}
+
+// TestArtifactVersionBatchKeepsOnlyTheLastState pins the reconciliation inside one
+// batch: a row the merge wrote and then retracted must read as gone, and one it
+// retracted and then wrote must read as present. Recording both would leave the
+// version contradicting itself.
+func TestArtifactVersionBatchKeepsOnlyTheLastState(t *testing.T) {
+	stub := installArtifactHistory(t, 3)
+	writer := engineWriter{}
+
+	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1")
+	writer.recordArtifactVersions(ctx, "kb-1", []map[string]any{artifactRow("gone-1", compileKwdWikiEntity)})
+	writer.recordArtifactRemovals(ctx, "kb-1", []string{"gone-1"})
+	writer.recordArtifactRemovals(ctx, "kb-1", []string{"kept-1"})
+	writer.recordArtifactVersions(ctx, "kb-1", []map[string]any{artifactRow("kept-1", compileKwdWikiEntity)})
+	flush()
+
+	if len(stub.rows[3]) != 1 || stub.rows[3][0]["id"] != "kept-1" {
+		t.Fatalf("rows at version 3 = %v, want only kept-1", stub.rows[3])
+	}
+	if len(stub.removals[3]) != 1 || stub.removals[3][0] != "gone-1" {
+		t.Fatalf("removals at version 3 = %v, want only gone-1", stub.removals[3])
+	}
+}
+
+// TestArtifactRowsRecordedImmediatelyOutsideABatch covers the writer call that has
+// no batch around it (a direct projection, a unit test): it records at the version
+// the context names instead of dropping the rows.
+func TestArtifactRowsRecordedImmediatelyOutsideABatch(t *testing.T) {
+	stub := installArtifactHistory(t, 9)
+	writer := engineWriter{artifactVersionRecorder: stub.recordVersions}
+
+	writer.recordArtifactVersions(WithArtifactVersion(context.Background(), 5), "kb-1",
+		[]map[string]any{artifactRow("entity-1", compileKwdWikiEntity)})
+
+	if len(stub.rows[5]) != 1 || stub.rows[5][0]["id"] != "entity-1" {
+		t.Fatalf("rows at version 5 = %v, want [entity-1]", stub.rows[5])
+	}
+}
+
+// TestWriteMergedRecordsMergedRowsAndSkipsPages pins the writer path itself: a
+// batch's merged rows reach the history under the batch version, and the wiki
+// page in the same batch does not (its commit chain records it).
+func TestWriteMergedRecordsMergedRowsAndSkipsPages(t *testing.T) {
+	stub := installArtifactHistory(t, 4)
+	engine := &fakeEngine{}
+	writer := engineWriter{eng: engine, pageVersionRecorder: silentPageHistory{}}
+
+	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1")
+	ctx = WithArtifactVersion(ctx, 4)
+	products := []kccommon.Product{
+		{
+			Variant: kccommon.VariantWiki,
+			Content: "# Alpha",
+			Meta: map[string]any{
+				"kind": "page", "slug": "entity/alpha", "page_type": "entity", "title": "Alpha",
+			},
+		},
+	}
+	if err := writer.WriteMerged(ctx, "tenant-1", "kb-1", products); err != nil {
+		t.Fatalf("WriteMerged: %v", err)
+	}
+	flush()
+
+	if len(engine.insertedChunks) == 0 {
+		t.Fatal("WriteMerged wrote nothing")
+	}
+	kind := types.CompilationRowType(engine.insertedChunks[0])
+	if kind != compileKwdWikiPage {
+		t.Fatalf("engine row type = %q, want a wiki page so the filter is what excluded it", kind)
+	}
+	if len(stub.rows[4]) != 0 {
+		t.Fatalf("page rows reached the dataset artifact history: %v", stub.rows[4])
+	}
+}
+
+// stripEngine is a DocEngine for the strip path: it serves one dataset-level row
+// and records the partial updates and reads the writer performs.
+type stripEngine struct {
+	*fakeEngine
+	rows    []map[string]interface{}
+	updated []map[string]interface{}
+}
+
+func (e *stripEngine) Search(context.Context, *types.SearchRequest) (*types.SearchResult, error) {
+	return &types.SearchResult{Chunks: e.rows, Total: int64(len(e.rows))}, nil
+}
+
+func (e *stripEngine) GetChunk(_ context.Context, _, id string, _ []string) (interface{}, error) {
+	for _, row := range e.rows {
+		if row["id"] == id {
+			return row, nil
+		}
+	}
+	return nil, nil
+}
+
+func (e *stripEngine) UpdateChunks(_ context.Context, _, newValue map[string]interface{}, _, _ string) error {
+	e.updated = append(e.updated, newValue)
+	return nil
+}
+
+// TestStripMergedSourcesRecordsTheRowItRewrote pins the rewrite half of the strip:
+// a row that keeps a source list minus the deleted document changed without being
+// rewritten whole, so the history has to hold the row as it now stands - a
+// snapshot left showing the old list would hand a restore a row pointing at a
+// document that no longer exists.
+func TestStripMergedSourcesRecordsTheRowItRewrote(t *testing.T) {
+	stub := installArtifactHistory(t, 9)
+	engine := &stripEngine{fakeEngine: &fakeEngine{}, rows: []map[string]interface{}{{
+		"id":                  "entity-1",
+		"doc_id":              "kb-1",
+		"kb_id":               "kb-1",
+		"available_int":       1,
+		"scope_kwd":           "dataset",
+		"compile_kwd":         compileKwdWikiEntity,
+		"type_kwd":            "entity",
+		"content_with_weight": "# Alpha",
+		"source_doc_ids":      []string{"doc-1", "doc-2"},
+		"q_3_vec":             []float64{0.5, 0.5, 0.5},
+	}}}
+	writer := engineWriter{eng: engine, artifactRemovalRecorder: stub.recordRemovals, artifactVersionRecorder: stub.recordVersions}
+
+	if err := writer.StripMergedSources(WithArtifactVersion(context.Background(), 6), "tenant-1", "kb-1", []string{"doc-1"}); err != nil {
+		t.Fatalf("StripMergedSources: %v", err)
+	}
+	if len(engine.updated) != 1 {
+		t.Fatalf("partial updates = %v, want one", engine.updated)
+	}
+	recorded := stub.rows[6]
+	if len(recorded) != 1 {
+		t.Fatalf("recorded rows = %v, want the rewritten row", recorded)
+	}
+	if body := recorded[0]["content_with_weight"]; body != "# Alpha" {
+		t.Fatalf("snapshot body = %v, want the whole row", body)
+	}
+	if _, ok := recorded[0]["q_3_vec"]; !ok {
+		t.Fatalf("snapshot lost the vector: %v", recorded[0])
+	}
+	sources, _ := recorded[0]["source_doc_ids"].([]string)
+	if len(sources) != 1 || sources[0] != "doc-2" {
+		t.Fatalf("snapshot sources = %v, want [doc-2]", recorded[0]["source_doc_ids"])
+	}
+}
+
+// TestStripMergedSourcesRecordsTheRowItDropped covers the other half: a row that
+// lost its last source leaves the dataset, and the history has to say so.
+func TestStripMergedSourcesRecordsTheRowItDropped(t *testing.T) {
+	stub := installArtifactHistory(t, 9)
+	engine := &stripEngine{fakeEngine: &fakeEngine{}, rows: []map[string]interface{}{{
+		"id":                  "entity-1",
+		"available_int":       1,
+		"compile_kwd":         compileKwdWikiEntity,
+		"type_kwd":            "entity",
+		"source_doc_ids":      []string{"doc-1"},
+		"content_with_weight": "# Alpha",
+	}}}
+	writer := engineWriter{eng: engine, artifactRemovalRecorder: stub.recordRemovals, artifactVersionRecorder: stub.recordVersions}
+
+	if err := writer.StripMergedSources(WithArtifactVersion(context.Background(), 8), "tenant-1", "kb-1", []string{"doc-1"}); err != nil {
+		t.Fatalf("StripMergedSources: %v", err)
+	}
+	if len(engine.updated) != 0 {
+		t.Fatalf("partial updates = %v, want none", engine.updated)
+	}
+	if got := stub.removals[8]; len(got) != 1 || got[0] != "entity-1" {
+		t.Fatalf("removals at version 8 = %v, want [entity-1]", got)
+	}
+}
+
+// TestDeleteMergedForVariantRecordsStructureAndNavRemovals pins the per-variant
+// clears: they delete dataset-level rows by filter, so the ids have to be read
+// first or a restore of a later version brings the rows back.
+func TestDeleteMergedForVariantRecordsStructureAndNavRemovals(t *testing.T) {
+	stub := installArtifactHistory(t, 9)
+	engine := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
+		{"id": "entity-1", "type_kwd": "entity", "compile_kwd": "timeline"},
+		{"id": "relation-1", "type_kwd": "relation", "compile_kwd": "timeline"},
+	}}
+	writer := engineWriter{eng: engine, artifactRemovalRecorder: stub.recordRemovals, artifactVersionRecorder: stub.recordVersions}
+
+	ctx := WithArtifactVersion(context.Background(), 2)
+	if err := writer.DeleteMergedForVariant(ctx, "tenant-1", "kb-1", []kccommon.Variant{kccommon.VariantStructure}); err != nil {
+		t.Fatalf("DeleteMergedForVariant(structure): %v", err)
+	}
+	if got := stub.removals[2]; len(got) != 2 || got[0] != "entity-1" || got[1] != "relation-1" {
+		t.Fatalf("structure removals = %v, want both rows", got)
+	}
+
+	stub.removals = map[int64][]string{}
+	engine.searchChunks = []map[string]interface{}{
+		{"id": "nav-1", "type_kwd": "nav_doc"},
+	}
+	if err := writer.DeleteMergedForVariant(ctx, "tenant-1", "kb-1", []kccommon.Variant{kccommon.VariantTree}); err != nil {
+		t.Fatalf("DeleteMergedForVariant(tree): %v", err)
+	}
+	if got := stub.removals[2]; len(got) != 1 || got[0] != "nav-1" {
+		t.Fatalf("nav removals = %v, want [nav-1]", got)
+	}
+}
+
+// structureCleanupEngine answers the three scans DeleteStructureForDocs makes: the
+// ghost scan (one row whose only source document is being deleted), the
+// marker-survives check (none left), and the marker read-back that names the
+// build marker before it goes.
+type structureCleanupEngine struct {
+	*fakeEngine
+	kgScans int
+}
+
+func (e *structureCleanupEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if marker, ok := req.Filter["knowledge_graph_kwd"].(string); ok && marker == "kg_build_meta" {
+		return &types.SearchResult{Chunks: []map[string]interface{}{{"id": "marker-1"}}}, nil
+	}
+	if _, ok := req.Filter["knowledge_graph_kwd"].([]string); ok {
+		e.kgScans++
+		if e.kgScans == 1 {
+			return &types.SearchResult{Chunks: []map[string]interface{}{{
+				"id": "entity-1", "compile_kwd": "timeline", "source_doc_ids": []string{"doc-1"},
+			}}}, nil
+		}
+		return &types.SearchResult{}, nil
+	}
+	return &types.SearchResult{}, nil
+}
+
+// TestDeleteStructureForDocsRecordsGhostAndMarkerRemovals pins the document-delete
+// cleanup: the ghost row and the now-empty kind's build marker are dataset-level
+// rows, so both retractions have to reach the history or a restore brings them
+// back.
+func TestDeleteStructureForDocsRecordsGhostAndMarkerRemovals(t *testing.T) {
+	stub := installArtifactHistory(t, 9)
+	engine := &structureCleanupEngine{fakeEngine: &fakeEngine{engineType: "infinity"}}
+	writer := engineWriter{eng: engine, artifactRemovalRecorder: stub.recordRemovals, artifactVersionRecorder: stub.recordVersions}
+
+	if err := writer.DeleteStructureForDocs(WithArtifactVersion(context.Background(), 5), "tenant-1", "kb-1", []string{"doc-1"}); err != nil {
+		t.Fatalf("DeleteStructureForDocs: %v", err)
+	}
+	got := stub.removals[5]
+	sort.Strings(got)
+	if len(got) != 2 || got[0] != "entity-1" || got[1] != "marker-1" {
+		t.Fatalf("removals at version 5 = %v, want the ghost row and the build marker", got)
+	}
+}
+
+// TestArtifactVersionBatchWithoutPageChangesOpensNoVersion pins what a batch that
+// only retracted dataset-level rows leaves on the timeline. Deleting a document
+// retracts the rows compiled from it, and the delete's own version already says
+// so; opening a version here would show an empty "Wiki pages regenerated" entry
+// with nothing a reader can act on. The rows hang on the dataset's current
+// version instead, so a restore of any later version still sees them as gone.
+func TestArtifactVersionBatchWithoutPageChangesOpensNoVersion(t *testing.T) {
+	stub := installArtifactHistory(t, 7)
+	regenCalls := 0
+	artifactRegenVersionRecorder = func(context.Context, string, []entity.DatasetVersionChange) (int64, error) {
+		regenCalls++
+		return 99, nil
+	}
+	previousHead := artifactHeadVersion
+	artifactHeadVersion = func(context.Context, string) (int64, error) { return 14, nil }
+	t.Cleanup(func() { artifactHeadVersion = previousHead })
+
+	writer := engineWriter{}
+	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1")
+	writer.recordArtifactRemovals(ctx, "kb-1", []string{"entity-2"})
+	flush()
+
+	if regenCalls != 0 {
+		t.Fatalf("opened %d version(s), want none: no page moved", regenCalls)
+	}
+	if len(stub.removals[14]) != 1 || stub.removals[14][0] != "entity-2" {
+		t.Fatalf("removals at version 14 = %v, want [entity-2]", stub.removals[14])
+	}
+	if len(stub.removals[99]) != 0 {
+		t.Fatalf("removals at version 99 = %v, want nothing", stub.removals[99])
+	}
+}

@@ -135,8 +135,10 @@ export enum LLMFactory {
   HopBase = 'HopBase',
   GreenNode = 'GreenNode',
   Morse = 'Morse',
+  Scaleway = 'Scaleway',
   TeamoRouter = 'TeamoRouter',
   Straitly = 'Straitly',
+  Sarvam = 'Sarvam',
 }
 
 // Please lowercase the file name
@@ -253,8 +255,10 @@ export const IconMap = {
   [LLMFactory.HopBase]: 'hopbase',
   [LLMFactory.GreenNode]: 'greennode',
   [LLMFactory.Morse]: 'morse',
+  [LLMFactory.Scaleway]: 'scaleway',
   [LLMFactory.TeamoRouter]: 'teamorouter',
   [LLMFactory.Straitly]: 'straitly',
+  [LLMFactory.Sarvam]: 'sarvam',
 };
 
 /**
@@ -320,8 +324,10 @@ export const APIMapUrl = {
   [LLMFactory.Crusoe]: 'https://console.crusoecloud.com',
   [LLMFactory.HopBase]: 'https://api.hop-base.com/login',
   [LLMFactory.Morse]: 'https://console.trymorse.ai',
+  [LLMFactory.Scaleway]: 'https://console.scaleway.com/iam/api-keys',
   [LLMFactory.TeamoRouter]: 'https://teamorouter.com/dashboard?tab=api-keys',
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
+  [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

@@ -202,8 +202,8 @@ func (p *communityPolicy) QueryScope(ctx context.Context, query ScopeQuery) (Que
 	return QueryScope{apply: func(query *gorm.DB) *gorm.DB {
 		member := source.db.WithContext(ctx).Model(&entity.UserTenant{}).
 			Select("1").
-			Where("user_tenant.tenant_id = knowledgebase.tenant_id AND user_tenant.user_id = ? AND user_tenant.role = ? AND user_tenant.status = ?",
-				userID, string(RoleNormal), string(entity.StatusValid))
+			Where("user_tenant.tenant_id = knowledgebase.tenant_id AND user_tenant.user_id = ? AND user_tenant.status = ? AND user_tenant.role IN ?",
+				userID, string(entity.StatusValid), []string{string(RoleOwner), string(RoleAdmin), string(RoleNormal)})
 		owner := "(TRIM(knowledgebase.user_id) = ? OR (NULLIF(TRIM(knowledgebase.user_id), '') IS NULL AND TRIM(knowledgebase.created_by) = ?))"
 		return query.
 			Where("knowledgebase.status = ?", string(entity.StatusValid)).

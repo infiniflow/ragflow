@@ -16,7 +16,9 @@
 
 package handler
 
-import "ragflow/internal/service"
+import (
+	"ragflow/internal/service/datasetartifact"
+)
 
 // wikiPageEditVersionInput carries what an artifact page edit needs to become a
 // version: the page identity, the bodies before and after, the editor, and the
@@ -30,5 +32,5 @@ type wikiPageEditVersionInput struct {
 	AuthorID  string
 	OldBody   string
 	NewBody   string
-	Page      *service.WikiPageDetail
+	Page      *datasetartifact.WikiPageDetail
 }

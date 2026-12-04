@@ -80,7 +80,7 @@ func (c *PageChunkerComponent) invoke(_ context.Context, inputs map[string]any) 
 	// The Page chunker preserves one incoming JSON item per output chunk.
 	// It has no file-family restriction: item granularity is determined by
 	// the upstream parser backend.
-	items := slideItems(upstream.JSONResult, upstream.Chunks)
+	items := slideItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), nil)
 	if len(items) == 0 {
 		return emptyOutputs(), nil
 	}

@@ -45,8 +45,8 @@
 //	    optional overlap (mergeByTokenSizeFromJSON). The JSON and text
 //	    payload paths share the same merge after splitting.
 //
-//	  - JSON-STRUCTURED INPUT (output_format == "json", or the default
-//	    parser-style branch when output_format is unset) is normalized
+//	  - JSON-STRUCTURED INPUT (the parser-produced `json` payload, used when
+//	    no `chunks` payload is present) is normalized
 //	    into the same internal chunk shape via a parallel fan-out.
 //	    Media-context attachment is per-item sequential; merge is
 //	    index-deterministic.
@@ -198,50 +198,23 @@ func (c *TokenChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs 
 	delimPattern := compileDelimPattern(c.param.Delimiters)
 	childrenPattern := compileDelimPattern(c.param.ChildrenDelimiters)
 
-	switch upstream.OutputFormat {
-	case schema.PayloadFormatMarkdown:
-		if upstream.MarkdownResult == nil {
-			return emptyOutputs(), nil
-		}
-		return c.invokeTextPayload(ctx, *upstream.MarkdownResult, delimPattern, childrenPattern), nil
-	case schema.PayloadFormatText:
-		if upstream.TextResult == nil {
-			return emptyOutputs(), nil
-		}
-		return c.invokeTextPayload(ctx, *upstream.TextResult, delimPattern, childrenPattern), nil
-	case schema.PayloadFormatHTML:
-		if upstream.HTMLResult == nil {
-			return emptyOutputs(), nil
-		}
-		return c.invokeTextPayload(ctx, *upstream.HTMLResult, delimPattern, childrenPattern), nil
-	default:
-		// Port of — when the upstream emitted
-		// chunks (output_format == "chunks", e.g. a TitleChunker
-		// feeding into this TokenChunker), consume those chunks rather
-		// than the raw parser json_result. Otherwise fall back to the
-		// structured json_result. This fixes #16812 where a
-		// TitleChunker → TokenChunker chain silently discarded the
-		// chapter-level chunks and re-chunked the raw parser output.
-		var items []schema.ChunkDoc
-		if upstream.OutputFormat == schema.PayloadFormatChunks {
-			items = upstream.Chunks
-		} else {
-			items = upstream.JSONResult
-		}
+	// Select the active payload by data shape: the upstream chunker's
+	// `chunks` win over the parser's raw `json`. This mirrors the historical
+	// #16812 fix without relying on a format discriminator.
+	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 
-		// Re-acquire the source PDF (if the Parser forwarded storage
-		// refs) so image/table sections are cropped on demand rather
-		// than carried through the wire. Best-effort: a nil engine
-		// simply skips cropping.
-		engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
-		if engErr != nil {
-			common.Warn("TokenChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
-		}
-		if engine != nil {
-			defer engine.Close()
-		}
-		return c.invokeJSONPayload(ctx, items, delimPattern, childrenPattern, engine, upstream.FileType), nil
+	// Re-acquire the source PDF (if the Parser forwarded storage
+	// refs) so image/table sections are cropped on demand rather
+	// than carried through the wire. Best-effort: a nil engine
+	// simply skips cropping.
+	engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
+	if engErr != nil {
+		common.Warn("TokenChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
 	}
+	if engine != nil {
+		defer engine.Close()
+	}
+	return c.invokeJSONPayload(ctx, items, delimPattern, childrenPattern, engine, upstream.FileType), nil
 }
 
 func decodeChunkerFromUpstream(inputs map[string]any) (schema.ChunkerFromUpstream, error) {
@@ -354,7 +327,6 @@ func normalizeTitleChunkMaps(chunks []map[string]any) {
 	}
 }
 
-// invokeTextPayload handles plain-text input (output_format in
 // {Markdown,text,html} on the side)
 func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string, delimPattern, childrenPattern *regexp.Regexp) map[string]any {
 	if text == "" {
@@ -625,9 +597,8 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return map[string]any{
-			"output_format": "chunks",
-			"chunks":        []map[string]any{},
-			"_ERROR":        fmt.Sprintf("TokenChunker: %v", err),
+			"chunks": []map[string]any{},
+			"_ERROR": fmt.Sprintf("TokenChunker: %v", err),
 		}
 	}
 	if !customDelim {
@@ -722,8 +693,7 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 		return emptyOutputs()
 	}
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        schema.ChunkDocsToMaps(materialized),
+		"chunks": schema.ChunkDocsToMaps(materialized),
 	}
 }
 

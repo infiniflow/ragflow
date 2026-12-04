@@ -754,7 +754,7 @@ func TestMinimaxM4Request(t *testing.T) {
 				if body["thinking"].(map[string]any)["type"] != "adaptive" || body["stream"] != stream {
 					t.Fatalf("unexpected thinking or streaming settings: %#v", body)
 				}
-				wantEffort := effort != "default" && effort != "none"
+				wantEffort := effort != "default"
 				if got, ok := body["reasoning_effort"]; ok != wantEffort || (ok && got != effort) {
 					t.Errorf("unexpected reasoning_effort %v for %q", got, effort)
 				}
@@ -764,6 +764,16 @@ func TestMinimaxM4Request(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMinimaxM4ExplicitlyDisabledReasoning(t *testing.T) {
+	config := &ChatConfig{RequireThinkingOff: true}
+	for _, stream := range []bool{false, true} {
+		body := buildMinimaxRequestBody(config, "MiniMax-M4", nil, stream)
+		if body["reasoning_effort"] != "none" {
+			t.Fatal("an explicit off request must reach the provider")
+		}
 	}
 }
 
@@ -780,7 +790,7 @@ func TestMinimaxEarlierModelsKeepThinkingBehavior(t *testing.T) {
 	}
 	for _, model := range []string{"MiniMax-M3", "MiniMax-M3.1-Flash"} {
 		body := buildMinimaxRequestBody(cfg, model, messages, false)
-		if body["reasoning_effort"] != nil || body["messages"].([]map[string]any)[0]["reasoning_content"] != nil {
+		if body["reasoning_effort"] != effort || body["messages"].([]map[string]any)[0]["reasoning_content"] != nil {
 			t.Fatalf("%s received M4 settings: %#v", model, body)
 		}
 		if model == "MiniMax-M3" && body["thinking"].(map[string]any)["type"] != "disabled" {

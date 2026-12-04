@@ -41,7 +41,7 @@ type MinimaxModel struct {
 //
 //	{"api_key": "...", "group_id": "..."}
 //
-// Otherwise api_key is the plain key and no group ID is sent. MiniMax
+// Otherwise, api_key is the plain key and no group ID is sent. MiniMax
 // authenticates the group through the GroupId query parameter, so a bundle
 // that is never unwrapped sends the whole JSON object as the Bearer token and
 // every call fails authentication.
@@ -173,16 +173,17 @@ func extractMinimaxErrorBody(body []byte) string {
 // buildMinimaxRequestBody applies MiniMax thinking controls on both chat paths.
 func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
 	body := buildRequestBody(config, modelName, messages, stream)
+	if config != nil && config.Effort != nil {
+		effort := *config.Effort
+		if modelName != "MiniMax-M4" || (effort != "" && effort != "default") {
+			body["reasoning_effort"] = effort
+		}
+	}
 	if modelName == "MiniMax-M4" {
 		body["thinking"] = map[string]any{"type": "adaptive"}
-		if config != nil && config.Effort != nil {
-			switch effort := *config.Effort; effort {
-			case "low", "medium", "high", "xhigh", "max":
-				body["reasoning_effort"] = effort
-			}
+		if config != nil && config.RequireThinkingOff {
+			body["reasoning_effort"] = "none"
 		}
-
-		// Keep the model's own reasoning alongside its tool call on the next turn.
 		history := body["messages"].([]map[string]any)
 		for i, message := range messages {
 			if message.Role == "assistant" && message.ReasoningContent != "" {
@@ -201,7 +202,7 @@ func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Me
 }
 
 // ChatWithMessages sends multiple messages with roles and returns response
-func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if err := m.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
 	}
@@ -213,14 +214,14 @@ func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, m
 		return nil, fmt.Errorf("messages is empty")
 	}
 
-	url, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
+	modelUrl, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
 	if err != nil {
 		return nil, err
 	}
 
-	reqBody := buildMinimaxRequestBody(chatModelConfig, modelName, messages, false)
+	reqBody := buildMinimaxRequestBody(modelConfig, modelName, messages, false)
 
-	body, err := m.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
+	body, err := m.baseModel.doRequest(ctx, modelUrl, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -236,10 +237,10 @@ func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, m
 		return nil, fmt.Errorf("minimax API error: %s", errMsg)
 	}
 
-	return HandleNonStreamingResponse(ctx, body, modelUsage, chatModelConfig, OpenAIParserConfig)
+	return HandleNonStreamingResponse(ctx, body, modelUsage, modelConfig, OpenAIParserConfig)
 }
 
-// ChatStreamlyWithSender sends messages and streams response via sender function (best performance, no channel)
+// ChatStreamlyWithSender sends messages and streams response via sender function
 func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	if err := m.APIConfigCheck(apiConfig); err != nil {
 		return err
@@ -255,7 +256,7 @@ func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		return fmt.Errorf("sender is required")
 	}
 
-	url, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
+	modelUrl, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
 	if err != nil {
 		return err
 	}
@@ -263,7 +264,7 @@ func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 	reqBody := buildMinimaxRequestBody(modelConfig, modelName, messages, true)
 	reqBody["stream_options"] = map[string]interface{}{"include_usage": true}
 
-	return m.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
+	return m.baseModel.doStreamRequest(ctx, modelUrl, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
 		// Pipe the response through a base_resp checker. MiniMax can send
 		// error events (e.g. rate limits) without a choices array, and the
 		// shared handler skips those silently. We surface them so the retry
@@ -328,7 +329,7 @@ func (m *MinimaxModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 	}
 	apiKey, _ := minimaxCredentials(apiConfig)
 
-	url, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Models)
+	modelUrl, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Models)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +337,7 @@ func (m *MinimaxModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", modelUrl, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -407,7 +408,7 @@ func (m *MinimaxModel) AudioSpeech(ctx context.Context, modelName *string, audio
 	}
 	apiKey, _ := minimaxCredentials(apiConfig)
 
-	url, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.TTS)
+	modelUrl, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.TTS)
 	if err != nil {
 		return nil, err
 	}
@@ -436,7 +437,7 @@ func (m *MinimaxModel) AudioSpeech(ctx context.Context, modelName *string, audio
 	ctx, cancel := context.WithTimeout(ctx, longOpCallTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, "POST", modelUrl, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -501,7 +502,7 @@ func (m *MinimaxModel) AudioSpeechWithSender(ctx context.Context, modelName *str
 	if ttsSuffix == "" {
 		ttsSuffix = "v1/t2a_v2"
 	}
-	url, err := m.endpointURL(apiConfig, ttsSuffix)
+	modelUrl, err := m.endpointURL(apiConfig, ttsSuffix)
 	if err != nil {
 		return err
 	}
@@ -533,7 +534,7 @@ func (m *MinimaxModel) AudioSpeechWithSender(ctx context.Context, modelName *str
 	ctx, cancel := context.WithTimeout(ctx, streamCallTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, "POST", modelUrl, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}

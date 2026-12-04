@@ -183,7 +183,6 @@ var ChunkerInputs = map[string]string{
 // is read directly from ctx (see runtime.CanvasState.Globals and
 // globals.GlobalOrInput). Do not add those keys here.
 var ChunkerOutputs = map[string]string{
-	"output_format": "Always \"chunks\" on success.",
-	"chunks":        "list[object]: per-chunk map (text + optional meta keys).",
-	"_ERROR":        "Set only on validation failure.",
+	"chunks": "list[object]: per-chunk map (text + optional meta keys).",
+	"_ERROR": "Set only on validation failure.",
 }

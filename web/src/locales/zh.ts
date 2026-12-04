@@ -732,7 +732,7 @@ export default {
     knowledgeConfiguration: {
       builtInSuffix: '内置',
       builtInBadge: '内置',
-      builtInPipelines: '内置解析流程',
+      builtInPipelines: 'Built-in pipelines',
       parserSelectPlaceholder: '选择解析方式',
       parserOptionUnavailable: '不可用',
       parserOptionUnavailableMessage:
@@ -1149,7 +1149,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       variableKeyMessage: '请输入变量 key',
       optional: '可选的',
       operation: '操作',
-      model: '模型',
+      model: '大语言模型',
       modelTip: '大语言聊天模型',
       tokensSpent:
         '消耗 {{total}} tokens（输入 {{prompt}}, 输出 {{completion}}）',
@@ -3537,9 +3537,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       createDialogDescription: '填写表单以继续。',
       createCompilationOperator: '创建编译算子',
       tabList: {
-        ingestionPipeline: '管道',
-        compilationOperator: '编译',
-        workflow: '工作流',
+        ingestionPipeline: 'Pipeline',
+        compilationOperator: 'Compilation',
+        workflow: 'Workflow',
       },
       parser: 'Parser',
       parserDescription: '从文件中提取原始文本和结构以供下游处理。',

@@ -21,25 +21,98 @@ package syncer
 import (
 	"context"
 	"fmt"
-
+	"net"
+	"net/http"
 	"ragflow/internal/common"
 	"ragflow/internal/server"
 	"ragflow/internal/server/bootstrap"
 	"ragflow/internal/syncer"
+	"strconv"
+	"time"
+
+	"github.com/gin-gonic/gin"
 )
+
+func shutdownSyncer(ctx context.Context, httpServer *http.Server, listener net.Listener) {
+	if httpServer != nil {
+		httpCtx, httpCancel := context.WithTimeout(ctx, 5*time.Second)
+
+		err := httpServer.Shutdown(httpCtx)
+		if err != nil {
+			common.Warn(fmt.Sprintf("ingestor HTTP shutdown: %v", err))
+		}
+		if listener != nil {
+			err = listener.Close()
+			if err != nil {
+				common.Warn(fmt.Sprintf("ingestor listener close: %v", err))
+			}
+		}
+		httpCancel()
+	}
+}
 
 // Run starts the RAGFlow file syncer. It blocks until ctx is cancelled (OS
 // shutdown signal) or the syncer receives a shutdown command from the admin,
 // then gracefully stops the syncer.
-func Run(ctx context.Context, serverType common.ServerType, cancel context.CancelFunc, arguments *bootstrap.ServerArgs) error {
+func Run(ctx context.Context, serverType common.ServerType, serverName string, cancel context.CancelFunc, arguments *bootstrap.ServerArgs) error {
 	globalConfig := server.GetConfig()
 	syncerConfig := globalConfig.GetSyncerConfig()
 	fileSyncer := syncer.NewSyncer(syncerConfig.MaxConcurrentSyncs)
 
-	if err := fileSyncer.StartContext(ctx); err != nil {
+	err := fileSyncer.StartContext(ctx)
+	if err != nil {
 		common.Error("Failed to initialize file syncer", err)
 		return err
 	}
+
+	ingestorService := syncer.NewService()
+	ingestorHandler := syncer.NewHandler(ingestorService)
+
+	// Initialize router
+	r := syncer.NewRouter(ingestorHandler)
+
+	// Create Gin engine
+	ginEngine := gin.New()
+	ginEngine.RemoveExtraSlash = true
+	if err = common.ConfigureTrustedProxies(ginEngine, globalConfig.GetAPIServerConfig().TrustedProxies); err != nil {
+		return fmt.Errorf("configure trusted proxies: %w", err)
+	}
+
+	// Middleware
+	ginEngine.Use(common.GinLogger())
+	ginEngine.Use(gin.CustomRecovery(func(c *gin.Context, recovered interface{}) {
+		if !c.Writer.Written() {
+			common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, fmt.Sprint(recovered))
+		}
+		c.Abort()
+	}))
+
+	// Setup routes
+	handler := r.Setup(ginEngine)
+
+	syncerHost, syncerPort, err := globalConfig.GetIngestorHost()
+	if err != nil {
+		return fmt.Errorf("resolve syncer endpoint: %w", err)
+	}
+
+	var httpServer *http.Server
+	var listener net.Listener
+	defer func() { shutdownSyncer(context.WithoutCancel(ctx), httpServer, listener) }()
+
+	errorChannel := make(chan error, 2)
+	addr := net.JoinHostPort(syncerHost, strconv.Itoa(syncerPort))
+	httpServer = &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	listener, err = net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen syncer server on %s: %w", addr, err)
+	}
+	common.Info(fmt.Sprintf("Starting RAGFlow syncer HTTP server on %s", addr))
+	go bootstrap.Serve(serverName, httpServer, listener, errorChannel)
 
 	if serverType == common.ServerTypeFileSyncer {
 		common.Info("\n     _______ __        _____\n" +
@@ -80,6 +153,9 @@ func Run(ctx context.Context, serverType common.ServerType, cancel context.Cance
 	case <-fileSyncer.ShutdownCh:
 		common.Info(fmt.Sprintf("Received shutdown command from admin, stopping file syncer %s ...", *arguments.Name))
 		cancel()
+	case runErr := <-errorChannel:
+		common.Error("Server failed; shutting down", runErr)
+		return runErr
 	}
 
 	fileSyncer.Stop()

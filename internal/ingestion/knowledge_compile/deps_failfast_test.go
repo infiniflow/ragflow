@@ -138,7 +138,7 @@ func TestEngineWriterWithoutEngineFailsFast(t *testing.T) {
 			return err
 		}},
 		{"dropWikiGraph", func() error {
-			return w.dropWikiGraph(ctx, "tenant-1", "kb-1")
+			return w.dropWikiGraph(ctx, "tenant-1", "kb-1", false)
 		}},
 		{"insertWikiGraphChunks", func() error {
 			return w.insertWikiGraphChunks(ctx, "tenant-1", "kb-1", []map[string]interface{}{{"id": "row-1"}})

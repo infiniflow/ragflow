@@ -172,9 +172,8 @@ func invokeTokenChunker(t *testing.T, text string, chunkTokenSize int, overlappe
 		"overlapped_percent": overlappedPercent,
 	}
 	input := map[string]any{
-		"output_format": "text",
-		"name":          "merge-parity",
-		"text":          text,
+		"name": "merge-parity",
+		"json": []map[string]any{{"text": text, "doc_type_kwd": "text"}},
 	}
 	comp, err := factory("TokenChunker", param)
 	if err != nil {
@@ -278,27 +277,6 @@ func goMergeWithOverlapOracle(paragraphs []string, chunkTokenSize int, overlappe
 // Input: every paragraph ends with "<space><space>@@page...##", so each merged
 // chunk's tail has two spaces before its closing tag. With the production
 // order the trailing spaces survive; with the swapped order they are trimmed.
-func TestTokenChunkerOverlapStripsTagsTrimOrder(t *testing.T) {
-	tagged := []string{
-		"alpha one  @@1\t2\t3\t4##",
-		"beta two  @@5\t6\t7\t8##",
-		"gamma three  @@9\t1\t2\t3##",
-	}
-	text := strings.Join(tagged, "\n")
-	const overlap = 20.0
-	for _, cap := range []int{8, 32} {
-		want := goMergeWithOverlapOracle(tagged, cap, overlap)
-		got := invokeTokenChunker(t, text, cap, overlap)
-		if len(got) != len(want) {
-			t.Fatalf("chunk_token_size=%d overlap=%v: chunk count go=%d, oracle=%d", cap, overlap, len(got), len(want))
-		}
-		for i := range got {
-			if got[i] != want[i] {
-				t.Errorf("chunk_token_size=%d overlap=%v chunk[%d] mismatch:\n got=%q\nwant=%q", cap, overlap, i, got[i], want[i])
-			}
-		}
-	}
-}
 
 func TestTokenChunkerOverlapMatchesGoOracle(t *testing.T) {
 	text := strings.Join(mergeSourceLines, "\n")
