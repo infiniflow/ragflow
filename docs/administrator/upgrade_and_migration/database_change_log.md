@@ -12,7 +12,7 @@ sidebar_custom_props: {
 
 A record of the schema and data changes the Go backend applies to a RAGFlow database, and of the version or schema checks that decide which of them still have to run.
 
-## How the database version is recorded
+## How the historical baseline tracks versions
 
 - The marker is a row in `system_settings` with the key `mysql_migration.database.version`.
 - For version-gated steps, the marker prevents a migration step from running again after that step has completed successfully.
@@ -29,7 +29,9 @@ individual services against an uninitialized or older database.
 The runner records completed changes in `database_version`, using the
 highest ID as the database version. ID 0 records completion of the historical
 upgrade below. Application startup requires the same version as the binary.
-The historical `system_settings` marker is used inside that baseline.
+The baseline uses the historical `system_settings` marker. Migration `000001`
+deletes the `mysql_migration.database.version` setting after the baseline
+completes. Other system settings are preserved.
 
 ### Historical baseline execution order
 
@@ -76,6 +78,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `v1.0.0.2` | Normalize legacy Extractor / TitleChunker / TokenChunker params in `knowledgebase`, `document`, `user_canvas`, and `user_canvas_version` | `ingestionLegacyConfigTargetVersion` |
 | `v1.0.0.6` | Restore live drafts for agent sessions and remove automatic draft snapshots and earlier checkpoint DSL storage | `agentSessionVersionTargetVersion` |
 | Unversioned | Preserve the precision of existing MySQL `datetime` columns during `AutoMigrate` | Stored column type checked on each run; no version marker |
+| `000001`          | Delete the historical `mysql_migration.database.version` setting                                             | Highest applied `database_version.id` is below `1` |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
 

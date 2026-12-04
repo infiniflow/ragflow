@@ -9,7 +9,7 @@ and startup. ID 0 records completion of the historical schema and data
 migrations in `internal/dao`. The baseline runs through `legacy.go` and uses
 the existing DAO model list for AutoMigrate.
 
-The next migration belongs in `v000001_description.go`. Use a version greater
+Each numbered migration belongs in `vNNNNNN_description.go`. Use a version greater
 than every existing migration and register one step in its `init` function.
 Go compiles the migration and keeps its source filename in the binary's
 function metadata. At startup, the file's `init` calls `register`, which

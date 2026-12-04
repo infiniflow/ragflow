@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 )
 
 func openMigrationTestDB(t *testing.T) *gorm.DB {
@@ -64,6 +65,38 @@ func TestMigrateFreshSQLite(t *testing.T) {
 	}
 	if latest, _, err := readVersion(ctx, db); err != nil || latest != appDatabaseVersion+1 {
 		t.Fatalf("migration changed database version to %d, err=%v", latest, err)
+	}
+}
+
+func TestMigrateRemovesLegacyDatabaseVersion(t *testing.T) {
+	ctx := t.Context()
+	db := openMigrationTestDB(t)
+	if err := migrate(ctx, db, migrateLegacy, nil); err != nil {
+		t.Fatalf("apply historical baseline: %v", err)
+	}
+	if version, err := dao.GetDatabaseMigrationVersion(ctx, db); err != nil || version == "" {
+		t.Fatalf("expected a legacy version marker, got %q, err = %v", version, err)
+	}
+	setting := entity.SystemSettings{Name: "migration.test_setting", Source: "test", DataType: "string", Value: "keep"}
+	if err := db.Create(&setting).Error; err != nil {
+		t.Fatal(err)
+	}
+	if needed, err := NeedsMigration(ctx, db, false); err != nil || !needed {
+		t.Fatalf("baseline database needs migration = %v, err = %v", needed, err)
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var version dao.DatabaseVersion
+	if err := db.Take(&version, 1).Error; err != nil {
+		t.Fatalf("read completed migration 000001: %v", err)
+	}
+	var remaining []entity.SystemSettings
+	if err := db.Where("name IN ?", []string{"mysql_migration.database.version", setting.Name}).Find(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 1 || remaining[0].Name != setting.Name || remaining[0].Value != setting.Value {
+		t.Fatalf("expected only the unrelated setting to remain, got %+v", remaining)
 	}
 }
 
