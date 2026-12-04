@@ -55,9 +55,8 @@ const (
 	// SSH. Matches Python's SSHProvider.
 	ProviderSSH ProviderType = "ssh"
 
-	// ProviderTenki runs each execution in a disposable Tenki
-	// microVM (TenkiCloud Go SDK). Matches Python's TenkiProvider.
-	ProviderTenki ProviderType = "tenki"
+	// ProviderLuxor preserves the stored provider ID for Luxor microVMs.
+	ProviderLuxor ProviderType = "tenki"
 
 	// ProviderUCloudAgentSandbox runs each execution in a disposable
 	// UCloud Agent Sandbox using UCloud's native Go SDK.

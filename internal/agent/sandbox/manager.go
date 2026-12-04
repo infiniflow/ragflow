@@ -288,8 +288,8 @@ func buildProvider(t ProviderType) (SandboxProvider, error) {
 		return newLocalProviderFromEnv(), nil
 	case ProviderSSH:
 		return newSSHProviderFromEnv(), nil
-	case ProviderTenki:
-		return newTenkiProviderFromEnv(), nil
+	case ProviderLuxor:
+		return newLuxorProviderFromEnv(), nil
 	case ProviderUCloudAgentSandbox:
 		return newUCloudAgentSandboxProviderFromEnv(), nil
 	case ProviderKosa8:
@@ -313,8 +313,8 @@ func buildProviderFromConfig(t ProviderType, cfg map[string]any) (SandboxProvide
 		return newLocalProviderFromConfig(cfg), nil
 	case ProviderSSH:
 		return newSSHProviderFromConfig(cfg), nil
-	case ProviderTenki:
-		return newTenkiProviderFromConfig(cfg), nil
+	case ProviderLuxor:
+		return newLuxorProviderFromConfig(cfg), nil
 	case ProviderUCloudAgentSandbox:
 		return newUCloudAgentSandboxProviderFromConfig(cfg), nil
 	case ProviderKosa8:
