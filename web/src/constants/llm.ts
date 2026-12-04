@@ -266,9 +266,8 @@ export const IconMap = {
  *
  * Types without an entry are unrestricted — listing every provider here would
  * be a second copy of the catalog that goes stale. Decision is intentionally
- * unrestricted: the backend derives the System One endpoint from the selected
- * instance's own base URL, so any provider that serves that path on its
- * instances can offer decision models.
+ * unrestricted: the backend catalog and selected provider driver determine
+ * which instances can serve decision models.
  */
 export const ModelTypeProviderMap: Record<string, string[]> = {};
 
