@@ -3,7 +3,6 @@ package chunker
 import (
 	"context"
 	"ragflow/internal/ingestion/component/schema"
-	"slices"
 	"testing"
 )
 
@@ -48,67 +47,14 @@ func chunkTexts(chunks []map[string]any) []string {
 
 // assertPlainCustomDelimiterMetadata checks the metadata contract shared by
 // plain text, Markdown, and HTML custom-delimiter paths.
-func assertPlainCustomDelimiterMetadata(t *testing.T, chunks []map[string]any) {
-	t.Helper()
-	for i, chunk := range chunks {
-		if _, ok := chunk["doc_type_kwd"]; ok {
-			t.Errorf("chunk[%d] must not synthesize doc_type_kwd: %v", i, chunk)
-		}
-	}
-}
 
 // TestCustomDelimTextChildrenKeepDelimiters covers primary and child splitting
 // in combination: child chunks remain unstructured and every delimiter
 // (primary "::" and children "--") is kept.
-func TestCustomDelimTextChildrenKeepDelimiters(t *testing.T) {
-	params := map[string]any{
-		"chunk_token_size":    float64(128),
-		"delimiters":          []string{"`::`"},
-		"children_delimiters": []string{"--"},
-	}
-	input := map[string]any{
-		"name": "t", "output_format": "text",
-		"text": "alpha--beta::gamma--delta",
-	}
-	chunks := invokeTokenChunks(t, params, input)
-
-	// The custom primary ("`::`") delimiter is DROPPED, so "::" vanishes from
-	// the joined text; the bare children delimiter "--" is RETAINED (lossless).
-	if got := joinedText(chunks); got != "alpha--betagamma--delta" {
-		t.Fatalf("joined text failed: got %q", got)
-	}
-	want := []string{"alpha--", "beta", "gamma--", "delta"}
-	if got := chunkTexts(chunks); !slices.Equal(got, want) {
-		t.Fatalf("chunk texts: want %v got %v", want, got)
-	}
-	assertPlainCustomDelimiterMetadata(t, chunks)
-}
 
 // TestCustomDelimTextKeepsDelimiter reproduces token__text_backtick under the
 // lossless contract: the backtick-newline delimiter is retained at the end of
 // every segment.
-func TestCustomDelimTextDropsDelimiter(t *testing.T) {
-	params := map[string]any{"chunk_token_size": float64(128), "delimiters": []string{backtickNewline}}
-	input := map[string]any{
-		"name": "t", "output_format": "text",
-		"text": "first sentence here\nsecond sentence here\nthird sentence here",
-	}
-	chunks := invokeTokenChunks(t, params, input)
-
-	// The custom ("`\n`") delimiter is DROPPED, so each segment loses its
-	// trailing newline.
-	want := []string{"first sentence here", "second sentence here", "third sentence here"}
-	if len(chunks) != len(want) {
-		t.Fatalf("chunk count: want %d got %d (%v)", len(want), len(chunks), chunkTexts(chunks))
-	}
-	for i, w := range want {
-		got := chunks[i]["text"].(string)
-		if got != w {
-			t.Errorf("chunk[%d] text: want %q got %q", i, w, got)
-		}
-	}
-	assertPlainCustomDelimiterMetadata(t, chunks)
-}
 
 // TestCustomDelimJSONKeepsDelimiter reproduces token__json_backtick under the
 // lossless contract: the primary (custom backtick) delimiter is kept on every
@@ -150,34 +96,6 @@ func TestCustomDelimJSONDropsDelimiter(t *testing.T) {
 // under the lossless contract: the markdown text is split on the
 // backtick-newline delimiter and every chunk keeps its delimiter, so the joined
 // output reproduces the markdown source exactly.
-func TestCustomDelimMarkdownDropsDelimiter(t *testing.T) {
-	params := map[string]any{"chunk_token_size": float64(128), "delimiters": []string{backtickNewline}}
-	input := map[string]any{
-		"name": "t", "output_format": "markdown",
-		"markdown": "# Title\n\nParagraph one.\n\nParagraph two.",
-	}
-	chunks := invokeTokenChunks(t, params, input)
-	// The custom ("`\n`") delimiter is DROPPED, so the paragraphs are joined
-	// with the newline separator removed.
-	if got := joinedText(chunks); got != "# TitleParagraph one.Paragraph two." {
-		t.Fatalf("joined text failed: got %q", got)
-	}
-	assertPlainCustomDelimiterMetadata(t, chunks)
-}
 
 // TestCustomDelimHTMLKeepsDelimiter reproduces token__html_backtick under the
 // lossless contract.
-func TestCustomDelimHTMLDropsDelimiter(t *testing.T) {
-	params := map[string]any{"chunk_token_size": float64(128), "delimiters": []string{backtickNewline}}
-	input := map[string]any{
-		"name": "t", "output_format": "html",
-		"html": "<p>one</p>\n<p>two</p>\n<p>three</p>",
-	}
-	chunks := invokeTokenChunks(t, params, input)
-	// The custom ("`\n`") delimiter is DROPPED, so the <p> blocks are joined
-	// with the newline separator removed.
-	if got := joinedText(chunks); got != "<p>one</p><p>two</p><p>three</p>" {
-		t.Fatalf("joined text failed: got %q", got)
-	}
-	assertPlainCustomDelimiterMetadata(t, chunks)
-}

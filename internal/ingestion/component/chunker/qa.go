@@ -37,8 +37,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/gomarkdown/markdown"
-	"github.com/gomarkdown/markdown/parser"
 	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
@@ -106,23 +104,11 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		qPrefix, aPrefix = "Question: ", "Answer: "
 	}
 
-	var qaPairs []qaPair
-	var isMarkdown bool
-	switch upstream.OutputFormat {
-	case schema.PayloadFormatHTML:
-		qaPairs = extractQATable(stringPtrVal(upstream.HTMLResult), isCSV(upstream.Name))
-	case schema.PayloadFormatMarkdown:
-		qaPairs = extractQAMarkdown(stringPtrVal(upstream.MarkdownResult))
-		isMarkdown = true
-	case schema.PayloadFormatText:
-		qaPairs = extractQAText(stringPtrVal(upstream.TextResult))
-	default:
-		fileType := upstream.FileType
-		if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
-			fileType = "csv"
-		}
-		qaPairs = extractQAJSON(upstream.JSONResult, fileType)
+	fileType := upstream.FileType
+	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
+		fileType = "csv"
 	}
+	qaPairs := extractQAJSON(schema.PickChunks(upstream.Chunks, upstream.JSONResult), fileType)
 
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
 	lang, _ := inputs["lang"].(string)
@@ -131,9 +117,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		contentLTKS, _ := tok.Tokenize(pair.Question)
 		contentSMLTKS, _ := tok.FineGrainedTokenize(contentLTKS)
 		answer := rmQAPrefix(pair.Answer)
-		if isMarkdown {
-			answer = renderMarkdown(answer)
-		}
 		// Text is the pipeline's canonical chunk carrier: ingestion hashes
 		// it into the chunk id and renames it to content_with_weight. A
 		// content_with_weight-only chunk would share one empty-text id with
@@ -169,12 +152,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	return chunkOutputs(chunks), nil
 }
 
-func renderMarkdown(s string) string {
-	mdParser := parser.NewWithExtensions(parser.CommonExtensions | parser.Tables)
-	output := markdown.ToHTML([]byte(s), mdParser, nil)
-	return string(output)
-}
-
 type qaPair struct {
 	Question string
 	Answer   string
@@ -205,13 +182,6 @@ func rmQAPrefix(txt string) string {
 	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(strings.TrimSpace(txt), ""))
 }
 
-func stringPtrVal(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
 func isCSV(name string) bool {
 	return strings.HasSuffix(strings.ToLower(name), ".csv")
 }
@@ -221,59 +191,6 @@ func isCSV(name string) bool {
 // ---------------------------------------------------------------------------
 
 var mdHeading = regexp.MustCompile(`^(#*)`)
-
-func extractQAMarkdown(md string) []qaPair {
-	if md == "" {
-		return nil
-	}
-	lines := strings.Split(md, "\n")
-	var pairs []qaPair
-	var questionStack []string
-	var levelStack []int
-	var answer []string
-	curRow := -1
-	codeBlock := false
-
-	flushAnswer := func() {
-		joined := strings.TrimSpace(strings.Join(answer, "\n"))
-		if joined != "" && len(questionStack) > 0 {
-			sumQ := strings.Join(questionStack, "\n")
-			pairs = append(pairs, qaPair{Question: sumQ, Answer: joined, RowNum: curRow})
-		}
-		answer = nil
-	}
-
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			codeBlock = !codeBlock
-		}
-		if codeBlock {
-			answer = append(answer, line)
-			continue
-		}
-
-		m := mdHeading.FindStringSubmatch(line)
-		level := len(m[1])
-		if level == 0 || level > 6 {
-			answer = append(answer, line)
-			continue
-		}
-
-		flushAnswer()
-		question := strings.TrimSpace(line[level:])
-		curRow = i
-
-		for len(levelStack) > 0 && level <= levelStack[len(levelStack)-1] {
-			questionStack = questionStack[:len(questionStack)-1]
-			levelStack = levelStack[:len(levelStack)-1]
-		}
-		questionStack = append(questionStack, question)
-		levelStack = append(levelStack, level)
-	}
-	flushAnswer()
-	return pairs
-}
 
 // ---------------------------------------------------------------------------
 // Text / delimiter-based QA extraction (txt, csv)
@@ -509,16 +426,6 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 // extractQATable turns table markup from an HTML payload into Q&A pairs: the
 // JSON dispatch routes on the same walker, so both paths share
 // qaPairsFromRows. These items carry no positions payload of their own.
-func extractQATable(htmlStr string, strictPairs bool) []qaPair {
-	if htmlStr == "" {
-		return nil
-	}
-	td, err := tableutil.ParseTableHTML(htmlStr)
-	if err != nil || td == nil {
-		return nil
-	}
-	return qaPairsFromRows(tableutil.ResolveRows(td, tableutil.RowsQA), strictPairs, nil, false)
-}
 
 // qaPairsFromRows builds the pairs of one table: the first two non-empty
 // cells of a row become the question and the answer. strictPairs is the CSV

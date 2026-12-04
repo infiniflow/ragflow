@@ -38,14 +38,14 @@ func TestTokenChunker_OversizeUnitSplit(t *testing.T) {
 			name: "text path",
 			conf: map[string]any{"chunk_token_size": 32, "delimiters": []string{"\n"}},
 			input: map[string]any{
-				"name": "t", "output_format": "text", "text": longLine,
+				"name": "t", "json": []map[string]any{{"text": longLine, "doc_type_kwd": "text"}},
 			},
 		},
 		{
 			name: "markdown path",
 			conf: map[string]any{"chunk_token_size": 32, "delimiters": []string{"\n"}},
 			input: map[string]any{
-				"name": "t", "output_format": "markdown", "markdown": longLine,
+				"name": "t", "json": []map[string]any{{"text": longLine, "doc_type_kwd": "text"}},
 			},
 		},
 	}
@@ -105,16 +105,14 @@ func TestTokenChunker_OversizeUnitSplitAfterInBudgetUnit(t *testing.T) {
 			name: "text path",
 			conf: map[string]any{"chunk_token_size": 32, "delimiters": []string{"\n"}},
 			input: map[string]any{
-				"name": "t", "output_format": "text",
-				"text": inBudget + "\n" + longLine,
+				"name": "t", "json": []map[string]any{{"text": inBudget + "\n" + longLine, "doc_type_kwd": "text"}},
 			},
 		},
 		{
 			name: "markdown path",
 			conf: map[string]any{"chunk_token_size": 32, "delimiters": []string{"\n"}},
 			input: map[string]any{
-				"name": "t", "output_format": "markdown",
-				"markdown": inBudget + "\n" + longLine,
+				"name": "t", "json": []map[string]any{{"text": inBudget + "\n" + longLine, "doc_type_kwd": "text"}},
 			},
 		},
 	}

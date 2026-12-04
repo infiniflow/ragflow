@@ -599,9 +599,6 @@ func TestKnowledgeCompiler_EmitsChunks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got, _ := out["output_format"].(string); got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", out["output_format"])
-	}
 	// No legacy products/written keys remain in the output surface.
 	if _, ok := out["products"]; ok {
 		t.Fatalf("legacy 'products' key still present in output")
@@ -1124,9 +1121,6 @@ func TestKnowledgeCompiler_PassThroughEnvelope(t *testing.T) {
 	}
 	if out["kb_id"] != "kb9" {
 		t.Fatalf("output missing pass-through kb_id: %v", out["kb_id"])
-	}
-	if out["output_format"] != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", out["output_format"])
 	}
 	// Absent keys must NOT be invented.
 	if _, ok := out["dataset_id"]; ok {

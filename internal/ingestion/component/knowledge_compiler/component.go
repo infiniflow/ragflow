@@ -34,12 +34,11 @@ import (
 // declared locally (rather than importing the chunker package) to keep the
 // knowledge_compiler package free of the chunker's CGO-native dependencies.
 var chunkerOutputs = map[string]string{
-	"output_format": "Always \"chunks\" on success.",
-	"chunks":        "list[object]: per-chunk map (text + optional meta keys).",
-	"name":          "Source document name, carried forward from upstream (pass-through) when present — Tokenizer consumes it for title embedding.",
-	"tenant_id":     "Carried forward from upstream (pass-through) when present — Tokenizer consumes it to resolve the embedding model.",
-	"kb_id":         "Carried forward from upstream (pass-through) when present — Tokenizer consumes it to resolve the embedding model.",
-	"_ERROR":        "Set only on validation failure.",
+	"chunks":    "list[object]: per-chunk map (text + optional meta keys).",
+	"name":      "Source document name, carried forward from upstream (pass-through) when present — Tokenizer consumes it for title embedding.",
+	"tenant_id": "Carried forward from upstream (pass-through) when present — Tokenizer consumes it to resolve the embedding model.",
+	"kb_id":     "Carried forward from upstream (pass-through) when present — Tokenizer consumes it to resolve the embedding model.",
+	"_ERROR":    "Set only on validation failure.",
 }
 
 // componentNameCompiler is the canonical, unified component name for the
@@ -103,7 +102,6 @@ func (c *KnowledgeCompilerComponent) Outputs() map[string]string {
 // variant returns its compiled knowledge units as internal Product rows; those
 // are converted to chunk-aligned docs (conf/infinity_mapping.json schema) and
 // merged with the upstream input chunks. The result is the chunker-shaped map
-// {output_format:"chunks", chunks:[...]}.
 func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	_ = db
 	if err := ctx.Err(); err != nil {
@@ -715,7 +713,6 @@ func setTitleTokens(doc *schema.ChunkDoc, title string, tok tokenizer.Tokenizer)
 
 // mergeChunks returns the canonical chunker-shaped output: the upstream input
 // chunks followed by the freshly compiled chunk docs, all under the "chunks"
-// key with output_format "chunks". This makes KnowledgeCompiler's output schema
 // byte-for-byte identical to the upstream chunker's, including the pass-through
 // envelope (name / tenant_id / kb_id) the advertised contract promises. In a
 // full pipeline those identity keys also live in CanvasState.Globals, but
@@ -753,8 +750,7 @@ func mergeChunks(inputs map[string]any, compiled []schema.ChunkDoc) map[string]a
 		merged = append(merged, c.ToMap())
 	}
 	out := map[string]any{
-		"output_format": "chunks",
-		"chunks":        merged,
+		"chunks": merged,
 	}
 	// Forward the chunker-shaped pass-through envelope so downstream
 	// components (e.g. Tokenizer) see the same top-level identity keys the
