@@ -76,17 +76,7 @@ func (s *DatasetArtifactService) searchCompiled(ctx context.Context, tenantID, d
 }
 
 func (s *DatasetArtifactService) searchCompiledWithMatch(ctx context.Context, tenantID, datasetID string, filter map[string]interface{}, selectFields []string, offset, limit int, orderBy *types.OrderByExpr, matchExprs []interface{}) ([]map[string]interface{}, int64, error) {
-	// Read the optional injected engine only when the receiver is non-nil so
-	// that callers passing a nil *DatasetArtifactService (which the wiki-graph
-	// error-path tests rely on) keep getting a clean error instead of a nil
-	// dereference.
-	var docEngine engine.DocEngine
-	if s != nil {
-		docEngine = s.docEngine
-	}
-	if docEngine == nil {
-		docEngine = engine.Get()
-	}
+	docEngine := s.compiledSearchEngine()
 	if docEngine == nil {
 		return nil, 0, fmt.Errorf("document engine is not initialized")
 	}
@@ -114,6 +104,17 @@ func (s *DatasetArtifactService) searchCompiledWithMatch(ctx context.Context, te
 		return nil, 0, nil
 	}
 	return res.Chunks, res.Total, nil
+}
+
+func (s *DatasetArtifactService) compiledSearchEngine() engine.DocEngine {
+	// Read the optional injected engine only when the receiver is non-nil so
+	// that callers passing a nil *DatasetArtifactService (which the wiki-graph
+	// error-path tests rely on) keep getting a clean error instead of a nil
+	// dereference.
+	if s != nil && s.docEngine != nil {
+		return s.docEngine
+	}
+	return engine.Get()
 }
 
 // intValue coerces an engine field value into an int, tolerating the numeric
@@ -828,28 +829,17 @@ type WikiTopicItem struct {
 // own path matches or that hold a concept/entity page matching by
 // title/slug/summary, mirroring Python list_wiki_topics.
 func (s *DatasetArtifactService) ListWikiTopics(ctx context.Context, tenantID, datasetID, keywords string) ([]WikiTopicItem, int64, error) {
-	filter := map[string]interface{}{
-		"type_kwd": []string{CompileKwdWikiPage},
-		"or": []map[string]interface{}{
-			{"entity_type_kwd": []string{"concept", "entity", "topic"}},
-			{"page_type_kwd": []string{"concept", "entity", "topic"}},
-		},
-		"available_int": 1, // count only merged pages, not per-doc source rows
+	topics := make(map[string]WikiTopicItem)
+	req := wikiTopicGroupRequest(tenantID, datasetID, []string{"topic_kwd"})
+	req.GroupByMember = true
+	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), req, 0, func(group types.ChunkGroup) error {
+		addWikiTopicGroup(topics, group)
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	const batchSize = 1000
-	fields := []string{"topic_kwd"}
-	chunks := make([]map[string]interface{}, 0, batchSize)
-	for offset := 0; ; offset += batchSize {
-		batch, total, err := s.searchCompiled(ctx, tenantID, datasetID, filter, fields, offset, batchSize, nil)
-		if err != nil {
-			return nil, 0, err
-		}
-		chunks = append(chunks, batch...)
-		if len(batch) == 0 || int64(len(chunks)) >= total {
-			break
-		}
-	}
-	items := aggregateWikiTopicItems(chunks)
+	items := sortedWikiTopicItems(topics)
 	if keywords != "" {
 		// The topic tree must survive searching by a page that lives under a
 		// topic (e.g. "Daisy" under "General"), so topics also match when any
@@ -860,6 +850,78 @@ func (s *DatasetArtifactService) ListWikiTopics(ctx context.Context, tenantID, d
 		}
 		items = filterWikiTopicItemsByKeyword(items, strings.ToLower(keywords), pageTopics)
 	}
+	return items, int64(len(items)), nil
+}
+
+// ListWikiTopicsWithSourceAccess groups pages by topic and their complete list
+// of sources, so each group's page count can use one permission decision.
+func (s *DatasetArtifactService) ListWikiTopicsWithSourceAccess(ctx context.Context, tenantID, datasetID string, canAccess func([][]string) ([]bool, error)) ([]WikiTopicItem, error) {
+	if canAccess == nil {
+		return nil, fmt.Errorf("wiki topic source access check is required")
+	}
+	docEngine := s.compiledSearchEngine()
+	if _, ok := docEngine.(engine.ChunkGrouper); !ok {
+		return nil, types.ErrChunkGroupingUnsupported
+	}
+	req := wikiTopicGroupRequest(tenantID, datasetID, []string{"topic_kwd", "source_doc_ids"})
+	req.ScalarFields = []string{"topic_kwd"}
+	topics := make(map[string]WikiTopicItem)
+	const batchSize = 256
+	batch := make([]types.ChunkGroup, 0, batchSize)
+	sources := make([][]string, 0, batchSize)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		visible, err := canAccess(sources)
+		if err != nil {
+			return err
+		}
+		for i, group := range batch {
+			if i < len(visible) && visible[i] {
+				addWikiTopicGroup(topics, group)
+			}
+		}
+		clear(batch)
+		clear(sources)
+		batch = batch[:0]
+		sources = sources[:0]
+		return nil
+	}
+	if err := engine.VisitChunkGroups(ctx, docEngine, req, 0, func(group types.ChunkGroup) error {
+		batch = append(batch, group)
+		sources = append(sources, toStringSlice(group.Fields["source_doc_ids"]))
+		if len(batch) == batchSize {
+			return flush()
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	return sortedWikiTopicItems(topics), nil
+}
+
+func wikiTopicGroupRequest(tenantID, datasetID string, fields []string) types.ChunkGroupRequest {
+	return types.ChunkGroupRequest{
+		IndexName: wikiIndexName(tenantID),
+		DatasetID: datasetID,
+		Fields:    fields,
+		Filter: map[string]any{
+			"type_kwd": []string{CompileKwdWikiPage},
+			"or": []map[string]any{
+				{"entity_type_kwd": []string{"concept", "entity", "topic"}},
+				{"page_type_kwd": []string{"concept", "entity", "topic"}},
+			},
+			"available_int": 1, // count only merged pages
+		},
+	}
+}
+
+func sortedWikiTopicItems(topics map[string]WikiTopicItem) []WikiTopicItem {
+	items := slices.AppendSeq(make([]WikiTopicItem, 0, len(topics)), maps.Values(topics))
 	// Sort topics by a deterministic rule. Plain UTF-8 byte order is chaotic for
 	// CJK (it sorts by Unicode code point, unrelated to pinyin/stroke). We use a
 	// CLDR-based collator (golang.org/x/text/collate) with the Chinese locale,
@@ -868,7 +930,7 @@ func (s *DatasetArtifactService) ListWikiTopics(ctx context.Context, tenantID, d
 	sort.Slice(items, func(i, j int) bool {
 		return wikiTopicCollator.CompareString(items[i].Topic, items[j].Topic) < 0
 	})
-	return items, int64(len(items)), nil
+	return items
 }
 
 // wikiTopicsWithKeywordPages scans the dataset's concept/entity wiki pages and
@@ -930,35 +992,18 @@ func wikiTopicItemMatchesKeyword(item WikiTopicItem, lowerKeyword string) bool {
 	return containsFold(item.Topic, lowerKeyword) || containsFold(item.Title, lowerKeyword)
 }
 
-func aggregateWikiTopicItems(chunks []map[string]interface{}) []WikiTopicItem {
-	type aggregate struct {
-		topic string
-		count int
+func addWikiTopicGroup(topics map[string]WikiTopicItem, group types.ChunkGroup) {
+	topic := kccommon.NormalizeWikiTopicPath(common.FirstEngineString(group.Fields["topic_kwd"]))
+	if topic == "" {
+		return
 	}
-	byKey := make(map[string]*aggregate)
-	for _, c := range chunks {
-		t := kccommon.NormalizeWikiTopicPath(common.FirstEngineString(c["topic_kwd"]))
-		if t == "" {
-			continue
-		}
-		key := strings.ToLower(t)
-		item := byKey[key]
-		if item == nil {
-			item = &aggregate{topic: t}
-			byKey[key] = item
-		}
-		item.count++
+	key := strings.ToLower(topic)
+	item, ok := topics[key]
+	if !ok {
+		item = WikiTopicItem{Topic: topic, Title: kccommon.WikiTopicLeaf(topic), Slug: topic}
 	}
-	items := make([]WikiTopicItem, 0, len(byKey))
-	for _, aggregate := range byKey {
-		items = append(items, WikiTopicItem{
-			Topic:     aggregate.topic,
-			Title:     kccommon.WikiTopicLeaf(aggregate.topic),
-			Slug:      aggregate.topic,
-			PageCount: aggregate.count,
-		})
-	}
-	return items
+	item.PageCount += int(group.Count)
+	topics[key] = item
 }
 
 // wikiTopicCollator is a process-wide collator for wiki topics. language.Chinese
@@ -1156,23 +1201,22 @@ type WikiAlteration struct {
 // GetWikiAlteration returns the wiki alteration summary for a dataset.
 func (s *DatasetArtifactService) GetWikiAlteration(ctx context.Context, tenantID, datasetID string) (*WikiAlteration, error) {
 	involved := map[string]struct{}{}
-	for offset := 0; ; offset += 1000 {
-		chunks, total, err := s.searchCompiled(ctx, tenantID, datasetID,
-			map[string]interface{}{"type_kwd": []string{CompileKwdWikiPage}},
-			[]string{"source_doc_ids"}, offset, 1000, nil)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range chunks {
-			for _, d := range toStringSlice(c["source_doc_ids"]) {
-				if d != "" {
-					involved[d] = struct{}{}
-				}
+	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), types.ChunkGroupRequest{
+		IndexName:     wikiIndexName(tenantID),
+		DatasetID:     datasetID,
+		Filter:        map[string]any{"type_kwd": []string{CompileKwdWikiPage}},
+		Fields:        []string{"source_doc_ids"},
+		GroupByMember: true,
+	}, 0, func(group types.ChunkGroup) error {
+		for _, id := range toStringSlice(group.Fields["source_doc_ids"]) {
+			if id != "" {
+				involved[id] = struct{}{}
 			}
 		}
-		if len(chunks) == 0 || int64(offset+len(chunks)) >= total {
-			break
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	// The database is the source of truth for the current document set. The
 	// previous implementation returned the source_doc_ids from the compiled
@@ -1509,25 +1553,25 @@ func (s *DatasetArtifactService) GetSkillPage(ctx context.Context, tenantID, dat
 	}, nil
 }
 
-// SkillSourceDocGroups returns the source documents for skill rows targeted by
-// kwd. An empty kwd selects all skill rows in the dataset.
+// SkillSourceDocGroups returns the complete source lists used to check access
+// to skills. An empty kwd selects all skill rows in the dataset.
 func (s *DatasetArtifactService) SkillSourceDocGroups(ctx context.Context, tenantID, datasetID, kwd string) ([][]string, error) {
 	filter := map[string]interface{}{"compile_kwd": []string{CompileKwdSkillAll}}
 	if kwd != "" {
 		filter["kwd"] = []string{kwd}
 	}
 	groups := make([][]string, 0)
-	for offset := 0; ; offset += 1000 {
-		chunks, total, err := s.searchCompiled(ctx, tenantID, datasetID, filter, []string{"source_doc_ids"}, offset, 1000, nil)
-		if err != nil {
-			return nil, err
-		}
-		for _, chunk := range chunks {
-			groups = append(groups, toStringSlice(chunk["source_doc_ids"]))
-		}
-		if len(chunks) == 0 || int64(offset+len(chunks)) >= total {
-			break
-		}
+	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), types.ChunkGroupRequest{
+		IndexName: wikiIndexName(tenantID),
+		DatasetID: datasetID,
+		Fields:    []string{"source_doc_ids"},
+		Filter:    filter,
+	}, 0, func(group types.ChunkGroup) error {
+		groups = append(groups, toStringSlice(group.Fields["source_doc_ids"]))
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return groups, nil
 }
