@@ -197,14 +197,19 @@ The following providers are **aggregators** — they host models from multiple u
 | **N1N** | Multi-provider aggregator |
 | **Novita** | Open-source model hosting |
 | **Obscurify.ai** | Privacy-focused OpenAI-compatible API, 200+ models |
+| **onomeo** | OpenAI-compatible gateway for Claude, GPT, DeepSeek and other models |
 | **OpenRouter** | Multi-provider router |
 | **OrcaRouter** | Auto-routing layer |
 | **PPIO** | Edge AI platform |
 | **Qiniu** | Chinese cloud platform |
 | **Replicate** | Open-source model hosting |
 | **Runcrate** | GPU cloud with an OpenAI-compatible inference API for open models |
+| **Sarvam** | India-first OpenAI-compatible API: Sarvam 105B plus open-weight GLM, Gemma, DeepSeek and Qwen models on `/v2` |
+| **Scaleway** | European cloud provider: serverless, OpenAI-compatible inference for open-weight models (Llama, Mistral, Qwen, DeepSeek, etc.), optionally scoped to a Scaleway Project |
 | **SiliconFlow** | Chinese aggregator |
+| **Straitly** | OpenAI-compatible AI gateway: one key for 150+ models including Claude, GPT, Gemini, Grok and DeepSeek |
 | **Synap** | Linkrra's OpenAI-compatible router for open-weight models served on self-operated GPUs |
+| **TeamoRouter** | OpenAI-compatible gateway: one key for GLM, Kimi, DeepSeek, Qwen, Claude, GPT and Gemini |
 | **TogetherAI** | Open-source model hosting |
 | **TokenHub** | Multi-provider aggregator |
 | **TrustedRouter** | OpenAI-compatible router |

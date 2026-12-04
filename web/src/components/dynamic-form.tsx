@@ -659,6 +659,7 @@ export const RenderField = ({
             return (
               <div className="w-full">
                 <Input
+                  {...field.fieldConfig}
                   {...finalFieldProps}
                   type={field.type}
                   placeholder={field.placeholder}

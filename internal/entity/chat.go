@@ -62,7 +62,7 @@ type Chat struct {
 	TenantRerankID         *string   `gorm:"column:tenant_rerank_id;size:35;index" json:"tenant_rerank_id,omitempty"`
 	KBIDs                  JSONSlice `gorm:"column:kb_ids;type:longtext;not null" json:"kb_ids"`
 	Status                 *string   `gorm:"column:status;size:1;index" json:"status,omitempty"`
-	OperatorPermission     int32     `gorm:"-" json:"operator_permission,omitempty"`
+	OperatorPermission     int32     `gorm:"-" json:"operator_permission"`
 	BaseModel
 }
 
@@ -83,6 +83,7 @@ type ChatSessionSource string
 const (
 	ChatSessionSourceNormal      ChatSessionSource = "normal"
 	ChatSessionSourceChatChannel ChatSessionSource = "chat_channel"
+	ChatSessionSourceEmbedWeb    ChatSessionSource = "embed_web"
 )
 
 // ChatSession chat session model. Messages are hydrated from

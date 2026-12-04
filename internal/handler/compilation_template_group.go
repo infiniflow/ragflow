@@ -17,9 +17,11 @@
 package handler
 
 import (
+	"errors"
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -36,15 +38,15 @@ func NewCompilationTemplateGroupHandler(svc *service.CompilationTemplateGroupSer
 	return &CompilationTemplateGroupHandler{compilationTemplateGroupService: svc}
 }
 
-// List returns the selected user's compilation template groups in the current
-// tenant with their nested templates and pagination.
+// List returns compilation template groups selected by the requested user with
+// their nested templates and pagination.
 //
 //	@Summary List compilation template groups
 //	@Tags compilation template group
 //	@Security ApiKeyAuth
 //	@Param keywords query string false "name keyword filter"
 //	@Param scope query string false "scope filter (file|dataset)"
-//	@Param access_user_id query string false "user whose groups are listed (defaults to the current user)"
+//	@Param access_user_id query string false "user ID used to determine the group query scope (defaults to the current user)"
 //	@Param page query int false "page number" default(1)
 //	@Param page_size query int false "items per page" default(30)
 //	@Param orderby query string false "order field" default(create_time)
@@ -177,6 +179,10 @@ func (h *CompilationTemplateGroupHandler) Update(c *gin.Context) {
 	}
 	group, err := h.compilationTemplateGroupService.UpdateGroup(c.Request.Context(), id, &req)
 	if err != nil {
+		if errors.Is(err, permission.ErrPermissionDenied) {
+			common.RespondError(c, common.CodeForbidden, "Permission denied")
+			return
+		}
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
@@ -203,6 +209,10 @@ func (h *CompilationTemplateGroupHandler) Delete(c *gin.Context) {
 	common.SetOperationResource(c, "compilation_template_group_id", id)
 	ok, err := h.compilationTemplateGroupService.DeleteGroup(c.Request.Context(), id)
 	if err != nil {
+		if errors.Is(err, permission.ErrPermissionDenied) {
+			common.RespondError(c, common.CodeForbidden, "Permission denied")
+			return
+		}
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
 	}

@@ -18,9 +18,9 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
-| Data and financial queries | Execute SQL, Yahoo Finance, WenCai | Query databases, market data, or financial screening results. |
+| Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
 
 ## Web Page and Information Retrieval
@@ -336,6 +336,53 @@ Search1API Crawl reads one web page and returns its title and full content. A co
 #### Output Result
 
 `json` contains the page title, link, content, and any metadata returned by Search1API.
+
+### SpecStream
+
+SpecStream searches the live web through the [SpecStream Search API](https://specstream.ai/search-api) and returns ranked search sources with titles, URLs, snippets, and optional page text passages. An API key is required and can be created at [specstream.ai](https://specstream.ai).
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | Search question or keywords in everyday words. |
+| passages | boolean | No | false | When true, also return extracted passages from the top matching pages. |
+| api_key | string | Yes | Empty | SpecStream API key. |
+| top_n | integer | No | 10 | Maximum number of results, up to 20. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | RAGFlow Go release |
+| API Key | `<your-specstream-api-key>` |
+| Top N | 10 |
+
+#### Output Result
+
+The output contains titles, URLs, snippets, and optional page text passages returned by SpecStream. `formalized_content` is commonly used as Agent context, while `json` preserves the raw result list.
+
+### SpecStream Extract
+
+SpecStream Extract reads one web page or document (PDF, Word, Excel) through the [SpecStream Extract API](https://specstream.ai/extract-api) and returns its title and main text in Markdown. It uses the same API key as SpecStream.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| url | string | Yes | Empty | The absolute HTTP or HTTPS URL of the page or document to read. As an Agent tool, the Agent supplies the URL. |
+| api_key | string | Yes | Empty | SpecStream API key. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| URL | `https://ragflow.io/docs/dev/` |
+| API Key | `<your-specstream-api-key>` |
+
+#### Output Result
+
+`json` contains the extracted page `url`, `status`, `title`, `text`, `published`, and `read_from` fields returned by SpecStream.
 
 ### Perplexity
 
@@ -762,6 +809,33 @@ The output contains a financial data list that matches the natural-language scre
 Configure the WenCai query service before using this component.
 
 :::
+
+### Datacircle
+
+Datacircle benchmarks GTM APIs, such as email finders, LinkedIn data, phone finders, enrichment, and web search, and lists every plan of each with its price per 1,000 calls and its score out of 100. Use it to find the best or the cheapest provider for a data need. It calls the open [Datacircle API](https://api.datacircle.dev/v1/openapi.json), which needs no API key. See [datacircle.dev](https://datacircle.dev) for every plan.
+
+With no API and no query, it lists every API with its best plan (`GET /apis`). Otherwise it searches the plans (`GET /plans`). When it is added to an Agent as a tool, the node settings are only defaults: the Agent picks the API, the query, and the order for each call.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | No | `{sys.query}` | Words that must all appear in the provider's or the plan's name, such as a provider's name. |
+| api | string | No | Empty | The API whose plans to list, its name or slug, such as `Employee email` or `email-finder`. Leave it and `query` empty to list every API; with a query alone, it searches every API's plans. |
+| sort | string | No | score | `score` puts the best plans first, `price` puts the lowest price per 1,000 first, and `provider` sorts by name. |
+| top_n | integer | No | 10 | Maximum number of plans, up to 50. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| API | email-finder |
+| Sort by | price |
+| Top N | 5 |
+
+#### Output Result
+
+The output lists the plans found, each with its provider, plan, score, price per 1,000, and a link to its page on datacircle.dev, or every API with its best plan. It can be summarized by the Agent or passed to subsequent nodes.
 
 ## Communication and External Systems
 

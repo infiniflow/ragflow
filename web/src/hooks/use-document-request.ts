@@ -28,6 +28,7 @@ import {
 import {
   IClaimsResponse,
   IStructureGraphResponse,
+  IStructureGraphTemplate,
 } from '@/interfaces/database/document-structure';
 import { IChangeParserConfigRequestBody } from '@/interfaces/request/document';
 import i18n from '@/locales/config';
@@ -58,13 +59,14 @@ import { buildChunkHighlights } from '@/utils/document-util';
 import {
   keepPreviousData,
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import dayjs from 'dayjs';
 import { get } from 'lodash';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IHighlight } from 'react-pdf-highlighter';
 import { useParams } from 'react-router';
 import {
@@ -96,6 +98,8 @@ export const enum DocumentStructureApiAction {
 }
 
 export const DocumentStructureKeys = {
+  // all pins every structure-graph query, whatever keyword scoping it used.
+  all: () => [DocumentStructureApiAction.FetchDocumentStructureGraph] as const,
   graph: (datasetId: string, documentId: string) =>
     [
       DocumentStructureApiAction.FetchDocumentStructureGraph,
@@ -377,6 +381,8 @@ export const useFetchDocumentsByIds = (
 export const useGetDocumentFilter = (): {
   filter: IDocumentInfoFilter;
   statusCounts: Record<string, number>;
+  parsingCount: number;
+  pendingCount: number;
   onOpenChange: (open: boolean) => void;
 } => {
   const { knowledgeId } = useGetKnowledgeSearchParams();
@@ -403,6 +409,7 @@ export const useGetDocumentFilter = (): {
       setOpen(currentOpen);
     }
   };
+  const statusCounts = data?.filter?.ingestion_status ?? {};
   return {
     filter: data?.filter
       ? adaptDocumentFilter(data.filter)
@@ -413,7 +420,9 @@ export const useGetDocumentFilter = (): {
         },
     // Per-status exact counts (UNSTART/CREATED/SCHEDULED/RUNNING/...) before
     // the display-bucket adaptation, for callers that act on a single status.
-    statusCounts: data?.filter?.ingestion_status ?? {},
+    statusCounts,
+    parsingCount: statusCounts[IngestionTaskStatus.RUNNING] ?? 0,
+    pendingCount: statusCounts[IngestionTaskStatus.SCHEDULED] ?? 0,
     onOpenChange: handleOpenChange,
   };
 };
@@ -720,6 +729,7 @@ export const useSetDocumentPipelineParser = () => {
       documentId,
       datasetId,
       parserConfig,
+      parserConfigDefaults,
       pipelineVersionId,
     }: {
       parserId: string;
@@ -728,6 +738,7 @@ export const useSetDocumentPipelineParser = () => {
       documentId: string;
       datasetId: string;
       parserConfig?: IChangeParserConfigRequestBody;
+      parserConfigDefaults?: IChangeParserConfigRequestBody;
       pipelineVersionId?: string;
     }) => {
       const updateData: Record<string, unknown> = {
@@ -752,6 +763,16 @@ export const useSetDocumentPipelineParser = () => {
         updateData.parser_config = isPipelineParserConfig(parserConfig)
           ? parserConfig
           : normalizeParserConfig(parserConfig);
+      }
+
+      // The same shaping as parser_config: the server matches the two by path
+      // while it computes the state's diff.
+      if (parserConfigDefaults) {
+        updateData.parser_config_defaults = isPipelineParserConfig(
+          parserConfigDefaults,
+        )
+          ? parserConfigDefaults
+          : normalizeParserConfig(parserConfigDefaults);
       }
 
       const { data } = await changeDocumentParser(
@@ -892,6 +913,63 @@ export function useFetchDocumentStructureGraphById(
   });
 
   return { data, loading, isPlaceholderData };
+}
+
+// useFetchDocumentStructuresByIds preloads several documents' structure graphs at
+// once: the nav tree's search mode mounts a hit's chapter tree together with the
+// results instead of waiting for an expand. The queries share the singular hook's
+// keys, so opening a preloaded document reuses the response.
+export function useFetchDocumentStructuresByIds(
+  datasetId: string,
+  documentIds: string[],
+) {
+  // combine runs on every render, so the map it builds needs a stable reference:
+  // the caller memoises the tree on it, and a fresh object would re-render every
+  // row each time. Cached against the inputs it reads.
+  const combined = useRef<{
+    ids: string[];
+    data: unknown[];
+    structures: Record<string, IStructureGraphTemplate[]>;
+  } | null>(null);
+
+  return useQueries({
+    queries: documentIds.map((documentId) => ({
+      queryKey: DocumentStructureKeys.graph(datasetId, documentId),
+      enabled: !!datasetId && !!documentId,
+      gcTime: 0,
+      queryFn: async (): Promise<IStructureGraphResponse | null> => {
+        const { data } =
+          await documentStructureService.getDocumentStructureGraph(
+            datasetId,
+            documentId,
+          );
+        return data?.data ?? null;
+      },
+    })),
+    // One map keyed by document id, mirroring the accumulated map the singular
+    // hook feeds: the tree reads a document's templates by its id either way.
+    combine: (results) => {
+      const data = results.map((result) => result.data);
+      const cached = combined.current;
+      if (
+        cached &&
+        cached.ids === documentIds &&
+        cached.data.length === data.length &&
+        cached.data.every((value, index) => value === data[index])
+      ) {
+        return cached.structures;
+      }
+      const structures: Record<string, IStructureGraphTemplate[]> = {};
+      results.forEach((result, index) => {
+        const documentId = documentIds[index];
+        if (documentId && result.data?.templates) {
+          structures[documentId] = result.data.templates;
+        }
+      });
+      combined.current = { ids: documentIds, data, structures };
+      return structures;
+    },
+  });
 }
 
 export function useFetchDocumentStructureGraph(keywords?: string) {

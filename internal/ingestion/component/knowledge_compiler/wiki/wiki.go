@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package wiki implements the "wiki" variant of KnowledgeCompiler: a
 // document artifact pipeline MAP -> REDUCE -> PLAN -> REFINE that produces a
 // wiki-style page (and supporting section products). MAP results may be reused
@@ -635,14 +651,7 @@ func pageResultsDebug(pages []wikiPageResult) []string {
 }
 
 func (p *wikiPipeline) runMap() error {
-	// The versioned MAP cache is dataset-scoped: its DocStore rows live under
-	// ragflow_<tenant_id>/<kb_id>. A canvas debug (dataflow dry-run) run has no
-	// knowledgebase (NewDebugTaskContext forces kb_id == ""), so there is no
-	// scope to key cache rows on — the strict-scope store would fail the whole
-	// run with "tenant_id and dataset_id are required". Run the cache-less MAP
-	// there instead, mirroring how the debug tokenizer skips embedding and the
-	// debug executor skips persistence: a dry-run must stay side-effect free.
-	if p.deps.WikiMapVersions != nil && strings.TrimSpace(p.tenantID) != "" && strings.TrimSpace(p.datasetID) != "" {
+	if p.deps.WikiMapVersions != nil && versionedMapEnabledForRun(p.tenantID, p.datasetID) {
 		err := p.runVersionedMap()
 		for i := range p.mapExtracts {
 			p.mapExtracts[i].Mode = p.wikiMode()
@@ -683,7 +692,7 @@ func runMapBatches(
 		return nil, nil
 	}
 	extracts := make([]wikiExtract, len(batches))
-	completed := window.Counter(ctx, len(batches))
+	completed := window.WithPhase("batch:map").Counter(ctx, len(batches))
 	jobs := make([]func() error, 0, len(batches))
 	for i, batch := range batches {
 		i, batch := i, batch
@@ -879,7 +888,7 @@ func (p *wikiPipeline) runLegacyPlan() (wikiPlan, error) {
 			return nil
 		})
 	}
-	planDone = p.deps.Progress.Sub(2, 6).Counter(p.ctx, len(jobs))
+	planDone = p.deps.Progress.Sub(2, 6).WithPhase("job:plan").Counter(p.ctx, len(jobs))
 	if err := runBatches(p.ctx, jobs); err != nil {
 		return wikiPlan{}, err
 	}
@@ -956,7 +965,7 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 			results[i] = res
 			progressMu.Lock()
 			completed++
-			p.deps.Progress.Sub(3, 6).Report(p.ctx, float64(completed)/float64(len(pages)))
+			p.deps.Progress.Sub(3, 6).WithPhase("page:refine").ReportPosition(p.ctx, uint32(completed), uint32(len(pages)))
 			if shouldReportRefineProgress(completed, len(pages)) {
 				runtime.ReportProgressMessage(p.ctx, "Compiler", fmt.Sprintf("Wiki REFINE Progress: completed_pages=%d total_pages=%d", completed, len(pages)))
 			}

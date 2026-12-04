@@ -221,6 +221,7 @@ export const ExceptiveType = [
   'pptx',
   'html',
   'htm',
+  'eml',
   'epub',
   ...Images,
 ];

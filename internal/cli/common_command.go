@@ -38,14 +38,29 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 	if !ok {
 		return nil, fmt.Errorf("email not provided")
 	}
-	password, ok := cmd.Params["password"].(string)
-	if !ok {
-		password = ""
-	}
 
-	err := c.LoginUserInteractive(email, password)
-	if err != nil {
-		return nil, err
+	maxAttempts := 3
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		fmt.Printf("Please input your password: ")
+
+		password, err := ReadPassword()
+
+		if password == "" {
+			if attempt < maxAttempts {
+				fmt.Println("Password cannot be empty, please try again")
+				continue
+			}
+			return nil, fmt.Errorf("no password provided after 3 attempts")
+		}
+
+		if err = c.VerifyAuth(email, password); err != nil {
+			if attempt < maxAttempts {
+				fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
+				continue
+			}
+			return nil, fmt.Errorf("authentication failed after %d attempts", maxAttempts)
+		}
+		break
 	}
 
 	var result SimpleResponse
@@ -129,6 +144,10 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		pingPath = "/system/ping"
 		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
+	case IngestorMode:
+		pingPath = "/ingestor/system/ping"
+		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -148,7 +167,7 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 	switch c.Config.CLIMode {
 	case AdminMode:
 		if err = json.Unmarshal(resp.Body, &result); err != nil {
-			return nil, fmt.Errorf("ping failed: invalid JSON (%w)", err)
+			return nil, fmt.Errorf("ping admin failed: invalid JSON (%w)", err)
 		}
 	case APIMode:
 		if string(resp.Body) == "pong" {
@@ -157,6 +176,10 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		} else {
 			result.Code = 1
 			result.Message = "Ping failed"
+		}
+	case IngestorMode:
+		if err = json.Unmarshal(resp.Body, &result); err != nil {
+			return nil, fmt.Errorf("ping ingestor failed: invalid JSON (%w)", err)
 		}
 	default:
 		return nil, fmt.Errorf("invalid server type")
@@ -225,6 +248,12 @@ func (c *CLI) Logout() (ResponseIf, error) {
 			return nil, fmt.Errorf("not logged in")
 		}
 		resp, err = httpClient.Request(1, "POST", "/auth/logout", httpClient.AuthKind(), nil, nil)
+	case IngestorMode:
+		httpClient := c.APIServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		if httpClient.LoginToken == nil {
+			return nil, fmt.Errorf("not logged in")
+		}
+		resp, err = httpClient.Request(1, "POST", "/auth/logout", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -248,9 +277,15 @@ func (c *CLI) Logout() (ResponseIf, error) {
 		c.Config.AdminClientConfig.AdminName = nil
 		c.Config.AdminClientConfig.AdminPassword = nil
 	case APIMode:
-		c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken = nil
-		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserName = nil
-		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserPassword = nil
+		apiServerName := c.Config.APIClientConfig.CurrentAPIServer
+		c.APIServerClientMap[apiServerName].LoginToken = nil
+		c.Config.APIClientConfig.APIServerMap[apiServerName].UserName = nil
+		c.Config.APIClientConfig.APIServerMap[apiServerName].UserPassword = nil
+	case IngestorMode:
+		ingestorServerName := c.Config.IngestorClientConfig.CurrentIngestorServer
+		c.IngestorServerClientMap[ingestorServerName].LoginToken = nil
+		c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName].AdminName = nil
+		c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName].AdminPassword = nil
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -989,6 +1024,18 @@ func (c *CLI) CommonShowAPIServerCommand(commandCount int, cmd *Command) (Respon
 	return result, nil
 }
 
+func (c *CLI) CommonShowIngestorServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["ingestor_server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("api_server_name not provided")
+	}
+	result, err := c.GetAPIServerInfo(apiServerName)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 	var resp *Response
 	var err error
@@ -999,6 +1046,9 @@ func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (Respons
 	case APIMode:
 		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 		resp, err = httpClient.Request(commandCount, "GET", "/system/hardware", httpClient.AuthKind(), nil, nil)
+	case IngestorMode:
+		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		resp, err = httpClient.Request(commandCount, "GET", "/ingestor/hardware", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -1047,7 +1097,7 @@ func (c *CLI) CommonShowDeployCommand(commandCount int, cmd *Command) (ResponseI
 
 	var result CommonDataResponse
 	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("failed to show hardware: invalid JSON (%w)", err)
+		return nil, fmt.Errorf("failed to show deploy: invalid JSON (%w)", err)
 	}
 
 	if result.Code != 0 {
@@ -1075,6 +1125,36 @@ func (c *CLI) CommonListAPIServersCommand(commandCount int, cmd *Command) (Respo
 			element["user_password"] = strings.Repeat("*", len(*apiServerConfig.UserPassword))
 		}
 		if c.APIServerClientMap[serverName].LoginToken != nil {
+			element["auth"] = "login"
+		} else if c.APIServerClientMap[serverName].APIKey != nil {
+			element["auth"] = "api key"
+		} else {
+			element["auth"] = "no auth"
+		}
+		result.Data = append(result.Data, element)
+	}
+
+	return &result, nil
+}
+
+func (c *CLI) CommonListIngestorServersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	var result CommonResponse
+	result.Data = make([]map[string]interface{}, 0)
+
+	for serverName, ingesterServerConfig := range c.Config.IngestorClientConfig.IngestorServerMap {
+		element := map[string]interface{}{
+			"ingestor_server": serverName,
+		}
+		element["ingestor_server_host"] = ingesterServerConfig.IngestorHost
+		element["ingestor_server_port"] = ingesterServerConfig.IngestorPort
+		if ingesterServerConfig.AdminName != nil {
+			element["admin_name"] = *ingesterServerConfig.AdminName
+		}
+		if ingesterServerConfig.AdminName != nil {
+			element["user_password"] = strings.Repeat("*", len(*ingesterServerConfig.AdminPassword))
+		}
+		if c.IngestorServerClientMap[serverName].LoginToken != nil {
 			element["auth"] = "login"
 		} else if c.APIServerClientMap[serverName].APIKey != nil {
 			element["auth"] = "api key"
@@ -1327,6 +1407,40 @@ func (c *CLI) GetAPIServerInfo(serverName string) (ResponseIf, error) {
 	return &result, nil
 }
 
+func (c *CLI) GetIngestorServerInfo(serverName string) (ResponseIf, error) {
+	var result CommonDataResponse
+	result.Data = make(map[string]interface{})
+
+	if c.Config.IngestorClientConfig.IngestorServerMap == nil || c.Config.IngestorClientConfig.IngestorServerMap[serverName] == nil {
+		result.Data["ingestor_server"] = "N/A"
+	} else {
+		result.Data["ingestor_server"] = serverName
+		ingesterServerConfig := c.Config.IngestorClientConfig.IngestorServerMap[serverName]
+		result.Data["ingestor_server_host"] = ingesterServerConfig.IngestorHost
+		result.Data["ingestor_server_port"] = ingesterServerConfig.IngestorPort
+		if ingesterServerConfig.AdminName != nil {
+			result.Data["admin_name"] = *ingesterServerConfig.AdminName
+		}
+
+		if ingesterServerConfig.AdminPassword != nil {
+			result.Data["admin_password"] = strings.Repeat("*", len(*ingesterServerConfig.AdminPassword))
+		}
+
+		if c.Config.IngestorClientConfig.CurrentIngestorServer == "" {
+			result.Data["auth"] = "unknown"
+		} else {
+			if c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].LoginToken != nil {
+				result.Data["auth"] = "login"
+			} else if c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].APIKey != nil {
+				result.Data["auth"] = "api key"
+			} else {
+				result.Data["auth"] = "no auth"
+			}
+		}
+	}
+	return &result, nil
+}
+
 func (c *CLI) CommonListAllModels(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	page, ok := cmd.Params["page"].(int)
@@ -1521,6 +1635,45 @@ func (c *CLI) CommonUseAdminServerCommand(commandCount int, cmd *Command) (Respo
 	var result SimpleResponse
 	result.Code = 0
 	result.Message = "switch to admin server"
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonUseIngestorServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	serverName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server_name not provided")
+	}
+
+	if c.Config.CLIMode == IngestorMode {
+		if c.Config.IngestorClientConfig.CurrentIngestorServer == serverName {
+			return nil, fmt.Errorf("ingestor server %s is already used", serverName)
+		}
+	}
+
+	var httpClient *HTTPClient
+	httpClient, ok = c.IngestorServerClientMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("ingestor server %s not found", serverName)
+	}
+	if httpClient == nil {
+		return nil, fmt.Errorf("ingestor server %s is nil", serverName)
+	}
+	var ingestorServerConfig *IngestorServerConfig
+	ingestorServerConfig, ok = c.Config.IngestorClientConfig.IngestorServerMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("ingestor server %s not found in config", serverName)
+	}
+	if ingestorServerConfig == nil {
+		return nil, fmt.Errorf("ingestor server %s is nil", serverName)
+	}
+
+	c.Config.IngestorClientConfig.CurrentIngestorServer = serverName
+	c.Config.CLIMode = IngestorMode
+
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = fmt.Sprintf("switch to ingestor server %s", serverName)
 	result.Duration = 0
 	return &result, nil
 }

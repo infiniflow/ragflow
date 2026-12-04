@@ -30,6 +30,8 @@ func (c *CLI) ExecuteCommand(commandCount int, cmd *Command) (ResponseIf, error)
 	case AdminMode:
 		// Admin mode: execute command with admin privileges
 		return c.ExecuteAdminCommand(commandCount, cmd)
+	case IngestorMode:
+		return c.ExecuteIngestorCommand(commandCount, cmd)
 	case CommandMode:
 		// Command mode: execute command with user privileges
 		return c.ExecuteSingleCommand(commandCount, cmd)
@@ -515,8 +517,6 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.APIListSyncLogsCommand(commandCount, cmd)
 	case "api_remove_task":
 		return c.APIRemoveTaskCommand(commandCount, cmd)
-	case "user_parse_local_file_command":
-		return c.APIParseLocalFileCommand(commandCount, cmd)
 	case "api_show_admin_server":
 		return c.CommonShowAdminServerCommand(commandCount, cmd)
 	case "api_show_api_server":
@@ -589,6 +589,43 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.DevRemoveChunksCommand(commandCount, cmd)
 	case "dev_get_metadata":
 		return c.DevGetMetadataCommand(commandCount, cmd)
+	default:
+		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
+	}
+}
+
+func (c *CLI) ExecuteIngestorCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	switch cmd.Type {
+	case "ingestor_login_user":
+		return c.LoginUserByCommand(commandCount, cmd)
+	case "ingestor_logout":
+		return c.Logout()
+	case "ingestor_ping_server":
+		return c.PingServerByCommand(commandCount, cmd)
+	case "ingestor_show_version_command":
+		return c.IngestorShowVersionCommand(commandCount, cmd)
+	case "ingestor_set_log_level":
+		return c.AdminSetLogLevelCommand(commandCount, cmd)
+	case "ingestor_show_admin_server":
+		return c.CommonShowAdminServerCommand(commandCount, cmd)
+	case "ingestor_list_api_servers":
+		return c.CommonListAPIServersCommand(commandCount, cmd)
+	case "ingestor_show_api_server":
+		return c.CommonShowAPIServerCommand(commandCount, cmd)
+	case "ingestor_list_ingestor_servers":
+		return c.CommonListIngestorServersCommand(commandCount, cmd)
+	case "ingestor_show_ingestor_server":
+		return c.CommonShowIngestorServerCommand(commandCount, cmd)
+	case "ingestor_show_log_level":
+		return c.AdminShowLogLevelCommand(commandCount, cmd)
+	case "ingestor_show_hardware":
+		return c.CommonShowHardwareCommand(commandCount, cmd)
+	case "ingestor_use_api_server":
+		return c.CommonUseAPIServerCommand(commandCount, cmd)
+	case "ingestor_use_admin_server":
+		return c.CommonUseAdminServerCommand(commandCount, cmd)
+	case "ingestor_use_ingestor_server":
+		return c.CommonUseIngestorServerCommand(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}

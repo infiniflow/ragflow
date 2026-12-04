@@ -3,6 +3,7 @@ package parser
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -12,14 +13,26 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/signintech/gopdf"
 )
 
+// withSoMarkPollInterval shortens the poll interval for the duration of a test
+// so poll-loop cases do not spend real seconds sleeping. Tests in this package
+// run sequentially, so mutating the package variable is safe.
+func withSoMarkPollInterval(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := soMarkPollInterval
+	soMarkPollInterval = d
+	t.Cleanup(func() { soMarkPollInterval = prev })
+}
+
 func TestPDFParser_ParseWithResult_SoMarkJSONIntegration(t *testing.T) {
 	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
 	var submitSeen bool
 	var pollSeen bool
 	pollCount := 0
@@ -106,9 +119,9 @@ func TestPDFParser_ParseWithResult_SoMarkRequiresBaseURL(t *testing.T) {
 	}
 }
 
-func TestSoMarkBlockToItem_DropsHeaderByDefault(t *testing.T) {
-	if item, _ := soMarkBlockToItems(t.Context(), map[string]any{"type": "header", "content": "x"}, false, &htmlWalkState{budget: newMediaBudgetForTest()}); item != nil {
-		t.Fatalf("item = %#v, want nil", item)
+func TestSoMarkBlock_DropsHeaderByDefault(t *testing.T) {
+	if block, ok, _ := soMarkBlock(t.Context(), map[string]any{"type": "header", "content": "x"}, false, &htmlWalkState{budget: newMediaBudgetForTest()}); ok {
+		t.Fatalf("block = %#v, want the header dropped", block)
 	}
 }
 
@@ -150,11 +163,11 @@ func TestSoMarkItemsUseEnclosingPageGeometry(t *testing.T) {
 		t.Fatalf("pageCount=%d items=%d warnings=%v", pageCount, len(items), warnings)
 	}
 	want := [][]any{
-		{1.0, 5.0, 55.0, 10.0, 20.0},
-		{3.0, 25.0, 50.0, 25.0, 45.0},
+		{1, 5.0, 55.0, 10.0, 20.0},
+		{3, 25.0, 50.0, 25.0, 45.0},
 	}
 	for i, row := range want {
-		if items[i]["page_number"] != int(row[0].(float64)) {
+		if items[i]["page_number"] != row[0] {
 			t.Fatalf("item %d page_number = %v, want %v", i, items[i]["page_number"], row[0])
 		}
 		for _, key := range []string{"positions", "_pdf_positions"} {
@@ -167,9 +180,9 @@ func TestSoMarkItemsUseEnclosingPageGeometry(t *testing.T) {
 		t.Fatalf("block without bbox must not carry positions: %#v", items[2])
 	}
 }
-
 func TestPDFParser_ParseWithResult_SoMarkJSONCarriesPositions(t *testing.T) {
 	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/parse/async":
@@ -260,7 +273,7 @@ func TestSoMarkPositionsRescaledFromPixelsToPoints(t *testing.T) {
 	wantX1 := 827.0 / 1654 * 595.28
 	wantTop := 233.9 / 2339 * 841.89
 	wantBott := 467.8 / 2339 * 841.89
-	if pos[0] != float64(1) {
+	if pos[0] != 1 {
 		t.Fatalf("page = %v, want 1", pos[0])
 	}
 	for i, want := range []float64{wantX0, wantX1, wantTop, wantBott} {
@@ -311,7 +324,7 @@ func TestSoMarkPositionsAtPageEdges(t *testing.T) {
 		want []any
 		warn bool
 	}{
-		{"at tolerance", []any{-10, -20, 110, 220}, []any{1.0, 0.0, 50.0, 0.0, 100.0}, false},
+		{"at tolerance", []any{-10, -20, 110, 220}, []any{1, 0.0, 50.0, 0.0, 100.0}, false},
 		{"past left", []any{-11, 0, 25, 20}, nil, true},
 		{"past right", []any{50, 10, 111, 20}, nil, true},
 		{"past top", []any{10, -21, 50, 20}, nil, true},
@@ -320,11 +333,64 @@ func TestSoMarkPositionsAtPageEdges(t *testing.T) {
 		{"zero height", []any{10, 20, 50, 20}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pos, warning := soMarkBlockPosition(map[string]any{"bbox": tc.bbox}, 1, 100, 200, [2]float64{50, 100})
-			if !reflect.DeepEqual(pos, tc.want) || (warning != "") != tc.warn {
-				t.Fatalf("position = %v, warning = %q, want %v (warn=%v)", pos, warning, tc.want, tc.warn)
+			result := map[string]any{"outputs": map[string]any{"json": map[string]any{"pages": []any{
+				map[string]any{"page_num": 0, "page_size": map[string]any{"w": 100, "h": 200}, "blocks": []any{
+					map[string]any{"type": "text", "content": "body", "bbox": tc.bbox},
+				}},
+			}}}}
+			items, _, warnings := soMarkItems(t.Context(), result, false, [][2]float64{{50, 100}})
+			if len(items) != 1 {
+				t.Fatalf("items = %d, want 1", len(items))
+			}
+			rows, _ := items[0]["positions"].([][]any)
+			var pos []any
+			if len(rows) > 0 {
+				pos = rows[0]
+			}
+			hasWarn := len(warnings) > 0
+			if !reflect.DeepEqual(pos, tc.want) || hasWarn != tc.warn {
+				t.Fatalf("position = %v, warnings = %q, want %v (warn=%v)", pos, warnings, tc.want, tc.warn)
 			}
 		})
+	}
+}
+
+func TestSoMarkPositionsAtPageEdgesWithScaling(t *testing.T) {
+	result := map[string]any{"outputs": map[string]any{"json": map[string]any{"pages": []any{
+		map[string]any{"page_num": 0, "page_size": map[string]any{"w": 1000, "h": 2000}, "blocks": []any{
+			map[string]any{"type": "text", "content": "body", "bbox": []any{-100, -200, 1100, 2200}},
+		}},
+	}}}}
+	items, _, warnings := soMarkItems(t.Context(), result, false, [][2]float64{{612, 792}})
+	if len(items) != 1 || len(warnings) != 0 {
+		t.Fatalf("items = %d, warnings = %q", len(items), warnings)
+	}
+	want := []any{1, 0.0, 612.0, 0.0, 792.0}
+	rows, _ := items[0]["positions"].([][]any)
+	if len(rows) != 1 || !reflect.DeepEqual(rows[0], want) {
+		t.Fatalf("position = %v, want %v", rows, want)
+	}
+}
+
+func TestSoMarkItemsScaleRepeatedPageByOwnRaster(t *testing.T) {
+	result := map[string]any{"outputs": map[string]any{"json": map[string]any{"pages": []any{
+		map[string]any{"page_num": 1, "page_size": map[string]any{"w": 100, "h": 100}, "blocks": []any{
+			map[string]any{"type": "text", "content": "first", "bbox": []any{10, 20, 50, 60}},
+		}},
+		map[string]any{"page_size": map[string]any{"w": 200, "h": 200}, "blocks": []any{
+			map[string]any{"type": "text", "content": "second", "bbox": []any{20, 40, 100, 120}},
+		}},
+	}}}}
+	items, _, warnings := soMarkItems(t.Context(), result, false, [][2]float64{{100, 100}, {100, 100}})
+	if len(items) != 2 || len(warnings) != 0 {
+		t.Fatalf("items = %d, warnings = %q", len(items), warnings)
+	}
+	want := []any{2, 10.0, 50.0, 20.0, 60.0}
+	for i, item := range items {
+		rows, _ := item["positions"].([][]any)
+		if item["page_number"] != 2 || len(rows) != 1 || !reflect.DeepEqual(rows[0], want) {
+			t.Fatalf("item %d positions = %v (page %v), want %v", i, rows, item["page_number"], want)
+		}
 	}
 }
 
@@ -351,13 +417,22 @@ func TestSoMarkPagePointSizesHonorRotate(t *testing.T) {
 	}
 }
 
-func TestSoMarkBlockPositionRejectsNonFinite(t *testing.T) {
+func TestSoMarkItemsRejectNonFiniteBox(t *testing.T) {
 	for _, bbox := range [][]any{
 		{1.0, math.NaN(), 110.0, 40.0},
 		{1.0, 20.0, math.Inf(1), 40.0},
 		{1.0, 20.0, 110.0, math.Inf(-1)},
 	} {
-		if pos, _ := soMarkBlockPosition(map[string]any{"bbox": bbox}, 1, 200, 200, [2]float64{100, 100}); pos != nil {
+		result := map[string]any{"outputs": map[string]any{"json": map[string]any{"pages": []any{
+			map[string]any{"page_num": float64(0), "page_size": map[string]any{"w": 200, "h": 200}, "blocks": []any{
+				map[string]any{"type": "text", "content": "body", "bbox": bbox},
+			}},
+		}}}}
+		items, _, _ := soMarkItems(context.Background(), result, false, [][2]float64{{100, 100}})
+		if len(items) != 1 {
+			t.Fatalf("items = %d, want the text kept", len(items))
+		}
+		if pos, ok := items[0]["_pdf_positions"]; ok && pos != nil {
 			t.Fatalf("non-finite bbox %v must drop the position, got %#v", bbox, pos)
 		}
 	}
@@ -457,5 +532,251 @@ func TestSoMarkPagePointSizesStopsAtParentCycle(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("soMarkPagePointSizes hung on a self-referencing /Parent")
+	}
+}
+
+// soMarkPollServer serves /parse/async_check from a scripted sequence of
+// responses and reports how many polls were made. Once the sequence is
+// exhausted the last response repeats, so "always failing" is one entry.
+func soMarkPollServer(t *testing.T, responses ...func(w http.ResponseWriter, poll int)) (*httptest.Server, *int) {
+	t.Helper()
+	polls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/parse/async_check" {
+			http.NotFound(w, r)
+			return
+		}
+		polls++
+		idx := polls - 1
+		if idx >= len(responses) {
+			idx = len(responses) - 1
+		}
+		responses[idx](w, polls)
+	}))
+	t.Cleanup(server.Close)
+	return server, &polls
+}
+
+func soMarkStatusResponse(status string) func(http.ResponseWriter, int) {
+	return func(w http.ResponseWriter, _ int) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{"status":"` + status + `"}}`))
+	}
+}
+
+func soMarkSuccessResponse(w http.ResponseWriter, _ int) {
+	_, _ = w.Write([]byte(`{"code":0,"data":{"status":"SUCCESS","result":{"outputs":{"json":{"pages":[]}}}}}`))
+}
+
+func TestSoMarkPollRetriesTransientFailures(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	server, polls := soMarkPollServer(t,
+		func(w http.ResponseWriter, _ int) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("<html>502 Bad Gateway</html>"))
+		},
+		func(w http.ResponseWriter, _ int) {
+			_, _ = w.Write([]byte(`{"code":1133,"message":"task not found"}`))
+		},
+		soMarkSuccessResponse,
+	)
+	result, err := soMarkPoll(t.Context(), server.URL, "task-1", "")
+	if err != nil {
+		t.Fatalf("soMarkPoll: %v", err)
+	}
+	if result == nil || *polls != 3 {
+		t.Fatalf("result=%v polls=%d, want success after 3 polls", result, *polls)
+	}
+}
+
+func TestSoMarkPollFailsAfterConsecutiveTransientFailures(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	server, polls := soMarkPollServer(t, func(w http.ResponseWriter, _ int) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	_, err := soMarkPoll(t.Context(), server.URL, "task-1", "")
+	if err == nil || !strings.Contains(err.Error(), "consecutive transient failures") {
+		t.Fatalf("error = %v, want consecutive transient failure", err)
+	}
+	if *polls != maxSoMarkPollFailures {
+		t.Fatalf("polls = %d, want %d", *polls, maxSoMarkPollFailures)
+	}
+}
+
+func TestSoMarkPollPollsDocumentedInProgressStatuses(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	server, polls := soMarkPollServer(t,
+		soMarkStatusResponse("WAITING"),
+		soMarkStatusResponse("QUEUING"),
+		soMarkStatusResponse("CONVERTING"),
+		soMarkStatusResponse("PROCESSING"),
+		soMarkSuccessResponse,
+	)
+	result, err := soMarkPoll(t.Context(), server.URL, "task-1", "")
+	if err != nil {
+		t.Fatalf("soMarkPoll: %v", err)
+	}
+	if result == nil || *polls != 5 {
+		t.Fatalf("result=%v polls=%d, want success after 5 polls", result, *polls)
+	}
+}
+
+func TestSoMarkPollFailedStatusFailsFast(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	server, polls := soMarkPollServer(t, soMarkStatusResponse("FAILED"))
+	_, err := soMarkPoll(t.Context(), server.URL, "task-1", "")
+	if err == nil || !strings.Contains(err.Error(), "failed status=FAILED") {
+		t.Fatalf("error = %v, want failed status", err)
+	}
+	if *polls != 1 {
+		t.Fatalf("polls = %d, want 1 (no retry on a terminal status)", *polls)
+	}
+}
+
+func TestSoMarkPollRejectsUnknownStatus(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	server, polls := soMarkPollServer(t, soMarkStatusResponse("MYSTERY"))
+	_, err := soMarkPoll(t.Context(), server.URL, "task-1", "")
+	if err == nil || !strings.Contains(err.Error(), "unknown status") {
+		t.Fatalf("error = %v, want unknown status protocol error", err)
+	}
+	if *polls != 1 {
+		t.Fatalf("polls = %d, want 1 (unknown status is a protocol error, not in-progress)", *polls)
+	}
+}
+
+func TestSoMarkPollRejectsEmptyStatus(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	server, _ := soMarkPollServer(t, func(w http.ResponseWriter, _ int) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{}}`))
+	})
+	_, err := soMarkPoll(t.Context(), server.URL, "task-1", "")
+	if err == nil || !strings.Contains(err.Error(), `unknown status ""`) {
+		t.Fatalf("error = %v, want empty-status protocol error", err)
+	}
+}
+
+func TestSoMarkPollHonorsConfiguredTimeout(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	t.Setenv("SOMARK_POLL_TIMEOUT", "20ms")
+	server, _ := soMarkPollServer(t, soMarkStatusResponse("PROCESSING"))
+	_, err := soMarkPoll(t.Context(), server.URL, "task-1", "")
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error = %v, want timeout", err)
+	}
+}
+
+func TestSoMarkPollTimeoutFallsBackOnMalformedEnv(t *testing.T) {
+	t.Setenv("SOMARK_POLL_TIMEOUT", "not-a-duration")
+	if got := soMarkPollTimeout(); got != defaultSoMarkPollTimeout {
+		t.Fatalf("soMarkPollTimeout() = %v, want default %v", got, defaultSoMarkPollTimeout)
+	}
+	t.Setenv("SOMARK_POLL_TIMEOUT", "")
+	if got := soMarkPollTimeout(); got != defaultSoMarkPollTimeout {
+		t.Fatalf("empty SOMARK_POLL_TIMEOUT = %v, want default %v", got, defaultSoMarkPollTimeout)
+	}
+}
+
+func TestSoMarkPollTimeoutReadsEnv(t *testing.T) {
+	t.Setenv("SOMARK_POLL_TIMEOUT", "90s")
+	if got := soMarkPollTimeout(); got != 90*time.Second {
+		t.Fatalf("soMarkPollTimeout() = %v, want 90s", got)
+	}
+}
+
+func TestSoMarkPollDeadlineDuringRequestFormatsTimeout(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	t.Setenv("SOMARK_POLL_TIMEOUT", "20ms")
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Never respond: the client's poll budget, not the server, must end
+		// the request. (r.Context().Done() is not reliable here — the server
+		// may not observe the client's cancellation until it writes.)
+		<-release
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	_, err := soMarkPoll(t.Context(), server.URL, "task-1", "")
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error = %v, want the standardized timeout error (with the last status), not the raw transport error", err)
+	}
+}
+
+func TestSoMarkPollRejectsPermanentHTTPErrorBeforeReadingBody(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, 5*time.Millisecond)
+	t.Setenv("SOMARK_POLL_TIMEOUT", "500ms")
+	release := make(chan struct{})
+	var polls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		polls.Add(1)
+		w.Header().Set("Content-Length", "1024")
+		w.WriteHeader(http.StatusUnauthorized)
+		// Flush the headers, then never write the body: a client that reads
+		// before classifying would block until the poll deadline.
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	start := time.Now()
+	_, err := soMarkPoll(t.Context(), server.URL, "task-1", "")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+		t.Fatalf("error = %v, want HTTP 401", err)
+	}
+	if elapsed := time.Since(start); elapsed > 400*time.Millisecond {
+		t.Fatalf("took %v, want fast failure before reading the stalled body", elapsed)
+	}
+	if got := polls.Load(); got != 1 {
+		t.Fatalf("polls = %d, want 1 (a 4xx is terminal)", got)
+	}
+}
+
+func TestSoMarkPollCancelledErrorIncludesLastStatus(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var polls atomic.Int64
+	// Buffered so the handler's non-blocking send cannot be dropped when the
+	// goroutine is not yet receiving; a dropped notification would leave both
+	// the handler and the goroutine blocked.
+	secondPoll := make(chan struct{}, 1)
+	releaseSecond := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if polls.Add(1) == 1 {
+			_, _ = w.Write([]byte(`{"code":0,"data":{"status":"RUNNING"}}`))
+			return
+		}
+		// Block the second poll until the test has cancelled the request. The
+		// first poll has then already recorded RUNNING, so the cancellation is
+		// observed with that status no matter how long response processing
+		// takes — no sleep, no flaky window.
+		select {
+		case secondPoll <- struct{}{}:
+		default:
+		}
+		<-releaseSecond
+	}))
+	t.Cleanup(server.Close)
+
+	go func() {
+		<-secondPoll
+		cancel()
+		close(releaseSecond)
+	}()
+	_, err := soMarkPoll(ctx, server.URL, "task-1", "")
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	if !strings.Contains(err.Error(), `last status="RUNNING"`) {
+		t.Fatalf("error = %v, want the cancelled message to carry the last status", err)
 	}
 }

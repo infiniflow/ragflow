@@ -92,6 +92,10 @@ type ModelProviderService struct {
 	modelGroupMapDAO *dao.TenantModelGroupMapDAO
 }
 
+var resolveModelListTenantForAccessUser = func(_ context.Context, requestedTenantID, _ string) (string, error) {
+	return requestedTenantID, nil
+}
+
 // CheckConnectionModelInfo describes a model whose provider connectivity is
 // being verified.
 type CheckConnectionModelInfo struct {
@@ -310,6 +314,8 @@ func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, provider
 // SavedProviderModelOptions contains owner-only overrides for a saved
 // provider instance's endpoint and non-secret configuration.
 type SavedProviderModelOptions struct {
+	ProviderID   string
+	InstanceID   string
 	APIKeyConfig json.RawMessage
 	BaseURL      *string
 	Region       *string
@@ -318,17 +324,22 @@ type SavedProviderModelOptions struct {
 // SavedProviderModelConfig contains the credentials and endpoint to use when
 // discovering models through a saved provider instance.
 type SavedProviderModelConfig struct {
-	APIKey  string
-	BaseURL string
-	Region  string
+	ProviderName string
+	APIKey       string
+	BaseURL      string
+	Region       string
 }
 
 // ResolveSavedProviderModelConfig validates access to a saved provider
 // instance and returns the credentials and endpoint for model discovery.
 func (m *ModelProviderService) ResolveSavedProviderModelConfig(ctx context.Context, providerName, instanceName string, options SavedProviderModelOptions) (SavedProviderModelConfig, error) {
 	providerName = strings.TrimSpace(providerName)
+	providerIdentifier := strings.TrimSpace(options.ProviderID)
+	if providerIdentifier == "" {
+		providerIdentifier = providerName
+	}
 
-	provider, err := m.resolveProviderInTenant(ctx, providerName, permission.OperationRead)
+	provider, err := m.resolveProviderInTenant(ctx, providerIdentifier, permission.OperationRead)
 	if err != nil {
 		if permissionresponse.IsPermissionError(err) {
 			_, normalizedErr := permissionresponse.NormalizeHidden(err)
@@ -337,10 +348,14 @@ func (m *ModelProviderService) ResolveSavedProviderModelConfig(ctx context.Conte
 		return SavedProviderModelConfig{}, err
 	}
 
-	instance, err := m.resolveInstance(ctx, provider, instanceName)
+	instanceIdentifier := strings.TrimSpace(options.InstanceID)
+	if instanceIdentifier == "" {
+		instanceIdentifier = instanceName
+	}
+	instance, err := m.resolveInstance(ctx, provider, instanceIdentifier)
 	if err != nil {
 		if errors.Is(err, errInstanceProviderMismatch) {
-			return SavedProviderModelConfig{}, instanceLookupError(provider, instanceName, err)
+			return SavedProviderModelConfig{}, instanceLookupError(provider, instanceIdentifier, err)
 		}
 		return SavedProviderModelConfig{}, err
 	}
@@ -389,9 +404,10 @@ func (m *ModelProviderService) ResolveSavedProviderModelConfig(ctx context.Conte
 	}
 
 	return SavedProviderModelConfig{
-		APIKey:  apiKey,
-		BaseURL: baseURL,
-		Region:  region,
+		ProviderName: provider.ProviderName,
+		APIKey:       apiKey,
+		BaseURL:      baseURL,
+		Region:       region,
 	}, nil
 }
 
@@ -721,17 +737,8 @@ func (m *ModelProviderService) findProviderByIDOrNameInCurrentTenant(ctx context
 		if provider.TenantID != tenantID {
 			return nil, gorm.ErrRecordNotFound
 		}
-		if provider.UserID != userID {
-			if !includeTenantOwner {
-				return nil, gorm.ErrRecordNotFound
-			}
-			owner, ownerErr := m.userTenantDAO.GetOwnerByTenantID(ctx, dao.DB, tenantID)
-			if ownerErr != nil {
-				return nil, ownerErr
-			}
-			if provider.UserID != owner.UserID {
-				return nil, gorm.ErrRecordNotFound
-			}
+		if provider.UserID != userID && !includeTenantOwner {
+			return nil, gorm.ErrRecordNotFound
 		}
 		return provider, nil
 	}
@@ -1159,13 +1166,11 @@ func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, provide
 		"status":        instance.Status,
 		"is_owner":      access.Source == permission.AccessSourceOwner,
 	}
-	if access.Source == permission.AccessSourceOwner || access.Allows(permission.OperationUpdate) {
-		configured, config, credentialStatus, credentialMasks := providerInstanceCredentialMetadata(instance.APIKey)
-		result["api_key_configured"] = configured
-		result["api_key_config"] = config
-		result["credential_status"] = credentialStatus
-		result["credential_masks"] = credentialMasks
-	}
+	configured, config, credentialStatus, credentialMasks := providerInstanceCredentialMetadata(instance.APIKey)
+	result["api_key_configured"] = configured
+	result["api_key_config"] = config
+	result["credential_status"] = credentialStatus
+	result["credential_masks"] = credentialMasks
 
 	return result, common.CodeSuccess, nil
 }
@@ -1867,6 +1872,12 @@ func (m *ModelProviderService) ShowTask(ctx context.Context, providerName, insta
 // requested tenant context. ownerIDs filters by resource owner, while
 // accessUserID intersects visibility with another user's permissions.
 func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, requestedTenantID string, ownerIDs []string, accessUserID, modelTypeFilter string) ([]map[string]interface{}, common.ErrorCode, error) {
+	var err error
+	requestedTenantID, err = resolveModelListTenantForAccessUser(ctx, requestedTenantID, accessUserID)
+	if err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
+	}
 	tenant, code, err := m.resolveModelListTenant(ctx, requestedTenantID)
 	if err != nil {
 		return nil, code, err
@@ -1918,10 +1929,6 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
-	if len(providers) == 0 {
-		return []map[string]interface{}{}, common.CodeSuccess, nil
-	}
-
 	providerIDs := make([]string, 0, len(providers))
 	providerInfoByID := make(map[string]*entity.TenantModelProvider, len(providers))
 	for _, p := range providers {
@@ -1932,9 +1939,6 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	instances, err := m.modelInstanceDAO.ListSummariesByProviderIDs(ctx, dao.DB, providerIDs)
 	if err != nil {
 		return nil, common.CodeServerError, err
-	}
-	if len(instances) == 0 {
-		return []map[string]interface{}{}, common.CodeSuccess, nil
 	}
 
 	instanceInfoByID := make(map[string]*dao.TenantModelInstanceSummary, len(instances))
@@ -1954,11 +1958,14 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
-	modelRecords, err := m.modelDAO.ListByTenantIDAndModelType(ctx, dao.DB, tenantID, int(modelTypeFilterBin), func(query *gorm.DB) *gorm.DB {
-		return modelScope.Apply(query).Where("tenant_model.provider_id IN ?", providerIDs)
-	})
-	if err != nil {
-		return nil, common.CodeServerError, err
+	var modelRecords []*entity.TenantModel
+	if len(providerIDs) > 0 && len(instances) > 0 {
+		modelRecords, err = m.modelDAO.ListByTenantIDAndModelType(ctx, dao.DB, tenantID, int(modelTypeFilterBin), func(query *gorm.DB) *gorm.DB {
+			return modelScope.Apply(query).Where("tenant_model.provider_id IN ?", providerIDs)
+		})
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
 	}
 
 	// Derive model types for legacy zero-type rows in this response. Before the
@@ -2073,6 +2080,9 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 				})
 			}
 		}
+	}
+	if err := m.appendRoleDefaultModelsEE(ctx, tenantID, tenantName, tenant.RoleID, accessUserID, modelTypeFilter, modelRankMap, &added, providerInfoByID); err != nil {
+		return nil, common.CodeServerError, err
 	}
 	if err := m.setModelOwnerInfoEE(ctx, added, providerInfoByID); err != nil {
 		return nil, common.CodeServerError, err

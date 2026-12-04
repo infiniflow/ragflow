@@ -49,6 +49,8 @@ The following built-in parsing methods are available:
 
 Selection suggestion: choose the parsing method based on the form of the material itself. Use **General** first for regular documents; use **Table** first for tabular materials; choose the corresponding method for Q&A collections, manuals, papers, images, audio, and emails to reduce later chunk adjustment costs.
 
+Upload a Docling JSON export (`.json`) and use the **General** parsing method to index its body text and headings in reading order. RAGFlow retains page numbers and valid bounding boxes from the export.
+
 ### Built-in Parsing Configuration
 
 After selecting a built-in template parsing method, you can further configure document parsing, chunking, and content enhancement. Appropriate settings can improve the accuracy and recall of subsequent retrieval.
@@ -76,6 +78,7 @@ Configure how PDF documents are parsed. You can select a parsing method based on
   - **DeepDOC:** RAGFlow's default document parser. It performs OCR, table structure recognition, and document layout analysis. It is suitable for PDFs containing complex layouts, images, scanned content, or tables.
   - **Naive:** Suitable for PDFs that primarily contain plain text. It reduces OCR, table recognition, and complex layout analysis, making it faster for simple text-based PDFs.
   - **Docling:** An open-source document parsing tool that can parse PDFs and other documents and extract structured content.
+  - **Mistral OCR:** Add a Mistral OCR model under **Model providers**, then select it as the PDF parsing method. It uses Mistral's OCR endpoint and supports PDF page ranges.
   - **OpenDataLoader:** Extracts text, layout, and structured information from documents. It can serve as an alternative to other built-in parsing methods.
   - **TCADP Parser:** An open-source parser from Tencent that can parse PDF content.
   - **MonkeyOCRv2:** A vision-based parsing method that combines OCR and visual understanding to process scanned documents, complex layouts, and mixed text and images.
@@ -153,7 +156,7 @@ Configure general chunking of parsed content. The system splits content into chu
 - **Recommended chunk size:** Sets the target size of each chunk in tokens. The default is **512**. The system attempts to combine adjacent content to reach this size, but the value is a target rather than a strict limit. An indivisible content segment that already exceeds the target may remain as one chunk.
 - **Overlap ratio (%):** Sets how much content adjacent chunks share. When overlap is enabled, content from the end of one chunk is copied to the start of the next. This reduces context loss at chunk boundaries and improves semantic continuity. Set it to **0** for no overlap.
 - **Table context window:** Sets the amount of preceding and following context, in tokens, attached to a table chunk. More context can preserve the relationship between a table and the surrounding text. Set it to **0** to add no extra table context.
-- **Image context window:** Sets the amount of preceding and following context, in tokens, attached to an image chunk. This is useful when nearby text is needed to understand an image. Set it to **0** to add no extra image context.
+- **Image context window:** Sets the amount of preceding and following context, in tokens, attached to an image chunk. This is useful when nearby text is needed to understand an image. The default is **0**, which disables extra image context. For DOCX table images, set the General Chunker's **Image context window** (`image_context_size`) to a positive token count to include cell text in image chunks. Enable **Vision enhancement** in the Parser to send that text with each image to the vision model.
 - **Delimiters:** Sets the separators used to split text, such as the newline character `\n`, periods, question marks, exclamation marks, and semicolons.
   - **Split by delimiter:** Text is first split at the configured delimiters. The system then combines adjacent segments according to the recommended chunk size to form chunks of suitable size while preserving meaning where possible.
   - **Split positions:** Displays all configured delimiters so you can see which boundaries are used for chunking.

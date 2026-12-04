@@ -19,6 +19,7 @@ ports on the RAGFlow container.
 - 🐬 [Docker environment variables](#-docker-environment-variables)
 - 🐋 [Service configuration](#-service-configuration)
 - 📋 [Setup Examples](#-setup-examples)
+  - [openGauss DataVec document engine](#opengauss-datavec-document-engine)
 
 </details>
 
@@ -110,9 +111,7 @@ The [.env](./.env) file is the user-facing environment file for the Go deploymen
 - `MYSQL_PASSWORD`
   The password for MySQL. Required only when `DB_TYPE=mysql` starts the in-cluster MySQL metadata database.
 - `MYSQL_PORT`
-  The port to connect to MySQL from RAGFlow container. Defaults to `3306`. Change this if you use an external MySQL.
-- `EXPOSE_MYSQL_PORT`
-  The port used to expose the MySQL service to the host machine, allowing **external** access to the MySQL database running inside the Docker container. Defaults to `3306`.
+  The MySQL port published on the Docker host. Defaults to `3306`. RAGFlow containers connect to MySQL on port `3306`.
 - `MYSQL_MAX_PACKET`
   The maximum MySQL communication packet size in bytes. Defaults to `1073741824` bytes (`1 GiB`). Keep the MySQL server's `max_allowed_packet` setting compatible when using an external database.
 
@@ -145,9 +144,16 @@ The Go services use NATS JetStream for ingestion, synchronization, memory, and k
 - `NATS_HOST`
   The NATS hostname used inside the Compose network. Defaults to `nats`.
 - `NATS_PORT`
-  The internal NATS client port. Defaults to `4222`.
-- `EXPOSE_NATS_PORT`
-  The port published on the Docker host. Change this value to avoid a host-side port conflict; Go containers continue to use `NATS_PORT` internally.
+  The NATS client port published on the Docker host. Defaults to `4222`. RAGFlow containers connect to NATS on port `4222`.
+- `NATS_MONITORING_PORT`
+  The NATS monitoring port published on the Docker host. Defaults to `8222`.
+
+### ClickHouse
+
+- `CLICKHOUSE_TCP_PORT`
+  The ClickHouse native TCP port published on the Docker host. Defaults to `9900`. RAGFlow containers connect to ClickHouse on port `9000`.
+- `CLICKHOUSE_HTTP_PORT`
+  The ClickHouse HTTP port published on the Docker host. Defaults to `8123`.
 
 ### RAGFlow
 
@@ -193,6 +199,11 @@ In the RAGFlow open-source 1.0 release, DeepDoc uses CPU inference.
 ## 🐋 Service configuration
 
 [service_conf.yaml.template](./service_conf.yaml.template) specifies the system-level configuration for the Go API, Admin, Ingestor, and Syncer services. In a dockerized setup, the generated `service_conf.yaml` file is automatically created from this template by expanding `$NAME`, `${NAME}`, and `${NAME:-default}` placeholders. Other template text, including YAML quotes and comments, is copied verbatim.
+
+Service ports in the template are fixed connection ports. The port variables in
+`.env`, such as `OCEANBASE_PORT`, `SEEKDB_PORT`, and `VB_PORT`, control published
+host ports in Compose. For an external service on a different port, edit its
+port in `service_conf.yaml.template` directly.
 
 - `api`
   - `host`: The API server's IP address inside the Docker container. Defaults to `0.0.0.0`.
@@ -314,3 +325,55 @@ If you already have SSL certificates from another provider:
 2. Update the volume paths in `docker-compose.yml` to point to your certificate files
 3. Ensure the certificate file contains the full certificate chain
 4. Follow steps 4-5 from the Let's Encrypt guide above
+
+### openGauss DataVec document engine
+
+Use a RAGFlow image that includes the openGauss adapter. For an unreleased
+checkout, build the Go image and set `RAGFLOW_IMAGE` to its tag in `docker/.env`.
+Set `DOC_ENGINE=opengauss` in the same file. For deployment, export
+`OPENGAUSS_PASSWORD` from your shell or secret manager before starting Compose.
+Move any existing `OPENGAUSS_*` settings out of the shared `docker/.env`, which
+Compose passes to other services. RAGFlow and the bundled database load their
+connection defaults from `docker/opengauss/compose.env`.
+
+```bash
+cd docker
+docker compose up -d
+```
+
+Compose pulls the official `opengauss/opengauss-server:7.0.0-RC3.B025` image.
+Its amd64 build uses AVX-512DQ and AVX-512VL for HNSW vector inserts.
+The database container checks both CPU features in its entrypoint and exits if
+either is missing. With `restart: unless-stopped`, Compose may restart it.
+Check `docker compose logs opengauss` for the failure message.
+On an affected amd64 host, use an external DataVec instance or enable arm64
+container emulation and export
+`OPENGAUSS_PLATFORM=linux/arm64` before the first startup.
+This setting applies only to the database container.
+
+On first start the initialization script creates an A-compatible UTF8 database and
+grants the RAGFlow login access to its schema. RAGFlow waits for the database
+to become healthy. The database listens inside the Compose network and stores
+its data in the `opengauss_data` volume. Before first startup, set
+`OPENGAUSS_PASSWORD` to a unique password that meets the openGauss password
+policy. For example, `openssl rand -hex 12` prefixed with `Og1!` produces
+a suitable password. If first-time initialization fails, correct the settings
+and recreate only the newly initialized, unused openGauss volume. For an
+existing deployment, rotate the database login password and update the
+application configuration together.
+[Official image and tags](https://hub.docker.com/r/opengauss/opengauss-server/tags)
+
+To use an **external openGauss instance**, keep `DOC_ENGINE=opengauss` and set
+`COMPOSE_PROFILES=${DEVICE},metadata-${METADATA_DB_PROFILE}` in `docker/.env`.
+Configure the external host, port, database, schema, login and password using
+the exported `OPENGAUSS_*` settings. Set `OPENGAUSS_SSL_MODE=verify-full` and configure
+trust for the server certificate. The external instance needs the `vector`
+type, the `bm25` and `hnsw` access methods, and a writable schema in an
+A-compatible UTF8 database. `DB_TYPE` independently selects the application
+metadata database in both deployments.
+
+The engine stores chunks and memory messages in the configured schema. It
+ranks tokenized text with DataVec BM25 and uses HNSW for cosine search.
+Chat SQL supports single-table reports scoped to authorized datasets. Queries
+with joins, subqueries or common table expressions fall back to retrieval.
+For data indexed by the older Python adapter, re-index into the new schema.

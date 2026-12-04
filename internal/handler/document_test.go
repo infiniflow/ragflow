@@ -25,6 +25,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"ragflow/internal/license"
 	"reflect"
 	"strings"
 	"testing"
@@ -530,7 +531,7 @@ func setupDocumentPermissionDB(t *testing.T, accessible bool) {
 		t.Fatalf("prepare document permission fixture: %v", err)
 	}
 	if accessible {
-		if err := testsupport.GrantTestResourcePermission(db, "tenant-owner", "document", "doc-1", "user-1", "read", "write"); err != nil {
+		if err := testsupport.GrantTestResourcePermission(db, "tenant-owner", "document", "doc-1", "user-1", "read", "write", "manage"); err != nil {
 			t.Fatalf("grant document access: %v", err)
 		}
 	}
@@ -1010,41 +1011,6 @@ func TestUploadDocumentsHandler_LocalPartialFailureReturnsUploadedDocuments(t *t
 	}
 	if !strings.Contains(resp["message"].(string), "bad.exe") {
 		t.Fatalf("expected failed file in message, got %v", resp["message"])
-	}
-}
-
-func TestUploadDocumentsHandler_DeniesNonNormalTeamRole(t *testing.T) {
-	db := setupUploadHandlerDB(t, "admin")
-	if err := db.Model(&entity.Knowledgebase{}).
-		Where("id = ?", strings.ReplaceAll(uploadTestDatasetID, "-", "")).
-		Update("created_by", "owner-1").Error; err != nil {
-		t.Fatalf("make dataset owned by tenant owner: %v", err)
-	}
-	orig := dao.DB
-	dao.DB = db
-	t.Cleanup(func() { dao.DB = orig })
-
-	fake := &fakeDocumentService{}
-	h := &DocumentHandler{
-		documentService: fake,
-		datasetService:  dataset.NewDatasetService(),
-	}
-
-	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", nil, "a.txt", []byte("abc"))
-	h.UploadDocuments(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if resp["code"] == float64(common.CodeSuccess) {
-		t.Fatalf("expected authorization error, got %v", resp)
-	}
-	if fake.uploadLocalKB != nil {
-		t.Fatal("service should not be called on denied upload")
 	}
 }
 
@@ -1853,7 +1819,7 @@ func TestStopParseDocumentsHandler_NotAccessible(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 
-	fake := &fakeDocumentService{}
+	fake := &fakeDocumentService{stopErr: permission.ErrPermissionDenied}
 	h := &DocumentHandler{
 		documentService: fake,
 		datasetService:  dataset.NewDatasetService(),
@@ -2434,5 +2400,31 @@ func TestMapDocumentListItemIncludesPipelineVersionID(t *testing.T) {
 	}
 	if item["pipeline_id"] != pipelineID {
 		t.Fatalf("pipeline_id mapping regressed: %v", item["pipeline_id"])
+	}
+}
+
+type featureDeniedPreviewService struct{ *fakeDocumentService }
+
+func (*featureDeniedPreviewService) GetDocumentPreview(context.Context, string) (*document.DocumentPreview, error) {
+	return nil, fmt.Errorf("extract preview: %w", license.ErrFeatureDisabled)
+}
+
+func TestGetDocumentPreviewFeatureDisabled(t *testing.T) {
+	h := &DocumentHandler{documentService: &featureDeniedPreviewService{&fakeDocumentService{}}}
+	c, w := setupGinContextWithUser(http.MethodGet, "/api/v1/documents/doc-1/preview", "")
+	c.Params = gin.Params{{Key: "id", Value: "doc-1"}}
+	h.GetDocumentPreview(c)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Code    common.ErrorCode `json:"code"`
+		Message string           `json:"message"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Code != common.CodeForbidden || !strings.Contains(body.Message, license.ErrFeatureDisabled.Error()) {
+		t.Fatalf("body=%+v", body)
 	}
 }

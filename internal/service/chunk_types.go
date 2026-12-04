@@ -19,6 +19,8 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strings"
 
 	"ragflow/internal/common"
 )
@@ -86,6 +88,43 @@ type AddChunkResponse struct {
 	Chunk map[string]interface{} `json:"chunk"`
 }
 
+// PendingChunk builds the client-visible identity of a chunk that is about to
+// be written by the background add task. The id is deterministic (a hash of
+// the text and document id), so it can be handed back with the "processing"
+// acknowledgement and used by SDK/HTTP clients to track the pending chunk.
+// The returned fields mirror AddChunkResponse.Chunk so callers see the same
+// shape whether the write is synchronous or queued.
+func PendingChunk(req *AddChunkRequest) map[string]interface{} {
+	chunkID := common.ChunkID(req.DocumentID, req.Content)
+	chunk := map[string]interface{}{
+		"id":                 chunkID,
+		"content":            req.Content,
+		"dataset_id":         req.DatasetID,
+		"document_id":        req.DocumentID,
+		"important_keywords": req.ImportantKeywords,
+		"questions":          req.Questions,
+		"tag_kwd":            req.TagKwd,
+	}
+	if chunk["important_keywords"] == nil {
+		chunk["important_keywords"] = []string{}
+	}
+	questions := make([]string, 0, len(req.Questions))
+	for _, q := range req.Questions {
+		if trimmed := strings.TrimSpace(q); trimmed != "" {
+			questions = append(questions, trimmed)
+		}
+	}
+	chunk["questions"] = questions
+	if chunk["tag_kwd"] == nil {
+		chunk["tag_kwd"] = []string{}
+	}
+	// No image_id here: the real value embeds a hash of the uploaded image
+	// bytes, which is only known after the background task stores the image.
+	// A fabricated "<dataset>-<chunkID>" would be a storage key that never
+	// exists; clients must GET the chunk later to obtain the real image_id.
+	return chunk
+}
+
 // ErrorCoder exposes an application error code alongside an error string.
 type ErrorCoder interface {
 	error
@@ -125,13 +164,41 @@ func IndexName(uid string) string {
 
 // ListChunksRequest request for listing chunks
 type ListChunksRequest struct {
-	DatasetID    string   `json:"dataset_id,omitempty"`
-	DocID        string   `json:"doc_id" binding:"required"`
-	ChunkIDs     []string `json:"chunk_ids,omitempty"`
-	Page         *int     `json:"page,omitempty"`
-	Size         *int     `json:"size,omitempty"`
-	Keywords     string   `json:"keywords,omitempty"`
-	AvailableInt *int     `json:"available_int,omitempty"`
+	DatasetID string   `json:"dataset_id,omitempty"`
+	DocID     string   `json:"doc_id" binding:"required"`
+	ChunkIDs  []string `json:"chunk_ids,omitempty"`
+	// ChunkIDPrefix narrows the list to ids starting with it: the partial form of
+	// ChunkIDs.
+	ChunkIDPrefix string `json:"chunk_id_prefix,omitempty"`
+	Page          *int   `json:"page,omitempty"`
+	Size          *int   `json:"size,omitempty"`
+	Keywords      string `json:"keywords,omitempty"`
+	AvailableInt  *int   `json:"available_int,omitempty"`
+}
+
+// Chunk ids are 16 lowercase hex digits (common.ChunkID: %016x of a hash). Compiled
+// rows carry 64-digit ids, but the list hides them.
+const (
+	// ChunkIDPrefixPattern matches a whole chunk id or a leading part of one.
+	ChunkIDPrefixPattern = `^[0-9a-f]{1,16}$`
+)
+
+var chunkIDPrefixRE = regexp.MustCompile(ChunkIDPrefixPattern)
+
+// IsChunkIDPrefix reports whether value can be a whole chunk id or a leading part
+// of one.
+func IsChunkIDPrefix(value string) bool {
+	return chunkIDPrefixRE.MatchString(strings.ToLower(strings.TrimSpace(value)))
+}
+
+// NormalizeChunkIDPrefix lowercases and trims the one prefix a request may carry,
+// returning "" for a value that cannot lead a chunk id.
+func NormalizeChunkIDPrefix(raw string) string {
+	prefix := strings.ToLower(strings.TrimSpace(raw))
+	if !chunkIDPrefixRE.MatchString(prefix) {
+		return ""
+	}
+	return prefix
 }
 
 // ListChunksResponse response for listing chunks

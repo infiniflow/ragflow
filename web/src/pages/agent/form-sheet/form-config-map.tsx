@@ -22,8 +22,11 @@ import IterationForm from '../form/iteration-form';
 import IterationStartForm from '../form/iteration-start-from';
 import KeenableForm from '../form/keenable-form';
 import SofyaForm from '../form/sofya-form';
+import DatacircleForm from '../form/datacircle-form';
 import Search1APICrawlForm from '../form/search1api-crawl-form';
 import Search1APIForm from '../form/search1api-form';
+import SpecStreamExtractForm from '../form/specstream-extract-form';
+import SpecStreamForm from '../form/specstream-form';
 import AnySearchExtractForm from '../form/anysearch-extract-form';
 import AnySearchSearchForm from '../form/anysearch-search-form';
 import YouComForm from '../form/youcom-form';
@@ -104,11 +107,20 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   [Operator.Search1APICrawl]: {
     component: Search1APICrawlForm,
   },
+  [Operator.SpecStreamSearch]: {
+    component: SpecStreamForm,
+  },
+  [Operator.SpecStreamExtract]: {
+    component: SpecStreamExtractForm,
+  },
   [Operator.AnySearchSearch]: {
     component: AnySearchSearchForm,
   },
   [Operator.AnySearchExtract]: {
     component: AnySearchExtractForm,
+  },
+  [Operator.Datacircle]: {
+    component: DatacircleForm,
   },
   [Operator.Wikipedia]: {
     component: WikipediaForm,

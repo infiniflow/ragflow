@@ -32,7 +32,6 @@ import (
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/file"
 	"ragflow/internal/service/nav"
 
 	"go.uber.org/zap"
@@ -114,7 +113,7 @@ func NewConsumer(scheduler Claimer, opts ...Option) *Consumer {
 	c := &Consumer{
 		scheduler:      scheduler,
 		reader:         engineReader{},
-		writer:         engineWriter{commitService: file.NewFileCommitService()},
+		writer:         engineWriter{},
 		factory:        defaultDeduperFactory,
 		contributions:  newWikiContributionStore(nil),
 		ttl:            2 * time.Minute,
@@ -596,6 +595,12 @@ func filterWikiPageCandidates(candidates []kccommon.Product) []kccommon.Product 
 // returns an error if any reader/dedup/writer step fails so the caller can
 // leave the batch for reclamation instead of acking dropped work.
 func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, entries []BacklogEntry, taskTypes []string) error {
+	// Every page this batch writes or retracts belongs to one regeneration, and a
+	// reader restoring the version it leaves must get all of them together: the
+	// accumulator collects them across the writer calls below and the deferred
+	// flush records a single dataset version once the batch is done.
+	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb)
+	defer flushArtifactVersion()
 	if len(taskTypes) == 0 {
 		taskTypes = taskTypesForEntries(entries)
 	}

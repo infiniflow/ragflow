@@ -436,11 +436,11 @@ func TestImageOCRReadsInstanceJSONAndRotatedCredentials(t *testing.T) {
 func TestImageOCRAndVisionRemainIndependent(t *testing.T) {
 	original := resolveTenantModelByType
 	t.Cleanup(func() { resolveTenantModelByType = original })
-	resolveTenantModelByType = func(_ context.Context, _ *gorm.DB, _ string, kind entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantModelByType = func(_ context.Context, _ *gorm.DB, _ string, kind entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		if kind != entity.ModelTypeImage2Text {
 			t.Fatalf("unexpected default model lookup: %v", kind)
 		}
-		return &imagePromptCaptureDriver{}, "vision", &modelModule.APIConfig{}, 0, nil
+		return &imagePromptCaptureDriver{}, "vision", "", &modelModule.APIConfig{}, 0, nil
 	}
 	for _, enabled := range []bool{true, false} {
 		t.Run(fmt.Sprint(enabled), func(t *testing.T) {

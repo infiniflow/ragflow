@@ -33,11 +33,10 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 
-	"github.com/gomarkdown/markdown"
-	"github.com/gomarkdown/markdown/parser"
 	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
@@ -105,19 +104,8 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		qPrefix, aPrefix = "Question: ", "Answer: "
 	}
 
-	var qaPairs []qaPair
-	var isMarkdown bool
-	switch upstream.OutputFormat {
-	case schema.PayloadFormatHTML:
-		qaPairs = extractQATable(stringPtrVal(upstream.HTMLResult), qaTableDelimiter(upstream))
-	case schema.PayloadFormatMarkdown:
-		qaPairs = extractQAMarkdown(stringPtrVal(upstream.MarkdownResult))
-		isMarkdown = true
-	case schema.PayloadFormatText:
-		qaPairs = extractQAText(stringPtrVal(upstream.TextResult))
-	default:
-		qaPairs = extractQAJSON(upstream.JSONResult, qaTableDelimiter(upstream))
-	}
+	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
+	qaPairs := extractQAJSON(items, qaTableDelimiter(upstream))
 
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
 	lang, _ := inputs["lang"].(string)
@@ -126,9 +114,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		contentLTKS, _ := tok.Tokenize(pair.Question)
 		contentSMLTKS, _ := tok.FineGrainedTokenize(contentLTKS)
 		answer := rmQAPrefix(pair.Answer)
-		if isMarkdown {
-			answer = renderMarkdown(answer)
-		}
 		// Text is the pipeline's canonical chunk carrier: ingestion hashes
 		// it into the chunk id and renames it to content_with_weight. A
 		// content_with_weight-only chunk would share one empty-text id with
@@ -164,12 +149,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	return chunkOutputs(chunks), nil
 }
 
-func renderMarkdown(s string) string {
-	mdParser := parser.NewWithExtensions(parser.CommonExtensions | parser.Tables)
-	output := markdown.ToHTML([]byte(s), mdParser, nil)
-	return string(output)
-}
-
 type qaPair struct {
 	Question string
 	Answer   string
@@ -191,15 +170,13 @@ type qaPair struct {
 // chars, so "Q:: answer" is fully stripped
 var rmQAPrefixRe = regexp.MustCompile(`(?i)^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[\t:： ]+`)
 
+// rmQAPrefix mirrors rag/app/qa.py's rmPrefix: strip the cell first and only
+// then remove a leading question/answer label. The table path hands over cells
+// exactly as the parser read them, so a single leading space used to defeat the
+// ^-anchored pattern and leave the label in place — the chunk then read
+// "问题： Q: …" instead of "问题：…", duplicating the prefix the chunker adds.
 func rmQAPrefix(txt string) string {
-	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(txt, ""))
-}
-
-func stringPtrVal(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
+	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(strings.TrimSpace(txt), ""))
 }
 
 func qaTableDelimiter(upstream schema.ChunkerFromUpstream) string {
@@ -225,59 +202,6 @@ func qaTableDelimiter(upstream schema.ChunkerFromUpstream) string {
 
 var mdHeading = regexp.MustCompile(`^(#*)`)
 
-func extractQAMarkdown(md string) []qaPair {
-	if md == "" {
-		return nil
-	}
-	lines := strings.Split(md, "\n")
-	var pairs []qaPair
-	var questionStack []string
-	var levelStack []int
-	var answer []string
-	curRow := -1
-	codeBlock := false
-
-	flushAnswer := func() {
-		joined := strings.TrimSpace(strings.Join(answer, "\n"))
-		if joined != "" && len(questionStack) > 0 {
-			sumQ := strings.Join(questionStack, "\n")
-			pairs = append(pairs, qaPair{Question: sumQ, Answer: joined, RowNum: curRow})
-		}
-		answer = nil
-	}
-
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			codeBlock = !codeBlock
-		}
-		if codeBlock {
-			answer = append(answer, line)
-			continue
-		}
-
-		m := mdHeading.FindStringSubmatch(line)
-		level := len(m[1])
-		if level == 0 || level > 6 {
-			answer = append(answer, line)
-			continue
-		}
-
-		flushAnswer()
-		question := strings.TrimSpace(line[level:])
-		curRow = i
-
-		for len(levelStack) > 0 && level <= levelStack[len(levelStack)-1] {
-			questionStack = questionStack[:len(questionStack)-1]
-			levelStack = levelStack[:len(levelStack)-1]
-		}
-		questionStack = append(questionStack, question)
-		levelStack = append(levelStack, level)
-	}
-	flushAnswer()
-	return pairs
-}
-
 // ---------------------------------------------------------------------------
 // Text / delimiter-based QA extraction (txt, csv)
 // ---------------------------------------------------------------------------
@@ -287,7 +211,7 @@ func extractQAText(text string) []qaPair {
 		return nil
 	}
 	lines := strings.Split(text, "\n")
-	delimiter := detectDelimiter(lines)
+	delimiter := detectDelimiter(text)
 
 	if delimiter == "\t" {
 		return extractQATextTab(lines)
@@ -390,20 +314,65 @@ func extractQATextCSV(text string, lines []string) []qaPair {
 	return pairs
 }
 
-func detectDelimiter(lines []string) string {
-	comma, tab := 0, 0
-	for _, line := range lines {
-		if len(strings.Split(line, ",")) == 2 {
-			comma++
+// detectDelimiter decides how a text Q&A payload separates question from
+// answer, mirroring Python's csv_pair_delimiter (rag/app/qa.py): TAB is the
+// documented delimiter, but a file that reads as comma separated must keep
+// reading with comma.
+//
+// A file with no TAB anywhere is comma separated. Otherwise the payload is read
+// as comma-separated records, and a record that carries a TAB is TAB separated
+// — unless it is already known to be comma separated (a non-first record with
+// exactly two non-empty values). When the counts disagree, the record shapes
+// decide: comma wins when "two values, no TAB" records outnumber the rest.
+//
+// The whole payload goes through one reader, as in extractQATextCSV, so a
+// quoted field spanning physical lines stays one record instead of fragmenting
+// into row shapes the real file does not have. An unparseable payload falls
+// back to TAB.
+func detectDelimiter(text string) string {
+	if !strings.Contains(text, "\t") {
+		return ","
+	}
+
+	tabFreePairs, otherRows := 0, 0
+	r := csv.NewReader(strings.NewReader(text))
+	r.FieldsPerRecord = -1
+	r.LazyQuotes = true
+	for {
+		row, err := r.Read()
+		if err == io.EOF {
+			break
 		}
-		if len(strings.Split(line, "\t")) == 2 {
-			tab++
+		if err != nil {
+			return "\t"
+		}
+		values := 0
+		rowHasTab := false
+		for _, field := range row {
+			if strings.TrimSpace(field) != "" {
+				values++
+			}
+			if strings.Contains(field, "\t") {
+				rowHasTab = true
+			}
+		}
+		if values == 0 {
+			continue
+		}
+		firstRow := tabFreePairs+otherRows == 0
+		if rowHasTab && (firstRow || values != 2) {
+			return "\t"
+		}
+		if values == 2 && !rowHasTab {
+			tabFreePairs++
+		} else {
+			otherRows++
 		}
 	}
-	if tab >= comma {
-		return "\t"
+	if tabFreePairs > otherRows {
+		return ","
 	}
-	return ","
+	return "\t"
 }
 
 // ---------------------------------------------------------------------------
@@ -461,20 +430,6 @@ func extractQAJSON(items []schema.ChunkDoc, delimiter string) []qaPair {
 		}
 	}
 	return pairs
-}
-
-// extractQATable turns table markup from an HTML payload into Q&A pairs: the
-// JSON dispatch routes on the same walker, so both paths share
-// qaPairsFromRows. These items carry no positions payload of their own.
-func extractQATable(htmlStr, delimiter string) []qaPair {
-	if htmlStr == "" {
-		return nil
-	}
-	td, err := tableutil.ParseTableHTML(htmlStr)
-	if err != nil || td == nil {
-		return nil
-	}
-	return qaPairsFromRows(tableutil.ResolveRows(td, tableutil.RowsQA), delimiter, nil, false)
 }
 
 // qaPairsFromRows builds the pairs of one table: the first two non-empty

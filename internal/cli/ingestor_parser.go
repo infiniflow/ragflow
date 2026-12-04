@@ -1,0 +1,383 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package cli
+
+import (
+	"fmt"
+)
+
+// Command parsers
+func (p *Parser) parseIngestorLoginUser() (*Command, error) {
+	cmd := NewCommand("ingestor_login_user")
+
+	p.nextToken() // consume LOGIN
+	if p.curToken.Type != TokenUser {
+		return nil, fmt.Errorf("expected USER after LOGIN")
+	}
+
+	p.nextToken()
+	email, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Params["email"] = email
+
+	p.nextToken()
+	// Optional: PASSWORD 'password'
+	if p.curToken.Type == TokenPassword {
+		p.nextToken()
+		var password string
+		password, err = p.parseQuotedString()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Params["password"] = password
+		p.nextToken()
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+func (p *Parser) parseIngestorLogout() (*Command, error) {
+	cmd := NewCommand("ingestor_logout")
+	p.nextToken()
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseIngestorPingServer() (*Command, error) {
+	cmd := NewCommand("ingestor_ping_server")
+	p.nextToken()
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+// region LIST commands
+
+func (p *Parser) parseIngestorListCommands() (*Command, error) {
+	p.nextToken() // consume LIST
+
+	switch p.curToken.Type {
+	case TokenAPI:
+		return p.parseIngestorListAPIServers()
+	case TokenIngestor:
+		return p.parseIngestorListIngestorServers()
+	default:
+		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
+	}
+}
+
+func (p *Parser) parseIngestorListAPIServers() (*Command, error) {
+	cmd := NewCommand("ingestor_list_ingestor_servers")
+	p.nextToken() // consume DATASETS
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseIngestorListIngestorServers() (*Command, error) {
+	cmd := NewCommand("ingestor_list_ingestor_servers")
+	p.nextToken() // consume DATASETS
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+// endregion LIST commands
+
+// region SHOW commands
+
+func (p *Parser) parseIngestorShowCommands() (*Command, error) {
+	p.nextToken() // consume SHOW
+	switch p.curToken.Type {
+	case TokenVersion:
+		return p.parseIngestorShowVersion()
+	case TokenAdmin:
+		return p.parseIngestorShowAdmin()
+	case TokenAPI:
+		return p.parseIngestorShowAPI()
+	case TokenIngestor:
+		return p.parseIngestorShowIngestor()
+	case TokenLog:
+		return p.parseIngestorShowLogCommands()
+	case TokenHardware:
+		return p.parseIngestorShowHardware()
+	default:
+		return nil, fmt.Errorf("unknown SHOW target: %s", p.curToken.Value)
+	}
+}
+
+func (p *Parser) parseIngestorShowVersion() (*Command, error) {
+	p.nextToken() // consume VERSION
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return NewCommand("ingestor_show_version"), nil
+}
+
+// SHOW ADMIN SERVER
+func (p *Parser) parseIngestorShowAdmin() (*Command, error) {
+	p.nextToken() // consume ADMIN
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenServer:
+		p.nextToken()
+		cmd = NewCommand("ingestor_show_admin_server")
+	default:
+		return nil, fmt.Errorf("expected SERVER after ADMIN")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+// SHOW API SERVER <server_name>
+func (p *Parser) parseIngestorShowAPI() (*Command, error) {
+	p.nextToken() // consume Ingestor
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenServer:
+		p.nextToken()
+		cmd = NewCommand("ingestor_show_ingestor_server")
+
+		serverName, err := p.parseQuotedString()
+		if err != nil {
+			return nil, fmt.Errorf("expected API server name: %w", err)
+		}
+		cmd.Params["ingestor_server_name"] = serverName
+		p.nextToken()
+
+	default:
+		return nil, fmt.Errorf("expected SERVER after API")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// SHOW INGESTOR SERVER <server_name>
+func (p *Parser) parseIngestorShowIngestor() (*Command, error) {
+	p.nextToken() // consume Ingestor
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenServer:
+		p.nextToken()
+		cmd = NewCommand("ingestor_show_ingestor_server")
+
+		serverName, err := p.parseQuotedString()
+		if err != nil {
+			return nil, fmt.Errorf("expected Ingestor server name: %w", err)
+		}
+		cmd.Params["ingestor_server_name"] = serverName
+		p.nextToken()
+
+	default:
+		return nil, fmt.Errorf("expected SERVER after Ingestor")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+func (p *Parser) parseIngestorShowLogCommands() (*Command, error) {
+	p.nextToken() // consume LOG
+
+	switch p.curToken.Type {
+	case TokenLevel:
+		return p.parseIngestorShowLogLevel()
+	default:
+		return nil, fmt.Errorf("expected LEVEL after LOG")
+	}
+}
+
+func (p *Parser) parseIngestorShowLogLevel() (*Command, error) {
+	p.nextToken() // consume LEVEL
+
+	cmd := NewCommand("ingestor_show_log_level")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// SHOW HARDWARE
+func (p *Parser) parseIngestorShowHardware() (*Command, error) {
+	p.nextToken() // consume HARDWARE
+	cmd := NewCommand("ingestor_show_hardware")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// region SET commands
+
+func (p *Parser) parseIngestorSetCommands() (*Command, error) {
+	p.nextToken() // consume SET
+
+	switch p.curToken.Type {
+	case TokenLog:
+		return p.parseIngestorSetLog()
+	default:
+		return nil, fmt.Errorf("unknown SET target: %s", p.curToken.Value)
+	}
+}
+
+func (p *Parser) parseIngestorSetLog() (*Command, error) {
+	p.nextToken() // consume LOG
+
+	switch p.curToken.Type {
+	case TokenLevel:
+		return p.parseIngestorSetLogLevel()
+	default:
+		return nil, fmt.Errorf("unknown log target: %s", p.curToken.Value)
+	}
+}
+
+func (p *Parser) parseIngestorSetLogLevel() (*Command, error) {
+	p.nextToken() // consume LEVEL
+
+	cmd := NewCommand("ingestor_set_log_level")
+	switch p.curToken.Type {
+	case TokenDebug:
+		cmd.Params["level"] = "debug"
+	case TokenInfo:
+		cmd.Params["level"] = "info"
+	case TokenWarn:
+		cmd.Params["level"] = "warn"
+	case TokenError:
+		cmd.Params["level"] = "error"
+	case TokenFatal:
+		cmd.Params["level"] = "fatal"
+	case TokenPanic:
+		cmd.Params["level"] = "panic"
+	default:
+		return nil, fmt.Errorf("unknown log level: %s", p.curToken.Value)
+	}
+	p.nextToken()
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+// endregion SET commands
+
+// region RESET commands
+
+func (p *Parser) parseIngestorUseCommands() (*Command, error) {
+	p.nextToken() // consume USE
+
+	switch p.curToken.Type {
+	case TokenAPI:
+		return p.parseIngestorUseAPIServer()
+	case TokenAdmin:
+		return p.parseIngestorUseAdminServer()
+	case TokenIngestor:
+		return p.parseIngestorUseAdminServer()
+	default:
+		return nil, fmt.Errorf("expected MODEL or SKILL after USE")
+	}
+}
+
+func (p *Parser) parseIngestorUseAPIServer() (*Command, error) {
+	p.nextToken() // consume Ingestor
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+	cmd := NewCommand("ingestor_use_ingestor_server")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseIngestorUseIngestorServer() (*Command, error) {
+	p.nextToken() // consume Ingestor
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+	cmd := NewCommand("ingestor_use_ingestor_server")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseIngestorUseAdminServer() (*Command, error) {
+	p.nextToken() // consume ADMIN
+
+	cmd := NewCommand("ingestor_use_admin_server")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}

@@ -37,6 +37,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
@@ -332,10 +333,13 @@ func (e *failingDeleteDocEngine) DeleteChunks(context.Context, map[string]interf
 
 type sourceAvailabilityDocEngine struct {
 	fakeChatDocEngine
+	engineType       engine.EngineType
 	updateConditions []map[string]interface{}
 	search           *types.SearchRequest
 	updateValues     []map[string]interface{}
 }
+
+func (e *sourceAvailabilityDocEngine) GetType() string { return string(e.engineType) }
 
 func (e *sourceAvailabilityDocEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.search = req
@@ -2553,7 +2557,7 @@ func TestStopParseDocuments_Success(t *testing.T) {
 	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
 
 	svc := testDocumentService(t)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	result, err := svc.StopParseDocuments(ctx, "kb-1", []string{"doc-1"})
 	if err != nil {
 		t.Fatalf("StopParseDocuments failed: %v", err)
@@ -2587,7 +2591,7 @@ func TestStopParseDocuments_CancelStatus(t *testing.T) {
 	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.STOPPED)
 
 	svc := testDocumentService(t)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	result, err := svc.StopParseDocuments(ctx, "kb-1", []string{"doc-1"})
 	if err != nil {
 		t.Fatalf("StopParseDocuments failed: %v", err)
@@ -2608,7 +2612,7 @@ func TestStopParseDocuments_NotRunningOrCancel(t *testing.T) {
 	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
 
 	svc := testDocumentService(t)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	result, err := svc.StopParseDocuments(ctx, "kb-1", []string{"doc-1"})
 	if err != nil {
 		t.Fatalf("StopParseDocuments failed: %v", err)
@@ -2637,7 +2641,7 @@ func TestStopParseDocuments_UnfinishedTask(t *testing.T) {
 	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
 
 	svc := testDocumentService(t)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	result, err := svc.StopParseDocuments(ctx, "kb-1", []string{"doc-1"})
 	if err != nil {
 		t.Fatalf("StopParseDocuments failed: %v", err)
@@ -2702,7 +2706,7 @@ func TestStopParseDocuments_Deduplicate(t *testing.T) {
 	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
 
 	svc := testDocumentService(t)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	result, err := svc.StopParseDocuments(ctx, "kb-1", []string{"doc-1", "doc-1", "doc-1"})
 	if err != nil {
 		t.Fatalf("StopParseDocuments failed: %v", err)
@@ -3234,8 +3238,8 @@ func TestUpdateDatasetDocumentMissingDocumentReturnsDataError(t *testing.T) {
 	if code != common.CodeDataError {
 		t.Fatalf("code = %v, want %v", code, common.CodeDataError)
 	}
-	if err.Error() != "the dataset doesn't own the document" {
-		t.Fatalf("error = %q, want missing-document response", err.Error())
+	if err.Error() != "can't find this document" {
+		t.Fatalf("error = %q, want missing-document error", err.Error())
 	}
 }
 
@@ -3787,7 +3791,7 @@ func TestUpdateDocumentChunkAvailabilityTogglesFinalProducts(t *testing.T) {
 }
 
 func TestDocumentKnowledgeCompileTypesIncludesUnavailableProducts(t *testing.T) {
-	docEngine := &sourceAvailabilityDocEngine{}
+	docEngine := &sourceAvailabilityDocEngine{engineType: engine.EngineElasticsearch}
 	svc := testDocumentService(t)
 	svc.docEngine = docEngine
 
@@ -3797,6 +3801,18 @@ func TestDocumentKnowledgeCompileTypesIncludesUnavailableProducts(t *testing.T) 
 	}
 	if docEngine.search == nil || !docEngine.search.IncludeUnavailable {
 		t.Fatalf("knowledge compile type search = %#v, want unavailable products included", docEngine.search)
+	}
+	wantFilter := map[string]any{
+		"and": []map[string]any{
+			{"doc_id": []string{"doc-1"}, "kb_id": []string{"kb-1"}},
+			{"or": []map[string]any{
+				{"exists": "compile_kwd"},
+				{"exists": "compilation_template_kind_kwd"},
+			}},
+		},
+	}
+	if !reflect.DeepEqual(docEngine.search.Filter, wantFilter) || !reflect.DeepEqual(docEngine.search.KbIDs, []string{"kb-1"}) {
+		t.Fatalf("knowledge compile type search = %#v, want compiled rows scoped to doc-1 in kb-1", docEngine.search)
 	}
 	for _, want := range []string{"tree", "structure", "wiki"} {
 		found := false
@@ -3809,6 +3825,42 @@ func TestDocumentKnowledgeCompileTypesIncludesUnavailableProducts(t *testing.T) 
 		if !found {
 			t.Fatalf("variants = %v, missing %q", variants, want)
 		}
+	}
+}
+
+type compiledChunkGroupEngine struct {
+	engine.DocEngine
+	request types.ChunkGroupRequest
+}
+
+func (e *compiledChunkGroupEngine) GroupChunks(_ context.Context, req types.ChunkGroupRequest, visit types.ChunkGroupVisitor) error {
+	e.request = req
+	for _, group := range []types.ChunkGroup{
+		{Fields: map[string]any{"compile_kwd": "graph"}, Count: 20000},
+		{Fields: map[string]any{"compilation_template_kind_kwd": "page_index"}, Count: 100},
+		{Fields: map[string]any{"compile_kwd": "tree", "type_kwd": "nav_doc"}, Count: 1},
+	} {
+		if err := visit(group); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestDocumentKnowledgeCompileTypesFromGroups(t *testing.T) {
+	eng := &compiledChunkGroupEngine{}
+	svc := testDocumentService(t)
+	svc.docEngine = eng
+	variants, taskTypes, err := svc.documentKnowledgeCompileTypes(t.Context(), "tenant-1", "kb-1", "doc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(variants, []string{"structure"}) || !reflect.DeepEqual(taskTypes, []string{"Graph", "PageIndex"}) {
+		t.Fatalf("variants = %v, task types = %v", variants, taskTypes)
+	}
+	if !eng.request.IncludeUnavailable || eng.request.DatasetID != "kb-1" ||
+		!reflect.DeepEqual(eng.request.Filter["doc_id"], []string{"doc-1"}) {
+		t.Fatalf("grouping request = %#v, want document scope including unavailable rows", eng.request)
 	}
 }
 
@@ -4311,7 +4363,7 @@ func TestBatchUpdateDocumentMetadatasMatchesPythonSemantics(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	resp, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
 		DocumentIDs: []string{"doc-1", "doc-2", "doc-3"},
 	}, []MetadataUpdate{
@@ -4373,7 +4425,7 @@ func TestBatchUpdateDocumentMetadatasDeletesEmptyMetadataAndNoOps(t *testing.T) 
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	resp, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
 		DocumentIDs: []string{"doc-1", "doc-2"},
 	}, nil, []MetadataDelete{{Key: "status", Value: "draft"}})
@@ -4402,7 +4454,7 @@ func TestBatchUpdateDocumentMetadatasNormalizesNumberValues(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	resp, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
 		DocumentIDs: []string{"doc-1"},
 	}, []MetadataUpdate{
@@ -4521,7 +4573,10 @@ func TestUpdateDatasetDocumentParseTypeBuiltin(t *testing.T) {
 	// the builtin branch's canvas-clearing behavior would go undetected.
 	priorPipeline := "1234567890abcdef1234567890abcdef"
 	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").
-		Update("pipeline_id", priorPipeline).Error; err != nil {
+		Updates(map[string]any{
+			"pipeline_id":         priorPipeline,
+			"pipeline_version_id": "v-builtin-0001",
+		}).Error; err != nil {
 		t.Fatalf("seed prior pipeline: %v", err)
 	}
 
@@ -4552,6 +4607,12 @@ func TestUpdateDatasetDocumentParseTypeBuiltin(t *testing.T) {
 	}
 	if updated.PipelineID != nil && *updated.PipelineID != "" {
 		t.Fatalf("persisted pipeline_id = %q, want cleared", *updated.PipelineID)
+	}
+	// The pin goes with the canvas it was made on: a row that kept it would name
+	// a version of a pipeline it no longer runs under, and the history would read
+	// the switch as "tracking the latest version".
+	if updated.PipelineVersionID != nil {
+		t.Fatalf("persisted pipeline_version_id = %q, want cleared", *updated.PipelineVersionID)
 	}
 }
 
@@ -5561,7 +5622,7 @@ func TestFileDeleteRemovesLinkedDocument(t *testing.T) {
 	// We need a local-source file so the deletion path is exercised.
 	loc := "doc.pdf"
 	testFile := &entity.File{
-		ID: "file-1", ParentID: "kb-1", TenantID: "tenant-1", CreatedBy: "user-1",
+		ID: "file-1", ParentID: "kb-1", UserID: "user-1", TenantID: "tenant-1", CreatedBy: "user-1",
 		Name: "test.pdf", Location: &loc, SourceType: "", Type: "pdf",
 	}
 	if err := dao.DB.Create(testFile).Error; err != nil {

@@ -22,6 +22,7 @@ export default {
       next: 'Weiter',
       create: 'Erstellen',
       edit: 'Bearbeiten',
+      configuration: 'Konfiguration',
       upload: 'Hochladen',
       english: 'Englisch',
       portugueseBr: 'Portugiesisch (Brasilien)',
@@ -179,7 +180,6 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
       },
       sideBar: {
         messages: 'Nachrichten',
-        configuration: 'Konfiguration',
       },
     },
     knowledgeList: {
@@ -290,14 +290,13 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
       chunkMethodTab: 'Chunk-Methode',
       testResults: 'Ergebnisse',
       testSetting: 'Einstellung',
-      retrievalTesting: 'Abruftest',
+      retrievalTesting: 'Abruf',
       retrievalTestingDescription:
-        'Führen Sie einen Abruftest durch, um zu prüfen, ob RAGFlow die beabsichtigten Inhalte für das LLM wiederherstellen kann.',
+        'Führen Sie einen Abruf durch, um zu prüfen, ob RAGFlow die beabsichtigten Inhalte für das LLM wiederherstellen kann.',
       Parse: 'Analysieren',
       dataset: 'Datensatz',
-      testing: 'Abruftest',
+      testing: 'Abruf',
       files: 'Dateien',
-      configuration: 'Konfiguration',
       knowledgeGraph: 'Wissensgraph',
       name: 'Name',
       namePlaceholder: 'Bitte Namen eingeben!',
@@ -326,7 +325,7 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
       noTestResultsForNotRuned:
         'Es wurde noch kein Test durchgeführt. Ergebnisse werden hier angezeigt.',
       testingDescription:
-        'Führen Sie einen Abruftest durch, um zu prüfen, ob RAGFlow die beabsichtigten Inhalte für das LLM wiederherstellen kann.',
+        'Führen Sie einen Abruf durch, um zu prüfen, ob RAGFlow die beabsichtigten Inhalte für das LLM wiederherstellen kann.',
       similarityThreshold: 'Ähnlichkeitsschwelle',
       similarityThresholdTip:
         'RAGFlow verwendet beim Abruf entweder eine Kombination aus gewichteter Schlüsselwortähnlichkeit und gewichteter Vektorkosinusähnlichkeit oder, wenn ein Reranker-Modell ausgewählt ist, eine Kombination aus gewichteter Schlüsselwortähnlichkeit und gewichtetem Reranking-Score. Dieser Parameter legt den Schwellenwert für die Ähnlichkeit zwischen der Benutzeranfrage und den Chunks fest. Jeder Chunk mit einem Ähnlichkeitswert unter diesem Schwellenwert wird aus den Ergebnissen ausgeschlossen. Standardmäßig ist der Schwellenwert auf 20 festgelegt. Das bedeutet, dass nur Chunks mit einem hybriden Ähnlichkeitswert von 20 oder höher abgerufen werden. Wenn die Gewichtung der Vektorähnlichkeit auf 0 gesetzt ist, gilt dieser Schwellenwert nicht.',
@@ -2055,7 +2054,7 @@ Beispiel: Virtual Hosted Style`,
       }`,
       datatype: 'MIME-Typ der HTTP-Anfrage',
       insertVariableTip: 'Eingabe / Variablen einfügen',
-      historyVersion: 'Versionsverlauf',
+      historyVersion: 'Versionen',
       version: {
         created: 'Erstellt',
         details: 'Versionsdetails',
@@ -2196,14 +2195,13 @@ Dieser Prozess aggregiert Variablen aus mehreren Zweigen in eine einzelne Variab
       parserDescription:
         'Extrahiert Rohtext und Struktur aus Dateien für die nachgelagerte Verarbeitung.',
       tokenizer: 'Indexer',
-      tokenizerRequired: 'Bitte fügen Sie zuerst den Indexer-Knoten hinzu',
       tokenizerDescription:
         'Transformiert Text in die erforderliche Datenstruktur (z.B. Vektoreinbettungen für die Embedding-Suche) abhängig von der gewählten Suchmethode.',
       tokenChunkerDescription:
         'Teilt Text in Chunks nach Token-Länge mit optionalen Trennzeichen und Überlappung.',
       titleChunkerDescription:
         'Teilt Dokumente in Abschnitte nach Titelhierarchie mit Regex-Regeln für feinere Kontrolle.',
-      extractor: 'Transformer',
+      extractor: 'Extractor',
       extractorDescription:
         'Verwendet ein LLM, um strukturierte Erkenntnisse aus Dokument-Chunks zu extrahieren – wie Zusammenfassungen, Klassifizierungen usw.',
       outputFormat: 'Ausgabeformat',
@@ -2234,8 +2232,6 @@ Der Indexer speichert den Inhalt in den entsprechenden Datenstrukturen für die 
       markdownImageResponseType: 'Markdown-Bildantworttyp',
       systemPromptPlaceholder:
         'System-Prompt für Bildanalyse eingeben, wenn leer, wird der Systemstandardwert verwendet',
-      exportJson: 'JSON exportieren',
-      viewResult: 'Ergebnis anzeigen',
       running: 'Läuft',
       summary: 'Zusammenfassung',
       keywords: 'Schlüsselwörter',

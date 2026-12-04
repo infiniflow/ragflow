@@ -24,43 +24,60 @@ function toTreeNode(x: IFile): TreeNodeType {
   };
 }
 
-export function useTagFileTree(value?: string, resourceTenantId?: string) {
+export function useTagFileTree(value?: string, accessUserId?: string | null) {
   const { fetchList } = useFetchPureFileList();
 
   const [treeData, setTreeData] = useState<TreeNodeType[]>([]);
-  const resourceTenantIdRef = useRef(resourceTenantId);
-  resourceTenantIdRef.current = resourceTenantId;
-  const appendFiles = useCallback((files: IFile[], tenantId?: string) => {
-    if (resourceTenantIdRef.current !== tenantId) {
-      return;
-    }
-    setTreeData((tree) =>
-      uniqBy(
-        tree.concat(
-          files
-            .filter(
-              (x) =>
-                isFolderType(x.type) ||
-                AllowedExtensions.includes(getExtension(x.name)),
-            )
-            .map(toTreeNode),
+  const rootLoadRef = useRef<{ accessUserId?: string | null }>();
+  const accessUserIdRef = useRef(accessUserId);
+  accessUserIdRef.current = accessUserId;
+  const appendFiles = useCallback(
+    (files: IFile[], ownerUserId?: string | null) => {
+      if (accessUserIdRef.current !== ownerUserId) {
+        return;
+      }
+      setTreeData((tree) =>
+        uniqBy(
+          tree.concat(
+            files
+              .filter(
+                (x) =>
+                  isFolderType(x.type) ||
+                  AllowedExtensions.includes(getExtension(x.name)),
+              )
+              .map(toTreeNode),
+          ),
+          'id',
         ),
-        'id',
-      ),
-    );
-  }, []);
+      );
+    },
+    [],
+  );
 
   const loadData = useCallback(
     async ({ id }: TreeNodeType) => {
+      if (!accessUserId) {
+        return;
+      }
+      // An empty or fully filtered listing still counts as a loaded root.
+      if (!id) {
+        if (
+          rootLoadRef.current &&
+          rootLoadRef.current.accessUserId === accessUserId
+        ) {
+          return;
+        }
+        rootLoadRef.current = { accessUserId };
+      }
       const ret = await fetchList({
         parentId: id as string,
-        tenantId: resourceTenantId,
+        accessUserId,
       }).catch(() => null);
       if (ret?.code === 0) {
-        appendFiles(ret.data.files, resourceTenantId);
+        appendFiles(ret.data.files, accessUserId);
       }
     },
-    [fetchList, appendFiles, resourceTenantId],
+    [fetchList, appendFiles, accessUserId],
   );
 
   // Resolve a previously saved selection: the tree is lazy-loaded, so a file
@@ -70,10 +87,11 @@ export function useTagFileTree(value?: string, resourceTenantId?: string) {
   useEffect(() => {
     setTreeData([]);
     resolvedValueRef.current = '';
-  }, [resourceTenantId]);
+  }, [accessUserId]);
 
   useEffect(() => {
     if (
+      !accessUserId ||
       !value ||
       resolvedValueRef.current === value ||
       treeData.some((x) => x.id === value)
@@ -85,7 +103,7 @@ export function useTagFileTree(value?: string, resourceTenantId?: string) {
       const response = await fileManagerService
         .getAllParentFolder(
           {
-            ...(resourceTenantId ? { tenant_id: resourceTenantId } : {}),
+            ...(accessUserId ? { access_user_id: accessUserId } : {}),
           },
           `${value}/ancestors`,
         )
@@ -93,7 +111,7 @@ export function useTagFileTree(value?: string, resourceTenantId?: string) {
       if (!response) {
         return;
       }
-      if (resourceTenantIdRef.current !== resourceTenantId) {
+      if (accessUserIdRef.current !== accessUserId) {
         return;
       }
       const folders: IFile[] =
@@ -112,20 +130,20 @@ export function useTagFileTree(value?: string, resourceTenantId?: string) {
         }
         const ret = await fetchList({
           parentId: folder.id,
-          tenantId: resourceTenantId,
+          accessUserId,
         }).catch(() => null);
         if (!ret) {
           return;
         }
-        if (resourceTenantIdRef.current !== resourceTenantId) {
+        if (accessUserIdRef.current !== accessUserId) {
           return;
         }
         if (ret.code === 0) {
-          appendFiles(ret.data.files, resourceTenantId);
+          appendFiles(ret.data.files, accessUserId);
         }
       }
     })();
-  }, [value, treeData, fetchList, appendFiles, resourceTenantId]);
+  }, [value, treeData, fetchList, appendFiles, accessUserId]);
 
   return { treeData, loadData };
 }

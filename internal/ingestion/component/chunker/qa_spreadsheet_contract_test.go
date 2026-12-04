@@ -30,10 +30,9 @@ func TestDelimitedQAFirstRowIsData(t *testing.T) {
 				t.Fatal(res.Err)
 			}
 			out, err := comp.Invoke(t.Context(), nil, map[string]any{
-				"name":          tc.name,
-				"file_type":     string(fileType),
-				"output_format": "json",
-				"json":          res.JSON,
+				"name":      tc.name,
+				"file_type": string(fileType),
+				"json":      res.JSON,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -104,19 +103,21 @@ func TestTSVQAContinuationKeepsTabs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, fileType, format string }{
-		{"qa.tsv", "", "json"},
-		{"qa.TSV", "csv", "json"},
-		{"qa", "tsv", "html"},
+	rows := []map[string]any{spreadsheetSegmentItem("Sheet1", []string{"q1", "a1"}, [][]string{{"x", "", "z"}}, 1, 2)}
+	htmlTable := []map[string]any{tableItem(t, "<table><tr><td>q1</td><td>a1</td></tr><tr><td>x</td><td></td><td>z</td></tr></table>")}
+	earlierRows := []map[string]any{tableItem(t, "<table><tr><td>old question</td><td>old answer</td></tr></table>")}
+	for _, tc := range []struct {
+		name, fileType    string
+		chunks, jsonItems []map[string]any
+	}{
+		{"qa.tsv", "", nil, rows},
+		{"qa.TSV", "csv", rows, earlierRows},
+		{"qa", "tsv", htmlTable, nil},
 	} {
-		t.Run(tc.name+"/"+tc.format, func(t *testing.T) {
-			input := map[string]any{"name": tc.name, "file_type": tc.fileType, "output_format": tc.format}
-			if tc.format == "html" {
-				input["html"] = "<table><tr><td>q1</td><td>a1</td></tr><tr><td>x</td><td></td><td>z</td></tr></table>"
-			} else {
-				input["json"] = []map[string]any{spreadsheetSegmentItem("Sheet1", []string{"q1", "a1"}, [][]string{{"x", "", "z"}}, 1, 2)}
-			}
-			out, err := comp.Invoke(t.Context(), nil, input)
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := comp.Invoke(t.Context(), nil, map[string]any{
+				"name": tc.name, "file_type": tc.fileType, "chunks": tc.chunks, "json": tc.jsonItems,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -144,7 +145,7 @@ func TestTSVQAUsesSourceRowWidth(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := comp.Invoke(t.Context(), nil, map[string]any{
-		"name": "qa.tsv", "file_type": "csv", "output_format": "json", "json": res.JSON,
+		"name": "qa.tsv", "file_type": "csv", "chunks": res.JSON,
 	})
 	if err != nil {
 		t.Fatal(err)

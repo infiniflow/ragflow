@@ -116,7 +116,7 @@ export default function SearchingView({
         {showLogo && <RAGFlowLogo onClick={handleLogoClick} />}
         <div
           className={cn(
-            'rounded-lg text-primary text-xl sticky flex h-full flex-1 flex-col justify-center',
+            'rounded-lg text-primary text-xl sticky flex h-full min-w-0 flex-1 flex-col justify-center',
             showLogo ? 'ml-16 3xl:w-2/3 3xl:flex-none' : 'ml-0',
           )}
         >
@@ -265,8 +265,11 @@ export default function SearchingView({
                               }}
                               className={classNames(
                                 // Keep whitespaces?
-                                'text-wrap break-words whitespace-pre text-base',
+                                'text-wrap break-words whitespace-pre text-base overflow-x-auto scrollbar-thin',
                                 '[&_em]:text-accent-primary [&_em]:not-italic',
+                                '[&_table]:w-full [&_table]:min-w-max [&_table]:border-collapse [&_table]:text-sm',
+                                '[&_th]:border [&_th]:border-border-button [&_th]:bg-bg-card [&_th]:px-2 [&_th]:py-1 [&_th]:text-left',
+                                '[&_td]:border [&_td]:border-border-button [&_td]:px-2 [&_td]:py-1 [&_td]:whitespace-nowrap',
                               )}
                             />
                           </div>
@@ -378,3 +381,9 @@ export default function SearchingView({
     </section>
   );
 }
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - Constrain search result widths and make wide chunk tables horizontally
+ *   scrollable; this page-specific markup cannot be replaced by an overlay.
+ */

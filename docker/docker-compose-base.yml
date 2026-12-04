@@ -198,6 +198,48 @@ services:
     restart: unless-stopped
 
 
+  opengauss:
+    profiles: [opengauss]
+    image: ${OPENGAUSS_IMAGE:-opengauss/opengauss-server:7.0.0-RC3.B025}
+    platform: ${OPENGAUSS_PLATFORM:-}
+    shm_size: 1g
+    env_file: ./opengauss/compose.env
+    environment:
+      OPENGAUSS_IMAGE: ${OPENGAUSS_IMAGE:-opengauss/opengauss-server:7.0.0-RC3.B025}
+      GS_DB: postgres
+      GS_PORT: ${OPENGAUSS_PORT:-5432}
+      PGPORT: ${OPENGAUSS_PORT:-5432}
+    # The image requires an initial administrator password. RAGFlow uses
+    # its own login; local administration is available via the omm socket.
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        if [[ "$$OPENGAUSS_IMAGE" == opengauss/opengauss-server:7.0.0-RC3.B025 && "$$(uname -m)" == x86_64 ]] &&
+           { ! grep -qw avx512dq /proc/cpuinfo || ! grep -qw avx512vl /proc/cpuinfo; }; then
+          echo "The amd64 openGauss B025 image requires AVX-512DQ/VL for HNSW. See docker/README.md for deployment options." >&2
+          exit 1
+        fi
+        export GS_PASSWORD="Og1!$$(openssl rand -hex 12)"
+        exec entrypoint.sh gaussdb
+    volumes:
+      - opengauss_data:/var/lib/opengauss/data
+      - ./opengauss/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          test "$$(cat /proc/1/comm)" = gaussdb &&
+          gosu omm bash -lc 'gsql -h 127.0.0.1 -U "$$OPENGAUSS_USER"
+          -W "$$OPENGAUSS_PASSWORD" -d "$$OPENGAUSS_DATABASE" -Atc "SELECT 1"' | grep -qx 1
+      interval: 5s
+      timeout: 5s
+      start_period: 60s
+      retries: 24
+    networks:
+      - ragflow
+    restart: unless-stopped
+
   vastbase:
     # `vastbase` serves the doc engine; `metadata-vastbase` additionally lets
     # the same instance carry the business metadata (DB_TYPE=vastbase).
@@ -223,7 +265,7 @@ services:
     # network. Remote access is an explicit opt-in through VB_BIND_ADDR
     # (e.g. 0.0.0.0 or a specific interface IP) in docker/.env.
     ports:
-      - ${VB_BIND_ADDR:-127.0.0.1}:${EXPOSE_VB_PORT:-5432}:5432
+      - ${VB_BIND_ADDR:-127.0.0.1}:${VB_PORT:-5432}:5432
     volumes:
       - vastbase_data:/home/vastbase/data
       - ./vastbase/init:/docker-entrypoint-initdb.d
@@ -338,7 +380,7 @@ services:
       - --innodb-io-capacity-max=4000
       - --innodb-redo-log-capacity=1G
     ports:
-      - ${EXPOSE_MYSQL_PORT}:3306
+      - ${MYSQL_PORT}:3306
     volumes:
       - mysql_data:/var/lib/mysql
       - ./init.sql:/data/application/init.sql
@@ -453,8 +495,8 @@ services:
         soft: 65536
         hard: 65536
     ports:
-      - ${EXPOSE_NATS_PORT:-4222}:4222
-      - ${EXPOSE_NATS_MONITORING_PORT:-8222}:8222
+      - ${NATS_PORT:-4222}:4222
+      - ${NATS_MONITORING_PORT:-8222}:8222
     volumes:
       - nats_data:/data
     command: -js -sd /data --http_port 8222
@@ -546,7 +588,7 @@ services:
       - clickhouse_data:/var/lib/clickhouse
       - ./init-clickhouse.sql:/docker-entrypoint-initdb.d/init.sql
     ports:
-      - ${EXPOSE_CLICKHOUSE_TCP_PORT:-9900}:9000
+      - ${CLICKHOUSE_TCP_PORT:-9900}:9000
       - ${CLICKHOUSE_HTTP_PORT:-8123}:8123
     env_file: .env
     environment:
@@ -583,6 +625,8 @@ volumes:
   seekdb_data:
     driver: local
   vastbase_data:
+    driver: local
+  opengauss_data:
     driver: local
   mysql_data:
     driver: local
