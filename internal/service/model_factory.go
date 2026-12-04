@@ -630,6 +630,9 @@ func (f *ModelFactory) DefaultModelReference(ctx context.Context, modelType enti
 // anything else falls through to the resolved member reference. The error is
 // ErrNoDefaultModel-wrapped when no default is configured.
 func (f *ModelFactory) DefaultModelRefPreservingGroup(ctx context.Context, modelType entity.ModelType) (string, error) {
+	if err := f.authorize(ctx); err != nil {
+		return "", err
+	}
 	if ref, err := f.defaultModelReference(ctx, modelType); err == nil {
 		if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
 			return ref, nil
