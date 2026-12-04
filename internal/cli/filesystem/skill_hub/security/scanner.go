@@ -748,12 +748,78 @@ const maxSplitDepth = 8
 // still reaches the rm. A `)` that matches no substitution closes a subshell,
 // a function-body header (`f() { rm ...; }`) or a case pattern
 // (`case x) rm ...;;`), and a case arm starts a command of its own even inside
-// a substitution.
+// a substitution. A backtick substitution is scanned first, as a command of its
+// own (see scanBacktickBodies): it has no delimiter this walk can key on.
+//
+// Limits, stated so they are visible: an rm reached through a program that runs
+// a string it was given (`bash -c '...'`, a here-document or here-string fed to
+// a shell) and `find -exec rm` are not followed. The walk reads the command
+// line as written, not the shell's later interpretation of it.
 func scanQuotedRmExpansion(line string) (string, bool) {
 	return scanQuotedRmExpansionDepth(line, 0)
 }
 
+// scanBacktickBodies reports a quoted rm operand hidden in a backtick
+// substitution. Each body is scanned as a command of its own, so a backtick
+// operand reaches the same rule the $(...) form reaches. An escaped backtick is
+// literal text and is skipped; an unterminated one is left to the rest of the
+// walk, which treats it as an ordinary character.
+func scanBacktickBodies(line string, depth int) (string, bool) {
+	code := shellCodeMask(line)
+	for i := 0; i < len(line); i++ {
+		if line[i] != '`' || !code[i] || isEscapedAt(line, i) {
+			continue
+		}
+		close, ok := matchingBacktick(line, i)
+		if !ok {
+			continue
+		}
+		// Same bound as the env -S rescan: the body is no longer inspected past
+		// it, so its text is reported instead of silently dropping a command.
+		if depth >= maxSplitDepth {
+			return line[i+1 : close], true
+		}
+		if operand, found := scanQuotedRmExpansionDepth(line[i+1:close], depth+1); found {
+			return operand, true
+		}
+		i = close
+	}
+	return "", false
+}
+
+// matchingBacktick returns the offset of the backtick closing the one at pos.
+// Inside the body a backslash hides the next byte, so `\“ does not close it.
+func matchingBacktick(line string, pos int) (int, bool) {
+	for i := pos + 1; i < len(line); i++ {
+		if line[i] == '\\' {
+			i++
+			continue
+		}
+		if line[i] == '`' {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// isEscapedAt reports whether the byte at pos is preceded by an odd run of
+// backslashes, which makes it literal text rather than syntax.
+func isEscapedAt(line string, pos int) bool {
+	run := 0
+	for i := pos - 1; i >= 0 && line[i] == '\\'; i-- {
+		run++
+	}
+	return run%2 == 1
+}
+
 func scanQuotedRmExpansionDepth(line string, depth int) (string, bool) {
+	// A backtick substitution is a command context of its own, exactly like
+	// `$(...)`, but it carries no delimiter the walk below can key on: its body
+	// would otherwise be read as ordinary words of the enclosing command. Scan
+	// the bodies first, then the line as written.
+	if operand, found := scanBacktickBodies(line, depth); found {
+		return operand, true
+	}
 	code := shellCodeMask(line)
 	var frames []parenFrame
 	var chain prefixChain
