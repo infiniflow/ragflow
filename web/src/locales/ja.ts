@@ -1057,8 +1057,12 @@ export default {
           'タイプは GPUStack 由来です。GPUStack はモデルが画像を受け付けるかどうかを判別できないため、画像対応モデルでは「チャット + 画像」を選択してください。',
       },
       profile: 'プロファイル',
+      displayLanguage: '表示言語',
       avatar: 'アバター‌',
       profileDescription: 'ここで写真と個人情報を更新してください。',
+      editName: '名前を編集',
+      editTimeZone: 'タイムゾーンを編集',
+      editPassword: 'パスワードを編集',
       maxTokens: '最大トークン数',
       maxTokensMessage: '最大トークン数は必須です',
       maxTokensTip: `モデルの最大コンテキストサイズ。無効または不正な値はエラーになります。デフォルトは512。`,
@@ -1111,6 +1115,7 @@ export default {
 
       apiKeyMessage:
         'APIキーを入力してください（ローカルにデプロイされたモデルの場合は無視してください）。',
+      apiKeyPlaceholder: 'APIキーを入力してください',
 
       apiKeyTip:
         'APIキーは、対応するLLMサプライヤーに登録することで取得できます。',
@@ -1345,12 +1350,31 @@ export default {
       webdavDescription: 'WebDAVサーバーに接続してファイルを同期します。',
       webdavRemotePathTip:
         '任意項目: WebDAVサーバー上のフォルダパスを指定してください（例: /Documents）。空欄にするとルートから同期します。',
+      webdavCaCertPathTip: '任意：RAGFlowコンテナ内にマウントされたCA証明書バンドルのパス。',
       google_driveTokenTip:
         'OAuthヘルパーまたはGoogle Cloud Consoleで生成したOAuthトークンのJSONをアップロードしてください。「installed」または「web」アプリケーションのclient_secret JSONをアップロードすることもできます。初回同期時は、OAuthの同意を完了するためブラウザウィンドウが開きます。JSONにリフレッシュトークンが既に含まれている場合は、自動的に再利用されます。',
       google_drivePrimaryAdminTip:
         '同期対象のDriveコンテンツにアクセス権を持つメールアドレスです',
       zendeskDescription:
         'Zendeskに接続し、チケットや記事などのコンテンツを同期します。',
+      maydayDescription: 'Maydayナレッジベースを接続して、カスタマーサービス記事とコレクションを同期します。',
+      zoteroDescription: 'Zoteroライブラリを接続して、論文や参考文献のPDF添付ファイルを同期します。',
+      dataSourceFieldZoteroUserId: 'ZoteroユーザーID',
+      dataSourceFieldZoteroApiKey: 'Zotero APIキー',
+      dataSourceFieldZoteroStorageMode: '添付ファイルの保存先',
+      dataSourceOptionZoteroCloudStorage: 'Zoteroクラウド',
+      dataSourceOptionZoteroWebdav: 'WebDAV',
+      dataSourceFieldZoteroWebdavPassword: 'WebDAVパスワード',
+      zoteroUserIdTip: 'https://www.zotero.org/settings/keys に表示される数値のZoteroユーザーID。',
+      zoteroApiKeyTip: 'https://www.zotero.org/settings/keys でライブラリへのアクセス権を持つ個人用APIキーを作成してください。',
+      zoteroStorageModeTip: 'Web API経由でファイルをダウンロードする場合はZoteroクラウドを、添付ファイルが自分のWebDAVサーバーにある場合はWebDAVを選択してください。',
+      zoteroWebdavUrlTip: 'WebDAVサーバーのHTTPS URL。Zoteroクラウドストレージにはホスト型のWebDAVエンドポイントはありません。',
+      zoteroWebdavUrlRequired: '添付ファイルの保存先がWebDAVの場合、WebDAVサーバーURLは必須です。',
+      dataSourceFieldZoteroWebdavUsername: 'WebDAVユーザー名',
+      zoteroWebdavUsernameTip: 'WebDAV Basic認証のユーザー名。ZoteroユーザーIDとは異なる場合が多いです。',
+      zoteroWebdavUsernameRequired: '添付ファイルの保存先がWebDAVの場合、WebDAVユーザー名は必須です。',
+      zoteroWebdavPasswordTip: 'Zoteroのストレージ設定で発行したWebDAVパスワード（Zoteroアカウントのパスワードではありません）。',
+      zoteroWebdavPasswordRequired: '添付ファイルの保存先がWebDAVの場合、WebDAVパスワードは必須です。',
       google_driveMyDriveEmailsTip:
         '「マイドライブ」の内容をインデックス対象にするメールアドレスをカンマ区切りで指定してください（プライマリ管理者を含めてください）。',
       google_driveSharedFoldersTip:
@@ -1375,8 +1399,21 @@ export default {
         'Microsoft Graph経由でSharePointサイトに接続し、ドキュメントライブラリを同期します。',
       sharepointSiteUrlTip:
         'インデックス対象のSharePointサイトの完全なURLです（例: https://contoso.sharepoint.com/sites/MySite）。Sites.Read.AllおよびFiles.Read.Allのアプリケーション権限（管理者の同意）を持つAzure ADアプリが必要です。',
+      azureDevOpsPatTip: 'Code（読み取り）スコープを持つパーソナルアクセストークン。',
+      azureDevOpsBaseUrlTip: 'Azure DevOpsインスタンスのベースURL（例：https://dev.azure.com、Azure DevOps Server／閉域網の場合は http://tfs.corp.local:8080/tfs）。省略すると https://dev.azure.com が使われます。',
+      azureDevOpsOrganizationTip: '組織名（例：「contoso」）、プロジェクトコレクション名（例：「DefaultCollection」）、またはセルフホスト型Azure DevOps ServerのコレクションURL全体を指定します。',
+      azureDevOpsProjectsTip: 'チームプロジェクト名をカンマ区切りで指定します。例：Project1,Project2',
+      azureDevOpsRepositoriesTip: 'リポジトリをカンマ区切りで指定します。同名のリポジトリを区別するには project/repo の形式で指定してください。',
+      azureDevOpsOrganizationScopeTip: 'この組織内でトークンから参照できるすべてのリポジトリがインデックスされます。',
+      azureDevOpsContentTypesTip: 'インデックス対象を選択します：ソースファイル、プルリクエスト、または両方。',
       sitemapDescription:
         '公開されている sitemap.xml を接続し、記載されたウェブページと PDF ドキュメントをナレッジベースに同期します。',
+      sitemapUrlTip: 'クロール対象の sitemap.xml またはサイトマップインデックスのURL。例：https://example.com/sitemap.xml。サイトマップインデックスは最大5階層まで再帰的にたどります。',
+      sitemapUrlFilterTip: '任意の正規表現。マッチしたURLのみがインデックスされます。例：^https://example\\.com/docs/ とするとサイトの特定セクションに同期を制限できます。',
+      sitemapFollowPdfLinksTip: 'クロールしたHTMLページからリンクされたPDFファイルもインデックスします。',
+      sitemapRestrictPdfToDomainTip: 'サイトマップと同じドメインでホストされたPDFリンクのみをたどります。',
+      sitemapUserAgentTip: 'すべてのリクエストに付けるUser-Agentヘッダー。空欄の場合は RAGFlow-SitemapConnector/1.0 を使用します。',
+      sitemapBatchSizeTip: 'バッチごとに取得してRAGFlowへ送るページ数。',
       azure_devopsDescription:
         'Azure DevOps に接続し、リポジトリのファイルとプルリクエストを同期します。',
       bitbucketDescription: 'Bitbucketに接続し、PRの内容を同期します。',
@@ -1476,6 +1513,7 @@ export default {
         'ドキュメントの一意なIDとして使用するカラムです。指定しない場合は、内容のハッシュ値が使用されます。',
       mysqlTimestampColumnTip:
         '差分同期に使用する日時/タイムスタンプのカラムです。前回の同期以降に変更された行のみが取得されます。',
+      mysqlFileExtensionTip: 'このソースから同期されるドキュメントに使う拡張子（デフォルト：.txt）。各行は1ファイルとして保存されるため、.html や .md に設定する場合は、純粋なHTMLまたはMarkdownのコンテンツ列のみを選択してください。',
       postgresqlDescription:
         'PostgreSQLデータベースに接続し、SQLクエリでテーブルからデータを同期します。',
       postgresqlQueryTip:
@@ -1488,6 +1526,7 @@ export default {
         'ドキュメントの一意なIDとして使用するカラムです。指定しない場合は、内容のハッシュ値が使用されます。',
       postgresqlTimestampColumnTip:
         '差分同期に使用する日時/タイムスタンプのカラムです。前回の同期以降に変更された行のみが取得されます。',
+      postgresqlFileExtensionTip: 'このソースから同期されるドキュメントに使う拡張子（デフォルト：.txt）。各行は1ファイルとして保存されるため、.html や .md に設定する場合は、純粋なHTMLまたはMarkdownのコンテンツ列のみを選択してください。',
       bigqueryDescription:
         'Google BigQueryに接続し、テーブルまたはカスタムのGoogleSQLクエリから行を同期します。',
       bigqueryProjectIdTip:
@@ -1516,6 +1555,13 @@ export default {
         'クエリジョブごとの任意のタイムアウト時間です（ミリ秒単位）。',
       rest_apiDescription:
         '柔軟な設定ベースのコネクタを使用して、任意のREST APIエンドポイントをデータソースとして接続します。',
+      xquikDescription: 'XquikでXの投稿を検索し、一致した投稿をナレッジベースに同期します。',
+      xquikApiKeyTip: 'Xquik APIキーを作成し、このパスワード欄にのみ保存してください。',
+      xquikQueryTip: 'キーワード、ハッシュタグ、または from:username のようなX検索演算子が使えます。',
+      xquikPageSizeTip: 'APIの1ページあたりにリクエストする投稿の最大数。返された投稿1件につき1 Xquikクレジットを消費します。',
+      xquikMaxPagesTip: 'API使用量を抑えるため、各同期はこのページ数で停止します。',
+      xquikPageSizeValidation: '1ページあたりの投稿数は1から10000の範囲で指定してください。',
+      xquikMaxPagesValidation: '最大ページ数は1から1000の範囲で指定してください。',
       onedriveDescription:
         'OneDriveまたはOneDrive for Businessに接続し、Microsoft Graphの差分クエリでファイルとフォルダをインデックスします。',
       onedriveTenantIdTip:
@@ -1598,10 +1644,19 @@ export default {
         'Auth TypeがBasic Authの場合、ユーザー名は必須です。',
       restApiValidationBasicPasswordRequired:
         'Auth TypeがBasic Authの場合、パスワードは必須です。',
+      restApiValidationTokenUrlRequired: '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、トークンURLは必須です。',
+      restApiValidationClientIdRequired: '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、クライアントIDは必須です。',
+      restApiValidationClientSecretRequired: '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、クライアントシークレットは必須です。',
+      restApiTokenUrlTip: 'OAuth 2.0のトークンエンドポイント。RAGFlowはここでクライアントIDとシークレットをアクセストークンと交換し、有効期限が切れる前に新しいトークンをリクエストします。トークンURLとベースURLはHTTPSである必要があります。',
+      restApiScopeTip: 'アクセストークンと一緒にリクエストする任意のスコープ（スペース区切り）。',
+      restApiTokenParamsTip: 'audience のような追加のトークンリクエストパラメータを key=value 形式で1行に1つずつ指定します（任意）。',
       restApiTestConnection: '接続テスト',
       restApiTestSuccess: 'REST APIコネクタの検証に成功しました。',
       restApiTestFailed:
         'REST APIコネクタの検証に失敗しました。設定とログを確認してください。',
+      dataSourceTestConnection: '接続テスト',
+      dataSourceTestSuccess: 'データソースの接続確認に成功しました。',
+      dataSourceTestFailed: 'データソースの接続確認に失敗しました。設定とログを確認してください。',
       availableSourcesDescription: '追加するデータソースを選択してください',
       availableSources: '利用可能なソース',
       datasourceDescription: 'データソースと接続を管理します',
@@ -1623,6 +1678,8 @@ export default {
       connectDialogTip:
         'このチャンネルで受信したメッセージには、接続されたアシスタントが応答します。選択を解除すると接続が解除されます。',
       notConnected: 'アシスタントが接続されていません',
+      chatChannelAssistant: 'チャットアシスタント',
+      chatChannelAgent: 'エージェント',
 
       chatChannelDesc: {
         clickclack: 'ClickClackボットを接続',
@@ -1653,6 +1710,9 @@ export default {
       save: '保存',
       search: '検索',
       availableModels: '利用可能なモデル',
+      modelTypeFilter: 'モデルタイプで絞り込む',
+      recommended: 'おすすめ',
+      settings: '設定',
       avatarTip: 'これはプロフィールに表示されます。',
       systemModelDescription: '開始する前にこれらの設定を完了してください',
       dataSources: 'データソース',
