@@ -1,4 +1,4 @@
-import { McpIcon } from '@/layouts/components/app-sidebar/navigation';
+import { McpIcon } from '@/layouts/components/app-sidebar/nav-icons';
 import type { IntegrationChild } from '@/layouts/components/app-sidebar/navigation';
 import { LucideBox } from 'lucide-react';
 import { useVisibleIntegrationChildren } from '../use-visible-integration-children';

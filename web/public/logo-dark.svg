@@ -1,0 +1,81 @@
+<svg width="32" height="35" viewBox="0 0 32 35" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect y="0.25" width="32" height="32" rx="8" fill="white" fill-opacity="0.05"/>
+<rect x="0.25" y="0.5" width="31.5" height="31.5" rx="7.75" stroke-width="0.5" stroke="white" stroke-opacity="0.2"/>
+<path d="M26 0.25H6" stroke-width="0.5" stroke="url(#paint0_linear_5514_93877)"/>
+<g filter="url(#filter0_d_5514_93877)">
+<g filter="url(#filter1_d_5514_93877)">
+<path d="M8.09413 18.5862C8.53253 19.0346 8.53252 19.7615 8.09411 20.2098L8.07166 20.2327C7.63326 20.6811 6.92246 20.6811 6.48407 20.2327C6.04567 19.7844 6.04568 19.0575 6.48408 18.6092L6.50653 18.5862C6.94494 18.1379 7.65573 18.1379 8.09413 18.5862Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint1_linear_5514_93877)"/>
+<path d="M13.4512 18.9033C13.8934 19.3565 13.8922 20.09 13.4483 20.5415L10.3058 23.7388C9.86198 24.1903 9.14367 24.189 8.70143 23.7358C8.2592 23.2826 8.2605 22.5491 8.70433 22.0976L11.8468 18.9003C12.2907 18.4488 13.009 18.45 13.4512 18.9033Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint2_linear_5514_93877)"/>
+<path d="M17.7341 24.3847C18.079 23.8508 18.7779 23.7065 19.2952 24.0625L19.3627 24.1089C19.88 24.4649 20.0198 25.1863 19.6749 25.7202C19.3301 26.2541 18.6311 26.3984 18.1139 26.0425L18.0463 25.996C17.529 25.64 17.3892 24.9187 17.7341 24.3847Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint3_linear_5514_93877)"/>
+<path d="M25.2006 18.501C25.6438 18.9502 25.6438 19.6785 25.2006 20.1277L23.6569 21.6922C23.2137 22.1414 22.4949 22.1414 22.0517 21.6922C21.6084 21.243 21.6084 20.5146 22.0517 20.0654L23.5953 18.501C24.0386 18.0518 24.7573 18.0518 25.2006 18.501Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint4_linear_5514_93877)"/>
+<path d="M25.201 12.6741C25.6436 13.1251 25.6436 13.8562 25.201 14.3071L13.8103 25.9118C13.3677 26.3628 12.6501 26.3628 12.2075 25.9118C11.7648 25.4609 11.7648 24.7298 12.2075 24.2788L23.5981 12.6741C24.0407 12.2232 24.7583 12.2232 25.201 12.6741Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint5_linear_5514_93877)"/>
+<path d="M23.088 9.11101C23.5304 9.56111 23.5304 10.2909 23.088 10.741L16.5407 17.4027C16.0983 17.8528 15.3811 17.8528 14.9387 17.4027C14.4963 16.9526 14.4963 16.2229 14.9387 15.7727L21.4861 9.11101C21.9284 8.66091 22.6457 8.66091 23.088 9.11101Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint6_linear_5514_93877)"/>
+<path d="M19.6334 6.89152C20.0776 7.34104 20.0781 8.07036 19.6345 8.52049L11.1882 17.0903C10.7446 17.5405 10.0248 17.541 9.58056 17.0914C9.13633 16.6419 9.13584 15.9126 9.57949 15.4625L18.0257 6.89261C18.4694 6.44248 19.1891 6.44198 19.6334 6.89152Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint7_linear_5514_93877)"/>
+<path d="M11.2354 9.62931C11.6773 10.0819 11.6761 10.8144 11.2326 11.2654L7.93382 14.6203C7.49036 15.0713 6.77259 15.0701 6.33065 14.6175C5.88871 14.1649 5.88994 13.4324 6.33341 12.9814L9.63222 9.6265C10.0757 9.17549 10.7935 9.17675 11.2354 9.62931Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint8_linear_5514_93877)"/>
+<path d="M13.2671 6.25C13.8933 6.25 14.4009 6.76638 14.4009 7.40337V7.51871C14.4009 8.1557 13.8933 8.67208 13.2671 8.67208C12.6409 8.67208 12.1333 8.1557 12.1333 7.51871V7.40337C12.1333 6.76638 12.6409 6.25 13.2671 6.25Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint9_linear_5514_93877)"/>
+</g>
+</g>
+<defs>
+<filter id="filter0_d_5514_93877" x="2" y="6.25" width="27.5332" height="28" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+<feOffset dy="4"/>
+<feGaussianBlur stdDeviation="2"/>
+<feComposite in2="hardAlpha" operator="out"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0"/>
+<feBlend mode="normal" in2="BackgroundImageFix" result="effect1_dropShadow_5514_93877"/>
+<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow_5514_93877" result="shape"/>
+</filter>
+<filter id="filter1_d_5514_93877" x="4" y="6.25" width="23.5332" height="24" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+<feOffset dy="2"/>
+<feGaussianBlur stdDeviation="1"/>
+<feComposite in2="hardAlpha" operator="out"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0"/>
+<feBlend mode="normal" in2="BackgroundImageFix" result="effect1_dropShadow_5514_93877"/>
+<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow_5514_93877" result="shape"/>
+</filter>
+<linearGradient id="paint0_linear_5514_93877" x1="25.5833" y1="-0.25" x2="7.66667" y2="-0.25" gradientUnits="userSpaceOnUse">
+<stop stop-color="white" stop-opacity="0"/>
+<stop offset="0.51103" stop-color="white"/>
+<stop offset="1" stop-color="white" stop-opacity="0"/>
+</linearGradient>
+<linearGradient id="paint1_linear_5514_93877" x1="7.2891" y1="18.25" x2="7.20758" y2="20.7503" gradientUnits="userSpaceOnUse">
+<stop stop-color="white"/>
+<stop offset="1" stop-color="#BDBDBD"/>
+</linearGradient>
+<linearGradient id="paint2_linear_5514_93877" x1="11.0763" y1="18.5625" x2="10.8832" y2="24.5077" gradientUnits="userSpaceOnUse">
+<stop stop-color="white"/>
+<stop offset="1" stop-color="#BDBDBD"/>
+</linearGradient>
+<linearGradient id="paint3_linear_5514_93877" x1="18.7045" y1="23.8672" x2="18.6212" y2="26.4231" gradientUnits="userSpaceOnUse">
+<stop stop-color="white"/>
+<stop offset="1" stop-color="#BDBDBD"/>
+</linearGradient>
+<linearGradient id="paint4_linear_5514_93877" x1="23.6261" y1="18.1641" x2="23.4915" y2="22.3313" gradientUnits="userSpaceOnUse">
+<stop stop-color="white"/>
+<stop offset="1" stop-color="#BDBDBD"/>
+</linearGradient>
+<linearGradient id="paint5_linear_5514_93877" x1="18.7042" y1="12.3359" x2="18.2169" y2="27.3379" gradientUnits="userSpaceOnUse">
+<stop stop-color="white"/>
+<stop offset="1" stop-color="#BDBDBD"/>
+</linearGradient>
+<linearGradient id="paint6_linear_5514_93877" x1="19.0134" y1="8.77344" x2="18.6998" y2="18.4414" gradientUnits="userSpaceOnUse">
+<stop stop-color="white"/>
+<stop offset="1" stop-color="#BDBDBD"/>
+</linearGradient>
+<linearGradient id="paint7_linear_5514_93877" x1="14.607" y1="6.55469" x2="14.2278" y2="18.2785" gradientUnits="userSpaceOnUse">
+<stop stop-color="white"/>
+<stop offset="1" stop-color="#BDBDBD"/>
+</linearGradient>
+<linearGradient id="paint8_linear_5514_93877" x1="8.78302" y1="9.28906" x2="8.58456" y2="15.401" gradientUnits="userSpaceOnUse">
+<stop stop-color="white"/>
+<stop offset="1" stop-color="#BDBDBD"/>
+</linearGradient>
+<linearGradient id="paint9_linear_5514_93877" x1="13.2671" y1="6.25" x2="13.1782" y2="8.86117" gradientUnits="userSpaceOnUse">
+<stop stop-color="white"/>
+<stop offset="1" stop-color="#BDBDBD"/>
+</linearGradient>
+</defs>
+</svg>

@@ -5,6 +5,7 @@ import MessageItem from './index';
 
 jest.mock('../theme-provider', () => ({
   useTheme: () => ({ theme: 'light' }),
+  useIsDarkTheme: () => false,
 }));
 jest.mock('../markdown-content', () => ({
   __esModule: true,
