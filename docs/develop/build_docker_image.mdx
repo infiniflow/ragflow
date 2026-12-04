@@ -97,12 +97,6 @@ If initialization is still in progress, wait and retry. If startup fails, inspec
 docker logs --tail 50 ragflow-cpu
 ```
 
-If startup is blocked because a development branch reports a code version older than the database migration version, consider setting `RAGFLOW_DEV_MODE=true` in `.env` for local development only. Keep it `false` for production. After changing `.env`, apply the setting by running:
-
-```bash
-docker compose -f docker-compose.yml up -d
-```
-
 After receiving HTTP 200, open `http://IP_OF_YOUR_MACHINE` in a browser and log in. If you changed `SVR_WEB_HTTP_PORT` in `.env`, use that port in both the health-check URL and the web interface URL.
 
 After signing in, add an LLM, embedding, and reranker on the model provider page, including the model name, service address, and API key. See [Configure model API keys](https://ragflow.io/docs/dev/llm_api_key_setup) for details.

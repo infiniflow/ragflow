@@ -163,8 +163,6 @@ The Go services use NATS JetStream for ingestion, synchronization, memory, and k
   The target Go Admin port published by Compose. Defaults to `9381`.
 - `SVR_WEB_HTTP_PORT`, `SVR_WEB_HTTPS_PORT`
   The public Nginx ports. Defaults to `80` and `443`.
-- `RAGFLOW_DEV_MODE`
-  Set to `true` only for development checkouts that intentionally use a development migration marker. Keep it `false` in production.
 - `RAGFLOW_IMAGE`
   The Go Docker image used by `docker-compose.yml`. Use an official Go image tag documented in its release notes, or use the locally built `ragflow:go-local` tag. The RAGFlow Docker image does not include embedding models.
 - `RAGFLOW_CONNECTOR_KEY`

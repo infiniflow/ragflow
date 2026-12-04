@@ -747,7 +747,7 @@ jobs:
           # because .env's COMPOSE_PROFILES lacks "tei-", causing
           # PATCH /models/default to fail for the Builtin/Local embedding
           # model and datasets to be created with an empty embedding_model.
-               sed -i '/^COMPOSE_PROFILES=/d;/^RAGFLOW_DEV_MODE=/d;/^TEI_MODEL=/d' .env
+               sed -i '/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d' .env
                {
                  echo ""
                  echo "ES_PORT=${ES_PORT}"
@@ -1279,7 +1279,7 @@ jobs:
           # because .env's COMPOSE_PROFILES lacks "tei-", causing
           # PATCH /models/default to fail for the Builtin/Local embedding
           # model and datasets to be created with an empty embedding_model.
-               sed -i '/^COMPOSE_PROFILES=/d;/^RAGFLOW_DEV_MODE=/d;/^TEI_MODEL=/d' .env
+               sed -i '/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d' .env
                {
                  echo ""
                  echo "ES_PORT=${ES_PORT}"

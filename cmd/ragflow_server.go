@@ -78,7 +78,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	var logLevelSet, portSet bool
 	args.LogLevel = app.Flag("log-level", "Log level").IsSetByUser(&logLevelSet).String()
 	args.Port = app.Flag("port", "HTTP port (API by default, admin with --admin)").IsSetByUser(&portSet).Int()
-	allowNewerDatabase := app.Flag("unsafe-start-without-check-database", "Start against a newer metadata database").Hidden().Bool()
+	allowNewerDatabase := app.Flag("not-check-database", "Start against a newer metadata database").Hidden().Bool()
 	validateFlags := registerEEFlags(app, args)
 
 	modes := []string{"admin", "api", "ingestor", "syncer", "chatter", "migrate"}

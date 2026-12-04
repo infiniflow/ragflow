@@ -55,9 +55,8 @@ Wait for the health check to return 200 before opening
 
 ## Troubleshooting
 
-- `Refusing to start: database was migrated by a newer version` on a
-  development checkout: set `RAGFLOW_DEV_MODE=true` in `.env` for local dev
-  only and rerun Compose. Keep it `false` in production.
+- If startup reports that the application database version is older than the
+  database version, select a RAGFlow image that supports the database version.
 - Elasticsearch crash-looping usually means `vm.max_map_count` is too low
   (on Docker Desktop, set it inside its Linux VM).
 - After editing `.env` or `service_conf.yaml.template`, recreate the

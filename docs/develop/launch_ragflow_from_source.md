@@ -144,7 +144,9 @@ Set worker and page concurrency with `ingestor.concurrent_workers` /
 
 Update `conf/service_conf.yaml` for host-run dependency ports and credentials.
 `kvrocks.host` is a single `host:port` value, defaulting to `localhost:6379`.
-Leave `RAGFLOW_DEV_MODE` unset in production; it bypasses downgrade protection.
+For local development, `--not-check-database` allows `ragflow_server` to start
+against a newer metadata database. The application may work incorrectly against
+a newer schema.
 
 If startup reports `no in-process DeepDoc backend serving`, check that all five model files above are in `internal/rag/res/deepdoc/`, then re-run the Go dependency downloader and rebuild if necessary. If the tokenizer reports a missing `cl100k_base.tiktoken`, ensure the BPE table is in `deps/`.
 

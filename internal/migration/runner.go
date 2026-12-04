@@ -9,12 +9,11 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
-	"time"
 
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
-	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 )
 
 const baselineVersion = 0
@@ -61,7 +60,7 @@ func NeedsMigration(ctx context.Context, db *gorm.DB, allowNewerDatabase bool) (
 	}
 	if latest > appDatabaseVersion {
 		if !allowNewerDatabase {
-			return false, fmt.Errorf("application database version %06d is older than database version %06d. Upgrade the application before starting. Use --unsafe-start-without-check-database to override", appDatabaseVersion, latest)
+			return false, fmt.Errorf("application database version %06d is older than database version %06d. Upgrade the application before starting. Use --not-check-database to override", appDatabaseVersion, latest)
 		}
 		common.Warn(fmt.Sprintf("Starting with database version %06d and application database version %06d. The application may not work correctly", latest, appDatabaseVersion))
 	}
@@ -93,8 +92,8 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 		return fmt.Errorf("application database version %06d is older than database version %06d", target, latest)
 	}
 	if !initialized {
-		if !db.Migrator().HasTable(&dao.DatabaseVersion{}) {
-			if err := db.Migrator().CreateTable(&dao.DatabaseVersion{}); err != nil {
+		if !db.Migrator().HasTable(&entity.DatabaseVersion{}) {
+			if err := db.Migrator().CreateTable(&entity.DatabaseVersion{}); err != nil {
 				return fmt.Errorf("create database version table: %w", err)
 			}
 		}
@@ -121,10 +120,10 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 
 func readVersion(ctx context.Context, db *gorm.DB) (latest int, initialized bool, err error) {
 	db = db.WithContext(ctx)
-	if !db.Migrator().HasTable(&dao.DatabaseVersion{}) {
+	if !db.Migrator().HasTable(&entity.DatabaseVersion{}) {
 		return 0, false, nil
 	}
-	var row dao.DatabaseVersion
+	var row entity.DatabaseVersion
 	err = db.Select("id").Order("id DESC").Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return 0, false, nil
@@ -136,8 +135,11 @@ func readVersion(ctx context.Context, db *gorm.DB) (latest int, initialized bool
 }
 
 func recordVersion(db *gorm.DB, id int, summary string) error {
-	now := time.Now().UTC()
-	row := dao.DatabaseVersion{ID: id, CreateDate: now, CreateTime: now.UnixMilli(), Summary: summary}
+	row := entity.DatabaseVersion{ID: id, Summary: summary}
+	// Earlier versions can be recorded before the update columns exist.
+	if id < databaseVersionTimestampMigration {
+		db = db.Omit("UpdateTime", "UpdateDate")
+	}
 	if err := db.Create(&row).Error; err != nil {
 		return fmt.Errorf("record database migration %06d: %w", id, err)
 	}
