@@ -190,3 +190,10 @@ func TestConflictingServerModeArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestUnsafeStartFlag(t *testing.T) {
+	args, err := parseArgsFrom([]string{"server", "--unsafe-start-without-check-database"})
+	if err != nil || !args.AllowNewerDatabase || *args.HelpFlag || args.Mode != nil {
+		t.Fatalf("unsafe flag startup arguments = %+v, err = %v", args, err)
+	}
+}

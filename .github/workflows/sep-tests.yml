@@ -781,16 +781,10 @@ jobs:
           # config as the Python container. Only these two affect the
           # in-process checkModelAvailable logic; other .env keys are
           # either yml-interpolation-only or already correct in .env.
-          # RAGFLOW_DEV_MODE rides along for the same reason.
                {
                  echo ""
                  echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
-                 # The image stamps its git-describe output into /ragflow/VERSION,
-                 # so this checkout reports v0.27.x while --migrate records the
-                 # v1.0.0-rc1.dev1 database marker. Without the override the Go
-                 # server refuses to boot against the marker it just wrote.
-                 echo "RAGFLOW_DEV_MODE=true"
                } >> .env
                RAGFLOW_HTTP_PORT=${SVR_WEB_HTTP_PORT}
                echo "RAGFLOW_HTTP_PORT=${RAGFLOW_HTTP_PORT}" >> ${GITHUB_ENV}
@@ -802,6 +796,7 @@ jobs:
           COMPOSE_FILE=docker/docker-compose.yml
           sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} down -v || true
           sudo docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" -q | xargs -r sudo docker rm -f
+          sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} run --rm ragflow-cpu --migrate
           sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} up -d
 
       - name: Run Go API tests against Infinity
@@ -1319,16 +1314,10 @@ jobs:
           # config as the Python container. Only these two affect the
           # in-process checkModelAvailable logic; other .env keys are
           # either yml-interpolation-only or already correct in .env.
-          # RAGFLOW_DEV_MODE rides along for the same reason.
                {
                  echo ""
                  echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
-                 # The image stamps its git-describe output into /ragflow/VERSION,
-                 # so this checkout reports v0.27.x while --migrate records the
-                 # v1.0.0-rc1.dev1 database marker. Without the override the Go
-                 # server refuses to boot against the marker it just wrote.
-                 echo "RAGFLOW_DEV_MODE=true"
                } >> .env
                RAGFLOW_HTTP_PORT=${SVR_WEB_HTTP_PORT}
                echo "RAGFLOW_HTTP_PORT=${RAGFLOW_HTTP_PORT}" >> ${GITHUB_ENV}
@@ -1339,6 +1328,7 @@ jobs:
           COMPOSE_FILE=docker/docker-compose.yml
           sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} down -v || true
           sudo docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" -q | xargs -r sudo docker rm -f
+          sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} run --rm ragflow-cpu --migrate
           sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} up -d
 
       - name: Run Go API tests against Elasticsearch
@@ -1920,6 +1910,7 @@ jobs:
           COMPOSE_FILE=docker/docker-compose.yml
           sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} down -v || true
           sudo docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" -q | xargs -r sudo docker rm -f
+          sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} run --rm ragflow-cpu --migrate
           sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} up -d
 
       - name: Wait for service stack to be ready

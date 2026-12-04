@@ -1,0 +1,113 @@
+package migration
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+)
+
+func openMigrationTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "metadata.db")+"?_pragma=foreign_keys(1)"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	return db
+}
+
+func TestMigrateFreshSQLite(t *testing.T) {
+	ctx := t.Context()
+	db := openMigrationTestDB(t)
+	if err := Check(ctx, db, false); err == nil || !strings.Contains(err.Error(), "--migrate") {
+		t.Fatalf("fresh database startup error = %v", err)
+	}
+	if db.Migrator().HasTable(&databaseVersion{}) {
+		t.Fatal("startup check created the version table")
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(ctx, db, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"user", "wiki_document_dirty", "knowledge_compile_docs_backlog"} {
+		if !db.Migrator().HasTable(table) {
+			t.Errorf("missing legacy table %s", table)
+		}
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordVersion(db, appDatabaseVersion+1, "Newer database"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(ctx, db, false); err == nil || !strings.Contains(err.Error(), "--unsafe-start-without-check-database") {
+		t.Fatalf("newer database startup error = %v", err)
+	}
+	if err := Check(ctx, db, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db); err == nil {
+		t.Fatal("older binary accepted migration of a newer schema")
+	}
+}
+
+func TestMigrateResumesFromLastRecordedStep(t *testing.T) {
+	ctx := t.Context()
+	db := openMigrationTestDB(t)
+	interrupted := errors.New("interrupted")
+	baseline := func(context.Context, *gorm.DB) error { return interrupted }
+	if err := migrate(ctx, db, baseline, nil); !errors.Is(err, interrupted) {
+		t.Fatalf("expected interrupted baseline, got %v", err)
+	}
+	if _, initialized, err := readVersion(ctx, db); err != nil || initialized {
+		t.Fatalf("interrupted baseline reports initialized=%v, err=%v", initialized, err)
+	}
+
+	baselineRuns := 0
+	baseline = func(context.Context, *gorm.DB) error {
+		baselineRuns++
+		return nil
+	}
+	firstRuns := 0
+	ordered := []migrationStep{
+		{id: 1, summary: "First step", apply: func(context.Context, *gorm.DB) error {
+			firstRuns++
+			return nil
+		}},
+		{id: 2, summary: "Second step", apply: func(context.Context, *gorm.DB) error {
+			return interrupted
+		}},
+	}
+	if err := migrate(ctx, db, baseline, ordered); !errors.Is(err, interrupted) {
+		t.Fatalf("expected interrupted step, got %v", err)
+	}
+	if latest, initialized, err := readVersion(ctx, db); err != nil || !initialized || latest != 1 {
+		t.Fatalf("interrupted step reports version=%d, initialized=%v, err=%v", latest, initialized, err)
+	}
+	ordered[1].apply = func(context.Context, *gorm.DB) error { return nil }
+	if err := migrate(ctx, db, baseline, ordered); err != nil {
+		t.Fatal(err)
+	}
+	if baselineRuns != 1 || firstRuns != 1 {
+		t.Fatalf("replayed completed work: baseline=%d, step one=%d", baselineRuns, firstRuns)
+	}
+	var versions []databaseVersion
+	if err := db.Order("id").Find(&versions).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 3 || versions[2].Summary != "Second step" ||
+		versions[2].CreateDate.IsZero() || versions[2].CreateTime == 0 {
+		t.Fatalf("unexpected migration history: %+v", versions)
+	}
+}

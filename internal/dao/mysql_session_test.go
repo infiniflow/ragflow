@@ -39,7 +39,7 @@ func TestIndependentMySQLDBSupportsMigrationDialector(t *testing.T) {
 			base := mysql.New(mysql.Config{DSN: "test:test@tcp(localhost:3306)/test?parseTime=True", Conn: shared, SkipInitializeWithVersion: true}).(*mysql.Dialector)
 			var dialect gorm.Dialector = base
 			if wrapped {
-				dialect = migrationAwareDialector{Dialector: base}
+				dialect = testMySQLDialector{Dialector: base}
 			}
 			db, err := gorm.Open(dialect, &gorm.Config{})
 			if err != nil {
@@ -56,3 +56,7 @@ func TestIndependentMySQLDBSupportsMigrationDialector(t *testing.T) {
 		})
 	}
 }
+
+type testMySQLDialector struct{ *mysql.Dialector }
+
+func (d testMySQLDialector) MySQLConfig() *mysql.Config { return d.Config }

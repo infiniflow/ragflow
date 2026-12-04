@@ -17,25 +17,14 @@
 package dao
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
-	"strconv"
 
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
-)
-
-const (
-	conversationMessageTable      = "conversation_message"
-	conversationReferenceTable    = "conversation_reference"
-	apiConversationMessageTable   = "api_4_conversation_message"
-	apiConversationReferenceTable = "api_4_conversation_reference"
-	conversationHistoryIDColumn   = "conversation_id"
 )
 
 // ConversationHistoryOptions selects message payloads needed by the caller.
@@ -46,28 +35,6 @@ type ConversationHistoryOptions struct {
 	IncludePrompt    bool
 	IncludeUsage     bool
 	IncludeElapsedMs bool
-}
-
-// historyModel returns the typed row model for a history child table. History
-// inserts must carry it: GORM's create callback calls result.LastInsertId()
-// on every schema-less (Table+map) insert, which MySQL answers with a silent
-// 0 but lib/pq — the Vastbase driver — rejects with "LastInsertId is not
-// supported by this driver", failing writes that actually succeeded. With the
-// model attached GORM sees the composite string primary key and skips the
-// read-back entirely.
-func historyModel(table string) interface{} {
-	switch table {
-	case conversationMessageTable:
-		return &entity.ConversationMessage{}
-	case conversationReferenceTable:
-		return &entity.ConversationReference{}
-	case apiConversationMessageTable:
-		return &entity.API4ConversationMessage{}
-	case apiConversationReferenceTable:
-		return &entity.API4ConversationReference{}
-	default:
-		panic("unknown conversation history table: " + table)
-	}
 }
 
 type conversationHistoryRow struct {
@@ -151,7 +118,7 @@ func updateConversationHistory(ctx context.Context, db *gorm.DB, messageTable, c
 		if err != nil {
 			return err
 		}
-		fields, err = flattenMessage(raw)
+		fields, err = entity.FlattenMessage(raw)
 		if err != nil {
 			return err
 		}
@@ -171,108 +138,14 @@ func updateConversationHistory(ctx context.Context, db *gorm.DB, messageTable, c
 		position = lastMessage + 2
 	}
 	if update.Message != nil {
-		values := messageValues(fields)
+		values := entity.MessageValues(fields)
 		values["conversation_id"], values["position"] = conversationID, position
 		// A reserved answer slot cannot overwrite a later question.
-		if err := db.WithContext(ctx).Model(historyModel(messageTable)).Create(values).Error; err != nil {
+		if err := db.WithContext(ctx).Model(entity.HistoryModel(messageTable)).Create(values).Error; err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func splitHistory(raw json.RawMessage, kind string) ([]json.RawMessage, error) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return []json.RawMessage{}, nil
-	}
-	if raw[0] == '[' {
-		var items []json.RawMessage
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return nil, err
-		}
-		return items, nil
-	}
-	if raw[0] != '{' {
-		return nil, errors.New("conversation history must be a JSON array or object")
-	}
-
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &object); err != nil {
-		return nil, err
-	}
-	if len(object) == 0 {
-		return []json.RawMessage{}, nil
-	}
-	if kind == "message" {
-		if wrapped, ok := object["messages"]; ok {
-			return splitHistory(wrapped, kind)
-		}
-		return nil, errors.New("conversation message object has no messages array")
-	}
-	if _, ok := object["chunks"]; ok {
-		return []json.RawMessage{raw}, nil
-	}
-	if _, ok := object["doc_aggs"]; ok {
-		return []json.RawMessage{raw}, nil
-	}
-
-	positions := make([]int, 0, len(object))
-	byPosition := make(map[int]json.RawMessage, len(object))
-	for key, value := range object {
-		position, err := strconv.Atoi(key)
-		if err != nil {
-			return nil, fmt.Errorf("conversation reference key %q is not numeric", key)
-		}
-		positions = append(positions, position)
-		byPosition[position] = value
-	}
-	sort.Ints(positions)
-	items := make([]json.RawMessage, 0, len(positions))
-	for _, position := range positions {
-		items = append(items, byPosition[position])
-	}
-	return items, nil
-}
-
-func flattenMessage(item json.RawMessage) (entity.ConversationMessageFields, error) {
-	var fields entity.ConversationMessageFields
-	var metadata map[string]json.RawMessage
-	if err := json.Unmarshal(item, &metadata); err != nil {
-		return fields, err
-	}
-	if metadata == nil {
-		return fields, errors.New("conversation message must be a JSON object")
-	}
-	for key, target := range map[string]interface{}{
-		"id": &fields.MessageID, "role": &fields.Role, "status": &fields.Status,
-		"thumbup": &fields.ThumbUp, "feedback": &fields.Feedback, "created_at": &fields.CreatedAt,
-		"prompt": &fields.Prompt, "usage": &fields.Usage, "elapsed_ms": &fields.ElapsedMs, "reference": &fields.Reference,
-	} {
-		if value, ok := metadata[key]; ok && !bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			if err := json.Unmarshal(value, target); err == nil {
-				delete(metadata, key)
-			} else {
-				// Keep nonstandard values in metadata without populating the typed column.
-				if err := json.Unmarshal([]byte("null"), target); err != nil {
-					return fields, err
-				}
-			}
-		}
-	}
-	fields.ContentType = "text"
-	if value, ok := metadata["content"]; ok {
-		var content string
-		if err := json.Unmarshal(value, &content); err != nil || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			content = string(value)
-			fields.ContentType = "json"
-		}
-		fields.Content = &content
-		delete(metadata, "content")
-	}
-	raw, err := json.Marshal(metadata)
-	fields.Metadata = string(raw)
-	return fields, err
 }
 
 func marshalMessage(fields entity.ConversationMessageFields, options ConversationHistoryOptions) (json.RawMessage, error) {
@@ -310,50 +183,15 @@ func marshalMessage(fields entity.ConversationMessageFields, options Conversatio
 	return json.Marshal(metadata)
 }
 
-func messageValues(fields entity.ConversationMessageFields) map[string]interface{} {
-	var reference interface{}
-	if len(fields.Reference) > 0 {
-		reference = string(fields.Reference)
-	}
-	return map[string]interface{}{
-		"message_id": fields.MessageID, "role": fields.Role, "content": fields.Content, "content_type": fields.ContentType,
-		"status": fields.Status, "thumb_up": fields.ThumbUp, "feedback": fields.Feedback, "created_at": fields.CreatedAt, "metadata": fields.Metadata,
-		"prompt": fields.Prompt, "usage": fields.Usage, "elapsed_ms": fields.ElapsedMs, "reference": reference,
-	}
-}
-
 func createHistory(ctx context.Context, db *gorm.DB, table, kind, conversationID string, raw json.RawMessage) error {
-	rows, err := historyRows(kind, conversationID, raw)
+	rows, err := entity.HistoryRows(kind, conversationID, raw)
 	if err != nil {
 		return err
 	}
 	if len(rows) == 0 {
 		return nil
 	}
-	return db.WithContext(ctx).Model(historyModel(table)).CreateInBatches(rows, 100).Error
-}
-
-// historyRows flattens a message or reference payload into child rows. Its
-// positions are the payload indexes, starting from zero.
-func historyRows(kind, conversationID string, raw json.RawMessage) ([]map[string]interface{}, error) {
-	items, err := splitHistory(raw, kind)
-	if err != nil {
-		return nil, fmt.Errorf("split %s history: %w", kind, err)
-	}
-	rows := make([]map[string]interface{}, 0, len(items))
-	for position, item := range items {
-		row := map[string]interface{}{"conversation_id": conversationID, "position": position, "reference": string(item)}
-		if kind == "message" {
-			fields, err := flattenMessage(item)
-			if err != nil {
-				return nil, fmt.Errorf("flatten message %d: %w", position, err)
-			}
-			row = messageValues(fields)
-			row["conversation_id"], row["position"] = conversationID, position
-		}
-		rows = append(rows, row)
-	}
-	return rows, nil
+	return db.WithContext(ctx).Model(entity.HistoryModel(table)).CreateInBatches(rows, 100).Error
 }
 
 // loadHistory excludes answer details unless the caller needs them for display.
@@ -407,7 +245,7 @@ func hydrateChatSessions(ctx context.Context, db *gorm.DB, sessions []*entity.Ch
 	for _, session := range sessions {
 		ids = append(ids, session.ID)
 	}
-	messages, err := loadHistory(ctx, db, conversationMessageTable, ids, options)
+	messages, err := loadHistory(ctx, db, entity.ConversationMessageTable, ids, options)
 	if err != nil {
 		return err
 	}
@@ -422,7 +260,7 @@ func hydrateAPIConversations(ctx context.Context, db *gorm.DB, sessions []*entit
 	for _, session := range sessions {
 		ids = append(ids, session.ID)
 	}
-	messages, err := loadHistory(ctx, db, apiConversationMessageTable, ids, options)
+	messages, err := loadHistory(ctx, db, entity.ApiConversationMessageTable, ids, options)
 	if err != nil {
 		return err
 	}
@@ -437,7 +275,7 @@ func deleteHistory(ctx context.Context, db *gorm.DB, tables []string, conversati
 		return nil
 	}
 	for _, table := range tables {
-		if err := db.WithContext(ctx).Table(table).Where(conversationHistoryIDColumn+" IN ?", conversationIDs).Delete(map[string]interface{}{}).Error; err != nil {
+		if err := db.WithContext(ctx).Table(table).Where(entity.ConversationHistoryIDColumn+" IN ?", conversationIDs).Delete(map[string]interface{}{}).Error; err != nil {
 			return err
 		}
 	}

@@ -24,6 +24,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -34,9 +35,12 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/database"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/kvrocks"
+	"ragflow/internal/entity/models"
 	_ "ragflow/internal/ingestion/wire"
+	"ragflow/internal/migration"
 	"ragflow/internal/server"
 	"ragflow/internal/server/admin"
 	apipkg "ragflow/internal/server/api"
@@ -51,6 +55,7 @@ import (
 	syncerpkg "ragflow/internal/server/syncer"
 	"ragflow/internal/service/billing"
 	"ragflow/internal/storage"
+	"ragflow/internal/utility"
 )
 
 func isStandaloneDeepDocServer(serverType common.ServerType) bool {
@@ -74,6 +79,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	var logLevelSet, portSet bool
 	args.LogLevel = app.Flag("log-level", "Log level").IsSetByUser(&logLevelSet).String()
 	args.Port = app.Flag("port", "HTTP port (API by default, admin with --admin)").IsSetByUser(&portSet).Int()
+	allowNewerDatabase := app.Flag("unsafe-start-without-check-database", "Start against a newer metadata database").Hidden().Bool()
 	validateFlags := registerEEFlags(app, args)
 
 	modes := []string{"admin", "api", "ingestor", "syncer", "chatter", "migrate"}
@@ -108,6 +114,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	if _, err := app.Parse(rest[1:]); err != nil {
 		return nil, err
 	}
+	args.AllowNewerDatabase = *allowNewerDatabase
 	if help || version {
 		return args, nil
 	}
@@ -150,7 +157,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 func printHelp(_ *bootstrap.ServerArgs) {
 	fmt.Fprintf(os.Stderr, "Usage: %s [OPTIONS]\n\n", os.Args[0])
 	fmt.Fprintln(os.Stderr, "RAGFlow Server - runs admin, API, ingestor, syncer and chatter in one process by default.")
-	fmt.Fprintln(os.Stderr, "Default startup runs database migrations and initializes the superuser automatically.")
+	fmt.Fprintln(os.Stderr, "Default startup initializes the superuser automatically.")
 	fmt.Fprintln(os.Stderr, "Default ports: admin 9381, API 9380.")
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Select at most one mode:")
@@ -160,7 +167,7 @@ func printHelp(_ *bootstrap.ServerArgs) {
 	fmt.Fprintln(os.Stderr, "  --syncer           \tRun only the file syncer")
 	fmt.Fprintln(os.Stderr, "  --chatter          \tRun only the chat-channel service")
 	fmt.Fprintln(os.Stderr, "  --migrate          \tRun database migrations and exit")
-	fmt.Fprintln(os.Stderr, "Run --migrate before starting individual services.")
+	fmt.Fprintln(os.Stderr, "Run --migrate before first startup and after a database schema upgrade.")
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "  -f, --config string\tPath to configuration file")
 	fmt.Fprintln(os.Stderr, "  --data-dir string  \tData directory for in-process backends (desktop build only)")
@@ -346,16 +353,22 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 	}()
 
-	if err = dao.InitDB(ctx, serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate); err != nil {
+	if err = database.Connect(); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}
 	// Migration mode exits before initializing dependencies used only by services.
 	if serverType == common.ServerTypeMigrate {
+		if err = migration.Migrate(ctx, dao.DB); err != nil {
+			return err
+		}
 		common.Info("Database migrations completed")
 		return nil
 	}
-	if err = checkDatabaseVersion(ctx); err != nil {
+	if err = migration.Check(ctx, dao.DB, arguments.AllowNewerDatabase); err != nil {
 		return err
+	}
+	if err = models.InitProviderManager(filepath.Join(utility.ConfDir(), "models")); err != nil {
+		return fmt.Errorf("load model providers: %w", err)
 	}
 	if err = engine.InitDocEngine(ctx); err != nil {
 		return fmt.Errorf("initialize doc engine: %w", err)
@@ -538,38 +551,4 @@ func startStandaloneService(ctx context.Context, fail func(error), cancel contex
 	case <-timer.C:
 		return fmt.Errorf("%s startup timed out", mode)
 	}
-}
-
-func checkDatabaseVersion(ctx context.Context) error {
-	if common.DevModeEnabled() {
-		common.Warn("Development mode is enabled, skipping the database downgrade check",
-			zap.String("env", common.EnvRAGFlowDevMode))
-		return nil
-	}
-
-	databaseVersion, err := dao.GetDatabaseMigrationVersion(ctx, dao.DB)
-	if err != nil {
-		return fmt.Errorf("read database version marker: %w", err)
-	}
-	if databaseVersion == "" {
-		return nil
-	}
-
-	codeVersion := common.GetRAGFlowVersion()
-	older, comparableVersion := common.IsOlderReleaseThan(codeVersion, databaseVersion)
-	if !comparableVersion {
-		common.Warn("Cannot compare code version with database version, skipping the downgrade check",
-			zap.String("code_version", codeVersion),
-			zap.String("database_version", databaseVersion))
-		return nil
-	}
-	if older {
-		return fmt.Errorf("code version %s is older than database version %s: upgrade this deployment to %s or newer before starting",
-			codeVersion, databaseVersion, databaseVersion)
-	}
-
-	common.Info("Database version check passed",
-		zap.String("code_version", codeVersion),
-		zap.String("database_version", databaseVersion))
-	return nil
 }

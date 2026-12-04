@@ -258,3 +258,22 @@ func TestGetTaskContextKeepsCredentialsEncrypted(t *testing.T) {
 		t.Fatalf("connector config = %#v, want the stored value", taskContext.Connector.Config)
 	}
 }
+
+func setupConnectorCredentialsTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db := setupSyncTaskTestDB(t)
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatalf("failed to migrate Connector: %v", err)
+	}
+	return db
+}
+
+func insertRawConnector(t *testing.T, db *gorm.DB, id, config string) {
+	t.Helper()
+	if err := db.Exec(
+		"INSERT INTO connector (id, tenant_id, name, source, input_type, config, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		id, "tenant-1", id, "github", "poll", config, "schedule",
+	).Error; err != nil {
+		t.Fatalf("insert connector %q: %v", id, err)
+	}
+}
