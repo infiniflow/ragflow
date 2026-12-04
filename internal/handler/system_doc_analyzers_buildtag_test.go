@@ -30,6 +30,12 @@ import (
 // the constraint on both test files in every build.
 func TestDocAnalyzerTestsScopedToDefaultBuild(t *testing.T) {
 	const constraint = "//go:build !ee"
+	// The tree is checked out with CRLF on Windows; the offsets
+	// below assume bare LF, so normalize before measuring. Bytes are
+	// spelled numerically to keep this guard independent of how an
+	// editor rewrites escapes.
+	crlf := string([]byte{13, 10})
+	lf := string([]byte{10})
 	for _, name := range []string{
 		"system_doc_analyzers_test.go",
 		"system_doc_analyzers_auth_test.go",
@@ -39,7 +45,9 @@ func TestDocAnalyzerTestsScopedToDefaultBuild(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %s: %v", name, err)
 			}
-			text := string(src)
+			// Normalize line endings first: the sources are checked out with
+			// CRLF on Windows, and the offsets below assume bare LF.
+			text := strings.ReplaceAll(string(src), crlf, lf)
 
 			tagIdx := strings.Index(text, constraint)
 			if tagIdx < 0 {
