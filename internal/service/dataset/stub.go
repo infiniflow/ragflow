@@ -22,7 +22,6 @@ import (
 	"context"
 	"strings"
 
-	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 
@@ -32,23 +31,10 @@ import (
 func accessUserContext(ctx context.Context, accessUserID string) (context.Context, bool) {
 	accessUserID = strings.TrimSpace(accessUserID)
 	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
-	if accessUserID == "" || accessUserID == currentUserID {
+	if accessUserID == "" || accessUserID == currentUserID || currentUserID == "" {
 		return ctx, false
 	}
-	if currentUserID == "" {
-		return permission.WithIdentity(ctx, "", ""), true
-	}
-	tenantID := permission.TenantIDFromContext(ctx)
-	if tenantID == "" {
-		return permission.WithIdentity(ctx, "", ""), true
-	}
-	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, currentUserID, tenantID); err != nil {
-		return permission.WithIdentity(ctx, "", ""), true
-	}
-	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
-		return permission.WithIdentity(ctx, "", ""), true
-	}
-	return permission.WithIdentity(ctx, accessUserID, tenantID), true
+	return permission.WithIdentity(ctx, accessUserID, permission.TenantIDFromContext(ctx)), true
 }
 
 func deleteDatasetChunkRuntimeTxEE(_ context.Context, _ *gorm.DB, _ string) error {
