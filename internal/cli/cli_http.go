@@ -608,6 +608,8 @@ func (c *CLI) ExecuteIngestorCommand(commandCount int, cmd *Command) (ResponseIf
 		return c.IngestorShowVersionCommand(commandCount, cmd)
 	case "ingestor_set_log_level":
 		return c.IngestorSetLogLevelCommand(commandCount, cmd)
+	case "ingestor_show_current_server":
+		return c.CommonShowCurrentCommand(commandCount, cmd)
 	case "ingestor_show_admin_server":
 		return c.CommonShowAdminServerCommand(commandCount, cmd)
 	case "ingestor_list_api_servers":
@@ -616,8 +618,12 @@ func (c *CLI) ExecuteIngestorCommand(commandCount int, cmd *Command) (ResponseIf
 		return c.CommonShowAPIServerCommand(commandCount, cmd)
 	case "ingestor_list_ingestor_servers":
 		return c.CommonListIngestorServersCommand(commandCount, cmd)
+	case "ingestor_list_syncer_servers":
+		return c.CommonListFileSyncerServersCommand(commandCount, cmd)
 	case "ingestor_show_ingestor_server":
 		return c.CommonShowIngestorServerCommand(commandCount, cmd)
+	case "ingestor_show_syncer_server":
+		return c.CommonShowSyncerServerCommand(commandCount, cmd)
 	case "ingestor_show_log_level":
 		return c.IngestorShowLogLevelCommand(commandCount, cmd)
 	case "ingestor_show_hardware":
@@ -628,6 +634,8 @@ func (c *CLI) ExecuteIngestorCommand(commandCount int, cmd *Command) (ResponseIf
 		return c.CommonUseAdminServerCommand(commandCount, cmd)
 	case "ingestor_use_ingestor_server":
 		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "ingestor_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}
