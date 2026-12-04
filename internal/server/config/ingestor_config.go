@@ -143,7 +143,11 @@ func (c *Config) ParseIngestorConfig(v *viper.Viper) error {
 		c.ingestor.Host = sub.GetString("host")
 	}
 	if sub.IsSet("port") {
-		c.ingestor.Port = sub.GetInt("port")
+		port, err := cast.ToIntE(sub.Get("port"))
+		if err != nil {
+			return fmt.Errorf("ingestor.port: %w", err)
+		}
+		c.ingestor.Port = port
 	}
 	// Read the DeepDoc inference keys from FILE-ONLY data. sub inherits
 	// AutomaticEnv (viper's Sub copies the parent's env settings), so a plain
