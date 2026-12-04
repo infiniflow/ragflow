@@ -339,6 +339,9 @@ func googleGenerateContentConfig(chatModelConfig *ChatConfig, systemInstruction 
 		if chatModelConfig.Stop != nil {
 			cfg.StopSequences = *chatModelConfig.Stop
 		}
+		if chatModelConfig.Thinking != nil && *chatModelConfig.Thinking {
+			cfg.ThinkingConfig = &genai.ThinkingConfig{IncludeThoughts: true}
+		}
 		if tools := googleTools(chatModelConfig.Tools); len(tools) > 0 {
 			cfg.Tools = tools
 			cfg.ToolConfig = &genai.ToolConfig{
@@ -347,10 +350,25 @@ func googleGenerateContentConfig(chatModelConfig *ChatConfig, systemInstruction 
 		}
 	}
 
-	if cfg.SystemInstruction == nil && cfg.Temperature == nil && cfg.TopP == nil && cfg.MaxOutputTokens == 0 && len(cfg.StopSequences) == 0 && len(cfg.Tools) == 0 {
+	if cfg.SystemInstruction == nil && cfg.Temperature == nil && cfg.TopP == nil && cfg.MaxOutputTokens == 0 && len(cfg.StopSequences) == 0 && len(cfg.Tools) == 0 && cfg.ThinkingConfig == nil {
 		return nil, nil
 	}
 	return cfg, nil
+}
+
+// googleThoughtText joins the text of the parts Gemini marks as thoughts in the
+// first candidate. They arrive only when the request sets includeThoughts.
+func googleThoughtText(response *genai.GenerateContentResponse) string {
+	if response == nil || len(response.Candidates) == 0 || response.Candidates[0].Content == nil {
+		return ""
+	}
+	var thoughts strings.Builder
+	for _, part := range response.Candidates[0].Content.Parts {
+		if part != nil && part.Thought {
+			thoughts.WriteString(part.Text)
+		}
+	}
+	return thoughts.String()
 }
 
 func googleFunctionCallingMode(toolChoice *string) genai.FunctionCallingConfigMode {
@@ -571,14 +589,9 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 
 		content := response.Text()
 
-		var responseContent string
-		if chatModelConfig != nil && chatModelConfig.Thinking != nil && *chatModelConfig.Thinking {
-			if len(response.Candidates) > 0 &&
-				response.Candidates[0].Content != nil &&
-				len(response.Candidates[0].Content.Parts) > 0 {
-				responseContent = response.Candidates[0].Content.Parts[0].Text
-			}
-		}
+		// response.Text() already skips thought parts, so only the parts
+		// Gemini flags as thoughts are reasoning.
+		responseContent := googleThoughtText(response)
 
 		if responseContent != "" {
 			common.Info(fmt.Sprintf("Thinking: %s", responseContent))
