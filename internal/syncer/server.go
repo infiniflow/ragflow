@@ -26,7 +26,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/server"
 	"ragflow/internal/server/bootstrap"
-	"ragflow/internal/syncer"
 	"strconv"
 	"time"
 
@@ -57,7 +56,7 @@ func shutdownSyncer(ctx context.Context, httpServer *http.Server, listener net.L
 func Run(ctx context.Context, serverType common.ServerType, serverName string, cancel context.CancelFunc, arguments *bootstrap.ServerArgs) error {
 	globalConfig := server.GetConfig()
 	syncerConfig := globalConfig.GetSyncerConfig()
-	fileSyncer := syncer.NewSyncer(syncerConfig.MaxConcurrentSyncs)
+	fileSyncer := NewSyncer(syncerConfig.MaxConcurrentSyncs)
 
 	err := fileSyncer.StartContext(ctx)
 	if err != nil {
@@ -65,11 +64,11 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 		return err
 	}
 
-	ingestorService := syncer.NewService()
-	ingestorHandler := syncer.NewHandler(ingestorService)
+	ingestorService := NewService()
+	ingestorHandler := NewHandler(ingestorService)
 
 	// Initialize router
-	r := syncer.NewRouter(ingestorHandler)
+	r := NewRouter(ingestorHandler)
 
 	// Create Gin engine
 	ginEngine := gin.New()
