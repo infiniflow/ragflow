@@ -71,14 +71,6 @@ func TestMigrateFreshSQLite(t *testing.T) {
 func TestMigrateRemovesLegacyDatabaseVersion(t *testing.T) {
 	ctx := t.Context()
 	db := openMigrationTestDB(t)
-	if err := db.Exec(`CREATE TABLE database_version (
-		id INTEGER PRIMARY KEY,
-		create_date DATETIME NOT NULL,
-		create_time INTEGER NOT NULL,
-		summary TEXT NOT NULL
-	)`).Error; err != nil {
-		t.Fatal(err)
-	}
 	if err := migrate(ctx, db, migrateLegacy, nil); err != nil {
 		t.Fatalf("apply historical baseline: %v", err)
 	}
@@ -95,25 +87,9 @@ func TestMigrateRemovesLegacyDatabaseVersion(t *testing.T) {
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	var versions []entity.DatabaseVersion
-	if err := db.Where("id <= ?", 2).Order("id").Find(&versions).Error; err != nil {
-		t.Fatal(err)
-	}
-	if len(versions) != 3 || versions[0].ID != 0 || versions[1].ID != 1 || versions[2].ID != 2 {
-		t.Fatalf("expected migration history through version 000002, got %+v", versions)
-	}
-	for _, version := range versions {
-		if version.CreateTime == nil || version.CreateDate == nil || version.UpdateTime == nil || version.UpdateDate == nil {
-			t.Fatalf("migration %06d is missing timestamps: %+v", version.ID, version)
-		}
-		if *version.UpdateTime != *version.CreateTime || !version.UpdateDate.Equal(*version.CreateDate) {
-			t.Errorf("migration %06d update timestamps differ from creation timestamps", version.ID)
-		}
-	}
-	for _, field := range []string{"CreateTime", "CreateDate", "UpdateTime", "UpdateDate"} {
-		if !db.Migrator().HasIndex(&entity.DatabaseVersion{}, field) {
-			t.Errorf("missing database version index for %s", field)
-		}
+	var version entity.DatabaseVersion
+	if err := db.Take(&version, 1).Error; err != nil {
+		t.Fatalf("read completed migration 000001: %v", err)
 	}
 	var remaining []entity.SystemSettings
 	if err := db.Where("name IN ?", []string{"mysql_migration.database.version", setting.Name}).Find(&remaining).Error; err != nil {

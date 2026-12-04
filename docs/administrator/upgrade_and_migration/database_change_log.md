@@ -28,15 +28,10 @@ Run `ragflow_server --migrate` to apply them separately or before starting
 individual services against an uninitialized or older database.
 The runner records completed changes in `database_version`, using the
 highest ID as the database version. ID 0 records completion of the historical
-upgrade below. Startup checks that the database version matches the binary.
-For local development, `--not-check-database` allows startup against a newer
-database and logs a warning.
+upgrade below. Application startup requires the same version as the binary.
 The baseline uses the historical `system_settings` marker. Migration `000001`
 deletes the `mysql_migration.database.version` setting after the baseline
 completes. Other system settings are preserved.
-Migration `000002` adds `update_time` and `update_date`, creates the timestamp
-indexes on `database_version`, and uses the creation timestamps to fill the
-update timestamps for existing records.
 
 ### Historical baseline execution order
 
@@ -84,7 +79,6 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `v1.0.0.6` | Restore live drafts for agent sessions and remove automatic draft snapshots and earlier checkpoint DSL storage | `agentSessionVersionTargetVersion` |
 | Unversioned | Preserve the precision of existing MySQL `datetime` columns during `AutoMigrate` | Stored column type checked on each run; no version marker |
 | `000001`          | Delete the historical `mysql_migration.database.version` setting                                             | Highest applied `database_version.id` is below `1` |
-| `000002`          | Add and backfill database version update timestamps and index all four timestamp columns                      | Highest applied `database_version.id` is below `2` |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
 

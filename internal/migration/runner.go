@@ -136,10 +136,6 @@ func readVersion(ctx context.Context, db *gorm.DB) (latest int, initialized bool
 
 func recordVersion(db *gorm.DB, id int, summary string) error {
 	row := entity.DatabaseVersion{ID: id, Summary: summary}
-	// Earlier versions can be recorded before the update columns exist.
-	if id < databaseVersionTimestampMigration {
-		db = db.Omit("UpdateTime", "UpdateDate")
-	}
 	if err := db.Create(&row).Error; err != nil {
 		return fmt.Errorf("record database migration %06d: %w", id, err)
 	}
