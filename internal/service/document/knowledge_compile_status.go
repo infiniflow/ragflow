@@ -63,6 +63,11 @@ func (s *DocumentService) documentKnowledgeCompileTypes(ctx context.Context, ten
 	seenVariants := make(map[string]struct{})
 	seenTaskTypes := make(map[string]struct{})
 	for offset := 0; ; offset += 1000 {
+		// Only fetch compiled-product rows, not every source chunk: a document's
+		// products are far fewer than its chunks, so this stays under ES's
+		// max_result_window. Source chunks lack compile_kwd and yield no variant
+		// anyway. No OrderBy: Asc("id") — ES drops the logical id (esoscommon:
+		// chunkfuncs.go:776), which would open search_after with no cursor.
 		searchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
 		result, err := s.docEngine.Search(searchCtx, &types.SearchRequest{
 			IndexNames:         []string{indexName},
@@ -70,7 +75,7 @@ func (s *DocumentService) documentKnowledgeCompileTypes(ctx context.Context, ten
 			Offset:             offset,
 			Limit:              1000,
 			SelectFields:       []string{"compile_kwd", "compilation_template_kind_kwd", "type_kwd"},
-			Filter:             map[string]any{"doc_id": []string{documentID}},
+			Filter:             map[string]any{"doc_id": []string{documentID}, "exists": "compile_kwd"},
 			IncludeUnavailable: true,
 		})
 		cancel()
