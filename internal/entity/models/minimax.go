@@ -172,32 +172,46 @@ func extractMinimaxErrorBody(body []byte) string {
 
 // buildMinimaxRequestBody applies MiniMax thinking controls on both chat paths.
 func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Message, stream bool) (map[string]any, error) {
-	if modelName == "MiniMax-M4" && config != nil {
-		if config.RequireThinkingOff || (config.Effort != nil && strings.EqualFold(strings.TrimSpace(*config.Effort), "none")) {
-			return nil, fmt.Errorf("%s requires adaptive thinking and does not support effort none", modelName)
-		}
-	}
-	body := buildRequestBody(config, modelName, messages, stream)
+	model := strings.ToLower(modelName)
+	alwaysThinking := model == "minimax-m4" || model == "minimax-m3.1-flash"
+	isM3 := model == "minimax-m3"
+	var effort string
 	if config != nil && config.Effort != nil {
-		effort := *config.Effort
-		if modelName != "MiniMax-M4" || (effort != "" && effort != "default") {
+		effort = strings.ToLower(strings.TrimSpace(*config.Effort))
+	}
+	requestedOff := config != nil && (config.RequireThinkingOff || effort == "none")
+	if alwaysThinking && requestedOff {
+		return nil, fmt.Errorf("%s requires adaptive thinking and does not support effort none", modelName)
+	}
+
+	body := buildRequestBody(config, modelName, messages, stream)
+	if alwaysThinking {
+		body["thinking"] = map[string]any{"type": "adaptive"}
+		if effort != "" && effort != "default" {
 			body["reasoning_effort"] = effort
 		}
+	} else if config != nil {
+		// M3 supports switching thinking on or off, but ignores reasoning depth.
+		if !isM3 && config.Effort != nil {
+			body["reasoning_effort"] = *config.Effort
+		}
+		if isM3 && requestedOff {
+			body["thinking"] = map[string]any{"type": "disabled"}
+		} else if config.Thinking != nil {
+			if *config.Thinking {
+				body["thinking"] = map[string]any{"type": "adaptive"}
+				body["reasoning_split"] = true
+			} else {
+				body["thinking"] = map[string]any{"type": "disabled"}
+			}
+		}
 	}
-	if modelName == "MiniMax-M4" {
-		body["thinking"] = map[string]any{"type": "adaptive"}
+	if alwaysThinking || isM3 {
 		history := body["messages"].([]map[string]any)
 		for i, message := range messages {
 			if message.Role == "assistant" && message.ReasoningContent != "" {
 				history[i]["reasoning_content"] = message.ReasoningContent
 			}
-		}
-	} else if config != nil && config.Thinking != nil {
-		if *config.Thinking {
-			body["thinking"] = map[string]any{"type": "adaptive"}
-			body["reasoning_split"] = true
-		} else if modelName != "MiniMax-M3.1-Flash" {
-			body["thinking"] = map[string]any{"type": "disabled"}
 		}
 	}
 	return body, nil
