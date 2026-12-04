@@ -3576,6 +3576,14 @@
             "url": "https://api.teamorouter.com/v1"
         },
         {
+            "name": "AssetFeed",
+            "logo": "",
+            "tags": "TEXT EMBEDDING,TEXT RE-RANK,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.assetfeed.com/api/v1/models"
+        },
+        {
             "name": "Straitly",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",

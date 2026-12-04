@@ -1,0 +1,42 @@
+{
+  "name": "AssetFeed",
+  "url": {
+    "default": "https://api.assetfeed.com/api/v1/models"
+  },
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models",
+    "embedding": "embeddings",
+    "rerank": "rerank"
+  },
+  "class": "assetfeed",
+  "models": [
+    {
+      "name": "assetfeed/assetfeed-embed-v1",
+      "max_tokens": 1024,
+      "model_types": [
+        "embedding"
+      ],
+      "max_dimension": 1024,
+      "max_batch_size": 64,
+      "dimensions": [
+        1024,
+        512,
+        256
+      ]
+    },
+    {
+      "name": "assetfeed/assetfeed-rerank-v1",
+      "max_tokens": 4096,
+      "model_types": [
+        "rerank"
+      ]
+    },
+    {
+      "name": "assetfeed/assetfeed-ocr-v1",
+      "model_types": [
+        "vision"
+      ]
+    }
+  ]
+}

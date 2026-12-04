@@ -150,6 +150,7 @@ const svgIcons = [
   LLMFactory.Morse,
   LLMFactory.TeamoRouter,
   LLMFactory.Straitly,
+  LLMFactory.AssetFeed,
 ];
 
 export const LlmIcon = ({

@@ -137,6 +137,7 @@ export enum LLMFactory {
   Morse = 'Morse',
   TeamoRouter = 'TeamoRouter',
   Straitly = 'Straitly',
+  AssetFeed = 'AssetFeed',
 }
 
 // Please lowercase the file name
@@ -255,6 +256,7 @@ export const IconMap = {
   [LLMFactory.Morse]: 'morse',
   [LLMFactory.TeamoRouter]: 'teamorouter',
   [LLMFactory.Straitly]: 'straitly',
+  [LLMFactory.AssetFeed]: 'assetfeed',
 };
 
 /**
@@ -322,6 +324,7 @@ export const APIMapUrl = {
   [LLMFactory.Morse]: 'https://console.trymorse.ai',
   [LLMFactory.TeamoRouter]: 'https://teamorouter.com/dashboard?tab=api-keys',
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
+  [LLMFactory.AssetFeed]: 'https://assetfeed.com/api-keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',
