@@ -136,7 +136,7 @@ func TestDatasetServiceListDatasetsForAccessUserUsesCallerOwnerIntersection(t *t
 	grantDatasetTestResource(t, "owner-1", "kb", "kb-shared", "user-1", "read")
 
 	service := testDatasetListService(t)
-	data, total, code, err := service.ListDatasets(withDatasetTestContext(t.Context(), "user-1", ""), "", "", 1, 30,
+	data, total, code, err := service.ListDatasets(withDatasetTestContext(t.Context(), "user-1", "owner-1"), "", "", 1, 30,
 		[]dao.OrderTerm{{Column: "create_time", Desc: true}}, "", nil, "owner-1", "", nil)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListDatasets(access user) = (%#v, %d, %v), want success", data, code, err)
@@ -145,7 +145,7 @@ func TestDatasetServiceListDatasetsForAccessUserUsesCallerOwnerIntersection(t *t
 		t.Fatalf("intersected dataset list = %#v (total=%d), want only kb-shared", data, total)
 	}
 
-	data, total, code, err = service.ListDatasets(withDatasetTestContext(t.Context(), "user-1", ""), "", "", 1, 30,
+	data, total, code, err = service.ListDatasets(withDatasetTestContext(t.Context(), "user-1", "owner-1"), "", "", 1, 30,
 		[]dao.OrderTerm{{Column: "create_time", Desc: true}}, "", nil, "owner-1", "",
 		[]string{"kb-caller-only", "kb-shared", "kb-owner-only"})
 	if err != nil || code != common.CodeSuccess {
