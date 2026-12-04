@@ -1,9 +1,9 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { LucideBox, LucidePlug } from 'lucide-react';
+import { LucidePlug } from 'lucide-react';
 import { Link, MemoryRouter } from 'react-router';
 import { CollapsibleNavGroup } from './nav-item';
-import { McpIcon } from './navigation';
+import { McpIcon, ModelIcon } from './nav-icons';
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -27,7 +27,7 @@ const Children = [
     key: 'model',
     path: '/integrations/model',
     labelKey: 'Model',
-    icon: LucideBox,
+    icon: ModelIcon,
   },
   { key: 'mcp', path: '/integrations/mcp', labelKey: 'MCP', icon: McpIcon },
 ];
@@ -63,7 +63,9 @@ describe('CollapsibleNavGroup children', () => {
       screen.getByRole('link', { name: 'MCP' }).querySelector('svg'),
     ).toHaveClass('size-4', 'scale-[1.2]');
     expect(
-      screen.getByRole('link', { name: 'Model' }).querySelector('.lucide-box'),
+      screen
+        .getByRole('link', { name: 'Model' })
+        .querySelector('use[xlink\\:href="#icon-models"]'),
     ).toBeInTheDocument();
   });
 
@@ -80,7 +82,9 @@ describe('CollapsibleNavGroup children', () => {
     renderGroup('/integrations/model');
 
     expect(
-      screen.getByRole('link', { name: 'Model' }).querySelector('.lucide-box'),
+      screen
+        .getByRole('link', { name: 'Model' })
+        .querySelector('use[xlink\\:href="#icon-models"]'),
     ).toBeInTheDocument();
     expect(
       screen.getByRole('link', { name: 'MCP' }).querySelector('use'),
