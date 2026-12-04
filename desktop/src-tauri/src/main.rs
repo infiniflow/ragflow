@@ -131,57 +131,47 @@ fn spawn_sidecar(
     std::fs::create_dir_all(&log)?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(log.join("engine.log"))?;
 
-    let prepare_command = || -> Result<Command, Box<dyn std::error::Error>> {
-        let mut command = Command::new(&exe);
-        command
-            .arg("--data-dir")
-            .arg(data_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log.try_clone()?))
-            .stderr(Stdio::from(log.try_clone()?));
-
-        // A window launched from Finder starts in "/": nothing can be written there,
-        // and the engine's cwd-relative defaults (its `logs` directory among them)
-        // have no home. Run it from the data directory instead.
-        command.current_dir(data_dir);
-
-        // The engine is a console-subsystem binary. Launched from this GUI-subsystem
-        // shell it would otherwise get a console window of its own — and closing that
-        // console kills the engine, which the shell treats as "the app is gone".
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        // The analyzer dictionaries and the configuration directory ship as
-        // resources. Say where they are rather than let the engine guess: on Windows
-        // and Linux the binary and the resources live in different directories, so
-        // its executable-relative lookup cannot find them.
-        let resources = app.path().resource_dir()?;
-        for (key, dir) in [
-            ("RAGFLOW_DICT_PATH", resources.join("resource")),
-            ("RAGFLOW_CONF_DIR", resources.join("conf")),
-            ("DEEPDOC_MODEL_DIR", resources.join("deepdoc")),
-        ] {
-            if dir.is_dir() {
-                command.env(key, dir);
-            }
-        }
-
-        Ok(command)
-    };
-
-    // Apply metadata migrations in a separate process before opening the store.
-    let status = prepare_command()?.arg("--migrate").status()?;
-    if !status.success() {
-        return Err(format!("metadata migration failed with {status}; see engine.log").into());
-    }
-
-    let child = prepare_command()?
+    let mut command = Command::new(&exe);
+    command
         .arg("--ui")
+        .arg("--data-dir")
+        .arg(data_dir)
         .arg("--ui-ready-file")
         .arg(ready_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log));
+
+    // A window launched from Finder starts in "/": nothing can be written there,
+    // and the engine's cwd-relative defaults (its `logs` directory among them)
+    // have no home. Run it from the data directory instead.
+    command.current_dir(data_dir);
+
+    // The engine is a console-subsystem binary. Launched from this GUI-subsystem
+    // shell it would otherwise get a console window of its own — and closing that
+    // console kills the engine, which the shell treats as "the app is gone".
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    // The analyzer dictionaries and the configuration directory ship as
+    // resources. Say where they are rather than let the engine guess: on Windows
+    // and Linux the binary and the resources live in different directories, so
+    // its executable-relative lookup cannot find them.
+    let resources = app.path().resource_dir()?;
+    for (key, dir) in [
+        ("RAGFLOW_DICT_PATH", resources.join("resource")),
+        ("RAGFLOW_CONF_DIR", resources.join("conf")),
+        ("DEEPDOC_MODEL_DIR", resources.join("deepdoc")),
+    ] {
+        if dir.is_dir() {
+            command.env(key, dir);
+        }
+    }
+
+    let child = command
         .spawn()
         .map_err(|err| format!("start {}: {err}", exe.display()))?;
     Ok(child)
