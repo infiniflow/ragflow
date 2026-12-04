@@ -1,3 +1,4 @@
+import { GraphEntityCount } from '@/components/artifact-force-graph/graph-entity-count';
 import {
   SelectWithSearch,
   type SelectWithSearchFlagOptionType,
@@ -73,15 +74,11 @@ export function KnowledgeGraphView({
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {totalEntities !== undefined && returnedEntities !== undefined && (
-            <div
-              className="whitespace-nowrap rounded-md border border-border-button bg-bg-card px-2 py-1 text-xs text-text-secondary"
-              data-testid="graph-entity-count"
-            >
-              {t('knowledgeCompilation.graphEntityCount', {
-                returned: returnedEntities,
-                total: totalEntities,
-              })}
-            </div>
+            <GraphEntityCount
+              totalEntities={totalEntities}
+              returnedEntities={returnedEntities}
+              className="whitespace-nowrap"
+            />
           )}
           <RAGFlowTooltip asChild tooltip={expandButtonLabel}>
             <Button

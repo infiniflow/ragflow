@@ -159,6 +159,7 @@ module.exports = {
       },
       borderRadius: {
         px: '1px',
+        dialog: '1.25rem' /* 20px */,
 
         '4xl': '1rem' /* 16px */,
         '3xl': '0.75rem' /* 12px */,

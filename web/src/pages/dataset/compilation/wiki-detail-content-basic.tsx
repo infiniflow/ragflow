@@ -15,7 +15,7 @@ import { useTranslation } from 'react-i18next';
 import MarkdownEditor from '@/components/markdown-editor';
 import { ReferenceDocumentList } from '@/components/next-message-item/reference-document-list';
 import { Button } from '@/components/ui/button';
-import { Spin } from '@/components/ui/spin';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Tooltip,
   TooltipContent,
@@ -30,6 +30,26 @@ type WikiDetailContentBasicProps = {
   onSelectArtifact: (artifact: IArtifact) => void;
 };
 
+function WikiPageSkeleton() {
+  return (
+    <div className="py-6" aria-hidden="true">
+      <div className="space-y-3">
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-11/12" />
+        <Skeleton className="h-4 w-4/5" />
+        <Skeleton className="h-4 w-3/5" />
+      </div>
+      <Skeleton className="mt-8 h-7 w-2/5" />
+      <div className="mt-5 space-y-3">
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-10/12" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-2/3" />
+      </div>
+    </div>
+  );
+}
+
 /**
  * Community wiki page: the page can be edited and saved, but the edition keeps
  * no per-page version history. The enterprise entry at
@@ -43,6 +63,11 @@ export function WikiDetailContentBasic({
   const { t } = useTranslation();
   const { data: pageData, loading } = useFetchArtifactPage(selectedArtifact);
   const { updateArtifactPage, loading: saving } = useUpdateArtifactPage();
+  const isPageLoading =
+    loading &&
+    (!pageData ||
+      pageData.slug !== selectedArtifact.slug ||
+      pageData.page_type !== selectedArtifact.page_type);
 
   const {
     currentEntry,
@@ -157,7 +182,10 @@ export function WikiDetailContentBasic({
   }, [editedContent, title]);
 
   return (
-    <section className="size-full min-w-0 flex flex-col">
+    <section
+      className="size-full min-w-0 flex flex-col"
+      aria-busy={isPageLoading}
+    >
       <header className="shrink-0 px-5 pt-2 pb-4">
         {canGoBack && (
           <div className="shrink-0 pt-2 pb-2">
@@ -173,56 +201,62 @@ export function WikiDetailContentBasic({
           </div>
         )}
         <div className="flex items-start justify-between gap-4">
-          <h1 className="text-3xl font-semibold text-text-primary">
-            {title || selectedArtifact.title}
-          </h1>
-          <div className="flex items-center gap-2">
-            {isDirty && canEdit ? (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleCancelEdit}
-                >
-                  {t('common.cancel')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleSave}
-                  loading={saving}
-                >
-                  {t('common.save')}
-                </Button>
-              </>
-            ) : (
-              <Tooltip>
-                <TooltipTrigger asChild>
+          {isPageLoading ? (
+            <Skeleton className="mt-1 h-9 w-2/3 max-w-md" />
+          ) : (
+            <h1 className="text-3xl font-semibold text-text-primary">
+              {title || selectedArtifact.title}
+            </h1>
+          )}
+          {isPageLoading ? (
+            <Skeleton className="size-8 shrink-0" />
+          ) : (
+            <div className="flex items-center gap-2">
+              {isDirty && canEdit ? (
+                <>
                   <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-8"
-                    onClick={handleExport}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleCancelEdit}
                   >
-                    <Download className="size-4" />
+                    {t('common.cancel')}
                   </Button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {t('knowledgeCompilation.export')}
-                </TooltipContent>
-              </Tooltip>
-            )}
-          </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleSave}
+                    loading={saving}
+                  >
+                    {t('common.save')}
+                  </Button>
+                </>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-8"
+                      onClick={handleExport}
+                    >
+                      <Download className="size-4" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {t('knowledgeCompilation.export')}
+                  </TooltipContent>
+                </Tooltip>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
       <div className="flex-1 min-h-0 flex flex-col border-t border-border-button">
         <div className="h-full min-w-0 overflow-y-auto px-8 pb-8 flex flex-col">
-          {loading && !content ? (
-            <div className="py-8 flex justify-center">
-              <Spin size="large" />
-            </div>
+          {isPageLoading ? (
+            <WikiPageSkeleton />
           ) : (
             <MarkdownEditor
               content={editedContent}
@@ -232,7 +266,7 @@ export function WikiDetailContentBasic({
             />
           )}
 
-          {referenceDocuments.length > 0 && (
+          {!isPageLoading && referenceDocuments.length > 0 && (
             <div className="mt-8">
               <h3 className="text-sm font-medium text-text-secondary mb-3">
                 {t('knowledgeCompilation.sourceDocuments')}
