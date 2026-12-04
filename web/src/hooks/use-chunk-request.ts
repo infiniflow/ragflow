@@ -117,16 +117,12 @@ const isNoopEdit = (payload: any): boolean => {
     question_kwd: payload.question_kwd ?? payload.questions ?? [],
     available_int:
       payload.available_int ??
-      (payload.available === undefined
-        ? undefined
-        : payload.available
-          ? 1
-          : 0),
+      (payload.available === undefined ? undefined : payload.available ? 1 : 0),
     tag_kwd: payload.tag_kwd ?? [],
     tag_feas: payload.tag_feas ?? {},
   };
-  return EDITABLE_FIELDS.every(
-    (field) => isEqual(original[field], submitted[field]),
+  return EDITABLE_FIELDS.every((field) =>
+    isEqual(original[field], submitted[field]),
   );
 };
 
@@ -144,7 +140,9 @@ const waitForChunkChange = async (
     if (!isMounted()) {
       return false;
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, CHUNK_POLL_INTERVAL));
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, CHUNK_POLL_INTERVAL),
+    );
     if (!isMounted()) {
       return false;
     }
@@ -201,9 +199,9 @@ export const useCreateChunk = () => {
       const datasetId = payload.kb_id || knowledgeId;
       const documentId = payload.doc_id || payload.document_id;
       const { originalChunk, ...rest } = payload;
-      const { data: resp } = await (isEdit
-        ? kbService.setChunk
-        : kbService.createChunk)({ ...rest, kb_id: datasetId });
+      const { data: resp } = await (
+        isEdit ? kbService.setChunk : kbService.createChunk
+      )({ ...rest, kb_id: datasetId });
 
       if (resp?.code !== 0) {
         return { code: resp?.code ?? -1, action: 'failed' };

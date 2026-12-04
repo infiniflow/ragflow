@@ -70,7 +70,7 @@ const ChunkCreatingModal: React.FC<IModalProps<any> & kFProps> = ({
         originalChunk: data?.data,
       });
     },
-    [checked, onOk],
+    [checked, onOk, data?.data],
   );
 
   const handleOk = form.handleSubmit(onSubmit);
