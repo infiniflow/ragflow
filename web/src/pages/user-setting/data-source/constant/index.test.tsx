@@ -126,6 +126,7 @@ describe('Sitemap data source', () => {
       config: {
         sitemap_url: '',
         url_filter: '',
+        url_exclude_filter: '',
         follow_pdf_links: false,
         restrict_pdf_to_domain: true,
         user_agent: '',
@@ -151,7 +152,11 @@ describe('Sitemap data source', () => {
     );
     const batchSize = fields.find((f) => f.name === 'config.batch_size');
 
+    const exclude = fields.find((f) => f.name === 'config.url_exclude_filter');
+
     expect(sitemapUrl?.required).toBe(true);
+    expect(exclude?.required).toBe(false);
+    expect(exclude?.type).toBe(FormFieldType.Text);
     expect(restrict?.type).toBe(FormFieldType.Switch);
     expect(
       restrict?.shouldRender?.({ config: { follow_pdf_links: false } }),
