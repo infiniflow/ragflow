@@ -26,6 +26,7 @@ func TestGroupChunksInfinity(t *testing.T) {
 		{Name: "available_int", DataType: "integer", Default: 1},
 		{Name: "topic_kwd", DataType: "varchar", Default: ""},
 		{Name: "compile_kwd", DataType: "varchar", Default: ""},
+		{Name: "content", DataType: "varchar", Default: ""},
 		{Name: "compilation_template_ids", DataType: "json", Default: "[]"},
 	}, infinity.ConflictTypeError)
 	if err != nil {
@@ -42,7 +43,7 @@ func TestGroupChunksInfinity(t *testing.T) {
 	_, err = table.Insert([]map[string]any{
 		{"doc_id": "doc-1", "topic_kwd": "shared", "compile_kwd": "graph", "compilation_template_ids": `["","z","a"]`},
 		{"doc_id": "doc-1", "topic_kwd": "shared", "compile_kwd": "graph", "compilation_template_ids": `["","z","a"]`},
-		{"doc_id": "doc-1", "topic_kwd": "plain"},
+		{"doc_id": "doc-1", "topic_kwd": "plain", "content": "body"},
 		{"doc_id": "doc-1", "topic_kwd": "hidden", "compile_kwd": "graph", "available_int": 0},
 		{"doc_id": "doc-2", "topic_kwd": "shared", "compile_kwd": "graph", "compilation_template_ids": `["","z","a"]`},
 	})
@@ -82,5 +83,17 @@ func TestGroupChunksInfinity(t *testing.T) {
 	}
 	if len(groups) != 1 || groups[0].Count != 4 || len(groups[0].Fields) != 0 {
 		t.Fatalf("groups for missing field = %#v, want one group for all four rows", groups)
+	}
+
+	groups = nil
+	err = eng.GroupChunks(ctx, types.ChunkGroupRequest{
+		IndexName: index, DatasetID: dataset, Fields: []string{"topic_kwd"},
+		RequireNonEmptyContent: true,
+	}, func(group types.ChunkGroup) error {
+		groups = append(groups, group)
+		return nil
+	})
+	if err != nil || len(groups) != 1 || groups[0].Count != 1 || groups[0].Fields["topic_kwd"] != "plain" {
+		t.Fatalf("groups with non-empty content = %#v, err = %v", groups, err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"ragflow/internal/engine/types"
@@ -44,6 +45,11 @@ func VisitChunkGroups(ctx context.Context, docEngine DocEngine, req types.ChunkG
 	if len(req.RequireAnyField) > 0 && (Type(docEngine) == EngineElasticsearch || Type(docEngine) == EngineOpenSearch) {
 		filter = map[string]any{"and": []map[string]any{filter, types.AnyChunkFieldExists(req.RequireAnyField)}}
 	}
+	fields := req.Fields
+	projectContent := req.RequireNonEmptyContent && !slices.Contains(fields, "content_with_weight")
+	if projectContent {
+		fields = append(slices.Clone(fields), "content_with_weight")
+	}
 	const pageSize = 1000
 	for offset := 0; ; offset += pageSize {
 		searchCtx, cancel := chunkGroupContext(ctx, timeout)
@@ -52,7 +58,7 @@ func VisitChunkGroups(ctx context.Context, docEngine DocEngine, req types.ChunkG
 			KbIDs:              []string{req.DatasetID},
 			Offset:             offset,
 			Limit:              pageSize,
-			SelectFields:       req.Fields,
+			SelectFields:       fields,
 			Filter:             filter,
 			IncludeUnavailable: req.IncludeUnavailable,
 		})
@@ -64,6 +70,15 @@ func VisitChunkGroups(ctx context.Context, docEngine DocEngine, req types.ChunkG
 			return nil
 		}
 		for _, row := range result.Chunks {
+			if req.RequireNonEmptyContent {
+				content, _ := row["content_with_weight"].(string)
+				if content == "" {
+					continue
+				}
+				if projectContent {
+					delete(row, "content_with_weight")
+				}
+			}
 			if err := visit(types.ChunkGroup{Fields: row, Count: 1}); err != nil {
 				return err
 			}

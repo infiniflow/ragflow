@@ -46,8 +46,8 @@ func TestGroupChunksElasticsearch(t *testing.T) {
 			"compilation_template_ids": []string{"", "z", "a\n%0A"}, "source_doc_ids": []string{"doc-a", "doc-b"},
 		})
 	}
-	rows = append(rows, map[string]any{"id": "legacy", "doc_id": "doc-1", "compilation_template_kind_kwd": "tree"})
-	rows = append(rows, map[string]any{"id": "source", "doc_id": "doc-1", "topic_kwd": "plain"})
+	rows = append(rows, map[string]any{"id": "legacy", "doc_id": "doc-1", "compilation_template_kind_kwd": "tree", "content_with_weight": ""})
+	rows = append(rows, map[string]any{"id": "source", "doc_id": "doc-1", "topic_kwd": "plain", "content_with_weight": "body"})
 	if _, err := eng.InsertChunksNoRefresh(ctx, rows, index, "kb", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -99,5 +99,17 @@ func TestGroupChunksElasticsearch(t *testing.T) {
 	}
 	if !reflect.DeepEqual(sources, map[string]bool{"doc-a": true, "doc-b": true}) {
 		t.Fatalf("source IDs = %#v", sources)
+	}
+
+	clear(groups)
+	err = eng.GroupChunks(ctx, types.ChunkGroupRequest{
+		IndexName: index, DatasetID: "kb", Fields: []string{"topic_kwd"}, ScalarFields: []string{"topic_kwd"},
+		RequireNonEmptyContent: true,
+	}, func(group types.ChunkGroup) error {
+		groups[common.FirstEngineString(group.Fields["topic_kwd"])] = group
+		return nil
+	})
+	if err != nil || len(groups) != 1 || groups["plain"].Count != 1 {
+		t.Fatalf("groups with non-empty content = %#v, err = %v", groups, err)
 	}
 }

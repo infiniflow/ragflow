@@ -16,6 +16,7 @@ package datasetartifact
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -198,6 +199,17 @@ func (s *DatasetArtifactService) HasWiki(ctx context.Context, tenantID, datasetI
 	return total > 0, nil
 }
 
+// HasWikiWithSourceAccess checks whether any merged Wiki page is readable.
+func (s *DatasetArtifactService) HasWikiWithSourceAccess(ctx context.Context, tenantID, datasetID string, canAccess func([][]string) ([]bool, error)) (bool, error) {
+	req := types.ChunkGroupRequest{
+		IndexName: wikiIndexName(tenantID),
+		DatasetID: datasetID,
+		Fields:    []string{"source_doc_ids"},
+		Filter:    map[string]any{"type_kwd": []string{CompileKwdWikiPage}, "available_int": 1},
+	}
+	return s.hasReadableSourceGroup(ctx, req, canAccess)
+}
+
 // HasSkill reports whether the dataset has any compiled skill artifact.
 func (s *DatasetArtifactService) HasSkill(ctx context.Context, tenantID, datasetID string) (bool, error) {
 	_, total, err := s.searchCompiled(ctx, tenantID, datasetID,
@@ -206,6 +218,11 @@ func (s *DatasetArtifactService) HasSkill(ctx context.Context, tenantID, dataset
 		return false, err
 	}
 	return total > 0, nil
+}
+
+// HasSkillWithSourceAccess checks whether any skill has a readable source group.
+func (s *DatasetArtifactService) HasSkillWithSourceAccess(ctx context.Context, tenantID, datasetID string, canAccess func([][]string) ([]bool, error)) (bool, error) {
+	return s.hasReadableSourceGroup(ctx, skillSourceGroupRequest(tenantID, datasetID, ""), canAccess)
 }
 
 // WikiPageItem is a single wiki page summary returned by ListWikiPages.
@@ -1009,16 +1026,92 @@ func (s *DatasetArtifactService) ListWikiTopics(ctx context.Context, tenantID, d
 // ListWikiTopicsWithSourceAccess groups pages by topic and their complete list
 // of sources, so each group's page count can use one permission decision.
 func (s *DatasetArtifactService) ListWikiTopicsWithSourceAccess(ctx context.Context, tenantID, datasetID string, canAccess func([][]string) ([]bool, error)) ([]WikiTopicItem, error) {
-	if canAccess == nil {
-		return nil, fmt.Errorf("wiki topic source access check is required")
-	}
-	docEngine := s.compiledSearchEngine()
-	if _, ok := docEngine.(engine.ChunkGrouper); !ok {
-		return nil, types.ErrChunkGroupingUnsupported
-	}
 	req := wikiTopicGroupRequest(tenantID, datasetID, []string{"topic_kwd", "source_doc_ids"})
 	req.ScalarFields = []string{"topic_kwd"}
 	topics := make(map[string]WikiTopicItem)
+	if err := s.visitReadableSourceGroups(ctx, req, canAccess, func(group types.ChunkGroup) error {
+		addWikiTopicGroup(topics, group)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return sortedWikiTopicItems(topics), nil
+}
+
+// SearchWikiTopicsWithSourceAccess keeps the full count of readable pages for
+// each topic matched by its label or the text of one of its readable pages.
+func (s *DatasetArtifactService) SearchWikiTopicsWithSourceAccess(ctx context.Context, tenantID, datasetID, keyword string, canAccess func([][]string) ([]bool, error)) ([]WikiTopicItem, error) {
+	items, err := s.ListWikiTopicsWithSourceAccess(ctx, tenantID, datasetID, canAccess)
+	if err != nil || keyword == "" {
+		return items, err
+	}
+	lowerKeyword := strings.ToLower(keyword)
+	pending := make(map[string]string)
+	for _, item := range items {
+		if !wikiTopicItemMatchesKeyword(item, lowerKeyword) {
+			pending[strings.ToLower(item.Topic)] = item.Topic
+		}
+	}
+	if len(pending) == 0 {
+		return items, nil
+	}
+
+	// Full-text matches do not implement the substring check over the displayed
+	// title, slug or summary. Retain only the topics with readable matching pages.
+	req := wikiTopicGroupRequest(tenantID, datasetID, nil)
+	fields := []string{"topic_kwd", "title_kwd", "slug_kwd", "summary_with_weight", "source_doc_ids", "compile_kwd", "entity_type_kwd", "page_type_kwd"}
+	matched := make(map[string]bool)
+	err = s.walkCompiled(ctx, tenantID, datasetID, req.Filter, fields, 1000, func(rows []map[string]any) error {
+		var keys []string
+		var sources [][]string
+		for _, row := range rows {
+			item := wikiPageItemFromChunk(row)
+			key := strings.ToLower(item.Topic)
+			if pending[key] != "" && wikiPageItemMatchesKeyword(item, lowerKeyword) {
+				keys = append(keys, key)
+				sources = append(sources, item.SourceDocIDs)
+			}
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		visible, err := canAccess(sources)
+		if err != nil {
+			return err
+		}
+		for i, key := range keys {
+			if topic := pending[key]; topic != "" && i < len(visible) && visible[i] {
+				matched[topic] = true
+				delete(pending, key)
+			}
+		}
+		if len(pending) == 0 {
+			return types.ErrStopWalk
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, types.ErrStopWalk) {
+		return nil, err
+	}
+	return filterWikiTopicItemsByKeyword(items, lowerKeyword, matched), nil
+}
+
+func (s *DatasetArtifactService) hasReadableSourceGroup(ctx context.Context, req types.ChunkGroupRequest, canAccess func([][]string) ([]bool, error)) (bool, error) {
+	found := false
+	err := s.visitReadableSourceGroups(ctx, req, canAccess, func(types.ChunkGroup) error {
+		found = true
+		return types.ErrStopWalk
+	})
+	if found && errors.Is(err, types.ErrStopWalk) {
+		return true, nil
+	}
+	return found, err
+}
+
+func (s *DatasetArtifactService) visitReadableSourceGroups(ctx context.Context, req types.ChunkGroupRequest, canAccess func([][]string) ([]bool, error), visit types.ChunkGroupVisitor) error {
+	if canAccess == nil {
+		return fmt.Errorf("artifact source access check is required")
+	}
 	const batchSize = 256
 	batch := make([]types.ChunkGroup, 0, batchSize)
 	sources := make([][]string, 0, batchSize)
@@ -1032,7 +1125,9 @@ func (s *DatasetArtifactService) ListWikiTopicsWithSourceAccess(ctx context.Cont
 		}
 		for i, group := range batch {
 			if i < len(visible) && visible[i] {
-				addWikiTopicGroup(topics, group)
+				if err := visit(group); err != nil {
+					return err
+				}
 			}
 		}
 		clear(batch)
@@ -1041,7 +1136,7 @@ func (s *DatasetArtifactService) ListWikiTopicsWithSourceAccess(ctx context.Cont
 		sources = sources[:0]
 		return nil
 	}
-	if err := engine.VisitChunkGroups(ctx, docEngine, req, 0, func(group types.ChunkGroup) error {
+	if err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), req, 0, func(group types.ChunkGroup) error {
 		batch = append(batch, group)
 		sources = append(sources, toStringSlice(group.Fields["source_doc_ids"]))
 		if len(batch) == batchSize {
@@ -1049,12 +1144,9 @@ func (s *DatasetArtifactService) ListWikiTopicsWithSourceAccess(ctx context.Cont
 		}
 		return nil
 	}); err != nil {
-		return nil, err
+		return err
 	}
-	if err := flush(); err != nil {
-		return nil, err
-	}
-	return sortedWikiTopicItems(topics), nil
+	return flush()
 }
 
 func wikiTopicGroupRequest(tenantID, datasetID string, fields []string) types.ChunkGroupRequest {
@@ -1099,15 +1191,7 @@ func (s *DatasetArtifactService) wikiTopicsWithKeywordPages(ctx context.Context,
 	}
 	fields := []string{"topic_kwd", "title_kwd", "slug_kwd", "summary_with_weight"}
 	matching := make(map[string]bool)
-	const batchSize = 1000
-	for offset := 0; ; offset += batchSize {
-		batch, _, err := s.searchCompiled(ctx, tenantID, datasetID, filter, fields, offset, batchSize, nil)
-		if err != nil {
-			return nil, err
-		}
-		if len(batch) == 0 {
-			break
-		}
+	err := s.walkCompiled(ctx, tenantID, datasetID, filter, fields, 1000, func(batch []map[string]any) error {
 		for _, c := range batch {
 			topic := kccommon.NormalizeWikiTopicPath(common.FirstEngineString(c["topic_kwd"]))
 			if topic == "" {
@@ -1119,11 +1203,9 @@ func (s *DatasetArtifactService) wikiTopicsWithKeywordPages(ctx context.Context,
 				matching[topic] = true
 			}
 		}
-		if len(batch) < batchSize {
-			break
-		}
-	}
-	return matching, nil
+		return nil
+	})
+	return matching, err
 }
 
 // filterWikiTopicItemsByKeyword keeps topics whose path or leaf title contains
@@ -1714,6 +1796,18 @@ func (s *DatasetArtifactService) GetSkillPage(ctx context.Context, tenantID, dat
 // SkillSourceDocGroups returns the complete source lists used to check access
 // to skills. An empty kwd selects all skill rows in the dataset.
 func (s *DatasetArtifactService) SkillSourceDocGroups(ctx context.Context, tenantID, datasetID, kwd string) ([][]string, error) {
+	groups := make([][]string, 0)
+	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), skillSourceGroupRequest(tenantID, datasetID, kwd), 0, func(group types.ChunkGroup) error {
+		groups = append(groups, toStringSlice(group.Fields["source_doc_ids"]))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return groups, nil
+}
+
+func skillSourceGroupRequest(tenantID, datasetID, kwd string) types.ChunkGroupRequest {
 	// Deliberately no available_int scope: the skill reads these groups guard
 	// (GetSkillTree, GetSkillPage, HasSkill) all go through searchCompiled, which
 	// applies no availability filter. These groups must therefore cover the same
@@ -1723,20 +1817,12 @@ func (s *DatasetArtifactService) SkillSourceDocGroups(ctx context.Context, tenan
 	if kwd != "" {
 		filter["kwd"] = []string{kwd}
 	}
-	groups := make([][]string, 0)
-	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), types.ChunkGroupRequest{
+	return types.ChunkGroupRequest{
 		IndexName: wikiIndexName(tenantID),
 		DatasetID: datasetID,
 		Fields:    []string{"source_doc_ids"},
 		Filter:    filter,
-	}, 0, func(group types.ChunkGroup) error {
-		groups = append(groups, toStringSlice(group.Fields["source_doc_ids"]))
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	return groups, nil
 }
 
 // DeleteSkills deletes skills of a dataset, optionally scoped by keyword.

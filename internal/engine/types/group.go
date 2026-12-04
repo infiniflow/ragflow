@@ -17,6 +17,8 @@ type ChunkGroupRequest struct {
 	ScalarFields       []string
 	RequireAnyField    []string
 	IncludeUnavailable bool
+	// RequireNonEmptyContent includes only rows with a non-empty string in content_with_weight.
+	RequireNonEmptyContent bool
 	// GroupByMember allows an adapter to group a single field by individual values.
 	// For list fields, consumers of this mode use only the union of values.
 	GroupByMember bool

@@ -439,12 +439,7 @@ func (c *Consumer) RebuildDataset(ctx context.Context, tenant, kb, mode string) 
 	if err != nil {
 		return fmt.Errorf("knowledge_compile: rebuild list docs: %w", err)
 	}
-	// Recover each document's compile variants from its compiled products. The
-	// read is batched (LoadDocProductsByDocs) and processed in bounded chunks so
-	// the in-flight product set never exceeds one batch (docProductsBatchSize)
-	// instead of the entire KB — the previous loop loaded one document at a time
-	// and released it; a single full-KB batch read would have retained every
-	// document's products (including vectors) until recovery finished.
+	// Recover each document's compile variants in bounded batches.
 	variantsByDoc, err := c.recoverDocVariantsBatch(ctx, tenant, kb, docs)
 	if err != nil {
 		return fmt.Errorf("knowledge_compile: rebuild recover variants: %w", err)
@@ -537,20 +532,20 @@ type docVariantResult struct {
 	taskTypes []string
 }
 
-// recoverDocVariantsBatch loads the compiled products for the given documents and
-// maps each to its variant/task-type sets. Documents are walked in
-// docProductsBatchSize chunks so the products held in memory at any moment are
-// limited to a single batch instead of the whole KB (the previous loop loaded one
-// document at a time and released it; a single full-KB batch read would retain
-// every document's products — including vectors — until recovery finished).
+// recoverDocVariantsBatch maps each document to its variant and task-type sets.
+// The engine-backed reader groups the type fields for each batch of documents.
 func (c *Consumer) recoverDocVariantsBatch(ctx context.Context, tenant, kb string, docs []string) (map[string]docVariantResult, error) {
 	out := make(map[string]docVariantResult, len(docs))
+	load := c.reader.LoadDocProductsByDocs
+	if reader, ok := c.reader.(engineReader); ok {
+		load = reader.loadDocProductTypes
+	}
 	for start := 0; start < len(docs); start += docProductsBatchSize {
 		end := start + docProductsBatchSize
 		if end > len(docs) {
 			end = len(docs)
 		}
-		productsByDoc, err := c.reader.LoadDocProductsByDocs(ctx, tenant, kb, docs[start:end])
+		productsByDoc, err := load(ctx, tenant, kb, docs[start:end])
 		if err != nil {
 			return nil, err
 		}

@@ -86,6 +86,12 @@ func (e *Engine) readChunkGroups(ctx context.Context, req types.ChunkGroupReques
 		}
 		filter = map[string]any{"and": []map[string]any{filter, types.AnyChunkFieldExists(fields)}}
 	}
+	if req.RequireNonEmptyContent {
+		if _, ok := columns["content"]; !ok {
+			return nil, nil
+		}
+		filter = map[string]any{"and": []map[string]any{filter, {"exists": "content"}}}
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
