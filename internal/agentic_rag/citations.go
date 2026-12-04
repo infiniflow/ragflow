@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -384,13 +385,32 @@ func tupleEnd(s string, start int) (int, bool) {
 // numbers such as years remain untouched when they do not name a passage.
 var citedRefRE = regexp.MustCompile(`(?i)\[(?:id\s*:\s*)?(\d+)\]`)
 
-var citedURLRE = regexp.MustCompile(`(?i)\bhttps?://[^\s<>()]+`)
+var citedURLRE = regexp.MustCompile(`(?i)\bhttps?://`)
 
 // citationMarkerSpans excludes bare numbers inside URLs, where [1] can be a
-// path or query component. Explicit [ID:n] handles remain citation syntax.
+// path or query component. Balanced URL parentheses are kept, while prose
+// terminators and unmatched Markdown closing parentheses end a span.
+// Explicit [ID:n] handles remain citation syntax.
 func citationMarkerSpans(answer string) [][]int {
 	matches := citedRefRE.FindAllStringSubmatchIndex(answer, -1)
 	urls := citedURLRE.FindAllStringIndex(answer, -1)
+	for _, span := range urls {
+		end, depth := span[1], 0
+		for end < len(answer) {
+			r, width := utf8.DecodeRuneInString(answer[end:])
+			if unicode.IsSpace(r) || strings.ContainsRune("<>\"。！？；，、（）", r) || (r == ')' && depth == 0) {
+				break
+			}
+			switch r {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			end += width
+		}
+		span[1] = end
+	}
 	kept := matches[:0]
 	urlIndex := 0
 	for _, m := range matches {

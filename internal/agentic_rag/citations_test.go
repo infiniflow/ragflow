@@ -365,6 +365,11 @@ func TestCitationMarkersPreserveURLNumbers(t *testing.T) {
 		{"multiple URLs", "资料 https://a.test/[1] and HTTPS://b.test/[0] cite [1]", "资料 https://a.test/[1] and HTTPS://b.test/[0] cite [ID:0]", true},
 		{"markdown", "[Report](https://example.org/report[1].pdf) [1]", "[Report](https://example.org/report[1].pdf) [ID:0]", true},
 		{"explicit handle", "https://example.org/report[1].pdf[ID:1]", "https://example.org/report[1].pdf[ID:0]", true},
+		{"CJK full stop", "参考 https://a.test/doc。[1]", "参考 https://a.test/doc。[ID:0]", true},
+		{"CJK comma", "参考 https://a.test/doc，[1]", "参考 https://a.test/doc，[ID:0]", true},
+		{"balanced parentheses", "https://example.org/Foo_(bar)[1].pdf", "https://example.org/Foo_(bar)[1].pdf", false},
+		{"nested parentheses", "https://example.org/Foo_(bar(baz))[1].pdf?item=[1]", "https://example.org/Foo_(bar(baz))[1].pdf?item=[1]", false},
+		{"balanced Markdown URL", "[Report](https://example.org/Foo_(bar)[1].pdf)[1]", "[Report](https://example.org/Foo_(bar)[1].pdf)[ID:0]", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ids := CitedIDsFromMarkers(tc.answer, registry)
