@@ -135,6 +135,7 @@ export enum LLMFactory {
   HopBase = 'HopBase',
   GreenNode = 'GreenNode',
   Morse = 'Morse',
+  Atlara = 'Atlara',
   TeamoRouter = 'TeamoRouter',
   Straitly = 'Straitly',
 }
@@ -253,6 +254,7 @@ export const IconMap = {
   [LLMFactory.HopBase]: 'hopbase',
   [LLMFactory.GreenNode]: 'greennode',
   [LLMFactory.Morse]: 'morse',
+  [LLMFactory.Atlara]: 'atlara',
   [LLMFactory.TeamoRouter]: 'teamorouter',
   [LLMFactory.Straitly]: 'straitly',
 };
@@ -320,6 +322,7 @@ export const APIMapUrl = {
   [LLMFactory.Crusoe]: 'https://console.crusoecloud.com',
   [LLMFactory.HopBase]: 'https://api.hop-base.com/login',
   [LLMFactory.Morse]: 'https://console.trymorse.ai',
+  [LLMFactory.Atlara]: 'https://cloud.atlara.ai',
   [LLMFactory.TeamoRouter]: 'https://teamorouter.com/dashboard?tab=api-keys',
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
   [LLMFactory.MWS]:

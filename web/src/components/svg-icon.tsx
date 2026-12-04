@@ -148,6 +148,7 @@ const svgIcons = [
   LLMFactory.HopBase,
   LLMFactory.GreenNode,
   LLMFactory.Morse,
+  LLMFactory.Atlara,
   LLMFactory.TeamoRouter,
   LLMFactory.Straitly,
 ];
