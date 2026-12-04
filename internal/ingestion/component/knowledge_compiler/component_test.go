@@ -1346,6 +1346,33 @@ func TestKnowledgeCompiler_TenantFromGlobals(t *testing.T) {
 	}
 }
 
+func TestKnowledgeCompilerUsesDatasetEmbeddingModelFromContext(t *testing.T) {
+	installVariantTemplateResolver(t, "structure")
+	wantModel := "dataset-embedding-model"
+	var gotModel string
+	stop := errors.New("stop after dependency resolution")
+	common.SetDepsResolver(func(_ context.Context, _, _, embeddingModel string) (common.Deps, error) {
+		gotModel = embeddingModel
+		return common.Deps{}, stop
+	})
+	t.Cleanup(func() { common.SetDepsResolver(nil) })
+
+	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{"compilation_template_id": "tpl-structure"})
+	if err != nil {
+		t.Fatalf("construct: %v", err)
+	}
+	_, err = c.Invoke(WithDatasetEmbeddingModel(context.Background(), wantModel), nil, map[string]any{
+		"tenant_id": "tenant-1",
+		"chunks":    []any{map[string]any{"id": "chunk-1", "text": "source text"}},
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("Invoke error = %v, want dependency resolver stop", err)
+	}
+	if gotModel != wantModel {
+		t.Fatalf("embedding model = %q, want %q", gotModel, wantModel)
+	}
+}
+
 func TestOverlayTemplateConfigPlanPrecedence(t *testing.T) {
 	boolPtr := func(value bool) *bool { return &value }
 

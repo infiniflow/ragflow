@@ -107,6 +107,11 @@ func compileDirtyWikiDocument(ctx context.Context, request knowledge_compile.Wik
 	if len(templateIDs) == 0 {
 		return replaceDirtyWikiProducts(ctx, request, nil, nil, nil, nil, true)
 	}
+	dataset, err := dao.NewKnowledgebaseDAO().GetByID(ctx, kcWiringDeps.DB, request.DatasetID)
+	if err != nil {
+		return fmt.Errorf("Wiki dirty compile: load dataset: %w", err)
+	}
+	ctx = knowledgecompiler.WithDatasetEmbeddingModel(ctx, knowledgeCompilerEmbeddingModelForDataset(dataset))
 	sourceChunks, err := loadActiveSourceChunks(ctx, request)
 	if err != nil {
 		return err

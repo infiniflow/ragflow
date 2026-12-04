@@ -544,12 +544,18 @@ export const useSelectDerivedMessages = (resetKey?: string) => {
 
   // Add the streaming message to the last item in the message list
   const addNewestOneAnswer = useCallback((answer: IAnswer) => {
+    // The backend files a question and its answer under the same message id,
+    // so an answer can only ever update an assistant row. Matching by id
+    // alone would overwrite the persisted question with the answer.
+    const isSameAnswer = (x: IMessage) =>
+      x.role === MessageType.Assistant && x.id === answer.id;
+
     setDerivedMessages((pre) => {
-      const idx = pre.findIndex((x) => x.id === answer.id);
+      const idx = pre.findIndex(isSameAnswer);
 
       if (idx !== -1) {
         return pre.map((x) => {
-          if (x.id === answer.id) {
+          if (isSameAnswer(x)) {
             return { ...x, ...answer, content: answer.answer };
           }
           return x;

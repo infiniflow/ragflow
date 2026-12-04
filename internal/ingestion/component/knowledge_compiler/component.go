@@ -51,6 +51,20 @@ var chunkerOutputs = map[string]string{
 // the pipeline layer references the same identity.
 const componentNameCompiler = schema.ComponentNameCompiler
 
+type datasetEmbeddingModelContextKey struct{}
+
+// WithDatasetEmbeddingModel attaches the dataset's embedding model to one
+// ingestion run so the compiler can resolve it even after intermediate
+// components narrow their output maps.
+func WithDatasetEmbeddingModel(ctx context.Context, modelID string) context.Context {
+	return context.WithValue(ctx, datasetEmbeddingModelContextKey{}, strings.TrimSpace(modelID))
+}
+
+func datasetEmbeddingModelFromContext(ctx context.Context) string {
+	modelID, _ := ctx.Value(datasetEmbeddingModelContextKey{}).(string)
+	return modelID
+}
+
 // KnowledgeCompilerComponent is the runtime.Component surface. Param is set at
 // construction from the DSL; per-call overrides flow through the inputs map.
 type KnowledgeCompilerComponent struct {
@@ -163,6 +177,9 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		specParam.TemplateID = spec.ID
 		specParam.TemplateConfig = spec.Config
 		overlayTemplateConfig(&specParam, spec.Config)
+		if specParam.EmbeddingModel == "" {
+			specParam.EmbeddingModel = datasetEmbeddingModelFromContext(ctx)
+		}
 
 		deps, err := common.ResolveDeps(ctx, tenantID, specParam.LLMID, specParam.EmbeddingModel)
 		if err != nil {
