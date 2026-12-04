@@ -361,14 +361,15 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		return err
 	}
 	requireMigration := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate
-	if needsMigration && requireMigration {
+	if needsMigration {
+		if !requireMigration {
+			return errors.New("database migration required. Run ragflow_server --migrate before starting")
+		}
 		err = migration.Migrate(ctx, dao.DB)
 		if err != nil {
 			return err
 		}
 		common.Info("Database migrations completed")
-	} else if needsMigration {
-		return errors.New("database migration required. Run ragflow_server --migrate before starting")
 	}
 	if serverType == common.ServerTypeMigrate {
 		return nil
