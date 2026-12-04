@@ -1042,6 +1042,12 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       top: '前n条',
     },
     chunk: {
+      originalView: '查看原文',
+      renderedView: '查看渲染内容',
+      expandContent: '展开内容',
+      collapseContent: '收起内容',
+      formulaFailed: '部分公式未能渲染，已保留原始片段；可查看原文核对。',
+      contentFailed: '内容未能渲染，当前显示原文。',
       chunk: '解析块',
       chunks: '个解析块',
       createChunk: '创建解析块',
