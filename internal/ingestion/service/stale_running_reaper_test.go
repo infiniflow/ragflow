@@ -181,7 +181,7 @@ func TestListStaleByStatus_Query(t *testing.T) {
 		testutil.WithTenantID("tenant-1"),
 	)
 	_, _, _, freshID := testutil.SeedTestData(t, db,
-		testutil.WithTenantID("tenant-2"), testutil.WithDocID("doc-2"), testutil.WithTaskID("task-2"),
+		testutil.WithTenantID("tenant-2"), testutil.WithKBID("kb-2"), testutil.WithDocID("doc-2"), testutil.WithTaskID("task-2"),
 	)
 
 	db.Model(&entity.IngestionTask{}).Where("id = ?", staleID).
