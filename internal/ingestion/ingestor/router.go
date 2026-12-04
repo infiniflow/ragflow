@@ -34,9 +34,13 @@ func NewRouter(handler *Handler) *Router {
 	}
 }
 
-// Setup registers admin routes and returns the handler for the admin listener.
+// Setup registers routes and returns the handler for the ingestor listener.
 func (r *Router) Setup(engine *gin.Engine) http.Handler {
-	handler := SetupEERouter(engine)
+	// A registered path with the wrong method must return 405 + Allow rather
+	// than falling through to the catch-all 404.
+	engine.HandleMethodNotAllowed = true
+
+	handler := SetupEERouter(engine, r.handler.service)
 
 	// Handle undefined routes
 	engine.NoRoute(r.handler.HandleNoRoute)

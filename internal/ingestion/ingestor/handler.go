@@ -28,7 +28,7 @@ type Handler struct {
 	service *Service
 }
 
-// NewHandler create admin handler
+// NewHandler creates the ingestor handler
 func NewHandler(svc *Service) *Handler {
 	return &Handler{
 		service: svc,
