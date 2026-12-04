@@ -1005,7 +1005,7 @@ export default {
     },
 
     setting: {
-            gpustack: {
+      gpustack: {
         serverUrl: 'GPUStack サーバー URL',
         serverUrlTip: 'RAGFlow コンテナから到達できる必要があります。',
         loopbackWarning:
@@ -1016,7 +1016,8 @@ export default {
         apiKeyKeep: '保存済みのキーを使う場合は空欄のままにしてください',
         connect: '接続',
         connecting: '接続中...',
-        connected: '接続しました。実行中のモデルが {{count}} 件見つかりました。',
+        connected:
+          '接続しました。実行中のモデルが {{count}} 件見つかりました。',
         connectedShort: '{{count}} 件実行中',
         errorAuth:
           'GPUStack がこの API キーを拒否しました。「Access Control > API Keys」でキーを確認してください。',
