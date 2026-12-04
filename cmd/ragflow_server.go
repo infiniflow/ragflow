@@ -357,23 +357,23 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	if err = database.Connect(); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}
-	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate {
-		if err = migration.Migrate(ctx, dao.DB); err != nil {
-			// Require the version error alone so lock cleanup failures still stop startup.
-			if _, newer := err.(*migration.NewerDatabaseError); serverType != common.ServerTypeStandalone || !newer {
-				return err
-			}
-			if err = migration.Check(ctx, dao.DB, arguments.AllowNewerDatabase); err != nil {
-				return err
-			}
-		} else {
-			common.Info("Database migrations completed")
-		}
-		if serverType == common.ServerTypeMigrate {
-			return nil
-		}
-	} else if err = migration.Check(ctx, dao.DB, arguments.AllowNewerDatabase); err != nil {
+	allowNewerDatabase := serverType != common.ServerTypeMigrate && arguments.AllowNewerDatabase
+	needsMigration, err := migration.NeedsMigration(ctx, dao.DB, allowNewerDatabase)
+	if err != nil {
 		return err
+	}
+	requireMigration := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate
+	if needsMigration && requireMigration {
+		err = migration.Migrate(ctx, dao.DB)
+		if err != nil {
+			return err
+		}
+		common.Info("Database migrations completed")
+	} else {
+		return errors.New("database migration required. Run ragflow_server --migrate before starting")
+	}
+	if serverType == common.ServerTypeMigrate {
+		return nil
 	}
 	if err = models.InitProviderManager(filepath.Join(utility.ConfDir(), "models")); err != nil {
 		return fmt.Errorf("load model providers: %w", err)

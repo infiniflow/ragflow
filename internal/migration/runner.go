@@ -19,16 +19,6 @@ import (
 
 const baselineVersion = 0
 
-// NewerDatabaseError reports a database version beyond the binary's migrations.
-type NewerDatabaseError struct {
-	databaseVersion    int
-	applicationVersion int
-}
-
-func (e *NewerDatabaseError) Error() string {
-	return fmt.Sprintf("application database version %06d is older than database version %06d", e.applicationVersion, e.databaseVersion)
-}
-
 // databaseVersion is an append-only record of a completed metadata migration.
 type databaseVersion struct {
 	ID         int       `gorm:"primaryKey;autoIncrement:false"`
@@ -70,27 +60,22 @@ func register(summary string, apply func(context.Context, *gorm.DB) error) {
 	appDatabaseVersion = max(appDatabaseVersion, id)
 }
 
-// Check verifies that the metadata schema matches the running application.
-func Check(ctx context.Context, db *gorm.DB, allowNewerDatabase bool) error {
+// NeedsMigration reports whether the metadata database needs an upgrade.
+func NeedsMigration(ctx context.Context, db *gorm.DB, allowNewerDatabase bool) (bool, error) {
 	latest, initialized, err := readVersion(ctx, db)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !initialized {
-		return fmt.Errorf("database migration baseline is missing. Run ragflow_server --migrate before starting")
-	}
-	if latest < appDatabaseVersion {
-		return fmt.Errorf("database version %06d is older than application database version %06d. Run ragflow_server --migrate before starting", latest, appDatabaseVersion)
+	if !initialized || latest < appDatabaseVersion {
+		return true, nil
 	}
 	if latest > appDatabaseVersion {
-		if allowNewerDatabase {
-			common.Warn(fmt.Sprintf("Starting with database version %06d and application database version %06d. The application may not work correctly", latest, appDatabaseVersion))
-		} else {
-			err := &NewerDatabaseError{databaseVersion: latest, applicationVersion: appDatabaseVersion}
-			return fmt.Errorf("%w. Upgrade the application before starting. Use --unsafe-start-without-check-database to override", err)
+		if !allowNewerDatabase {
+			return false, fmt.Errorf("application database version %06d is older than database version %06d. Upgrade the application before starting. Use --unsafe-start-without-check-database to override", appDatabaseVersion, latest)
 		}
+		common.Warn(fmt.Sprintf("Starting with database version %06d and application database version %06d. The application may not work correctly", latest, appDatabaseVersion))
 	}
-	return nil
+	return false, nil
 }
 
 // Migrate upgrades the metadata database for standalone startup or --migrate.
@@ -115,7 +100,7 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 		target = ordered[len(ordered)-1].id
 	}
 	if initialized && latest > target {
-		return &NewerDatabaseError{databaseVersion: latest, applicationVersion: target}
+		return fmt.Errorf("application database version %06d is older than database version %06d", target, latest)
 	}
 	if !initialized {
 		if !db.Migrator().HasTable(&databaseVersion{}) {

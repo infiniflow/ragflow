@@ -28,8 +28,8 @@ func openMigrationTestDB(t *testing.T) *gorm.DB {
 func TestMigrateFreshSQLite(t *testing.T) {
 	ctx := t.Context()
 	db := openMigrationTestDB(t)
-	if err := Check(ctx, db, false); err == nil || !strings.Contains(err.Error(), "--migrate") {
-		t.Fatalf("fresh database startup error = %v", err)
+	if needed, err := NeedsMigration(ctx, db, false); err != nil || !needed {
+		t.Fatalf("fresh database needs migration = %v, err = %v", needed, err)
 	}
 	if db.Migrator().HasTable(&databaseVersion{}) {
 		t.Fatal("startup check created the version table")
@@ -37,8 +37,8 @@ func TestMigrateFreshSQLite(t *testing.T) {
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if err := Check(ctx, db, false); err != nil {
-		t.Fatal(err)
+	if needed, err := NeedsMigration(ctx, db, false); err != nil || needed {
+		t.Fatalf("current database needs migration = %v, err = %v", needed, err)
 	}
 	for _, table := range []string{"user", "wiki_document_dirty", "knowledge_compile_docs_backlog"} {
 		if !db.Migrator().HasTable(table) {
@@ -51,14 +51,14 @@ func TestMigrateFreshSQLite(t *testing.T) {
 	if err := recordVersion(db, appDatabaseVersion+1, "Newer database"); err != nil {
 		t.Fatal(err)
 	}
-	if err := Check(ctx, db, false); err == nil || !strings.Contains(err.Error(), "--unsafe-start-without-check-database") {
-		t.Fatalf("newer database startup error = %v", err)
+	if needed, err := NeedsMigration(ctx, db, false); needed || err == nil || !strings.Contains(err.Error(), "--unsafe-start-without-check-database") {
+		t.Fatalf("newer database needs migration = %v, err = %v", needed, err)
 	}
-	if err := Check(ctx, db, true); err != nil {
-		t.Fatal(err)
+	if needed, err := NeedsMigration(ctx, db, true); err != nil || needed {
+		t.Fatalf("newer database with override needs migration = %v, err = %v", needed, err)
 	}
-	if _, ok := Migrate(ctx, db).(*NewerDatabaseError); !ok {
-		t.Fatal("expected a newer database error")
+	if err := Migrate(ctx, db); err == nil || !strings.Contains(err.Error(), "is older than database version") {
+		t.Fatalf("migration of newer database error = %v", err)
 	}
 	if latest, _, err := readVersion(ctx, db); err != nil || latest != appDatabaseVersion+1 {
 		t.Fatalf("migration changed database version to %d, err=%v", latest, err)
@@ -75,6 +75,9 @@ func TestMigrateResumesFromLastRecordedStep(t *testing.T) {
 	}
 	if _, initialized, err := readVersion(ctx, db); err != nil || initialized {
 		t.Fatalf("interrupted baseline reports initialized=%v, err=%v", initialized, err)
+	}
+	if needed, err := NeedsMigration(ctx, db, false); err != nil || !needed {
+		t.Fatalf("interrupted baseline needs migration = %v, err = %v", needed, err)
 	}
 
 	baselineRuns := 0
