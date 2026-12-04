@@ -384,6 +384,27 @@ func tupleEnd(s string, start int) (int, bool) {
 // numbers such as years remain untouched when they do not name a passage.
 var citedRefRE = regexp.MustCompile(`(?i)\[(?:id\s*:\s*)?(\d+)\]`)
 
+var citedURLRE = regexp.MustCompile(`(?i)\bhttps?://[^\s<>()]+`)
+
+// citationMarkerSpans excludes bare numbers inside URLs, where [1] can be a
+// path or query component. Explicit [ID:n] handles remain citation syntax.
+func citationMarkerSpans(answer string) [][]int {
+	matches := citedRefRE.FindAllStringSubmatchIndex(answer, -1)
+	urls := citedURLRE.FindAllStringIndex(answer, -1)
+	kept := matches[:0]
+	urlIndex := 0
+	for _, m := range matches {
+		for urlIndex < len(urls) && urls[urlIndex][1] <= m[0] {
+			urlIndex++
+		}
+		if m[2] == m[0]+1 && urlIndex < len(urls) && m[0] >= urls[urlIndex][0] {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	return kept
+}
+
 // commaCitationRE matches a handle group the model compressed into ONE marker
 // ("[ID:47, ID:115]") instead of writing one marker per passage.
 var commaCitationRE = regexp.MustCompile(`\[\s*ID\s*:\s*[0-9]+(?:\s*,\s*ID\s*:\s*[0-9]+)+\s*\]`)
@@ -434,8 +455,8 @@ func CitedIDsFromMarkers(answer string, registry *EvidenceRegistry) []string {
 	}
 	seen := make(map[string]struct{})
 	var out []string
-	for _, m := range citedRefRE.FindAllStringSubmatch(answer, -1) {
-		n, err := strconv.Atoi(m[1])
+	for _, m := range citationMarkerSpans(answer) {
+		n, err := strconv.Atoi(answer[m[2]:m[3]])
 		if err != nil || n < 0 || n >= len(ids) {
 			continue
 		}
@@ -471,28 +492,35 @@ func ResolveCitations(answer string, registry *EvidenceRegistry, publishable []s
 	}
 	seen := make(map[int]struct{})
 	var cited []string
-	out := citedRefRE.ReplaceAllStringFunc(answer, func(m string) string {
-		sub := citedRefRE.FindStringSubmatch(m)
-		n, err := strconv.Atoi(sub[1])
+	var b strings.Builder
+	b.Grow(len(answer))
+	last := 0
+	for _, m := range citationMarkerSpans(answer) {
+		b.WriteString(answer[last:m[0]])
+		last = m[1]
+		marker := answer[m[0]:m[1]]
+		n, err := strconv.Atoi(answer[m[2]:m[3]])
 		if err != nil || n < 0 || n >= len(ids) {
-			if strings.Contains(strings.ToLower(m), "id") {
-				return ""
+			if !strings.Contains(strings.ToLower(marker), "id") {
+				b.WriteString(marker)
 			}
-			return m
+			continue
 		}
 		k, ok := pos[ids[n]]
 		if !ok {
-			if strings.Contains(strings.ToLower(m), "id") {
-				return ""
+			if !strings.Contains(strings.ToLower(marker), "id") {
+				b.WriteString(marker)
 			}
-			return m
+			continue
 		}
 		if _, dup := seen[k]; !dup {
 			seen[k] = struct{}{}
 			cited = append(cited, ids[n])
 		}
-		return fmt.Sprintf("[ID:%d]", k)
-	})
+		writeMarker(&b, k)
+	}
+	b.WriteString(answer[last:])
+	out := b.String()
 	if !strings.Contains(out, "doc_id:") {
 		return out, cited
 	}

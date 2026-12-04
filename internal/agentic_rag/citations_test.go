@@ -350,3 +350,37 @@ func TestGroupedHandlesResolveAfterExpansion(t *testing.T) {
 		t.Fatalf("marked = %q, want %q", marked, wantMarked)
 	}
 }
+
+func TestCitationMarkersPreserveURLNumbers(t *testing.T) {
+	registry := NewEvidenceRegistry()
+	registry.Stamp("first")
+	registry.Stamp("second")
+	for _, tc := range []struct {
+		name, answer, want string
+		cited              bool
+	}{
+		{"path", "https://example.org/report[1].pdf", "https://example.org/report[1].pdf", false},
+		{"query", "https://example.org/search?item=[1]", "https://example.org/search?item=[1]", false},
+		{"prose", "https://example.org/report[1].pdf See [1].", "https://example.org/report[1].pdf See [ID:0].", true},
+		{"multiple URLs", "资料 https://a.test/[1] and HTTPS://b.test/[0] cite [1]", "资料 https://a.test/[1] and HTTPS://b.test/[0] cite [ID:0]", true},
+		{"markdown", "[Report](https://example.org/report[1].pdf) [1]", "[Report](https://example.org/report[1].pdf) [ID:0]", true},
+		{"explicit handle", "https://example.org/report[1].pdf[ID:1]", "https://example.org/report[1].pdf[ID:0]", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ids := CitedIDsFromMarkers(tc.answer, registry)
+			got, resolved := ResolveCitations(tc.answer, registry, []string{"second"})
+			if got != tc.want {
+				t.Errorf("ResolveCitations() = %q, want %q", got, tc.want)
+			}
+			for name, values := range map[string][]string{"scanned": ids, "resolved": resolved} {
+				if tc.cited {
+					if len(values) != 1 || values[0] != "second" {
+						t.Errorf("%s citations = %v, want [second]", name, values)
+					}
+				} else if len(values) != 0 {
+					t.Errorf("%s citations = %v, want no URL-derived evidence", name, values)
+				}
+			}
+		})
+	}
+}
