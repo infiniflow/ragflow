@@ -1261,7 +1261,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       variableKeyMessage: 'Please input the variable key',
       optional: 'Optional',
       operation: 'Operation',
-      model: 'Model',
+      model: 'LLM Model',
       modelTip: 'Large language chat model',
       tokensSpent: '{{total}} tokens ({{prompt}} input, {{completion}} output)',
       turnElapsed: '{{seconds}}s',
