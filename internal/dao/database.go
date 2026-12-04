@@ -217,6 +217,18 @@ var mysqlStoredColumnTypes = map[string]*regexp.Regexp{
 	"text":     regexp.MustCompile(`(?i)^(?:text|longtext)$`),
 	"boolean":  regexp.MustCompile(`(?i)^(?:bool|boolean|tinyint\(1\))$`),
 	"category": regexp.MustCompile(`(?i)^varchar\(32\)$`),
+	// The Python release stored model references as varchar(128) and webhook
+	// states as varchar(16); gorm renders the same widths for these columns.
+	"model_ref":    regexp.MustCompile(`(?i)^varchar\(128\)$`),
+	"real":         regexp.MustCompile(`(?i)^(?:double|float)$`),
+	"short_status": regexp.MustCompile(`(?i)^varchar\(16\)$`),
+	"char1":        regexp.MustCompile(`(?i)^varchar\(1\)$`),
+	// The Python release's custom JSONField subclassed LongTextField, so the
+	// parser_config columns it created are longtext; the Go model declares
+	// type:json for them (a type change MySQL can only apply by copying the
+	// whole table).
+	"json":  regexp.MustCompile(`(?i)^(?:json|longtext)$`),
+	"extra": regexp.MustCompile(`(?i)^varchar\((?:512|1024)\)$`),
 }
 
 func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
@@ -226,13 +238,121 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	case "file_commit.file_count", "knowledgebase.chunk_num", "api_4_conversation.tokens",
 		"api_4_conversation.round", "api_4_conversation.thumb_up":
 		return "integer", "0"
+	// dialog.top_n and dialog.rerank_candidates_count: the Python release
+	// created them as int NOT NULL with defaults 6 and 64, while the Go model
+	// declares int64/bigint without a default — a type change MySQL can only
+	// apply by copying the whole table. Adopt the stored int and its defaults
+	// for existing tables; new tables keep the bigint rendering, which gorm's
+	// integer policy treats as compatible.
+	case "dialog.top_n":
+		return "integer", "6"
+	case "dialog.rerank_candidates_count":
+		return "integer", "64"
+	// api_4_conversation.duration and the dialog float columns: the Python
+	// release created them as double NOT NULL with defaults (0, 0.2, 0.3)
+	// while the Go model declares float64 without a default — gorm would
+	// MODIFY the column to drop the stored default on every first start.
+	// Adopt the stored default; new tables keep the plain double rendering.
+	case "api_4_conversation.duration":
+		return "real", "0"
+	case "dialog.similarity_threshold":
+		return "real", "0.2"
+	case "dialog.vector_similarity_weight":
+		return "real", "0.3"
+	// dialog.description: peewee TextField created it as text, the Go model
+	// declares longtext — a type change MySQL can only apply by copying the
+	// whole table. Keep the stored text for existing tables; new tables get
+	// longtext.
+	case "dialog.description":
+		return "text", ""
+	// dialog.llm_id / dialog.rerank_id: the stored default may or may not be
+	// present depending on which Python release created the column, and gorm
+	// reconciles defaults bidirectionally. Adopt the stored default state so
+	// either stored shape converges without DDL.
+	case "dialog.llm_id", "dialog.rerank_id":
+		return "model_ref", ""
+	// document content_hash / size / source_type / status: peewee does not
+	// emit DEFAULT into DDL (verified against its Field.ddl), so the columns
+	// created by create_tables carry no DB-level default, while the Go model
+	// declares defaults on all four — gorm would MODIFY each column on the
+	// first Go start to add the default. Adopt the stored default state; new
+	// tables keep the declared rendering. source_type reuses the varchar(128)
+	// model_ref kind.
+	case "document.content_hash":
+		return "category", ""
+	case "document.size":
+		return "integer", ""
+	case "document.source_type":
+		return "model_ref", ""
+	case "document.status":
+		return "char1", ""
+	// file_commit.comments: peewee TextField created it as text, the Go model
+	// declares longtext — a type change MySQL can only apply by copying the
+	// whole table. Keep the stored text for existing tables; new tables get
+	// longtext.
+	case "file_commit.comments":
+		return "text", ""
+	// knowledgebase.parser_config: the Python release's custom JSONField
+	// subclasses LongTextField, so the stored column is longtext while the Go
+	// model declares type:json — a type change MySQL can only apply by
+	// copying the whole table. Keep the stored longtext for existing tables;
+	// new tables get json.
+	case "knowledgebase.parser_config":
+		return "json", ""
+	// knowledgebase.parser_id / permission and the memory varchar columns:
+	// peewee does not emit DEFAULT into DDL, so columns it created carry no
+	// DB-level default while the Go model declares defaults — gorm would
+	// MODIFY each on the first Go start. Where a stored default does exist
+	// (columns created by Python's migration scripts), adopting it avoids
+	// the same ALTER in reverse. The policies are direction-agnostic: adopt
+	// the stored default state whatever it is.
+	case "knowledgebase.parser_id":
+		return "category", "naive"
+	case "knowledgebase.permission", "memory.permissions", "user_canvas.permission":
+		return "short_status", "me"
+	case "memory.storage_type", "memory.forgetting_policy":
+		return "category", "table"
+	// user_canvas.tags: the Python release added it through its migration
+	// helper, whose apply_default step writes DEFAULT ''; whether a DB-level
+	// default survived depends on the creating path. Adopt the stored default
+	// state; new tables keep the declared rendering.
+	case "user_canvas.tags":
+		return "extra", ""
+	// user_canvas.description: peewee TextField created it as text, the Go
+	// model declares longtext — a type change MySQL can only apply by copying
+	// the whole table. Keep the stored text for existing tables; new tables
+	// get longtext.
+	case "user_canvas.description":
+		return "text", ""
+	// llm_factories.logo, mcp_server.description and the memory prompt
+	// columns: peewee TextField created them as text, the Go model declares
+	// longtext — a type change MySQL can only apply by copying the whole
+	// table. Keep the stored text for existing tables; new tables get
+	// longtext.
+	case "llm_factories.logo", "mcp_server.description",
+		"memory.description", "memory.system_prompt", "memory.user_prompt":
+		return "text", ""
+	// pipeline_operation_log.progress_msg, search.description and the
+	// sync_logs message columns: same peewee TextField → Go type:longtext
+	// signature. Keep the stored text for existing tables; new tables get
+	// longtext.
+	case "pipeline_operation_log.progress_msg", "search.description",
+		"sync_logs.error_msg", "sync_logs.full_exception_trace":
+		return "text", ""
+	// pipeline_operation_log.task_type: peewee does not emit DEFAULT into
+	// DDL, so tables it created carry no DB-level default while the Go model
+	// declares default:'' — gorm would MODIFY the column on the first Go
+	// start. Adopt the stored default state; new tables keep the declared
+	// rendering.
+	case "pipeline_operation_log.task_type":
+		return "category", ""
 	case "chat_channel.status":
 		return "integer", "1"
 	case "user.login_channel":
 		return "login", ""
 	case "canvas_template.avatar", "tenant_llm.api_key":
 		return "text", ""
-	case "user_canvas_version.release":
+	case "user_canvas_version.release", "user_canvas.release":
 		return "boolean", "0"
 	case "user_canvas.canvas_category":
 		return "category", "agent_canvas"
