@@ -398,7 +398,7 @@ func citationMarkerSpans(answer string) [][]int {
 		end, depth := span[1], 0
 		for end < len(answer) {
 			r, width := utf8.DecodeRuneInString(answer[end:])
-			if unicode.IsSpace(r) || strings.ContainsRune("<>\"。！？；，、（）", r) || (r == ')' && depth == 0) {
+			if unicode.IsSpace(r) || strings.ContainsRune("<>\"`。！？；，、（）", r) || (r == ')' && depth == 0) {
 				break
 			}
 			switch r {
