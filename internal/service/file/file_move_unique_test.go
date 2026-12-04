@@ -269,27 +269,31 @@ func TestUniqueStorageLocationExhaustedCollisionDoesNotOverwrite(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	// Wrap so ObjExist always returns true, forcing deterministic exhaustion.
-	alwaysOccupied := &alwaysOccupiedStorage{Storage: mem}
+	// The wrapper also records every probed key so the assertion can verify
+	// the returned key was never reported as occupied.
+	alwaysOccupied := &recordingOccupiedStorage{Storage: mem}
 	location := uniqueStorageLocation(ctx, alwaysOccupied, "d1", "a")
 	if len(location) > common.NameLimit255 {
 		t.Errorf("location length = %d, want at most %d", len(location), common.NameLimit255)
 	}
-	// The location must NOT be "a" (the original, occupied key) nor any
-	// deterministic underscore variant (all of which were reported as
-	// occupied by the mock). It must be the timestamp-based fallback.
-	if location == "a" {
-		t.Error("returned the original occupied key")
-	}
-	if strings.Trim(location, "_") == "" {
-		t.Error("returned a pure-underscore key from the deterministic walk")
+	// The returned key must not be any key that ObjExist reported as occupied.
+	if alwaysOccupied.probed[location] {
+		t.Errorf("returned key %q was reported as occupied during probing", location)
 	}
 }
 
-type alwaysOccupiedStorage struct {
+// recordingOccupiedStorage wraps a Storage, records every key probed by
+// ObjExist, and reports all keys as occupied to force the exhaustion path.
+type recordingOccupiedStorage struct {
 	storage.Storage
+	probed map[string]bool
 }
 
-func (s *alwaysOccupiedStorage) ObjExist(ctx context.Context, bucket, fnm string, tenantID ...string) bool {
+func (s *recordingOccupiedStorage) ObjExist(ctx context.Context, bucket, fnm string, tenantID ...string) bool {
+	if s.probed == nil {
+		s.probed = make(map[string]bool)
+	}
+	s.probed[fnm] = true
 	return true
 }
 
