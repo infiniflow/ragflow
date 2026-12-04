@@ -1149,7 +1149,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       variableKeyMessage: '请输入变量 key',
       optional: '可选的',
       operation: '操作',
-      model: '模型',
+      model: '大语言模型',
       modelTip: '大语言聊天模型',
       tokensSpent:
         '消耗 {{total}} tokens（输入 {{prompt}}, 输出 {{completion}}）',
