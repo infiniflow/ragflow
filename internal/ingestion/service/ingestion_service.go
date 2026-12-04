@@ -1557,6 +1557,9 @@ func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask 
 func (e *Ingestor) Stop(ctx context.Context) {
 	common.Info(fmt.Sprintf("Stopping ingestor %s", e.id))
 	e.dispatchCancel()
+	// The scaling reconciler is the last workerWg.Add source. Stop and join it
+	// before the pool drain below so it cannot spawn workers afterwards.
+	StopScalingReconciler(e)
 
 	waitDone := make(chan struct{})
 	go func() {
