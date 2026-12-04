@@ -181,6 +181,8 @@ const (
 	TokenTasks
 	TokenIngestor
 	TokenIngestors
+	TokenSyncer
+	TokenSyncers
 	TokenStart
 	TokenStop
 	TokenIngestion

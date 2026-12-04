@@ -1042,6 +1042,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       top: '前n条',
     },
     chunk: {
+      noChange: '内容未变化，未提交修改。',
+      processingTip: '已提交，后台正在处理。',
+      updated: '解析块内容已更新，请查看最新内容。',
+      processingLater: '后台仍在处理，请稍后查看。',
       chunk: '解析块',
       chunks: '个解析块',
       createChunk: '创建解析块',
@@ -2365,6 +2369,17 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       topics: 'Topic',
       searchEntity: '搜索 Entity',
       graphEntityCount: '实体 {{returned}} / {{total}}',
+      expandGraph: '全屏查看 Graph',
+      minimizeGraph: '退出全屏',
+      graphLegend: '图例',
+      graphNodeTypes: {
+        entity_other: '实体',
+        concept_other: '概念',
+        topic_other: '主题',
+        other_other: '其他',
+      },
+      graphNodeCount: '{{count}} {{type}}',
+      graphLinkCount_other: '{{count}} 条链接',
       sourceDocuments: '来源文档',
       clearWikiTitle: '清空 Wiki',
       clearWikiDescription:

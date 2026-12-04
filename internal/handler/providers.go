@@ -1112,22 +1112,24 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		modelRef = fmt.Sprintf("%s@%s@%s", *req.ModelName, *req.InstanceName, *req.ProviderName)
 	}
 
+	requireThinkingOff := !req.Thinking && req.Effort != nil && *req.Effort == "none"
 	if !req.Thinking {
 		req.Effort = nil
 		req.Verbosity = nil
 	}
 
 	chatConfig := models.ChatConfig{
-		Thinking:    &req.Thinking,
-		Stream:      &req.Stream,
-		Vision:      nil,
-		Stop:        &[]string{},
-		DoSample:    nil,
-		MaxTokens:   nil,
-		Temperature: nil,
-		TopP:        nil,
-		Effort:      req.Effort,
-		Verbosity:   req.Verbosity,
+		Thinking:           &req.Thinking,
+		RequireThinkingOff: requireThinkingOff,
+		Stream:             &req.Stream,
+		Vision:             nil,
+		Stop:               &[]string{},
+		DoSample:           nil,
+		MaxTokens:          nil,
+		Temperature:        nil,
+		TopP:               nil,
+		Effort:             req.Effort,
+		Verbosity:          req.Verbosity,
 	}
 
 	email := c.GetString("email")

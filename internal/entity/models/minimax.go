@@ -170,6 +170,53 @@ func extractMinimaxErrorBody(body []byte) string {
 	return string(body)
 }
 
+// buildMinimaxRequestBody applies MiniMax thinking controls on both chat paths.
+func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Message, stream bool) (map[string]any, error) {
+	model := strings.ToLower(modelName)
+	alwaysThinking := model == "minimax-m4" || model == "minimax-m3.1-flash"
+	isM3 := model == "minimax-m3"
+	var effort string
+	if config != nil && config.Effort != nil {
+		effort = strings.ToLower(strings.TrimSpace(*config.Effort))
+	}
+	requestedOff := config != nil && (config.RequireThinkingOff || effort == "none")
+	if alwaysThinking && requestedOff {
+		return nil, fmt.Errorf("%s requires adaptive thinking and does not support effort none", modelName)
+	}
+
+	body := buildRequestBody(config, modelName, messages, stream)
+	if alwaysThinking {
+		body["thinking"] = map[string]any{"type": "adaptive"}
+		if effort != "" && effort != "default" {
+			body["reasoning_effort"] = effort
+		}
+	} else if config != nil {
+		// M3 supports switching thinking on or off, but ignores reasoning depth.
+		if !isM3 && config.Effort != nil {
+			body["reasoning_effort"] = *config.Effort
+		}
+		if isM3 && requestedOff {
+			body["thinking"] = map[string]any{"type": "disabled"}
+		} else if config.Thinking != nil {
+			if *config.Thinking {
+				body["thinking"] = map[string]any{"type": "adaptive"}
+				body["reasoning_split"] = true
+			} else {
+				body["thinking"] = map[string]any{"type": "disabled"}
+			}
+		}
+	}
+	if alwaysThinking || isM3 {
+		history := body["messages"].([]map[string]any)
+		for i, message := range messages {
+			if message.Role == "assistant" && message.ReasoningContent != "" {
+				history[i]["reasoning_content"] = message.ReasoningContent
+			}
+		}
+	}
+	return body, nil
+}
+
 // ChatWithMessages sends multiple messages with roles and returns response
 func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if err := m.APIConfigCheck(apiConfig); err != nil {
@@ -188,25 +235,9 @@ func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, m
 		return nil, err
 	}
 
-	// Build request body
-	reqBody := buildRequestBody(modelConfig, modelName, messages, false)
-
-	if modelConfig != nil {
-		if modelConfig.Thinking != nil {
-			if *modelConfig.Thinking {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "adaptive",
-				}
-				reqBody["reasoning_split"] = true
-			} else if modelName != "MiniMax-M3.1-Flash" { // always thinks; rejects "disabled"
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
-			}
-		}
-		if modelConfig.Effort != nil {
-			reqBody["reasoning_effort"] = *modelConfig.Effort
-		}
+	reqBody, err := buildMinimaxRequestBody(modelConfig, modelName, messages, false)
+	if err != nil {
+		return nil, err
 	}
 
 	body, err := m.baseModel.doRequest(ctx, modelUrl, apiConfig, reqBody, nonStreamCallTimeout)
@@ -249,27 +280,10 @@ func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		return err
 	}
 
-	// Build request body with streaming enabled
-	reqBody := buildRequestBody(modelConfig, modelName, messages, true)
-
-	if modelConfig != nil {
-		if modelConfig.Thinking != nil {
-			if *modelConfig.Thinking {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "adaptive",
-				}
-				reqBody["reasoning_split"] = true
-			} else if modelName != "MiniMax-M3.1-Flash" { // always thinks; rejects "disabled"
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
-			}
-		}
-		if modelConfig.Effort != nil {
-			reqBody["reasoning_effort"] = *modelConfig.Effort
-		}
+	reqBody, err := buildMinimaxRequestBody(modelConfig, modelName, messages, true)
+	if err != nil {
+		return err
 	}
-
 	reqBody["stream_options"] = map[string]interface{}{"include_usage": true}
 
 	return m.baseModel.doStreamRequest(ctx, modelUrl, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {

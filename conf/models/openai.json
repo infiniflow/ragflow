@@ -6,6 +6,7 @@
   },
   "url_suffix": {
     "chat": "chat/completions",
+    "decision": "decisions",
     "models": "models",
     "embedding": "embeddings",
     "asr": "audio/transcriptions",
@@ -13,6 +14,19 @@
   },
   "class": "gpt",
   "models": [
+    {
+      "name": "gpt-6-luna",
+      "context_length": 1050000,
+      "max_output": 128000,
+      "model_types": [
+        "chat",
+        "vision",
+        "decision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
     {
       "name": "gpt-5.6",
       "context_length": 1050000,

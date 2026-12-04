@@ -23,6 +23,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"ragflow/internal/dao"
+	"ragflow/internal/engine"
+	"ragflow/internal/engine/kvrocks"
 	"strconv"
 	"time"
 
@@ -30,11 +33,7 @@ import (
 	"go.uber.org/zap"
 
 	"ragflow/internal/common"
-	"ragflow/internal/dao"
-	"ragflow/internal/engine"
-	"ragflow/internal/engine/kvrocks"
 	ingestioncore "ragflow/internal/ingestion"
-	ingestorServer "ragflow/internal/ingestion/ingestor"
 	"ragflow/internal/ingestion/knowledge_compile"
 	ingestion "ragflow/internal/ingestion/service"
 	"ragflow/internal/server"
@@ -145,11 +144,11 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 		return err
 	}
 
-	ingestorService := ingestorServer.NewService(ingestor)
-	ingestorHandler := ingestorServer.NewHandler(ingestorService)
+	ingestorService := NewService(ingestor)
+	ingestorHandler := NewHandler(ingestorService)
 
 	// Initialize router
-	r := ingestorServer.NewRouter(ingestorHandler)
+	r := NewRouter(ingestorHandler)
 
 	// Create Gin engine
 	ginEngine := gin.New()

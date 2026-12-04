@@ -1138,6 +1138,12 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       top: 'Top',
     },
     chunk: {
+      noChange: 'No changes were made; nothing was submitted.',
+      processingTip:
+        'Submitted. The chunk is being processed in the background.',
+      updated: 'Chunk content updated. Please review the latest content.',
+      processingLater:
+        'Still processing in the background. Please check again later.',
       type: 'Type',
       docType: {
         image: 'Image',
@@ -2795,6 +2801,22 @@ Example: Virtual Hosted Style`,
       topics: 'Topics',
       searchEntity: 'Search entity',
       graphEntityCount: '{{returned}} / {{total}} entities',
+      expandGraph: 'Expand graph',
+      minimizeGraph: 'Minimize graph',
+      graphLegend: 'Graph legend',
+      graphNodeTypes: {
+        entity_one: 'Entity',
+        entity_other: 'Entities',
+        concept_one: 'Concept',
+        concept_other: 'Concepts',
+        topic_one: 'Topic',
+        topic_other: 'Topics',
+        other_one: 'Other',
+        other_other: 'Others',
+      },
+      graphNodeCount: '{{count}} {{type}}',
+      graphLinkCount_one: '{{count}} Link',
+      graphLinkCount_other: '{{count}} Links',
       sourceDocuments: 'Source documents',
       clearWikiTitle: 'Clear wiki',
       clearWikiDescription:

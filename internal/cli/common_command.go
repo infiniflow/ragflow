@@ -148,6 +148,10 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		pingPath = "/ingestor/system/ping"
 		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
+	case SyncerMode:
+		pingPath = "/syncer/system/ping"
+		httpClient := c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -180,6 +184,10 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 	case IngestorMode:
 		if err = json.Unmarshal(resp.Body, &result); err != nil {
 			return nil, fmt.Errorf("ping ingestor failed: invalid JSON (%w)", err)
+		}
+	case SyncerMode:
+		if err = json.Unmarshal(resp.Body, &result); err != nil {
+			return nil, fmt.Errorf("ping syncer failed: invalid JSON (%w)", err)
 		}
 	default:
 		return nil, fmt.Errorf("invalid server type")
@@ -254,6 +262,12 @@ func (c *CLI) Logout() (ResponseIf, error) {
 			return nil, fmt.Errorf("not logged in")
 		}
 		resp, err = httpClient.Request(1, "POST", "/auth/logout", httpClient.AuthKind(), nil, nil)
+	case SyncerMode:
+		httpClient := c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+		if httpClient.LoginToken == nil {
+			return nil, fmt.Errorf("not logged in")
+		}
+		resp, err = httpClient.Request(1, "POST", "/auth/logout", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -286,6 +300,11 @@ func (c *CLI) Logout() (ResponseIf, error) {
 		c.IngestorServerClientMap[ingestorServerName].LoginToken = nil
 		c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName].AdminName = nil
 		c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName].AdminPassword = nil
+	case SyncerMode:
+		syncerServerName := c.Config.FileSyncerClientConfig.CurrentFileSyncerServer
+		c.FileSyncerServerClientMap[syncerServerName].LoginToken = nil
+		c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName].AdminName = nil
+		c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName].AdminPassword = nil
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -1027,9 +1046,21 @@ func (c *CLI) CommonShowAPIServerCommand(commandCount int, cmd *Command) (Respon
 func (c *CLI) CommonShowIngestorServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 	apiServerName, ok := cmd.Params["ingestor_server_name"].(string)
 	if !ok {
-		return nil, fmt.Errorf("api_server_name not provided")
+		return nil, fmt.Errorf("ingestor_server_name not provided")
 	}
-	result, err := c.GetAPIServerInfo(apiServerName)
+	result, err := c.GetIngestorServerInfo(apiServerName)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (c *CLI) CommonShowFileSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["syncer_server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("syncer_server_name not provided")
+	}
+	result, err := c.GetFileSyncerServerInfo(apiServerName)
 	if err != nil {
 		return nil, err
 	}
@@ -1049,6 +1080,9 @@ func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (Respons
 	case IngestorMode:
 		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
 		resp, err = httpClient.Request(commandCount, "GET", "/ingestor/hardware", httpClient.AuthKind(), nil, nil)
+	case SyncerMode:
+		httpClient := c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+		resp, err = httpClient.Request(commandCount, "GET", "/syncer/hardware", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -1157,6 +1191,36 @@ func (c *CLI) CommonListIngestorServersCommand(commandCount int, cmd *Command) (
 		if c.IngestorServerClientMap[serverName].LoginToken != nil {
 			element["auth"] = "login"
 		} else if c.APIServerClientMap[serverName].APIKey != nil {
+			element["auth"] = "api key"
+		} else {
+			element["auth"] = "no auth"
+		}
+		result.Data = append(result.Data, element)
+	}
+
+	return &result, nil
+}
+
+func (c *CLI) CommonListFileSyncerServersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	var result CommonResponse
+	result.Data = make([]map[string]interface{}, 0)
+
+	for serverName, syncerServerConfig := range c.Config.FileSyncerClientConfig.SyncerServerMap {
+		element := map[string]interface{}{
+			"file_syncer_server": serverName,
+		}
+		element["file_syncer_server_host"] = syncerServerConfig.SyncerHost
+		element["file_syncer_server_port"] = syncerServerConfig.SyncerPort
+		if syncerServerConfig.AdminName != nil {
+			element["admin_name"] = *syncerServerConfig.AdminName
+		}
+		if syncerServerConfig.AdminName != nil {
+			element["user_password"] = strings.Repeat("*", len(*syncerServerConfig.AdminPassword))
+		}
+		if c.FileSyncerServerClientMap[serverName].LoginToken != nil {
+			element["auth"] = "login"
+		} else if c.FileSyncerServerClientMap[serverName].APIKey != nil {
 			element["auth"] = "api key"
 		} else {
 			element["auth"] = "no auth"
@@ -1441,6 +1505,40 @@ func (c *CLI) GetIngestorServerInfo(serverName string) (ResponseIf, error) {
 	return &result, nil
 }
 
+func (c *CLI) GetFileSyncerServerInfo(serverName string) (ResponseIf, error) {
+	var result CommonDataResponse
+	result.Data = make(map[string]interface{})
+
+	if c.Config.FileSyncerClientConfig.SyncerServerMap == nil || c.Config.FileSyncerClientConfig.SyncerServerMap[serverName] == nil {
+		result.Data["syncer_server"] = "N/A"
+	} else {
+		result.Data["syncer_server"] = serverName
+		syncerServerConfig := c.Config.FileSyncerClientConfig.SyncerServerMap[serverName]
+		result.Data["syncer_server_host"] = syncerServerConfig.SyncerHost
+		result.Data["syncer_server_port"] = syncerServerConfig.SyncerPort
+		if syncerServerConfig.AdminName != nil {
+			result.Data["admin_name"] = *syncerServerConfig.AdminName
+		}
+
+		if syncerServerConfig.AdminPassword != nil {
+			result.Data["admin_password"] = strings.Repeat("*", len(*syncerServerConfig.AdminPassword))
+		}
+
+		if c.Config.FileSyncerClientConfig.CurrentFileSyncerServer == "" {
+			result.Data["auth"] = "unknown"
+		} else {
+			if c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].LoginToken != nil {
+				result.Data["auth"] = "login"
+			} else if c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].APIKey != nil {
+				result.Data["auth"] = "api key"
+			} else {
+				result.Data["auth"] = "no auth"
+			}
+		}
+	}
+	return &result, nil
+}
+
 func (c *CLI) CommonListAllModels(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	page, ok := cmd.Params["page"].(int)
@@ -1674,6 +1772,45 @@ func (c *CLI) CommonUseIngestorServerCommand(commandCount int, cmd *Command) (Re
 	var result SimpleResponse
 	result.Code = 0
 	result.Message = fmt.Sprintf("switch to ingestor server %s", serverName)
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonUseSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	serverName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server_name not provided")
+	}
+
+	if c.Config.CLIMode == SyncerMode {
+		if c.Config.FileSyncerClientConfig.CurrentFileSyncerServer == serverName {
+			return nil, fmt.Errorf("syncer server %s is already used", serverName)
+		}
+	}
+
+	var httpClient *HTTPClient
+	httpClient, ok = c.FileSyncerServerClientMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("syncer server %s not found", serverName)
+	}
+	if httpClient == nil {
+		return nil, fmt.Errorf("syncer server %s is nil", serverName)
+	}
+	var syncerServerConfig *FileSyncerServerConfig
+	syncerServerConfig, ok = c.Config.FileSyncerClientConfig.SyncerServerMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("syncer server %s not found in config", serverName)
+	}
+	if syncerServerConfig == nil {
+		return nil, fmt.Errorf("syncer server %s is nil", serverName)
+	}
+
+	c.Config.FileSyncerClientConfig.CurrentFileSyncerServer = serverName
+	c.Config.CLIMode = SyncerMode
+
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = fmt.Sprintf("switch to syncer server %s", serverName)
 	result.Duration = 0
 	return &result, nil
 }

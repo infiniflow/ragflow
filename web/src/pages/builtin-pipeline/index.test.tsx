@@ -105,6 +105,14 @@ describe('BuiltinPipelinePage', () => {
     expect(screen.getByText('Agent list')).toBeInTheDocument();
   });
 
+  it('returns to the pipeline list when opened without a list return location', () => {
+    renderBuiltinPipeline();
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Agent list')).toBeInTheDocument();
+  });
+
   it('collapses only the primary sidebar from the canvas header', () => {
     renderBuiltinPipeline();
 

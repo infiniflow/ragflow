@@ -86,7 +86,7 @@ describe('useFetchKnowledgeList', () => {
   beforeEach(() => {
     mockListDataset.mockClear();
     mockListDataset.mockResolvedValue({
-      data: { data: [], total_datasets: 0 },
+      data: { data: [], total: 0 },
     });
   });
 

@@ -96,11 +96,15 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		return inputErrorOutput(err), nil
 	}
 
+	lang, _ := inputs["lang"].(string)
 	qPrefix, aPrefix := "问题：", "回答："
-	// defaults to Chinese when no language is supplied; only
-	// an explicit "english" switches to English prefixes
-	eng := strings.EqualFold(c.param.Lang, "english")
-	if eng {
+	// The component's lang wins, else the dataset language (as Python's
+	// qa.chunk(lang=...)); Chinese when neither is set.
+	prefixLang := c.param.Lang
+	if prefixLang == "" {
+		prefixLang = lang
+	}
+	if strings.EqualFold(prefixLang, "english") {
 		qPrefix, aPrefix = "Question: ", "Answer: "
 	}
 
@@ -111,7 +115,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	qaPairs := extractQAJSON(schema.PickChunks(upstream.Chunks, upstream.JSONResult), fileType)
 
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
-	lang, _ := inputs["lang"].(string)
 	tok := tokenizer.New(lang)
 	for _, pair := range qaPairs {
 		contentLTKS, _ := tok.Tokenize(pair.Question)

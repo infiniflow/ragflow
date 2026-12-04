@@ -26,6 +26,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 
 	"ragflow/internal/common"
@@ -1783,8 +1784,16 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 			decisionProbeQuestionID: modelModule.Noul{Instructions: "Is this passage relevant to the query?"},
 		},
 	}
-	if _, err := driver.Decide(ctx, &modelName, request, apiConfig, nil); err != nil {
+	response, err := driver.Decide(ctx, &modelName, request, apiConfig, nil)
+	if err != nil {
 		return err
+	}
+	if response == nil {
+		return fmt.Errorf("decision model returned no response")
+	}
+	answer, ok := response.Answers[decisionProbeQuestionID]
+	if !ok || answer.Type != "noul" || answer.Noul == nil || math.IsNaN(*answer.Noul) || math.IsInf(*answer.Noul, 0) || *answer.Noul < 0 || *answer.Noul > 1 {
+		return fmt.Errorf("decision model returned no valid verification probability")
 	}
 	return nil
 }
