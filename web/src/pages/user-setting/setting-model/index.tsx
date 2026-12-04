@@ -55,10 +55,8 @@ import SystemSetting from './layout/system-setting';
  */
 const SettingModelV2: FC = () => {
   const { t: tSetting } = useTranslate('setting');
-  // Land on the default-models view by default; `selection` stays null until
-  // the user picks an entry explicitly (e.g. the enterprise Model groups view).
-  const [selection, setSelection] = useState<SidebarSelection | null>(null);
-  const activeSelection: SidebarSelection = selection ?? 'default';
+  const [activeSelection, setActiveSelection] =
+    useState<SidebarSelection>('default');
   // Stack of draft-instance identifiers, rendered as `ProviderInstanceCard`
   // entries below the persisted instances. Each draft is saved or
   // cancelled from its own card.
@@ -172,7 +170,7 @@ const SettingModelV2: FC = () => {
     <div className="flex w-full h-full border-[0.5px] border-border-button rounded-lg relative overflow-hidden">
       <Spotlight />
       <section className="flex flex-col gap-4 w-[320px] shrink-0 px-5 border-r-[0.5px] border-border-button overflow-auto scrollbar-auto">
-        <Sidebar selection={activeSelection} onSelect={setSelection} />
+        <Sidebar selection={activeSelection} onSelect={setActiveSelection} />
       </section>
       <section className="flex-1 flex flex-col overflow-hidden">
         {activeSelection === 'default' ? (
@@ -243,7 +241,6 @@ export default SettingModelV2;
  * ENTERPRISE OVERLAY (kept upstream-merge friendly):
  * - Imports `ModelGroupsView` from `@/ee` (open source resolves it to an
  *   inert ee-stub implementation).
- * - The page always lands on the 'default' selection (SystemSetting). The
- *   enterprise Model groups view is reachable through the sidebar entry,
- *   gated there by `useShowModelGroupsEntry`.
+ * - The page opens on default models; Model groups remains a sidebar choice
+ *   for tenants that have the feature enabled.
  */
