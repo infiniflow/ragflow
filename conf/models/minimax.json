@@ -2,7 +2,7 @@
   "name": "MiniMax",
   "rank": 987,
   "url": {
-    "default": "https://api.minimaxi.cn",
+    "default": "https://api.minimax.cn",
     "global": "https://api.minimax.io"
   },
   "url_suffix": {
@@ -16,11 +16,14 @@
     {
       "name": "MiniMax-M4",
       "context_length": 1000000,
-      "max_output": 131072,
+      "max_output": 262144,
       "model_types": [
         "chat",
         "vision"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": false

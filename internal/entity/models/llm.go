@@ -222,7 +222,7 @@ func toInternalMessages(msgs []*schema.Message) []Message {
 		if role == "" {
 			role = "user"
 		}
-		msg := Message{Role: role, Content: mm.Content}
+		msg := Message{Role: role, Content: mm.Content, ReasoningContent: mm.ReasoningContent}
 		if len(mm.UserInputMultiContent) > 0 {
 			if blocks := openAIContentBlocksFromEino(mm.UserInputMultiContent); len(blocks) > 0 {
 				msg.Content = blocks
