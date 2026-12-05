@@ -473,7 +473,7 @@ func TestProjectMemoryRowInlinesEarlierStates(t *testing.T) {
 			History: []string{"templates include register, login", "templates include register, login and dashboard"},
 		}),
 	}}
-	projected := projectMemoryRow(entry, false)
+	projected := projectMemoryRow(entry)
 	content, _ := projected["content"].(string)
 	want := "templates include register, login, dashboard and transactions (earlier: templates include register, login and dashboard / templates include register, login)"
 	if content != want {

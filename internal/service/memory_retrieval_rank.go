@@ -132,10 +132,6 @@ func fuseMemoryArms(arms []memoryArmResult, k int, limit int) []*memoryFusionSco
 		return memoryRowSortKey(scores[i].Row) > memoryRowSortKey(scores[j].Row)
 	})
 
-	for index, entry := range scores {
-		entry.FusionRank = index + 1
-	}
-
 	covered := observationIDs(scores)
 	out := make([]*memoryFusionScore, 0, len(scores))
 	for _, entry := range scores {

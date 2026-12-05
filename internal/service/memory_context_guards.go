@@ -67,7 +67,6 @@ const (
 //   - evidence_floor: the dense arm's best score must reach it. Below the floor
 //     the memory holds nothing about the question and the caller gets no rows,
 //     which is what turns an abstention question into an abstention answer.
-//   - score_ratio: keep rows scoring at least ratio x the best fused score,
 //     never fewer than memoryGuardMinRows.
 //   - observation_quota: share of the *page* observation rows may occupy. A
 //     consolidation pass can otherwise push the source facts out of a fixed
@@ -91,7 +90,6 @@ func applyMemoryContextGuards(rows []*memoryFusionScore, params map[string]inter
 	if len(rows) == 0 {
 		return rows
 	}
-	rows = memoryGuardScoreRatio(rows, params)
 	if pageLen <= 0 || pageLen > len(rows) {
 		pageLen = len(rows)
 	}
@@ -135,23 +133,6 @@ func memoryGuardEvidenceFloor(rows []*memoryFusionScore, params map[string]inter
 		return nil
 	}
 	return rows
-}
-
-func memoryGuardScoreRatio(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {
-	ratio, ok := memoryGuardParam(params, "score_ratio")
-	if !ok || ratio <= 0 || ratio >= 1 {
-		return rows
-	}
-	cut := rows[0].Score * ratio
-	out := make([]*memoryFusionScore, 0, len(rows))
-	for index, row := range rows {
-		// The list is sorted, so the first row below the cut ends the tail.
-		if index >= memoryGuardMinRows && row.Score < cut {
-			break
-		}
-		out = append(out, row)
-	}
-	return out
 }
 
 func memoryGuardObservationQuota(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {

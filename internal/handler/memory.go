@@ -982,10 +982,10 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 		params["fusion"] = fusion
 	}
 	// The context guards are optional cut-offs between fusion and the caller:
-	// evidence_floor (absolute dense score, 0 disables), score_ratio (relative
-	// cut, 0..1) and observation_quota (share of observation rows, 0..1). All
-	// three default to off so the ranking stays exactly as the arms produced it.
-	for _, key := range []string{"evidence_floor", "score_ratio", "observation_quota"} {
+	// evidence_floor (absolute dense score, 0 disables) and observation_quota
+	// (share of observation rows, 0..1). Both default to off so the ranking
+	// stays exactly as the arms produced it.
+	for _, key := range []string{"evidence_floor", "observation_quota"} {
 		if value := strings.TrimSpace(c.Query(key)); value != "" {
 			number, parseErr := strconv.ParseFloat(value, 64)
 			if parseErr != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number > 1 {
@@ -1032,12 +1032,6 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 		if quota > 0 {
 			params["raw_quota"] = quota
 		}
-	}
-	// debug_rank adds fusion_rank to each row: its position in the fused list
-	// before the page cut, which is what an ablation needs to tell a row the
-	// arms ranked from one the date balance pulled out of the pool.
-	if value := strings.TrimSpace(c.Query("debug_rank")); value == "1" || strings.EqualFold(value, "true") {
-		params["debug_rank"] = true
 	}
 
 	res, code, err := h.memoryService.SearchFacts(c.Request.Context(), memoryID, filterDict, params)

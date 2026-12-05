@@ -171,55 +171,19 @@ func (e *memoryArmError) Code() common.ErrorCode { return common.CodeArgumentErr
 // cut from and what a reranker can reorder. Without a reranker the old code used
 // offset+topN, which made balanceMemoryPageByDate a no-op on the default
 // configuration because it never saw a pool deeper than the page.
-//
-// poolOverride separates the two jobs the formula used to share: how deep the
-// fused list is read, and how many rows reach the page. hindsight keeps them
-// apart (a fixed 300-row pool, then a token budget over it), and so does a
-// caller that wants the pool held constant while the page size varies. A value
-// <= 0 keeps the formula, so nothing changes unless it is asked for.
-func memoryFusionDepth(offset, topN int, reranked bool, poolOverride int) int {
+func memoryFusionDepth(offset, topN int, reranked bool) int {
 	depth := offset + topN
-	if poolOverride > 0 {
-		depth = poolOverride
-	} else {
-		factor := memoryNoRerankDepthFactor
-		if reranked {
-			factor = memoryRerankDepthFactor
-		}
-		if deeper := offset + topN*factor; deeper > depth {
-			depth = deeper
-		}
+	factor := memoryNoRerankDepthFactor
+	if reranked {
+		factor = memoryRerankDepthFactor
+	}
+	if deeper := offset + topN*factor; deeper > depth {
+		depth = deeper
 	}
 	if depth > memoryRerankPoolCap {
 		depth = memoryRerankPoolCap
 	}
 	return depth
-}
-
-// memoryPoolOverride reads the `pool` knob: an explicit fused-list depth for an
-// ablation that has to hold the pool fixed while the page size varies.
-func memoryPoolOverride(params map[string]interface{}) int {
-	if value, ok := memoryGuardParam(params, "pool"); ok {
-		return int(value)
-	}
-	return 0
-}
-
-// memoryDebugRank reads the `debug_rank` knob. It only adds fusion_rank to the
-// returned rows, so the default response shape is unchanged.
-func memoryDebugRank(params map[string]interface{}) bool {
-	switch typed := params["debug_rank"].(type) {
-	case bool:
-		return typed
-	case float64:
-		return typed != 0
-	case string:
-		switch strings.ToLower(strings.TrimSpace(typed)) {
-		case "1", "true", "yes":
-			return true
-		}
-	}
-	return false
 }
 
 func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, validity memoryValidityFilter, question string, topN, offset int, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
@@ -319,7 +283,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// on "no deeper than the page", so the balance never ran on the default
 	// configuration. Both paths therefore fetch past the page; the arms already
 	// cap at memoryArmCandidateCap, so this only moves the truncation point.
-	depth := memoryFusionDepth(offset, topN, memoryRerankEnabled(memories[0]), memoryPoolOverride(params))
+	depth := memoryFusionDepth(offset, topN, memoryRerankEnabled(memories[0]))
 
 	fused := fuseMemoryArms(arms, memoryRRFDefaultK, depth)
 	candidates := make([]*memoryFusionScore, 0, len(fused))
@@ -356,10 +320,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// answered from statements at all, so the sequence is read by type and put
 	// ahead of the page when the caller asks for it.
 	page := candidates
-	rawQuota := memoryRawQuotaParam(params)
-	if rawQuota == 0 && offset == 0 && memorySummaryIntent(question) {
-		rawQuota = memorySummaryRawQuota
-	}
+	rawQuota := memoryRawQuotaFor(question, params, offset)
 	if rawQuota > 0 && offset == 0 {
 		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota); err != nil {
 			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
@@ -392,7 +353,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		if index < offset {
 			continue
 		}
-		messages = append(messages, projectMemoryRow(entry, memoryDebugRank(params)))
+		messages = append(messages, projectMemoryRow(entry))
 		if len(messages) >= topN {
 			break
 		}
@@ -431,6 +392,24 @@ func memorySummaryIntent(question string) bool {
 // when the caller did not ask for a specific amount: one session row per session
 // is what the measurement used.
 const memorySummaryRawQuota = 3
+
+// memoryRawQuotaFor resolves how much of this page the transcript may take.
+//
+// An explicit `raw_quota` always wins, including an explicit 0 — the summary
+// heuristic is a default, not a rule the caller cannot turn off. The heuristic
+// itself keys on the question asking for a summary, which is a general memory
+// operation (nothing here knows about a benchmark, a dataset or an ability
+// label); the wording it matches is English, so a deployment in another language
+// supplies its own quota through the parameter instead of editing this.
+func memoryRawQuotaFor(question string, params map[string]interface{}, offset int) int {
+	if _, explicit := params["raw_quota"]; explicit {
+		return memoryRawQuotaParam(params)
+	}
+	if offset != 0 || !memorySummaryIntent(question) {
+		return 0
+	}
+	return memorySummaryRawQuota
+}
 
 // memoryRawQuotaParam reads `raw_quota`: how many of the page's rows the caller
 // is willing to spend on verbatim transcript rows. 0 keeps the page facts-only,
@@ -853,11 +832,8 @@ func memoryArmRow(chunk map[string]interface{}) map[string]interface{} {
 }
 
 // projectMemoryRow keeps the response shape callers already get and adds the
-// fusion explanation: the fused score and the arms that returned the row. When
-// debug is set it also carries fusion_rank, the row's position in the fused list
-// before the page cut — the only way an offline experiment can tell a row the
-// arms already ranked from one the balance pulled out of the pool.
-func projectMemoryRow(entry *memoryFusionScore, debug bool) map[string]interface{} {
+// fusion explanation: the fused score and the arms that returned the row.
+func projectMemoryRow(entry *memoryFusionScore) map[string]interface{} {
 	message := make(map[string]interface{}, len(memoryMessageSelectFields())+2)
 	for _, field := range memoryMessageSelectFields() {
 		if value, ok := entry.Row[field]; ok {
@@ -865,9 +841,6 @@ func projectMemoryRow(entry *memoryFusionScore, debug bool) map[string]interface
 		}
 	}
 	message["score"] = entry.Score
-	if debug && entry.FusionRank > 0 {
-		message["fusion_rank"] = entry.FusionRank
-	}
 	if entry.Reranked {
 		message["rerank_score"] = entry.RerankScore
 	}

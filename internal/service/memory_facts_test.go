@@ -481,7 +481,7 @@ func TestProjectMemoryRowReturnsTheFactKind(t *testing.T) {
 		"message_type": "memory_facts",
 		"meta":         `{"fact_kind":"event","fact_type":"world"}`,
 	}}
-	if got := projectMemoryRow(entry, false)["fact_kind"]; got != "event" {
+	if got := projectMemoryRow(entry)["fact_kind"]; got != "event" {
 		t.Fatalf("projected fact_kind = %v", got)
 	}
 
@@ -489,7 +489,7 @@ func TestProjectMemoryRowReturnsTheFactKind(t *testing.T) {
 		"content":      "The user prefers dark mode",
 		"message_type": "memory_facts",
 	}}
-	if _, present := projectMemoryRow(without, false)["fact_kind"]; present {
+	if _, present := projectMemoryRow(without)["fact_kind"]; present {
 		t.Fatal("fact_kind must stay out of the response when the row carries none")
 	}
 }
@@ -560,7 +560,7 @@ func TestProjectMemoryRowReturnsTheScopeContext(t *testing.T) {
 		"message_type": "memory_facts",
 		"meta":         `{"context":"Alice's budget tracker project"}`,
 	}}
-	projected := projectMemoryRow(entry, false)
+	projected := projectMemoryRow(entry)
 	if got := projected["context"]; got != "Alice's budget tracker project" {
 		t.Fatalf("projected context = %v", got)
 	}
@@ -569,7 +569,7 @@ func TestProjectMemoryRowReturnsTheScopeContext(t *testing.T) {
 		"content":      "The user shipped the billing export",
 		"message_type": "memory_facts",
 	}}
-	if _, present := projectMemoryRow(without, false)["context"]; present {
+	if _, present := projectMemoryRow(without)["context"]; present {
 		t.Fatal("context must stay out of the response when the row carries none")
 	}
 }

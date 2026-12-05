@@ -234,44 +234,20 @@ func TestTemporalArmOnlyRunsOnAWindow(t *testing.T) {
 // states. It has to exceed the page or the date balance has nothing to cut from.
 func TestFusionDepthStaysDeeperThanThePage(t *testing.T) {
 	const topN = 60
-	if got := memoryFusionDepth(0, topN, false, 0); got <= topN {
+	if got := memoryFusionDepth(0, topN, false); got <= topN {
 		t.Fatalf("depth without a reranker = %d, want more than the page %d", got, topN)
 	}
-	if got := memoryFusionDepth(0, topN, false, 0); got != topN*memoryNoRerankDepthFactor {
+	if got := memoryFusionDepth(0, topN, false); got != topN*memoryNoRerankDepthFactor {
 		t.Fatalf("depth without a reranker = %d, want %d", got, topN*memoryNoRerankDepthFactor)
 	}
-	if got := memoryFusionDepth(0, topN, true, 0); got <= memoryFusionDepth(0, topN, false, 0) {
+	if got := memoryFusionDepth(0, topN, true); got <= memoryFusionDepth(0, topN, false) {
 		t.Fatalf("a reranker must deepen the pool, got %d", got)
 	}
-	if got := memoryFusionDepth(0, 10000, true, 0); got != memoryRerankPoolCap {
+	if got := memoryFusionDepth(0, 10000, true); got != memoryRerankPoolCap {
 		t.Fatalf("depth = %d, want the %d cap", got, memoryRerankPoolCap)
 	}
-	if got := memoryFusionDepth(60, 60, false, 0); got <= 60+60 {
+	if got := memoryFusionDepth(60, 60, false); got <= 60+60 {
 		t.Fatalf("an offset page must still fetch past itself, got %d", got)
-	}
-}
-
-// TestFusionDepthPoolOverrideSeparatesDepthFromThePage pins the knob an
-// ablation needs: the pool can be held at one depth while the page size varies,
-// which the offset+topN*factor formula never allowed.
-func TestFusionDepthPoolOverrideSeparatesDepthFromThePage(t *testing.T) {
-	if got := memoryFusionDepth(0, 8, false, 0); got != 8*memoryNoRerankDepthFactor {
-		t.Fatalf("depth without an override = %d, want the formula %d", got, 8*memoryNoRerankDepthFactor)
-	}
-	if got := memoryFusionDepth(0, 8, false, 300); got != 300 {
-		t.Fatalf("depth with pool=300 = %d, want 300", got)
-	}
-	if got := memoryFusionDepth(0, 40, false, 80); got != 80 {
-		t.Fatalf("depth with pool=80 = %d, want 80 even though the page is 40", got)
-	}
-	if got := memoryFusionDepth(0, 8, false, 10000); got != memoryRerankPoolCap {
-		t.Fatalf("an oversized pool = %d, want the %d cap", got, memoryRerankPoolCap)
-	}
-	if got := memoryPoolOverride(map[string]interface{}{"pool": "300"}); got != 300 {
-		t.Fatalf("pool read from the query string = %d, want 300", got)
-	}
-	if got := memoryPoolOverride(nil); got != 0 {
-		t.Fatalf("pool without the knob = %d, want 0", got)
 	}
 }
 
@@ -627,5 +603,29 @@ func TestMemorySummaryIntent(t *testing.T) {
 		if memorySummaryIntent(question) {
 			t.Fatalf("%q must not be a summary question", question)
 		}
+	}
+}
+
+// TestMemoryRawQuotaForResolvesTheDefault pins the precedence: an explicit quota
+// wins — including an explicit zero — and the summary default only applies to the
+// first page of a summary question.
+func TestMemoryRawQuotaForResolvesTheDefault(t *testing.T) {
+	summary := "Can you provide a comprehensive summary of the project?"
+	fact := "What is the average response time of the dashboard API?"
+
+	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 0); got != memorySummaryRawQuota {
+		t.Fatalf("summary page quota = %d, want the default %d", got, memorySummaryRawQuota)
+	}
+	if got := memoryRawQuotaFor(fact, map[string]interface{}{}, 0); got != 0 {
+		t.Fatalf("fact page quota = %d, want none", got)
+	}
+	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 40); got != 0 {
+		t.Fatalf("second page quota = %d, want none (the transcript is page one only)", got)
+	}
+	if got := memoryRawQuotaFor(summary, map[string]interface{}{"raw_quota": 8}, 0); got != 8 {
+		t.Fatalf("explicit quota = %d, want 8", got)
+	}
+	if got := memoryRawQuotaFor(summary, map[string]interface{}{"raw_quota": 0}, 0); got != 0 {
+		t.Fatalf("explicit zero = %d, want 0 (the caller must be able to turn it off)", got)
 	}
 }

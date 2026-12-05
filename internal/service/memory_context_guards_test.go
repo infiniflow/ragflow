@@ -77,7 +77,7 @@ func TestFuseMemoryArmsKeepsPerArmScores(t *testing.T) {
 		t.Fatal("row c was not returned by the semantic arm and must not carry its score")
 	}
 
-	projected := projectMemoryRow(byID["b"], false)
+	projected := projectMemoryRow(byID["b"])
 	armScores, ok := projected["arm_scores"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("arm_scores missing from the projected row: %v", projected)
@@ -108,34 +108,6 @@ func TestEvidenceFloorEmptiesTheContext(t *testing.T) {
 	withoutDense := guardScores("a", "b")
 	if got := applyMemoryContextGuards(withoutDense, map[string]interface{}{"evidence_floor": 0.9}, len(withoutDense)); len(got) != 2 {
 		t.Fatalf("rows = %d, want the list untouched when no dense score exists", len(got))
-	}
-}
-
-// TestScoreRatioCutsTheTail pins the relative cut and its floor: a long tail of
-// barely-scored rows is dropped, but the minimum always survives so a single
-// strong hit keeps its supporting rows.
-func TestScoreRatioCutsTheTail(t *testing.T) {
-	rows := make([]*memoryFusionScore, 0, 10)
-	for index := 0; index < 10; index++ {
-		rows = append(rows, &memoryFusionScore{
-			Row:   guardRow("memory_facts", memoryStringParam(int64(index))),
-			Score: 1 / float64(index+1),
-		})
-	}
-	kept := applyMemoryContextGuards(rows, map[string]interface{}{"score_ratio": 0.5}, len(rows))
-	if len(kept) != memoryGuardMinRows {
-		t.Fatalf("rows = %d, want the minimum of %d", len(kept), memoryGuardMinRows)
-	}
-	// The cut starts biting past the minimum: the first row it would have kept
-	// is already below ratio x best, which is what stops the tail.
-	if rows[memoryGuardMinRows].Score >= rows[0].Score*0.5 {
-		t.Fatal("the fixture does not exercise the cut")
-	}
-	if kept[memoryGuardMinRows-1].Score != rows[memoryGuardMinRows-1].Score {
-		t.Fatal("the minimum rows must be kept in order")
-	}
-	if got := applyMemoryContextGuards(rows, map[string]interface{}{"score_ratio": 1.5}, len(rows)); len(got) != 10 {
-		t.Fatalf("rows = %d, an out-of-range ratio must not fire", len(got))
 	}
 }
 
@@ -231,7 +203,7 @@ func TestFactPoolBudgetReadsStatementsFirst(t *testing.T) {
 }
 
 // TestContextGuardsAreOffByDefault pins the compatibility rule for the guards
-// that have no default: evidence_floor and score_ratio do nothing unless asked
+// that has no default: evidence_floor does nothing unless asked for
 // for, so an unmodified caller keeps the list fusion and the reranker produced.
 func TestContextGuardsAreOffByDefault(t *testing.T) {
 	rows := guardScores("a", "b", "c")
@@ -294,37 +266,5 @@ func TestObservationQuotaIsScopedToThePage(t *testing.T) {
 	}
 	if wholeObservations <= observations {
 		t.Fatal("the pool-scoped read must be looser than the page-scoped one; the fixture no longer separates them")
-	}
-}
-
-// TestFusionRankNamesThePoolPosition pins the diagnostic field a pool-depth
-// ablation reads: the row's position in the fused list before the page cut, so
-// "the balance pulled this row out of the pool" is distinguishable from "the
-// arms already ranked it on the page". It is debug-only; the default response
-// shape does not change.
-func TestFusionRankNamesThePoolPosition(t *testing.T) {
-	fused := fuseMemoryArms([]memoryArmResult{
-		{Name: memoryArmSemantic.String(), Weight: 1, Rows: []map[string]interface{}{
-			{"id": "a", "_score": 0.9, "content": "a"},
-			{"id": "b", "_score": 0.5, "content": "b"},
-		}},
-		{Name: memoryArmBm25.String(), Weight: 1, Rows: []map[string]interface{}{
-			{"id": "c", "_score": 4, "content": "c"},
-		}},
-	}, memoryRRFDefaultK, 10)
-	if len(fused) != 3 {
-		t.Fatalf("fused rows = %d, want 3", len(fused))
-	}
-	for index, entry := range fused {
-		if entry.FusionRank != index+1 {
-			t.Fatalf("row %d fusion rank = %d, want %d", index, entry.FusionRank, index+1)
-		}
-		projected := projectMemoryRow(entry, true)
-		if got := projected["fusion_rank"]; got != index+1 {
-			t.Fatalf("projected fusion_rank = %v, want %d", got, index+1)
-		}
-		if plain := projectMemoryRow(entry, false); plain["fusion_rank"] != nil {
-			t.Fatalf("fusion_rank must stay out of the default response: %v", plain["fusion_rank"])
-		}
 	}
 }
