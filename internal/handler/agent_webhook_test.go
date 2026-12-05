@@ -350,7 +350,7 @@ func TestWebhookHeaderSchemaAcceptsMixedCase(t *testing.T) {
 			})
 			loader := &fakeCanvasLoader{canvas: cv}
 			h := newWebhookTestAgentHandler(loader)
-			h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
+			h.webhookTraceAppender = func(context.Context, string, time.Time, bool, canvas.RunEvent) {}
 			c, w := webhookCtx("POST", path, `{}`, "application/json")
 			c.Request.Header.Set("X-Request-ID", "request-123")
 			h.Webhook(c)
@@ -454,6 +454,70 @@ func TestWebhook_RejectsMissingWebhookConfig(t *testing.T) {
 	}
 	if msg != "Webhook not configured for this agent." {
 		t.Errorf("message = %q", msg)
+	}
+}
+
+// TestWebhook_AcceptsLowercaseMode pins the mode comparison as
+// case-insensitive. Every canvas saved while the panel wrote `webhook` in
+// lowercase, and every canvas imported from RAGFlow's own editor, used to answer
+// 102 "Webhook not configured for this agent." while its DSL plainly configured
+// one — the exact-match lookup looked at the string, not at the meaning.
+func TestWebhook_AcceptsLowercaseMode(t *testing.T) {
+	for _, mode := range []string{"webhook", "WEBHOOK", "Webhook"} {
+		t.Run(mode, func(t *testing.T) {
+			cv := makeWebhookCanvas("c1", "u-1", mode, map[string]any{
+				"execution_mode": "Immediately",
+			})
+			loader := &fakeCanvasLoader{canvas: cv}
+			h := newWebhookTestAgentHandler(loader)
+			c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{"order_id":"A-1001"}`, "application/json")
+
+			h.Webhook(c)
+
+			// Immediately mode with no configured response body answers
+			// 200 with an empty body; an unconfigured webhook answers 200
+			// with a 102 envelope, which is what this assertion separates.
+			if w.Code != http.StatusOK || w.Body.Len() != 0 {
+				code, msg := errBody(t, w.Body.Bytes())
+				t.Fatalf("status=%d code=%d (%s), want an empty 200: mode %q was not recognized",
+					w.Code, code, msg, mode)
+			}
+		})
+	}
+}
+
+// TestWebhook_MalformedJSONIsTheCallersError: a body that is not JSON must not
+// be reported as a schema problem. The old flow swallowed the decode error,
+// handed schema validation an empty body, and answered 102 "body missing
+// required field: order_id" — pointing the operator at a panel where nothing
+// was wrong.
+func TestWebhook_MalformedJSONIsTheCallersError(t *testing.T) {
+	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
+		"execution_mode": "Immediately",
+		"schema": map[string]any{"body": map[string]any{
+			"properties": map[string]any{"order_id": map[string]any{"type": "string"}},
+			"required":   []any{"order_id"},
+		}},
+	})
+	loader := &fakeCanvasLoader{canvas: cv}
+	h := newWebhookTestAgentHandler(loader)
+	// Truncated JSON: the field is there, the document is not valid.
+	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{"order_id": `, "application/json")
+
+	h.Webhook(c)
+
+	code, msg := errBody(t, w.Body.Bytes())
+	if code != int(common.CodeBadRequest) {
+		t.Fatalf("code = %d (%s), want %d", code, msg, common.CodeBadRequest)
+	}
+	if !strings.Contains(msg, "not valid JSON") {
+		t.Fatalf("message = %q, want it to name the JSON problem", msg)
+	}
+	if strings.Contains(msg, "missing required field") {
+		t.Fatalf("message = %q, want the decode error — not a schema verdict", msg)
+	}
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("HTTP status = %d, want %d", w.Code, http.StatusBadRequest)
 	}
 }
 
@@ -793,7 +857,7 @@ func TestWebhook_DefaultModePropagatesTerminalEvents(t *testing.T) {
 			})
 			h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv, events: []canvas.RunEvent{tt.event}})
 			var trace []canvas.RunEvent
-			h.webhookTraceAppender = func(_ context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
+			h.webhookTraceAppender = func(_ context.Context, _ string, _ time.Time, _ bool, ev canvas.RunEvent) {
 				trace = append(trace, ev)
 			}
 			c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{}`, "application/json")
@@ -842,7 +906,7 @@ func TestWebhook_DefaultModeRedactsStartError(t *testing.T) {
 	startErr := errors.Join(errors.New("dial mysql password=secret"), service.ErrAgentStorageError)
 	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv, runErr: startErr})
 	var trace []canvas.RunEvent
-	h.webhookTraceAppender = func(_ context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
+	h.webhookTraceAppender = func(_ context.Context, _ string, _ time.Time, _ bool, ev canvas.RunEvent) {
 		trace = append(trace, ev)
 	}
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{}`, "application/json")
@@ -898,7 +962,7 @@ func TestRunWebhookDetachedAppendsFinishedTrace(t *testing.T) {
 			cv := makeWebhookCanvas("c1", "u-1", "Webhook", nil)
 			h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv, events: tt.events, runErr: tt.runErr})
 			var trace []canvas.RunEvent
-			h.webhookTraceAppender = func(_ context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
+			h.webhookTraceAppender = func(_ context.Context, _ string, _ time.Time, _ bool, ev canvas.RunEvent) {
 				trace = append(trace, ev)
 			}
 
@@ -930,7 +994,7 @@ func TestRunWebhookDetachedRecordsTimeoutTrace(t *testing.T) {
 			tt.loader.canvas = cv
 			h := newWebhookTestAgentHandler(tt.loader)
 			var trace []canvas.RunEvent
-			h.webhookTraceAppender = func(ctx context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
+			h.webhookTraceAppender = func(ctx context.Context, _ string, _ time.Time, _ bool, ev canvas.RunEvent) {
 				if err := ctx.Err(); err != nil {
 					t.Errorf("trace context error = %v, want nil", err)
 				}
@@ -957,7 +1021,7 @@ func TestRunWebhookSyncRecordsCancelledTrace(t *testing.T) {
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", nil)
 	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv, waitForCancellation: true})
 	var trace []canvas.RunEvent
-	h.webhookTraceAppender = func(ctx context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
+	h.webhookTraceAppender = func(ctx context.Context, _ string, _ time.Time, _ bool, ev canvas.RunEvent) {
 		if err := ctx.Err(); err != nil {
 			t.Errorf("trace context error = %v, want nil", err)
 		}
@@ -1011,7 +1075,7 @@ func TestWebhookBufferedTerminalEventAfterCancellationUsesCleanupContext(t *test
 			}
 			h := newWebhookTestAgentHandler(loader)
 			var trace []canvas.RunEvent
-			h.webhookTraceAppender = func(ctx context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
+			h.webhookTraceAppender = func(ctx context.Context, _ string, _ time.Time, _ bool, ev canvas.RunEvent) {
 				if err := ctx.Err(); err != nil {
 					t.Errorf("trace context error = %v, want nil", err)
 				}
@@ -1244,12 +1308,12 @@ func TestParseWebhookRequestAtBodyLimit(t *testing.T) {
 // returns the documented envelope for multipart and content-type
 // mismatch cases.
 
-// TestWebhook_MultipartReturns501 pins the contract that
-// multipart/form-data uploads are refused with HTTP 501 BEFORE the
-// schema-extraction phase runs. Before the fix, the handler silently
-// stuffed __multipart_unsupported__ into body and continued; operators
-// saw a confusing schema-validation error instead of the documented
-// "not implemented" envelope.
+// TestWebhook_MultipartReturns501 pins the contract that a multipart body
+// carrying a FILE part is refused with HTTP 501 BEFORE the schema-extraction
+// phase runs. The refusal is per part, not per content type: text parts are
+// ordinary body fields now (see agent_webhook_payload_test.go), because the
+// missing capability is the file upload path (FileService.upload_info →
+// canvas.get_files_async), not multipart itself.
 func TestWebhook_MultipartReturns501(t *testing.T) {
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"execution_mode": "Immediately",
@@ -1257,7 +1321,7 @@ func TestWebhook_MultipartReturns501(t *testing.T) {
 	})
 	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook",
-		"--boundary\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n--boundary--\r\n",
+		"--boundary\r\nContent-Disposition: form-data; name=\"k\"; filename=\"notes.txt\"\r\nContent-Type: text/plain\r\n\r\nv\r\n--boundary--\r\n",
 		"multipart/form-data; boundary=boundary")
 
 	h.Webhook(c)

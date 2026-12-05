@@ -23,7 +23,15 @@ import (
 	"ragflow/internal/agent/canvas"
 )
 
-// webhookWorkflowLoader runs real canvas nodes while replacing database-backed canvas loading.
+// webhookWorkflowLoader runs real canvas nodes while replacing database-backed
+// canvas loading.
+//
+// It also performs one production step by hand: Invoke is called with
+// {"webhook_payload": payload} already in the input map. That is what makes
+// these tests prove "Begin consumes the payload" and nothing more — the step
+// that used to drop the payload lives in service.RunAgent, so it is covered by
+// internal/service/agent_webhook_input_test.go (doc/370 §7.2.3). Without that
+// split the suite stayed green while every real webhook run failed.
 type webhookWorkflowLoader struct{ *fakeCanvasLoader }
 
 // RunAgentWithWebhook forwards the cleaned HTTP payload into a compiled Begin-to-Message workflow.
@@ -59,6 +67,50 @@ func (f *webhookWorkflowLoader) RunAgentWithWebhook(ctx context.Context, _ strin
 	return events, nil
 }
 
+
+// TestWebhookRequestSectionReachesDownstreamMessage covers Begin's `request`
+// output. `begin@request.*` is the whole parsed request — including fields the
+// operator did not declare in the schema, which is the reason Python exposes it
+// (api/apps/canvas.py:509-510). Without it, imported canvases that reference
+// `begin@request.body.<field>` fail with "Can't find variable" even though
+// `begin@body.<field>` works.
+func TestWebhookRequestSectionReachesDownstreamMessage(t *testing.T) {
+	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
+		"execution_mode": "Streaming",
+		// schema declares only order_id, so `amount` and `content_type` are
+		// reachable *only* through the raw request section.
+		"schema": map[string]any{"body": map[string]any{
+			"properties": map[string]any{"order_id": map[string]any{"type": "string"}},
+			"required":   []any{"order_id"},
+		}},
+	})
+	components := cv.DSL["components"].(map[string]any)
+	components["begin"].(map[string]any)["downstream"] = []string{"message"}
+	components["message"] = map[string]any{
+		"obj": map[string]any{"component_name": "Message", "params": map[string]any{
+			"content": "{{begin@request.body.order_id}}/{{begin@request.body.amount}}/{{begin@request.content_type}}",
+		}},
+		"upstream": []string{"begin"},
+	}
+	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h.webhookTraceAppender = func(context.Context, string, time.Time, bool, canvas.RunEvent) {}
+	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{"order_id":"A-1001","amount":12.5}`, "application/json")
+
+	h.Webhook(c)
+
+	var result struct {
+		Message string `json:"message"`
+		Success bool   `json:"success"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode response: %v; body=%s", err, w.Body.String())
+	}
+	// 12.5 arrives as a float from JSON; the template prints it as %v.
+	if !result.Success || result.Message != "A-1001/12.5/application/json" {
+		t.Fatalf("downstream response = %s, want the raw request fields", w.Body.String())
+	}
+}
+
 // TestWebhookHeaderReachesDownstreamMessage covers HTTP parsing, schema extraction, Begin outputs and Message resolution.
 func TestWebhookHeaderReachesDownstreamMessage(t *testing.T) {
 	for _, field := range []string{"x-request-id", "X-Request-ID", "request_id"} {
@@ -77,7 +129,7 @@ func TestWebhookHeaderReachesDownstreamMessage(t *testing.T) {
 				"upstream": []string{"begin"},
 			}
 			h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
-			h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
+			h.webhookTraceAppender = func(context.Context, string, time.Time, bool, canvas.RunEvent) {}
 			c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{}`, "application/json")
 			c.Request.Header.Set(field, "request-123")
 			h.Webhook(c)
