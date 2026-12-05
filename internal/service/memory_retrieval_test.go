@@ -629,3 +629,50 @@ func TestMemoryRawQuotaForResolvesTheDefault(t *testing.T) {
 		t.Fatalf("explicit zero = %d, want 0 (the caller must be able to turn it off)", got)
 	}
 }
+
+// TestDropFactsCoveredByPassages pins the cross-channel dedupe: a fact the page's
+// passage already says is one row too many, while a fact that only shares a few
+// words with it stays.
+func TestDropFactsCoveredByPassages(t *testing.T) {
+	passage := &memoryFusionScore{Row: map[string]interface{}{
+		"message_type": memoryTranscriptMessageType,
+		"content":      "User Input: We ship the budget tracker on Fridays.\nAgent Response: Noted, Fridays it is.",
+	}}
+	covered := &memoryFusionScore{Row: map[string]interface{}{
+		"message_type": "memory_facts",
+		"content":      "The budget tracker ships on Fridays.",
+	}}
+	distinct := &memoryFusionScore{Row: map[string]interface{}{
+		"message_type": "memory_facts",
+		"content":      "The staging database is rebuilt every Monday.",
+	}}
+	short := &memoryFusionScore{Row: map[string]interface{}{
+		"message_type": "memory_facts",
+		"content":      "Fridays",
+	}}
+
+	page := dropFactsCoveredByPassages([]*memoryFusionScore{passage, covered, distinct, short}, 1)
+	if len(page) != 3 {
+		t.Fatalf("page kept %d rows, want 3 (the covered fact dropped)", len(page))
+	}
+	for _, row := range page[1:] {
+		if memoryRowText(row.Row) == "The budget tracker ships on Fridays." {
+			t.Fatal("a fact the passage already says must not be paid for twice")
+		}
+	}
+
+	// Without a passage block nothing is deduped.
+	if got := dropFactsCoveredByPassages([]*memoryFusionScore{covered, distinct}, 0); len(got) != 2 {
+		t.Fatalf("page without passages = %d rows, want 2", len(got))
+	}
+
+	// A number the passage does not carry is a claim of its own, even when every
+	// word around it is already there.
+	newNumber := &memoryFusionScore{Row: map[string]interface{}{
+		"message_type": "memory_facts",
+		"content":      "The budget tracker ships on Fridays with 3 retries.",
+	}}
+	if got := dropFactsCoveredByPassages([]*memoryFusionScore{passage, newNumber}, 1); len(got) != 2 {
+		t.Fatal("a fact carrying a new number must not be treated as a duplicate")
+	}
+}

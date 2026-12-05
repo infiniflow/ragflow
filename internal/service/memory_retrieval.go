@@ -32,6 +32,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	enginetypes "ragflow/internal/engine/types"
@@ -329,7 +331,12 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			for _, row := range raw {
 				transcript = append(transcript, &memoryFusionScore{Row: row})
 			}
-			page = append(transcript, page...)
+			// A fact the passage already says verbatim is paid for twice: the
+			// reader gets the same sentence in two rows and the page loses a slot
+			// it could have spent on something else. cognee's hybrid context
+			// excludes text one section already carries; this is the same rule
+			// across our own channels.
+			page = dropFactsCoveredByPassages(append(transcript, page...), len(transcript))
 		}
 	}
 	if quota := memoryTopicQuotaParam(params); quota > 0 && offset == 0 {
@@ -409,6 +416,119 @@ func memoryRawQuotaFor(question string, params map[string]interface{}, offset in
 		return 0
 	}
 	return memorySummaryRawQuota
+}
+
+// dropFactsCoveredByPassages removes the fact rows whose text a passage on the
+// same page already contains.
+//
+// Only rows after the passage block are candidates (passageCount marks how many
+// leading rows are passages). The comparison is on words, not characters: a fact
+// is the extractor's paraphrase of the passage, so it is never a substring of it.
+// A fact is covered when most of its words are already in one passage and none of
+// its numbers is new — a number the passage does not carry is a claim of its own,
+// and dropping it would lose information rather than a duplicate. Short rows are
+// kept as well: three-word fragments collide by accident.
+const (
+	memoryCoveredFactMinRunes  = 12
+	memoryCoveredFactMinTokens = 4
+	memoryCoveredFactFraction  = 0.8
+)
+
+func dropFactsCoveredByPassages(page []*memoryFusionScore, passageCount int) []*memoryFusionScore {
+	if passageCount <= 0 || passageCount >= len(page) {
+		return page
+	}
+	passages := make([]map[string]struct{}, 0, passageCount)
+	for _, row := range page[:passageCount] {
+		passages = append(passages, memoryRowWordSet(memoryRowText(row.Row)))
+	}
+	kept := make([]*memoryFusionScore, 0, len(page))
+	kept = append(kept, page[:passageCount]...)
+	for _, row := range page[passageCount:] {
+		text := memoryRowText(row.Row)
+		if utf8.RuneCountInString(text) >= memoryCoveredFactMinRunes && coveredByAnyPassage(text, passages) {
+			continue
+		}
+		kept = append(kept, row)
+	}
+	return kept
+}
+
+// coveredByAnyPassage reports whether one passage already carries the fact.
+func coveredByAnyPassage(fact string, passages []map[string]struct{}) bool {
+	words := memoryRowWords(fact)
+	if len(words) < memoryCoveredFactMinTokens {
+		return false
+	}
+	numbers := make([]string, 0, 2)
+	for _, word := range words {
+		if strings.IndexFunc(word, unicode.IsDigit) >= 0 {
+			numbers = append(numbers, word)
+		}
+	}
+	for _, passage := range passages {
+		missing := 0
+		for _, number := range numbers {
+			if _, ok := passage[number]; !ok {
+				missing++
+			}
+		}
+		if missing > 0 {
+			continue
+		}
+		hits := 0
+		for _, word := range words {
+			if _, ok := passage[word]; ok {
+				hits++
+			}
+		}
+		if float64(hits)/float64(len(words)) >= memoryCoveredFactFraction {
+			return true
+		}
+	}
+	return false
+}
+
+// memoryRowWords splits text into comparable words: lower case, punctuation
+// dropped, single characters ignored.
+func memoryRowWords(text string) []string {
+	fields := strings.Fields(normalizeMemoryRowText(text))
+	words := make([]string, 0, len(fields))
+	for _, field := range fields {
+		if utf8.RuneCountInString(field) >= 3 {
+			words = append(words, field)
+		}
+	}
+	return words
+}
+
+func memoryRowWordSet(text string) map[string]struct{} {
+	set := make(map[string]struct{}, 64)
+	for _, word := range memoryRowWords(text) {
+		set[word] = struct{}{}
+	}
+	return set
+}
+
+// normalizeMemoryRowText folds case, punctuation and whitespace so two spellings
+// of one sentence compare equal.
+func normalizeMemoryRowText(text string) string {
+	var builder strings.Builder
+	builder.Grow(len(text))
+	space := false
+	for _, r := range strings.ToLower(text) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			if space && builder.Len() > 0 {
+				builder.WriteByte(' ')
+			}
+			builder.WriteRune(r)
+			space = false
+		default:
+			space = true
+		}
+	}
+	return builder.String()
 }
 
 // memoryRawQuotaParam reads `raw_quota`: how many of the page's rows the caller
