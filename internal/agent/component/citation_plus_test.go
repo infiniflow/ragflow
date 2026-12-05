@@ -60,6 +60,19 @@ func TestCitationPlusPrompt_WithSources(t *testing.T) {
 	}
 }
 
+// TestCitationPlusPrompt_PreservesLanguageAndFormatting: the grounding
+// template must tell the model to keep the answer's original language,
+// wording, and Markdown formatting while adding citations (#23230).
+func TestCitationPlusPrompt_PreservesLanguageAndFormatting(t *testing.T) {
+	rendered, _ := prompts.CitationPlusPrompt(nil)
+	lower := strings.ToLower(rendered)
+	for _, want := range []string{"original language", "do not translate", "markdown formatting"} {
+		if !strings.Contains(lower, want) {
+			t.Errorf("citation prompt missing %q preservation instruction: %q", want, rendered)
+		}
+	}
+}
+
 // TestCitationPlusPrompt_SkipsEmptyFields: sources with empty ID or
 // content are filtered out.
 func TestCitationPlusPrompt_SkipsEmptyFields(t *testing.T) {

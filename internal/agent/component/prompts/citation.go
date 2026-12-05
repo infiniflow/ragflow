@@ -54,6 +54,8 @@ You are given a piece of text within [ID:<ID>] tags, which was generated based o
 However, the sources are not cited in the [ID:<ID>].
 Your task is to enhance user trust by generating correct, appropriate citations for this report.
 
+Preserve the original text exactly as given. Do not translate, rewrite, rephrase, summarize, or change its original language, wording, tone, or Markdown formatting (including image links). Only insert [ID:N] citation tags.
+
 {{ example }}
 
 <context>
