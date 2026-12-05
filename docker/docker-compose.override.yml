@@ -1,0 +1,6 @@
+services:
+  ragflow-cpu:
+    environment:
+      # POC only: lets RAGFlow reach the corporate DIAL gateway (private IP behind VPN).
+      # Disables the SSRF private-address check for ALL outbound calls from this container.
+      - ALLOW_ANY_HOST=true
