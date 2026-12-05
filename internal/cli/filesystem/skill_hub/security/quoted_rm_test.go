@@ -721,3 +721,42 @@ func TestScanSkillScalesWithManySiblingSubstitutions(t *testing.T) {
 		t.Fatalf("scanning 20000 sibling substitutions took %v", elapsed)
 	}
 }
+
+// A backtick operand is the output of the command it holds, so rm removes a
+// path the line never names. The `$(...)` form is already matched by the
+// trailing `$` of the pattern list; this covers the backtick spelling of the
+// same operand, which carries no `$` at all.
+func TestScanSkillDetectsBacktickRmOperand(t *testing.T) {
+	lines := []string{
+		"rm -rf `pwd`",
+		"rm -rf \"`pwd`\"",
+		"rm -rf `mktemp -d`",
+		"rm -rf build/`cat name`",
+		"rm -rf -- `pwd`",
+	}
+	for _, line := range lines {
+		if findings := scanLine(line); !hasPattern(findings, "rm_quoted_expansion") {
+			t.Fatalf("%q: backtick operand was missed: %v", line, findings)
+		}
+	}
+}
+
+// A backtick that is literal text hides nothing: single quotes and a backslash
+// both keep it as a character, and without rm as the command it is not an
+// operand at all.
+func TestScanSkillIgnoresLiteralBacktickOperand(t *testing.T) {
+	lines := []string{
+		"rm -rf 'a`b'",
+		"rm -rf a\\`b",
+		"rm -rf \"a\\`b\"",
+		"echo `pwd`",
+		"# rm -rf `pwd`",
+	}
+	for _, line := range lines {
+		for _, finding := range scanLine(line) {
+			if finding.PatternID == "rm_quoted_expansion" {
+				t.Fatalf("%q raised rm_quoted_expansion: %v", line, finding)
+			}
+		}
+	}
+}

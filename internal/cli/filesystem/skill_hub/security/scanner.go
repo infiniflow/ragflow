@@ -155,7 +155,7 @@ func (s *Scanner) scanFile(filename, content string) []Finding {
 				File:        filename,
 				Line:        number,
 				Match:       strings.TrimSpace(operand),
-				Description: "recursive rm of a quoted operand with a separator before an expansion",
+				Description: "recursive rm of an operand that hides its target behind an expansion",
 			})
 		}
 	}
@@ -1873,9 +1873,12 @@ func isDoubleQuoteEscapable(c byte) bool {
 	return false
 }
 
-// operandHidesExpansion reports whether a word holds a separator inside a
-// double-quoted span before an expansion anywhere later in the same word. A
-// single-quoted or escaped `$` expands nothing.
+// operandHidesExpansion reports whether a word hides the path rm removes: a
+// separator inside a double-quoted span before an expansion anywhere later in
+// the same word, or a backtick substitution that the shell runs before rm sees
+// the word, so the operand is the output of a command rather than the text
+// written here. A single-quoted or escaped `$` expands nothing, and a backtick
+// in that position is literal text.
 func operandHidesExpansion(operand string) bool {
 	inSingle, inDouble, escaped := false, false, false
 	separatorInDouble := false
@@ -1905,6 +1908,9 @@ func operandHidesExpansion(operand string) bool {
 				if separatorInDouble && expansionStartsAt(operand, i) {
 					return true
 				}
+			case '`':
+				// The body runs and its output is the operand.
+				return true
 			case ';', '&', '|', '#':
 				separatorInDouble = true
 			}
@@ -1916,6 +1922,8 @@ func operandHidesExpansion(operand string) bool {
 				inSingle = true
 			case '"':
 				inDouble = true
+			case '`':
+				return true
 			case '$':
 				if separatorInDouble && expansionStartsAt(operand, i) {
 					return true
