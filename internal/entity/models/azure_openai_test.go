@@ -116,8 +116,8 @@ func TestAzureChatHappyPath(t *testing.T) {
 		if body["stream"] != false {
 			t.Errorf("stream=%v want false", body["stream"])
 		}
-		if body["temperature"] != float64(1) {
-			t.Errorf("temperature=%v want 1", body["temperature"])
+		if _, ok := body["temperature"]; ok {
+			t.Errorf("temperature=%v want omitted when unset", body["temperature"])
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"choices": []map[string]interface{}{{
