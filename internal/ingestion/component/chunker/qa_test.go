@@ -18,6 +18,7 @@ package chunker
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -557,5 +558,247 @@ func TestQAChunkerPositionsRequireSpreadsheetIdentityAndFiveFields(t *testing.T)
 				t.Errorf("RowNum = %d, want %d", pairs[0].RowNum, tc.wantRowNum)
 			}
 		})
+	}
+}
+
+// TestQAChunkerLabelledPDFBlocksPairAcrossItems is issue #23118: a PDF parser
+// hands over one item per layout block, so "问题：…" and its "回答：…" arrive as
+// separate items whose text holds no delimiter. Every per-item extractor found
+// nothing and the document chunked to zero pairs.
+func TestQAChunkerLabelledPDFBlocksPairAcrossItems(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "问题：什么是RAG？", DocType: "text"},
+		{Text: "回答：检索增强生成。", DocType: "text"},
+		{Text: "问题：RAG 有什么用？", DocType: "text"},
+		{Text: "回答：减少幻觉。", DocType: "text"},
+	}
+	pairs := extractQAJSON(items, "pdf")
+	if len(pairs) != 2 {
+		t.Fatalf("got %d pairs, want 2", len(pairs))
+	}
+	// The pair keeps the label the parser read; invoke strips it once.
+	if pairs[0].Question != "问题：什么是RAG？" || pairs[0].Answer != "回答：检索增强生成。" {
+		t.Errorf("pair0 = %q/%q", pairs[0].Question, pairs[0].Answer)
+	}
+	if pairs[1].Question != "问题：RAG 有什么用？" || pairs[1].Answer != "回答：减少幻觉。" {
+		t.Errorf("pair1 = %q/%q", pairs[1].Question, pairs[1].Answer)
+	}
+}
+
+// TestQAChunkerLabelledProseContinuation: an unlabelled line below an answer
+// belongs to that answer, and a question that never gets an answer yields no
+// pair instead of an empty one.
+func TestQAChunkerLabelledProseContinuation(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "Question: what is RAG?", DocType: "text"},
+		{Text: "Answer: retrieval augmented generation.\r", DocType: "text"},
+		{Text: "It grounds the model in retrieved text.\r", DocType: "text"},
+		{Text: "Question: unanswered?", DocType: "text"},
+	}
+	pairs := extractQAJSON(items, "pdf")
+	if len(pairs) != 1 {
+		t.Fatalf("got %d pairs, want 1", len(pairs))
+	}
+	want := "Answer: retrieval augmented generation.\nIt grounds the model in retrieved text."
+	if pairs[0].Question != "Question: what is RAG?" || pairs[0].Answer != want {
+		t.Errorf("pair0 = %q/%q, want %q", pairs[0].Question, pairs[0].Answer, want)
+	}
+}
+
+// TestQAChunkerLabelledProseNeedsAnAnswerLabel: an unlabelled line below a
+// question is not its answer. A page footer under an unanswered question must
+// not turn into a pair.
+func TestQAChunkerLabelledProseNeedsAnAnswerLabel(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "Question: what is RAG?", DocType: "text"},
+		{Text: "Page 2", DocType: "text"},
+	}
+	if pairs := extractQAJSON(items, "pdf"); len(pairs) != 0 {
+		t.Fatalf("got %d pairs, want 0: %q", len(pairs), pairs[0].Answer)
+	}
+}
+
+// TestQAChunkerLabelledProseNeedsALabel: a payload without a Q/A label is
+// prose, not a pair, so an unstructured PDF still reports zero pairs instead
+// of swallowing the first block as a question.
+func TestQAChunkerLabelledProseNeedsALabel(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "RAG grounds the model in retrieved text.", DocType: "text"},
+		{Text: "A dog is an animal.", DocType: "text"},
+	}
+	if pairs := extractQAJSON(items, "pdf"); len(pairs) != 0 {
+		t.Fatalf("got %d pairs, want 0", len(pairs))
+	}
+}
+
+// TestQAChunkerLabelledProseKeepsSourcePositions: the pair carries the layout
+// boxes of both contributing blocks, so a hit can still be highlighted in the
+// PDF it came from.
+func TestQAChunkerLabelledProseKeepsSourcePositions(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "问题：什么是RAG？", DocType: "text", PDFPositions: json.RawMessage("[[1,10,10,100,20]]")},
+		{Text: "回答：检索增强生成。", DocType: "text", PDFPositions: json.RawMessage("[[2,10,30,100,40]]")},
+	}
+	pairs := extractQAJSON(items, "pdf")
+	if len(pairs) != 1 {
+		t.Fatalf("got %d pairs, want 1", len(pairs))
+	}
+	var matrix [][]float64
+	if err := json.Unmarshal(pairs[0].PDFPositions, &matrix); err != nil {
+		t.Fatalf("_pdf_positions = %s: %v", pairs[0].PDFPositions, err)
+	}
+	if len(matrix) != 2 || matrix[0][0] != 1 || matrix[1][0] != 2 {
+		t.Errorf("_pdf_positions = %v, want both source boxes", matrix)
+	}
+}
+
+// TestQAChunkerDelimitedPayloadStaysDelimited: a payload the delimiter walker
+// can read keeps its own pairing and never reaches the labelled accumulator,
+// so a stray "Q:" line cannot regroup a tab table.
+func TestQAChunkerDelimitedPayloadStaysDelimited(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "Q: first\tA: one\nQ: second\tA: two", DocType: "text"},
+	}
+	pairs := extractQAJSON(items, "")
+	if len(pairs) != 2 {
+		t.Fatalf("got %d pairs, want 2", len(pairs))
+	}
+	// extractQAJSON keeps the raw cell text; invoke strips the Q/A prefix.
+	if pairs[1].Question != "Q: second" || pairs[1].Answer != "A: two" {
+		t.Errorf("pair1 = %q/%q", pairs[1].Question, pairs[1].Answer)
+	}
+}
+
+// TestQAChunkerLabelledAnswerKeepsCommas: an answer that reads as two CSV
+// fields stays one answer. The label decides the shape of the block, not the
+// punctuation inside it.
+func TestQAChunkerLabelledAnswerKeepsCommas(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "Question: what is RAG?", DocType: "text"},
+		{Text: "Answer: retrieval, generation.", DocType: "text"},
+	}
+	pairs := extractQAJSON(items, "pdf")
+	if len(pairs) != 1 {
+		t.Fatalf("got %d pairs, want 1", len(pairs))
+	}
+	if pairs[0].Question != "Question: what is RAG?" || pairs[0].Answer != "Answer: retrieval, generation." {
+		t.Errorf("pair0 = %q/%q", pairs[0].Question, pairs[0].Answer)
+	}
+}
+
+// TestQAChunkerLabelledProseChunkKeepsOneLabel: the label the accumulator
+// keeps on the pair is stripped exactly once when the chunk text is built, so
+// the question is neither doubled nor eaten down to its leading article, and
+// the label never reaches content_ltks.
+func TestQAChunkerLabelledProseChunkKeepsOneLabel(t *testing.T) {
+	comp, err := NewQAChunker(map[string]any{"lang": "english"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{
+		"name":          "qa.pdf",
+		"file_type":     "pdf",
+		"output_format": "json",
+		"json": []map[string]any{
+			{"text": "Question: what is RAG?", "doc_type_kwd": "text"},
+			{"text": "Answer: A mammal.", "doc_type_kwd": "text"},
+		},
+	}
+	out, err := comp.Invoke(t.Context(), nil, inputs)
+	if err != nil {
+		t.Fatalf("Invoke failed: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	if len(chunks) != 1 {
+		t.Fatalf("chunks = %#v, want 1", chunks)
+	}
+	if got := chunks[0]["text"]; got != "Question: what is RAG?\tAnswer: A mammal." {
+		t.Fatalf("text = %q", got)
+	}
+	ltks, _ := chunks[0]["content_ltks"].(string)
+	if strings.Contains(strings.ToLower(ltks), "question") {
+		t.Fatalf("content_ltks = %q, want the label stripped before tokenizing", ltks)
+	}
+}
+
+// TestQAChunkerLabelledEmptyQuestionIsDropped: a label with no body behind it
+// is not a question. The pair would chunk to an empty question once invoke
+// strips the label, so it is dropped instead.
+func TestQAChunkerLabelledEmptyQuestionIsDropped(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "问题：", DocType: "text"},
+		{Text: "回答：检索增强生成。", DocType: "text"},
+	}
+	if pairs := extractQAJSON(items, "pdf"); len(pairs) != 0 {
+		t.Fatalf("got %d pairs, want 0: %q/%q", len(pairs), pairs[0].Question, pairs[0].Answer)
+	}
+}
+
+// TestQAChunkerLabelledTwoCellRowStaysDelimited: a single line that reads as
+// two labelled cells is a row, not prose, so the comma keeps its meaning as a
+// field separator.
+func TestQAChunkerLabelledTwoCellRowStaysDelimited(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "Question: first,Answer: one", DocType: "text"},
+	}
+	pairs := extractQAJSON(items, "")
+	if len(pairs) != 1 {
+		t.Fatalf("got %d pairs, want 1", len(pairs))
+	}
+	if pairs[0].Question != "Question: first" || pairs[0].Answer != "Answer: one" {
+		t.Errorf("pair0 = %q/%q", pairs[0].Question, pairs[0].Answer)
+	}
+}
+
+// TestQAChunkerLabelledAnswerContinuationKeepsCommas: an unlabelled block that
+// follows an open answer continues it, so a comma inside the continuation is
+// not read as a field separator and the block does not become its own pair.
+func TestQAChunkerLabelledAnswerContinuationKeepsCommas(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "Question: explain?", DocType: "text"},
+		{Text: "Answer: supported methods.", DocType: "text"},
+		{Text: "These include retrieval, generation.", DocType: "text"},
+	}
+	pairs := extractQAJSON(items, "pdf")
+	if len(pairs) != 1 {
+		t.Fatalf("got %d pairs, want 1", len(pairs))
+	}
+	want := "Answer: supported methods.\nThese include retrieval, generation."
+	if pairs[0].Question != "Question: explain?" || pairs[0].Answer != want {
+		t.Errorf("pair0 = %q/%q, want %q", pairs[0].Question, pairs[0].Answer, want)
+	}
+}
+
+// TestQAChunkerLabelledRowAfterOpenAnswerKeepsBothPairs: an open answer must
+// not absorb a following two-cell row. The row goes to the comma walker and the
+// pending pair is flushed first, so both survive in reading order.
+func TestQAChunkerLabelledRowAfterOpenAnswerKeepsBothPairs(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "Question: previous", DocType: "text"},
+		{Text: "Answer: previous", DocType: "text"},
+		{Text: "Question: first,Answer: one", DocType: "text"},
+	}
+	pairs := extractQAJSON(items, "pdf")
+	if len(pairs) != 2 {
+		t.Fatalf("got %d pairs, want 2", len(pairs))
+	}
+	if pairs[0].Question != "Question: previous" || pairs[0].Answer != "Answer: previous" {
+		t.Errorf("pair0 = %q/%q", pairs[0].Question, pairs[0].Answer)
+	}
+	if pairs[1].Question != "Question: first" || pairs[1].Answer != "Answer: one" {
+		t.Errorf("pair1 = %q/%q", pairs[1].Question, pairs[1].Answer)
+	}
+}
+
+// TestQAChunkerCSVSingleFieldRecordsStayUnpaired: a CSV file keeps the CSV
+// walker's contract. Records that hold one field are not pairs, and the prose
+// accumulator must not join them across rows.
+func TestQAChunkerCSVSingleFieldRecordsStayUnpaired(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "Question: first", DocType: "text"},
+		{Text: "Answer: one", DocType: "text"},
+	}
+	if pairs := extractQAJSON(items, "csv"); len(pairs) != 0 {
+		t.Fatalf("got %d pairs, want 0: %q/%q", len(pairs), pairs[0].Question, pairs[0].Answer)
 	}
 }
