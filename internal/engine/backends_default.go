@@ -32,14 +32,6 @@ import (
 	"ragflow/internal/server"
 )
 
-// init registers the status-page probes for the backends this build links. This
-// file is the only place that names a backend package, so a build without them
-// (see backends_desktop.go) also has no probe — and therefore no client library
-// — for the backends it does not serve.
-func init() {
-	RegisterServiceProbe("elasticsearch", elasticsearch.ProbeClusterStats)
-}
-
 // newDocEngine builds the engine named by the configuration out of every backend
 // this build links. The server binary talks to all of them over the network, so
 // the full set is compiled in; the desktop binary has no external servers to
