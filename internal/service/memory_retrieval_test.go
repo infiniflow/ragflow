@@ -402,7 +402,9 @@ func TestSearchFactsWithArmsBuildsTheGraphHop(t *testing.T) {
 		"Where does Alice work?",
 		10,
 		0,
-		map[string]interface{}{"arms": "bm25,graph"},
+		// raw_quota 0 turns the transcript channel off, so this test keeps
+		// measuring the graph hop alone.
+		map[string]interface{}{"arms": "bm25,graph", "raw_quota": 0},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("searchFactsWithArms() = %v, code %v", err, code)
@@ -616,8 +618,8 @@ func TestMemoryRawQuotaForResolvesTheDefault(t *testing.T) {
 	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 0); got != memorySummaryRawQuota {
 		t.Fatalf("summary page quota = %d, want the default %d", got, memorySummaryRawQuota)
 	}
-	if got := memoryRawQuotaFor(fact, map[string]interface{}{}, 0); got != 0 {
-		t.Fatalf("fact page quota = %d, want none", got)
+	if got := memoryRawQuotaFor(fact, map[string]interface{}{}, 0); got != memoryPassageRawQuota {
+		t.Fatalf("fact page quota = %d, want the passage default %d", got, memoryPassageRawQuota)
 	}
 	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 40); got != 0 {
 		t.Fatalf("second page quota = %d, want none (the transcript is page one only)", got)
@@ -674,5 +676,23 @@ func TestDropFactsCoveredByPassages(t *testing.T) {
 	}}
 	if got := dropFactsCoveredByPassages([]*memoryFusionScore{passage, newNumber}, 1); len(got) != 2 {
 		t.Fatal("a fact carrying a new number must not be treated as a duplicate")
+	}
+}
+
+// TestMemoryRawQuotaForKeepsYesNoQuestionsFactsOnly pins the one shape that lost
+// from passages: a yes/no question needs the two disagreeing statements, and
+// surrounding turns cost it more than they add (contradiction 0.713 -> 0.625).
+func TestMemoryRawQuotaForKeepsYesNoQuestionsFactsOnly(t *testing.T) {
+	for _, question := range []string{
+		"Have I integrated Flask-Login for session management in my project?",
+		"Did I ever work with Kubernetes?",
+		"Was the deployment moved to a new host?",
+	} {
+		if got := memoryRawQuotaFor(question, map[string]interface{}{}, 0); got != 0 {
+			t.Fatalf("%q got %d passage rows, want facts only", question, got)
+		}
+	}
+	if got := memoryRawQuotaFor("How many commits were merged into main?", map[string]interface{}{}, 0); got != memoryPassageRawQuota {
+		t.Fatalf("a counting question got %d passage rows, want %d", got, memoryPassageRawQuota)
 	}
 }

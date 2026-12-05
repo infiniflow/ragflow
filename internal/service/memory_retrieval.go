@@ -324,7 +324,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	page := candidates
 	rawQuota := memoryRawQuotaFor(question, params, offset)
 	if rawQuota > 0 && offset == 0 {
-		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota); err != nil {
+		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota, !memorySummaryIntent(question)); err != nil {
 			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
 		} else if len(raw) > 0 {
 			transcript := make([]*memoryFusionScore, 0, len(raw))
@@ -400,6 +400,15 @@ func memorySummaryIntent(question string) bool {
 // is what the measurement used.
 const memorySummaryRawQuota = 3
 
+// memoryPassageRawQuota is how much of an ordinary page the transcript takes.
+// Six chunks is about eighteen thousand characters, which fits beside the fact
+// rows instead of replacing them (measured page growth: 9.2k -> 9.6k).
+const memoryPassageRawQuota = 6
+
+// memoryYesNoQuestion matches a question answered with a yes or a no. Those are
+// the only shape measured to prefer a facts page over passages.
+var memoryYesNoQuestion = regexp.MustCompile(`(?i)^\s*(have|has|had|did|do|does|is|are|was|were|am|can|could|will|would|should|shall|may|might)\b`)
+
 // memoryRawQuotaFor resolves how much of this page the transcript may take.
 //
 // An explicit `raw_quota` always wins, including an explicit 0 — the summary
@@ -412,10 +421,23 @@ func memoryRawQuotaFor(question string, params map[string]interface{}, offset in
 	if _, explicit := params["raw_quota"]; explicit {
 		return memoryRawQuotaParam(params)
 	}
-	if offset != 0 || !memorySummaryIntent(question) {
+	if offset != 0 {
 		return 0
 	}
-	return memorySummaryRawQuota
+	// Summary first: "Can you summarize ..." opens with a yes/no auxiliary and is
+	// not a yes/no question.
+	if memorySummaryIntent(question) {
+		return memorySummaryRawQuota
+	}
+	// Measured on BEAM at 40 questions against the same extraction: six chunk
+	// passages lift ordering 0.568 -> 0.683 and information extraction 0.792 ->
+	// 0.933, while costing contradiction resolution 0.713 -> 0.625. A yes/no
+	// question is the one shape that loses from it — it needs the two statements
+	// that disagree, not the surrounding turns — so it keeps the facts page.
+	if memoryYesNoQuestion.MatchString(question) {
+		return 0
+	}
+	return memoryPassageRawQuota
 }
 
 // dropFactsCoveredByPassages removes the fact rows whose text a passage on the
@@ -617,10 +639,18 @@ func interleaveRowsBySession(rows []map[string]interface{}, limit int) []map[str
 // a facts page: it is one long turn, its terms outnumber the question's, and the
 // fusion reads it as noise. A summary or an "in which order" question can only
 // be answered from it, so the caller spends an explicit quota on it instead.
-func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, question string, threshold float64, limit int) ([]map[string]interface{}, error) {
+func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, question string, threshold float64, limit int, preferChunks bool) ([]map[string]interface{}, error) {
 	scope := make(map[string]interface{}, len(conditionDict)+1)
 	for key, value := range conditionDict {
 		scope[key] = value
+	}
+	orderBy := (&enginetypes.OrderByExpr{}).Asc("valid_at")
+	if !preferChunks {
+		// A summary is the one caller that wants the whole session rather than a
+		// few chunks of it: what was measured winning there (0.666 -> 0.863) was
+		// three session rows, and three chunks of a session say far less.
+		scope["message_type"] = []string{"raw"}
+		return s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
 	}
 	// Chunks first: they are the retrieval-sized rows. A memory ingested before
 	// they existed only has the whole-session row, which still answers the
@@ -630,7 +660,6 @@ func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.
 	// chunks came back as six from session 1 and six from session 2, with the
 	// last session missing entirely). The sessions come from the stored topic
 	// sequence, and a memory without one falls back to a single read.
-	orderBy := (&enginetypes.OrderByExpr{}).Asc("valid_at")
 	sessions := s.memorySessions(ctx, memories, conditionDict, memoryTranscriptSessionCap)
 	if len(sessions) == 0 {
 		rows, err := s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
