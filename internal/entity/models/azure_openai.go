@@ -142,25 +142,23 @@ func (a *AzureOpenAIModel) ChatWithMessages(ctx context.Context, modelName strin
 	url := a.deploymentURL(baseURL, modelName, a.baseModel.URLSuffix.Chat, apiVersion)
 
 	// Azure preserves its own body shape (no "model" field; deployment is in
-	// the URL; temperature defaults to 1) rather than using buildRequestBody
+	// the URL) rather than using buildRequestBody
 	// which would inject an unknown "model" field Azure rejects.
 	reqBody := map[string]interface{}{
-		"messages":    buildChatMessages(messages),
-		"stream":      false,
-		"temperature": 1,
+		"messages": buildChatMessages(messages),
+		"stream":   false,
 	}
 
 	if chatModelConfig != nil {
-		if chatModelConfig.Temperature != nil {
-			reqBody["temperature"] = *chatModelConfig.Temperature
-		}
-		if chatModelConfig.TopP != nil {
-			reqBody["top_p"] = *chatModelConfig.TopP
-		}
+		setOpt(reqBody, "temperature", chatModelConfig.Temperature)
+		setOpt(reqBody, "top_p", chatModelConfig.TopP)
+		setOpt(reqBody, "max_tokens", chatModelConfig.MaxTokens)
 		if chatModelConfig.Stop != nil {
 			reqBody["stop"] = *chatModelConfig.Stop
 		}
 	}
+
+	applyOpenAIParams(reqBody, modelName)
 
 	body, err := a.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
@@ -206,16 +204,15 @@ func (a *AzureOpenAIModel) ChatStreamlyWithSender(ctx context.Context, modelName
 		if chatModelConfig.Stream != nil && !*chatModelConfig.Stream {
 			return fmt.Errorf("stream must be true in ChatStreamlyWithSender")
 		}
-		if chatModelConfig.Temperature != nil {
-			reqBody["temperature"] = *chatModelConfig.Temperature
-		}
-		if chatModelConfig.TopP != nil {
-			reqBody["top_p"] = *chatModelConfig.TopP
-		}
+		setOpt(reqBody, "temperature", chatModelConfig.Temperature)
+		setOpt(reqBody, "top_p", chatModelConfig.TopP)
+		setOpt(reqBody, "max_tokens", chatModelConfig.MaxTokens)
 		if chatModelConfig.Stop != nil {
 			reqBody["stop"] = *chatModelConfig.Stop
 		}
 	}
+
+	applyOpenAIParams(reqBody, modelName)
 
 	// Request token usage in streaming response. Azure OpenAI only
 	// includes usage in the final chunk when stream_options.include_usage
