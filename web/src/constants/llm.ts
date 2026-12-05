@@ -139,6 +139,7 @@ export enum LLMFactory {
   TeamoRouter = 'TeamoRouter',
   Straitly = 'Straitly',
   Sarvam = 'Sarvam',
+  AtmoRouter = 'AtmoRouter',
   UncensoredLabs = 'UncensoredLabs',
 }
 
@@ -260,6 +261,7 @@ export const IconMap = {
   [LLMFactory.TeamoRouter]: 'teamorouter',
   [LLMFactory.Straitly]: 'straitly',
   [LLMFactory.Sarvam]: 'sarvam',
+  [LLMFactory.AtmoRouter]: 'atmorouter',
   [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
 };
 
@@ -329,6 +331,7 @@ export const APIMapUrl = {
   [LLMFactory.TeamoRouter]: 'https://teamorouter.com/dashboard?tab=api-keys',
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
   [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
+  [LLMFactory.AtmoRouter]: 'https://atmorouter.dev/dashboard',
   [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
