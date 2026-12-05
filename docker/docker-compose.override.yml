@@ -1,4 +1,8 @@
 services:
+  kvrocks:
+    # Local only: host port 6379 is taken by another project's redis; RAGFlow
+    # reaches kvrocks over the compose network, so no host mapping is needed.
+    ports: !reset []
   ragflow-cpu:
     environment:
       # POC only: lets RAGFlow reach the corporate DIAL gateway (private IP behind VPN).
