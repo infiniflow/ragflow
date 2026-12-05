@@ -44,10 +44,9 @@ func TestTableRegressionDOCXCaptionAfterNestedTable(t *testing.T) {
 	}
 }
 
-func TestTableRegressionMarkdownFlattenBesideTable(t *testing.T) {
+func TestTableRegressionMarkdownImageBesideTable(t *testing.T) {
 	source := "![logo](data:image/png;base64,aGVsbG8=) Before <table><tr><td>A</td><td>B</td></tr></table> After"
 	p, _ := NewMarkdownParser(GoMarkdown)
-	p.FlattenMediaToText = true
 	after := p.ParseWithResult(t.Context(), "x.md", []byte(source))
 	if after.Err != nil || len(after.JSON) == 0 {
 		t.Fatalf("result=%+v", after)
@@ -56,9 +55,6 @@ func TestTableRegressionMarkdownFlattenBesideTable(t *testing.T) {
 	for _, item := range after.JSON {
 		if item.ToMap()["image"] != nil {
 			payloads++
-		}
-		if item.ToMap()["doc_type_kwd"] == "image" {
-			t.Error("flatten_media_to_text ignored")
 		}
 	}
 	if payloads != 1 {
@@ -148,7 +144,7 @@ func TestTableRegressionMarkdownRawHTMLImageBudget(t *testing.T) {
 	doc := markdownNew().Parse([]byte(source))
 	budget := newMediaBudgetForTest()
 	var items []map[string]any
-	walkMarkdownBlocksWithImages(t.Context(), doc, &items, false, true, &htmlWalkState{budget: budget})
+	walkMarkdownBlocksWithImages(t.Context(), doc, &items, true, &htmlWalkState{budget: budget})
 	images := 0
 	for _, item := range items {
 		if item["doc_type_kwd"] == "image" && item["image"] != nil {
@@ -279,7 +275,7 @@ func TestMarkdownTableInNestedListPreservesReferences(t *testing.T) {
 	if result.JSON[0].ToMap()["text"] != "- Outer" || result.JSON[1].ToMap()["text"] != "- Inner" {
 		t.Fatalf("list text lost: %#v", ItemsToMaps(result.JSON))
 	}
-	requireTableRows(t, result.JSON[2].ToMap(), [][]string{{"A", "B", ""}, {"team", "y", "TAIL"}})
+	requireTableRows(t, result.JSON[2].ToMap(), [][]string{{"A", "B", ""}, {"team (https://example.org)", "y", "TAIL"}})
 }
 
 func TestMarkdownTableHookBalancesMarkdownInsideHTMLContainer(t *testing.T) {

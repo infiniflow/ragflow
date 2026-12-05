@@ -39,40 +39,41 @@
 //
 //   - WHAT IS NOT YET PORTED:
 //
-//   - The Python component dispatches to 13 file-format branches
+//   - The component dispatches to 13 file-format branches
 //     (pdf, Markdown, text&code, html, spreadsheet, slides, doc,
-//     docx, image, audio, video, email, epub) — see parser.py
-//     function_map at line ~1273. The Go port is LANDed and LIVE
-//     in production for the families the ingestor claims (see
-//     cmd/ragflow_server.go: Ingestor.supportedTypes =
-//     ["pdf","docx","txt"]); those run their real parsers,
-//     including the cgo-gated office variants via office_oxide.
-//     Families not yet ported fall through to the raw-text path
-//     below rather than printing skeletons.
 //
-//   - For any family NOT yet ported (its Go parser returns no real
-//     data), the component uses a "raw text" fallback: it treats
-//     the input binary as UTF-8 and slices it into 1 page (or N
-//     pages when the upstream signals a page boundary with a literal
-//     "\f" form feed). This is the conservative, observable
-//     behaviour for UNPORTED families only; ported families run
-//     their real parsers.
+// docx, image, audio, video, email, epub) — see
 //
-//   - The Python side's "image2id" pipeline (parser.py:1317-1329)
-//     that uploads embedded images to MinIO is not replicated —
-//     the schema layer carries images as opaque map values, and
-//     the upload step is the responsibility of a separate
-//     side-effect component (out of scope for Phase 2.2).
+//		  function_map at line ~1273. The Go port runs the real parsers for
+//		  supported families, including the cgo-gated office variants via
+//		  office_oxide. Families without a Go parser fall through to the
+//		  raw-text path below rather than printing skeletons.
 //
-//   - The Python _param.check() business validation (parse_method whitelist)
-//     is mirrored by (*ParserComponent).Check() below, which NewParserComponent
-//     runs at construction time. Neither backend validates
-//     audio/video vlm.llm_id: Python's check() has no such branch,
-//     and the audio model is resolved at dispatch time with a
-//     tenant-default fallback.
+//		- For any family NOT yet ported (its Go parser returns no real
+//		  data), the component uses a "raw text" fallback: it treats
+//		  the input binary as UTF-8 and slices it into 1 page (or N
+//		  pages when the upstream signals a page boundary with a literal
+//		  "\f" form feed). This is the conservative, observable
+//		  behaviour for UNPORTED families only; ported families run
+//		  their real parsers.
 //
-//   - NO PERSISTENCE: structured parser items live only in the per-run
-//     output map.
+//	  - The Go side's "image2id" pipeline
+//	    that uploads embedded images to MinIO is not replicated —
+//	    the schema layer carries images as opaque map values, and
+//	    the upload step is the responsibility of a separate
+//	    side-effect component (out of scope for Phase 2.2).
+//
+//	  - The _param.check() business validation (parse_method whitelist)
+//	    is mirrored by (*ParserComponent).Check() below, which NewParserComponent
+//	    runs at construction time. Neither backend validates
+//
+// audio/video vlm.llm_id: check() has no such branch
+//
+//	  and the audio model is resolved at dispatch time with a
+//	  tenant-default fallback.
+//
+//	- NO PERSISTENCE: structured parser items live only in the per-run
+//	  output map.
 package component
 
 import (
@@ -102,7 +103,7 @@ const ComponentNameParser = schema.ComponentNameParser
 
 // pageFormFeed is the byte that text-page mode treats as a
 // hard page boundary. Matches the ASCII form feed (\f, 0x0C) — the
-// same convention used by the Python TxtParser and by most
+// same convention used by the TxtParser and by most
 // "page-segmented text" codecs.
 const pageFormFeed = '\f'
 
@@ -122,11 +123,13 @@ type ParserComponent struct {
 // visionSettings carries the global vision-enhancement choices. They sit at the
 // Parser params top level (vlm) instead of a per-family setup, so one model and
 // prompt serve the enhanced file types rather than each family repeating them.
-// Response language is deliberately absent: it belongs to the knowledge base,
-// which also drives tokenization, so the two can never disagree.
+// language is an optional override for the response language; empty follows the
+// knowledge base language, which also drives tokenization.
 type visionSettings struct {
-	modelID      string
-	systemPrompt string
+	docxImageContextSize int
+	modelID              string
+	systemPrompt         string
+	language             string
 }
 
 // NewParserComponent constructs a Parser from a DSL param map.
@@ -139,7 +142,7 @@ type visionSettings struct {
 //
 //	{
 //	  "enable_vision_enhancement": bool,
-//	  "vlm":                  {"llm_id": string, "system_prompt": string},
+//	  "vlm":                  {"llm_id": string, "system_prompt": string, "lang": string},
 //	  "pdf":                  map[string]any,
 //	  "docx":                 map[string]any,
 //	  ...
@@ -152,7 +155,7 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 	if params == nil {
 		return &ParserComponent{setups: s}, nil
 	}
-	// Canvases saved by the Python-era frontend nest the per-family setups
+	// Canvases saved by the -era frontend nest the per-family setups
 	// under a "setups" key; lift them so every family lands at the top level.
 	params = schema.FlattenLegacyParserSetups(params)
 	var enableVisionEnhancement bool
@@ -164,6 +167,9 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 		}
 	}
 	var vision visionSettings
+	if size, ok := schema.NumericFromAny(params[schema.DOCXImageContextSize]); ok {
+		vision.docxImageContextSize = int(size)
+	}
 	if raw, exists := params["vlm"]; exists {
 		vlm, ok := raw.(map[string]any)
 		if !ok {
@@ -179,6 +185,12 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 			vision.systemPrompt, ok = rawPrompt.(string)
 			if !ok {
 				return nil, errors.New("parser: vlm.system_prompt must be a string")
+			}
+		}
+		if rawLang, exists := vlm["lang"]; exists {
+			vision.language, ok = rawLang.(string)
+			if !ok {
+				return nil, errors.New("parser: vlm.lang must be a string")
 			}
 		}
 	}
@@ -197,6 +209,7 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 			s[k][fk] = cloneParserSetupValue(fv)
 		}
 	}
+	schema.ApplyParserGlobalOptions(params, s)
 	pc := &ParserComponent{setups: s, enableVisionEnhancement: enableVisionEnhancement, vision: vision}
 	if err := pc.Check(); err != nil {
 		return nil, fmt.Errorf("parser: %w", err)
@@ -243,7 +256,7 @@ func cloneParserSetupValue(value any) any {
 // surfaces as a canvas compile failure rather than a mid-run error.
 //
 // NOT covered here (intentional):
-//   - audio/video vlm.llm_id: Python's check() does not validate it
+//   - audio/video vlm.llm_id: check() does not validate it
 //     either, and audio dispatch resolves a missing/empty model to
 //     the tenant default, so validating it here would only block
 //     otherwise valid pipelines (see ingestion_pipeline_audio.json).
@@ -301,48 +314,29 @@ func imageSetupRunsOCR(setup schema.ParserSetup) bool {
 func defaultSetups() map[string]schema.ParserSetup {
 	s := map[string]schema.ParserSetup{
 		"pdf": {
-			"parse_method":          "deepdoc",
-			"flatten_media_to_text": false,
-			"remove_toc":            false,
-			"remove_header_footer":  false,
-			"suffix":                []string{"pdf"},
+			"parse_method":         "deepdoc",
+			"remove_toc":           false,
+			"remove_header_footer": false,
 		},
 		"spreadsheet": {
-			"parse_method":          "deepdoc",
-			"flatten_media_to_text": false,
-			"html4excel":            false,
-			"suffix":                []string{"xls", "xlsx", "csv"},
+			"parse_method": "deepdoc",
 		},
 		"doc": {
 			"remove_toc":           false,
 			"remove_header_footer": false,
-			"suffix":               []string{"doc"},
 		},
 		"docx": {
-			"flatten_media_to_text": false,
-			"remove_toc":            false,
-			"remove_header_footer":  false,
-			"suffix":                []string{"docx"},
+			"remove_toc":           false,
+			"remove_header_footer": false,
 		},
-		"markdown": {
-			"flatten_media_to_text": false,
-			"suffix":                []string{"md", "markdown", "mdx"},
-			"remove_toc":            false,
-		},
-		"text&code": {
-			"suffix": []string{
-				"txt", "py", "js", "java", "c", "cpp", "h", "php",
-				"go", "ts", "sh", "cs", "kt", "sql",
-			},
-		},
+		"markdown":  {},
+		"text&code": {},
 		"html": {
-			"suffix":               []string{"htm", "html"},
 			"remove_toc":           false,
 			"remove_header_footer": false,
 		},
 		"slides": {
 			"parse_method": "deepdoc",
-			"suffix":       []string{"pptx", "ppt"},
 		},
 		"image": {
 			// Default stays on the legacy parse_method shape. ocr_enabled is
@@ -351,34 +345,22 @@ func defaultSetups() map[string]schema.ParserSetup {
 			// merged setup proves the caller chose the switch shape. A default
 			// value would leak the flag onto legacy (parse_method-only) canvases.
 			"parse_method":  "ocr",
-			"llm_id":        "",
 			"system_prompt": "",
-			"suffix":        []string{"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp"},
 		},
 		"email": {
-			"suffix": []string{"eml", "msg"},
 			"fields": []string{
 				"from", "to", "cc", "bcc", "date", "subject",
 				"body", "attachments", "metadata",
 			},
 		},
-		"audio": {
-			"suffix": []string{
-				"da", "wave", "wav", "mp3", "aac", "flac", "ogg",
-				"aiff", "au", "midi", "wma", "realaudio", "vqf",
-				"oggvorbis", "ape",
-			},
-		},
+		"audio": {},
 		"video": {
-			"suffix": []string{"mp4", "avi", "mkv"},
 			"prompt": "",
 		},
 		"epub": {
-			"suffix": []string{"epub"},
+			"remove_toc": false,
 		},
-		"json": {
-			"suffix": []string{"json", "jsonl", "ldjson"},
-		},
+		"json": {},
 	}
 	return s
 }
@@ -415,7 +397,6 @@ func (c *ParserComponent) Inputs() map[string]string {
 //	name          string  — carried over from the upstream file/document
 //	                        name (or doc_id when no name is available).
 //	file_type     string  — canonical extension used for parser dispatch.
-//	output_format string  — always "json".
 //	json          []map[string]any — canonical structured parser items.
 //	lang          string  — language for tokenization.
 //	file          map[string]any — backend-produced file metadata, when present.
@@ -428,15 +409,14 @@ func (c *ParserComponent) Inputs() map[string]string {
 // output field.
 func (c *ParserComponent) Outputs() map[string]string {
 	return map[string]string{
-		"name":          "string: the upstream file/document name (or doc_id when no name is available).",
-		"file_type":     "string: canonical extension used for parser dispatch (for example pdf, md, xlsx, or other).",
-		"output_format": "string: always \"json\".",
-		"json":          "[]parser.DocItem: canonical structured parser items.",
-		"lang":          "string: the language for tokenization (e.g. English, Dutch, Chinese).",
-		"file":          "map[string]any: backend-produced file metadata, when present.",
-		"doc_id":        "string: source document ID, when present.",
-		"bucket":        "string: source storage bucket, when present.",
-		"path":          "string: source storage object path, when present.",
+		"name":      "string: the upstream file/document name (or doc_id when no name is available).",
+		"file_type": "string: canonical extension used for parser dispatch (for example pdf, md, xlsx, or other).",
+		"json":      "[]parser.DocItem: canonical structured parser items.",
+		"lang":      "string: the language for tokenization (e.g. English, Dutch, Chinese).",
+		"file":      "map[string]any: backend-produced file metadata, when present.",
+		"doc_id":    "string: source document ID, when present.",
+		"bucket":    "string: source storage bucket, when present.",
+		"path":      "string: source storage object path, when present.",
 	}
 }
 
@@ -447,7 +427,6 @@ func (c *ParserComponent) Outputs() map[string]string {
 //	{
 //	  "name":           string (from inputs["name"], file.name, or doc_id),
 //	  "file_type":      string (canonical extension used for parser dispatch),
-//	  "output_format": "json",
 //	  "json":           []parser.DocItem,
 //	  "lang":           string (from inputs["lang"]; e.g. English, Dutch),
 //	  "_created_time":  RFC3339Nano (via TrackElapsed),
@@ -460,7 +439,7 @@ func (c *ParserComponent) Outputs() map[string]string {
 // component does no goroutine fan-out of its own.
 func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	// 1. Decode the binary input.
-	binary, err := readParserBinary(ctx, db, inputs)
+	ctx, binary, err := readParserBinary(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -497,14 +476,14 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	//     arms are keyed off the utility constants.
 	//
 	requestedType := fileTypeFromInputs(inputs)
-	fileParser, fileTypeExt, selectionErr := parser.GetParser(requestedType, binary)
+	fileParser, fileTypeExt, selectionErr := selectParserForRequest(requestedType, binary, setups)
 	if selectionErr == nil && fileTypeExt != requestedType {
 		warning := fmt.Sprintf("file %q: requested format %s does not match detected format %s; continuing with the %s parser", filename, requestedType, fileTypeExt, fileTypeExt)
 		common.Warn(warning)
 		reportParserWarnings(ctx, []string{warning})
 	}
 	parsePagesOn := pdfPageProgressSupported(fileTypeExt, setups)
-	enhanceOn := c.enableVisionEnhancement
+	enhanceOn := c.enableVisionEnhancement && !parser.HasParseMethod(fileTypeExt, configuredParserMethod(setups, fileTypeExt))
 	split := progress.NewSplit(parsePagesOn, enhanceOn)
 	pageWin := split.Take(parsePagesOn)
 	visionWin := split.Take(enhanceOn)
@@ -517,7 +496,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	var handledMedia bool
 	if !handledVision {
 		// Video dispatch: IMAGE2TEXT vision chat.
-		// Mirrors Python's _video().
+		// Mirrors _video()
 		dispatched, handledMedia, visionErr = maybeDispatchVideo(ctx, db, fileTypeExt, filename, binary, inputs, setups)
 		if visionErr != nil {
 			return nil, visionErr
@@ -534,7 +513,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	var handledAudio bool
 	if !handledVision && !handledMedia && !handledImage {
 		// Audio dispatch: SPEECH2TEXT transcription.
-		// Mirrors Python's rag/app/audio.py:chunk().
+		// Mirrors chunk()
 		dispatched, handledAudio, visionErr = maybeDispatchAudio(ctx, db, fileTypeExt, filename, binary, inputs, setups)
 		if visionErr != nil {
 			return nil, visionErr
@@ -544,6 +523,8 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		if selectionErr != nil && fileTypeExt != utility.FileTypeOTHER {
 			return nil, fmt.Errorf("parser: resolve %q: %w", fileTypeExt, selectionErr)
 		}
+		langHint, _ := getString(inputs, "lang")
+		configureParserLanguage(fileParser, langHint)
 		dispatched = dispatchParse(ctx, fileParser, fileTypeExt, filename, binary, setups, pageWin)
 		if dispatched.Err == nil && ctx.Err() == nil {
 			pageWin.Report(ctx, 1.0)
@@ -576,7 +557,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	out := buildParserOutputs(ctx, dispatched, filename, binary, lang)
 
 	// Parse billing: DeepDOC PDFs are metered per page after a successful
-	// parse. A shortage fails the run, matching the Python hold contract.
+	// parse. A shortage fails the run, matching the hold contract
 	if tenantID, _ := getString(inputs, "tenant_id"); tenantID != "" && docID != "" && fileTypeExt == utility.FileTypePDF {
 		if pdfSetup, ok := c.setups["pdf"]; ok {
 			if method, _ := pdfSetup["parse_method"].(string); strings.Contains(strings.ToUpper(method), "DEEPDOC") {
@@ -647,8 +628,9 @@ func reportParserWarnings(ctx context.Context, warnings []string) {
 
 // --- input helpers ---
 
-// readParserBinary pulls the "binary" payload out of the inputs
-// map. The accepted shapes are:
+// readParserBinary loads the input and binds a document preview only when
+// the source was resolved from the document ID. Explicit inputs take priority.
+// The accepted shapes for "binary" are:
 //
 //	[]byte          — the in-process caller's normal form
 //	string          — UTF-8 text (JSON callers' normal form)
@@ -657,39 +639,41 @@ func reportParserWarnings(ctx context.Context, warnings []string) {
 // A non-UTF-8 string is rejected with a clear error so a caller
 // that mistakenly hands a base64 string sees the failure
 // immediately (mirrors pipeline_chunker's "no try-base64" rule).
-func readParserBinary(ctx context.Context, db *gorm.DB, inputs map[string]any) ([]byte, error) {
+func readParserBinary(ctx context.Context, db *gorm.DB, inputs map[string]any) (context.Context, []byte, error) {
 	if inputs == nil {
-		return nil, nil
+		return ctx, nil, nil
 	}
 	if b, ok := inputs["binary"].([]byte); ok {
-		return b, nil
+		return ctx, b, nil
 	}
 	if s, ok := inputs["binary"].(string); ok {
 		if !utf8.ValidString(s) {
-			return nil, errors.New(
+			return ctx, nil, errors.New(
 				"parser: binary string is not valid UTF-8. " +
 					"Text-page mode only accepts UTF-8 text input")
 		}
-		return []byte(s), nil
+		return ctx, []byte(s), nil
 	}
 	bucket, _ := getString(inputs, "bucket")
 	path, _ := getString(inputs, "path")
 	if bucket != "" && path != "" {
-		return FetchBinary(ctx, bucket, path)
+		data, err := FetchBinary(ctx, bucket, path)
+		return ctx, data, err
 	}
 	if docID, ok := getString(inputs, "doc_id"); ok && docID != "" {
 		ref, err := ResolveDocumentStorage(ctx, db, docID)
 		if err != nil {
-			return nil, fmt.Errorf("parser: resolve doc_id %q: %w", docID, err)
+			return ctx, nil, fmt.Errorf("parser: resolve doc_id %q: %w", docID, err)
 		}
-		return FetchBinary(ctx, ref.Bucket, ref.Path)
+		data, err := FetchBinary(ctx, ref.Bucket, ref.Path)
+		return bindDocumentPreview(ctx, docID, ref.documentLocation), data, err
 	}
-	return nil, nil
+	return ctx, nil, nil
 }
 
 // splitIntoPages segments the input bytes on ASCII form-feed
 // (\f, 0x0C). An input with no form-feeds becomes a single page
-// (the whole input). Empty pages are dropped — the python
+// (the whole input). Empty pages are dropped — the
 // TxtParser skips empty splits the same way.
 func splitIntoPages(b []byte) [][]byte {
 	if len(b) == 0 {
@@ -762,6 +746,6 @@ func parseRunKey(ctx context.Context) string {
 	if taskID := globals.TaskID(ctx); taskID != "" {
 		return "task:" + taskID
 	}
-	// No task scope means a debug/dry-run preview: nothing is metered.
+	// Metering requires a stable ingestion-task identity.
 	return ""
 }

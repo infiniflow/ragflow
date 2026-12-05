@@ -13,6 +13,7 @@ export default {
       next: 'Siguiente',
       create: 'Crear',
       edit: 'Editar',
+      configuration: 'Configuración',
       upload: 'Subir',
       english: 'Ingles',
       spanish: 'Español',
@@ -81,9 +82,9 @@ export default {
       reselectParserAfterUploadHint:
         'Continúa con la carga y el sistema cambiará automáticamente estos archivos a una configuración de análisis integrada compatible.',
       dataset: 'Conjunto de datos',
-      testing: 'Pruebas de recuperación',
+      retrievalTesting: 'Recuperación',
+      testing: 'Recuperación',
       files: 'Archivos',
-      configuration: 'Configuración',
       name: 'Nombre',
       namePlaceholder: '¡Por favor ingresa un nombre',
       doc: 'Documentos',
@@ -143,10 +144,6 @@ export default {
       layoutRecognize: 'Reconocimiento de disposición',
       layoutRecognizeTip:
         'Usa modelos visuales para el análisis de disposición y así identificar mejor la estructura del documento, encontrar dónde están los títulos, bloques de texto, imágenes y tablas. Sin esta función, solo se obtendrá el texto plano del PDF. Para más información, consulte https://ragflow.io/docs/dataset_configuration#document-parsing-configuration.',
-      taskPageSize: 'Tamaño de la tarea por página',
-      taskPageSizeMessage:
-        '¡Por favor ingresa el tamaño de la tarea por página',
-      taskPageSizeTip: `Si usas el reconocimiento de disposición, el archivo PDF se dividirá en grupos de páginas consecutivas. El análisis de disposición se realizará en paralelo entre los grupos para aumentar la velocidad de procesamiento. El 'Tamaño de tarea por página' determina el tamaño de los grupos. Cuanto mayor sea el tamaño de la página, menor será la posibilidad de dividir texto continuo entre páginas en diferentes fragmentos.`,
       addPage: 'Agregar página',
       greaterThan: 'El valor actual debe ser mayor que el valor final.',
       greaterThanPrevious: 'El valor actual debe ser mayor que el anterior.',
@@ -164,8 +161,6 @@ export default {
       topK: 'Top-K',
       topKTip: `Utilizado junto con el Rerank model, esta configuración define el número de fragmentos de texto que se enviarán al modelo reranking especificado.`,
       delimiter: `Delimitadores para segmentación de texto`,
-      html4excel: 'Excel a HTML',
-      html4excelTip: `Usar junto con el método de fragmentación General. Cuando está desactivado, los archivos de hoja de cálculo (XLSX, XLS (Excel 97-2003)) se analizan línea por línea como pares clave-valor. Cuando está activado, los archivos de hoja de cálculo se convierten en tablas HTML. Si la tabla original tiene más de 12 filas, el sistema la dividirá automáticamente en varias tablas HTML cada 12 filas. Para más información, consulte https://ragflow.io/docs/dataset_configuration#other-format-processing-configuration.`,
     },
 
     knowledgeConfiguration: {
@@ -490,8 +485,6 @@ export default {
       apiVersionMessage: '¡Por favor ingresa la versión de la API',
       modelsToBeAddedTooltip:
         'Si tu proveedor de modelos no aparece en la lista pero afirma ser compatible con OpenAI, selecciona la tarjeta OpenAI-API-compatible para añadir el/los modelo(s) correspondiente(s).',
-      dingtalkAITableDescription:
-        'Conéctese a Dingtalk AI Table y sincronice registros de una tabla especificada.',
     },
     message: {
       registered: '¡Registrado',
@@ -552,6 +545,8 @@ export default {
       destinationFolder: 'Carpeta de destino',
     },
     flow: {
+      historyVersion: 'Versiones',
+      setting: 'Ajustes',
       cite: 'Mostrar citas',
       citeTip: 'Consejo de cita',
       name: 'Nombre',
@@ -585,6 +580,18 @@ export default {
         'Un componente que solicita al LLM generar respuestas. Asegúrate de que el prompt esté configurado correctamente.',
       categorizeDescription:
         'Un componente que utiliza el LLM para clasificar las entradas del usuario en categorías predefinidas. Asegúrate de especificar el nombre, descripción y ejemplos para cada categoría, junto con el componente siguiente correspondiente.',
+      scoredSwitchQuestionRequired:
+        'Cada pregunta adicional necesita instrucciones',
+      scoredSwitchLevelMinimum: 'Añade al menos dos niveles',
+      scoredSwitchFieldMinimum: 'Añade al menos un campo',
+      scoredSwitchFieldNameInvalid:
+        'El nombre del campo debe empezar por una letra o un guion bajo',
+      scoredSwitchListItemsRequired: 'Una lista necesita un tipo de elemento',
+      scoredSwitchEstimateBoundsRequired:
+        'Una estimación necesita un mínimo y un máximo',
+      scoredSwitchForecastRequired:
+        'Una previsión necesita un horizonte y un intervalo',
+      scoredSwitchDecimalsRange: 'Los decimales deben estar entre 0 y 6',
       relevantDescription:
         'Un componente que usa el LLM para evaluar si la salida previa es relevante para la última consulta del usuario. Asegúrate de especificar el próximo componente para cada resultado.',
       rewriteQuestionDescription:

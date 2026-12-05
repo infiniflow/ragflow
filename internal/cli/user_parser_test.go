@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package cli
 
 import (
@@ -508,12 +524,12 @@ func TestParseAPIShowGroup(t *testing.T) {
 		{
 			name:           "show a specific group",
 			input:          "SHOW GROUP 'rag-default';",
-			expectedParams: map[string]interface{}{"group_name": "rag-default"},
+			expectedParams: map[string]interface{}{"group_id": "rag-default"},
 		},
 		{
 			name:           "show a specific group without trailing semicolon",
 			input:          "SHOW GROUP 'rag-default'",
-			expectedParams: map[string]interface{}{"group_name": "rag-default"},
+			expectedParams: map[string]interface{}{"group_id": "rag-default"},
 		},
 	}
 
@@ -545,12 +561,12 @@ func TestParseAPIDeleteGroup(t *testing.T) {
 		{
 			name:           "delete a specific group",
 			input:          "DELETE GROUP 'rag-default';",
-			expectedParams: map[string]interface{}{"group_name": "rag-default"},
+			expectedParams: map[string]interface{}{"group_id": "rag-default"},
 		},
 		{
 			name:           "delete a specific group without trailing semicolon",
 			input:          "DELETE GROUP 'rag-default'",
-			expectedParams: map[string]interface{}{"group_name": "rag-default"},
+			expectedParams: map[string]interface{}{"group_id": "rag-default"},
 		},
 	}
 
@@ -644,5 +660,47 @@ func TestParseAPICreateGroup(t *testing.T) {
 				t.Errorf("Params = %#v, expected %#v", cmd.Params, tt.expectedParams)
 			}
 		})
+	}
+}
+
+func TestParseChatEffort(t *testing.T) {
+	for _, tc := range []struct {
+		input    string
+		effort   string
+		thinking bool
+	}{
+		{"chat message 'hi';", "default", false},
+		{"chat message 'hi' effort none;", "none", false},
+		{"think chat message 'hi';", "default", true},
+		{"think chat message 'hi' effort none;", "none", true},
+		{"think chat message 'hi' effort xHiGh;", "xhigh", true},
+		{"chat message 'hi' effort xhigh;", "xhigh", true},
+		{"stream chat message 'hi' effort low;", "low", true},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			cmd, err := NewParser(tc.input).Parse(APIMode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cmd.Params["effort"] != tc.effort || cmd.Params["thinking"] != tc.thinking {
+				t.Fatalf("unexpected chat settings: %#v", cmd.Params)
+			}
+		})
+	}
+}
+
+func TestXHighRemainsABareSearchTerm(t *testing.T) {
+	lexer := NewLexer("SEARCH xhigh ON DATASETS 'kb';")
+	lexer.NextToken() // SEARCH
+	if token := lexer.NextToken(); token.Type != TokenIdentifier || token.Value != "xhigh" {
+		t.Errorf("unexpected search term: %#v", token)
+	}
+
+	cmd, err := NewParser("RETRIEVE xhigh ON DATASETS 'kb';").Parse(APIMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Type != "search_on_datasets" || cmd.Params["question"] != "xhigh" || cmd.Params["datasets"] != "kb" {
+		t.Fatalf("unexpected search command: %#v", cmd)
 	}
 }

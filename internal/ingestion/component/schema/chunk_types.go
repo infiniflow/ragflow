@@ -25,27 +25,6 @@ import (
 	"ragflow/internal/parser/parser"
 )
 
-// PayloadFormat is the discriminator shared by parser/chunker/tokenizer
-// wire payloads.
-type PayloadFormat string
-
-const (
-	PayloadFormatJSON     PayloadFormat = "json"
-	PayloadFormatMarkdown PayloadFormat = "markdown"
-	PayloadFormatText     PayloadFormat = "text"
-	PayloadFormatHTML     PayloadFormat = "html"
-	PayloadFormatChunks   PayloadFormat = "chunks"
-)
-
-func (f PayloadFormat) isKnown() bool {
-	switch f {
-	case "", PayloadFormatJSON, PayloadFormatMarkdown, PayloadFormatText, PayloadFormatHTML, PayloadFormatChunks:
-		return true
-	default:
-		return false
-	}
-}
-
 // ChunkerFileMeta is the common file descriptor shape carried through
 // parser/chunker/tokenizer boundaries. Known fields are modeled
 // explicitly; any parser-specific enrichments stay in Extra.
@@ -384,9 +363,9 @@ func ChunkDocsToMaps(in []ChunkDoc) []map[string]any {
 }
 
 // ContextualText joins a chunk's body with its surrounding media context in
-// the order Python materializes it (rag/flow/chunker/token_chunker.py:343):
+// the order materializes it:
 // context_above, text, context_below, concatenated as they are. No separator
-// is inserted: Python's finalize concatenates directly, and the context
+// is inserted: finalize concatenates directly, and the context
 // collectors keep their own boundary punctuation and newlines.
 func ContextualText(d ChunkDoc) string {
 	return d.ContextAbove + d.Text + d.ContextBelow

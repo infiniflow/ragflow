@@ -168,7 +168,7 @@ func (h *SkillSearchHandler) IndexSkills(c *gin.Context) {
 		zap.String("engineType", h.docEngine.GetType()),
 		zap.Int("skillCount", len(req.Skills)))
 
-	if h.docEngine.GetType() == "elasticsearch" {
+	if engineType := h.docEngine.GetType(); engineType == "elasticsearch" || engineType == "opensearch" {
 		if err := h.indexerService.EnsureIndex(c.Request.Context(), req.SpaceID, h.docEngine, embdID); err != nil {
 			if respondPermissionErrorIf(c, err, true) {
 				return
@@ -270,7 +270,7 @@ func (h *SkillSearchHandler) DeleteSkillIndex(c *gin.Context) {
 		if respondPermissionErrorIf(c, err, true) {
 			return
 		}
-		common.RespondError(c, common.CodeOperatingError, "failed to delete skill index")
+		common.RespondError(c, common.CodeOperatingError, "failed to delete skill index: "+err.Error())
 		return
 	}
 
@@ -465,11 +465,7 @@ func (h *SkillSearchHandler) DeleteSpace(c *gin.Context) {
 	}
 
 	// Return 202 Accepted since deletion is async
-	c.JSON(http.StatusAccepted, gin.H{
-		"code":    0,
-		"data":    gin.H{"deleting": true, "space_id": spaceID},
-		"message": "success",
-	})
+	common.Respond(c, http.StatusAccepted, common.CodeSuccess, gin.H{"deleting": true, "space_id": spaceID}, "success")
 }
 
 // GetSpaceByFolder handles the get skill space by folder ID request

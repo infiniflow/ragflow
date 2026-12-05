@@ -80,22 +80,6 @@ export enum StringTransformDelimiter {
   Space = ' ',
 }
 
-export enum PreprocessValue {
-  main_content = 'main_content',
-  section_title = 'title',
-  abstract = 'abstract',
-  author = 'author',
-}
-
-export const MAIN_CONTENT_PREPROCESS_VALUE: PreprocessValue =
-  PreprocessValue.main_content;
-
-export const PreprocessLabelKeyMap: Record<PreprocessValue, string> = {
-  main_content: 'mainContent',
-  title: 'sectionTitle',
-  abstract: 'abstract',
-  author: 'author',
-};
 export const initialParserValues = {
   // The Go Parser component emits structured JSON items only; markdown/text/
   // html are internal backend representations, never public Parser outputs.
@@ -103,60 +87,52 @@ export const initialParserValues = {
     json: { type: 'Array<object>', value: [] },
   },
   // Global vision enhancement, off by default; the model id is prefilled from
-  // the tenant's image2text default when a node is created. The prompt is shared
-  // by the vision paths here; response language belongs to the knowledge base.
-  vlm: { llm_id: '', system_prompt: '' },
+  // the tenant's image2text default when a node is created. The prompt and
+  // optional description language are shared by the vision paths here.
+  // Description language is empty by default: captions follow the knowledge
+  // base language, which also drives tokenization.
+  vlm: { llm_id: '', system_prompt: '', lang: '' },
   enable_vision_enhancement: false,
   setups: [
     {
       fileFormat: FileType.PDF,
       parse_method: ParseDocumentType.DeepDOC,
-      preprocess: PreprocessValue.main_content,
       remove_header_footer: false,
       pages: [{ from: 1, to: 100000 }],
     },
     {
       fileFormat: FileType.Spreadsheet,
       parse_method: ParseDocumentType.DeepDOC,
-      preprocess: PreprocessValue.main_content,
     },
     {
       fileFormat: FileType.Image,
       ocr_enabled: true,
-      preprocess: PreprocessValue.main_content,
     },
     {
       fileFormat: FileType.Email,
       fields: Object.values(ParserFields),
-      preprocess: PreprocessValue.main_content,
     },
     {
       fileFormat: FileType.TextMarkdown,
-      preprocess: PreprocessValue.main_content,
     },
     {
       fileFormat: FileType.Code,
-      preprocess: PreprocessValue.main_content,
     },
     {
       fileFormat: FileType.Html,
-      preprocess: PreprocessValue.main_content,
       remove_header_footer: false,
     },
     {
       fileFormat: FileType.Doc,
-      preprocess: PreprocessValue.main_content,
       remove_header_footer: false,
     },
     {
       fileFormat: FileType.Docx,
-      preprocess: PreprocessValue.main_content,
       remove_header_footer: false,
     },
     {
       fileFormat: FileType.PowerPoint,
       parse_method: ParseDocumentType.DeepDOC,
-      preprocess: PreprocessValue.main_content,
     },
     // {
     //   fileFormat: FileType.Video,
@@ -346,16 +322,6 @@ export const NoDebugOperatorsList = [Operator.File];
 // Chunker operators available on the Go pipeline canvas. GeneralChunker is a
 // legacy Python operator and is deliberately excluded.
 export const ChunkerOperators = [Operator.TokenChunker, Operator.TitleChunker];
-
-// Operators offered in the flat top-level list of the pipeline "next step"
-// menu, distinct from the chunker group. Single-instance filtering happens
-// per entry in buildPipelineNextOperators.
-export const TopLevelOperators = [
-  Operator.Parser,
-  Operator.Tokenizer,
-  Operator.Compiler,
-  Operator.Extractor,
-];
 
 // Pipeline operators limited to a single instance per canvas. Title/Token
 // chunkers are separate entries here (each blocks its own duplication) but

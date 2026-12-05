@@ -75,7 +75,7 @@ func TestChunkerOutputHasNoBlockKindMetadata(t *testing.T) {
 					t.Fatalf("NewOneChunker: %v", err)
 				}
 				out, err := c.Invoke(t.Context(), nil, map[string]any{
-					"name": "t.txt", "output_format": "text", "text": "hello",
+					"name": "t.txt", "json": []map[string]any{{"text": "hello", "doc_type_kwd": "text"}},
 				})
 				if err != nil {
 					t.Fatalf("OneChunker.Invoke: %v", err)

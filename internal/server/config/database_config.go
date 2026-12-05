@@ -27,6 +27,14 @@ import (
 type DatabaseConfig struct {
 	MySQL    MySQLConfig        `mapstructure:"mysql"`
 	Vastbase VastbaseMetaConfig `mapstructure:"vastbase"`
+	SQLite   SQLiteConfig       `mapstructure:"sqlite"`
+}
+
+// SQLiteConfig is the desktop build's metadata store: one file in the data
+// directory, no server process. The driver is pure Go, so the desktop binary
+// builds and runs on every platform Go supports.
+type SQLiteConfig struct {
+	Path string `mapstructure:"path"`
 }
 
 type MySQLConfig struct {
@@ -39,6 +47,13 @@ type MySQLConfig struct {
 	StaleTimeout     int    `mapstructure:"stale_timeout"`
 	MaxAllowedPacket int    `mapstructure:"max_allowed_packet"`
 	Charset          string `mapstructure:"charset"`
+	// TLS mode for the metadata connection, passed to go-sql-driver/mysql as
+	// the `tls` DSN parameter: "", "true", "skip-verify", "preferred" or
+	// "custom". Empty keeps the driver default (no TLS). "custom" verifies
+	// against the CA bundle in TLSCAFile in addition to the system roots.
+	TLS string `mapstructure:"tls"`
+	// TLSCAFile is the PEM CA bundle used when TLS is "custom".
+	TLSCAFile string `mapstructure:"tls_ca_file"`
 }
 
 // VastbaseMetaConfig is the Vastbase G100 metadata database configuration. It
@@ -76,10 +91,42 @@ func (c *Config) ParseDatabaseConfig(v *viper.Viper) error {
 		c.parseOceanBaseDatabaseConfig(v)
 	case "vastbase":
 		c.parseVastbaseDatabaseConfig(v)
+	case "sqlite":
+		c.parseSQLiteConfig(v)
 	default:
 		return fmt.Errorf("database type %s is not supported", databaseType)
 	}
 	return nil
+}
+
+func (c *Config) parseSQLiteConfig(v *viper.Viper) {
+	c.database.SQLite.Path = "ragflow.db"
+	sub := v.Sub("sqlite")
+	if sub == nil {
+		return
+	}
+	if sub.IsSet("path") {
+		c.database.SQLite.Path = sub.GetString("path")
+	}
+}
+
+// GetSQLiteConfig returns the desktop build's metadata store settings.
+func (c *Config) GetSQLiteConfig() SQLiteConfig {
+	return c.database.SQLite
+}
+
+// SetSQLitePath overrides the metadata file location. The desktop build puts
+// it inside its data directory.
+func (c *Config) SetSQLitePath(path string) {
+	c.database.SQLite.Path = path
+}
+
+// ForceDatabaseType pins the metadata store for a build that supports exactly
+// one. It also clears the environment override, which DatabaseType consults
+// first: a desktop binary must not be steered back to MySQL by a stale DB_TYPE.
+func (c *Config) ForceDatabaseType(databaseType string) {
+	c.general.Database = databaseType
+	c.environments.DatabaseType = ""
 }
 
 func (c *Config) parseOceanBaseDatabaseConfig(v *viper.Viper) {
@@ -217,6 +264,14 @@ func (c *Config) parseMySQLConfig(v *viper.Viper) {
 	if sub.IsSet("charset") {
 		c.database.MySQL.Charset = sub.GetString("charset")
 	}
+
+	if sub.IsSet("tls") {
+		c.database.MySQL.TLS = sub.GetString("tls")
+	}
+
+	if sub.IsSet("tls_ca_file") {
+		c.database.MySQL.TLSCAFile = sub.GetString("tls_ca_file")
+	}
 }
 
 func (c *Config) GetMySQLConfig() MySQLConfig {
@@ -253,5 +308,7 @@ func (m *MySQLConfig) ExportConfigs() map[string]interface{} {
 	mysqlConfigs["max_connections"] = m.MaxConnections
 	mysqlConfigs["stale_timeout"] = m.StaleTimeout
 	mysqlConfigs["max_allowed_packet"] = m.MaxAllowedPacket
+	mysqlConfigs["tls"] = m.TLS
+	mysqlConfigs["tls_ca_file"] = m.TLSCAFile
 	return mysqlConfigs
 }

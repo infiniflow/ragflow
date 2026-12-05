@@ -22,6 +22,7 @@ export default {
       next: 'Avanti',
       create: 'Crea',
       edit: 'Modifica',
+      configuration: 'Configurazione',
       upload: 'Carica',
       english: 'Inglese',
       portugueseBr: 'Portoghese (Brasile)',
@@ -367,7 +368,6 @@ Esempio: un messaggio di 1 KB con embedding a 1024 dimensioni usa ~9 KB. Il limi
       },
       sideBar: {
         messages: 'Messaggi',
-        configuration: 'Configurazione',
       },
     },
     knowledgeList: {
@@ -482,14 +482,13 @@ Esempio: un messaggio di 1 KB con embedding a 1024 dimensioni usa ~9 KB. Il limi
       chunkMethodTab: 'Metodo chunk',
       testResults: 'Risultati',
       testSetting: 'Impostazioni',
-      retrievalTesting: 'Test di recupero',
+      retrievalTesting: 'Recupero',
       retrievalTestingDescription:
-        'Esegui un test di recupero per verificare se RAGFlow riesce a recuperare il contenuto previsto per il LLM.',
+        'Esegui il recupero per verificare se RAGFlow riesce a recuperare il contenuto previsto per il LLM.',
       Parse: 'Analizza',
       dataset: 'Dataset',
-      testing: 'Test di recupero',
+      testing: 'Recupero',
       files: 'file',
-      configuration: 'Configurazione',
       knowledgeGraph: 'Grafo della conoscenza',
       name: 'Nome',
       namePlaceholder: 'Inserisci il nome!',
@@ -518,7 +517,7 @@ Esempio: un messaggio di 1 KB con embedding a 1024 dimensioni usa ~9 KB. Il limi
       noTestResultsForNotRuned:
         'Nessun test eseguito. I risultati appariranno qui.',
       testingDescription:
-        'Esegui un test di recupero per verificare se RAGFlow riesce a recuperare il contenuto previsto per il LLM. Se hai modificato le impostazioni predefinite, come il peso della similarità delle parole chiave o la soglia di similarità, per ottenere i risultati ottimali, tieni presente che queste modifiche non saranno salvate automaticamente. Devi applicarle alle impostazioni del tuo assistente chat o alle impostazioni del componente agente Recupero.',
+        'Esegui il recupero per verificare se RAGFlow riesce a recuperare il contenuto previsto per il LLM. Se hai modificato le impostazioni predefinite, come il peso della similarità delle parole chiave o la soglia di similarità, per ottenere i risultati ottimali, tieni presente che queste modifiche non saranno salvate automaticamente. Devi applicarle alle impostazioni del tuo assistente chat o alle impostazioni del componente agente Recupero.',
       similarityThreshold: 'Soglia di similarità',
       similarityThresholdTip:
         'Durante il recupero, RAGFlow utilizza una combinazione di similarità ponderata delle parole chiave e similarità coseno vettoriale ponderata oppure, quando è selezionato un modello di reranking, una combinazione di similarità ponderata delle parole chiave e punteggio di reranking ponderato. Questo parametro imposta la soglia di similarità tra la query dell’utente e i chunk. Qualsiasi chunk con un punteggio di similarità inferiore a questa soglia sarà escluso dai risultati. Per impostazione predefinita, la soglia è impostata su 20. Ciò significa che verranno recuperati solo i chunk con un punteggio di similarità ibrida pari o superiore a 20. Se il peso della similarità vettoriale è impostato su 0, questa soglia non si applica.',
@@ -555,9 +554,6 @@ Esempio: un messaggio di 1 KB con embedding a 1024 dimensioni usa ~9 KB. Il limi
       layoutRecognize: 'Parser PDF',
       layoutRecognizeTip:
         "Usa un modello visivo per l'analisi del layout PDF per individuare efficacemente titoli, blocchi di testo, immagini e tabelle. Se viene scelta l'opzione naive, sarà recuperato solo il testo semplice nel PDF. Nota che questa opzione attualmente funziona SOLO per i documenti PDF.",
-      taskPageSize: 'Dimensione pagina attività',
-      taskPageSizeMessage: 'Inserisci la dimensione della pagina attività!',
-      taskPageSizeTip: `Durante il riconoscimento del layout, un file PDF viene suddiviso in chunk ed elaborato in parallelo per aumentare la velocità di elaborazione. Questo parametro imposta la dimensione di ogni chunk. Una dimensione chunk maggiore riduce la probabilità di dividere il testo continuo tra le pagine.`,
       addPage: 'Aggiungi pagina',
       greaterThan: 'Il valore attuale deve essere maggiore di!',
       greaterThanPrevious:
@@ -584,8 +580,6 @@ Esempio: un messaggio di 1 KB con embedding a 1024 dimensioni usa ~9 KB. Il limi
       childrenDelimiterTip:
         'Un delimitatore può consistere in uno o più caratteri speciali. Se sono più caratteri, assicurati che siano racchiusi tra backtick (``). Ad esempio, se configuri i tuoi delimitatori così: \\n`##`;, i tuoi testi saranno separati a interruzioni di riga, doppio cancelletto (##) e punto e virgola.',
 
-      html4excel: 'Excel in HTML',
-      html4excelTip: `Usa con il metodo di chunking Generale. Quando disabilitato, i fogli di calcolo (XLSX o XLS (Excel 97-2003)) nel dataset saranno analizzati in coppie chiave-valore. Quando abilitato, saranno analizzati in tabelle HTML, dividendo ogni 12 righe se la tabella originale ha più di 12 righe. Vedi https://ragflow.io/docs/dataset_configuration#other-format-processing-configuration per i dettagli.`,
       autoKeywords: 'Parole chiave automatiche',
       autoKeywordsTip: `Estrai automaticamente N parole chiave per ogni chunk per aumentare il loro ranking per le query contenenti quelle parole chiave. Tieni presente che saranno consumati token extra dal modello di indicizzazione specificato in 'Configurazione'. Puoi controllare o aggiornare le parole chiave aggiunte per un chunk dalla lista dei chunk. Per i dettagli, vedi https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration.`,
       autoQuestions: 'Domande automatiche',
@@ -1303,8 +1297,6 @@ Esempio: Virtual Hosted Style`,
         'Connetti GitHub per sincronizzare pull request e issue per il recupero.',
       airtableDescription:
         "Connettiti ad Airtable e sincronizza i file da una tabella specificata all'interno di un workspace designato.",
-      dingtalkAITableDescription:
-        'Connettiti a Dingtalk AI Table e sincronizza i record da una tabella specificata.',
       gitlabDescription:
         'Connetti GitLab per sincronizzare repository, issue, merge request e documentazione correlata.',
       asanaDescription:
@@ -1772,7 +1764,7 @@ Esempio: Virtual Hosted Style`,
         rerank: 'Rerank',
         sequence2text: 'ASR',
         tts: 'TTS',
-        image2text: 'OCR',
+        image2text: 'VLM',
         speech2text: 'ASR',
         decision: 'Decision',
       },
@@ -1843,13 +1835,6 @@ Esempio: Virtual Hosted Style`,
       pleaseUploadAtLeastOneFile: 'Carica almeno un file',
     },
     flow: {
-      preprocess: {
-        preprocess: 'Pre-elaborazione',
-        mainContent: 'Contenuto principale',
-        abstract: 'Abstract',
-        author: 'Autore',
-        sectionTitle: 'Titolo sezione',
-      },
       editTags: 'Modifica tag',
       editTagsDescription:
         'Aggiungi tag per organizzare e filtrare i tuoi agenti. Premi Invio o virgola per aggiungere.',
@@ -1925,9 +1910,6 @@ Ideale per: documenti con contenuto fluente e contestualmente connesso — come 
       oneChunkTitle: 'Nota',
       oneChunkDescription:
         'Tutte le sezioni analizzate saranno unite in ordine in un singolo chunk.',
-      flattenMediaToText: 'Disabilita modello visivo',
-      flattenMediaToTextTip:
-        'Tratta le sezioni di immagini e tabelle come testo semplice e salta il miglioramento visivo.',
       enableChildrenDelimiters: 'I chunk figli sono usati per il recupero',
       merge: 'Unisci',
       split: 'Dividi',
@@ -2012,6 +1994,18 @@ Ideale per: documenti con contenuto fluente e contestualmente connesso — come 
       retrievalDescription: `Un componente che recupera informazioni da dataset specificati (dataset). Assicurati che i dataset selezionati usino lo stesso modello di embedding.`,
       generateDescription: `Un componente che richiede al LLM di generare risposte. Assicurati che il prompt sia impostato correttamente.`,
       categorizeDescription: `Un componente che usa il LLM per classificare gli input utente in categorie predefinite. Assicurati di specificare il nome, la descrizione e gli esempi per ogni categoria, insieme al componente successivo corrispondente.`,
+      scoredSwitchQuestionRequired:
+        'Ogni domanda aggiuntiva richiede istruzioni',
+      scoredSwitchLevelMinimum: 'Aggiungi almeno due livelli',
+      scoredSwitchFieldMinimum: 'Aggiungi almeno un campo',
+      scoredSwitchFieldNameInvalid:
+        'Il nome del campo deve iniziare con una lettera o un trattino basso',
+      scoredSwitchListItemsRequired: 'Un elenco richiede un tipo di elemento',
+      scoredSwitchEstimateBoundsRequired:
+        'Una stima richiede un minimo e un massimo',
+      scoredSwitchForecastRequired:
+        'Una previsione richiede un orizzonte e un intervallo',
+      scoredSwitchDecimalsRange: 'I decimali devono essere compresi tra 0 e 6',
       relevantDescription: `Un componente che usa il LLM per valutare se l'output a monte è rilevante per l'ultima query dell'utente. Assicurati di specificare il componente successivo per ogni risultato di giudizio.`,
       rewriteQuestionDescription: `Un componente che riscrive una query utente dal componente Interact, basandosi sul contesto dei dialoghi precedenti.`,
       messageDescription:
@@ -2457,7 +2451,7 @@ Questo delimitatore è usato per dividere il testo di input in diversi pezzi di 
       mergePath: 'Unisci percorso',
       mergePathTip:
         'Quando abilitato, un suffisso con punto immediatamente dopo una variabile viene unito in una query di percorso, come {node@result.name}.',
-      historyVersion: 'Cronologia versioni',
+      historyVersion: 'Versioni',
       version: {
         created: 'Creato',
         details: 'Dettagli versione',
@@ -2606,7 +2600,6 @@ Questo processo aggrega variabili da più rami in una singola variabile per otte
       parserDescription:
         "Estrae testo grezzo e struttura dai file per l'elaborazione a valle.",
       tokenizer: 'Indicizzatore',
-      tokenizerRequired: 'Aggiungi prima il nodo Indicizzatore',
       tokenizerDescription:
         'Trasforma il testo nella struttura dati richiesta (es. embedding vettoriali per la ricerca Embedding) a seconda del metodo di ricerca scelto.',
       tokenChunker: 'Token Chunker',
@@ -2615,7 +2608,7 @@ Questo processo aggrega variabili da più rami in una singola variabile per otte
       titleChunkerDescription:
         'Dividi i documenti in sezioni per gerarchia di titoli. Definisci i livelli di intestazione con regole regex, poi scegli la modalità Gerarchia o Gruppo per controllare come sono strutturati i chunk.',
       titleChunker: 'Title Chunker',
-      extractor: 'Trasformatore',
+      extractor: 'Estrattore',
       extractorDescription:
         'Usa un LLM per estrarre insight strutturati dai chunk di documenti—come riassunti, classificazioni, ecc.',
       outputFormat: 'Formato output',
@@ -2651,8 +2644,6 @@ L'Indicizzatore memorizzerà il contenuto nelle corrispondenti strutture dati pe
       markdownImageResponseType: 'Tipo risposta immagine Markdown',
       systemPromptPlaceholder:
         "Inserisci il prompt di sistema per l'analisi dell'immagine, se vuoto sarà usato il valore predefinito del sistema",
-      exportJson: 'Esporta JSON',
-      viewResult: 'Visualizza risultato',
       running: 'In esecuzione',
       summary: 'Riepilogo',
       keywords: 'Parole chiave',

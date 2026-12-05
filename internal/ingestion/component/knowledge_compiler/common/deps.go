@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import (
@@ -12,7 +28,7 @@ import (
 
 // DefaultLLMContextLength is the fallback chat-model context window (tokens)
 // used for per-cluster text truncation when the model's real max length is
-// unknown (e.g. in tests). Mirrors Python's default llm_model.max_length.
+// unknown (e.g. in tests). Mirrors default llm_model.max_length
 const DefaultLLMContextLength = 8192
 
 // ChatRequest is the minimal surface a variant needs to dispatch one LLM call.
@@ -129,16 +145,14 @@ type HistoricalKNN interface {
 
 // WikiPageCandidate is one existing wiki page returned from the backing store.
 type WikiPageCandidate struct {
-	ID           string
-	Slug         string
-	Title        string
-	PageType     string
-	Topic        string
-	PlanGroup    string
-	Summary      string
-	ContentMD    string
-	ContentMDRaw string
-	EntityNames  []string
+	ID          string
+	Slug        string
+	Title       string
+	PageType    string
+	Topic       string
+	PlanGroup   string
+	Summary     string
+	EntityNames []string
 	// RoutedEntityNames is populated only when the topic route LLM explicitly
 	// returns a new membership set. An empty value means preserve the existing
 	// membership for backward-compatible direct-match routing.
@@ -153,8 +167,7 @@ type WikiPageCandidate struct {
 }
 
 // WikiPageStore is the read-only storage seam the wiki variant uses to
-// reconcile against existing artifact_page rows and to load the current page
-// body for UPDATE merges.
+// reconcile planned pages against existing dataset-level pages.
 type WikiPageStore interface {
 	FindSimilarPages(ctx context.Context, tenantID, datasetID string, queryVec []float32, k int) ([]WikiPageCandidate, error)
 	GetPageBySlug(ctx context.Context, tenantID, datasetID, slug string) (*WikiPageCandidate, error)
@@ -225,8 +238,7 @@ type Deps struct {
 	WikiPages     WikiPageStore // optional (wiki)
 	// WikiMapVersions requires BOTH TenantID and DatasetID on every access:
 	// the DocStore-backed store keys its rows ragflow_<tenant_id>/<kb_id> and
-	// fails loudly on an empty scope. Runs missing either scope (canvas debug
-	// dry-runs) take the cache-less MAP path instead of calling the store.
+	// fails loudly on an empty scope.
 	WikiMapVersions WikiMapVersionStore // optional (wiki version cache)
 	Redis           RedisClient         // optional (datasetnav)
 	TenantID        string
@@ -239,7 +251,7 @@ type Deps struct {
 	// pairs into a single call, so the caller must cap the batch by both the
 	// input window (ModelContextLen) and this output cap; otherwise a large
 	// candidate set can overflow the model's max_output and it returns a
-	// truncated/non-JSON reply. Mirrors Python's max_tokens generation config.
+	// truncated/non-JSON reply. Mirrors max_tokens generation config
 	ModelMaxOutput int
 }
 

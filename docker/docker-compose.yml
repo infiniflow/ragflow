@@ -8,6 +8,9 @@ services:
       mysql:
         condition: service_healthy
         required: false
+      opengauss:
+        condition: service_healthy
+        required: false
     profiles:
       - cpu
     image: ${RAGFLOW_IMAGE}
@@ -20,17 +23,13 @@ services:
         hard: 65535
     # Go API also serves POST /api/v1/mcp on 9380; the optional listener is separate.
 
-    # Example configuration to start Admin server:
-    command:
-      - --enable-adminserver
-      - --init-superuser
-      #- --init-model-provider-tables
+    command: []
     ports:
       - ${SVR_WEB_HTTP_PORT}:80
       - ${SVR_WEB_HTTPS_PORT}:443
       - ${SVR_HTTP_PORT}:9380
       - ${ADMIN_SVR_HTTP_PORT}:9381
-      # - 0.0.0.0:${SVR_MCP_PORT}:${RAGFLOW_MCP_PORT:-9382}
+      # - 127.0.0.1:${SVR_MCP_PORT}:${RAGFLOW_MCP_PORT:-9382}
     volumes:
       - ragflow_logs:/ragflow/logs
       # - ./nginx/ragflow.conf:/etc/nginx/conf.d/ragflow.conf
@@ -39,7 +38,10 @@ services:
       - ./service_conf.yaml.template:/ragflow/conf/service_conf.yaml.template
       - ./entrypoint.sh:/ragflow/entrypoint.sh
       # - ${RAGFLOW_SSH_KNOWN_HOSTS:-${HOME}/.ssh/known_hosts}:${SSH_KNOWN_HOSTS:-/etc/ragflow/ssh_known_hosts}:ro
-    env_file: .env
+    env_file:
+      - .env
+      - path: ./${DOC_ENGINE:-elasticsearch}/compose.env
+        required: false
     # Route the Go services' cache/queue backend to the separate Kvrocks service.
     # The Python services use the Valkey `redis` service, which the Go deployment
     # disables (see the `redis` profile override above). KVROCKS_HOST/KVROCKS_PORT
