@@ -50,6 +50,24 @@ const pretokenPunctPattern = `^[~—\t @#%!<>,\.\?":;'\{\}\[\]_=\(\)\|，。？�
 
 var rePretokenPunct = regexp.MustCompile(pretokenPunctPattern)
 
+// mergeBreak marks a position where Pretoken dropped a token (a stop word).
+// It never appears in tokenizer output, so TokenMerge can treat it as a hard
+// boundary and must not merge tokens across it — otherwise a Chinese
+// "entity + stop word + predicate" query would glue the remaining characters
+// into a phrase (e.g. "谢 国 良 干") that can never match the indexed token
+// stream, where the stop word is preserved. See issue #23055.
+const mergeBreak = "\x00"
+
+// containsMergeBreak reports whether any element equals the merge-break marker.
+func containsMergeBreak(tks []string) bool {
+	for _, t := range tks {
+		if t == mergeBreak {
+			return true
+		}
+	}
+	return false
+}
+
 // TermWeightDealer calculates term weights for text processing
 // Reference: rag/nlp/term_weight.py
 type TermWeightDealer struct {
@@ -181,9 +199,12 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang strin
 
 	for t := range strings.FieldsSeq(tokenized) {
 		tk := t
-		// Check stop words
+		// Check stop words: dropped, but leave a merge-break marker so the
+		// phrase builder never merges across the deleted position (see issue
+		// #23055 and the mergeBreak doc above).
 		if stpwd {
 			if _, isStop := d.stopWords[tk]; isStop {
+				res = append(res, mergeBreak)
 				continue
 			}
 		}
@@ -206,6 +227,34 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang strin
 // TokenMerge merges short tokens into phrases
 // Reference: term_weight.py L116-143
 func (d *TermWeightDealer) TokenMerge(tks []string) []string {
+	// A merge-break marker (left by Pretoken where a stop word was dropped)
+	// must act as a hard phrase boundary: convert it to the empty token, which
+	// the merge loop below already stops at and the final filter removes. This
+	// keeps characters on either side of a deleted stop word from being glued
+	// into a single phrase that can never match the indexed token stream
+	// (issue #23055). Uses a local copy so the caller's slice is untouched.
+	if hasBreak := containsMergeBreak(tks); hasBreak {
+		// A marker in first position means the query began with a stop word:
+		// nothing precedes it, so drop it rather than leave a boundary. This
+		// lets the merge loop's i==0 short-token special case still apply to the
+		// first real token (e.g. "多 工位"), matching Pretoken output of the same
+		// segment without a leading stop word.
+		start := 0
+		for start < len(tks) && tks[start] == mergeBreak {
+			start++
+		}
+		tks = tks[start:]
+		bounded := make([]string, len(tks))
+		for i, t := range tks {
+			if t == mergeBreak {
+				bounded[i] = ""
+			} else {
+				bounded[i] = t
+			}
+		}
+		tks = bounded
+	}
+
 	oneTerm := func(t string) bool {
 		// Use rune count for proper Unicode handling
 		runeCount := len([]rune(t))
