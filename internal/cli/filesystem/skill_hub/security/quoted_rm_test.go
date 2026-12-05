@@ -564,6 +564,26 @@ func TestScanSkillReportsTheStageLineOfAPipeline(t *testing.T) {
 	}
 }
 
+// An earlier stage may repeat the operand text of the stage that runs rm. The
+// report belongs to the rm stage, not to the first stage that carries the same
+// text.
+func TestScanSkillReportsTheStageThatRunsRm(t *testing.T) {
+	content := "#!/bin/sh\necho \"a; $T\" |\n  rm -rf \"a; $T\"\n"
+	findings := scanContent(content)
+	found := false
+	for _, finding := range findings {
+		if finding.PatternID == "rm_quoted_expansion" {
+			found = true
+			if finding.Line != 3 {
+				t.Fatalf("reported line %d, want the rm stage's line 3", finding.Line)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the rm stage was not reported: %v", findings)
+	}
+}
+
 // A comment inside a substitution ends at the newline. The outer command keeps
 // running: text after the closing parenthesis still belongs to it, while a
 // separate command after `;` runs on its own.

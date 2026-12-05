@@ -143,18 +143,22 @@ func (s *Scanner) scanFile(filename, content string) []Finding {
 			// command the shell runs.
 			continue
 		}
-		if operand, ok := scanQuotedRmExpansion(line.text); ok {
-			number := line.number
-			if idx := strings.Index(line.text, operand); idx >= 0 {
-				number = line.at(idx)
+		if hit, ok := scanQuotedRmExpansion(line.text); ok {
+			// The hit carries the span its operand was read from, because a
+			// folded pipeline repeats text across stages: searching the whole
+			// logical line would report the stage that happens to repeat the
+			// operand instead of the one that runs rm.
+			at := hit.start
+			if idx := strings.Index(line.text[hit.start:hit.end], hit.operand); idx >= 0 {
+				at += idx
 			}
 			findings = append(findings, Finding{
 				PatternID:   "rm_quoted_expansion",
 				Severity:    "high",
 				Category:    "destructive",
 				File:        filename,
-				Line:        number,
-				Match:       strings.TrimSpace(operand),
+				Line:        line.at(at),
+				Match:       strings.TrimSpace(hit.operand),
 				Description: "recursive rm of an operand that hides its target behind an expansion",
 			})
 		}
@@ -771,7 +775,24 @@ const maxSplitDepth = 8
 // a string it was given (`bash -c '...'`, a here-document or here-string fed to
 // a shell) and `find -exec rm` are not followed. The walk reads the command
 // line as written, not the shell's later interpretation of it.
-func scanQuotedRmExpansion(line string) (string, bool) {
+// quotedRmHit is a recursive rm operand that hides its target behind an
+// expansion, together with the span of the line the operand was read from. A
+// logical line folds a pipeline into one string, so the span is what keeps the
+// report on the command that runs rm rather than on an earlier stage that
+// repeats the same text.
+type quotedRmHit struct {
+	operand string
+	start   int
+	end     int
+}
+
+// shift moves a hit read from a slice back into the line that slice was cut
+// from, so the span stays an offset in that line.
+func (h quotedRmHit) shift(base int) quotedRmHit {
+	return quotedRmHit{operand: h.operand, start: h.start + base, end: h.end + base}
+}
+
+func scanQuotedRmExpansion(line string) (quotedRmHit, bool) {
 	return scanQuotedRmExpansionDepth(line, 0)
 }
 
@@ -780,7 +801,7 @@ func scanQuotedRmExpansion(line string) (string, bool) {
 // operand reaches the same rule the $(...) form reaches. An escaped backtick is
 // literal text and is skipped; an unterminated one is left to the rest of the
 // walk, which treats it as an ordinary character.
-func scanBacktickBodies(line string, depth int) (string, bool) {
+func scanBacktickBodies(line string, depth int) (quotedRmHit, bool) {
 	code := shellCodeMask(line)
 	for i := 0; i < len(line); i++ {
 		if line[i] != '`' || !code[i] || isEscapedAt(line, i) {
@@ -793,14 +814,14 @@ func scanBacktickBodies(line string, depth int) (string, bool) {
 		// Same bound as the env -S rescan: the body is no longer inspected past
 		// it, so its text is reported instead of silently dropping a command.
 		if depth >= maxSplitDepth {
-			return line[i+1 : close], true
+			return quotedRmHit{operand: line[i+1 : close], start: i + 1, end: close}, true
 		}
-		if operand, found := scanQuotedRmExpansionDepth(line[i+1:close], depth+1); found {
-			return operand, true
+		if hit, found := scanQuotedRmExpansionDepth(line[i+1:close], depth+1); found {
+			return hit.shift(i + 1), true
 		}
 		i = close
 	}
-	return "", false
+	return quotedRmHit{}, false
 }
 
 // scanDoubleQuotedSubstitutions reports a quoted rm operand hidden in a command
@@ -809,7 +830,7 @@ func scanBacktickBodies(line string, depth int) (string, bool) {
 // body restarts, so the body is scanned as a command of its own. The walk below
 // reads the whole double-quoted span as data, so it never reaches the body.
 // Single quotes and an escaped opener are literal text and are skipped.
-func scanDoubleQuotedSubstitutions(line string, depth int) (string, bool) {
+func scanDoubleQuotedSubstitutions(line string, depth int) (quotedRmHit, bool) {
 	inDouble, inSingle := false, false
 	for i := 0; i < len(line); i++ {
 		c := line[i]
@@ -858,14 +879,14 @@ func scanDoubleQuotedSubstitutions(line string, depth int) (string, bool) {
 		// Same bound as the env -S rescan: past it the body is no longer
 		// inspected, so its text is reported instead of dropping a command.
 		if depth >= maxSplitDepth {
-			return line[bodyStart:close], true
+			return quotedRmHit{operand: line[bodyStart:close], start: bodyStart, end: close}, true
 		}
-		if operand, found := scanQuotedRmExpansionDepth(line[bodyStart:close], depth+1); found {
-			return operand, true
+		if hit, found := scanQuotedRmExpansionDepth(line[bodyStart:close], depth+1); found {
+			return hit.shift(bodyStart), true
 		}
 		i = close
 	}
-	return "", false
+	return quotedRmHit{}, false
 }
 
 // matchingBacktick returns the offset of the backtick closing the one at pos.
@@ -893,18 +914,18 @@ func isEscapedAt(line string, pos int) bool {
 	return run%2 == 1
 }
 
-func scanQuotedRmExpansionDepth(line string, depth int) (string, bool) {
+func scanQuotedRmExpansionDepth(line string, depth int) (quotedRmHit, bool) {
 	// A substitution inside a double-quoted word runs like any other, but the
 	// walk below reads that span as data. Scan those bodies first.
-	if operand, found := scanDoubleQuotedSubstitutions(line, depth); found {
-		return operand, true
+	if hit, found := scanDoubleQuotedSubstitutions(line, depth); found {
+		return hit, true
 	}
 	// A backtick substitution is a command context of its own, exactly like
 	// `$(...)`, but it carries no delimiter the walk below can key on: its body
 	// would otherwise be read as ordinary words of the enclosing command. Scan
 	// the bodies first, then the line as written.
-	if operand, found := scanBacktickBodies(line, depth); found {
-		return operand, true
+	if hit, found := scanBacktickBodies(line, depth); found {
+		return hit, true
 	}
 	code := shellCodeMask(line)
 	var frames []parenFrame
@@ -939,10 +960,10 @@ func scanQuotedRmExpansionDepth(line string, depth int) (string, bool) {
 					// body is no longer inspected, so its text is reported
 					// instead of silently dropping a command it may contain.
 					if depth >= maxSplitDepth {
-						return line[i+1 : close], true
+						return quotedRmHit{operand: line[i+1 : close], start: i + 1, end: close}, true
 					}
-					if operand, found := scanQuotedRmExpansionDepth(line[i+1:close], depth+1); found {
-						return operand, true
+					if hit, found := scanQuotedRmExpansionDepth(line[i+1:close], depth+1); found {
+						return hit.shift(i + 1), true
 					}
 					i = close
 					continue
@@ -1015,7 +1036,7 @@ func scanQuotedRmExpansionDepth(line string, depth int) (string, bool) {
 		}
 		start = i + 1
 	}
-	return "", false
+	return quotedRmHit{}, false
 }
 
 // maskSubstitutionBodies returns line with the blanks and separators inside
@@ -1079,7 +1100,7 @@ func isWordBreak(c byte) bool {
 // and `echo rm -rf ...` stays inert, while `sudo -u root rm ...` is inspected.
 // skipWord drops the leading fragment of a word a substitution continued.
 // depth bounds the env -S rescan of the command string it splices in.
-func scanCommandSegment(line string, start, end int, chain prefixChain, inCase, skipWord bool, depth int) (string, bool, int, prefixChain, bool) {
+func scanCommandSegment(line string, start, end int, chain prefixChain, inCase, skipWord bool, depth int) (quotedRmHit, bool, int, prefixChain, bool) {
 	first := true
 	sawCase := false
 	lastWordEnd := 0
@@ -1114,18 +1135,20 @@ func scanCommandSegment(line string, start, end int, chain prefixChain, inCase, 
 			}
 			// At the recursion bound the rebuilt argv is not inspected, so it
 			// is reported instead of silently dropping a command it may hold.
+			// The words were split from a string, so the span stays the whole
+			// simple command.
 			if depth >= maxSplitDepth {
-				return argvText(words), true, lastWordEnd, chain, inCase
+				return quotedRmHit{operand: argvText(words), start: start, end: end}, true, lastWordEnd, chain, inCase
 			}
 			if operand, found := scanArgvForQuotedRm(words, depth+1); found {
-				return operand, true, lastWordEnd, chain, inCase
+				return quotedRmHit{operand: operand, start: start, end: end}, true, lastWordEnd, chain, inCase
 			}
 			continue
 		}
 		if !chain.broken && !chain.wrapperConsumes(word.text) {
 			if after, ok := rmExecutable(line, word); ok {
-				if operand, found := quotedRmOperand(line, scanText, after, end); found {
-					return operand, true, lastWordEnd, chain, inCase
+				if hit, found := quotedRmOperand(line, scanText, after, end); found {
+					return hit, true, lastWordEnd, chain, inCase
 				}
 			}
 		}
@@ -1141,7 +1164,7 @@ func scanCommandSegment(line string, start, end int, chain prefixChain, inCase, 
 		first = false
 		chain.feed(word.text)
 	}
-	return "", false, lastWordEnd, chain, inCase
+	return quotedRmHit{}, false, lastWordEnd, chain, inCase
 }
 
 // rmExecutable reports the offset just past the executable rm when word is
@@ -1184,9 +1207,9 @@ func isRedirection(word string) bool {
 // whose operand hides an expansion behind a separator inside a quoted span.
 // Word boundaries come from scan, the line with substitution bodies masked;
 // the operand itself is returned from line.
-func quotedRmOperand(line, scan string, after, end int) (string, bool) {
+func quotedRmOperand(line, scan string, after, end int) (quotedRmHit, bool) {
 	recursive, endOfOptions, target := false, false, false
-	var operands []string
+	var operands []quotedRmHit
 	for _, span := range shellWordSpans(scan[after:end], 0, end-after) {
 		word := span.text
 		if target {
@@ -1207,17 +1230,23 @@ func quotedRmOperand(line, scan string, after, end int) (string, bool) {
 			}
 			continue
 		}
-		operands = append(operands, line[after+span.start:after+span.end])
+		// The operand is reported with the span it occupies in the line, so a
+		// repeated operand in an earlier stage cannot claim the report.
+		operands = append(operands, quotedRmHit{
+			operand: line[after+span.start : after+span.end],
+			start:   after + span.start,
+			end:     after + span.end,
+		})
 	}
 	if !recursive {
-		return "", false
+		return quotedRmHit{}, false
 	}
 	for _, operand := range operands {
-		if operandHidesExpansion(operand) {
+		if operandHidesExpansion(operand.operand) {
 			return operand, true
 		}
 	}
-	return "", false
+	return quotedRmHit{}, false
 }
 
 // prefixChain tracks, word by word, whether the words read so far could stand
