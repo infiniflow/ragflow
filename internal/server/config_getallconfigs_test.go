@@ -41,6 +41,7 @@ func TestPrintAllMasksCredentials(t *testing.T) {
 	globalViper.SetConfigType("yaml")
 	if err := globalViper.ReadConfig(strings.NewReader(`
 password: test-only-root-password
+es: {hosts: es.example, username: elastic, password: test-only-es-password, api_key: test-only-es-api-key}
 os: {hosts: search.example, username: admin, password: test-only-search-password}
 mcp: {host_api_key: test-only-mcp-key}
 backends:
@@ -75,6 +76,7 @@ max_token: 64
 	}
 	want := map[string]any{
 		"password": "******",
+		"es":       map[string]any{"hosts": "es.example", "username": "elastic", "password": "******", "api_key": "******"},
 		"os":       map[string]any{"hosts": "search.example", "username": "admin", "password": "******"},
 		"mcp":      map[string]any{"host_api_key": "******"},
 		"backends": []any{

@@ -27,6 +27,7 @@ import (
 	"os"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
+	"strings"
 	"time"
 
 	"github.com/elastic/go-elasticsearch/v8"
@@ -39,13 +40,12 @@ type Engine struct {
 	config *config.ElasticsearchConfig
 }
 
-// NewEngine creates an Elasticsearch engine
-func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engine, error) {
-	// Create ES client
-	client, err := elasticsearch.NewClient(elasticsearch.Config{
+// buildClientConfig constructs the go-elasticsearch client configuration.
+// When APIKey is non-empty after trimming whitespace, API key authentication
+// takes precedence and Basic authentication credentials are omitted.
+func buildClientConfig(esConfig config.ElasticsearchConfig) elasticsearch.Config {
+	cfg := elasticsearch.Config{
 		Addresses: []string{esConfig.Hosts},
-		Username:  esConfig.Username,
-		Password:  esConfig.Password,
 		Transport: &http.Transport{
 			MaxIdleConns:          1000,
 			MaxIdleConnsPerHost:   300,
@@ -55,7 +55,22 @@ func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engin
 			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
 			ForceAttemptHTTP2:     true,
 		},
-	})
+	}
+
+	if apiKey := strings.TrimSpace(esConfig.APIKey); apiKey != "" {
+		cfg.APIKey = apiKey
+	} else {
+		cfg.Username = esConfig.Username
+		cfg.Password = esConfig.Password
+	}
+
+	return cfg
+}
+
+// NewEngine creates an Elasticsearch engine
+func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engine, error) {
+	// Create ES client
+	client, err := elasticsearch.NewClient(buildClientConfig(esConfig))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Elasticsearch client: %w", err)
 	}
