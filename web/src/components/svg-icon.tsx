@@ -88,6 +88,7 @@ const themeIcons = [
   LLMFactory.JiekouAI,
   LLMFactory.Perplexity,
   LLMFactory.Sarvam,
+  LLMFactory.AtmoRouter,
   LLMFactory.Scaleway,
 ];
 
