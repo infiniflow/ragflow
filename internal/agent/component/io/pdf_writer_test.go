@@ -179,6 +179,39 @@ func TestWritePDF_WrapsAndPaginatesWithinMargins(t *testing.T) {
 	}
 }
 
+func TestWritePDF_PaginatesTallTableRow(t *testing.T) {
+	requirePDFLatinFont(t)
+	if _, err := exec.LookPath("pdftotext"); err != nil {
+		t.Skip("pdftotext not available")
+	}
+
+	const count = 1000
+	content := "| Findings |\n| --- |\n| " + strings.Repeat("finding ", count) +
+		"LastItem |\n| NextRow |\n\nAfterTable"
+	pdf, err := WritePDF(content, PDFOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("pdftotext", "-layout", "-", "-")
+	cmd.Stdin = bytes.NewReader(pdf)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("pdftotext: %v", err)
+	}
+	words := strings.Fields(string(out))
+	if len(words) != count+4 {
+		t.Fatalf("visible words = %d, want %d including the full cell and following row", len(words), count+4)
+	}
+	if words[0] != "Findings" || strings.Join(words[len(words)-3:], " ") != "LastItem NextRow AfterTable" {
+		t.Fatal("table header, final row or following paragraph is out of order")
+	}
+	for _, word := range words[1 : count+1] {
+		if word != "finding" {
+			t.Fatalf("unexpected word in table cell: %q", word)
+		}
+	}
+}
+
 func TestWritePDF_LargeFontStartsInsidePage(t *testing.T) {
 	requirePDFLatinFont(t)
 	if _, err := exec.LookPath("pdftotext"); err != nil {
