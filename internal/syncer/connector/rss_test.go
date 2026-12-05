@@ -70,6 +70,81 @@ func TestRSSConnectorOpenSyncFullAndIncremental(t *testing.T) {
 	}
 }
 
+func TestRSSConnectorIncrementalSyncIncludesUndatedItems(t *testing.T) {
+	c, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml", "batch_size": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.fetchFeed = func(context.Context, string) ([]byte, error) {
+		return []byte(`<rss version="2.0"><channel>
+<title>Release notes</title><link>https://example.com</link><description>Product release notes</description>
+<item><guid isPermaLink="false">undated</guid><title>Undated</title><description>New content</description></item>
+<item><guid isPermaLink="false">at-start</guid><title>Already synced</title><pubDate>Fri, 02 Jan 2026 00:00:00 +0000</pubDate></item>
+<item><guid isPermaLink="false">at-end</guid><title>Current window</title><pubDate>Sun, 04 Jan 2026 00:00:00 +0000</pubDate></item>
+<item><guid isPermaLink="false">future</guid><title>Future</title><pubDate>Mon, 05 Jan 2026 00:00:00 +0000</pubDate></item>
+</channel></rss>`), nil
+	}
+	start := mustTime(t, "2026-01-02T00:00:00Z")
+	request := SyncRequest{WindowStart: &start, WindowEnd: mustTime(t, "2026-01-04T00:00:00Z")}
+	open := func(t *testing.T, req SyncRequest) SyncSession {
+		t.Helper()
+		session, err := c.OpenSync(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		return session
+	}
+
+	t.Run("undated_item_and_resume", func(t *testing.T) {
+		session := open(t, request)
+		batch, err := session.NextBatch(t.Context())
+		wantID := expectedRSSSourceID("undated")
+		if err != nil || len(batch.Documents) != 1 || batch.Documents[0].SourceID != wantID {
+			t.Fatalf("first batch = %+v, err = %v, want %s", batch, err, wantID)
+		}
+		doc := batch.Documents[0]
+		if !doc.UpdatedAt.IsZero() || doc.Fingerprint == "" || string(doc.Blob) != "Undated\n\nNew content" {
+			t.Fatalf("unexpected undated document: %+v", doc)
+		}
+		if batch.Checkpoint == nil || batch.Checkpoint.SourceID != wantID {
+			t.Fatalf("checkpoint = %+v, want %s", batch.Checkpoint, wantID)
+		}
+		resume := request
+		resume.Resume = batch.Checkpoint
+		resumed := open(t, resume)
+		batch, err = resumed.NextBatch(t.Context())
+		if wantID := expectedRSSSourceID("at-end"); err != nil || len(batch.Documents) != 1 || batch.Documents[0].SourceID != wantID {
+			t.Fatalf("after resume = %+v, err = %v, want %s", batch, err, wantID)
+		}
+		if _, err := resumed.NextBatch(t.Context()); !errors.Is(err, io.EOF) {
+			t.Fatalf("resumed session end = %v, want EOF", err)
+		}
+	})
+
+	t.Run("dated_items_keep_original_window", func(t *testing.T) {
+		session := open(t, request)
+		var dated []string
+		for {
+			batch, err := session.NextBatch(t.Context())
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, doc := range batch.Documents {
+				if !doc.UpdatedAt.IsZero() {
+					dated = append(dated, doc.SourceID)
+				}
+			}
+		}
+		if wantID := expectedRSSSourceID("at-end"); len(dated) != 1 || dated[0] != wantID {
+			t.Fatalf("dated documents = %v, want only %s", dated, wantID)
+		}
+	})
+}
+
 // TestRSSConnectorOpenPrune verifies complete slim snapshot generation.
 func TestRSSConnectorOpenPrune(t *testing.T) {
 	connector, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml", "batch_size": 10})
