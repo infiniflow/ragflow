@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/url"
 	"ragflow/internal/common"
+	"regexp"
 	"strings"
 )
 
@@ -119,6 +120,20 @@ func (a *AzureOpenAIModel) deploymentURL(baseURL, deployment, op, apiVersion str
 		strings.TrimRight(baseURL, "/"), deployment, op, url.QueryEscape(apiVersion))
 }
 
+// azureReasoningDeployment matches deployment names that positively identify a
+// reasoning model (gpt-5+, o-series).
+var azureReasoningDeployment = regexp.MustCompile(`(?i)^(gpt-[5-9]|o\d)`)
+
+// applyAzureParams adapts reqBody for reasoning models. A deployment name is
+// user-chosen and need not name its model (e.g. "prod-chat" may be gpt-4o), so
+// only names that positively match a reasoning family are adjusted; anything
+// else keeps the configured values.
+func applyAzureParams(reqBody map[string]any, deployment string) {
+	if azureReasoningDeployment.MatchString(deployment) {
+		openAIReasoningParams.apply(reqBody)
+	}
+}
+
 // ChatWithMessages sends multiple messages with roles and returns the response.
 func (a *AzureOpenAIModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if err := a.checkAPIConfig(apiConfig); err != nil {
@@ -142,25 +157,23 @@ func (a *AzureOpenAIModel) ChatWithMessages(ctx context.Context, modelName strin
 	url := a.deploymentURL(baseURL, modelName, a.baseModel.URLSuffix.Chat, apiVersion)
 
 	// Azure preserves its own body shape (no "model" field; deployment is in
-	// the URL; temperature defaults to 1) rather than using buildRequestBody
+	// the URL) rather than using buildRequestBody
 	// which would inject an unknown "model" field Azure rejects.
 	reqBody := map[string]interface{}{
-		"messages":    buildChatMessages(messages),
-		"stream":      false,
-		"temperature": 1,
+		"messages": buildChatMessages(messages),
+		"stream":   false,
 	}
 
 	if chatModelConfig != nil {
-		if chatModelConfig.Temperature != nil {
-			reqBody["temperature"] = *chatModelConfig.Temperature
-		}
-		if chatModelConfig.TopP != nil {
-			reqBody["top_p"] = *chatModelConfig.TopP
-		}
+		setOpt(reqBody, "temperature", chatModelConfig.Temperature)
+		setOpt(reqBody, "top_p", chatModelConfig.TopP)
+		setOpt(reqBody, "max_tokens", chatModelConfig.MaxTokens)
 		if chatModelConfig.Stop != nil {
 			reqBody["stop"] = *chatModelConfig.Stop
 		}
 	}
+
+	applyAzureParams(reqBody, modelName)
 
 	body, err := a.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
@@ -206,16 +219,15 @@ func (a *AzureOpenAIModel) ChatStreamlyWithSender(ctx context.Context, modelName
 		if chatModelConfig.Stream != nil && !*chatModelConfig.Stream {
 			return fmt.Errorf("stream must be true in ChatStreamlyWithSender")
 		}
-		if chatModelConfig.Temperature != nil {
-			reqBody["temperature"] = *chatModelConfig.Temperature
-		}
-		if chatModelConfig.TopP != nil {
-			reqBody["top_p"] = *chatModelConfig.TopP
-		}
+		setOpt(reqBody, "temperature", chatModelConfig.Temperature)
+		setOpt(reqBody, "top_p", chatModelConfig.TopP)
+		setOpt(reqBody, "max_tokens", chatModelConfig.MaxTokens)
 		if chatModelConfig.Stop != nil {
 			reqBody["stop"] = *chatModelConfig.Stop
 		}
 	}
+
+	applyAzureParams(reqBody, modelName)
 
 	// Request token usage in streaming response. Azure OpenAI only
 	// includes usage in the final chunk when stream_options.include_usage
