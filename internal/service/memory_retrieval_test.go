@@ -560,3 +560,26 @@ func TestMemoryTopicQuotaParam(t *testing.T) {
 		})
 	}
 }
+
+// TestMemoryRawQuotaParam pins the transcript quota: absent or non-positive keeps
+// the page facts-only, which every existing caller relies on.
+func TestMemoryRawQuotaParam(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]interface{}
+		want   int
+	}{
+		{name: "absent", params: map[string]interface{}{}, want: 0},
+		{name: "int", params: map[string]interface{}{"raw_quota": 12}, want: 12},
+		{name: "string", params: map[string]interface{}{"raw_quota": "8"}, want: 8},
+		{name: "zero", params: map[string]interface{}{"raw_quota": 0}, want: 0},
+		{name: "negative", params: map[string]interface{}{"raw_quota": -2}, want: 0},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := memoryRawQuotaParam(testCase.params); got != testCase.want {
+				t.Fatalf("raw_quota = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+}

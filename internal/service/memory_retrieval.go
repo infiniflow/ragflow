@@ -355,6 +355,17 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// answered from statements at all, so the sequence is read by type and put
 	// ahead of the page when the caller asks for it.
 	page := candidates
+	if quota := memoryRawQuotaParam(params); quota > 0 && offset == 0 {
+		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, quota); err != nil {
+			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
+		} else if len(raw) > 0 {
+			transcript := make([]*memoryFusionScore, 0, len(raw))
+			for _, row := range raw {
+				transcript = append(transcript, &memoryFusionScore{Row: row})
+			}
+			page = append(transcript, page...)
+		}
+	}
 	if quota := memoryTopicQuotaParam(params); quota > 0 && offset == 0 {
 		// The read has to cover every session of the memory: rows arrive oldest
 		// session first, so a limit of quota*4 was spent entirely on the first
@@ -364,7 +375,10 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, limit); err != nil {
 			common.Warn("memory: ordered topics unavailable: " + err.Error())
 		} else if sequence := memoryTopicPage(topics, quota); len(sequence) > 0 {
-			page = append(sequence, candidates...)
+			// Appended onto the page, not onto the fusion: a channel placed ahead
+			// of this block (the verbatim transcript) would be dropped when the
+			// page was rebuilt from `candidates`.
+			page = append(sequence, page...)
 		}
 	}
 
@@ -379,6 +393,32 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		}
 	}
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
+}
+
+// memoryRawQuotaParam reads `raw_quota`: how many of the page's rows the caller
+// is willing to spend on verbatim transcript rows. 0 keeps the page facts-only,
+// which is the shape every caller had before the quota existed.
+func memoryRawQuotaParam(params map[string]interface{}) int {
+	if value, ok := memoryGuardParam(params, "raw_quota"); ok && value > 0 {
+		return int(value)
+	}
+	return 0
+}
+
+// searchMemoryRaw reads a memory's stored transcript rows, oldest first.
+//
+// A raw row is the conversation itself, which the relevance arms never rank onto
+// a facts page: it is one long turn, its terms outnumber the question's, and the
+// fusion reads it as noise. A summary or an "in which order" question can only
+// be answered from it, so the caller spends an explicit quota on it instead.
+func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, limit int) ([]map[string]interface{}, error) {
+	scope := make(map[string]interface{}, len(conditionDict)+1)
+	for key, value := range conditionDict {
+		scope[key] = value
+	}
+	scope["message_type"] = []string{"raw"}
+	orderBy := (&enginetypes.OrderByExpr{}).Asc("valid_at")
+	return s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
 }
 
 // memoryTopicQuotaParam reads `topic_quota`: how many of the page's rows the

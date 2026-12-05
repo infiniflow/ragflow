@@ -1020,6 +1020,19 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 			params["topic_quota"] = quota
 		}
 	}
+	// raw_quota spends part of the page on the stored transcript, which the
+	// relevance arms never rank onto it. A summary or an ordering question needs
+	// the words themselves; 0 (absent) keeps the page facts-only.
+	if value := strings.TrimSpace(c.Query("raw_quota")); value != "" {
+		quota, parseErr := strconv.Atoi(value)
+		if parseErr != nil || quota < 0 {
+			common.RespondError(c, common.CodeArgumentError, "raw_quota must be a non-negative integer")
+			return
+		}
+		if quota > 0 {
+			params["raw_quota"] = quota
+		}
+	}
 	// debug_rank adds fusion_rank to each row: its position in the fused list
 	// before the page cut, which is what an ablation needs to tell a row the
 	// arms ranked from one the date balance pulled out of the pool.
