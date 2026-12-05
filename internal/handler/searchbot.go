@@ -440,6 +440,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	finishCompletion := service.StartSearchCompletionLog(permission.WithTenantID(ctx, modelTenantID), req.SearchID, req.Question)
 	mindMap, err := runMindMap(ctx, mindMapRunConfig{
 		Question:      req.Question,
 		KbIDs:         filtered,
@@ -450,6 +451,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 		LLM:           h.modelFactory,
 		TenantSvc:     h.tenantSvc,
 	})
+	finishCompletion(mindMap, err)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, true) {
 			return
