@@ -19,6 +19,7 @@ package common
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	"gorm.io/gorm"
@@ -370,4 +371,48 @@ func ResolveTemplate(ctx context.Context, db *gorm.DB, tenantID, templateID stri
 		return TemplateInfo{}, fmt.Errorf("knowledge_compiler: compilation_template_id provided but no TemplateResolver installed (production wiring must call common.SetTemplateResolver)")
 	}
 	return r(ctx, db, tenantID, templateID)
+}
+
+// BuiltinCompilerResolver loads a compiler definition shipped with the product
+// by its id. It is deliberately narrower than TemplateResolver: it takes no db
+// and no tenant, because a built-in compiler must resolve to the same template
+// for every tenant. A built-in id that also names a tenant's template row must
+// not depend on which tenant happens to run the pipeline, otherwise the same
+// saved canvas would compile differently per tenant.
+type BuiltinCompilerResolver func(ctx context.Context, id string) (TemplateInfo, error)
+
+var (
+	builtinCompilerResolverMu sync.RWMutex
+	builtinCompilerResolver   BuiltinCompilerResolver
+)
+
+// SetBuiltinCompilerResolver installs the production (or test)
+// BuiltinCompilerResolver. Production wiring calls this from an init() in
+// internal/ingestion/task; tests may inject a stub.
+func SetBuiltinCompilerResolver(r BuiltinCompilerResolver) {
+	builtinCompilerResolverMu.Lock()
+	defer builtinCompilerResolverMu.Unlock()
+	builtinCompilerResolver = r
+}
+
+// ResolveBuiltinCompiler resolves a built-in compiler id to its template
+// definition. Returns an error when no resolver is installed (a
+// builtin_compiler_id was provided but the wiring is missing) rather than
+// falling through to the tenant table, so a misconfigured deployment fails
+// loudly instead of silently compiling from a possibly unrelated template.
+func ResolveBuiltinCompiler(ctx context.Context, id string) (TemplateInfo, error) {
+	builtinCompilerResolverMu.RLock()
+	r := builtinCompilerResolver
+	builtinCompilerResolverMu.RUnlock()
+	if r == nil {
+		return TemplateInfo{}, fmt.Errorf("knowledge_compiler: builtin_compiler_id provided but no BuiltinCompilerResolver installed (production wiring must call common.SetBuiltinCompilerResolver)")
+	}
+	info, err := r(ctx, id)
+	if err != nil {
+		return TemplateInfo{}, err
+	}
+	if strings.TrimSpace(info.ID) == "" {
+		info.ID = id
+	}
+	return info, nil
 }

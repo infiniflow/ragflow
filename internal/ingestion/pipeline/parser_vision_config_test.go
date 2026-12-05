@@ -48,7 +48,9 @@ func TestBuiltinParserVisionSettings(t *testing.T) {
 			}
 			id := ExtractParserCpnID(dsl, "Parser")
 			if id == "" {
-				t.Fatal("missing Parser")
+				// Memory pipelines run on memory messages, not parsed documents, so
+				// they have no Parser node and no vision settings to pin.
+				t.Skip("template has no Parser")
 			}
 			defaults, err := ComponentParamsDefaults(dsl)
 			if err != nil {

@@ -1,31 +1,34 @@
 import { FormFieldType, RenderField } from '@/components/dynamic-form';
 import { ModelTreeSelect } from '@/components/model-tree-select';
 import { EmbeddingSelect } from '@/pages/dataset/setting/embedding-select';
-import { MemoryOptions, MemoryType } from '@/pages/memories/constants';
 import { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 import { useFetchMemoryMessageList } from '../memory-message/hook';
 import { useMemorySettingContext } from './memory-setting-context';
 
-export const memoryModelFormSchema = (t: TFunction) => ({
+// Extraction is no longer configured per memory: semantic, episodic and
+// procedural are built-in pipelines that always run, so the form only carries
+// the models and the capacity.
+export const memoryModelFormSchema = (_t: TFunction) => ({
   embd_id: z.string(),
   llm_id: z.string(),
-  memory_type: z.array(z.string()).superRefine((data, ctx) => {
-    if (!data.includes(MemoryType.Raw) || !data.length) {
-      ctx.addIssue({
-        // path: ['memory_type'],
-        message: t('memories.embeddingModelError'),
-        code: 'custom',
-      });
-    }
-  }),
+  // Optional: empty turns off both jobs the decision model does (consolidation
+  // pre-screen and recall reranking). The field is clearable, and an empty
+  // value is what the backend reads as "no model".
+  decision_id: z.string().optional(),
+  // Optional fallback reranker, used only when no decision model is chosen.
+  rerank_id: z.string().optional(),
+  // The backend accepts a positive byte budget only (0 < size <= limit), and
+  // the field renders with min=1/step=1; leaving it unset keeps the stored
+  // default instead of submitting zero.
   memory_size: z.number().int().min(1).optional(),
 });
 export const defaultMemoryModelForm = {
   embd_id: '',
   llm_id: '',
-  memory_type: [],
+  decision_id: '',
+  rerank_id: '',
   memory_size: undefined,
 };
 export const MemoryModelForm = ({
@@ -85,21 +88,49 @@ export const MemoryModelForm = ({
       />
       <RenderField
         field={{
-          name: 'memory_type',
-          label: t('memories.memoryType'),
-          type: FormFieldType.MultiSelect,
+          name: 'decision_id',
+          label: t('memories.decisionModel'),
           horizontal: true,
-          placeholder: t('memories.memoryTypePlaceholder'),
-          tooltip: t('memories.memoryTypeTooltip'),
-          disabled: readOnly || data?.messages?.total_count > 0,
-          options: MemoryOptions(t),
-          customValidate: (value) => {
-            if (!value.includes(MemoryType.Raw) || !value.length) {
-              return t('memories.embeddingModelError');
-            }
-            return true;
-          },
-          required: true,
+          type: FormFieldType.Custom,
+          disabled: readOnly,
+          render: (field) => (
+            // A decision model is its own model type: it answers with label
+            // probabilities, which is what both consolidation screening and
+            // recall reranking read. Offering a chat model here was the bug.
+            <ModelTreeSelect
+              value={field.value || undefined}
+              onChange={(value) => field.onChange(value ?? '')}
+              modelTypes={['decision']}
+              allowClear
+              disabled={readOnly}
+              placeholder={t('memories.selectModel')}
+              resourceTenantId={resourceTenantId}
+              accessUserId={accessUserId}
+            />
+          ),
+          tooltip: t('memories.decisionModelTooltip'),
+        }}
+      />
+      <RenderField
+        field={{
+          name: 'rerank_id',
+          label: t('memories.rerankModel'),
+          horizontal: true,
+          type: FormFieldType.Custom,
+          disabled: readOnly,
+          render: (field) => (
+            <ModelTreeSelect
+              value={field.value || undefined}
+              onChange={(value) => field.onChange(value ?? '')}
+              modelTypes={['rerank']}
+              allowClear
+              disabled={readOnly}
+              placeholder={t('memories.selectModel')}
+              resourceTenantId={resourceTenantId}
+              accessUserId={accessUserId}
+            />
+          ),
+          tooltip: t('memories.rerankModelTooltip'),
         }}
       />
       <RenderField

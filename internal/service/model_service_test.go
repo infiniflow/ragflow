@@ -370,8 +370,10 @@ func TestVerifyProviderModelVerifiesDecisionModels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verifyProviderModel() error = %v", err)
 	}
-	if driver.decideCalls != 1 {
-		t.Fatalf("Decide calls = %d, want 1", driver.decideCalls)
+	// Two probes: the noul one that verification requires, and the choice one
+	// that reports whether memory triage can run against this endpoint.
+	if driver.decideCalls != 2 {
+		t.Fatalf("Decide calls = %d, want 2 (noul probe + choice capability probe)", driver.decideCalls)
 	}
 	if driver.decidedModel != "decision-model-preview" {
 		t.Fatalf("Decide model = %q, want decision-model-preview", driver.decidedModel)

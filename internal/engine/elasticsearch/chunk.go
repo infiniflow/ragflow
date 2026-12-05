@@ -681,11 +681,35 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 // update/delete by query into an unfiltered one over the whole index.
 
 // mustNotExistsClauses renders field and existence exclusions.
+//
+// The value is either one condition map, negated as a whole, or a list of
+// condition maps, each negated on its own. The list form carries independent
+// exclusions: negating their conjunction would let a doc that satisfies only
+// one of them through.
 func mustNotExistsClauses(value interface{}) []map[string]interface{} {
-	exclusions, ok := value.(map[string]interface{})
-	if !ok {
-		return nil
+	switch exclusions := value.(type) {
+	case map[string]interface{}:
+		return mustNotClausesFor(exclusions)
+	case []interface{}:
+		clauses := make([]map[string]interface{}, 0, len(exclusions))
+		for _, item := range exclusions {
+			if exclusion, ok := item.(map[string]interface{}); ok {
+				clauses = append(clauses, mustNotClausesFor(exclusion)...)
+			}
+		}
+		return clauses
+	case []map[string]interface{}:
+		clauses := make([]map[string]interface{}, 0, len(exclusions))
+		for _, exclusion := range exclusions {
+			clauses = append(clauses, mustNotClausesFor(exclusion)...)
+		}
+		return clauses
 	}
+	return nil
+}
+
+// mustNotClausesFor renders one exclusion condition as must_not clauses.
+func mustNotClausesFor(exclusions map[string]interface{}) []map[string]interface{} {
 	if field, ok := exclusions["exists"]; ok && len(exclusions) == 1 {
 		return []map[string]interface{}{{"exists": map[string]interface{}{"field": field}}}
 	}
@@ -1254,6 +1278,12 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		sort := esoscommon.ParseOrderByExpr(req.OrderBy)
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
+			// A field sort makes ES report _score as null, which reads back as 0.
+			// Callers that use the score as relevance (not just for ordering) ask
+			// for it explicitly.
+			if req.TrackScores {
+				queryBody["track_scores"] = true
+			}
 		}
 	}
 
@@ -1934,7 +1964,23 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 			}
 			continue
 		}
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range clause. The memory index answers as-of / window queries on its
+		// numeric timestamp companions this way. Any other map value is refused
+		// instead of being turned into a term query the engine would reject.
+		if bounds, isMap := v.(map[string]interface{}); isMap && k != "must_not" {
+			if rangeClause, ok := esoscommon.NumericRangeClause(k, bounds); ok {
+				filterClauses = append(filterClauses, rangeClause)
+			}
+			continue
+		}
 		if k == "must_not" {
+			// The recursion that expands the exclusion runs on logical field
+			// names, so a memory index has to map them first or the exclusion
+			// would address a column the index does not have.
+			if isMemoryIndex {
+				v = esoscommon.MapMemoryMessageESExclusions(v)
+			}
 			for _, clause := range mustNotExistsClauses(v) {
 				mustNotClauses = append(mustNotClauses, clause)
 			}
@@ -2622,47 +2668,46 @@ func (e *Engine) GetScores(knnResult map[string]interface{}) map[string]float64 
 
 // loadSkillMapping loads the skill index mapping from config file
 
-func (e *Engine) memoryMessageVectorMappingExists(ctx context.Context, indexName, fieldName string) (bool, error) {
+// memoryMessageIndexProperties returns the stored properties of one index, so a
+// caller can add only the columns the index does not have yet. An empty map with
+// a nil error means the index does not exist.
+func (e *Engine) memoryMessageIndexProperties(ctx context.Context, indexName string) (map[string]interface{}, error) {
 	req := esapi.IndicesGetMappingRequest{
 		Index: []string{indexName},
 	}
 	res, err := req.Do(ctx, e.client)
 	defer closeESBody(res)
 	if err != nil {
-		return false, fmt.Errorf("failed to get memory vector mapping: %w", err)
+		return nil, fmt.Errorf("failed to get memory index mapping: %w", err)
 	}
 
 	if res.StatusCode == http.StatusNotFound {
-		return false, nil
+		return nil, nil
 	}
 	if res.IsError() {
 		bodyBytes, _ := io.ReadAll(res.Body)
 		reason := extractErrorReason(bodyBytes)
 		if reason != "" {
-			return false, fmt.Errorf("elasticsearch error getting memory vector mapping %s.%s: %s", indexName, fieldName, reason)
+			return nil, fmt.Errorf("elasticsearch error getting memory index mapping %s: %s", indexName, reason)
 		}
-		return false, fmt.Errorf("elasticsearch returned error getting memory vector mapping %s.%s: %s, body: %s", indexName, fieldName, res.Status(), string(bodyBytes))
+		return nil, fmt.Errorf("elasticsearch returned error getting memory index mapping %s: %s, body: %s", indexName, res.Status(), string(bodyBytes))
 	}
 
 	var mappings map[string]interface{}
 	if err := json.NewDecoder(res.Body).Decode(&mappings); err != nil {
-		return false, fmt.Errorf("failed to decode memory vector mapping: %w", err)
+		return nil, fmt.Errorf("failed to decode memory index mapping: %w", err)
 	}
 
 	indexMapping, ok := mappings[indexName].(map[string]interface{})
 	if !ok {
-		return false, nil
+		return nil, nil
 	}
 	mapping, ok := indexMapping["mappings"].(map[string]interface{})
 	if !ok {
-		return false, nil
+		return nil, nil
 	}
-	properties, ok := mapping["properties"].(map[string]interface{})
-	if !ok {
-		return false, nil
-	}
-	_, ok = properties[fieldName]
-	return ok, nil
+	properties, _ := mapping["properties"].(map[string]interface{})
+	return properties, nil
 }
 
 func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName string, vectorSize int) error {
@@ -2671,19 +2716,47 @@ func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName
 	}
 
 	fieldName := esoscommon.MemoryMessageVectorField(vectorSize)
-	exists, err := e.memoryMessageVectorMappingExists(ctx, indexName, fieldName)
+	stored, err := e.memoryMessageIndexProperties(ctx, indexName)
 	if err != nil {
 		return err
 	}
-	if exists {
+	if stored == nil {
+		// The index is gone (or was never created): there is nothing to amend.
+		// Creation builds the full mapping from GetMemoryMessageMapping.
 		return nil
 	}
 
-	body := map[string]interface{}{
-		"properties": map[string]interface{}{
-			fieldName: esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.ESVectorField),
-		},
+	// Only the columns the index does not have yet are sent. Re-asserting an
+	// existing one cannot improve it — Elasticsearch refuses an in-place type
+	// change — and it is a hard error when the stored type differs, which would
+	// fail the write. That is the shape a memory index created before
+	// `mentioned_at` joined the envelope has: it stores the column as text, the
+	// declaration says date, and only a reindex could ever reconcile them.
+	//
+	// Sending nothing when nothing is missing also keeps the write path free of
+	// a mapping update per insert.
+	additions := make(map[string]interface{})
+	for name, property := range esoscommon.MemoryMessageBaseProperties() {
+		if _, ok := stored[name]; ok {
+			continue
+		}
+		additions[name] = property
 	}
+	for name, property := range esoscommon.MemoryMessageExtraProperties() {
+		if _, ok := stored[name]; ok {
+			continue
+		}
+		// A dynamic mapping may have already guessed this column's type from a
+		// first write, so only the missing ones are offered.
+		additions[name] = property
+	}
+	if _, ok := stored[fieldName]; !ok {
+		additions[fieldName] = esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.ESVectorField)
+	}
+	if len(additions) == 0 {
+		return nil
+	}
+	body := map[string]interface{}{"properties": additions}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("failed to marshal memory vector mapping: %w", err)

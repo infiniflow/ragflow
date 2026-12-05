@@ -828,4 +828,30 @@ func init() {
 			return embeddingModel, nil
 		},
 	)
+
+	// Memory pipelines have no kb_id: the Tokenizer passes the memory id and the
+	// embedder is resolved from that memory's own embd_id. Same factory, same
+	// model provider — only the id lookup differs.
+	componentpkg.DefaultMemoryEmbedderResolver = newEmbedderResolver(
+		func(ctx context.Context, memoryID string) (string, error) {
+			if embedderResolverDB == nil {
+				return "", fmt.Errorf("embedder: resolver not initialized; call task.InitEmbedderResolver(dao.DB) at server startup")
+			}
+			memory, err := dao.NewMemoryDAO().GetByID(ctx, embedderResolverDB, memoryID)
+			if err != nil {
+				return "", err
+			}
+			if memory == nil {
+				return "", nil
+			}
+			return memory.EmbdID, nil
+		},
+		func(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error) {
+			embeddingModel, err := modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)
+			if err != nil {
+				return nil, err
+			}
+			return embeddingModel, nil
+		},
+	)
 }

@@ -2,6 +2,8 @@ import { ParseType } from '@/constants/knowledge';
 import {
   buildParserOptionValue,
   buildParserSelectValue,
+  builtinParserOptions,
+  isDocumentParser,
   parseParserOptionValue,
   ParserOptionKind,
   resolveBuiltinParserId,
@@ -141,5 +143,34 @@ describe('buildParserSelectValue', () => {
         pipelineVersionId: '',
       }),
     ).toBeUndefined();
+  });
+});
+
+describe('builtin pipeline families', () => {
+  // The catalog lists both families so the builtin pipeline UI can open a memory
+  // pipeline canvas, but a parser picker may offer only the parsing family: the
+  // backend refuses a memory pipeline as a dataset or document parser_id because
+  // it declares no file family and would never parse the file.
+  it('keeps only the parsing family in parser options', () => {
+    const options = builtinParserOptions([
+      { id: 'general', title: 'General', kind: 'parsing' },
+      { id: 'facts', title: 'Memory Facts', kind: 'memory' },
+      { id: 'notes', title: 'Memory Notes', kind: 'memory' },
+      { id: 'legal-2', title: 'Legacy entry' },
+    ]);
+    expect(options).toEqual([
+      { label: 'General', value: 'general' },
+      { label: 'Legacy entry', value: 'legal-2' },
+    ]);
+  });
+
+  it('treats an entry without a kind as a parsing pipeline', () => {
+    expect(isDocumentParser({ kind: undefined })).toBe(true);
+    expect(isDocumentParser({ kind: 'parsing' })).toBe(true);
+    expect(isDocumentParser({ kind: 'memory' })).toBe(false);
+  });
+
+  it('returns no options for an empty catalog', () => {
+    expect(builtinParserOptions()).toEqual([]);
   });
 });

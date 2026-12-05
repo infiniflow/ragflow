@@ -25,6 +25,10 @@ export const useFetchMemoryMessageList = () => {
     queryKey: [...queryKey, searchString, pagination],
     initialData: {} as IMessageTableProps,
     gcTime: 0,
+    refetchInterval: (query) => {
+      const status = query.state.data?.consolidation?.status;
+      return status === 'pending' || status === 'running' ? 4000 : false;
+    },
     queryFn: async () => {
       if (memoryBaseId) {
         const { data } = await getMemoryDetailById(memoryBaseId as string, {
@@ -46,6 +50,65 @@ export const useFetchMemoryMessageList = () => {
     searchString,
     pagination,
     setPagination,
+  };
+};
+
+export const useConsolidationAction = () => {
+  const queryClient = useQueryClient();
+  const { id: memoryId } = useParams();
+  const { mutateAsync, isPending } = useMutation({
+    mutationKey: [MemoryApiAction.TriggerMemoryConsolidation],
+    mutationFn: async () => {
+      const res = await memoryService.triggerMemoryConsolidation({
+        memory_id: memoryId as string,
+      });
+      return res;
+    },
+    onSuccess: () => {
+      message.success(t('memory.messages.consolidationQueued'));
+      queryClient.invalidateQueries({
+        queryKey: [MemoryApiAction.FetchMemoryMessage],
+      });
+    },
+    onError: () => {
+      message.error(t('memory.messages.consolidationQueueFailed'));
+    },
+  });
+
+  return {
+    handleConsolidate: mutateAsync,
+    consolidating: isPending,
+  };
+};
+
+// useResetConsolidation clears the rows a failed pass marked and queues the memory
+// again. It is a separate action because a plain trigger keeps the marks, so the
+// same rows would fail and be skipped again.
+export const useResetConsolidation = () => {
+  const queryClient = useQueryClient();
+  const { id: memoryId } = useParams();
+  const { mutateAsync, isPending } = useMutation({
+    mutationKey: [MemoryApiAction.ResetMemoryConsolidation],
+    mutationFn: async () => {
+      const res = await memoryService.resetMemoryConsolidation({
+        memory_id: memoryId as string,
+      });
+      return res;
+    },
+    onSuccess: () => {
+      message.success(t('memory.messages.consolidationResetQueued'));
+      queryClient.invalidateQueries({
+        queryKey: [MemoryApiAction.FetchMemoryMessage],
+      });
+    },
+    onError: () => {
+      message.error(t('memory.messages.consolidationQueueFailed'));
+    },
+  });
+
+  return {
+    handleResetConsolidation: mutateAsync,
+    resetting: isPending,
   };
 };
 

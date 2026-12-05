@@ -1,7 +1,9 @@
 import { AvatarUpload } from '@/components/avatar-upload';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { Input } from '@/components/ui/input';
+import { MultiSelect } from '@/components/ui/multi-select';
 import { DESCRIPTION_MAX_LENGTH } from '@/constants/common';
+import { MemoryType, memoryPipelineOptions } from '@/pages/memories/constants';
 import { t } from 'i18next';
 import { z } from 'zod';
 export const basicInfoSchema = {
@@ -15,8 +17,17 @@ export const basicInfoSchema = {
       }),
     })
     .optional(),
+  // Which built-in extraction pipeline runs. Kept in the basic block rather
+  // than the collapsed advanced block: it is the memory's main behavior, not a
+  // tuning knob. raw is always stored server-side and is not selectable.
+  memory_type: z.array(z.string()).optional(),
 };
-export const defaultBasicInfo = { name: '', avatar: '', description: '' };
+export const defaultBasicInfo = {
+  name: '',
+  avatar: '',
+  description: '',
+  memory_type: [MemoryType.Facts],
+};
 export const BasicInfo = ({ readOnly = false }: { readOnly?: boolean }) => {
   return (
     <>
@@ -44,6 +55,26 @@ export const BasicInfo = ({ readOnly = false }: { readOnly?: boolean }) => {
           return (
             <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
               <AvatarUpload {...field}></AvatarUpload>
+            </div>
+          );
+        }}
+      </RAGFlowFormItem>
+      <RAGFlowFormItem
+        name={'memory_type'}
+        label={t('memories.memoryPipeline')}
+        required={false}
+        horizontal={true}
+        tooltip={t('memories.memoryPipelineTip')}
+      >
+        {(field) => {
+          return (
+            <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
+              <MultiSelect
+                options={memoryPipelineOptions(t)}
+                value={field.value ?? []}
+                onValueChange={field.onChange}
+                disabled={readOnly}
+              />
             </div>
           );
         }}

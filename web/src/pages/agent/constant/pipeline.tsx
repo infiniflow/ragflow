@@ -308,16 +308,33 @@ export function getInitialExtractorValues() {
   return initialExtractorValues;
 }
 
+// The message node reads the conversation from the memory task that runs the
+// pipeline, and cuts it into compile units. The window settings follow
+// hindsight's retain chunker (3000 characters, cut at a turn boundary); 30 turns
+// and a 30-minute silence bound one sitting.
+export const initialMemoryMessageValues = {
+  window_chars: 3000,
+  window_turns: 30,
+  window_gap_minutes: 30,
+  outputs: {
+    chunks: { type: 'Array<Object>', value: [] },
+  },
+};
+
 export const initialCompilationValues = {
   ...initialLlmBaseValues,
+  // Exactly one of these three selectors is used; the form clears the others
+  // when the selection changes.
   compilation_template_group_id: '',
+  compilation_template_id: '',
+  builtin_compiler_id: '',
   llm_id: '',
   outputs: {
     chunks: { type: 'Array<Object>', value: [] },
   },
 };
 
-export const NoDebugOperatorsList = [Operator.File];
+export const NoDebugOperatorsList = [Operator.File, Operator.MemoryMessage];
 
 // Chunker operators available on the Go pipeline canvas. GeneralChunker is a
 // legacy Python operator and is deliberately excluded.
@@ -330,6 +347,7 @@ export const SingleOperators = [
   Operator.Tokenizer,
   Operator.Compiler,
   Operator.Extractor,
+  Operator.MemoryMessage,
   Operator.GeneralChunker,
   Operator.TokenChunker,
   Operator.TitleChunker,

@@ -56,7 +56,9 @@ The baseline runs from [the legacy migration wrapper](https://github.com/infinif
 
 The baseline also ensures `user.last_login_tenant`, adds conversation-list indexes, ensures `ingestion_task.pipeline_log_id`, and seeds system settings.
 
-The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates and removes stale `canvas_template` rows. Ingestion pipelines, including Outline, Summary, and Enriched, are served from the embedded built-in catalog rather than seeded into that table. Existing user-owned pipeline copies are unchanged.
+`migrateMemoryDecisionColumns` runs on normal startup before `AutoMigrate` and renames the memory table's decision model columns: `decision_llm_id` → `decision_id` and `tenant_decision_llm_id` → `tenant_decision_id`. The columns were named after a chat model, but a decision model is its own model type; the rename keeps an operator's configured model instead of letting `AutoMigrate` add the new columns empty. It is idempotent and needs no version gate: a table without the old column is skipped, and when both names exist the old values are copied into the new column and the stale column is left untouched.
+
+Normal startup also runs `SeedCanvasTemplates` without a version gate. It seeds only workflow templates and removes stale `canvas_template` rows. Ingestion pipelines, including Outline, Summary, and Enriched, are served from the embedded built-in catalog rather than seeded into that table. Existing user-owned pipeline copies are unchanged.
 
 ## Version overview
 
@@ -96,8 +98,15 @@ The `dev1`–`dev4` permission entries below describe the development history. T
 | `tenant_model_provider` | Created if missing. Columns: `id` (PK, varchar 32), `provider_name`, `tenant_id`, base timestamps. Unique index `idx_tenant_provider_unique (tenant_id, provider_name)`. |
 | `tenant_model_instance` | Created if missing. Columns: `id` (PK), `instance_name`, `provider_id`, `api_key`, `status`, `extra`, base timestamps.                                                   |
 | `tenant_model`          | Created if missing. Columns: `id` (PK), `model_name`, `provider_id`, `instance_id`, `model_type`, `status`, `extra`, base timestamps.                                    |
+| `memory`                | `decision_llm_id` (varchar 128, nullable) and `tenant_decision_llm_id` (varchar 35, nullable, indexed) added by `AutoMigrate`. They hold the optional consolidation decision model; a null value means consolidation merges every row without the pre-filter pass. |
 
-The three tables are created only when the legacy `tenant_llm` table exists and the target table does not, mirroring the `CREATE TABLE IF NOT EXISTS` the Python stages run. Existing tables are never altered by this step: `tenant_model.model_type` deliberately keeps the text shape the Python migration left behind so the `v1.0.0-rc1` merge can still read the legacy model names.
+The three model tables are created only when the legacy `tenant_llm` table exists and the target table does not, mirroring the `CREATE TABLE IF NOT EXISTS` the Python stages run. Existing tables are never altered by this step: `tenant_model.model_type` deliberately keeps the text shape the Python migration left behind so the `v1.0.0-rc1` merge can still read the legacy model names.
+
+Memory rows live in the doc engine, not in SQL, so their columns are declared by the index mapping instead of a migration:
+
+| Object                     | Change                                                                                                                                                                                                                                                                                                       |
+|----------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| memory message index       | `fact_type_kwd` (keyword / varchar) and `consolidation_failed_at` (date / varchar) join `MemoryMessageExtraProperties()` and `conf/message_infinity_mapping.json`. An existing index gains them through the incremental mapping update and `ensureMemoryConsolidationColumns`. Rows written before the change carry no `fact_type_kwd`; consolidation falls back to `meta.fact_type` and treats an empty value as `world`. `consolidation_failed_at` is the only copy of the row-level failure mark: `meta.consolidation_failed_at` and the earlier `consolidation_failed_at_flt` numeric companion are no longer written or read, so an index that already has that column keeps it as an unused column (removing it needs a reindex). |
 
 ### Data migration
 

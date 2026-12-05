@@ -1183,3 +1183,41 @@ func TestOpenSearchGetFieldsMarshalsRankFeatures(t *testing.T) {
 	assertEqual(t, parsed["ml"], float64(3))
 	assertEqual(t, parsed["kb"], float64(1))
 }
+
+// TestMemoryIndexPushesNumericRangeCompanions pins the as-of / window pushdown
+// on the memory index: the numeric companions must render as a range clause, and
+// the absent-column arm must render as an existence check. A dropped map value
+// would silently widen the query to every row of the memory.
+func TestMemoryIndexPushesNumericRangeCompanions(t *testing.T) {
+	query := buildBoolQueryFromConditionRaw(map[string]interface{}{
+		"or": []interface{}{
+			map[string]interface{}{"valid_at_flt": map[string]interface{}{"lte": float64(100), "gt": 0}},
+			map[string]interface{}{"must_not": map[string]interface{}{"exists": "valid_at_flt"}},
+		},
+	}, nil, false, true)
+
+	outer, _ := query["bool"].(map[string]interface{})["filter"].([]interface{})
+	if len(outer) != 1 {
+		t.Fatalf("filter clauses = %#v", query)
+	}
+	should, _ := outer[0].(map[string]interface{})["bool"].(map[string]interface{})["should"].([]interface{})
+	if len(should) != 2 {
+		t.Fatalf("or arms = %#v", outer[0])
+	}
+	rangeFilters, _ := should[0].(map[string]interface{})["bool"].(map[string]interface{})["filter"].([]interface{})
+	if len(rangeFilters) != 1 {
+		t.Fatalf("range arm = %#v", should[0])
+	}
+	bounds, ok := rangeFilters[0].(map[string]interface{})["range"].(map[string]interface{})["valid_at_flt"].(map[string]interface{})
+	if !ok || bounds["lte"] != float64(100) || bounds["gt"] != float64(0) {
+		t.Fatalf("range arm = %#v", should[0])
+	}
+	mustNot, ok := should[1].(map[string]interface{})["bool"].(map[string]interface{})["must_not"].([]interface{})
+	if !ok || len(mustNot) != 1 {
+		t.Fatalf("absent-column arm = %#v", should[1])
+	}
+	exists, _ := mustNot[0].(map[string]interface{})["exists"].(map[string]interface{})
+	if exists["field"] != "valid_at_flt" {
+		t.Fatalf("absent-column arm checks %#v", exists)
+	}
+}

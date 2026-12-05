@@ -13,15 +13,22 @@ export interface MemoryListParams {
   desc?: boolean;
   owner_ids?: string[];
 }
-export type MemoryType = 'raw' | 'semantic' | 'episodic' | 'procedural';
+export type MemoryType = 'raw' | 'memory_facts';
 export type StorageType = 'table' | 'graph';
 export type Permissions = 'me' | 'team';
 export type ForgettingPolicy = 'FIFO' | 'LRU';
 export interface ICreateMemoryProps {
   name: string;
-  memory_type: MemoryType[];
+  // Which extraction pipelines this memory runs. memory_facts is the default;
+  // raw is always stored and is added by the server, so it is not expected here.
+  memory_type?: MemoryType[];
   embd_id: string;
   llm_id: string;
+  // Optional decision model: it pre-screens consolidation and reranks recall.
+  // Empty means "screen nothing" and keep the fused recall order.
+  decision_id?: string;
+  // Optional reranking model, reached only when no decision model is set.
+  rerank_id?: string;
 }
 export interface IMemory extends ICreateMemoryProps {
   id: string;

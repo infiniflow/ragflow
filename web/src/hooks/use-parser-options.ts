@@ -58,6 +58,28 @@ export function resolveBuiltinParserId(rawId: string) {
   return LegacyBuiltinParserAliases[rawId] ?? rawId;
 }
 
+// Builtin pipelines come in two families (see the Go registry): parsing
+// pipelines parse dataset documents, memory pipelines consume memory messages.
+// The catalog lists both because a memory pipeline is a canvas a user can open,
+// but a parser picker must offer only the parsing family — the backend rejects a
+// memory pipeline as a document's parser_id, since it declares no file family
+// and would never parse the file. Entries without a kind predate the field and
+// are parsing pipelines.
+export function isDocumentParser(item: { kind?: string }) {
+  return item.kind !== 'memory';
+}
+
+// builtinParserOptions maps the builtin pipeline catalog onto parser-picker
+// options, dropping the memory family. The catalog is shared with the builtin
+// pipeline list UI, which shows both families.
+export function builtinParserOptions(
+  canvas: Array<{ id: string; title: string; kind?: string }> = [],
+): Array<{ label: string; value: string }> {
+  return canvas
+    .filter(isDocumentParser)
+    .map((item) => ({ label: item.title, value: item.id }));
+}
+
 // buildParserSelectValue derives the ParserTreeSelect value from the form's
 // parse_type / parser_id / pipeline_id / pipeline_version_id fields. Builtin
 // ids pass through the legacy alias map so old saved values keep matching an

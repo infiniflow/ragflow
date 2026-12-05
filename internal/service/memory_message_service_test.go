@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
@@ -278,5 +279,73 @@ func TestGenerateRawMessageID_Unique(t *testing.T) {
 	}
 	if a <= 0 || b <= 0 {
 		t.Errorf("expected positive ids, got a=%d b=%d", a, b)
+	}
+}
+
+// TestSplitTranscriptChunksCutsAtLineBoundaries pins the chunker the transcript
+// channel reads: every chunk fits the retrieval size, no line is lost, and a
+// multi-byte character is never cut in half.
+func TestSplitTranscriptChunksCutsAtLineBoundaries(t *testing.T) {
+	if got := splitTranscriptChunks("short transcript"); len(got) != 1 {
+		t.Fatalf("short content = %d chunks, want 1", len(got))
+	}
+	if got := splitTranscriptChunks("   "); got != nil {
+		t.Fatalf("blank content = %#v, want none", got)
+	}
+
+	line := strings.Repeat("用户输入一", 400) // 2000 bytes of multi-byte text
+	body := strings.Join([]string{line, line, line, line}, "\n")
+	chunks := splitTranscriptChunks(body)
+	if len(chunks) < 2 {
+		t.Fatalf("long content = %d chunks, want more than one", len(chunks))
+	}
+	rejoined := strings.Join(chunks, "\n")
+	if strings.Join(strings.Fields(rejoined), "") != strings.Join(strings.Fields(body), "") {
+		t.Fatal("chunking lost or reordered content")
+	}
+	for index, chunk := range chunks {
+		if len(chunk) > memoryTranscriptChunkChars {
+			t.Fatalf("chunk %d holds %d bytes, want at most %d", index, len(chunk), memoryTranscriptChunkChars)
+		}
+		if !utf8.ValidString(chunk) {
+			t.Fatalf("chunk %d split a multi-byte character", index)
+		}
+	}
+}
+
+// TestBuildTranscriptMessagesStoresChunks pins the row shape: chunks carry the
+// transcript type and the session they came from, so the channel can read them
+// by type and a page can still tell which session it is looking at.
+func TestBuildTranscriptMessagesStoresChunks(t *testing.T) {
+	turns := make([]MemoryTurn, 0, 6)
+	for i := 0; i < 6; i++ {
+		turns = append(turns, MemoryTurn{
+			UserInput:     strings.Repeat("question about the budget tracker ", 40),
+			AgentResponse: strings.Repeat("answer with the concrete numbers ", 40),
+			CreatedAt:     "2024-04-05T10:00:00",
+		})
+	}
+	rows := buildTranscriptMessages(t.Context(), nil, "mem-1", MemoryMessage{SessionID: "s1", Turns: turns})
+	if len(rows) < 2 {
+		t.Fatalf("transcript rows = %d, want more than one chunk", len(rows))
+	}
+	for _, row := range rows {
+		if row["message_type"] != memoryTranscriptMessageType {
+			t.Fatalf("row type = %v", row["message_type"])
+		}
+		if row["session_id"] != "s1" {
+			t.Fatalf("row session = %v", row["session_id"])
+		}
+		if len(memoryStringParam(row["content"])) > memoryTranscriptChunkChars {
+			t.Fatalf("row holds %d bytes, want at most %d", len(memoryStringParam(row["content"])), memoryTranscriptChunkChars)
+		}
+	}
+
+	short := buildTranscriptMessages(t.Context(), nil, "mem-1", MemoryMessage{
+		SessionID: "s1",
+		Turns:     []MemoryTurn{{UserInput: "hi", AgentResponse: "hello"}},
+	})
+	if len(short) != 0 {
+		t.Fatalf("a single-chunk transcript wrote %d rows, want none", len(short))
 	}
 }

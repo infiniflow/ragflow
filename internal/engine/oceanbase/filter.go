@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+
+	"ragflow/internal/engine/types"
 )
 
 // chunkFilterUsesExtra takes a nil schema when the caller is deciding whether
@@ -117,21 +119,30 @@ func buildFilter(condition map[string]interface{}, kind string, schema chunkTabl
 				parts = append(parts, schema.filterColumn(kind, column, false)+" IS NOT NULL")
 			}
 		case "must_not":
-			object, ok := value.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			column, ok := object["exists"].(string)
-			if !ok {
-				continue
-			}
-			if kind == "memory" {
-				column = mapMemoryField(column)
-			} else if kind == "chunk" {
-				column = mapChunkField(column)
-			}
-			if valid[column] {
-				parts = append(parts, schema.filterColumn(kind, column, false)+" IS NULL")
+			// Each exclusion is negated on its own: the list form carries
+			// independent exclusions, and negating their conjunction would let
+			// a row that satisfies only one of them through.
+			for _, exclusion := range types.FilterExclusions(value) {
+				if column, ok := types.LoneExistsField(exclusion); ok {
+					if kind == "memory" {
+						column = mapMemoryField(column)
+					} else if kind == "chunk" {
+						column = mapChunkField(column)
+					}
+					if valid[column] {
+						parts = append(parts, schema.filterColumn(kind, column, false)+" IS NULL")
+					}
+					continue
+				}
+				part, partArgs, err := buildFilter(exclusion, kind, schema)
+				if err != nil {
+					return "", nil, err
+				}
+				if part == "" || part == "1=1" {
+					continue
+				}
+				parts = append(parts, "NOT ("+part+")")
+				args = append(args, partArgs...)
 			}
 		case "metadata_filtering_conditions":
 			part, partArgs, err := buildMetadataFilter(value)

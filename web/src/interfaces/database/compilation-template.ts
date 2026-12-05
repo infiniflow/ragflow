@@ -5,9 +5,21 @@ export interface ICompilationTemplateField {
   [key: string]: string | undefined;
 }
 
+// Extra keys the model has to emit beyond the fixed row shape. They are part of
+// the section, not of a field type: the compiler renders them into the response
+// skeleton, and a key that only appears in a field's `rule` is never emitted.
+export interface ICompilationTemplateOutputField {
+  name?: string;
+  type?: string;
+  required?: boolean;
+  description?: string;
+  shape?: string;
+}
+
 export interface ICompilationTemplateSection {
   description?: string;
   fields: ICompilationTemplateField[];
+  output_fields?: ICompilationTemplateOutputField[];
 }
 
 export interface ICompilationTemplateRaptorConfig {

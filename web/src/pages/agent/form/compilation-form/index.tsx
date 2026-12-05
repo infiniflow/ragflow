@@ -26,13 +26,32 @@ import { buildOutputList } from '../../utils/build-output-list';
 import { FormWrapper } from '../components/form-wrapper';
 import { Output } from '../components/output';
 
+/**
+ * A compiler node is configured by exactly one of three selectors: a template
+ * group, a single compilation template, or a builtin compiler. The latter is
+ * resolved from the compilers shipped with the product, so a node can compile
+ * without any user-created template at all.
+ */
 export function buildCompilationFormSchema(t: TFunction) {
-  return z.object({
-    compilation_template_group_id: z
-      .string()
-      .min(1, t('knowledgeConfiguration.compilationTemplateRequired')),
-    ...LlmSettingSchema,
-  });
+  return z
+    .object({
+      compilation_template_group_id: z.string().optional(),
+      compilation_template_id: z.string().optional(),
+      builtin_compiler_id: z.string().optional(),
+      ...LlmSettingSchema,
+    })
+    .refine(
+      (values) =>
+        Boolean(
+          values.compilation_template_group_id ||
+          values.compilation_template_id ||
+          values.builtin_compiler_id,
+        ),
+      {
+        path: ['compilation_template_group_id'],
+        message: t('knowledgeConfiguration.compilationTemplateRequired'),
+      },
+    );
 }
 
 function useFormSchema() {
@@ -85,7 +104,11 @@ const CompilationForm = ({
   return (
     <Form {...form}>
       <FormWrapper>
-        <CompilationTemplateFormField name="compilation_template_group_id"></CompilationTemplateFormField>
+        <CompilationTemplateFormField
+          name="compilation_template_group_id"
+          builtinCompilerName="builtin_compiler_id"
+          templateIdName="compilation_template_id"
+        ></CompilationTemplateFormField>
         <LlmSettingFieldItems
           resourceTenantId={resourceTenantId}
         ></LlmSettingFieldItems>

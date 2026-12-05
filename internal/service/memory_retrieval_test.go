@@ -1,0 +1,631 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/entity"
+)
+
+func memoryTestRow(id, content, validAt string, entities []string, extra map[string]interface{}) map[string]interface{} {
+	meta := memoryRowMeta{EntityKeys: entities}
+	row := map[string]interface{}{
+		"id":           id,
+		"message_id":   id,
+		"message_type": "memory_facts",
+		"content":      content,
+		"valid_at":     validAt,
+		"meta":         encodeMemoryRowMeta(meta),
+	}
+	for key, value := range extra {
+		row[key] = value
+	}
+	return row
+}
+
+// TestFusePrefersRowsFoundByMoreArms pins RRF's core property: two arms putting a
+// row near the top beats one arm putting another row first.
+func TestFusePrefersRowsFoundByMoreArms(t *testing.T) {
+	shared := memoryTestRow("1", "shared", "2026-03-01 00:00:00", nil, nil)
+	solo := memoryTestRow("2", "solo", "2026-03-01 00:00:00", nil, nil)
+	arms := []memoryArmResult{
+		{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{solo, shared}},
+		{Name: "bm25", Weight: 1, Rows: []map[string]interface{}{shared}},
+	}
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0)
+	if len(fused) != 2 {
+		t.Fatalf("fused %d rows, want 2", len(fused))
+	}
+	if fused[0].Row["id"] != "1" {
+		t.Fatalf("top row = %v, want the row both arms found", fused[0].Row["id"])
+	}
+	if len(fused[0].Arms) != 2 {
+		t.Fatalf("arms = %v, want both", fused[0].Arms)
+	}
+}
+
+// TestFuseDropsSourceRowsAlreadyFoldedIntoAnObservation pins the folding rule: a
+// page that shows the observation does not repeat the rows it was built from.
+func TestFuseDropsSourceRowsAlreadyFoldedIntoAnObservation(t *testing.T) {
+	observationMeta := memoryRowMeta{ObservationKey: "alice-employer", MergeGroup: "world:statement"}
+	observation := map[string]interface{}{
+		"id":           "obs-1",
+		"message_id":   "obs-1",
+		"message_type": memoryObservationType,
+		"content":      "Alice works at Acme",
+		"meta":         encodeMemoryRowMeta(observationMeta),
+	}
+	source := memoryTestRow("3", "Alice works at Acme", "", nil, map[string]interface{}{
+		"meta": encodeMemoryRowMeta(memoryRowMeta{ObservationID: "obs-1"}),
+	})
+	unrelated := memoryTestRow("4", "Bob works at Globex", "", nil, nil)
+	arms := []memoryArmResult{
+		{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{observation, source, unrelated}},
+	}
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0)
+	ids := make([]string, 0, len(fused))
+	for _, entry := range fused {
+		ids = append(ids, memoryStringParam(entry.Row["id"]))
+	}
+	joined := strings.Join(ids, ",")
+	if strings.Contains(joined, "3") {
+		t.Fatalf("a folded source row was returned: %s", joined)
+	}
+	if !strings.Contains(joined, "obs-1") || !strings.Contains(joined, "4") {
+		t.Fatalf("unexpected page: %s", joined)
+	}
+}
+
+// TestFuseKeepsPureReciprocalRankOrder pins what fusion no longer does: the page
+// is the arms' order, scored and merged, with no recency, proof-count, window or
+// speaker multiplier on top. Relevance is the reranker's decision, not a factor
+// hidden in fusion.
+func TestFuseKeepsPureReciprocalRankOrder(t *testing.T) {
+	first := memoryTestRow("1", "alice row", "2020-01-01 00:00:00", []string{"alice"}, nil)
+	second := memoryTestRow("2", "bob row", "2026-03-02 00:00:00", []string{"bob"}, nil)
+	third := memoryTestRow("3", "carol row", "2026-03-02 00:00:00", nil, map[string]interface{}{"fact_type": memoryFactTypeAssistant})
+	arms := []memoryArmResult{
+		{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{first, second}},
+		{Name: "bm25", Weight: 1, Rows: []map[string]interface{}{second, third}},
+	}
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0)
+	if len(fused) != 3 {
+		t.Fatalf("fused %d rows, want 3", len(fused))
+	}
+	// second is in both arms at index 1 and 0, so it leads; first and third tie on
+	// one contribution each and keep the deterministic newest-first tiebreak.
+	if fused[0].Row["id"] != "2" {
+		t.Fatalf("top row = %v, want the row both arms found", fused[0].Row["id"])
+	}
+	wantScores := map[string]float64{
+		"2": 1/float64(memoryRRFDefaultK+2) + 1/float64(memoryRRFDefaultK+1),
+		"1": 1 / float64(memoryRRFDefaultK+1),
+		"3": 1 / float64(memoryRRFDefaultK+2),
+	}
+	for _, entry := range fused {
+		id := memoryStringParam(entry.Row["id"])
+		if diff := entry.Score - wantScores[id]; diff > 1e-12 || diff < -1e-12 {
+			t.Fatalf("row %s score = %v, want %v", id, entry.Score, wantScores[id])
+		}
+	}
+}
+
+// TestQuestionWindowReadsExplicitDates pins the window extraction, including the
+// forms it must refuse.
+func TestQuestionWindowReadsExplicitDates(t *testing.T) {
+	reference := time.Date(2026, 5, 1, 12, 0, 0, 0, time.Local)
+	tests := []struct {
+		question string
+		wantFrom string
+		wantTo   string
+		want     bool
+	}{
+		{"What did I ship in March 2026?", "2026-03-01", "2026-03-31", true},
+		{"What happened between 2019 and 2021?", "2019-01-01", "2021-12-31", true},
+		{"Where did we go on 2026-03-14?", "2026-03-14", "2026-03-14", true},
+		{"What did I do in 2020?", "2020-01-01", "2020-12-31", true},
+		// A title, not a period: no preposition, so no window.
+		{"Summarise the 2019 report.", "", "", false},
+		{"What is my favourite colour?", "", "", false},
+	}
+	for _, test := range tests {
+		window, ok := memoryQuestionWindow(test.question, memoryValidityFilter{})
+		if ok != test.want {
+			t.Fatalf("%q: window=%v, want %v", test.question, ok, test.want)
+		}
+		if !ok {
+			continue
+		}
+		if got := window.From.Format("2006-01-02"); got != test.wantFrom {
+			t.Fatalf("%q: from = %s, want %s", test.question, got, test.wantFrom)
+		}
+		if got := window.To.Format("2006-01-02"); got != test.wantTo {
+			t.Fatalf("%q: to = %s, want %s", test.question, got, test.wantTo)
+		}
+	}
+	_ = reference
+}
+
+// TestArmSelectionSupportsAblation pins the `arms` knob: no value runs every arm,
+// a subset runs exactly that subset, and a typo is rejected at the API boundary
+// instead of silently dropping an arm.
+func TestArmSelectionSupportsAblation(t *testing.T) {
+	all := memoryArmSelection(nil)
+	for _, arm := range []memoryRetrievalArm{memoryArmSemantic, memoryArmBm25, memoryArmGraph, memoryArmTemporal} {
+		if !all[arm] {
+			t.Fatalf("arm %s must be enabled by default", arm)
+		}
+	}
+
+	subset := memoryArmSelection(map[string]interface{}{"arms": "Bm25, graph"})
+	if !subset[memoryArmBm25] || !subset[memoryArmGraph] {
+		t.Fatalf("named arms missing: %+v", subset)
+	}
+	if subset[memoryArmSemantic] || subset[memoryArmTemporal] {
+		t.Fatalf("unnamed arms must not run: %+v", subset)
+	}
+
+	if err := ValidateMemoryArms("semantic,bm25"); err != nil {
+		t.Fatalf("a known arm list was rejected: %v", err)
+	}
+	if err := ValidateMemoryArms(nil); err != nil {
+		t.Fatalf("an omitted arm list was rejected: %v", err)
+	}
+	err := ValidateMemoryArms("semantic,graphy")
+	if err == nil || !strings.Contains(err.Error(), "graphy") {
+		t.Fatalf("unknown arm error = %v, want it to name the typo", err)
+	}
+}
+
+// TestTemporalArmOnlyRunsOnAWindow pins the gate added around the temporal arm.
+//
+// The arm answers "the newest rows", which on a timeless question is a vote for
+// whichever session happened last rather than a match. It therefore runs only
+// when the question names a period, or when the caller named the arm itself —
+// the second half is what keeps `arms=temporal` ablations and the integration
+// tests working.
+func TestTemporalArmOnlyRunsOnAWindow(t *testing.T) {
+	defaults := map[string]interface{}{}
+	if !memoryArmSelection(defaults)[memoryArmTemporal] {
+		t.Fatal("the temporal arm must still be selected by default before gating")
+	}
+	if memoryArmExplicitlyRequested(defaults, memoryArmTemporal) {
+		t.Fatal("an empty arms list must not count as an explicit request")
+	}
+
+	explicit := map[string]interface{}{"arms": "bm25, temporal"}
+	if !memoryArmExplicitlyRequested(explicit, memoryArmTemporal) {
+		t.Fatal("a named temporal arm must count as an explicit request")
+	}
+	if memoryArmExplicitlyRequested(explicit, memoryArmSemantic) {
+		t.Fatal("an unnamed arm must not count as an explicit request")
+	}
+
+	// A question with a year opens a window; a timeless one does not.
+	if _, ok := memoryQuestionWindow("what did I do in 2024", memoryValidityFilter{}); !ok {
+		t.Fatal("a year in the question must open a window")
+	}
+	if _, ok := memoryQuestionWindow("what is my favourite database", memoryValidityFilter{}); ok {
+		t.Fatal("a timeless question must not open a window")
+	}
+}
+
+// TestFusionDepthStaysDeeperThanThePage pins the pool depth for both reranker
+// states. It has to exceed the page or the date balance has nothing to cut from.
+func TestFusionDepthStaysDeeperThanThePage(t *testing.T) {
+	const topN = 60
+	if got := memoryFusionDepth(0, topN, false); got <= topN {
+		t.Fatalf("depth without a reranker = %d, want more than the page %d", got, topN)
+	}
+	if got := memoryFusionDepth(0, topN, false); got != topN*memoryNoRerankDepthFactor {
+		t.Fatalf("depth without a reranker = %d, want %d", got, topN*memoryNoRerankDepthFactor)
+	}
+	if got := memoryFusionDepth(0, topN, true); got <= memoryFusionDepth(0, topN, false) {
+		t.Fatalf("a reranker must deepen the pool, got %d", got)
+	}
+	if got := memoryFusionDepth(0, 10000, true); got != memoryRerankPoolCap {
+		t.Fatalf("depth = %d, want the %d cap", got, memoryRerankPoolCap)
+	}
+	if got := memoryFusionDepth(60, 60, false); got <= 60+60 {
+		t.Fatalf("an offset page must still fetch past itself, got %d", got)
+	}
+}
+
+// TestMessageIDScopeStaysNumeric pins the graph arm's filter type. The id list
+// must reach the engine as numbers: Infinity renders []interface{} of int64 as a
+// bare IN, while a []string would compare an integer column against text.
+func TestMessageIDScopeStaysNumeric(t *testing.T) {
+	scope := memoryScopeWithMessageIDs(map[string]interface{}{"memory_id": []string{"mem-1"}}, []int64{7, 9})
+	values, ok := scope["message_id"].([]interface{})
+	if !ok {
+		t.Fatalf("message_id scope = %T, want []interface{}", scope["message_id"])
+	}
+	if len(values) != 2 {
+		t.Fatalf("message_id scope = %v", values)
+	}
+	for index, want := range []int64{7, 9} {
+		if got, ok := values[index].(int64); !ok || got != want {
+			t.Fatalf("message_id[%d] = %#v, want int64 %d", index, values[index], want)
+		}
+	}
+	if _, carried := scope["memory_id"]; !carried {
+		t.Fatal("narrowing the scope dropped the memory id")
+	}
+}
+
+// TestEntitySeedScopeLiftsOnlyTheScaffoldingExclusion pins the graph arm's
+// scope: it must reach entity rows, which the ordinary recall scope hides, while
+// still hiding forgotten rows.
+func TestEntitySeedScopeLiftsOnlyTheScaffoldingExclusion(t *testing.T) {
+	scope := map[string]interface{}{
+		"memory_id":    []string{"mem-1"},
+		"message_type": []string{"memory_facts"},
+		"must_not": []interface{}{
+			map[string]interface{}{"exists": "forget_at"},
+			map[string]interface{}{"message_type": []string{"entity", "link"}},
+		},
+	}
+	seed := memoryEntitySeedScope(scope)
+	if types, _ := seed["message_type"].([]string); len(types) != 1 || types[0] != memoryEntityMessageType {
+		t.Fatalf("seed message_type = %v", seed["message_type"])
+	}
+	exclusions, ok := seed["must_not"].([]interface{})
+	if !ok || len(exclusions) != 1 {
+		t.Fatalf("seed must_not = %#v, want only the forgotten-row exclusion", seed["must_not"])
+	}
+	first, _ := exclusions[0].(map[string]interface{})
+	if first["exists"] != "forget_at" {
+		t.Fatalf("seed kept the wrong exclusion: %#v", exclusions[0])
+	}
+	if len(scope["must_not"].([]interface{})) != 2 {
+		t.Fatal("the caller's scope must not be mutated")
+	}
+}
+
+// TestQuestionEntityKeysAnchorTheGraphArm pins the entity anchor: a capitalised
+// or quoted name in the question yields the extractor's key, and an entity row
+// matches on its name or an alias.
+func TestQuestionEntityKeysAnchorTheGraphArm(t *testing.T) {
+	keys := memoryQuestionEntityKeys(`Where did "Acme Corp" move its Berlin office?`)
+	joined := strings.Join(keys, ",")
+	for _, want := range []string{"acme corp", "berlin"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("keys = %v, want %q", keys, want)
+		}
+	}
+
+	row := map[string]interface{}{
+		"content": "Acme Corporation",
+		"meta":    encodeMemoryRowMeta(memoryRowMeta{Aliases: []string{"Acme Corp"}}),
+	}
+	if !memoryQuestionNamesEntity(row, keys) {
+		t.Fatal("an alias of the named entity must count as named")
+	}
+	if memoryQuestionNamesEntity(map[string]interface{}{"content": "Globex"}, keys) {
+		t.Fatal("an unrelated entity must not count as named")
+	}
+	if keys := memoryQuestionEntityKeys("where did it happen?"); len(keys) != 0 {
+		t.Fatalf("a question naming nothing produced keys: %v", keys)
+	}
+}
+
+// armsRecordingEngine answers each recall arm with canned rows and records the
+// requests, so a test can assert the arm wiring without a real engine.
+type armsRecordingEngine struct {
+	fakeChatDocEngine
+	requests []*enginetypes.SearchRequest
+	answer   func(*enginetypes.SearchRequest) ([]map[string]interface{}, error)
+}
+
+func (e *armsRecordingEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	e.requests = append(e.requests, req)
+	rows, err := e.answer(req)
+	if err != nil {
+		return nil, err
+	}
+	return &enginetypes.SearchResult{Chunks: rows, Total: int64(len(rows))}, nil
+}
+
+func memoryFactsTestService(docEngine *armsRecordingEngine) *MemoryService {
+	return &MemoryService{docEngine: docEngine}
+}
+
+func memoryFactsTestMemories() []*entity.Memory {
+	return []*entity.Memory{{ID: "mem-1", TenantID: "tenant-1", EmbdID: "emb-1"}}
+}
+
+// TestSearchFactsWithArmsBuildsTheGraphHop pins the graph arm's two queries: the
+// entity seed read is scoped to entity rows, and the fact read is narrowed by a
+// numeric message_id list. A failure of either must not take the page down.
+func TestSearchFactsWithArmsBuildsTheGraphHop(t *testing.T) {
+	entityRow := map[string]interface{}{
+		"id":           "mem-1_101",
+		"message_id":   int64(101),
+		"message_type": memoryEntityMessageType,
+		"content":      "Alice Zhang",
+		"meta":         encodeMemoryRowMeta(memoryRowMeta{SourceMessageIDs: []int64{11, 12}}),
+	}
+	fact := func(id int64) map[string]interface{} {
+		return map[string]interface{}{
+			"id":           "mem-1_" + memoryStringParam(id),
+			"message_id":   id,
+			"message_type": "memory_facts",
+			"content":      "Alice leads infrastructure",
+			"valid_at":     "2026-03-14 09:30:00",
+		}
+	}
+	service := memoryFactsTestService(&armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			if types, _ := req.Filter["message_type"].([]string); len(types) == 1 && types[0] == memoryEntityMessageType {
+				return []map[string]interface{}{entityRow}, nil
+			}
+			if ids, ok := req.Filter["message_id"].([]interface{}); ok {
+				if len(ids) != 2 {
+					t.Fatalf("graph fact read scope = %v", req.Filter["message_id"])
+				}
+				for _, id := range ids {
+					if _, numeric := id.(int64); !numeric {
+						t.Fatalf("graph fact read used a non-numeric id: %#v", id)
+					}
+				}
+				return []map[string]interface{}{fact(11), fact(12)}, nil
+			}
+			return []map[string]interface{}{fact(12)}, nil
+		},
+	})
+
+	rows, code, err := service.searchFactsWithArms(
+		t.Context(),
+		memoryFactsTestMemories(),
+		map[string]interface{}{"memory_id": []string{"mem-1"}, "message_type": []string{"memory_facts"}},
+		memoryValidityFilter{},
+		"Where does Alice work?",
+		10,
+		0,
+		map[string]interface{}{"arms": "bm25,graph"},
+	)
+	if err != nil || code != 0 {
+		t.Fatalf("searchFactsWithArms() = %v, code %v", err, code)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("returned %d rows, want the two graph facts", len(rows))
+	}
+	// The page is selected by relevance but presented chronologically inside a
+	// session (groupMemoryPageByChronology): these two rows share a session and a
+	// day, so they come out in message order even though 12 fused higher. What
+	// the assertion has to pin is that 12 is still on the page and still carries
+	// the graph arm; the head position belongs to the chronology, not the score.
+	var shared map[string]interface{}
+	for _, row := range rows {
+		if row["message_id"] == int64(12) {
+			shared = row
+		}
+	}
+	if shared == nil {
+		t.Fatalf("the row both bm25 and graph found is off the page: %v", rows)
+	}
+	if arms, _ := shared["retrieval"].(string); !strings.Contains(arms, "graph") {
+		t.Fatalf("row explanation = %v", shared["retrieval"])
+	}
+}
+
+// TestSearchFactsWithArmsIsFailOpen pins the reliability rule: one arm erroring
+// leaves the page to the others, while every enabled arm erroring is a server
+// error rather than an empty answer.
+func TestSearchFactsWithArmsIsFailOpen(t *testing.T) {
+	failing := errors.New("engine unavailable")
+	service := memoryFactsTestService(&armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			// The temporal arm carries no match expression.
+			if len(req.MatchExprs) == 0 {
+				return nil, failing
+			}
+			return []map[string]interface{}{memoryTestRow("7", "Alice leads infrastructure", "2026-03-14 09:30:00", nil, nil)}, nil
+		},
+	})
+
+	rows, _, err := service.searchFactsWithArms(
+		t.Context(),
+		memoryFactsTestMemories(),
+		map[string]interface{}{"memory_id": []string{"mem-1"}},
+		memoryValidityFilter{},
+		"Who leads infrastructure?",
+		10,
+		0,
+		map[string]interface{}{"arms": "bm25,temporal"},
+	)
+	if err != nil {
+		t.Fatalf("a single failing arm must not fail the query: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %v, want the bm25 hit", rows)
+	}
+
+	_, code, err := service.searchFactsWithArms(
+		t.Context(),
+		memoryFactsTestMemories(),
+		map[string]interface{}{"memory_id": []string{"mem-1"}},
+		memoryValidityFilter{},
+		"Who leads infrastructure?",
+		10,
+		0,
+		map[string]interface{}{"arms": "temporal"},
+	)
+	if err == nil || code == 0 {
+		t.Fatalf("every arm failing must surface an error, got code %v err %v", code, err)
+	}
+}
+
+// TestMemoryTopicPageSpreadsAcrossSessions pins the distribution of the
+// ordered-aspect page. The sequence is the answer to an ordering question, so
+// every session it covers has to appear — spending the whole quota on the
+// earliest session is the same failure as a relevance page — while the order
+// inside one session survives.
+func TestMemoryTopicPageSpreadsAcrossSessions(t *testing.T) {
+	rows := []map[string]interface{}{
+		{"id": "t1", "session_id": "s1", "content": "authentication"},
+		{"id": "t2", "session_id": "s1", "content": "expense tracking"},
+		{"id": "t3", "session_id": "s1", "content": "charts"},
+		{"id": "t4", "session_id": "s2", "content": "transaction errors"},
+		{"id": "t5", "session_id": "s3", "content": "security before deploy"},
+	}
+	page := memoryTopicPage(rows, 4)
+	got := make([]string, 0, len(page))
+	for _, entry := range page {
+		got = append(got, memoryStringParam(entry.Row["id"]))
+	}
+	// Round-robin: one line per session first, then the next round.
+	want := []string{"t1", "t4", "t5", "t2"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("topic page = %v, want %v", got, want)
+	}
+
+	if page := memoryTopicPage(rows, 0); page != nil {
+		t.Fatalf("quota 0 must leave the page untouched, got %d rows", len(page))
+	}
+	// A quota past the sequence returns what exists instead of padding.
+	if page := memoryTopicPage(rows, 20); len(page) != len(rows) {
+		t.Fatalf("quota past the sequence produced %d rows, want %d", len(page), len(rows))
+	}
+	if page := memoryTopicPage(nil, 4); page != nil {
+		t.Fatalf("no rows must produce no page, got %d rows", len(page))
+	}
+}
+
+// TestMemoryTopicQuotaParam pins the knob: absent or non-positive means the page
+// stays relevance-only, which is the behaviour every existing caller relies on.
+func TestMemoryTopicQuotaParam(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]interface{}
+		want   int
+	}{
+		{name: "absent", params: map[string]interface{}{}, want: 0},
+		{name: "int", params: map[string]interface{}{"topic_quota": 6}, want: 6},
+		{name: "float", params: map[string]interface{}{"topic_quota": 8.0}, want: 8},
+		{name: "string", params: map[string]interface{}{"topic_quota": "12"}, want: 12},
+		{name: "zero", params: map[string]interface{}{"topic_quota": 0}, want: 0},
+		{name: "negative", params: map[string]interface{}{"topic_quota": -3}, want: 0},
+		{name: "garbage", params: map[string]interface{}{"topic_quota": "many"}, want: 0},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := memoryTopicQuotaParam(testCase.params); got != testCase.want {
+				t.Fatalf("topic_quota = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestMemoryRawQuotaParam pins the transcript quota: absent or non-positive keeps
+// the page facts-only, which every existing caller relies on.
+func TestMemoryRawQuotaParam(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]interface{}
+		want   int
+	}{
+		{name: "absent", params: map[string]interface{}{}, want: 0},
+		{name: "int", params: map[string]interface{}{"raw_quota": 12}, want: 12},
+		{name: "string", params: map[string]interface{}{"raw_quota": "8"}, want: 8},
+		{name: "zero", params: map[string]interface{}{"raw_quota": 0}, want: 0},
+		{name: "negative", params: map[string]interface{}{"raw_quota": -2}, want: 0},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := memoryRawQuotaParam(testCase.params); got != testCase.want {
+				t.Fatalf("raw_quota = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestInterleaveRowsBySession pins the transcript distribution: the quota is a
+// page budget, so it must cover the sessions the read saw before repeating one.
+func TestInterleaveRowsBySession(t *testing.T) {
+	rows := []map[string]interface{}{
+		{"id": "a1", "session_id": "s1"},
+		{"id": "a2", "session_id": "s1"},
+		{"id": "a3", "session_id": "s1"},
+		{"id": "b1", "session_id": "s2"},
+	}
+	got := interleaveRowsBySession(rows, 3)
+	ids := make([]string, 0, len(got))
+	for _, row := range got {
+		ids = append(ids, memoryStringParam(row["id"]))
+	}
+	if strings.Join(ids, ",") != "a1,b1,a2" {
+		t.Fatalf("interleaved ids = %v, want a1,b1,a2", ids)
+	}
+	if got := interleaveRowsBySession(rows, 10); len(got) != len(rows) {
+		t.Fatalf("limit past the read returned %d rows, want all %d", len(got), len(rows))
+	}
+}
+
+// TestMemorySummaryIntent pins which questions earn the transcript quota: a
+// summary wants the whole conversation, an ordering question wants the sequence,
+// and a fact question wants neither.
+func TestMemorySummaryIntent(t *testing.T) {
+	for _, question := range []string{
+		"Can you provide a comprehensive summary of how my budget tracker project has progressed across our conversations?",
+		"Give me an overview of everything we discussed.",
+		"Recap the work I did on the budget tracker.",
+	} {
+		if !memorySummaryIntent(question) {
+			t.Fatalf("%q must be a summary question", question)
+		}
+	}
+	for _, question := range []string{
+		"",
+		"Can you list the order in which I brought up different aspects across our conversations?",
+		"What is the average response time of the dashboard API?",
+	} {
+		if memorySummaryIntent(question) {
+			t.Fatalf("%q must not be a summary question", question)
+		}
+	}
+}
+
+// TestMemoryRawQuotaForResolvesTheDefault pins the precedence: an explicit quota
+// wins — including an explicit zero — and the summary default only applies to the
+// first page of a summary question.
+func TestMemoryRawQuotaForResolvesTheDefault(t *testing.T) {
+	summary := "Can you provide a comprehensive summary of the project?"
+	fact := "What is the average response time of the dashboard API?"
+
+	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 0); got != memorySummaryRawQuota {
+		t.Fatalf("summary page quota = %d, want the default %d", got, memorySummaryRawQuota)
+	}
+	if got := memoryRawQuotaFor(fact, map[string]interface{}{}, 0); got != 0 {
+		t.Fatalf("fact page quota = %d, want none", got)
+	}
+	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 40); got != 0 {
+		t.Fatalf("second page quota = %d, want none (the transcript is page one only)", got)
+	}
+	if got := memoryRawQuotaFor(summary, map[string]interface{}{"raw_quota": 8}, 0); got != 8 {
+		t.Fatalf("explicit quota = %d, want 8", got)
+	}
+	if got := memoryRawQuotaFor(summary, map[string]interface{}{"raw_quota": 0}, 0); got != 0 {
+		t.Fatalf("explicit zero = %d, want 0 (the caller must be able to turn it off)", got)
+	}
+}

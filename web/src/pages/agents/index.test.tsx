@@ -28,6 +28,10 @@ jest.mock(
 );
 jest.mock('@/hooks/use-compilation-template-group-request', () => ({
   useDeleteCompilationTemplateGroup: () => ({ deleteGroup: jest.fn() }),
+  useCreateCompilationTemplateGroup: () => ({
+    createGroup: jest.fn(),
+    loading: false,
+  }),
 }));
 jest.mock('@/hooks/logic-hooks', () => ({
   useGoToPreviousPageOnEmpty: jest.fn(),
@@ -234,14 +238,14 @@ describe('Agents create actions per tab', () => {
     expect(screen.getByText('Import JSON file')).toBeInTheDocument();
   });
 
-  it('shows only blank creation on the Compilation tab', () => {
+  it('shows the empty card on the Compilation tab when the caller owns no operator', () => {
     setListPage({ data: [], debouncedSearchString: '' });
     renderAgents(
       `/agents?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
     );
-    expect(screen.getByText('Create from blank')).toBeInTheDocument();
-    expect(screen.queryByText('Create from template')).toBeNull();
-    expect(screen.queryByText('Import JSON file')).toBeNull();
+    // The Compiler tab lists the caller's own compilation template groups only:
+    // the memory compilers behind the memory pipelines are not operators here.
+    expect(screen.getByTestId('agents-empty-create')).toBeInTheDocument();
   });
 
   it('navigates straight to the compilation editor from the + button (no dropdown)', () => {
@@ -260,15 +264,6 @@ describe('Agents create actions per tab', () => {
     expect(mockNavigateToAgentTemplates).toHaveBeenCalledWith(
       AgentCategory.AgentCanvas,
     );
-  });
-
-  it('opens the compilation editor for blank creation on the Compilation tab', () => {
-    setListPage({ data: [], debouncedSearchString: '' });
-    renderAgents(
-      `/agents?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
-    );
-    fireEvent.click(screen.getByTestId('agents-empty-create'));
-    expect(mockNavigateToCompilationEditor).toHaveBeenCalledWith();
   });
 
   it('scopes JSON import to the active tab category', () => {
@@ -328,15 +323,16 @@ describe('Agents empty-state (built-in pipeline regression)', () => {
     expect(screen.getByText('Import JSON file')).toBeInTheDocument();
   });
 
-  it('shows only blank creation in the Compilation empty card', () => {
-    setListPage({ data: [], debouncedSearchString: '' });
+  it('shows the search-empty card on a zero-match search in the Compilation tab', () => {
+    setListPage({ data: [], debouncedSearchString: 'zzz-no-match' });
     renderAgents(
       `/agents?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
     );
 
-    expect(screen.getByTestId('agents-empty-create')).toBeInTheDocument();
-    expect(screen.queryByText('Create from template')).toBeNull();
-    expect(screen.queryByText('Import JSON file')).toBeNull();
+    expect(screen.getByTestId('agents-search-empty')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('builtin-pipeline-section'),
+    ).not.toBeInTheDocument();
   });
 
   it('shows the search-empty card in the Workflow tab (built-ins not eligible)', () => {

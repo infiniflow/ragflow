@@ -26,7 +26,10 @@ import { ReactNode, useCallback } from 'react';
 import { UseFormReturn, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
-import { CompilationTemplateKind } from '@/constants/compilation';
+import {
+  CompilationTemplateKind,
+  isMemoryCompilerKind,
+} from '@/constants/compilation';
 import { TreeTemplateFields } from './tree-template-fields';
 import { useTemplateKindChange } from '../hooks/use-template-kind-change';
 import { FormSchemaType } from '../schema';
@@ -41,6 +44,7 @@ import { useTemplateSectionData } from '../hooks/use-template-section-data';
 
 import { AddFieldModal } from './add-field-modal';
 import { SectionFieldGrid } from './section-field-grid';
+import { SectionOutputFields } from './section-output-fields';
 
 type TemplateConfigurationProps = {
   form: UseFormReturn<FormSchemaType>;
@@ -116,13 +120,18 @@ export function TemplateConfiguration({
     (sectionName: string) => {
       return (
         sectionName === activeSectionTab && (
-          <SectionFieldGrid
-            key={`${activeFieldsPath}-${kind}`}
-            fieldsPath={activeFieldsPath}
-            sectionName={sectionName}
-            onOpenAddField={handleOpenAddField}
-            onEditField={handleOpenEditField}
-          />
+          <>
+            <SectionFieldGrid
+              key={`${activeFieldsPath}-${kind}`}
+              fieldsPath={activeFieldsPath}
+              sectionName={sectionName}
+              onOpenAddField={handleOpenAddField}
+              onEditField={handleOpenEditField}
+            />
+            <SectionOutputFields
+              sectionPath={`templates.${selectedTemplateIndex}.config.${sectionName}`}
+            />
+          </>
         )
       );
     },
@@ -132,6 +141,7 @@ export function TemplateConfiguration({
       kind,
       handleOpenAddField,
       handleOpenEditField,
+      selectedTemplateIndex,
     ],
   );
 
@@ -214,30 +224,32 @@ export function TemplateConfiguration({
           <TreeTemplateFields index={selectedTemplateIndex} />
         ) : (
           <>
-            {kind !== CompilationTemplateKind.Artifacts && !isEmpty(kind) && (
-              <>
-                <SwitchFormField
-                  name={`templates.${selectedTemplateIndex}.config.rechunk`}
-                  label={t('knowledgeCompilation.rechunkInput')}
-                  tooltip={t('knowledgeCompilation.rechunkInputTip')}
-                  vertical={false}
-                />
-                {rechunk && (
-                  <RAGFlowFormItem
-                    name={`templates.${selectedTemplateIndex}.config.rechunk_rules`}
-                    label={t('knowledgeCompilation.rechunkRules')}
-                  >
-                    <Textarea
-                      placeholder={t(
-                        'knowledgeCompilation.rechunkRulesPlaceholder',
-                      )}
-                      rows={6}
-                      resize="vertical"
-                    />
-                  </RAGFlowFormItem>
-                )}
-              </>
-            )}
+            {kind !== CompilationTemplateKind.Artifacts &&
+              !isEmpty(kind) &&
+              !isMemoryCompilerKind(kind) && (
+                <>
+                  <SwitchFormField
+                    name={`templates.${selectedTemplateIndex}.config.rechunk`}
+                    label={t('knowledgeCompilation.rechunkInput')}
+                    tooltip={t('knowledgeCompilation.rechunkInputTip')}
+                    vertical={false}
+                  />
+                  {rechunk && (
+                    <RAGFlowFormItem
+                      name={`templates.${selectedTemplateIndex}.config.rechunk_rules`}
+                      label={t('knowledgeCompilation.rechunkRules')}
+                    >
+                      <Textarea
+                        placeholder={t(
+                          'knowledgeCompilation.rechunkRulesPlaceholder',
+                        )}
+                        rows={6}
+                        resize="vertical"
+                      />
+                    </RAGFlowFormItem>
+                  )}
+                </>
+              )}
             {sectionNames.length > 0 && activeSectionTab && (
               <Tabs
                 value={activeSectionTab}

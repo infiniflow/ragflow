@@ -24,16 +24,35 @@ Once a memory contains messages, you cannot change its embedding model, the asso
 
 ![Memory basic information and model configuration](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/basic_information.jpg)
 
-### Memory Type
+### Memory Types
 
-Multiple memory types can be selected, but **Raw (`raw`)** is required and cannot be removed. When multiple types are selected, the system saves or extracts memories at different levels according to the selected types.
-
-Memory types can be changed only while the memory is empty.
+**Raw** messages are always stored. On top of that a memory runs two built-in compilation pipelines, each with its own extraction shape, and each shape can be selected on its own:
 
 - **Raw (`raw`)**: Saves the original conversation content between the user and the Agent. It is suitable for scenarios where the complete context needs to be traced, and it is also the basis for extracting other types of memory.
-- **Semantic (`semantic`)**: Extracts relatively stable facts, preferences, attributes, or background information, such as user preferences, customer profiles, and common requirements. It is suitable for long-term reuse.
-- **Episodic (`episodic`)**: Extracts experience records with time, conversation, or event context, such as a communication, a task execution result, or a staged event. It is suitable for tracing historical processes.
-- **Procedural (`procedural`)**: Extracts processes, steps, operating habits, or handling rules, such as fixed workflows and common handling methods. It is suitable for allowing Agents to reuse approaches in subsequent tasks.
+- **Semantic (`semantic`)**: Time-invariant knowledge — identity, role, background, stable preferences and habits, skills, certifications, relationships, constraints and definitions, including what the user states about themselves. Each row carries `valid_at` (when it became true; the conversation time for a timeless fact) and, when it applies, `invalid_at` (when it was repealed, corrected or disproven).
+- **Episodic (`episodic`)**: Time-bound events and experiences — what happened, with an absolute date inside the statement. `valid_at` is when the event started and `invalid_at` when it ended (equal to `valid_at` for a point event; omitted while the event is ongoing).
+- **Procedural (`procedural`)**: A repeatable way of doing something the conversation establishes: the short task label, the goal, the ordered steps, what must hold before step one, and the tools it uses.
+- **Memory facts (`memory_facts`)**: The separate hindsight-style fact graph — one statement per row with `fact_type` (`world` or `assistant`), `fact_kind` (`event` or `conversation`), an occurrence window and the entities the statement names. It costs a second extraction pass and is opt-in.
+
+`semantic`, `episodic` and `procedural` are three shapes of the same **memory notes** pipeline, so one LLM call covers whichever of them the memory selects; `memory_notes` as a `memory_type` value is the shorthand for all three. The selection decides what the compiler is asked to produce — a memory that picked only `semantic` never gets procedure rows. Rows are stored under the shape they were extracted as, so `message_type=semantic` returns semantic rows only, and `message_type=memory_notes` expands to the three shapes.
+
+Omitting `memory_type` means "every shape of the notes pipeline"; passing `["raw"]` explicitly keeps raw storage only. Once a memory contains messages, `memory_type` cannot be changed.
+
+### Observations and consolidation
+
+Extraction writes one row per statement of one conversation. A second, separate pass — consolidation — merges those rows into **observations**: one durable statement per subject and attribute.
+
+- A row that restates an observation adds evidence to it: the observation's `meta.source_ids` gains the row's message ids instead of a duplicate row being created.
+- A row with a changed value rewrites the observation's sentence and keeps the previous sentence in `meta.history`.
+- A row with no lasting knowledge (greeting, thanks, momentary state) is dropped, but it is still stamped with `consolidated_at` so it is never reconsidered.
+
+Every stored row carries a **fact type** in the `fact_type_kwd` column: `world` (a statement about the world), `assistant` (something the agent itself did or knows) or `observation` (a row consolidation produced). A row's consolidation partition is derived from its `message_type` and fact type, so "I deployed it" is never merged into "the service runs v2".
+
+Storage keeps scheme-neutral fields on a memory row, so adding another memory pipeline never adds a column: `fact_type_kwd` (the classification above), `consolidated_at` (when the consolidation pass processed the row), `consolidation_failed_at` (when a pass could not merge the row) and `meta` (the row's JSON state — its merge partition, its entities, and an observation's key, evidence and history).
+
+Consolidation runs on its own durable task after extraction stores rows, and a manual **Consolidate now** action queues the same pass. Every source row is stamped with `consolidated_at`, and with `meta.observation_id` when it landed in one, so a retry only reads what is still unconsolidated. A pass also runs on a schedule, so a memory whose rows were never consolidated is picked up without waiting for the next extraction.
+
+The message page shows the consolidation state of the selected memory (`Up to date`, `Pending`, `Running`, or `Failed`), the last consolidation time, and the observations themselves. A failed pass reports its error there and is retried by the durable task; queuing another pass manually is safe because a pass that already holds the memory completes without repeating the work. Rows a pass could not merge are stamped with `consolidation_failed_at` and listed as failed rows — **Retry failed rows** clears the mark and queues the pass again.
 
 ### Memory Size
 

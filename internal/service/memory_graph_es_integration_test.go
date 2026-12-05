@@ -1,0 +1,595 @@
+//go:build integration
+
+package service
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"ragflow/internal/engine"
+	"ragflow/internal/engine/elasticsearch"
+	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/entity"
+	"ragflow/internal/server/config"
+)
+
+// TestMemoryGraphWriteSideAgainstRealES proves the write side end to end on a
+// real Elasticsearch: the rows a memory ingest produces are read back from the
+// index and compared with what hindsight's ingestion model stores (entity rows
+// with a reverse mention index, link rows, closed validity intervals, numeric
+// time companions, evidence).
+//
+// Requires ES_TEST=1 and a reachable Elasticsearch (ES_HOST/ES_USERNAME/
+// ES_PASSWORD, defaults below point at the dev instance).
+func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
+	if os.Getenv("ES_TEST") != "1" {
+		t.Skip("requires ES_TEST=1 and a real Elasticsearch service")
+	}
+	hosts := os.Getenv("ES_HOST")
+	if hosts == "" {
+		hosts = "http://localhost:1200"
+	}
+	username := os.Getenv("ES_USERNAME")
+	if username == "" {
+		username = "elastic"
+	}
+	password := os.Getenv("ES_PASSWORD")
+	if password == "" {
+		password = "infini_rag_flow"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	esEngine, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
+		Hosts: hosts, Username: username, Password: password,
+	})
+	if err != nil {
+		t.Fatalf("connect elasticsearch: %v", err)
+	}
+	var docEngine engine.DocEngine = esEngine
+
+	tenant := fmt.Sprintf("verify%d", time.Now().UnixNano())
+	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: tenant}}
+	messages := &MemoryMessageService{memories: &MemoryService{docEngine: docEngine}}
+	index := MemoryIndexName(tenant)
+	if err := docEngine.CreateChunkStore(ctx, index, mem.ID, 8, "", ""); err != nil {
+		t.Fatalf("create memory index: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cleanupCancel()
+		_ = docEngine.DropChunkStore(cleanupCtx, index, mem.ID)
+		t.Logf("dropped temporary index %s", index)
+	})
+
+	msg := MemoryMessage{UserID: "u-1", AgentID: "a-1", SessionID: "s-1"}
+
+	// A previously stored fact the new extraction replaces.
+	oldItem := extractedMemory{
+		MessageID:   1,
+		MessageType: "memory_facts",
+		Content:     "Alice lived in Chengdu",
+		ValidAt:     "2026-11-01 08:00:00",
+		Meta: memoryRowMeta{
+			FactType: "world",
+			Entities: []string{"Alice", "Chengdu"},
+			Evidence: "she mentioned her apartment in Chengdu",
+		},
+	}
+	oldRow := buildExtractedMessage(0, mem.ID, msg, oldItem)
+	// The production insert path stamps doc_id right before the write.
+	oldRow["doc_id"] = mem.ID
+	if _, err := docEngine.InsertChunks(ctx, []map[string]interface{}{oldRow}, index, mem.ID, ""); err != nil {
+		t.Fatalf("insert existing fact: %v", err)
+	}
+
+	// The extraction: one caused fact, one replacing fact.
+	items := []extractedMemory{
+		{
+			MessageID:   2,
+			MessageType: "memory_facts",
+			Content:     "Alice got a new job at Acme",
+			ValidAt:     "2026-11-29 09:00:00",
+			Meta: memoryRowMeta{
+				FactType: "world",
+				Entities: []string{"Alice", "Acme"},
+				Evidence: "she starts at Acme on Monday",
+			},
+		},
+		{
+			MessageID:   3,
+			MessageType: "memory_facts",
+			Content:     "Alice moved to Shanghai",
+			ValidAt:     "2026-11-30 09:00:00",
+			Meta: memoryRowMeta{
+				FactType: "world",
+				Entities: []string{"Alice", "Shanghai"},
+				Evidence: "she said the move happened last week",
+				CausedBy: []string{"Alice got a new job at Acme"},
+			},
+		},
+	}
+	rows := make([]map[string]interface{}, 0, len(items))
+	for _, item := range items {
+		row := buildExtractedMessage(0, mem.ID, msg, item)
+		row["doc_id"] = mem.ID
+		rows = append(rows, row)
+	}
+	if _, err := docEngine.InsertChunks(ctx, rows, index, mem.ID, ""); err != nil {
+		t.Fatalf("insert extracted facts: %v", err)
+	}
+
+	// Elasticsearch refreshes on its own interval; the production read paths run
+	// seconds later, so the check waits for visibility rather than forcing it.
+	time.Sleep(1500 * time.Millisecond)
+
+	now := "2026-11-30 10:00:00"
+	recent := messages.loadRecentMemoryRows(ctx, mem, []string{"memory_facts"}, 50)
+	if len(recent) != 3 {
+		t.Fatalf("recent rows = %d, want 3", len(recent))
+	}
+	// The merge pass owns the supersede judgement: extraction sees one chunk and
+	// cannot know what the bank already holds, so the row behind the replaced
+	// value (message 1) is closed here against the row that replaced it (3).
+	messages.invalidateSupersededRows(ctx, mem, index, []int64{1}, 3, "2026-11-30 09:00:00")
+	messages.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(items, nil), now)
+	messages.writeMemoryLinks(ctx, mem, msg, items, nil, recent, now)
+
+	// Read everything back from the index.
+	all, err := docEngine.Search(ctx, &enginetypes.SearchRequest{
+		IndexNames: []string{index},
+		Limit:      50,
+		SelectFields: []string{
+			"id", "message_id", "message_type", "fact_type", "content",
+			"valid_at", "invalid_at", "valid_at_flt", "invalid_at_flt", "meta",
+		},
+		Filter:  map[string]interface{}{"memory_id": []string{mem.ID}, "status": 1},
+		OrderBy: (&enginetypes.OrderByExpr{}).Desc("valid_at"),
+	})
+	if err != nil {
+		t.Fatalf("read back rows: %v", err)
+	}
+	byKind := map[string][]map[string]interface{}{}
+	for _, row := range all.Chunks {
+		kind := memoryStringParam(row["message_type"])
+		byKind[kind] = append(byKind[kind], row)
+		t.Logf("row kind=%-12s fact_type=%-8s valid_flt=%v invalid_flt=%v content=%.42q meta=%v",
+			kind, memoryStringParam(row["fact_type"]), row["valid_at_flt"], row["invalid_at_flt"],
+			memoryStringParam(row["content"]), memoryStringParam(row["meta"]))
+	}
+
+	// 1. Facts: 3 rows (1 replaced + 2 new), each with numeric companions.
+	if got := len(byKind["memory_facts"]); got != 3 {
+		t.Fatalf("fact rows = %d, want 3", got)
+	}
+	var replacedRow, newRow map[string]interface{}
+	for _, row := range byKind["memory_facts"] {
+		switch memoryStringParam(row["content"]) {
+		case "Alice lived in Chengdu":
+			replacedRow = row
+		case "Alice moved to Shanghai":
+			newRow = row
+		}
+	}
+	if replacedRow == nil || newRow == nil {
+		t.Fatalf("missing rows after read-back: %+v", byKind["memory_facts"])
+	}
+	if memoryStringParam(replacedRow["invalid_at"]) != "2026-11-30 09:00:00" {
+		t.Fatalf("replaced invalid_at = %q", memoryStringParam(replacedRow["invalid_at"]))
+	}
+	if end, _ := memoryEpochSeconds("2026-11-30 09:00:00"); replacedRow["invalid_at_flt"] != end {
+		t.Fatalf("replaced invalid_at_flt = %v, want %v", replacedRow["invalid_at_flt"], end)
+	}
+	replacedMeta := decodeMemoryRowMeta(memoryStringParam(replacedRow["meta"]))
+	if replacedMeta.SupersededBy != "3" {
+		t.Fatalf("replaced meta.superseded_by = %q", replacedMeta.SupersededBy)
+	}
+	if replacedMeta.FactType != "world" || len(replacedMeta.Entities) != 2 || replacedMeta.Evidence == "" {
+		t.Fatalf("the expiry overwrote the replaced row's state: %+v", replacedMeta)
+	}
+	if newRow["invalid_at_flt"] != float64(memoryOpenEndEpochSeconds) {
+		t.Fatalf("open row invalid_at_flt = %v", newRow["invalid_at_flt"])
+	}
+	if start, _ := memoryEpochSeconds("2026-11-30 09:00:00"); newRow["valid_at_flt"] != start {
+		t.Fatalf("new row valid_at_flt = %v, want %v", newRow["valid_at_flt"], start)
+	}
+
+	// 2. Entities: one row per canonical name, with the reverse mention index.
+	if got := len(byKind[memoryEntityMessageType]); got != 3 {
+		t.Fatalf("entity rows = %d, want 3 (Alice/Acme/Shanghai)", got)
+	}
+	entityMentions := map[string][]int64{}
+	for _, row := range byKind[memoryEntityMessageType] {
+		meta := decodeMemoryRowMeta(memoryStringParam(row["meta"]))
+		entityMentions[memoryStringParam(row["content"])] = meta.SourceMessageIDs
+	}
+	if got := entityMentions["Alice"]; len(got) != 2 {
+		t.Fatalf("alice mentions = %v, want [2 3]", got)
+	}
+	if got := entityMentions["Shanghai"]; len(got) != 1 || got[0] != 3 {
+		t.Fatalf("shanghai mentions = %v, want [3]", got)
+	}
+	if got := entityMentions["Acme"]; len(got) != 1 || got[0] != 2 {
+		t.Fatalf("acme mentions = %v, want [2]", got)
+	}
+
+	// 3. Links: causal from caused_by, temporal from the occurrence window.
+	linkTypes := map[string]int{}
+	for _, row := range byKind[memoryLinkMessageType] {
+		linkTypes[decodeMemoryRowMeta(memoryStringParam(row["meta"])).LinkType]++
+	}
+	if linkTypes[memoryLinkCausal] == 0 {
+		t.Fatalf("no causal link written: %v", linkTypes)
+	}
+	if linkTypes[memoryLinkTemporal] == 0 {
+		t.Fatalf("no temporal link written: %v", linkTypes)
+	}
+
+	// 4. Native time index: the range is answered by the index, not by Go.
+	asOf, err := time.ParseInLocation(memoryTimeLayout, "2026-11-30 12:00:00", time.Local)
+	if err != nil {
+		t.Fatalf("parse as_of: %v", err)
+	}
+	validity := memoryValidityFilter{asOf: asOf, hasAsOf: true}
+	filter := map[string]interface{}{
+		"memory_id":    []string{mem.ID},
+		"message_type": []string{"memory_facts"},
+		"status":       1,
+	}
+	for key, value := range validity.numericConditions(true) {
+		filter[key] = value
+	}
+	live, err := docEngine.Search(ctx, &enginetypes.SearchRequest{
+		IndexNames:   []string{index},
+		Limit:        50,
+		SelectFields: []string{"content", "valid_at_flt", "invalid_at_flt"},
+		Filter:       filter,
+	})
+	if err != nil {
+		t.Fatalf("as-of search: %v", err)
+	}
+	for _, row := range live.Chunks {
+		if memoryStringParam(row["content"]) == "Alice lived in Chengdu" {
+			t.Fatalf("the replaced fact is still live at as_of: %v", row)
+		}
+	}
+	if len(live.Chunks) != 2 {
+		t.Fatalf("as-of rows = %d, want 2 (Chengdu closed)", len(live.Chunks))
+	}
+
+	// A cut-off before every fact must come back empty, which only holds if the
+	// engine really applied the range.
+	early, err := time.ParseInLocation(memoryTimeLayout, "2026-10-01 00:00:00", time.Local)
+	if err != nil {
+		t.Fatalf("parse early: %v", err)
+	}
+	earlyFilter := map[string]interface{}{}
+	earlyValidity := memoryValidityFilter{asOf: early, hasAsOf: true}
+	for key, value := range earlyValidity.numericConditions(true) {
+		earlyFilter[key] = value
+	}
+	earlyFilter["memory_id"] = []string{mem.ID}
+	earlyFilter["message_type"] = []string{"memory_facts"}
+	earlyFilter["status"] = 1
+	none, err := docEngine.Search(ctx, &enginetypes.SearchRequest{
+		IndexNames: []string{index}, Limit: 50,
+		SelectFields: []string{"content"}, Filter: earlyFilter,
+	})
+	if err != nil {
+		t.Fatalf("early as-of search: %v", err)
+	}
+	if len(none.Chunks) != 0 {
+		contents := make([]string, 0, len(none.Chunks))
+		for _, row := range none.Chunks {
+			contents = append(contents, memoryStringParam(row["content"]))
+		}
+		t.Fatalf("as_of before every fact returned %v", contents)
+	}
+	t.Logf("verified against %s: %d facts (1 closed), %d entities, %d links (causal=%d temporal=%d), as_of rows=%d, early as_of rows=0",
+		index, len(byKind["memory_facts"]), len(byKind[memoryEntityMessageType]), len(byKind[memoryLinkMessageType]), linkTypes[memoryLinkCausal], linkTypes[memoryLinkTemporal], len(live.Chunks))
+}
+
+// TestMemoryFourArmRecallAgainstRealES proves the recall path against a real
+// engine: the bm25, graph and temporal arms must all reach the same facts,
+// the graph arm's numeric message_id scope must match, and an unavailable
+// semantic arm (no embedding model here) must not fail the query.
+//
+// Requires ES_TEST=1 and a reachable Elasticsearch.
+func TestMemoryFourArmRecallAgainstRealES(t *testing.T) {
+	if os.Getenv("ES_TEST") != "1" {
+		t.Skip("requires ES_TEST=1 and a real Elasticsearch service")
+	}
+	hosts := os.Getenv("ES_HOST")
+	if hosts == "" {
+		hosts = "http://localhost:1200"
+	}
+	username := os.Getenv("ES_USERNAME")
+	if username == "" {
+		username = "elastic"
+	}
+	password := os.Getenv("ES_PASSWORD")
+	if password == "" {
+		password = "infini_rag_flow"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	esEngine, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
+		Hosts: hosts, Username: username, Password: password,
+	})
+	if err != nil {
+		t.Fatalf("connect elasticsearch: %v", err)
+	}
+	var docEngine engine.DocEngine = esEngine
+
+	tenant := fmt.Sprintf("recall%d", time.Now().UnixNano())
+	mem := entity.Memory{ID: "mem-1", TenantID: tenant}
+	index := MemoryIndexName(tenant)
+	if err := docEngine.CreateChunkStore(ctx, index, mem.ID, 8, "", ""); err != nil {
+		t.Fatalf("create memory index: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cleanupCancel()
+		_ = docEngine.DropChunkStore(cleanupCtx, index, mem.ID)
+	})
+
+	msg := MemoryMessage{UserID: "u-1", AgentID: "a-1", SessionID: "s-1", CreatedAt: "2026-11-29 09:00:00"}
+	facts := []extractedMemory{
+		{
+			MessageID: 2, MessageType: "memory_facts",
+			Content: "Alice Zhang leads infrastructure at Acme | since March 2026 | Berlin | Alice Zhang | a promotion [Acme, Alice Zhang]",
+			ValidAt: "2026-03-01 00:00:00",
+			Meta:    memoryRowMeta{FactType: "world", Entities: []string{"Alice Zhang", "Acme"}, EntityKeys: []string{"alice zhang", "acme"}},
+		},
+		{
+			MessageID: 3, MessageType: "memory_facts",
+			Content: "Alice Zhang moved to Lisbon | 2026-11-30 | Lisbon | Alice Zhang | a relocation [Alice Zhang, Lisbon]",
+			ValidAt: "2026-11-30 00:00:00",
+			Meta:    memoryRowMeta{FactType: "world", Entities: []string{"Alice Zhang", "Lisbon"}, EntityKeys: []string{"alice zhang", "lisbon"}},
+		},
+	}
+	rows := make([]map[string]interface{}, 0, len(facts)+1)
+	for _, item := range facts {
+		row := buildExtractedMessage(0, mem.ID, msg, item)
+		row["doc_id"] = mem.ID
+		rows = append(rows, row)
+	}
+	entityID := memoryEntityDocID(mem.ID, entityKey("Alice Zhang"))
+	entityRow := map[string]any{
+		"id":             entityID,
+		"doc_id":         mem.ID,
+		"message_id":     memoryStableMessageID(entityID),
+		"message_type":   memoryEntityMessageType,
+		"memory_id":      mem.ID,
+		"user_id":        "u-1",
+		"agent_id":       "a-1",
+		"session_id":     "s-1",
+		"content":        "Alice Zhang",
+		"valid_at":       "2026-03-01 00:00:00",
+		"invalid_at":     nil,
+		"forget_at":      nil,
+		"status":         true,
+		"invalid_at_flt": float64(memoryOpenEndEpochSeconds),
+		"meta":           encodeMemoryRowMeta(memoryRowMeta{SourceMessageIDs: []int64{2, 3}, Aliases: []string{"A. Zhang"}}),
+	}
+	if seconds, ok := memoryEpochSeconds("2026-03-01 00:00:00"); ok {
+		entityRow["valid_at_flt"] = seconds
+	}
+	rows = append(rows, entityRow)
+	if _, err := docEngine.InsertChunks(ctx, rows, index, mem.ID, ""); err != nil {
+		t.Fatalf("insert rows: %v", err)
+	}
+	time.Sleep(1500 * time.Millisecond)
+
+	service := &MemoryService{docEngine: docEngine}
+	memories := []*entity.Memory{&mem}
+	condition := map[string]interface{}{
+		"memory_id":    []string{mem.ID},
+		"message_type": []string{"memory_facts"},
+		"status":       1,
+	}
+	condition["must_not"] = memoryMessageExclusions(true)
+
+	recalled, code, err := service.searchFactsWithArms(
+		ctx, memories, condition, memoryValidityFilter{},
+		"Where does Alice Zhang work now?", 10, 0,
+		map[string]interface{}{"arms": "bm25,graph,temporal"},
+	)
+	if err != nil || code != 0 {
+		t.Fatalf("four-arm recall = %v, code %v", err, code)
+	}
+	byID := make(map[string]map[string]interface{}, len(recalled))
+	for _, row := range recalled {
+		byID[memoryStringParam(row["message_id"])] = row
+		t.Logf("recalled message_id=%v type=%v retrieval=%v score=%v",
+			row["message_id"], row["message_type"], row["retrieval"], row["score"])
+	}
+	if len(byID["2"]) == 0 || len(byID["3"]) == 0 {
+		t.Fatalf("the graph arm did not reach both facts: %v", byID)
+	}
+	arms, _ := byID["3"]["retrieval"].(string)
+	if !strings.Contains(arms, "graph") {
+		t.Fatalf("fact 3 was not reached through the graph: %v", arms)
+	}
+	if !strings.Contains(arms, "temporal") {
+		t.Fatalf("fact 3 was not reached through the temporal arm: %v", arms)
+	}
+}
+
+// TestMemoryArmAblationAgainstRealES measures what each recall arm contributes.
+// It cannot report accuracy (that needs an answering model), so it reports the
+// part that accuracy hides: which rows each arm alone can reach, and whether the
+// fused page still holds all of them. Run it with ES_TEST=1 to reproduce the
+// numbers quoted in the retrieval design notes.
+func TestMemoryArmAblationAgainstRealES(t *testing.T) {
+	if os.Getenv("ES_TEST") != "1" {
+		t.Skip("requires ES_TEST=1 and a real Elasticsearch service")
+	}
+	hosts := os.Getenv("ES_HOST")
+	if hosts == "" {
+		hosts = "http://localhost:1200"
+	}
+	username := os.Getenv("ES_USERNAME")
+	if username == "" {
+		username = "elastic"
+	}
+	password := os.Getenv("ES_PASSWORD")
+	if password == "" {
+		password = "infini_rag_flow"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+
+	esEngine, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
+		Hosts: hosts, Username: username, Password: password,
+	})
+	if err != nil {
+		t.Fatalf("connect elasticsearch: %v", err)
+	}
+	var docEngine engine.DocEngine = esEngine
+
+	tenant := fmt.Sprintf("ablate%d", time.Now().UnixNano())
+	mem := entity.Memory{ID: "mem-1", TenantID: tenant}
+	index := MemoryIndexName(tenant)
+	if err := docEngine.CreateChunkStore(ctx, index, mem.ID, 8, "", ""); err != nil {
+		t.Fatalf("create memory index: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cleanupCancel()
+		_ = docEngine.DropChunkStore(cleanupCtx, index, mem.ID)
+	})
+
+	msg := MemoryMessage{UserID: "u-1", AgentID: "a-1", SessionID: "s-1", CreatedAt: "2026-11-29 09:00:00"}
+	facts := []extractedMemory{
+		{
+			MessageID: 2, MessageType: "memory_facts",
+			Content: "Alice Zhang leads the infrastructure team | March 2026 | Berlin | Alice Zhang",
+			ValidAt: "2026-03-01 00:00:00",
+			Meta:    memoryRowMeta{FactType: "world", EntityKeys: []string{"alice zhang"}},
+		},
+		{
+			// Deliberately worded so that neither "Alice Zhang" nor "work"
+			// appears: only the entity link can reach this row.
+			MessageID: 3, MessageType: "memory_facts",
+			Content: "The infrastructure team reports to her | March 2026 | Berlin",
+			ValidAt: "2026-03-02 00:00:00",
+			Meta:    memoryRowMeta{FactType: "world", EntityKeys: []string{"alice zhang"}},
+		},
+		{
+			// Only the time filter can reach this row: the question names no
+			// token its text contains.
+			MessageID: 4, MessageType: "memory_facts",
+			Content: "A relocation took place | Europe",
+			ValidAt: "2026-10-05 00:00:00",
+			Meta:    memoryRowMeta{FactType: "world"},
+		},
+	}
+	rows := make([]map[string]interface{}, 0, len(facts)+1)
+	for _, item := range facts {
+		row := buildExtractedMessage(0, mem.ID, msg, item)
+		row["doc_id"] = mem.ID
+		rows = append(rows, row)
+	}
+	entityID := memoryEntityDocID(mem.ID, entityKey("Alice Zhang"))
+	entityRow := map[string]any{
+		"id":             entityID,
+		"doc_id":         mem.ID,
+		"message_id":     memoryStableMessageID(entityID),
+		"message_type":   memoryEntityMessageType,
+		"memory_id":      mem.ID,
+		"user_id":        "u-1",
+		"agent_id":       "a-1",
+		"session_id":     "s-1",
+		"content":        "Alice Zhang",
+		"valid_at":       "2026-03-01 00:00:00",
+		"invalid_at":     nil,
+		"forget_at":      nil,
+		"status":         true,
+		"invalid_at_flt": float64(memoryOpenEndEpochSeconds),
+		"meta":           encodeMemoryRowMeta(memoryRowMeta{SourceMessageIDs: []int64{2, 3}}),
+	}
+	if seconds, ok := memoryEpochSeconds("2026-03-01 00:00:00"); ok {
+		entityRow["valid_at_flt"] = seconds
+	}
+	rows = append(rows, entityRow)
+	if _, err := docEngine.InsertChunks(ctx, rows, index, mem.ID, ""); err != nil {
+		t.Fatalf("insert rows: %v", err)
+	}
+	time.Sleep(1500 * time.Millisecond)
+
+	service := &MemoryService{docEngine: docEngine}
+	memories := []*entity.Memory{&mem}
+	condition := map[string]interface{}{
+		"memory_id":    []string{mem.ID},
+		"message_type": []string{"memory_facts"},
+		"status":       1,
+	}
+	condition["must_not"] = memoryMessageExclusions(true)
+
+	recall := func(arms, boosts, question string) []string {
+		params := map[string]interface{}{"arms": arms, "query_date": "2026-11-29 09:00:00"}
+		if boosts != "" {
+			params["boosts"] = boosts
+		}
+		out, code, err := service.searchFactsWithArms(
+			ctx, memories, condition, memoryValidityFilter{}, question, 10, 0, params,
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("arms=%s question=%q: %v, code %v", arms, question, err, code)
+		}
+		ids := make([]string, 0, len(out))
+		for _, row := range out {
+			ids = append(ids, memoryStringParam(row["message_id"]))
+			t.Logf("  arms=%-28s boosts=%-8s q=%-45q -> id=%v tags=%v score=%v",
+				arms, boosts, question, row["message_id"], row["retrieval"], row["score"])
+		}
+		return ids
+	}
+
+	work := "Where does Alice Zhang work?"
+	october := "What happened around early October 2026?"
+
+	bm25Only := recall("bm25", "", work)
+	graphOnly := recall("graph", "", work)
+	temporalOnly := recall("temporal", "", october)
+	fused := recall("bm25,graph,temporal", "", work)
+	withWindow := recall("temporal", "", october)
+	withoutBoosts := recall("temporal", "none", october)
+
+	if !containsID(bm25Only, "2") || containsID(bm25Only, "3") {
+		t.Fatalf("bm25-only should reach 2 but not 3: %v", bm25Only)
+	}
+	if !containsID(graphOnly, "3") {
+		t.Fatalf("graph-only should reach the pronoun-wording fact 3: %v", graphOnly)
+	}
+	if containsID(graphOnly, "4") {
+		t.Fatalf("graph-only should not reach the unlinked October fact: %v", graphOnly)
+	}
+	if !containsID(temporalOnly, "4") {
+		t.Fatalf("temporal-only should reach the October fact 4: %v", temporalOnly)
+	}
+	if !containsID(fused, "2") || !containsID(fused, "3") {
+		t.Fatalf("the fused page must keep both worded and linked facts: %v", fused)
+	}
+	if len(withWindow) == 0 || len(withoutBoosts) == 0 || withWindow[0] != withoutBoosts[0] {
+		t.Logf("window boost did not change the top row: with=%v without=%v", withWindow, withoutBoosts)
+	}
+}
+
+func containsID(ids []string, want string) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
+}

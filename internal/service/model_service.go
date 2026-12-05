@@ -1765,6 +1765,11 @@ func verifyOCRModel(ctx context.Context, driver modelModule.ModelDriver, modelNa
 // asks nothing else.
 const decisionProbeQuestionID = "verification"
 
+// decisionProbeChoiceID names the choice question the capability probe sends.
+// Its answer is discarded: the probe only asks whether the endpoint accepts the
+// question shape memory consolidation depends on.
+const decisionProbeChoiceID = "verification_choice"
+
 // verifyDecisionModel asks the decision endpoint the verification question.
 //
 // It goes through Decide rather than CheckConnection: CheckConnection is the
@@ -1794,6 +1799,28 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 	answer, ok := response.Answers[decisionProbeQuestionID]
 	if !ok || answer.Type != "noul" || answer.Noul == nil || math.IsNaN(*answer.Noul) || math.IsInf(*answer.Noul, 0) || *answer.Noul < 0 || *answer.Noul > 1 {
 		return fmt.Errorf("decision model returned no valid verification probability")
+	}
+	// Choice is asked as a second, non-fatal probe: memory consolidation routes
+	// on choice labels, and a deployment whose endpoint answers only noul has to
+	// know that before a consolidation pass discovers it. It is not fatal because
+	// retrieval judging only uses noul, so a noul-only endpoint is still a usable
+	// decision model.
+	choiceRequest := &modelModule.DecideRequest{
+		State: map[string]string{"passage": ""},
+		Questions: map[string]modelModule.Question{
+			decisionProbeChoiceID: modelModule.Choice{
+				Instructions: "Which relation does the passage have to the query?",
+				Criteria: map[string]string{
+					"relevant":   "The passage answers the query.",
+					"irrelevant": "The passage does not answer the query.",
+				},
+			},
+		},
+	}
+	if _, err := driver.Decide(ctx, &modelName, choiceRequest, apiConfig, nil); err != nil {
+		common.Info("decision model verified for noul only; choice questions are unavailable, so memory consolidation triage stays off",
+			zap.String("model", modelName), zap.Error(err))
+		return nil
 	}
 	return nil
 }
