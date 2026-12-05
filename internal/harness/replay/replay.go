@@ -8,7 +8,10 @@
 package replay
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"ragflow/internal/harness/events"
@@ -50,7 +53,8 @@ type ModelOverrideFunc func(messages []any, recordedResponse string) (*string, e
 // Return nil to use the recorded result.
 type ToolOverrideFunc func(toolName string, args map[string]any, recordedResult any) (any, error)
 
-// StateOverrideFunc replaces initial state during replay.
+// StateOverrideFunc replaces initial state during replay. JSON numbers normally use
+// float64; numbers that would change on a float64 round trip use json.Number.
 // Return the modified state, or nil to keep the recorded state.
 type StateOverrideFunc func(recordedState map[string]any) (map[string]any, error)
 
@@ -168,31 +172,17 @@ func (e *ReplayEngine) Replay(ctx context.Context, cfg *ReplayConfig) (*ReplayRe
 			break
 		}
 		originalEvents = append(originalEvents, ev)
+		replayEvents = append(replayEvents, copyEvent(ev))
 	}
 	result.OriginalLen = len(originalEvents)
 
 	// Apply StateOverride to the first EventStateWrite event (initial state).
 	// Work on a copy to preserve the original for diff.
 	if cfg.StateOverride != nil {
-		for i, ev := range originalEvents {
+		for _, ev := range replayEvents {
 			if ev.Type == events.EventStateWrite {
-				var st events.StateTransitionPayload
-				if ev.Payload != nil {
-					_ = jsonUnmarshal(ev.Payload, &st)
-				}
-				recorded := map[string]any{st.Channel: st.NewValue}
-				modified, err := cfg.StateOverride(recorded)
-				if err != nil {
+				if err := applyStateOverride(ev, cfg.StateOverride); err != nil {
 					return nil, err
-				}
-				if modified != nil {
-					if val, ok := modified[st.Channel]; ok {
-						st.NewValue = val
-						repl := copyEvent(ev)
-						repl.Payload, _ = jsonMarshal(st)
-						repl.Seal()
-						originalEvents[i] = repl
-					}
 				}
 				break
 			}
@@ -200,48 +190,35 @@ func (e *ReplayEngine) Replay(ctx context.Context, cfg *ReplayConfig) (*ReplayRe
 	}
 
 	// Phase 2: replay with overrides.
-	// Copy each event before modifying so the original list is preserved
-	// for accurate diff comparison.
-	for _, original := range originalEvents {
-		replayEv := copyEvent(original)
-
-		switch original.Type {
-		case events.EventLLMCallStart, events.EventLLMCallEnd:
+	for _, replayEv := range replayEvents {
+		switch replayEv.Type {
+		case events.EventLLMCallEnd:
 			// Apply model override.
-			if original.Type == events.EventLLMCallEnd {
-				var payload events.LLMCallPayload
-				_ = parsePayload(original, &payload)
-				substituted, err := modelOverride(payload.Messages, payload.Content)
-				if err != nil {
-					return nil, err
-				}
-				if substituted != nil {
-					payload.Content = *substituted
-					replayEv.Payload, _ = jsonMarshal(payload)
-					replayEv.Seal()
-				}
+			var payload events.LLMCallPayload
+			_ = parsePayload(replayEv, &payload)
+			substituted, err := modelOverride(payload.Messages, payload.Content)
+			if err != nil {
+				return nil, err
 			}
-			replayEvents = append(replayEvents, replayEv)
+			if substituted != nil {
+				payload.Content = *substituted
+				replayEv.Payload, _ = jsonMarshal(payload)
+				replayEv.Seal()
+			}
 
-		case events.EventToolCallStart, events.EventToolCallResult:
+		case events.EventToolCallResult:
 			// Apply tool override.
-			if original.Type == events.EventToolCallResult {
-				var payload events.ToolCallPayload
-				_ = parsePayload(original, &payload)
-				substituted, err := toolOverride(payload.ToolName, payload.Arguments, payload.Result)
-				if err != nil {
-					return nil, err
-				}
-				if substituted != nil {
-					payload.Result = substituted
-					replayEv.Payload, _ = jsonMarshal(payload)
-					replayEv.Seal()
-				}
+			var payload events.ToolCallPayload
+			_ = parsePayload(replayEv, &payload)
+			substituted, err := toolOverride(payload.ToolName, payload.Arguments, payload.Result)
+			if err != nil {
+				return nil, err
 			}
-			replayEvents = append(replayEvents, replayEv)
-
-		default:
-			replayEvents = append(replayEvents, replayEv)
+			if substituted != nil {
+				payload.Result = substituted
+				replayEv.Payload, _ = jsonMarshal(payload)
+				replayEv.Seal()
+			}
 		}
 	}
 
@@ -281,6 +258,75 @@ func parsePayload(ev *events.Event, target any) error {
 		return nil
 	}
 	return jsonUnmarshal(ev.Payload, target)
+}
+
+// applyStateOverride edits just new_value and preserves the exact event bytes for a no-op.
+func applyStateOverride(ev *events.Event, override StateOverrideFunc) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(ev.Payload, &fields); err != nil {
+		return fmt.Errorf("decode recorded state: %w", err)
+	}
+	var channel string
+	if err := json.Unmarshal(fields["channel"], &channel); err != nil {
+		return fmt.Errorf("decode state channel: %w", err)
+	}
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(fields["new_value"]))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return fmt.Errorf("decode state value: %w", err)
+	}
+	value = stateCallbackNumbers(value)
+	// The callback may mutate a nested map in place.
+	before, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	modified, err := override(map[string]any{channel: value})
+	if err != nil {
+		return err
+	}
+	replacement, ok := modified[channel]
+	if !ok {
+		return nil
+	}
+	after, err := json.Marshal(replacement)
+	if err != nil {
+		return fmt.Errorf("encode overridden state: %w", err)
+	}
+	if bytes.Equal(before, after) {
+		return nil
+	}
+	fields["new_value"] = after
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	ev.Payload = payload
+	ev.Seal()
+	return nil
+}
+
+// Preserve the float64 callback representation when it round-trips. Keep the original
+// JSON number when float conversion would rewrite it, including IDs above 2^53.
+func stateCallbackNumbers(value any) any {
+	switch v := value.(type) {
+	case json.Number:
+		if f, err := v.Float64(); err == nil {
+			if wire, err := json.Marshal(f); err == nil && string(wire) == v.String() {
+				return f
+			}
+		}
+	case map[string]any:
+		for key, item := range v {
+			v[key] = stateCallbackNumbers(item)
+		}
+	case []any:
+		for i, item := range v {
+			v[i] = stateCallbackNumbers(item)
+		}
+	}
+	return value
 }
 
 // diffEventLists compares original and replayed event lists.
