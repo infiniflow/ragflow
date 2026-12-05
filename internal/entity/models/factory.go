@@ -35,6 +35,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 	switch providerLower {
 	case "anthropic":
 		return NewAnthropicModel(baseURL, urlSuffix), nil
+	case "brocoding":
+		return NewBrocodingModel(baseURL, urlSuffix), nil
 	case "zhipu-ai":
 		return NewZhipuAIModel(baseURL, urlSuffix), nil
 	case "deepseek":

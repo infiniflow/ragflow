@@ -121,6 +121,7 @@ const svgIcons = [
   LLMFactory.FastEmbed,
   LLMFactory.HuaweiCloud,
   LLMFactory.OrcaRouter,
+  LLMFactory.Brocoding,
   LLMFactory.Qiniu,
   LLMFactory.TokenHub,
   LLMFactory.FunASR,
