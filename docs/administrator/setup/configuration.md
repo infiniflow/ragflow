@@ -100,6 +100,12 @@ Kvrocks provides the Redis-compatible cache. It is separate from the NATS JetStr
   The host port mapped to the Kvrocks container port `6379`. Defaults to `6379`.
 - `REDIS_PASSWORD`
   The password used to access Kvrocks through its Redis-compatible protocol.
+- `KVROCKS_USERNAME`
+  Optional ACL username for Kvrocks or a managed Redis-compatible service that uses RBAC.
+- `KVROCKS_TLS`
+  Set to `true` to enable TLS for the Kvrocks/Redis connection. Required for managed services such as Amazon ElastiCache that enforce in-transit encryption. Defaults to empty (plain TCP).
+- `KVROCKS_TLS_CA_FILE`
+  Optional path to a PEM CA bundle added to the system root CAs when TLS is enabled. Leave empty to use the system roots (suitable for publicly trusted certificates such as ElastiCache's).
 
 :::tip NOTE
 Kvrocks holds the secret key that signs login tokens (when none is configured), the agent-run lease, distributed locks, and the media cache used during ingestion. The lease, the locks, and the media cache use Lua scripts.
@@ -233,6 +239,14 @@ For other S3-compatible backends (AWS S3, Alibaba Cloud OSS, Azure Blob, Google 
 - `db`: The logical database index. Defaults to `1`.
 - `username`: Optional Kvrocks ACL username.
 - `password`: The password used by the Go services to access Kvrocks.
+- `tls`: Set to `true` to enable TLS for the connection. Defaults to `false` (plain TCP).
+- `tls_ca_file`: Optional PEM CA bundle path added to the system roots when TLS is enabled. Empty uses the system roots.
+
+> **NOTE**:
+>
+> - The bundled Kvrocks (2.16.0) is disk-backed and does not accept the `maxmemory-policy` directive. No eviction-policy configuration is needed for the bundled deployment.
+> - When using an external memory-backed Redis-compatible service (e.g., Redis, KeyDB), set the eviction policy to `noeviction` and provision sufficient memory for the workload. If the service runs out of memory under the default eviction policy, cached media may be silently evicted, causing intermittent failures.
+> - Non-cluster (single-node) mode is the supported deployment shape because the media-cache Lua script accesses multiple keys in a single call. Cluster-mode and Serverless script compatibility has not been verified.
 
 ### Configure model providers
 
