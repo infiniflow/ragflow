@@ -82,8 +82,7 @@ var (
 		rename:      map[string]string{"max_tokens": "max_completion_tokens"},
 	}
 	// openAIParamsByPrefix overrides the default (reasoning) profile for model
-	// names, matched case-insensitively by prefix. Shared with the Azure
-	// driver, where the deployment name stands in for the model name.
+	// names, matched case-insensitively by prefix.
 	openAIParamsByPrefix = []struct {
 		prefix string
 		params openAIParams
@@ -105,7 +104,10 @@ func openAIParamsFor(modelName string) openAIParams {
 
 // applyOpenAIParams adapts reqBody to the model's parameter profile.
 func applyOpenAIParams(reqBody map[string]any, modelName string) {
-	p := openAIParamsFor(modelName)
+	openAIParamsFor(modelName).apply(reqBody)
+}
+
+func (p openAIParams) apply(reqBody map[string]any) {
 	for _, field := range p.unsupported {
 		delete(reqBody, field)
 	}
