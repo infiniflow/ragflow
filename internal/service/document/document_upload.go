@@ -32,7 +32,7 @@ import (
 //
 // Gaps vs Python (documented, not yet ported): thumbnail generation and
 // read_potential_broken_pdf repair.
-func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string) {
+func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string) {
 	userID := permission.UserIDFromContext(ctx)
 	if userID == "" {
 		return nil, []string{permission.ErrUnauthenticated.Error()}
@@ -106,6 +106,15 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 
 		selection, parserConfig := resolveDocumentParser(ctx, kb, filename, filetype, merged)
 		doc := s.newDatasetDocument(kb, userID, filename, location, string(filetype), selection, parserConfig, "local", int64(len(blob)), blob)
+		// An upload may ask for the row to be born disabled ("status=0"). The
+		// staging path does: a revision that no release names yet should not be
+		// described as enabled by the document API, and "create, then disable" is a
+		// second instruction that can fail, be skipped, or be reordered. An empty
+		// value keeps the historical default ("1", enabled) so every existing caller
+		// is unaffected.
+		if status != "" {
+			doc.Status = &status
+		}
 		if err = s.InsertDocument(ctx, doc); err != nil {
 			// Roll back the orphaned blob so a failed insert doesn't leak storage.
 			rmErr := storage.RemoveBlob(ctx, storageImpl, kb.ID, location)
