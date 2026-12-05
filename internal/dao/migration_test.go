@@ -278,3 +278,26 @@ func TestDiscardOrphanedColumnValuesIsNoopWithoutKeepLength(t *testing.T) {
 		t.Errorf("tenant_llm_id = %q, want untouched 3", survivor)
 	}
 }
+
+func TestRenameLegacyProcessDurationPreservesValue(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.Exec("CREATE TABLE task (id TEXT PRIMARY KEY, process_duation REAL)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO task VALUES (?, ?)", "task-1", 1.5).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	for range 2 {
+		if err := renameColumnIfExists(ctx, db, &entity.Task{}, "process_duation", "process_duration"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var duration float64
+	if err := db.Raw("SELECT process_duration FROM task WHERE id = ?", "task-1").Row().Scan(&duration); err != nil {
+		t.Fatal(err)
+	}
+	if duration != 1.5 {
+		t.Fatalf("migrated duration = %v, want 1.5", duration)
+	}
+}

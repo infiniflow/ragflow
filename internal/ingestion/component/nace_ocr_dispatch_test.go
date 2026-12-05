@@ -91,12 +91,12 @@ func TestDispatch_PDFNaceOCR(t *testing.T) {
 		return tenantID == "test-tenant" && (selector == modelID || composites[selector])
 	}
 	baseURL, apiKey := server.URL+"/v1", "nace-secret"
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, tenantID string, modelType entity.ModelType, modelRef string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, tenantID string, modelType entity.ModelType, modelRef string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		if tenantID != "test-tenant" || modelType != entity.ModelTypeOCR || (modelRef != modelID && !composites[modelRef]) {
-			return nil, "", nil, 0, fmt.Errorf("unexpected model resolution: tenant=%q type=%v ref=%q", tenantID, modelType, modelRef)
+			return nil, "", "", nil, 0, fmt.Errorf("unexpected model resolution: tenant=%q type=%v ref=%q", tenantID, modelType, modelRef)
 		}
 		driver := modelModule.NewNaceModel(nil, modelModule.URLSuffix{OCR: "documents/parse"})
-		return driver, "ndi-parse-low", &modelModule.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
+		return driver, "ndi-parse-low", "", &modelModule.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
 	}
 
 	cases := map[string]struct {
@@ -205,10 +205,10 @@ func TestDispatchPDFBackendParserNameForms(t *testing.T) {
 			called = name
 		}
 	}
-	resolver := func(name string) func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-		return func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	resolver := func(name string) func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+		return func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 			record(name)
-			return nil, "", nil, errProbe
+			return nil, "", "", nil, errProbe
 		}
 	}
 	uuid := func(name string) func(context.Context, *gorm.DB, string, string) bool {
@@ -227,12 +227,12 @@ func TestDispatchPDFBackendParserNameForms(t *testing.T) {
 	resolvePaddleOCRModelForDispatch = resolver("paddleocr")
 	resolveSoMarkModelForDispatch = resolver("somark")
 	resolveMonkeyOCRModelForDispatch = resolver("monkeyocr")
-	resolveTenantOCRModelByProvider = func(_ context.Context, _ *gorm.DB, _ string, provider string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantOCRModelByProvider = func(_ context.Context, _ *gorm.DB, _ string, provider string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		record(strings.ToLower(provider))
-		return nil, "", nil, 0, errProbe
+		return nil, "", "", nil, 0, errProbe
 	}
-	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return nil, "", nil, 0, errProbe
+	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return nil, "", "", nil, 0, errProbe
 	}
 	isMinerULayoutModelID, isPaddleOCRLayoutModelID, isSoMarkLayoutModelID = uuid("mineru"), uuid("paddleocr"), uuid("somark")
 	isUnlimitedOCRLayoutModelID, isMonkeyOCRLayoutModelID, isMonkeyOCRv2LayoutModelID = uuid("unlimited-ocr-2"), uuid("monkeyocr"), uuid("monkeyocrv2")
@@ -332,8 +332,8 @@ func TestIsNaceOCRModelSelector(t *testing.T) {
 func TestDispatchNaceOCRPDFRejectsOtherDrivers(t *testing.T) {
 	original := resolveModelConfig
 	t.Cleanup(func() { resolveModelConfig = original })
-	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return &paddleOCRFakeDriver{}, "PaddleOCR-VL-1.6", &modelModule.APIConfig{}, 0, nil
+	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return &paddleOCRFakeDriver{}, "PaddleOCR-VL-1.6", "", &modelModule.APIConfig{}, 0, nil
 	}
 	_, err := dispatchNaceOCRPDF(t.Context(), nil, "sample.pdf", []byte("%PDF-1.4"), "tenant", "PaddleOCR-VL-1.6@default@PaddleOCR", nil)
 	if err == nil || !strings.Contains(err.Error(), "requires a Nace OCR model") {

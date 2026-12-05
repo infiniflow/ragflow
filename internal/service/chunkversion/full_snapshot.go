@@ -100,10 +100,12 @@ func VectorFieldOf(row map[string]interface{}) string {
 // records how its derived fields were produced.
 //
 // Every writer stores this shape - the parse baseline, an added chunk, an edit
-// and a restore - so restoring any version is a copy: no tokenizer run, no
-// embedding round-trip, and the chunk ranks exactly as the version did. The price
-// is that a document's vectors are held twice, live and in its history, which is
-// what the history is for.
+// and a restore - so restoring any version copies the derived fields: the tokens
+// and the vector come back as recorded, with no re-tokenize and no embedding
+// call, and the chunk ranks exactly as the version did. (A replay still counts
+// each body once to maintain the document's token total; that count is a
+// statistic, not a derived field.) The price is that a document's vectors are
+// held twice, live and in its history, which is what the history is for.
 //
 // A row without the derived fields or metadata is refused by FullSnapshotRow.
 func FullSnapshot(row map[string]interface{}, meta SnapshotMeta) entity.JSONMap {

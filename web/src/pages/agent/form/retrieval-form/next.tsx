@@ -1,3 +1,4 @@
+import { RetrievalFrom } from '@/constants/agent';
 import { Collapse } from '@/components/collapse';
 import { CrossLanguageFormField } from '@/components/cross-language-form-field';
 import { KnowledgeBaseFormField } from '@/components/knowledge-base-item';
@@ -33,9 +34,8 @@ import {
   useWatch,
 } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { useParams } from 'react-router';
 import { z } from 'zod';
-import { RetrievalFrom, initialRetrievalValues } from '../../constant';
+import { initialRetrievalValues } from '../../constant';
 import { useResourceTenantId } from '../../context';
 import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
@@ -103,7 +103,6 @@ export type RetrievalFormSchemaType = z.infer<typeof FormSchema>;
 export function MemoryDatasetForm() {
   const { t } = useTranslation();
   const form = useFormContext();
-  const { id: canvasID } = useParams();
   const retrievalFrom = useWatch({
     control: form.control,
     name: 'retrieval_from',
@@ -128,11 +127,7 @@ export function MemoryDatasetForm() {
           <UserIdFormField></UserIdFormField>
         </>
       ) : (
-        <KnowledgeBaseFormField
-          showVariable
-          required
-          canvasID={canvasID}
-        ></KnowledgeBaseFormField>
+        <KnowledgeBaseFormField showVariable required></KnowledgeBaseFormField>
       )}
     </>
   );
@@ -150,7 +145,6 @@ export function useHideKnowledgeGraphField(form: UseFormReturn<any>) {
 function RetrievalForm({ node }: INextOperatorForm) {
   const { t } = useTranslation();
   const resourceTenantId = useResourceTenantId();
-  const { id: canvasID } = useParams();
 
   const outputList = useMemo(() => {
     return [
@@ -170,7 +164,6 @@ function RetrievalForm({ node }: INextOperatorForm) {
   const { formSchema, datasetsFetched } = useStaleDatasetFormSchema(
     FormSchema,
     defaultValues?.dataset_ids,
-    { canvasID },
   );
 
   const form = useForm({

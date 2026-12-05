@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/storage"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -80,9 +81,48 @@ func TestDeleteDatasetProjectsDocumentColumns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := testDatasetUpdateService(t).deleteDataset(t.Context(), kb); err != nil {
+	// SQLite omits FOR UPDATE from SQL, so inspect the locking clause before
+	// the dialect renders the query and verify both locks share a transaction.
+	var documentTx gorm.TxCommitter
+	var lockedTasks bool
+	if err := db.Callback().Query().Before("gorm:query").Register("test_dataset_lock_order", func(query *gorm.DB) {
+		lock, ok := query.Statement.Clauses["FOR"].Expression.(clause.Locking)
+		if !ok || lock.Strength != "UPDATE" {
+			return
+		}
+		switch query.Statement.Table {
+		case "document":
+			documentTx, _ = query.Statement.ConnPool.(gorm.TxCommitter)
+		case "ingestion_task":
+			lockedTasks = true
+			taskTx, _ := query.Statement.ConnPool.(gorm.TxCommitter)
+			if documentTx == nil || taskTx != documentTx {
+				t.Error("document rows must be locked before ingestion tasks in the same transaction")
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove("test_dataset_lock_order") })
+
+	svc := testDatasetUpdateService(t)
+	plan, err := svc.DeleteDatasetTx(t.Context(), captureDB, kb)
+	if err != nil {
 		t.Fatalf("delete dataset: %v", err)
 	}
+	if !lockedTasks {
+		t.Error("dataset deletion must lock ingestion tasks before cleanup")
+	}
+	if plan.KBID != "kb-1" || plan.TenantID != "tenant-1" {
+		t.Errorf("cleanup plan identity = %+v, want kb-1/tenant-1", plan)
+	}
+	if len(plan.DocLocations) != 1 || plan.DocLocations[0] != "tracked" {
+		t.Errorf("cleanup plan locations = %v, want [tracked]", plan.DocLocations)
+	}
+	if len(plan.DocIDs) != 1 || plan.DocIDs[0] != "doc-1" {
+		t.Errorf("cleanup plan docIDs = %v, want [doc-1]", plan.DocIDs)
+	}
+	svc.CleanupDatasetExternal(t.Context(), plan)
 
 	// Locate the SELECT issued against the document table.
 	var docSQL string

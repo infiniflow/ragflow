@@ -37,7 +37,7 @@ export function SideBar() {
   const items = useSettingMenuItems(menuItems(t));
 
   return (
-    <aside className="flex min-w-0 flex-col overflow-hidden bg-bg-base">
+    <aside className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg-base">
       <h2 className="hidden text-base font-medium text-text-primary md:block">
         {t('setting.settings')}
       </h2>
@@ -54,7 +54,7 @@ export function SideBar() {
                   variant="ghost"
                   aria-label={label}
                   className={cn(
-                    'relative h-10 text-base max-md:size-10 max-md:p-0 max-md:justify-center justify-start gap-2.5 px-2 md:px-3',
+                    'relative h-10 rounded-xl text-base max-md:size-10 max-md:p-0 max-md:justify-center justify-start gap-2.5 px-2 md:px-3',
                     activeItemKey === key && 'bg-bg-card text-text-primary',
                   )}
                   onClick={handleMenuClick(key)}

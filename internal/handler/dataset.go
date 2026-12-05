@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"sort"
@@ -85,7 +84,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 
 	if c.Query("type") == "filter" {
 		ctx := c.Request.Context()
-		data, code, err := h.datasetsService.ListDatasetFilters(ctx, c.Query("canvas_id"))
+		data, code, err := h.datasetsService.ListDatasetFilters(ctx)
 		if err != nil {
 			common.RespondError(c, code, err.Error())
 			return
@@ -197,19 +196,13 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		accessUserID,
 		parserID,
 		ids,
-		c.Query("canvas_id"),
 	)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":           common.CodeSuccess,
-		"data":           data,
-		"message":        "success",
-		"total_datasets": total,
-	})
+	common.RespondSuccessList(c, data, "success", total)
 }
 
 // CreateDataset handles POST /api/v1/datasets.
@@ -401,7 +394,6 @@ var listDatasetsAllowedParams = map[string]bool{
 	"id": true, "ids": true, "name": true, "page": true, "page_size": true,
 	"orderby": true, "desc": true, "sort": true, "include_parsing_status": true,
 	"keywords": true, "owner_ids": true, "access_user_id": true, "parser_id": true, "type": true,
-	"canvas_id": true,
 }
 
 var createDatasetAllowedFields = map[string]bool{
@@ -411,7 +403,9 @@ var createDatasetAllowedFields = map[string]bool{
 }
 
 // updateDatasetAllowedFields mirrors the field set of Python's UpdateDatasetReq
-// (CreateDatasetReq fields + dataset_id/pagerank/language/connectors).
+// (CreateDatasetReq fields + dataset_id/pagerank/language/connectors). The
+// enterprise build adds parser_config_defaults - the settings panel's starting
+// values, which its version diff reads while the version is written.
 var updateDatasetAllowedFields = map[string]bool{
 	"name": true, "avatar": true, "description": true, "embedding_model": true,
 	"permission": true, "parse_type": true, "pipeline_id": true, "pipeline_version_id": true, "chunk_method": true,
@@ -629,6 +623,22 @@ func (h *DatasetsHandler) GetIngestionLog(c *gin.Context) {
 		return
 	}
 
+	common.RespondSuccess(c, result, "success")
+}
+
+// GetIngestionProgress handles GET
+// /api/v1/datasets/:dataset_id/ingestions/:log_id/progress.
+func (h *DatasetsHandler) GetIngestionProgress(c *gin.Context) {
+	_, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		common.RespondError(c, errorCode, errorMessage)
+		return
+	}
+	result, code, err := h.datasetsService.GetIngestionProgress(c.Request.Context(), c.Param("dataset_id"), c.Param("log_id"))
+	if err != nil {
+		common.RespondError(c, code, err.Error())
+		return
+	}
 	common.RespondSuccess(c, result, "success")
 }
 
@@ -998,55 +1008,6 @@ func (h *DatasetsHandler) GetCompilationStatus(c *gin.Context) {
 	common.RespondSuccess(c, st, "success")
 }
 
-// datasetResourceChecker is the single-resource surface used by the
-// omitted-dataset fallback. It is injectable so every omitted dataset can be
-// verified in tests.
-type datasetResourceChecker interface {
-	FilterResources(ctx context.Context, refs []permission.ResourceRef, op permission.Operation) ([]permission.ResourceRef, error)
-	CheckResource(ctx context.Context, ref permission.ResourceRef, op permission.Operation) error
-}
-
-// checkOmittedDatasets checks every dataset the batch load did not answer for,
-// in request order, returning the first error. A single omitted dataset that
-// becomes readable must not mask the denial of a later one.
-func checkOmittedDatasets(ctx context.Context, checker datasetResourceChecker, refs []permission.ResourceRef, allowed map[string]bool) error {
-	for _, ref := range refs {
-		if allowed[ref.ID] {
-			continue
-		}
-		if err := checker.CheckResource(ctx, ref, permission.OperationRead); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// checkDatasetRefsReadable authorizes all refs using one shared batch load,
-// falling back to ordered single-resource checks on batch failure or for any
-// dataset the batch did not answer for.
-func checkDatasetRefsReadable(ctx context.Context, checker datasetResourceChecker, refs []permission.ResourceRef) error {
-	accessible, err := checker.FilterResources(ctx, refs, permission.OperationRead)
-	if err != nil {
-		// The batch loader resolves resources together, so one dataset's
-		// invalid state can mask the first request-order error. Fall back to
-		// ordered single-resource checks to preserve the previous error.
-		for _, ref := range refs {
-			if checkErr := checker.CheckResource(ctx, ref, permission.OperationRead); checkErr != nil {
-				return checkErr
-			}
-		}
-		return nil
-	}
-	if len(accessible) == len(refs) {
-		return nil
-	}
-	allowed := make(map[string]bool, len(accessible))
-	for _, ref := range accessible {
-		allowed[ref.ID] = true
-	}
-	return checkOmittedDatasets(ctx, checker, refs, allowed)
-}
-
 // checkDatasetsReadable verifies read access to every requested dataset with
 // one shared resource load instead of one authorization round-trip per dataset.
 func checkDatasetsReadable(ctx context.Context, db *gorm.DB, datasetIDs []string) error {
@@ -1065,7 +1026,7 @@ func checkDatasetsReadable(ctx context.Context, db *gorm.DB, datasetIDs []string
 	if len(refs) == 0 {
 		return nil
 	}
-	return checkDatasetRefsReadable(ctx, permission.NewDatabaseChecker(db), refs)
+	return permission.CheckResources(ctx, permission.NewDatabaseChecker(db), refs, permission.OperationRead)
 }
 
 // ListMetadataFlattened handles GET /api/v1/datasets/metadata/flattened.
@@ -1162,6 +1123,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	var req service.SearchDatasetsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1239,6 +1201,9 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		return
 	}
 
+	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
+		return
+	}
 	common.RespondSuccess(c, resp, "success")
 }
 
@@ -1256,6 +1221,7 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	datasetID := c.Param("dataset_id")
 	if datasetID == "" {
@@ -1309,6 +1275,9 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		return
 	}
 
+	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
+		return
+	}
 	common.RespondSuccess(c, resp, "success")
 }
 

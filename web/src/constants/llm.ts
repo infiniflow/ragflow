@@ -127,6 +127,7 @@ export enum LLMFactory {
   Nace = 'Nace',
   HostingerRouter = 'Hostinger Router',
   Wally = 'Wally',
+  Onomeo = 'onomeo',
   Shengsuanyun = 'Shengsuanyun',
   Synap = 'Synap',
   Wiro = 'Wiro AI',
@@ -134,6 +135,11 @@ export enum LLMFactory {
   HopBase = 'HopBase',
   GreenNode = 'GreenNode',
   Morse = 'Morse',
+  Scaleway = 'Scaleway',
+  TeamoRouter = 'TeamoRouter',
+  Straitly = 'Straitly',
+  Sarvam = 'Sarvam',
+  UncensoredLabs = 'UncensoredLabs',
 }
 
 // Please lowercase the file name
@@ -242,6 +248,7 @@ export const IconMap = {
   [LLMFactory.HostingerRouter]: 'hostinger-router',
   [LLMFactory.Cheapaimodel]: 'cheapaimodel',
   [LLMFactory.Wally]: 'wally',
+  [LLMFactory.Onomeo]: 'onomeo',
   [LLMFactory.Shengsuanyun]: 'shengsuanyun',
   [LLMFactory.Synap]: 'synap',
   [LLMFactory.Wiro]: 'wiro',
@@ -249,6 +256,11 @@ export const IconMap = {
   [LLMFactory.HopBase]: 'hopbase',
   [LLMFactory.GreenNode]: 'greennode',
   [LLMFactory.Morse]: 'morse',
+  [LLMFactory.Scaleway]: 'scaleway',
+  [LLMFactory.TeamoRouter]: 'teamorouter',
+  [LLMFactory.Straitly]: 'straitly',
+  [LLMFactory.Sarvam]: 'sarvam',
+  [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
 };
 
 /**
@@ -256,9 +268,8 @@ export const IconMap = {
  *
  * Types without an entry are unrestricted — listing every provider here would
  * be a second copy of the catalog that goes stale. Decision is intentionally
- * unrestricted: the backend derives the System One endpoint from the selected
- * instance's own base URL, so any provider that serves that path on its
- * instances can offer decision models.
+ * unrestricted: the backend catalog and selected provider driver determine
+ * which instances can serve decision models.
  */
 export const ModelTypeProviderMap: Record<string, string[]> = {};
 
@@ -308,11 +319,17 @@ export const APIMapUrl = {
   [LLMFactory.Cheapaimodel]:
     'https://console.cheapaimodel.ai/keys?utm_source=ragflow',
   [LLMFactory.Wally]: 'https://console.runanywhere.ai',
+  [LLMFactory.Onomeo]: 'https://onomeo.com/dashboard',
   [LLMFactory.Synap]: 'https://synap.linkrra.com/pricing',
   [LLMFactory.Wiro]: 'https://wiro.ai/panel/project/new',
   [LLMFactory.Crusoe]: 'https://console.crusoecloud.com',
   [LLMFactory.HopBase]: 'https://api.hop-base.com/login',
   [LLMFactory.Morse]: 'https://console.trymorse.ai',
+  [LLMFactory.Scaleway]: 'https://console.scaleway.com/iam/api-keys',
+  [LLMFactory.TeamoRouter]: 'https://teamorouter.com/dashboard?tab=api-keys',
+  [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
+  [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
+  [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

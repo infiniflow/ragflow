@@ -62,6 +62,9 @@ func (p *DOCXParser) ConfigureFromSetup(setup map[string]any) {
 // Embedded images are stored in the run media cache and emitted as media_ref;
 // text-only parsers skip them instead.
 func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := checkWPSLicense(ctx, filename); err != nil {
+		return ParseResult{Err: err}
+	}
 	irJSON, _, _, _, err := docxExtract(data, "docx")
 	if err != nil {
 		if errors.Is(err, deepdocoffice.ErrOfficeCGORequired) {
@@ -78,6 +81,7 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data 
 	var sink *officeMediaSink
 	if !p.textOnly {
 		sink = newOfficeMediaSink(ctx, officeMediaFormatDOCX)
+		sink.cellContext = true
 	}
 
 	// The result is built entirely from the structured IR, so an empty IR
@@ -95,26 +99,16 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data 
 	// word/document.xml re-parse that the Go parser used before the field
 	// existed.
 	irJSON, _ = p.wordOptions.prepareIR(irJSON, data)
-	sections := buildDOCXJSONSections(irJSON, sink)
+	sections := buildDOCXJSONSectionsCore(irJSON, sink, docxSectionOptions{
+		includeHeaderFooter: !p.RemoveHeaderFooter,
+		removeTOC:           p.RemoveTOC,
+		docxData:            data,
+	})
 	if sink != nil && sink.err != nil {
 		return ParseResult{Err: sink.err}
 	}
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
-	}
-	// remove_header_footer: drop sections whose normalized text
-	// matches a docx header/footer entry (mirrors Python
-	// parser.py:889-891 extract_docx_header_footer_texts +
-	// remove_header_footer_docx_sections).
-	if p.RemoveHeaderFooter {
-		hfTexts := extractDOCXHeaderFooterTexts(data)
-		sections = removeDOCXHeaderFooterSections(sections, hfTexts)
-	}
-	// remove_toc: filter TOC entries using heading outlines
-	// (mirrors Python parser.py:892-893 remove_toc_word).
-	if p.RemoveTOC {
-		outlines := extractDOCXOutlines(irJSON)
-		sections = removeTOCWord(sections, outlines, isEnglishItems(sections))
 	}
 	if len(sections) == 0 {
 		sections = []map[string]any{{"text": "", "doc_type_kwd": "text"}}

@@ -17,9 +17,10 @@ from unittest.mock import Mock
 
 import pytest
 from beartype.roar import BeartypeCallHintParamViolation
-from test.testcases.test_sdk_api.test_chunk_management_within_dataset.conftest import add_document, raw_ids, wait_until
 from ragflow_sdk import Chunk, Document, RAGFlow
 from ragflow_sdk.modules.chunk import ChunkUpdateError
+
+from test.testcases.test_sdk_api.test_chunk_management_within_dataset.conftest import add_document, raw_chunks, raw_ids, wait_until
 
 
 @pytest.fixture
@@ -233,3 +234,22 @@ def test_fixture_cleanup_detects_surviving_dataset():
     with pytest.raises(AssertionError, match="Owned dataset cleanup failed"):
         next(fixture)
     client.delete_datasets.assert_called_once_with(ids=["owned-dataset"])
+
+
+def test_raw_chunks_tolerates_transient_5xx():
+    """A transient server error must not abort the wait loop.
+
+    raw_chunks is called from wait_ids/assert_updated/retrieval probes; a 5xx
+    (e.g. ES no_shard_available during a background write) must look like
+    "not visible yet" (empty list) so wait_until re-polls, rather than raising
+    an AssertionError that ends the test on the first transient failure.
+    """
+    document = Mock()
+    document.dataset_id = "dataset"
+    document.id = "document"
+    document.get.return_value.json.return_value = {
+        "code": 500,
+        "message": "search failed: no_shard_available_action_exception",
+    }
+    assert raw_chunks(document) == []
+    assert raw_chunks(document, page=2) == []

@@ -47,6 +47,22 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestMistralOCRModelSelector(t *testing.T) {
+	for _, tc := range []struct {
+		selector string
+		want     bool
+	}{
+		{"mistral-ocr-latest@default@Mistral", true},
+		{"mistral-ocr-2512@Mistral OCR", true},
+		{"pixtral-large-latest@default@Mistral", false},
+		{"mistral-ocr-latest@default@OtherProvider", false},
+	} {
+		if got := isMistralOCRModelSelector(t.Context(), nil, "", tc.selector); got != tc.want {
+			t.Errorf("Mistral OCR selector %q = %v, want %v", tc.selector, got, tc.want)
+		}
+	}
+}
+
 func TestMonkeyOCRv2ArchiveUsesNativeJSON(t *testing.T) {
 	var buffer bytes.Buffer
 	writer := zip.NewWriter(&buffer)
@@ -243,11 +259,11 @@ func TestDispatchMonkeyOCRv2PDFUsesSelectedCompositeModel(t *testing.T) {
 	original := resolveModelConfig
 	t.Cleanup(func() { resolveModelConfig = original })
 	selected := "MonkeyOCRv2-Parsing@custom@MonkeyOCRv2"
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, tenantID string, _ entity.ModelType, modelRef string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, tenantID string, _ entity.ModelType, modelRef string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		if tenantID != "tenant-1" || modelRef != selected {
 			t.Fatalf("tenant=%q modelRef=%q", tenantID, modelRef)
 		}
-		return &monkeyOCRv2FakeDriver{}, "MonkeyOCRv2-Parsing", &modelModule.APIConfig{BaseURL: &server.URL}, 0, nil
+		return &monkeyOCRv2FakeDriver{}, "MonkeyOCRv2-Parsing", "", &modelModule.APIConfig{BaseURL: &server.URL}, 0, nil
 	}
 
 	result, err := dispatchMonkeyOCRv2PDF(context.Background(), nil, "sample.pdf", []byte("pdf"), "tenant-1", schema.ParserSetup{}, selected)
@@ -371,8 +387,8 @@ func TestDispatchPaddleOCRPDFPassesResolvedTimeout(t *testing.T) {
 	driver := &paddleOCRFakeDriver{pages: []modelModule.OCRPage{{Index: 0, Blocks: []modelModule.OCRBlock{{Text: "Body"}}}}}
 	original := resolvePaddleOCRModelForDispatch
 	t.Cleanup(func() { resolvePaddleOCRModelForDispatch = original })
-	resolvePaddleOCRModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-		return driver, "ocr-model", &modelModule.APIConfig{}, nil
+	resolvePaddleOCRModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+		return driver, "ocr-model", "", &modelModule.APIConfig{}, nil
 	}
 
 	if _, err := dispatchPaddleOCRPdf(t.Context(), nil, "sample.pdf", nil, "tenant", nil, "model"); err != nil {
@@ -401,8 +417,8 @@ func TestDispatchPaddleOCRPDFPassesResolvedTimeout(t *testing.T) {
 func TestDispatchPaddleOCRPDFUsesStructuredOutput(t *testing.T) {
 	original := resolvePaddleOCRModelForDispatch
 	t.Cleanup(func() { resolvePaddleOCRModelForDispatch = original })
-	resolvePaddleOCRModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-		return &paddleOCRFakeDriver{pages: []modelModule.OCRPage{{Index: 0, Blocks: []modelModule.OCRBlock{{Text: "# Heading\n\nBody"}}}}}, "ocr-model", &modelModule.APIConfig{}, nil
+	resolvePaddleOCRModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+		return &paddleOCRFakeDriver{pages: []modelModule.OCRPage{{Index: 0, Blocks: []modelModule.OCRBlock{{Text: "# Heading\n\nBody"}}}}}, "ocr-model", "", &modelModule.APIConfig{}, nil
 	}
 	result, err := dispatchPaddleOCRPdf(t.Context(), nil, "sample.pdf", nil, "tenant", schema.ParserSetup{}, "model")
 	if err != nil {
@@ -417,9 +433,9 @@ func TestDispatchPaddleOCRPDFRejectsMissingBlocks(t *testing.T) {
 	orig := resolvePaddleOCRModelForDispatch
 	t.Cleanup(func() { resolvePaddleOCRModelForDispatch = orig })
 
-	resolvePaddleOCRModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	resolvePaddleOCRModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 		baseURL := "http://localhost:9380"
-		return &paddleOCRFakeDriver{}, "ocr-model", &modelModule.APIConfig{BaseURL: &baseURL}, nil
+		return &paddleOCRFakeDriver{}, "ocr-model", "", &modelModule.APIConfig{BaseURL: &baseURL}, nil
 	}
 
 	res, err := dispatchPaddleOCRPdf(t.Context(), dao.DB, "test.pdf", []byte("%PDF-1.4"), "tenant", nil, "some-uuid")
@@ -774,8 +790,8 @@ func TestDispatchMinerUPDFRequiresBaseURL(t *testing.T) {
 	t.Cleanup(func() { resolveMinerUModelForDispatch = orig })
 
 	empty := ""
-	resolveMinerUModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-		return &mineruTestDriver{}, "mineru-model", &modelModule.APIConfig{BaseURL: &empty}, nil
+	resolveMinerUModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+		return &mineruTestDriver{}, "mineru-model", "", &modelModule.APIConfig{BaseURL: &empty}, nil
 	}
 
 	_, err := dispatchMinerUPDF(t.Context(), dao.DB, "sample.pdf", []byte("%PDF-1.4"), "tenant", nil, "")
@@ -801,8 +817,8 @@ func TestDispatchPaddleOCRPDFPreservesLayout(t *testing.T) {
 	defer server.Close()
 	original := resolvePaddleOCRModelForDispatch
 	t.Cleanup(func() { resolvePaddleOCRModelForDispatch = original })
-	resolvePaddleOCRModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-		return modelModule.NewPaddleOCRLocalModel(nil, modelModule.URLSuffix{OCR: "layout-parsing"}), "PaddleOCR-VL-1.6", &modelModule.APIConfig{BaseURL: &server.URL}, nil
+	resolvePaddleOCRModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+		return modelModule.NewPaddleOCRLocalModel(nil, modelModule.URLSuffix{OCR: "layout-parsing"}), "PaddleOCR-VL-1.6", "", &modelModule.APIConfig{BaseURL: &server.URL}, nil
 	}
 	result, err := dispatchPaddleOCRPdf(t.Context(), nil, "sample.pdf", data, "tenant", nil, "model-id")
 	if err != nil {
@@ -819,8 +835,8 @@ func TestDispatchPaddleOCRPDFPreservesLayout(t *testing.T) {
 func TestDispatchPaddleOCRPDFAcceptsLocatedBlocksWithoutText(t *testing.T) {
 	original := resolvePaddleOCRModelForDispatch
 	t.Cleanup(func() { resolvePaddleOCRModelForDispatch = original })
-	resolvePaddleOCRModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-		return &paddleOCRFakeDriver{pages: []modelModule.OCRPage{{Index: 0, Blocks: []modelModule.OCRBlock{{Text: "body", Label: "text"}}}}}, "ocr-model", &modelModule.APIConfig{}, nil
+	resolvePaddleOCRModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+		return &paddleOCRFakeDriver{pages: []modelModule.OCRPage{{Index: 0, Blocks: []modelModule.OCRBlock{{Text: "body", Label: "text"}}}}}, "ocr-model", "", &modelModule.APIConfig{}, nil
 	}
 	result, err := dispatchPaddleOCRPdf(t.Context(), nil, "sample.pdf", nil, "tenant", nil, "model")
 	if err != nil {
@@ -940,8 +956,8 @@ func TestDispatchPDFMinerUStreamHonoursCancellation(t *testing.T) {
 	baseURL := server.URL
 	original := resolveMinerUModelForDispatch
 	t.Cleanup(func() { resolveMinerUModelForDispatch = original })
-	resolveMinerUModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-		return &mineruTestDriver{}, "vlm", &modelModule.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+	resolveMinerUModelForDispatch = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+		return &mineruTestDriver{}, "vlm", "", &modelModule.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1180,8 +1196,8 @@ func TestMonkeyOCRv2ImageOnlyLastPageCountsAndFileContract(t *testing.T) {
 	defer server.Close()
 	previousResolver := resolveTenantOCRModelByProvider
 	t.Cleanup(func() { resolveTenantOCRModelByProvider = previousResolver })
-	resolveTenantOCRModelByProvider = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return &monkeyOCRv2FakeDriver{}, "monkey", &modelModule.APIConfig{}, 0, nil
+	resolveTenantOCRModelByProvider = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return &monkeyOCRv2FakeDriver{}, "monkey", "", &modelModule.APIConfig{}, 0, nil
 	}
 	setup := schema.ParserSetup{"parse_method": "monkeyocrv2", "monkeyocrv2_server_url": server.URL}
 	result, handled, err := maybeDispatchPDFVision(t.Context(), nil, utility.FileTypePDF, "sample.pdf", []byte("pdf"), nil, map[string]schema.ParserSetup{"pdf": setup})

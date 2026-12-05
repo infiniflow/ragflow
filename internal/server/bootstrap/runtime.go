@@ -17,11 +17,20 @@
 package bootstrap
 
 import (
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	_ "net/http/pprof"
+	"os"
 
 	"ragflow/internal/common"
 	"ragflow/internal/server"
+
+	"go.uber.org/zap"
 )
+
+var ErrPProfBindFailed = errors.New("pprof bind failed")
 
 // SetLogger opens the configured log destinations and keeps startup INFO logs visible.
 func SetLogger(serverName string, logLevel string) {
@@ -45,9 +54,8 @@ func SetLogger(serverName string, logLevel string) {
 	}
 
 	common.SyncLog()
-	if err := common.InitLogger(logLevel, fileOut, serverName); err != nil {
-		common.Error("Failed to initialize startup logger", err)
-	}
+
+	common.InitLogger(logLevel, fileOut, serverName)
 }
 
 // SetIngestLog (re)initializes the ingestion lifecycle event sink for the given
@@ -62,4 +70,30 @@ func SetIngestLog(serverName string) {
 	if err := common.InitIngestLog(ingestLogConfig.Type, ingestLogConfig.GetFileOutput(), serverName); err != nil {
 		common.Error("Failed to initialize ingest log sink", err)
 	}
+}
+
+func Serve(name string, httpServer *http.Server, listener net.Listener, errorChannel chan error) {
+	err := httpServer.Serve(listener)
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		errorChannel <- fmt.Errorf("%s server failed: %w", name, err)
+	}
+}
+
+func StartPProf() error {
+	addr := os.Getenv("RAGFLOW_PPROF_ADDR")
+	if addr == "" {
+		addr = "localhost:6060"
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrPProfBindFailed, err)
+	}
+	go func() {
+		common.Info("Starting pprof server", zap.String("addr", addr))
+		if pprofErr := http.Serve(ln, nil); pprofErr != nil {
+			common.Error("pprof server failed", pprofErr)
+		}
+	}()
+	return nil
 }

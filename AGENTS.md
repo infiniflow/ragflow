@@ -11,7 +11,7 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - Keep refactors centered on the owning abstraction, not on adjacent compatibility layers.
 
 ## Current stack
-- Backend: The OSS entrypoint `cmd/ragflow_server.go` runs Admin, API, Ingestor, Syncer, and Chatter in one Go process, with automatic database migration and superuser initialization; the CLI runs from `cmd/ragflow-cli.go`. The Docker entrypoint starts this same single-process server, and the frontend development server uses fixed Go backend proxy routes. The Python API, admin, and workers are still present pending removal.
+- Backend: The OSS entrypoint `cmd/ragflow_server.go` runs Admin, API, Ingestor, Syncer, and Chatter in one Go process, with automatic standalone database migrations and superuser initialization; the CLI runs from `cmd/ragflow-cli.go`. The Docker entrypoint starts this same single-process server, and the frontend development server uses fixed Go backend proxy routes. The Python API, admin, and workers are still present pending removal.
 - Frontend: React + TypeScript + Vite in `web/`. When working under `web/`, read and follow `web/AGENTS.md` for frontend conventions.
 - The Go module contains the server, ingestion, parsing, agent runtime, CLI, and supporting services.
 - Runtime services commonly include MySQL/PostgreSQL, Kvrocks, NATS JetStream, MinIO, ClickHouse, and Elasticsearch/Infinity/OpenSearch depending on configuration.
@@ -33,6 +33,7 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - `internal/binding/cpp/`: C++ tokenizer binding built by `build.sh` for the Go server.
 - `internal/cli/`: CLI parsing, HTTP transport, command execution, response formatting.
 - `internal/dao/`: Go data-access layer and persistence-facing helpers.
+- `internal/migration/`: explicit metadata migrations and the entry point for the historical baseline. Use `ragflow_server --migrate` for schema changes and upgrade backfills.
 - `internal/deepdoc/`: Go DeepDOC integrations, especially native-backed PDF/DOCX parsing.
 - `internal/engine/`: search/index backends such as Elasticsearch and Infinity.
 - `internal/entity/`: shared Go entities and model definitions.
@@ -74,6 +75,15 @@ Enterprise-only code lives in the downstream enterprise repository, never here: 
 - Both trees must build: this one with `bash build.sh --go`, the enterprise one with `RAGFLOW_GO_TAGS=ee bash build.sh --go`.
 - New tests are Go tests run through `bash build.sh --test`, never pytest. Integration and system tests must exercise the real implementation — no mocks or stubs of the code under test.
 
+### Desktop vs. server split
+The `desktop` build tag selects the single-process desktop product, not an edition, and it never goes through `_stub.go` — that suffix is reserved for the open-source/enterprise split above.
+
+- Desktop-only code lives in `*_desktop.go` carrying `//go:build desktop`; the server counterpart lives in `*_default.go` carrying `//go:build !desktop`. Do not invent a third naming scheme.
+- The pair names the feature, not the variant: `cmd/ui_desktop.go` + `cmd/ui_default.go`, `internal/webui/assets_desktop.go` + `internal/webui/assets_default.go`, `internal/engine/backends_desktop.go` + `internal/engine/backends_default.go`, `internal/server/bootstrap/config_desktop.go` + `internal/server/bootstrap/config_default.go`.
+- `desktop` and `default` are not implicit GOOS/GOARCH suffixes, so every one of these files needs the explicit `//go:build` line.
+- A whole package that only exists for the desktop build (e.g. `internal/desktop/`) needs no counterpart file.
+- Keep both sides compiling: `go vet ./cmd ./internal/server/bootstrap` plus the same with `-tags desktop`.
+
 ## GORM query traps
 ## GORM query traps
 - **Never pass a bare string ID as the second argument to `Take`/`First`** (e.g. `Take(&x, id)`). Under GORM v1.25.7 a non-numeric string is treated as a raw SQL condition and concatenated into the `WHERE` clause: `Take(&x, "88b17c7a...")` emits `WHERE 88b17c7a... LIMIT 1`, which MySQL rejects with `Error 1054 (42S22): Unknown column '...' in 'where clause'`. Only strings that parse via `strconv.Atoi` are treated as primary-key values, so this bug is invisible for integer IDs and catastrophic for UUID primary keys. Always bind explicitly: `Take(&x, "id = ?", id)` or `Where("id = ?", id).Take(&x)`.
@@ -92,7 +102,7 @@ Both sides reconcile by **column set, not by name**: Go's `hasUniqueIndex` (`int
 - Add a shared unique index to **both** sides (Go tag + Peewee `Meta.indexes` or `unique=True`), so each runtime recreates it when absent. Do not add a second index over a column set an existing one already covers.
 - In Go, declare single-column uniqueness with a named `uniqueIndex:`, not a bare `unique` tag. A bare `unique` becomes a table-level constraint in DDL, which SQLite materializes as an implicit index that cannot be dropped by name, and which GORM's `MigrateColumnUnique` then tries to drop under its own `uni_<table>_<column>` name — MySQL answers 1091 every startup. `namedIndexMigrator` (`internal/dao/database.go`) suppresses exactly that phantom drop; see `TestNamedIndexMigratorSkipsPhantomUniqueDrop`.
 - A Python model existing does not mean Python owns that table's constraints. `pipeline_operation_log` has no `run_count` column and no unique index in `db_models.py`; both are added only by `internal/dao/migration.go`.
-- When you add or change a migration — especially a version-gated step with a new target-version constant — update `docs/administrator/upgrade_and_migration/database_change_log.md` in the same change: the startup-order list in `InitDB` and the "Version overview" table must reflect what the code actually runs, including the new constant and gate.
+- When you add or change a migration — especially a version-gated step with a new target-version constant — update `docs/administrator/upgrade_and_migration/database_change_log.md` in the same change: the baseline execution order and the "Version overview" table must reflect what the code actually runs, including the new constant and gate.
 
 ## Go Test Tiers
 Go tests are classified by build tag. Tag a test file with `//go:build <tier>` placed before the `package` clause. Run them through `build.sh` so the required CGO configuration and native libraries are available.

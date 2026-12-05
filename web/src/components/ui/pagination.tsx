@@ -49,7 +49,7 @@ const PaginationLink = ({
     href="#"
     aria-current={isActive ? 'page' : undefined}
     className={cn(
-      'size-8',
+      'size-8 rounded-xl',
       buttonVariants({
         variant: isActive ? 'outline' : 'ghost',
         size,

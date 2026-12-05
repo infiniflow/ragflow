@@ -88,8 +88,8 @@ func TestEngineReaderWithoutEngineFailsFast(t *testing.T) {
 
 func TestEngineWriterWithoutEngineFailsFast(t *testing.T) {
 	ctx := context.Background()
-	// Zero value: no engine injected. commitService and resolveLanguage stay
-	// nil so the engine check is the only failure mode under test.
+	// Zero value: no engine injected. The edition recorder and resolveLanguage
+	// stay nil so the engine check is the only failure mode under test.
 	w := engineWriter{}
 
 	oneDoc := []string{"doc-1"}
@@ -129,10 +129,6 @@ func TestEngineWriterWithoutEngineFailsFast(t *testing.T) {
 		{"DeleteMergedForVariant", func() error {
 			return w.DeleteMergedForVariant(ctx, "tenant-1", "kb-1", []common.Variant{common.VariantWiki})
 		}},
-		{"loadWikiPageContent", func() error {
-			_, err := w.loadWikiPageContent(ctx, "tenant-1", "kb-1", oneProduct)
-			return err
-		}},
 		{"loadActiveDocumentWikiPages", func() error {
 			_, err := w.loadActiveDocumentWikiPages(ctx, "tenant-1", "kb-1")
 			return err
@@ -142,7 +138,7 @@ func TestEngineWriterWithoutEngineFailsFast(t *testing.T) {
 			return err
 		}},
 		{"dropWikiGraph", func() error {
-			return w.dropWikiGraph(ctx, "tenant-1", "kb-1")
+			return w.dropWikiGraph(ctx, "tenant-1", "kb-1", false)
 		}},
 		{"insertWikiGraphChunks", func() error {
 			return w.insertWikiGraphChunks(ctx, "tenant-1", "kb-1", []map[string]interface{}{{"id": "row-1"}})

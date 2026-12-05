@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package wiki implements the "wiki" variant of KnowledgeCompiler: a
 // document artifact pipeline MAP -> REDUCE -> PLAN -> REFINE that produces a
 // wiki-style page (and supporting section products). MAP results may be reused
@@ -211,7 +227,6 @@ const (
 	wikiPlanUpdateThreshold = 0.92
 	wikiPlanMaybeThreshold  = 0.78
 	wikiPlanSearchTopK      = 3
-	wikiMergeShrinkRatio    = 0.7
 )
 
 // Run executes the wiki variant.
@@ -635,14 +650,7 @@ func pageResultsDebug(pages []wikiPageResult) []string {
 }
 
 func (p *wikiPipeline) runMap() error {
-	// The versioned MAP cache is dataset-scoped: its DocStore rows live under
-	// ragflow_<tenant_id>/<kb_id>. A canvas debug (dataflow dry-run) run has no
-	// knowledgebase (NewDebugTaskContext forces kb_id == ""), so there is no
-	// scope to key cache rows on — the strict-scope store would fail the whole
-	// run with "tenant_id and dataset_id are required". Run the cache-less MAP
-	// there instead, mirroring how the debug tokenizer skips embedding and the
-	// debug executor skips persistence: a dry-run must stay side-effect free.
-	if p.deps.WikiMapVersions != nil && strings.TrimSpace(p.tenantID) != "" && strings.TrimSpace(p.datasetID) != "" {
+	if p.deps.WikiMapVersions != nil && versionedMapEnabledForRun(p.tenantID, p.datasetID) {
 		err := p.runVersionedMap()
 		for i := range p.mapExtracts {
 			p.mapExtracts[i].Mode = p.wikiMode()
@@ -683,7 +691,7 @@ func runMapBatches(
 		return nil, nil
 	}
 	extracts := make([]wikiExtract, len(batches))
-	completed := window.Counter(ctx, len(batches))
+	completed := window.WithPhase("batch:map").Counter(ctx, len(batches))
 	jobs := make([]func() error, 0, len(batches))
 	for i, batch := range batches {
 		i, batch := i, batch
@@ -879,7 +887,7 @@ func (p *wikiPipeline) runLegacyPlan() (wikiPlan, error) {
 			return nil
 		})
 	}
-	planDone = p.deps.Progress.Sub(2, 6).Counter(p.ctx, len(jobs))
+	planDone = p.deps.Progress.Sub(2, 6).WithPhase("job:plan").Counter(p.ctx, len(jobs))
 	if err := runBatches(p.ctx, jobs); err != nil {
 		return wikiPlan{}, err
 	}
@@ -956,7 +964,7 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 			results[i] = res
 			progressMu.Lock()
 			completed++
-			p.deps.Progress.Sub(3, 6).Report(p.ctx, float64(completed)/float64(len(pages)))
+			p.deps.Progress.Sub(3, 6).WithPhase("page:refine").ReportPosition(p.ctx, uint32(completed), uint32(len(pages)))
 			if shouldReportRefineProgress(completed, len(pages)) {
 				runtime.ReportProgressMessage(p.ctx, "Compiler", fmt.Sprintf("Wiki REFINE Progress: completed_pages=%d total_pages=%d", completed, len(pages)))
 			}
@@ -1001,18 +1009,6 @@ func (p *wikiPipeline) runRefinePage(
 	if len(available) == 0 {
 		available = []string{"(none — this is the only page)"}
 	}
-	var existing *common.WikiPageCandidate
-	var err error
-	if strings.EqualFold(planItem.Action, "UPDATE") && p.deps.WikiPages != nil {
-		existing, err = p.deps.WikiPages.GetPageBySlug(p.ctx, p.tenantID, p.datasetID, planItem.Slug)
-		if err != nil {
-			return wikiPageResult{}, err
-		}
-	}
-	existingRaw := ""
-	if existing != nil {
-		existingRaw = common.FirstNonEmpty(existing.ContentMDRaw, existing.ContentMD)
-	}
 	fields := map[string]string{
 		"action":           common.FirstNonEmpty(planItem.Action, "CREATE"),
 		"slug":             planItem.Slug,
@@ -1025,9 +1021,9 @@ func (p *wikiPipeline) runRefinePage(
 	}
 	request := func(source, draft string) common.ChatRequest {
 		fields["source_context"] = source
-		fields["existing_section"] = ""
+		fields["previous_draft_section"] = ""
 		if strings.TrimSpace(draft) != "" {
-			fields["existing_section"] = "## Existing page content (UPDATE — integrate new evidence into this)\n\n" + draft + "\n"
+			fields["previous_draft_section"] = "## Previous draft from earlier source batches (use only to continue this rewrite)\n\n" + draft + "\n"
 		}
 		return common.ChatRequest{
 			LLMID: p.llmID, SystemPrompt: buildWikiRefineWriterSystem(""),
@@ -1036,8 +1032,8 @@ func (p *wikiPipeline) runRefinePage(
 	}
 	pending := []common.Chunk{{Text: sourceContext}}
 	batched := false
-	if budgetErr := p.checkWikiRefineBudget(request(sourceContext, existingRaw)); budgetErr != nil {
-		if err := p.checkWikiRefineBudget(request("", existingRaw)); err != nil {
+	if budgetErr := p.checkWikiRefineBudget(request(sourceContext, "")); budgetErr != nil {
+		if err := p.checkWikiRefineBudget(request("", "")); err != nil {
 			return wikiPageResult{}, budgetErr
 		}
 		pending = wikiRefineSourceBlocks(p.inputs.Chunks, contextChunkIDs)
@@ -1046,7 +1042,7 @@ func (p *wikiPipeline) runRefinePage(
 		}
 		batched = true
 	}
-	contentRaw := existingRaw
+	contentRaw := ""
 	for round := 0; len(pending) > 0; round++ {
 		if err := p.ctx.Err(); err != nil {
 			return wikiPageResult{}, err
@@ -1084,19 +1080,13 @@ func (p *wikiPipeline) runRefinePage(
 			return wikiPageResult{}, fmt.Errorf("knowledge_compiler: wiki REFINE returned no response")
 		}
 		if next := strings.TrimSpace(resp.Content); next != "" {
-			contentRaw = next
+			contentRaw = common.DeduplicateMarkdownBlocks(next)
 		} else if batched {
 			return wikiPageResult{}, fmt.Errorf("knowledge_compiler: wiki REFINE returned empty content for source batch %d", round+1)
 		} else {
 			contentRaw = "# " + common.FirstNonEmpty(planItem.Title, planItem.Slug) + "\n\n(Page generation produced no content.)"
 		}
 		pending = pending[len(batch):]
-	}
-	if strings.TrimSpace(existingRaw) != "" {
-		contentRaw, err = p.mergeWikiPageContent(existingRaw, contentRaw, planItem.Slug)
-		if err != nil {
-			return wikiPageResult{}, err
-		}
 	}
 	contentRendered, outlinks := transformWikiLinks(contentRaw, common.FirstNonEmpty(p.datasetID, p.docID), pageTitles, slugToPageType)
 	// wiki_incremental port (O2): deterministically guarantee a "See also"
@@ -1574,141 +1564,6 @@ func buildWikiPageQueryText(page wikiPlanPage) string {
 		}
 	}
 	return strings.Join(out, "\n")
-}
-
-func (p *wikiPipeline) mergeWikiPageContent(existingMD, newMD, slug string) (string, error) {
-	if strings.TrimSpace(existingMD) == "" {
-		return newMD, nil
-	}
-	if strings.TrimSpace(newMD) == "" {
-		return existingMD, nil
-	}
-	if strings.TrimSpace(existingMD) == strings.TrimSpace(newMD) {
-		return newMD, nil
-	}
-	fallback := conservativeMergeWikiMarkdown(existingMD, newMD)
-	user := fmt.Sprintf("Merge these two versions of wiki page `%s`:\n\n## EXISTING VERSION\n\n%s\n\n---\n\n## INCOMING VERSION\n\n%s\n\n---\n\nProduce the merged page now. Return only the markdown content.", slug, existingMD, newMD)
-	req := common.ChatRequest{
-		LLMID:        p.llmID,
-		SystemPrompt: wikiRefineMergeSystem,
-		UserPrompt:   user,
-	}
-	if err := p.checkWikiRefineBudget(req); err != nil {
-		return "", err
-	}
-	resp, err := p.deps.Chat.Chat(p.ctx, req)
-	if err != nil {
-		return "", err
-	}
-	if resp == nil {
-		return fallback, nil
-	}
-	merged := strings.TrimSpace(common.FirstNonEmpty(resp.Content))
-	if merged == "" {
-		return fallback, nil
-	}
-	minAcceptable := int(float64(max(len(existingMD), len(newMD))) * wikiMergeShrinkRatio)
-	if len(merged) < minAcceptable {
-		return fallback, nil
-	}
-	if wikiMarkdownDropsContent(merged, existingMD) || wikiMarkdownDropsContent(merged, newMD) {
-		return fallback, nil
-	}
-	return merged, nil
-}
-
-func conservativeMergeWikiMarkdown(existingMD, newMD string) string {
-	if strings.Contains(existingMD, newMD) {
-		return strings.TrimSpace(existingMD)
-	}
-	if strings.Contains(newMD, existingMD) {
-		return strings.TrimSpace(newMD)
-	}
-	title := common.FirstNonEmpty(wikiMarkdownTitle(existingMD), wikiMarkdownTitle(newMD))
-	blocks := make([]string, 0, 8)
-	seen := map[string]bool{}
-	appendBlocks := func(body string) {
-		for _, block := range splitWikiMarkdownBlocks(body) {
-			key := normKey(block)
-			if key == "" || seen[key] {
-				continue
-			}
-			seen[key] = true
-			blocks = append(blocks, block)
-		}
-	}
-	appendBlocks(wikiMarkdownBody(existingMD))
-	appendBlocks(wikiMarkdownBody(newMD))
-	if title != "" {
-		if len(blocks) == 0 {
-			return "# " + title
-		}
-		return "# " + title + "\n\n" + strings.Join(blocks, "\n\n")
-	}
-	return strings.Join(blocks, "\n\n")
-}
-
-func wikiMarkdownDropsContent(mergedMD, sourceMD string) bool {
-	mergedNorm := normKey(mergedMD)
-	for _, block := range splitWikiMarkdownBlocks(wikiMarkdownBody(sourceMD)) {
-		if !wikiMarkdownContentBlock(block) {
-			continue
-		}
-		if !strings.Contains(mergedNorm, normKey(block)) {
-			return true
-		}
-	}
-	return false
-}
-
-func wikiMarkdownTitle(md string) string {
-	for line := range strings.SplitSeq(md, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "# ") {
-			return strings.TrimSpace(strings.TrimPrefix(line, "# "))
-		}
-		if line != "" {
-			break
-		}
-	}
-	return ""
-}
-
-func wikiMarkdownBody(md string) string {
-	lines := strings.Split(md, "\n")
-	for i, line := range lines {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "# ") {
-			return strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
-		}
-		if line != "" {
-			break
-		}
-	}
-	return strings.TrimSpace(md)
-}
-
-func splitWikiMarkdownBlocks(md string) []string {
-	parts := strings.Split(strings.TrimSpace(md), "\n\n")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part != "" {
-			out = append(out, part)
-		}
-	}
-	return out
-}
-
-func wikiMarkdownContentBlock(block string) bool {
-	block = strings.TrimSpace(block)
-	if block == "" {
-		return false
-	}
-	if strings.HasPrefix(block, "#") {
-		return false
-	}
-	return true
 }
 
 func reduceExtracts(extracts []wikiExtract) wikiExtract {

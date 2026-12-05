@@ -67,7 +67,7 @@ func NewFileHandler(fileService *file.FileService, userService *service.UserServ
 // @Description Get list of files under a folder with filtering, pagination and sorting (matches Python /files endpoint)
 // @Tags file
 // @Param parent_id query string false "parent folder ID (empty means root folder)"
-// @Param tenant_id query string false "tenant whose files are listed (defaults to the current user)"
+// @Param access_user_id query string false "owner user ID whose files are listed (defaults to the current user)"
 // @Param keywords query string false "search keywords (case-insensitive)"
 // @Param page query int false "page number (default: 1, min: 1)"
 // @Param page_size query int false "items per page (default: 30, min: 1, max: 100)"
@@ -84,11 +84,13 @@ func (h *FileHandler) ListFiles(c *gin.Context) {
 	}
 	userID := user.ID
 
+	ctx := c.Request.Context()
 	parentID := c.Query("parent_id")
-	tenantID := c.Query("tenant_id")
+	tenantID := permission.TenantIDFromContext(ctx)
 	if tenantID == "" {
 		tenantID = userID
 	}
+	accessUserID := c.Query("access_user_id")
 	keywords := c.Query("keywords")
 
 	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
@@ -104,8 +106,7 @@ func (h *FileHandler) ListFiles(c *gin.Context) {
 	}
 	terms := orderTermsFromQuery(c, orderBy, desc)
 
-	ctx := c.Request.Context()
-	result, err := h.fileService.ListFilesForTenant(ctx, tenantID, parentID, page, pageSize, terms, keywords)
+	result, err := h.fileService.ListFilesForTenant(ctx, tenantID, accessUserID, parentID, page, pageSize, terms, keywords)
 	if err != nil {
 		respondFileServiceError(c, err)
 		return
@@ -149,11 +150,11 @@ func (h *FileHandler) GetParentFolder(c *gin.Context) {
 // @Description Get all ancestor folders in path from file to root
 // @Tags file
 // @Param id path string true "file ID"
-// @Param tenant_id query string false "tenant the file belongs to"
+// @Param access_user_id query string false "owner user ID whose file path is resolved (defaults to the current user)"
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/files/{id}/ancestors [get]
 func (h *FileHandler) GetFileAncestors(c *gin.Context) {
-	_, errorCode, errorMessage := GetUser(c)
+	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		common.RespondError(c, errorCode, errorMessage)
 		return
@@ -166,14 +167,11 @@ func (h *FileHandler) GetFileAncestors(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	// Get all parent folders with permission check
-	tenantID := c.Query("tenant_id")
-	var parentFolders []map[string]interface{}
-	var err error
+	tenantID := permission.TenantIDFromContext(ctx)
 	if tenantID == "" {
-		parentFolders, err = h.fileService.GetAllParentFolders(ctx, fileID)
-	} else {
-		parentFolders, err = h.fileService.GetAllParentFoldersForTenant(ctx, tenantID, fileID)
+		tenantID = user.ID
 	}
+	parentFolders, err := h.fileService.GetAllParentFoldersForTenant(ctx, tenantID, c.Query("access_user_id"), fileID)
 	if err != nil {
 		respondFileServiceError(c, err)
 		return

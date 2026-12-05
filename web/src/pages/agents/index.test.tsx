@@ -163,32 +163,36 @@ describe('Agents tabs', () => {
 
     const heading = screen.getByRole('heading', { name: 'Studio' });
     const workflowTab = screen.getByText('Workflow');
+    const pipelineTab = screen.getByText('Pipeline');
+    const compilationTab = screen.getByText('Compilation');
     const toolbar = screen.getByRole('toolbar');
 
-    expect(screen.getByText('Compilation operator')).toBeInTheDocument();
-    expect(screen.getByText('Ingestion pipeline')).toBeInTheDocument();
+    expect(screen.getByText('Compilation')).toBeInTheDocument();
+    expect(screen.getByText('Pipeline')).toBeInTheDocument();
     expect(heading.compareDocumentPosition(workflowTab)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
     expect(workflowTab.compareDocumentPosition(toolbar)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+    expect(compilationTab.compareDocumentPosition(pipelineTab)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(pipelineTab.compareDocumentPosition(workflowTab)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     expect(workflowTab.closest('h1')?.parentElement).toBe(
       toolbar.parentElement,
     );
 
-    for (const label of [
-      'Compilation operator',
-      'Ingestion pipeline',
-      'Workflow',
-    ]) {
+    for (const label of ['Compilation', 'Pipeline', 'Workflow']) {
       expect(screen.getByText(label).querySelector('svg')).toBeNull();
     }
   });
 
   it('switches the tab through the URL and resets the page', () => {
     renderAgents('/agents?page=3');
-    fireEvent.click(screen.getByText('Ingestion pipeline'));
+    fireEvent.click(screen.getByText('Pipeline'));
 
     expect(currentSearch).toContain(
       `canvas_category=${AgentCategory.DataflowCanvas}`,
@@ -220,13 +224,13 @@ describe('Agents create actions per tab', () => {
     expect(screen.getByTestId('create-agent')).toBeInTheDocument();
   });
 
-  it('shows all three actions on the Pipeline tab', () => {
+  it('shows blank creation and import on the Pipeline tab', () => {
     setListPage({ data: [], debouncedSearchString: '' });
     // An empty built-in catalog keeps the Pipeline tab on the empty card.
     setBuiltin([]);
     renderAgents(`/agents?canvas_category=${AgentCategory.DataflowCanvas}`);
     expect(screen.getByText('Create from blank')).toBeInTheDocument();
-    expect(screen.getByText('Create from template')).toBeInTheDocument();
+    expect(screen.queryByText('Create from template')).not.toBeInTheDocument();
     expect(screen.getByText('Import JSON file')).toBeInTheDocument();
   });
 
@@ -249,13 +253,12 @@ describe('Agents create actions per tab', () => {
     expect(screen.queryByTestId('agent-create-menu')).toBeNull();
   });
 
-  it('carries the active category when navigating to templates', () => {
+  it('opens workflow templates from the Workflow tab', () => {
     setListPage({ data: [], debouncedSearchString: '' });
-    setBuiltin([]);
-    renderAgents(`/agents?canvas_category=${AgentCategory.DataflowCanvas}`);
+    renderAgents();
     fireEvent.click(screen.getByText('Create from template'));
     expect(mockNavigateToAgentTemplates).toHaveBeenCalledWith(
-      AgentCategory.DataflowCanvas,
+      AgentCategory.AgentCanvas,
     );
   });
 

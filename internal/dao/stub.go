@@ -30,6 +30,8 @@ import (
 // history, so a restored document with no chunks has no parse marker to read.
 const restoredParseMarkerExists = "1 = 0"
 
+func mysqlColumnPolicyEE(table, column string) (kind, defaultValue string) { return "", "" }
+
 // tenantDAOTestExtraModels adds no tables beyond the community schema.
 func tenantDAOTestExtraModels() []interface{} { return nil }
 
@@ -60,6 +62,9 @@ func datasetVersionDataModelsEE() []interface{} { return nil }
 // datasetVersionRuntimeModelsEE returns no dataset history table in the
 // community edition: it keeps no dataset versions.
 func datasetVersionRuntimeModelsEE() []interface{} { return nil }
+
+// permissionRuntimeModelsEE adds no runtime authorization tables in OSS.
+func permissionRuntimeModelsEE() []interface{} { return nil }
 
 // migrateBillingSchemaEE is a no-op in the community edition.
 func migrateBillingSchemaEE(ctx context.Context, db *gorm.DB) error { return nil }
@@ -99,4 +104,8 @@ type BillingSubscriptionDAO struct{}
 // NewBillingSubscriptionDAO creates the billing subscription DAO.
 func NewBillingSubscriptionDAO() *BillingSubscriptionDAO { return &BillingSubscriptionDAO{} }
 
-func completionLogModelsEE() []any { return nil }
+// fileCommitDataModelsEE returns no models in the community edition: the
+// workspace commit tables back wiki page history, which is enterprise-only.
+func fileCommitDataModelsEE() []interface{} {
+	return nil
+}

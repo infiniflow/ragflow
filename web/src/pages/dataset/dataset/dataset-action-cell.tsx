@@ -1,4 +1,8 @@
-import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
+import {
+  ConfirmDeleteDialog,
+  ConfirmDeleteDialogNode,
+} from '@/components/confirm-delete-dialog';
+import { FileIcon } from '@/components/icon-font';
 import { MoreButton } from '@/components/more-button';
 import {
   DropdownMenu,
@@ -8,11 +12,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-  HoverCard,
-  HoverCardContent,
-  HoverCardTrigger,
-} from '@/components/ui/hover-card';
 import { Switch } from '@/components/ui/switch';
 import { DocumentType } from '@/constants/knowledge';
 import {
@@ -25,10 +24,12 @@ import {
   useSetDocumentStatus,
 } from '@/hooks/use-document-request';
 import { IDocumentInfo } from '@/interfaces/database/document';
+import {
+  hasManagePermissionPermission,
+  hasReadPermission,
+} from '@/ee/utils/permission-util';
 import { cn } from '@/lib/utils';
 import { downloadDatasetDocument } from '@/services/file-manager-service';
-import { formatFileSize } from '@/utils/common-util';
-import { formatDate } from '@/utils/date';
 import { downloadFileFromBlob } from '@/utils/file-util';
 import { Download, Eye, PenLine, Trash2 } from 'lucide-react';
 import { omit } from 'lodash';
@@ -37,31 +38,30 @@ import { useTranslation } from 'react-i18next';
 import { UseRenameDocumentShowType } from './use-rename-document';
 import { isDocumentProcessing } from './utils';
 
-const Fields = ['name', 'size', 'type', 'create_time', 'update_time'];
-
-const FunctionMap = {
-  size: formatFileSize,
-  create_time: formatDate,
-  update_time: formatDate,
-};
-
 type DatasetActionCellProps = {
   record: IDocumentInfo;
+  showInfo: (record: IDocumentInfo) => void;
   datasetEditButtonDisabled?: boolean;
+  documentEditButtonDisabled?: boolean;
+  documentManageButtonDisabled?: boolean;
 } & UseRenameDocumentShowType &
   Pick<UseRowSelectionType, 'setRowSelection'>;
 
 export function DatasetActionCell({
   record,
+  showInfo,
   showRenameModal,
   setRowSelection,
   datasetEditButtonDisabled,
+  documentEditButtonDisabled,
+  documentManageButtonDisabled,
 }: DatasetActionCellProps) {
   const { t } = useTranslation();
   const { id, type } = record;
   const [menuOpen, setMenuOpen] = useState(false);
   const isRunning = isDocumentProcessing(record);
   const isVirtualDocument = type === DocumentType.Virtual;
+  const canReadDocument = hasReadPermission(record.operator_permission ?? 0);
   const actionDisabled = isRunning || Boolean(datasetEditButtonDisabled);
   const enabled = record.status === '1';
   const statusLabel = enabled
@@ -111,6 +111,10 @@ export function DatasetActionCell({
     showRenameModal(record);
   }, [record, showRenameModal]);
 
+  const handleInfo = useCallback(() => {
+    showInfo(record);
+  }, [record, showInfo]);
+
   const handleKeepMenuOpen = useCallback((event: Event) => {
     event.preventDefault();
   }, []);
@@ -130,13 +134,18 @@ export function DatasetActionCell({
         actionClassName,
       )}
     >
-      <DocumentPrivilegeAction record={record} disabled={actionDisabled} />
+      <DocumentPrivilegeAction
+        record={record}
+        disabled={
+          !hasManagePermissionPermission(record.operator_permission ?? 0)
+        }
+      />
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <MoreButton aria-label={t('knowledgeDetails.action')} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-40">
-          <DropdownMenuLabel className="flex items-center justify-between gap-4 font-normal">
+          <DropdownMenuLabel className="flex items-center justify-between gap-4 font-normal text-text-secondary hover:text-text-primary">
             <span className="flex items-center gap-2">
               <span
                 className={cn(
@@ -149,66 +158,54 @@ export function DatasetActionCell({
             <Switch
               checked={enabled}
               onCheckedChange={handleStatusChange}
-              disabled={statusLoading}
+              disabled={
+                statusLoading ||
+                isRunning ||
+                Boolean(documentEditButtonDisabled)
+              }
               aria-label={statusLabel}
             />
           </DropdownMenuLabel>
           <DropdownMenuItem
             justifyBetween={false}
-            disabled={actionDisabled}
+            disabled={isRunning || Boolean(documentManageButtonDisabled)}
             onClick={handleRename}
           >
             <PenLine />
             {t('common.rename')}
           </DropdownMenuItem>
-          <HoverCard>
-            <HoverCardTrigger asChild>
-              <DropdownMenuItem
-                justifyBetween={false}
-                disabled={isRunning}
-                onSelect={handleKeepMenuOpen}
-              >
-                <Eye />
-                {t('knowledgeDetails.info')}
-              </DropdownMenuItem>
-            </HoverCardTrigger>
-            <HoverCardContent
-              side="left"
-              align="start"
-              className="w-[40vw] max-h-[40vh] overflow-auto"
-            >
-              <ul className="space-y-2">
-                {Object.entries(record)
-                  .filter(([key]) => Fields.some((x) => x === key))
-                  .map(([key, value], idx) => {
-                    return (
-                      <li key={idx} className="flex gap-2">
-                        {key}:
-                        <div>
-                          {key in FunctionMap
-                            ? FunctionMap[key as keyof typeof FunctionMap](
-                                value,
-                              )
-                            : value}
-                        </div>
-                      </li>
-                    );
-                  })}
-              </ul>
-            </HoverCardContent>
-          </HoverCard>
+          <DropdownMenuItem
+            justifyBetween={false}
+            disabled={!canReadDocument}
+            onClick={handleInfo}
+          >
+            <Eye />
+            {t('knowledgeDetails.info')}
+          </DropdownMenuItem>
           {isVirtualDocument || (
             <DropdownMenuItem
               justifyBetween={false}
               onClick={onDownloadDocument}
-              disabled={isRunning}
+              disabled={isRunning || !canReadDocument}
             >
               <Download />
               {t('common.download')}
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />
-          <ConfirmDeleteDialog onOk={handleRemove}>
+          <ConfirmDeleteDialog
+            onOk={handleRemove}
+            title={t('deleteModal.delFile')}
+            content={{
+              title: t('common.deleteModalTitle'),
+              node: (
+                <ConfirmDeleteDialogNode
+                  icon={<FileIcon name={record.name} className="shrink-0" />}
+                  name={record.name}
+                />
+              ),
+            }}
+          >
             <DropdownMenuItem
               data-testid="document-delete"
               justifyBetween={false}
