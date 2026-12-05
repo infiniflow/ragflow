@@ -1365,6 +1365,9 @@ export default {
       keirolabsApiKeyTip:
         'Keirolabs를 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
       keirolabsApiKeyMessage: 'Keirolabs API Key를 입력해 주세요',
+      olostepApiKeyTip:
+        'Olostep을 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
+      olostepApiKeyMessage: 'Olostep API Key를 입력해 주세요',
       linkupApiKeyTip:
         'Linkup을 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
       linkupApiKeyMessage: 'Linkup API Key를 입력해 주세요',
