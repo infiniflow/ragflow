@@ -329,7 +329,7 @@ func (p *Parser) parseSyncerSetLog() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenLevel:
-		return p.parseIngestorSetLogLevel()
+		return p.parseSyncerSetLogLevel()
 	default:
 		return nil, fmt.Errorf("unknown log target: %s", p.curToken.Value)
 	}
