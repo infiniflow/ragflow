@@ -209,6 +209,19 @@ func (dao *IngestionTaskDAO) ListByStatus(ctx context.Context, db *gorm.DB, stat
 	return tasks, err
 }
 
+// ListStaleByStatus returns tasks whose status matches and whose update_time
+// is older than the given threshold (Unix milliseconds). A nil update_time is
+// treated as stale so a row that never received an update (e.g. a crash before
+// the first BeforeUpdate) is also caught.
+func (dao *IngestionTaskDAO) ListStaleByStatus(ctx context.Context, db *gorm.DB, status string, olderThanMillis int64) ([]*entity.IngestionTask, error) {
+	var tasks []*entity.IngestionTask
+	err := db.WithContext(ctx).
+		Where("status = ? AND (update_time IS NULL OR update_time < ?)", status, olderThanMillis).
+		Order("create_time ASC").
+		Find(&tasks).Error
+	return tasks, err
+}
+
 func (dao *IngestionTaskDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.IngestionTask, error) {
 	var task *entity.IngestionTask
 	err := db.WithContext(ctx).Take(&task, "id = ?", id).Error
