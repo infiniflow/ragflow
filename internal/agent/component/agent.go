@@ -854,6 +854,12 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 		return content, nil
 	}
 	systemPrompt, ids := prompts.CitationPlusPrompt(chunks)
+	if strings.TrimSpace(p.SystemPrompt) != "" {
+		// Keep the Agent's own language/persona/format rules in force during
+		// the grounding pass; without them the second call can translate or
+		// reformat the answer.
+		systemPrompt = appendPromptText(systemPrompt, "<original_instructions>\n"+p.SystemPrompt+"\n</original_instructions>")
+	}
 	inv := getDefaultChatInvoker()
 	req := ChatInvokeRequest{
 		Driver:    p.Driver,
