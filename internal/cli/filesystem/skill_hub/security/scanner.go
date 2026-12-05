@@ -676,10 +676,17 @@ scan:
 			switch {
 			case c == quote:
 				quote = 0
+			case c == '\\' && quote == '"' && j+1 < len(content) && content[j+1] == '\n':
+				// A backslash-newline pair inside double quotes is a line
+				// continuation: the shell deletes both characters before it
+				// compares the word, so `<<"A\<newline>B"` ends at the line
+				// `AB`, not at a line holding a literal newline.
+				j += 2
+				continue
 			case c == '\\' && quote == '"' && j+1 < len(content) && doubleQuoteEscapee(content[j+1]):
-				// Inside double quotes only `$`, a backtick, `"`, `\` and a
-				// newline lose the backslash; before any other character it is
-				// literal (`<<"A\q"` ends at the line `A\q`).
+				// Inside double quotes only `$`, a backtick, `"` and `\` lose
+				// the backslash; before any other character it is literal
+				// (`<<"A\q"` ends at the line `A\q`).
 				j++
 				word = append(word, content[j])
 			default:
@@ -698,6 +705,14 @@ scan:
 			j++
 		case '\\':
 			consumed = true
+			if j+1 < len(content) && content[j+1] == '\n' {
+				// A bare backslash-newline pair is a line continuation too: the
+				// shell deletes both characters, so `<<A\<newline>B` ends at
+				// the line `AB`. A continuation is not quoting, so the body of
+				// such a here-document is still expanded.
+				j += 2
+				break
+			}
 			term.quoted = true
 			if j+1 < len(content) {
 				j++
@@ -721,9 +736,10 @@ scan:
 
 // doubleQuoteEscapee reports whether c loses a preceding backslash inside a
 // double-quoted word. Any other character keeps the backslash literally.
+// A newline is handled before this check: it removes the backslash and itself.
 func doubleQuoteEscapee(c byte) bool {
 	switch c {
-	case '$', '`', '"', '\\', '\n':
+	case '$', '`', '"', '\\':
 		return true
 	}
 	return false

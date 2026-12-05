@@ -472,6 +472,39 @@ func TestScanSkillJoinsContinuedHeredocDelimiter(t *testing.T) {
 	}
 }
 
+// A backslash-newline pair inside a double-quoted delimiter is a line
+// continuation: the shell deletes both characters, so the terminator is `AB`
+// and the command after it still runs.
+func TestScanSkillJoinsContinuedDelimiterInsideDoubleQuotes(t *testing.T) {
+	content := "#!/bin/sh\ncat <<\"A\\\nB\"\nbody\nAB\nrm -rf \"a; $T\"\n"
+	findings := scanContent(content)
+	var got []int
+	for _, finding := range findings {
+		if finding.PatternID == "rm_quoted_expansion" {
+			got = append(got, finding.Line)
+		}
+	}
+	if len(got) != 1 || got[0] != 6 {
+		t.Fatalf("rm_quoted_expansion lines = %v, want only line 6", got)
+	}
+}
+
+// A bare backslash-newline pair in a delimiter is removed the same way and
+// does not quote the word, so the body is still expanded.
+func TestScanSkillJoinsContinuedBareDelimiterWithoutQuoting(t *testing.T) {
+	content := "#!/bin/sh\ncat <<A\\\nB\n$(rm -rf \"x; $T\")\nAB\n"
+	findings := scanContent(content)
+	var got []int
+	for _, finding := range findings {
+		if finding.PatternID == "rm_quoted_expansion" {
+			got = append(got, finding.Line)
+		}
+	}
+	if len(got) != 1 || got[0] != 4 {
+		t.Fatalf("rm_quoted_expansion lines = %v, want the substitution on line 4", got)
+	}
+}
+
 // A quoted empty delimiter is still a delimiter word: the body ends at the
 // first blank line, and the command after it runs.
 func TestScanSkillAcceptsQuotedEmptyHeredocDelimiter(t *testing.T) {
