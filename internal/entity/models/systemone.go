@@ -18,9 +18,7 @@ package models
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 
 	"ragflow/internal/common"
@@ -76,31 +74,22 @@ func (m *SystemOneModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewSystemOneModel(baseURL, m.baseModel.URLSuffix)
 }
 
-// systemOneModelName is the model this protocol serves.
-//
-// It is declared here rather than discovered because the deployment's /models
-// does not list it: that endpoint returns the host's general model catalog (178
-// entries for the reference deployment, none of them a decision model). Asking
-// for the catalog would therefore either surface no decision model at all or
-// offer the whole chat catalog as decision models — both wrong.
-const systemOneModelName = "decision-model-preview"
-
-// ListModels proves the configured base URL actually works, then returns the
-// model this provider can drive.
-//
-// The probe is the point: the callback is only called once a base URL is
-// entered, so the model appears — and can be added — only after the address has
-// been shown to answer with the supplied credential. Returning the model
-// without probing would let a user add a model to a provider that cannot serve
-// it, and the failure would surface much later, on the first decision call.
+// ListModels returns only decision models advertised by the configured server.
 func (m *SystemOneModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if _, err := m.VllmModel.ListModels(ctx, apiConfig); err != nil {
+	listed, err := m.VllmModel.ListModels(ctx, apiConfig)
+	if err != nil {
 		return nil, err
 	}
-	return []ListModelResponse{{
-		Name:       systemOneModelName,
-		ModelTypes: []string{"decision"},
-	}}, nil
+	result := make([]ListModelResponse, 0, len(listed))
+	for _, model := range listed {
+		for _, modelType := range model.ModelTypes {
+			if modelType == "decision" {
+				result = append(result, model)
+				break
+			}
+		}
+	}
+	return result, nil
 }
 
 // ChatWithMessages refuses rather than forwarding to /chat/completions.
@@ -115,87 +104,9 @@ func (m *SystemOneModel) ChatWithMessages(ctx context.Context, modelName string,
 
 // Decide asks probability questions about one state in a single request.
 func (m *SystemOneModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
-	if modelName == nil || strings.TrimSpace(*modelName) == "" {
-		return nil, fmt.Errorf("systemone: model name is required")
-	}
-	if request == nil || len(request.Questions) == 0 || len(request.Questions) > MaxDecisionQuestions {
-		return nil, fmt.Errorf("systemone: between 1 and %d questions are required", MaxDecisionQuestions)
-	}
-	for id, question := range request.Questions {
-		switch q := question.(type) {
-		case Noul, *Noul:
-		case Choice:
-			if err := validateChoiceCriteria(id, q.Criteria); err != nil {
-				return nil, err
-			}
-		case *Choice:
-			if q == nil {
-				return nil, fmt.Errorf("systemone: question %q cannot be nil", id)
-			}
-			if err := validateChoiceCriteria(id, q.Criteria); err != nil {
-				return nil, err
-			}
-		case Score, *Score, Box, *Box:
-		default:
-			return nil, fmt.Errorf("systemone: question %q has an unsupported type %T", id, question)
-		}
-	}
 	if apiConfig == nil || apiConfig.ApiKey == nil || strings.TrimSpace(*apiConfig.ApiKey) == "" {
 		return nil, fmt.Errorf("systemone: api key is required")
 	}
-	url, err := m.baseModel.GetBaseURL(apiConfig)
-	if err != nil {
-		return nil, err
-	}
-	suffix := strings.Trim(m.baseModel.URLSuffix.Decision, "/")
-	if suffix != "" && !strings.HasSuffix(strings.ToLower(url), "/"+strings.ToLower(suffix)) {
-		url = joinURL(url, suffix)
-	}
-	body, err := m.baseModel.doRequest(ctx, url, apiConfig, map[string]any{
-		"model": *modelName, "state": request.State, "questions": request.Questions,
-	}, nonStreamCallTimeout)
-	if err != nil {
-		return nil, fmt.Errorf("systemone: %w", err)
-	}
-	var response DecideResponse
-	if err := json.Unmarshal(body, &response); err != nil {
-		return nil, fmt.Errorf("systemone: decode response: %w", err)
-	}
-	if len(response.Answers) == 0 {
-		return nil, fmt.Errorf("systemone: no answers in response")
-	}
-	for id, answer := range response.Answers {
-		if answer.Noul != nil && (math.IsNaN(*answer.Noul) || math.IsInf(*answer.Noul, 0) || *answer.Noul < 0 || *answer.Noul > 1) {
-			return nil, fmt.Errorf("systemone: invalid probability for question %q", id)
-		}
-		for label, probability := range answer.Probabilities {
-			if math.IsNaN(probability) || math.IsInf(probability, 0) || probability < 0 || probability > 1 {
-				return nil, fmt.Errorf("systemone: invalid probability for option %q in question %q", label, id)
-			}
-		}
-	}
-	// A choice answer that names no label is unusable: the caller routes on the
-	// label, and treating a missing one as "the first option" would silently
-	// attribute a decision to an answer the endpoint never gave.
-	for id, question := range request.Questions {
-		if _, isChoice := choiceQuestion(question); !isChoice {
-			continue
-		}
-		answer, ok := response.Answers[id]
-		if !ok {
-			continue
-		}
-		if _, hasLabel := answer.ChosenLabel(); !hasLabel && len(answer.Probabilities) == 0 {
-			return nil, fmt.Errorf("systemone: choice question %q has no label in the response", id)
-		}
-	}
-	requestID := response.ID
-	if requestID == "" {
-		requestID = response.RequestID
-	}
-	recordResponseUsage(modelUsage, requestID, &TokenUsage{
-		PromptTokens: response.Usage.InputTokens, CompletionTokens: response.Usage.OutputTokens,
-		TotalTokens: response.Usage.InputTokens + response.Usage.OutputTokens,
-	}, "decision")
-	return &response, nil
+	return m.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, systemOneDefaultSuffix, false, MaxDecisionQuestions)
+
 }

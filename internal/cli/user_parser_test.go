@@ -662,3 +662,45 @@ func TestParseAPICreateGroup(t *testing.T) {
 		})
 	}
 }
+
+func TestParseChatEffort(t *testing.T) {
+	for _, tc := range []struct {
+		input    string
+		effort   string
+		thinking bool
+	}{
+		{"chat message 'hi';", "default", false},
+		{"chat message 'hi' effort none;", "none", false},
+		{"think chat message 'hi';", "default", true},
+		{"think chat message 'hi' effort none;", "none", true},
+		{"think chat message 'hi' effort xHiGh;", "xhigh", true},
+		{"chat message 'hi' effort xhigh;", "xhigh", true},
+		{"stream chat message 'hi' effort low;", "low", true},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			cmd, err := NewParser(tc.input).Parse(APIMode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cmd.Params["effort"] != tc.effort || cmd.Params["thinking"] != tc.thinking {
+				t.Fatalf("unexpected chat settings: %#v", cmd.Params)
+			}
+		})
+	}
+}
+
+func TestXHighRemainsABareSearchTerm(t *testing.T) {
+	lexer := NewLexer("SEARCH xhigh ON DATASETS 'kb';")
+	lexer.NextToken() // SEARCH
+	if token := lexer.NextToken(); token.Type != TokenIdentifier || token.Value != "xhigh" {
+		t.Errorf("unexpected search term: %#v", token)
+	}
+
+	cmd, err := NewParser("RETRIEVE xhigh ON DATASETS 'kb';").Parse(APIMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Type != "search_on_datasets" || cmd.Params["question"] != "xhigh" || cmd.Params["datasets"] != "kb" {
+		t.Fatalf("unexpected search command: %#v", cmd)
+	}
+}

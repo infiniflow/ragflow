@@ -45,7 +45,7 @@ func collectGoogleModelNames(ctx context.Context, listPage func(context.Context,
 
 		models = append(models, page.items...)
 		if page.nextPageToken == "" {
-			return finalizeGoogleModelList(ParseListModel(ModelList{Models: models})), nil
+			return finalizeGoogleModelList(decisionCatalogTypes("Gemini", ParseListModel(ModelList{Models: models}))), nil
 		}
 		pageToken = page.nextPageToken
 	}
@@ -118,7 +118,7 @@ var googleListModels = func(ctx context.Context, config *genai.ClientConfig) ([]
 			// Skip models limited to actions RAGFlow cannot serve
 			// (e.g. imagen/veo generation-only models); see
 			// finalizeGoogleModelList.
-			if len(m.SupportedActions) > 0 && !googleSupportsUsableAction(m.SupportedActions) {
+			if len(m.SupportedActions) > 0 && !googleSupportsUsableAction(m.SupportedActions) && !strings.HasPrefix(strings.TrimPrefix(m.Name, "models/"), "gemini-decision-") {
 				continue
 			}
 			// Use the API model ID ("models/gemini-2.5-flash" →
@@ -733,5 +733,7 @@ func (g *GoogleModel) ShowTask(ctx context.Context, taskID string, apiConfig *AP
 }
 
 func (g *GoogleModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
-	return nil, fmt.Errorf("%s: no such method: Decide", g.Name())
+	base := g.baseModel
+	base.authHeader = func(config *APIConfig) (string, string) { return "x-goog-api-key", *config.ApiKey }
+	return base.decideMap(ctx, modelName, request, apiConfig, modelUsage, "v1beta/decisions", true, 1000)
 }

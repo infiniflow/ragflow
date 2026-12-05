@@ -225,7 +225,7 @@ func NewIngestor(name string, maxConcurrency int32, tier common.Tier, deps *inge
 		currentTasks:             make(map[string]struct{}),
 		pendingCompileEvents:     make(map[string]pendingDocumentCompileEvent),
 		activeLeases:             make(map[*Heartbeat]*activeLease),
-		workerQueue:              make(chan *worker, maxConcurrency),
+		workerQueue:              make(chan *worker, common.MaxIngestorWorkers),
 		ShutdownCh:               make(chan struct{}, 1),
 		ingestionTaskSvc:         servicepkg.NewIngestionTaskService(),
 		docState:                 newDocStateUpdater(deps.DB, deps.Engine),
@@ -308,6 +308,7 @@ func (e *Ingestor) start() error {
 	// the standard lifecycle contract: it returns immediately after kicking
 	// these off rather than blocking on the consume loop itself.
 	e.startWorkerPool()
+	e.startWorkerScaling()
 	e.startMemoryTaskReconciler()
 	e.startEvaluationTaskReconciler()
 	e.startDatasetKnowledgeCompile()
@@ -405,6 +406,9 @@ func (e *Ingestor) consumeLoop() {
 		if e.dispatchCtx.Err() != nil {
 			e.returnWorker(w)
 			return
+		}
+		if e.retireIdleWorker(w) {
+			continue
 		}
 
 		pullStart := time.Now()
@@ -805,6 +809,7 @@ func (e *Ingestor) startWorkerPool() {
 func (e *Ingestor) workerLoop(w *worker) {
 	defer e.workerWg.Done()
 	defer e.activeWorkers.Add(-1)
+	defer e.onWorkerExit(w)
 	e.activeWorkers.Add(1)
 	common.Info(fmt.Sprintf("Worker %d started", w.id))
 	for {
@@ -816,7 +821,13 @@ func (e *Ingestor) workerLoop(w *worker) {
 
 		select {
 		case handle := <-w.inbox:
+			if handle == nil {
+				return
+			}
 			e.handleAndExecute(w, handle)
+			if e.shouldRetireWorker(w) {
+				return
+			}
 		case <-e.dispatchCtx.Done():
 			return
 		}
@@ -1570,6 +1581,9 @@ func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask 
 func (e *Ingestor) Stop(ctx context.Context) {
 	common.Info(fmt.Sprintf("Stopping ingestor %s", e.id))
 	e.dispatchCancel()
+	// The scaling reconciler is the last workerWg.Add source. Stop and join it
+	// before the pool drain below so it cannot spawn workers afterwards.
+	StopScalingReconciler(e)
 
 	waitDone := make(chan struct{})
 	go func() {

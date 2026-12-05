@@ -355,6 +355,12 @@ func normalizeModelTypes(modelTypes []string) []string {
 		hasVision = hasVision || modelType == modelTypeVision
 		hasOCR = hasOCR || modelType == modelTypeOCR
 	}
+	if _, hasDecision := seen[modelTypeDecision]; hasDecision && (hasChat || hasVision) {
+		if hasVision || hasOCR {
+			return []string{modelTypeChat, modelTypeVision, modelTypeDecision}
+		}
+		return []string{modelTypeChat, modelTypeDecision}
+	}
 	if hasChat && hasOCR {
 		return []string{modelTypeChat, modelTypeVision}
 	}

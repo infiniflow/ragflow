@@ -237,10 +237,8 @@ var DefaultEmbedderResolver EmbedderResolver
 //	kb_id      (string, optional) — dataset whose embd_id selects the embedding
 //	                             model. The model always comes from the dataset;
 //	                             the DSL never configures it.
-//	output_format (string) — one of json/markdown/text/html/chunks
-//	chunks        (list[map]) — chunk list when output_format == "chunks"
-//	json          (list[map]) — structured parser payload when output_format == "json" or unset
-//	markdown/text/html        — scalar payload matching output_format
+//	chunks        (list[map]) — upstream chunker-produced chunk list
+//	json          (list[map]) — structured parser payload; used when chunks is absent
 //
 // Outputs:
 //
@@ -252,9 +250,8 @@ var DefaultEmbedderResolver EmbedderResolver
 //
 //	`embedding_token_consumption` output)
 //
-// output_format — always "chunks" (matches set_output)
-//
-//	_created_time / _elapsed_time — TrackElapsed bookkeeping
+
+// _created_time / _elapsed_time — TrackElapsed bookkeeping
 type TokenizerComponent struct {
 	param    schema.TokenizerParam
 	resolver EmbedderResolver
@@ -344,15 +341,11 @@ func newTokenizerComponent(params map[string]any, resolver EmbedderResolver) (ru
 // Inputs returns the parameter metadata.
 func (c *TokenizerComponent) Inputs() map[string]string {
 	return map[string]string{
-		"tenant_id":     "Tenant identifier used to resolve the embedding model (mirrors python self._canvas._tenant_id).",
-		"kb_id":         "Knowledgebase identifier used to resolve the bound embedding model (kb.embd_id). The embedding model is taken exclusively from the dataset; the DSL must not configure it.",
-		"output_format": "Upstream payload discriminator: json / markdown / text / html / chunks.",
-		"chunks":        "List of chunk maps when output_format == \"chunks\".",
-		"json":          "Structured parser payload when output_format == \"json\" or unset.",
-		"text":          "Plain-text payload when output_format == \"text\".",
-		"markdown":      "Markdown payload when output_format == \"markdown\".",
-		"html":          "HTML payload when output_format == \"html\".",
-		"name":          "Upstream document name (used for title_tks and the title-blended embedding).",
+		"tenant_id": "Tenant identifier used to resolve the embedding model (mirrors python self._canvas._tenant_id).",
+		"kb_id":     "Knowledgebase identifier used to resolve the bound embedding model (kb.embd_id). The embedding model is taken exclusively from the dataset; the DSL must not configure it.",
+		"chunks":    "Upstream chunker-produced chunk list.",
+		"json":      "Structured parser payload; used when chunks is absent.",
+		"name":      "Upstream document name (used for title_tks and the title-blended embedding).",
 	}
 }
 
@@ -362,7 +355,6 @@ func (c *TokenizerComponent) Outputs() map[string]string {
 	return map[string]string{
 		"chunks":                      "Tokenized chunk list (each entry gains content_ltks / content_sm_ltks / title_tks and, when embedding is requested, q_<n>_vec).",
 		"embedding_token_consumption": "Non-negative token count consumed by the embedding call. Omitted when no embedding ran.",
-		"output_format":               "Always \"chunks\" (matches python set_output).",
 		"_created_time":               "RFC3339Nano creation timestamp (TrackElapsed).",
 		"_elapsed_time":               "Wall-clock seconds (TrackElapsed).",
 	}
@@ -434,8 +426,7 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	}
 
 	out := map[string]any{
-		"output_format": "chunks",
-		"chunks":        schema.ChunkDocsToMaps(chunks),
+		"chunks": schema.ChunkDocsToMaps(chunks),
 	}
 	copyPipelineControlValues(out, inputs)
 
@@ -786,19 +777,7 @@ func stripRuntimeTimestamps(inputs map[string]any) map[string]any {
 }
 
 func chunksFromTokenizerUpstream(in schema.TokenizerFromUpstream) []schema.ChunkDoc {
-	var raw []schema.ChunkDoc
-	switch in.OutputFormat {
-	case schema.PayloadFormatChunks:
-		raw = cloneChunkDocs(in.Chunks)
-	case schema.PayloadFormatMarkdown:
-		raw = textPayloadToChunks(in.MarkdownResult)
-	case schema.PayloadFormatText:
-		raw = textPayloadToChunks(in.TextResult)
-	case schema.PayloadFormatHTML:
-		raw = textPayloadToChunks(in.HTMLResult)
-	default:
-		raw = cloneChunkDocs(in.JSONResult)
-	}
+	raw := cloneChunkDocs(schema.PickChunks(in.Chunks, in.JSONResult))
 	// Keep only chunks that have retrievable content: a chunk is dropped only
 	// when canonical text and both media-context fields are empty.
 	// Context-bearing media chunks may intentionally have no display text, but
@@ -813,13 +792,6 @@ func chunksFromTokenizerUpstream(in schema.TokenizerFromUpstream) []schema.Chunk
 		filtered = append(filtered, ck)
 	}
 	return filtered
-}
-
-func textPayloadToChunks(payload *string) []schema.ChunkDoc {
-	if payload == nil || strings.TrimSpace(*payload) == "" {
-		return []schema.ChunkDoc{}
-	}
-	return []schema.ChunkDoc{{Text: *payload}}
 }
 
 func cloneChunkDocs(in []schema.ChunkDoc) []schema.ChunkDoc {

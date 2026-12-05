@@ -19,6 +19,7 @@ package knowledge_compile
 import (
 	"context"
 
+	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -46,4 +47,25 @@ func (w engineWriter) versionRecorder() pageVersionRecorder {
 		return w.pageVersionRecorder
 	}
 	return newWikiPageVersionRecorder(w.eng, w.db)
+}
+
+// artifactRegenVersionRecorder appends the dataset version a compilation's page
+// writes deserve.
+//
+// It is a seam rather than a direct call because this package cannot import the
+// version writer: datasetversion imports the dataset service (its configuration
+// diff), and the dataset service imports this package, so the import would be a
+// cycle. The ingestion composition root installs the writer once at startup -
+// the same arrangement SetWikiDirtyCompiler uses for the document-level compiler
+// that lives above this package.
+//
+// Nil means nothing is installed: the community edition keeps no dataset
+// history, and a build that installs no writer records nothing.
+var artifactRegenVersionRecorder func(ctx context.Context, datasetID string, changes []entity.DatasetVersionChange) (int64, error)
+
+// SetArtifactRegenVersionRecorder installs the writer that records the dataset
+// version produced by a Wiki page regeneration. It is called once from the
+// composition root; a nil writer is ignored.
+func SetArtifactRegenVersionRecorder(recorder func(context.Context, string, []entity.DatasetVersionChange) (int64, error)) {
+	artifactRegenVersionRecorder = recorder
 }

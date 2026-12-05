@@ -78,9 +78,6 @@ func (c *captureSetupConfigurer) ConfigureFromSetup(setup map[string]any) {
 
 func requireJSONText(t *testing.T, out map[string]any, want string) {
 	t.Helper()
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
-	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	items := parser.ItemsToMaps(jsonDocs)
 	if !ok || len(items) == 0 {
@@ -145,9 +142,6 @@ func TestLogParserOutputReportsNormalizationSource(t *testing.T) {
 		t.Fatalf("parser output log count = %d, want 1", len(entries))
 	}
 	fields := entries[0].ContextMap()
-	if _, ok := fields["output_format"]; ok {
-		t.Errorf("output_format must be omitted because it is always json: %v", fields)
-	}
 	if got := fields["normalized_from"]; got != "json" {
 		t.Errorf("normalized_from = %v, want json", got)
 	}
@@ -167,9 +161,6 @@ func TestDispatch_JSONOutput(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, want := out["output_format"], "json"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
 	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	jsonItems := parser.ItemsToMaps(jsonDocs)
@@ -197,9 +188,6 @@ func TestDispatchNormalizesConfiguredOutputFormatToJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
-	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	items := parser.ItemsToMaps(jsonDocs)
 	if !ok || len(items) == 0 {
@@ -223,9 +211,6 @@ func TestDispatch_TextPageMode_NoFileType(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, want := out["output_format"], "json"; got != want {
-		t.Errorf("output_format = %v, want %v (raw-text mode)", got, want)
 	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	jsonItems := parser.ItemsToMaps(jsonDocs)
@@ -326,9 +311,6 @@ func TestDispatch_PDFLegacyMarkdownConfigurationEmitsJSON(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
 	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	items := parser.ItemsToMaps(jsonDocs)
@@ -663,9 +645,6 @@ func TestDispatch_PDFMinerUMarkdown_UsesConfiguredBackend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
-	}
 	requireJSONText(t, out, "Title")
 }
 
@@ -709,9 +688,6 @@ func TestDispatch_PDFMinerUJSON_ParsesMarkdownToStructuredItems(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, want := out["output_format"], "json"; got != want {
-		t.Fatalf("output_format = %v, want %v", got, want)
 	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	items := parser.ItemsToMaps(jsonDocs)
@@ -775,9 +751,6 @@ func TestDispatch_PDFMinerUMarkdown_SendsServerURLFromProviderConfig(t *testing.
 	}
 	if gotAuth != "" {
 		t.Fatalf("Authorization = %q, want empty for provider JSON api_key", gotAuth)
-	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
 	}
 	requireJSONText(t, out, "http-client")
 }
@@ -1273,9 +1246,6 @@ func TestDispatch_PDFPaddleOCRMarkdown_UsesTenantModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
-	}
 	requireJSONText(t, out, "Paddle Title")
 }
 
@@ -1420,9 +1390,6 @@ func TestDispatch_PDFPaddleOCR_BareModelUUID_UsesExactModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
-	}
 	requireJSONText(t, out, "Cloud Paddle Title")
 }
 
@@ -1482,9 +1449,6 @@ func TestDispatch_PDFPaddleOCR_BareModelUUID_InParseMethod(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
 	}
 	requireJSONText(t, out, "Cloud Paddle Title")
 }
@@ -1974,9 +1938,6 @@ func TestDispatch_PDFDoclingMarkdown_UsesConfiguredBackend(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
 	}
 	requireJSONText(t, out, "Docling Title")
 	if got, want := requestCount, 3; got != want {

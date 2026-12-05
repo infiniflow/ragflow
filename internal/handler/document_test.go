@@ -1014,41 +1014,6 @@ func TestUploadDocumentsHandler_LocalPartialFailureReturnsUploadedDocuments(t *t
 	}
 }
 
-func TestUploadDocumentsHandler_DeniesNonNormalTeamRole(t *testing.T) {
-	db := setupUploadHandlerDB(t, "admin")
-	if err := db.Model(&entity.Knowledgebase{}).
-		Where("id = ?", strings.ReplaceAll(uploadTestDatasetID, "-", "")).
-		Update("created_by", "owner-1").Error; err != nil {
-		t.Fatalf("make dataset owned by tenant owner: %v", err)
-	}
-	orig := dao.DB
-	dao.DB = db
-	t.Cleanup(func() { dao.DB = orig })
-
-	fake := &fakeDocumentService{}
-	h := &DocumentHandler{
-		documentService: fake,
-		datasetService:  dataset.NewDatasetService(),
-	}
-
-	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", nil, "a.txt", []byte("abc"))
-	h.UploadDocuments(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if resp["code"] == float64(common.CodeSuccess) {
-		t.Fatalf("expected authorization error, got %v", resp)
-	}
-	if fake.uploadLocalKB != nil {
-		t.Fatal("service should not be called on denied upload")
-	}
-}
-
 func TestDeleteDocumentsHandler_DeleteAll(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

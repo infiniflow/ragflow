@@ -254,6 +254,28 @@ func (p *Parser) parseIngestorCommand() (*Command, error) {
 	}
 }
 
+func (p *Parser) parseSyncerCommand() (*Command, error) {
+
+	switch p.curToken.Type {
+	case TokenLogin:
+		return p.parseSyncerLoginUser()
+	case TokenLogout:
+		return p.parseSyncerLogout()
+	case TokenPing:
+		return p.parseSyncerPing()
+	case TokenList:
+		return p.parseSyncerList()
+	case TokenShow:
+		return p.parseSyncerShow()
+	case TokenSet:
+		return p.parseSyncerSet()
+	case TokenUse:
+		return p.parseSyncerUse()
+	default:
+		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
+	}
+}
+
 func (p *Parser) parseCommand(cliMode CommandLineMode) (*Command, error) {
 	if p.curToken.Type != TokenIdentifier && !isKeyword(p.curToken.Type) {
 		return nil, fmt.Errorf("expected command, got %s", p.curToken.Value)
@@ -266,6 +288,8 @@ func (p *Parser) parseCommand(cliMode CommandLineMode) (*Command, error) {
 		return p.parseUserCommand()
 	case IngestorMode:
 		return p.parseIngestorCommand()
+	case SyncerMode:
+		return p.parseSyncerCommand()
 	case CommandMode:
 		return p.parseSingleCommand()
 	default:

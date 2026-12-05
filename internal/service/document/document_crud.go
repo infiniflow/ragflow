@@ -222,16 +222,21 @@ func (s *DocumentService) DeleteDocument(ctx context.Context, id string) error {
 		return err
 	}
 	change := documentVersionChange(entity.DatasetVersionChangeActionDelete, doc)
+	// The number is reserved before the document goes. The row itself has to be
+	// written after the removal - there is nothing to describe until it lands - so
+	// pinning the number first is what keeps the two apart from another writer's
+	// version, and what lets a failed write be retried onto the number the
+	// removal belongs to instead of taking a later one.
+	version, err := datasetversion.ReserveVersion(ctx, dao.DB, kb.ID)
+	if err != nil {
+		return err
+	}
 	if err = s.deleteDocumentFull(ctx, id); err != nil {
 		return err
 	}
 	// The history is part of the delete: a version that cannot be stored fails
 	// the request, so a removal is never silent to a restore.
-	if _, err = datasetversion.RecordContentVersionChangesOwnTx(ctx, kb.ID, entity.DatasetVersionKindDelete,
-		[]entity.DatasetVersionChange{change}); err != nil {
-		return err
-	}
-	return nil
+	return recordDeleteVersion(ctx, kb.ID, version, []entity.DatasetVersionChange{change})
 }
 
 // DeleteDocuments deletes multiple documents under a dataset.
@@ -305,7 +310,22 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	if documentHistoryEnabled {
 		changes = make([]entity.DatasetVersionChange, 0, len(ids))
 	}
+	// The number is reserved just before the first removal, for the same reason a
+	// single delete reserves it: the row is written after the removals and has to
+	// carry the number they were made under. A request whose deletions all fail
+	// therefore leaves the number unrecorded, which ReserveVersion documents as
+	// harmless - nothing selects a gap as an anchor.
+	var deleteVersion int64
+	versionReserved := false
 	for _, docID := range ids {
+		if !versionReserved && documentHistoryEnabled && recordVersion {
+			reserved, verr := datasetversion.ReserveVersion(ctx, dao.DB, datasetID)
+			if verr != nil {
+				return deleted, verr
+			}
+			deleteVersion = reserved
+			versionReserved = true
+		}
 		if err := s.deleteDocumentFull(ctx, docID); err != nil {
 			common.Warn(fmt.Sprintf("DeleteDocuments: failed to delete %s: %v", docID, err))
 			continue
@@ -326,7 +346,7 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	// the documents it took with it. A restore-driven removal is skipped: the
 	// restore's own version already describes where the dataset ended up.
 	if documentHistoryEnabled && recordVersion && deleted > 0 {
-		if _, err := datasetversion.RecordContentVersionChangesOwnTx(ctx, datasetID, entity.DatasetVersionKindDelete, changes); err != nil {
+		if err := recordDeleteVersion(ctx, datasetID, deleteVersion, changes); err != nil {
 			return deleted, err
 		}
 	}
@@ -410,6 +430,13 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 	unlock := lockDocumentParse(docID)
 	defer unlock()
 
+	// Reserved before the cleanup runs, for the same reason DeleteDocument does:
+	// the row is written after the removal, so the number has to be pinned first.
+	version, err := datasetversion.ReserveVersion(ctx, dao.DB, kb.ID)
+	if err != nil {
+		return err
+	}
+
 	variants, taskTypes, typeErr := s.documentKnowledgeCompileTypes(ctx, kb.TenantID, kb.ID, docID)
 	if typeErr != nil {
 		return fmt.Errorf("resolve knowledge compile types for document %s: %w", docID, typeErr)
@@ -434,7 +461,7 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 	if _, err := s.deleteDocRecordWithCounters(ctx, doc, kb.ID, false); err != nil {
 		return err
 	}
-	if _, err := datasetversion.RecordContentVersionChangesOwnTx(ctx, kb.ID, entity.DatasetVersionKindDelete,
+	if err := recordDeleteVersion(ctx, kb.ID, version,
 		[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionDelete, doc)}); err != nil {
 		return err
 	}

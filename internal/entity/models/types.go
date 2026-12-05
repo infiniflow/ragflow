@@ -34,6 +34,9 @@ type Message struct {
 	FunctionCall interface{}              `json:"function_call,omitempty"`
 	Refusal      interface{}              `json:"refusal,omitempty"`
 	Audio        interface{}              `json:"audio,omitempty"`
+
+	// Providers that support replaying reasoning serialize it alongside the assistant turn.
+	ReasoningContent string `json:"-"`
 }
 
 // ToolCallSession mirrors Python's common.mcp_tool_call_conn.ToolCallSession protocol.
@@ -242,53 +245,6 @@ func (q Choice) MarshalJSON() ([]byte, error) {
 	}{Type: "choice", question: question(q)})
 }
 
-// choiceCriteriaLabels lists the labels a choice's criteria declares. Both the
-// map[string]string form and a decoded map[string]any are accepted, because a
-// criteria that travelled through JSON loses its static type.
-func choiceCriteriaLabels(criteria any) []string {
-	switch typed := criteria.(type) {
-	case map[string]string:
-		labels := make([]string, 0, len(typed))
-		for label := range typed {
-			labels = append(labels, label)
-		}
-		return labels
-	case map[string]any:
-		labels := make([]string, 0, len(typed))
-		for label := range typed {
-			labels = append(labels, label)
-		}
-		return labels
-	default:
-		return nil
-	}
-}
-
-// validateChoiceCriteria rejects a choice that cannot be answered by picking one
-// of its labels. The endpoint fails the whole request on such a question, which
-// would take every other question in the batch down with it.
-func validateChoiceCriteria(questionID string, criteria any) error {
-	if len(choiceCriteriaLabels(criteria)) < 2 {
-		return fmt.Errorf("systemone: choice question %q needs at least two criteria labels", questionID)
-	}
-	return nil
-}
-
-// choiceQuestion normalises a Choice question given as a value or a pointer.
-func choiceQuestion(question Question) (Choice, bool) {
-	switch typed := question.(type) {
-	case Choice:
-		return typed, true
-	case *Choice:
-		if typed != nil {
-			return *typed, true
-		}
-	}
-	return Choice{}, false
-}
-
-// Score asks for a numeric answer inside a fixed range. Criteria is the legend
-// the endpoint uses to describe that range.
 type Score struct {
 	Instructions any `json:"instructions"`
 	Criteria     any `json:"criteria"`
@@ -305,6 +261,7 @@ func (q Score) MarshalJSON() ([]byte, error) {
 }
 
 // Box asks the endpoint to locate something in the state it is given.
+
 type Box struct {
 	Instructions any `json:"instructions"`
 }
@@ -415,6 +372,9 @@ type ChatConfig struct {
 	ModelClass       *string
 	Effort           *string
 	Verbosity        *string
+	// RequireThinkingOff distinguishes an explicit off request from the default
+	// false Thinking value supplied when no preference was given.
+	RequireThinkingOff bool `json:"-"`
 	// JSONMode asks an OpenAI-compatible provider for a JSON object reply
 	// (`response_format: {"type": "json_object"}`). Knowledge compilation sets
 	// it so a prose reply does not fail JSON parsing. nil leaves the request

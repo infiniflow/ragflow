@@ -21,6 +21,9 @@ package task
 import (
 	"context"
 	"time"
+
+	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/knowledge_compile"
 )
 
 type pipelinePreviewResult struct{}
@@ -36,3 +39,10 @@ func (*PipelineExecutor) preparePreviewInputs(_ string, _ map[string]any, params
 func (*PipelineExecutor) publishPreviewResult(string, map[string]any) {}
 
 func (*PipelineExecutor) configurePreview() {}
+
+// recordWikiActiveVersion is a no-op here: this build keeps no dataset versions,
+// so there is no version to file the pointer under and nothing that could ask for
+// it. The head version is not even read - the compile path stays as expensive as
+// it was before.
+func recordWikiActiveVersion(context.Context, knowledge_compile.WikiDirtyRequest, []kc.WikiMapActiveState) {
+}
