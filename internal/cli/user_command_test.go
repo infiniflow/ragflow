@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -240,5 +242,53 @@ func TestAPIListIngestionTasksOmitsDatasetIDWhenAbsent(t *testing.T) {
 		}
 	default:
 		t.Fatal("no request was sent")
+	}
+}
+
+// TestDevChunkExplainKeepsExplanation pins the fix for the overwritten
+// EXPLAIN CHUNK output: the success message must be assigned only in the
+// non-explain branch, otherwise the explanation produced by
+// explainChunkOptions is replaced one statement later and the command
+// appears to ignore its EXPLAIN mode.
+func TestDevChunkExplainKeepsExplanation(t *testing.T) {
+	dslFile := t.TempDir() + "/dsl.json"
+	if err := os.WriteFile(dslFile, []byte(`{"SplitStrategy":"sentence"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inputFile := t.TempDir() + "/input.txt"
+	if err := os.WriteFile(inputFile, []byte("One sentence. Another sentence."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &CLI{Config: &CommandLineConfig{CLIMode: APIMode}}
+
+	result, err := c.DevChunkCommand(1, &Command{Params: map[string]interface{}{
+		"filename": inputFile,
+		"dsl":      dslFile,
+		"explain":  true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, ok := result.(*ExplainResponse)
+	if !ok || response.Code != 0 {
+		t.Fatalf("unexpected explain response: %#v", result)
+	}
+	if !strings.Contains(response.Message, "SplitStrategy") {
+		t.Fatalf("explain message lost the chunk options: %q", response.Message)
+	}
+	if strings.Contains(response.Message, "Success to chunk") {
+		t.Fatalf("explain message overwritten by the success text: %q", response.Message)
+	}
+
+	result, err = c.DevChunkCommand(1, &Command{Params: map[string]interface{}{
+		"filename": inputFile,
+		"dsl":      dslFile,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, ok = result.(*ExplainResponse)
+	if !ok || response.Code != 0 || response.Message != "Success to chunk "+inputFile {
+		t.Fatalf("non-explain response changed: %#v", result)
 	}
 }

@@ -3290,11 +3290,11 @@ func (c *CLI) DevChunkCommand(commandCount int, cmd *Command) (ResponseIf, error
 			fmt.Printf("Chunk size: %d\n", resultChunk.Size)
 			fmt.Printf("Chunk content: \n%s\n", resultChunk.Content)
 		}
+		result.Message = fmt.Sprintf("Success to chunk %s", filename)
 	}
 
 	result.Duration = time.Since(start).Seconds()
 	result.Code = 0
-	result.Message = fmt.Sprintf("Success to chunk %s", filename)
 	return &result, nil
 }
 
