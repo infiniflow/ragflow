@@ -1,0 +1,72 @@
+{
+  "name": "BF16",
+  "url": {
+    "default": "https://api.bf16.ai/v1"
+  },
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "class": "bf16",
+  "models": [
+    {
+      "name": "deepseek/deepseek-v4.1-flash-uncensored",
+      "context_length": 1048576,
+      "max_output": 130000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "deepseek/deepseek-v4.1-flash-uncensored-fast",
+      "context_length": 1048576,
+      "max_output": 130000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "zai-org/glm-5.3-flash-uncensored",
+      "context_length": 1048576,
+      "max_output": 131072,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "zai-org/glm-5.3-uncensored",
+      "context_length": 1048576,
+      "max_output": 131072,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "moonshotai/kimi-k3.1-pro-uncensored",
+      "context_length": 1048576,
+      "max_output": 131072,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    }
+  ]
+}

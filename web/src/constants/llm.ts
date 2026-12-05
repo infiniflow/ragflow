@@ -140,6 +140,7 @@ export enum LLMFactory {
   Straitly = 'Straitly',
   Sarvam = 'Sarvam',
   UncensoredLabs = 'UncensoredLabs',
+  BF16 = 'BF16',
 }
 
 // Please lowercase the file name
@@ -261,6 +262,7 @@ export const IconMap = {
   [LLMFactory.Straitly]: 'straitly',
   [LLMFactory.Sarvam]: 'sarvam',
   [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
+  [LLMFactory.BF16]: 'bf16',
 };
 
 /**
@@ -330,6 +332,7 @@ export const APIMapUrl = {
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
   [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
   [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
+  [LLMFactory.BF16]: 'https://bf16.ai/dashboard/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',
