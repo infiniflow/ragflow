@@ -281,12 +281,8 @@ func TestWireMultiBranches_RegistersTwoChildren(t *testing.T) {
 	if len(regs) != 1 {
 		t.Fatalf("expected 1 branch, got %d", len(regs))
 	}
-	got := regs[0]
-	if got.Parent != "sw" {
-		t.Errorf("Parent=%q, want \"sw\"", got.Parent)
-	}
-	if len(got.EndNodes) != 2 {
-		t.Errorf("EndNodes len=%d, want 2: %v", len(got.EndNodes), got.EndNodes)
+	if children := regs["sw"]; len(children) != 2 || !children["a"] || !children["b"] {
+		t.Errorf("switch targets = %v, want a and b", children)
 	}
 }
 
@@ -367,6 +363,79 @@ func TestMultiBranch_CompileSucceeds(t *testing.T) {
 	}
 	if cc == nil || cc.Workflow == nil {
 		t.Fatal("Compile produced nil workflow")
+	}
+}
+
+func TestSwitchesWithSharedElseOnlyRunSelectedMessage(t *testing.T) {
+	route := func(source, operator, value, target string) CanvasComponent {
+		return CanvasComponent{
+			Obj: CanvasComponentObj{ComponentName: "Switch", Params: map[string]any{
+				"conditions": []any{map[string]any{
+					"items":            []any{map[string]any{"cpn_id": "begin@name", "operator": operator, "value": value}},
+					"logical_operator": "and",
+					"to":               []any{target},
+				}},
+				"end_cpn_ids": []any{"rejected"},
+			}},
+			Upstream:   []string{source},
+			Downstream: []string{target, "rejected"},
+		}
+	}
+	for _, inLoop := range []bool{false, true} {
+		scope := "canvas"
+		if inLoop {
+			scope = "loop"
+		}
+		t.Run(scope, func(t *testing.T) {
+			entry := "begin"
+			if inLoop {
+				entry = "loop"
+			}
+			c := &Canvas{Components: map[string]CanvasComponent{
+				"begin":    {Obj: CanvasComponentObj{ComponentName: "Begin"}, Downstream: []string{"nonempty"}},
+				"nonempty": route(entry, "not empty", "", "validate"),
+				"validate": route("nonempty", "not contains", "test", "accepted"),
+				"accepted": {
+					Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"content": []any{"accepted"}}},
+					Upstream: []string{"validate"},
+				},
+				"rejected": {
+					Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"content": []any{"rejected"}}},
+					Upstream: []string{"nonempty", "validate"},
+				},
+			}}
+			if inLoop {
+				c.Components["begin"] = CanvasComponent{Obj: CanvasComponentObj{ComponentName: "Begin"}, Downstream: []string{"loop"}}
+				c.Components["loop"] = CanvasComponent{
+					Obj:        CanvasComponentObj{ComponentName: "Loop", Params: map[string]any{"maximum_loop_count": 1}},
+					Upstream:   []string{"begin"},
+					Downstream: []string{"nonempty"},
+				}
+			}
+			cc, err := Compile(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct{ label, input, wanted, skipped string }{
+				{"match", "Ragflow", "accepted", "rejected"},
+				{"outer else", "", "rejected", "accepted"},
+				{"inner else", "test", "rejected", "accepted"},
+			} {
+				t.Run(tc.label, func(t *testing.T) {
+					state := NewCanvasState("run", "task")
+					ctx := withState(t.Context(), state)
+					if _, err := cc.Workflow.Invoke(ctx, map[string]any{"name": tc.input}); err != nil {
+						t.Fatal(err)
+					}
+					if got := state.Outputs[tc.wanted]["content"]; got != tc.wanted {
+						t.Errorf("%s message content = %v", tc.wanted, got)
+					}
+					if output, ran := state.Outputs[tc.skipped]; ran {
+						t.Errorf("unselected %s message ran: %v", tc.skipped, output)
+					}
+				})
+			}
+		})
 	}
 }
 

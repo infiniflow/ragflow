@@ -266,6 +266,8 @@ func buildSubWorkflow(
 		)
 	}
 
+	branchTargets := wireMultiBranches(sub, subCanvasForMembers(c, members), nil)
+
 	// Wire edges. The synthetic init node connects to every body node
 	// that has no upstream within the sub-graph (the body's "entry"
 	// nodes). For diamond / merge topologies within the body, we use
@@ -274,14 +276,16 @@ func buildSubWorkflow(
 	for cpnID := range members {
 		upstreams := c.Components[cpnID].Upstream
 		first := true
+		hasOrderingPredecessor := false
 		wireMember := func(up string) {
 			if !members[up] {
 				return
 			}
+			branched := branchTargets[up][cpnID]
 			if first {
-				nodes[cpnID].AddInput(up)
+				addWorkflowInput(nodes[cpnID], up, branched)
 				first = false
-			} else {
+			} else if !branched {
 				nodes[cpnID].AddDependency(up)
 			}
 		}
@@ -304,20 +308,18 @@ func buildSubWorkflow(
 			if !members[up] || !messageEdgeIsOrderingOnly(c, up) {
 				continue
 			}
-			nodes[cpnID].AddDependency(up)
+			hasOrderingPredecessor = true
+			if !branchTargets[up][cpnID] {
+				nodes[cpnID].AddDependency(up)
+			}
 		}
 		if first {
 			// No in-subgraph data upstream. The loop input stays the
 			// data source, including when the only body predecessor is
 			// a Message. That edge only orders execution.
-			nodes[cpnID].AddInput(loopInitKey)
+			addWorkflowInput(nodes[cpnID], loopInitKey, hasOrderingPredecessor)
 		}
 	}
-
-	// Loop body sub-graphs need the same runtime MultiBranch wiring as the
-	// outer workflow, otherwise in-body Switch/Categorize nodes fan out to
-	// every declared child and loop exit/continue semantics diverge.
-	wireMultiBranches(sub, subCanvasForMembers(c, members), nil)
 
 	// Wire END: every member that has no downstream within the
 	// sub-graph is a sub-graph terminal. Multi-terminal loop bodies
