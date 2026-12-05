@@ -13,6 +13,7 @@ import { useMemorySidebarCollapse } from '@/hooks/use-memory-sidebar-collapse';
 import { useSearchSidebarCollapse } from '@/hooks/use-search-sidebar-collapse';
 import { cn } from '@/lib/utils';
 import { Routes } from '@/routes';
+import { AppLogo } from '@/components/app-logo';
 import { LucidePanelLeftOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation } from 'react-router';
@@ -113,8 +114,8 @@ function AppSidebarContent() {
     >
       <SidebarHeader
         className={cn(
-          'justify-center px-4',
-          !collapsed && 'md:justify-start pl-4',
+          'h-20 items-start justify-center px-4 pt-5',
+          !collapsed && 'md:justify-start',
         )}
       >
         {!(collapsed && collapsedSecondarySidebar) && (
@@ -122,16 +123,15 @@ function AppSidebarContent() {
             to={Routes.Root}
             aria-label="RAGFlow"
             className={cn(
-              'flex size-10 shrink-0 items-center justify-center',
+              'flex size-10 shrink-0 items-start justify-center',
+              !collapsed && 'md:size-12',
               collapsedSecondarySidebar && 'max-md:hidden',
             )}
           >
-            <img
-              src="/logo.svg"
-              alt="RAGFlow logo"
+            <AppLogo
               className={cn(
                 'size-8 transition-[width,height] duration-300 ease-in-out',
-                { 'size-5': collapsed },
+                { 'size-9': collapsed, 'md:size-12': !collapsed },
               )}
             />
           </Link>

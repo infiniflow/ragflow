@@ -26,6 +26,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Authorization } from '@/constants/authorization';
 
 import { useAuth } from '@/hooks/auth-hooks';
+import { AppLogo } from '@/components/app-logo';
 import { cn } from '@/lib/utils';
 import { Routes } from '@/routes';
 import { rsaPsw } from '@/utils';
@@ -136,7 +137,7 @@ function AdminLogin() {
 
         <div className="absolute top-3 left-0 w-full">
           <div className="absolute mt-12 ml-12 flex items-center">
-            <img className="size-8 mr-5" src="/logo.svg" alt="logo" />
+            <AppLogo alt="logo" className="size-8 mr-5" />
             <span className="text-xl font-bold">RAGFlow</span>
           </div>
 
