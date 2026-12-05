@@ -132,6 +132,57 @@ func TestGrounding_Applied(t *testing.T) {
 	}
 }
 
+// TestGrounding_KeepsAgentSystemPrompt: the citation-grounding call must send
+// the Agent's system prompt so its language, persona, and output-format rules
+// still apply during the second pass (#23230).
+func TestGrounding_KeepsAgentSystemPrompt(t *testing.T) {
+	const agentSystemPrompt = "Always answer in Traditional Chinese and keep image Markdown links."
+	inv := &groundingTestInvoker{responses: []string{"答案 [ID:0]"}}
+	prev := getDefaultChatInvoker()
+	SetDefaultChatInvoker(inv)
+	defer SetDefaultChatInvoker(prev)
+
+	withAgentRunner(t, func(_ context.Context, _ AgentParam) (*schema.Message, error) {
+		return &schema.Message{Role: schema.Assistant, Content: "答案"}, nil
+	})
+
+	state := canvas.NewCanvasState("r1", "t1")
+	state.SetRetrievalChunks([]map[string]any{
+		{"id": "0", "content": "the English source content"},
+	})
+	ctx := runtime.WithState(t.Context(), state)
+
+	c := NewAgentComponent(AgentParam{
+		ModelID:      "stub",
+		Cite:         true,
+		SystemPrompt: agentSystemPrompt,
+	})
+	out, err := c.Invoke(ctx, nil, map[string]any{"user_prompt": "問題"})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, want := out["content"], "答案 [ID:0]"; got != want {
+		t.Fatalf("content=%v, want %v", got, want)
+	}
+	if inv.calls != 1 {
+		t.Fatalf("grounding calls=%d, want 1", inv.calls)
+	}
+	if len(inv.lastReq.Messages) != 2 {
+		t.Fatalf("grounding messages=%d, want 2", len(inv.lastReq.Messages))
+	}
+	system := inv.lastReq.Messages[0]
+	if system.Role != schema.System {
+		t.Fatalf("first message role=%v, want System", system.Role)
+	}
+	if !strings.Contains(system.Content, agentSystemPrompt) {
+		t.Errorf("grounding system prompt dropped the Agent system prompt: %q", system.Content)
+	}
+	// The citation instructions and sources must still be present.
+	if !strings.Contains(system.Content, "ID: 0") || !strings.Contains(system.Content, "citations") {
+		t.Errorf("grounding system prompt lost citation instructions: %q", system.Content)
+	}
+}
+
 func TestGrounding_StructuredEmitsCleanedContentOnce(t *testing.T) {
 	inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{
 		responses: []string{"```json\n{\"id\":1}\n```"},
