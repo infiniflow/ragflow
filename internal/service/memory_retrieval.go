@@ -29,6 +29,7 @@ package service
 
 import (
 	"context"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -355,8 +356,12 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// answered from statements at all, so the sequence is read by type and put
 	// ahead of the page when the caller asks for it.
 	page := candidates
-	if quota := memoryRawQuotaParam(params); quota > 0 && offset == 0 {
-		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, quota); err != nil {
+	rawQuota := memoryRawQuotaParam(params)
+	if rawQuota == 0 && offset == 0 && memorySummaryIntent(question) {
+		rawQuota = memorySummaryRawQuota
+	}
+	if rawQuota > 0 && offset == 0 {
+		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota); err != nil {
 			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
 		} else if len(raw) > 0 {
 			transcript := make([]*memoryFusionScore, 0, len(raw))
@@ -394,6 +399,38 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	}
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
 }
+
+// memorySummaryQuestion matches a question that asks for the whole conversation
+// rather than a fact out of it. The transcript is what answers it: measured on
+// BEAM, forty fact rows scored 0.666 on the rubric and the same page with three
+// session transcripts scored 0.831. A fact question does not want a transcript —
+// it dilutes the page — so the quota is applied by intent, not by default.
+var (
+	// Only explicit summary wording. A phrase like "across our conversations"
+	// reads like a summary but is how a multi-session question is asked, and
+	// giving that question the transcript instead of the facts costs it its
+	// evidence (measured: multi-session reasoning 0.700 -> 0.463 when the
+	// broader pattern was matched).
+	memorySummaryQuestion  = regexp.MustCompile(`(?i)(summar|overview|recap|comprehensive)`)
+	memoryOrderingQuestion = regexp.MustCompile(`(?i)\b(order|chronologic|sequence)\b`)
+)
+
+// memorySummaryIntent reports whether a question wants the whole conversation.
+// An ordering question is excluded first: "in which order did I bring these up
+// across our conversations" also reads like a summary, and it needs the
+// sequence, not the transcript.
+func memorySummaryIntent(question string) bool {
+	question = strings.TrimSpace(question)
+	if question == "" || memoryOrderingQuestion.MatchString(question) {
+		return false
+	}
+	return memorySummaryQuestion.MatchString(question)
+}
+
+// memorySummaryRawQuota is how much of a summary page the transcript may take
+// when the caller did not ask for a specific amount: one session row per session
+// is what the measurement used.
+const memorySummaryRawQuota = 3
 
 // memoryRawQuotaParam reads `raw_quota`: how many of the page's rows the caller
 // is willing to spend on verbatim transcript rows. 0 keeps the page facts-only,

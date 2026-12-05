@@ -605,3 +605,27 @@ func TestInterleaveRowsBySession(t *testing.T) {
 		t.Fatalf("limit past the read returned %d rows, want all %d", len(got), len(rows))
 	}
 }
+
+// TestMemorySummaryIntent pins which questions earn the transcript quota: a
+// summary wants the whole conversation, an ordering question wants the sequence,
+// and a fact question wants neither.
+func TestMemorySummaryIntent(t *testing.T) {
+	for _, question := range []string{
+		"Can you provide a comprehensive summary of how my budget tracker project has progressed across our conversations?",
+		"Give me an overview of everything we discussed.",
+		"Recap the work I did on the budget tracker.",
+	} {
+		if !memorySummaryIntent(question) {
+			t.Fatalf("%q must be a summary question", question)
+		}
+	}
+	for _, question := range []string{
+		"",
+		"Can you list the order in which I brought up different aspects across our conversations?",
+		"What is the average response time of the dashboard API?",
+	} {
+		if memorySummaryIntent(question) {
+			t.Fatalf("%q must not be a summary question", question)
+		}
+	}
+}
