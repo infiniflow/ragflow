@@ -547,7 +547,7 @@ func TestGoogleGenerateContentConfigRejectsMaxTokensOverflow(t *testing.T) {
 }
 
 func TestGoogleChatContentsConvertsToolHistory(t *testing.T) {
-	contents := googleChatContents([]Message{
+	contents, err := googleChatContents([]Message{
 		{
 			Role:    "assistant",
 			Content: nil,
@@ -562,6 +562,9 @@ func TestGoogleChatContentsConvertsToolHistory(t *testing.T) {
 		},
 		{Role: "tool", ToolCallID: "call-1", Content: "flower result"},
 	})
+	if err != nil {
+		t.Fatalf("googleChatContents: %v", err)
+	}
 	if len(contents) != 2 {
 		t.Fatalf("contents len = %d, want 2", len(contents))
 	}
@@ -588,7 +591,10 @@ func TestGoogleSystemInstructionExtractedFromMessages(t *testing.T) {
 		{Role: "system", Content: "Always answer in pirate speak."},
 	}
 
-	contents := googleChatContents(messages)
+	contents, err := googleChatContents(messages)
+	if err != nil {
+		t.Fatalf("googleChatContents: %v", err)
+	}
 	if len(contents) != 1 {
 		t.Fatalf("contents len = %d, want 1 (both system messages must be excluded)", len(contents))
 	}
