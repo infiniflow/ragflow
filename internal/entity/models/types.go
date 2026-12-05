@@ -251,6 +251,16 @@ type ModelListItem struct {
 	ContextLength *int   `json:"context_length"`
 	Object        string `json:"object"`
 	OwnedBy       string `json:"owned_by"`
+	// Limits is the DIAL/Azure gateway extension to the list response.
+	Limits *ModelLimits `json:"limits"`
+}
+
+// ModelLimits carries per-model token limits reported by the list endpoint.
+// Newer models may set only MaxPromptTokens, so total is not derivable.
+type ModelLimits struct {
+	MaxTotalTokens      *int `json:"max_total_tokens"`
+	MaxPromptTokens     *int `json:"max_prompt_tokens"`
+	MaxCompletionTokens *int `json:"max_completion_tokens"`
 }
 
 type ModelList struct {

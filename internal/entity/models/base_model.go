@@ -506,6 +506,16 @@ func ParseListModel(modelList ModelList) []ListModelResponse {
 
 		if model.ContextLength != nil && *model.ContextLength > 0 {
 			modelResponse.ContextLength = model.ContextLength
+		} else if l := model.Limits; l != nil {
+			// Context window: total, else the input limit.
+			if l.MaxTotalTokens != nil && *l.MaxTotalTokens > 0 {
+				modelResponse.ContextLength = l.MaxTotalTokens
+			} else if l.MaxPromptTokens != nil && *l.MaxPromptTokens > 0 {
+				modelResponse.ContextLength = l.MaxPromptTokens
+			}
+		}
+		if l := model.Limits; l != nil && l.MaxCompletionTokens != nil && *l.MaxCompletionTokens > 0 {
+			modelResponse.MaxOutput = l.MaxCompletionTokens
 		}
 
 		// The provider-list merge treats remote entries as authoritative

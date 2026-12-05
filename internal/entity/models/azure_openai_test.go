@@ -319,6 +319,40 @@ func TestAzureListModelsHappyPath(t *testing.T) {
 	}
 }
 
+func TestAzureListModelsReadsLimits(t *testing.T) {
+	withSSRFBypass(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"data": []map[string]interface{}{
+				{"id": "dial-total", "limits": map[string]int{"max_total_tokens": 128000, "max_prompt_tokens": 100000, "max_completion_tokens": 16000}},
+				{"id": "dial-prompt-only", "limits": map[string]int{"max_prompt_tokens": 200000, "max_completion_tokens": 128000}},
+				{"id": "dial-none"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	apiKey := "test-key"
+	models, err := newAzureForTest(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &apiKey})
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	want := map[string][2]int{"dial-total": {128000, 16000}, "dial-prompt-only": {200000, 128000}, "dial-none": {0, 0}}
+	for _, m := range models {
+		w := want[m.Name]
+		var ctxLen, maxOut int
+		if m.ContextLength != nil {
+			ctxLen = *m.ContextLength
+		}
+		if m.MaxOutput != nil {
+			maxOut = *m.MaxOutput
+		}
+		if ctxLen != w[0] || maxOut != w[1] {
+			t.Errorf("%s: context=%d maxOutput=%d, want %v", m.Name, ctxLen, maxOut, w)
+		}
+	}
+}
+
 func TestAzureEmbedHappyPath(t *testing.T) {
 	withSSRFBypass(t)
 	ctx := t.Context()
