@@ -84,9 +84,9 @@ func (p *Parser) parseIngestorListCommands() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenAPI:
-		return p.parseIngestorListAPIServers()
+		return p.parseIngestorListAPIs()
 	case TokenIngestors:
-		return p.parseIngestorListIngestorServers()
+		return p.parseIngestorListIngestors()
 	case TokenSyncers:
 		return p.parseIngestorListSyncerServers()
 	default:
@@ -94,7 +94,7 @@ func (p *Parser) parseIngestorListCommands() (*Command, error) {
 	}
 }
 
-func (p *Parser) parseIngestorListAPIServers() (*Command, error) {
+func (p *Parser) parseIngestorListAPIs() (*Command, error) {
 	cmd := NewCommand("ingestor_list_ingestor_servers")
 	p.nextToken() // consume DATASETS
 
@@ -105,7 +105,7 @@ func (p *Parser) parseIngestorListAPIServers() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseIngestorListIngestorServers() (*Command, error) {
+func (p *Parser) parseIngestorListIngestors() (*Command, error) {
 	cmd := NewCommand("ingestor_list_ingestor_servers")
 	p.nextToken() // consume DATASETS
 

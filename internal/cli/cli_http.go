@@ -653,6 +653,8 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 		return c.SyncerShowVersionCommand(commandCount, cmd)
 	case "syncer_set_log_level":
 		return c.SyncerSetLogLevelCommand(commandCount, cmd)
+	case "syncer_show_current_server":
+		return c.CommonShowCurrentCommand(commandCount, cmd)
 	case "syncer_show_admin_server":
 		return c.CommonShowAdminServerCommand(commandCount, cmd)
 	case "syncer_list_api_servers":
@@ -661,6 +663,10 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 		return c.CommonShowAPIServerCommand(commandCount, cmd)
 	case "syncer_list_ingestor_servers":
 		return c.CommonListIngestorServersCommand(commandCount, cmd)
+	case "syncer_list_syncer_servers":
+		return c.CommonListFileSyncerServersCommand(commandCount, cmd)
+	case "syncer_show_syncer_server":
+		return c.CommonShowSyncerServerCommand(commandCount, cmd)
 	case "syncer_show_ingestor_server":
 		return c.CommonShowIngestorServerCommand(commandCount, cmd)
 	case "syncer_show_log_level":
@@ -673,6 +679,8 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 		return c.CommonUseAdminServerCommand(commandCount, cmd)
 	case "syncer_use_ingestor_server":
 		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "syncer_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}
