@@ -49,6 +49,7 @@
 package workflowx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1006,9 +1007,11 @@ func cloneCheckpointMap(src map[string][]byte) map[string][]byte {
 	}
 	dst := make(map[string][]byte, len(src))
 	for k, v := range src {
-		buf := make([]byte, len(v))
-		copy(buf, v)
-		dst[k] = buf
+		cloned := bytes.Clone(v)
+		if cloned == nil {
+			cloned = []byte{}
+		}
+		dst[k] = cloned
 	}
 	return dst
 }
@@ -1019,9 +1022,7 @@ func cloneByteSlices(src [][]byte) [][]byte {
 	}
 	dst := make([][]byte, len(src))
 	for i, v := range src {
-		buf := make([]byte, len(v))
-		copy(buf, v)
-		dst[i] = buf
+		dst[i] = bytes.Clone(v)
 	}
 	return dst
 }

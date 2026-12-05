@@ -1,7 +1,8 @@
+import { RetrievalFrom } from '@/constants/agent';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { isEmpty, omit } from 'lodash';
 import { useMemo } from 'react';
-import { RetrievalFrom, initialRetrievalValues } from '../../constant';
+import { initialRetrievalValues } from '../../constant';
 
 export function useValues(node?: RAGFlowNodeType) {
   const defaultValues = useMemo(

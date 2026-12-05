@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,7 @@ import (
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 
@@ -112,7 +114,7 @@ func (c *visionEnhanceCaptureInvoker) invoke(
 // swapVisionGlobals replaces injectable vars and restores them on t.Cleanup.
 func swapVisionGlobals(
 	t *testing.T,
-	resolver func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error),
+	resolver func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error),
 	invoker func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error),
 	prompt func(string) (string, error),
 ) {
@@ -136,8 +138,8 @@ func swapVisionGlobals(
 	}
 }
 
-func fakeResolver(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-	return &visionEnhanceFakeDriver{}, "vision-model", &modelModule.APIConfig{}, 0, nil
+func fakeResolver(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+	return &visionEnhanceFakeDriver{}, "vision-model", "", &modelModule.APIConfig{}, 0, nil
 }
 
 func fakePrompt(language string) (string, error) {
@@ -162,7 +164,7 @@ func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T)
 
 	resolverCalls := 0
 	invoker := &visionEnhanceCaptureInvoker{}
-	swapVisionGlobals(t, func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	swapVisionGlobals(t, func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		resolverCalls++
 		return fakeResolver(ctx, db, tenantID, modelType)
 	}, invoker.invoke, fakePrompt)
@@ -174,12 +176,13 @@ func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T)
 			"tenant_id": "tenant-1",
 		}
 	}
+	ctx := media.WithCache(t.Context(), &materializeCache{data: picturePNG(t)})
 
 	defaultComponent, err := NewParserComponent(nil)
 	if err != nil {
 		t.Fatalf("NewParserComponent(nil): %v", err)
 	}
-	withoutVision, err := defaultComponent.Invoke(t.Context(), nil, inputs())
+	withoutVision, err := defaultComponent.Invoke(ctx, nil, inputs())
 	if err != nil {
 		t.Fatalf("default Invoke: %v", err)
 	}
@@ -196,7 +199,7 @@ func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewParserComponent(enabled): %v", err)
 	}
-	withVision, err := enabledComponent.Invoke(t.Context(), nil, inputs())
+	withVision, err := enabledComponent.Invoke(ctx, nil, inputs())
 	if err != nil {
 		t.Fatalf("enabled Invoke: %v", err)
 	}
@@ -212,6 +215,71 @@ func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T)
 	withText, _ := withItems[0]["text"].(string)
 	if strings.Contains(withoutText, "a diagram of a pipeline") || !strings.Contains(withText, "a diagram of a pipeline") {
 		t.Fatalf("image texts without/with enhancement = %q / %q", withoutText, withText)
+	}
+}
+
+func TestVisionEnhancement_MaterializesMediaRef(t *testing.T) {
+	invoker := &visionEnhanceCaptureInvoker{}
+	swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+
+	uri := "data:image/png;base64," + visionTestPNGBase64(t)
+	html := `<p><img alt="figure" src="` + uri + `"></p>`
+	imageBytes, err := base64.StdEncoding.DecodeString(visionTestPNGBase64(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := &materializeCache{data: imageBytes}
+	ctx := media.WithCache(t.Context(), cache)
+	p := parser.NewHTMLParser()
+	parsed := p.ParseWithResult(ctx, "ref.html", []byte(html))
+	if parsed.Err != nil {
+		t.Fatal(parsed.Err)
+	}
+	if _, ok := parsed.JSON[0].ToMap()["image"]; ok {
+		t.Fatal("parser retained image bytes")
+	}
+
+	res, handled, err := maybeDispatchVisionEnhancement(
+		ctx, dao.DB, utility.FileTypeHTML, parsed,
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{})
+	if err != nil {
+		t.Fatalf("maybeDispatchVisionEnhancement: %v", err)
+	}
+	if !handled {
+		t.Fatal("handled = false, want true")
+	}
+	if len(invoker.images) != 1 {
+		t.Fatalf("VLM calls = %d, want 1", len(invoker.images))
+	}
+	text, _ := res.JSON[0].ToMap()["text"].(string)
+	if !strings.Contains(text, "a diagram of a pipeline") {
+		t.Fatalf("enhanced text = %q, missing the VLM description", text)
+	}
+}
+
+func TestVisionEnhancement_MediaCacheMissFailsTask(t *testing.T) {
+	invoker := &visionEnhanceCaptureInvoker{}
+	swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+
+	cache := &materializeCache{err: media.ErrMediaNotFound}
+	ctx := media.WithCache(t.Context(), cache)
+	dispatched := parser.ParseResult{
+		JSON: parser.MapsToItems([]map[string]any{{
+			"text":         "figure",
+			"doc_type_kwd": "image",
+			"media_ref":    cacheMediaRef(),
+		}}),
+	}
+	_, _, err := maybeDispatchVisionEnhancement(
+		ctx, dao.DB, utility.FileTypeHTML, dispatched,
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{})
+	if !errors.Is(err, media.ErrMediaNotFound) {
+		t.Fatalf("maybeDispatchVisionEnhancement error = %v, want cache miss", err)
+	}
+	if len(invoker.images) != 0 {
+		t.Fatalf("VLM calls = %d, want none after cache miss", len(invoker.images))
 	}
 }
 
@@ -492,16 +560,23 @@ func TestVisionEnhancement_EnhancesJSONImagesAndTables(t *testing.T) {
 }
 
 // TestVisionEnhancement_LanguagePriority pins the prompt-language chain:
-// run-level dataset language (inputs) > family setup lang > English. The
-// setup fallback is what makes the DSL's pdf.lang effective, mirroring
-// Python's conf.get("lang") in parser.py:778.
+// explicit enhancement language > run-level dataset language (inputs) > English.
+// The family setup's lang is an OCR engine input, not a caption language.
 func TestVisionEnhancement_LanguagePriority(t *testing.T) {
 	tests := []struct {
 		name   string
 		inputs map[string]any
 		setups map[string]schema.ParserSetup
+		vision visionSettings
 		want   string
 	}{
+		{
+			name:   "explicit enhancement language wins over the dataset language",
+			inputs: map[string]any{"tenant_id": "t1", "lang": "Japanese"},
+			setups: map[string]schema.ParserSetup{"pdf": {"lang": "Chinese"}},
+			vision: visionSettings{language: "French"},
+			want:   "French",
+		},
 		{
 			name:   "dataset language wins over setup lang",
 			inputs: map[string]any{"tenant_id": "t1", "lang": "Japanese"},
@@ -539,7 +614,7 @@ func TestVisionEnhancement_LanguagePriority(t *testing.T) {
 
 			_, handled, err := maybeDispatchVisionEnhancement(
 				t.Context(), dao.DB, utility.FileTypePDF, dispatched, tc.inputs,
-				visionSettings{}, progress.Window{})
+				tc.vision, progress.Window{})
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -550,6 +625,28 @@ func TestVisionEnhancement_LanguagePriority(t *testing.T) {
 				t.Errorf("figure prompt language = %q, want %q", capturedLanguage, tc.want)
 			}
 		})
+	}
+}
+
+func TestVisionEnhancement_SendsCustomPromptWithLanguage(t *testing.T) {
+	capture := &visionEnhanceCaptureInvoker{}
+	swapVisionGlobals(t, fakeResolver, capture.invoke, nil)
+	dispatched := parser.ParseResult{
+		JSON: parser.MapsToItems([]map[string]any{
+			{"text": "", "image": visionTestPNGBase64(t), "doc_type_kwd": "image"},
+		}),
+	}
+	vision := visionSettings{systemPrompt: "Extract the key metrics.", language: "French"}
+	inputs := map[string]any{"tenant_id": "t1", "lang": "Japanese"}
+	_, handled, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePDF, dispatched, inputs, vision, progress.Window{},
+	)
+	if err != nil || !handled {
+		t.Fatalf("maybeDispatchVisionEnhancement: handled=%t, err=%v", handled, err)
+	}
+	got, ok := firstUserText(capture.captured)
+	if !ok || !strings.Contains(got, "Extract the key metrics.") || !strings.Contains(got, "Respond in French.") {
+		t.Fatalf("VLM user text = %q, want the custom prompt and explicit response language", got)
 	}
 }
 
@@ -837,8 +934,8 @@ func TestVisionEnhancement_PromptBuilderErrorSkipped(t *testing.T) {
 // (e.g., tenant has no IMAGE2TEXT model) skips enhancement silently.
 func TestVisionEnhancement_ModelResolveFailureSkipped(t *testing.T) {
 	swapVisionGlobals(t,
-		func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-			return nil, "", nil, 0, errors.New("no model")
+		func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+			return nil, "", "", nil, 0, errors.New("no model")
 		},
 		func(_ context.Context, _ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
 			t.Error("invoker should not be called when model resolve fails")
@@ -1103,17 +1200,17 @@ func TestVisionEnhancement_GlobalModelPreferredOverPDFParser(t *testing.T) {
 	})
 
 	tenantResolverCalled := false
-	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		tenantResolverCalled = true
-		return &visionEnhanceFakeDriver{}, "tenant-model", &modelModule.APIConfig{}, 0, nil
+		return &visionEnhanceFakeDriver{}, "tenant-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	var gotRef string
 	var gotType entity.ModelType
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		gotRef = ref
 		gotType = modelType
-		return &visionEnhanceFakeDriver{}, "custom-model", &modelModule.APIConfig{}, 0, nil
+		return &visionEnhanceFakeDriver{}, "custom-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	invoker := &visionEnhanceCaptureInvoker{}
@@ -1213,21 +1310,100 @@ func (d *deadlineCaptureDriver) ChatWithMessages(
 	return &modelModule.ChatResponse{Answer: &ans}, nil
 }
 
-func TestDefaultVisionChatInvoker_AppliesDeadline(t *testing.T) {
-	drv := &deadlineCaptureDriver{}
-	if _, err := defaultVisionChatInvoker(context.Background(), drv, "m", nil, nil); err != nil {
-		t.Fatalf("defaultVisionChatInvoker: %v", err)
+// The budget has to travel from VISION_CHAT_TIMEOUT to the request deadline.
+// Each case compares the captured deadline with the configured value, so an
+// invoker that ignored the setting and kept 30s would fail for both overrides.
+func TestDefaultVisionChatInvoker_AppliesConfiguredDeadline(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string
+		want time.Duration
+	}{
+		{"default budget", "", defaultVisionChatTimeout},
+		{"one second", "1", time.Second},
+		{"two minutes", "120", 120 * time.Second},
 	}
-	if !drv.hasDeadline {
-		t.Fatal("vision chat context must have a deadline")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(common.EnvVisionChatTimeout, tc.env)
+			drv := &deadlineCaptureDriver{}
+			if _, err := defaultVisionChatInvoker(context.Background(), drv, "m", nil, nil); err != nil {
+				t.Fatalf("defaultVisionChatInvoker: %v", err)
+			}
+			if !drv.hasDeadline {
+				t.Fatal("vision chat context must have a deadline")
+			}
+			if drv.remaining <= 0 || drv.remaining > tc.want+time.Second || drv.remaining < tc.want-2*time.Second {
+				t.Fatalf("deadline remaining = %v, want ~%v", drv.remaining, tc.want)
+			}
+			if drv.config == nil || drv.config.Vision == nil || !*drv.config.Vision {
+				t.Fatal("vision chat must enable vision")
+			}
+			if drv.config.Thinking == nil || *drv.config.Thinking {
+				t.Fatal("vision chat must disable thinking by default")
+			}
+		})
 	}
-	if drv.remaining <= 0 || drv.remaining > visionChatTimeout+time.Second {
-		t.Fatalf("deadline remaining = %v, want ~%v", drv.remaining, visionChatTimeout)
+}
+
+func TestVisionChatTimeoutOverride(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string
+		want time.Duration
+	}{
+		{"unset uses the default", "", defaultVisionChatTimeout},
+		{"seconds override", "120", 120 * time.Second},
+		{"malformed falls back", "abc", defaultVisionChatTimeout},
+		{"zero falls back", "0", defaultVisionChatTimeout},
+		{"negative falls back", "-5", defaultVisionChatTimeout},
+		{"past time.Duration range falls back", fmt.Sprint(int64(math.MaxInt64/int64(time.Second)) + 1), defaultVisionChatTimeout},
+		{"past int64 range falls back", "9223372036854775808", defaultVisionChatTimeout},
 	}
-	if drv.config == nil || drv.config.Vision == nil || !*drv.config.Vision {
-		t.Fatal("vision chat must enable vision")
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(common.EnvVisionChatTimeout, tt.env)
+			if got := visionChatTimeout(); got != tt.want {
+				t.Fatalf("visionChatTimeout() = %v, want %v", got, tt.want)
+			}
+		})
 	}
-	if drv.config.Thinking != nil {
-		t.Fatal("non-Ollama vision chat must preserve provider thinking default")
+}
+
+func TestParserComponent_VisionMediaCacheMissFails(t *testing.T) {
+	invoker := &visionEnhanceCaptureInvoker{}
+	swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+	cache := &materializeCache{err: media.ErrMediaNotFound}
+	ctx := media.WithCache(t.Context(), cache)
+	component, err := NewParserComponent(map[string]any{"enable_vision_enhancement": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = component.Invoke(ctx, nil, map[string]any{
+		"binary":    []byte(`<img alt="figure" src="data:image/png;base64,` + visionTestPNGBase64(t) + `">`),
+		"file_type": "html", "name": "figure.html", "tenant_id": "tenant-1",
+	})
+	if !errors.Is(err, media.ErrMediaNotFound) {
+		t.Fatalf("Invoke error = %v, want cache miss", err)
+	}
+}
+
+func TestDOCXVisionUsesCellContextWithinWindow(t *testing.T) {
+	for _, size := range []int{0, 1, 64} {
+		invoker := &visionEnhanceCaptureInvoker{}
+		swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+		c, err := NewParserComponent(map[string]any{"_docx_image_context_size": size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := parser.MapsToItems([]map[string]any{{"doc_type_kwd": "image", "text": "", "image": visionTestPNGBase64(t), "docx_cell_context": "Sample B"}})
+		_, _, err = maybeDispatchVisionEnhancement(t.Context(), dao.DB, utility.FileTypeDOCX, parser.ParseResult{JSON: items}, map[string]any{"tenant_id": "t1"}, c.(*ParserComponent).vision, progress.Window{})
+		if err != nil || len(invoker.captured) != 1 {
+			t.Fatalf("VLM calls=%d err=%v", len(invoker.captured), err)
+		}
+		prompt := invoker.captured[0].Content.([]interface{})[0].(map[string]any)["text"].(string)
+		if strings.Contains(prompt, "Sample") != (size > 0) || strings.Contains(prompt, "Sample B") != (size == 64) {
+			t.Errorf("size %d prompt %q", size, prompt)
+		}
 	}
 }

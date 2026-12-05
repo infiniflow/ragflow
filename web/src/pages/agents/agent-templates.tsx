@@ -1,108 +1,63 @@
-import { useSetModalState } from '@/hooks/common-hooks';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
-import { useFetchAgentTemplates, useSetAgent } from '@/hooks/use-agent-request';
+import { useFetchAgentTemplates } from '@/hooks/use-agent-request';
 
 import { CardContainer } from '@/components/card-container';
-import { AgentCategory } from '@/constants/agent';
+import { PageCloseButton } from '@/components/page-close-button';
+import { SidebarPageFrame } from '@/components/sidebar-page-frame';
+import { TruncatedText } from '@/components/truncated-text';
+import { SearchInput } from '@/components/ui/input';
+import { WorkflowTemplateCard } from '@/components/template-card';
+import { AgentCategory, FlowType } from '@/constants/agent';
+import { useClientSearch } from '@/hooks/use-client-search';
 import { IFlowTemplate } from '@/interfaces/database/agent';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CreateAgentDialog } from './create-agent-dialog';
-import { TemplateCard } from './template-card';
-import {
-  bindUnboundRetrieval,
-  collectUnboundRetrievalBindings,
-  bindUnboundModel,
-} from './template-retrieval-binding';
-import { MenuItemKey, SideBar } from './template-sidebar';
+import { useCallback, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { CreateAgentDialog } from '@/components/agent-creation/create-agent-dialog';
+import { useWorkflowTemplateCreator } from '@/components/agent-creation/hooks/use-workflow-template-creator';
+import { resolveTemplateLanguage } from '@/utils/agent-template';
+import { TemplateMenuItemKey, TemplateMenuItems } from './constant';
+import { SideBar } from './template-sidebar';
 
 export default function AgentTemplates() {
-  const list = useFetchAgentTemplates();
-  const { loading, setAgent } = useSetAgent();
-  const [templateList, setTemplateList] = useState<IFlowTemplate[]>([]);
-  const [selectMenuItem, setSelectMenuItem] = useState<string>(
-    MenuItemKey.Recommended,
-  );
-
-  useEffect(() => {
-    setTemplateList(list);
-  }, [list]);
-
+  const { data: list } = useFetchAgentTemplates();
+  const { t, i18n } = useTranslation();
   const {
-    visible: creatingVisible,
-    hideModal: hideCreatingModal,
-    showModal: showCreatingModal,
-  } = useSetModalState();
-
-  const [template, setTemplate] = useState<IFlowTemplate>();
-
-  const showModal = useCallback(
-    (record: IFlowTemplate) => {
-      setTemplate(record);
-      showCreatingModal();
-    },
-    [showCreatingModal],
+    creatingVisible,
+    creatingLoading,
+    selectedTemplate,
+    showCreateDialog,
+    hideCreatingModal,
+    handleCreate,
+  } = useWorkflowTemplateCreator();
+  const [selectMenuItem, setSelectMenuItem] = useState<TemplateMenuItemKey>(
+    TemplateMenuItemKey.Recommended,
   );
 
-  const { navigateToAgent } = useNavigatePage();
+  const language = resolveTemplateLanguage(i18n.language);
+  const selectedMenuItem =
+    TemplateMenuItems.find((item) => item.key === selectMenuItem) ??
+    TemplateMenuItems[0];
+  const contentTitle = t(`flow.${selectedMenuItem.labelKey}`);
 
-  const handleOk = useCallback(
-    async (payload: any) => {
-      const dsl = template?.dsl;
-      const canvasCategory = template?.canvas_category;
-      const memoryIds: string[] = payload?.memory_ids ?? [];
-      const modelId: string = payload?.llm_id ?? '';
-      const datasetBlocks = collectUnboundRetrievalBindings(dsl).datasetBlocks;
-      const datasetBindings = Object.fromEntries(
-        datasetBlocks.map((block, index) => [
-          block.blockId,
-          datasetBlocks.length === 1
-            ? (payload?.dataset_ids ?? [])
-            : (payload?.dataset_bindings?.[index] ?? []),
-        ]),
-      );
-      let boundDsl =
-        dsl &&
-        (Object.values(datasetBindings).some((ids) => ids.length > 0) ||
-          memoryIds.length > 0)
-          ? bindUnboundRetrieval(dsl, datasetBindings, memoryIds)
-          : dsl;
-      boundDsl = bindUnboundModel(boundDsl, modelId);
+  const { navigateToAgents } = useNavigatePage();
 
-      const ret = await setAgent({
-        title: payload.name,
-        dsl: boundDsl,
-        avatar: template?.avatar,
-        canvas_category: canvasCategory,
-      });
+  const handleClose = useCallback(() => {
+    navigateToAgents();
+  }, [navigateToAgents]);
 
-      if (ret?.code === 0) {
-        hideCreatingModal();
-        if (canvasCategory === AgentCategory.DataflowCanvas) {
-          navigateToAgent(ret.data.id, AgentCategory.DataflowCanvas)();
-        } else {
-          navigateToAgent(ret.data.id)();
-        }
-      }
-    },
-    [
-      hideCreatingModal,
-      navigateToAgent,
-      setAgent,
-      template?.avatar,
-      template?.canvas_category,
-      template?.dsl,
-    ],
-  );
-  const handleSiderBarChange = (keyword: string) => {
+  const handleSidebarChange = useCallback((keyword: TemplateMenuItemKey) => {
     setSelectMenuItem(keyword);
-  };
+  }, []);
 
   const tempListFilter = useMemo(() => {
-    if (!selectMenuItem) {
-      return templateList;
-    }
     const selectedCanvasType = selectMenuItem.toLocaleLowerCase();
-    return templateList.filter((item) => {
+    return list.filter((item) => {
+      if (
+        item.canvas_category &&
+        item.canvas_category !== AgentCategory.AgentCanvas
+      ) {
+        return false;
+      }
       if (Array.isArray(item.canvas_types) && item.canvas_types.length > 0) {
         return item.canvas_types.some(
           (canvasType) =>
@@ -112,40 +67,71 @@ export default function AgentTemplates() {
       }
       return item.canvas_type?.toLocaleLowerCase() === selectedCanvasType;
     });
-  }, [selectMenuItem, templateList]);
+  }, [selectMenuItem, list]);
+
+  const templateSearchFields = useMemo(
+    () => [(item: IFlowTemplate) => item.title[language]],
+    [language],
+  );
+  const { filteredData, searchKeyword, handleSearchChange } =
+    useClientSearch<IFlowTemplate>({
+      data: tempListFilter,
+      searchFields: templateSearchFields,
+    });
 
   return (
-    <section>
-      <div className="flex flex-1 h-dvh">
-        <SideBar
-          change={handleSiderBarChange}
-          selected={selectMenuItem}
-        ></SideBar>
+    <>
+      <SidebarPageFrame
+        closeButton={<PageCloseButton onClick={handleClose} />}
+        sidebar={
+          <SideBar
+            change={handleSidebarChange}
+            selected={selectMenuItem}
+          ></SideBar>
+        }
+      >
+        <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+          <header className="flex shrink-0 justify-center">
+            <SearchInput
+              value={searchKeyword}
+              onChange={handleSearchChange}
+              className="h-10 rounded-full"
+              rootClassName="w-[400px] min-w-0 max-w-full"
+              role="searchbox"
+            />
+          </header>
 
-        <main className="flex-1 bg-text-title-invert/50 h-dvh">
-          <CardContainer className="max-h-[94vh] overflow-auto px-8 pt-8">
-            {tempListFilter?.map((x) => {
-              return (
-                <TemplateCard
-                  key={x.id}
-                  data={x}
-                  showModal={showModal}
-                ></TemplateCard>
-              );
-            })}
+          <TruncatedText
+            as="h2"
+            className="mb-5 mt-8 min-w-0 truncate text-xl font-medium text-text-primary"
+            tooltip={contentTitle}
+          >
+            {contentTitle}
+          </TruncatedText>
+
+          <CardContainer className="min-h-0 flex-1 overflow-auto sm:grid-cols-1 md:grid-cols-1 lg:grid-cols-2 xl:grid-cols-2 2xl:grid-cols-2">
+            {filteredData.map((item) => (
+              <WorkflowTemplateCard
+                key={item.id}
+                template={item}
+                language={language}
+                onUse={showCreateDialog}
+              />
+            ))}
           </CardContainer>
-          {creatingVisible && (
-            <CreateAgentDialog
-              loading={loading}
-              visible={creatingVisible}
-              hideModal={hideCreatingModal}
-              canvasCategory={template?.canvas_category as AgentCategory}
-              template={template}
-              onOk={handleOk}
-            ></CreateAgentDialog>
-          )}
         </main>
-      </div>
-    </section>
+      </SidebarPageFrame>
+
+      {creatingVisible && (
+        <CreateAgentDialog
+          loading={creatingLoading}
+          visible={creatingVisible}
+          hideModal={hideCreatingModal}
+          selectedType={FlowType.Agent}
+          template={selectedTemplate}
+          onOk={handleCreate}
+        ></CreateAgentDialog>
+      )}
+    </>
   );
 }

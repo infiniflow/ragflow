@@ -157,7 +157,7 @@ export function RAGFlowPagination({
               <PaginationItem
                 key={page}
                 className={cn('text-text-disabled', {
-                  ['bg-bg-card rounded-md text-text-primary']:
+                  ['bg-bg-card rounded-xl text-text-primary']:
                     currentPage === page,
                 })}
               >

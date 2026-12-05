@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import (
@@ -12,7 +28,7 @@ import (
 
 // DefaultLLMContextLength is the fallback chat-model context window (tokens)
 // used for per-cluster text truncation when the model's real max length is
-// unknown (e.g. in tests). Mirrors Python's default llm_model.max_length.
+// unknown (e.g. in tests). Mirrors default llm_model.max_length
 const DefaultLLMContextLength = 8192
 
 // ChatRequest is the minimal surface a variant needs to dispatch one LLM call.
@@ -21,26 +37,75 @@ type ChatRequest struct {
 	SystemPrompt string
 	UserPrompt   string
 	JSONMode     bool
-	// Temperature is optional; nil leaves the driver default. Python's
-	// knowledge compilation pins extraction at 0.1 and merge judging at 0.0,
-	// so variants set it per call site.
-	Temperature *float64
-	// MaxTokens is an optional per-call override. Normal knowledge-compilation
-	// calls use the selected model's configured max_output value.
-	MaxTokens *int
-	APIKey    string
-	BaseURL   string
-	// DisableThinking asks the driver to turn chain-of-thought OFF. Reasoning
-	// models (MiniMax-M1/M3, kimi, qwen) otherwise spend the completion budget
-	// (and minutes) on visible COT before returning the structured payload —
-	// the fastest way to slow knowledge compilation to a crawl. Providers that
-	// have no thinking control silently ignore it. Defaults to false, so only
-	// call sites that know the model reasons opt in.
+	// These fields are per-call defaults. Run-level ChatSettings override them
+	// when the caller explicitly enables a setting in the compiler node.
+	Temperature      *float64
+	TopP             *float64
+	PresencePenalty  *float64
+	FrequencyPenalty *float64
+	MaxTokens        *int
+	// Thinking explicitly controls reasoning when non-nil. DisableThinking is a
+	// call-site default retained for compiler steps that must avoid reasoning;
+	// an explicit Thinking setting takes precedence.
+	Thinking        *bool
 	DisableThinking bool
+	APIKey          string
+	BaseURL         string
 	// DisableRetry tells the production ChatInvoker that the caller owns
 	// transient-error retries (GenJSON is such a caller). It is internal
 	// plumbing and is not part of the user-facing model request.
 	DisableRetry bool
+}
+
+// ChatSettings are caller-provided LLM overrides for every request in one
+// knowledge-compilation run. Nil values leave each call site's defaults intact;
+// ThinkingSet distinguishes an explicit "default" choice from no setting.
+type ChatSettings struct {
+	Temperature      *float64
+	TopP             *float64
+	PresencePenalty  *float64
+	FrequencyPenalty *float64
+	MaxTokens        *int
+	Thinking         *bool
+	ThinkingSet      bool
+}
+
+type chatSettingsInvoker struct {
+	next     ChatInvoker
+	settings ChatSettings
+}
+
+// WithChatSettings applies explicit run-level settings over each compiler
+// call's defaults while preserving fields the caller did not configure.
+func WithChatSettings(next ChatInvoker, settings ChatSettings) ChatInvoker {
+	settingsEmpty := settings.Temperature == nil && settings.TopP == nil && settings.PresencePenalty == nil && settings.FrequencyPenalty == nil && settings.MaxTokens == nil && !settings.ThinkingSet
+	if next == nil || settingsEmpty {
+		return next
+	}
+	return chatSettingsInvoker{next: next, settings: settings}
+}
+
+func (c chatSettingsInvoker) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
+	if c.settings.Temperature != nil {
+		req.Temperature = c.settings.Temperature
+	}
+	if c.settings.TopP != nil {
+		req.TopP = c.settings.TopP
+	}
+	if c.settings.PresencePenalty != nil {
+		req.PresencePenalty = c.settings.PresencePenalty
+	}
+	if c.settings.FrequencyPenalty != nil {
+		req.FrequencyPenalty = c.settings.FrequencyPenalty
+	}
+	if c.settings.MaxTokens != nil {
+		req.MaxTokens = c.settings.MaxTokens
+	}
+	if c.settings.ThinkingSet {
+		req.Thinking = c.settings.Thinking
+		req.DisableThinking = false
+	}
+	return c.next.Chat(ctx, req)
 }
 
 // ChatResponse holds the LLM's text answer.
@@ -80,16 +145,14 @@ type HistoricalKNN interface {
 
 // WikiPageCandidate is one existing wiki page returned from the backing store.
 type WikiPageCandidate struct {
-	ID           string
-	Slug         string
-	Title        string
-	PageType     string
-	Topic        string
-	PlanGroup    string
-	Summary      string
-	ContentMD    string
-	ContentMDRaw string
-	EntityNames  []string
+	ID          string
+	Slug        string
+	Title       string
+	PageType    string
+	Topic       string
+	PlanGroup   string
+	Summary     string
+	EntityNames []string
 	// RoutedEntityNames is populated only when the topic route LLM explicitly
 	// returns a new membership set. An empty value means preserve the existing
 	// membership for backward-compatible direct-match routing.
@@ -104,8 +167,7 @@ type WikiPageCandidate struct {
 }
 
 // WikiPageStore is the read-only storage seam the wiki variant uses to
-// reconcile against existing artifact_page rows and to load the current page
-// body for UPDATE merges.
+// reconcile planned pages against existing dataset-level pages.
 type WikiPageStore interface {
 	FindSimilarPages(ctx context.Context, tenantID, datasetID string, queryVec []float32, k int) ([]WikiPageCandidate, error)
 	GetPageBySlug(ctx context.Context, tenantID, datasetID, slug string) (*WikiPageCandidate, error)
@@ -176,8 +238,7 @@ type Deps struct {
 	WikiPages     WikiPageStore // optional (wiki)
 	// WikiMapVersions requires BOTH TenantID and DatasetID on every access:
 	// the DocStore-backed store keys its rows ragflow_<tenant_id>/<kb_id> and
-	// fails loudly on an empty scope. Runs missing either scope (canvas debug
-	// dry-runs) take the cache-less MAP path instead of calling the store.
+	// fails loudly on an empty scope.
 	WikiMapVersions WikiMapVersionStore // optional (wiki version cache)
 	Redis           RedisClient         // optional (datasetnav)
 	TenantID        string
@@ -190,7 +251,7 @@ type Deps struct {
 	// pairs into a single call, so the caller must cap the batch by both the
 	// input window (ModelContextLen) and this output cap; otherwise a large
 	// candidate set can overflow the model's max_output and it returns a
-	// truncated/non-JSON reply. Mirrors Python's max_tokens generation config.
+	// truncated/non-JSON reply. Mirrors max_tokens generation config
 	ModelMaxOutput int
 }
 

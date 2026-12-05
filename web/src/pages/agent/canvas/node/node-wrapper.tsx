@@ -11,7 +11,7 @@ export function NodeWrapper({ children, className, selected, id }: IProps) {
   return (
     <section
       className={cn(
-        'bg-bg-component p-2.5 rounded-md w-[200px] border border-border-button text-xs group hover:shadow-md',
+        'bg-bg-component p-2.5 rounded-4xl w-[200px] border border-border-button text-xs group hover:shadow-md',
         { 'border border-accent-primary': selected },
         className,
       )}

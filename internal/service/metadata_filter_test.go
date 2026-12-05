@@ -31,7 +31,7 @@ import (
 
 func TestRenderMetaFilterTemplate(t *testing.T) {
 	t.Chdir(t.TempDir())
-	prompt, err := renderMetaFilterTemplate("2026-10-13", `{"author":["Alice"]}`, "Find Alice's documents", "")
+	prompt, err := renderMetaFilterTemplate("2026-10-13", `{"author":["Alice"]}`, "Find Alice's documents", "", "")
 	if err != nil {
 		t.Fatalf("renderMetaFilterTemplate: %v", err)
 	}
@@ -607,7 +607,7 @@ func TestApplyMetaDataFilter_SeparatesNoNarrowingFromNoMatch(t *testing.T) {
 				filter["semi_auto"] = []interface{}{"author"}
 			}
 
-			got := ApplyMetaDataFilter(t.Context(), filter, metas, "who wrote it?", chatModel, base, nil)
+			got := ApplyMetaDataFilter(t.Context(), filter, metas, "who wrote it?", &ChatModelRef{Model: chatModel}, base, nil)
 
 			if driver.calls != 1 {
 				t.Fatalf("model calls: got %d, want 1", driver.calls)
@@ -644,7 +644,7 @@ func TestApplyMetaDataFilter_SeparatesNoNarrowingFromNoMatch(t *testing.T) {
 			chatModel, driver := newCapturingFilterModel(t)
 			driver.answer = tc.answer
 
-			got := ApplyMetaDataFilter(t.Context(), map[string]interface{}{"method": "auto"}, metas, "who wrote it?", chatModel, base, nil)
+			got := ApplyMetaDataFilter(t.Context(), map[string]interface{}{"method": "auto"}, metas, "who wrote it?", &ChatModelRef{Model: chatModel}, base, nil)
 
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %v, want %v", got, tc.want)
@@ -677,6 +677,32 @@ func TestApplyMetaDataFilter_SeparatesNoNarrowingFromNoMatch(t *testing.T) {
 
 		if len(got) != 1 || got[0] != "doc-1" {
 			t.Fatalf("got %v, want [doc-1]", got)
+		}
+	})
+
+	t.Run("manual numeric range filters work_experience_years >= 5 and highest_degree = 硕士", func(t *testing.T) {
+		resumeMetas := common.MetaData{
+			"highest_degree": {
+				"硕士": []string{"doc-1", "doc-2"},
+				"本科": []string{"doc-3"},
+			},
+			"work_experience_years": {
+				"10":  []string{"doc-1"},
+				"3.5": []string{"doc-2"},
+				"8":   []string{"doc-3"},
+			},
+		}
+		filter := map[string]interface{}{
+			"method": "manual",
+			"logic":  "and",
+			"manual": []interface{}{
+				map[string]interface{}{"key": "highest_degree", "op": "=", "value": "硕士"},
+				map[string]interface{}{"key": "work_experience_years", "op": ">=", "value": "5"},
+			},
+		}
+		got := ApplyMetaDataFilter(t.Context(), filter, resumeMetas, "", nil, []string{"doc-1", "doc-2", "doc-3"}, nil)
+		if len(got) != 1 || got[0] != "doc-1" {
+			t.Fatalf("got %v, want [doc-1] (numeric >= 5 must match 10 and exclude 3.5)", got)
 		}
 	})
 }

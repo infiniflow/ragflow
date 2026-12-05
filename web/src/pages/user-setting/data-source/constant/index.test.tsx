@@ -70,6 +70,49 @@ describe('Xquik data source', () => {
   });
 });
 
+describe('Mayday data source', () => {
+  it('registers its catalog entry and defaults', () => {
+    const info = generateDataSourceInfo(translate)[DataSourceKey.MAYDAY];
+    const defaults = DataSourceFormDefaultValues[DataSourceKey.MAYDAY];
+
+    expect(info.name).toBe('Mayday');
+    expect(info.description).toBe('setting.maydayDescription');
+    expect(defaults).toEqual({
+      name: '',
+      source: 'mayday',
+      config: {
+        base_url: '',
+        token_url: '',
+        collections: '',
+        languages: '',
+        credentials: { client_id: '', client_secret: '' },
+      },
+    });
+  });
+
+  it('requires only the credentials and keeps the secret hidden', () => {
+    const fields = getDataSourceFieldsWithExtras(
+      translate,
+      DataSourceKey.MAYDAY,
+    ) as Array<{ name: string; type?: FormFieldType; required?: boolean }>;
+    const required = fields
+      .filter((field) => field.required)
+      .map((field) => field.name);
+    const secret = fields.find(
+      (field) => field.name === 'config.credentials.client_secret',
+    );
+
+    expect(required).toEqual([
+      'config.credentials.client_id',
+      'config.credentials.client_secret',
+    ]);
+    expect(secret?.type).toBe(FormFieldType.Password);
+    expect(fields.map((field) => field.name)).toEqual(
+      expect.arrayContaining(['config.collections', 'config.languages']),
+    );
+  });
+});
+
 describe('Sitemap data source', () => {
   it('registers its catalog entry and defaults', () => {
     const info = generateDataSourceInfo(translate)[DataSourceKey.SITEMAP];
@@ -135,6 +178,78 @@ describe('Google Drive data source', () => {
 
     expect(myDriveEmails?.required).toBe(false);
     expect(sharedFolderUrls?.required).toBe(true);
+  });
+});
+
+describe('REST API data source', () => {
+  const oauth = { config: { auth_type: 'oauth2_client_credentials' } };
+  const bearer = { config: { auth_type: 'bearer' } };
+  const fields = getDataSourceFieldsWithExtras(
+    translate,
+    DataSourceKey.REST_API,
+  ) as Array<{
+    name: string;
+    type?: FormFieldType;
+    options?: Array<{ value: string }>;
+    shouldRender?: (values: any) => boolean;
+    customValidate?: (val: string, values: any) => string | boolean;
+  }>;
+  const field = (name: string) => fields.find((f) => f.name === name);
+
+  it('offers OAuth 2.0 client credentials as an auth type', () => {
+    const authType = field('config.auth_type');
+    expect(authType?.options?.map((o) => o.value)).toContain(
+      'oauth2_client_credentials',
+    );
+    expect(
+      DataSourceFormDefaultValues[DataSourceKey.REST_API].config.credentials,
+    ).toMatchObject({ client_id: '', client_secret: '' });
+  });
+
+  it('starts with the OAuth defaults the form shows', () => {
+    // The source defaults replace field-level defaultValue, and DynamicForm
+    // skips customValidate while a value is undefined.
+    expect(
+      DataSourceFormDefaultValues[DataSourceKey.REST_API].config.auth_config,
+    ).toMatchObject({ token_url: '', client_auth_method: 'body' });
+  });
+
+  it('shows the OAuth fields only for OAuth and requires the essentials', () => {
+    const names = [
+      'config.auth_config.token_url',
+      'config.credentials.client_id',
+      'config.credentials.client_secret',
+      'config.auth_config.scope',
+      'config.auth_config.client_auth_method',
+      'config.auth_config.token_params',
+    ];
+    for (const name of names) {
+      expect(field(name)?.shouldRender?.(oauth)).toBe(true);
+      expect(field(name)?.shouldRender?.(bearer)).toBe(false);
+    }
+    expect(field('config.credentials.client_secret')?.type).toBe(
+      FormFieldType.Password,
+    );
+    expect(
+      field('config.auth_config.client_auth_method')?.options?.map(
+        (o) => o.value,
+      ),
+    ).toEqual(['body', 'basic']);
+
+    const required = {
+      'config.auth_config.token_url':
+        'setting.restApiValidationTokenUrlRequired',
+      'config.credentials.client_id':
+        'setting.restApiValidationClientIdRequired',
+      'config.credentials.client_secret':
+        'setting.restApiValidationClientSecretRequired',
+    };
+    for (const [name, message] of Object.entries(required)) {
+      const validate = field(name)?.customValidate;
+      expect(validate?.('', oauth)).toBe(message);
+      expect(validate?.('value', oauth)).toBe(true);
+      expect(validate?.('', bearer)).toBe(true);
+    }
   });
 });
 

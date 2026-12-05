@@ -26,6 +26,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
@@ -66,7 +68,7 @@ func TestBuildChatbotPipelineMessages_DropsLeadingAssistantAndSystem(t *testing.
 		{"role": "assistant", "content": "Hello, how can I help?", "created_at": 1},
 		{"role": "system", "content": "hidden", "created_at": 2},
 		{"role": "user", "content": "What is Go?", "created_at": 3},
-		{"role": "assistant", "content": "Go is a compiled language.", "created_at": 4},
+		{"role": "assistant", "content": "Go is a compiled language.", "created_at": 4, "reference": map[string]any{"chunks": []any{"large chunk"}}, "prompt": "system", "usage": map[string]any{"total_tokens": 10}, "elapsed_ms": 100},
 	}
 	raw, err := json.Marshal(turns)
 	if err != nil {
@@ -81,6 +83,11 @@ func TestBuildChatbotPipelineMessages_DropsLeadingAssistantAndSystem(t *testing.
 	}
 	if msgs[1]["role"] != "assistant" || msgs[1]["content"] != "Go is a compiled language." {
 		t.Errorf("turn 1: %+v", msgs[1])
+	}
+	for _, key := range []string{"prompt", "usage", "elapsed_ms", "reference"} {
+		if _, ok := msgs[1][key]; ok {
+			t.Fatalf("LLM history contains %s: %v", key, msgs[1])
+		}
 	}
 	if msgs[2]["role"] != "user" || msgs[2]["content"] != "and Rust?" || msgs[2]["id"] != "msg-2" {
 		t.Errorf("turn 2: %+v", msgs[2])
@@ -175,7 +182,7 @@ func TestBotService_AgentbotInputs_CrossTenantDenied(t *testing.T) {
 
 	// Attacker (tenant-B) asks for victim (tenant-A's canvas).
 	title, _, _, _, _, code, err := svc.AgentbotInputs(serviceTestContext(t, "tenant-B", "tenant-B"),
-		"tenant-B", "agent-victim")
+		"agent-victim")
 	if !errors.Is(err, dao.ErrUserCanvasNotFound) {
 		t.Errorf("cross-tenant: want ErrUserCanvasNotFound, got %v", err)
 	}
@@ -239,7 +246,7 @@ func TestBotService_AgentbotInputsReadsBeginParams(t *testing.T) {
 
 	svc := NewBotService(nil)
 	gotTitle, gotAvatar, prologue, mode, inputs, code, err := svc.AgentbotInputs(
-		serviceTestContext(t, "owner-1", "tenant-1"), "owner-1", "agent-1")
+		serviceTestContext(t, "owner-1", "tenant-1"), "agent-1")
 	if err != nil {
 		t.Fatalf("AgentbotInputs: %v", err)
 	}
@@ -397,6 +404,7 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 		ID:           "dlg-1",
 		TenantID:     "tenant-1",
 		Name:         sptr("bot"),
+		LLMID:        "chat@factory",
 		LLMSetting:   entity.JSONMap{},
 		PromptType:   "simple",
 		PromptConfig: entity.JSONMap{"prologue": prologue},
@@ -406,11 +414,11 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 		t.Fatalf("seed dialog: %v", err)
 	}
 
-	// llmService is nil — any attempt to reach the LLM path would
-	// fail loudly, so a successful run proves the LLM was skipped.
 	svc := NewBotService(nil)
-	frames, code, err := svc.ChatbotCompletion(serviceTestContext(t, "tenant-1", "tenant-1"),
-		"tenant-1", "dlg-1", ChatbotCompletionRequest{Question: ""})
+	svc.pipeline = nil
+	ctx := serviceTestContext(t, "tenant-1", "tenant-1")
+	frames, code, err := svc.ChatbotCompletion(ctx,
+		"dlg-1", ChatbotCompletionRequest{Question: ""})
 	if err != nil {
 		t.Fatalf("ChatbotCompletion: %v", err)
 	}
@@ -440,14 +448,65 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 
 	// The persisted session must hold exactly the prologue turn —
 	// no empty user message may be written.
-	ctx := t.Context()
-	row, derr := dao.NewAPI4ConversationDAO().GetBySessionID(ctx, dao.DB, got[0].SessionID, "dlg-1")
+	sessionID := got[0].SessionID
+	row, derr := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, sessionID, "dlg-1")
 	if derr != nil || row == nil {
 		t.Fatalf("session not persisted: row=%v err=%v", row, derr)
 	}
 	msgs := parseChatbotTurns(row.Message)
 	if len(msgs) != 1 || msgs[0]["role"] != "assistant" || msgs[0]["content"] != prologue {
 		t.Errorf("persisted messages = %+v, want single prologue assistant turn", msgs)
+	}
+	if row.Source != entity.ChatSessionSourceEmbedWeb {
+		t.Fatalf("source = %q, want embed_web", row.Source)
+	}
+	if botDerefStr(row.Name) != "(embed web)" {
+		t.Fatalf("saved title = %q, want (embed web) at creation", botDerefStr(row.Name))
+	}
+	chatSessions := NewChatSessionService()
+	placeholder, _, err := chatSessions.GetSession(ctx, "dlg-1", sessionID)
+	if err != nil || botDerefStr(placeholder.Name) != "(embed web)" {
+		t.Fatalf("GetSession = (%+v, %v), want embed title before the first question", placeholder, err)
+	}
+	if _, code, err := chatSessions.UpdateSession(ctx, "dlg-1", sessionID, map[string]interface{}{"name": "new name"}); code != common.CodeForbidden || !errors.Is(err, errEmbedWebSessionReadOnly) {
+		t.Fatalf("UpdateSession = (%d, %v), want read-only error", code, err)
+	}
+	if _, err := chatSessions.ChatCompletions(ctx, "dlg-1", sessionID, nil, "hello", nil, "", nil, nil, false, false, nil); err == nil || err.Error() != errEmbedWebSessionReadOnly.Error() {
+		t.Fatalf("ChatCompletions = %v, want read-only error", err)
+	}
+	if _, _, _, err := chatSessions.DeleteSessions(ctx, "dlg-1", map[string]interface{}{"ids": []string{sessionID}}); err == nil {
+		t.Fatal("DeleteSessions unexpectedly deleted the embed session")
+	}
+
+	svc.pipeline = &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Answer: "hello", Final: true})}
+	frames, code, err = svc.ChatbotCompletion(ctx, "dlg-1", ChatbotCompletionRequest{SessionID: sessionID, Question: "first question"})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("resume embed = (%d, %v)", code, err)
+	}
+	for frame := range frames {
+		if frame.Err != nil {
+			t.Fatal(frame.Err)
+		}
+	}
+	row, err = dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, db, sessionID, "dlg-1")
+	if err != nil || botDerefStr(row.Name) != "(embed web) first question" {
+		t.Fatalf("saved session = (%+v, %v), want a prefixed title", row, err)
+	}
+	if err := dao.NewChatSessionDAO().UpdateByID(ctx, db, sessionID, map[string]interface{}{"name": "first question"}); err != nil {
+		t.Fatalf("seed existing unprefixed title: %v", err)
+	}
+	list, err := chatSessions.ListChatSessions(ctx, "dlg-1", "", "", "", nil, 1, 10)
+	if err != nil || len(list.Sessions) != 1 || list.Sessions[0].ID != sessionID || list.Sessions[0].Source != entity.ChatSessionSourceEmbedWeb ||
+		botDerefStr(list.Sessions[0].Name) != "first question" {
+		t.Fatalf("ListChatSessions = (%+v, %v), want embed session with its stored title", list, err)
+	}
+	detail, _, err := chatSessions.GetSession(ctx, "dlg-1", sessionID)
+	if err != nil || botDerefStr(detail.Name) != "first question" || len(detail.Messages) != 3 || detail.Messages[2]["content"] != "hello" {
+		t.Fatalf("GetSession = (%+v, %v), want persisted embed turn", detail, err)
+	}
+	stats, err := dao.NewAPI4ConversationDAO().Stats(ctx, db, "tenant-1", "2000-01-01 00:00:00", "2100-01-01 00:00:00", nil)
+	if err != nil || len(stats) != 1 || stats[0].PV != 1 || stats[0].UV != 1 {
+		t.Fatalf("chat statistics = (%+v, %v), want one embed visit", stats, err)
 	}
 }
 
@@ -499,14 +558,14 @@ func TestPersistChatbotTurn_AppendsPairAndReference(t *testing.T) {
 	seed, _ := json.Marshal([]map[string]any{
 		{"role": "assistant", "content": "Hello!", "created_at": 1},
 	})
-	sess := &entity.API4Conversation{
+	sess := &entity.ChatSession{
 		ID:       "sess-p1",
 		DialogID: "dlg-p1",
-		UserID:   "tenant-1",
+		UserID:   sptr("tenant-1"),
 		Message:  seed,
 	}
 	ctx := t.Context()
-	if err := dao.NewAPI4ConversationDAO().Create(ctx, dao.DB, sess); err != nil {
+	if err := dao.NewChatSessionDAO().Create(ctx, dao.DB, sess); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 
@@ -518,7 +577,7 @@ func TestPersistChatbotTurn_AppendsPairAndReference(t *testing.T) {
 	if err := svc.persistChatbotQuestion(ctx, sess, "What is Go?", "msg-p1", 2); err != nil {
 		t.Fatalf("persist question: %v", err)
 	}
-	questionRow, err := dao.NewAPI4ConversationDAO().GetBySessionID(ctx, dao.DB, "sess-p1", "dlg-p1")
+	questionRow, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p1", "dlg-p1", dao.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || questionRow == nil {
 		t.Fatalf("read pending question: %v", err)
 	}
@@ -529,7 +588,7 @@ func TestPersistChatbotTurn_AppendsPairAndReference(t *testing.T) {
 		t.Fatalf("persistChatbotTurn: %v", err)
 	}
 
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(ctx, dao.DB, "sess-p1", "dlg-p1")
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p1", "dlg-p1", dao.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -550,8 +609,10 @@ func TestPersistChatbotTurn_AppendsPairAndReference(t *testing.T) {
 	}
 
 	var refs []map[string]any
-	if err := json.Unmarshal(row.Reference, &refs); err != nil {
-		t.Fatalf("reference decode: %v", err)
+	for _, message := range parseChatbotTurns(row.Message) {
+		if reference, ok := message["reference"].(map[string]any); ok {
+			refs = append(refs, reference)
+		}
 	}
 	if len(refs) != 1 {
 		t.Fatalf("want 1 reference entry, got %d: %+v", len(refs), refs)
@@ -564,14 +625,14 @@ func TestPersistChatbotTurn_AppendsPairAndReference(t *testing.T) {
 
 // TestPersistChatbotTurn_NilReferenceDefaultsToEmpty ensures a turn
 // without retrieval results still records an empty reference object,
-// keeping the reference list index-aligned with the turn pairs.
+// attached directly to its assistant message.
 func TestPersistChatbotTurn_NilReferenceDefaultsToEmpty(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 
 	ctx := t.Context()
-	sess := &entity.API4Conversation{ID: "sess-p2", DialogID: "dlg-p1", UserID: "tenant-1"}
-	if err := dao.NewAPI4ConversationDAO().Create(ctx, dao.DB, sess); err != nil {
+	sess := &entity.ChatSession{ID: "sess-p2", DialogID: "dlg-p1", UserID: sptr("tenant-1")}
+	if err := dao.NewChatSessionDAO().Create(ctx, dao.DB, sess); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 
@@ -583,13 +644,15 @@ func TestPersistChatbotTurn_NilReferenceDefaultsToEmpty(t *testing.T) {
 		t.Fatalf("persistChatbotTurn: %v", err)
 	}
 
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(ctx, dao.DB, "sess-p2", "dlg-p1")
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p2", "dlg-p1", dao.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
 	var refs []map[string]any
-	if err := json.Unmarshal(row.Reference, &refs); err != nil {
-		t.Fatalf("reference decode: %v", err)
+	for _, message := range parseChatbotTurns(row.Message) {
+		if reference, ok := message["reference"].(map[string]any); ok {
+			refs = append(refs, reference)
+		}
 	}
 	if len(refs) != 1 {
 		t.Fatalf("want 1 reference entry, got %+v", refs)
@@ -619,8 +682,8 @@ func TestPersistChatbotTurn_ConcurrentSameSession(t *testing.T) {
 	sqlDB.SetMaxOpenConns(1)
 
 	ctx := t.Context()
-	sess := &entity.API4Conversation{ID: "sess-p3", DialogID: "dlg-p1", UserID: "tenant-1"}
-	if err = dao.NewAPI4ConversationDAO().Create(ctx, dao.DB, sess); err != nil {
+	sess := &entity.ChatSession{ID: "sess-p3", DialogID: "dlg-p1", Name: sptr("(embed web)"), UserID: sptr("tenant-1"), Source: entity.ChatSessionSourceEmbedWeb}
+	if err = dao.NewChatSessionDAO().Create(ctx, dao.DB, sess); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 
@@ -643,16 +706,23 @@ func TestPersistChatbotTurn_ConcurrentSameSession(t *testing.T) {
 	}
 	wg.Wait()
 
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(ctx, dao.DB, "sess-p3", "dlg-p1")
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p3", "dlg-p1", dao.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
-	if turns := parseChatbotTurns(row.Message); len(turns) != 4 {
+	turns := parseChatbotTurns(row.Message)
+	if len(turns) != 4 {
 		t.Fatalf("want both exchanges persisted (4 turns), got %d: %+v", len(turns), turns)
 	}
+	wantName := "(embed web) " + stringValue(turns[0]["content"])
+	if botDerefStr(row.Name) != wantName {
+		t.Fatalf("saved title = %q, want %q from the first persisted question", botDerefStr(row.Name), wantName)
+	}
 	var refs []map[string]any
-	if err = json.Unmarshal(row.Reference, &refs); err != nil {
-		t.Fatalf("reference decode: %v", err)
+	for _, message := range turns {
+		if reference, ok := message["reference"].(map[string]any); ok {
+			refs = append(refs, reference)
+		}
 	}
 	if len(refs) != 2 {
 		t.Fatalf("want 2 reference entries, got %d: %+v", len(refs), refs)
@@ -675,7 +745,7 @@ func (r *recordingResponseWriter) Write(b []byte) (int, error) {
 }
 func (r *recordingResponseWriter) WriteHeader(_ int) {}
 
-// seedStreamTurnSession creates a persisted api_4_conversation row the
+// seedStreamTurnSession creates a persisted conversation row the
 // streamChatbotTurn tests can append to.
 func seedStreamTurnSession(t *testing.T, id, question, messageID string) {
 	t.Helper()
@@ -683,8 +753,8 @@ func seedStreamTurnSession(t *testing.T, id, question, messageID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess := &entity.API4Conversation{ID: id, DialogID: "dlg-s1", UserID: "tenant-1", Message: raw}
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), dao.DB, sess); err != nil {
+	sess := &entity.ChatSession{ID: id, DialogID: "dlg-s1", UserID: sptr("tenant-1"), Message: raw}
+	if err := dao.NewChatSessionDAO().Create(t.Context(), dao.DB, sess); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 }
@@ -694,14 +764,13 @@ func seedStreamTurnSession(t *testing.T, id, question, messageID string) {
 // persisted turn:
 //
 //   - The final frame carries the retrieval reference but an empty
-//     `answer` whenever text was already streamed as deltas (python
-//     async_chat sets final["answer"] = "").
-//   - The persisted assistant turn is the raw streamed text, NOT the
-//     decorated final answer. Persisting the decorated text leaks the
-//     server-inserted [ID:n] markers into the next turn's prompt
-//     history; models that imitate the history format then emit
-//     citation markers on turns whose retrieval returned nothing, and
-//     the widget renders those as "Reference unavailable" icons.
+//     `answer` whenever text was already streamed as deltas. An
+//     AnswerIsAuthoritative result is the exception: it contains the
+//     compacted, final answer that must replace the streamed text.
+//   - Ordinary turns persist the raw streamed text, while an
+//     AnswerIsAuthoritative result persists its canonical final answer.
+//     This keeps compacted citation markers out of ordinary history while
+//     preserving the authoritative answer used to replace the stream.
 func TestStreamChatbotTurn_FinalFrameAndPersistenceUseRawStreamText(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -721,7 +790,7 @@ func TestStreamChatbotTurn_FinalFrameAndPersistenceUseRawStreamText(t *testing.T
 	results <- AsyncChatResult{Answer: "答案第一段 [ID:0][ID:1]", Reference: ref, Final: true}
 	close(results)
 
-	sess := &entity.API4Conversation{ID: "sess-s1", DialogID: "dlg-s1", UserID: "tenant-1"}
+	sess := &entity.ChatSession{ID: "sess-s1", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
 	var frames []ChatbotSSEFrame
 	for f := range svc.streamChatbotTurn(t.Context(), sess, "q1", "msg-s1", results) {
 		frames = append(frames, f)
@@ -744,7 +813,7 @@ func TestStreamChatbotTurn_FinalFrameAndPersistenceUseRawStreamText(t *testing.T
 		t.Errorf("delta frames must forward their own delta: %+v %+v", frames[0], frames[1])
 	}
 
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(t.Context(), dao.DB, "sess-s1", "dlg-s1")
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s1", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -754,6 +823,45 @@ func TestStreamChatbotTurn_FinalFrameAndPersistenceUseRawStreamText(t *testing.T
 	}
 	if got := turns[1]["content"]; got != "答案第一段" {
 		t.Errorf("persisted assistant content = %v, want raw streamed text without server-inserted markers", got)
+	}
+}
+
+func TestStreamChatbotTurn_AuthoritativeFinalReplacesStreamedAnswer(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+
+	seedStreamTurnSession(t, "sess-authoritative", "q-authoritative", "msg-authoritative")
+	svc := NewBotService(nil)
+
+	results := make(chan AsyncChatResult, 2)
+	results <- AsyncChatResult{Answer: "raw answer [47]", Reference: map[string]any{}}
+	results <- AsyncChatResult{
+		Answer:                "final answer [ID:0]",
+		Reference:             map[string]any{"chunks": []any{map[string]any{"chunk_id": "c1"}}},
+		Final:                 true,
+		AnswerIsAuthoritative: true,
+	}
+	close(results)
+
+	sess := &entity.ChatSession{ID: "sess-authoritative", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
+	var frames []ChatbotSSEFrame
+	for frame := range svc.streamChatbotTurn(t.Context(), sess, "q-authoritative", "msg-authoritative", results) {
+		frames = append(frames, frame)
+	}
+	if len(frames) != 3 || !frames[2].Done {
+		t.Fatalf("want delta + authoritative final + done, got %+v", frames)
+	}
+	if !frames[1].Final || frames[1].Data != "final answer [ID:0]" {
+		t.Fatalf("authoritative final frame = %+v, want the rewritten answer", frames[1])
+	}
+
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-authoritative", "dlg-s1")
+	if err != nil || row == nil {
+		t.Fatalf("re-read session: row=%v err=%v", row, err)
+	}
+	turns := parseChatbotTurns(row.Message)
+	if got := turns[len(turns)-1]["content"]; got != "final answer [ID:0]" {
+		t.Fatalf("persisted authoritative content = %q, want final answer", got)
 	}
 }
 
@@ -775,11 +883,11 @@ func TestStreamChatbotTurn_ThinkMarkersPersistedAsTags(t *testing.T) {
 	results <- AsyncChatResult{Answer: "<think>思考中</think>结论", Final: true}
 	close(results)
 
-	sess := &entity.API4Conversation{ID: "sess-s2", DialogID: "dlg-s1", UserID: "tenant-1"}
+	sess := &entity.ChatSession{ID: "sess-s2", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
 	for range svc.streamChatbotTurn(t.Context(), sess, "q2", "msg-s2", results) {
 	}
 
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(t.Context(), dao.DB, "sess-s2", "dlg-s1")
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s2", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -808,7 +916,7 @@ func TestStreamChatbotTurn_SingleShotFinalKeepsText(t *testing.T) {
 	results <- AsyncChatResult{Answer: "sql result", Reference: ref, Final: true}
 	close(results)
 
-	sess := &entity.API4Conversation{ID: "sess-s3", DialogID: "dlg-s1", UserID: "tenant-1"}
+	sess := &entity.ChatSession{ID: "sess-s3", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
 	var frames []ChatbotSSEFrame
 	for f := range svc.streamChatbotTurn(t.Context(), sess, "q3", "msg-s3", results) {
 		frames = append(frames, f)
@@ -820,7 +928,7 @@ func TestStreamChatbotTurn_SingleShotFinalKeepsText(t *testing.T) {
 		t.Errorf("single-shot final must carry the text, got %q", frames[0].Data)
 	}
 
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(t.Context(), dao.DB, "sess-s3", "dlg-s1")
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s3", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -844,7 +952,7 @@ func TestStreamChatbotTurn_ErrorKeptOnWireAndNotPersisted(t *testing.T) {
 	results <- AsyncChatResult{Answer: "**ERROR**: boom", Final: true}
 	close(results)
 
-	sess := &entity.API4Conversation{ID: "sess-s4", DialogID: "dlg-s1", UserID: "tenant-1"}
+	sess := &entity.ChatSession{ID: "sess-s4", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
 	var frames []ChatbotSSEFrame
 	for f := range svc.streamChatbotTurn(t.Context(), sess, "q4", "msg-s4", results) {
 		frames = append(frames, f)
@@ -856,7 +964,7 @@ func TestStreamChatbotTurn_ErrorKeptOnWireAndNotPersisted(t *testing.T) {
 		t.Errorf("error final must carry the text, got %q", frames[0].Data)
 	}
 
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(t.Context(), dao.DB, "sess-s4", "dlg-s1")
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s4", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -883,7 +991,7 @@ func TestStreamChatbotTurn_ErrorAfterDeltasKeptOnWire(t *testing.T) {
 	results <- AsyncChatResult{Answer: "**ERROR**: boom", Final: true}
 	close(results)
 
-	sess := &entity.API4Conversation{ID: "sess-s5", DialogID: "dlg-s1", UserID: "tenant-1"}
+	sess := &entity.ChatSession{ID: "sess-s5", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
 	var frames []ChatbotSSEFrame
 	for f := range svc.streamChatbotTurn(t.Context(), sess, "q5", "msg-s5", results) {
 		frames = append(frames, f)
@@ -898,7 +1006,7 @@ func TestStreamChatbotTurn_ErrorAfterDeltasKeptOnWire(t *testing.T) {
 		t.Errorf("error final after deltas must carry the error text, got %+v", frames[1])
 	}
 
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(t.Context(), dao.DB, "sess-s5", "dlg-s1")
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s5", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -930,7 +1038,7 @@ func TestStreamChatbotTurn_ReasoningFieldForwardedAsStreamText(t *testing.T) {
 	results <- AsyncChatResult{Answer: "<think>推理中</think>结论", Final: true}
 	close(results)
 
-	sess := &entity.API4Conversation{ID: "sess-s6", DialogID: "dlg-s1", UserID: "tenant-1"}
+	sess := &entity.ChatSession{ID: "sess-s6", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
 	var frames []ChatbotSSEFrame
 	for f := range svc.streamChatbotTurn(t.Context(), sess, "q6", "msg-s6", results) {
 		frames = append(frames, f)
@@ -945,7 +1053,7 @@ func TestStreamChatbotTurn_ReasoningFieldForwardedAsStreamText(t *testing.T) {
 		t.Errorf("final frame answer = %q, want empty (deltas already streamed)", frames[4].Data)
 	}
 
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(t.Context(), dao.DB, "sess-s6", "dlg-s1")
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s6", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -955,5 +1063,55 @@ func TestStreamChatbotTurn_ReasoningFieldForwardedAsStreamText(t *testing.T) {
 	}
 	if got := turns[1]["content"]; got != "<think>推理中</think>结论" {
 		t.Errorf("persisted assistant content = %v, want <think>推理中</think>结论", got)
+	}
+}
+
+func TestStreamChatbotTurn_ContextCancellationUnblocksFullChannel(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+
+	seedStreamTurnSession(t, "sess-cancel-leak", "q_leak", "msg-leak")
+	svc := NewBotService(nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	results := make(chan AsyncChatResult, 30)
+	for i := 0; i < 30; i++ {
+		results <- AsyncChatResult{Answer: fmt.Sprintf("chunk-%d", i)}
+	}
+	close(results)
+
+	sess := &entity.ChatSession{ID: "sess-cancel-leak", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
+
+	// Cancel context to simulate client disconnect while channel buffer is full
+	cancel()
+
+	frames := svc.streamChatbotTurn(ctx, sess, "q_leak", "msg-leak", results)
+
+	// Do NOT drain concurrently. streamChatbotTurn should detect ctx.Done()
+	// and close frames promptly.
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case _, ok := <-frames:
+			if !ok {
+				goto verified
+			}
+		case <-timeout:
+			t.Fatal("streamChatbotTurn leaked: did not terminate when context was cancelled")
+		}
+	}
+
+verified:
+	// The user question is preserved in history; failure/cancellation leaves it intact.
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(context.Background(), dao.DB, "sess-cancel-leak", "dlg-s1")
+	if err != nil {
+		t.Fatalf("re-read session: %v", err)
+	}
+	if row != nil {
+		turns := parseChatbotTurns(row.Message)
+		if len(turns) != 1 || turns[0]["id"] != "msg-leak" {
+			t.Fatalf("expected user turn to be preserved in history, got: %+v", turns)
+		}
 	}
 }

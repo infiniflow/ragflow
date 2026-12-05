@@ -1,10 +1,61 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"testing/fstest"
 )
+
+func TestRegistryIncludesEnrichmentPipelines(t *testing.T) {
+	registry, err := DefaultRegistry()
+	if err != nil {
+		t.Fatalf("DefaultRegistry: %v", err)
+	}
+	listed := make(map[string]string)
+	for _, meta := range registry.List().BuiltinPipelines {
+		listed[meta.ParserID] = meta.Title
+	}
+	for _, tc := range []struct {
+		id      string
+		title   string
+		chunker string
+	}{
+		{"outline", "Outline", "TitleChunker:WideResultsTeach"},
+		{"summary", "Summary", "TokenChunker:ModernPetsKneel"},
+		{"enriched", "Enriched", "TokenChunker:BumpyStarsPress"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if listed[tc.id] != tc.title {
+				t.Errorf("listed title = %q, want %q", listed[tc.id], tc.title)
+			}
+			if !registry.IsValid(tc.id) {
+				t.Fatalf("parser_id %q is not valid", tc.id)
+			}
+			dsl, err := LoadBuiltinDSL(tc.id)
+			if err != nil {
+				t.Fatalf("LoadBuiltinDSL: %v", err)
+			}
+			var root map[string]any
+			if err := json.Unmarshal([]byte(dsl), &root); err != nil {
+				t.Fatalf("decode DSL: %v", err)
+			}
+			components := root["components"].(map[string]any)
+			if len(components) != 5 || components[tc.chunker] == nil {
+				t.Fatalf("pipeline lost its original component chain: %#v", components)
+			}
+			graph := root["graph"].(map[string]any)
+			if len(graph["nodes"].([]any)) != 5 || len(graph["edges"].([]any)) != 4 {
+				t.Fatal("pipeline lost its canvas nodes or connections")
+			}
+			if _, err := NewPipelineFromDSL([]byte(dsl), "builtin-"+tc.id); err != nil {
+				t.Fatalf("build pipeline: %v", err)
+			}
+		})
+	}
+}
 
 func TestRegistryLoadsSummaries(t *testing.T) {
 	dir := t.TempDir()
@@ -70,7 +121,7 @@ func TestRegistryCanonicalOrderAppendsUnknownTemplates(t *testing.T) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	for _, id := range []string{"email", "book", "general", "qa", "manual", "table", "paper", "laws", "presentation", "picture", "one", "audio", "custom"} {
+	for _, id := range []string{"email", "book", "general", "qa", "manual", "table", "paper", "laws", "presentation", "picture", "one", "audio", "enriched", "summary", "outline", "custom"} {
 		mustWrite("ingestion_pipeline_"+id+".json", `{"title":{"en":"`+id+`"},"dsl":{"components":{}}}`)
 	}
 
@@ -78,7 +129,7 @@ func TestRegistryCanonicalOrderAppendsUnknownTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRegistryFromDir: %v", err)
 	}
-	want := []string{"general", "qa", "manual", "table", "paper", "book", "laws", "presentation", "picture", "one", "audio", "email", "custom"}
+	want := []string{"general", "qa", "manual", "table", "paper", "book", "laws", "presentation", "picture", "one", "audio", "email", "outline", "summary", "enriched", "custom"}
 	if got := r.Refs(); len(got) != len(want) {
 		t.Fatalf("Refs() length = %d, want %d (%#v)", len(got), len(want), want)
 	} else {
@@ -264,5 +315,74 @@ func TestLoadBuiltinDSL_UnknownFails(t *testing.T) {
 	_, err := LoadBuiltinDSL("nonexistent")
 	if err == nil {
 		t.Fatal("LoadBuiltinDSL(nonexistent) = nil, want error")
+	}
+}
+
+func TestRegistryDiscoversTemplatesWithEditionSuffix(t *testing.T) {
+	registry, err := NewRegistryFromFS(fstest.MapFS{
+		"ingestion_pipeline_general.json":  {Data: []byte(`{"title":{"en":"General"},"dsl":{"components":{}}}`)},
+		"ingestion_pipeline_zeta_ee.json":  {Data: []byte(`{"title":{"en":"Zeta"},"dsl":{"components":{}}}`)},
+		"ingestion_pipeline_alpha_ee.json": {Data: []byte(`{"title":{"en":"Alpha"},"description":{"en":"Additional pipeline"},"dsl":{"components":{"File":{}}}}`)},
+		"ingestion_pipeline_book.json":     {Data: []byte(`{"title":{"en":"Book"},"dsl":{"components":{}}}`)},
+	}, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"general", "book", "alpha", "zeta"}
+	if got := registry.Refs(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Refs() = %v, want %v", got, want)
+	}
+	list := registry.List()
+	if list.Total != 4 || len(list.BuiltinPipelines) != 4 {
+		t.Fatalf("List() = %#v", list)
+	}
+	wantMeta := BuiltinPipelineMeta{ParserID: "alpha", Title: "Alpha", Description: "Additional pipeline", Filename: "ingestion_pipeline_alpha_ee.json"}
+	if got := list.BuiltinPipelines[2]; !reflect.DeepEqual(*got, wantMeta) {
+		t.Fatalf("listed metadata = %#v, want %#v", got, wantMeta)
+	}
+	got, ok := registry.Get("alpha")
+	if !ok {
+		t.Fatal("normalized parser_id alpha is not registered")
+	}
+	if _, ok := got.DSL["components"].(map[string]any)["File"]; !ok {
+		t.Fatalf("additional template lost DSL: %#v", got.DSL)
+	}
+	if registry.IsValid("alpha_ee") {
+		t.Fatal("edition suffix leaked into the public parser_id")
+	}
+}
+
+func TestRegistryRejectsDuplicateNormalizedParserIDs(t *testing.T) {
+	for _, ref := range []string{"general", "extra"} {
+		t.Run(ref, func(t *testing.T) {
+			_, err := NewRegistryFromFS(fstest.MapFS{
+				"ingestion_pipeline_" + ref + ".json":    {Data: []byte(`{"title":{"en":"Original"},"dsl":{"components":{}}}`)},
+				"ingestion_pipeline_" + ref + "_ee.json": {Data: []byte(`{"title":{"en":"Replacement"},"dsl":{"components":{}}}`)},
+			}, ".")
+			if err == nil {
+				t.Fatal("two files defining the same parser_id were accepted")
+			}
+		})
+	}
+}
+
+// TestNewRegistryFromFSReadsNestedDirectory pins that the registry addresses its
+// fs.FS with slash-separated paths. io/fs never accepts an OS-specific
+// separator, so building the lookup path with filepath.Join made every builtin
+// template unreadable on Windows ("open template\ingestion_pipeline_general.json:
+// file does not exist") and DefaultRegistry/LoadBuiltinDSL failed for the whole
+// set, not just for one file.
+func TestNewRegistryFromFSReadsNestedDirectory(t *testing.T) {
+	files := fstest.MapFS{
+		"template/ingestion_pipeline_general.json": {
+			Data: []byte(`{"title":{"en":"General"},"dsl":{"components":{}}}`),
+		},
+	}
+	r, err := NewRegistryFromFS(files, "template")
+	if err != nil {
+		t.Fatalf("NewRegistryFromFS: %v", err)
+	}
+	if _, ok := r.Get("general"); !ok {
+		t.Fatal("nested builtin template was not loaded")
 	}
 }

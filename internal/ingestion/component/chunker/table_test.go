@@ -324,3 +324,20 @@ func TestTableChunker_HeaderOriginRowspanDoesNotLeak(t *testing.T) {
 		t.Fatalf("data row lost its real value or column alignment: %v", txt)
 	}
 }
+
+// TestTableChunker_PrefersChunksOverJSON pins the shared payload contract: when
+// an upstream chunker's chunks and the parser's raw json are both present, the
+// chunker-produced chunks win (the #16812 class of bug).
+func TestTableChunker_PrefersChunksOverJSON(t *testing.T) {
+	chunks := tableChunksOf(t, map[string]any{
+		"name":   "doc.xlsx",
+		"chunks": []map[string]any{{"text": "CURRENT", "doc_type_kwd": "text"}},
+		"json":   []map[string]any{{"text": "STALE", "doc_type_kwd": "text"}},
+	})
+	if len(chunks) != 1 {
+		t.Fatalf("chunks = %d, want 1", len(chunks))
+	}
+	if text, _ := chunks[0]["text"].(string); text != "CURRENT" {
+		t.Fatalf("chunk text = %q, want CURRENT (chunks must win over json)", text)
+	}
+}

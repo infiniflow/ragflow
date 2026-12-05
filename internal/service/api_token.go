@@ -18,10 +18,12 @@ package service
 
 import (
 	"context"
-	"fmt"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/service/billing"
 	"time"
 )
 
@@ -57,11 +59,16 @@ func maskAPIToken(token string) string {
 	return token[:4] + "***" + token[len(token)-4:]
 }
 
-// ListAPIKeys list all API keys for a tenant
-func (s *SystemService) ListAPIKeys(ctx context.Context, tenantID string) ([]*APIKeyResponse, error) {
-	APITokenDAO := dao.NewAPITokenDAO()
-	keys, err := APITokenDAO.GetByTenantID(ctx, dao.DB, tenantID)
+// ListAPIKeys lists the caller’s keys in the current tenant.
+func (s *SystemService) ListAPIKeys(ctx context.Context) ([]*APIKeyResponse, error) {
+	tenantID, err := requireCurrentTenantID(ctx)
 	if err != nil {
+		return nil, err
+	}
+	userID := permission.UserIDFromContext(ctx)
+	var keys []*entity.APIToken
+	scope := dao.DB.WithContext(ctx).Where("tenant_id = ? AND user_id = ?", tenantID, userID)
+	if err := scope.Find(&keys).Error; err != nil {
 		return nil, err
 	}
 
@@ -71,7 +78,7 @@ func (s *SystemService) ListAPIKeys(ctx context.Context, tenantID string) ([]*AP
 		if beta == nil || *beta == "" {
 			generatedBeta := common.GenerateBetaAPIToken()
 			if err = dao.DB.WithContext(ctx).Model(&entity.APIToken{}).
-				Where("tenant_id = ? AND token = ?", tenantID, key.Token).
+				Where("tenant_id = ? AND user_id = ? AND token = ?", tenantID, userID, key.Token).
 				Updates(map[string]interface{}{
 					"beta": generatedBeta,
 				}).Error; err != nil {
@@ -109,9 +116,11 @@ type CreateAPIKeyRequest struct {
 }
 
 // CreateAPIKey creates a new API key for a tenant
-func (s *SystemService) CreateAPIKey(ctx context.Context, userID, tenantID string, req *CreateAPIKeyRequest) (*APIKeyResponse, error) {
-	if userID == "" || tenantID == "" {
-		return nil, fmt.Errorf("user and tenant context are required")
+func (s *SystemService) CreateAPIKey(ctx context.Context, req *CreateAPIKeyRequest) (*APIKeyResponse, error) {
+	userID := permission.UserIDFromContext(ctx)
+	tenantID, err := requireCurrentTenantID(ctx)
+	if err != nil {
+		return nil, err
 	}
 	APITokenDAO := dao.NewAPITokenDAO()
 
@@ -130,6 +139,9 @@ func (s *SystemService) CreateAPIKey(ctx context.Context, userID, tenantID strin
 
 	if err := APITokenDAO.Create(ctx, dao.DB, APIKeyData); err != nil {
 		return nil, err
+	}
+	if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
+		billingService.SyncAPITokenAccess(ctx, tenantID, APIToken, betaAPIKey)
 	}
 
 	return &APIKeyResponse{
@@ -153,8 +165,18 @@ func apiTokenUserID(value *string) string {
 	return *value
 }
 
-func (s *SystemService) DeleteAPIKey(ctx context.Context, tenantID, key string) error {
-	APITokenDAO := dao.NewAPITokenDAO()
-	_, err := APITokenDAO.DeleteByTenantIDAndToken(ctx, dao.DB, tenantID, key)
-	return err
+func (s *SystemService) DeleteAPIKey(ctx context.Context, key string) error {
+	tenantID, err := requireCurrentTenantID(ctx)
+	if err != nil {
+		return err
+	}
+	result := dao.DB.WithContext(ctx).
+		Where("tenant_id = ? AND user_id = ? AND token = ?", tenantID, permission.UserIDFromContext(ctx), key).
+		Delete(&entity.APIToken{})
+	if result.Error == nil && result.RowsAffected > 0 {
+		if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
+			billingService.DeleteRateLimitKeys(ctx, key)
+		}
+	}
+	return result.Error
 }

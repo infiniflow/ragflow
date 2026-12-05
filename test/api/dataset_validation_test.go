@@ -275,13 +275,10 @@ func TestDatasetEmbeddingUpdatePreservesExistingChunks(t *testing.T) {
 	document := object(t, uploadRESTDocuments(t, TestConfig, id, []documentUpload{{Name: "embedding.txt", Content: []byte("existing embedding chunk")}})[0])
 	path := "/datasets/" + id + "/documents/" + document["id"].(string) + "/chunks"
 	content := "Dataset embedding roundtrip must preserve this existing chunk."
-	added := object(t, restOK(t, restCall(t, TestConfig, http.MethodPost, path, apiObject{"content": content}, nil))["data"])
-	chunk := object(t, added["chunk"])
+	restOK(t, restCall(t, TestConfig, http.MethodPost, path, apiObject{"content": content}, nil))
+	chunk := waitForRESTChunk(t, path, content)
 	chunkID := chunk["id"].(string)
-	persisted := getRESTDataset(t, id)
-	if count, ok := persisted["chunk_count"].(float64); !ok || count < 1 {
-		t.Fatalf("fixture has no persisted chunks: %v", persisted)
-	}
+	persisted := waitForRESTDatasetChunkCount(t, id, 1)
 	restOK(t, restCall(t, TestConfig, http.MethodPut, "/datasets/"+id, apiObject{"embedding_model": dataset["embedding_model"]}, nil))
 	requireDatasetFields(t, id, apiObject{"embedding_model": dataset["embedding_model"], "chunk_count": persisted["chunk_count"]})
 	data := object(t, restOK(t, restCall(t, TestConfig, http.MethodGet, path, nil, nil))["data"])

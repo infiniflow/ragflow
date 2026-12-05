@@ -29,11 +29,11 @@ func TestDispatch_PDFVisionJSON_RealPDFFixture(t *testing.T) {
 	pdfVisionPromptLoader = func(name string) (string, error) {
 		return "Describe page {{ page }}.", nil
 	}
-	pdfVisionModelResolver = func(ctx context.Context, db *gorm.DB, tenantID string, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(ctx context.Context, db *gorm.DB, tenantID string, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 		if tenantID != "tenant-vision" || modelID != "CustomVLM" {
 			t.Fatalf("resolver got tenant/model %q/%q", tenantID, modelID)
 		}
-		return nil, "fixture-vlm", nil, nil
+		return nil, "fixture-vlm", "", nil, nil
 	}
 
 	var callCount atomic.Int32

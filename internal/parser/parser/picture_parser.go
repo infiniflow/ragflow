@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"ragflow/internal/parser/media"
 )
 
 // imageExtensions mirrors Python's visual extensions used in
@@ -38,7 +40,7 @@ var imageExtensions = map[string]bool{
 	"apng": true, "icon": true, "pcx": true, "tga": true,
 	"exif": true, "fpx": true, "psd": true, "cdr": true,
 	"pcd": true, "dxf": true, "ufo": true, "eps": true,
-	"ai": true, "raw": true, "wmf": true,
+	"ai": true, "raw": true, "wmf": true, "emf": true, "wmz": true, "emz": true,
 }
 
 // PictureParser emits image files for optional vision enhancement.
@@ -69,16 +71,27 @@ func (p *PictureParser) ParseWithResult(ctx context.Context, filename string, da
 			Err: fmt.Errorf("picture: unsupported extension %q (filename: %s); accepted: .jpg/.jpeg/.png/.gif/.bmp/.tiff/.tif/.webp/.svg/.ico/.avif/.heic/...", ext, filename),
 		}
 	}
-	if len(data) == 0 || len(data) > MaxImagePayloadBytes {
-		return ParseResult{Err: fmt.Errorf("picture: image payload size %d is outside the %d-byte limit", len(data), MaxImagePayloadBytes)}
+	if len(data) == 0 || len(data) > media.ImageMaxBytes() {
+		return ParseResult{Err: fmt.Errorf("picture: image payload size %d is outside the %d-byte limit", len(data), media.ImageMaxBytes())}
 	}
 
 	release, err := AcquireImageMedia(ctx)
 	if err != nil {
 		return ParseResult{Err: err}
 	}
-	imagePayload := "data:" + pictureMIME(ext) + ";base64," + base64.StdEncoding.EncodeToString(data)
-	release()
+	defer release()
+	imageData := data
+	mime := media.MetafileMIMEForExtension("." + ext)
+	if mime == "" {
+		mime = pictureMIME(ext)
+	} else {
+		if outMIME, raster, transcoded, err := media.TranscodeImage(ctx, mime, data); err != nil {
+			return ParseResult{Err: fmt.Errorf("picture: %w", err)}
+		} else if transcoded {
+			mime, imageData = outMIME, raster
+		}
+	}
+	imagePayload := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(imageData)
 	item := map[string]any{
 		"text":         "",
 		"image":        imagePayload,

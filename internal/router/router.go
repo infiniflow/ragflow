@@ -19,6 +19,7 @@ package router
 import (
 	"ragflow/internal/common"
 	"ragflow/internal/handler"
+	"ragflow/internal/mcp"
 
 	"github.com/gin-gonic/gin"
 )
@@ -50,7 +51,6 @@ type Router struct {
 	difyRetrievalHandler *handler.DifyRetrievalHandler
 	pluginHandler        *handler.PluginHandler
 	modelHandler         *handler.ModelHandler
-	fileCommitHandler    *handler.FileCommitHandler
 	botHandler           *handler.BotHandler
 	componentsHandler    *handler.ComponentsHandler
 	pipelineHandler      *handler.PipelineHandler
@@ -87,7 +87,6 @@ func NewRouter(
 	difyRetrievalHandler *handler.DifyRetrievalHandler,
 	pluginHandler *handler.PluginHandler,
 	modelHandler *handler.ModelHandler,
-	fileCommitHandler *handler.FileCommitHandler,
 	openaiChatHandler *handler.OpenAIChatHandler,
 	botHandler *handler.BotHandler,
 	componentsHandler *handler.ComponentsHandler,
@@ -123,7 +122,6 @@ func NewRouter(
 		difyRetrievalHandler: difyRetrievalHandler,
 		pluginHandler:        pluginHandler,
 		modelHandler:         modelHandler,
-		fileCommitHandler:    fileCommitHandler,
 		botHandler:           botHandler,
 		componentsHandler:    componentsHandler,
 		pipelineHandler:      pipelineHandler,
@@ -148,8 +146,18 @@ func (r *Router) Setup(engine *gin.Engine) {
 	// Log all HTTP requests.
 	engine.Use(common.GinLogger())
 
+	// Read-only monitoring namespace. Mounted on the engine so it inherits the
+	// global middleware but can use its own authentication.
+	RegisterEEMonitorRouter(engine, r)
+
 	// Health check
 	engine.GET("/health", r.systemHandler.Health)
+
+	// mode 8 Codex MCP bridge. Authenticated by the per-thread ticket carried in the
+	// path, not by a user token: the shared Codex server (not a browser) calls this, and
+	// the ticket scopes every call to one tenant + knowledge-base set. See
+	// docs/develop/mode-8-codex-mcp-agent.md.
+	engine.Any("/mcp/codex/:token", gin.WrapH(mcp.NewCodexHandler(mcp.DefaultCodexTickets())))
 
 	apiNoAuth := engine.Group("/api/v1")
 	{
@@ -160,13 +168,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// Backend runtime language detection. The front end calls this once
 		// to choose between Go and Python code paths.
 		apiNoAuth.GET("/language", r.systemHandler.Language)
-
-		// Pipeline catalog. Public static data (shipped with the binary),
-		// no auth required. The front end uses it to populate the parser
-		// picker without hard-coding the parser_id list.
-		// Query: ?type=builtin returns built-in templates (default).
-		apiNoAuth.GET("/pipelines", r.pipelineHandler.ListPipelines)
-		apiNoAuth.GET("/pipelines/:id", r.pipelineHandler.GetPipeline)
 
 		// searchbots
 		apiNoAuth.GET("/searchbots/detail", r.searchBotHandler.SearchBotDetail)
@@ -181,20 +182,12 @@ func (r *Router) Setup(engine *gin.Engine) {
 		apiNoAuth.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
 		apiNoAuth.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
 		apiNoAuth.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
-		// Forgot-password flow (fixes #15282).
-		// Routes are intentionally registered before any auth middleware:
-		// a user who has forgotten their password is, by definition,
-		// unauthenticated.
-		apiNoAuth.POST("/auth/password/forgot/captcha", r.userHandler.ForgotCaptcha)
-		apiNoAuth.POST("/auth/password/forgot/otp", r.userHandler.ForgotSendOTP)
-		apiNoAuth.POST("/auth/password/forgot/otp/verify", r.userHandler.ForgotVerifyOTP)
-		apiNoAuth.POST("/auth/password/reset", r.userHandler.ForgotResetPassword)
 
 		apiNoAuth.GET("/dify/retrieval/health", r.difyRetrievalHandler.HealthCheck)
 
 		RegisterPublicAgentWebhookRoutes(apiNoAuth.Group("/agents"), r.agentHandler)
 
-		RegisterEENoAuthRouter(apiNoAuth, r)
+		RegisterEENoAuthRouter(engine, apiNoAuth, r)
 	}
 
 	// Beta-token routes. Mirrors python's
@@ -203,8 +196,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 	apiBetaAuth.Use(r.authHandler.BetaAuthMiddleware())
 	{
 		searchBotGroup := apiBetaAuth.Group("/searchbots")
-		searchBotGroup.POST("/related_questions", r.searchBotHandler.Handle)
-		searchBotGroup.POST("/retrieval_test", r.searchBotHandler.RetrievalTest)
+		searchBotGroup.POST("/related-questions", r.searchBotHandler.Handle)
+		searchBotGroup.POST("/retrieval", r.searchBotHandler.RetrievalTest)
 		searchBotGroup.POST("/ask", r.searchBotHandler.Ask)
 		searchBotGroup.POST("/mindmap", r.searchBotHandler.MindMap)
 
@@ -230,21 +223,23 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 		apiBetaAuth.POST("/agents/:canvas_id/upload", r.agentHandler.UploadAgentFile)
 		apiBetaAuth.GET("/agents/attachments/:attachment_id/download", r.agentHandler.DownloadAttachment)
-
-		// MCP server endpoint — exposes RAGFlow capabilities as MCP tools.
-		// Uses BetaAuthMiddleware to resolve the user from the
-		// Authorization header.
-		apiBetaAuth.POST("/mcp", r.mcpServerHandler.HandleMCP)
 	}
 
 	// Protected routes
 	authorized := engine.Group("")
 	authorized.Use(r.authHandler.AuthMiddleware())
 	RegisterEEProtectedRouter(authorized, r)
+	RegisterEEAuthRouter(authorized, r)
 	{
 		// API v1 route group
 		v1 := authorized.Group("/api/v1")
 		{
+			// Doc-analyzer availability: which PDF structure/table engines this
+			// deployment can actually serve. Requires auth so the availability
+			// of internal backends is not exposed to anonymous clients.
+			v1.GET("/system/doc-analyzers", r.systemHandler.DocAnalyzers)
+			v1.GET("/recent-apps", handler.ListRecentApps)
+
 			// Auth routes
 			auth := v1.Group("/auth")
 			{
@@ -285,10 +280,10 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Tenant routes (per-tenant resources)
 			tenant := v1.Group("/tenant")
 			{
-				tenant.POST("/chunk_store", r.tenantHandler.CreateChunkStore)         // Internal API only for GO
-				tenant.DELETE("/chunk_store", r.tenantHandler.DeleteChunkStore)       // Internal API only for GO
-				tenant.POST("/metadata_store", r.tenantHandler.CreateMetadataStore)   // Internal API only for GO
-				tenant.DELETE("/metadata_store", r.tenantHandler.DeleteMetadataStore) // Internal API only for GO
+				tenant.POST("/chunk-store", r.tenantHandler.CreateChunkStore)         // Internal API only for GO
+				tenant.DELETE("/chunk-store", r.tenantHandler.DeleteChunkStore)       // Internal API only for GO
+				tenant.POST("/metadata-store", r.tenantHandler.CreateMetadataStore)   // Internal API only for GO
+				tenant.DELETE("/metadata-store", r.tenantHandler.DeleteMetadataStore) // Internal API only for GO
 			}
 
 			// Document routes
@@ -344,6 +339,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.GET("/:dataset_id/graph", r.datasetsHandler.GetKnowledgeGraph)
 				datasets.POST("/:dataset_id/embedding/check", r.datasetsHandler.CheckEmbedding)
 				datasets.POST("/:dataset_id/documents/batch-update-status", r.documentHandler.BatchUpdateDocumentStatus)
+				datasets.POST("/:dataset_id/documents/apply-parser-config", r.documentHandler.ApplyDatasetParserConfig)
 				// Scheduler compile-status contract; replaces the retired
 				// RunIndex/TraceIndex/DeleteIndex /index routes.
 				datasets.GET("/:dataset_id/compilation/status", r.datasetsHandler.GetCompilationStatus)
@@ -379,6 +375,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				// Dataset ingestion logs
 				datasets.GET("/:dataset_id/ingestions/summary", r.datasetsHandler.GetIngestionSummary)
 				datasets.GET("/:dataset_id/ingestions", r.datasetsHandler.ListIngestionLogs)
+				datasets.GET("/:dataset_id/ingestions/:log_id/progress", r.datasetsHandler.GetIngestionProgress)
 				datasets.GET("/:dataset_id/ingestions/:log_id/messages", r.datasetsHandler.ListIngestionMessages)
 				datasets.GET("/:dataset_id/ingestions/:log_id", r.datasetsHandler.GetIngestionLog)
 
@@ -439,50 +436,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 				files.GET("/:id", r.fileHandler.Download)
 			}
 
-			workspaceFiles := v1.Group("/workspace-files", ToggleFile())
-			{
-				workspaceFiles.GET("/:file_id/versions", r.fileCommitHandler.GetFileVersionHistory)
-			}
-
-			// File commit routes — /folders/ takes folder_id directly
-			commitFolders := v1.Group("/folders", ToggleFile())
-			{
-				commitFolders.POST("/:folder_id/commits", r.fileCommitHandler.CreateCommit)
-				commitFolders.GET("/:folder_id/commits", r.fileCommitHandler.ListCommits)
-				commitFolders.GET("/:folder_id/commits/diff", r.fileCommitHandler.DiffCommits)
-				commitFolders.GET("/:folder_id/commits/:commit_id", r.fileCommitHandler.GetCommit)
-				commitFolders.GET("/:folder_id/commits/:commit_id/files", r.fileCommitHandler.ListCommitFiles)
-				commitFolders.GET("/:folder_id/commits/:commit_id/tree", r.fileCommitHandler.GetCommitTree)
-				commitFolders.GET("/:folder_id/commits/:commit_id/files/:file_id/content", r.fileCommitHandler.GetCommitFileContent)
-				commitFolders.GET("/:folder_id/changes", r.fileCommitHandler.GetUncommittedChanges)
-			}
-
-			// /workspaces/{workspace_id}/commits — alias for /folders/ (workspace_id == folder_id)
-			commitWorkspaces := v1.Group("/workspaces", ToggleFile())
-			{
-				commitWorkspaces.POST("/:workspace_id/commits", r.fileCommitHandler.CreateCommit)
-				commitWorkspaces.GET("/:workspace_id/commits", r.fileCommitHandler.ListCommits)
-				commitWorkspaces.GET("/:workspace_id/commits/diff", r.fileCommitHandler.DiffCommits)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id", r.fileCommitHandler.GetCommit)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id/files", r.fileCommitHandler.ListCommitFiles)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id/tree", r.fileCommitHandler.GetCommitTree)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id/files/:file_id/content", r.fileCommitHandler.GetCommitFileContent)
-				commitWorkspaces.GET("/:workspace_id/changes", r.fileCommitHandler.GetUncommittedChanges)
-			}
-
-			// /datasets/{dataset_id}/commits — resolve dataset_id → folder_id via middleware
-			commitDatasets := v1.Group("/datasets/:dataset_id", ToggleDataset())
-			commitDatasets.Use(handler.CommitFolderResolver(r.fileCommitHandler, "datasets", "dataset_id"))
-			{
-				commitDatasets.POST("/commits", r.fileCommitHandler.CreateCommit)
-				commitDatasets.GET("/commits", r.fileCommitHandler.ListCommits)
-				commitDatasets.GET("/commits/diff", r.fileCommitHandler.DiffCommits)
-				commitDatasets.GET("/commits/:commit_id", r.fileCommitHandler.GetCommit)
-				commitDatasets.GET("/commits/:commit_id/files", r.fileCommitHandler.ListCommitFiles)
-				commitDatasets.GET("/commits/:commit_id/tree", r.fileCommitHandler.GetCommitTree)
-				commitDatasets.GET("/commits/:commit_id/files/:file_id/content", r.fileCommitHandler.GetCommitFileContent)
-				commitDatasets.GET("/changes", r.fileCommitHandler.GetUncommittedChanges)
-			}
+			// Wiki page history and workspace commit routes are enterprise-only.
+			registerWikiPageVersionRoutesEE(v1)
 
 			// Memory routes
 			memory := v1.Group("/memories", ToggleMemory())
@@ -556,7 +511,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// command is for CLI
 			command := v1
 			{
-				command.POST("/chat/to_model", r.providerHandler.ChatToModel)
+				command.POST("/chat/to-model", r.providerHandler.ChatToModel)
 				command.POST("/embeddings", r.providerHandler.EmbedText)
 				command.POST("/rerank", r.providerHandler.RerankDocument)
 				command.POST("/audio/transcriptions", r.providerHandler.TranscribeAudio)
@@ -567,19 +522,20 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 			model := v1.Group("/models", ToggleModel())
 			{
-				// GET /models returns the tenant's added models across
-				// all instances. Front-end useFetchAllAddedModels consumes this.
-				model.GET("", r.providerHandler.ListTenantAddedModels)
+				// GET /models returns models available to the authenticated user
+				// in the selected tenant context.
+				model.GET("", r.providerHandler.ListModelsForUserInTenant)
 				model.PATCH("", r.tenantHandler.SetModels)
 				// Tenant default-model selection (used by the agent page's useFetchDefaultModels hook)
 				model.GET("/default", r.tenantHandler.GetDefaultModels)
 				model.PATCH("/default", r.tenantHandler.SetDefaultModels)
 
-				model.POST("/groups", r.providerHandler.CreateModelGroup)
-				model.DELETE("/groups/:group_name", r.providerHandler.DeleteModelGroup)
-				model.GET("/groups", r.providerHandler.ShowModelGroup)                            // LIST and SHOW MODEL GROUP
-				model.POST("/groups/:group_name/model", r.providerHandler.AddModelToGroup)        // ADD MODEL TO GROUP
-				model.DELETE("/groups/:group_name/model", r.providerHandler.RemoveModelFromGroup) // REMOVE MODEL FROM GROUP
+				model.POST("/groups", r.providerHandler.CreateModelGroup)                // CREATE MODEL GROUP
+				model.GET("/groups", r.providerHandler.ListModelGroups)                  // LIST MODEL GROUPS
+				model.GET("/groups/:group_id", r.providerHandler.ShowModelGroup)         // SHOW MODEL GROUP
+				model.DELETE("/groups/:group_id", r.providerHandler.DeleteModelGroup)    // DELETE MODEL GROUP
+				model.POST("/groups/:group_id/model", r.providerHandler.AddModelToGroup) // ADD MODEL TO GROUP
+				model.DELETE("/groups/:group_id/model", r.providerHandler.RemoveModelFromGroup)
 			}
 
 			allModels := v1.Group("/all-models", ToggleModel())
@@ -600,6 +556,15 @@ func (r *Router) Setup(engine *gin.Engine) {
 			{
 				plugin.GET("/tools", r.pluginHandler.ListLLMTools)
 			}
+
+			// Pipeline catalog. Built-in templates are static data shipped
+			// with the binary, but the endpoint is gated behind auth so the
+			// /pipelines namespace is already auth-protected when per-tenant
+			// user pipelines (dataflow canvases) are added later. Those will
+			// reuse user_canvas and the permission checker for ownership checks.
+			// Query: ?type=builtin returns built-in templates (default).
+			v1.GET("/pipelines", r.pipelineHandler.ListPipelines)
+			v1.GET("/pipelines/:id", r.pipelineHandler.GetPipeline)
 
 			// Component catalog — Phase 4 of
 			// port-rag-flow-pipeline-to-go.md. Optional
@@ -623,7 +588,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			{
 				connectors.GET("", r.connectorHandler.ListConnectors)
 				connectors.POST("", r.connectorHandler.CreateConnector)
-				connectors.GET("/sync_logs", r.connectorHandler.ListSyncLogs)
+				connectors.GET("/sync-logs", r.connectorHandler.ListSyncLogs)
 				connectors.POST("/google/oauth/web/start", r.connectorHandler.StartGoogleWebOAuth)
 				connectors.POST("/google/oauth/web/result", r.connectorHandler.PollGoogleWebOAuthResult)
 				connectors.POST("/box/oauth/web/start", r.connectorHandler.StartBoxWebOAuth)
@@ -636,6 +601,12 @@ func (r *Router) Setup(engine *gin.Engine) {
 				connectors.POST("/:connector_id/resume-failed-sync", r.connectorHandler.ResumeFailedSync)
 				connectors.POST("/:connector_id/test", r.connectorHandler.TestConnector)
 			}
+
+			// MCP endpoint exposing RAGFlow capabilities as MCP tools. Its
+			// tools act with the caller's full identity, so it sits behind the
+			// strict middleware: the beta token embedded in share links must
+			// not reach it.
+			v1.POST("/mcp", r.mcpServerHandler.HandleMCP)
 
 			// MCP server routes.
 			mcp := v1.Group("/mcp")

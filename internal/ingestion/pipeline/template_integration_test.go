@@ -101,9 +101,6 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
 
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
@@ -138,9 +135,6 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 	chunkerState, ok := state["GeneralChunker:SixApplesFall"]
 	if !ok {
 		t.Fatal("missing GeneralChunker:SixApplesFall state")
-	}
-	if got := chunkerState["output_format"]; got != "chunks" {
-		t.Fatalf("chunker output_format = %v, want chunks", got)
 	}
 	chunkerChunks, ok := schema.ChunkCarrierToMaps(chunkerState["chunks"])
 	if !ok || len(chunkerChunks) != len(wantChunkTexts) {
@@ -214,9 +208,6 @@ func TestPipelineRun_TemplateOne_RealComponents(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Parser:HipSignsRhyme state")
 	}
-	if got := parserState["output_format"]; got != "json" {
-		t.Fatalf("parser output_format = %v, want json", got)
-	}
 	jsonItems, ok := parserState["json"].([]parser.DocItem)
 	if !ok || len(jsonItems) != 1 {
 		t.Fatalf("parser json = %T/%v, want 1 item", parserState["json"], parserState["json"])
@@ -227,9 +218,6 @@ func TestPipelineRun_TemplateOne_RealComponents(t *testing.T) {
 	chunkerState, ok := state["OneChunker:DryDrinksVisit"]
 	if !ok {
 		t.Fatal("missing OneChunker:DryDrinksVisit state")
-	}
-	if got := chunkerState["output_format"]; got != "chunks" {
-		t.Fatalf("chunker output_format = %v, want chunks", got)
 	}
 	chunkerChunks, ok := schema.ChunkCarrierToMaps(chunkerState["chunks"])
 	if !ok || len(chunkerChunks) != 1 {
@@ -275,9 +263,6 @@ func TestPipelineRun_TemplateOne_RealComponents_PDFDeepdocChunking(t *testing.T)
 		t.Fatalf("Run: %v", err)
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("chunks = %T/%v, want 1 merged chunk", payload["chunks"], payload["chunks"])
@@ -305,9 +290,6 @@ func TestPipelineRun_TemplateOne_RealComponents_PDFDeepdocChunking(t *testing.T)
 	parserState, ok := state["Parser:HipSignsRhyme"]
 	if !ok {
 		t.Fatal("missing Parser:HipSignsRhyme state")
-	}
-	if got := parserState["output_format"]; got != "json" {
-		t.Fatalf("parser output_format = %v, want json", got)
 	}
 	fileState, ok := parserState["file"].(map[string]any)
 	if !ok {
@@ -374,9 +356,6 @@ func TestPipelineRun_TemplateManual_RealComponents(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
@@ -472,9 +451,6 @@ func TestPipelineRun_TemplateLaws_RealComponents(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
@@ -555,9 +531,6 @@ func TestPipelineRun_TemplatePaper_RealComponents(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
@@ -636,9 +609,6 @@ func TestPipelineRun_TemplateBook_RealComponents(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
@@ -739,9 +709,6 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 				t.Fatalf("Run: %v", err)
 			}
 			payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-			if got := payload["output_format"]; got != "chunks" {
-				t.Fatalf("output_format = %v, want chunks", got)
-			}
 			chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 			if !ok || len(chunks) == 0 {
 				t.Fatalf("chunks = %T/%v, want non-empty []map[string]any", payload["chunks"], payload["chunks"])
@@ -1018,9 +985,6 @@ func assertExtractedMetadataContains(t *testing.T, raw any, key, want string) {
 func assertTokenizerTerminalChunk(t *testing.T, payload map[string]any, name, wantMergedText string) {
 	t.Helper()
 
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])

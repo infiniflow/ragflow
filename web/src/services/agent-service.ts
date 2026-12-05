@@ -15,6 +15,7 @@
  */
 
 import {
+  DSL,
   IAgentLogsRequest,
   IPipeLineListRequest,
 } from '@/interfaces/database/agent';
@@ -37,11 +38,12 @@ const {
   trace,
   fetchVersionList,
   fetchVersion,
+  deleteVersion,
+  updateVersion: updateVersionApi,
   getAgent,
   fetchAgentSessions,
   fetchExternalAgentInputs,
   prompt,
-  cancelDataflow,
   cancelCanvas,
   listBuiltinPipelines,
   getBuiltinPipeline,
@@ -65,8 +67,27 @@ const methods = {
       fetchVersion(config.agentId, config.versionId),
     method: 'get',
   },
+  deleteVersion: {
+    url: (config: { agentId: string; versionId: string }) =>
+      deleteVersion(config.agentId, config.versionId),
+    method: 'delete',
+  },
+  updateVersion: {
+    url: (config: { agentId: string; versionId: string }) =>
+      updateVersionApi(config.agentId, config.versionId),
+    method: 'put',
+  },
+  applyVersion: {
+    url: (config: { agentId: string; versionId: string }) =>
+      api.applyVersion(config.agentId, config.versionId),
+    method: 'post',
+  },
   listAgents: {
     url: listAgents,
+    method: 'get',
+  },
+  listAgentVersions: {
+    url: api.listAgentVersions,
     method: 'get',
   },
   listAgentTags: {
@@ -128,10 +149,6 @@ const methods = {
     url: prompt,
     method: 'get',
   },
-  cancelDataflow: {
-    url: cancelDataflow,
-    method: 'post',
-  },
   cancelCanvas: {
     url: cancelCanvas,
     method: 'post',
@@ -156,14 +173,27 @@ export const updateAgent = (
   agentId: string,
   params: {
     title?: string;
-    dsl?: Record<string, any>;
-    avatar?: string;
+    dsl?: DSL | Record<string, any>;
+    avatar?: string | null;
     description?: string | null;
     permission?: string;
     release?: string;
+    autosave?: boolean;
+    alias?: string;
   },
 ) => {
   return request(updateAgentApi(agentId), { method: 'put', data: params });
+};
+
+export const updateVersion = (
+  agentId: string,
+  versionId: string,
+  params: { alias?: string; title?: string; description?: string },
+) => {
+  return request(updateVersionApi(agentId, versionId), {
+    method: 'patch',
+    data: params,
+  });
 };
 
 export const updateAgentTags = (agentId: string, tags: string[]) => {
@@ -220,8 +250,17 @@ export const fetchAgentLogsByCanvasId = (
   });
 };
 
-export const fetchAgentLogsById = (canvasId: string, sessionId: string) => {
-  return request.get(api.fetchAgentSessionById(canvasId, sessionId));
+export const fetchAgentLogsById = (
+  canvasId: string,
+  sessionId: string,
+  params?: Pick<
+    IAgentLogsRequest,
+    'include_reference' | 'include_prompt' | 'include_dsl'
+  >,
+) => {
+  return request.get(api.fetchAgentSessionById(canvasId, sessionId), {
+    params,
+  });
 };
 
 export const fetchPipeLineList = (params: IPipeLineListRequest) => {

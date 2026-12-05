@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,6 +39,19 @@ func TestRun_NilModel(t *testing.T) {
 	_, err := Run(context.Background(), Input{Model: nil})
 	if err == nil {
 		t.Fatal("expected error for nil model")
+	}
+}
+
+func TestRunRejectsDatasetsWithoutCorpusSearch(t *testing.T) {
+	answer, err := Run(t.Context(), Input{
+		Model:      &models.EinoChatModel{},
+		Template:   &Template{ID: "smart-reasoning"},
+		DatasetIDs: []string{"kb1"},
+		Tools:      []tool.BaseTool{NewThinkTool()},
+	})
+	const want = "agentic_rag: datasets configured but no corpus search tool is enabled"
+	if err == nil || err.Error() != want || answer != "" {
+		t.Fatalf("Run: answer=%q err=%v, want %q", answer, err, want)
 	}
 }
 
@@ -86,39 +100,48 @@ func TestRunDispatchesModelSelectedRetrievalTools(t *testing.T) {
 							return []WebResult{webResult}, nil
 						})
 					}
-					var required []string
+					var selected []string
 					var datasetIDs []string
 					var tools []tool.BaseTool
+					wantTools := []string{thinkToolName}
 					if datasets {
 						datasetIDs = []string{"kb1"}
-						required = append(required, "search_chunks")
+						selected = append(selected, searchChunksToolName)
+						wantTools = append(wantTools, grepChunksToolName, searchChunksToolName, listChunksToolName)
 					} else {
 						tools = []tool.BaseTool{NewThinkTool()}
 					}
 					if enableWeb {
-						required = append(required, webSearchToolName)
+						selected = append(selected, webSearchToolName)
+						wantTools = append(wantTools, webSearchToolName)
 					}
+					slices.Sort(wantTools)
 					modelCalls := 0
 					driver := &retrievalToolDriver{respond: func(messages []models.Message, config *models.ChatConfig) *models.ChatResponse {
 						modelCalls++
 						if modelCalls == 1 && (webCalls.Load() != 0 || len(corpus.reqs) != 0) {
 							t.Error("retrieval ran before the model supplied a query")
 						}
-						advertised, _ := config.Tools.([]map[string]interface{})
-						foundWeb := false
+						if config.ToolChoiceValue != nil || config.ToolChoice == nil || *config.ToolChoice != "auto" {
+							gotChoice := "<nil>"
+							if config.ToolChoice != nil {
+								gotChoice = fmt.Sprintf("%q", *config.ToolChoice)
+							}
+							t.Errorf("model turn %d: tool choice=%s override=%#v, want \"auto\" with no override", modelCalls, gotChoice, config.ToolChoiceValue)
+						}
+						advertised, _ := config.Tools.([]map[string]any)
+						gotTools := make([]string, 0, len(advertised))
 						for _, info := range advertised {
-							function, _ := info["function"].(map[string]interface{})
-							foundWeb = foundWeb || function["name"] == webSearchToolName
+							function, _ := info["function"].(map[string]any)
+							name, _ := function["name"].(string)
+							gotTools = append(gotTools, name)
 						}
-						if foundWeb != enableWeb {
-							t.Errorf("web tool advertised=%t, enabled=%t", foundWeb, enableWeb)
-						}
-						start := len(messages) - 1
-						for start > 0 && messages[start].Role != "user" {
-							start--
+						slices.Sort(gotTools)
+						if !slices.Equal(gotTools, wantTools) {
+							t.Errorf("model turn %d: tools=%v, want %v", modelCalls, gotTools, wantTools)
 						}
 						seen := map[string]bool{}
-						for _, message := range messages[start:] {
+						for _, message := range messages {
 							if message.Role != "tool" {
 								continue
 							}
@@ -155,52 +178,31 @@ func TestRunDispatchesModelSelectedRetrievalTools(t *testing.T) {
 								t.Errorf("unexpected corpus chunk: %+v", chunk)
 							}
 						}
-						for i, name := range required {
+						for i, name := range selected {
 							if seen[name] != (i < modelCalls-1) {
 								t.Errorf("model turn %d has unexpected results: %v", modelCalls, seen)
 							}
 						}
-						if modelCalls <= len(required) {
-							choice, _ := config.ToolChoiceValue.(map[string]interface{})
-							function, _ := choice["function"].(map[string]interface{})
-							name := required[modelCalls-1]
-							if choice["type"] != "function" || function["name"] != name {
-								t.Errorf("model turn %d must require %s: %#v", modelCalls, name, config.ToolChoiceValue)
-							}
+						if modelCalls <= len(selected) {
+							name := selected[modelCalls-1]
 							arguments := `{"queries":["Dal Pescatore"]}`
 							if name == webSearchToolName {
 								arguments = `{"queries":["public keywords"]}`
 							}
 							return &models.ChatResponse{ToolCalls: []map[string]interface{}{{"id": name, "type": "function", "function": map[string]interface{}{"name": name, "arguments": arguments}}}}
 						}
-						// Answer immediately when permitted: a missing requirement must fail
-						// this test rather than being hidden by a helpful model's next search.
-						if config.ToolChoiceValue != nil || config.ToolChoice == nil || *config.ToolChoice != "auto" {
-							t.Errorf("after all sources return, answering must use auto: %+v", config)
-						}
 						answer := "Answer based on the available evidence."
 						return &models.ChatResponse{Answer: &answer}
 					}}
 					name := driver.Name()
 					counts := map[string]int{}
-					previousCalls := []schema.ToolCall{
-						{ID: "old-corpus", Type: "function", Function: schema.FunctionCall{Name: "search_chunks", Arguments: `{"queries":["old"]}`}},
-						{ID: "old-web", Type: "function", Function: schema.FunctionCall{Name: webSearchToolName, Arguments: `{"queries":["old"]}`}},
-					}
 					answer, err := Run(ctx, Input{
 						Model:      models.NewEinoChatModel(models.NewChatModel(driver, &name, &models.APIConfig{}), nil),
 						TemplateID: "smart-reasoning", TenantID: "tenant", DatasetIDs: datasetIDs, Tools: tools,
-						Messages: []*schema.Message{
-							schema.UserMessage("An earlier question."),
-							schema.AssistantMessage("", previousCalls),
-							schema.ToolMessage("Earlier corpus evidence.", "old-corpus"),
-							schema.ToolMessage("Earlier web evidence.", "old-web"),
-							schema.AssistantMessage("The earlier answer.", nil),
-							schema.UserMessage("Research a topic using available sources."),
-						},
-						Stream: stream, MaxIterations: 4, ToolCallCounts: counts, OnDelta: func(string, string) {},
+						Messages: []*schema.Message{schema.UserMessage("Research a topic using available sources.")},
+						Stream:   stream, MaxIterations: 4, ToolCallCounts: counts, OnDelta: func(string, string) {},
 					})
-					if err != nil || answer != "Answer based on the available evidence." || modelCalls != len(required)+1 {
+					if err != nil || answer != "Answer based on the available evidence." || modelCalls != len(selected)+1 {
 						t.Fatalf("Run: answer=%q err=%v model calls=%d", answer, err, modelCalls)
 					}
 					wantCorpus, wantWeb := 0, 0
@@ -210,7 +212,7 @@ func TestRunDispatchesModelSelectedRetrievalTools(t *testing.T) {
 					if enableWeb {
 						wantWeb = 1
 					}
-					if counts["search_chunks"] != wantCorpus || counts[webSearchToolName] != wantWeb || len(corpus.reqs) != wantCorpus || int(webCalls.Load()) != wantWeb {
+					if counts[searchChunksToolName] != wantCorpus || counts[webSearchToolName] != wantWeb || len(corpus.reqs) != wantCorpus || int(webCalls.Load()) != wantWeb {
 						t.Errorf("unexpected retrieval calls: counts=%v corpus=%d web=%d", counts, len(corpus.reqs), webCalls.Load())
 					}
 					if datasets && len(corpus.reqs) > 0 {

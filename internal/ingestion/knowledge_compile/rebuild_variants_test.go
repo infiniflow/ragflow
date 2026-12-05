@@ -5,73 +5,91 @@ import (
 	"reflect"
 	"testing"
 
+	"ragflow/internal/engine"
+	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
-// fakeReader is a Reader double that returns a canned product set for
-// recoverDocTypes tests.
+// fakeReader is a Reader double that returns a canned product set for the
+// recoverDocVariantsBatch tests.
 type fakeReader struct {
 	products []kccommon.Product
+	// batchSizes records the doc_id slice length passed to each
+	// LoadDocProductsByDocs call, so chunking tests can assert bounded batches.
+	batchSizes []int
 }
 
 func (f *fakeReader) LoadDocProducts(context.Context, string, string, string) ([]kccommon.Product, error) {
 	return f.products, nil
 }
 
+func (f *fakeReader) LoadDocProductsByDocs(_ context.Context, _, _ string, docIDs []string) (map[string][]kccommon.Product, error) {
+	f.batchSizes = append(f.batchSizes, len(docIDs))
+	out := make(map[string][]kccommon.Product, len(docIDs))
+	for _, docID := range docIDs {
+		out[docID] = nil
+	}
+	for _, p := range f.products {
+		out[p.DocID] = append(out[p.DocID], p)
+	}
+	return out, nil
+}
+
 func (f *fakeReader) SearchSimilar(context.Context, string, string, kccommon.Variant, []float64, int, float64) (kccommon.Product, float64, error) {
 	return kccommon.Product{}, 0, nil
 }
 
-// TestRecoverDocTypes_AuthoritativeKind covers B1a/O2a: the authoritative
-// Product.Kind (compilation_template_kind_kwd) is mapped through KindToVariant;
-// results are sorted/deduped.
-func TestRecoverDocVariants_AuthoritativeKind(t *testing.T) {
-	c := &Consumer{reader: &fakeReader{products: []kccommon.Product{
-		{DocID: "d1", Kind: "structure"},
-		{DocID: "d1", Kind: "tree"},
-		// duplicate variant, deduped
-		{DocID: "d1", Kind: "structure"},
-	}}}
-	got, taskTypes, err := c.recoverDocTypes(context.Background(), "t1", "kb1", "d1")
-	if err != nil {
-		t.Fatalf("recoverDocTypes error: %v", err)
-	}
-	want := []string{string(kccommon.VariantStructure), string(kccommon.VariantTree)}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("recoverDocTypes variants = %v, want %v", got, want)
-	}
-	if !reflect.DeepEqual(taskTypes, []string{kccommon.TaskTypeGraph, kccommon.TaskTypeTree}) {
-		t.Fatalf("recoverDocTypes task types = %v, want [Graph Tree]", taskTypes)
-	}
-}
-
-// TestRecoverDocTypes_UnknownKindHardFails covers O2a: a whitelist-out
-// authoritative kind aborts recovery (returns an error) so the rebuild does not
-// proceed with an incomplete variant set.
-func TestRecoverDocVariants_UnknownKindHardFails(t *testing.T) {
-	c := &Consumer{reader: &fakeReader{products: []kccommon.Product{
-		{DocID: "d1", Kind: "structure"},
-		{DocID: "d1", Kind: "garbage"},
-	}}}
-	if _, _, err := c.recoverDocTypes(context.Background(), "t1", "kb1", "d1"); err == nil {
-		t.Fatal("recoverDocTypes must hard-fail on an unknown authoritative kind (O2a)")
-	}
-}
-
-// TestRecoverDocTypes_FallbackVariant covers B1a: a product without an
-// authoritative kind falls back to its reverse-mapped variant.
-func TestRecoverDocVariants_FallbackVariant(t *testing.T) {
-	c := &Consumer{reader: &fakeReader{products: []kccommon.Product{
+// TestRecoverDocTypesFromFallbackVariant covers B1a: a product without an
+// authoritative kind falls back to its reverse-mapped variant. This is the
+// branch the deleted recoverDocTypes wrapper used to exercise; it now lives on
+// the shared recoverDocTypesFrom helper used by the rebuild batch path.
+func TestRecoverDocTypesFromFallbackVariant(t *testing.T) {
+	got, taskTypes, err := recoverDocTypesFrom([]kccommon.Product{
 		{DocID: "d1", Variant: kccommon.VariantWiki},
-	}}}
-	got, taskTypes, err := c.recoverDocTypes(context.Background(), "t1", "kb1", "d1")
+	})
 	if err != nil {
-		t.Fatalf("recoverDocTypes error: %v", err)
+		t.Fatalf("recoverDocTypesFrom error: %v", err)
 	}
 	if len(got) != 1 || got[0] != string(kccommon.VariantWiki) {
-		t.Fatalf("recoverDocTypes fallback = %v, want [wiki]", got)
+		t.Fatalf("recoverDocTypesFrom fallback = %v, want [wiki]", got)
 	}
 	if !reflect.DeepEqual(taskTypes, []string{kccommon.TaskTypeWiki}) {
-		t.Fatalf("recoverDocTypes fallback task types = %v, want [Wiki]", taskTypes)
+		t.Fatalf("recoverDocTypesFrom fallback task types = %v, want [Wiki]", taskTypes)
+	}
+}
+
+type rebuildGroupEngine struct {
+	engine.DocEngine
+	request types.ChunkGroupRequest
+}
+
+func (e *rebuildGroupEngine) GroupChunks(_ context.Context, req types.ChunkGroupRequest, visit types.ChunkGroupVisitor) error {
+	e.request = req
+	for _, row := range []map[string]any{
+		{"doc_id": "d1", "compile_kwd": "wiki", "type_kwd": "wiki_page"},
+		{"doc_id": "d1", "compile_kwd": []any{"wiki"}, "type_kwd": "wiki_section"},
+		{"doc_id": "d2", "compile_kwd": "tree", "type_kwd": "nav_doc"},
+	} {
+		if err := visit(types.ChunkGroup{Fields: row, Count: 2000}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestRecoverDocVariantsBatchUsesGroupedTypes(t *testing.T) {
+	eng := &rebuildGroupEngine{}
+	c := &Consumer{reader: engineReader{eng: eng}}
+	result, err := c.recoverDocVariantsBatch(t.Context(), "tenant", "kb", []string{"d1", "d2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eng.request.RequireNonEmptyContent ||
+		!reflect.DeepEqual(eng.request.Fields, []string{"doc_id", "compile_kwd", "compilation_template_kind_kwd", "type_kwd"}) {
+		t.Fatalf("group request = %#v", eng.request)
+	}
+	if !reflect.DeepEqual(result["d1"].variants, []string{string(kccommon.VariantWiki)}) ||
+		!reflect.DeepEqual(result["d1"].taskTypes, []string{kccommon.TaskTypeWiki}) || len(result["d2"].variants) != 0 {
+		t.Fatalf("recovered variants = %#v", result)
 	}
 }

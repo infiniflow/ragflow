@@ -1,0 +1,188 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"os/exec"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+const migrationDir = "internal/migration/"
+
+var versionName = regexp.MustCompile(`^v([0-9]{6})_[a-z0-9_]+\.go$`)
+
+func git(args ...string) []string {
+	output, err := exec.Command("git", args...).Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git %v: %v\n", args, err)
+		os.Exit(1)
+	}
+	return strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
+}
+
+func isVersionFile(file string) bool {
+	name := path.Base(file)
+	return path.Dir(file)+"/" == migrationDir && len(name) > 1 &&
+		name[0] == 'v' && name[1] >= '0' && name[1] <= '9'
+}
+
+func main() {
+	baseFiles := make(map[string]bool)
+	var changedFiles []string
+	var baseMax string
+	if len(os.Args) == 2 {
+		changedFiles = git("diff", "--name-only", "-z", os.Args[1], "--", migrationDir)
+		for _, file := range git("ls-tree", "-rz", "--name-only", os.Args[1], "--", migrationDir) {
+			if match := versionName.FindStringSubmatch(path.Base(file)); isVersionFile(file) && match != nil {
+				baseFiles[file] = true
+				baseMax = max(baseMax, match[1])
+			}
+		}
+	}
+	failed := false
+	fail := func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
+		failed = true
+	}
+	for _, file := range changedFiles {
+		if baseFiles[file] {
+			fail("%s: add a new migration version to change a published migration", file)
+		}
+	}
+	versions := make(map[string][]string)
+	visited := make(map[string]bool)
+	for _, file := range git("ls-files", "-z", "--cached", "--others", "--exclude-standard") {
+		if visited[file] || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		visited[file] = true
+		if _, err := os.Stat(file); os.IsNotExist(err) {
+			continue
+		}
+
+		fset := token.NewFileSet()
+		source, err := parser.ParseFile(fset, file, nil, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			fail("%v", err)
+			continue
+		}
+		autoMigrateCalls := 0
+		daoImports := make(map[string]bool)
+		for _, spec := range source.Imports {
+			if spec.Path.Value == `"ragflow/internal/dao"` {
+				name := "dao"
+				if spec.Name != nil {
+					name = spec.Name.Name
+				}
+				daoImports[name] = true
+			}
+		}
+		ast.Inspect(source, func(node ast.Node) bool {
+			switch expr := node.(type) {
+			case *ast.Ident:
+				if daoImports["."] && expr.Name == "MigrateLegacy" && file != migrationDir+"legacy.go" {
+					fail("%s: historical migrations must run through the migration runner", fset.Position(expr.Pos()))
+				}
+			case *ast.SelectorExpr:
+				if expr.Sel.Name == "AutoMigrate" {
+					autoMigrateCalls++
+				}
+				if name, ok := expr.X.(*ast.Ident); ok && daoImports[name.Name] && expr.Sel.Name == "MigrateLegacy" && file != migrationDir+"legacy.go" {
+					fail("%s: historical migrations must run through the migration runner", fset.Position(expr.Pos()))
+				}
+			}
+			return true
+		})
+		allow := 0
+		switch file {
+		case "internal/dao/database.go", "internal/dao/conversation_history_migration.go":
+			allow = 1
+		}
+		if autoMigrateCalls > allow {
+			fail("%s: AutoMigrate is reserved for the historical metadata baseline", file)
+		}
+		if !isVersionFile(file) {
+			continue
+		}
+		match := versionName.FindStringSubmatch(path.Base(file))
+		if match == nil || match[1] == "000000" || !registersMigration(source) {
+			fail("%s: expected vNNNNNN_description.go with a positive version and one registration in init", file)
+			continue
+		}
+		var expectedTag string
+		switch {
+		case strings.HasSuffix(file, "_ee_stub.go"):
+			expectedTag = "//go:build !ee"
+		case strings.HasSuffix(file, "_ee.go"):
+			expectedTag = "//go:build ee"
+		}
+		var buildTag string
+		for _, group := range source.Comments {
+			for _, comment := range group.List {
+				if strings.HasPrefix(comment.Text, "//go:build ") {
+					buildTag = comment.Text
+				}
+			}
+		}
+		if buildTag != expectedTag {
+			fail("%s: expected build constraint %q, found %q", file, expectedTag, buildTag)
+		}
+		version := match[1]
+		versions[version] = append(versions[version], file)
+		if !baseFiles[file] && version <= baseMax {
+			fail("%s: new migration version must be greater than %s", file, baseMax)
+		}
+	}
+	for file := range baseFiles {
+		if _, err := os.Stat(file); os.IsNotExist(err) {
+			fail("%s: published migration files must remain in the history", file)
+		}
+	}
+	for version, files := range versions {
+		sort.Strings(files)
+		if len(files) == 1 {
+			if strings.HasSuffix(files[0], "_ee.go") {
+				fail("%s: enterprise migrations require a matching _ee_stub.go file", files[0])
+			}
+			continue
+		}
+		if len(files) == 2 && strings.HasSuffix(files[0], "_ee.go") &&
+			strings.TrimSuffix(files[0], "_ee.go")+"_ee_stub.go" == files[1] {
+			continue
+		}
+		fail("migration %s has duplicate files: %v", version, files)
+	}
+	if failed {
+		os.Exit(1)
+	}
+}
+
+func registersMigration(source *ast.File) bool {
+	count := 0
+	for _, decl := range source.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "init" || fn.Body == nil {
+			continue
+		}
+		for _, stmt := range fn.Body.List {
+			expr, ok := stmt.(*ast.ExprStmt)
+			if !ok {
+				continue
+			}
+			call, ok := expr.X.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			if name, ok := call.Fun.(*ast.Ident); ok && name.Name == "register" {
+				count++
+			}
+		}
+	}
+	return count == 1
+}

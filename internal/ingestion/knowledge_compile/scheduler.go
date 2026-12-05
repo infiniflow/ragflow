@@ -90,7 +90,6 @@ type ClaimResult struct {
 // enqueue (the two are now one atomic call site).
 type Publisher interface {
 	// Provision ensures the backing store (table + notify subject) exists.
-	Provision(ctx context.Context) error
 
 	// Publish records one doc event in the dataset's durable backlog and wakes
 	// idle workers. It is transactional so concurrent publishers do not clobber
@@ -168,13 +167,6 @@ func newScheduler(db *gorm.DB, mq engine.MessageQueue, holder string, ttl time.D
 	return &mysqlScheduler{db: db, mq: mq, holder: holder, leaseTTL: ttl, claimBatchSize: defaultClaimBatch}
 }
 
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 // ---- MySQL-backed scheduler ----
 
 type mysqlScheduler struct {
@@ -188,17 +180,6 @@ type mysqlScheduler struct {
 // defaultClaimBatch is the closed-batch boundary when Claim is invoked without
 // an explicit size (the previous batchSize argument).
 const defaultClaimBatch = 32
-
-func (s *mysqlScheduler) Provision(ctx context.Context) error {
-	if s.db == nil {
-		return nil
-	}
-	return s.db.WithContext(ctx).AutoMigrate(
-		&entity.KnowledgeCompileDataset{},
-		&entity.KnowledgeCompileBacklog{},
-		&entity.KnowledgeCompileInflight{},
-	)
-}
 
 // appendQueueEntries requires the caller to hold the dataset scheduling row
 // lock. Positions preserve append order without deduplicating document events.
@@ -841,8 +822,6 @@ func NewFakeScheduler() *FakeScheduler {
 	}
 }
 
-func (f *FakeScheduler) Provision(_ context.Context) error { return nil }
-
 // Publish appends one doc event and pushes a notify (same contract as MySQL).
 func (f *FakeScheduler) Publish(_ context.Context, tenantID, datasetID, docID, eventType string, variants, taskTypes []string) error {
 	return f.publishEntry(tenantID, datasetID, BacklogEntry{DocID: docID, EventType: eventType, Variants: variants, TaskTypes: taskTypes})
@@ -899,7 +878,7 @@ func (f *FakeScheduler) Claim(_ context.Context, datasetID string) (ClaimResult,
 	if len(r.backlog) == 0 {
 		return ClaimResult{}, false, nil
 	}
-	n := minInt(defaultClaimBatch, len(r.backlog))
+	n := min(defaultClaimBatch, len(r.backlog))
 	batch := append([]BacklogEntry{}, r.backlog[:n]...)
 	r.inflight = append(r.inflight, batch...)
 	r.backlog = append([]BacklogEntry{}, r.backlog[n:]...)

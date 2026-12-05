@@ -6,6 +6,7 @@
   },
   "url_suffix": {
     "chat": "chat/completions",
+    "decision": "../alpha/decisions",
     "models": "models",
     "embedding": "embeddings",
     "rerank": "rerank",
@@ -15,6 +16,13 @@
   },
   "class": "openrouter",
   "models": [
+    {
+      "name": "typesafe/jev-1.14",
+      "context_length": 262144,
+      "model_types": [
+        "decision"
+      ]
+    },
     {
       "name": "google/gemma-4-31b-it",
       "context_length": 262144,

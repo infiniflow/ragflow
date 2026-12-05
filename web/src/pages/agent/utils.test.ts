@@ -17,6 +17,7 @@ import {
   transformParserParams,
   transformTokenChunkerParams,
 } from './utils';
+import { graphToDsl, initialEmptyDsl } from './utils/dsl-bridge';
 
 describe('transformParserParams MinerU settings', () => {
   it('round-trips component-scoped choices through validation, save and reload', () => {
@@ -136,19 +137,74 @@ describe('transformParserParams MinerU settings', () => {
           mineru_parse_method: 'ocr',
           mineru_lang: 'Japanese',
         });
-        if (formulaEnabled === undefined) {
-          expect(saved).not.toHaveProperty('mineru_formula_enable');
-        } else {
-          expect(saved.mineru_formula_enable).toBe(formulaEnabled);
-        }
-        if (tableEnabled === undefined) {
-          expect(saved).not.toHaveProperty('mineru_table_enable');
-        } else {
-          expect(saved.mineru_table_enable).toBe(tableEnabled);
-        }
+        // An untouched switch is written out rather than left off: a comparison
+        // needs a key on both sides to tell "the form preset it" from "the user
+        // turned it on". The written value is the parser's own default, which is
+        // "on" for the MinerU extraction switches.
+        expect(saved.mineru_formula_enable).toBe(formulaEnabled ?? true);
+        expect(saved.mineru_table_enable).toBe(tableEnabled ?? true);
       }
     },
   );
+
+  it('preserves Unlimited-OCR-2 options when serializing PDF setups', () => {
+    const result = transformParserParams({
+      setups: [
+        {
+          fileFormat: FileType.PDF,
+          parse_method: 'unlimited-ocr-model-id',
+          unlimited_ocr_crop_mode: 'gundam',
+          unlimited_ocr_no_repeat_ngram_size: 40,
+          unlimited_ocr_page_guard: false,
+        },
+      ],
+    } as any);
+    const saved = JSON.parse(JSON.stringify(result)).pdf;
+    expect(saved).toMatchObject({
+      parse_method: 'unlimited-ocr-model-id',
+      unlimited_ocr_crop_mode: 'gundam',
+      unlimited_ocr_no_repeat_ngram_size: 40,
+      unlimited_ocr_page_guard: false,
+    });
+  });
+});
+
+describe('transformParserParams markdown settings', () => {
+  it('omits a saved remove_toc switch from Markdown params', () => {
+    const result: Record<string, any> = transformParserParams({
+      setups: [{ fileFormat: FileType.TextMarkdown, remove_toc: true }],
+    } as any);
+    expect(result.markdown).toEqual({ order_index: 0 });
+  });
+});
+
+it('drops the saved Markdown TOC switch when saving a parser canvas', () => {
+  const node = {
+    id: 'Parser:test',
+    type: 'ragNode',
+    position: { x: 0, y: 0 },
+    data: {
+      label: Operator.Parser,
+      name: 'Parser',
+      form: {
+        setups: [
+          { fileFormat: FileType.TextMarkdown, remove_toc: true },
+          { fileFormat: FileType.PDF, remove_toc: true },
+        ],
+      },
+    },
+  } satisfies RAGFlowNodeType;
+
+  const saved = graphToDsl([node], [], initialEmptyDsl(false));
+
+  expect(saved.graph?.nodes[0].data.form?.setups).toEqual([
+    { fileFormat: FileType.TextMarkdown },
+    { fileFormat: FileType.PDF, remove_toc: true },
+  ]);
+  expect(saved.components[node.id].obj.params).toMatchObject({
+    markdown: { order_index: 0 },
+    pdf: { remove_toc: true },
+  });
 });
 
 describe('transformParserParams vision settings', () => {
@@ -196,6 +252,34 @@ describe('transformParserParams vision settings', () => {
     expect(result).not.toHaveProperty(`${FileType.PDF}.vlm`);
     expect(result).toHaveProperty(`${FileType.Audio}.vlm`, {
       llm_id: 'asr-model',
+    });
+  });
+
+  it('saves an explicit global description language', () => {
+    const result = transformParserParams({
+      enable_vision_enhancement: true,
+      vlm: {
+        llm_id: 'model-B',
+        lang: 'Japanese',
+        system_prompt: '',
+      },
+      setups: [{ fileFormat: FileType.Image, ocr_enabled: true }],
+    } as any);
+
+    expect(result.vlm).toEqual({
+      llm_id: 'model-B',
+      lang: 'Japanese',
+      system_prompt: '',
+    });
+
+    const reloaded = transformApiConfigToForm(
+      Operator.Parser,
+      JSON.parse(JSON.stringify(result)),
+    );
+    expect(transformParserParams(reloaded as any).vlm).toEqual({
+      llm_id: 'model-B',
+      lang: 'Japanese',
+      system_prompt: '',
     });
   });
 
@@ -529,5 +613,57 @@ describe('generateNodeNamesWithIncreasingIndex', () => {
         createNamedNode('Retrieval_1_extra'),
       ]),
     ).toBe('Retrieval');
+  });
+});
+
+describe('transformParserParams file-type switches', () => {
+  // A switch the form never touched used to drop out of the saved values, so
+  // turning multi-column detection on could read as "nothing changed" when the
+  // two sides were compared; writing it out keeps a key on both sides. The value
+  // written is the parser's own default for a missing key, so the saved row
+  // never disagrees with what a parse would have done.
+  it('writes out the switches the form left off', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [
+            { fileFormat: FileType.PDF, parse_method: 'DeepDOC' },
+            { fileFormat: FileType.Html },
+          ],
+        } as any),
+      ),
+    );
+
+    expect(saved.pdf.enable_multi_column).toBe(false);
+    expect(saved.pdf.remove_toc).toBe(false);
+    expect(saved.html.remove_header_footer).toBe(false);
+  });
+
+  it('writes the switches a missing key leaves enabled', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [{ fileFormat: FileType.PDF, parse_method: 'MinerU' }],
+        } as any),
+      ),
+    );
+
+    // The parser reads an absent key as "on" for these three, so the saved value
+    // has to be true rather than the false an untouched switch would suggest.
+    expect(saved.pdf.mineru_formula_enable).toBe(true);
+    expect(saved.pdf.mineru_table_enable).toBe(true);
+    expect(saved.pdf.unlimited_ocr_page_guard).toBe(true);
+  });
+
+  it('keeps a switch the user turned on', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [{ fileFormat: FileType.PDF, enable_multi_column: true }],
+        } as any),
+      ),
+    );
+
+    expect(saved.pdf.enable_multi_column).toBe(true);
   });
 });

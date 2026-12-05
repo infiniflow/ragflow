@@ -16,7 +16,12 @@
 
 import { type ComponentProps } from 'react';
 import ForceGraph2D from 'react-force-graph-2d';
-import { MinNodeRadius } from './node-style';
+import {
+  getDrawnNodeRadius,
+  MinNodeRadius,
+  NodeLabelFontSize,
+  NodeLabelGap,
+} from './node-style';
 import { type ArtifactGraphNode } from './types';
 
 export const renderNodeLabel: NonNullable<
@@ -24,18 +29,24 @@ export const renderNodeLabel: NonNullable<
 > = (node, ctx) => {
   const graphNode = node as ArtifactGraphNode;
   const label = graphNode.name;
-  const radius = graphNode.__radius ?? MinNodeRadius;
-  const fontSize = 2;
+  const radius = getDrawnNodeRadius(graphNode.__radius ?? MinNodeRadius);
+  const fontSize = NodeLabelFontSize;
   ctx.font = `${fontSize}px Sans-Serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
 
-  const textSecondary = getComputedStyle(document.documentElement)
-    .getPropertyValue('--text-secondary')
-    .trim();
-  ctx.fillStyle = `rgb(${textSecondary})`;
+  const rootStyle = getComputedStyle(document.documentElement);
+  // Primary text keeps the label readable on the canvas; a canvas-colored
+  // outline separates it from links passing underneath.
+  ctx.fillStyle = `rgb(${rootStyle.getPropertyValue('--text-primary').trim()})`;
+  ctx.lineWidth = fontSize / 4;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = `rgb(${rootStyle.getPropertyValue('--bg-canvas').trim()})`;
 
   if (typeof graphNode.x === 'number' && typeof graphNode.y === 'number') {
-    ctx.fillText(label, graphNode.x, graphNode.y + radius - 9);
+    // Below the drawn circle, so the label never overlaps the node fill.
+    const labelY = graphNode.y + radius + NodeLabelGap;
+    ctx.strokeText(label, graphNode.x, labelY);
+    ctx.fillText(label, graphNode.x, labelY);
   }
 };

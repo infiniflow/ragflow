@@ -15,15 +15,10 @@
  */
 
 import { lazy, memo, Suspense } from 'react';
-import {
-  createBrowserRouter,
-  Navigate,
-  redirect,
-  type RouteObject,
-} from 'react-router';
+import { createBrowserRouter, Navigate, type RouteObject } from 'react-router';
 import FallbackComponent from './components/fallback-component';
+import { QueryPreservingNavigate } from './components/query-preserving-navigate';
 import { IS_ENTERPRISE } from './pages/admin/utils';
-import authorizationUtil from './utils/authorization-util';
 
 export enum Routes {
   Root = '/',
@@ -40,6 +35,8 @@ export enum Routes {
   Pipeline = '/pipeline',
   Explore = '/explore',
   AgentExplore = `${Routes.Agent}/:id/explore`,
+  AgentVersionHistory = `${Routes.Agent}/:id/version-history`,
+  AgentSetting = `${Routes.Agent}/:id/setting`,
   Memories = '/memories',
   Memory = '/memory',
   MemoryMessage = '/memory-message',
@@ -57,6 +54,7 @@ export enum Routes {
   Api = '/api',
   Mcp = '/mcp',
   Team = '/team',
+  Integrations = '/integrations',
   Plan = '/plan',
   Model = '/model',
   Prompt = '/prompt',
@@ -72,11 +70,8 @@ export enum Routes {
   ProfileProfile = `${ProfileSetting}${Profile}`,
   DatasetTesting = '/retrieval',
   Chunk = '/chunk',
-  ChunkResult = `${Chunk}${Chunk}`,
   Parsed = '/parsed',
   ParsedResult = `${Chunk}${Parsed}`,
-  Result = '/result',
-  ResultView = `${Chunk}${Result}`,
   KnowledgeGraph = '/knowledge-graph',
   Compilation = '/compilation',
   AgentLogPage = '/agent-log-page',
@@ -169,16 +164,6 @@ const routeConfigOptions = [
     path: Routes.Root,
     layout: false,
     Component: () => import('@/layouts/root-layout'),
-    loader: ({ request }: { request: Request }) => {
-      const url = new URL(request.url);
-      const auth = url.searchParams.get('auth');
-      if (auth) {
-        authorizationUtil.setAuthorization(auth);
-        url.searchParams.delete('auth');
-        return redirect(`${url.pathname}${url.search}`);
-      }
-      return null;
-    },
     children: [
       {
         path: Routes.Root,
@@ -191,12 +176,80 @@ const routeConfigOptions = [
     Component: () => import('@/pages/next-chats/chat'),
   },
   {
+    path: `${Routes.UserSetting}${Routes.Api}`,
+    Component: () => import('@/pages/user-setting/setting-api'),
+    layout: false,
+  },
+  {
+    path: Routes.UserSetting,
+    Component: () => import('@/pages/user-setting'),
+    layout: false,
+    children: [
+      {
+        path: Routes.UserSetting,
+        element: <Navigate to={`${Routes.UserSetting}/profile`} replace />,
+      },
+      {
+        path: `${Routes.UserSetting}/profile`,
+        Component: () => import('@/pages/user-setting/profile'),
+      },
+      {
+        path: `${Routes.UserSetting}${Routes.Model}`,
+        element: (
+          <QueryPreservingNavigate
+            to={`${Routes.Integrations}${Routes.Model}`}
+          />
+        ),
+      },
+      {
+        path: `${Routes.UserSetting}${Routes.Team}`,
+        element: <QueryPreservingNavigate to={Routes.Team} />,
+      },
+      {
+        path: `${Routes.UserSetting}${Routes.Mcp}`,
+        element: (
+          <QueryPreservingNavigate to={`${Routes.Integrations}${Routes.Mcp}`} />
+        ),
+      },
+      {
+        path: `${Routes.UserSetting}${Routes.DataSource}`,
+        element: (
+          <QueryPreservingNavigate
+            to={`${Routes.Integrations}${Routes.DataSource}`}
+          />
+        ),
+      },
+      {
+        path: `${Routes.UserSetting}${Routes.ChatChannel}`,
+        element: (
+          <QueryPreservingNavigate
+            to={`${Routes.Integrations}${Routes.ChatChannel}`}
+          />
+        ),
+      },
+    ],
+  },
+  {
+    path: Routes.AgentTemplates,
+    Component: () => import('@/pages/agents/agent-templates'),
+    layout: false,
+  },
+  {
     path: Routes.Root,
     Component: () => import('@/layouts/root-layout'),
     children: [
       {
-        path: Routes.Datasets,
-        Component: () => import('@/pages/datasets'),
+        Component: () => import('@/layouts/nav-group-layout'),
+        children: [
+          {
+            path: Routes.Datasets,
+            Component: () => import('@/pages/datasets'),
+          },
+          {
+            path: Routes.Memories,
+            Component: () => import('@/pages/memories'),
+          },
+        ],
       },
       {
         path: Routes.DatasetBase,
@@ -222,15 +275,30 @@ const routeConfigOptions = [
             path: `${Routes.DatasetBase}${Routes.DataSetSetting}/:id`,
             Component: () => import('@/pages/dataset/setting'),
           },
+          {
+            path: `${Routes.DatasetBase}${Routes.Compilation}/:id`,
+            Component: () => import('@/pages/dataset/compilation'),
+          },
         ],
       },
       {
-        path: Routes.Chats,
-        Component: () => import('@/pages/next-chats'),
+        // The chunk page shows the (collapsed) primary sidebar like the
+        // dataset pages it is entered from, so it lives under the root layout.
+        path: `${Routes.ParsedResult}/chunks`,
+        Component: () => import('@/pages/chunk'),
       },
       {
-        path: Routes.Searches,
-        Component: () => import('@/pages/next-searches'),
+        Component: () => import('@/layouts/nav-group-layout'),
+        children: [
+          {
+            path: Routes.Chats,
+            Component: () => import('@/pages/next-chats'),
+          },
+          {
+            path: Routes.Searches,
+            Component: () => import('@/pages/next-searches'),
+          },
+        ],
       },
       {
         path: `${Routes.Search}/:id`,
@@ -242,13 +310,14 @@ const routeConfigOptions = [
         Component: () => import('@/pages/agents'),
       },
       {
-        path: Routes.AgentTemplates,
-        layout: false,
-        Component: () => import('@/pages/agents/agent-templates'),
+        path: Routes.CompilationTemplatesEditNext,
+        Component: () =>
+          import('@/pages/user-setting/compilation-templates/edit-next'),
       },
       {
-        path: Routes.Memories,
-        Component: () => import('@/pages/memories'),
+        path: `${Routes.CompilationTemplatesEditNext}/:id`,
+        Component: () =>
+          import('@/pages/user-setting/compilation-templates/edit-next'),
       },
       {
         path: `${Routes.Memory}`,
@@ -266,103 +335,105 @@ const routeConfigOptions = [
       },
       {
         path: Routes.Files,
-        Component: () => import('@/pages/files'),
+        Component: () => import('@/pages/files/layout'),
+        children: [
+          {
+            index: true,
+            Component: () => import('@/pages/files'),
+          },
+        ],
       },
       {
         path: Routes.Skills,
         Component: () => import('@/pages/skills'),
       },
       {
-        path: Routes.UserSetting,
-        Component: () => import('@/pages/user-setting'),
-        layout: false,
+        path: Routes.Integrations,
+        element: (
+          <Navigate to={`${Routes.Integrations}${Routes.Model}`} replace />
+        ),
+      },
+      {
+        Component: () => import('@/layouts/settings-page-layout'),
         children: [
           {
-            path: Routes.UserSetting,
-            element: <Navigate to={`/user-setting/model`} replace />,
-          },
-          {
-            path: `${Routes.UserSetting}/profile`,
-            Component: () => import('@/pages/user-setting/profile'),
-          },
-          /*
-          {
-            path: `${Routes.UserSetting}/locale`,
-            Component: () => import('@/pages/user-setting/setting-locale'),
-          },
-          */
-          {
-            path: `${Routes.UserSetting}/model`,
+            path: `${Routes.Integrations}${Routes.Model}`,
             Component: () => import('@/pages/user-setting/setting-model'),
           },
           {
-            path: `${Routes.UserSetting}/team`,
-            Component: () => import('@/pages/user-setting/setting-team'),
-          },
-          {
-            path: `${Routes.UserSetting}${Routes.Api}`,
-            Component: () => import('@/pages/user-setting/setting-api'),
-          },
-          {
-            path: `${Routes.UserSetting}${Routes.Mcp}`,
-            Component: () => import('@/pages/user-setting/mcp'),
-          },
-
-          {
-            path: `${Routes.UserSetting}${Routes.DataSource}`,
+            path: `${Routes.Integrations}${Routes.DataSource}`,
             Component: () => import('@/pages/user-setting/data-source'),
           },
           {
-            path: `${Routes.UserSetting}${Routes.ChatChannel}`,
+            path: `${Routes.Integrations}${Routes.ChatChannel}`,
             Component: () => import('@/pages/user-setting/chat-channel'),
+          },
+          {
+            path: `${Routes.Integrations}${Routes.Mcp}`,
+            Component: () => import('@/pages/user-setting/mcp'),
+          },
+          {
+            path: Routes.Team,
+            Component: () => import('@/pages/user-setting/setting-team'),
           },
         ],
       },
       {
-        path: `${Routes.UserSetting}${Routes.DataSource}${Routes.DataSourceDetailPage}`,
-        layout: false,
+        path: `${Routes.Integrations}${Routes.DataSource}${Routes.DataSourceDetailPage}`,
         Component: () =>
           import('@/pages/user-setting/data-source/data-source-detail-page'),
       },
+      {
+        path: `${Routes.UserSetting}${Routes.DataSource}${Routes.DataSourceDetailPage}`,
+        element: (
+          <QueryPreservingNavigate
+            to={`${Routes.Integrations}${Routes.DataSource}${Routes.DataSourceDetailPage}`}
+          />
+        ),
+      },
     ],
-  },
-  {
-    path: Routes.CompilationTemplatesEditNext,
-    layout: false,
-    Component: () =>
-      import('@/pages/user-setting/compilation-templates/edit-next'),
-  },
-  {
-    path: `${Routes.CompilationTemplatesEditNext}/:id`,
-    layout: false,
-    Component: () =>
-      import('@/pages/user-setting/compilation-templates/edit-next'),
   },
   {
     path: `${Routes.SearchShare}`,
     Component: () => import('@/pages/next-search/share'),
   },
   {
-    path: `${Routes.DatasetBase}${Routes.Compilation}/:id`,
-    Component: () => import('@/pages/dataset/compilation'),
-  },
-  {
-    path: Routes.Agent,
+    path: Routes.Root,
+    Component: () => import('@/layouts/root-layout'),
     children: [
       {
-        path: `${Routes.Agent}/:id`,
-        Component: () => import('@/pages/agent'),
+        path: Routes.Agent,
+        children: [
+          {
+            path: `${Routes.Agent}/:id`,
+            Component: () => import('@/pages/agent/layout'),
+            children: [
+              {
+                index: true,
+                Component: () => import('@/pages/agent'),
+              },
+              {
+                path: Routes.AgentExplore,
+                Component: () => import('@/pages/agent/explore'),
+                errorElement: <FallbackComponent />,
+              },
+              {
+                path: Routes.AgentVersionHistory,
+                Component: () => import('@/pages/agent/version-history'),
+              },
+              {
+                path: Routes.AgentSetting,
+                Component: () => import('@/pages/agent/setting'),
+              },
+            ],
+          },
+        ],
       },
       {
-        path: Routes.AgentExplore,
-        Component: () => import('@/pages/agent/explore'),
-        errorElement: <FallbackComponent />,
+        path: `${Routes.Pipeline}/:id`,
+        Component: () => import('@/pages/builtin-pipeline'),
       },
     ],
-  },
-  {
-    path: `${Routes.Pipeline}/:id`,
-    Component: () => import('@/pages/builtin-pipeline'),
   },
   {
     path: `${Routes.AgentLogPage}/:id`,
@@ -371,28 +442,6 @@ const routeConfigOptions = [
   {
     path: `${Routes.DataflowResult}`,
     Component: () => import('@/pages/dataflow-result'),
-  },
-  {
-    path: Routes.Chunk,
-    children: [
-      {
-        path: `${Routes.Chunk}`,
-        Component: () => import('@/pages/chunk'),
-      },
-      {
-        path: `${Routes.ParsedResult}/chunks`,
-        Component: () =>
-          import('@/pages/chunk/parsed-result/add-knowledge/components/knowledge-chunk'),
-      },
-      {
-        path: `${Routes.ChunkResult}/:id`,
-        Component: () => import('@/pages/chunk/chunk-result'),
-      },
-      {
-        path: `${Routes.ResultView}/:id`,
-        Component: () => import('@/pages/chunk/result-view'),
-      },
-    ],
   },
   {
     path: Routes.Admin,

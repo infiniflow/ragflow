@@ -44,7 +44,7 @@ func TestCompilationQueueCountsPreserveDuplicatesAndRouting(t *testing.T) {
 	entries := []entity.KnowledgeCompileEntry{
 		{DatasetID: "kb", DocID: "same", QueuePosition: 1, TaskTypes: []string{"Graph"}},
 		{DatasetID: "kb", DocID: "same", QueuePosition: 2, TaskTypes: []string{"Graph"}},
-		{DatasetID: "kb", DocID: "timeline", QueuePosition: 3, Variants: []string{"structure"}, TaskTypes: []string{"Timeline"}},
+		{DatasetID: "kb", DocID: "mindmap", QueuePosition: 3, Variants: []string{"structure"}, TaskTypes: []string{"Mindmap"}},
 		{DatasetID: "kb", DocID: "structure", QueuePosition: 4, Variants: []string{"structure"}},
 		{DatasetID: "kb", DocID: "wiki", QueuePosition: 5, Variants: []string{"wiki"}},
 		{DatasetID: "kb", DocID: "unscoped", QueuePosition: 6},
@@ -58,9 +58,9 @@ func TestCompilationQueueCountsPreserveDuplicatesAndRouting(t *testing.T) {
 			kind string
 			want int
 		}{
-			{"", 6}, {"Graph", 4}, {"Timeline", 3}, {"PageIndex", 2}, {"Wiki", 2},
+			{"", 6}, {"Graph", 4}, {"Mindmap", 2}, {"PageIndex", 2}, {"Wiki", 2},
 		} {
-			count, err := countCompilationStatusEntries(db, table, "kb", tc.kind)
+			count, err := countCompilationStatusEntries(t.Context(), db, table, "kb", tc.kind)
 			if err != nil || count != tc.want {
 				t.Fatalf("%s kind=%q count=%d want=%d err=%v", table, tc.kind, count, tc.want, err)
 			}
@@ -99,7 +99,7 @@ func TestGetDatasetCompilationStatus_NoRowIsIdle(t *testing.T) {
 	insertCompilationOwnerKB(t, "kb-no-row", "user-1")
 
 	st, code, err := testCompilationStatusService().GetDatasetCompilationStatus(
-		withDatasetTestContext(t.Context(), "user-1", "user-1"), "user-1", "kb-no-row", "graph")
+		withDatasetTestContext(t.Context(), "user-1", "user-1"), "kb-no-row", "graph")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestGetDatasetCompilationStatus_FullOutput(t *testing.T) {
 		t.Fatalf("insert scheduling row: %v", err)
 	}
 	if err := db.Create(&entity.KnowledgeCompileBacklog{KnowledgeCompileEntry: entity.KnowledgeCompileEntry{
-		DatasetID: row.DatasetID, DocID: "d3", QueuePosition: 1, EventType: "completed", TaskTypes: []string{"Timeline"},
+		DatasetID: row.DatasetID, DocID: "d3", QueuePosition: 1, EventType: "completed", TaskTypes: []string{"Mindmap"},
 	}}).Error; err != nil {
 		t.Fatalf("insert backlog: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestGetDatasetCompilationStatus_FullOutput(t *testing.T) {
 	}
 
 	st, code, err := testCompilationStatusService().GetDatasetCompilationStatus(
-		withDatasetTestContext(t.Context(), "user-1", "user-1"), "user-1", "kb-full", "graph")
+		withDatasetTestContext(t.Context(), "user-1", "user-1"), "kb-full", "graph")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestGetDatasetCompilationStatus_Unauthorized(t *testing.T) {
 	}
 
 	st, code, err := testCompilationStatusService().GetDatasetCompilationStatus(
-		withDatasetTestContext(t.Context(), "user-2", "user-1"), "user-2", "kb-other", "graph")
+		withDatasetTestContext(t.Context(), "user-2", "user-1"), "kb-other", "graph")
 	if err == nil {
 		t.Fatalf("expected authorization error, got nil (status=%+v)", st)
 	}
@@ -211,7 +211,7 @@ func TestGetDatasetCompilationStatus_Unauthorized(t *testing.T) {
 func TestGetDatasetCompilationStatus_EmptyID(t *testing.T) {
 	setupCompilationStatusTestDB(t)
 	_, code, err := testCompilationStatusService().GetDatasetCompilationStatus(
-		t.Context(), "user-1", "", "graph")
+		t.Context(), "", "graph")
 	if err == nil {
 		t.Fatal("expected error for empty dataset_id")
 	}

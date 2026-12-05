@@ -23,9 +23,8 @@ func TestTokenChunker_BareDelimiterHonored(t *testing.T) {
 	}
 	const text = "alpha::beta::gamma::delta"
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          text,
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": text, "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -67,9 +66,8 @@ func TestTokenChunker_MultiByteBacktickDelimiter(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "第一部分段落第二部分",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "第一部分段落第二部分", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -98,9 +96,8 @@ func TestTokenChunker_MultiByteBacktickDelimiter(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out2, err := c2.Invoke(t.Context(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "A段落B",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "A段落B", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)

@@ -57,6 +57,7 @@ import {
   type CitationKey,
 } from '@/utils/citation-utils';
 import { getDirAttribute } from '@/utils/text-direction';
+import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
 
 import { useFetchDocumentThumbnailsByIds } from '@/hooks/use-document-request';
 import { useLoadingPause } from '@/hooks/use-loading-pause';
@@ -80,18 +81,19 @@ const getChunkKey = (match: string) => parseCitationIndex(match);
 const isArtifactUrl = (url?: string) =>
   Boolean(url && url.includes('/api/v1/documents/artifact/'));
 
-const fetchArtifactBlob = async (url: string): Promise<Blob> => {
-  const response = await request(url, {
+const fetchArtifactResponse = (url: string) =>
+  request(url, {
     method: 'GET',
     responseType: 'blob',
   });
 
-  return response.data as Blob;
-};
+const fetchArtifactBlob = async (url: string): Promise<Blob> =>
+  (await fetchArtifactResponse(url)).data as Blob;
 
 const getArtifactName = (url?: string, fallback?: string) =>
   fallback || url?.split('/').pop()?.split('?')[0] || 'artifact';
 
+/** Downloads attachment responses and previews other artifact blobs. */
 function ArtifactLink({
   href,
   className,
@@ -105,7 +107,19 @@ function ArtifactLink({
     async (e: React.MouseEvent<HTMLAnchorElement>) => {
       e.preventDefault();
       try {
-        const blob = await fetchArtifactBlob(href);
+        const response = await fetchArtifactResponse(href);
+        const blob = response.data as Blob;
+        const contentDisposition = response.response.headers.get(
+          'content-disposition',
+        );
+        if (
+          typeof contentDisposition === 'string' &&
+          /^\s*attachment(?:;|$)/i.test(contentDisposition)
+        ) {
+          downloadFileFromBlob(blob, getArtifactName(href));
+          return;
+        }
+
         const objectUrl = URL.createObjectURL(blob);
         window.open(objectUrl, '_blank', 'noopener,noreferrer');
         window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60 * 1000);
@@ -229,9 +243,22 @@ function MarkdownContent({
         (value: string) => replaceThinkToSection(value, thinkSummary),
         replaceRetrievingToSection,
         preprocessLaTeX,
+        // Entity decoding can expose a line-leading > after the first escape.
+        escapeUnmatchedAngleBrackets,
       )(nextText),
     );
   }, [content, loading, t]);
+
+  // Scope the display numbering to the whole message: each text node only
+  // sees its own markers, so a per-node map restarts at 0 every time and
+  // every distinct [ID:xxx] in a long answer renders as [1]. Building once
+  // from the rendered source (which keeps [n]/[ID:xxx] markers through the
+  // sanitize/latex/section pipeline) makes the numbers unique across the
+  // message while the tooltip still resolves chunks by the marker itself.
+  const citationDisplayMap = useMemo(
+    () => buildCitationDisplayMap(contentWithCursor),
+    [contentWithCursor],
+  );
 
   useEffect(() => {
     const docAggs = reference?.doc_aggs;
@@ -379,7 +406,19 @@ function MarkdownContent({
                     fileExtension,
                     documentUrl,
                   )}
-                  className="text-ellipsis text-wrap"
+                  className={classNames('text-ellipsis text-wrap', {
+                    // Only show the link affordance (hover underline) when the
+                    // document is actually actionable: either it has an
+                    // external url, or the source can be located AND a handler
+                    // is provided to do so. Otherwise the underline misleads
+                    // users into thinking the citation can be previewed.
+                    'hover:no-underline cursor-default':
+                      !documentUrl &&
+                      !(
+                        supportsSourceLocate(fileExtension) &&
+                        clickDocumentButton
+                      ),
+                  })}
                 >
                   {document?.doc_name}
                 </Button>
@@ -389,25 +428,26 @@ function MarkdownContent({
         </div>
       );
     },
-    [getReferenceInfo, handleDocumentButtonClick],
+    [getReferenceInfo, handleDocumentButtonClick, clickDocumentButton],
   );
 
   const renderReference = useCallback(
     (text: string) => {
-      // Chip numbers follow each unique marker's first occurrence, so the
-      // same citation always renders as the same [N] chip. That numbering is
+      // Chip numbers follow each unique marker's first occurrence in the
+      // full message (citationDisplayMap), so the same citation always
+      // renders as the same [N] chip and distinct citations get distinct
+      // numbers across paragraphs and list items. That numbering is
       // display-only: the chunk behind a marker is resolved from the marker
       // itself (position for numeric markers, chunk id for agent
       // [ID:<chunkId>] markers), never from the display position — the
       // payload ships in retrieval order, which is unrelated to the order
       // the answer cites passages in.
-      const keyToDisplay = buildCitationDisplayMap(text);
       const replacedText = reactStringReplace(
         text,
         citationWholeMarkerReg,
         (match) => {
           const chunkKey = getChunkKey(match);
-          const displayIndex = keyToDisplay.get(chunkKey) ?? 0;
+          const displayIndex = citationDisplayMap.get(chunkKey) ?? 0;
           const chunkItem = resolveCitationChunk(reference?.chunks, chunkKey);
           // The reference lands at message_end, after the answer stream, so an
           // unresolved marker keeps its chip while loading. Afterwards it
@@ -424,9 +464,11 @@ function MarkdownContent({
                 </bdi>
               </HoverCardTrigger>
               {chunkItem && (
-                <HoverCardContent className="max-w-3xl">
-                  {renderPopoverContent(chunkKey)}
-                </HoverCardContent>
+                <HoverCardPrimitive.Portal>
+                  <HoverCardContent className="max-w-3xl">
+                    {renderPopoverContent(chunkKey)}
+                  </HoverCardContent>
+                </HoverCardPrimitive.Portal>
               )}
             </HoverCard>
           );
@@ -435,7 +477,7 @@ function MarkdownContent({
 
       return replacedText;
     },
-    [loading, reference?.chunks, renderPopoverContent],
+    [citationDisplayMap, loading, reference?.chunks, renderPopoverContent],
   );
 
   const dir = getDirAttribute(content?.replace(currentReg, ''));

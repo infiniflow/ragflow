@@ -43,8 +43,8 @@ func TestDatasetListPaginationFilteringAndTotals(t *testing.T) {
 			for _, item := range array(t, result["data"]) {
 				got = append(got, object(t, item)["id"].(string))
 			}
-			if !reflect.DeepEqual(got, tc.want) || result["total_datasets"] != float64(tc.total) {
-				t.Fatalf("listed ids=%v total=%v want ids=%v total=%d", got, result["total_datasets"], tc.want, tc.total)
+			if !reflect.DeepEqual(got, tc.want) || result["total"] != float64(tc.total) {
+				t.Fatalf("listed ids=%v total=%v want ids=%v total=%d", got, result["total"], tc.want, tc.total)
 			}
 		})
 	}

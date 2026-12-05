@@ -1,3 +1,4 @@
+import { EmptyStateTitleKeyMap } from '@/ee/pages/dataset/compilation/constants';
 import { useTranslation } from 'react-i18next';
 
 import { ITraceInfo, useGenerateStatus } from '@/hooks/use-dataset-generate';
@@ -17,7 +18,7 @@ const TitleKeyMap: Record<EmptyStateType, string> = {
   [ViewMode.Skills]: 'knowledgeCompilation.noSkills',
   [ViewMode.Graph]: 'knowledgeCompilation.noStructureGraph',
   [ViewMode.MindMap]: 'knowledgeCompilation.noStructureMindmap',
-  [ViewMode.Timeline]: 'knowledgeCompilation.noStructureTimeline',
+  ...EmptyStateTitleKeyMap,
 };
 
 export function CompilationEmptyState({
@@ -30,7 +31,7 @@ export function CompilationEmptyState({
   const showProgress = status === 'running' || status === 'failed';
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col items-center justify-center border border-dashed border-border-button rounded-xl">
+    <div className="flex-1 min-h-0 flex flex-col items-center justify-center">
       {!showProgress ? (
         <div className="flex flex-col items-center gap-4">
           <p className="text-text-secondary text-lg">{t(TitleKeyMap[type])}</p>

@@ -1,12 +1,16 @@
 package parser
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/entity"
 )
@@ -128,6 +132,73 @@ func TestPDFParser_ParseWithResult_OpenDataLoaderRequiresAPIServer(t *testing.T)
 	}
 }
 
+// opendataloader_timeout is the only bound a synchronous OpenDataLoader parse
+// gets, so a stalled server has to be cut off at the configured value instead
+// of at the transport's 20-minute header timeout.
+func TestPDFParser_ParseWithResult_OpenDataLoaderAppliesConfiguredTimeout(t *testing.T) {
+	withSSRFBypass(t)
+	server := openDataLoaderStallServer(t, 3*time.Second)
+	defer server.Close()
+
+	pdf := NewPDFParser()
+	pdf.ConfigureFromSetup(map[string]any{
+		"parse_method":             "OpenDataLoader",
+		"opendataloader_apiserver": server.URL,
+		"opendataloader_timeout":   1,
+	})
+
+	start := time.Now()
+	res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
+	elapsed := time.Since(start)
+	if !errors.Is(res.Err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want context.DeadlineExceeded", res.Err)
+	}
+	// The configured value is in seconds: neither firing early (milliseconds)
+	// nor never firing (the setting ignored) is a pass.
+	if elapsed < 900*time.Millisecond || elapsed >= 2500*time.Millisecond {
+		t.Fatalf("elapsed = %s, want the request cut off at the configured 1s", elapsed)
+	}
+}
+
+// A pipeline cancellation must reach the in-flight request even when the
+// parser carries no configured timeout.
+func TestPDFParser_ParseWithResult_OpenDataLoaderAbortsOnCancelledContext(t *testing.T) {
+	withSSRFBypass(t)
+	server := openDataLoaderStallServer(t, 3*time.Second)
+	defer server.Close()
+
+	pdf := NewPDFParser()
+	pdf.ConfigureFromSetup(map[string]any{
+		"parse_method":             "OpenDataLoader",
+		"opendataloader_apiserver": server.URL,
+	})
+	pdf.OpenDataLoaderTimeout = 0
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	res := pdf.ParseWithResult(ctx, "sample.pdf", []byte("%PDF-1.4\nmock"))
+	if !errors.Is(res.Err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", res.Err)
+	}
+}
+
+// openDataLoaderStallServer answers /file_parse only after stall has passed,
+// which stands in for an OpenDataLoader server that is still parsing.
+func openDataLoaderStallServer(t *testing.T, stall time.Duration) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/file_parse" {
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case <-time.After(stall):
+			_, _ = w.Write([]byte(`{"json_doc":null,"md_text":"late"}`))
+		case <-r.Context().Done():
+		}
+	}))
+}
+
 func TestOpenDataLoaderItems_TableCellsFallback(t *testing.T) {
 	root := map[string]any{
 		"type": "table",
@@ -136,7 +207,7 @@ func TestOpenDataLoaderItems_TableCellsFallback(t *testing.T) {
 			map[string]any{"row": 0, "content": "b"},
 		},
 	}
-	items := openDataLoaderItems(root)
+	items, _ := openDataLoaderItemsWithGeometry(root, nil)
 	if len(items) != 1 {
 		t.Fatalf("items len = %d, want 1", len(items))
 	}
@@ -164,11 +235,40 @@ func TestOpenDataLoaderItems_TableCellsFallbackSparseRows(t *testing.T) {
 			map[string]any{"row": 5, "content": "z"},
 		},
 	}
-	items := openDataLoaderItems(root)
+	items, _ := openDataLoaderItemsWithGeometry(root, nil)
 	if len(items) != 1 {
 		t.Fatalf("items len = %d, want 1", len(items))
 	}
 	if got, _ := json.Marshal(items[0]); !strings.Contains(string(got), "z") {
 		t.Fatalf("item = %s, want sparse row text", string(got))
+	}
+}
+
+// A table that carries markup is built from it alone; its cells are not read.
+// A cells-only table is read by the rows that exist, so one far-off row index
+// does not become a scan of that length. Both cases would otherwise hold an
+// ingestion worker for as long as the scan takes.
+func TestOpenDataLoaderItems_FarOffCellRowIsNotScanned(t *testing.T) {
+	farOff := []any{
+		map[string]any{"row": 0.0, "content": "from cells"},
+		map[string]any{"row": 1e12, "content": "far"},
+	}
+	done := make(chan []map[string]any, 2)
+	go func() {
+		items, _ := openDataLoaderItemsWithGeometry(map[string]any{"type": "table", "html": "<table><tr><td>from markup</td></tr></table>", "cells": farOff}, nil)
+		done <- items
+		items, _ = openDataLoaderItemsWithGeometry(map[string]any{"type": "table", "cells": farOff}, nil)
+		done <- items
+	}()
+	for _, want := range [][][]string{{{"from markup"}}, {{"from cells"}, {"far"}}} {
+		select {
+		case items := <-done:
+			td, _ := items[0]["table"].(*entity.TableData)
+			if len(items) != 1 || td == nil || !reflect.DeepEqual(td.CellTexts(), want) {
+				t.Fatalf("items = %v, want table rows %v", items, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the table was not built within 5s: the row index is being scanned")
+		}
 	}
 }

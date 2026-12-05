@@ -85,10 +85,14 @@ const (
 
 // Request is the minimal surface needed to dispatch a chat call.
 type Request struct {
-	Driver           string
-	ModelName        string
-	APIKey           string
-	BaseURL          string
+	Driver    string
+	ModelName string
+	APIKey    string
+	BaseURL   string
+	// ModelID is the tenant-model ID of the resolved target when the request
+	// was resolved from a gp- group reference; the model-group failover flip
+	// retires exactly it. Empty for non-group references.
+	ModelID          string
 	Messages         []schema.Message
 	Temperature      *float64
 	TopP             *float64

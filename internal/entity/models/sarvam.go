@@ -1,0 +1,128 @@
+package models
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+)
+
+type SarvamModel struct {
+	*OpenAIAPICompatibleModel
+}
+
+func NewSarvamModel(baseURL map[string]string, urlSuffix URLSuffix) *SarvamModel {
+	return &SarvamModel{
+		OpenAIAPICompatibleModel: NewOpenAIAPICompatibleModel(baseURL, urlSuffix),
+	}
+}
+
+func (m *SarvamModel) Name() string {
+	return "sarvam"
+}
+
+func (m *SarvamModel) NewInstance(baseURL map[string]string) ModelDriver {
+	return NewSarvamModel(baseURL, m.baseModel.URLSuffix)
+}
+
+// sarvamModelListItem is one entry of Sarvam's GET /v2/models. Besides the
+// OpenAI fields it declares the model's type ("chat", "decision",
+// "embedding") and whether chat accepts image input.
+type sarvamModelListItem struct {
+	ID                 string `json:"id"`
+	Type               string `json:"type"`
+	SupportsImageInput bool   `json:"supports_image_input"`
+	ContextLength      *int   `json:"context_length"`
+}
+
+// ListModels reads the model types Sarvam declares in /v2/models instead of
+// guessing them from the model name, so models outside the bundled catalog
+// (for example Provisioned Throughput models) keep their vision type. Only
+// chat models are returned, because this driver serves only chat completions:
+// decision and embedding models use other endpoints. Entries without a type
+// fall back to name-based inference and are kept only if inferred as chat.
+func (m *SarvamModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
+	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
+		return nil, err
+	}
+	baseURL, err := m.baseModel.GetBaseURL(apiConfig)
+	if err != nil {
+		return nil, err
+	}
+	if baseURL == "" {
+		return nil, fmt.Errorf("missing base URL for Sarvam")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinURL(baseURL, m.baseModel.URLSuffix.Models), nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	if auth := BearerAuth(apiConfig); auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+
+	resp, err := m.baseModel.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var list struct {
+		Data []sarvamModelListItem `json:"data"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+	if list.Data == nil {
+		return nil, fmt.Errorf("invalid models list format")
+	}
+
+	models := make([]ListModelResponse, 0, len(list.Data))
+	for _, item := range list.Data {
+		name := strings.TrimSpace(item.ID)
+		if name == "" {
+			continue
+		}
+		entry := ListModelResponse{Name: name}
+		if item.ContextLength != nil && *item.ContextLength > 0 {
+			entry.ContextLength = item.ContextLength
+		}
+		switch strings.ToLower(strings.TrimSpace(item.Type)) {
+		case "":
+			entry.ModelTypes = InferModelTypes(name)
+			entry.ModelTypesInferred = true
+			if !slices.Contains(entry.ModelTypes, modelTypeChat) {
+				continue
+			}
+		case modelTypeChat:
+			entry.ModelTypes = []string{modelTypeChat}
+			if item.SupportsImageInput {
+				entry.ModelTypes = append(entry.ModelTypes, modelTypeVision)
+			}
+		default:
+			continue
+		}
+		models = append(models, entry)
+	}
+	return models, nil
+}
+
+// CheckConnection verifies the key and base URL with a model listing.
+func (m *SarvamModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	_, err := m.ListModels(ctx, apiConfig)
+	return err
+}

@@ -187,9 +187,6 @@ func TestTokenizerComponent_Invoke_EmptyChunks(t *testing.T) {
 	if got := out["embedding_token_consumption"]; got != 0 {
 		t.Errorf("embedding_token_consumption = %v, want 0", got)
 	}
-	if out["output_format"] != "chunks" {
-		t.Errorf("output_format = %v, want chunks", out["output_format"])
-	}
 }
 
 // TestTokenizerComponent_Invoke_NilChunks covers the nil-input
@@ -343,7 +340,7 @@ func TestTokenizerComponent_InputsOutputs_NonEmpty(t *testing.T) {
 	if len(outs) == 0 {
 		t.Error("Outputs() empty")
 	}
-	for _, key := range []string{"chunks", "output_format"} {
+	for _, key := range []string{"chunks"} {
 		if _, ok := outs[key]; !ok {
 			t.Errorf("Outputs() missing %q", key)
 		}
@@ -380,6 +377,39 @@ func TestTokenizerComponent_NewTokenizerComponent_Defaults(t *testing.T) {
 	}
 	if len(tc.param.SearchMethod) != 2 {
 		t.Errorf("search_method len = %d, want 2", len(tc.param.SearchMethod))
+	}
+}
+
+// TestTokenizerComponent_NewTokenizerComponent_FieldsReplaceDefault
+// verifies that a caller-supplied fields value is the full set, not an
+// addition to the ["text"] default, and that an empty value keeps it.
+func TestTokenizerComponent_NewTokenizerComponent_FieldsReplaceDefault(t *testing.T) {
+	cases := []struct {
+		name   string
+		fields any
+		want   []string
+	}{
+		{name: "string", fields: "summary", want: []string{"summary"}},
+		{name: "string slice", fields: []string{"text"}, want: []string{"text"}},
+		{name: "any slice", fields: []any{"keywords", "summary"}, want: []string{"keywords", "summary"}},
+		{name: "empty string slice", fields: []string{}, want: []string{"text"}},
+		{name: "empty any slice", fields: []any{}, want: []string{"text"}},
+		{name: "blank string", fields: "", want: []string{"text"}},
+		{name: "blank entries dropped", fields: []any{"keywords", ""}, want: []string{"keywords"}},
+		{name: "whitespace string", fields: "   ", want: []string{"text"}},
+		{name: "whitespace trimmed", fields: []string{" summary ", "  "}, want: []string{"summary"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewTokenizerComponent(map[string]any{"fields": tc.fields})
+			if err != nil {
+				t.Fatalf("NewTokenizerComponent: %v", err)
+			}
+			got := c.(*TokenizerComponent).param.Fields
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("fields = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -668,19 +698,13 @@ func TestChunkOrderInt_AllPathsUnconditional(t *testing.T) {
 		wantChunks   int
 	}{
 		{"chunks/full_text", []string{"full_text"},
-			map[string]any{"output_format": "chunks", "chunks": textChunks}, 3},
+			map[string]any{"chunks": textChunks}, 3},
 		{"chunks/embedding", []string{"embedding"},
-			map[string]any{"output_format": "chunks", "chunks": textChunks}, 3},
+			map[string]any{"chunks": textChunks}, 3},
 		{"chunks/full_text+embedding", []string{"full_text", "embedding"},
-			map[string]any{"output_format": "chunks", "chunks": textChunks}, 3},
+			map[string]any{"chunks": textChunks}, 3},
 		{"json/full_text", []string{"full_text"},
-			map[string]any{"output_format": "json", "json": jsonChunks}, 3},
-		{"markdown/full_text", []string{"full_text"},
-			map[string]any{"output_format": "markdown", "markdown": "# H\n\nbody one\n\nbody two"}, 1},
-		{"text/full_text", []string{"full_text"},
-			map[string]any{"output_format": "text", "text": "body text"}, 1},
-		{"html/full_text", []string{"full_text"},
-			map[string]any{"output_format": "html", "html": "<p>body text</p>"}, 1},
+			map[string]any{"json": jsonChunks}, 3},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -995,37 +1019,5 @@ func TestTokenizerComponent_ImportantKwd_Bounded(t *testing.T) {
 // EMPTY slice so the downstream "chunks" key is present as [].
 //
 // No-tag unit test: textPayloadToChunks is a pure function, no CGo pool needed.
-func TestTextPayloadToChunks_B1B2(t *testing.T) {
-	// B1: a real payload yields exactly one chunk with the text preserved.
-	payload := "plain payload body"
-	got := textPayloadToChunks(&payload)
-	if len(got) != 1 {
-		t.Fatalf("non-empty payload: len(chunks) = %d, want 1", len(got))
-	}
-	if got[0].Text != payload {
-		t.Errorf("chunk text = %q, want %q", got[0].Text, payload)
-	}
-
-	// B2: empty/whitespace/nil payloads must still return a non-nil EMPTY
-	// slice (so the chunks key is present as [] downstream), never nil.
-	for _, tc := range []struct {
-		name string
-		in   *string
-	}{
-		{"empty string", ptr("")},
-		{"whitespace only", ptr("   \n\t  ")},
-		{"nil pointer", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			out := textPayloadToChunks(tc.in)
-			if out == nil {
-				t.Fatalf("textPayloadToChunks(%s) = nil, want non-nil empty slice", tc.name)
-			}
-			if len(out) != 0 {
-				t.Errorf("textPayloadToChunks(%s) len = %d, want 0", tc.name, len(out))
-			}
-		})
-	}
-}
 
 func ptr(s string) *string { return &s }

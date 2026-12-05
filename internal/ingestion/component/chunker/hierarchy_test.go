@@ -85,9 +85,6 @@ func TestHierarchyTitleChunker_InvokeEmptyInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got, want := out["output_format"], "chunks"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
-	}
 	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 0 {
 		t.Errorf("chunks = %d, want 0", len(chunks))
@@ -106,7 +103,7 @@ func TestHierarchyTitleChunker_NestedHeadings(t *testing.T) {
 	input := "# H1\nbody1a\nbody1b\n## H2a\nbody2a1\nbody2a2\n## H2b\nbody2b1\n# H1-2\nbody-last"
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.md",
-		"text": input,
+		"json": []map[string]any{{"text": input, "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -135,7 +132,7 @@ func TestHierarchyTitleChunker_LeafOnlyDefault(t *testing.T) {
 	}
 	_, err = c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.md",
-		"text": "# A\nbody a\n## A1\nbody a1\n# B\nbody b",
+		"json": []map[string]any{{"text": "# A\nbody a\n## A1\nbody a1\n# B\nbody b", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -191,7 +188,7 @@ func TestHierarchyTitleChunker_InvokeDeterministic(t *testing.T) {
 	}
 	inputs := map[string]any{
 		"name": "doc.md",
-		"text": "# A\nbody a\n## A1\nbody a1\n## A2\nbody a2\n# B\nbody b",
+		"json": []map[string]any{{"text": "# A\nbody a\n## A1\nbody a1\n## A2\nbody a2\n# B\nbody b", "doc_type_kwd": "text"}},
 	}
 	var firstLen int
 	var firstTexts []string

@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/xuri/excelize/v2"
+
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/parser"
@@ -84,9 +85,6 @@ func TestParserComponent_InputsOutputs_NonEmpty(t *testing.T) {
 		if _, ok := in[key]; !ok {
 			t.Errorf("Inputs() missing runtime input key %q", key)
 		}
-	}
-	if _, ok := out["output_format"]; !ok {
-		t.Errorf("Outputs() missing key %q", "output_format")
 	}
 	if _, ok := out["json"]; !ok {
 		t.Errorf("Outputs() missing key %q", "json")
@@ -198,16 +196,19 @@ func TestNewParserComponentSkipsNonFamilyParams(t *testing.T) {
 	}
 }
 
-// A canvas saved by the Python frontend stores the Parser params in the
-// nested shape {outputs, setups: {pdf: {...}}}; the Go component reads the
-// flat shape with file families as top-level keys. The nested group must be
-// lifted instead of being treated as a bogus "setups" file family.
+func TestSpreadsheetDefaultsDoNotExposeRetiredOption(t *testing.T) {
+	if _, ok := defaultSetups()["spreadsheet"]["html4excel"]; ok {
+		t.Fatal("spreadsheet defaults expose the retired option")
+	}
+}
+
+// A canvas can store Parser params as nested setups; lift the families before use.
 func TestNewParserComponentFlattensNestedSetups(t *testing.T) {
 	component, err := NewParserComponent(map[string]any{
 		"outputs": map[string]any{"html": map[string]any{"type": "string"}},
 		"setups": map[string]any{
 			"pdf":         map[string]any{"parse_method": "vision"},
-			"spreadsheet": map[string]any{"html4excel": true},
+			"spreadsheet": map[string]any{"parse_method": "tcadp"},
 		},
 	})
 	if err != nil {
@@ -221,8 +222,8 @@ func TestNewParserComponentFlattensNestedSetups(t *testing.T) {
 	if got := parserComponent.setups["pdf"]["parse_method"]; got != "vision" {
 		t.Errorf("pdf parse_method = %v, want vision (nested setups not flattened)", got)
 	}
-	if got := parserComponent.setups["spreadsheet"]["html4excel"]; got != true {
-		t.Errorf("spreadsheet html4excel = %v, want true (nested setups not flattened)", got)
+	if got := parserComponent.setups["spreadsheet"]["parse_method"]; got != "tcadp" {
+		t.Errorf("spreadsheet parse_method = %v, want tcadp (nested setups not flattened)", got)
 	}
 
 	// When both shapes carry the same family, the top-level (Go-native, flat)
@@ -256,9 +257,6 @@ func TestParserComponent_Invoke_TextInput(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, want := out["output_format"], "json"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
 	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	jsonItems := parser.ItemsToMaps(jsonDocs)

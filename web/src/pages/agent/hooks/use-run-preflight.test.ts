@@ -7,8 +7,7 @@ import {
   useSaveGraphBeforeOpeningDebugDrawer,
 } from './use-save-graph';
 
-const mockSetAgent = jest.fn();
-const mockResetAgent = jest.fn();
+const mockSaveAgent = jest.fn();
 const mockBuildDslData = jest.fn();
 
 const mockResolveValidIds = jest.fn().mockResolvedValue(new Set(['model']));
@@ -21,8 +20,7 @@ jest.mock('@/components/model-tree-select', () => ({
 
 jest.mock('@/hooks/use-agent-request', () => ({
   useFetchAgent: () => ({ data: { title: 'Draft' } }),
-  useSetAgent: () => ({ setAgent: mockSetAgent, loading: false }),
-  useResetAgent: () => ({ resetAgent: mockResetAgent }),
+  useSaveAgent: () => ({ saveAgent: mockSaveAgent, loading: false }),
 }));
 jest.mock('./use-build-dsl', () => ({
   useBuildDslData: () => ({ buildDslData: mockBuildDslData }),
@@ -51,12 +49,11 @@ const node = (label: string, form: Record<string, unknown>) =>
 describe('Run preflight', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockSetAgent.mockResolvedValue({ code: 0 });
-    mockResetAgent.mockResolvedValue({ code: 0 });
+    mockSaveAgent.mockResolvedValue({ code: 0 });
     useGraphStore.setState({ nodes: [], edges: [], editedNodeFormIds: [] });
   });
 
-  it('blocks any run-blocking issue before saving, resetting or opening chat', async () => {
+  it('blocks any run-blocking issue before saving or opening chat', async () => {
     jest.mocked(checklist.collectCanvasIssues).mockReturnValueOnce([
       {
         nodeId: 'future-node',
@@ -77,8 +74,7 @@ describe('Run preflight', () => {
     expect(message.error).toHaveBeenCalledWith(
       'Future block: future.emptyEntry',
     );
-    expect(mockSetAgent).not.toHaveBeenCalled();
-    expect(mockResetAgent).not.toHaveBeenCalled();
+    expect(mockSaveAgent).not.toHaveBeenCalled();
     expect(show).not.toHaveBeenCalled();
   });
 
@@ -94,7 +90,6 @@ describe('Run preflight', () => {
         await result.current.handleRun();
       });
       expect(message.error).toHaveBeenCalledWith('Message: flow.messageMsg');
-      expect(mockResetAgent).not.toHaveBeenCalled();
       expect(show).not.toHaveBeenCalled();
     },
   );
@@ -112,8 +107,7 @@ describe('Run preflight', () => {
       await result.current.handleRun();
     });
     expect(message.error).not.toHaveBeenCalled();
-    expect(mockSetAgent).toHaveBeenCalled();
-    expect(mockResetAgent).toHaveBeenCalled();
+    expect(mockSaveAgent).toHaveBeenCalled();
     expect(show).toHaveBeenCalledTimes(1);
   });
 
@@ -140,8 +134,58 @@ describe('Run preflight', () => {
     await act(async () => {
       await result.current.saveGraph();
     });
-    expect(mockSetAgent).toHaveBeenCalled();
+    expect(mockSaveAgent).toHaveBeenCalled();
     expect(message.error).not.toHaveBeenCalled();
+  });
+
+  it('leaves publish validation errors to the global request interceptor', async () => {
+    const response = {
+      code: 102,
+      message:
+        '[Compiler] Compilation Template Group does not support empty value',
+    };
+    mockSaveAgent.mockResolvedValueOnce(response);
+    const { result } = renderHook(() => useSaveGraph());
+    let saveResult: unknown;
+
+    await act(async () => {
+      saveResult = await result.current.saveGraph(undefined, undefined, true);
+    });
+
+    expect(saveResult).toBe(response);
+    expect(mockSaveAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ release: 'true' }),
+    );
+    expect(message.error).not.toHaveBeenCalled();
+  });
+
+  it('reports DSL build exceptions and resolves the save promise', async () => {
+    mockBuildDslData.mockImplementationOnce(() => {
+      throw new Error('Unable to build agent DSL');
+    });
+    const { result } = renderHook(() => useSaveGraph());
+    let saveResult: unknown;
+
+    await act(async () => {
+      saveResult = await result.current.saveGraph();
+    });
+
+    expect(saveResult).toBeUndefined();
+    expect(message.error).toHaveBeenCalledWith('Unable to build agent DSL');
+    expect(mockSaveAgent).not.toHaveBeenCalled();
+  });
+
+  it('reports rejected agent save requests and resolves the save promise', async () => {
+    mockSaveAgent.mockRejectedValueOnce(new Error('Unable to save agent'));
+    const { result } = renderHook(() => useSaveGraph());
+    let saveResult: unknown;
+
+    await act(async () => {
+      saveResult = await result.current.saveGraph();
+    });
+
+    expect(saveResult).toBeUndefined();
+    expect(message.error).toHaveBeenCalledWith('Unable to save agent');
   });
 
   it('validates explicit nextNodes before opening chat', async () => {
@@ -156,6 +200,5 @@ describe('Run preflight', () => {
       await result.current.handleRun([node('Message', { content: [''] })]);
     });
     expect(show).not.toHaveBeenCalled();
-    expect(mockResetAgent).not.toHaveBeenCalled();
   });
 });

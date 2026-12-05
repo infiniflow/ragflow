@@ -18,15 +18,20 @@ package agentic_rag
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/entity/models"
 )
 
 func TestDecisionScopeRoundTrip(t *testing.T) {
@@ -76,20 +81,6 @@ func TestResolveDecisionBackendWithoutScope(t *testing.T) {
 	}
 }
 
-func TestJoinDecisionURL(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"https://host/compatible-mode/v1", "https://host/compatible-mode/v1/systemone"},
-		{"https://host/compatible-mode/v1/", "https://host/compatible-mode/v1/systemone"},
-		{"https://host/compatible-mode/v1/systemone", "https://host/compatible-mode/v1/systemone"},
-		{"", defaultDecisionURL},
-	}
-	for _, c := range cases {
-		if got := joinDecisionURL(c.in, defaultDecisionURL); got != c.want {
-			t.Errorf("joinDecisionURL(%q) = %q, want %q", c.in, got, c.want)
-		}
-	}
-}
-
 // The instance's own settings must not be needed for the backend to exist: a
 // missing database is a state the filter has to survive, not crash on.
 func TestDecisionModelIDForWithoutDatabase(t *testing.T) {
@@ -104,6 +95,9 @@ func TestDecisionModelIDForWithoutDatabase(t *testing.T) {
 // a mistake would silently hand one tenant another tenant's key.
 func setupDecisionConfigDB(t *testing.T) {
 	t.Helper()
+	if err := models.InitProviderManager("../../conf/models"); err != nil {
+		t.Fatalf("load model providers: %v", err)
+	}
 	// A unique name per test: a bare ":memory:" is shared across gorm.Open calls
 	// in this driver, so rows from one test would collide with the next.
 	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{TranslateError: true})
@@ -139,12 +133,16 @@ func seedTenantDecisionDefault(t *testing.T, db *gorm.DB, tenantID string, decis
 func seedDecisionModel(t *testing.T, db *gorm.DB, tenantID, modelName string, modelType int) (providerID, instanceID, modelID string) {
 	t.Helper()
 	tag := strings.ReplaceAll(t.Name(), "/", "-")
-	providerID = fmt.Sprintf("prov-%s-%s", tag, modelName)
+	providerID = fmt.Sprintf("prov-%s-%s", tag, tenantID)
 	instanceID = fmt.Sprintf("inst-%s-%s", tag, modelName)
 	modelID = fmt.Sprintf("model-%s-%s", tag, modelName)
+	provider := entity.TenantModelProvider{ID: providerID, ProviderName: "SystemOne", TenantID: tenantID}
+	if err := db.Where("tenant_id = ? AND provider_name = ?", tenantID, "SystemOne").FirstOrCreate(&provider).Error; err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	providerID = provider.ID
 	rows := []any{
-		&entity.TenantModelProvider{ID: providerID, ProviderName: "SystemOne-" + modelName, TenantID: tenantID},
-		&entity.TenantModelInstance{ID: instanceID, InstanceName: "qwen", ProviderID: providerID, APIKey: "key-" + modelName, Extra: `{"base_url":"https://host.example/v1"}`},
+		&entity.TenantModelInstance{ID: instanceID, InstanceName: "qwen", ProviderID: providerID, APIKey: "key-" + modelName, Extra: `{"base_url":"https://host.example/v1"}`, Status: "active"},
 		&entity.TenantModel{ID: modelID, ModelName: modelName, ProviderID: providerID, InstanceID: instanceID, ModelType: modelType, Status: "active"},
 	}
 	for _, row := range rows {
@@ -175,7 +173,7 @@ func TestResolveDecisionBackendUsesTenantDefault(t *testing.T) {
 	if got.model != "decision-model-preview" {
 		t.Errorf("model = %q", got.model)
 	}
-	if want := "https://host.example/v1/systemone"; got.url != want {
+	if want := "https://host.example/v1"; got.url != want {
 		t.Errorf("url = %q, want %q", got.url, want)
 	}
 }
@@ -207,10 +205,10 @@ func TestResolveDecisionBackendRejectsWrongModelType(t *testing.T) {
 
 	srv := decisionStub(t, []float64{0.9, 0.9, 0.9, 0.9}, 200, nil)
 	defer srv.Close()
-	env := backendFor(t, srv.URL, 0.15)
+	backendFor(t, srv.URL, 0.15)
 
-	if got := resolveDecisionBackend(withDecisionScope(context.Background(), "tenant-1", "")); got != env {
-		t.Fatalf("resolved %p, want the env backend (model is not a decision model)", got)
+	if got := resolveDecisionBackend(withDecisionScope(context.Background(), "tenant-1", "")); got != nil {
+		t.Fatalf("resolved %p, want no remote backend (model is not a decision model)", got)
 	}
 }
 
@@ -223,10 +221,10 @@ func TestResolveDecisionBackendRejectsForeignTenant(t *testing.T) {
 
 	srv := decisionStub(t, []float64{0.9, 0.9, 0.9, 0.9}, 200, nil)
 	defer srv.Close()
-	env := backendFor(t, srv.URL, 0.15)
+	backendFor(t, srv.URL, 0.15)
 
-	if got := resolveDecisionBackend(withDecisionScope(context.Background(), "tenant-1", "")); got != env {
-		t.Fatalf("resolved %p, want the env backend (model belongs to another tenant)", got)
+	if got := resolveDecisionBackend(withDecisionScope(context.Background(), "tenant-1", "")); got != nil {
+		t.Fatalf("resolved %p, want no remote backend (model belongs to another tenant)", got)
 	}
 }
 
@@ -278,5 +276,57 @@ func TestDecisionBackendCacheIsScopedToTenant(t *testing.T) {
 	}
 	if got := resolveDecisionBackend(withDecisionScope(context.Background(), "tenant-b", "")); got != nil {
 		t.Fatalf("tenant B received a cached backend it does not own (key %q)", got.key)
+	}
+}
+
+func TestResolvedDecisionBackendUsesSelectedProviderProtocol(t *testing.T) {
+	setupDecisionConfigDB(t)
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	t.Setenv(common.EnvDecisionPhrasings, "1")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/decisions" {
+			t.Errorf("request = %s %s, want POST /v1/decisions", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer key-gpt-6-luna" {
+			t.Errorf("incorrect instance credential")
+		}
+		var payload struct {
+			Model     string `json:"model"`
+			Input     string `json:"input"`
+			Questions []struct {
+				Name string `json:"name"`
+				Type string `json:"type"`
+			} `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(400)
+			return
+		}
+		if payload.Model != "gpt-6-luna" || payload.Input == "" || len(payload.Questions) != 1 || payload.Questions[0].Type != "predicate" {
+			t.Errorf("incorrect provider payload: %+v", payload)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"answers": []map[string]any{{"name": "p0_t0", "type": "predicate", "probability": 0.8}}})
+	}))
+	defer server.Close()
+	providerID, instanceID, modelID := seedDecisionModel(t, dao.DB, "tenant-1", "gpt-6-luna", int(entity.ModelTypeDecision))
+	if err := dao.DB.Model(&entity.TenantModelProvider{}).Where("id = ?", providerID).Update("provider_name", "OpenAI").Error; err != nil {
+		t.Fatal(err)
+	}
+	extra, _ := json.Marshal(map[string]string{"base_url": server.URL + "/v1"})
+	if err := dao.DB.Model(&entity.TenantModelInstance{}).Where("id = ?", instanceID).Update("extra", string(extra)).Error; err != nil {
+		t.Fatal(err)
+	}
+	seedTenantDecisionDefault(t, dao.DB, "tenant-1", modelID, nil)
+	backend := resolveDecisionBackend(withDecisionScope(t.Context(), "tenant-1", ""))
+	if backend == nil {
+		t.Fatal("selected provider did not resolve")
+	}
+	result, err := backend.askBatch(t.Context(), "Where is my order?", "", []string{"Your order ships tomorrow."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.probs) != 1 || result.probs[0] != 0.8 || !result.judged[0] {
+		t.Fatalf("incorrect normalized verdict: %+v", result)
 	}
 }

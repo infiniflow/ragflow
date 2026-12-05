@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -41,6 +42,10 @@ const (
 // sptr returns a pointer to the given string.
 func sptr(s string) *string { return &s }
 
+func isAccessDeniedOrHidden(err error) bool {
+	return errors.Is(err, permission.ErrPermissionDenied) || errors.Is(err, permission.ErrResourceNotFound)
+}
+
 // setupServiceTestDB initializes an in-memory SQLite database for service tests.
 func setupServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
@@ -51,6 +56,17 @@ func setupServiceTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
+
+	// An in-memory SQLite database is a separate database per connection. With
+	// the default pool, a concurrent query (e.g. the fire-and-forget ingest-log
+	// goroutine) opens a second connection that sees an empty schema and fails
+	// with "no such table". Pin the pool to a single connection so every query,
+	// on the test thread or the emit goroutine, reuses the migrated handle.
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("failed to acquire sql.DB: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 
 	if err = db.AutoMigrate(
 		&entity.Document{},
@@ -124,7 +140,7 @@ func serviceTestContext(t *testing.T, userID, tenantID string, additionalMemberI
 			}
 		}
 	}
-	return permission.WithSubject(t.Context(), permission.Subject{UserID: userID, TenantID: tenantID})
+	return permission.WithIdentity(t.Context(), userID, tenantID)
 }
 
 func getAPIConversationForTest(t *testing.T, db *gorm.DB, id string) *entity.API4Conversation {
@@ -200,7 +216,7 @@ func (fakeChatDocEngine) GetAggregation([]map[string]interface{}, string) []map[
 func (fakeChatDocEngine) GetHighlight([]map[string]interface{}, []string, string) map[string]string {
 	return nil
 }
-func (fakeChatDocEngine) RunSQL(context.Context, string, string, []string, string) ([]map[string]interface{}, error) {
+func (fakeChatDocEngine) RunSQL(context.Context, string, string) ([]map[string]interface{}, error) {
 	return nil, nil
 }
 func (fakeChatDocEngine) GetChunkIDs([]map[string]interface{}) []string { return nil }
@@ -232,6 +248,7 @@ func insertTestKB(t *testing.T, id, tenantID string, docNum, tokenNum, chunkNum 
 	t.Helper()
 	kb := &entity.Knowledgebase{
 		ID:         id,
+		UserID:     "user-1",
 		TenantID:   tenantID,
 		Name:       "test-kb",
 		EmbdID:     "embd-1",
@@ -253,6 +270,7 @@ func insertTestDoc(t *testing.T, id, kbID string, tokenNum, chunkNum int64) {
 	doc := &entity.Document{
 		ID:           id,
 		KbID:         kbID,
+		UserID:       "user-1",
 		ParserID:     "naive",
 		ParserConfig: entity.JSONMap{},
 		TokenNum:     tokenNum,

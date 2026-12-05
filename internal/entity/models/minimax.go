@@ -41,7 +41,7 @@ type MinimaxModel struct {
 //
 //	{"api_key": "...", "group_id": "..."}
 //
-// Otherwise api_key is the plain key and no group ID is sent. MiniMax
+// Otherwise, api_key is the plain key and no group ID is sent. MiniMax
 // authenticates the group through the GroupId query parameter, so a bundle
 // that is never unwrapped sends the whole JSON object as the Bearer token and
 // every call fails authentication.
@@ -170,8 +170,55 @@ func extractMinimaxErrorBody(body []byte) string {
 	return string(body)
 }
 
+// buildMinimaxRequestBody applies MiniMax thinking controls on both chat paths.
+func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Message, stream bool) (map[string]any, error) {
+	model := strings.ToLower(modelName)
+	alwaysThinking := model == "minimax-m4" || model == "minimax-m3.1-flash"
+	isM3 := model == "minimax-m3"
+	var effort string
+	if config != nil && config.Effort != nil {
+		effort = strings.ToLower(strings.TrimSpace(*config.Effort))
+	}
+	requestedOff := config != nil && (config.RequireThinkingOff || effort == "none")
+	if alwaysThinking && requestedOff {
+		return nil, fmt.Errorf("%s requires adaptive thinking and does not support effort none", modelName)
+	}
+
+	body := buildRequestBody(config, modelName, messages, stream)
+	if alwaysThinking {
+		body["thinking"] = map[string]any{"type": "adaptive"}
+		if effort != "" && effort != "default" {
+			body["reasoning_effort"] = effort
+		}
+	} else if config != nil {
+		// M3 supports switching thinking on or off, but ignores reasoning depth.
+		if !isM3 && config.Effort != nil {
+			body["reasoning_effort"] = *config.Effort
+		}
+		if isM3 && requestedOff {
+			body["thinking"] = map[string]any{"type": "disabled"}
+		} else if config.Thinking != nil {
+			if *config.Thinking {
+				body["thinking"] = map[string]any{"type": "adaptive"}
+				body["reasoning_split"] = true
+			} else {
+				body["thinking"] = map[string]any{"type": "disabled"}
+			}
+		}
+	}
+	if alwaysThinking || isM3 {
+		history := body["messages"].([]map[string]any)
+		for i, message := range messages {
+			if message.Role == "assistant" && message.ReasoningContent != "" {
+				history[i]["reasoning_content"] = message.ReasoningContent
+			}
+		}
+	}
+	return body, nil
+}
+
 // ChatWithMessages sends multiple messages with roles and returns response
-func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if err := m.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
 	}
@@ -183,31 +230,17 @@ func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, m
 		return nil, fmt.Errorf("messages is empty")
 	}
 
-	url, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
+	modelUrl, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
 	if err != nil {
 		return nil, err
 	}
 
-	// Build request body
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, false)
-
-	if chatModelConfig != nil {
-		if chatModelConfig.Thinking != nil {
-			if *chatModelConfig.Thinking {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "adaptive",
-				}
-				reqBody["reasoning_split"] = true
-			} else {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
-			}
-		}
-
+	reqBody, err := buildMinimaxRequestBody(modelConfig, modelName, messages, false)
+	if err != nil {
+		return nil, err
 	}
 
-	body, err := m.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
+	body, err := m.baseModel.doRequest(ctx, modelUrl, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -223,10 +256,10 @@ func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, m
 		return nil, fmt.Errorf("minimax API error: %s", errMsg)
 	}
 
-	return HandleNonStreamingResponse(ctx, body, modelUsage, chatModelConfig, OpenAIParserConfig)
+	return HandleNonStreamingResponse(ctx, body, modelUsage, modelConfig, OpenAIParserConfig)
 }
 
-// ChatStreamlyWithSender sends messages and streams response via sender function (best performance, no channel)
+// ChatStreamlyWithSender sends messages and streams response via sender function
 func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	if err := m.APIConfigCheck(apiConfig); err != nil {
 		return err
@@ -242,33 +275,18 @@ func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		return fmt.Errorf("sender is required")
 	}
 
-	url, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
+	modelUrl, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
 	if err != nil {
 		return err
 	}
 
-	// Build request body with streaming enabled
-	reqBody := buildRequestBody(modelConfig, modelName, messages, true)
-
-	if modelConfig != nil {
-		if modelConfig.Thinking != nil {
-			if *modelConfig.Thinking {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "adaptive",
-				}
-				reqBody["reasoning_split"] = true
-			} else {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
-			}
-		}
-
+	reqBody, err := buildMinimaxRequestBody(modelConfig, modelName, messages, true)
+	if err != nil {
+		return err
 	}
-
 	reqBody["stream_options"] = map[string]interface{}{"include_usage": true}
 
-	return m.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
+	return m.baseModel.doStreamRequest(ctx, modelUrl, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
 		// Pipe the response through a base_resp checker. MiniMax can send
 		// error events (e.g. rate limits) without a choices array, and the
 		// shared handler skips those silently. We surface them so the retry
@@ -333,7 +351,7 @@ func (m *MinimaxModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 	}
 	apiKey, _ := minimaxCredentials(apiConfig)
 
-	url, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Models)
+	modelUrl, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.Models)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +359,7 @@ func (m *MinimaxModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", modelUrl, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -380,7 +398,7 @@ func (m *MinimaxModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 }
 
 func (m *MinimaxModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
-	return nil, fmt.Errorf("%s, no such method", m.Name())
+	return nil, fmt.Errorf("%s: no such method: Balance", m.Name())
 }
 
 func (m *MinimaxModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
@@ -395,11 +413,11 @@ func (m *MinimaxModel) Rerank(ctx context.Context, modelName *string, request Re
 
 // TranscribeAudio transcribe audio
 func (m *MinimaxModel) TranscribeAudio(ctx context.Context, modelName *string, file *string, apiConfig *APIConfig, asrConfig *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", m.Name())
+	return nil, fmt.Errorf("%s: no such method: TranscribeAudio", m.Name())
 }
 
 func (m *MinimaxModel) TranscribeAudioWithSender(ctx context.Context, modelName *string, file *string, apiConfig *APIConfig, asrConfig *ASRConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	return fmt.Errorf("%s, no such method", m.Name())
+	return fmt.Errorf("%s: no such method: TranscribeAudioWithSender", m.Name())
 }
 
 // AudioSpeech convert text to audio
@@ -412,7 +430,7 @@ func (m *MinimaxModel) AudioSpeech(ctx context.Context, modelName *string, audio
 	}
 	apiKey, _ := minimaxCredentials(apiConfig)
 
-	url, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.TTS)
+	modelUrl, err := m.endpointURL(apiConfig, m.baseModel.URLSuffix.TTS)
 	if err != nil {
 		return nil, err
 	}
@@ -441,7 +459,7 @@ func (m *MinimaxModel) AudioSpeech(ctx context.Context, modelName *string, audio
 	ctx, cancel := context.WithTimeout(ctx, longOpCallTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, "POST", modelUrl, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -506,7 +524,7 @@ func (m *MinimaxModel) AudioSpeechWithSender(ctx context.Context, modelName *str
 	if ttsSuffix == "" {
 		ttsSuffix = "v1/t2a_v2"
 	}
-	url, err := m.endpointURL(apiConfig, ttsSuffix)
+	modelUrl, err := m.endpointURL(apiConfig, ttsSuffix)
 	if err != nil {
 		return err
 	}
@@ -538,7 +556,7 @@ func (m *MinimaxModel) AudioSpeechWithSender(ctx context.Context, modelName *str
 	ctx, cancel := context.WithTimeout(ctx, streamCallTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, "POST", modelUrl, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
@@ -585,22 +603,22 @@ func (m *MinimaxModel) AudioSpeechWithSender(ctx context.Context, modelName *str
 
 // OCRFile OCR file
 func (m *MinimaxModel) OCRFile(ctx context.Context, modelName *string, content []byte, url *string, apiConfig *APIConfig, ocrConfig *OCRConfig, modelUsage *common.ModelUsage) (*OCRFileResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", m.Name())
+	return nil, fmt.Errorf("%s: no such method: OCRFile", m.Name())
 }
 
 // ParseFile parse file
 func (m *MinimaxModel) ParseFile(ctx context.Context, modelName *string, content []byte, url *string, apiConfig *APIConfig, parseFileConfig *ParseFileConfig, modelUsage *common.ModelUsage) (*ParseFileResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", m.Name())
+	return nil, fmt.Errorf("%s: no such method: ParseFile", m.Name())
 }
 
 func (m *MinimaxModel) ListTasks(ctx context.Context, apiConfig *APIConfig) ([]ListTaskStatus, error) {
-	return nil, fmt.Errorf("%s, no such method", m.Name())
+	return nil, fmt.Errorf("%s: no such method: ListTasks", m.Name())
 }
 
 func (m *MinimaxModel) ShowTask(ctx context.Context, taskID string, apiConfig *APIConfig) (*TaskResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", m.Name())
+	return nil, fmt.Errorf("%s: no such method: ShowTask", m.Name())
 }
 
 func (m *MinimaxModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", m.Name())
+	return nil, fmt.Errorf("%s: no such method: Decide", m.Name())
 }

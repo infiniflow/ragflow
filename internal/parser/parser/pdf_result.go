@@ -81,21 +81,6 @@ func (p *PDFParser) NormalizeResult(ctx context.Context, filename string, result
 				fields["doc_type_kwd"] = "text"
 			}
 		}
-		if p.FlattenMediaToText {
-			// Flattened output keeps one text carrier per item. Structured
-			// tables (MinerU content_list, projected HTML) carry cells in
-			// `table` and footnotes in `text`; rendering the table preserves
-			// cells, caption, and footnote in that order. The render
-			// normalizes markup (header inference, escaping, whitespace), so
-			// it is not byte-identical to the source HTML, but it is
-			// content-preserving. Items without a table keep their text verbatim.
-			if table, ok := fields["table"].(*entity.TableData); ok && table != nil {
-				text, _ := fields["text"].(string)
-				fields["text"] = strings.TrimSpace(tableutil.RenderTableHTML(table) + "\n" + text)
-				delete(fields, "table")
-			}
-			fields["doc_type_kwd"] = "text"
-		}
 		items = appendPDFItem(items, fields)
 	}
 	if droppedPositions > 0 {
@@ -158,6 +143,15 @@ func (p *PDFParser) normalizePDFMarkdown(ctx context.Context, filename, markdown
 	}
 	if converted.File == nil {
 		converted.File = fileMeta
+	} else {
+		// The markdown parser always sets File with at least the name, so a
+		// nil check alone would silently drop producer-seeded metadata like
+		// page_count. Merge any keys the parser did not supply.
+		for key, value := range fileMeta {
+			if _, ok := converted.File[key]; !ok {
+				converted.File[key] = value
+			}
+		}
 	}
 	return p.NormalizeResult(ctx, filename, converted)
 }

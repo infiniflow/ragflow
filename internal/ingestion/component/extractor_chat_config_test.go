@@ -40,7 +40,7 @@ func (d namedDriver) Name() string { return d.name }
 // swapModelResolvers installs fake model resolvers for one test. Each argument
 // is optional; a nil argument leaves the corresponding production resolver in
 // place.
-func swapModelResolvers(t *testing.T, byConfig, byType func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, ref string) (models.ModelDriver, string, *models.APIConfig, int, error)) {
+func swapModelResolvers(t *testing.T, byConfig, byType func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, ref string) (models.ModelDriver, string, string, *models.APIConfig, int, error)) {
 	t.Helper()
 	origConfig, origType := resolveModelConfig, resolveTenantModelByType
 	t.Cleanup(func() {
@@ -50,14 +50,14 @@ func swapModelResolvers(t *testing.T, byConfig, byType func(ctx context.Context,
 		resolveModelConfig = byConfig
 	}
 	if byType != nil {
-		resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (models.ModelDriver, string, *models.APIConfig, int, error) {
+		resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
 			return byType(ctx, db, tenantID, modelType, "")
 		}
 	}
 }
 
 func TestResolveExtractorChatConfig_CompositePath(t *testing.T) {
-	swapModelResolvers(t, func(_ context.Context, _ *gorm.DB, tenantID string, modelType entity.ModelType, ref string) (models.ModelDriver, string, *models.APIConfig, int, error) {
+	swapModelResolvers(t, func(_ context.Context, _ *gorm.DB, tenantID string, modelType entity.ModelType, ref string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
 		if tenantID != "tenant-1" {
 			t.Errorf("tenantID = %q, want tenant-1", tenantID)
 		}
@@ -67,7 +67,7 @@ func TestResolveExtractorChatConfig_CompositePath(t *testing.T) {
 		if ref != "gpt-4o@openai" {
 			t.Errorf("ref = %q, want the composite reference", ref)
 		}
-		return namedDriver{name: "OpenAI"}, "gpt-4o", &models.APIConfig{ApiKey: ptr("sk-secret"), BaseURL: ptr("https://api.example.com")}, 0, nil
+		return namedDriver{name: "OpenAI"}, "gpt-4o", "", &models.APIConfig{ApiKey: ptr("sk-secret"), BaseURL: ptr("https://api.example.com")}, 0, nil
 	}, nil)
 
 	ctx := extractorStateCtx(t, "tenant-1")
@@ -90,8 +90,8 @@ func TestResolveExtractorChatConfig_CompositePath(t *testing.T) {
 }
 
 func TestResolveExtractorChatConfig_MixedCaseDriverAndNilAPIConfig(t *testing.T) {
-	swapModelResolvers(t, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (models.ModelDriver, string, *models.APIConfig, int, error) {
-		return namedDriver{name: "AzureOpenAI"}, "gpt-4o", nil, 0, nil
+	swapModelResolvers(t, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
+		return namedDriver{name: "AzureOpenAI"}, "gpt-4o", "", nil, 0, nil
 	}, nil)
 
 	got, err := resolveExtractorChatConfig(extractorStateCtx(t, "tenant-1"), nil, "gpt-4o@azure")
@@ -107,8 +107,8 @@ func TestResolveExtractorChatConfig_MixedCaseDriverAndNilAPIConfig(t *testing.T)
 }
 
 func TestResolveExtractorChatConfig_ResolverErrorIsWrapped(t *testing.T) {
-	swapModelResolvers(t, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, ref string) (models.ModelDriver, string, *models.APIConfig, int, error) {
-		return nil, "", nil, 0, errors.New("provider unreachable")
+	swapModelResolvers(t, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, ref string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
+		return nil, "", "", nil, 0, errors.New("provider unreachable")
 	}, nil)
 
 	_, err := resolveExtractorChatConfig(extractorStateCtx(t, "tenant-1"), nil, "gpt-4o@openai")
@@ -121,9 +121,9 @@ func TestResolveExtractorChatConfig_ResolverErrorIsWrapped(t *testing.T) {
 }
 
 func TestResolveExtractorChatConfig_NoTenantOrStateYieldsEmptyConfig(t *testing.T) {
-	swapModelResolvers(t, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (models.ModelDriver, string, *models.APIConfig, int, error) {
+	swapModelResolvers(t, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
 		t.Error("resolver must not run without a tenant_id")
-		return nil, "", nil, 0, nil
+		return nil, "", "", nil, 0, nil
 	}, nil)
 
 	for name, ctx := range map[string]context.Context{
@@ -143,11 +143,11 @@ func TestResolveExtractorChatConfig_NoTenantOrStateYieldsEmptyConfig(t *testing.
 }
 
 func TestResolveExtractorChatDefaultConfig_TenantDefault(t *testing.T) {
-	swapModelResolvers(t, nil, func(_ context.Context, _ *gorm.DB, tenantID string, modelType entity.ModelType, _ string) (models.ModelDriver, string, *models.APIConfig, int, error) {
+	swapModelResolvers(t, nil, func(_ context.Context, _ *gorm.DB, tenantID string, modelType entity.ModelType, _ string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
 		if tenantID != "tenant-1" || modelType != entity.ModelTypeChat {
 			t.Errorf("resolver args = (%q, %v)", tenantID, modelType)
 		}
-		return namedDriver{name: "SiliconFlow"}, "bge-m3", &models.APIConfig{ApiKey: ptr("sk-default"), BaseURL: ptr("https://api.siliconflow.cn")}, 0, nil
+		return namedDriver{name: "SiliconFlow"}, "bge-m3", "", &models.APIConfig{ApiKey: ptr("sk-default"), BaseURL: ptr("https://api.siliconflow.cn")}, 0, nil
 	})
 
 	got := resolveExtractorChatDefaultConfig(extractorStateCtx(t, "tenant-1"), nil)
@@ -164,8 +164,8 @@ func TestResolveExtractorChatDefaultConfig_TenantDefault(t *testing.T) {
 
 func TestResolveExtractorChatDefaultConfig_FailuresYieldEmptyConfig(t *testing.T) {
 	t.Run("resolver error", func(t *testing.T) {
-		swapModelResolvers(t, nil, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (models.ModelDriver, string, *models.APIConfig, int, error) {
-			return nil, "", nil, 0, errors.New("no default model")
+		swapModelResolvers(t, nil, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
+			return nil, "", "", nil, 0, errors.New("no default model")
 		})
 		if got := resolveExtractorChatDefaultConfig(extractorStateCtx(t, "tenant-1"), nil); got != (extractorChatConfig{}) {
 			t.Fatalf("config = %+v, want the empty config on resolver error", got)
@@ -173,8 +173,8 @@ func TestResolveExtractorChatDefaultConfig_FailuresYieldEmptyConfig(t *testing.T
 	})
 
 	t.Run("nil driver", func(t *testing.T) {
-		swapModelResolvers(t, nil, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (models.ModelDriver, string, *models.APIConfig, int, error) {
-			return nil, "bge-m3", nil, 0, nil
+		swapModelResolvers(t, nil, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
+			return nil, "bge-m3", "", nil, 0, nil
 		})
 		if got := resolveExtractorChatDefaultConfig(extractorStateCtx(t, "tenant-1"), nil); got != (extractorChatConfig{}) {
 			t.Fatalf("config = %+v, want the empty config on a nil driver", got)
@@ -182,9 +182,9 @@ func TestResolveExtractorChatDefaultConfig_FailuresYieldEmptyConfig(t *testing.T
 	})
 
 	t.Run("no tenant", func(t *testing.T) {
-		swapModelResolvers(t, nil, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (models.ModelDriver, string, *models.APIConfig, int, error) {
+		swapModelResolvers(t, nil, func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
 			t.Error("resolver must not run without a tenant_id")
-			return nil, "", nil, 0, nil
+			return nil, "", "", nil, 0, nil
 		})
 		if got := resolveExtractorChatDefaultConfig(t.Context(), nil); got != (extractorChatConfig{}) {
 			t.Fatalf("config = %+v, want the empty config without canvas state", got)

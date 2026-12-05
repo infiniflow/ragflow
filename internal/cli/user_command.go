@@ -18,7 +18,6 @@ package cli
 
 import (
 	"bufio"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -32,8 +31,6 @@ import (
 	"ragflow/internal/cli/utils"
 	"ragflow/internal/common"
 	"ragflow/internal/parser/chunk"
-	"ragflow/internal/parser/parser"
-	"ragflow/internal/utility"
 	"strings"
 	"time"
 )
@@ -52,12 +49,21 @@ func (c *CLI) APIShowVersionCommand(commandCount int, cmd *Command) (ResponseIf,
 		return nil, fmt.Errorf("failed to show version: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
 	}
 
-	var result KeyValueResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
+	var payload struct {
+		Code int `json:"code"`
+		Data struct {
+			Version string `json:"version"`
+		} `json:"data"`
+	}
+	if err = json.Unmarshal(resp.Body, &payload); err != nil {
 		return nil, fmt.Errorf("show version failed: invalid JSON (%w)", err)
 	}
-	result.Key = "version"
-	result.Duration = resp.Duration
+	result := KeyValueResponse{
+		Code:     payload.Code,
+		Key:      "version",
+		Value:    payload.Data.Version,
+		Duration: resp.Duration,
+	}
 
 	return &result, nil
 }
@@ -978,7 +984,7 @@ func (c *CLI) DevCreateChunkStoreCommand(commandCount int, cmd *Command) (Respon
 		"vector_size": vectorSize,
 	}
 
-	resp, err := httpClient.Request(commandCount, "POST", "/tenant/chunk_store", httpClient.AuthKind(), nil, payload)
+	resp, err := httpClient.Request(commandCount, "POST", "/tenant/chunk-store", httpClient.AuthKind(), nil, payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create chunk store: %w", err)
 	}
@@ -1030,7 +1036,7 @@ func (c *CLI) DevDropChunkStoreCommand(commandCount int, cmd *Command) (Response
 		"kb_id": datasetID,
 	}
 
-	resp, err := httpClient.Request(commandCount, "DELETE", "/tenant/chunk_store", httpClient.AuthKind(), nil, payload)
+	resp, err := httpClient.Request(commandCount, "DELETE", "/tenant/chunk-store", httpClient.AuthKind(), nil, payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to drop chunk store: %w", err)
 	}
@@ -1067,7 +1073,7 @@ func (c *CLI) DevCreateMetadataStoreCommand(commandCount int, cmd *Command) (Res
 		return nil, err
 	}
 
-	resp, err := httpClient.Request(commandCount, "POST", "/tenant/metadata_store", httpClient.AuthKind(), nil, nil)
+	resp, err := httpClient.Request(commandCount, "POST", "/tenant/metadata-store", httpClient.AuthKind(), nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create metadata store: %w", err)
 	}
@@ -1104,7 +1110,7 @@ func (c *CLI) DevDropMetadataStoreCommand(commandCount int, cmd *Command) (Respo
 		return nil, err
 	}
 
-	resp, err := httpClient.Request(commandCount, "DELETE", "/tenant/metadata_store", httpClient.AuthKind(), nil, nil)
+	resp, err := httpClient.Request(commandCount, "DELETE", "/tenant/metadata-store", httpClient.AuthKind(), nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to drop metadata store: %w", err)
 	}
@@ -1183,7 +1189,7 @@ func (c *CLI) APIListGroupsCommand(commandCount int, cmd *Command) (ResponseIf, 
 		return nil, err
 	}
 
-	resp, err := httpClient.Request(commandCount, "GET", "/groups", httpClient.AuthKind(), nil, nil)
+	resp, err := httpClient.Request(commandCount, "GET", "/models/groups", httpClient.AuthKind(), nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list groups: %w", err)
 	}
@@ -1255,16 +1261,16 @@ func (c *CLI) APIListModelGroupCommand(commandCount int, cmd *Command) (Response
 	return HandleCommonResponse(resp, "get group")
 }
 
-// APIAddGroupModelCommand ADD 'model@instance@provider' GROUP 'group_name'
+// APIAddGroupModelCommand ADD 'model@instance@provider' GROUP 'group_id'
 func (c *CLI) APIAddGroupModelCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 	httpClient, err := c.apiModeClient()
 	if err != nil {
 		return nil, err
 	}
 
-	groupName, ok := cmd.Params["group_name"].(string)
+	groupID, ok := cmd.Params["group_id"].(string)
 	if !ok {
-		return nil, fmt.Errorf("group name not provided")
+		return nil, fmt.Errorf("group id not provided")
 	}
 
 	payload := map[string]interface{}{}
@@ -1276,7 +1282,7 @@ func (c *CLI) APIAddGroupModelCommand(commandCount int, cmd *Command) (ResponseI
 		return nil, fmt.Errorf("model identifier not provided")
 	}
 
-	url := utils.APIPath("/models/groups", groupName) + "/model"
+	url := utils.APIPath("/models/groups", groupID) + "/model"
 
 	resp, err := httpClient.Request(commandCount, "POST", url, httpClient.AuthKind(), nil, payload)
 	if err != nil {
@@ -1286,28 +1292,25 @@ func (c *CLI) APIAddGroupModelCommand(commandCount int, cmd *Command) (ResponseI
 	return HandleSimpleResponse(resp, "add model to group")
 }
 
-// APIDeleteGroupModelCommand DELETE 'model@instance@provider' GROUP 'group_name'
+// APIDeleteGroupModelCommand DELETE 'model@instance@provider' GROUP 'group_id'
 func (c *CLI) APIDeleteGroupModelCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 	httpClient, err := c.apiModeClient()
 	if err != nil {
 		return nil, err
 	}
 
-	groupName, ok := cmd.Params["group_name"].(string)
+	groupID, ok := cmd.Params["group_id"].(string)
 	if !ok {
-		return nil, fmt.Errorf("group name not provided")
+		return nil, fmt.Errorf("group id not provided")
 	}
 
-	payload := map[string]interface{}{}
-	if v, ok := cmd.Params["composite_model_name"].(string); ok && v != "" {
-		payload["composite_model_name"] = v
-	} else if v, ok := cmd.Params["model_id"].(string); ok && v != "" {
-		payload["model_id"] = v
-	} else {
-		return nil, fmt.Errorf("model identifier not provided")
+	compositeModelName, ok := cmd.Params["composite_model_name"].(string)
+	if !ok || compositeModelName == "" {
+		return nil, fmt.Errorf("composite model name not provided")
 	}
+	payload := map[string]interface{}{"composite_model_name": compositeModelName}
 
-	url := utils.APIPath("/models/groups", groupName) + "/model"
+	url := utils.APIPath("/models/groups", groupID) + "/model"
 
 	resp, err := httpClient.Request(commandCount, "DELETE", url, httpClient.AuthKind(), nil, payload)
 	if err != nil {
@@ -1341,19 +1344,19 @@ func (c *CLI) APICreateModelGroupCommand(commandCount int, cmd *Command) (Respon
 	return HandleSimpleResponse(resp, "create group")
 }
 
-// APIDeleteModelGroupCommand DELETE GROUP 'group_name'
+// APIDeleteModelGroupCommand DELETE GROUP 'group_id'
 func (c *CLI) APIDeleteModelGroupCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 	httpClient, err := c.apiModeClient()
 	if err != nil {
 		return nil, err
 	}
 
-	groupName, ok := cmd.Params["group_name"].(string)
+	groupID, ok := cmd.Params["group_id"].(string)
 	if !ok {
-		return nil, fmt.Errorf("group name not provided")
+		return nil, fmt.Errorf("group id not provided")
 	}
 
-	url := utils.APIPath("/models/groups", groupName)
+	url := utils.APIPath("/models/groups", groupID)
 
 	resp, err := httpClient.Request(commandCount, "DELETE", url, httpClient.AuthKind(), nil, nil)
 	if err != nil {
@@ -1787,7 +1790,7 @@ func (c *CLI) APIChatToModelCommand(commandCount int, cmd *Command) (ResponseIf,
 	effort := cmd.Params["effort"].(string)
 	verbosity := cmd.Params["verbosity"].(string)
 
-	url := "/chat/to_model"
+	url := "/chat/to-model"
 
 	payload := map[string]interface{}{
 		"messages": formattedMessages,
@@ -1802,8 +1805,10 @@ func (c *CLI) APIChatToModelCommand(commandCount int, cmd *Command) (ResponseIf,
 		payload["model_id"] = modelID
 	}
 
-	if thinking {
+	if thinking || effort == "none" {
 		payload["effort"] = effort
+	}
+	if thinking {
 		payload["verbosity"] = verbosity
 	}
 
@@ -2939,16 +2944,18 @@ func (c *CLI) DevRemoveChunksCommand(commandCount int, cmd *Command) (ResponseIf
 	var result SimpleResponse
 	result.Code = int(code)
 	if result.Code == 0 {
-		deletedCount := int64(0)
-		switch data := resJSON["data"].(type) {
-		case float64:
-			deletedCount = int64(data)
-		case map[string]interface{}:
-			var count float64
-			if count, ok = data["deleted_count"].(float64); ok {
-				deletedCount = int64(count)
-			}
+		var payload struct {
+			Data *struct {
+				DeletedCount *int64 `json:"deleted_count"`
+			} `json:"data"`
 		}
+		if err := json.Unmarshal(resp.Body, &payload); err != nil {
+			return nil, fmt.Errorf("invalid chunk deletion response: %w", err)
+		}
+		if payload.Data == nil || payload.Data.DeletedCount == nil || *payload.Data.DeletedCount < 0 {
+			return nil, fmt.Errorf("invalid response format: data.deleted_count must be a non-negative integer")
+		}
+		deletedCount := *payload.Data.DeletedCount
 		result.Message = fmt.Sprintf("Success to remove chunks from document %s: %d chunks deleted", docID, deletedCount)
 	} else {
 		result.Message = fmt.Sprintf("Failed to remove chunks: %v", resJSON)
@@ -2986,69 +2993,6 @@ func (c *CLI) APIParseDocumentsCommand(commandCount int, cmd *Command) (Response
 	}
 
 	return HandleSimpleResponse(resp, "parse documents")
-}
-
-func (c *CLI) APIParseLocalFileCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	if c.Config.CLIMode != APIMode {
-		return nil, fmt.Errorf("this command is only allowed in USER mode")
-	}
-
-	filename, ok := cmd.Params["filename"].(string)
-	if !ok {
-		return nil, fmt.Errorf("filename not provided")
-	}
-	visionModel, ok := cmd.Params["vision_model"].(string)
-	if !ok {
-		visionModel = ""
-	}
-	chatModel, ok := cmd.Params["chat_model"].(string)
-	if !ok {
-		chatModel = ""
-	}
-	asrModel, ok := cmd.Params["asr_model"].(string)
-	if !ok {
-		asrModel = ""
-	}
-	ocrModel, ok := cmd.Params["ocr_model"].(string)
-	if !ok {
-		ocrModel = ""
-	}
-	embeddingModel, ok := cmd.Params["embedding_model"].(string)
-	if !ok {
-		embeddingModel = ""
-	}
-	docParseModel, ok := cmd.Params["doc_parse_model"].(string)
-	if !ok {
-		docParseModel = ""
-	}
-
-	fileType := utility.GetFileType(filename)
-	fileParser, err := parser.GetParser(fileType)
-	if err != nil {
-		return nil, err
-	}
-
-	fileContent, err := os.ReadFile(filename)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read dsl file: %w", err)
-	}
-
-	ctx := context.Background()
-	parseResult := fileParser.ParseWithResult(ctx, filename, fileContent)
-	if parseResult.Err != nil {
-		return nil, formatRequestError("parse local file", parseResult.Err)
-	}
-
-	var result SimpleResponse
-	result.Code = 0
-	// codeql[go/clear-text-logging] False positive: filename is
-	// reduced to filepath.Base(...) so the full path (which can
-	// contain user-identifying directory components) never reaches
-	// the log. The format is operator-facing status output, not a
-	// server log.
-	result.Message = fmt.Sprintf("Success to parse local file %q, vision: %v, chat: %v, asr: %v, ocr: %v, embedding: %v, doc_parse: %v", filepath.Base(filename), visionModel, chatModel, asrModel, ocrModel, embeddingModel, docParseModel)
-	fmt.Println(result.Message)
-	return &result, nil
 }
 
 // formatRequestError Uniformly handle and format network errors in HTTP requests
@@ -3123,7 +3067,7 @@ func (c *CLI) APIListSyncLogsCommand(commandCount int, cmd *Command) (ResponseIf
 		datasetID = id
 	}
 
-	url := "/connectors/sync_logs"
+	url := "/connectors/sync-logs"
 	query := netUrl.Values{}
 	if datasetID != "" {
 		query.Set("dataset_id", datasetID)
@@ -3197,6 +3141,21 @@ func (c *CLI) APIListEnvironmentsCommand(commandCount int, cmd *Command) (Respon
 	}
 
 	return HandleCommonResponse(resp, "list environments")
+}
+
+// APICheckLicenseCommand checks the system license (api mode only).
+func (c *CLI) APICheckLicenseCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	httpClient, err := c.apiModeClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := httpClient.Request(commandCount, "GET", "/system/license", httpClient.AuthKind(), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check license: %w", err)
+	}
+
+	return HandleCommonDataResponse(resp, "check license")
 }
 
 func (c *CLI) APIStartIngestionCommand(commandCount int, cmd *Command) (ResponseIf, error) {
@@ -4102,17 +4061,12 @@ func (c *CLI) APIShowModelGroupCommand(commandCount int, cmd *Command) (Response
 		return nil, err
 	}
 
-	// Build the query with url.Values rather than Sprintf: the group name is
-	// caller-supplied and may contain characters that need percent-encoding.
-	query := netUrl.Values{}
-	if v, ok := cmd.Params["group_name"].(string); ok && v != "" {
-		query.Set("group_name", v)
+	groupID, ok := cmd.Params["group_id"].(string)
+	if !ok || groupID == "" {
+		return nil, fmt.Errorf("group id not provided")
 	}
 
-	url := "/models/groups"
-	if encoded := query.Encode(); encoded != "" {
-		url += "?" + encoded
-	}
+	url := utils.APIPath("/models/groups", groupID)
 
 	resp, err := httpClient.Request(commandCount, "GET", url, httpClient.AuthKind(), nil, nil)
 	if err != nil {

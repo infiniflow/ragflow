@@ -2,7 +2,6 @@ import { HomeCard } from '@/components/home-card';
 import { MoreButton } from '@/components/more-button';
 import { SharedBadge } from '@/components/shared-badge';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import {
   Tooltip,
   TooltipContent,
@@ -10,41 +9,18 @@ import {
 } from '@/components/ui/tooltip';
 import { AgentCategory } from '@/constants/agent';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
-import { AgentListItemType, IFlow } from '@/interfaces/database/agent';
-import { CanvasCategoryToFlowType, FlowType, FlowTypeConfig } from './constant';
+import { IFlow } from '@/interfaces/database/agent';
+import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
+import { useCallback, useRef, useState } from 'react';
 import { AgentDropdown } from './agent-dropdown';
 import { useRenameAgent } from './use-rename-agent';
-import { useRef, useState } from 'react';
 import { Tag } from 'lucide-react';
 
 export type DatasetCardProps = {
-  data: IFlow & { type?: AgentListItemType };
-} & Pick<ReturnType<typeof useRenameAgent>, 'showAgentRenameModal'>;
-
-function AgentTypeIcon({
-  data,
-}: {
-  data: IFlow & { type?: AgentListItemType };
-}) {
-  const flowType =
-    data.type === AgentListItemType.CompilationTemplateGroup
-      ? FlowType.Compiler
-      : CanvasCategoryToFlowType[data.canvas_category ?? ''];
-
-  const config = flowType ? FlowTypeConfig[flowType] : null;
-
-  if (!config) {
-    return null;
-  }
-
-  const Icon = config.icon;
-
-  return (
-    <Button variant={'ghost'} size={'sm'}>
-      <Icon style={{ color: config.color }} />
-    </Button>
-  );
-}
+  data: IFlow;
+} & Pick<ReturnType<typeof useRenameAgent>, 'showAgentRenameModal'> & {
+    showPrivilegeModal(): void;
+  };
 
 function AgentTags({ tags }: { tags?: string }) {
   const list = (tags || '')
@@ -73,6 +49,7 @@ function AgentTags({ tags }: { tags?: string }) {
             <Badge
               key={tag}
               variant="secondary"
+
               className="text-xs font-normal mr-1 space-x-1"
             >
               <Tag className="size-3" />
@@ -99,8 +76,23 @@ function AgentTags({ tags }: { tags?: string }) {
   );
 }
 
-export function AgentCard({ data, showAgentRenameModal }: DatasetCardProps) {
+export function AgentCard({
+  data,
+  showAgentRenameModal,
+  showPrivilegeModal,
+}: DatasetCardProps) {
   const { navigateToAgent } = useNavigatePage();
+  const { setCollapsed: setPrimarySidebarCollapsed } = useSidebarCollapse();
+
+  const handleCardClick = useCallback(() => {
+    setPrimarySidebarCollapsed(true);
+    navigateToAgent(data.id, data.canvas_category as AgentCategory)();
+  }, [
+    data.canvas_category,
+    data.id,
+    navigateToAgent,
+    setPrimarySidebarCollapsed,
+  ]);
 
   return (
     <HomeCard
@@ -112,18 +104,20 @@ export function AgentCard({ data, showAgentRenameModal }: DatasetCardProps) {
         release_time: data.release_time,
       }}
       moreDropdown={
-        <AgentDropdown showAgentRenameModal={showAgentRenameModal} agent={data}>
-          <MoreButton></MoreButton>
+        <AgentDropdown
+          showAgentRenameModal={showAgentRenameModal}
+          agent={data}
+          showPrivilegeModal={showPrivilegeModal}
+        >
+          <MoreButton />
         </AgentDropdown>
       }
-      sharedBadge={<SharedBadge>{data.nickname}</SharedBadge>}
-      onClick={
-        // data.canvas_category === AgentCategory.DataflowCanvas
-        //   ? navigateToDataflow(data.id)
-        //   :
-        navigateToAgent(data?.id, data.canvas_category as AgentCategory)
+      sharedBadge={
+        <SharedBadge userId={data.user_id} ownerNickname={data.nickname}>
+          {data.nickname}
+        </SharedBadge>
       }
-      icon={<AgentTypeIcon data={data} />}
+      onClick={handleCardClick}
       extra={<AgentTags tags={data.tags} />}
       showReleaseTime
     />

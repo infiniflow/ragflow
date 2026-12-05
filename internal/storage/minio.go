@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"ragflow/internal/common"
 	"ragflow/internal/server/config"
+	"strings"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -33,10 +34,11 @@ import (
 
 // MinioStorage implements Storage interface for MinIO
 type MinioStorage struct {
-	client     *minio.Client
-	bucket     string // default bucket
-	prefixPath string // default prefix path
-	config     config.MinioConfig
+	client       *minio.Client
+	healthClient *http.Client
+	bucket       string // default bucket
+	prefixPath   string // default prefix path
+	config       config.MinioConfig
 }
 
 // NewMinioStorage creates a new MinIO storage instance
@@ -54,17 +56,26 @@ func NewMinioStorage(config config.MinioConfig) (*MinioStorage, error) {
 	return storage, nil
 }
 
-func (m *MinioStorage) connect() error {
-	var transport http.RoundTripper
+func newMinioTransport(cfg config.MinioConfig) (*http.Transport, error) {
+	transport, err := minio.DefaultTransport(cfg.Secure)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create default transport: %w", err)
+	}
 
-	// Configure transport for SSL/TLS verification
-	if m.config.Secure {
-		verify := m.config.Verify
-		transport = &http.Transport{
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: !verify,
-			},
+	if cfg.Secure {
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
 		}
+		transport.TLSClientConfig.InsecureSkipVerify = !cfg.Verify
+	}
+
+	return transport, nil
+}
+
+func (m *MinioStorage) connect() error {
+	transport, err := newMinioTransport(m.config)
+	if err != nil {
+		return fmt.Errorf("failed to create MinIO transport: %w", err)
 	}
 
 	client, err := minio.New(m.config.Host, &minio.Options{
@@ -78,6 +89,12 @@ func (m *MinioStorage) connect() error {
 	}
 
 	m.client = client
+	m.healthClient = &http.Client{
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	return nil
 }
 
@@ -103,19 +120,30 @@ func (m *MinioStorage) resolveBucketAndPath(bucket, fnm string) (string, string)
 
 func (m *MinioStorage) Type() string { return "minio" }
 
-// Health checks MinIO service availability
+// Health checks endpoint liveness with a read-only probe, not bucket permissions.
 func (m *MinioStorage) Health(ctx context.Context) bool {
-	cancelFunction, err := m.client.HealthCheck(time.Second * 5)
-	if cancelFunction != nil {
-		defer cancelFunction()
-	}
-
-	if err != nil {
-		common.Warn("Failed to check MinIO health", zap.Error(err))
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if probeCtx.Err() != nil {
 		return false
 	}
 
-	return m.client.IsOnline()
+	healthURL := m.client.EndpointURL()
+	healthURL.Path = "/minio/health/live"
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodHead, healthURL.String(), nil)
+	if err != nil {
+		return false
+	}
+	resp, err := m.healthClient.Do(req)
+	if err != nil {
+		if probeCtx.Err() == nil {
+			common.Warn("Failed to check MinIO health", zap.Error(err))
+		}
+		return false
+	}
+	defer resp.Body.Close()
+
+	return probeCtx.Err() == nil && resp.StatusCode == http.StatusOK
 }
 
 // Put uploads an object to MinIO
@@ -279,17 +307,17 @@ func (m *MinioStorage) BucketExistsWithError(ctx context.Context, bucket string)
 }
 
 func (m *MinioStorage) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {
-
+	bucket, prefix := m.resolveBucketAndPath(bucket, "")
 	var objects []string
 	for obj := range m.client.ListObjects(ctx, bucket, minio.ListObjectsOptions{
-		Prefix:    "",
+		Prefix:    prefix,
 		Recursive: true,
 	}) {
 		if obj.Err != nil {
 			common.Warn("Failed to list objects", zap.Error(obj.Err))
 			return nil, obj.Err
 		}
-		objects = append(objects, obj.Key)
+		objects = append(objects, strings.TrimPrefix(obj.Key, prefix))
 	}
 
 	return objects, nil

@@ -15,7 +15,7 @@
 //
 
 // TableChunker emits one chunk per upstream table row. It is the faithful
-// Go port of the Python `table` chunk method, whose docstring states:
+// Go port of the `table` chunk method, whose docstring states
 // "Every row in table will be treated as a chunk."
 //
 // Unlike TokenChunker (which token-shreds a row's text into multiple
@@ -23,7 +23,7 @@
 // TableChunker keeps the row as the unit of chunking. Every table arrives as
 // structured TableData on ChunkDoc.TableData — the parsers emit captioned
 // table segments — and each data row becomes one chunk whose text repeats the
-// column names in the Python "- field: value" line format, carrying its own
+// column names in the "- field: value" line format, carrying its own
 // position tuple when the item is a spreadsheet item with a row-aligned
 // matrix. A table whose only row is the header stays one whole chunk.
 package chunker
@@ -40,8 +40,6 @@ import (
 
 	"gorm.io/gorm"
 )
-
-const ComponentNameTableChunker = "TableChunker"
 
 type tableChunkerParam struct{}
 
@@ -85,30 +83,12 @@ func (c *TableChunkerComponent) invoke(_ context.Context, inputs map[string]any)
 		return inputErrorOutput(err), nil
 	}
 
-	switch upstream.OutputFormat {
-	case schema.PayloadFormatMarkdown:
-		if upstream.MarkdownResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.MarkdownResult, "text"), nil
-	case schema.PayloadFormatText:
-		if upstream.TextResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.TextResult, "text"), nil
-	case schema.PayloadFormatHTML:
-		if upstream.HTMLResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.HTMLResult, "text"), nil
-	default:
-		// Row-structured payload: one chunk per upstream record.
-		items := tableItems(upstream.JSONResult, upstream.Chunks)
-		if len(items) == 0 {
-			return emptyOutputs(), nil
-		}
-		return chunkOutputs(items), nil
+	// Row-structured payload: one chunk per upstream record.
+	items := tableItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), nil)
+	if len(items) == 0 {
+		return emptyOutputs(), nil
 	}
+	return chunkOutputs(items), nil
 }
 
 // tableItems returns the per-row records, preferring JSONResult and
@@ -153,7 +133,6 @@ func expandHTMLTableRows(item schema.ChunkDoc) []schema.ChunkDoc {
 		out.TableData = nil
 		return []schema.ChunkDoc{out}
 	}
-	names := rows[0]
 	// R1: a row chunk must carry only its own tuple. That is only sound when
 	// the item carries spreadsheet identity and its matrix was built
 	// row-aligned (one five-field tuple per row, header included); a
@@ -177,7 +156,14 @@ func expandHTMLTableRows(item schema.ChunkDoc) []schema.ChunkDoc {
 	for i, row := range rows[headerCount:] {
 		// Skip empty rows (no cell content); the HTML render of an empty row
 		// would be a header-only table that duplicates the header-only chunk.
-		if tableRowRecordText(names, row) == "" {
+		hasText := false
+		for _, cell := range row {
+			if strings.TrimSpace(cell) != "" {
+				hasText = true
+				break
+			}
+		}
+		if !hasText {
 			continue
 		}
 		doc := item
@@ -229,29 +215,6 @@ func cellGrid(rows [][]string) [][]entity.TableCell {
 // but no TableData, and no HTML fallback is performed (decision §9.1).
 func tableDataOf(item schema.ChunkDoc) *entity.TableData {
 	return item.TableData
-}
-
-// tableRowRecordText renders one row in the Python table chunker's line format:
-// "- {field}: {value}" per non-empty cell, newline joined. A cell whose
-// column has no header name keeps its value alone rather than being dropped.
-func tableRowRecordText(names, cells []string) string {
-	lines := make([]string, 0, len(cells))
-	for j, cell := range cells {
-		value := strings.TrimSpace(cell)
-		if value == "" {
-			continue
-		}
-		name := ""
-		if j < len(names) {
-			name = strings.TrimSpace(names[j])
-		}
-		if name != "" {
-			lines = append(lines, "- "+name+": "+value)
-			continue
-		}
-		lines = append(lines, "- "+value)
-	}
-	return strings.Join(lines, "\n")
 }
 
 func init() {

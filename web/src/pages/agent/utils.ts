@@ -1,4 +1,6 @@
-import { FileType, FileTypeSuffixMap } from '@/constants/file';
+import { FileType } from '@/constants/file';
+import { extraExtractorParams } from '@/ee/pages/agent/extractor-params-private';
+import { pickAdditionalParserSetupParams } from '@/ee/utils/parser-setup-params';
 import {
   DSL,
   DSLComponents,
@@ -7,6 +9,7 @@ import {
   ICategorizeForm,
   ICategorizeItem,
   ICategorizeItemResult,
+  ISwitchForm,
   RAGFlowNodeType,
 } from '@/interfaces/database/agent';
 import { buildSelectOptions } from '@/utils/component-util';
@@ -33,10 +36,15 @@ import {
   NoDebugOperatorsList,
   NodeHandleId,
   Operator,
+  SwitchElseTo,
   TitleChunkerMethod,
   TypesWithArray,
   WebhookSecurityAuthType,
 } from './constant';
+import {
+  ScoredSwitchEscalateHandleId,
+  showsScoredSwitchEscalateHandle,
+} from './scored-switch';
 import { BeginFormSchemaType } from './form/begin-form/schema';
 import { DataOperationsFormSchemaType } from './form/data-operations-form';
 import { ExtractorFormSchemaType } from './form/extractor-form';
@@ -135,6 +143,10 @@ function buildAgentTools(edges: Edge[], nodes: Node[], nodeId: string) {
   };
 }
 
+export const generateSwitchHandleText = (idx: number) => {
+  return `Case ${idx + 1}`;
+};
+
 function filterTargetsBySourceHandleId(edges: Edge[], handleId: string) {
   return edges.filter((x) => x.sourceHandle === handleId).map((x) => x.target);
 }
@@ -160,6 +172,43 @@ function buildCategorize(edges: Edge[], nodes: Node[], nodeId: string) {
     }, {});
 
     params.category_description = nextCategoryDescription;
+  }
+  return omit(params, 'items');
+}
+
+function buildScoredSwitch(edges: Edge[], nodes: Node[], nodeId: string) {
+  const node = nodes.find((x) => x.id === nodeId);
+  const params = { ...(node?.data.form ?? {}) } as Record<string, any>;
+  if (node && node.data.label === Operator.ScoredSwitch) {
+    const subEdges = edges.filter((x) => x.source === nodeId);
+    const items = (params.items || []) as Array<{
+      name: string;
+      description?: string;
+      uuid: string;
+    }>;
+    const escalateEnabled = showsScoredSwitchEscalateHandle(
+      params.escalate_enabled,
+      params.field_mode,
+    );
+    params.escalate_enabled = escalateEnabled;
+    params.options = items.map((item) => ({
+      name: item.name,
+      description: item.description,
+      uuid: item.uuid,
+      to: filterTargetsBySourceHandleId(subEdges, item.uuid),
+    }));
+    params.escalate_to = escalateEnabled
+      ? filterTargetsBySourceHandleId(subEdges, ScoredSwitchEscalateHandleId)
+      : [];
+    params.field_to =
+      params.field_mode === true
+        ? filterTargetsBySourceHandleId(subEdges, NodeHandleId.End)
+        : [];
+    if (Array.isArray(params.tasks)) {
+      params.tasks = params.tasks.map((task: Record<string, unknown>) =>
+        omit(task, '_key'),
+      );
+    }
   }
   return omit(params, 'items');
 }
@@ -222,28 +271,42 @@ export function transformParserParams(params: ParserFormSchemaType) {
     if (cur.fileFormat) {
       let filteredSetup: Partial<
         Omit<ParserFormSchemaType['setups'][0], 'pages'> & {
-          suffix: string[];
-        } & {
           two_column_check: boolean;
           enable_multi_column: boolean;
           pages: number[][];
         }
-      > = {
-        suffix: FileTypeSuffixMap[cur.fileFormat as FileType],
-      };
+      > = {};
 
       switch (cur.fileFormat) {
         case FileType.PDF:
+          // A switch the form never touched has no value of its own, and an
+          // undefined one drops out of the saved JSON. Writing it out keeps the
+          // key on both sides, so the saved values can be compared with the ones
+          // the form started from: without the key, a switch nobody touched
+          // cannot be told apart from one the user turned on - which is how
+          // turning multi-column detection on went unrecorded.
+          //
+          // The written value is the one the parser itself uses when the key is
+          // absent, so the explicit value never turns a default on or off: the
+          // MinerU extraction switches and the page guard are enabled by default
+          // (`readMinerUExtractionOptions`, `getBoolOr(..., true)`), everything
+          // else - the template-baked remove_toc / enable_multi_column included,
+          // since a template that bakes `true` carries the key on its node - is
+          // off.
           filteredSetup = {
             ...filteredSetup,
             parse_method: cur.parse_method,
             mineru_parse_method: cur.mineru_parse_method,
             mineru_lang: cur.mineru_lang,
-            mineru_formula_enable: cur.mineru_formula_enable,
-            mineru_table_enable: cur.mineru_table_enable,
+            mineru_formula_enable: cur.mineru_formula_enable ?? true,
+            mineru_table_enable: cur.mineru_table_enable ?? true,
+            unlimited_ocr_crop_mode: cur.unlimited_ocr_crop_mode,
+            unlimited_ocr_no_repeat_ngram_size:
+              cur.unlimited_ocr_no_repeat_ngram_size,
+            unlimited_ocr_page_guard: cur.unlimited_ocr_page_guard ?? true,
             lang: cur.lang,
-            enable_multi_column: cur.enable_multi_column,
-            remove_toc: cur.remove_toc,
+            enable_multi_column: cur.enable_multi_column || false,
+            remove_toc: cur.remove_toc || false,
             remove_header_footer: cur.remove_header_footer || false,
             pages: cur.pages?.map((x) => [x.from, x.to]) ?? [],
           };
@@ -281,7 +344,7 @@ export function transformParserParams(params: ParserFormSchemaType) {
         case FileType.Image:
           filteredSetup = {
             ...filteredSetup,
-            ocr_enabled: cur.ocr_enabled,
+            ocr_enabled: cur.ocr_enabled || false,
             ocr_model_id: cur.ocr_model_id,
           };
           break;
@@ -318,6 +381,7 @@ export function transformParserParams(params: ParserFormSchemaType) {
           };
           break;
         default:
+          filteredSetup = pickAdditionalParserSetupParams(cur);
           break;
       }
 
@@ -438,6 +502,7 @@ export function transformGeneralChunkerParams(
   return result;
 }
 
+// Resolve active heading settings and preserve independent media-context budgets.
 export function transformTitleChunkerParams(
   params: TitleChunkerFormSchemaType,
 ) {
@@ -482,6 +547,8 @@ export function transformTitleChunkerParams(
     hierarchy: Number(hierarchyValue || 0),
     include_heading_content: Boolean(params.include_heading_content),
     root_chunk_as_heading: Boolean(params.root_chunk_as_heading),
+    table_context_size: Number(params.table_context_size ?? 0),
+    image_context_size: Number(params.image_context_size ?? 0),
     ...(chunkTokenCap === undefined || chunkTokenCap === null
       ? {}
       : { chunk_token_cap: Number(chunkTokenCap) }),
@@ -601,6 +668,10 @@ export function transformExtractorParams(
       metadata: metadataList,
       built_in_metadata: builtInMetadataList,
     },
+    // Sub-tasks the shared form has no control for ride through the overlay:
+    // a copied canvas must keep them or the Tokenizer's configured field
+    // goes stale.
+    ...extraExtractorParams(raw),
   };
 }
 
@@ -735,6 +806,31 @@ export const buildDslComponentsByGraph = (
         case Operator.Categorize:
           params = buildCategorize(edges, nodes, id);
           break;
+        case Operator.ScoredSwitch:
+          params = buildScoredSwitch(edges, nodes, id);
+          break;
+
+        case Operator.Switch: {
+          const switchParams = params as ISwitchForm;
+          const branchEdges = edges.filter((edge) => edge.source === id);
+          params = {
+            ...switchParams,
+            conditions: (switchParams.conditions ?? []).map(
+              (condition, index) => ({
+                ...condition,
+                to: filterTargetsBySourceHandleId(
+                  branchEdges,
+                  generateSwitchHandleText(index),
+                ),
+              }),
+            ),
+            [SwitchElseTo]: filterTargetsBySourceHandleId(
+              branchEdges,
+              SwitchElseTo,
+            ),
+          };
+          break;
+        }
 
         case Operator.Parser:
           params = transformParserParams(params);
@@ -772,6 +868,20 @@ export const buildDslComponentsByGraph = (
           break;
         case Operator.Begin:
           params = transformBeginParams(params);
+          break;
+        case Operator.UserFillUp:
+          if (Array.isArray(params.inputs)) {
+            params = {
+              ...params,
+              inputs: params.inputs.reduce(
+                (inputs, { key, ...value }) => {
+                  inputs[key] = value;
+                  return inputs;
+                },
+                {} as Record<string, Omit<BeginQuery, 'key'>>,
+              ),
+            };
+          }
           break;
         default:
           break;
@@ -896,10 +1006,6 @@ export const getOperatorIndex = (handleTitle: string) => {
   return handleTitle.split(' ').at(-1);
 };
 
-export const generateSwitchHandleText = (idx: number) => {
-  return `Case ${idx + 1}`;
-};
-
 export const getNodeDragHandle = (nodeType?: string) => {
   return nodeType === Operator.Note ? '.note-drag-handle' : undefined;
 };
@@ -971,6 +1077,15 @@ export const duplicateNodeForm = (nodeData?: RAGFlowNodeType['data']) => {
       };
       return pre;
     }, {});
+  }
+  if (nodeData?.label === Operator.ScoredSwitch) {
+    form.escalate_to = [];
+    if (Array.isArray(form.options)) {
+      form.options = form.options.map((option: Record<string, any>) => ({
+        ...option,
+        to: [],
+      }));
+    }
   }
 
   return {

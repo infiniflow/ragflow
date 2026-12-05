@@ -95,9 +95,6 @@ func TestTitleChunker_InvokeEmptyInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got, want := out["output_format"], "chunks"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
-	}
 	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 0 {
 		t.Errorf("chunks = %d, want 0", len(chunks))
@@ -128,13 +125,10 @@ func TestTitleChunker_Headings_ASCII(t *testing.T) {
 	input := "# Top\nFirst body line under Top.\nSecond body.\n## Sub\nBody under Sub heading.\n# TopTwo\nBody under TopTwo."
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.md",
-		"text": input,
+		"json": []map[string]any{{"text": input, "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, want := out["output_format"], "chunks"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
 	}
 	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) == 0 {
@@ -160,7 +154,7 @@ func TestTitleChunker_NoHeadings_FallsBack(t *testing.T) {
 	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.txt",
-		"text": "alpha line one\nalpha line two",
+		"json": []map[string]any{{"text": "alpha line one\nalpha line two", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -187,7 +181,7 @@ func TestTitleChunker_DispatcherHierarchy(t *testing.T) {
 	}
 	_, err = c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.md",
-		"text": "# Top\nFirst body.\n# TopTwo\nBody under TopTwo.",
+		"json": []map[string]any{{"text": "# Top\nFirst body.\n# TopTwo\nBody under TopTwo.", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -209,7 +203,7 @@ func TestTitleChunker_InvokeDeterministic(t *testing.T) {
 	}
 	inputs := map[string]any{
 		"name": "doc.md",
-		"text": "# A\nbody a line 1\nbody a line 2\n# B\nbody b line 1\n# C\nbody c line 1",
+		"json": []map[string]any{{"text": "# A\nbody a line 1\nbody a line 2\n# B\nbody b line 1\n# C\nbody c line 1", "doc_type_kwd": "text"}},
 	}
 	var firstLen int
 	var firstTexts []string

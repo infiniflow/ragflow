@@ -189,7 +189,7 @@ func (s *DocumentService) deleteDocumentGeneratedChunks(ctx context.Context, ten
 func (s *DocumentService) markDocumentWikiDirty(ctx context.Context, tenantID, datasetID, documentID string) {
 	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	if err := knowledge_compile.MarkWikiDocumentDirty(markCtx, tenantID, datasetID, documentID, nil); err != nil {
+	if err := knowledge_compile.MarkWikiDocumentDirty(markCtx, tenantID, datasetID, documentID, nil, 0); err != nil {
 		common.Warn("document mutation: failed to schedule Wiki refresh",
 			zap.String("document_id", documentID), zap.Error(err))
 	}

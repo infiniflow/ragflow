@@ -45,12 +45,30 @@ type NavNode struct {
 	// Matched marks a keyword-search HIT; the path rows returned alongside it are
 	// structure only. Rows outside a search never set it.
 	Matched bool `json:"matched,omitempty"`
+	// MatchKind names the half of a document a keyword search matched, and is set
+	// on document hits only: "doc" (its own nav summary), "chapter" (one of its
+	// structure chapters), or "both". It only decides whether the document ROW is
+	// marked; the chapter rows are marked from MatchedChapters either way.
+	MatchKind string `json:"match_kind,omitempty"`
+	// MatchedChapters names the structure chapters a keyword search matched, in
+	// the lowercased form the writer stores, deduped per document. Only chapter
+	// (or both) hits carry it. The tree marks those rows and keeps each matched
+	// branch whole plus the ancestors reaching it — the unfiltered structure graph
+	// carries no per-entity match flags, so the names are the only signal.
+	MatchedChapters []string `json:"matched_chapters,omitempty"`
 }
 
 // Nav row types as stored in the compiled nav index (type_kwd).
 const (
 	TypeNavDoc     = "nav_doc"
 	TypeNavCluster = "nav_cluster"
+)
+
+// MatchKind values of NavNode.MatchKind.
+const (
+	MatchKindDoc     = "doc"
+	MatchKindChapter = "chapter"
+	MatchKindBoth    = "both"
 )
 
 // NavHit is one KNN hit on a nav row.
@@ -120,8 +138,9 @@ type NavService interface {
 	EncodeQueryVector(ctx context.Context, tenantID, text string) []float64
 	// ListClusters returns the depth-0 clusters (parent_kwd=root), or — when
 	// keywords is non-empty — the pruned search forest: the matched leaves plus
-	// the cluster path above each of them. The total is a cluster count in both
-	// modes.
+	// the cluster path above each of them. A leaf is matched either by its own
+	// nav summary (MatchKind "doc"/"both") or by one of its structure chapters
+	// (MatchKind "chapter"). The total is a cluster count in both modes.
 	ListClusters(ctx context.Context, tenantID, kbID, keywords string, page, pageSize int) ([]NavNode, int64, error)
 	// ListChildren returns the direct children of a cluster (parent_kwd=name),
 	// optionally filtered by keywords.

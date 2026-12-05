@@ -91,6 +91,7 @@ func backendFor(t *testing.T, url string, minProb float64) *decisionBackend {
 	t.Setenv(common.EnvDecisionBackend, "decision-api")
 	t.Setenv(common.EnvDecisionKey, "test-key")
 	t.Setenv(common.EnvDecisionURL, url)
+	t.Setenv(common.EnvDecisionModel, "test-decision")
 	t.Setenv(common.EnvDecisionMinProb, fmt.Sprintf("%g", minProb))
 	resetDecisionBackend(t)
 	b := decisionBackendFromEnv()
@@ -122,8 +123,8 @@ func TestDecisionRequestShape(t *testing.T) {
 	if got := seen["_path"]; got != "/" {
 		t.Errorf("request path = %v, want the configured endpoint path /", got)
 	}
-	if got := seen["model"]; got != defaultDecisionModel {
-		t.Errorf("model = %v, want %q", got, defaultDecisionModel)
+	if got := seen["model"]; got != "test-decision" {
+		t.Errorf("model = %v, want %q", got, "test-decision")
 	}
 	state, ok := seen["state"].(map[string]any)
 	if !ok {
@@ -297,6 +298,8 @@ func TestDecisionJudgeIsPerSegment(t *testing.T) {
 func TestDecisionSplitWholeCutsCleanly(t *testing.T) {
 	t.Setenv(common.EnvDecisionBackend, "decision-api")
 	t.Setenv(common.EnvDecisionKey, "test-key")
+	t.Setenv(common.EnvDecisionURL, "http://localhost/decision")
+	t.Setenv(common.EnvDecisionModel, "test-decision")
 	t.Setenv(common.EnvDecisionMaxChars, "10")
 	resetDecisionBackend(t)
 	b := decisionBackendFromEnv()
@@ -342,6 +345,8 @@ func TestDecisionBackendGating(t *testing.T) {
 	}
 
 	t.Setenv(common.EnvDecisionBackend, "decision-api")
+	t.Setenv(common.EnvDecisionURL, "http://localhost/decision")
+	t.Setenv(common.EnvDecisionModel, "test-decision")
 	resetDecisionBackend(t)
 	if b := decisionBackendFromEnv(); b != nil {
 		t.Error("a backend without a key would 401 on every passage, so it must not exist")

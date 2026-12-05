@@ -17,6 +17,7 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,13 +34,15 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"ragflow/internal/common"
 )
 
 // RestAPIConnector is a configuration-driven REST API data source connector.
 //
-// It mirrors common/data_source/rest_api_connector.py: the same config schema,
-// auth derivation, SSRF protection, pagination, JSON extraction and
-// item-to-document mapping. The connector is read-only over HTTP(S).
+// It handles API key, bearer, basic and OAuth 2.0 client credentials auth,
+// SSRF protection, pagination, JSON extraction and item-to-document mapping.
+// The connector is read-only over HTTP(S).
 type RestAPIConnector struct {
 	cfg         *restAPIConfig
 	baseURL     string
@@ -48,7 +51,11 @@ type RestAPIConnector struct {
 
 	authHeaders map[string]string
 	basicAuth   *restAPIBasicAuth
+	oauth2      *restAPIOAuth2Client
 	prepared    bool
+
+	// now is the clock for OAuth 2.0 token expiry; nil means time.Now.
+	now func() time.Time
 }
 
 // restAPIConfig is the validated connector configuration.
@@ -87,6 +94,7 @@ const (
 	restAPIDefaultRequestDelay = 0.5
 	restAPIRequestTimeout      = 60 * time.Second
 	restAPIMaxRedirects        = 5
+	restAPIMaxResponseBytes    = int64(32 * 1024 * 1024)
 )
 
 const (
@@ -94,6 +102,10 @@ const (
 	restAPIAuthAPIKeyHeader = "api_key_header"
 	restAPIAuthBearer       = "bearer"
 	restAPIAuthBasic        = "basic"
+	restAPIAuthOAuth2       = "oauth2_client_credentials"
+
+	restAPIOAuth2ClientAuthBody  = "body"
+	restAPIOAuth2ClientAuthBasic = "basic"
 
 	restAPIPaginationNone   = "none"
 	restAPIPaginationPage   = "page"
@@ -119,7 +131,7 @@ func (e *RateLimitTriedTooManyTimesError) Error() string { return e.Message }
 // ErrPruneUnsupported is returned by OpenPrune for connectors that do not
 // support deleted-file pruning; prune tasks then complete without deleting
 // anything.
-var ErrPruneUnsupported = errors.New("rest API connector does not support prune")
+var ErrPruneUnsupported = errors.New("connector does not support prune")
 
 // Retry/backoff knobs for page fetches and rate limiting. They are package
 // variables so tests can shrink the delays.
@@ -144,6 +156,21 @@ func NewRestAPIConnector(config map[string]any) (*RestAPIConnector, error) {
 	}
 	if err := validateRestAPIURLForSSRF(cfg.URL); err != nil {
 		return nil, err
+	}
+	if cfg.AuthType == restAPIAuthOAuth2 {
+		// The client secret goes to token_url and the access token to the API
+		// URL, so both must use HTTPS.
+		if err := assertRestAPIURLHTTPS(cfg.URL); err != nil {
+			return nil, err
+		}
+		if tokenURL := strings.TrimSpace(stringConfig(cfg.AuthConfig["token_url"])); tokenURL != "" {
+			if err := validateRestAPIURLForSSRF(tokenURL); err != nil {
+				return nil, err
+			}
+			if err := assertRestAPIURLHTTPS(tokenURL); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	parsed, err := url.Parse(cfg.URL)
@@ -213,11 +240,18 @@ func parseRestAPIConfig(config map[string]any) (*restAPIConfig, error) {
 		cfg.AuthType = auth
 	}
 	switch cfg.AuthType {
-	case restAPIAuthNone, restAPIAuthAPIKeyHeader, restAPIAuthBearer, restAPIAuthBasic:
+	case restAPIAuthNone, restAPIAuthAPIKeyHeader, restAPIAuthBearer, restAPIAuthBasic, restAPIAuthOAuth2:
 	default:
 		return nil, &ConnectorValidationError{Message: fmt.Sprintf("Unsupported auth_type '%s'.", cfg.AuthType)}
 	}
 	cfg.AuthConfig = configAnyMap(config["auth_config"])
+	if cfg.AuthType == restAPIAuthOAuth2 {
+		switch method := strings.TrimSpace(stringConfig(cfg.AuthConfig["client_auth_method"])); method {
+		case "", restAPIOAuth2ClientAuthBody, restAPIOAuth2ClientAuthBasic:
+		default:
+			return nil, &ConnectorValidationError{Message: fmt.Sprintf("Unsupported client_auth_method '%s'.", method)}
+		}
+	}
 	cfg.ItemsPath = strings.TrimSpace(stringConfig(config["items_path"]))
 	cfg.IDField = strings.TrimSpace(stringConfig(config["id_field"]))
 	cfg.ContentFields = restAPICoerceFieldList(config["content_fields"])
@@ -407,13 +441,14 @@ func restAPIURLQueryParams(parsed *url.URL) map[string]string {
 	return out
 }
 
-// prepare builds auth headers from credentials, mirroring _build_auth.
+// prepare builds the auth state from credentials and auth_config.
 func (c *RestAPIConnector) prepare() error {
 	if c.prepared {
 		return nil
 	}
 	c.authHeaders = map[string]string{}
 	c.basicAuth = nil
+	c.oauth2 = nil
 
 	switch c.cfg.AuthType {
 	case restAPIAuthNone:
@@ -452,6 +487,12 @@ func (c *RestAPIConnector) prepare() error {
 			return &ConnectorMissingCredentialError{Message: "REST API (basic) requires 'username' and 'password'"}
 		}
 		c.basicAuth = &restAPIBasicAuth{username: username, password: password}
+	case restAPIAuthOAuth2:
+		client, err := c.newOAuth2Client()
+		if err != nil {
+			return err
+		}
+		c.oauth2 = client
 	default:
 		return &ConnectorValidationError{Message: fmt.Sprintf("Unsupported auth_type: %s", c.cfg.AuthType)}
 	}
@@ -595,12 +636,38 @@ func (c *RestAPIConnector) fetchPage(ctx context.Context, params map[string]any)
 	return nil, lastErr
 }
 
-// fetchPageOnce performs one page fetch including the 429 wait loop and manual
-// redirect handling with per-hop SSRF validation and DNS pinning.
+// fetchPageOnce performs one page fetch. With OAuth 2.0 client credentials it
+// attaches a cached access token and, when the API answers 401, fetches a new
+// token and retries the request once.
 func (c *RestAPIConnector) fetchPageOnce(ctx context.Context, params map[string]any) (any, error) {
 	if err := c.prepare(); err != nil {
 		return nil, err
 	}
+	if c.oauth2 == nil {
+		value, _, err := c.sendPage(ctx, params, "")
+		return value, err
+	}
+	token, err := c.oauth2.accessToken(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	value, status, err := c.sendPage(ctx, params, token)
+	if status != http.StatusUnauthorized {
+		return value, err
+	}
+	if token, err = c.oauth2.accessToken(ctx, token); err != nil {
+		return nil, err
+	}
+	value, _, err = c.sendPage(ctx, params, token)
+	return value, err
+}
+
+// sendPage performs one page request including the 429 wait loop and manual
+// redirect handling with per-hop SSRF validation and DNS pinning. It returns
+// the final response status (0 when no response was received) so the caller
+// can react to 401. A non-empty bearerToken is sent as the Authorization
+// header.
+func (c *RestAPIConnector) sendPage(ctx context.Context, params map[string]any, bearerToken string) (any, int, error) {
 	merged := map[string]any{}
 	for k, v := range c.urlParams {
 		merged[k] = v
@@ -613,6 +680,20 @@ func (c *RestAPIConnector) fetchPageOnce(ctx context.Context, params map[string]
 	}
 
 	currentURL, queryParams := c.buildURLWithTemplates(merged)
+	// Resolve redirects against the complete initial URL. Parameters belong to
+	// this request; each Location controls the query for the following hop.
+	if encoded := restAPIEncodeParams(queryParams); encoded != "" {
+		requestURL, err := url.Parse(currentURL)
+		if err != nil {
+			return nil, 0, err
+		}
+		if requestURL.RawQuery != "" {
+			requestURL.RawQuery += "&" + encoded
+		} else {
+			requestURL.RawQuery = encoded
+		}
+		currentURL = requestURL.String()
+	}
 	currentMethod := c.cfg.Method
 	currentHeaders := make(map[string]string, len(c.cfg.Headers)+len(c.authHeaders))
 	for k, v := range c.cfg.Headers {
@@ -620,6 +701,16 @@ func (c *RestAPIConnector) fetchPageOnce(ctx context.Context, params map[string]
 	}
 	for k, v := range c.authHeaders {
 		currentHeaders[k] = v
+	}
+	if bearerToken != "" {
+		// Drop any configured Authorization header, whatever its case, so it
+		// cannot replace the token when the headers are applied.
+		for name := range currentHeaders {
+			if strings.EqualFold(name, "Authorization") {
+				delete(currentHeaders, name)
+			}
+		}
+		currentHeaders["Authorization"] = "Bearer " + bearerToken
 	}
 	currentBody := c.cfg.RequestBody
 	var bodyBytes []byte
@@ -630,37 +721,31 @@ func (c *RestAPIConnector) fetchPageOnce(ctx context.Context, params map[string]
 			var err error
 			bodyBytes, err = json.Marshal(currentBody)
 			if err != nil {
-				return nil, &ConnectorValidationError{Message: "REST API request body is not valid JSON"}
+				return nil, 0, &ConnectorValidationError{Message: "REST API request body is not valid JSON"}
 			}
 		}
 	}
 	currentAuth := c.basicAuth
-	previousNetloc := connectorNetloc(currentURL)
+	previousOrigin := connectorOrigin(currentURL)
+	sensitiveHeaders := make([]string, 0, len(c.authHeaders))
+	for name := range c.authHeaders {
+		sensitiveHeaders = append(sensitiveHeaders, name)
+	}
 
 	resp, err := connectorRequest(ctx, connectorRequestOptions{
-		Method:       currentMethod,
-		RawURL:       currentURL,
-		Body:         bodyBytes,
-		Headers:      currentHeaders,
-		Timeout:      restAPIRequestTimeout,
-		MaxRedirects: restAPIMaxRedirects,
+		Method:           currentMethod,
+		RawURL:           currentURL,
+		Body:             bodyBytes,
+		Headers:          currentHeaders,
+		SensitiveHeaders: sensitiveHeaders,
+		Timeout:          restAPIRequestTimeout,
+		MaxRedirects:     restAPIMaxRedirects,
 		Prepare: func(req *http.Request, hop connectorRequestHop) error {
 			if hop.Method == http.MethodPost && req.Header.Get("Content-Type") == "" {
 				req.Header.Set("Content-Type", "application/json")
 			}
 			if currentAuth != nil {
 				req.SetBasicAuth(currentAuth.username, currentAuth.password)
-			}
-			if encoded := restAPIEncodeParams(queryParams); encoded != "" {
-				sep := "?"
-				if strings.Contains(hop.URL, "?") {
-					sep = "&"
-				}
-				fullURL, err := url.Parse(hop.URL + sep + encoded)
-				if err != nil {
-					return err
-				}
-				req.URL = fullURL
 			}
 			return nil
 		},
@@ -679,17 +764,12 @@ func (c *RestAPIConnector) fetchPageOnce(ctx context.Context, params map[string]
 			}
 			return wait, true
 		},
-		NextHop: func(nextURL string, status int, hop connectorRequestHop) connectorRequestHop {
-			nextNetloc := connectorNetloc(nextURL)
-			if nextNetloc != "" && nextNetloc != previousNetloc {
+		NextHop: func(nextURL string, _ int, hop connectorRequestHop) connectorRequestHop {
+			nextOrigin := connectorOrigin(nextURL)
+			if nextOrigin != "" && nextOrigin != previousOrigin {
 				currentAuth = nil
 			}
-			previousNetloc = nextNetloc
-			if status == http.StatusMovedPermanently || status == http.StatusFound || status == http.StatusSeeOther {
-				hop.Method = http.MethodGet
-				hop.Body = nil
-				queryParams = nil
-			}
+			previousOrigin = nextOrigin
 			hop.URL = nextURL
 			return hop
 		},
@@ -697,15 +777,16 @@ func (c *RestAPIConnector) fetchPageOnce(ctx context.Context, params map[string]
 	if err != nil {
 		var unsafe *connectorUnsafeURLError
 		if errors.As(err, &unsafe) {
-			return nil, &ConnectorValidationError{Message: "Unsafe REST API URL: " + unsafe.Err.Error()}
+			return nil, 0, &ConnectorValidationError{Message: "Unsafe REST API URL: " + unsafe.Err.Error()}
 		}
-		return nil, err
+		return nil, 0, err
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		resp.Body.Close()
-		return nil, &RateLimitTriedTooManyTimesError{Message: fmt.Sprintf("REST API rate limited: exceeded '%d' retries (too many requests)", restAPI429MaxWaits)}
+		return nil, resp.StatusCode, &RateLimitTriedTooManyTimesError{Message: fmt.Sprintf("REST API rate limited: exceeded '%d' retries (too many requests)", restAPI429MaxWaits)}
 	}
-	return c.handleResponse(resp)
+	value, err := c.handleResponse(resp)
+	return value, resp.StatusCode, err
 }
 
 func (c *RestAPIConnector) handleResponse(resp *http.Response) (any, error) {
@@ -722,11 +803,14 @@ func (c *RestAPIConnector) handleResponse(resp *http.Response) (any, error) {
 		return nil, fmt.Errorf("REST API request failed with http %d", status)
 	}
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, restAPIMaxResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	if int64(len(raw)) > restAPIMaxResponseBytes {
+		return nil, &ConnectorValidationError{Message: fmt.Sprintf("REST API response exceeds the %d byte limit", restAPIMaxResponseBytes)}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var value any
 	if err := decoder.Decode(&value); err != nil {
@@ -792,6 +876,19 @@ func restAPIEncodeParams(params map[string]any) string {
 // hostname. The per-request path re-validates and DNS-pins every hop.
 func validateRestAPIURLForSSRF(rawURL string) error {
 	return validateConnectorURL(rawURL)
+}
+
+// assertRestAPIURLHTTPS rejects a URL that does not use HTTPS. OAuth 2.0
+// client credentials use it for the API URL and token_url.
+func assertRestAPIURLHTTPS(rawURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return &ConnectorValidationError{Message: "Invalid REST API URL"}
+	}
+	if err := assertConnectorSchemeHTTPS(parsed); err != nil {
+		return &ConnectorValidationError{Message: "REST API OAuth2 " + err.Error()}
+	}
+	return nil
 }
 
 // assertRestAPIURLSafe mirrors ssrf_guard.assert_url_is_safe: every resolved
@@ -1348,22 +1445,7 @@ func convertRestAPITypedValue(value any, hint string) any {
 }
 
 func restAPIToFloat(value any) (float64, bool) {
-	switch typed := value.(type) {
-	case json.Number:
-		f, err := typed.Float64()
-		return f, err == nil
-	case float64:
-		return typed, true
-	case int:
-		return float64(typed), true
-	case int64:
-		return float64(typed), true
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(typed), 64)
-		return f, err == nil
-	default:
-		return 0, false
-	}
+	return common.ToFloat(value)
 }
 
 // extractTimestamp mirrors _extract_timestamp.

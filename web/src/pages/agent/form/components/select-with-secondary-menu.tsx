@@ -202,7 +202,7 @@ export const GroupedSelectWithSecondaryMenu = React.forwardRef<
                           <div
                             key={child.value}
                             className={cn(
-                              'cursor-pointer rounded-sm px-2 py-1.5 text-sm hover:bg-bg-card hover:text-accent-foreground',
+                              'cursor-pointer rounded-xl px-2 py-1.5 text-sm hover:bg-bg-card hover:text-accent-foreground',
                               stringValue === child.value &&
                                 'bg-accent text-accent-foreground',
                             )}

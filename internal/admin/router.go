@@ -17,6 +17,8 @@
 package admin
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -32,9 +34,9 @@ func NewRouter(handler *Handler) *Router {
 	}
 }
 
-// Setup setup routes
-func (r *Router) Setup(engine *gin.Engine) {
-	SetupEERouter(engine)
+// Setup registers admin routes and returns the handler for the admin listener.
+func (r *Router) Setup(engine *gin.Engine) http.Handler {
+	handler := SetupEERouter(engine)
 
 	// Healthz to get system health
 	engine.GET("/healthz", r.handler.Healthz)
@@ -73,7 +75,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 			// Service management
 			protected.GET("/services", r.handler.GetServices)
-			protected.GET("/service_types/:service_type", r.handler.GetServicesByType)
+			protected.GET("/service-types/:service_type", r.handler.GetServicesByType)
 			protected.GET("/services/:service_name", r.handler.GetService)
 			protected.DELETE("/services/:service_name", r.handler.ShutdownService)
 			protected.PUT("/services/:service_name", r.handler.RestartService)
@@ -128,4 +130,5 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 	// Handle undefined routes
 	engine.NoRoute(r.handler.HandleNoRoute)
+	return handler
 }

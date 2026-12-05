@@ -27,18 +27,45 @@ import (
 // docExtract is the native office_oxide extraction seam for the DOC family.
 var docExtract = deepdocoffice.OpenAndExtract
 
-type DOCParser struct{}
+type DOCParser struct {
+	wordOptions        wordParserOptions
+	textOnly           bool
+	RemoveTOC          bool
+	RemoveHeaderFooter bool
+}
 
 func NewDOCParser() *DOCParser {
 	return &DOCParser{}
+}
+
+func NewDOCTextParser() *DOCParser {
+	return &DOCParser{textOnly: true}
 }
 
 func (p *DOCParser) String() string {
 	return "DOCParser"
 }
 
+// ConfigureFromSetup implements parserSetupConfigurer, receiving the
+// DSL "doc" family setup map.
+func (p *DOCParser) ConfigureFromSetup(setup map[string]any) {
+	if p == nil || setup == nil {
+		return
+	}
+	p.wordOptions.configure(setup)
+	if v, ok := setup["remove_toc"].(bool); ok {
+		p.RemoveTOC = v
+	}
+	if v, ok := setup["remove_header_footer"].(bool); ok {
+		p.RemoveHeaderFooter = v
+	}
+}
+
 // ParseWithResult extracts text for the DOC family as structured JSON items.
 func (p *DOCParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := checkWPSLicense(ctx, filename); err != nil {
+		return ParseResult{Err: err}
+	}
 	irJSON, mdText, plainText, _, err := docExtract(data, "doc")
 	if err != nil {
 		if errors.Is(err, deepdocoffice.ErrOfficeCGORequired) {
@@ -47,10 +74,7 @@ func (p *DOCParser) ParseWithResult(ctx context.Context, filename string, data [
 		return ParseResult{Err: fmt.Errorf("doc extract: %w", err)}
 	}
 
-	text, _, err := extractDocText(irJSON, mdText, plainText)
-	if err != nil {
-		return ParseResult{Err: fmt.Errorf("doc extract: %w", err)}
-	}
+	irJSON, irChanged := p.wordOptions.prepareIR(irJSON, nil)
 
 	// Prefer the structured IR, which office_oxide recovers table
 	// (and list) structure for. Emitting structured sections lets the chunker
@@ -60,17 +84,66 @@ func (p *DOCParser) ParseWithResult(ctx context.Context, filename string, data [
 	// usable sections, so a document whose IR is empty/unusable still keeps its
 	// content (PlainText / ToMarkdown) rather than silently producing 0 chunks.
 	if strings.TrimSpace(irJSON) != "" {
-		budget := newEmbeddedMediaBudget()
-		if sections := buildDOCXJSONSections(irJSON, budget); len(sections) > 0 {
+		var sink *officeMediaSink
+		if !p.textOnly {
+			sink = newOfficeMediaSink(ctx, officeMediaFormatDOCX)
+		}
+		// Once the structured IR changes, use it as the only text source.
+		// If RemoveHeaderFooter dropped the only sections in the IR, keep the
+		// structured path rather than falling back to flattened plain text.
+		sections := buildDOCXJSONSectionsCore(irJSON, sink, docxSectionOptions{includeHeaderFooter: !p.RemoveHeaderFooter})
+		if sink != nil && sink.err != nil {
+			return ParseResult{Err: sink.err}
+		}
+		if len(sections) > 0 || irChanged || (p.RemoveHeaderFooter && len(buildDOCXJSONSectionsCore(irJSON, nil, docxSectionOptions{includeHeaderFooter: true})) > 0) {
+			if p.RemoveTOC {
+				outlines := extractDOCXOutlines(irJSON)
+				sections = removeTOCWord(sections, outlines, isEnglishItems(sections))
+			}
+			if len(sections) == 0 {
+				sections = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
+			}
 			return ParseResult{
 				File:     map[string]any{"name": filename, "format": "doc"},
 				JSON:     MapsToItems(sections),
-				Warnings: budget.warnings(),
+				Warnings: sink.warnings(),
 			}
+		}
+	}
+
+	var text string
+	if !irChanged {
+		text, _, err = extractDocText(irJSON, mdText, plainText)
+		if err != nil {
+			return ParseResult{Err: fmt.Errorf("doc extract: %w", err)}
 		}
 	}
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{Err: fmt.Errorf("doc extract: no text content")}
+	}
+	if p.RemoveTOC {
+		lines := strings.Split(text, "\n")
+		items := make([]map[string]any, 0, len(lines))
+		for _, line := range lines {
+			items = append(items, map[string]any{"text": line, "doc_type_kwd": "text"})
+		}
+		items = removeContentsTable(items, isEnglishItems(items))
+		if len(items) == 0 {
+			return ParseResult{
+				File: map[string]any{"name": filename, "format": "doc"},
+				JSON: []DocItem{NewTextJSONItem("")},
+			}
+		}
+		var sb strings.Builder
+		for i, it := range items {
+			if i > 0 {
+				sb.WriteString("\n")
+			}
+			if s, ok := it["text"].(string); ok {
+				sb.WriteString(s)
+			}
+		}
+		text = sb.String()
 	}
 	return ParseResult{
 		File: map[string]any{"name": filename, "format": "doc"},

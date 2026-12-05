@@ -75,11 +75,13 @@ func SetupTestDB(t *testing.T, tables ...any) *gorm.DB {
 		}
 	}
 
-	if err = db.AutoMigrate(tables...); err != nil {
-		t.Fatalf("auto-migrate: %v", err)
-	}
-	if err = db.AutoMigrate(&entity.UserTenant{}); err != nil {
-		t.Fatalf("auto-migrate user_tenant: %v", err)
+	migrator := db.Migrator()
+	for _, model := range append(tables, &entity.UserTenant{}) {
+		if !migrator.HasTable(model) {
+			if err := migrator.CreateTable(model); err != nil {
+				t.Fatalf("create test table for %T: %v", model, err)
+			}
+		}
 	}
 	return db
 }

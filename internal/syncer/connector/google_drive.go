@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,8 @@ import (
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
+
+	"ragflow/internal/utility"
 )
 
 const (
@@ -210,7 +213,7 @@ func (c *GoogleDriveConnector) buildScopes(ctx context.Context) ([]googleDriveSc
 	scopes := make([]googleDriveScope, 0)
 	includeSharedWithMe := c.effectiveIncludeSharedWithMe()
 	for _, email := range users {
-		if c.includeMyDrives || containsString(c.myDriveEmails, email) {
+		if c.includeMyDrives || slices.Contains(c.myDriveEmails, email) {
 			scopes = append(scopes, googleDriveScope{userEmail: email, corpora: "user", includeSharedWithMe: includeSharedWithMe})
 		}
 	}
@@ -275,7 +278,7 @@ func (c *GoogleDriveConnector) userEmails(ctx context.Context) ([]string, error)
 				return nil, err
 			}
 			for _, user := range page.Users {
-				if user.PrimaryEmail != "" && !containsString(users, user.PrimaryEmail) {
+				if user.PrimaryEmail != "" && !slices.Contains(users, user.PrimaryEmail) {
 					users = append(users, user.PrimaryEmail)
 				}
 			}
@@ -1055,7 +1058,7 @@ func (f googleDriveFile) toSourceDocument(userEmail string, allowImages bool) (S
 	}
 	updatedAt := f.updatedAt()
 	fetch := googleDriveFetchReference{FileID: f.ID, UserEmail: userEmail, MimeType: f.MimeType, Name: f.Name, Size: f.Size}
-	fetchKey, _ := json.Marshal(fetch)
+	fetchKey := utility.MustJSON(fetch)
 	metadata := map[string]any{
 		"file_id":       f.ID,
 		"mime_type":     f.MimeType,
@@ -1066,7 +1069,7 @@ func (f googleDriveFile) toSourceDocument(userEmail string, allowImages bool) (S
 		SourceID:           sourceID,
 		SemanticIdentifier: f.Name,
 		Extension:          f.extension(),
-		FetchRef:           &FetchReference{Key: string(fetchKey), SizeHint: f.sizeInt()},
+		FetchRef:           &FetchReference{Key: fetchKey, SizeHint: f.sizeInt()},
 		UpdatedAt:          updatedAt,
 		SizeBytes:          f.sizeInt(),
 		Metadata:           metadata,
@@ -1290,13 +1293,4 @@ func uniqueSorted(values []string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func containsString(values []string, value string) bool {
-	for _, item := range values {
-		if item == value {
-			return true
-		}
-	}
-	return false
 }

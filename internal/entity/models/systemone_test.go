@@ -68,7 +68,7 @@ func TestSystemOneListModelsProbesBaseURL(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"object": "list",
-			"data":   []map[string]any{{"id": "qwen-flash", "object": "model"}},
+			"data":   []map[string]any{{"id": "qwen-flash", "object": "model"}, {"id": "test-decision-model", "object": "model"}},
 		})
 	}))
 	defer srv.Close()
@@ -83,14 +83,61 @@ func TestSystemOneListModelsProbesBaseURL(t *testing.T) {
 	if !probed {
 		t.Fatal("ListModels did not probe the base URL")
 	}
-	// Exactly one model, whatever the host's catalog advertises: the catalog is
-	// not this protocol's model list, and everything in it would otherwise show
-	// up as a decision model.
-	if len(models) != 1 || models[0].Name != "decision-model-preview" {
+	// Only the advertised decision model is offered; chat models stay excluded.
+	if len(models) != 1 || models[0].Name != "test-decision-model" {
 		t.Fatalf("models=%v", models)
 	}
 	if len(models[0].ModelTypes) != 1 || models[0].ModelTypes[0] != "decision" {
 		t.Errorf("types=%v, want [decision]", models[0].ModelTypes)
+	}
+}
+
+// A decision model that cannot answer must not be addable: verification is the
+// last check before the model is saved, and it is the only one that speaks the
+// decision endpoint.
+//
+// The request is a well-formed one on purpose. A malformed request is rejected
+// before the transport call, so a test that sent one would pass here without the
+// server ever being asked — and would stay green if verification's status
+// handling broke. The "asked" counter below makes that impossible.
+func TestSystemOneDecideFailsWhenEndpointRejects(t *testing.T) {
+	withSSRFBypass(t)
+
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"rejected credential", http.StatusUnauthorized},
+		{"no decision endpoint", http.StatusNotFound},
+		{"server error", http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asked := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				asked = true
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"error":"no"}`))
+			}))
+			defer srv.Close()
+
+			apiKey := "sk-test"
+			modelName := "decision-model-preview"
+			resp, err := newSystemOneForTest(srv.URL+"/v1").Decide(
+				context.Background(), &modelName, &DecideRequest{
+					State:     map[string]string{"passage": ""},
+					Questions: map[string]Question{"probe": Noul{Instructions: "Is this relevant?"}},
+				}, &APIConfig{ApiKey: &apiKey}, nil,
+			)
+			if err == nil {
+				t.Fatalf("Decide accepted status %d", tc.status)
+			}
+			if resp != nil {
+				t.Errorf("Decide returned a response alongside the error")
+			}
+			if !asked {
+				t.Fatal("the endpoint was never asked, so this proves nothing about its answer")
+			}
+		})
 	}
 }
 

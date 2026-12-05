@@ -2,7 +2,6 @@ package parser
 
 import (
 	"context"
-	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -11,36 +10,13 @@ import (
 	"ragflow/internal/entity/models"
 )
 
-func TestPaddleOCRBlockPosition(t *testing.T) {
-	page := models.OCRPage{Index: 2, Width: 600, Height: 800}
-	for _, tc := range []struct {
-		name string
-		box  []float64
-		want []any
-	}{
-		{"rectangle", []float64{30, 40, 300, 160}, []any{3, float64(15), float64(150), float64(20), float64(80)}},
-		{"noncanonical polygon", []float64{30, 40, 300, 40, 300, 160, 30, 160}, nil},
-		{"clip", []float64{-30, -40, 1200, 1000}, []any{3, float64(0), float64(300), float64(0), float64(400)}},
-		{"zero", []float64{1, 1, 1, 2}, nil},
-		{"outside", []float64{1000, 900, 1100, 1000}, nil},
-		{"nonfinite", []float64{0, 0, math.Inf(1), 100}, nil},
-		{"missing", nil, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := paddleOCRBlockPosition(page, tc.box, [2]float64{300, 400}); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("got=%v want=%v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestPaddleOCRPDFResultKeepsUnlocatedText(t *testing.T) {
+func TestPaddleOCRPDFResultDropsUnlocatedMedia(t *testing.T) {
 	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
 	if err != nil {
 		t.Fatal(err)
 	}
 	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Blocks: []models.OCRBlock{{Text: "keep me", Label: "text", BBox: []float64{10, 20, 30, 40}}, {Text: "![figure](https://example.invalid/a(1).png)", Label: "image"}}}}}
-	result := PaddleOCRPDFResult(t.Context(), "sample.pdf", data, response)
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
 	if result.Err != nil || len(result.JSON) != 1 {
 		t.Fatalf("result=%+v", result)
 	}
@@ -48,6 +24,8 @@ func TestPaddleOCRPDFResultKeepsUnlocatedText(t *testing.T) {
 	if item["text"] != "keep me" || item["positions"] != nil {
 		t.Fatalf("item=%v", item)
 	}
+	// The image-only block has neither body text nor a crop region: a
+	// placeholder would index as body text (#21218), so it is dropped.
 }
 
 func TestPaddleOCRPDFResultKeepsUnstructuredTableText(t *testing.T) {
@@ -56,7 +34,7 @@ func TestPaddleOCRPDFResultKeepsUnstructuredTableText(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{{Text: "Item: 42", Label: "table", BBox: []float64{20, 40, 100, 120}}}}}}
-	result := PaddleOCRPDFResult(t.Context(), "sample.pdf", data, response)
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
 	if result.Err != nil || len(result.JSON) != 1 {
 		t.Fatalf("result=%+v", result)
 	}
@@ -72,7 +50,7 @@ func TestPaddleOCRMarkdownTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{{Label: "table", Text: "| Item | Value |\n| --- | --- |\n| A | 42 |", BBox: []float64{10, 20, 100, 200}}}}}}
-	result := PaddleOCRPDFResult(t.Context(), "sample.pdf", data, response)
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
@@ -89,7 +67,7 @@ func TestPaddleOCRCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{{Label: "text", Text: "body", BBox: []float64{10, 20, 100, 200}}}}}}
-	result := PaddleOCRPDFResult(ctx, "sample.pdf", data, response)
+	result := OCRPDFResult(ctx, "PaddleOCR", "sample.pdf", data, response)
 	if result.Err == nil {
 		t.Fatal("canceled parse returned success")
 	}
@@ -109,7 +87,7 @@ func TestPaddleOCRTitleLabels(t *testing.T) {
 	} {
 		t.Run(tc.label+tc.text, func(t *testing.T) {
 			response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Blocks: []models.OCRBlock{{Text: tc.text, Label: tc.label}}}}}
-			result := PaddleOCRPDFResult(t.Context(), "title.pdf", data, response)
+			result := OCRPDFResult(t.Context(), "PaddleOCR", "title.pdf", data, response)
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
@@ -139,7 +117,7 @@ func TestPaddleOCRBlocksPreserveMarkdownLayout(t *testing.T) {
 			// normalization. It must not overwrite a structural block kind,
 			// including inside a title-labelled block.
 			response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Blocks: []models.OCRBlock{{Text: tc.text, Label: tc.label}}}}}
-			result := PaddleOCRPDFResult(t.Context(), "layout.pdf", data, response)
+			result := OCRPDFResult(t.Context(), "PaddleOCR", "layout.pdf", data, response)
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
@@ -161,15 +139,47 @@ func TestPaddleOCRPDFResultRejectsRenderedEmptyText(t *testing.T) {
 	for _, label := range []string{"text", "doc_title", "paragraph_title"} {
 		t.Run(label, func(t *testing.T) {
 			response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Blocks: []models.OCRBlock{{Label: label, Text: "---"}}}}}
-			result := PaddleOCRPDFResult(t.Context(), "separator.pdf", nil, response)
+			result := OCRPDFResult(t.Context(), "PaddleOCR", "separator.pdf", nil, response)
 			if result.Err == nil || !strings.Contains(result.Err.Error(), "empty text") {
 				t.Fatalf("rendered-empty document accepted: %+v", result)
 			}
 			response.Pages[0].Blocks = append(response.Pages[0].Blocks, models.OCRBlock{Text: "body"})
-			result = PaddleOCRPDFResult(t.Context(), "mixed.pdf", nil, response)
+			result = OCRPDFResult(t.Context(), "PaddleOCR", "mixed.pdf", nil, response)
 			if result.Err != nil || len(result.JSON) != 1 || result.JSON[0].ToMap()["text"] != "body" {
 				t.Fatalf("empty placeholder survived beside body: %+v", result)
 			}
 		})
+	}
+}
+
+func TestOCRPDFResultKeepPagePosition(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{
+		{
+			Index:            0,
+			KeepPagePosition: true,
+			Blocks: []models.OCRBlock{
+				{Label: "text", Text: "First page text."},
+				{Label: "image", Text: "![figure](https://example.invalid/fig.png)"},
+			},
+		},
+		{
+			Index:            2,
+			KeepPagePosition: true,
+			Blocks:           []models.OCRBlock{{Text: "Third page text."}},
+		},
+	}}
+	result := OCRPDFResult(t.Context(), "Mistral OCR", "sample.pdf", data, response)
+	if result.Err != nil || len(result.JSON) != 2 {
+		t.Fatalf("result = %+v", result)
+	}
+	for i, wantPage := range []int{1, 3} {
+		want := [][]any{{wantPage, 0.0, 0.0, 0.0, 0.0}}
+		if got := PDFPositionRows(result.JSON[i].ToMap()["positions"]); !reflect.DeepEqual(got, want) {
+			t.Errorf("item %d positions = %v, want %v", i, got, want)
+		}
 	}
 }

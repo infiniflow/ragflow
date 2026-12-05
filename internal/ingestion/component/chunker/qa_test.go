@@ -18,7 +18,6 @@ package chunker
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -58,9 +57,8 @@ func TestQAChunker_DelimiterTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.txt",
-		"output_format": "text",
-		"text":          "What is Go?\tGo is a programming language.",
+		"name": "test.txt",
+		"json": []map[string]any{{"text": "What is Go?\tGo is a programming language.", "doc_type_kwd": "text"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -83,9 +81,8 @@ func TestQAChunker_DelimiterComma(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.csv",
-		"output_format": "text",
-		"text":          "What is Rust?,Rust is a systems language.",
+		"name": "test.csv",
+		"json": []map[string]any{{"text": "What is Rust?,Rust is a systems language.", "doc_type_kwd": "text"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -102,15 +99,23 @@ func TestQAChunker_DelimiterComma(t *testing.T) {
 	}
 }
 
-func TestQAChunker_Markdown(t *testing.T) {
-	comp, err := NewQAChunker(nil)
+// TestQAChunker_QuotedCommaCSVKeepsPairs covers a comma-separated text Q&A file
+// whose fields are quoted and contain commas — the shape a CSV export produces
+// when the questions themselves contain punctuation. Python decides the
+// delimiter with csv_pair_delimiter: a file with no TAB is comma separated, read
+// with csv.reader so quoting is honoured. The Go port counted lines that split
+// into exactly two on a raw "," split, so every quoted row counted as neither
+// comma nor tab separated and the file fell through to the TAB reader, which
+// found one field per line and produced no chunks at all.
+func TestQAChunker_QuotedCommaCSVKeepsPairs(t *testing.T) {
+	comp, err := NewQAChunker(map[string]any{"lang": "english"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.md",
-		"output_format": "markdown",
-		"markdown":      "# What is Go?\nGo is a programming language.\n\n# What is Rust?\nRust is a systems language.",
+		"name": "faq.txt",
+		"json": []map[string]any{{"text": "\"What is Go, really?\",\"Go is a compiled language.\"\n" +
+			"\"What is Rust, really?\",\"Rust is a systems language.\"\n", "doc_type_kwd": "text"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -118,7 +123,43 @@ func TestQAChunker_Markdown(t *testing.T) {
 	}
 	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 2 {
-		t.Fatalf("expected 2 chunks, got %d", len(chunks))
+		t.Fatalf("expected 2 chunks, got %d: %v", len(chunks), chunks)
+	}
+	first, _ := chunks[0]["text"].(string)
+	if first != "Question: What is Go, really?\tAnswer: Go is a compiled language." {
+		t.Fatalf("unexpected first chunk: %q", first)
+	}
+}
+
+func TestQAChunker_QuotedMultilineCSVKeepsPairs(t *testing.T) {
+	// A quoted field may span physical lines while another field carries a TAB.
+	// Delimiter detection reads the payload as one CSV stream, as the extractor
+	// does, so the file stays comma separated and every pair survives.
+	comp, err := NewQAChunker(map[string]any{"lang": "english"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{
+		"name": "faq.txt",
+		"json": []map[string]any{{"text": "\"Q1\",\"first line\nsecond line\"\n" +
+			"\"Q2\",\"plain\"\n" +
+			"\"Q3\",\"has\ttab\"\n", "doc_type_kwd": "text"}},
+	}
+	out, err := comp.Invoke(t.Context(), nil, inputs)
+	if err != nil {
+		t.Fatalf("Invoke failed: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	if len(chunks) != 3 {
+		t.Fatalf("expected 3 chunks, got %d: %v", len(chunks), chunks)
+	}
+	first, _ := chunks[0]["text"].(string)
+	if first != "Question: Q1\tAnswer: first line\nsecond line" {
+		t.Fatalf("unexpected first chunk: %q", first)
+	}
+	last, _ := chunks[2]["text"].(string)
+	if last != "Question: Q3\tAnswer: has\ttab" {
+		t.Fatalf("unexpected last chunk: %q", last)
 	}
 }
 
@@ -128,9 +169,8 @@ func TestQAChunker_HTMLTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.xlsx",
-		"output_format": "html",
-		"html":          "<table><tr><td>Q1</td><td>A1</td></tr><tr><td>Q2</td><td>A2</td></tr></table>",
+		"name": "test.xlsx",
+		"json": []map[string]any{{"table": mustTableData(t, "<table><tr><td>Q1</td><td>A1</td></tr><tr><td>Q2</td><td>A2</td></tr></table>"), "doc_type_kwd": "table"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -148,9 +188,8 @@ func TestQAChunker_CSVStrictPairRejectsThreeCells(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.CSV",
-		"output_format": "html",
-		"html":          "<table><tr><td>question</td><td></td><td>extra</td></tr></table>",
+		"name": "test.CSV",
+		"json": []map[string]any{{"table": mustTableData(t, "<table><tr><td>question</td><td></td><td>extra</td></tr></table>"), "doc_type_kwd": "table"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -168,9 +207,8 @@ func TestQAChunker_CSVStrictPairAcceptsTwoCells(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.csv",
-		"output_format": "html",
-		"html":          "<table><tr><td>question</td><td>answer</td></tr></table>",
+		"name": "test.csv",
+		"json": []map[string]any{{"table": mustTableData(t, "<table><tr><td>question</td><td>answer</td></tr></table>"), "doc_type_kwd": "table"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -218,9 +256,8 @@ func TestQAChunker_NonCSVHTMLThreeCellsKeepsFirstTwo(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.xls",
-		"output_format": "html",
-		"html":          "<table><tr><td>question</td><td></td><td>extra</td></tr></table>",
+		"name": "test.xls",
+		"json": []map[string]any{{"table": mustTableData(t, "<table><tr><td>question</td><td></td><td>extra</td></tr></table>"), "doc_type_kwd": "table"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -242,9 +279,8 @@ func TestQAChunker_RmQAPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.txt",
-		"output_format": "text",
-		"text":          "Question: What is Go?\tAnswer: Go is a language.",
+		"name": "test.txt",
+		"json": []map[string]any{{"text": "Question: What is Go?\tAnswer: Go is a language.", "doc_type_kwd": "text"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -263,9 +299,8 @@ func TestQAChunker_Empty(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "empty.txt",
-		"output_format": "text",
-		"text":          "",
+		"name": "empty.txt",
+		"json": []map[string]any{{"text": "", "doc_type_kwd": "text"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -283,9 +318,8 @@ func TestQAChunker_CaseInsensitivePrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.txt",
-		"output_format": "text",
-		"text":          "QUESTION: Hello\tANSWER: World",
+		"name": "test.txt",
+		"json": []map[string]any{{"text": "QUESTION: Hello\tANSWER: World", "doc_type_kwd": "text"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -307,9 +341,8 @@ func TestQAChunker_PrefixSpaceSeparatorStrips(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.txt",
-		"output_format": "text",
-		"text":          "A language model is useful\tQ How does it work",
+		"name": "test.txt",
+		"json": []map[string]any{{"text": "A language model is useful\tQ How does it work", "doc_type_kwd": "text"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -327,35 +360,14 @@ func TestQAChunker_PrefixSpaceSeparatorStrips(t *testing.T) {
 	}
 }
 
-func TestQAChunker_HeadingNoTrailingSpace(t *testing.T) {
-	comp, err := NewQAChunker(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inputs := map[string]any{
-		"name":          "test.md",
-		"output_format": "markdown",
-		"markdown":      "#Hello\nWorld\n",
-	}
-	out, err := comp.Invoke(t.Context(), nil, inputs)
-	if err != nil {
-		t.Fatalf("Invoke failed: %v", err)
-	}
-	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
-	if len(chunks) != 1 {
-		t.Fatalf("expected 1 chunk, got %d", len(chunks))
-	}
-}
-
 func TestQAChunker_ChineseLang(t *testing.T) {
 	comp, err := NewQAChunker(map[string]any{"lang": "Chinese"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	inputs := map[string]any{
-		"name":          "test.txt",
-		"output_format": "text",
-		"text":          "什么是Go？\tGo是一种编程语言。",
+		"name": "test.txt",
+		"json": []map[string]any{{"text": "什么是Go？\tGo是一种编程语言。", "doc_type_kwd": "text"}},
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -368,31 +380,6 @@ func TestQAChunker_ChineseLang(t *testing.T) {
 	cww, _ := chunks[0]["text"].(string)
 	if want := "问题：什么是Go？\t回答：Go是一种编程语言。"; cww != want {
 		t.Fatalf("unexpected content: %q, want %q", cww, want)
-	}
-}
-
-func TestQAChunker_MarkdownRendersHTML(t *testing.T) {
-	comp, err := NewQAChunker(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inputs := map[string]any{
-		"name":          "test.md",
-		"output_format": "markdown",
-		"markdown":      "# Title\nThis is **bold** text.\n",
-	}
-	out, err := comp.Invoke(t.Context(), nil, inputs)
-	if err != nil {
-		t.Fatalf("Invoke failed: %v", err)
-	}
-	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
-	if len(chunks) != 1 {
-		t.Fatalf("expected 1 chunk, got %d", len(chunks))
-	}
-	cww, _ := chunks[0]["text"].(string)
-	if !strings.Contains(cww, "<strong>bold</strong>") &&
-		!strings.Contains(cww, "<b>bold</b>") {
-		t.Fatalf("markdown not rendered to HTML: %q", cww)
 	}
 }
 

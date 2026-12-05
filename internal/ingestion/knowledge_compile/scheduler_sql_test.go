@@ -24,7 +24,7 @@ func newSQLTestScheduler(t *testing.T) *mysqlScheduler {
 	}
 	t.Cleanup(func() { pool.Close() })
 	scheduler := newScheduler(db, nil, "worker", time.Minute)
-	if err := scheduler.Provision(t.Context()); err != nil {
+	if err := db.AutoMigrate(&entity.KnowledgeCompileDataset{}, &entity.KnowledgeCompileBacklog{}, &entity.KnowledgeCompileInflight{}); err != nil {
 		t.Fatal(err)
 	}
 	return scheduler

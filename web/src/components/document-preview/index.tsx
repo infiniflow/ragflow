@@ -17,11 +17,15 @@
 import { memo } from 'react';
 
 import { AudioExtensions, Images } from '@/constants/common';
+import { CadPreview } from '@/ee/components/document-preview/cad-preview';
+import { VisioPreview } from '@/ee/components/document-preview/visio-preview';
 import { AudioPreviewer } from './audio-preview';
 import CSVFileViewer from './csv-preview';
 import { DocPreviewer } from './doc-preview';
+import { EmlPreviewer } from './eml-preview';
 import { EpubPreviewer } from './epub-preview';
 import { ExcelCsvPreviewer } from './excel-preview';
+import { HtmlPreviewer } from './html-preview';
 import { ImagePreviewer } from './image-preview';
 import { Md } from './md';
 import PdfPreviewer, { IProps } from './pdf-preview';
@@ -57,6 +61,19 @@ const DocumentPreview = function ({
           ></PdfPreviewer>
         </section>
       )}
+      <CadPreview
+        className={className}
+        fileType={fileType}
+        highlights={highlights}
+        setWidthAndHeight={setWidthAndHeight}
+        url={url}
+      />
+      <VisioPreview
+        className={className}
+        fileType={fileType}
+        positions={positions}
+        url={url}
+      />
       {['doc', 'docx'].indexOf(fileType) > -1 && (
         <section>
           <DocPreviewer className={className} url={url} />
@@ -65,6 +82,16 @@ const DocumentPreview = function ({
       {['txt', 'json'].indexOf(fileType) > -1 && (
         <section>
           <TxtPreviewer className={className} url={url} />
+        </section>
+      )}
+      {['html', 'htm'].indexOf(fileType) > -1 && (
+        <section>
+          <HtmlPreviewer className={className} url={url} />
+        </section>
+      )}
+      {fileType === 'eml' && (
+        <section>
+          <EmlPreviewer className={className} url={url} />
         </section>
       )}
       {Images.indexOf(fileType) > -1 && (

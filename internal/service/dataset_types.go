@@ -166,6 +166,10 @@ type CreateDatasetRequest struct {
 	Permission     *string                `json:"permission,omitempty"`
 	ParserID       *string                `json:"parser_id,omitempty"`
 	PipelineID     *string                `json:"pipeline_id,omitempty"`
+	// PipelineVersionID optionally pins a specific canvas version when
+	// ParseType is Pipeline. When empty the latest version is bound (design
+	// section 5 sticky snapshot). Ownership is validated against PipelineID.
+	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.
 	ParseType *int `json:"parse_type,omitempty"`
@@ -190,7 +194,17 @@ type UpdateDatasetRequest struct {
 	ParserID       *string                    `json:"parser_id,omitempty"`
 	Pagerank       *int64                     `json:"pagerank,omitempty"`
 	ParserConfig   map[string]interface{}     `json:"parser_config,omitempty"`
-	PipelineID     *string                    `json:"pipeline_id,omitempty"`
+	// ParserConfigDefaults is what the settings panel started from for the
+	// parser_config it submits: the form's own values, model settings and the
+	// parser's file-type order among them. The version diff is computed on write,
+	// so this is only read while the version is being written - it is never
+	// stored. A caller with no form sends none, and the template stands in.
+	ParserConfigDefaults map[string]interface{} `json:"parser_config_defaults,omitempty"`
+	PipelineID           *string                `json:"pipeline_id,omitempty"`
+	// PipelineVersionID optionally pins a specific canvas version when
+	// ParseType is Pipeline. When empty the latest version is bound (design
+	// section 5 sticky snapshot). Ownership is validated against PipelineID.
+	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.
 	ParseType *int `json:"parse_type,omitempty"`

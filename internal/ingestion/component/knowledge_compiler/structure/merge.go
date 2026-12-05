@@ -24,7 +24,7 @@ import (
 // even for models with tight limits, at the cost of more, smaller sub-calls.
 const maxWindowUsage = 0.2
 
-// Merge prompts, verbatim from Python structure.py. The merge is driven by
+// Merge prompts, verbatim from . The merge is driven by
 // the user-supplied prompts; the decision instruction lets us branch on the
 // LLM's verdict via GenJSON.
 const mergeSystemPrompt = `You are an intelligent data merging assistant.
@@ -61,7 +61,7 @@ Return ONLY a JSON object with exactly one key "pairs", whose value is a JSON ar
   "merged": <merged JSON object using the same keys as the inputs when duplicated=true; otherwise null>
 }`
 
-// mergeJudgeTemperature mirrors Python's gen_conf for merge judging
+// mergeJudgeTemperature mirrors gen_conf for merge judging
 // (_struct_merge_pair uses temperature 0.0).
 var mergeJudgeTemperature = 0.0
 
@@ -97,7 +97,7 @@ func (d CosineDecider) Decide(_ context.Context, _, _ common.Product, bestScore 
 	return DecisionKeepBoth, common.Product{}, nil
 }
 
-// LLMMergeDecider mirrors Python's local-dedup judge (_struct_merge_pair):
+// LLMMergeDecider mirrors local-dedup judge (_struct_merge_pair)
 // pairs above Threshold are adjudicated by the LLM; on a duplicated verdict
 // the merged payload replaces the existing row (re-embedded, provenance
 // unioned, id preserved). Entity merges record aliases so relation endpoints
@@ -128,6 +128,12 @@ type LLMMergeDecider struct {
 	// vCPU-sized concurrency bound.
 	submit func(ctx context.Context, jobs []func() error) error
 
+	// SourceMember and TargetMember are the configured endpoint field names
+	// (e.g. from relation_members config) so BuildReplacement and
+	// relation rewrites preserve custom endpoint schema fields.
+	SourceMember string
+	TargetMember string
+
 	mu      sync.Mutex
 	aliases map[string]string
 }
@@ -135,6 +141,14 @@ type LLMMergeDecider struct {
 // NewLLMMergeDecider constructs the decider used by the structure variant.
 func NewLLMMergeDecider(chat common.ChatInvoker, llmID string, embed common.Embedder, threshold float64) *LLMMergeDecider {
 	return &LLMMergeDecider{Chat: chat, LLMID: llmID, Embed: embed, Threshold: threshold, aliases: map[string]string{}}
+}
+
+// SetRelationMembers sets the configured source and target endpoint member
+// field names (e.g. from relation_members config) so BuildReplacement and
+// relation rewrites preserve custom endpoint schema fields.
+func (d *LLMMergeDecider) SetRelationMembers(src, tgt string) {
+	d.SourceMember = strings.TrimSpace(src)
+	d.TargetMember = strings.TrimSpace(tgt)
 }
 
 // SetMaxBatchTokens sets the two token budgets that bound a single DecideBatch
@@ -284,9 +298,9 @@ func (d *LLMMergeDecider) BuildReplacement(ctx context.Context, existing, incomi
 			}
 		}
 	}
-	merged = applyMergeInvariants(existing, merged)
+	merged = applyMergeInvariants(existing, merged, d.SourceMember, d.TargetMember)
 
-	chunkIDs := unionOrdered(metaStrings(existing.Meta, "source_chunk_ids"), metaStrings(incoming.Meta, "source_chunk_ids"))
+	chunkIDs := unionOrdered(common.MetaStringSlice(existing.Meta, "source_chunk_ids"), common.MetaStringSlice(incoming.Meta, "source_chunk_ids"))
 	texts := []string{payloadDescription(merged)}
 	vecs, err := d.Embed.Encode(ctx, texts)
 	if err != nil {
@@ -301,7 +315,7 @@ func (d *LLMMergeDecider) BuildReplacement(ctx context.Context, existing, incomi
 		meta[k] = v
 	}
 	meta["source_chunk_ids"] = chunkIDs
-	refreshMetaFromPayload(meta, kind, merged)
+	refreshMetaFromPayload(meta, kind, merged, d.SourceMember, d.TargetMember)
 	return common.Product{
 		ID:       existing.ID,
 		DocID:    existing.DocID,
@@ -458,7 +472,7 @@ func splitByTokens(pairs []MergePairInput, totalBudget, outputBudget int) [][]Me
 // mergePairsBatch mirrors mergePair but judges every pair in one LLM call and
 // returns the verdicts in input order. Pairs whose inputs are unparseable or
 // whose verdict is missing are reported as not-duplicated (mirrors the
-// per-pair skip behavior: Python logs and keeps both).
+// per-pair skip behavior: logs and keeps both)
 func mergePairsBatch(ctx context.Context, chat common.ChatInvoker, llmID string, pairs []MergePairInput) ([]BatchMergeResult, error) {
 	if len(pairs) == 0 {
 		return nil, nil
@@ -531,7 +545,7 @@ func (d *LLMMergeDecider) Aliases() map[string]string {
 
 // mergePair mirrors _struct_merge_pair: LLM-judged merge of two payload JSON
 // documents. It returns the merged payload when the pair is a duplicate, nil
-// when not (including unparseable inputs, which Python logs and skips).
+// when not (including unparseable inputs, which logs and skips)
 func mergePair(ctx context.Context, chat common.ChatInvoker, llmID, existingContent, incomingContent string) (map[string]any, error) {
 	existingPayload := parsePayload(existingContent)
 	incomingPayload := parsePayload(incomingContent)
@@ -560,7 +574,9 @@ func mergePair(ctx context.Context, chat common.ChatInvoker, llmID, existingCont
 // applyMergeInvariants mirrors _struct_apply_merge_invariants: for relations,
 // force the source/target fields back to the existing payload's values —
 // from_entity_kwd / to_entity_kwd must not change across a merge.
-func applyMergeInvariants(existing common.Product, mergedPayload map[string]any) map[string]any {
+// Configured relation member field names (e.g. from relation_members config)
+// and any endpoint fields detected on existingPayload are preserved across the merge.
+func applyMergeInvariants(existing common.Product, mergedPayload map[string]any, memberFields ...string) map[string]any {
 	kind, _ := existing.Meta["kind"].(string)
 	if kind != "relation" {
 		return mergedPayload
@@ -569,17 +585,64 @@ func applyMergeInvariants(existing common.Product, mergedPayload map[string]any)
 	if existingPayload == nil {
 		return mergedPayload
 	}
-	for _, field := range []string{"source", "src", "from"} {
-		if v, ok := existingPayload[field]; ok {
-			mergedPayload[field] = v
-		}
+
+	var srcMember, tgtMember string
+	if len(memberFields) > 0 {
+		srcMember = strings.TrimSpace(memberFields[0])
 	}
-	for _, field := range []string{"target", "tgt", "to"} {
-		if v, ok := existingPayload[field]; ok {
-			mergedPayload[field] = v
-		}
+	if len(memberFields) > 1 {
+		tgtMember = strings.TrimSpace(memberFields[1])
+	}
+
+	from := strings.TrimSpace(stringOf(existing.Meta["from"]))
+	if from == "" {
+		from = relationEndpoint(existingPayload, srcMember, sourceEndpointAliases...)
+	}
+	srcAliases := endpointAliasesWithMember(sourceEndpointAliases, srcMember)
+	if from != "" {
+		setEndpointField(mergedPayload, srcAliases, from)
+	}
+
+	to := strings.TrimSpace(stringOf(existing.Meta["to"]))
+	if to == "" {
+		to = relationEndpoint(existingPayload, tgtMember, targetEndpointAliases...)
+	}
+	tgtAliases := endpointAliasesWithMember(targetEndpointAliases, tgtMember)
+	if to != "" {
+		setEndpointField(mergedPayload, tgtAliases, to)
 	}
 	return mergedPayload
+}
+
+func endpointAliasesWithMember(base []string, explicitMember string) []string {
+	var aliases []string
+	seen := map[string]bool{}
+	if explicitMember != "" {
+		aliases = append(aliases, explicitMember)
+		seen[explicitMember] = true
+	}
+	for _, a := range base {
+		if !seen[a] {
+			aliases = append(aliases, a)
+			seen[a] = true
+		}
+	}
+	return aliases
+}
+
+// setEndpointField updates every endpoint alias already present in payload.
+// When none is present, it writes the canonical (first) alias.
+func setEndpointField(payload map[string]any, aliases []string, value string) {
+	found := false
+	for _, field := range aliases {
+		if _, ok := payload[field]; ok {
+			payload[field] = value
+			found = true
+		}
+	}
+	if !found && len(aliases) > 0 {
+		payload[aliases[0]] = value
+	}
 }
 
 // resolveAlias mirrors _struct_resolve_entity_alias: follow the alias chain
@@ -600,9 +663,18 @@ func resolveAlias(name string, aliases map[string]string) string {
 // rewriteRelationPayload mirrors _struct_rewrite_relation_payload: resolve
 // the relation's endpoint fields through the alias map in place. Returns
 // whether anything changed.
-func rewriteRelationPayload(payload map[string]any, aliases map[string]string) bool {
+func rewriteRelationPayload(payload map[string]any, aliases map[string]string, memberFields ...string) bool {
 	changed := false
-	for _, fields := range [][]string{{"source", "src", "from"}, {"target", "tgt", "to"}} {
+	var srcMember, tgtMember string
+	if len(memberFields) > 0 {
+		srcMember = strings.TrimSpace(memberFields[0])
+	}
+	if len(memberFields) > 1 {
+		tgtMember = strings.TrimSpace(memberFields[1])
+	}
+	srcAliases := endpointAliasesWithMember(sourceEndpointAliases, srcMember)
+	tgtAliases := endpointAliasesWithMember(targetEndpointAliases, tgtMember)
+	for _, fields := range [][]string{srcAliases, tgtAliases} {
 		for _, field := range fields {
 			v, ok := payload[field]
 			if !ok || v == nil {
@@ -624,7 +696,7 @@ func rewriteRelationPayload(payload map[string]any, aliases map[string]string) b
 // refreshMetaFromPayload re-derives the name/type/endpoint meta keys of a
 // merged row from its new payload (mirrors the column re-derivation in
 // _struct_rebuild_doc_storage_doc).
-func refreshMetaFromPayload(meta map[string]any, kind string, payload map[string]any) {
+func refreshMetaFromPayload(meta map[string]any, kind string, payload map[string]any, memberFields ...string) {
 	if kind == "entity" {
 		if name := entityName(payload); name != "" {
 			meta["name"] = name
@@ -639,13 +711,24 @@ func refreshMetaFromPayload(meta map[string]any, kind string, payload map[string
 		}
 		return
 	}
-	if from := relationEndpoint(payload, "", "source", "src", "from"); from != "" {
-		meta["from"] = from
+	var srcMember, tgtMember string
+	if len(memberFields) > 0 {
+		srcMember = strings.TrimSpace(memberFields[0])
 	}
-	if to := relationEndpoint(payload, "", "target", "tgt", "to"); to != "" {
-		meta["to"] = to
+	if len(memberFields) > 1 {
+		tgtMember = strings.TrimSpace(memberFields[1])
 	}
-	if typ := strings.TrimSpace(stringOf(payload["type"])); typ != "" {
+	if strings.TrimSpace(stringOf(meta["from"])) == "" {
+		if from := relationEndpoint(payload, srcMember, sourceEndpointAliases...); from != "" {
+			meta["from"] = from
+		}
+	}
+	if strings.TrimSpace(stringOf(meta["to"])) == "" {
+		if to := relationEndpoint(payload, tgtMember, targetEndpointAliases...); to != "" {
+			meta["to"] = to
+		}
+	}
+	if typ := relationType(payload); typ != "" {
 		meta["relation_type"] = typ
 	}
 }
@@ -662,36 +745,12 @@ func entityNameValue(p common.Product) string {
 	return strings.TrimSpace(name)
 }
 
-// metaStrings reads a []string meta value (tolerating []any).
-func metaStrings(meta map[string]any, key string) []string {
-	switch v := meta[key].(type) {
-	case []string:
-		return v
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, e := range v {
-			if s, ok := e.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
 // unionOrdered mirrors _common.union_ordered: concatenated, deduped,
 // first-seen order preserved.
 func unionOrdered(lists ...[]string) []string {
-	seen := map[string]bool{}
 	var out []string
 	for _, lst := range lists {
-		for _, v := range lst {
-			if v == "" || seen[v] {
-				continue
-			}
-			seen[v] = true
-			out = append(out, v)
-		}
+		out = appcommon.AppendUnique(out, lst)
 	}
 	return out
 }
@@ -711,7 +770,7 @@ type MergeStats struct {
 // When a row is dropped as a duplicate, its source_chunk_ids are still merged
 // into the surviving entry's source_chunk_ids (order-preserving union), so an
 // entity that appears across multiple chunks accumulates provenance from all
-// of them — mirroring Python's _struct_merge_graph_entities.
+// of them — mirroring _struct_merge_graph_entities
 func MergeIntoStore(ctx context.Context, store *common.MemStore, decider MergeDecider, rows []common.Product) (MergeStats, error) {
 	var stats MergeStats
 	for _, row := range rows {
@@ -728,7 +787,7 @@ func MergeIntoStore(ctx context.Context, store *common.MemStore, decider MergeDe
 			case DecisionDropIncoming:
 				// Capture the existing entry so we can fold the incoming
 				// source_chunk_ids into it after the drop (provenance union,
-				// mirroring Python's _struct_merge_graph_entities).
+				// mirroring _struct_merge_graph_entities)
 				droppedExisting = existing
 				dropped = true
 				return common.KeepDrop, common.Product{}, nil
@@ -747,7 +806,7 @@ func MergeIntoStore(ctx context.Context, store *common.MemStore, decider MergeDe
 			stats.survivorID = droppedExisting.ID
 			// Fold the incoming source_chunk_ids into the surviving entry.
 			if dropped && droppedExisting.ID != "" {
-				if ids := metaStrings(row.Meta, "source_chunk_ids"); len(ids) > 0 {
+				if ids := common.MetaStringSlice(row.Meta, "source_chunk_ids"); len(ids) > 0 {
 					store.MergeSourceChunkIDs(droppedExisting.ID, ids)
 				}
 			}
@@ -793,7 +852,7 @@ func groupKey(row common.Product) string {
 }
 
 // Add folds one row into its endpoint bucket. Safe for concurrent use, but
-// callers that need deterministic merge outcomes (mirroring Python's
+// callers that need deterministic merge outcomes (mirroring
 // sequential _struct_local_dedup) should call it sequentially in batch order.
 func (g *GroupedDeduper) Add(ctx context.Context, row common.Product) error {
 	key := groupKey(row)
@@ -830,7 +889,7 @@ func (g *GroupedDeduper) Add(ctx context.Context, row common.Product) error {
 				}
 			})
 			if err == nil && action == common.KeepDrop {
-				store.MergeSourceChunkIDs(candidateID, metaStrings(row.Meta, "source_chunk_ids"))
+				store.MergeSourceChunkIDs(candidateID, common.MetaStringSlice(row.Meta, "source_chunk_ids"))
 			}
 		} else {
 			var stats MergeStats
@@ -903,7 +962,7 @@ func (g *GroupedDeduper) Rows() []common.Product {
 // when entity merges recorded aliases, every relation row's endpoints are
 // resolved through them (re-embedding the changed payloads, preserving row
 // ids), then ALL relation rows are re-folded through the deduper so relations
-// that became identical collapse (Python's second pass with
+// that became identical collapse ( second pass with
 // rewrite_relations=False). It is a no-op without aliases.
 func (g *GroupedDeduper) RewriteRelations(ctx context.Context, aliases map[string]string, embed common.Embedder) error {
 	if len(aliases) == 0 {
@@ -947,23 +1006,28 @@ func (g *GroupedDeduper) RewriteRelations(ctx context.Context, aliases map[strin
 
 	// Rewrite endpoints; re-embed only the rows whose payload changed
 	// (mirrors _struct_rewrite_relation_doc). Row ids are preserved.
+	var srcMember, tgtMember string
+	if dec, ok := g.decider.(*LLMMergeDecider); ok && dec != nil {
+		srcMember = dec.SourceMember
+		tgtMember = dec.TargetMember
+	}
 	var changedIdx []int
 	for i, row := range relations {
 		payload := parsePayload(row.Content)
 		if payload == nil {
 			continue
 		}
-		if !rewriteRelationPayload(payload, aliases) {
+		if !rewriteRelationPayload(payload, aliases, srcMember, tgtMember) {
 			continue
 		}
 		row.Content = payloadJSON(payload)
 		if row.Meta == nil {
 			row.Meta = map[string]any{}
 		}
-		if from := relationEndpoint(payload, "", "source", "src", "from"); from != "" {
+		if from := relationEndpoint(payload, srcMember, sourceEndpointAliases...); from != "" {
 			row.Meta["from"] = from
 		}
-		if to := relationEndpoint(payload, "", "target", "tgt", "to"); to != "" {
+		if to := relationEndpoint(payload, tgtMember, targetEndpointAliases...); to != "" {
 			row.Meta["to"] = to
 		}
 		relations[i] = row

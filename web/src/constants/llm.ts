@@ -86,7 +86,9 @@ export enum LLMFactory {
   MinerUNet = 'MinerU.Net',
   PaddleOCR = 'PaddleOCR',
   PaddleOCRLocal = 'PaddleOCR.local',
+  MiniCPMOCR = 'MiniCPM-OCR',
   OpenDataLoader = 'OpenDataLoader',
+  UnlimitedOCR = 'Unlimited-OCR-2',
   SoMark = 'SoMark',
   N1n = 'n1n',
   Avian = 'Avian',
@@ -117,7 +119,27 @@ export enum LLMFactory {
   EmpirioLabs = 'EmpirioLabs AI',
   AIStupidLevel = 'AI Stupid Level',
   Runcrate = 'Runcrate',
+  WorldRouter = 'WorldRouter',
+  CloudGPU = 'CloudGPU',
+  Obscurify = 'Obscurify.ai',
+  Cheapaimodel = 'cheapaimodel',
   SystemOne = 'SystemOne',
+  Nace = 'Nace',
+  HostingerRouter = 'Hostinger Router',
+  Wally = 'Wally',
+  Onomeo = 'onomeo',
+  Shengsuanyun = 'Shengsuanyun',
+  Synap = 'Synap',
+  Wiro = 'Wiro AI',
+  Crusoe = 'Crusoe',
+  HopBase = 'HopBase',
+  GreenNode = 'GreenNode',
+  Morse = 'Morse',
+  Scaleway = 'Scaleway',
+  TeamoRouter = 'TeamoRouter',
+  Straitly = 'Straitly',
+  Sarvam = 'Sarvam',
+  UncensoredLabs = 'UncensoredLabs',
 }
 
 // Please lowercase the file name
@@ -187,6 +209,7 @@ export const IconMap = {
   [LLMFactory.MinerUNet]: 'mineru',
   [LLMFactory.PaddleOCR]: 'paddleocr',
   [LLMFactory.PaddleOCRLocal]: 'paddleocr',
+  [LLMFactory.MiniCPMOCR]: 'minicpm-ocr',
   [LLMFactory.N1n]: 'n1n',
   [LLMFactory.Avian]: 'avian',
   [LLMFactory.RAGcon]: 'ragcon',
@@ -201,6 +224,7 @@ export const IconMap = {
   [LLMFactory.OrcaRouter]: 'orcarouter',
   [LLMFactory.Qiniu]: 'qiniu',
   [LLMFactory.TokenHub]: 'tokenhub',
+  [LLMFactory.UnlimitedOCR]: 'unlimited-ocr',
   [LLMFactory.SoMark]: 'somark',
   [LLMFactory.NewAPI]: 'new-api',
   [LLMFactory.DaoXE]: 'daoxe',
@@ -217,6 +241,26 @@ export const IconMap = {
   [LLMFactory.EmpirioLabs]: 'empiriolabs',
   [LLMFactory.AIStupidLevel]: 'aistupidlevel',
   [LLMFactory.Runcrate]: 'runcrate',
+  [LLMFactory.Nace]: 'nace',
+  [LLMFactory.WorldRouter]: 'worldrouter',
+  [LLMFactory.CloudGPU]: 'cloudgpu',
+  [LLMFactory.Obscurify]: 'obscurify',
+  [LLMFactory.HostingerRouter]: 'hostinger-router',
+  [LLMFactory.Cheapaimodel]: 'cheapaimodel',
+  [LLMFactory.Wally]: 'wally',
+  [LLMFactory.Onomeo]: 'onomeo',
+  [LLMFactory.Shengsuanyun]: 'shengsuanyun',
+  [LLMFactory.Synap]: 'synap',
+  [LLMFactory.Wiro]: 'wiro',
+  [LLMFactory.Crusoe]: 'crusoe',
+  [LLMFactory.HopBase]: 'hopbase',
+  [LLMFactory.GreenNode]: 'greennode',
+  [LLMFactory.Morse]: 'morse',
+  [LLMFactory.Scaleway]: 'scaleway',
+  [LLMFactory.TeamoRouter]: 'teamorouter',
+  [LLMFactory.Straitly]: 'straitly',
+  [LLMFactory.Sarvam]: 'sarvam',
+  [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
 };
 
 /**
@@ -224,9 +268,8 @@ export const IconMap = {
  *
  * Types without an entry are unrestricted — listing every provider here would
  * be a second copy of the catalog that goes stale. Decision is intentionally
- * unrestricted: the backend derives the System One endpoint from the selected
- * instance's own base URL, so any provider that serves that path on its
- * instances can offer decision models.
+ * unrestricted: the backend catalog and selected provider driver determine
+ * which instances can serve decision models.
  */
 export const ModelTypeProviderMap: Record<string, string[]> = {};
 
@@ -234,7 +277,8 @@ export const ModelTypeToField: Record<string, string> = {
   chat: 'llm_id',
   decision: 'decision_id',
   embedding: 'embd_id',
-  vision: 'img2txt_id',
+  scoring: 'scoring_id',
+  vlm: 'img2txt_id',
   asr: 'asr_id',
   rerank: 'rerank_id',
   tts: 'tts_id',
@@ -244,7 +288,8 @@ export const FieldToModelType: Record<string, string> = {
   llm_id: 'chat',
   decision_id: 'decision',
   embd_id: 'embedding',
-  img2txt_id: 'vision',
+  scoring_id: 'scoring',
+  img2txt_id: 'vlm',
   asr_id: 'asr',
   rerank_id: 'rerank',
   tts_id: 'tts',
@@ -265,6 +310,26 @@ export const APIMapUrl = {
   [LLMFactory.AIStupidLevel]: 'https://aistupidlevel.info/router/keys',
   [LLMFactory.Runcrate]:
     'https://www.runcrate.ai/dashboard/api-keys?utm_source=ragflow&utm_medium=directory&utm_campaign=gpu_pricing',
+  [LLMFactory.Nace]: 'https://console.nace.ai/dashboard/api-keys',
+  [LLMFactory.WorldRouter]:
+    'https://worldrouter.ai/dashboard/api-keys?utm_source=ragflow&utm_medium=provider&utm_campaign=integration',
+  [LLMFactory.CloudGPU]: 'https://cloudgpu.app/api/console',
+  [LLMFactory.Obscurify]: 'https://obscurify.ai/account',
+  [LLMFactory.HostingerRouter]: 'https://hpanel.hostinger.com/ai-router',
+  [LLMFactory.Cheapaimodel]:
+    'https://console.cheapaimodel.ai/keys?utm_source=ragflow',
+  [LLMFactory.Wally]: 'https://console.runanywhere.ai',
+  [LLMFactory.Onomeo]: 'https://onomeo.com/dashboard',
+  [LLMFactory.Synap]: 'https://synap.linkrra.com/pricing',
+  [LLMFactory.Wiro]: 'https://wiro.ai/panel/project/new',
+  [LLMFactory.Crusoe]: 'https://console.crusoecloud.com',
+  [LLMFactory.HopBase]: 'https://api.hop-base.com/login',
+  [LLMFactory.Morse]: 'https://console.trymorse.ai',
+  [LLMFactory.Scaleway]: 'https://console.scaleway.com/iam/api-keys',
+  [LLMFactory.TeamoRouter]: 'https://teamorouter.com/dashboard?tab=api-keys',
+  [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
+  [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
+  [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',
@@ -315,6 +380,7 @@ export const APIMapUrl = {
   [LLMFactory.TokenPony]: 'https://www.tokenpony.cn/#/user/keys',
   [LLMFactory.DeepInfra]: 'https://deepinfra.com/dash/api_keys',
   [LLMFactory.PaddleOCR]: 'https://aistudio.baidu.com/paddleocr',
+  [LLMFactory.MiniCPMOCR]: 'https://platform.modelbest.cn/console/keys',
   [LLMFactory.SoMark]: 'https://somark.cn/workbench/apikey',
   [LLMFactory.N1n]: 'https://docs.n1n.ai',
   [LLMFactory.Avian]: 'https://avian.io',
@@ -349,7 +415,9 @@ export const APIMapUrl = {
   [LLMFactory.JiekouAI]: 'https://jiekou.ai',
   [LLMFactory.MinerU]: 'https://mineru.net',
   [LLMFactory.MinerUNet]: 'https://mineru.net',
+  [LLMFactory.UnlimitedOCR]: 'https://github.com/baidu/Unlimited-OCR',
   [LLMFactory.PaddleOCRLocal]: 'https://aistudio.baidu.com/paddleocr',
   [LLMFactory.RAGcon]: 'https://connect.ragcon.com',
   [LLMFactory.FunASR]: 'https://github.com/modelscope/FunASR',
+  [LLMFactory.Shengsuanyun]: 'https://www.shengsuanyun.com/zh/?from=ragflow',
 };

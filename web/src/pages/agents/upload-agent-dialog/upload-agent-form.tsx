@@ -17,7 +17,10 @@ import {
 import { FileMimeType } from '@/constants/common';
 import { TagRenameId } from '@/constants/knowledge';
 import { IModalProps } from '@/interfaces/common';
-import { NameFormField, NameFormSchema } from '../name-form-field';
+import {
+  NameFormField,
+  NameFormSchema,
+} from '@/components/agent-creation/name-form-field';
 
 export const FormSchema = z.object({
   fileList: z.array(z.instanceof(File)),

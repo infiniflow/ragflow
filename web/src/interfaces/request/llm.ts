@@ -42,11 +42,13 @@ export type IAddProviderInstanceRequestBody = IAddLlmRequestBody & {
 
 export interface IDeleteProviderInstanceRequestBody {
   provider_name: string;
+  provider_id?: string;
   instances: string[];
 }
 
 export interface IShowProviderInstanceRequestParams {
   provider_name: string;
+  provider_id?: string;
   id: string;
 }
 
@@ -64,12 +66,15 @@ export interface IEditInstanceModelRequestBody {
 
 export interface IListAllModelsRequestParams {
   type?: string;
-  tenant_id?: string;
+  owner_ids?: string[];
+  access_user_id?: string;
 }
 
 export interface IUpdateModelStatusRequestBody {
   provider_name: string;
   instance_name: string;
+  provider_id?: string;
+  instance_id?: string;
   model_name: string;
   status: 'active' | 'inactive';
 }
@@ -81,6 +86,8 @@ export interface IUpdateModelStatusRequestBody {
 export interface IPatchInstanceModelRequestBody {
   provider_name: string;
   instance_name: string;
+  provider_id?: string;
+  instance_id?: string;
   model_name: string;
   status?: 'active' | 'inactive';
   max_tokens?: number;
@@ -91,19 +98,21 @@ export interface IPatchInstanceModelRequestBody {
 export interface IDeleteInstanceModelsRequestBody {
   provider_name: string;
   instance_name: string;
+  provider_id?: string;
+  instance_id?: string;
   model_name: string[];
 }
 
 export interface IUpdateProviderInstanceRequestBody {
   provider_name: string;
   instance_name: string;
+  provider_id?: string;
+  instance_id?: string;
   id: string;
-  /**
-   * Either a plain API-key string, or — for providers that need an
-   * extra credential such as MiniMax's `group_id` — an object bundling
-   * the key with those fields: `{ api_key, group_id }`.
-   */
+  /** Plain API key or a provider credential/configuration object. Blank
+   * credential values keep the saved value; use clear_api_key to remove it. */
   api_key?: string | Record<string, any>;
+  clear_api_key?: boolean;
   base_url?: string;
   region?: string;
   model_info?: IModelInfo[];
@@ -114,12 +123,14 @@ export type ISetDefaultModelRequestBody =
   | {
       model_type: string;
       model_id: string;
+      tenant_id?: string;
     }
   | {
       model_type: string;
       model_provider: string;
       model_instance: string;
       model_name: string;
+      tenant_id?: string;
     };
 
 /**
@@ -147,13 +158,22 @@ export interface IProviderModelItem {
  */
 export interface IListProviderModelsRequestBody {
   provider_name: string;
+  provider_id?: string;
   api_key?: string | object;
   base_url?: string;
   region?: string;
   model_info?: IModelInfo[];
+  use_saved_credentials?: boolean;
+  api_key_config?: Record<string, unknown>;
   /**
-   * An already-saved instance: the server then lists with the stored credential
-   * and base URL, so the picker works without the browser ever holding the key.
+   * Identifies the saved instance whose credentials should be used while the
+   * server applies the current form's non-secret configuration and endpoint.
    */
   instance_name?: string;
+  instance_id?: string;
+  /**
+   * Returns failures to the caller instead of raising the global notification,
+   * so they can be explained next to the form.
+   */
+  skipGlobalErrorNotification?: boolean;
 }

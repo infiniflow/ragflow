@@ -58,9 +58,8 @@ func TestTokenChunker_ChildrenDelimiterBacktickStripped(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "sec one###sec two###sec three",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "sec one###sec two###sec three", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -86,9 +85,8 @@ func TestTokenChunker_ChildrenDelimiterBacktickStripped(t *testing.T) {
 		"children_delimiters": []string{"`###`"},
 	})
 	out2, err := c2.Invoke(t.Context(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "a `###` b",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "a `###` b", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -117,9 +115,8 @@ func TestTokenChunker_ChildrenDelimiterDroppedText(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "alpha one. alpha two. alpha three.",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "alpha one. alpha two. alpha three.", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)

@@ -161,7 +161,8 @@ func buildNodeBodyWithOptions(ctx context.Context, cpnID, name, displayName stri
 		// without the runtime.Component interface needing to expose Name().
 		// The factory returns the class name as the DSL's `component_name`
 		// field, which is also what ComponentBase.Name() would have returned.
-		return realComponentBodyWithOptions(cpnID, name, displayName, comp, opts), nil
+		body := realComponentBodyWithOptions(cpnID, name, displayName, comp, opts)
+		return withExceptionHandler(cpnID, params, body), nil
 	}
 	// Fallback: no factory registered. This path is only exercised by
 	// canvas-only unit tests; production wiring always installs a
@@ -170,6 +171,55 @@ func buildNodeBodyWithOptions(ctx context.Context, cpnID, name, displayName stri
 		return nil, fmt.Errorf("agent: component %q has unknown component_name %q (typo? not in isKnownPrimitive, not in legacyNoOpNames)", cpnID, name)
 	}
 	return placeholderBody(cpnID), nil
+}
+
+func exceptionTargets(params map[string]any) []string {
+	switch targets := params["exception_goto"].(type) {
+	case []string:
+		return targets
+	case []any:
+		return decodeStringSlice(targets)
+	}
+	return nil
+}
+
+func withExceptionHandler(cpnID string, params map[string]any, body nodeBodyFn) nodeBodyFn {
+	return func(ctx context.Context, in map[string]any) (map[string]any, error) {
+		out, invokeErr := body(ctx, in)
+		err := invokeErr
+		if err == nil {
+			if message, _ := out["_ERROR"].(string); message != "" {
+				err = errors.New(message)
+			}
+		}
+		if err == nil || IsInterruptError(err) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return out, err
+		}
+		switch params["exception_method"] {
+		case "goto":
+			if targets := exceptionTargets(params); len(targets) > 0 {
+				if out == nil {
+					out = make(map[string]any)
+				}
+				out["_ERROR"] = err.Error()
+				out["_next"] = targets
+				out["__cpn_id__"] = cpnID
+				return out, nil
+			}
+		case "comment":
+			if value, _ := params["exception_default_value"].(string); value != "" {
+				runtime.EmitCanvasMessage(ctx, value)
+				if out == nil {
+					out = make(map[string]any)
+				}
+				out["content"] = value
+				out["_ERROR"] = err.Error()
+				out["__cpn_id__"] = cpnID
+				return out, nil
+			}
+		}
+		return out, err
+	}
 }
 
 // legacyNoOpBody returns the body installed for DSL v1 sentinel
@@ -252,13 +302,21 @@ func realComponentBodyWithOptions(cpnID, componentClass, displayName string, com
 		// runtime.ReportComponentFraction calls are attributed to this node
 		// without the component knowing its own cpnID.
 		cctx = runtime.BindComponentFraction(cctx, cpnID)
+		// Bind the node id into the detail reporter so component progress
+		// positions (page/chunk/batch) are attributed to this node.
+		cctx = runtime.BindComponentDetail(cctx, cpnID)
 
 		var out map[string]any
+		var componentOut map[string]any
 		invokeErr := runtime.TrackProgress(cpnID, runtime.ProgressCallbackFromContext(ctx), func() error {
 			var e error
 			out, e = runtime.TrackElapsed(componentClass, func() (map[string]any, error) {
-				return comp.Invoke(runtime.WithComponentExecutionOptions(cctx, opts), dao.DB, in)
+				componentOut, e = comp.Invoke(runtime.WithComponentExecutionOptions(cctx, opts), dao.DB, in)
+				return componentOut, e
 			})
+			if out == nil {
+				out = componentOut
+			}
 			return e
 		})
 		if invokeErr != nil {
@@ -270,12 +328,12 @@ func realComponentBodyWithOptions(cpnID, componentClass, displayName string, com
 				common.Debug("agent: component invoke cancelled",
 					zap.String("component_id", cpnID),
 					zap.String("component_class", componentClass))
-				return nil, fmt.Errorf("agent: component %q invoke: cancelled: %w", logName, invokeErr)
+				return out, fmt.Errorf("agent: component %q invoke: cancelled: %w", logName, invokeErr)
 			case errors.Is(invokeErr, context.DeadlineExceeded):
 				common.Error("agent: component invoke failed", invokeErr,
 					zap.String("component_id", cpnID),
 					zap.String("component_class", componentClass))
-				return nil, fmt.Errorf("agent: component %q invoke: context deadline exceeded: %w", logName, invokeErr)
+				return out, fmt.Errorf("agent: component %q invoke: context deadline exceeded: %w", logName, invokeErr)
 			default:
 				// Surface the failure as a structured log line. The wrapped error
 				// already carries the full cause chain (e.g. deepseek DNS/timeout),
@@ -284,8 +342,16 @@ func realComponentBodyWithOptions(cpnID, componentClass, displayName string, com
 				common.Error("agent: component invoke failed", invokeErr,
 					zap.String("component_id", cpnID),
 					zap.String("component_class", componentClass))
-				return nil, fmt.Errorf("agent: component %q invoke: %w", logName, invokeErr)
+				return out, fmt.Errorf("agent: component %q invoke: %w", logName, invokeErr)
 			}
+		}
+		if deferred, ok := out["content"].(*runtime.DeferredStream); ok && deferred != nil && deferred.Open != nil && agentEvents(ctx) != nil {
+			open := deferred.Open
+			copied := *deferred
+			copied.Open = func(openCtx context.Context, sink runtime.AgentDeltaSink) (map[string]any, error) {
+				return open(withAgentNodeParent(openCtx, cpnID), sink)
+			}
+			out["content"] = &copied
 		}
 		if out == nil {
 			out = make(map[string]any, 1)
@@ -343,10 +409,13 @@ func withStateBracket(cpnID, componentName string, body nodeBodyFn) nodeBodyFn {
 			wrapped["state"] = snapshot
 			in = wrapped
 		}
-		out, err := body(ctx, in)
+		out, err := body(withAgentNodeParent(ctx, cpnID), in)
 		if err != nil {
 			if state != nil {
-				nodeFinishedNow(ctx, state, cpnID, componentName, componentName, err)
+				if invocations, ok := out["tool_invocations"]; ok {
+					state.SetVar(cpnID, "tool_invocations", invocations)
+				}
+				nodeFinishedNow(ctx, state, cpnID, componentName, componentName, err, out)
 			}
 			return nil, err
 		}
@@ -354,12 +423,12 @@ func withStateBracket(cpnID, componentName string, body nodeBodyFn) nodeBodyFn {
 			return out, nil
 		}
 		if out == nil {
-			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil)
+			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil, out)
 			return out, nil
 		}
 		outputCpnID, _ := out["__cpn_id__"].(string)
 		if outputCpnID == "" {
-			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil)
+			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil, out)
 			return out, nil
 		}
 		for k, v := range out {
@@ -373,7 +442,7 @@ func withStateBracket(cpnID, componentName string, body nodeBodyFn) nodeBodyFn {
 				nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nodeErr)
 			})
 		} else {
-			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil)
+			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil, out)
 		}
 		return out, nil
 	}
