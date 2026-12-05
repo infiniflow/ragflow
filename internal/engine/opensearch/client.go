@@ -88,9 +88,10 @@ func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, 
 
 	osCfg := opensearch.Config{
 		Addresses: parseAddresses(osConfig.Hosts),
-		Username:  osConfig.Username,
-		Password:  osConfig.Password,
 		Transport: transport,
+	}
+	if err := applyOpenSearchAuth(ctx, osConfig, &osCfg); err != nil {
+		return nil, err
 	}
 
 	client, err := opensearch.NewClient(osCfg)
