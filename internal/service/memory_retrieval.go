@@ -356,7 +356,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// ahead of the page when the caller asks for it.
 	page := candidates
 	if quota := memoryRawQuotaParam(params); quota > 0 && offset == 0 {
-		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, quota); err != nil {
+		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, quota); err != nil {
 			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
 		} else if len(raw) > 0 {
 			transcript := make([]*memoryFusionScore, 0, len(raw))
@@ -405,20 +405,136 @@ func memoryRawQuotaParam(params map[string]interface{}) int {
 	return 0
 }
 
+// memorySessions lists the memory's sessions in the order its topic sequence
+// stores them: one topic row per session is enough to name it, and the sequence
+// is written at ingest so it exists before any transcript chunk is read.
+func (s *MemoryService) memorySessions(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, limit int) []string {
+	topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, memorySessionTopicMaxRows*limit)
+	if err != nil {
+		common.Warn("memory: cannot read the session list: " + err.Error())
+		return nil
+	}
+	sessions := make([]string, 0, limit)
+	seen := make(map[string]struct{}, limit)
+	for _, topic := range topics {
+		session := strings.TrimSpace(memoryStringParam(topic["session_id"]))
+		if session == "" {
+			continue
+		}
+		if _, dup := seen[session]; dup {
+			continue
+		}
+		seen[session] = struct{}{}
+		sessions = append(sessions, session)
+		if len(sessions) == limit {
+			break
+		}
+	}
+	return sessions
+}
+
+// memoryTranscriptSessionCap bounds how many sessions one transcript read covers.
+const memoryTranscriptSessionCap = 6
+
+// interleaveRowsBySession takes at most `limit` rows, one per session per round,
+// so every session the read covered is represented before any session repeats.
+func interleaveRowsBySession(rows []map[string]interface{}, limit int) []map[string]interface{} {
+	if limit <= 0 || len(rows) <= limit {
+		return rows
+	}
+	bySession := make(map[string][]map[string]interface{}, 4)
+	order := make([]string, 0, 4)
+	for _, row := range rows {
+		session := strings.TrimSpace(memoryStringParam(row["session_id"]))
+		if _, seen := bySession[session]; !seen {
+			order = append(order, session)
+		}
+		bySession[session] = append(bySession[session], row)
+	}
+	if len(order) < 2 {
+		return rows[:limit]
+	}
+	page := make([]map[string]interface{}, 0, limit)
+	for round := 0; len(page) < limit; round++ {
+		progressed := false
+		for _, session := range order {
+			sessionRows := bySession[session]
+			if round >= len(sessionRows) {
+				continue
+			}
+			page = append(page, sessionRows[round])
+			progressed = true
+			if len(page) >= limit {
+				break
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	return page
+}
+
 // searchMemoryRaw reads a memory's stored transcript rows, oldest first.
 //
 // A raw row is the conversation itself, which the relevance arms never rank onto
 // a facts page: it is one long turn, its terms outnumber the question's, and the
 // fusion reads it as noise. A summary or an "in which order" question can only
 // be answered from it, so the caller spends an explicit quota on it instead.
-func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, limit int) ([]map[string]interface{}, error) {
+func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, question string, threshold float64, limit int) ([]map[string]interface{}, error) {
 	scope := make(map[string]interface{}, len(conditionDict)+1)
 	for key, value := range conditionDict {
 		scope[key] = value
 	}
-	scope["message_type"] = []string{"raw"}
+	// Chunks first: they are the retrieval-sized rows. A memory ingested before
+	// they existed only has the whole-session row, which still answers the
+	// question — it is just expensive — so the read falls back to it.
+	// One read per session, because chunks are stored oldest first: a single
+	// read spends its whole limit on the earliest session (measured: twelve
+	// chunks came back as six from session 1 and six from session 2, with the
+	// last session missing entirely). The sessions come from the stored topic
+	// sequence, and a memory without one falls back to a single read.
 	orderBy := (&enginetypes.OrderByExpr{}).Asc("valid_at")
-	return s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
+	sessions := s.memorySessions(ctx, memories, conditionDict, memoryTranscriptSessionCap)
+	if len(sessions) == 0 {
+		rows, err := s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
+		if err != nil || len(rows) > 0 {
+			return rows, err
+		}
+		scope["message_type"] = []string{"raw"}
+		return s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
+	}
+	perSession := limit / len(sessions)
+	if perSession < 1 {
+		perSession = 1
+	}
+	page := make([]map[string]interface{}, 0, limit)
+	scope["message_type"] = []string{memoryTranscriptMessageType}
+	for _, session := range sessions {
+		narrowed := make(map[string]interface{}, len(scope)+1)
+		for key, value := range scope {
+			narrowed[key] = value
+		}
+		narrowed["session_id"] = session
+		// Relevance within the session, not its opening: a chunk read oldest
+		// first spends the session's whole share on the first turns, and a
+		// summary of the session's work is not there.
+		var matchExprs []interface{}
+		if strings.TrimSpace(question) != "" {
+			matchExprs = []interface{}{memoryMessageTextExpr(question, threshold)}
+		}
+		rows, err := s.searchMemoryArm(ctx, memories, narrowed, matchExprs, perSession, nil)
+		if err != nil {
+			common.Warn("memory: transcript read for one session failed: " + err.Error())
+			continue
+		}
+		page = append(page, rows...)
+	}
+	if len(page) == 0 {
+		scope["message_type"] = []string{"raw"}
+		return s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
+	}
+	return page, nil
 }
 
 // memoryTopicQuotaParam reads `topic_quota`: how many of the page's rows the

@@ -1420,7 +1420,10 @@ func memoryMessageExclusions(hideDerivedRows bool) []interface{} {
 		// topic rows are a reading aid, not evidence: an answer quotes a
 		// statement, and a sequence position is meaningless outside its session.
 		exclusions = append(exclusions, map[string]interface{}{
-			"message_type": []string{memoryEntityMessageType, memoryLinkMessageType, memoryTopicsMessageType},
+			"message_type": []string{
+				memoryEntityMessageType, memoryLinkMessageType, memoryTopicsMessageType,
+				memoryTranscriptMessageType,
+			},
 		})
 	}
 	return exclusions
@@ -1606,7 +1609,8 @@ func memoryMessageTypes(value interface{}) ([]string, error) {
 			continue
 		}
 		if _, ok := dao.MemoryTypeMap[name]; !ok &&
-			name != memoryObservationType && name != memoryTopicsMessageType {
+			name != memoryObservationType && name != memoryTopicsMessageType &&
+			name != memoryTranscriptMessageType {
 			return nil, fmt.Errorf("message_type '%s' is not supported", raw)
 		}
 		appendOnce(name)

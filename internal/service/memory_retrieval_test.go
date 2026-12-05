@@ -583,3 +583,25 @@ func TestMemoryRawQuotaParam(t *testing.T) {
 		})
 	}
 }
+
+// TestInterleaveRowsBySession pins the transcript distribution: the quota is a
+// page budget, so it must cover the sessions the read saw before repeating one.
+func TestInterleaveRowsBySession(t *testing.T) {
+	rows := []map[string]interface{}{
+		{"id": "a1", "session_id": "s1"},
+		{"id": "a2", "session_id": "s1"},
+		{"id": "a3", "session_id": "s1"},
+		{"id": "b1", "session_id": "s2"},
+	}
+	got := interleaveRowsBySession(rows, 3)
+	ids := make([]string, 0, len(got))
+	for _, row := range got {
+		ids = append(ids, memoryStringParam(row["id"]))
+	}
+	if strings.Join(ids, ",") != "a1,b1,a2" {
+		t.Fatalf("interleaved ids = %v, want a1,b1,a2", ids)
+	}
+	if got := interleaveRowsBySession(rows, 10); len(got) != len(rows) {
+		t.Fatalf("limit past the read returned %d rows, want all %d", len(got), len(rows))
+	}
+}

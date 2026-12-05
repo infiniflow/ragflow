@@ -884,8 +884,8 @@ func TestSearchMessageFiltersAccessibleMemoryAndDefaultsStatus(t *testing.T) {
 		t.Fatalf("Limit = %d, want 5", req.Limit)
 	}
 	// Two independent exclusions: forgotten messages, and the derived rows a
-	// recall that named no message type must not answer with (graph scaffolding
-	// and the session topic sequence). They stay separate elements because
+	// recall that named no message type must not answer with (graph scaffolding,
+	// the session topic sequence and the transcript chunks). They stay separate elements because
 	// must_not negates a condition as a whole.
 	exclusions, ok := req.Filter["must_not"].([]interface{})
 	if !ok || len(exclusions) != 2 {
@@ -896,7 +896,9 @@ func TestSearchMessageFiltersAccessibleMemoryAndDefaultsStatus(t *testing.T) {
 	}
 	if derived, ok := exclusions[1].(map[string]interface{}); !ok {
 		t.Fatalf("second exclusion = %#v", exclusions[1])
-	} else if types, ok := derived["message_type"].([]string); !ok || !reflect.DeepEqual(types, []string{memoryEntityMessageType, memoryLinkMessageType, memoryTopicsMessageType}) {
+	} else if types, ok := derived["message_type"].([]string); !ok || !reflect.DeepEqual(types, []string{
+		memoryEntityMessageType, memoryLinkMessageType, memoryTopicsMessageType, memoryTranscriptMessageType,
+	}) {
 		t.Fatalf("second exclusion = %#v, want the derived row types", derived)
 	}
 }

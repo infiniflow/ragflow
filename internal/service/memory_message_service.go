@@ -60,6 +60,7 @@ import (
 	"maps"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -144,6 +145,105 @@ func renderTranscript(turns []MemoryTurn) string {
 		lines = append(lines, "User Input: "+turn.UserInput, "Agent Response: "+turn.AgentResponse)
 	}
 	return strings.Join(lines, "\n")
+}
+
+const (
+	// memoryTranscriptMessageType is the message_type of a transcript chunk.
+	// Like observation and topic it is a derived row type: not a configurable
+	// pipeline, never a consolidation source, never evidence for a fact search.
+	memoryTranscriptMessageType = "memory_transcript"
+	// memoryTranscriptChunkChars is the size a transcript chunk is cut at.
+	// hindsight's retain chunker uses the same 3000 characters, and the size is
+	// what decides whether a page can hold the conversation: a whole session is
+	// 160k+ characters, a chunk is one screen.
+	memoryTranscriptChunkChars = 3000
+)
+
+// splitTranscriptChunks cuts a rendered transcript into retrieval-sized chunks,
+// at line boundaries. A chunk that ends mid-turn costs the reader the turn's
+// referent; only a single line longer than a whole chunk is cut inside itself,
+// and then on a rune boundary so a multi-byte character is never split.
+func splitTranscriptChunks(content string) []string {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return nil
+	}
+	if len(content) <= memoryTranscriptChunkChars {
+		return []string{content}
+	}
+	chunks := make([]string, 0, len(content)/memoryTranscriptChunkChars+1)
+	var builder strings.Builder
+	for _, line := range strings.Split(content, "\n") {
+		if builder.Len() > 0 && builder.Len()+len(line)+1 > memoryTranscriptChunkChars {
+			chunks = append(chunks, builder.String())
+			builder.Reset()
+		}
+		for len(line) > memoryTranscriptChunkChars {
+			head := line[:memoryTranscriptChunkChars]
+			// Trim to a rune boundary before cutting the chunk.
+			for len(head) > 0 && !utf8.ValidString(head) {
+				head = head[:len(head)-1]
+			}
+			chunks = append(chunks, head)
+			line = line[len(head):]
+		}
+		if builder.Len() > 0 {
+			builder.WriteString("\n")
+		}
+		builder.WriteString(line)
+	}
+	if builder.Len() > 0 {
+		chunks = append(chunks, builder.String())
+	}
+	return chunks
+}
+
+// buildTranscriptMessages stores the conversation itself in retrieval-sized
+// chunks, alongside the whole-session raw row.
+//
+// The raw row is the conversation at session granularity (160k+ characters), so
+// it can only reach a page whole and then costs a page's entire budget. The
+// chunks are what the transcript channel reads: measured on BEAM, three
+// transcript rows on the page lifted summarization from 0.666 to 0.831, and
+// chunk-sized rows are what makes that affordable rather than a one-off.
+func buildTranscriptMessages(
+	ctx context.Context, kv *kvrocks.Client, memoryID string, msg MemoryMessage,
+) []map[string]any {
+	content := renderTranscript(msg.turns())
+	chunks := splitTranscriptChunks(content)
+	if len(chunks) < 2 {
+		// A single chunk adds nothing the raw row does not already hold.
+		return nil
+	}
+	anchor := msg.lastTurnAt()
+	now := memoryNow()
+	if anchor != "" {
+		if parsed, parseErr := time.ParseInLocation(memoryTimeLayout, anchor, time.Local); parseErr == nil {
+			now = parsed
+		}
+	}
+	validAt := now.Format(memoryTimeLayout)
+	messages := make([]map[string]any, 0, len(chunks))
+	for _, chunk := range chunks {
+		messages = append(messages, map[string]any{
+			"message_id":     generateRawMessageID(ctx, kv),
+			"message_type":   memoryTranscriptMessageType,
+			"source_id":      0,
+			"memory_id":      memoryID,
+			"user_id":        msg.UserID,
+			"agent_id":       msg.AgentID,
+			"session_id":     msg.SessionID,
+			"content":        chunk,
+			"valid_at":       validAt,
+			"mentioned_at":   validAt,
+			"invalid_at":     nil,
+			"forget_at":      nil,
+			"status":         true,
+			"valid_at_flt":   float64(now.Unix()),
+			"invalid_at_flt": float64(memoryOpenEndEpochSeconds),
+		})
+	}
+	return messages
 }
 
 // MemoryFailure describes one memory that failed to save.
@@ -305,6 +405,13 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 			continue
 		}
 
+		if transcripts := buildTranscriptMessages(ctx, s.kvrocksClient, memoryID, msg); len(transcripts) > 0 {
+			// Best-effort: a chunk store failure degrades the transcript channel,
+			// never the ingestion the extraction depends on.
+			if err := s.embedAndSaveMessages(ctx, mem, transcripts); err != nil {
+				common.Warn(fmt.Sprintf("memory: store transcript chunks for %s failed: %v", memoryID, err))
+			}
+		}
 		if err := s.embedAndSave(ctx, mem, rawMessage); err != nil {
 			failure := fmt.Errorf("store raw memory message: %w", err)
 			failed, failErr := s.memoryTaskDAO.MarkUnclaimedFailed(ctx, s.memories.db, task.ID, failure.Error())
