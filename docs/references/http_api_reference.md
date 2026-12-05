@@ -7,9 +7,17 @@ sidebar_custom_props: {
 ---
 # HTTP API
 
-A complete reference for RAGFlow's RESTful API, including migration notes for the 1.0 Go backend. Before proceeding, please ensure you [have your RAGFlow API key ready for authentication](https://ragflow.io/docs/dev/acquire_ragflow_api_key).
+A complete reference for RAGFlow's RESTful API, including migration notes for RAGFlow 1.0. Before proceeding, please ensure you [have your RAGFlow API key ready for authentication](https://ragflow.io/docs/dev/acquire_ragflow_api_key).
 
 In the standard response envelope, `message` is always a non-empty string. Successful responses default to `"success"`; error responses contain a description of the error.
+
+`data` is optional. Operation acknowledgments omit it; check `code` for success
+and `message` for the result description. Result payloads use objects or arrays.
+
+Paginated endpoints require a positive integer `page` (default `1`) and a
+`page_size` between `1` and `100`, inclusive. Requests over the limit are rejected with
+an error envelope; values are never silently clamped. Zero and negative sizes
+cannot disable pagination. All paginated endpoints default to `30` items per page.
 
 ---
 
@@ -53,23 +61,19 @@ RAGFlow responses may contain both an HTTP status code and a business code in th
 
 ## Migrate to 1.0
 
-RAGFlow 1.0 moves the public REST API from the Python backend to Go. The canonical endpoints documented below remain available.
+RAGFlow 1.0 updates the public REST API. Use the canonical endpoints documented below.
 
 The following changes require client updates:
 
-| Area | RAGFlow 1.0 Go change | Client action |
+| Area | RAGFlow 1.0 change | Client action |
 |------|------------------------|---------------|
 | Dataset parser selection | Dataset create and update use `parse_type` with `parser_id` (BuiltIn) or `pipeline_id` (Pipeline); responses use the canonical value `general` instead of the legacy `chunk_method: "naive"`. | Replace `chunk_method` with `"parse_type": 1` and `"parser_id": "<builtin parser>"`. For the general parser, send `"parser_id": "general"`. |
-| Dataset parser configuration | Go stores and returns component-scoped parser settings. Most legacy top-level `parser_config` fields are not mapped into that component structure. | Read the returned component map and send component-scoped keys when changing parser settings. |
-| Errors and authentication | Some validation business codes, messages, and authentication HTTP statuses differ from Python. | Branch on documented codes rather than exact message text. |
-
-:::note
-Go responses include `X-API-Source: go`, which can be used to verify the serving backend during rollout.
-:::
+| Dataset parser configuration | RAGFlow stores and returns component-scoped parser settings. Most legacy top-level `parser_config` fields are not mapped into that component structure. | Read the returned component map and send component-scoped keys when changing parser settings. |
+| Errors and authentication | Some validation business codes, messages, and authentication HTTP statuses differ from earlier releases. | Branch on documented codes rather than exact message text. |
 
 ### Removed API aliases
 
-The following paths remain available only on the Python backend. They are not registered by the RAGFlow 1.0 Go backend.
+The following endpoint aliases are not available in RAGFlow 1.0. Use their replacements below.
 
 | Removed endpoint                                                                  | Replacement endpoint                                                                |
 |-----------------------------------------------------------------------------------|-------------------------------------------------------------------------------------|
@@ -260,7 +264,7 @@ Failure:
 ### Create OpenAI-compatible agent completion
 
 :::caution REMOVED ALIAS
-RAGFlow 1.0 Go does not serve `POST /api/v1/agents_openai/{agent_id}/chat/completions`. Use the endpoint below and move `agent_id` into the request body.
+RAGFlow 1.0 does not serve `POST /api/v1/agents_openai/{agent_id}/chat/completions`. Use the endpoint below and move `agent_id` into the request body.
 :::
 
 **POST** `/api/v1/agents/chat/completions`
@@ -518,6 +522,28 @@ Failure:
 }
 ```
 
+## Recent apps
+
+`GET /api/v1/recent-apps` returns up to ten apps the authenticated caller can read, ordered from most to least recently updated. Apps without an update timestamp are ranked by creation time. The limit applies across all five app types combined.
+
+```shell
+curl --request GET 'http://localhost:9380/api/v1/recent-apps' \
+  --header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+Each entry contains an app `id`, a `type` of `dataset`, `memory`, `chat`, `search`, or `agent`, and the card fields `name`, `description`, `avatar`, and `update_time` (a Unix timestamp in milliseconds; the creation time when the app has never been updated). `name`, `description`, and `avatar` are omitted when the app has no value for them. The response contains `data: []` when the caller has no readable apps.
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {"id": "e56ee3bda4c9478a8af79b7c7577d00f", "type": "dataset", "name": "Leases", "description": "Signed lease agreements", "update_time": 1797600000000},
+    {"id": "62ee46a11b224913a0c74635bb6aaf32", "type": "agent", "name": "Support triage", "update_time": 1797500000000}
+  ]
+}
+```
+
 ## DATASET MANAGEMENT
 
 ---
@@ -540,6 +566,7 @@ Creates a dataset.
   - `"parse_type"`: `int`
   - `"parser_id"`: `string`
   - `"pipeline_id"`: `string`
+  - `"pipeline_version_id"`: `string`
   - `"language"`: `string`
   - `"embedding_model"`: `string`
   - `"permission"`: `string`
@@ -575,7 +602,8 @@ curl --request POST \
    "name": "test-sdk",
    "language": "English",
    "parse_type": 2,
-   "pipeline_id": "<PIPELINE_ID_32_HEX>"
+   "pipeline_id": "<PIPELINE_ID_32_HEX>",
+   "pipeline_version_id": "<PIPELINE_VERSION_ID>"
   }'
 ```
 
@@ -623,7 +651,7 @@ curl --request POST \
 - `"parse_type"`: `int`, *Required*
   The parser selection mode:
   - `1`: BuiltIn. Requires `"parser_id"`.
-  - `2`: Pipeline. Requires `"pipeline_id"`.
+  - `2`: Pipeline. Requires `"pipeline_id"` and `"pipeline_version_id"`.
 
 - `"pipeline_id"`: `string`
   The ingestion pipeline ID. Can be found in the corresponding URL in the RAGFlow UI.
@@ -631,11 +659,16 @@ curl --request POST \
   - Must be a 32-character lowercase hexadecimal string, e.g., `"d0bebe30ae2211f0970942010a8e0005"`.
   - Must be omitted when `"parse_type"` is `1`.
 
+- `"pipeline_version_id"`: `string`
+  The ID of a saved version of the pipeline selected by `"pipeline_id"`.
+  - Required when `"parse_type"` is `2`. Without it the request fails with `version information is missing`.
+  - Must be omitted when `"parse_type"` is `1`.
+
 :::caution WARNING
 `"parse_type"` is required when creating a dataset. Choose exactly one mode:
 
 - `"parse_type": 1` with `"parser_id"` for a builtin parser.
-- `"parse_type": 2` with `"pipeline_id"` for an ingestion pipeline.
+- `"parse_type": 2` with `"pipeline_id"` and `"pipeline_version_id"` for an ingestion pipeline.
 
 `"chunk_method"`, `"avatar"`, `"description"`, and `"auto_metadata_config"` are not accepted by the RAGFlow 1.0 create endpoint. Use `"parser_id"` instead of `"chunk_method"`; set avatar and description with the update endpoint, and metadata configuration with the metadata endpoint.
 :::
@@ -949,7 +982,7 @@ Success:
             "keywords_similarity_weight": 0.7
         }
     ],
-    "total_datasets": 1
+    "total": 1
 }
 ```
 
@@ -992,7 +1025,7 @@ Success (with `include_parsing_status=true`):
             "keywords_similarity_weight": 0.7
         }
     ],
-    "total_datasets": 1
+    "total": 1
 }
 ```
 
@@ -1100,7 +1133,6 @@ Success:
             "parser_config": {
                 "chunk_token_num": 128,
                 "delimiter": "\\n",
-                "html4excel": false,
                 "layout_recognize": "DeepDOC"
             },
             "run": "UNSTART",
@@ -1118,6 +1150,45 @@ Failure:
 {
     "code": 101,
     "message": "No file part!"
+}
+```
+
+---
+
+### Apply dataset parser settings to existing documents
+
+**POST** `/api/v1/datasets/{dataset_id}/documents/apply-parser-config`
+
+Applies the dataset's saved parser settings to all its existing documents. Save the dataset first with `PUT /api/v1/datasets/{dataset_id}`. This operation requires dataset update permission, takes no request body, and reads the current saved settings on the server.
+
+File-specific parser overrides are replaced. Parser selection and pipeline version are updated together with `parser_config`, using the same file-type resolution as uploads (including dedicated image, audio, presentation, and email parsers). A document assigned to a custom pipeline inherits the dataset's version pin; built-in parsers have no version pin.
+
+Existing chunks, indexes, metadata values, counters, and parsing progress are preserved. This endpoint does not start parsing or delete prior results. Manually re-parse the files to regenerate their content with the saved settings.
+
+All document changes are committed in one transaction. If any document has a queued, running, stopping, or unrecognized ingestion status, the operation fails with response body code `409` and no document changes are committed. Stop parsing or wait for completion before retrying. A database failure also rolls back all document updates. The dataset settings saved by the preceding PUT remain saved if this operation fails.
+
+Repeating this operation against unchanged dataset settings leaves already matching documents unchanged. An empty dataset succeeds with all counts set to zero.
+
+#### Request example
+
+```bash
+curl --request POST \
+     --url http://{address}/api/v1/datasets/{dataset_id}/documents/apply-parser-config \
+     --header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+#### Response example
+
+```json
+{
+    "code": 0,
+    "message": "Parser settings applied. Re-parse files manually to update their content.",
+    "data": {
+        "dataset_id": "...",
+        "total_documents": 120,
+        "updated_documents": 115,
+        "unchanged_documents": 5
+    }
 }
 ```
 
@@ -1186,11 +1257,9 @@ curl --request PATCH \
   - If `"chunk_method"` is `"naive"`, the `"parser_config"` object contains the following attributes:
     - `"chunk_token_num"`: Defaults to `256`.
     - `"layout_recognize"`: Defaults to `"DeepDOC"`.
-    - `"html4excel"`: Indicates whether to convert Excel documents into HTML format. Defaults to `false`.
     - `"delimiter"`: Defaults to `"\n"`.
-    - `"task_page_size"`: Defaults to `12`. For PDF only.
 - `"enabled"`: (*Body parameter*), `integer`
-  Whether the document should be **available** in the knowledge base.
+  Whether the document should be **available** in the Dataset.
   - `1` → （available）
   - `0` → （unavailable）
 
@@ -1244,7 +1313,6 @@ Success:
       "auto_questions": 0,
       "topn_tags": 3,
       "layout_recognize": "DeepDOC",
-      "html4excel": false,
       "image_context_size": 0,
       "table_context_size": 0
     },
@@ -1427,8 +1495,7 @@ Success:
                 "parser_config": {
                     "chunk_token_count": 128,
                     "delimiter": "\n",
-                    "layout_recognize": "DeepDOC",
-                    "task_page_size": 12
+                    "layout_recognize": "DeepDOC"
                 },
                 "chunk_method": "naive",
                 "process_begin_at": null,
@@ -1605,6 +1672,10 @@ Failure:
 
 Starts, cancels, or reruns ingestion for documents. Use this endpoint for documents in datasets configured with an ingestion pipeline.
 
+:::note
+Each document is ingested with the parser selection stored on its own record: its `parser_id`, or the pipeline and pinned version captured when parser settings were last applied to it. This is not necessarily the dataset's current parsing mode. After changing the dataset's parsing mode, call `POST /api/v1/datasets/{dataset_id}/documents/apply-parser-config` to update the dataset's existing documents. Otherwise, ingestion continues with each document's previously saved selection.
+:::
+
 #### Request
 
 - Method: POST
@@ -1652,7 +1723,7 @@ Success:
 ```json
 {
     "code": 0,
-    "data": true
+    "message": "success"
 }
 ```
 
@@ -1852,6 +1923,8 @@ curl --request GET \
   The maximum number of chunks on each page. Defaults to `30`.
 - `id`(*Query parameter*), `string`
   The ID of the chunk to retrieve. You can also use `GET /api/v1/datasets/{dataset_id}/documents/{document_id}/chunks/{chunk_id}` to retrieve one chunk.
+- `chunk_id_prefix`(*Query parameter*), `string`
+  A 1 to 16 hexadecimal character prefix of a chunk ID. Chunks whose ID starts with it are returned; an invalid or repeated value matches nothing. Supported by the Elasticsearch and Infinity document engines.
 
 #### Response
 
@@ -1887,7 +1960,6 @@ Success:
             "parser_config": {
                 "chunk_token_num": 128,
                 "delimiter": "\\n",
-                "html4excel": false,
                 "layout_recognize": "DeepDOC"
             },
             "process_begin_at": "Thu, 24 Oct 2024 09:56:44 GMT",
@@ -2041,9 +2113,13 @@ Success:
 
 ```json
 {
-    "code": 0
+    "code": 0,
+    "message": "success",
+    "data": {"deleted_count": 1}
 }
 ```
+
+`data.deleted_count` is the number of chunks deleted. It is `0` when no chunks matched the request.
 
 Failure:
 
@@ -2201,7 +2277,7 @@ Success:
 ```json
 {
     "code": 0,
-    "data": true
+    "message": "success"
 }
 ```
 
@@ -2485,7 +2561,7 @@ curl --request POST \
   Selects which searchable knowledge-compilation chunks to include: `"dataset"` for dataset artifacts, `"document"` for document artifacts, or `"all"` for both. Defaults to `"dataset"` when omitted, `null`, or an empty string. Ordinary source chunks remain eligible. When `"include_knowledge_compilation"` is `false`, all compiled chunks are excluded regardless of scope. Unsupported scope values and non-string values return an argument error. Intermediate wiki rows and disabled chunks remain excluded.
   With `"document_ids"` or metadata filtering, document artifacts and source chunks are limited to the selected documents; dataset artifacts must reference a selected document in their `source_doc_ids`. This parameter is also supported by `POST /api/v1/datasets/search` and `POST /api/v1/datasets/{dataset_id}/search`.
 - `"use_kg"`: `boolean`
-  Whether to search chunks related to the generated knowledge graph for multi-hop queries. Defaults to `False`. Before enabling this, ensure you have successfully constructed a knowledge graph for the specified datasets. See [here](../guides/knowledge_compilation/built_in_templates_and_dedicated_configuration.md#graph) for details.
+  Defaults to `false`. For this endpoint (`POST /api/v1/retrieval`), setting this to `true` does not enable multi-hop graph retrieval; the request continues through ordinary hybrid retrieval. The same limitation applies to `POST /api/v1/datasets/search` and `POST /api/v1/datasets/{dataset_id}/search`. To control whether searchable knowledge-compilation chunks are included in ordinary retrieval, use `"include_knowledge_compilation"` and `"knowledge_compilation_scope"`. Knowledge graph generation and viewing through Knowledge Compilation are separate capabilities.
 - `"rerank_id"`: `string`
   The ID of the rerank model.
 - `"keyword"`: `boolean`
@@ -2647,16 +2723,21 @@ curl --request POST \
   - `"refine_multiturn"`: `boolean`
   - `"reasoning"`: `boolean`
   - `"cross_languages"`: `list[string]`
-  - `"web_search_provider"`: `string` The web search service to use. Supported values are `"brave"`, `"exa"`, `"firecrawl"`, `"linkup"`, `"parallel"`, `"querit"`, `"search1api"`, `"serply"`, `"tavily"`, and `"youcom"`. If omitted, Tavily is selected only when `"tavily_api_key"` is configured; otherwise web search is disabled.
+  - `"web_search_provider"`: `string` The web search service to use. Supported values are `"anysearch"`, `"brave"`, `"exa"`, `"firecrawl"`, `"keirolabs"`, `"linkup"`, `"parallel"`, `"perplexity"`, `"querit"`, `"search1api"`, `"searchapi"`, `"serply"`, `"specstream"`, `"tavily"`, and `"youcom"`. If omitted, Tavily is selected only when `"tavily_api_key"` is configured; otherwise web search is disabled.
+  - `"anysearch_api_key"`: `string` The optional [AnySearch](https://anysearch.com/console/api-keys) API key. Set `web_search_provider` to `"anysearch"` when using this field. Omit it or leave it blank for anonymous search; service limits apply.
   - `"tavily_api_key"`: `string`
   - `"brave_api_key"`: `string` The Brave Search API key. Set `web_search_provider` to `"brave"` when using this field.
   - `"exa_api_key"`: `string` The Exa API key. Set `web_search_provider` to `"exa"` when using this field.
   - `"firecrawl_api_key"`: `string` The [Firecrawl](https://www.firecrawl.dev/search) API key. Set `web_search_provider` to `"firecrawl"` when using this field. See the [Firecrawl Search API reference](https://docs.firecrawl.dev/api-reference/endpoint/search) for details.
+  - `"keirolabs_api_key"`: `string` The [Keirolabs](https://www.keirolabs.cloud) API key. Set `web_search_provider` to `"keirolabs"` when using this field.
   - `"linkup_api_key"`: `string` The Linkup API key. Set `web_search_provider` to `"linkup"` when using this field.
   - `"parallel_api_key"`: `string` The Parallel API key. Set `web_search_provider` to `"parallel"` when using this field.
+  - `"perplexity_api_key"`: `string` The [Perplexity](https://www.perplexity.ai/account/api/keys) API key. Set `web_search_provider` to `"perplexity"` when using this field. Results come from the Perplexity Search API. See the [Perplexity Search API documentation](https://docs.perplexity.ai/docs/search/quickstart) for details.
   - `"querit_api_key"`: `string` The Querit API key. Set `web_search_provider` to `"querit"` when using this field.
   - `"search1api_api_key"`: `string` The [Search1API](https://s1.dev) API key. Set `web_search_provider` to `"search1api"` when using this field. See the [Search1API documentation](https://s1.dev/docs/basic/search) for details.
+  - `"searchapi_api_key"`: `string` The [SearchApi](https://www.searchapi.io) API key. Set `web_search_provider` to `"searchapi"` when using this field. Results come from its Google engine. See the [SearchApi Google documentation](https://www.searchapi.io/docs/google) for details.
   - `"serply_api_key"`: `string` The [Serply](https://serply.io) API key. Set `web_search_provider` to `"serply"` when using this field. See the [Serply documentation](https://serply.io/docs) for details.
+  - `"specstream_api_key"`: `string` The [SpecStream](https://specstream.ai) API key. Set `web_search_provider` to `"specstream"` when using this field. See the [SpecStream Search API documentation](https://specstream.ai/search-api) for details.
   - `"youcom_api_key"`: `string` The You.com API key. Set `web_search_provider` to `"youcom"` when using this field. Optional: You.com serves a rate-limited keyless endpoint, so `"youcom"` works with this field omitted, and a key lifts those limits.
 - `"similarity_threshold"`: `float`
 - `"keywords_similarity_weight"`: `float`
@@ -3036,7 +3117,7 @@ Success:
 ```json
 {
     "code": 0,
-    "data": true
+    "message": "success"
 }
 ```
 
@@ -3166,6 +3247,11 @@ curl --request GET \
   The name of the chat assistant to retrieve with exact match.
 
 When `id` or `name` is provided, exact filtering takes precedence over `keywords`.
+
+- `include_reference`: (*Query parameter*) `boolean`, defaults to `false`.
+  Include reference objects in answer messages when history is included.
+- `include_prompt`: (*Query parameter*) `boolean`, defaults to `false`.
+  Include recorded prompt strings in answer messages when history is included.
 
 #### Response
 
@@ -3418,7 +3504,7 @@ curl --request GET \
 - `page`: (*Query parameter*), `integer`
   Specifies the page on which the sessions will be displayed. Defaults to `1`.
 - `page_size`: (*Query parameter*), `integer`
-  The number of sessions on each page. Defaults to `30`. If set to `0`, an empty list is returned.
+  The number of sessions on each page. Defaults to `30`. Must be between `1` and `100`.
 - `orderby`: (*Query parameter*), `string`
   The field by which sessions should be sorted. Available options:
   - `create_time` (default)
@@ -3454,7 +3540,6 @@ Success:
                 }
             ],
             "name": "new session",
-            "reference": [],
             "update_date": "Fri, 11 Oct 2024 08:46:43 GMT",
             "update_time": 1728636403974,
             "user_id": ""
@@ -3480,6 +3565,27 @@ Failure:
 
 Gets a specific session of a specified chat assistant, including its messages, references, and avatar.
 
+Completed assistant entries in `messages` include recorded `usage` (an object
+with `prompt_tokens`, `completion_tokens`, and `total_tokens`) and `elapsed_ms`
+(a number in milliseconds). Large answer fields are opt-in:
+
+- `include_reference`: boolean, defaults to `false`. Set to `true` to return a
+  `reference` object containing `chunks` and `doc_aggs` inside each answer.
+- `include_prompt`: boolean, defaults to `false`. Set to `true` to return the
+  recorded prompt string inside each answer.
+
+These query parameters apply only to chat and agent session list and detail
+endpoints. Fields omitted by these flags are excluded from SQL as well as the
+response. Invalid boolean values return an argument error on these read endpoints.
+Create, update, message deletion, and feedback endpoints ignore these query
+parameters and omit `reference` and `prompt` from their responses.
+There is no session-level reference array.
+
+The UI requests references for citations and source previews, and prompts for
+answer details. Older messages omit unavailable usage, timing, or prompt fields.
+Generation history SQL omits `reference`, `prompt`, `usage`, and `elapsed_ms`, and
+these fields are excluded from LLM input. Agentic answers have no recorded prompt.
+
 #### Request
 
 - Method: GET
@@ -3491,7 +3597,7 @@ Gets a specific session of a specified chat assistant, including its messages, r
 
 ```bash
 curl --request GET \
-     --url http://{address}/api/v1/chats/{chat_id}/sessions/{session_id} \
+     --url 'http://{address}/api/v1/chats/{chat_id}/sessions/{session_id}?include_reference=true&include_prompt=true' \
      --header 'Authorization: Bearer <YOUR_API_KEY>'
 ```
 
@@ -3518,9 +3624,19 @@ Success:
             {
                 "content": "Hi! I am your assistant, can I help you?",
                 "role": "assistant"
+            },
+            {
+                "id": "turn-1",
+                "role": "user",
+                "content": "What does the document say?"
+            },
+            {
+                "id": "turn-1",
+                "role": "assistant",
+                "content": "Here is the answer.",
+                "reference": {"chunks": [], "doc_aggs": []}
             }
-        ],
-        "reference": []
+        ]
     }
 }
 ```
@@ -3576,8 +3692,7 @@ Success: returns the updated session object.
     "data": {
         "chat_id": "2ca4b22e878011ef88fe0242ac120005",
         "id": "4606b4ec87ad11efbc4f0242ac120006",
-        "messages": [],
-        "reference": []
+        "messages": []
     }
 }
 ```
@@ -3787,6 +3902,7 @@ Starts a chat completion request. The same endpoint supports three modes:
   - `"chat_id"`: `string` (optional)
   - `"session_id"`: `string` (optional)
   - `"llm_id"`: `string` (optional)
+  - `"reasoning"`: `integer` (optional)
   - `"legacy"`: `boolean` (optional)
 
 ##### Request example
@@ -3844,6 +3960,12 @@ curl --request POST \
   Optional session ID. If `chat_id` is provided but `session_id` is omitted, a new session will be generated automatically.
 - `"llm_id"`: `string`
   Optional model override when a specific chat model should be used for this request.
+- `"reasoning"`: `integer`
+  Selects the retrieval mode:
+  - `0`: Naive RAG (standard retrieval).
+  - `5`: Agentic RAG (agent-driven retrieval).
+
+  Defaults to `0` (Naive RAG) when omitted.
 - `"legacy"`: `boolean`
   Defaults to `false`. Enables backward compatibility with RAGFlow v0.23.0 for streaming responses. When set to `true`:
   - Cumulative output: The `"answer"` field in each chunk returns the entire text generated so far, rather than just the new tokens (deltas).
@@ -4079,6 +4201,7 @@ curl --request POST \
 
 - `agent_id`: (*Path parameter*)
   The ID of the associated agent.
+- `agent_version_id`: (*Body parameter*), `string` or `null`, optional. A saved version ID pins the session to that version of the agent. Omit it or pass `null` to use the current draft for every turn and resume. Draft edits can make a paused checkpoint incompatible. To use a custom workflow, save it as an agent version and pass its ID.
 - `user_id`: (*Body or query parameter*), `string`, *Optional*
   A user-defined ID associated with the created session. It can be provided either in the JSON request body or as a URL query parameter. If both are provided, the value in the request body takes precedence. If omitted, the tenant ID associated with the current API key is used.
 
@@ -4665,7 +4788,7 @@ curl --request GET \
 - `user_id`: (*Query parameter*), `string`
   The optional user-defined ID passed in when creating session.
 - `dsl`: (*Query parameter*), `boolean`
-  Indicates whether to include the dsl field of the sessions in the response. Defaults to `true`.
+  Includes the workflow DSL from the session's saved version or the current draft. Defaults to `true`. Use `include_dsl=true` on the single-session endpoint to request the same field.
 - `keywords`: (*Query parameter*), `string`
   Fuzzy-searches the session ID, session name, and session messages.
 - `from_date`: (*Query parameter*), `string`
@@ -4997,7 +5120,7 @@ Failure:
 
 **POST** `/api/v1/chat/mindmap`
 
-Generates a mind map from a question and a set of knowledge base IDs.
+Generates a mind map from a question and a set of Dataset IDs.
 
 #### Request
 
@@ -5008,7 +5131,7 @@ Generates a mind map from a question and a set of knowledge base IDs.
   - `'Authorization: Bearer <YOUR_LOGIN_TOKEN>'`
 - Body:
   - `"question"`: `string` *(Required)* The central question or topic.
-  - `"kb_ids"`: `list[string]` *(Required)* Knowledge base IDs to search.
+  - `"kb_ids"`: `list[string]` *(Required)* Dataset IDs to search.
   - `"search_id"`: `string` *(Optional)* ID of a saved search configuration to merge additional `kb_ids` and settings.
 
 ##### Request example
@@ -5124,7 +5247,6 @@ Failure:
 ```json
 {
     "code": 401,
-    "data": null,
     "message": "<Unauthorized '401: Unauthorized'>"
 }
 ```
@@ -5242,7 +5364,7 @@ Create an agent.
 - Method: POST
 - URL: `/api/v1/agents`
 - Headers:
-  - `'Content-Type: application/json`
+  - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`
 - Body:
   - `"title"`: `string`
@@ -5251,18 +5373,16 @@ Create an agent.
 
 ##### Request example
 
+Use [an exported workflow](../guides/agent/import_and_export_workflows.md#export-workflow) as the `dsl` object. Save the export as `workflow.json` in your current directory. The following example uses `jq` to put the exported JSON object under the `dsl` field.
+
 ```bash
-curl --request POST \
+jq --null-input --slurpfile workflow workflow.json \
+     '{title: "Test Agent", description: "A test agent", dsl: $workflow[0]}' |
+     curl --request POST \
      --url http://{address}/api/v1/agents \
      --header 'Content-Type: application/json' \
      --header 'Authorization: Bearer <YOUR_API_KEY>' \
-     --data '{
-         "title": "Test Agent",
-         "description": "A test agent",
-         "dsl": {
-           // ... Canvas DSL here ...
-         }
-     }'
+     --data-binary @-
 ```
 
 ##### Body parameters
@@ -5282,7 +5402,10 @@ Success:
 ```json
 {
     "code": 0,
-    "data": true,
+    "data": {
+        "id": "58af890a2a8911f0a71a11b922ed82d6",
+        "title": "Test Agent"
+    },
     "message": "success"
 }
 ```
@@ -5318,17 +5441,15 @@ Update an agent by id.
 
 ##### Request example
 
+This example updates only the description. To update the canvas, send the exported workflow as the `dsl` object, as shown in [Create agent](#create-agent).
+
 ```bash
 curl --request PUT \
      --url http://{address}/api/v1/agents/58af890a2a8911f0a71a11b922ed82d6 \
      --header 'Content-Type: application/json' \
      --header 'Authorization: Bearer <YOUR_API_KEY>' \
      --data '{
-         "title": "Test Agent",
-         "description": "A test agent",
-         "dsl": {
-           // ... Canvas DSL here ...
-         }
+         "description": "Updated agent description"
      }'
 ```
 
@@ -5352,7 +5473,7 @@ Success:
 ```json
 {
     "code": 0,
-    "data": true,
+    "data": {"update_time": 1720000000000},
     "message": "success"
 }
 ```
@@ -5413,7 +5534,6 @@ Success:
 ```json
 {
     "code": 0,
-    "data": true,
     "message": "success"
 }
 ```
@@ -5467,7 +5587,6 @@ Success:
 ```json
 {
     "code": 0,
-    "data": true,
     "message": "success"
 }
 ```
@@ -5520,7 +5639,6 @@ Success:
 ```json
 {
     "code": 0,
-    "data": true,
     "message": "success"
 }
 ```
@@ -5803,7 +5921,7 @@ curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&
 
 - `page_size`: `int`, *Optional*
 
-  The number of memories on each page. Defaults to `50`.
+  The number of memories on each page. Defaults to `30`.
 
 #### Response
 
@@ -5919,7 +6037,6 @@ Failure
 ```json
 {
     "code": 404,
-    "data": null,
     "message": "Memory '{memory_id}' not found."
 }
 ```
@@ -5961,7 +6078,6 @@ Success
 ```json
 {
     "code": 0,
-    "data": null,
     "message": "success"
 }
 ```
@@ -5971,7 +6087,6 @@ Failure
 ```json
 {
     "code": 404,
-    "data": null,
     "message": "Resource not found"
 }
 ```
@@ -6019,7 +6134,7 @@ curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53
 
 - `page_size`: (*Query parameter*), `int`, *Optional*
 
-  The number of messages on each page. Defaults to `50`.
+  The number of messages on each page. Defaults to `30`.
 
 #### Response
 
@@ -6100,7 +6215,6 @@ Failure
 ```
 {
     "code": 404,
-    "data": null,
     "message": "Memory '{memory_id}' not found."
 }
 ```
@@ -6161,7 +6275,7 @@ curl --location 'http://{address}/api/v1/messages' \
 
 - `user_id`: `string`, *Optional*
 
-  The user participating in the conversation with the agent. Honoured only when the request is authenticated with an API key. For API key authentication, this field must be a non-empty string; surrounding whitespace is stripped, and a missing, blank, or non-string value causes the request to fail. Any other authentication, whether a JWT bearer token or a browser session, ignores this field and attributes the message to the authenticated user.
+  The user participating in the conversation with the agent. Honored only when the request is authenticated with an API key. For API key authentication, this field must be a non-empty string; surrounding whitespace is stripped, and a missing, blank, or non-string value causes the request to fail. Any other authentication, whether a JWT bearer token or a browser session, ignores this field and attributes the message to the authenticated user.
 
 - `user_input`: `string`, *Required*
 
@@ -6178,7 +6292,6 @@ Success
 ```json
 {
     "code": 0,
-    "data": null,
     "message": "All add to task."
 }
 ```
@@ -6188,7 +6301,6 @@ Failure
 ```json
 {
     "code": 500,
-    "data": null,
     "message": "Some messages failed to add. Detail: {fail information}"
 }
 ```
@@ -6233,7 +6345,6 @@ Success
 ```json
 {
     "code": 0,
-    "data": null,
     "message": "success"
 }
 ```
@@ -6243,7 +6354,6 @@ Failure
 ```json
 {
     "code": 404,
-    "data": null,
     "message": "Memory '{memory_id}' not found."
 }
 ```
@@ -6298,7 +6408,6 @@ Success
 ```json
 {
     "code": 0,
-    "data": null,
     "message": "success"
 }
 ```
@@ -6308,7 +6417,6 @@ Failure
 ```json
 {
     "code": 404,
-    "data": null,
     "message": "Memory '{memory_id}' not found."
 }
 ```
@@ -6556,7 +6664,6 @@ Failure
 ```json
 {
     "code": 404,
-    "data": null,
     "message": "Memory '{memory_id}' not found."
 }
 ```
@@ -6971,7 +7078,7 @@ curl --request GET \
 - `page`: `integer`
   Specifies the page on which the files will be displayed. Defaults to `1`.
 - `page_size`: `integer`
-  The number of files on each page. Defaults to `15`.
+  The number of files on each page. Defaults to `30`.
 - `orderby`: `string`
   The field by which files should be sorted. Available options:
   - `create_time` (default)
@@ -7323,7 +7430,7 @@ Success:
 ```json
 {
     "code": 0,
-    "data": true
+    "message": "success"
 }
 ```
 
@@ -7443,552 +7550,6 @@ or
 
 ---
 
-### Create commit
-
-**POST** `/api/v1/workspaces/{workspace_id}/commits`
-
-Creates a new snapshot commit for the specified workspace. This endpoint also supports:
-- `/api/v1/datasets/{dataset_id}/commits` (resolves dataset to its workspace)
-
-#### Request
-
-- Method: POST
-- URL: `/api/v1/workspaces/{workspace_id}/commits`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-- Body:
-  - `'message'`: `string` (required)
-    The commit message.
-  - `'files'`: `list[object]` (required)
-    The list of file changes. Each file change is an object with the following fields:
-
-##### Request example
-
-```bash
-curl --request POST \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits \
-     --header 'Content-Type: application/json' \
-     --header 'Authorization: Bearer <YOUR_API_KEY>' \
-     --data '{
-          "message": "update config files",
-          "files": [
-               {"file_id": "file_uuid", "file_name": "config.json", "operation": "modify", "content": "{\"key\": \"value\"}"},
-               {"file_id": "file_uuid", "file_name": "readme.md", "operation": "add", "content": "# New README"}
-          ]
-     }'
-```
-
-##### Body parameters
-
-- `"message"`: `string`, *Required*
-  The commit message describing the changes.
-- `"files"`: `list[object]`, *Required*
-  Each file change object supports the following fields:
-
-  | Field | Type | Required | Description |
-  |-------|------|----------|-------------|
-  | `file_id` | `string` | Yes | The file ID |
-  | `file_name` | `string` | Only for add/rename | The file name |
-  | `operation` | `string` | Yes | `"add"`, `"modify"`, `"delete"`, or `"rename"` |
-  | `content` | `string` | Only for add/modify | The file content |
-  | `old_name` | `string` | Only for rename | The old file name |
-  | `new_name` | `string` | Only for rename | The new file name |
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "id": "commit_uuid",
-        "folder_id": "folder_uuid",
-        "parent_id": null,
-        "message": "update config files",
-        "author_id": "user_uuid",
-        "file_count": 2,
-        "tree_state": "{\"file_uuid\": {\"hash\": \"abcd1234\", \"location\": \".objects/abcd1234\", \"name\": \"config.json\", \"size\": 1024, \"status\": \"1\", \"parent_id\": \"folder_uuid\"}}",
-        "create_time": 1718200000000
-    }
-}
-```
-
-:::note
-`tree_state` is a JSON string containing a flat map of file entries. Each entry includes `parent_id` to track which sub-folder the file belonged to at commit time. Sub-folders are inferred from `parent_id` values.
-:::
-
-Failure:
-
-```json
-{
-    "code": 101,
-    "message": "required argument are missing: message"
-}
-```
-
----
-
-### List commits
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits`
-
-Lists all commits for the specified folder with pagination. Also available at:
-- `/api/v1/datasets/{dataset_id}/commits`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-- Query:
-  - `'page'`: `int` (optional, default: 1)
-  - `'page_size'`: `int` (optional, default: 15)
-  - `'order_by'`: `string` (optional, default: `"create_time"`)
-  - `'desc'`: `bool` (optional, default: `true`)
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url 'http://{address}/api/v1/workspaces/{workspace_id}/commits?page=1&page_size=15' \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-##### Query parameters
-
-- `"page"`: `int`, *Optional*
-  Page number. Defaults to 1.
-- `"page_size"`: `int`, *Optional*
-  Number of items per page. Defaults to 15.
-- `"order_by"`: `string`, *Optional*
-  Sort field. Defaults to `"create_time"`.
-- `"desc"`: `bool`, *Optional*
-  Sort descending. Defaults to `true`.
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "total": 2,
-        "page": 1,
-        "page_size": 15,
-        "commits": [
-            {
-                "id": "commit_uuid",
-                "folder_id": "folder_uuid",
-                "parent_id": null,
-                "message": "first commit",
-                "author_id": "user_uuid",
-                "file_count": 3,
-                "create_time": 1718200000000
-            }
-        ]
-    }
-}
-```
-
----
-
-### Get commit
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}`
-
-Retrieves the details of a specific commit, including its file changes. Also available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id} \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-##### Path parameters
-
-- `"workspace_id"`: `string`, *Required*
-  The workspace ID.
-- `"commit_id"`: `string`, *Required*
-  The commit ID.
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "id": "commit_uuid",
-        "folder_id": "folder_uuid",
-        "parent_id": null,
-        "message": "added config files",
-        "author_id": "user_uuid",
-        "file_count": 2,
-        "create_time": 1718200000000,
-        "files": [
-            {
-                "file_id": "file_uuid",
-                "operation": "add",
-                "old_hash": null,
-                "new_hash": "abcd1234",
-                "old_name": null,
-                "new_name": null
-            }
-        ]
-    }
-}
-```
-
-Failure:
-
-```json
-{
-    "code": 102,
-    "message": "Commit not found in workspace"
-}
-```
-
----
-
-### List commit files
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files`
-
-Lists the file changes associated with a specific commit. Also available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}/files`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "id": "item_uuid",
-            "file_id": "file_uuid",
-            "operation": "add",
-            "old_hash": null,
-            "new_hash": "abcd1234",
-            "old_location": null,
-            "new_location": ".objects/abcd1234",
-            "old_name": null,
-            "new_name": null
-        }
-    ]
-}
-```
-
----
-
-### Diff commits
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/diff?from={commit_id}&to={commit_id}`
-
-Compares two commits and returns the differences. Also available at:
-- `/api/v1/datasets/{dataset_id}/commits/diff?from=...&to=...`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/diff`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-- Query:
-  - `'from'`: `string` (required)
-    The source commit ID.
-  - `'to'`: `string` (required)
-    The target commit ID.
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url 'http://{address}/api/v1/workspaces/{workspace_id}/commits/diff?from=from_commit_id&to=to_commit_id' \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-##### Query parameters
-
-- `"from"`: `string`, *Required*
-  The source commit ID.
-- `"to"`: `string`, *Required*
-  The target commit ID.
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "file_id": "file_uuid",
-            "file_name": "config.json",
-            "operation": "modify",
-            "old_hash": "abc123",
-            "new_hash": "def456",
-            "old_location": ".objects/abc123",
-            "new_location": ".objects/def456"
-        }
-    ]
-}
-```
-
-Failure:
-
-```json
-{
-    "code": 102,
-    "message": "Commit not found in workspace"
-}
-```
-
----
-
-### Get uncommitted changes
-
-**GET** `/api/v1/workspaces/{workspace_id}/changes`
-
-Returns the uncommitted changes for the specified folder (similar to `git status`). Also available at:
-- `/api/v1/datasets/{dataset_id}/changes`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/changes`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/changes \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "file_id": "file_uuid",
-            "file_name": "new.txt",
-            "operation": "add"
-        },
-        {
-            "file_id": "file_uuid",
-            "file_name": "config.json",
-            "operation": "modify"
-        },
-        {
-            "file_id": "file_uuid",
-            "file_name": "old.md",
-            "operation": "delete"
-        }
-    ]
-}
-```
-
----
-
-### Get commit tree
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/tree`
-
-Retrieves the full folder tree snapshot as it existed at a specific commit. Also available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}/tree`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/tree`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id}/tree \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "id": "folder_uuid",
-        "name": "workspace_name",
-        "type": "folder",
-        "children": [
-            {
-                "id": "file_uuid",
-                "name": "config.json",
-                "type": "file",
-                "hash": "abcd1234",
-                "size": 1024,
-                "status": "1",
-                "location": ".objects/abcd1234"
-            },
-            {
-                "id": "sub_folder_uuid",
-                "name": "sub_folder_name",
-                "type": "folder",
-                "children": [
-                    {
-                        "id": "file_uuid_2",
-                        "name": "nested.txt",
-                        "type": "file",
-                        "hash": "ef5678",
-                        "size": 512,
-                        "status": "1",
-                        "location": ".objects/ef5678"
-                    }
-                ]
-            }
-        ]
-    }
-}
-```
-
----
-
-### Get commit file content
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files/{file_id}/content`
-
-Retrieves the file content as it existed at a specific commit. Also available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}/files/{file_id}/content`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files/{file_id}/content`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files/{file_id}/content \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "content": "file content as it existed in that commit"
-    }
-}
-```
-
-Failure:
-
-```json
-{
-    "code": 102,
-    "message": "File not found in this commit"
-}
-```
-
----
-
-### Get a workspace file version history
-
-**GET** `/api/v1/workspace-files/{file_id}/versions`
-
-Returns the version history for a specific file across all commits.
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspace-files/{file_id}/versions`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspace-files/{file_id}/versions \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "commit_id": "commit_uuid",
-            "operation": "modify",
-            "hash": "def456",
-            "create_time": 1718200000000,
-            "message": "updated file"
-        },
-        {
-            "commit_id": "commit_uuid",
-            "operation": "add",
-            "hash": "abc123",
-            "create_time": 1718100000000,
-            "message": "initial commit"
-        }
-    ]
-}
-```
-
----
-
 ## SEARCH APP MANAGEMENT
 
 ### Create search app
@@ -8029,7 +7590,7 @@ curl --request POST \
 ##### Body parameters
 
 - `"name"`: `string`, *Required*
-  The name of the search app. Must be unique and no longer than 255 characters.
+  The name of the search app. Must be unique and no longer than 128 characters.
 - `"description"`: `string`
   A brief description of the search app.
 
@@ -8085,7 +7646,7 @@ curl --request GET \
 - `page`: `integer`
   Specifies the page number. Defaults to `1`. Values less than `1` fall back to `1`.
 - `page_size`: `integer`
-  The number of items per page. Defaults to `30`. Values less than `1` fall back to `30`. The maximum value is `100`.
+  The number of items per page. Defaults to `30`. Must be between `1` and `100`.
 - `orderby`: `string`
   The field to sort by. Defaults to `create_time`.
 - `desc`: `boolean`
@@ -8278,7 +7839,7 @@ Success:
 ```json
 {
     "code": 0,
-    "data": true
+    "message": "success"
 }
 ```
 

@@ -23,7 +23,7 @@ func TestPaddleOCRPDFResultPageGeometry(t *testing.T) {
 		{Index: 1, Width: 900, Height: 1200},
 		{Index: 2, Width: 600, Height: 800, Blocks: []models.OCRBlock{{Text: "third", Label: "text", BBox: []float64{30, 40, 300, 160}}, {Text: "<table><tr><td>42</td></tr></table>", Label: "table", BBox: []float64{30, 200, 300, 400}}}},
 	}}
-	result := PaddleOCRPDFResult(t.Context(), "sample.pdf", data, response)
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
@@ -44,13 +44,31 @@ func TestPaddleOCRPDFResultPageGeometry(t *testing.T) {
 	}
 }
 
+// Normalized boxes land in PDF points of their own page: page 3 of the
+// fixture is 300x400 points. OCR dimensions with another aspect ratio
+// (1000x1000) do not drop the geometry of a Normalized page.
+func TestPaddleOCRPDFResultNormalizedPageGeometry(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 2, Normalized: true, Width: 1000, Height: 1000, Blocks: []models.OCRBlock{{Text: "body", Label: "text", BBox: []float64{0.25, 0.5, 0.75, 0.75}}}}}}
+	result := OCRPDFResult(t.Context(), "Nace", "sample.pdf", data, response)
+	if result.Err != nil || len(result.JSON) != 1 || strings.Contains(strings.Join(result.Warnings, "\n"), "aspect ratio") {
+		t.Fatalf("result=%+v", result)
+	}
+	if got := result.JSON[0].ToMap()["positions"]; !reflect.DeepEqual(got, [][]any{{3, float64(75), float64(225), float64(200), float64(300)}}) {
+		t.Fatalf("positions=%v", got)
+	}
+}
+
 func TestPaddleOCRPDFResultLocatesUnstructuredTableText(t *testing.T) {
 	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
 	if err != nil {
 		t.Fatal(err)
 	}
 	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{{Text: "Item: 42", Label: "table", BBox: []float64{20, 40, 100, 120}}}}}}
-	result := PaddleOCRPDFResult(t.Context(), "sample.pdf", data, response)
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
 	if result.Err != nil || len(result.JSON) != 1 {
 		t.Fatalf("result=%+v", result)
 	}
@@ -67,7 +85,7 @@ func TestPaddleOCRPDFResultKeepsGeometryAfterOnePageFails(t *testing.T) {
 	}
 	block := models.OCRBlock{Label: "text", Text: "body", BBox: []float64{10, 20, 100, 200}}
 	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{block}}, {Index: 99, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{block}}}}
-	result := PaddleOCRPDFResult(t.Context(), "sample.pdf", data, response)
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
@@ -76,6 +94,34 @@ func TestPaddleOCRPDFResultKeepsGeometryAfterOnePageFails(t *testing.T) {
 	}
 	if len(result.Warnings) == 0 || result.JSON[0].ToMap()["positions"] == nil || result.JSON[1].ToMap()["positions"] != nil {
 		t.Fatalf("result=%+v", result)
+	}
+}
+
+func TestPaddleOCRPDFResultLocatesMediaRegions(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{
+		{Label: "figure", Text: "![pipeline](https://example.invalid/p.png)", BBox: []float64{10, 20, 100, 120}},
+		{Label: "image", Text: "Figure 1: pipeline", BBox: []float64{10, 130, 100, 230}},
+	}}}}
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
+	if result.Err != nil || len(result.JSON) != 2 {
+		t.Fatalf("result=%+v", result)
+	}
+	for i, want := range [][]any{
+		{1, float64(5), float64(50), float64(10), float64(60)},
+		{1, float64(5), float64(50), float64(65), float64(115)},
+	} {
+		fields := result.JSON[i].ToMap()
+		positions, ok := fields["_pdf_positions"].([][]any)
+		if !ok || len(positions) != 1 || !reflect.DeepEqual(positions[0], want) {
+			t.Fatalf("item %d positions = %v, want %v", i, fields["_pdf_positions"], want)
+		}
+		if !reflect.DeepEqual(fields["positions"], fields["_pdf_positions"]) {
+			t.Fatalf("item %d positions mismatch: %v vs %v", i, fields["positions"], fields["_pdf_positions"])
+		}
 	}
 }
 
@@ -104,7 +150,7 @@ func TestPaddleOCRPDFResultDropsMismatchedPageGeometry(t *testing.T) {
 					{Text: "second", BBox: []float64{30, 200, 100, 240}},
 				},
 			}}}
-			result := PaddleOCRPDFResult(t.Context(), "sample.pdf", data, response)
+			result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
 			if result.Err != nil || len(result.JSON) != 2 {
 				t.Fatalf("result=%+v", result)
 			}
@@ -128,5 +174,81 @@ func TestPaddleOCRPDFResultDropsMismatchedPageGeometry(t *testing.T) {
 				t.Fatalf("warnings=%v", result.Warnings)
 			}
 		})
+	}
+}
+
+func TestPaddleOCRPDFResultKeepsMediaItems(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{
+		{Label: "figure", Text: "![pipeline](https://example.invalid/p.png)", BBox: []float64{10, 20, 100, 120}},
+		{Label: "image", Text: "Figure 1: pipeline", BBox: []float64{10, 130, 100, 230}},
+		{Label: "chart", Text: "![chart](https://example.invalid/c.png)", BBox: []float64{10, 240, 100, 340}},
+		{Label: "seal", Text: "![seal](https://example.invalid/s.png)", BBox: []float64{10, 350, 100, 450}},
+		{Text: "![uncaptioned](https://example.invalid/u.png)", BBox: []float64{10, 460, 100, 560}},
+	}}}}
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
+	if result.Err != nil || len(result.JSON) != 5 {
+		t.Fatalf("result=%+v", result)
+	}
+	for i, wantText := range []string{"", "Figure 1: pipeline", "", "", ""} {
+		item := result.JSON[i].ToMap()
+		gotText, _ := item["text"].(string)
+		if item["doc_type_kwd"] != "image" || item["layout"] != "figure" || gotText != wantText {
+			t.Fatalf("item %d = %v", i, item)
+		}
+		if item["page_number"] != 1 {
+			t.Fatalf("item %d page_number = %v", i, item["page_number"])
+		}
+		if item["positions"] == nil {
+			t.Fatalf("item %d lost its crop region: %v", i, item)
+		}
+	}
+}
+
+func TestPaddleOCRMediaItemsSurviveNormalize(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{
+		{Label: "figure", Text: "![pipeline](https://example.invalid/p.png)", BBox: []float64{10, 20, 100, 120}},
+		{Label: "image", Text: "Figure 1: pipeline", BBox: []float64{10, 130, 100, 230}},
+	}}}}
+	result := NewPDFParser().NormalizeResult(t.Context(), "sample.pdf", OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response))
+	if result.Err != nil || len(result.JSON) != 2 {
+		t.Fatalf("result=%+v", result)
+	}
+	for i, wantText := range []string{"", "Figure 1: pipeline"} {
+		item := result.JSON[i].ToMap()
+		gotText, _ := item["text"].(string)
+		if item["doc_type_kwd"] != "image" || item["layout"] != "figure" || gotText != wantText || item["page_number"] != 1 {
+			t.Fatalf("item %d = %v", i, item)
+		}
+	}
+}
+
+// A response may list the same page twice at different raster sizes. Each
+// entry's blocks are scaled by that entry's raster, not by the last one seen.
+func TestOCRPDFResultScalesRepeatedPageByItsOwnRaster(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{
+		{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{{Text: "first pass", Label: "text", BBox: []float64{174, 146, 1015, 240}}}},
+		{Index: 0, Width: 2382, Height: 3368, Blocks: []models.OCRBlock{{Text: "second pass", Label: "text", BBox: []float64{348, 292, 2030, 480}}}},
+	}}
+	result := OCRPDFResult(t.Context(), "MiniCPM-OCR", "sample.pdf", data, response)
+	if result.Err != nil || len(result.JSON) != 2 {
+		t.Fatalf("result=%+v", result)
+	}
+	want := [][]any{{1, float64(87), 507.5, float64(73), float64(120)}}
+	for i, item := range result.JSON {
+		if got := item.ToMap()["_pdf_positions"]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("item %d positions = %v, want %v (the same region at either raster size)", i, got, want)
+		}
 	}
 }

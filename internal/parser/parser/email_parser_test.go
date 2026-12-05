@@ -38,6 +38,35 @@ func mustParseEML(t *testing.T, reader io.Reader, fields []string) map[string]an
 	return content
 }
 
+func TestEmailParserMultipartDefaultBodyType(t *testing.T) {
+	for _, tc := range []struct {
+		name, subtype, part, want string
+	}{
+		{"mixed", "mixed", "\r\nService window moved to Friday.", "Service window moved to Friday."},
+		{"nested alternative", "mixed", "Content-Type: multipart/alternative; boundary=alt\r\n\r\n" +
+			"--alt\r\nContent-Transfer-Encoding: base64\r\n\r\nRnJpZGF5\r\n--alt--", "Friday"},
+		{"digest message", "digest", "\r\nSubject: forwarded\r\n\r\nDigest body", ""},
+		{"unselected attachment", "mixed", "Content-Disposition: attachment; filename=note.txt\r\n\r\nAttachment", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := "MIME-Version: 1.0\r\nContent-Type: multipart/" + tc.subtype + "; boundary=parts\r\n\r\n" +
+				"--parts\r\n" + tc.part + "\r\n--parts--\r\n"
+			p := NewEmailParser()
+			p.ConfigureFromSetup(map[string]any{"fields": []string{"body"}})
+			result := p.ParseWithResult(t.Context(), "message.eml", []byte(message))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			if len(result.JSON) != 1 {
+				t.Fatalf("got %d items, want the body item", len(result.JSON))
+			}
+			if got := result.JSON[0].ToMap()["text"]; got != tc.want {
+				t.Errorf("body = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEmailParser_EmlJSON(t *testing.T) {
 	ctx := t.Context()
 	raw := strings.Join([]string{
@@ -107,6 +136,121 @@ func TestEmailParser_EmlJSON(t *testing.T) {
 	}
 	if v, ok := header["doc_type_kwd"].(string); !ok || v != "text" {
 		t.Errorf("header doc_type_kwd: got %q", v)
+	}
+}
+
+// Outlook writes the encoded-words of a subject and a sender name in the
+// legacy charset of the mail: windows-1252 for Western Europe, iso-8859-2 for
+// Central Europe, koi8-r or windows-1251 for Russian. They reached the item
+// fields undecoded, as "=?windows-1252?Q?...?=".
+func TestEmailParser_EmlDecodesLegacyCharsetHeaders(t *testing.T) {
+	raw := strings.Join([]string{
+		"From: =?iso-8859-2?Q?Pawe=B3_Kowalski?= <pawel@example.com>",
+		"To: =?koi8-r?B?8NLJ18XU?= <ivan@example.com>",
+		"Subject: =?windows-1252?Q?R=E9union_=93Budget_2025=94_=96_ordre_du_jour?=",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"Body.",
+	}, "\r\n")
+
+	p := NewEmailParser()
+	p.ConfigureFromSetup(map[string]any{"fields": []string{"from", "to", "subject", "body"}})
+	result := p.ParseWithResult(t.Context(), "legacy.eml", []byte(raw))
+	if result.Err != nil {
+		t.Fatalf("unexpected error: %v", result.Err)
+	}
+	item := result.JSON[0].ToMap()
+	for field, want := range map[string]string{
+		"from":    "Paweł Kowalski <pawel@example.com>",
+		"to":      "Привет <ivan@example.com>",
+		"subject": "Réunion “Budget 2025” – ordre du jour",
+	} {
+		if got, _ := item[field].(string); got != want {
+			t.Errorf("%s: got %q, want %q", field, got, want)
+		}
+	}
+}
+
+// A non-ASCII attachment name arrives as RFC 2047 encoded-words inside the
+// filename or name parameter, from Outlook, Gmail and Chinese mail clients
+// alike. Left encoded, the name had no extension and the attachment was not
+// parsed. 合同草稿.txt in base64 contains a "/".
+func TestEmailParser_EmlParsesAttachmentsWithEncodedNames(t *testing.T) {
+	b64 := func(charset string, raw []byte) string {
+		return "=?" + charset + "?B?" + base64.StdEncoding.EncodeToString(raw) + "?="
+	}
+	attachment := func(headers []string, text string) string {
+		return strings.Join(append(append([]string{"--b"}, headers...), "", text), "\r\n")
+	}
+	raw := strings.Join([]string{
+		"From: a@example.com",
+		"Subject: Attachments",
+		"MIME-Version: 1.0",
+		"Content-Type: multipart/mixed; boundary=b",
+		"",
+		"--b",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"Body.",
+		attachment([]string{
+			"Content-Type: text/plain; charset=utf-8",
+			`Content-Disposition: attachment; filename="` + b64("utf-8", []byte("Übersicht.txt")) + `"`,
+		}, "First attachment text."),
+		attachment([]string{
+			"Content-Type: text/plain; charset=utf-8",
+			`Content-Disposition: attachment; filename="` + b64("gb2312", []byte{0xD4, 0xA4, 0xCB, 0xE3, 0xB1, 0xA8, 0xB8, 0xE6, '.', 't', 'x', 't'}) + `"`,
+		}, "Second attachment text."),
+		attachment([]string{
+			"Content-Type: text/plain; charset=utf-8",
+			`Content-Disposition: attachment; filename="` + b64("utf-8", []byte("合同草稿.txt")) + `"`,
+		}, "Third attachment text."),
+		attachment([]string{
+			"Content-Type: text/plain; charset=utf-8",
+			`Content-Disposition: attachment; filename="=?iso-8859-1?Q?R=E9sum=E9.txt?="`,
+		}, "Fourth attachment text."),
+		attachment([]string{
+			`Content-Type: text/plain; charset=utf-8; name="` + b64("utf-8", []byte("Notizen.txt")) + `"`,
+			"Content-Disposition: attachment",
+		}, "Fifth attachment text."),
+		"--b--",
+	}, "\r\n")
+
+	p := NewEmailParser()
+	p.ConfigureFromSetup(map[string]any{"fields": []string{"body", "attachments"}})
+	result := p.ParseWithResult(t.Context(), "attachments.eml", []byte(raw))
+	if result.Err != nil {
+		t.Fatalf("unexpected error: %v", result.Err)
+	}
+	var texts []string
+	for _, item := range result.JSON {
+		text, _ := item.ToMap()["text"].(string)
+		texts = append(texts, text)
+	}
+	joined := strings.Join(texts, "\n")
+	for _, want := range []string{"First", "Second", "Third", "Fourth", "Fifth"} {
+		if !strings.Contains(joined, want+" attachment text.") {
+			t.Errorf("%s attachment was not parsed; items: %q", want, texts)
+		}
+	}
+}
+
+// Three header charset labels the WHATWG lookup alone gets wrong: an ISO-8859-1
+// alias reads as windows-1252 like the label itself, a bare UTF-16 word honours
+// its byte order mark, and a charset WHATWG only knows as its replacement
+// decoder stays undecoded instead of turning into U+FFFD.
+func TestDecodeHeaderWord_CharsetLabelsBeyondTheWHATWGLookup(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"=?iso_8859-1?Q?=93Hi=94?=", "\u201cHi\u201d"},
+		{"=?iso8859-1?Q?=93Hi=94?=", "\u201cHi\u201d"},
+		{"=?l1?Q?=80?=", "\u20ac"},
+		{"=?UTF-16?B?/v8ASABp?=", "Hi"},
+		{"=?UTF-16?B?//5IAGkA?=", "Hi"},
+		{"=?UTF-16?B?AEgAaQ==?=", "Hi"},
+		{"=?iso-2022-kr?B?GyQpQw4hIQ8=?=", "=?iso-2022-kr?B?GyQpQw4hIQ8=?="},
+	} {
+		if got := decodeHeaderWord(tc.in); got != tc.want {
+			t.Errorf("decodeHeaderWord(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 
@@ -447,6 +591,43 @@ func TestEmailParser_Base64Attachment(t *testing.T) {
 	}
 	if fn, _ := atts[0]["filename"].(string); fn != "test.txt" {
 		t.Errorf("filename = %q, want test.txt", fn)
+	}
+}
+
+func TestEmailParser_HTMLAttachmentDoesNotCacheMedia(t *testing.T) {
+	const boundary = "html-media-boundary"
+	attachment := `<html><body><p>Embedded figure</p><img alt="attachment image" src="` +
+		htmlMediaDataURI + `"></body></html>`
+	raw := strings.Join([]string{
+		"From: sender@test.com",
+		"To: receiver@test.com",
+		"Subject: HTML attachment",
+		"Content-Type: multipart/mixed; boundary=" + boundary,
+		"",
+		"--" + boundary,
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"Outer body.",
+		"--" + boundary,
+		"Content-Type: text/html; charset=utf-8; name=\"embedded.html\"",
+		"Content-Disposition: attachment; filename=\"embedded.html\"",
+		"Content-Transfer-Encoding: base64",
+		"",
+		base64.StdEncoding.EncodeToString([]byte(attachment)),
+		"--" + boundary + "--",
+	}, "\r\n")
+
+	p := NewEmailParser()
+	p.ConfigureFromSetup(map[string]any{
+		"fields": []string{"from", "body", "attachments"},
+	})
+	ctx, cache := recordingMediaContext()
+	result := p.ParseWithResult(ctx, "message.eml", []byte(raw))
+	if result.Err != nil {
+		t.Fatalf("ParseWithResult: %v", result.Err)
+	}
+	if cache.putCalls != 0 {
+		t.Fatalf("unexpected media cache writes = %d", cache.putCalls)
 	}
 }
 
@@ -1003,7 +1184,10 @@ func TestEmailParser_RechunkAttachmentTextPath(t *testing.T) {
 	}
 
 	p := NewEmailParser()
-	extra := p.rechunkEmailAttachments(ctx, content, 0)
+	extra, err := p.rechunkEmailAttachments(ctx, content, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if len(extra) != 1 {
 		t.Fatalf("expected 1 indexed attachment, got %d: %#v", len(extra), extra)
@@ -1044,7 +1228,10 @@ func TestRechunkEmailAttachments_ContextCancelled(t *testing.T) {
 			{"filename": "note.txt", "payload": "must not be re-chunked"},
 		},
 	}
-	extra := NewEmailParser().rechunkEmailAttachments(ctx, content, 0)
+	extra, err := NewEmailParser().rechunkEmailAttachments(ctx, content, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(extra) != 0 {
 		t.Errorf("cancelled context should short-circuit re-chunk: extra=%#v", extra)
 	}
@@ -1088,20 +1275,26 @@ func TestEmailParser_RechunkPrefersRaw(t *testing.T) {
 	ctx := t.Context()
 	p := NewEmailParser()
 
-	withRaw := p.rechunkEmailAttachments(ctx, map[string]any{
+	withRaw, err := p.rechunkEmailAttachments(ctx, map[string]any{
 		"attachments": []map[string]any{
 			{"filename": "note.txt", "payload": "WORLD", "raw": "HELLO"},
 		},
 	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(withRaw) != 1 || withRaw[0]["text"] != "HELLO" {
 		t.Fatalf("raw not preferred: extra=%#v", withRaw)
 	}
 
-	fallback := p.rechunkEmailAttachments(ctx, map[string]any{
+	fallback, err := p.rechunkEmailAttachments(ctx, map[string]any{
 		"attachments": []map[string]any{
 			{"filename": "note.txt", "payload": "WORLD"},
 		},
 	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(fallback) != 1 || fallback[0]["text"] != "WORLD" {
 		t.Fatalf("payload fallback broken: extra=%#v", fallback)
 	}
@@ -1164,6 +1357,14 @@ func TestDecodeHeaderWord_Charsets(t *testing.T) {
 		{"euc-kr", encodedWord("euc-kr", []byte{0xC7, 0xD1, 0xB1, 0xB9}), "한국"},
 		{"iso-8859-1", encodedWord("iso-8859-1", []byte{'c', 'a', 'f', 0xE9}), "café"},
 		{"hz-gb-2312 keeps HZ escape decoding", encodedWord("hz-gb-2312", []byte("~{VPND~}")), "中文"},
+		// -- Outlook labels Western European subjects windows-1252, usually Q-encoded --
+		{"windows-1252", "=?Windows-1252?Q?Caf=E9_=93menu=94_=96_10_=80?=", "Café “menu” – 10 €"},
+		{"iso-8859-1 label reads Windows-1252 punctuation", encodedWord("iso-8859-1", []byte{0x93, 'Q', 'u', 'o', 't', 'e', 'd', 0x94}), "“Quoted”"},
+		{"latin1", encodedWord("latin1", []byte{0x85, 'f', 'r', 'i', 'a', 'n', 'd'}), "…friand"},
+		{"iso-8859-2", encodedWord("iso-8859-2", []byte{'Z', 'a', 0xBF, 0xF3, 0xB3, 0xE6}), "Zażółć"},
+		{"iso-8859-15", encodedWord("iso-8859-15", []byte{'1', '0', ' ', 0xA4}), "10 €"},
+		{"koi8-r", encodedWord("koi8-r", []byte{0xF0, 0xD2, 0xC9, 0xD7, 0xC5, 0xD4}), "Привет"},
+		{"windows-1251", encodedWord("windows-1251", []byte{0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2}), "Привет"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1395,5 +1596,34 @@ func TestEmailParserTextOutputRemoved(t *testing.T) {
 		if a["doc_type_kwd"] != b["doc_type_kwd"] {
 			t.Errorf("email item %d doc_type_kwd differs under produced=text: %v vs %v", i, a["doc_type_kwd"], b["doc_type_kwd"])
 		}
+	}
+}
+
+func TestEmailParser_HTMLAttachmentTextWithoutMediaCache(t *testing.T) {
+	const boundary = "embedded-html"
+	attachment := `<p>before figure</p><img src="data:image/png;base64,aGVsbG8="><p>after figure</p>`
+	raw := strings.Join([]string{
+		"From: sender@test.com", "To: receiver@test.com", "Subject: HTML attachment",
+		"Content-Type: multipart/mixed; boundary=" + boundary, "",
+		"--" + boundary, "Content-Type: text/plain; charset=utf-8", "", "Outer body.",
+		"--" + boundary, "Content-Type: text/html; charset=utf-8; name=\"embedded.html\"",
+		"Content-Disposition: attachment; filename=\"embedded.html\"", "Content-Transfer-Encoding: base64", "",
+		base64.StdEncoding.EncodeToString([]byte(attachment)), "--" + boundary + "--",
+	}, "\r\n")
+	p := NewEmailParser()
+	p.ConfigureFromSetup(map[string]any{"fields": []string{"from", "body", "attachments"}})
+	result := p.ParseWithResult(t.Context(), "message.eml", []byte(raw))
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	var texts []string
+	for _, item := range result.JSON {
+		if text, ok := item.ToMap()["text"].(string); ok {
+			texts = append(texts, text)
+		}
+	}
+	joined := strings.Join(texts, "\n")
+	if !strings.Contains(joined, "before figure") || !strings.Contains(joined, "after figure") {
+		t.Fatalf("attachment text missing: %q", joined)
 	}
 }

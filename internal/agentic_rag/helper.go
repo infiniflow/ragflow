@@ -160,18 +160,6 @@ func intersectDocumentScope(ctx context.Context, ids []string) []string {
 	return out
 }
 
-// clampFloat01 clamps a float into [0, 1], used for similarity weights the model
-// may supply out of range.
-func clampFloat01(v float64) float64 {
-	if v < 0 {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
-}
-
 // grepChunksSelectFields is the ES _source fields the retrieval tools request.
 // doc_id, page_num_int and chunk_order_int are the mandated reading-order
 // identifiers; content_with_weight and the other fields feed the tool output.
@@ -258,7 +246,7 @@ func previewForChunk(content string) (string, bool) {
 }
 
 // snippetForMatches renders the fragment of content that CONTAINS the match
-// span [firstByte,lastByte), extended to natural boundaries. It returns the
+// rune span [start,end), extended to natural boundaries. It returns the
 // fragment and whether anything was left out.
 //
 // The match span is always inside the returned fragment, so a keyword can never
@@ -278,33 +266,15 @@ func previewForChunk(content string) (string, bool) {
 // Reason for the whole dance: a fixed byte window ends mid-sentence and hides
 // the sentence right after the keyword — observed as "the document surfaced as
 // a snippet, but the paragraph carrying the answer was never read".
-func snippetForMatches(content string, firstByte, lastByte int) (string, bool) {
-	if content == "" {
-		return "", false
-	}
+func snippetForMatches(content string, start, end int) (string, bool) {
 	runes := []rune(content)
-	if firstByte < 0 {
-		firstByte = 0
+	start = min(max(start, 0), len(runes))
+	end = min(max(end, 0), len(runes))
+	if start > end {
+		start, end = end, start
 	}
-	if firstByte > len(content) {
-		firstByte = len(content)
-	}
-	if lastByte < 0 {
-		lastByte = 0
-	}
-	if lastByte > len(content) {
-		lastByte = len(content)
-	}
-	if firstByte > lastByte {
-		firstByte, lastByte = lastByte, firstByte
-	}
-	start := utf8.RuneCountInString(content[:firstByte])
-	end := utf8.RuneCountInString(content[:lastByte])
 	if start >= len(runes) {
 		return "", false
-	}
-	if end > len(runes) {
-		end = len(runes)
 	}
 	if end <= start {
 		end = start + 1
@@ -474,23 +444,13 @@ func isSentenceTerminator(r rune) bool {
 	return false
 }
 
-// regexMatchSpan returns the earliest match start / latest match end byte
-// offsets of re over ALL occurrences in content.
+// regexMatchSpan returns the rune span covering all regex matches in content.
 func regexMatchSpan(re *regexp.Regexp, content string) (int, int, bool) {
 	locs := re.FindAllStringIndex(content, -1)
 	if len(locs) == 0 {
 		return 0, 0, false
 	}
-	first, last := locs[0][0], locs[0][1]
-	for _, l := range locs[1:] {
-		if l[0] < first {
-			first = l[0]
-		}
-		if l[1] > last {
-			last = l[1]
-		}
-	}
-	return first, last, true
+	return runeMatchSpan(content, locs[0][0], locs[len(locs)-1][1])
 }
 
 // termMatchSpan is regexMatchSpan's literal-term counterpart: over every
@@ -500,10 +460,8 @@ func regexMatchSpan(re *regexp.Regexp, content string) (int, int, bool) {
 // It scans one lowercased copy of the content instead of compiling an (?i)
 // regex per term — measured ~30x faster on the locate path, where this runs once
 // per located chunk — and lowercases the term so the scan stays case-insensitive
-// regardless of how the caller cased it. The offsets therefore come from the
-// lowercased copy: for the few characters whose lowercase form has a different
-// byte length (U+0130, U+1E9E) they can land a byte or two off in the original,
-// which shifts a snippet window but never hides the match.
+// regardless of how the caller cased it. Go's lowercase mapping preserves
+// rune positions even when the UTF-8 width changes (for example, İ to i).
 func termMatchSpan(terms []string, content string) (int, int, bool) {
 	lower := strings.ToLower(content)
 	first, last := -1, -1
@@ -528,10 +486,17 @@ func termMatchSpan(terms []string, content string) (int, int, bool) {
 			from = hi
 		}
 	}
+	return runeMatchSpan(lower, first, last)
+}
+
+// runeMatchSpan converts byte offsets in the searched text to rune offsets
+// for the original chunk. A negative start indicates a missing match.
+func runeMatchSpan(text string, first, last int) (int, int, bool) {
 	if first < 0 {
 		return 0, 0, false
 	}
-	return first, last, true
+	start := utf8.RuneCountInString(text[:first])
+	return start, start + utf8.RuneCountInString(text[first:last]), true
 }
 
 // snippetHit couples a located chunk with its pre-rendered snippet line.
@@ -562,7 +527,22 @@ func formatLocateResultsXML(ctx context.Context, tool, query string, hits []snip
 	// to every renderer: a locate hit is also how the model learns a document
 	// exists, and only the corpus-passage tools can pay for that (see
 	// snippetFilterTools).
+	if compiledServeActive(tool) && len(hits) > 0 {
+		if out, ok := tryFormatLocateCompiled(ctx, tool, query, hits, notices...); ok {
+			return out
+		}
+		common.InfoCtx(ctx, "agentic_rag: compiled serve located no products; passthrough raw",
+			zap.String("tool", tool))
+	}
 	hits = filterSnippetHits(ctx, tool, hits)
+	// Compiled evidence comes FIRST, ahead of the hits it was compiled from: a
+	// corpus that has claims offers the propositions (plus their verbatim
+	// quotes) before the raw passage, so the model can answer without paying for
+	// a deep read. The block is empty for a corpus without claims, for web hits,
+	// and for claims this turn already showed.
+	if notice := compiledEvidenceNotice(ctx, tool, query, hits); notice != "" {
+		notices = append(notices, notice)
+	}
 	// Single serve point for every locate tool: one debug line per served chunk
 	// records exactly what went in front of the model (silent unless the logger
 	// runs at debug level).
@@ -693,16 +673,10 @@ func zeroHitNextStep(tool string) string {
 
 // dedupStrings returns s in first-occurrence order without duplicates.
 func dedupStrings(s []string) []string {
-	seen := make(map[string]struct{}, len(s))
-	out := make([]string, 0, len(s))
-	for _, v := range s {
-		if _, dup := seen[v]; dup {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
+	if s == nil {
+		return []string{}
 	}
-	return out
+	return common.Deduplicate(s)
 }
 
 // formatChunksXML serialises the ordered chunks of a single document into the
@@ -724,7 +698,22 @@ func formatChunksXML(ctx context.Context, docID string, chunks []runtime.Retriev
 	// handle, or the model would hold a number for text it never saw. Filtering
 	// first also makes `fetched` keep its one invariant — it counts the <chunk>
 	// elements below it.
+	if compiledServeOnlyMode() && len(chunks) > 0 {
+		if out, ok := tryFormatChunksCompiled(ctx, docID, chunks, anchorMeta, notice); ok {
+			return out
+		}
+		common.InfoCtx(ctx, "agentic_rag: compiled deep-read located no products; passthrough raw",
+			zap.String("doc_id", docID))
+	}
 	chunks = filterChunks(ctx, chunks)
+	return renderChunksXML(ctx, docID, chunks, anchorMeta, notice)
+}
+
+// renderChunksXML renders deep-read passages without the sufficiency filter. It
+// is for the places whose result set IS the evidence the model is being asked to
+// judge - a page that has already been decided must be shown whole, so the
+// filter has no business shortening it.
+func renderChunksXML(ctx context.Context, docID string, chunks []runtime.RetrievalChunk, anchorMeta, notice string) string {
 	// Deep-read passages are citable too: stamp the same [ID:n] handle the locate
 	// tools use, so a fact read from the full text can be cited.
 	reg := evidenceRegistryFrom(ctx)

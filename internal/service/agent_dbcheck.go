@@ -29,11 +29,13 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/denisenkom/go-mssqldb"
 	"github.com/go-sql-driver/mysql"
 	_ "github.com/lib/pq"
 	"go.uber.org/zap"
 
 	"ragflow/internal/common"
+	"ragflow/internal/permission"
 )
 
 // TestDBConnectionRequest is the request body for AgentService.TestDBConnection.
@@ -46,32 +48,12 @@ type TestDBConnectionRequest struct {
 	Password string      `json:"password"`
 }
 
-// AllowAnyHostForTest is a test-only override that disables the SSRF guard
-// in AssertHostIsSafe. Production code must leave it false. Operators allow
-// private database hosts with ALLOW_ANY_HOST; that flag does not relax URL
-// or Invoke checks.
-var AllowAnyHostForTest = false
-
-// allowAnyHost reports the in-memory test override. AssertHostIsSafe checks
-// ALLOW_ANY_HOST separately so URL and Invoke guards stay strict.
-func allowAnyHost() bool {
-	return AllowAnyHostForTest
-}
-
-// AssertHostIsSafe returns the first resolved public IP for host, or an
-// error when the host resolves to any non-public address. The check
-// mirrors the SSRF guard in the Python implementation so external
-// service calls cannot pivot to internal network ranges.
+// AssertHostIsSafe resolves host and returns the first validated IP.
+// Non-public addresses are rejected unless ALLOW_ANY_HOST is enabled.
 func AssertHostIsSafe(host string) (string, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return "", errors.New("host must not be empty")
-	}
-	if allowAnyHost() {
-		zap.L().Warn("SSRF guard bypass enabled via AllowAnyHostForTest; allowing host without validation",
-			zap.String("host", host),
-		)
-		return host, nil
 	}
 	if pinned, enabled, err := common.PinConfiguredPrivateHost(host); enabled {
 		return pinned, err
@@ -226,7 +208,8 @@ func dbConnectionPort(port interface{}) string {
 // short timeout to keep the API responsive when targets are unreachable.
 // The "required argument are missing" message has a trailing semicolon
 // and space to stay byte-identical with the Python implementation.
-func (s *AgentService) TestDBConnection(ctx context.Context, userID string, req *TestDBConnectionRequest) (common.ErrorCode, error) {
+func (s *AgentService) TestDBConnection(ctx context.Context, req *TestDBConnectionRequest) (common.ErrorCode, error) {
+	userID := permission.UserIDFromContext(ctx)
 	if missing := missingDBConnectionFields(req); len(missing) > 0 {
 		return common.CodeArgumentError, fmt.Errorf("required argument are missing: %s; ", strings.Join(missing, ","))
 	}
@@ -270,6 +253,17 @@ func (s *AgentService) TestDBConnection(ctx context.Context, userID string, req 
 			}.Encode(),
 		}
 		db, err = sql.Open("postgres", dsn.String())
+	case "mssql", "sqlserver":
+		dsn := url.URL{
+			Scheme: "sqlserver",
+			User:   url.UserPassword(req.Username, req.Password),
+			Host:   net.JoinHostPort(safeHost, dbConnectionPort(req.Port)),
+			RawQuery: url.Values{
+				"database":           {req.Database},
+				"connection timeout": {"5"},
+			}.Encode(),
+		}
+		db, err = sql.Open("sqlserver", dsn.String())
 	default:
 		return common.CodeExceptionError, errors.New("unsupported database type")
 	}

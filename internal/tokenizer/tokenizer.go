@@ -115,13 +115,10 @@ func Init(cfg *PoolConfig) error {
 		cfg = &PoolConfig{}
 	}
 
-	// Set default values
+	// Set default values. ResourceDir() resolves RAGFLOW_DICT_PATH first, then the
+	// tree a packaged build ships next to (or inside) the binary.
 	if cfg.DictPath == "" {
-		if env := common.GetEnv(common.EnvRAGFlowDictPath); env != "" {
-			cfg.DictPath = env
-		} else {
-			cfg.DictPath = "/usr/share/infinity/resource"
-		}
+		cfg.DictPath = common.ResourceDir()
 	}
 	if cfg.MinSize <= 0 {
 		cfg.MinSize = runtime.NumCPU() * 2
@@ -442,10 +439,10 @@ func (p *analyzerPool) Close() {
 	// the lock; stopCh is already closed, so it returns promptly.
 	p.wg.Wait()
 
-	// A copied analyzer references the base analyzer's loaded dictionaries
+	// A copied analyzer references the base analyzer's loaded tokenizer dictionaries
 	// (RAGAnalyzer_Copy shares trie_/pos_table_/wordnet_lemma_ and does not own
-	// them), so the base must outlive every checked-out instance. Wait for the
-	// borrowers to return before destroying it.
+	// them), but owns its OpenCC converter. Keep the base alive until every checked-out
+	// instance has been returned.
 	p.borrowers.Wait()
 
 	// Phase 2: close the channel and release the analyzers. The read lock keeps

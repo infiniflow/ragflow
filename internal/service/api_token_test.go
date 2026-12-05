@@ -1,17 +1,17 @@
 //
-//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//  Licensed under the Apache License, Version 2.0 (the "License");
-//  you may not use this file except in compliance with the License.
-//  You may obtain a copy of the License at
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-//  Unless required by applicable law or agreed to in writing, software
-//  distributed under the License is distributed on an "AS IS" BASIS,
-//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//  See the License for the specific language governing permissions and
-//  limitations under the License.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 
 package service
@@ -20,22 +20,32 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
 
 func TestCreateAPIKeyStoresUserAndTenantContext(t *testing.T) {
-	ctx := t.Context()
+	ctx := permission.WithIdentity(t.Context(), "user-1", "tenant-1")
 	db := setupServiceTestDB(t)
-	if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
-		t.Fatalf("failed to migrate api_token: %v", err)
+	if err := db.AutoMigrate(&entity.APIToken{}, &entity.UserTenant{}, &entity.SystemSettings{}); err != nil {
+		t.Fatalf("failed to migrate api_token and user_tenant: %v", err)
+	}
+	if err := db.Create(&entity.User{ID: "user-1", Email: "user-1@example.com", Nickname: "user-1"}).Error; err != nil {
+		t.Fatalf("failed to create API key owner: %v", err)
+	}
+	if err := db.Create(&entity.Tenant{ID: "tenant-1", ParserIDs: ""}).Error; err != nil {
+		t.Fatalf("failed to create Tenant: %v", err)
+	}
+	status := entity.TenantMembershipStatusJoined
+	if err := db.Create(&entity.UserTenant{ID: "membership-1", UserID: "user-1", TenantID: "tenant-1", Role: "owner", Status: &status}).Error; err != nil {
+		t.Fatalf("failed to create Tenant membership: %v", err)
 	}
 	pushServiceDB(t, db)
 
-	key, err := (&SystemService{}).CreateAPIKey(ctx, "user-1", "tenant-1", &CreateAPIKeyRequest{})
+	key, err := (&SystemService{}).CreateAPIKey(ctx, &CreateAPIKeyRequest{})
 	if err != nil {
 		t.Fatalf("CreateAPIKey() error = %v", err)
 	}
@@ -81,34 +91,13 @@ func TestMaskAPIToken(t *testing.T) {
 	}
 }
 
-func setupAPITokenTestDB(t *testing.T) *gorm.DB {
-	t.Helper()
-
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
-		TranslateError: true,
-	})
-	if err != nil {
-		t.Fatalf("failed to open sqlite: %v", err)
-	}
-
-	if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
-		t.Fatalf("failed to migrate test schema: %v", err)
-	}
-
-	origDB := dao.DB
-	dao.DB = db
-	t.Cleanup(func() {
-		dao.DB = origDB
-	})
-
-	return db
-}
-
-func createAPITokenRow(t *testing.T, db *gorm.DB, tenantID, token string, beta *string) {
+// createAPITokenRow stores one API token for userID in tenantID.
+func createAPITokenRow(t *testing.T, db *gorm.DB, tenantID, userID, token string, beta *string) {
 	t.Helper()
 
 	row := &entity.APIToken{
 		TenantID: tenantID,
+		UserID:   &userID,
 		Token:    token,
 		Beta:     beta,
 	}
@@ -125,16 +114,22 @@ func createAPITokenRow(t *testing.T, db *gorm.DB, tenantID, token string, beta *
 // because this list response is the only place that backfilled value is
 // ever revealed.
 func TestListAPIKeysMasksToken(t *testing.T) {
-	db := setupAPITokenTestDB(t)
+	db := setupServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
+		t.Fatalf("failed to migrate api_token: %v", err)
+	}
+	pushServiceDB(t, db)
 
 	fullToken := "ragflow-ZxYwVuTsRqPoNmLkJiHgFeDcBa9876543210"
 	existingBeta := "beta0123456789abcdef0123456789abcdef"
-	createAPITokenRow(t, db, "tenant-1", fullToken, &existingBeta)
+	// ListAPIKeys reads the caller from the context and returns only that
+	// caller's keys, so both rows belong to user-1.
+	createAPITokenRow(t, db, "tenant-1", "user-1", fullToken, &existingBeta)
 	// A legacy row with no beta exercises the lazy-backfill path under masking.
-	createAPITokenRow(t, db, "tenant-1", "ragflow-legacy0123456789abcdefghij", nil)
+	createAPITokenRow(t, db, "tenant-1", "user-1", "ragflow-legacy0123456789abcdefghij", nil)
 
 	svc := NewSystemService()
-	keys, err := svc.ListAPIKeys(t.Context(), "tenant-1")
+	keys, err := svc.ListAPIKeys(serviceTestContext(t, "user-1", "tenant-1"))
 	if err != nil {
 		t.Fatalf("ListAPIKeys: %v", err)
 	}

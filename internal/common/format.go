@@ -46,13 +46,22 @@ func IsCompositeModelName(modelName string) bool {
 	return !slices.Contains(parts, "")
 }
 
+var emailRe = regexp.MustCompile(`^[\w\._-]+@([\w_-]+\.)+[\w-]{2,}$`)
+
+// IsValidEmail reports whether s matches the shared email address shape used
+// by admin and service paths.
+func IsValidEmail(s string) bool {
+	return emailRe.MatchString(s)
+}
+
+var uuidCharsRe = regexp.MustCompile(`^[a-z0-9]+$`)
+
 func IsUUID(uuid string) bool {
 	// only lower case letters and numbers, length is 32
 	if len(uuid) != 32 {
 		return false
 	}
-	uuidRegex := regexp.MustCompile(`^[a-z0-9]+$`)
-	if uuidRegex.MatchString(uuid) {
+	if uuidCharsRe.MatchString(uuid) {
 		return true
 	}
 	return false
@@ -190,4 +199,17 @@ func IsValidString(v interface{}) bool {
 // (docID, text) pair.
 func ChunkID(docID, text string) string {
 	return fmt.Sprintf("%016x", xxhash.Sum64String(text+docID))
+}
+
+// FirstNonEmpty returns the first value that is non-empty after trimming,
+// trimmed. Trimming the returned value means callers receive a normalized result
+// and need not TrimSpace again at every use site. Used as a generic
+// settings/value precedence helper across the codebase.
+func FirstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }

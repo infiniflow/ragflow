@@ -27,6 +27,9 @@ import (
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component/globals"
+	"ragflow/internal/parser/media"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -37,6 +40,31 @@ type mockCanvasStage struct {
 	output map[string]any
 	called bool
 	calls  int
+}
+
+type pipelineContextMediaCache struct {
+	scope string
+}
+
+func (c *pipelineContextMediaCache) Put(context.Context, string, string, []byte) (entity.MediaRef, error) {
+	return entity.MediaRef{Scope: c.scope}, nil
+}
+
+func (c *pipelineContextMediaCache) Get(context.Context, entity.MediaRef) ([]byte, error) {
+	return nil, nil
+}
+
+type mediaCacheContextStage struct{}
+
+func (*mediaCacheContextStage) Invoke(ctx context.Context, _ *gorm.DB, _ map[string]any) (map[string]any, error) {
+	cache, ok := media.CacheFromContext(ctx).(*pipelineContextMediaCache)
+	if !ok {
+		return nil, errors.New("pipeline media cache is not attached")
+	}
+	if got := globals.TaskID(ctx); got != cache.scope {
+		return nil, fmt.Errorf("pipeline task id = %q, want media cache scope %q", got, cache.scope)
+	}
+	return map[string]any{"media_cache_scope": cache.scope}, nil
 }
 
 func (m *mockCanvasStage) Invoke(_ context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
@@ -201,6 +229,60 @@ func TestPipelineRun_InstanceFactoryOverridesDefaultFactory(t *testing.T) {
 	}
 	if got := stage["marker"]; got != "instance" {
 		t.Fatalf("stage.marker = %v, want instance", got)
+	}
+}
+
+func TestPipelineRunAttachesInjectedMediaCacheWithTaskScope(t *testing.T) {
+	const stageName = "p.MediaCacheContextStage"
+	runtime.MustRegister(stageName, runtime.CategoryIngestion,
+		func(_ string, _ map[string]any) (runtime.Component, error) {
+			return &mediaCacheContextStage{}, nil
+		},
+		runtime.Metadata{Version: "1.0.0"})
+
+	const taskID = "task-media-cache"
+	cache := &pipelineContextMediaCache{scope: taskID}
+	pipe, err := NewPipelineFromDSL([]byte(`{
+		"dsl": {
+			"components": {
+				"begin": {"obj": {"component_name": "Begin", "params": {}}, "downstream": ["stage"]},
+				"stage": {"obj": {"component_name": "p.MediaCacheContextStage", "params": {}}, "upstream": ["begin"]}
+			},
+			"path": ["begin", "stage"],
+			"graph": {"nodes": []}
+		}
+	}`), taskID, WithDocumentID("doc-media-cache"))
+	if err != nil {
+		t.Fatalf("NewPipelineFromDSL: %v", err)
+	}
+	pipe.media = cache
+
+	out, err := pipe.Run(t.Context(), map[string]any{"name": "image.html"}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	stage, ok := out["stage"].(map[string]any)
+	if !ok {
+		t.Fatalf("stage output = %T, want map[string]any", out["stage"])
+	}
+	if got := stage["media_cache_scope"]; got != taskID {
+		t.Fatalf("media cache scope = %v, want %q", got, taskID)
+	}
+}
+
+func TestNewPipelineFromDSLRejectsEmptyTaskID(t *testing.T) {
+	_, err := NewPipelineFromDSL([]byte(`{
+		"dsl": {
+			"components": {
+				"begin": {"obj": {"component_name": "Begin", "params": {}}, "downstream": ["stage"]},
+				"stage": {"obj": {"component_name": "Begin", "params": {}}, "upstream": ["begin"]}
+			},
+			"path": ["begin", "stage"],
+			"graph": {"nodes": []}
+		}
+	}`), "  ")
+	if err == nil {
+		t.Fatal("NewPipelineFromDSL accepted an empty task id")
 	}
 }
 
@@ -575,5 +657,61 @@ func TestPipelineRunWithoutFractionSink(t *testing.T) {
 	}
 	if _, err := pipe.Run(t.Context(), map[string]any{"name": "x"}, nil); err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+}
+
+func TestPipelineParserUsesDownstreamImageWindow(t *testing.T) {
+	pipe, err := NewPipelineFromDSL([]byte(`{"components":{
+		"begin":{"obj":{"component_name":"Begin"},"downstream":["parser"]},
+		"parser":{"obj":{"component_name":"Parser"},"upstream":["begin"],"downstream":["chunks"]},
+		"chunks":{"obj":{"component_name":"GeneralChunker","params":{"image_context_size":5}},"upstream":["parser"]}},"path":["begin","parser","chunks"]}`), "image-window")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got any
+	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
+		if name == "Parser" {
+			got = params["_docx_image_context_size"]
+		}
+		return &factorySentinelStage{marker: name}, nil
+	})
+	for _, tc := range []struct {
+		override map[string]any
+		want     int
+	}{
+		{nil, 5},
+		{map[string]any{"chunks": map[string]any{"image_context_size": 12}}, 12},
+		{map[string]any{"chunks": map[string]any{"image_context_size": 0}}, 0},
+		{map[string]any{
+			"parser": map[string]any{"_docx_image_context_size": 64},
+			"chunks": map[string]any{"image_context_size": 0},
+		}, 0},
+	} {
+		got = nil
+		if _, err = pipe.Run(t.Context(), nil, tc.override); err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("parser received %v; want %d", got, tc.want)
+		}
+	}
+}
+
+func TestSharedParserUsesSmallestImageWindow(t *testing.T) {
+	pipe, err := NewPipelineFromDSL([]byte(`{"components":{
+ "parse":{"obj":{"component_name":"Parser"},"downstream":["large","small"]},
+ "large":{"obj":{"component_name":"GeneralChunker","params":{"image_context_size":64}}},
+ "small":{"obj":{"component_name":"GeneralChunker","params":{"image_context_size":2}}}
+ }}`), "shared-parser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrides := map[string]any{"parse": map[string]any{"enable_vision_enhancement": true}}
+	got := pipe.imageContextOverrides(overrides)["parse"].(map[string]any)
+	if got["_docx_image_context_size"] != 2 || got["enable_vision_enhancement"] != true {
+		t.Fatalf("parser params = %v", got)
+	}
+	if len(overrides["parse"].(map[string]any)) != 1 {
+		t.Fatal("input overrides modified")
 	}
 }

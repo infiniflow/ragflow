@@ -8,45 +8,70 @@ import (
 	"ragflow/internal/permission"
 )
 
-func checkFileAccess(ctx context.Context, userID string, file *entity.File, operation permission.Operation) error {
+func currentFileTenantID(ctx context.Context) string {
+	tenantID := permission.TenantIDFromContext(ctx)
+	if tenantID == "" {
+		tenantID = permission.UserIDFromContext(ctx)
+	}
+	return tenantID
+}
+
+// FileOwnerUserID resolves ownership for current and legacy file rows.
+func FileOwnerUserID(file *entity.File, userID, tenantID string) string {
+	if file == nil {
+		return ""
+	}
+	if file.UserID != "" {
+		return file.UserID
+	}
+	if file.CreatedBy != "" {
+		return file.CreatedBy
+	}
+	// Older OSS file rows were created before user_id was populated. In OSS,
+	// the tenant ID is the user ID, so an otherwise unowned legacy row remains
+	// attributable to that same user only.
+	if file.TenantID == tenantID && userID == tenantID {
+		return userID
+	}
+	return ""
+}
+
+func checkFileAccess(ctx context.Context, file *entity.File, operation permission.Operation) error {
+	return checkFileAccessForOwner(ctx, file, operation, permission.UserIDFromContext(ctx))
+}
+
+func checkFileAccessForOwner(ctx context.Context, file *entity.File, operation permission.Operation, ownerUserID string) error {
 	if file == nil {
 		return permission.ErrResourceNotFound
 	}
-	kind := permission.ResourceKindFile
-	if file.Type == FileTypeFolder {
-		kind = permission.ResourceKindFolder
+	userID := permission.UserIDFromContext(ctx)
+	tenantID := currentFileTenantID(ctx)
+	if userID == "" {
+		return permission.ErrUnauthenticated
 	}
-	return permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.Subject{UserID: userID}, permission.ResourceRef{
-		Kind: kind,
-		ID:   file.ID,
-	}, operation)
-}
-
-func fileRequestSubject(ctx context.Context, identity string) (string, string, error) {
-	subject, ok := permission.SubjectFromContext(ctx)
-	if !ok {
-		return identity, identity, nil
+	if file.TenantID != tenantID {
+		return permission.ErrResourceNotFound
 	}
-	if subject.UserID == "" || subject.UserID != identity {
-		return "", "", permission.ErrInvalidSubject
+	action := permission.ActionRead
+	if operation != permission.OperationRead {
+		action = permission.ActionWrite
 	}
-	tenantID := subject.TenantID
-	if tenantID == "" {
-		tenantID = identity
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "file", action); err != nil {
+		return err
 	}
-	return subject.UserID, tenantID, nil
-}
-
-func tenantFileContext(ctx context.Context, userID, tenantID string) (context.Context, error) {
-	if subject, ok := permission.SubjectFromContext(ctx); ok {
-		if subject.UserID != "" && subject.UserID != userID || subject.TenantID != "" && subject.TenantID != tenantID {
-			return nil, permission.ErrInvalidSubject
+	if file.ParentID == file.ID || (file.SourceType == string(entity.FileSourceKnowledgebase) && file.UserID == "") {
+		if operation == permission.OperationRead || operation == permission.OperationCreate {
+			return nil
 		}
+		return permission.ErrPermissionDenied
 	}
-	return permission.WithSubject(ctx, permission.Subject{UserID: userID, TenantID: tenantID}), nil
+	if FileOwnerUserID(file, userID, tenantID) != ownerUserID {
+		return permission.ErrPermissionDenied
+	}
+	return nil
 }
 
-func (s *FileService) checkFileTreeAccess(ctx context.Context, userID string, file *entity.File, operation permission.Operation) error {
+func (s *FileService) checkFileTreeAccess(ctx context.Context, file *entity.File, operation permission.Operation) error {
 	if file == nil {
 		return permission.ErrResourceNotFound
 	}
@@ -59,27 +84,9 @@ func (s *FileService) checkFileTreeAccess(ctx context.Context, userID string, fi
 		entries = append(entries, descendants...)
 	}
 
-	const permissionBatchSize = 500
-	checker := permission.NewDatabaseChecker(dao.DB)
-	for start := 0; start < len(entries); start += permissionBatchSize {
-		end := start + permissionBatchSize
-		if end > len(entries) {
-			end = len(entries)
-		}
-		refs := make([]permission.ResourceRef, 0, end-start)
-		for _, entry := range entries[start:end] {
-			kind := permission.ResourceKindFile
-			if entry.Type == FileTypeFolder {
-				kind = permission.ResourceKindFolder
-			}
-			refs = append(refs, permission.ResourceRef{Kind: kind, ID: entry.ID})
-		}
-		accessible, err := checker.FilterResources(ctx, permission.Subject{UserID: userID}, refs, operation)
-		if err != nil {
+	for i := range entries {
+		if err := checkFileAccess(ctx, &entries[i], operation); err != nil {
 			return err
-		}
-		if len(accessible) != len(refs) {
-			return permission.ErrPermissionDenied
 		}
 	}
 	return nil
