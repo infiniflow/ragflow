@@ -88,7 +88,6 @@ const themeIcons = [
   LLMFactory.JiekouAI,
   LLMFactory.Perplexity,
   LLMFactory.Sarvam,
-  LLMFactory.AtmoRouter,
   LLMFactory.Scaleway,
 ];
 
@@ -156,6 +155,7 @@ const svgIcons = [
   LLMFactory.Straitly,
   LLMFactory.Sarvam,
   LLMFactory.UncensoredLabs,
+  LLMFactory.AtmoRouter,
 ];
 
 export const LlmIcon = ({
