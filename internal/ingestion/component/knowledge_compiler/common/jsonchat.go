@@ -50,6 +50,38 @@ func RetryDelayFromCtx(ctx context.Context) (time.Duration, bool) {
 	return d, ok && d > 0
 }
 
+// jsonHangBudget bounds how long calls that never answer may keep costing
+// attempts. jsonRetryMax is the right unit for a MALFORMED reply — the model
+// answered, and asking again costs one cheap call — and the wrong unit for an
+// endpoint that hangs: there one call costs the whole response-header timeout,
+// so a handful of hangs spends an attempt budget meant for a handful of format
+// hiccups, and the task fails without ever having had an answered call.
+//
+// Both kinds still retry; they are counted in the units they are spent in:
+// at most jsonRetryMax malformed replies and at most jsonRetryMax unanswered
+// calls, with the unanswered ones additionally bounded by this much wall
+// clock. A single call that burns more than the budget is not a retry worth
+// taking: the endpoint is not slow, it is down, and the compile step the
+// caller is waiting on should hear that now rather than after another hour.
+const jsonHangBudget = 10 * time.Minute
+
+// hangBudgetCtxKey carries a test-only override for jsonHangBudget. Production
+// code never sets it, so the real budget holds at runtime.
+type hangBudgetCtxKey struct{}
+
+// WithHangBudget returns a ctx that makes GenJSON spend d of wall clock on
+// unanswered calls instead of jsonHangBudget. It exists so a test can prove
+// which budget stopped the loop without waiting out ten minutes. Pass 0 or a
+// negative value to keep the default.
+func WithHangBudget(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, hangBudgetCtxKey{}, d)
+}
+
+func HangBudgetFromCtx(ctx context.Context) (time.Duration, bool) {
+	d, ok := ctx.Value(hangBudgetCtxKey{}).(time.Duration)
+	return d, ok && d > 0
+}
+
 // GenJSON dispatches a chat call in JSON mode and parses the response into a
 // map. It first tries the raw content, then a fenced ```json ... ``` block the
 // model may have wrapped around the JSON, and finally the outermost {...} span
@@ -90,14 +122,27 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 	if d, ok := RetryDelayFromCtx(ctx); ok {
 		baseDelay = d
 	}
+	hangBudget := jsonHangBudget
+	if d, ok := HangBudgetFromCtx(ctx); ok {
+		hangBudget = d
+	}
 	failureReporter := RetryFailureReporter{}
-	for attempt := 0; attempt <= maxRetries; attempt++ {
+	// calls counts requests made (1-based in the messages below); malformed and
+	// unanswered count the two budgets separately. They used to share one
+	// counter, which meant a hang cycle decided how many format retries a later
+	// reply was still allowed to have — and the other way round.
+	calls := 0
+	malformed := 0
+	unanswered := 0
+	hangDeadline := time.Now().Add(hangBudget)
+	for {
+		calls++
 		resp, err := chat.Chat(ctx, req)
 		if err != nil {
 			// Permanent chat errors (auth, unknown model, context-length,
 			// cancelled ctx) cannot succeed on a retry; escape immediately.
 			if !common.IsTransientError(err) {
-				if message, ok := failureReporter.FailureMessage(attempt+1, maxRetries+1, 0, err, true); ok {
+				if message, ok := failureReporter.FailureMessage(calls, maxRetries+1, 0, err, true); ok {
 					runtime.ReportProgressMessage(ctx, "Compiler", message)
 				}
 				return nil, err
@@ -105,16 +150,26 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 			// Transient chat failure (timeout / transport / provider); retry
 			// with a fresh LLM call.
 			lastErr = err
+			unanswered++
+			// Two ways out for an endpoint that never answers: its own attempt cap
+			// (so a fast-failing endpoint does not spin) and the wall clock (so a
+			// slow one does not consume the budget the format retries need).
+			if unanswered > maxRetries || !time.Now().Before(hangDeadline) {
+				if message, ok := failureReporter.FailureMessage(calls, maxRetries+1, 0, lastErr, true); ok {
+					runtime.ReportProgressMessage(ctx, "Compiler", message)
+				}
+				break
+			}
 		} else {
 			if repaired, repairErr := RepairJSONText(resp.Content); repairErr == nil {
 				if m, unmarshalErr := unmarshalFn(repaired); unmarshalErr == nil {
-					if message, ok := failureReporter.RecoveryMessage(attempt + 1); ok {
+					if message, ok := failureReporter.RecoveryMessage(calls); ok {
 						runtime.ReportProgressMessage(ctx, "Compiler", message)
 					}
 					return m, nil
 				} else {
 					common.Info("knowledge_compiler: GenJSON unparseable repaired candidate",
-						zap.Int("attempt", attempt),
+						zap.Int("attempt", calls),
 						zap.Int("len", len(repaired)), zap.Error(unmarshalErr))
 				}
 			} else {
@@ -132,27 +187,29 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 				for i, candidate := range candidates {
 					_, perr := unmarshalFn(candidate)
 					common.Info("knowledge_compiler: GenJSON unparseable candidate",
-						zap.Int("attempt", attempt), zap.Int("candidate", i),
+						zap.Int("attempt", calls), zap.Int("candidate", i),
 						zap.Int("len", len(candidate)), zap.Error(perr))
 				}
 			}
 			lastErr = fmt.Errorf("knowledge_compiler: LLM response is not parseable JSON (%d bytes)", len(resp.Content))
-		}
-		if attempt == maxRetries {
-			if message, ok := failureReporter.FailureMessage(attempt+1, maxRetries+1, 0, lastErr, true); ok {
-				runtime.ReportProgressMessage(ctx, "Compiler", message)
+			malformed++
+			if malformed > maxRetries {
+				if message, ok := failureReporter.FailureMessage(calls, maxRetries+1, 0, lastErr, true); ok {
+					runtime.ReportProgressMessage(ctx, "Compiler", message)
+				}
+				break
 			}
-			break
 		}
-		// Compute the capped delay for the current attempt (1-indexed:
-		// attempt 0 -> baseDelay) before reporting and sleeping, so the
+		// Compute the capped delay for the current attempt (1-indexed: the
+		// first call failure -> baseDelay) before reporting and sleeping, so the
 		// progress message names the wait the caller is about to take.
-		d := common.ExponentialBackoff(baseDelay, time.Minute, attempt+1)
-		if message, ok := failureReporter.FailureMessage(attempt+1, maxRetries+1, d, lastErr, false); ok {
+		d := common.ExponentialBackoff(baseDelay, time.Minute, calls)
+		if message, ok := failureReporter.FailureMessage(calls, maxRetries+1, d, lastErr, false); ok {
 			runtime.ReportProgressMessage(ctx, "Compiler", message)
 		}
 		common.Info("knowledge_compiler: GenJSON attempt failed, retrying",
-			zap.Int("attempt", attempt), zap.Duration("delay", d),
+			zap.Int("attempt", calls), zap.Int("malformed", malformed),
+			zap.Int("unanswered", unanswered), zap.Duration("delay", d),
 			zap.Error(lastErr))
 		select {
 		case <-ctx.Done():
