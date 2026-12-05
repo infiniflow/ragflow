@@ -45,8 +45,9 @@ func HandleNonStreamingResponse(ctx context.Context, body []byte, modelUsage *co
 		usage = u
 	}
 
-	// Extract content / reasoning_content / tool_calls.
-	content, reasonContent, toolCalls := extractContentAndChoices(result)
+	// Extract content / reasoning_content / tool_calls / finish_reason.
+	content, reasonContent, toolCalls, finishReason := extractContentAndChoices(result)
+	finishReason = normalizeOpenAIFinishReason(finishReason)
 
 	if content == nil && len(toolCalls) == 0 {
 		return nil, fmt.Errorf("no choices in response")
@@ -66,12 +67,16 @@ func HandleNonStreamingResponse(ctx context.Context, body []byte, modelUsage *co
 		}
 	}
 
-	return &ChatResponse{
+	resp := &ChatResponse{
 		Answer:        content,
 		ReasonContent: reasonContent,
 		ToolCalls:     toolCalls,
 		Usage:         usage,
-	}, nil
+	}
+	if finishReason != "" {
+		resp.FinishReason = &finishReason
+	}
+	return resp, nil
 }
 
 // HandleStreamingResponse processes a streaming chat response using the
@@ -82,6 +87,7 @@ func HandleStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, chat
 	}
 
 	var streamUsage *TokenUsage
+	var streamFinishReason string
 	accumulatedToolCalls := make(map[int]map[string]any)
 	sawTerminal := false
 
@@ -101,9 +107,11 @@ func HandleStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, chat
 		// Some providers emit a terminal event that carries only a root-level
 		// finish_reason with no choices. Check it before the choices guard so
 		// the stream terminates cleanly instead of being rejected as "ended
-		// before [DONE] or finish_reason".
+		// before [DONE] or finish_reason". The concrete value is kept so the
+		// FinishReasonResult out-param can report truncation ("length") etc.
 		if finishReason, ok := event["finish_reason"].(string); ok && finishReason != "" {
 			sawTerminal = true
+			streamFinishReason = finishReason
 		}
 
 		choices, ok := event["choices"].([]any)
@@ -144,6 +152,7 @@ func HandleStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, chat
 
 		if finishReason, ok := firstChoice["finish_reason"].(string); ok && finishReason != "" {
 			sawTerminal = true
+			streamFinishReason = finishReason
 		}
 
 		return nil
@@ -154,6 +163,15 @@ func HandleStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, chat
 
 	if chatConfig != nil {
 		setSortedToolCallsResult(chatConfig, accumulatedToolCalls)
+		if chatConfig.FinishReasonResult != nil && streamFinishReason != "" {
+			// Normalize for the out-param only: streamFinishReason keeps
+			// its raw value so an unrecognized reason still counts as a
+			// terminal event for the stream-completeness check below.
+			normalized := normalizeOpenAIFinishReason(streamFinishReason)
+			if normalized != "" {
+				*chatConfig.FinishReasonResult = normalized
+			}
+		}
 	}
 
 	if !done && !sawTerminal {
@@ -172,22 +190,42 @@ func HandleStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, chat
 	return sender(&endOfStream, nil)
 }
 
-// extractContentAndChoices extracts content, reasoning_content, and tool_calls
-// from a parsed non-streaming response.
-func extractContentAndChoices(result map[string]any) (*string, *string, []map[string]any) {
+// normalizeOpenAIFinishReason maps a provider-reported finish_reason onto
+// the OpenAI vocabulary promised by ChatResponse.FinishReason: "stop",
+// "length", "tool_calls", "content_filter". Legacy "function_call" maps
+// onto "tool_calls". Any unrecognized value maps to "" so the response
+// reports unknown rather than leaking a provider-specific string that
+// violates the contract.
+func normalizeOpenAIFinishReason(finishReason string) string {
+	switch finishReason {
+	case "stop", "length", "tool_calls", "content_filter":
+		return finishReason
+	case "function_call":
+		// Legacy OpenAI tool-calling finish reason, pre tool_calls.
+		return "tool_calls"
+	default:
+		return ""
+	}
+}
+
+// extractContentAndChoices extracts content, reasoning_content, tool_calls,
+// and the first choice's finish_reason from a parsed non-streaming response.
+func extractContentAndChoices(result map[string]any) (*string, *string, []map[string]any, string) {
 	choices, ok := result["choices"].([]any)
 	if !ok || len(choices) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, ""
 	}
 
 	firstChoice, ok := choices[0].(map[string]any)
 	if !ok {
-		return nil, nil, nil
+		return nil, nil, nil, ""
 	}
+
+	finishReason, _ := firstChoice["finish_reason"].(string)
 
 	messageMap, ok := firstChoice["message"].(map[string]any)
 	if !ok {
-		return nil, nil, nil
+		return nil, nil, nil, finishReason
 	}
 
 	var content *string
@@ -243,7 +281,7 @@ func extractContentAndChoices(result map[string]any) (*string, *string, []map[st
 		}
 	}
 
-	return content, reasonContent, toolCalls
+	return content, reasonContent, toolCalls, finishReason
 }
 
 // extractRequestID extracts the request ID from a parsed response.

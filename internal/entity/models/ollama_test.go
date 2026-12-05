@@ -790,6 +790,31 @@ func TestOllamaStreamingResponsePreservesToolCalls(t *testing.T) {
 // json.Marshal(nil) produced the string "null", which the tool then received
 // as nil args; the conversion now defaults to "{}" so the tool gets an empty
 // object, matching how the request direction handles empty arguments (#22061).
+func TestOllamaFinishReasonFromDoneReason(t *testing.T) {
+	withSSRFBypass(t)
+	// Ollama reports done_reason "length" when the reply is cut off at
+	// num_predict; the driver must surface it so truncation is detectable.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"message":{"content":"partial"},"done":true,"done_reason":"length"}`)
+	}))
+	defer srv.Close()
+
+	response, err := newOllamaForChatTest(srv.URL).ChatWithMessages(
+		t.Context(),
+		"qwen3.5:9b",
+		[]Message{{Role: "user", Content: "test"}},
+		&APIConfig{},
+		&ChatConfig{},
+		&common.ModelUsage{},
+	)
+	if err != nil {
+		t.Fatalf("ChatWithMessages: %v", err)
+	}
+	if response.FinishReason == nil || *response.FinishReason != "length" {
+		t.Errorf("FinishReason=%v, want length", response.FinishReason)
+	}
+}
+
 func TestOllamaToolCallsMissingArgumentsDefaultsToEmptyObject(t *testing.T) {
 	withSSRFBypass(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
