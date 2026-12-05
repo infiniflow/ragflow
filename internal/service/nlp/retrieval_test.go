@@ -500,7 +500,7 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 	defer func() { globalQueryBuilder = oldQueryBuilder }()
 
 	docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
-		{"id": "compiled", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "compile_kwd": "page_index", "_score": 0.9},
+		{"id": "compiled", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "compile_kwd": "page_index", "scope_kwd": "dataset", "source_doc_ids": []string{"doc-1", "doc-2"}, "_score": 0.9},
 		{"id": "ordinary", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "_score": 0.8},
 	}}
 	service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
@@ -523,12 +523,18 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 		if !slices.Contains(fields, "compile_kwd") {
 			t.Fatalf("search fields = %v, want compile_kwd", fields)
 		}
+		if !slices.Contains(fields, "source_doc_ids") {
+			t.Fatalf("search fields = %v, want source_doc_ids (dataset-level compiled rows are unattributable without it)", fields)
+		}
 	}
 	if len(result.Chunks) != 2 {
 		t.Fatalf("chunks = %#v, want compiled and ordinary chunks", result.Chunks)
 	}
 	if got := result.Chunks[0]["compile_kwd"]; got != "page_index" {
 		t.Fatalf("compiled chunk compile_kwd = %v, want page_index", got)
+	}
+	if src, ok := result.Chunks[0]["source_doc_ids"].([]string); !ok || len(src) != 2 {
+		t.Fatalf("compiled chunk source_doc_ids = %#v, want both contributing docs projected through", src)
 	}
 	if _, ok := result.Chunks[1]["compile_kwd"]; ok {
 		t.Fatalf("ordinary chunk unexpectedly has compile_kwd: %#v", result.Chunks[1])
