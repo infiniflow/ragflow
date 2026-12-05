@@ -17,7 +17,10 @@
 package service
 
 import (
+	"strings"
 	"testing"
+
+	"gorm.io/gorm"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -203,5 +206,138 @@ func TestFinalizeStoppingTask_StoppedWithStaleProgressIsRepaired(t *testing.T) {
 	db.Model(&entity.Document{}).Where("id = ?", "doc-finalize-stale").Select("progress").Scan(&progress)
 	if progress != -1 {
 		t.Fatalf("document.progress = %v, want -1 (stale progress repair)", progress)
+	}
+}
+
+func TestFinalizeStoppingTaskPreservesRetryProgress(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ctx := t.Context()
+	const taskID, docID, kbID, runID = "task-1", "doc-1", "kb-1", "run-1"
+	insertTestKB(t, kbID, "tenant-1", 1, 0, 0)
+	insertTestDoc(t, docID, kbID, 0, 0)
+	insertTestIngestionTaskWithStatus(t, taskID, "user-1", docID, kbID, common.STOPPING)
+	runCount := 1
+	if err := db.Create(&entity.PipelineOperationLog{
+		ID:              runID,
+		DocumentID:      docID,
+		KbID:            kbID,
+		TenantID:        "tenant-1",
+		TaskType:        string(entity.PipelineTaskTypeParse),
+		OperationStatus: string(entity.TaskStatusRunning),
+		RunCount:        &runCount,
+	}).Error; err != nil {
+		t.Fatalf("seed current run: %v", err)
+	}
+	if err := dao.NewIngestionTaskDAO().UpdatePipelineLogID(ctx, db, taskID, runID); err != nil {
+		t.Fatalf("bind current run: %v", err)
+	}
+
+	svc := NewIngestionTaskService()
+	svc.SetTaskPublisher(&recordingTaskPublisher{})
+	const callback = "test:start_retry_during_stop_finalization"
+	var retryRunID string
+	// Start the next run as soon as the old run's ledger has closed. The
+	// callback runs after the ledger update commits, so the retry can use
+	// its normal database transactions on the same SQLite connection.
+	if err := db.Callback().Update().After("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
+		if retryRunID != "" || tx.Error != nil || tx.Statement.Table != "pipeline_operation_log" {
+			return
+		}
+		// Set the guard before invoking code that can also update the ledger.
+		retryRunID = runID
+		retried, err := svc.CreateAndEnqueue(ctx, &entity.IngestionTask{
+			DocumentID: docID, DatasetID: kbID, UserID: "user-1",
+		})
+		if err != nil {
+			t.Fatalf("retry stopped task: %v", err)
+		}
+		if retried.ID != taskID || retried.PipelineLogID == nil || *retried.PipelineLogID == runID {
+			t.Fatalf("retry did not bind a new run to the original task: %+v", retried)
+		}
+		retryRunID = *retried.PipelineLogID
+		running, err := svc.TransitionTaskToRunning(ctx, retried.ID)
+		if err != nil {
+			t.Fatalf("start retry: %v", err)
+		}
+		if running.Status != common.RUNNING {
+			t.Fatalf("retry status = %q, want RUNNING", running.Status)
+		}
+		svc.PrepareValidatedRun(ctx, running)
+		if err := dao.NewDocumentDAO().UpdateByID(ctx, db, docID, map[string]any{
+			"progress": 0.5, "process_duration": 12.0,
+		}); err != nil {
+			t.Fatalf("report retry progress: %v", err)
+		}
+	}); err != nil {
+		t.Fatalf("register retry callback: %v", err)
+	}
+
+	stopped, err := svc.TransitionTaskToRunning(ctx, taskID)
+	if err != nil {
+		t.Fatalf("finalize old run: %v", err)
+	}
+	if retryRunID == "" {
+		t.Fatal("retry never started during stop finalization")
+	}
+	if stopped.Status != common.STOPPED || stopped.PipelineLogID == nil || *stopped.PipelineLogID != runID {
+		t.Errorf("redelivery returned %+v, want the stopped original run", stopped)
+	}
+	replacement, err := svc.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatalf("load the replacement run: %v", err)
+	}
+	if replacement.Status != common.RUNNING || replacement.PipelineLogID == nil || *replacement.PipelineLogID != retryRunID {
+		t.Errorf("replacement task = %+v, want RUNNING with binding %q", replacement, retryRunID)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(ctx, db, docID)
+	if err != nil {
+		t.Fatalf("load retried document: %v", err)
+	}
+	if doc.Progress != 0.5 || doc.ProcessDuration != 12 {
+		t.Fatalf("retry progress = %v, duration = %v; want 0.5, 12", doc.Progress, doc.ProcessDuration)
+	}
+}
+
+func TestFinalizeStoppingTaskRollsBackWhenProgressResetFails(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ctx := t.Context()
+	const taskID, docID = "task-1", "doc-1"
+	insertTestDoc(t, docID, "kb-1", 0, 0)
+	insertTestIngestionTaskWithStatus(t, taskID, "user-1", docID, "kb-1", common.STOPPING)
+	if err := db.Exec(`CREATE TRIGGER reject_stop_progress BEFORE UPDATE OF progress ON document
+		WHEN NEW.progress = -1 BEGIN SELECT RAISE(ABORT, 'forced stop progress failure'); END`).Error; err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	svc := NewIngestionTaskService()
+	if err := svc.FinalizeStoppingTask(ctx, taskID); err == nil || !strings.Contains(err.Error(), "forced stop progress failure") {
+		t.Errorf("finalization error = %v, want forced stop progress failure", err)
+	}
+	task, err := svc.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != common.STOPPING {
+		t.Errorf("task status = %q after failed progress reset, want STOPPING", task.Status)
+	}
+
+	if err := db.Exec("DROP TRIGGER reject_stop_progress").Error; err != nil {
+		t.Fatalf("remove trigger: %v", err)
+	}
+	if err := svc.FinalizeStoppingTask(ctx, taskID); err != nil {
+		t.Fatalf("retry finalization: %v", err)
+	}
+	task, err = svc.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatalf("load finalized task: %v", err)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(ctx, db, docID)
+	if err != nil {
+		t.Fatalf("load finalized document: %v", err)
+	}
+	if task.Status != common.STOPPED || doc.Progress != -1 {
+		t.Fatalf("retried finalization left status %q and progress %v, want STOPPED and -1", task.Status, doc.Progress)
 	}
 }
