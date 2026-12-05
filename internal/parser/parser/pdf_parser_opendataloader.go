@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"maps"
 	"mime/multipart"
@@ -152,6 +153,11 @@ func openDataLoaderItemsWithGeometry(root any, pageSizes map[int][2]float64) ([]
 		case map[string]any:
 			if block, ok := openDataLoaderBlock(v); ok {
 				blocks = append(blocks, block)
+				if block.Type == ExternalBlockTable {
+					// The table's rows and cell paragraphs are already in
+					// the block; descending would emit them again as text.
+					return
+				}
 			}
 			for _, child := range v {
 				walk(child)
@@ -190,7 +196,11 @@ func openDataLoaderBlock(el map[string]any) (ExternalBlock, bool) {
 		if strings.TrimSpace(block.HTML) == "" {
 			block.HTML = stringValue(el["html_content"])
 		}
-		// Markup wins over cells, so the cells are read only without it.
+		// Markup wins over cells, so the cells are read only without it. A
+		// nested rows/cells table is rendered to markup so its spans survive.
+		if strings.TrimSpace(block.HTML) == "" {
+			block.HTML = openDataLoaderNestedTableHTML(el)
+		}
 		if strings.TrimSpace(block.HTML) == "" {
 			block.TableCells = openDataLoaderCellRows(el["cells"])
 		}
@@ -275,6 +285,200 @@ func openDataLoaderBox(el map[string]any) ([4]float64, bool) {
 		return box, true
 	}
 	return box, false
+}
+
+// openDataLoaderMaxSpan bounds a hostile or malformed cell span so placing it
+// cannot drive an unbounded loop. It matches the table HTML parser's clamp.
+const openDataLoaderMaxSpan = 1000
+
+// openDataLoaderNestedTableHTML renders the nested rows[].cells[] form
+// OpenDataLoader uses for tables. Cells are placed by their 1-based row and
+// column numbers, and their row/column spans are kept so a merged cell stays
+// merged. An element without rows yields no markup.
+func openDataLoaderNestedTableHTML(el map[string]any) string {
+	rawRows, ok := el["rows"].([]any)
+	if !ok || len(rawRows) == 0 {
+		return ""
+	}
+	type rowNode struct {
+		number int
+		cells  []any
+	}
+	rows := make([]rowNode, 0, len(rawRows))
+	for i, rawRow := range rawRows {
+		row, ok := rawRow.(map[string]any)
+		if !ok {
+			continue
+		}
+		number := int(numberValue(row["row number"]))
+		if number <= 0 {
+			number = int(numberValue(row["row_number"]))
+		}
+		if number <= 0 {
+			number = i + 1
+		}
+		cells, _ := row["cells"].([]any)
+		rows = append(rows, rowNode{number: number, cells: cells})
+	}
+	if len(rows) == 0 {
+		return ""
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].number < rows[j].number })
+
+	type originCell struct {
+		colSpan, rowSpan int
+		text             string
+	}
+	type sourceCell struct {
+		col, colSpan, rowSpan, order int
+		text                         string
+	}
+	origins := make(map[int]map[int]originCell)
+	covered := make(map[int]map[int]bool)
+	markCovered := func(row, col int) {
+		if row < 0 || row >= len(rows) || col < 0 {
+			return
+		}
+		if covered[row] == nil {
+			covered[row] = map[int]bool{}
+		}
+		covered[row][col] = true
+	}
+	width := 0
+	for r, row := range rows {
+		source := make([]sourceCell, 0, len(row.cells))
+		for j, rawCell := range row.cells {
+			cell, ok := rawCell.(map[string]any)
+			if !ok {
+				continue
+			}
+			col := int(numberValue(cell["column number"]))
+			if col <= 0 {
+				col = int(numberValue(cell["column_number"]))
+			}
+			source = append(source, sourceCell{
+				col:     col,
+				colSpan: openDataLoaderSpan(cell, "column span", "column_span"),
+				rowSpan: openDataLoaderSpan(cell, "row span", "row_span"),
+				order:   j,
+				text:    openDataLoaderTableCellText(cell),
+			})
+		}
+		sort.SliceStable(source, func(i, j int) bool {
+			li, lj := source[i].col, source[j].col
+			if li <= 0 {
+				li = 1 << 30
+			}
+			if lj <= 0 {
+				lj = 1 << 30
+			}
+			if li != lj {
+				return li < lj
+			}
+			return source[i].order < source[j].order
+		})
+		next := 0
+		for _, cell := range source {
+			col := cell.col - 1
+			if col < next {
+				col = next
+			}
+			for covered[r][col] {
+				col++
+			}
+			if origins[r] == nil {
+				origins[r] = map[int]originCell{}
+			}
+			origins[r][col] = originCell{colSpan: cell.colSpan, rowSpan: cell.rowSpan, text: cell.text}
+			for dc := 1; dc < cell.colSpan; dc++ {
+				markCovered(r, col+dc)
+			}
+			for dr := 1; dr < cell.rowSpan; dr++ {
+				for dc := 0; dc < cell.colSpan; dc++ {
+					markCovered(r+dr, col+dc)
+				}
+			}
+			if end := col + cell.colSpan; end > width {
+				width = end
+			}
+			next = col + cell.colSpan
+		}
+	}
+	if width == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<table>")
+	for r := range rows {
+		b.WriteString("<tr>")
+		for c := 0; c < width; c++ {
+			if cell, ok := origins[r][c]; ok {
+				b.WriteString("<td")
+				if cell.colSpan > 1 {
+					fmt.Fprintf(&b, " colspan=\"%d\"", cell.colSpan)
+				}
+				if cell.rowSpan > 1 {
+					fmt.Fprintf(&b, " rowspan=\"%d\"", cell.rowSpan)
+				}
+				b.WriteString(">")
+				b.WriteString(html.EscapeString(cell.text))
+				b.WriteString("</td>")
+				continue
+			}
+			if covered[r][c] {
+				// A span origin already covers this slot; emitting a cell here
+				// would shift every following column.
+				continue
+			}
+			b.WriteString("<td></td>")
+		}
+		b.WriteString("</tr>")
+	}
+	b.WriteString("</table>")
+	return b.String()
+}
+
+// openDataLoaderSpan reads the first positive span value, clamped to
+// openDataLoaderMaxSpan; an absent or invalid span is one cell.
+func openDataLoaderSpan(cell map[string]any, keys ...string) int {
+	for _, key := range keys {
+		if span := int(numberValue(cell[key])); span > 0 {
+			if span > openDataLoaderMaxSpan {
+				return openDataLoaderMaxSpan
+			}
+			return span
+		}
+	}
+	return 1
+}
+
+// openDataLoaderTableCellText gathers the text of a cell's kids, which
+// OpenDataLoader models as their own paragraphs.
+func openDataLoaderTableCellText(cell map[string]any) string {
+	var parts []string
+	var walk func(any)
+	walk = func(node any) {
+		switch v := node.(type) {
+		case map[string]any:
+			if s := strings.TrimSpace(stringValue(v["content"])); s != "" {
+				parts = append(parts, s)
+			} else if s := strings.TrimSpace(stringValue(v["text"])); s != "" {
+				parts = append(parts, s)
+			}
+			walk(v["kids"])
+		case []any:
+			for _, child := range v {
+				walk(child)
+			}
+		}
+	}
+	if s := strings.TrimSpace(stringValue(cell["content"])); s != "" {
+		parts = append(parts, s)
+	} else if s := strings.TrimSpace(stringValue(cell["text"])); s != "" {
+		parts = append(parts, s)
+	}
+	walk(cell["kids"])
+	return strings.Join(parts, "\n")
 }
 
 func openDataLoaderCellRows(raw any) [][]string {
