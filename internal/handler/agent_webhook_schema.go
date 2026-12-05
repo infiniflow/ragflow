@@ -147,6 +147,12 @@ func validateType(value any, t string) bool {
 		switch value.(type) {
 		case int, int32, int64, float32, float64:
 			return true
+		case json.Number:
+			// An integer literal wider than int64 stays json.Number through
+			// normalizeJSONNumbers so its digits survive (Python's int is
+			// arbitrary precision). It is still a number.
+			_, err := value.(json.Number).Float64()
+			return err == nil
 		}
 		return false
 	case "boolean":
@@ -182,6 +188,32 @@ func validateType(value any, t string) bool {
 	}
 	// Unknown type — pass through (python parity at line 2051).
 	return true
+}
+
+// jsonTypeName names a decoded JSON value with the type names JSON itself
+// uses, so validation errors read like the payload the caller sent.
+//
+// The mapping matters because the same JSON "number" arrives here as int64,
+// float64 or json.Number depending on how it was written and how wide it is;
+// reporting any of those Go names tells the caller nothing they can act on.
+func jsonTypeName(value any) string {
+	switch value.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "boolean"
+	case string:
+		return "string"
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return "number"
+	case json.Number:
+		return "number"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	}
+	return "unknown"
 }
 
 // extractBySchema mirrors python's extract_by_schema at agent_api.py:1896-1936.
@@ -244,9 +276,16 @@ func extractBySchema(data map[string]any, schema map[string]any, name string) (m
 
 		// 4. Type validation.
 		if !validateType(casted, fieldType) {
+			// Name the type the *caller* sent, not the Go one. `%T` printed
+			// float64/int64/json.Number for what JSON calls a number, so a
+			// caller who sent `"order_id": 1234` and a schema expecting a
+			// string was told "got float64" — a type that does not exist in
+			// JSON, and after the number-fidelity change it could also read
+			// "got int64" or "got json.Number". The message has to describe
+			// the payload, not this program's representation of it.
 			return nil, fmt.Errorf(
-				"%s.%s type mismatch: expected %s, got %T",
-				name, field, fieldType, casted,
+				"%s.%s type mismatch: expected %s, got %s",
+				name, field, fieldType, jsonTypeName(casted),
 			)
 		}
 		out[field] = casted

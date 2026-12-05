@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -280,5 +281,53 @@ func TestDefaultForType(t *testing.T) {
 		got := defaultForType(tc.t)
 		// Just ensure no panic and we get a sensible zero value.
 		_ = got
+	}
+}
+
+// TestExtractBySchemaNamesTheTypeTheCallerSent pins that a validation error
+// describes the payload, not this program's representation of it.
+//
+// The bug it closes: a caller sent `"order_id": 1234` to a schema expecting a
+// string and was told `got float64` — a type that does not exist in JSON.
+// After numbers started arriving as int64 (and, past 64 bits, as
+// json.Number), the same line of code would have said `got int64` or `got
+// json.Number`: three ways to describe one JSON type, none of them the
+// caller's word for it. The message has to say `number`.
+func TestExtractBySchemaNamesTheTypeTheCallerSent(t *testing.T) {
+	stringSchema := map[string]any{
+		"properties": map[string]any{
+			"order_id": map[string]any{"type": "string"},
+		},
+	}
+
+	cases := []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{"integer literal decoded as int64", int64(1234), "got number"},
+		{"fraction decoded as float64", 12.5, "got number"},
+		{"integer wider than int64", json.Number("123456789012345678901234567890"), "got number"},
+		{"list", []any{1}, "got array"},
+		{"object", map[string]any{"k": "v"}, "got object"},
+		{"boolean", true, "got boolean"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := extractBySchema(map[string]any{"order_id": tc.value}, stringSchema, "body")
+			if err == nil {
+				t.Fatalf("value %v must not satisfy a string field", tc.value)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, tc.want) {
+				t.Fatalf("message = %q, want %q", msg, tc.want)
+			}
+			for _, goName := range []string{"float64", "int64", "json.Number", "[]interface", "map[string]interface"} {
+				if strings.Contains(msg, goName) {
+					t.Fatalf("message = %q leaks the Go type name %q", msg, goName)
+				}
+			}
+		})
 	}
 }

@@ -111,3 +111,94 @@ func TestPollWebhookTraceMissingRun(t *testing.T) {
 		})
 	}
 }
+
+// TestPollWebhookTraceWithoutACursorStartsAtTheNewestRun pins the two questions a poll can ask.
+//
+// "No cursor" is an operator opening the panel: the run they want is the last one. "A cursor" is
+// a walk continuing from where it stopped. Answering the first one by walking forward from zero
+// returned the oldest run the store still held - and nothing in the answer said so, so a reader
+// looking at yesterday's failure believed it was last night's.
+func TestPollWebhookTraceWithoutACursorStartsAtTheNewestRun(t *testing.T) {
+	store := webhookTraceStore{Webhooks: map[string]webhookTraceRun{
+		"50": {StartTS: 50, Events: []map[string]any{
+			{"ts": 51, "event": "finished", "data": map[string]any{"success": false}},
+		}},
+		"60": {StartTS: 60, Events: []map[string]any{
+			{"ts": 61, "event": "finished", "data": map[string]any{"success": false}},
+		}},
+		"70": {StartTS: 70, IsTest: true, Events: []map[string]any{
+			{"ts": 71, "event": "finished", "data": map[string]any{"success": true}},
+		}},
+	}}
+	raw, err := json.Marshal(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	discovery, err := pollWebhookTrace(string(raw), 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if discovery.WebhookID == nil || *discovery.WebhookID != encodeWebhookID("70") || discovery.NextSinceTS != 70 {
+		t.Fatalf("first read = %+v, want the newest run (70) as an empty-id discovery step", discovery)
+	}
+	if len(discovery.Events) != 0 {
+		t.Fatalf("first read = %+v, want no events before the run was selected", discovery)
+	}
+
+	// Step two: the id from step one addresses that run, and the cursor it came with reaches
+	// events that are strictly older than nothing - the run's own events.
+	poll, err := pollWebhookTrace(string(raw), discovery.NextSinceTS, *discovery.WebhookID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if poll.WebhookID == nil || *poll.WebhookID != *discovery.WebhookID {
+		t.Fatalf("second step = %+v, want the selected run echoed back", poll)
+	}
+	if len(poll.Events) != 1 || !poll.IsTest {
+		t.Fatalf("second step = %+v, want that run's one event and its test mark", poll)
+	}
+
+	// A cursor still walks forward: this is what a refresh means once a run is on screen.
+	walk, err := pollWebhookTrace(string(raw), 60, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if walk.WebhookID == nil || *walk.WebhookID != encodeWebhookID("70") || walk.NextSinceTS != 70 {
+		t.Fatalf("walk from 60 = %+v, want the next run after the cursor", walk)
+	}
+
+	// A cursor at or past the last run walks off the end: "the newest run" and "the run after
+	// my cursor" agree on this fixture only until the cursor is the last one, and answering the
+	// second question with the first one is precisely the bug this file is about.
+	past, err := pollWebhookTrace(string(raw), 70, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if past.WebhookID != nil || past.Finished || len(past.Events) != 0 || past.NextSinceTS != 70 {
+		t.Fatalf("walk from the last run = %+v, want no run and an unchanged cursor", past)
+	}
+
+	// And an explicitly named older run is still readable - "newest by default" is not
+	// "oldest is gone".
+	older, err := pollWebhookTrace(string(raw), 50, encodeWebhookID("50"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(older.Events) != 1 || older.NextSinceTS != 51 {
+		t.Fatalf("older run = %+v, want its own event", older)
+	}
+}
+
+// TestPollWebhookTraceWithoutACursorAndNoRuns stays quiet instead of inventing a run.
+func TestPollWebhookTraceWithoutACursorAndNoRuns(t *testing.T) {
+	for _, raw := range []string{"", " \n", `{"webhooks":{}}`} {
+		result, err := pollWebhookTrace(raw, 0, "")
+		if err != nil {
+			t.Fatalf("raw %q: %v", raw, err)
+		}
+		if result.WebhookID != nil || result.Finished || len(result.Events) != 0 || result.NextSinceTS != 0 {
+			t.Fatalf("raw %q = %+v, want an empty answer with no run named", raw, result)
+		}
+	}
+}
