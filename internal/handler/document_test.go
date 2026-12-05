@@ -216,6 +216,7 @@ type fakeDocumentService struct {
 	metadataByIDsErr       error
 	metadataSingleCalls    int
 	uploadLocalData        []map[string]interface{}
+	uploadLocalStatus      string
 	uploadLocalErrs        []string
 	uploadLocalKB          *entity.Knowledgebase
 	uploadLocalPath        string
@@ -444,10 +445,11 @@ func (f *fakeDocumentService) GetDocumentMetadataByIDs(ctx context.Context, kbID
 	f.metadataByIDsDocIDs = append([]string(nil), docIDs...)
 	return f.metadataByIDsResult, f.metadataByIDsErr
 }
-func (f *fakeDocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string) {
+func (f *fakeDocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string) {
 	f.uploadLocalKB = kb
 	f.uploadLocalPath = parentPath
 	f.uploadOverride = parserConfigOverride
+	f.uploadLocalStatus = status
 	return f.uploadLocalData, f.uploadLocalErrs
 }
 func (f *fakeDocumentService) UploadWebDocument(ctx context.Context, kb *entity.Knowledgebase, name, url string) (map[string]interface{}, common.ErrorCode, error) {
@@ -999,6 +1001,61 @@ func TestUploadDocumentsHandler_LocalUsesFullKBAndIgnoresBadParserConfig(t *test
 	}
 	if fake.uploadOverride != nil {
 		t.Fatalf("bad parser_config should be ignored, got %v", fake.uploadOverride)
+	}
+}
+
+// TestUploadDocumentsHandler_PassesTheRequestedCreationStatus pins doc/306 §8.2's
+// "create it disabled" capability at the only place the request shape exists: the
+// staging caller sends `status=0`, the flag reaches the service unchanged, and a
+// third value is refused before anything is written. The refusal matters as much as
+// the pass-through — the column is read by retrieval as "disabled" only for "0", so
+// storing "2" would create a row that looks quarantined and is actually served.
+func TestUploadDocumentsHandler_PassesTheRequestedCreationStatus(t *testing.T) {
+	db := setupUploadHandlerDB(t, "normal")
+	orig := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = orig })
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1", "owner-1"); err != nil {
+		t.Fatalf("prepare upload permission fixture: %v", err)
+	}
+
+	fake := &fakeDocumentService{
+		uploadLocalData: []map[string]interface{}{
+			{"id": "doc-1", "kb_id": "ds-1", "parser_id": "naive", "chunk_num": int64(0), "token_num": int64(0), "name": "a.txt"},
+		},
+	}
+	h := &DocumentHandler{
+		documentService: fake,
+		datasetService:  dataset.NewDatasetService(),
+	}
+
+	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{
+		"status": "0",
+	}, "a.txt", []byte("abc"))
+	h.UploadDocuments(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if fake.uploadLocalStatus != "0" {
+		t.Fatalf("status reaching the service = %q, want \"0\"", fake.uploadLocalStatus)
+	}
+
+	fake.uploadLocalStatus = ""
+	c, w = setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{
+		"status": "2",
+	}, "a.txt", []byte("abc"))
+	h.UploadDocuments(c)
+	// This engine answers a bad argument with HTTP 200 and a business code; the
+	// refusal is the code, not the transport status (the error-code contract).
+	var refused map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &refused); err != nil {
+		t.Fatalf("decode refusal: %v", err)
+	}
+	if refused["code"] != float64(common.CodeArgumentError) {
+		t.Fatalf("status=2 must be refused with code %d, got %v: %s", common.CodeArgumentError, refused["code"], w.Body.String())
+	}
+	if fake.uploadLocalStatus != "" {
+		t.Fatalf("a refused status must not reach the service, got %q", fake.uploadLocalStatus)
 	}
 }
 
