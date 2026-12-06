@@ -353,20 +353,13 @@ func (p *Parser) parseAdminListModels() (*Command, error) {
 func (p *Parser) parseAdminListAPIServers() (*Command, error) {
 	p.nextToken() // consume API
 
-	var cmd *Command
-	switch p.curToken.Type {
-	case TokenServer:
-		p.nextToken()
-		cmd = NewCommand("admin_list_api_servers")
-	default:
-		return nil, fmt.Errorf("expected SERVER after API")
-	}
+	cmd := NewCommand("admin_list_api_servers")
+	p.nextToken() // consume DATASETS
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
-
 	return cmd, nil
 }
 

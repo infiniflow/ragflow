@@ -1176,6 +1176,12 @@ func (c *CLI) CommonListAPIServersCommand(commandCount int, cmd *Command) (Respo
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
+	result.OutputFormat = OutputFormatTable
+
+	if c.Config.APIClientConfig == nil {
+		return &result, nil
+		//return nil, fmt.Errorf("no api servers")
+	}
 
 	for serverName, apiServerConfig := range c.Config.APIClientConfig.APIServerMap {
 		element := map[string]interface{}{
