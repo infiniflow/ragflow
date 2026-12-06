@@ -26,7 +26,7 @@
         <img alt="Çevrimiçi Demo" src="https://img.shields.io/badge/Get-Started-4e6b99">
     </a>
         <a href="https://hub.docker.com/r/infiniflow/ragflow" target="_blank">
-        <img src="https://shields.io" alt="RAGFlow Docker image downloads">
+        <img src="https://img.shields.io/docker/pulls/infiniflow/ragflow" alt="RAGFlow Docker image downloads">
     </a>
     <a href="https://github.com/infiniflow/ragflow/releases/latest">
         <img src="https://img.shields.io/github/v/release/infiniflow/ragflow?color=blue&label=Son%20S%C3%BCr%C3%BCm" alt="Son Sürüm">
