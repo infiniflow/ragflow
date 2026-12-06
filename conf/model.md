@@ -191,6 +191,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **HopBase** | Enterprise AI gateway: one OpenAI-compatible key for Claude, GPT, Gemini, DeepSeek, Qwen, GLM, Kimi and more, with high-concurrency routing and automatic failover |
 | **Hostinger Router** | OpenAI-compatible router with EU/US regional model variants |
 | **Huawei Cloud** | Hosts GLM, Kimi, etc. |
+| **Impact Relay** | OpenAI-compatible gateway: one key for GPT, Claude, Gemini, Grok and open-weight models, billed per token |
 | **JieKouAI** | Multi-provider aggregator |
 | **LongCat** | Meituan's model platform |
 | **Morse** | Private, OpenAI-compatible inference: 80+ open-weight models at a privacy tier chosen per request (Private, TEE or E2EE), from an open-source, attestable enclave |
