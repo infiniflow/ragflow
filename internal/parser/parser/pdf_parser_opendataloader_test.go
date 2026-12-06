@@ -476,3 +476,34 @@ func TestOpenDataLoaderItems_FarOffCellRowIsNotScanned(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenDataLoaderNestedTableSlotBudget(t *testing.T) {
+	row := func(cells ...any) any {
+		return map[string]any{"cells": cells}
+	}
+	cell := func(col, colSpan, rowSpan int) any {
+		return map[string]any{
+			"column number": col, "column span": colSpan,
+			"row span": rowSpan, "content": "value",
+		}
+	}
+	for _, tc := range []struct {
+		name         string
+		rows         []any
+		budget       int
+		wantRejected bool
+	}{
+		{"at grid budget", []any{row(cell(1, 1, 1), cell(2, 1, 1)), row(cell(1, 1, 1))}, 4, false},
+		{"grid budget", []any{row(cell(1, 1, 1), cell(2, 1, 1)), row(cell(1, 1, 1))}, 3, true},
+		{"explicit column budget", []any{row(cell(3, 1, 1)), row(cell(1, 1, 1))}, 4, true},
+		{"row budget", []any{row(), row(), row()}, 2, true},
+		{"placement budget", []any{row(cell(2, 1, 3), cell(3, 1, 3)), row(cell(1, 3, 2)), row()}, 9, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			html, rejected := openDataLoaderNestedTableHTML(map[string]any{"rows": tc.rows}, tc.budget)
+			if rejected != tc.wantRejected || (html == "") != tc.wantRejected {
+				t.Fatalf("rejected = %v, markup = %q; want rejection = %v", rejected, html, tc.wantRejected)
+			}
+		})
+	}
+}

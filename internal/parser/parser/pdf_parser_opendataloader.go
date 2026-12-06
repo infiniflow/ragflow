@@ -78,9 +78,11 @@ func parsePDFWithOpenDataLoader(ctx context.Context, filename string, data []byt
 	if err = json.Unmarshal(raw, &payload); err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: OpenDataLoader decode: %w", err)}
 	}
+	var jsonWarnings []string
 	if payload.JSONDoc != nil {
 		sizes, pageCount, geometryErr := openDataLoaderPageGeometry(ctx, data, openDataLoaderPageIndexes(payload.JSONDoc))
-		items, boxWarnings := openDataLoaderItemsWithGeometry(payload.JSONDoc, sizes)
+		items, warnings := openDataLoaderItemsWithGeometry(payload.JSONDoc, sizes)
+		jsonWarnings = warnings
 		if len(items) > 0 {
 			if pageCount <= 0 {
 				// No pdfium geometry (nocgo, or a document it cannot load):
@@ -91,14 +93,16 @@ func parsePDFWithOpenDataLoader(ctx context.Context, filename string, data []byt
 			if geometryErr != nil {
 				res.Warnings = append(res.Warnings, "OpenDataLoader PDF geometry unavailable: "+geometryErr.Error())
 			}
-			res.Warnings = append(res.Warnings, boxWarnings...)
+			res.Warnings = append(res.Warnings, warnings...)
 			return res
 		}
 	}
 	if strings.TrimSpace(payload.MDText) != "" {
-		return pdfMarkdownToResult(ctx, filename, payload.MDText, 1)
+		res := pdfMarkdownToResult(ctx, filename, payload.MDText, 1)
+		res.Warnings = append(res.Warnings, jsonWarnings...)
+		return res
 	}
-	return ParseResult{Err: fmt.Errorf("parser: OpenDataLoader returned no parsed content")}
+	return ParseResult{Err: fmt.Errorf("parser: OpenDataLoader returned no parsed content"), Warnings: jsonWarnings}
 }
 
 func openDataLoaderMultipart(filename string, data []byte, parser *PDFParser) (io.Reader, string, error) {
@@ -147,15 +151,17 @@ const openDataLoaderBleedTolerance = 0.1
 // as evidence of a different space.
 func openDataLoaderItemsWithGeometry(root any, pageSizes map[int][2]float64) ([]map[string]any, []string) {
 	var blocks []ExternalBlock
+	var tableOverBudget bool
 	var walk func(any)
 	walk = func(node any) {
 		switch v := node.(type) {
 		case map[string]any:
-			if block, ok := openDataLoaderBlock(v); ok {
+			if block, ok, overBudget := openDataLoaderBlock(v); ok {
+				tableOverBudget = tableOverBudget || overBudget
 				blocks = append(blocks, block)
-				if block.Type == ExternalBlockTable {
-					// The table's rows and cell paragraphs are already in
-					// the block; descending would emit them again as text.
+				if block.Type == ExternalBlockTable && (!overBudget || rowsHaveText(block.TableCells) || strings.TrimSpace(block.Text) != "") {
+					// A rendered table or a legacy fallback already represents this
+					// content. If only the nested layout was omitted, retain descendant text.
 					return
 				}
 			}
@@ -169,23 +175,27 @@ func openDataLoaderItemsWithGeometry(root any, pageSizes map[int][2]float64) ([]
 		}
 	}
 	walk(root)
-	return externalBlockMaps(blocks, ExternalBlockOptions{
+	items, warnings := externalBlockMaps(blocks, ExternalBlockOptions{
 		Provider:          "OpenDataLoader",
 		PageSizes:         externalPageSizes(pageSizes),
 		BleedTolerance:    openDataLoaderBleedTolerance,
 		FigurePlaceholder: "[Image]",
 	})
+	if tableOverBudget {
+		warnings = append(warnings, "OpenDataLoader: omitted nested table layout exceeding the rendering budget")
+	}
+	return items, warnings
 }
 
 // openDataLoaderBlock reads one typed element. Nodes without a type are
 // containers and yield no block.
-func openDataLoaderBlock(el map[string]any) (ExternalBlock, bool) {
+func openDataLoaderBlock(el map[string]any) (block ExternalBlock, ok, tableOverBudget bool) {
 	rawType, _ := el["type"].(string)
 	t := strings.ToLower(strings.TrimSpace(rawType))
 	if t == "" {
-		return ExternalBlock{}, false
+		return ExternalBlock{}, false, false
 	}
-	block := ExternalBlock{Type: ExternalBlockText, Text: stringValue(el["content"])}
+	block = ExternalBlock{Type: ExternalBlockText, Text: stringValue(el["content"])}
 	if strings.TrimSpace(block.Text) == "" {
 		block.Text = stringValue(el["text"])
 	}
@@ -199,7 +209,7 @@ func openDataLoaderBlock(el map[string]any) (ExternalBlock, bool) {
 		// Markup wins over cells, so the cells are read only without it. A
 		// nested rows/cells table is rendered to markup so its spans survive.
 		if strings.TrimSpace(block.HTML) == "" {
-			block.HTML = openDataLoaderNestedTableHTML(el)
+			block.HTML, tableOverBudget = openDataLoaderNestedTableHTML(el, openDataLoaderTableSlotBudget)
 		}
 		if strings.TrimSpace(block.HTML) == "" {
 			block.TableCells = openDataLoaderCellRows(el["cells"])
@@ -217,7 +227,7 @@ func openDataLoaderBlock(el map[string]any) (ExternalBlock, bool) {
 			block.Regions = []ExternalRegion{{Page: page, Box: box, BottomLeft: true}}
 		}
 	}
-	return block, true
+	return block, true, tableOverBudget
 }
 
 // openDataLoaderReportedPageCount is the page-count fallback when pdfium is
@@ -291,14 +301,20 @@ func openDataLoaderBox(el map[string]any) ([4]float64, bool) {
 // cannot drive an unbounded loop. It matches the table HTML parser's clamp.
 const openDataLoaderMaxSpan = 1000
 
+// Bound both the output grid and placement work, including overlapping spans.
+const openDataLoaderTableSlotBudget = 100_000
+
 // openDataLoaderNestedTableHTML renders the nested rows[].cells[] form
 // OpenDataLoader uses for tables. Cells are placed by their 1-based row and
 // column numbers, and their row/column spans are kept so a merged cell stays
 // merged. An element without rows yields no markup.
-func openDataLoaderNestedTableHTML(el map[string]any) string {
+func openDataLoaderNestedTableHTML(el map[string]any, budget int) (markup string, overBudget bool) {
 	rawRows, ok := el["rows"].([]any)
 	if !ok || len(rawRows) == 0 {
-		return ""
+		return "", false
+	}
+	if len(rawRows) > budget {
+		return "", true
 	}
 	type rowNode struct {
 		number int
@@ -321,7 +337,7 @@ func openDataLoaderNestedTableHTML(el map[string]any) string {
 		rows = append(rows, rowNode{number: number, cells: cells})
 	}
 	if len(rows) == 0 {
-		return ""
+		return "", false
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].number < rows[j].number })
 
@@ -345,16 +361,29 @@ func openDataLoaderNestedTableHTML(el map[string]any) string {
 		covered[row][col] = true
 	}
 	width := 0
+	maxWidth := budget / len(rows)
+	remainingCells, remainingSpans := budget, budget
 	for r, row := range rows {
+		if len(row.cells) > remainingCells {
+			return "", true
+		}
+		remainingCells -= len(row.cells)
 		source := make([]sourceCell, 0, len(row.cells))
 		for j, rawCell := range row.cells {
 			cell, ok := rawCell.(map[string]any)
 			if !ok {
 				continue
 			}
-			col := int(numberValue(cell["column number"]))
-			if col <= 0 {
-				col = int(numberValue(cell["column_number"]))
+			column := numberValue(cell["column number"])
+			if column < 1 {
+				column = numberValue(cell["column_number"])
+			}
+			if column > float64(maxWidth) {
+				return "", true
+			}
+			col := 0
+			if column >= 1 {
+				col = int(column)
 			}
 			source = append(source, sourceCell{
 				col:     col,
@@ -386,6 +415,14 @@ func openDataLoaderNestedTableHTML(el map[string]any) string {
 			for covered[r][col] {
 				col++
 			}
+			if cell.colSpan > maxWidth-col {
+				return "", true
+			}
+			spanRows := min(cell.rowSpan, len(rows)-r)
+			if spanRows > remainingSpans/cell.colSpan {
+				return "", true
+			}
+			remainingSpans -= spanRows * cell.colSpan
 			if origins[r] == nil {
 				origins[r] = map[int]originCell{}
 			}
@@ -393,7 +430,7 @@ func openDataLoaderNestedTableHTML(el map[string]any) string {
 			for dc := 1; dc < cell.colSpan; dc++ {
 				markCovered(r, col+dc)
 			}
-			for dr := 1; dr < cell.rowSpan; dr++ {
+			for dr := 1; dr < spanRows; dr++ {
 				for dc := 0; dc < cell.colSpan; dc++ {
 					markCovered(r+dr, col+dc)
 				}
@@ -405,7 +442,7 @@ func openDataLoaderNestedTableHTML(el map[string]any) string {
 		}
 	}
 	if width == 0 {
-		return ""
+		return "", false
 	}
 	var b strings.Builder
 	b.WriteString("<table>")
@@ -435,7 +472,7 @@ func openDataLoaderNestedTableHTML(el map[string]any) string {
 		b.WriteString("</tr>")
 	}
 	b.WriteString("</table>")
-	return b.String()
+	return b.String(), false
 }
 
 // openDataLoaderSpan reads the first positive span value, clamped to
