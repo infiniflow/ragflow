@@ -149,6 +149,26 @@ describe('getWebSearchApiKey', () => {
     expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
   });
 
+  it('uses only the selected Autom key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Autom,
+      autom_api_key: 'autom-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('autom-test');
+  });
+
+  it('does not fall back to Tavily when Autom is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Autom,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+    expect(isWebSearchApiKeyRequired(WebSearchProvider.Autom)).toBe(true);
+  });
+
   it('uses only the selected SearchApi key', () => {
     const promptConfig = {
       web_search_provider: WebSearchProvider.SearchApi,
@@ -356,6 +376,9 @@ describe('keyed providers added in 2026-09', () => {
 // different one.
 describe('provider key field mapping', () => {
   it('maps every provider to its own prompt_config key', () => {
+    expect(getWebSearchApiKeyField(WebSearchProvider.Autom)).toBe(
+      'autom_api_key',
+    );
     expect(getWebSearchApiKeyField(WebSearchProvider.Brave)).toBe(
       'brave_api_key',
     );

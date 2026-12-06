@@ -625,6 +625,7 @@ func TestResolveWebSearchProviderSelectsKeyedProviders(t *testing.T) {
 		apiKeyName string
 		apiKey     string
 	}{
+		{provider: "autom", apiKeyName: "autom_api_key", apiKey: "autom-test"},
 		{provider: "brave", apiKeyName: "brave_api_key", apiKey: "brave-test"},
 		{provider: "exa", apiKeyName: "exa_api_key", apiKey: "exa-test"},
 		{provider: "firecrawl", apiKeyName: "firecrawl_api_key", apiKey: "firecrawl-test"},
@@ -1414,6 +1415,110 @@ func TestDecodeSpecStreamWebSearchResultsRejectsMalformedContainers(t *testing.T
 
 func TestDecodeSpecStreamWebSearchResultsAcceptsMissingSources(t *testing.T) {
 	results, err := decodeSpecStreamWebSearchResults([]byte(`{"data": {"id": "req_empty", "kind": "fact"}}`))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(results) != 0 {
+		t.Fatalf("results = %#v, want empty", results)
+	}
+}
+
+func TestRetrieveAutomWebSearchSendsAPIKeyHeaderAndUsesSnippets(t *testing.T) {
+	var requestQuery url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("method = %q, want GET", r.Method)
+		}
+		if got := r.Header.Get("x-api-key"); got != "autom-test" {
+			t.Errorf("x-api-key = %q, want %q", got, "autom-test")
+		}
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("Authorization = %q, want empty", got)
+		}
+		if got := r.Header.Get("User-Agent"); got == "" {
+			t.Error("User-Agent is empty")
+		}
+		requestQuery = r.URL.Query()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"search_parameters": {"query": "What is RAGFlow?", "page": 1},
+			"organic_results": [
+				{"position": 1, "title": "No snippet", "link": "https://example.com/empty", "domain": "example.com", "snippet": " \t\n"},
+				{"position": 2, "title": "RAGFlow", "link": "https://example.com/ragflow", "domain": "example.com", "source": "RAGFlow", "snippet": "An open-source RAG engine."}
+			],
+			"pagination": {"current": 1}
+		}`))
+	}))
+	defer server.Close()
+
+	result, err := retrieveAutomWebSearch(t.Context(), server.Client(), server.URL, "autom-test", "What is RAGFlow?")
+	if err != nil {
+		t.Fatalf("retrieve Autom web search: %v", err)
+	}
+	if got := requestQuery.Get("query"); got != "What is RAGFlow?" {
+		t.Fatalf("query = %q, want %q", got, "What is RAGFlow?")
+	}
+	// The key travels in the x-api-key header only, never in the URL where it
+	// would reach access logs.
+	for _, name := range []string{"api_key", "x-api-key"} {
+		if requestQuery.Has(name) {
+			t.Fatalf("%s must not be sent as a query parameter", name)
+		}
+	}
+	assertWebSearchChunk(t, result, "autom-https://example.com/ragflow", "RAGFlow", "An open-source RAG engine.")
+}
+
+func TestRetrieveAutomWebSearchRejectsErrorStatuses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = w.Write([]byte(`{"error": "Insufficient credits."}`))
+	}))
+	defer server.Close()
+
+	_, err := retrieveAutomWebSearch(t.Context(), server.Client(), server.URL, "autom-test", "ragflow")
+	if err == nil {
+		t.Fatal("error is nil")
+	}
+	if !strings.Contains(err.Error(), "status 402") {
+		t.Fatalf("error = %q, want the HTTP status", err)
+	}
+}
+
+func TestDecodeAutomWebSearchResultsReportsErrorBody(t *testing.T) {
+	_, err := decodeAutomWebSearchResults([]byte(`{"error": "Query is required."}`))
+	if err == nil {
+		t.Fatal("error is nil")
+	}
+	if !strings.Contains(err.Error(), "Query is required.") {
+		t.Fatalf("error = %q, want the API message", err)
+	}
+}
+
+func TestDecodeAutomWebSearchResultsRejectsMalformedContainers(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "null response", body: `null`},
+		{name: "null results", body: `{"organic_results":null}`},
+		{name: "object results", body: `{"organic_results":{}}`},
+		{name: "string results", body: `{"organic_results":"nope"}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := decodeAutomWebSearchResults([]byte(tc.body)); err == nil {
+				t.Fatal("error is nil")
+			}
+		})
+	}
+}
+
+// A query with no organic hits still answers with the metadata sections, just
+// without organic_results.
+func TestDecodeAutomWebSearchResultsAcceptsMissingResults(t *testing.T) {
+	results, err := decodeAutomWebSearchResults([]byte(`{"search_parameters": {"query": "zzzz"}, "pagination": {"current": 1}}`))
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}

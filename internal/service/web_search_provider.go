@@ -35,13 +35,14 @@ import (
 )
 
 // Providers, endpoints and clients are listed alphabetically by provider id
-// (anysearch, brave, exa, firecrawl, keirolabs, linkup, parallel, perplexity, querit,
-// search1api, searchapi, serply, specstream, tavily, youcom) so a new provider has exactly
-// one obvious place in each list.
+// (anysearch, autom, brave, exa, firecrawl, keirolabs, linkup, parallel, perplexity,
+// querit, search1api, searchapi, serply, specstream, tavily, youcom) so a new provider has
+// exactly one obvious place in each list.
 // Tavily's endpoint lives with its retrieval code in chat_pipeline.go, which is
 // why it has no entry here.
 const (
 	webSearchProviderAnySearch  = "anysearch"
+	webSearchProviderAutom      = "autom"
 	webSearchProviderBrave      = "brave"
 	webSearchProviderExa        = "exa"
 	webSearchProviderFirecrawl  = "firecrawl"
@@ -58,6 +59,7 @@ const (
 	webSearchProviderYouCom     = "youcom"
 
 	anySearchWebSearchEndpoint = "https://api.anysearch.com/v1/search"
+	automWebSearchEndpoint     = "https://api.autom.dev/v1/google/search"
 	braveWebSearchEndpoint     = "https://api.search.brave.com/res/v1/web/search"
 	exaWebSearchEndpoint       = "https://api.exa.ai/search"
 	// v2 is Firecrawl's current search shape; the v1 endpoint is deprecated.
@@ -91,6 +93,7 @@ var (
 			return http.ErrUseLastResponse
 		},
 	}
+	automWebSearchHTTPClient      = &http.Client{Timeout: 30 * time.Second}
 	braveWebSearchHTTPClient      = &http.Client{Timeout: 30 * time.Second}
 	exaWebSearchHTTPClient        = &http.Client{Timeout: 30 * time.Second}
 	firecrawlWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
@@ -148,6 +151,8 @@ func resolveWebSearchProvider(promptConfig map[string]interface{}) *webSearchPro
 	case webSearchProviderAnySearch:
 		apiKeyField = "anysearch_api_key"
 		keyOptional = true
+	case webSearchProviderAutom:
+		apiKeyField = "autom_api_key"
 	case webSearchProviderBrave:
 		apiKeyField = "brave_api_key"
 	case webSearchProviderExa:
@@ -232,6 +237,14 @@ func retrieveWebSearchWithTavily(
 			ctx,
 			anySearchWebSearchHTTPClient,
 			anySearchWebSearchEndpoint,
+			provider.APIKey,
+			question,
+		)
+	case webSearchProviderAutom:
+		return retrieveAutomWebSearch(
+			ctx,
+			automWebSearchHTTPClient,
+			automWebSearchEndpoint,
 			provider.APIKey,
 			question,
 		)
@@ -554,6 +567,86 @@ func decodeAnySearchWebSearchResults(responseBody []byte) ([]anySearchWebSearchR
 			return nil, fmt.Errorf("anysearch: response result must be an object")
 		}
 		results = append(results, *result)
+	}
+	return results, nil
+}
+
+// --- Autom ------------------------------------------------------------------
+
+type automWebSearchResult struct {
+	Title   string `json:"title"`
+	Link    string `json:"link"`
+	Snippet string `json:"snippet"`
+}
+
+func retrieveAutomWebSearch(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	apiKey string,
+	query string,
+) (map[string]interface{}, error) {
+	// Autom serves one results page per call (about ten organic hits on
+	// Google); webSearchPayload keeps the first webSearchResultCount of them.
+	parameters := url.Values{}
+	parameters.Set("query", query)
+
+	responseBody, err := webSearchRequest(ctx, client, http.MethodGet,
+		endpoint+"?"+parameters.Encode(), map[string]string{
+			"Accept":     "application/json",
+			"x-api-key":  apiKey,
+			"User-Agent": "ragflow-web-search",
+		}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("autom: %w", err)
+	}
+	results, err := decodeAutomWebSearchResults(responseBody)
+	if err != nil {
+		return nil, err
+	}
+
+	hits := make([]webSearchHit, 0, len(results))
+	for _, result := range results {
+		hits = append(hits, webSearchHit{
+			Title:   result.Title,
+			URL:     result.Link,
+			Content: result.Snippet,
+		})
+	}
+	return webSearchPayload("autom", hits), nil
+}
+
+// decodeAutomWebSearchResults reads the organic hits. Autom reports failures as
+// {"error": "message"}; the response also carries pagination and knowledge
+// graph sections, and only organic_results is a plain list of pages with a
+// snippet the model can quote.
+func decodeAutomWebSearchResults(responseBody []byte) ([]automWebSearchResult, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(responseBody, &envelope); err != nil {
+		return nil, fmt.Errorf("autom: decode response: %w", err)
+	}
+	if envelope == nil {
+		return nil, fmt.Errorf("autom: response must be an object")
+	}
+
+	if errorValue, exists := envelope["error"]; exists {
+		var message string
+		if err := json.Unmarshal(errorValue, &message); err == nil && strings.TrimSpace(message) != "" {
+			return nil, fmt.Errorf("autom: %s", message)
+		}
+	}
+
+	resultsValue, exists := envelope["organic_results"]
+	if !exists {
+		return []automWebSearchResult{}, nil
+	}
+	if strings.TrimSpace(string(resultsValue)) == "null" {
+		return nil, fmt.Errorf("autom: response field organic_results must be an array")
+	}
+
+	var results []automWebSearchResult
+	if err := json.Unmarshal(resultsValue, &results); err != nil {
+		return nil, fmt.Errorf("autom: response field organic_results must be an array: %w", err)
 	}
 	return results, nil
 }
