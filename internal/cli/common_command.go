@@ -1206,6 +1206,9 @@ func (c *CLI) CommonListIngestorServersCommand(commandCount int, cmd *Command) (
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
+	if c.Config.IngestorClientConfig == nil {
+		return &result, nil
+	}
 
 	for serverName, ingesterServerConfig := range c.Config.IngestorClientConfig.IngestorServerMap {
 		element := map[string]interface{}{
@@ -1216,15 +1219,16 @@ func (c *CLI) CommonListIngestorServersCommand(commandCount int, cmd *Command) (
 		if ingesterServerConfig.AdminName != nil {
 			element["admin_name"] = *ingesterServerConfig.AdminName
 		}
-		if ingesterServerConfig.AdminName != nil {
+		if ingesterServerConfig.AdminPassword != nil {
 			element["user_password"] = strings.Repeat("*", len(*ingesterServerConfig.AdminPassword))
 		}
-		if c.IngestorServerClientMap[serverName].LoginToken != nil {
-			element["auth"] = "login"
-		} else if c.APIServerClientMap[serverName].APIKey != nil {
-			element["auth"] = "api key"
-		} else {
-			element["auth"] = "no auth"
+		element["auth"] = "no auth"
+		if client := c.IngestorServerClientMap[serverName]; client != nil {
+			if client.LoginToken != nil {
+				element["auth"] = "login"
+			} else if client.APIKey != nil {
+				element["auth"] = "api key"
+			}
 		}
 		result.Data = append(result.Data, element)
 	}
