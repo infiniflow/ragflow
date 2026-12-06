@@ -789,3 +789,18 @@ func TestMemoryEntityQuotaParam(t *testing.T) {
 		})
 	}
 }
+
+// TestMemoryYesNoIntentKeepsOpenEndedQuestionsOut pins the abstention shape: a
+// question about something the memory may not hold opens like a yes/no question
+// and must keep the facts-only page (a page of entity names reads as evidence).
+func TestMemoryYesNoIntentKeepsOpenEndedQuestionsOut(t *testing.T) {
+	for _, question := range []string{
+		"Can you tell me about my background and previous development experience?",
+		"Can you tell me about any experience I have with Kubernetes?",
+		"Could you describe my deployment setup?",
+	} {
+		if memoryYesNoIntent(question) {
+			t.Fatalf("%q must not be treated as a yes/no question", question)
+		}
+	}
+}

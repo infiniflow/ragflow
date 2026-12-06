@@ -339,8 +339,12 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			page = dropFactsCoveredByPassages(append(transcript, page...), len(transcript))
 		}
 	}
-	if quota := memoryEntityQuotaParam(params); quota > 0 && offset == 0 {
-		if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, quota); err != nil {
+	entityQuota := memoryEntityQuotaParam(params)
+	if _, explicit := params["entity_quota"]; !explicit && offset == 0 && memoryYesNoIntent(question) {
+		entityQuota = memoryYesNoEntityQuota
+	}
+	if entityQuota > 0 && offset == 0 {
+		if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, entityQuota); err != nil {
 			common.Warn("memory: entity channel unavailable: " + err.Error())
 		} else if len(entities) > 0 {
 			rows := make([]*memoryFusionScore, 0, len(entities))
@@ -422,8 +426,12 @@ const memoryPassageRawQuota = 6
 // yes/no page is chosen. Measured: a yes/no page answers contradiction best, and
 // an enumeration wants the passages.
 var (
-	memoryYesNoQuestion       = regexp.MustCompile(`(?i)^\s*(have|has|had|did|do|does|is|are|was|were|am|can|could|will|would|should|shall|may|might)\b`)
-	memoryEnumerationQuestion = regexp.MustCompile(`(?i)\b(list|enumerate|walk me through|name (?:all|each)|how many)\b`)
+	memoryYesNoQuestion = regexp.MustCompile(`(?i)^\s*(have|has|had|did|do|does|is|are|was|were|am|can|could|will|would|should|shall|may|might)\b`)
+	// "tell me about" and "describe" open with an auxiliary verb too, and they are
+	// the shape of a question about something the memory may not hold — the one
+	// kind that must keep a facts-only page, because a page of names reads as
+	// evidence to a model that should have said so.
+	memoryEnumerationQuestion = regexp.MustCompile(`(?i)\b(list|enumerate|walk me through|name (?:all|each)|how many|tell me about|describe|what do you know)\b`)
 )
 
 // memoryYesNoIntent reports whether the question is answered with a yes or a no.
@@ -588,6 +596,16 @@ func memoryEntityQuotaParam(params map[string]interface{}) int {
 	}
 	return 0
 }
+
+// memoryYesNoEntityQuota is how many entity rows a yes/no question spends.
+//
+// Entity names helped exactly one shape when measured at a hundred questions:
+// contradiction resolution 0.650 -> 0.750, while costing event ordering 0.768 ->
+// 0.664 and abstention 0.300 -> 0.100 (an ordering page has no slots to spare for
+// names, and a page of names reads as evidence to a model that should have said
+// the memory does not record it). Yes/no questions are the shape that gained, so
+// they are the shape that spends.
+const memoryYesNoEntityQuota = 4
 
 // searchMemoryEntities reads the memory's entity rows by type.
 //
