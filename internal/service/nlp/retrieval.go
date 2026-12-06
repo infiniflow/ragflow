@@ -494,6 +494,13 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		filteredChunks = append(filteredChunks, resultChunk)
 	}
 
+	// A compiled dataset-level row is admitted by dataset ID alone, so the
+	// document filter above cannot speak for the documents it was compiled
+	// from. Drop the ones this caller may not read before the page leaves.
+	if err := filterUnreadableProvenance(ctx, req, filteredChunks); err != nil {
+		return nil, err
+	}
+
 	// Build document aggregation, aggregates document-level statistics across all valid chunks
 	// This is useful for showing users which documents are most relevant to their query.
 	var docAggs []map[string]interface{}
