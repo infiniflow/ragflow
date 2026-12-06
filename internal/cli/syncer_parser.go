@@ -84,9 +84,9 @@ func (p *Parser) parseSyncerList() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenAPI:
-		return p.parseIngestorListAPIs()
+		return p.parseSyncerListAPIs()
 	case TokenIngestors:
-		return p.parseIngestorListIngestors()
+		return p.parseSyncerListIngestors()
 	case TokenSyncers:
 		return p.parseSyncerListSyncers()
 	default:
@@ -94,9 +94,20 @@ func (p *Parser) parseSyncerList() (*Command, error) {
 	}
 }
 
-func (p *Parser) parseSyncerListAPIServers() (*Command, error) {
-	cmd := NewCommand("syncer_list_syncer_servers")
-	p.nextToken() // consume DATASETS
+func (p *Parser) parseSyncerListAPIs() (*Command, error) {
+	cmd := NewCommand("syncer_list_api_servers")
+	p.nextToken() // consume API
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseSyncerListIngestors() (*Command, error) {
+	cmd := NewCommand("syncer_list_ingestor_servers")
+	p.nextToken() // consume INGESTOR
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {

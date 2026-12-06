@@ -312,6 +312,10 @@ func (c *CLI) ExecuteAdminCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return c.CommonShowDeployCommand(commandCount, cmd)
 	case "admin_list_api_servers":
 		return c.CommonListAPIServersCommand(commandCount, cmd)
+	case "admin_list_ingestor_servers":
+		return c.CommonListIngestorServersCommand(commandCount, cmd)
+	case "admin_list_syncer_servers":
+		return c.CommonListFileSyncerServersCommand(commandCount, cmd)
 	case "api_add_api_server":
 		return c.AddAPIServerCommand(commandCount, cmd)
 	case "api_delete_api_server":
