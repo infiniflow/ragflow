@@ -1730,9 +1730,23 @@ func (e *Ingestor) reapStaleRunningTasks(ctx context.Context) error {
 		// task to FAILED. If either write fails, the task stays RUNNING and
 		// the next sweep retries — the task never ends up FAILED without its
 		// terminal state.
-		if err := e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), reason); err != nil {
-			errs = append(errs, fmt.Errorf("reap stale task %s: terminal log: %w", task.ID, err))
-			continue
+		//
+		// Tasks that predate the pipeline_log_id column (or were created
+		// without a run binding) have a nil/empty PipelineLogID. For those,
+		// recordTerminalPipelineLog returns an error and would leave the task
+		// RUNNING forever. Treat the terminal log as best-effort when no run
+		// binding exists: skip it, log a warning, and proceed to MarkFailed so
+		// the stale task still reaches a terminal state. This mirrors the
+		// worker's invalid-identity branch (mark FAILED first, terminal log
+		// best-effort).
+		hasRunBinding := task.PipelineLogID != nil && *task.PipelineLogID != ""
+		if hasRunBinding {
+			if err := e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), reason); err != nil {
+				errs = append(errs, fmt.Errorf("reap stale task %s: terminal log: %w", task.ID, err))
+				continue
+			}
+		} else {
+			common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s without pipeline log binding; marking FAILED without terminal log", task.ID))
 		}
 		if err := e.markTerminalProgress(task); err != nil {
 			errs = append(errs, fmt.Errorf("reap stale task %s: terminal progress: %w", task.ID, err))

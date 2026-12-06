@@ -206,3 +206,39 @@ func TestListStaleByStatus_Query(t *testing.T) {
 		t.Fatalf("expected stale task %s, got %s", staleID, tasks[0].ID)
 	}
 }
+
+// TestReapStaleRunningTasks_NilPipelineLogIDStillReaped ensures that a stale
+// RUNNING task with a nil PipelineLogID (e.g. created before the column was
+// added) is still transitioned to FAILED instead of being skipped indefinitely.
+func TestReapStaleRunningTasks_NilPipelineLogIDStillReaped(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+
+	_, _, _, taskID := testutil.SeedTestData(t, db,
+		testutil.WithTenantID("tenant-1"),
+	)
+	db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("status", common.RUNNING)
+	staleTime := time.Now().Add(-2 * time.Hour).UnixMilli()
+	db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("update_time", staleTime)
+	// Clear the pipeline_log_id so the task has no run binding.
+	db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("pipeline_log_id", nil)
+
+	ingestor := newUnitIngestor("test", 1)
+	ingestor.staleTaskTimeout = 1 * time.Minute
+	if err := ingestor.reapStaleRunningTasks(t.Context()); err != nil {
+		t.Fatalf("reapStaleRunningTasks: %v", err)
+	}
+
+	task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != common.FAILED {
+		t.Fatalf("task status = %s, want FAILED (nil PipelineLogID should not block reaping)", task.Status)
+	}
+}
+
