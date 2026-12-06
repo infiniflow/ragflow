@@ -69,6 +69,7 @@ func TestResolveDeliveryLimit(t *testing.T) {
 		{name: "configured without read-back", configured: true, want: ingestionMaxDeliver},
 		{name: "reattached without read-back", configured: false, want: 0},
 		{name: "reattached unlimited", configured: false, info: &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{MaxDeliver: -1}}, want: 0},
+		{name: "configured unlimited read-back", configured: true, info: &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{MaxDeliver: -1}}, want: 0},
 		{name: "reattached known limit", configured: false, info: &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{MaxDeliver: 3}}, want: 3},
 		{name: "configured known limit", configured: true, info: &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{MaxDeliver: 7}}, want: 7},
 	}

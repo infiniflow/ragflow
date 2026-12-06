@@ -418,8 +418,16 @@ func (n *NatsEngine) consumerHandle(tier common.Tier) (jetstream.Consumer, error
 // budget. configured says this call created or updated the consumer, so the
 // requested limit holds even when the read-back failed.
 func resolveDeliveryLimit(configured bool, info *jetstream.ConsumerInfo) uint64 {
-	if info != nil && info.Config.MaxDeliver > 0 {
-		return uint64(info.Config.MaxDeliver)
+	if info != nil {
+		if info.Config.MaxDeliver > 0 {
+			return uint64(info.Config.MaxDeliver)
+		}
+		// The broker read back a nonpositive limit, so it did not take the
+		// requested value: it keeps redelivering without a budget. Reporting
+		// the requested limit here would let the runner settle a task the
+		// broker would still deliver, so the limit stays unknown.
+		common.Warn(fmt.Sprintf("broker reports an unbounded delivery limit (%d); leaving tasks for redelivery", info.Config.MaxDeliver))
+		return 0
 	}
 	if configured {
 		return ingestionMaxDeliver
