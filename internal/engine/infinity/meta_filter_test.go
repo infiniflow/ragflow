@@ -170,6 +170,32 @@ func TestTranslateContainsNumericZeroStaysGuarded(t *testing.T) {
 	}
 }
 
+// TestTranslateStringEqualityKeepsStringValue pins that an equality filter
+// whose value is a string stays a string. Coercing "3.20" to the number 3.2
+// would make it indistinguishable from the different CHAPTER id "3.2".
+func TestTranslateStringEqualityKeepsStringValue(t *testing.T) {
+	tr := NewMetaFilterTranslator()
+	cases := []struct {
+		value string
+		want  string
+	}{
+		{"3.20", `JSON_CONTAINS(meta_fields, '$.CHAPTER', '"3.20"')`},
+		{"3.2", `JSON_CONTAINS(meta_fields, '$.CHAPTER', '"3.2"')`},
+		{"3.200", `JSON_CONTAINS(meta_fields, '$.CHAPTER', '"3.200"')`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			got, err := tr.Translate(map[string]interface{}{"op": "=", "key": "CHAPTER", "value": tc.value})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestBuildInfinityFilterRejectsEmptyContains guards the downstream
 // effect: an empty-value contains must propagate as an error out of
 // BuildInfinityFilter, not silently produce "( AND ...)" SQL.

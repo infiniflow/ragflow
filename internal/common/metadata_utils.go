@@ -281,6 +281,19 @@ func matchValue(input string, operator string, value interface{}) bool {
 		return input != ""
 	}
 
+	// A string filter value is matched as a string, even when it looks
+	// numeric. Parsing "3.20" as a float would make it equal to the
+	// different identifier "3.2"; numeric coercion is only for values that
+	// actually arrive as numbers.
+	if s, ok := value.(string); ok {
+		switch operator {
+		case "=":
+			return strings.EqualFold(input, s)
+		case "≠":
+			return !strings.EqualFold(input, s)
+		}
+	}
+
 	valStr := toString(value)
 
 	switch operator {

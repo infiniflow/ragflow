@@ -319,11 +319,17 @@ func ExtractDocIDs(result interface{}) []string {
 	return docIDs
 }
 
-// coerceScalar handles scalar comparison values.
-// Mirrors Python's ast.literal_eval: tries int first, then float, then string.
+// coerceScalar handles scalar equality values. A string stays a string, even
+// when it looks numeric: parsing "3.20" as a float would make it equal to the
+// different identifier "3.2". Numeric coercion is only for values that
+// actually arrive as numbers.
 func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 	if value == nil {
 		return nil
+	}
+
+	if s, ok := value.(string); ok {
+		return strings.TrimSpace(s)
 	}
 
 	s := strings.TrimSpace(fmt.Sprintf("%v", value))
