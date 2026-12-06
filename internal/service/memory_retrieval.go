@@ -339,7 +339,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			page = dropFactsCoveredByPassages(append(transcript, page...), len(transcript))
 		}
 	}
-	if quota := memoryTopicQuotaParam(params); quota > 0 && offset == 0 {
+	if quota := memoryTopicQuotaFor(question, params, offset); quota > 0 {
 		// The read has to cover every session of the memory: rows arrive oldest
 		// session first, so a limit of quota*4 was spent entirely on the first
 		// session's aspects and the round-robin below never saw the later ones
@@ -405,9 +405,24 @@ const memorySummaryRawQuota = 3
 // rows instead of replacing them (measured page growth: 9.2k -> 9.6k).
 const memoryPassageRawQuota = 6
 
-// memoryYesNoQuestion matches a question answered with a yes or a no. Those are
-// the only shape measured to prefer a facts page over passages.
-var memoryYesNoQuestion = regexp.MustCompile(`(?i)^\s*(have|has|had|did|do|does|is|are|was|were|am|can|could|will|would|should|shall|may|might)\b`)
+// memoryYesNoQuestion matches a question that opens with an auxiliary verb. The
+// shape alone is not enough: "Can you list the order in which ..." opens the same
+// way and is an ordering question, so an enumeration is excluded before the
+// yes/no page is chosen. Measured: a yes/no page answers contradiction best, and
+// an enumeration wants the passages.
+var (
+	memoryYesNoQuestion       = regexp.MustCompile(`(?i)^\s*(have|has|had|did|do|does|is|are|was|were|am|can|could|will|would|should|shall|may|might)\b`)
+	memoryEnumerationQuestion = regexp.MustCompile(`(?i)\b(list|enumerate|walk me through|name (?:all|each)|how many)\b`)
+)
+
+// memoryYesNoIntent reports whether the question is answered with a yes or a no.
+func memoryYesNoIntent(question string) bool {
+	question = strings.TrimSpace(question)
+	if question == "" || !memoryYesNoQuestion.MatchString(question) {
+		return false
+	}
+	return !memoryEnumerationQuestion.MatchString(question) && !memoryOrderingQuestion.MatchString(question)
+}
 
 // memoryRawQuotaFor resolves how much of this page the transcript may take.
 //
@@ -434,7 +449,7 @@ func memoryRawQuotaFor(question string, params map[string]interface{}, offset in
 	// 0.933, while costing contradiction resolution 0.713 -> 0.625. A yes/no
 	// question is the one shape that loses from it — it needs the two statements
 	// that disagree, not the surrounding turns — so it keeps the facts page.
-	if memoryYesNoQuestion.MatchString(question) {
+	if memoryYesNoIntent(question) {
 		return 0
 	}
 	return memoryPassageRawQuota
@@ -700,6 +715,35 @@ func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.
 // memoryTopicQuotaParam reads `topic_quota`: how many of the page's rows the
 // caller is willing to spend on the ordered-aspect sequence. 0 keeps the page
 // exactly as it was (relevance only).
+// memoryTopicQuotaFor resolves how many of the page's rows the ordered-aspect
+// sequence may take.
+//
+// An explicit `topic_quota` wins. Otherwise an ordering question gets one line
+// per session: measured on BEAM, those rows are what lifts event ordering from
+// 0.527 to 0.607 on the rubric, and they cannot win a place on their own — a
+// topic line carries none of the question's keywords, so every arm ranks it
+// below the fusion depth. A fact question keeps the page it had.
+func memoryTopicQuotaFor(question string, params map[string]interface{}, offset int) int {
+	if _, explicit := params["topic_quota"]; explicit {
+		return memoryTopicQuotaParam(params)
+	}
+	if offset != 0 || !memoryOrderingIntent(question) {
+		return 0
+	}
+	return memoryOrderingTopicQuota
+}
+
+// memoryOrderingTopicQuota is one line per session, the shape the measurement
+// used: BEAM's ordering answer names one dominant theme per session.
+const memoryOrderingTopicQuota = 3
+
+// memoryOrderingIntent reports whether a question asks for a sequence rather
+// than a fact. Any of the three words is enough: the sequence is supplementary
+// evidence, so a false positive costs a few page slots, not a wrong answer.
+func memoryOrderingIntent(question string) bool {
+	return memoryOrderingQuestion.MatchString(strings.TrimSpace(question))
+}
+
 func memoryTopicQuotaParam(params map[string]interface{}) int {
 	if value, ok := memoryGuardParam(params, "topic_quota"); ok && value > 0 {
 		return int(value)

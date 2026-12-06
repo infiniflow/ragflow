@@ -618,6 +618,11 @@ func TestMemoryRawQuotaForResolvesTheDefault(t *testing.T) {
 	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 0); got != memorySummaryRawQuota {
 		t.Fatalf("summary page quota = %d, want the default %d", got, memorySummaryRawQuota)
 	}
+	// A summary that opens with an auxiliary verb is still a summary: the
+	// summary branch is resolved before the yes/no shape.
+	if got := memoryRawQuotaFor("Can you summarizing my work?", map[string]interface{}{}, 0); got != memorySummaryRawQuota {
+		t.Fatalf("summary-shaped quota = %d, want %d", got, memorySummaryRawQuota)
+	}
 	if got := memoryRawQuotaFor(fact, map[string]interface{}{}, 0); got != memoryPassageRawQuota {
 		t.Fatalf("fact page quota = %d, want the passage default %d", got, memoryPassageRawQuota)
 	}
@@ -712,5 +717,52 @@ func TestSearchMemoryRawSkipsLegacyMemoriesWithoutChunks(t *testing.T) {
 	}
 	if len(rows) != 0 {
 		t.Fatalf("legacy memory returned %d transcript rows, want none", len(rows))
+	}
+}
+
+// TestMemoryTopicQuotaForGivesOrderingQuestionsTheSequence pins the default an
+// ordering question gets: explicit quota first, then one line per session, and
+// nothing for anything else.
+func TestMemoryTopicQuotaForGivesOrderingQuestionsTheSequence(t *testing.T) {
+	ordering := "Can you list the order in which I brought up different aspects of the work?"
+	fact := "What is the average response time of the dashboard API?"
+
+	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{}, 0); got != memoryOrderingTopicQuota {
+		t.Fatalf("ordering quota = %d, want %d", got, memoryOrderingTopicQuota)
+	}
+	if got := memoryTopicQuotaFor(fact, map[string]interface{}{}, 0); got != 0 {
+		t.Fatalf("fact question quota = %d, want none", got)
+	}
+	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{"topic_quota": 7}, 0); got != 7 {
+		t.Fatalf("explicit quota = %d, want 7", got)
+	}
+	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{"topic_quota": 0}, 0); got != 0 {
+		t.Fatalf("explicit zero = %d, want 0", got)
+	}
+	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{}, 40); got != 0 {
+		t.Fatalf("second page quota = %d, want none", got)
+	}
+}
+
+// TestMemoryYesNoIntentExcludesEnumerations pins the shape boundary: "Can you
+// list the order ..." opens like a yes/no question and is not one.
+func TestMemoryYesNoIntentExcludesEnumerations(t *testing.T) {
+	for _, question := range []string{
+		"Have I integrated Flask-Login for session management?",
+		"Did I ever work with Kubernetes?",
+	} {
+		if !memoryYesNoIntent(question) {
+			t.Fatalf("%q must be a yes/no question", question)
+		}
+	}
+	for _, question := range []string{
+		"Can you list the order in which I brought up different aspects?",
+		"Can you walk me through the order in which I brought up different aspects?",
+		"How many commits were merged into main?",
+		"What is the average response time?",
+	} {
+		if memoryYesNoIntent(question) {
+			t.Fatalf("%q must not be a yes/no question", question)
+		}
 	}
 }
