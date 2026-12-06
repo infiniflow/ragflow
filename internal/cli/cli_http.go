@@ -706,6 +706,8 @@ func (c *CLI) ExecuteSingleCommand(commandCount int, cmd *Command) (ResponseIf, 
 		return c.SingleSaveMessageCommand(commandCount, cmd)
 	case "single_show_current_workspace":
 		return c.SingleShowCurrentWorkspaceCommand(commandCount, cmd)
+	case "single_login_user":
+		return c.LoginUserByCommand(commandCount, cmd)
 	case "file_system_command":
 		return c.ExecuteFilesystemCommand(commandCount, cmd)
 	default:

@@ -27,9 +27,26 @@ func (p *Parser) parseSingleCommand() (*Command, error) {
 		return p.parseFileSystemCommands()
 	case TokenWS:
 		return p.parseSingleWorkspaceCommand()
+	case TokenLogin:
+		return p.parseSingleLoginUser()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}
+}
+
+// parseSingleLoginUser accepts the LOGIN line the help text advertises for the
+// default prompt. Without this branch the default prompt answered LOGIN with
+// "unknown command", so a user whose rf.yml carries no credentials could never
+// authenticate; the command reuses the API-mode parser and only renames the
+// type so the single-command dispatch table stays the single entry point.
+func (p *Parser) parseSingleLoginUser() (*Command, error) {
+	cmd, err := p.parseAPILoginUser()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Type = "single_login_user"
+
+	return cmd, nil
 }
 
 func (p *Parser) parseSingleWorkspaceCommand() (*Command, error) {

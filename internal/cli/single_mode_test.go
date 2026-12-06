@@ -5,10 +5,19 @@ import (
 	"testing"
 )
 
+// isolateFromUserConfig moves the test into an empty directory: ParseArgs reads
+// rf.yml from the working directory, so a developer's own config would
+// otherwise override the defaults these assertions expect.
+func isolateFromUserConfig(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+}
+
 // The single-command mode keeps every global flag out of the command text: a
 // leading "-" made the lexer report "expected command, got -" and the command
 // never ran.
 func TestParseArgsCommandModeStripsGlobalFlags(t *testing.T) {
+	isolateFromUserConfig(t)
 	cases := []struct {
 		args   []string
 		format OutputFormat
@@ -69,6 +78,7 @@ func TestSingleCommandDispatchCoversParserTypes(t *testing.T) {
 // connection and config flags are rejected instead of configuring the client
 // or landing in the command text.
 func TestParseArgsCommandModeRejectsConnectionFlags(t *testing.T) {
+	isolateFromUserConfig(t)
 	flags := [][]string{
 		{"-h", "10.1.2.3:9380"},
 		{"--host", "10.1.2.3:9380"},
@@ -95,6 +105,7 @@ func TestParseArgsCommandModeRejectsConnectionFlags(t *testing.T) {
 // Without the connection flags the client keeps the rf.yml defaults, and the
 // command text still loses the output switches.
 func TestParseArgsCommandModeUsesConfigDefaults(t *testing.T) {
+	isolateFromUserConfig(t)
 	cfg, err := ParseArgs([]string{"ws", "ls"})
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +123,7 @@ func TestParseArgsCommandModeUsesConfigDefaults(t *testing.T) {
 // command grammar, which has its own flags: "search -h" prints the search
 // options, so a flag-looking token there is not a connection flag to reject.
 func TestParseArgsCommandModeKeepsCommandFlags(t *testing.T) {
+	isolateFromUserConfig(t)
 	cfg, err := ParseArgs([]string{"search", "-h"})
 	if err != nil {
 		t.Fatal(err)
@@ -121,6 +133,50 @@ func TestParseArgsCommandModeKeepsCommandFlags(t *testing.T) {
 	}
 	if _, err := NewParser(*cfg.Command).Parse(CommandMode); err != nil {
 		t.Fatalf("parse %q: %v", *cfg.Command, err)
+	}
+}
+
+// The default prompt advertises LOGIN in its help text, so the line must parse
+// and reach a handler instead of failing as an unknown command.
+func TestParseSingleLoginUser(t *testing.T) {
+	cases := []struct {
+		stmt     string
+		email    string
+		password string
+	}{
+		{"LOGIN USER 'alice@example.com'", "alice@example.com", ""},
+		{"LOGIN USER 'alice@example.com';", "alice@example.com", ""},
+		{"LOGIN USER 'alice@example.com' PASSWORD 'pw'", "alice@example.com", "pw"},
+	}
+	for _, tc := range cases {
+		cmd, err := NewParser(tc.stmt).Parse(CommandMode)
+		if err != nil {
+			t.Errorf("%q: %v", tc.stmt, err)
+			continue
+		}
+		if cmd.Type != "single_login_user" {
+			t.Errorf("%q: type = %q, want single_login_user", tc.stmt, cmd.Type)
+		}
+		if email, _ := cmd.Params["email"].(string); email != tc.email {
+			t.Errorf("%q: email = %q, want %q", tc.stmt, email, tc.email)
+		}
+		if password, _ := cmd.Params["password"].(string); password != tc.password {
+			t.Errorf("%q: password = %q, want %q", tc.stmt, password, tc.password)
+		}
+	}
+}
+
+// The parsed login must be dispatched, not fall through to "single command
+// mode: <type>". The handler then stops at the password prompt, which cannot
+// be answered from a test's stdin, so only the dispatch error is checked.
+func TestSingleLoginUserReachesItsHandler(t *testing.T) {
+	cmd, err := NewParser("LOGIN USER 'alice@example.com'").Parse(CommandMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &CLI{Config: &CommandLineConfig{OutputFormat: OutputFormatPlain}}
+	if _, err := c.ExecuteSingleCommand(1, cmd); err != nil && strings.Contains(err.Error(), "single command mode") {
+		t.Fatalf("login is not dispatched: %v", err)
 	}
 }
 
@@ -184,6 +240,7 @@ func TestSingleWorkspaceNameMayBeReservedWord(t *testing.T) {
 // consumed "-o --host" let the connection flag through the rejection above and
 // ran "ws ls" with the default format.
 func TestParseArgsCommandModeRejectsOutputWithoutValue(t *testing.T) {
+	isolateFromUserConfig(t)
 	for _, args := range [][]string{
 		{"-o", "--host", "ws", "ls"},
 		{"-o"},
