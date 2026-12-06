@@ -21,6 +21,9 @@ type budgetChatInvoker struct {
 type budgetReply struct {
 	content string
 	err     error
+	// delay overrides the invoker's delay for this one reply, so a test can make
+	// a single call slow without making every call slow.
+	delay time.Duration
 }
 
 func (s *budgetChatInvoker) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
@@ -28,6 +31,13 @@ func (s *budgetChatInvoker) Chat(ctx context.Context, req ChatRequest) (*ChatRes
 	index := s.calls
 	s.calls++
 	delay := s.delay
+	var reply budgetReply
+	if index < len(s.replies) {
+		reply = s.replies[index]
+		if reply.delay > 0 {
+			delay = reply.delay
+		}
+	}
 	s.mu.Unlock()
 	if delay > 0 {
 		time.Sleep(delay)
@@ -35,7 +45,6 @@ func (s *budgetChatInvoker) Chat(ctx context.Context, req ChatRequest) (*ChatRes
 	if index >= len(s.replies) {
 		return nil, errors.New("connection timeout")
 	}
-	reply := s.replies[index]
 	if reply.err != nil {
 		return nil, reply.err
 	}
@@ -109,6 +118,34 @@ func TestAnUnansweredCallStillHasItsOwnAttemptCap(t *testing.T) {
 	}
 	if invoker.calls != 3 {
 		t.Errorf("calls = %d, want 3 (1 call + 2 unanswered retries)", invoker.calls)
+	}
+}
+
+// TestAMalformedReplyDoesNotSpendTheHangBudget is the mirror image of the test
+// above, and the one review asked for. The budget is named after calls that do
+// not answer, so a call that answers *badly* must not be charged for it: this
+// invoker spends 250ms on a malformed reply with a 200ms budget, and an
+// accounting that measured wall clock from the first call would then refuse to
+// retry the transient failure that follows - although nothing had hung yet.
+func TestAMalformedReplyDoesNotSpendTheHangBudget(t *testing.T) {
+	slowGarbled := garbled()
+	slowGarbled.delay = 250 * time.Millisecond
+	invoker := &budgetChatInvoker{replies: []budgetReply{
+		// One reply is slow and wrong; the second call fails fast; the third
+		// answers. The slow malformed call is longer than the whole budget.
+		slowGarbled, hung(), answered(`{"ok": true}`),
+	}}
+	ctx := WithRetryDelay(t.Context(), time.Millisecond)
+	ctx = WithHangBudget(ctx, 200*time.Millisecond)
+	got, err := GenJSON(ctx, invoker, ChatRequest{}, 2)
+	if err != nil {
+		t.Fatalf("GenJSON returned %v, want the third call's answer", err)
+	}
+	if got["ok"] != true {
+		t.Fatalf("result = %#v, want the parsed answer", got)
+	}
+	if invoker.calls != 3 {
+		t.Fatalf("calls = %d, want 3: a malformed reply's latency is not time spent waiting for an answer", invoker.calls)
 	}
 }
 

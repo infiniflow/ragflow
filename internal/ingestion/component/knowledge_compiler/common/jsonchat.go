@@ -134,9 +134,21 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 	calls := 0
 	malformed := 0
 	unanswered := 0
-	hangDeadline := time.Now().Add(hangBudget)
+	// hangSpent accumulates the time spent *inside* calls that never answered.
+	//
+	// This used to be a deadline computed before the first call, which made the
+	// latency of a malformed reply - a call that did answer - eat the time
+	// reserved for calls that do not. Nine slow malformed replies left one
+	// minute of budget for an endpoint that had not answered at all yet, and the
+	// loop gave up on it without ever waiting the ten minutes the constant names.
+	//
+	// The backoff sleeps are deliberately excluded too: they are our own pause,
+	// not the model thinking, and maxRetries already bounds how many there can
+	// be.
+	var hangSpent time.Duration
 	for {
 		calls++
+		started := time.Now()
 		resp, err := chat.Chat(ctx, req)
 		if err != nil {
 			// Permanent chat errors (auth, unknown model, context-length,
@@ -151,10 +163,12 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 			// with a fresh LLM call.
 			lastErr = err
 			unanswered++
+			hangSpent += time.Since(started)
 			// Two ways out for an endpoint that never answers: its own attempt cap
-			// (so a fast-failing endpoint does not spin) and the wall clock (so a
-			// slow one does not consume the budget the format retries need).
-			if unanswered > maxRetries || !time.Now().Before(hangDeadline) {
+			// (so a fast-failing endpoint does not spin) and the time actually
+			// spent waiting on it (so a slow one cannot keep the caller for an
+			// hour).
+			if unanswered > maxRetries || hangSpent > hangBudget {
 				if message, ok := failureReporter.FailureMessage(calls, maxRetries+1, 0, lastErr, true); ok {
 					runtime.ReportProgressMessage(ctx, "Compiler", message)
 				}
