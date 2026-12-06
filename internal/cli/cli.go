@@ -456,9 +456,9 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 			case "-v", "--verbose", "--ingestor", "--help", "-help", "--version", "-V":
 				continue
 			case "-t", "--token":
-				return nil, fmt.Errorf("token is invalid in ingestor mode")
+				return nil, fmt.Errorf("token is invalid in syncer mode")
 			case "-f", "--config":
-				return nil, fmt.Errorf("config is invalid in ingestor mode")
+				return nil, fmt.Errorf("config is invalid in syncer mode")
 			case "--admin", "--api", "--chatter":
 				return nil, fmt.Errorf("unexpected parameter: %s", arg)
 			}
@@ -700,8 +700,8 @@ Configuration File:
   The CLI reads rf.yml from the current directory when it exists.
   Single-command mode takes the connection settings only from rf.yml: every
   other argument is part of the command, and the connection flags
-  (-h/-t/-u/-p/-f/-k) are rejected there. Use -f or --config to select another
-  file in admin and user mode; the ingestor and syncer modes reject it.
+  (-h/-t/-u/-p/-f/-k) are rejected there. Only API mode takes -f or --config to
+  select another file; the admin, ingestor and syncer modes reject it.
 
   Config file format:
     host: 127.0.0.1:9380

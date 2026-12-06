@@ -275,3 +275,25 @@ func TestParseArgsCommandModeRejectsOutputWithoutValue(t *testing.T) {
 		}
 	}
 }
+
+// Every mode that refuses -f must name itself: the syncer branch used to
+// report "config is invalid in ingestor mode", which sent users to the wrong
+// mode when they tried to point the syncer at another config file.
+func TestParseArgsConfigRejectionNamesTheMode(t *testing.T) {
+	isolateFromUserConfig(t)
+	for _, tc := range []struct {
+		mode string
+		want string
+	}{
+		{"--admin", "admin mode"},
+		{"--ingestor", "ingestor mode"},
+		{"--syncer", "syncer mode"},
+	} {
+		for _, flag := range []string{"-f", "--config"} {
+			_, err := ParseArgs([]string{tc.mode, flag, "other.yml"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s %s: err = %v, want a rejection naming %q", tc.mode, flag, err, tc.want)
+			}
+		}
+	}
+}
