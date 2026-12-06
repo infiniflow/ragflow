@@ -179,3 +179,18 @@ func TestSingleWorkspaceNameMayBeReservedWord(t *testing.T) {
 		t.Fatal("a quoted string is not a workspace name")
 	}
 }
+
+// An output switch without a value must not swallow the next token: the
+// consumed "-o --host" let the connection flag through the rejection above and
+// ran "ws ls" with the default format.
+func TestParseArgsCommandModeRejectsOutputWithoutValue(t *testing.T) {
+	for _, args := range [][]string{
+		{"-o", "--host", "ws", "ls"},
+		{"-o"},
+		{"ws", "ls", "-o"},
+	} {
+		if _, err := ParseArgs(args); err == nil || !strings.Contains(err.Error(), "output format") {
+			t.Errorf("%v: err = %v, want a missing output format error", args, err)
+		}
+	}
+}

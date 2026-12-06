@@ -529,9 +529,13 @@ func collectSingleCommandArgs(args []string) ([]string, error) {
 
 		switch arg {
 		case "-o", "--output":
-			if i+1 < len(args) {
-				i++
+			// A missing value must not swallow the next token: "-o --host ws
+			// ls" would otherwise consume the connection flag here, skip the
+			// rejection below, and run the command with a default format.
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return nil, fmt.Errorf("%s requires an output format", arg)
 			}
+			i++
 			continue
 		case "-v", "--verbose", "--help", "-help", "--version", "-V":
 			continue
