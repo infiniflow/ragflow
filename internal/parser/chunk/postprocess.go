@@ -17,6 +17,7 @@
 package chunk
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"ragflow/internal/common"
@@ -43,6 +44,20 @@ type PostprocessOperator struct {
 	filter *filterConfig
 }
 
+func toPostprocessInt(v any) (int, bool) {
+	if v == nil {
+		return 0, false
+	}
+	if _, isBool := v.(bool); isBool {
+		return 0, false
+	}
+	if n, isJSONNum := v.(json.Number); isJSONNum {
+		i, err := n.Int64()
+		return int(i), err == nil
+	}
+	return common.ToInt(v)
+}
+
 func NewPostprocessOperator(config map[string]interface{}) (*PostprocessOperator, error) {
 	op := &PostprocessOperator{}
 
@@ -50,7 +65,7 @@ func NewPostprocessOperator(config map[string]interface{}) (*PostprocessOperator
 	if m, ok := config["merge"].(map[string]interface{}); ok {
 		op.merge = &mergeConfig{}
 		if rawTS, exists := m["target_size"]; exists {
-			ts, ok := common.ToInt(rawTS)
+			ts, ok := toPostprocessInt(rawTS)
 			if !ok {
 				return nil, fmt.Errorf("invalid target_size %v", rawTS)
 			}
@@ -64,7 +79,7 @@ func NewPostprocessOperator(config map[string]interface{}) (*PostprocessOperator
 	if f, ok := config["filter"].(map[string]interface{}); ok {
 		op.filter = &filterConfig{}
 		if rawMin, exists := f["min_length"]; exists {
-			v, ok := common.ToInt(rawMin)
+			v, ok := toPostprocessInt(rawMin)
 			if !ok {
 				return nil, fmt.Errorf("invalid min_length %v", rawMin)
 			}

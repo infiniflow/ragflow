@@ -17,6 +17,7 @@
 package chunk
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -215,6 +216,33 @@ func TestNewPostprocessOperatorAcceptsIntTypes(t *testing.T) {
 		"filter": map[string]interface{}{"min_length": "bad"},
 	}); err == nil {
 		t.Fatal("expected error for non-numeric min_length")
+	}
+
+	numOp, err := NewPostprocessOperator(map[string]interface{}{
+		"merge":  map[string]interface{}{"target_size": json.Number("15")},
+		"filter": map[string]interface{}{"min_length": json.Number("4")},
+	})
+	if err != nil {
+		t.Fatalf("NewPostprocessOperator rejected json.Number: %v", err)
+	}
+	if numOp.merge == nil || numOp.merge.TargetSize != 15 {
+		t.Fatalf("merge = %+v, want TargetSize=15", numOp.merge)
+	}
+	if numOp.filter == nil || numOp.filter.MinLength != 4 {
+		t.Fatalf("filter = %+v, want MinLength=4", numOp.filter)
+	}
+
+	for _, invalid := range []any{true, false, nil} {
+		if _, err := NewPostprocessOperator(map[string]interface{}{
+			"merge": map[string]interface{}{"target_size": invalid},
+		}); err == nil {
+			t.Fatalf("expected error for target_size=%#v", invalid)
+		}
+		if _, err := NewPostprocessOperator(map[string]interface{}{
+			"filter": map[string]interface{}{"min_length": invalid},
+		}); err == nil {
+			t.Fatalf("expected error for min_length=%#v", invalid)
+		}
 	}
 }
 
