@@ -180,11 +180,34 @@ func TestSingleLoginUserReachesItsHandler(t *testing.T) {
 	}
 }
 
+// A password given on the command line must be used, not thrown away for a
+// prompt that stdin cannot answer: with no password in the statement the
+// handler still reaches the prompt, but with one it must go straight to the
+// server and fail on the connection instead.
+func TestSingleLoginUserUsesSuppliedPassword(t *testing.T) {
+	c := &CLI{Config: &CommandLineConfig{OutputFormat: OutputFormatPlain}}
+
+	cmd, err := NewParser("LOGIN USER 'alice@example.com' PASSWORD 'pw'").Parse(CommandMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.ExecuteSingleCommand(1, cmd)
+	if err == nil {
+		t.Fatal("login without a reachable server must fail")
+	}
+	if strings.Contains(err.Error(), "no password provided") {
+		t.Fatalf("the supplied password was discarded for the prompt: %v", err)
+	}
+	if !strings.Contains(err.Error(), "authentication failed") {
+		t.Fatalf("err = %v, want an authentication failure", err)
+	}
+}
+
 // A reserved word is a valid unquoted one-word question: "retrieve find" must
 // ask "find", not fail, while ON keeps its grammar role before the dataset
 // clause.
 func TestParseAPIRetrieveBareKeywordQuestion(t *testing.T) {
-	for _, question := range []string{"hello", "find", "ws", "new", "list", "save"} {
+	for _, question := range []string{"hello", "find", "ws", "new", "list", "save", "by", "date", "group", "groups", "features", "deploy"} {
 		cmd, err := NewParser(`retrieve ` + question + ` on datasets "kb"`).Parse(APIMode)
 		if err != nil {
 			t.Errorf("question %q: %v", question, err)
@@ -216,6 +239,7 @@ func TestSingleWorkspaceNameMayBeReservedWord(t *testing.T) {
 		{"ws use date", "workspace", "date"},
 		{"ws new features", "new_workspace", "features"},
 		{"ws delete groups", "workspace", "groups"},
+		{"ws use deploy", "workspace", "deploy"},
 	}
 	for _, tc := range cases {
 		cmd, err := NewParser(tc.stmt).Parse(CommandMode)

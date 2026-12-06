@@ -2725,7 +2725,7 @@ func (p *Parser) parseAPIRetrieve() (*Command, error) {
 		if err != nil {
 			return nil, err
 		}
-	} else if p.curToken.Type == TokenIdentifier || (isKeyword(p.curToken.Type) && p.curToken.Type != TokenOn) {
+	} else if isBareWord(p.curToken.Type) && p.curToken.Type != TokenOn {
 		// An unquoted one-word question may be a word the lexer reserves for a
 		// command ("retrieve find"). Only ON keeps its grammar meaning, since it
 		// introduces the dataset clause right after the question.

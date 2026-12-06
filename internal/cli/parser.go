@@ -320,6 +320,14 @@ func isKeyword(tokenType int) bool {
 	return tokenType >= TokenLogin && tokenType <= TokenPanic
 }
 
+// isBareWord reports whether the token may stand alone where a bare word is
+// accepted, such as a name or an unquoted one-word question. isKeyword stops at
+// TokenPanic, so it misses BY, DATE, GROUP, GROUPS, FEATURES and DEPLOY, which
+// the lexer emits after that boundary.
+func isBareWord(tokenType int) bool {
+	return tokenType == TokenIdentifier || (tokenType >= TokenLogin && tokenType <= TokenDeploy)
+}
+
 // isCECommand checks if the given string is a Filesystem command
 func isCECommand(s string) bool {
 	upper := strings.ToUpper(s)

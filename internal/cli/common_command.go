@@ -39,28 +39,16 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return nil, fmt.Errorf("email not provided")
 	}
 
-	maxAttempts := 3
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		fmt.Printf("Please input your password: ")
-
-		password, err := ReadPassword()
-
-		if password == "" {
-			if attempt < maxAttempts {
-				fmt.Println("Password cannot be empty, please try again")
-				continue
-			}
-			return nil, fmt.Errorf("no password provided after 3 attempts")
+	// A password parsed from the command line replaces the prompt: prompting
+	// again would discard it, and with stdin at EOF the command fails despite
+	// having received one. Repeating the same credential cannot succeed, so it
+	// gets a single attempt instead of the interactive retry budget.
+	if password, ok := cmd.Params["password"].(string); ok && password != "" {
+		if err := c.VerifyAuth(email, password); err != nil {
+			return nil, fmt.Errorf("authentication failed: %w", err)
 		}
-
-		if err = c.VerifyAuth(email, password); err != nil {
-			if attempt < maxAttempts {
-				fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
-				continue
-			}
-			return nil, fmt.Errorf("authentication failed after %d attempts", maxAttempts)
-		}
-		break
+	} else if err := c.promptAndVerifyLogin(email); err != nil {
+		return nil, err
 	}
 
 	var result SimpleResponse
@@ -69,6 +57,35 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 	result.Message = "Login successful"
 
 	return &result, nil
+}
+
+// promptAndVerifyLogin asks for the password and verifies it, retrying up to
+// three times so a typo does not end the session.
+func (c *CLI) promptAndVerifyLogin(email string) error {
+	const maxAttempts = 3
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		fmt.Printf("Please input your password: ")
+
+		password, _ := ReadPassword()
+
+		if password == "" {
+			if attempt < maxAttempts {
+				fmt.Println("Password cannot be empty, please try again")
+				continue
+			}
+			return fmt.Errorf("no password provided after %d attempts", maxAttempts)
+		}
+
+		if err := c.VerifyAuth(email, password); err != nil {
+			if attempt < maxAttempts {
+				fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
+				continue
+			}
+			return fmt.Errorf("authentication failed after %d attempts", maxAttempts)
+		}
+		return nil
+	}
+	return fmt.Errorf("no password provided after %d attempts", maxAttempts)
 }
 
 // LoginUserInteractive performs interactive login with username and password
