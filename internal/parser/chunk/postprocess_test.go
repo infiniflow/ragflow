@@ -190,3 +190,60 @@ func TestMergeChunksOversizeUnitStandsAloneCJK(t *testing.T) {
 		t.Fatalf("oversize CJK unit must stand alone: got %q, want %q", got, want)
 	}
 }
+
+func TestNewPostprocessOperatorAcceptsIntTypes(t *testing.T) {
+	op, err := NewPostprocessOperator(map[string]interface{}{
+		"merge":  map[string]interface{}{"target_size": 12},
+		"filter": map[string]interface{}{"min_length": 3},
+	})
+	if err != nil {
+		t.Fatalf("NewPostprocessOperator returned error: %v", err)
+	}
+	if op.merge == nil || op.merge.TargetSize != 12 {
+		t.Fatalf("merge = %+v, want TargetSize=12", op.merge)
+	}
+	if op.filter == nil || op.filter.MinLength != 3 {
+		t.Fatalf("filter = %+v, want MinLength=3", op.filter)
+	}
+
+	if _, err := NewPostprocessOperator(map[string]interface{}{
+		"merge": map[string]interface{}{"target_size": "bad"},
+	}); err == nil {
+		t.Fatal("expected error for non-numeric target_size")
+	}
+	if _, err := NewPostprocessOperator(map[string]interface{}{
+		"filter": map[string]interface{}{"min_length": "bad"},
+	}); err == nil {
+		t.Fatal("expected error for non-numeric min_length")
+	}
+}
+
+func TestMergeChunksDoesNotMutateInputMetadata(t *testing.T) {
+	op, err := NewPostprocessOperator(map[string]interface{}{
+		"merge": map[string]interface{}{"target_size": 50},
+	})
+	if err != nil {
+		t.Fatalf("NewPostprocessOperator returned error: %v", err)
+	}
+
+	firstMeta := map[string]interface{}{"source": "a", "shared": "first"}
+	secondMeta := map[string]interface{}{"shared": "second", "extra": "b"}
+	ctx := &ChunkContext{
+		SplitChunks: []ChunkData{
+			{Content: "one", Index: 0, Metadata: firstMeta},
+			{Content: "two", Index: 1, Metadata: secondMeta},
+		},
+	}
+	if err := op.Execute(ctx); err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	if firstMeta["shared"] != "first" {
+		t.Fatalf("input metadata mutated: shared=%v, want first", firstMeta["shared"])
+	}
+	if _, leaked := firstMeta["extra"]; leaked {
+		t.Fatalf("input metadata gained merged key extra: %v", firstMeta)
+	}
+	if len(ctx.ResultChunks) != 1 || ctx.ResultChunks[0].Metadata["extra"] != "b" {
+		t.Fatalf("merged chunk metadata = %+v, want extra=b", ctx.ResultChunks)
+	}
+}
