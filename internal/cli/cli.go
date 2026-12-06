@@ -302,7 +302,6 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 		if err != nil {
 			return nil, err
 		}
-		}
 
 		APIClientConfig, err := ReadAPIServerConfig(defaultApiServerConfig, configFile)
 		if err != nil {
@@ -1131,14 +1130,16 @@ func (c *CLI) prepareAuth() error {
 		}
 		return c.promptAndVerifyPassword(*adminConfig.AdminName)
 	case IngestorMode:
-		ingestorConfig := c.Config.IngestorClientConfig
-		if ingestorConfig.AdminName == nil || ingestorConfig.AdminPassword != nil {
+		ingestorMode := c.Config.IngestorClientConfig
+		ingestorConfig := ingestorMode.IngestorServerMap[ingestorMode.CurrentIngestorServer]
+		if ingestorConfig == nil || ingestorConfig.AdminName == nil || ingestorConfig.AdminPassword != nil {
 			return nil
 		}
 		return c.promptAndVerifyPassword(*ingestorConfig.AdminName)
 	case SyncerMode:
-		fileSyncerConfig := c.Config.FileSyncerClientConfig
-		if fileSyncerConfig.AdminName == nil || fileSyncerConfig.AdminPassword != nil {
+		syncerMode := c.Config.FileSyncerClientConfig
+		fileSyncerConfig := syncerMode.SyncerServerMap[syncerMode.CurrentFileSyncerServer]
+		if fileSyncerConfig == nil || fileSyncerConfig.AdminName == nil || fileSyncerConfig.AdminPassword != nil {
 			return nil
 		}
 		return c.promptAndVerifyPassword(*fileSyncerConfig.AdminName)
