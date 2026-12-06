@@ -110,6 +110,12 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 	if len(retryMax) > 0 {
 		maxRetries = retryMax[0]
 	}
+	// maxCalls is the worst case this loop can reach: maxRetries+1 calls stop on
+	// the unanswered cap, another maxRetries+1 stop on the malformed cap, and the
+	// last one is counted twice. It is the number the progress messages must
+	// divide by - reporting maxRetries+1 made a run of two hangs and two garbled
+	// replies announce "attempt 4/3".
+	maxCalls := 2*maxRetries + 1
 	req.JSONMode = true
 	// GenJSON owns retries for both transport failures and malformed JSON. Tell
 	// the production ChatInvoker to make exactly one provider request per outer
@@ -154,7 +160,7 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 			// Permanent chat errors (auth, unknown model, context-length,
 			// cancelled ctx) cannot succeed on a retry; escape immediately.
 			if !common.IsTransientError(err) {
-				if message, ok := failureReporter.FailureMessage(calls, maxRetries+1, 0, err, true); ok {
+				if message, ok := failureReporter.FailureMessage(calls, maxCalls, 0, err, true); ok {
 					runtime.ReportProgressMessage(ctx, "Compiler", message)
 				}
 				return nil, err
@@ -169,7 +175,7 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 			// spent waiting on it (so a slow one cannot keep the caller for an
 			// hour).
 			if unanswered > maxRetries || hangSpent > hangBudget {
-				if message, ok := failureReporter.FailureMessage(calls, maxRetries+1, 0, lastErr, true); ok {
+				if message, ok := failureReporter.FailureMessage(calls, maxCalls, 0, lastErr, true); ok {
 					runtime.ReportProgressMessage(ctx, "Compiler", message)
 				}
 				break
@@ -208,7 +214,7 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 			lastErr = fmt.Errorf("knowledge_compiler: LLM response is not parseable JSON (%d bytes)", len(resp.Content))
 			malformed++
 			if malformed > maxRetries {
-				if message, ok := failureReporter.FailureMessage(calls, maxRetries+1, 0, lastErr, true); ok {
+				if message, ok := failureReporter.FailureMessage(calls, maxCalls, 0, lastErr, true); ok {
 					runtime.ReportProgressMessage(ctx, "Compiler", message)
 				}
 				break
@@ -218,7 +224,7 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 		// first call failure -> baseDelay) before reporting and sleeping, so the
 		// progress message names the wait the caller is about to take.
 		d := common.ExponentialBackoff(baseDelay, time.Minute, calls)
-		if message, ok := failureReporter.FailureMessage(calls, maxRetries+1, d, lastErr, false); ok {
+		if message, ok := failureReporter.FailureMessage(calls, maxCalls, d, lastErr, false); ok {
 			runtime.ReportProgressMessage(ctx, "Compiler", message)
 		}
 		common.Info("knowledge_compiler: GenJSON attempt failed, retrying",

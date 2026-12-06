@@ -3,9 +3,13 @@ package common
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
+
+	"ragflow/internal/agent/runtime"
 )
 
 // budgetChatInvoker replays a fixed sequence of replies, one per call, and
@@ -165,5 +169,48 @@ func TestASlowEndpointStopsWhenTheClockSaysSo(t *testing.T) {
 	}
 	if invoker.calls > 3 {
 		t.Fatalf("calls = %d, want at most 3: a 200ms budget cannot hold three 150ms calls", invoker.calls)
+	}
+}
+
+// attemptFraction matches the "attempt N/M" shape the retry reporter prints. The
+// two numbers are what a caller watching a compile sees, so a numerator above
+// the denominator is the caller being told the run is further than it can go.
+var attemptFraction = regexp.MustCompile(`attempt (\d+)/(\d+)`)
+
+// TestProgressMessagesNeverNameAnAttemptAboveTheTotal covers the worst case the
+// two independent caps allow: with maxRetries=2 the loop may make two malformed
+// replies, two unanswered calls and then a fifth call that ends it. The reporter
+// used to be told the total was maxRetries+1 = 3, so that fifth call was
+// announced as "attempt 5/3".
+func TestProgressMessagesNeverNameAnAttemptAboveTheTotal(t *testing.T) {
+	invoker := &budgetChatInvoker{replies: []budgetReply{
+		garbled(), hung(), garbled(), hung(), hung(),
+	}}
+	var messages []string
+	ctx := runtime.WithProgressMessageCallback(t.Context(), func(component, message string) {
+		messages = append(messages, message)
+	})
+	ctx = WithRetryDelay(ctx, time.Millisecond)
+	// A generous clock budget keeps the attempt caps in charge here.
+	ctx = WithHangBudget(ctx, time.Hour)
+	if _, err := GenJSON(ctx, invoker, ChatRequest{}, 2); err == nil {
+		t.Fatal("want an error once both caps are spent")
+	}
+	// Without this the assertion below could pass on a run that never got past
+	// its third call.
+	if invoker.calls < 4 {
+		t.Fatalf("calls = %d, want at least 4: this test is about the calls past maxRetries+1", invoker.calls)
+	}
+	if len(messages) == 0 {
+		t.Fatal("want progress messages")
+	}
+	for _, message := range messages {
+		for _, match := range attemptFraction.FindAllStringSubmatch(message, -1) {
+			attempt, _ := strconv.Atoi(match[1])
+			total, _ := strconv.Atoi(match[2])
+			if attempt > total {
+				t.Fatalf("message reports attempt %d of %d: %q", attempt, total, message)
+			}
+		}
 	}
 }
