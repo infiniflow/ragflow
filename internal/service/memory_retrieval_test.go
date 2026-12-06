@@ -696,3 +696,21 @@ func TestMemoryRawQuotaForKeepsYesNoQuestionsFactsOnly(t *testing.T) {
 		t.Fatalf("a counting question got %d passage rows, want %d", got, memoryPassageRawQuota)
 	}
 }
+
+// TestSearchMemoryRawSkipsLegacyMemoriesWithoutChunks pins the guard that keeps a
+// pre-chunk memory from paging whole sessions: six of those rows would be a
+// million characters, which is the entire context for one question.
+func TestSearchMemoryRawSkipsLegacyMemoriesWithoutChunks(t *testing.T) {
+	service := memoryFactsTestService(&armsRecordingEngine{
+		answer: func(*enginetypes.SearchRequest) ([]map[string]interface{}, error) { return nil, nil },
+	})
+	rows, err := service.searchMemoryRaw(t.Context(), memoryFactsTestMemories(),
+		map[string]interface{}{"memory_id": []string{"mem-1"}, "message_type": []string{"memory_facts"}},
+		"summarize the project", 0.2, 6, true)
+	if err != nil {
+		t.Fatalf("searchMemoryRaw() error = %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("legacy memory returned %d transcript rows, want none", len(rows))
+	}
+}

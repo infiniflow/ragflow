@@ -662,12 +662,11 @@ func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.
 	// sequence, and a memory without one falls back to a single read.
 	sessions := s.memorySessions(ctx, memories, conditionDict, memoryTranscriptSessionCap)
 	if len(sessions) == 0 {
-		rows, err := s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
-		if err != nil || len(rows) > 0 {
-			return rows, err
-		}
-		scope["message_type"] = []string{"raw"}
-		return s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
+		// A memory ingested before chunks existed has only the whole-session row,
+		// which is a hundred and sixty thousand characters: paging several of
+		// those would spend the entire context on one question. It gets no
+		// passages and keeps the facts page it has always had.
+		return nil, nil
 	}
 	perSession := limit / len(sessions)
 	if perSession < 1 {
@@ -694,10 +693,6 @@ func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.
 			continue
 		}
 		page = append(page, rows...)
-	}
-	if len(page) == 0 {
-		scope["message_type"] = []string{"raw"}
-		return s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
 	}
 	return page, nil
 }
