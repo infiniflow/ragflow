@@ -150,18 +150,22 @@ const openDataLoaderBleedTolerance = 0.1
 // this adapter cannot read, so a box that cannot belong to its page is taken
 // as evidence of a different space.
 func openDataLoaderItemsWithGeometry(root any, pageSizes map[int][2]float64) ([]map[string]any, []string) {
+	return openDataLoaderItemsWithTableBudget(root, pageSizes, openDataLoaderTableSlotBudget)
+}
+
+func openDataLoaderItemsWithTableBudget(root any, pageSizes map[int][2]float64, tableBudget int) ([]map[string]any, []string) {
 	var blocks []ExternalBlock
 	var tableOverBudget bool
 	var walk func(any)
 	walk = func(node any) {
 		switch v := node.(type) {
 		case map[string]any:
-			if block, ok, overBudget := openDataLoaderBlock(v); ok {
+			if block, ok, overBudget := openDataLoaderBlock(v, tableBudget); ok {
 				tableOverBudget = tableOverBudget || overBudget
 				blocks = append(blocks, block)
-				if block.Type == ExternalBlockTable && (!overBudget || rowsHaveText(block.TableCells) || strings.TrimSpace(block.Text) != "") {
-					// A rendered table or a legacy fallback already represents this
-					// content. If only the nested layout was omitted, retain descendant text.
+				if block.Type == ExternalBlockTable {
+					// The table block already represents its cells, including the
+					// plain-text fallback when the nested layout exceeds the budget.
 					return
 				}
 			}
@@ -189,7 +193,7 @@ func openDataLoaderItemsWithGeometry(root any, pageSizes map[int][2]float64) ([]
 
 // openDataLoaderBlock reads one typed element. Nodes without a type are
 // containers and yield no block.
-func openDataLoaderBlock(el map[string]any) (block ExternalBlock, ok, tableOverBudget bool) {
+func openDataLoaderBlock(el map[string]any, tableBudget int) (block ExternalBlock, ok, tableOverBudget bool) {
 	rawType, _ := el["type"].(string)
 	t := strings.ToLower(strings.TrimSpace(rawType))
 	if t == "" {
@@ -209,10 +213,13 @@ func openDataLoaderBlock(el map[string]any) (block ExternalBlock, ok, tableOverB
 		// Markup wins over cells, so the cells are read only without it. A
 		// nested rows/cells table is rendered to markup so its spans survive.
 		if strings.TrimSpace(block.HTML) == "" {
-			block.HTML, tableOverBudget = openDataLoaderNestedTableHTML(el, openDataLoaderTableSlotBudget)
+			block.HTML, tableOverBudget = openDataLoaderNestedTableHTML(el, tableBudget)
 		}
 		if strings.TrimSpace(block.HTML) == "" {
 			block.TableCells = openDataLoaderCellRows(el["cells"])
+			if tableOverBudget && !rowsHaveText(block.TableCells) {
+				block.Text = openDataLoaderNestedTableText(el, block.Text)
+			}
 		}
 	case "image", "picture", "figure":
 		block.Type = ExternalBlockFigure
@@ -516,6 +523,32 @@ func openDataLoaderTableCellText(cell map[string]any) string {
 	}
 	walk(cell["kids"])
 	return strings.Join(parts, "\n")
+}
+
+// openDataLoaderNestedTableText retains the actual cells without expanding
+// their coordinates or spans. Keep a distinct table summary once.
+func openDataLoaderNestedTableText(el map[string]any, summary string) string {
+	rows, _ := el["rows"].([]any)
+	var parts []string
+	for _, rawRow := range rows {
+		row, _ := rawRow.(map[string]any)
+		cells, _ := row["cells"].([]any)
+		for _, rawCell := range cells {
+			cell, _ := rawCell.(map[string]any)
+			if body := openDataLoaderTableCellText(cell); body != "" {
+				parts = append(parts, body)
+			}
+		}
+	}
+	summary = strings.TrimSpace(summary)
+	if len(parts) == 0 {
+		return summary
+	}
+	body := strings.Join(parts, "\n")
+	if summary == "" || summary == body || slices.Contains(parts, summary) {
+		return body
+	}
+	return summary + "\n" + body
 }
 
 func openDataLoaderCellRows(raw any) [][]string {

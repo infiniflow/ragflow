@@ -507,3 +507,36 @@ func TestOpenDataLoaderNestedTableSlotBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenDataLoaderItems_NestedTableBudgetKeepsText(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		summary string
+		want    string
+	}{
+		{"distinct summary", "Quarterly figures", "Quarterly figures\nRevenue\n30"},
+		{"summary repeats one cell", "Revenue", "Revenue\n30"},
+		{"summary repeats all cells", "Revenue\n30", "Revenue\n30"},
+		{"no summary", "", "Revenue\n30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cell := func(col int, text string) any {
+				return map[string]any{
+					"type": "table cell", "column number": col,
+					"kids": []any{map[string]any{"type": "paragraph", "content": text}},
+				}
+			}
+			table := map[string]any{
+				"type": "table", "content": tc.summary,
+				"rows": []any{map[string]any{"type": "table row", "cells": []any{cell(1, "Revenue"), cell(2, "30")}}},
+			}
+			items, warnings := openDataLoaderItemsWithTableBudget(table, nil, 1)
+			if len(items) != 1 || items[0]["text"] != tc.want {
+				t.Fatalf("items = %#v, want one plain-text item with %q", items, tc.want)
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], "rendering budget") {
+				t.Fatalf("warnings = %v, want a budget warning", warnings)
+			}
+		})
+	}
+}
