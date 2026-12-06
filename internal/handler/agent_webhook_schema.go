@@ -24,14 +24,15 @@ package handler
 //
 // Edge cases preserved:
 //   - "file" type maps to []any (a list of parsed file descriptors).
-//   - "array" accepts a JSON-decoded list; "array<inner>" validates each
-//     element against `inner`.
+//   - "array" accepts a JSON-decoded list, and a repeated form field ([]string);
+//     "array<inner>" validates each element against `inner`.
 //   - "object" must decode to map[string]any.
 //   - Empty data sections yield an empty map (NOT nil) so downstream
 //     components can index without a nil check.
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -151,8 +152,18 @@ func validateType(value any, t string) bool {
 			// An integer literal wider than int64 stays json.Number through
 			// normalizeJSONNumbers so its digits survive (Python's int is
 			// arbitrary precision). It is still a number.
-			_, err := value.(json.Number).Float64()
-			return err == nil
+			//
+			// Float64 has a range, the literal may not: 10^400 overflows and
+			// comes back as strconv.ErrRange. That is a *range* complaint,
+			// not a syntax one - the digits are a perfectly good JSON number
+			// and Python accepts them - so it must not turn into a type
+			// mismatch. Anything else (a literal that is not a number at all)
+			// stays a mismatch.
+			if _, err := value.(json.Number).Float64(); err != nil {
+				var numErr *strconv.NumError
+				return errors.As(err, &numErr) && errors.Is(numErr.Err, strconv.ErrRange)
+			}
+			return true
 		}
 		return false
 	case "boolean":
@@ -165,7 +176,7 @@ func validateType(value any, t string) bool {
 		return value == nil
 	}
 	if strings.HasPrefix(t, "array") {
-		list, ok := value.([]any)
+		list, ok := asAnyList(value)
 		if !ok {
 			return false
 		}
@@ -190,6 +201,26 @@ func validateType(value any, t string) bool {
 	return true
 }
 
+// asAnyList accepts every representation of a JSON array that reaches
+// validateType: the decoded `[]any`, and the `[]string` that *repeated form
+// fields* produce. A multipart body, a query string and a urlencoded body all
+// allow `tag=urgent&tag=erp`; each of them arrives here as []string, so a
+// schema that says `array<string>` has to accept it - otherwise the field is
+// rejected for the one thing the caller did that JSON itself cannot do.
+func asAnyList(value any) ([]any, bool) {
+	switch list := value.(type) {
+	case []any:
+		return list, true
+	case []string:
+		out := make([]any, len(list))
+		for i, item := range list {
+			out[i] = item
+		}
+		return out, true
+	}
+	return nil, false
+}
+
 // jsonTypeName names a decoded JSON value with the type names JSON itself
 // uses, so validation errors read like the payload the caller sent.
 //
@@ -208,7 +239,7 @@ func jsonTypeName(value any) string {
 		return "number"
 	case json.Number:
 		return "number"
-	case []any:
+	case []any, []string:
 		return "array"
 	case map[string]any:
 		return "object"

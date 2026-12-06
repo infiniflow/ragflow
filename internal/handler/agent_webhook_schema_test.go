@@ -266,6 +266,72 @@ func TestValidateType_FileAndArray(t *testing.T) {
 	}
 }
 
+// TestValidateType_RepeatedFormFieldIsAnArray pins the one shape a JSON body
+// cannot produce: `tag=urgent&tag=erp`.
+//
+// A multipart, query or urlencoded field that appears twice arrives as
+// []string. The array branch used to accept only []any, so a workflow whose
+// schema said `array<string>` rejected the caller for using the only syntax
+// form encoding offers - and the error said `got unknown`, which read as an
+// absence of type rather than an array it did not recognise.
+func TestValidateType_RepeatedFormFieldIsAnArray(t *testing.T) {
+	if !validateType([]string{"urgent", "erp"}, "array<string>") {
+		t.Error("array<string> should accept a repeated form field")
+	}
+	if !validateType([]string{"urgent", "erp"}, "array") {
+		t.Error("array should accept a repeated form field")
+	}
+	// The inner type still has to hold: repeated text is not an array<number>.
+	if validateType([]string{"1", "2"}, "array<number>") {
+		t.Error("array<number> should reject repeated text fields")
+	}
+
+	schema := map[string]any{
+		"properties": map[string]any{
+			"tag": map[string]any{"type": "array<string>"},
+		},
+	}
+	got, err := extractBySchema(map[string]any{"tag": []string{"urgent", "erp"}}, schema, "body")
+	if err != nil {
+		t.Fatalf("extractBySchema: %v", err)
+	}
+	// The value is carried through as it arrived; what matters is that it is
+	// there, in order, and readable as a JSON array by the workflow.
+	encoded, err := json.Marshal(got["tag"])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if string(encoded) != `["urgent","erp"]` {
+		t.Errorf("order must survive: got %s", encoded)
+	}
+}
+
+// TestValidateType_NumberWiderThanFloat64 pins that the range of a Go float is
+// not a rule of JSON.
+//
+// 10^400 is a valid JSON number and a valid Python int; Float64 answers with
+// strconv.ErrRange. Treating that as "not a number" rejected exactly the
+// payloads the slice set out to preserve.
+func TestValidateType_NumberWiderThanFloat64(t *testing.T) {
+	wide := json.Number("1" + strings.Repeat("0", 400))
+	if !validateType(wide, "number") {
+		t.Fatal("a 401-digit integer is still a number")
+	}
+	schema := map[string]any{
+		"properties": map[string]any{
+			"amount": map[string]any{"type": "number"},
+		},
+	}
+	if _, err := extractBySchema(map[string]any{"amount": wide}, schema, "body"); err != nil {
+		t.Fatalf("extractBySchema must keep the digits: %v", err)
+	}
+	// A literal that is not a number at all stays a mismatch: the branch
+	// accepts an out-of-range number, not any string.
+	if validateType(json.Number("12x"), "number") {
+		t.Error("a malformed literal is not a number")
+	}
+}
+
 // TestDefaultForType covers the python default_for_type table.
 func TestDefaultForType(t *testing.T) {
 	cases := []struct {
@@ -309,6 +375,7 @@ func TestExtractBySchemaNamesTheTypeTheCallerSent(t *testing.T) {
 		{"fraction decoded as float64", 12.5, "got number"},
 		{"integer wider than int64", json.Number("123456789012345678901234567890"), "got number"},
 		{"list", []any{1}, "got array"},
+		{"repeated form field", []string{"a", "b"}, "got array"},
 		{"object", map[string]any{"k": "v"}, "got object"},
 		{"boolean", true, "got boolean"},
 	}
