@@ -1610,7 +1610,11 @@ func memoryMessageTypes(value interface{}) ([]string, error) {
 		}
 		if _, ok := dao.MemoryTypeMap[name]; !ok &&
 			name != memoryObservationType && name != memoryTopicsMessageType &&
-			name != memoryTranscriptMessageType {
+			name != memoryTranscriptMessageType &&
+			// The graph scaffolding is readable by type too: the entity channel
+			// renders it, and a caller asking for it explicitly is asking for the
+			// same rows the recall path already excluded from a fact page.
+			name != memoryEntityMessageType && name != memoryLinkMessageType {
 			return nil, fmt.Errorf("message_type '%s' is not supported", raw)
 		}
 		appendOnce(name)

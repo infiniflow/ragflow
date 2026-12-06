@@ -766,3 +766,26 @@ func TestMemoryYesNoIntentExcludesEnumerations(t *testing.T) {
 		}
 	}
 }
+
+// TestMemoryEntityQuotaParam pins the knob: absent or non-positive keeps the page
+// exactly as it was, which is what every existing caller relies on.
+func TestMemoryEntityQuotaParam(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]interface{}
+		want   int
+	}{
+		{name: "absent", params: map[string]interface{}{}, want: 0},
+		{name: "int", params: map[string]interface{}{"entity_quota": 6}, want: 6},
+		{name: "string", params: map[string]interface{}{"entity_quota": "4"}, want: 4},
+		{name: "zero", params: map[string]interface{}{"entity_quota": 0}, want: 0},
+		{name: "negative", params: map[string]interface{}{"entity_quota": -1}, want: 0},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := memoryEntityQuotaParam(testCase.params); got != testCase.want {
+				t.Fatalf("entity_quota = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+}

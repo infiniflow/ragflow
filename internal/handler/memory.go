@@ -1020,6 +1020,18 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 			params["topic_quota"] = quota
 		}
 	}
+	// entity_quota spends part of the page on the entity names the memory holds,
+	// which relevance never ranks onto it. 0 (absent) keeps the page as it was.
+	if value := strings.TrimSpace(c.Query("entity_quota")); value != "" {
+		quota, parseErr := strconv.Atoi(value)
+		if parseErr != nil || quota < 0 {
+			common.RespondError(c, common.CodeArgumentError, "entity_quota must be a non-negative integer")
+			return
+		}
+		if quota > 0 {
+			params["entity_quota"] = quota
+		}
+	}
 	// raw_quota spends part of the page on the stored transcript, which the
 	// relevance arms never rank onto it. A summary or an ordering question needs
 	// the words themselves; 0 (absent) keeps the page facts-only.

@@ -339,6 +339,17 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			page = dropFactsCoveredByPassages(append(transcript, page...), len(transcript))
 		}
 	}
+	if quota := memoryEntityQuotaParam(params); quota > 0 && offset == 0 {
+		if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, quota); err != nil {
+			common.Warn("memory: entity channel unavailable: " + err.Error())
+		} else if len(entities) > 0 {
+			rows := make([]*memoryFusionScore, 0, len(entities))
+			for _, row := range entities {
+				rows = append(rows, &memoryFusionScore{Row: row})
+			}
+			page = append(rows, page...)
+		}
+	}
 	if quota := memoryTopicQuotaFor(question, params, offset); quota > 0 {
 		// The read has to cover every session of the memory: rows arrive oldest
 		// session first, so a limit of quota*4 was spent entirely on the first
@@ -566,6 +577,36 @@ func normalizeMemoryRowText(text string) string {
 		}
 	}
 	return builder.String()
+}
+
+// memoryEntityQuotaParam reads `entity_quota`: how many of the page's rows the
+// caller is willing to spend on the entity names the memory holds. 0 keeps the
+// page exactly as before.
+func memoryEntityQuotaParam(params map[string]interface{}) int {
+	if value, ok := memoryGuardParam(params, "entity_quota"); ok && value > 0 {
+		return int(value)
+	}
+	return 0
+}
+
+// searchMemoryEntities reads the memory's entity rows by type.
+//
+// An entity row is not evidence: it carries a name, its aliases and the ids of
+// the rows that mention it. Relevance never ranks it onto a page for the same
+// reason a topic row never wins — a few words against thousands of facts. It is
+// read separately and placed before the facts, which is where a reader looks for
+// "what things exist here" before it looks for "what was said about them".
+func (s *MemoryService) searchMemoryEntities(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, question string, threshold float64, limit int) ([]map[string]interface{}, error) {
+	scope := make(map[string]interface{}, len(conditionDict)+1)
+	for key, value := range conditionDict {
+		scope[key] = value
+	}
+	scope["message_type"] = []string{memoryEntityMessageType}
+	var matchExprs []interface{}
+	if strings.TrimSpace(question) != "" {
+		matchExprs = []interface{}{memoryMessageTextExpr(question, threshold)}
+	}
+	return s.searchMemoryArm(ctx, memories, scope, matchExprs, limit, nil)
 }
 
 // memoryRawQuotaParam reads `raw_quota`: how many of the page's rows the caller
