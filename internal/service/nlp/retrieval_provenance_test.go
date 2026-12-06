@@ -113,6 +113,12 @@ func TestFilterUnreadableProvenanceSkipsCheckedCallersAndAnonymousPaths(t *testi
 	if err := filterUnreadableProvenance(t.Context(), anonymous, chunks()); err != nil {
 		t.Fatalf("anonymous path: %v", err)
 	}
+	// A caller that searched by document IDs alone: the document filter above
+	// leaves it alone, so this one must not empty its provenance either.
+	unscoped := &RetrievalRequest{}
+	if err := filterUnreadableProvenance(withProvenanceUser(t.Context()), unscoped, chunks()); err != nil {
+		t.Fatalf("unscoped path: %v", err)
+	}
 }
 
 func TestFilterUnreadableProvenanceFailsClosed(t *testing.T) {

@@ -54,11 +54,15 @@ func provenanceIDs(value interface{}) (ids []string, ok bool) {
 // unreadable and never emits source_doc_ids), so retrieval must not become the
 // endpoint that names them.
 //
-// The gate is deliberately the same one the document filter uses: an internal
-// caller that already resolved document permissions (DocumentPermissionsChecked)
-// or a path with no authenticated user is not filtered twice.
+// The gate is deliberately the same one the document filter uses - checked
+// permissions, no authenticated user, no dataset scope (a caller searching by
+// document IDs alone is filtered by its own resolver). Anything narrower would
+// filter a page the document filter itself left alone.
 func filterUnreadableProvenance(ctx context.Context, req *RetrievalRequest, chunks []map[string]interface{}) error {
 	if req == nil || req.DocumentPermissionsChecked || permission.UserIDFromContext(ctx) == "" {
+		return nil
+	}
+	if len(req.KbIDs) == 0 {
 		return nil
 	}
 
