@@ -1129,20 +1129,13 @@ func (c *CLI) prepareAuth() error {
 			return nil
 		}
 		return c.promptAndVerifyPassword(*adminConfig.AdminName)
-	case IngestorMode:
-		ingestorMode := c.Config.IngestorClientConfig
-		ingestorConfig := ingestorMode.IngestorServerMap[ingestorMode.CurrentIngestorServer]
-		if ingestorConfig == nil || ingestorConfig.AdminName == nil || ingestorConfig.AdminPassword != nil {
-			return nil
-		}
-		return c.promptAndVerifyPassword(*ingestorConfig.AdminName)
-	case SyncerMode:
-		syncerMode := c.Config.FileSyncerClientConfig
-		fileSyncerConfig := syncerMode.SyncerServerMap[syncerMode.CurrentFileSyncerServer]
-		if fileSyncerConfig == nil || fileSyncerConfig.AdminName == nil || fileSyncerConfig.AdminPassword != nil {
-			return nil
-		}
-		return c.promptAndVerifyPassword(*fileSyncerConfig.AdminName)
+	case IngestorMode, SyncerMode:
+		// Neither server mounts a login endpoint (the Go tree serves only
+		// /admin/login and /auth/login), so a username supplied with -u cannot
+		// be verified here. Prompting for a password would fail every attempt
+		// with "invalid server type", so these modes start unauthenticated and
+		// report the server's own rejection.
+		return nil
 	default:
 		return fmt.Errorf("unexpected CLI mode: %s", c.Config.CLIMode)
 	}
