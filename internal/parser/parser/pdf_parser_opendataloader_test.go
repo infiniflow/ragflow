@@ -509,15 +509,18 @@ func TestOpenDataLoaderNestedTableSlotBudget(t *testing.T) {
 }
 
 func TestOpenDataLoaderItems_NestedTableBudgetKeepsText(t *testing.T) {
+	const literal = "<table><tr><td>Example</td></tr></table>"
 	for _, tc := range []struct {
 		name    string
 		summary string
+		first   string
 		want    string
 	}{
-		{"distinct summary", "Quarterly figures", "Quarterly figures\nRevenue\n30"},
-		{"summary repeats one cell", "Revenue", "Revenue\n30"},
-		{"summary repeats all cells", "Revenue\n30", "Revenue\n30"},
-		{"no summary", "", "Revenue\n30"},
+		{"distinct summary", "Quarterly figures", "Revenue", "Quarterly figures\nRevenue\n30"},
+		{"summary repeats one cell", "Revenue", "Revenue", "Revenue\n30"},
+		{"summary repeats all cells", "Revenue\n30", "Revenue", "Revenue\n30"},
+		{"no summary", "", "Revenue", "Revenue\n30"},
+		{"literal table markup", "", literal, literal + "\n30"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cell := func(col int, text string) any {
@@ -528,11 +531,19 @@ func TestOpenDataLoaderItems_NestedTableBudgetKeepsText(t *testing.T) {
 			}
 			table := map[string]any{
 				"type": "table", "content": tc.summary,
-				"rows": []any{map[string]any{"type": "table row", "cells": []any{cell(1, "Revenue"), cell(2, "30")}}},
+				"rows": []any{map[string]any{"type": "table row", "cells": []any{cell(1, tc.first), cell(2, "30")}}},
 			}
 			items, warnings := openDataLoaderItemsWithTableBudget(table, nil, 1)
-			if len(items) != 1 || items[0]["text"] != tc.want {
+			if len(items) != 1 || items[0]["text"] != tc.want || items[0]["doc_type_kwd"] != "text" || items[0]["table"] != nil {
 				t.Fatalf("items = %#v, want one plain-text item with %q", items, tc.want)
+			}
+			result := NewPDFParser().NormalizeResult(t.Context(), "sample.pdf", pdfItemsToResult("sample.pdf", items, 1))
+			if len(result.JSON) != 1 {
+				t.Fatalf("normalized items = %#v, want one text item", result.JSON)
+			}
+			item := result.JSON[0].ToMap()
+			if item["text"] != tc.want || item["doc_type_kwd"] != "text" || item["table"] != nil {
+				t.Fatalf("normalized item = %#v, want plain text %q", item, tc.want)
 			}
 			if len(warnings) != 1 || !strings.Contains(warnings[0], "rendering budget") {
 				t.Fatalf("warnings = %v, want a budget warning", warnings)

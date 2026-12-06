@@ -163,7 +163,7 @@ func openDataLoaderItemsWithTableBudget(root any, pageSizes map[int][2]float64, 
 			if block, ok, overBudget := openDataLoaderBlock(v, tableBudget); ok {
 				tableOverBudget = tableOverBudget || overBudget
 				blocks = append(blocks, block)
-				if block.Type == ExternalBlockTable {
+				if block.Type == ExternalBlockTable || overBudget {
 					// The table block already represents its cells, including the
 					// plain-text fallback when the nested layout exceeds the budget.
 					return
@@ -218,6 +218,8 @@ func openDataLoaderBlock(el map[string]any, tableBudget int) (block ExternalBloc
 		if strings.TrimSpace(block.HTML) == "" {
 			block.TableCells = openDataLoaderCellRows(el["cells"])
 			if tableOverBudget && !rowsHaveText(block.TableCells) {
+				// Extracted cell text can contain literal table tags.
+				block.Type = ExternalBlockText
 				block.Text = openDataLoaderNestedTableText(el, block.Text)
 			}
 		}
