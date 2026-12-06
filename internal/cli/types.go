@@ -44,6 +44,7 @@ const (
 	TokenAdmin
 	TokenServer
 	TokenAPI
+	TokenAPIS
 	TokenAdd
 	TokenLive
 	TokenHealth
