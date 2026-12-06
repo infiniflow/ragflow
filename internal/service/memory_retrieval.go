@@ -343,6 +343,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	if _, explicit := params["entity_quota"]; !explicit && offset == 0 && memoryYesNoIntent(question) {
 		entityQuota = memoryYesNoEntityQuota
 	}
+
 	if entityQuota > 0 && offset == 0 {
 		if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, entityQuota); err != nil {
 			common.Warn("memory: entity channel unavailable: " + err.Error())
@@ -597,15 +598,13 @@ func memoryEntityQuotaParam(params map[string]interface{}) int {
 	return 0
 }
 
-// memoryYesNoEntityQuota is how many entity rows a yes/no question spends.
-//
-// Entity names helped exactly one shape when measured at a hundred questions:
-// contradiction resolution 0.650 -> 0.750, while costing event ordering 0.768 ->
-// 0.664 and abstention 0.300 -> 0.100 (an ordering page has no slots to spare for
-// names, and a page of names reads as evidence to a model that should have said
-// the memory does not record it). Yes/no questions are the shape that gained, so
-// they are the shape that spends.
-const memoryYesNoEntityQuota = 4
+// memoryYesNoEntityQuota is how many entity rows a yes/no question spends. It is
+// deliberately absent: two hundred-question runs measured the entity channel as a
+// wash (contradiction +0.100 then +0.025, abstention -0.200 both times), and a
+// yes/no question cannot be told from the abstention question that shares its
+// shape — "have I ever used X" is both. The channel stays available through the
+// `entity_quota` parameter and spends nothing by default.
+const memoryYesNoEntityQuota = 0
 
 // searchMemoryEntities reads the memory's entity rows by type.
 //
