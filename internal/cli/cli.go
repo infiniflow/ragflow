@@ -697,7 +697,7 @@ Configuration File:
   Single-command mode takes the connection settings only from rf.yml: every
   other argument is part of the command, and the connection flags
   (-h/-t/-u/-p/-f/-k) are rejected there. Use -f or --config to select another
-  file in the other modes.
+  file in admin and user mode; the ingestor and syncer modes reject it.
 
   Config file format:
     host: 127.0.0.1:9380
