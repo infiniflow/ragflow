@@ -131,6 +131,7 @@ module.exports = {
       backgroundImage: {
         'metallic-gradient':
           'linear-gradient(104deg, rgb(var(--text-primary)) 30%, var(--metallic) 50%, rgb(var(--text-primary)) 70%)',
+        'accent-gradient': `linear-gradient(1.08deg, rgb(var(--accent-primary)) 0%, #42ffa4 100%)`,
       },
       borderRadius: {
         px: '1px',

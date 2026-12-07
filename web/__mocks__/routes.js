@@ -34,6 +34,7 @@ const Routes = {
   Skills: '/files/skills',
   ProfileSetting: '/profile-setting',
   Profile: '/profile',
+  Preferences: '/preferences',
   Api: '/api',
   Mcp: '/mcp',
   Team: '/team',
