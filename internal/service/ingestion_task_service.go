@@ -514,9 +514,12 @@ func (s *IngestionTaskService) RequestStopForRun(ctx context.Context, taskID, ru
 	if err != nil {
 		return nil, err
 	}
-	if bindingErr := runBindingChanged(task, runID); bindingErr != nil {
-		return nil, bindingErr
-	}
+	// No binding check here on purpose. The read above only picks the branch
+	// to take; the binding is enforced by the CAS inside that branch, which
+	// reports a rebind as RunBindingChangedError. A check against this read
+	// would reject only rebinds that landed before it, leaving the window it
+	// appears to close open, and would make the rebind test unable to reach
+	// the CAS it is meant to exercise.
 	return s.stopActiveTask(ctx, task, nil, runID)
 }
 
@@ -970,6 +973,10 @@ func (s *IngestionTaskService) transitionFromRun(ctx context.Context, taskID str
 			return nil, err
 		}
 	}
+	task, err := s.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
 	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrentAndRun(ctx, dao.DB, taskID, fromStatuses, runID, to)
 	if err != nil {
 		return nil, err
@@ -985,7 +992,14 @@ func (s *IngestionTaskService) transitionFromRun(ctx context.Context, taskID str
 		expected := strings.Join(fromStatuses, "/")
 		return nil, s.newTaskStatusConflictError(ctx, taskID, expected, to)
 	}
-	return s.GetTask(ctx, taskID)
+	// Return the snapshot taken before the CAS, carrying the status the CAS
+	// wrote. Re-reading by ID here would return whatever the task points at
+	// once the write is done: a re-parse can bind a replacement run in
+	// between, and the queued-stop side effects that consume this snapshot
+	// (ledger advance, terminal entry, lifecycle event) would then be
+	// recorded against the replacement run.
+	task.Status = to
+	return task, nil
 }
 
 func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to string) (*entity.IngestionTask, error) {

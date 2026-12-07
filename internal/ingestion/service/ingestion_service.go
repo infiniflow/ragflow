@@ -917,41 +917,47 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 }
 
 // markStopped transitions the task to STOPPED (terminal). It first calls
-// RequestStop to handle RUNNING → STOPPING, then MarkStopped for the final
-// STOPPING → STOPPED transition.
+// RequestStopForRun to handle RUNNING → STOPPING, then MarkStopped for the
+// final STOPPING → STOPPED transition.
 // The caller's context is detached before touching the DB: markStopped runs
 // on failure/cancel/shutdown paths whose context is typically already
 // cancelled, and a contaminated context would make the terminal write fail
 // exactly when it matters most.
-func (e *Ingestor) markStopped(ctx context.Context, taskID, runID string) bool {
+// It reports two independent facts. performed means this caller wrote the
+// STOPPED status, so it owns the run's cancellation entry. obsolete means the
+// fence rejected the write because the task now belongs to a replacement run:
+// the delivery is settled, but nothing was stopped here, so recording a
+// cancellation for this run would invent an outcome for a run that was
+// already settled by whoever rebound the task.
+func (e *Ingestor) markStopped(ctx context.Context, taskID, runID string) (performed, obsolete bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	// The task may have been reopened for a replacement run since this worker
 	// claimed it. The stop is fenced to runID inside the database write rather
 	// than by a read here: a read would only move the window, leaving
-	// RequestStop free to move a replacement run to STOPPING — the cancel
-	// signal its worker polls — before the fenced MarkStopped could report the
-	// change.
+	// RequestStopForRun free to move a replacement run to STOPPING — the
+	// cancel signal its worker polls — before the fenced MarkStopped could
+	// report the change.
 	if _, err := e.ingestionTaskSvc.RequestStopForRun(ctx, taskID, runID); err != nil {
 		var bindingErr *servicepkg.RunBindingChangedError
 		if errors.As(err, &bindingErr) {
 			common.Info(fmt.Sprintf("Task %s was rebound to run %s; leaving the replacement run alone", taskID, bindingErr.ActualRun))
-			return true
+			return false, true
 		}
 		common.Error(fmt.Sprintf("markStopped: RequestStop task %s: %v", taskID, err), err)
-		return false
+		return false, false
 	}
 	if err := e.ingestionTaskSvc.MarkStopped(ctx, taskID, runID); err != nil {
 		var bindingErr *servicepkg.RunBindingChangedError
 		if errors.As(err, &bindingErr) {
 			// The replacement run's stop is not this worker's to write.
 			common.Info(fmt.Sprintf("Task %s was rebound to run %s; leaving the replacement run alone", taskID, bindingErr.ActualRun))
-			return true
+			return false, true
 		}
 		common.Error(fmt.Sprintf("markStopped: MarkStopped task %s: %v", taskID, err), err)
-		return false
+		return false, false
 	}
-	return true
+	return true, false
 }
 
 // markFailed persists FAILED status for the task and reports whether the
@@ -1026,7 +1032,14 @@ func (e *Ingestor) markFailedOrStopped(ctx context.Context, taskID, runID, reaso
 			return false, false, false
 		}
 		if task.Status == common.STOPPING {
-			if !e.markStopped(ctx, taskID, runID) {
+			performed, obsolete := e.markStopped(ctx, taskID, runID)
+			if obsolete {
+				// The fence rejected the stop: the task already belongs to a
+				// replacement run, so this delivery is settled without a
+				// cancellation entry for the run it came from.
+				return true, false, false
+			}
+			if !performed {
 				return false, false, false
 			}
 			return true, false, true
@@ -1085,11 +1098,13 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 		// without dropping per-task identity (e.g. the observed subject), so
 		// terminal events keep their routing metadata.
 		detachedCtx := context.WithoutCancel(ctx)
-		stopped := e.markStopped(detachedCtx, task.ID, task.RunID())
-		if stopped {
+		performed, obsolete := e.markStopped(detachedCtx, task.ID, task.RunID())
+		if performed {
 			e.recordTerminalPipelineLog(detachedCtx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
 		}
-		return taskOutcome{terminal: stopped}
+		// A fence rejection still settles the message: another worker owns the
+		// task now, and redelivering this one would only repeat the rejection.
+		return taskOutcome{terminal: performed || obsolete}
 	default:
 	}
 
@@ -1102,12 +1117,12 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 			}
 			common.Info(fmt.Sprintf("Task %s cancelled during pipeline", task.ID))
 			e.markTerminalProgress(task)
-			stopped := e.markStopped(ctx, task.ID, task.RunID())
-			if stopped {
+			performed, obsolete := e.markStopped(ctx, task.ID, task.RunID())
+			if performed {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
 				e.markProgressTerminal(ctx, task, string(entity.TaskStatusCancel))
 			}
-			return taskOutcome{terminal: stopped}
+			return taskOutcome{terminal: performed || obsolete}
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			common.Info(fmt.Sprintf("Task %s timed out during pipeline", task.ID))
@@ -1222,7 +1237,7 @@ func (e *Ingestor) settleToTerminal(ctx context.Context, claimed *entity.Ingesti
 	}
 	switch task.Status {
 	case common.STOPPING:
-		if !e.markStopped(ctx, taskID, claimed.RunID()) {
+		if performed, obsolete := e.markStopped(ctx, taskID, claimed.RunID()); !performed && !obsolete {
 			return "", fmt.Errorf("task %s: settle to STOPPED failed", taskID)
 		}
 		return entity.TaskStatusCancel, nil
@@ -1307,6 +1322,18 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 			terminal = true
 		}
 		hb.Stop() // stop heartbeat (and wait) before ack/nack
+		// Ownership can change after the check at the top of this block: the
+		// retry wait plus the detached final write may outlive the shutdown
+		// deadline, and that is what marks the lease abandoned. Acking a
+		// delivery the broker has already taken back would drop it, so the
+		// check is repeated at the settlement point itself. A write that
+		// succeeded while the lease is still owned still Acks.
+		if taskCtx.Handle != nil && e.leaseAbandoned(hb) {
+			if err := taskCtx.Handle.Nack(); err != nil {
+				common.Error(fmt.Sprintf("nack task %s after lease abandonment", taskCtx.IngestionTask.ID), err)
+			}
+			return
+		}
 		e.ackOrNack(taskCtx, terminal)
 	}()
 	outcome = body(taskCtx.Ctx)

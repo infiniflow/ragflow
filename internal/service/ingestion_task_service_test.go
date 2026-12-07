@@ -3064,6 +3064,53 @@ func TestRequestStopForRunLeavesAReplacementRunAlone(t *testing.T) {
 	}
 }
 
+// The snapshot a stop returns feeds side effects that name a run (ledger
+// advance, terminal entry, lifecycle event). It must therefore describe the run
+// the CAS stopped, not whatever the task points at once the write is done: a
+// re-parse can rebind the task in that window, and a reload by id would then
+// record the stop against the replacement run.
+func TestTransitionFromRunReturnsTheRunItsCASStopped(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.CREATED, "run-a")
+
+	// Rebind the task once, right after the stop's fenced UPDATE commits. A
+	// callback is the only way to hit this window deterministically; the guard
+	// keeps the rebind itself from re-entering it.
+	rebound := false
+	if err := db.Callback().Update().After("gorm:update").Register("test:rebind_after_stop", func(tx *gorm.DB) {
+		if rebound || tx.Statement.Table != "ingestion_task" {
+			return
+		}
+		rebound = true
+		tx.Session(&gorm.Session{NewDB: true}).Model(&entity.IngestionTask{}).
+			Where("id = ?", "task-1").
+			Updates(map[string]any{"status": common.CREATED, "pipeline_log_id": "run-b"})
+	}); err != nil {
+		t.Fatalf("register rebind callback: %v", err)
+	}
+	defer func() {
+		_ = db.Callback().Update().Remove("test:rebind_after_stop")
+	}()
+
+	svc := NewIngestionTaskService()
+	stopped, err := svc.RequestStopForRun(t.Context(), "task-1", "run-a")
+	if err != nil {
+		t.Fatalf("RequestStopForRun: %v", err)
+	}
+	if !rebound {
+		t.Fatal("the rebind never ran: the test did not reach the window")
+	}
+	if stopped.Status != common.STOPPED {
+		t.Fatalf("snapshot status = %q, want %q", stopped.Status, common.STOPPED)
+	}
+	if stopped.RunID() != "run-a" {
+		t.Fatalf("snapshot run = %q, want the stopped run-a", stopped.RunID())
+	}
+}
+
 // The fence must not block the run that does own the task: the normal
 // RUNNING -> STOPPING stop still happens, binding intact.
 func TestRequestStopForRunStopsItsOwnRun(t *testing.T) {

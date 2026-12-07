@@ -426,8 +426,12 @@ func TestMarkStoppedLeavesAReplacementRunAlone(t *testing.T) {
 	}
 
 	ingestor := newUnitIngestor("test", 1)
-	if stopped := ingestor.markStopped(t.Context(), taskID, "run-"+taskID); !stopped {
-		t.Fatal("a stale stop should report the message settled")
+	performed, obsolete := ingestor.markStopped(t.Context(), taskID, "run-"+taskID)
+	if !obsolete {
+		t.Fatal("a stale stop should report the fence rejection")
+	}
+	if performed {
+		t.Fatal("a fence rejection must not claim the STOPPED write")
 	}
 	final, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
 	if err != nil {
@@ -435,5 +439,17 @@ func TestMarkStoppedLeavesAReplacementRunAlone(t *testing.T) {
 	}
 	if final.Status != common.CREATED {
 		t.Fatalf("task status = %s, want the replacement run's %s", final.Status, common.CREATED)
+	}
+	// The rejected stop must not leave a cancellation entry behind: the run it
+	// came from was settled by whoever rebound the task, and inventing a
+	// cancel outcome here would rewrite that history.
+	var cancelEntries int64
+	if err := db.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", replacementRun, dao.EventTypeTerminal).
+		Count(&cancelEntries).Error; err != nil {
+		t.Fatalf("count terminal events: %v", err)
+	}
+	if cancelEntries != 0 {
+		t.Fatalf("the rejected stop wrote %d terminal entries into the replacement run", cancelEntries)
 	}
 }
