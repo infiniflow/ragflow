@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"ragflow/internal/common"
@@ -421,5 +422,108 @@ func TestUpdateConnectorScheduleDoesNotDuplicateRunningTask(t *testing.T) {
 	}
 	if activeCount != 1 {
 		t.Fatalf("active tasks = %d, want 1", activeCount)
+	}
+}
+
+// TestResumeFailedSyncRejectsDisabledConnector makes sure a resume request on a
+// disabled connector fails with a data error instead of silently re-enabling
+// the connector and its periodic syncing.
+func TestResumeFailedSyncRejectsDisabledConnector(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}, &entity.SyncLogs{}, &entity.UserTenant{}); err != nil {
+		t.Fatalf("migrate connector tables: %v", err)
+	}
+	if err := db.Create(&entity.Connector{
+		ID:          "conn-1",
+		TenantID:    "user-1",
+		Name:        "conn-1",
+		Source:      "gmail",
+		InputType:   "poll",
+		Config:      entity.ConnectorConfig{},
+		Status:      string(entity.TaskStatusCancel),
+		RefreshFreq: 0,
+		PruneFreq:   0,
+		TimeoutSecs: 60,
+	}).Error; err != nil {
+		t.Fatalf("insert connector: %v", err)
+	}
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{
+		ID: "kb-1", TenantID: "user-1", CreatedBy: "user-1", Name: "kb-1", EmbdID: "embd",
+		Permission: string(entity.TenantPermissionMe), Status: &valid,
+	}).Error; err != nil {
+		t.Fatalf("insert knowledgebase: %v", err)
+	}
+	if err := db.Create(&entity.Connector2Kb{ID: "conn-1-kb-1", ConnectorID: "conn-1", KbID: "kb-1", AutoParse: "1"}).Error; err != nil {
+		t.Fatalf("insert connector dataset link: %v", err)
+	}
+	if err := db.Create(&entity.UserTenant{ID: "owner-user-1", UserID: "user-1", TenantID: "user-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatalf("insert tenant owner: %v", err)
+	}
+	if err := db.Create(&entity.SyncLogs{
+		ID:            "task-1",
+		ConnectorID:   "conn-1",
+		KbID:          "kb-1",
+		TaskType:      dao.TaskTypeSync,
+		Status:        string(entity.TaskStatusFail),
+		FromBeginning: stringPtr("1"),
+		ErrorMsg:      "sync task failed after 2 retries, last error: unexpected EOF",
+		ErrorCount:    3,
+	}).Error; err != nil {
+		t.Fatalf("insert sync log: %v", err)
+	}
+
+	publisher := &fakeSyncerTaskPublisher{}
+	previousPublisher := getSyncerTaskPublisher
+	getSyncerTaskPublisher = func() (syncTaskPublisher, bool) {
+		return publisher, true
+	}
+	previousLoader := getSyncCheckpointLoader
+	store := &fakeSyncCheckpointLoader{state: &syncerconnector.SyncCheckpointState{
+		Version:     1,
+		TaskID:      "task-1",
+		ConnectorID: "conn-1",
+		KBID:        "kb-1",
+		Checkpoint:  &syncerconnector.SyncCheckpoint{Cursor: "cursor-1", SourceID: "source-1"},
+	}}
+	getSyncCheckpointLoader = func() (syncCheckpointLoader, bool) {
+		return store, true
+	}
+	t.Cleanup(func() {
+		getSyncerTaskPublisher = previousPublisher
+		getSyncCheckpointLoader = previousLoader
+	})
+
+	ok, code, err := NewConnectorService().ResumeFailedSync(serviceTestContext(t, "user-1", "user-1"), "conn-1", &ResumeFailedSyncRequest{KbID: "kb-1", TaskID: "task-1"})
+	if err == nil {
+		t.Fatalf("ResumeFailedSync succeeded on a disabled connector")
+	}
+	if ok {
+		t.Fatalf("ok = true, want false")
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("code = %v, want %v", code, common.CodeDataError)
+	}
+	if !strings.Contains(err.Error(), "connector is disabled") {
+		t.Fatalf("error = %v, want connector is disabled", err)
+	}
+	if len(publisher.wakeupTaskIDs) != 0 || len(publisher.taskIDs) != 0 {
+		t.Fatalf("published tasks = %v/%v, want none", publisher.taskIDs, publisher.wakeupTaskIDs)
+	}
+
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != string(entity.TaskStatusFail) {
+		t.Fatalf("task status = %q, want %q", task.Status, entity.TaskStatusFail)
+	}
+	var connector entity.Connector
+	if err := db.First(&connector, "id = ?", "conn-1").Error; err != nil {
+		t.Fatalf("load connector: %v", err)
+	}
+	if connector.Status != string(entity.TaskStatusCancel) {
+		t.Fatalf("connector status = %q, want %q", connector.Status, entity.TaskStatusCancel)
 	}
 }

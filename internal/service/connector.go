@@ -1288,6 +1288,9 @@ func (s *ConnectorService) ResumeFailedSync(ctx context.Context, connectorID str
 	}
 	// resume the task
 	if err = s.connectorDAO.ResumeFailedSyncTask(ctx, dao.DB, connectorID, req.KbID, req.TaskID); err != nil {
+		if errors.Is(err, dao.ErrConnectorDisabled) {
+			return false, common.CodeDataError, fmt.Errorf("connector is disabled, enable it before resuming a failed sync task")
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, common.CodeDataError, fmt.Errorf("failed sync task not found")
 		}

@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -90,5 +91,107 @@ func TestListByDatasetIDTxCollapsesDuplicateLinks(t *testing.T) {
 	}
 	if seen["connector-a"] != "1" || seen["connector-b"] != "0" {
 		t.Fatalf("unexpected auto_parse values: %#v", seen)
+	}
+}
+
+// TestResumeFailedSyncTaskRejectsDisabledConnector covers a disabled connector
+// (status CANCEL) whose failed sync task is resumed: the resume must not
+// reopen the scheduler gate by mirroring SCHEDULE onto the connector.
+func TestResumeFailedSyncTaskRejectsDisabledConnector(t *testing.T) {
+	for _, status := range []string{string(entity.TaskStatusCancel), "CANCEL", "cancel"} {
+		t.Run(status, func(t *testing.T) {
+			db := setupConnectorTestDB(t)
+			if err := db.AutoMigrate(&entity.SyncLogs{}); err != nil {
+				t.Fatalf("migrate sync logs: %v", err)
+			}
+			if err := db.Create(&entity.Connector{
+				ID:       "connector-disabled",
+				TenantID: "tenant-1",
+				Name:     "disabled",
+				Source:   "s3",
+				Status:   status,
+				Config:   entity.ConnectorConfig{},
+			}).Error; err != nil {
+				t.Fatalf("create connector: %v", err)
+			}
+			if err := db.Create(&entity.SyncLogs{
+				ID:          "task-1",
+				ConnectorID: "connector-disabled",
+				KbID:        "kb-1",
+				TaskType:    connectorTaskTypeSync,
+				Status:      string(entity.TaskStatusFail),
+				ErrorCount:  2,
+			}).Error; err != nil {
+				t.Fatalf("create sync task: %v", err)
+			}
+
+			err := NewConnectorDAO().ResumeFailedSyncTask(context.Background(), db, "connector-disabled", "kb-1", "task-1")
+			if !errors.Is(err, ErrConnectorDisabled) {
+				t.Fatalf("error = %v, want ErrConnectorDisabled", err)
+			}
+
+			var task entity.SyncLogs
+			if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+				t.Fatalf("load task: %v", err)
+			}
+			if task.Status != string(entity.TaskStatusFail) {
+				t.Fatalf("task status = %q, want %q", task.Status, entity.TaskStatusFail)
+			}
+			var connector entity.Connector
+			if err := db.First(&connector, "id = ?", "connector-disabled").Error; err != nil {
+				t.Fatalf("load connector: %v", err)
+			}
+			if connector.Status != status {
+				t.Fatalf("connector status = %q, want %q", connector.Status, status)
+			}
+		})
+	}
+}
+
+// TestResumeFailedSyncTaskSchedulesEnabledConnector keeps the resume path
+// working for an enabled connector.
+func TestResumeFailedSyncTaskSchedulesEnabledConnector(t *testing.T) {
+	db := setupConnectorTestDB(t)
+	if err := db.AutoMigrate(&entity.SyncLogs{}); err != nil {
+		t.Fatalf("migrate sync logs: %v", err)
+	}
+	if err := db.Create(&entity.Connector{
+		ID:       "connector-enabled",
+		TenantID: "tenant-1",
+		Name:     "enabled",
+		Source:   "s3",
+		Status:   string(entity.TaskStatusFail),
+		Config:   entity.ConnectorConfig{},
+	}).Error; err != nil {
+		t.Fatalf("create connector: %v", err)
+	}
+	if err := db.Create(&entity.SyncLogs{
+		ID:          "task-1",
+		ConnectorID: "connector-enabled",
+		KbID:        "kb-1",
+		TaskType:    connectorTaskTypeSync,
+		Status:      string(entity.TaskStatusFail),
+		ErrorCount:  2,
+	}).Error; err != nil {
+		t.Fatalf("create sync task: %v", err)
+	}
+
+	if err := NewConnectorDAO().ResumeFailedSyncTask(context.Background(), db, "connector-enabled", "kb-1", "task-1"); err != nil {
+		t.Fatalf("ResumeFailedSyncTask error: %v", err)
+	}
+
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != string(entity.TaskStatusSchedule) {
+		t.Fatalf("task status = %q, want %q", task.Status, entity.TaskStatusSchedule)
+	}
+	var connector entity.Connector
+	if err := db.First(&connector, "id = ?", "connector-enabled").Error; err != nil {
+		t.Fatalf("load connector: %v", err)
+	}
+	if connector.Status != string(entity.TaskStatusSchedule) {
+		t.Fatalf("connector status = %q, want %q", connector.Status, entity.TaskStatusSchedule)
 	}
 }

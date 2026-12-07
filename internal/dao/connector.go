@@ -24,6 +24,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"slices"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -34,6 +35,12 @@ import (
 type ConnectorDAO struct{}
 
 var errConnectorNotAccessible = errors.New("connector is not accessible for this tenant")
+
+// ErrConnectorDisabled reports a resume of a failed sync task whose connector
+// is disabled (status CANCEL). Resuming such a task must not re-enable the
+// connector, which would reopen the scheduler discovery gate behind the
+// user's back.
+var ErrConnectorDisabled = errors.New("connector is disabled")
 
 // IsConnectorNotAccessibleErr reports connector ownership mismatches.
 func IsConnectorNotAccessibleErr(err error) bool {
@@ -397,6 +404,20 @@ func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, 
 			return err
 		}
 
+		// A disabled connector must stay disabled: mirroring SCHEDULE onto it
+		// would make the scheduler discover the resumed task again.
+		var connector entity.Connector
+		connectorQuery := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			connectorQuery = connectorQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := connectorQuery.Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			return err
+		}
+		if isConnectorDisabledStatus(connector.Status) {
+			return ErrConnectorDisabled
+		}
+
 		now := time.Now().Local()
 		if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
 			Where("id = ? AND status = ?", taskID, string(entity.TaskStatusFail)).
@@ -412,6 +433,13 @@ func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, 
 			Where("id = ?", connectorID).
 			Update("status", string(entity.TaskStatusSchedule)).Error
 	})
+}
+
+// isConnectorDisabledStatus mirrors the service-level cancel predicate so the
+// DAO rejects resumes for both the numeric and the legacy textual status.
+func isConnectorDisabledStatus(status string) bool {
+	status = strings.TrimSpace(status)
+	return status == string(entity.TaskStatusCancel) || strings.EqualFold(status, "cancel")
 }
 
 const (
