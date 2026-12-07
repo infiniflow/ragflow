@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"ragflow/internal/common"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -15,9 +17,22 @@ type SarvamModel struct {
 }
 
 func NewSarvamModel(baseURL map[string]string, urlSuffix URLSuffix) *SarvamModel {
-	return &SarvamModel{
-		OpenAIAPICompatibleModel: NewOpenAIAPICompatibleModel(baseURL, urlSuffix),
+	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.requestHeaders = applySarvamUserAgent
+	return &SarvamModel{OpenAIAPICompatibleModel: model}
+}
+
+// applySarvamUserAgent identifies RAGFlow traffic to Sarvam while preserving a
+// User-Agent the caller set explicitly.
+func applySarvamUserAgent(req *http.Request) {
+	if req == nil || req.Header.Get("User-Agent") != "" {
+		return
 	}
+	req.Header.Set("User-Agent", fmt.Sprintf(
+		"ragflow/%s Go/%s",
+		common.GetRAGFlowVersion(),
+		strings.TrimPrefix(runtime.Version(), "go"),
+	))
 }
 
 func (m *SarvamModel) Name() string {
@@ -63,9 +78,7 @@ func (m *SarvamModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
-	if auth := BearerAuth(apiConfig); auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
+	m.baseModel.applyAuth(req, apiConfig)
 
 	resp, err := m.baseModel.httpClient.Do(req)
 	if err != nil {
