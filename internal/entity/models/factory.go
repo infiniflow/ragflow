@@ -252,6 +252,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewSarvamModel(baseURL, urlSuffix), nil
 	case "uncensoredlabs":
 		return NewUncensoredLabsModel(baseURL, urlSuffix), nil
+	case "impact relay":
+		return NewImpactRelayModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}
