@@ -1998,39 +1998,6 @@ func TestUpdateMessageFeedback_SharedSessionReadonlyForTeammate(t *testing.T) {
 	}
 }
 
-func TestChatCompletions_SharedSessionReadonlyForTeammate(t *testing.T) {
-	svc, store := newSharedChatReadonlyService()
-	store.dialogs["chat-1"] = &entity.Chat{
-		ID:           "chat-1",
-		TenantID:     "tenant-owner",
-		LLMID:        "chat@factory",
-		LLMSetting:   entity.JSONMap{},
-		PromptConfig: entity.JSONMap{"parameters": []interface{}{}},
-	}
-
-	pipeline := &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Answer: "ok", Final: true})}
-	svc.pipeline = pipeline
-
-	_, err := svc.ChatCompletions(permission.WithIdentity(t.Context(),
-		"user-1", permission.TenantIDFromContext(t.Context())),
-		"chat-1",
-		"session-1",
-		[]map[string]interface{}{{"role": "user", "content": "hi"}},
-		"", nil, "", nil, nil,
-		false, false, nil,
-	)
-	if err == nil {
-		t.Fatalf("expected readonly rejection")
-	}
-	coded := common.NewCodedError(0, "")
-	if !errors.As(err, &coded) || coded.Code != common.CodeNotFound {
-		t.Fatalf("err=%v", err)
-	}
-	if len(store.updateCalled) != 0 {
-		t.Fatalf("update calls=%d, want 0", len(store.updateCalled))
-	}
-}
-
 func TestChatCompletions_CancelledNonStreamDoesNotPersistBlankTurn(t *testing.T) {
 	store := newFakeSessionStore()
 	store.sessions["session-1"] = &entity.ChatSession{

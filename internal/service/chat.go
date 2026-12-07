@@ -872,7 +872,11 @@ func (s *ChatService) getChatForOperation(ctx context.Context, chatID string, op
 	if err != nil {
 		return nil, err
 	}
-	return s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+	chat, err := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+	if dao.IsNotFoundErr(err) {
+		return nil, permission.ErrResourceNotFound
+	}
+	return chat, err
 }
 
 var chatPersistedFields = map[string]struct{}{
