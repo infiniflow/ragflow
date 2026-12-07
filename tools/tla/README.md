@@ -20,6 +20,11 @@ java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -confi
 # verified designs (expected: PASS)
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup MemoryTaskLease.tla
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup AgentCancelContext.tla
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config KnowledgeCompileFence.cfg KnowledgeCompileFence.tla
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config AgentSessionCancel.cfg AgentSessionCancel.tla
+# unfenced / detached-flag variants (expected: counterexamples)
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config KnowledgeCompileFenceUnfenced.cfg KnowledgeCompileFence.tla
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config AgentSessionCancelDetached.cfg AgentSessionCancel.tla
 ```
 
 `tla2tools.jar` is the official TLC distribution (v1.8.0 release jar), not
@@ -47,8 +52,8 @@ inventory entries whose guards were inspected during the same review.
 | 8 | Memory extraction lease machine | Pending → Extracted → Stored → Completed / Failed, with `lease_owner`, `lease_expires_at`, `next_retry_at` | `internal/dao/memory_task.go`, `internal/service/memory_extractor.go` | `MemoryTaskLease.tla` |
 | 9 | Agent cancel context | stRunning / stCancelling / stDone / stCancelHandled + interruptSent + timeout escalation + recursive parent/child propagation | `internal/harness/core/cancel.go` | `AgentCancelContext.tla` |
 | 10 | Agent interrupt / resume | interrupt signal + checkpoint resume (loop/parallel) | `internal/harness/core/interrupt.go`, `internal/agent/workflowx/loop.go`, `internal/agent/workflowx/parallel.go` | resume guarded by `ErrLoopResumeStateInvalid`; inspected, not modelled |
-| 11 | Agent session cancel/wait | `{sessionID}-cancel` Redis key + active-run tracker | `internal/agent/canvas/cancel.go`, `internal/service/agent_sessions.go` | separate key space from machine 1; inspected, not modelled |
-| 12 | Knowledge-compile scheduling | idle / pending / running / completed + backlog/inflight claim leases | `internal/entity/knowledge_compile_doc.go`, `internal/dao/knowledge_compile_status.go`, `internal/service/dataset/compilation_status.go` | lease-guarded like machine 8; inspected, not modelled |
+| 11 | Agent session cancel/wait | `{sessionID}-cancel` Redis key + active-run tracker | `internal/agent/canvas/run_tracker.go` (token-guarded register/cancel/release Lua), `internal/service/agent.go` | `AgentSessionCancel.tla` |
+| 12 | Knowledge-compile scheduling | idle / pending / running / completed + backlog/inflight claim leases | `internal/ingestion/knowledge_compile/scheduler.go` (claim/ack/touch/reclaim/cancel), `consumer.go` (heartbeat, `withWriteLock`, rebuild barrier) | `KnowledgeCompileFence.tla` |
 | 13 | DB migration version gates | version constants gate startup steps | `internal/dao/migration.go` | sequential startup, no concurrency |
 | 14 | MCP server session | session lifecycle over HTTP | `internal/handler/mcp_server.go` | inspected, not modelled |
 
@@ -122,6 +127,17 @@ otherwise keep SCHEDULE. Applied in `FailTask`, `HandleTransientFailure`,
   terminal states, handled-only-after-cancel, terminal absorption, and
   escalation consistency hold. (Recursive parent/child propagation and the
   graceful-mode bitset are abstracted; see the module header.)
+- `KnowledgeCompileFence.tla` — 79 distinct states: merged data always
+  belongs to a claim issued at or after the last rebuild clear, a landed
+  ack is never older than a live newer claim, and completed absorbs. The
+  unfenced variant (`Fenced = FALSE`) repopulates cleared state via a stale
+  worker write — the token re-check inside `withWriteLock` is exactly what
+  prevents it.
+- `AgentSessionCancel.tla` — 33 distinct states: an abort always hits the
+  run the cancel was published for. The detached-flag variant
+  (`TokenGuarded = FALSE`, the ingestion #23266 shape) lets a stale cancel
+  abort a newer run; the token-guarded Lua plus atomic stale-marker clear
+  on registration prevents it.
 
 ## Scope notes
 
