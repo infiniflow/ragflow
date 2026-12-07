@@ -2,7 +2,7 @@
   "slides": [
     {
       "id": "agent-native-database",
-      "image": "home-banner/compilation.svg",
+      "image": "home-banner/agent-native-database.png",
       "title": {
         "zh": "Agent 原生数据库",
         "en": "Agent Native Database"

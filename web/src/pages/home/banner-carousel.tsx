@@ -49,7 +49,7 @@ function BannerSlide({ image, title, description }: BannerSlideProps) {
         </p>
       </div>
       {showImage && (
-        <div className="order-1 min-h-0 overflow-hidden sm:order-2">
+        <div className="order-1 min-h-0 overflow-hidden py-2.5 pr-10 sm:order-2">
           <img
             src={imageUrl!}
             alt={title}
