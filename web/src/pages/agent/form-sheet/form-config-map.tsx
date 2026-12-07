@@ -25,6 +25,7 @@ import SofyaForm from '../form/sofya-form';
 import DatacircleForm from '../form/datacircle-form';
 import Search1APICrawlForm from '../form/search1api-crawl-form';
 import Search1APIForm from '../form/search1api-form';
+import SearchApiForm from '../form/searchapi-form';
 import SpecStreamExtractForm from '../form/specstream-extract-form';
 import SpecStreamForm from '../form/specstream-form';
 import AnySearchExtractForm from '../form/anysearch-extract-form';
@@ -106,6 +107,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.Search1APICrawl]: {
     component: Search1APICrawlForm,
+  },
+  [Operator.SearchApiSearch]: {
+    component: SearchApiForm,
   },
   [Operator.SpecStreamSearch]: {
     component: SpecStreamForm,
