@@ -164,7 +164,6 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 	doc := s.newDatasetDocument(kb, tenantID, filename, "", filetype, selection, parserConfig, input.SourceType, int64(len(input.SourceDocument.Blob)), input.SourceDocument.Blob)
 	if ownerID := strings.TrimSpace(kb.CreatedBy); ownerID != "" {
 		doc.CreatedBy = ownerID
-		doc.UserID = ownerID
 	}
 	doc.ID = input.DocumentID
 	// A fingerprint is acknowledged only after all dependent work succeeds.
@@ -178,7 +177,7 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 		return service.DocumentUpsertResult{}, s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
 	}
 	// link 'file' 2 'file_system'
-	if err = s.addFileFromKB(ctx, doc, kbFolder.ID, kb.TenantID); err != nil {
+	if err = s.addFileFromKB(ctx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
 		return service.DocumentUpsertResult{}, s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
 	}
 	// write metadata and do `auto_parse` (or not)
@@ -326,7 +325,7 @@ func (s *DocumentService) updateSyncDocumentFile(ctx context.Context, input serv
 		if folderErr != nil {
 			return folderErr
 		}
-		return s.addFileFromKB(ctx, doc, kbFolder.ID, input.TaskContext.Knowledgebase.TenantID)
+		return s.addFileFromKB(ctx, doc, kbFolder.ID, input.TaskContext.Knowledgebase.TenantID, kbFolder.UserID)
 	}
 
 	name := ""

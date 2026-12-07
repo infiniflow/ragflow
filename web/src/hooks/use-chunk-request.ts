@@ -24,7 +24,8 @@ import { IChunk, IKnowledgeFile } from '@/interfaces/database/dataset';
 import kbService from '@/services/knowledge-service';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
-import { useCallback, useState } from 'react';
+import isEqual from 'lodash/isEqual';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   useGetPaginationWithRouter,
@@ -82,11 +83,105 @@ export const useDeleteChunk = () => {
   return { data, loading, deleteChunk: mutateAsync };
 };
 
+export type CreateChunkAction = 'noop' | 'failed' | 'completed' | 'processing';
+
+export interface CreateChunkResult {
+  code: number;
+  action: CreateChunkAction;
+  chunkId?: string;
+}
+
+const CHUNK_POLL_INTERVAL = 500;
+const CHUNK_POLL_ATTEMPTS = 10;
+
+// The editable fields, expressed in the shape GET returns. Comparing this
+// projection keeps an edit from being submitted when the user changed nothing,
+// without comparing engine-owned fields the editor never writes.
+const EDITABLE_FIELDS = [
+  'content_with_weight',
+  'important_kwd',
+  'question_kwd',
+  'available_int',
+  'tag_kwd',
+  'tag_feas',
+] as const;
+
+const isNoopEdit = (payload: any): boolean => {
+  const original = payload.originalChunk;
+  if (!original || payload.image_base64) {
+    return false;
+  }
+  const submitted = {
+    content_with_weight: payload.content ?? payload.content_with_weight ?? '',
+    important_kwd: payload.important_kwd ?? payload.important_keywords ?? [],
+    question_kwd: payload.question_kwd ?? payload.questions ?? [],
+    available_int:
+      payload.available_int ??
+      (payload.available === undefined ? undefined : payload.available ? 1 : 0),
+    tag_kwd: payload.tag_kwd ?? [],
+    tag_feas: payload.tag_feas ?? {},
+  };
+  return EDITABLE_FIELDS.every((field) =>
+    isEqual(original[field], submitted[field]),
+  );
+};
+
+// Poll through the service directly: useFetchChunk is a React Query query whose
+// observer stays mounted while the editor is open, so reading it here would
+// keep returning the baseline and never observe the background write.
+const waitForChunkChange = async (
+  chunkId: string,
+  datasetId: string,
+  documentId: string,
+  isMounted: () => boolean,
+  baseline?: any,
+): Promise<boolean> => {
+  for (let attempt = 0; attempt < CHUNK_POLL_ATTEMPTS; attempt++) {
+    if (!isMounted()) {
+      return false;
+    }
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, CHUNK_POLL_INTERVAL),
+    );
+    if (!isMounted()) {
+      return false;
+    }
+    try {
+      const { data } = await kbService.getChunk({
+        kb_id: datasetId,
+        doc_id: documentId,
+        chunk_id: chunkId,
+      });
+      if (data?.code !== 0) {
+        continue;
+      }
+      const current = data.data;
+      if (!baseline) {
+        if (current && (current.id || current.chunk_id)) {
+          return true;
+        }
+      } else if (current && !isEqual(current, baseline)) {
+        return true;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
+};
+
 export const useCreateChunk = () => {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { invalidateAfterEdit } = useChunkHistoryCache();
   const { knowledgeId } = useGetKnowledgeSearchParams();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const {
     data,
@@ -94,36 +189,53 @@ export const useCreateChunk = () => {
     mutateAsync,
   } = useMutation({
     mutationKey: ['createChunk'],
-    mutationFn: async (payload: any) => {
-      let service = kbService.createChunk;
-      if (payload.chunk_id) {
-        service = kbService.setChunk;
+    mutationFn: async (payload: any): Promise<CreateChunkResult> => {
+      const isEdit = Boolean(payload.chunk_id);
+      if (isNoopEdit(payload)) {
+        message.info(t('chunk.noChange'));
+        return { code: 0, action: 'noop' };
       }
-      const { data } = await service({
-        ...payload,
-        kb_id: payload.kb_id || knowledgeId,
-      });
-      if (data.code === 0) {
-        message.success(t('message.created'));
-        const updatedChunkId = payload.chunk_id || payload.id;
-        const updatedDatasetId = payload.kb_id || knowledgeId;
-        if (payload.image_base64 && updatedChunkId && updatedDatasetId) {
-          // The UI renders a chunk image under the backend's img_id,
-          // `<dataset_id>-<chunk_id>` (see the Go/Python chunk APIs). That id
-          // survives an image replacement, so it is the cache entry to drop.
-          evictDocumentImage(
-            `${updatedDatasetId}-${updatedChunkId}`,
-            payload.doc_id || payload.document_id,
-          );
+
+      const datasetId = payload.kb_id || knowledgeId;
+      const documentId = payload.doc_id || payload.document_id;
+      const { originalChunk, ...rest } = payload;
+      const { data: resp } = await (
+        isEdit ? kbService.setChunk : kbService.createChunk
+      )({ ...rest, kb_id: datasetId });
+
+      if (resp?.code !== 0) {
+        return { code: resp?.code ?? -1, action: 'failed' };
+      }
+      if (resp?.data?.status !== 'processing') {
+        return { code: resp.code, action: 'failed' };
+      }
+
+      const chunkId = isEdit
+        ? payload.chunk_id
+        : (resp?.data?.chunk?.id ?? payload.id);
+      message.info(t('chunk.processingTip'));
+      const changed = await waitForChunkChange(
+        chunkId,
+        datasetId,
+        documentId,
+        () => mountedRef.current,
+        isEdit ? originalChunk : undefined,
+      );
+      if (!mountedRef.current) {
+        return { code: resp.code, action: 'processing', chunkId };
+      }
+
+      queryClient.invalidateQueries({ queryKey: ['fetchChunkList'] });
+      if (changed) {
+        message.success(t('chunk.updated'));
+        if (payload.image_base64 && chunkId && datasetId) {
+          evictDocumentImage(`${datasetId}-${chunkId}`, documentId);
         }
-        // The write may have recorded a version; editions that keep one refresh
-        // their history here, editions that do not have nothing to invalidate.
         invalidateAfterEdit();
-        setTimeout(() => {
-          queryClient.invalidateQueries({ queryKey: ['fetchChunkList'] });
-        }, 1000); // Delay to ensure the list is updated
+        return { code: resp.code, action: 'completed', chunkId };
       }
-      return data?.code;
+      message.info(t('chunk.processingLater'));
+      return { code: resp.code, action: 'processing', chunkId };
     },
   });
 
@@ -172,9 +284,10 @@ export const useFetchNextChunkList = (
   // The enterprise build can read the box as a chunk id lookup; upstream's stub
   // answers undefined here, which leaves this a text search.
   const idQuery = useChunkIdQuery(debouncedSearchString);
-  // A search for ids replaces the ids a caller pinned: the box is the newer
-  // intent. Without one, the pinned set still narrows the list.
-  const chunkIds = idQuery ? idQuery.ids : optionChunkIds;
+  // The tree/entity selection is a scope, not another query intent. Keep the
+  // pinned ids in both content and id modes so an id lookup stays inside the
+  // selected node instead of searching the whole document.
+  const chunkIds = optionChunkIds;
 
   const {
     data,
@@ -190,6 +303,10 @@ export const useFetchNextChunkList = (
       debouncedSearchString,
       available,
       chunkIds,
+      // The mode, not only the text: it lives in the URL, so without it a switch
+      // changes the request but not the key, and the list keeps the previous
+      // mode's rows.
+      idQuery?.prefix,
     ],
     placeholderData: (previousData: any) =>
       previousData ?? { data: [], total: 0, documentInfo: {} }, // https://github.com/TanStack/query/issues/8183
@@ -202,10 +319,13 @@ export const useFetchNextChunkList = (
         page: pagination.current,
         size: Math.min(pagination.pageSize, 100),
         available_int: available,
-        // The id search and the text search are mutually exclusive: an id query
-        // must not also match prose, or the result set stops being explainable.
+        // Id and text search are mutually exclusive, but the pinned tree/entity
+        // scope still applies to both: it narrows results, it is not a query.
         keywords: idQuery ? undefined : searchString,
         chunk_ids: chunkIds,
+        // Matched by the server at the start of the id. An empty string (nothing
+        // typed) sends no filter; anything else goes out so the server decides.
+        chunk_id_prefix: idQuery?.prefix || undefined,
       });
       if (data.code === 0) {
         const res = data.data;

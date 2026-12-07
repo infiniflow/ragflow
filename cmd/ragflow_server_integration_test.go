@@ -32,12 +32,17 @@ import (
 	"ragflow/internal/server"
 )
 
-// This configuration must point to isolated test infrastructure: startup runs migrations.
+// This configuration must point to isolated test infrastructure: the test explicitly runs migrations.
 func TestMigrateStartupAndExit(t *testing.T) {
 	configPath := os.Getenv("RAGFLOW_SINGLE_PROCESS_TEST_CONFIG")
 	if configPath == "" {
 		t.Skip("set RAGFLOW_SINGLE_PROCESS_TEST_CONFIG to an isolated service configuration")
 	}
+	migrateIntegrationDatabase(t, configPath)
+}
+
+func migrateIntegrationDatabase(t *testing.T, configPath string) {
+	t.Helper()
 	args, err := parseArgsFrom([]string{"server", "--migrate", "--config", configPath, "--log-level", "warn"})
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +58,7 @@ func TestMigrateStartupAndExit(t *testing.T) {
 	}
 }
 
-// This configuration must point to isolated test infrastructure: startup runs migrations.
+// This configuration must point to isolated test infrastructure that standalone startup can migrate.
 func TestSingleProcessStartupAndShutdown(t *testing.T) {
 	configPath := os.Getenv("RAGFLOW_SINGLE_PROCESS_TEST_CONFIG")
 	if configPath == "" {

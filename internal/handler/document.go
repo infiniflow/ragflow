@@ -77,7 +77,7 @@ type documentServiceIface interface {
 	UploadEmptyDocument(ctx context.Context, kb *entity.Knowledgebase, name string) (map[string]interface{}, common.ErrorCode, error)
 	DownloadDocument(ctx context.Context, datasetID, docID string) (*document.DownloadDocumentResp, error)
 	UpdateDatasetDocument(ctx context.Context, datasetID, documentID string, req *document.UpdateDatasetDocumentRequest, present map[string]bool) (*document.UpdateDatasetDocumentResponse, common.ErrorCode, error)
-	ApplyDatasetParserConfig(ctx context.Context, datasetID string) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error)
+	ApplyDatasetParserConfig(ctx context.Context, datasetID string, parserConfigDefaults entity.JSONMap) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error)
 	BatchUpdateDocumentMetadatas(ctx context.Context, datasetID string, selector *document.MetadataSelector, updates []document.MetadataUpdate, deletes []document.MetadataDelete) (*document.BatchUpdateMetadatasResponse, common.ErrorCode, error)
 	ListIngestionTasks(ctx context.Context, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error)
 	IngestDocuments(ctx context.Context, datasetID string, docIDs []string) ([]*service.ParseDocumentResponse, error)
@@ -352,9 +352,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -375,9 +373,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 
 	var req document.UpdateDocumentRequest
 	if err = c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -409,9 +405,7 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -431,15 +425,11 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	}
 
 	if err = h.documentService.DeleteDocument(ctx, id); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "deleted successfully",
-	})
+	common.RespondSuccess(c, nil, "deleted successfully")
 }
 
 // DeleteDocuments handles DELETE /api/v1/datasets/:dataset_id/documents
@@ -1299,6 +1289,7 @@ func mapDocumentListItem(doc *entity.DocumentListItem, metaFields map[string]int
 	item := map[string]interface{}{
 		"id":                     doc.ID,
 		"dataset_id":             doc.KbID,
+		"user_id":                doc.UserID,
 		"name":                   stringValue(doc.Name),
 		"thumbnail":              stringValue(doc.Thumbnail),
 		"size":                   doc.Size,

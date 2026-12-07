@@ -3568,12 +3568,44 @@
             "url": "https://inference.trymorse.ai/v1"
         },
         {
+            "name": "Scaleway",
+            "logo": "",
+            "tags": "LLM,TEXT EMBEDDING,SPEECH2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.scaleway.ai/v1"
+        },
+        {
             "name": "TeamoRouter",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",
             "status": "1",
             "llm": [],
             "url": "https://api.teamorouter.com/v1"
+        },
+        {
+            "name": "Straitly",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.straitly.ai/v1"
+        },
+        {
+            "name": "Sarvam",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.sarvam.ai/v2"
+        },
+        {
+            "name": "UncensoredLabs",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://uncensoredlabs.dev/v1"
         },
         {
             "name": "StepFun",

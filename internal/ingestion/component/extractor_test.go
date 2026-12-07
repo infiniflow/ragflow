@@ -123,9 +123,6 @@ func TestExtractorComponent_Registered(t *testing.T) {
 	if _, has := md.Outputs["chunks"]; !has {
 		t.Errorf("metadata.Outputs missing %q", "chunks")
 	}
-	if _, has := md.Outputs["output_format"]; !has {
-		t.Errorf("metadata.Outputs missing %q", "output_format")
-	}
 }
 
 // TestExtractorComponent_Invoke_HappyPath covers the per-chunk
@@ -161,9 +158,6 @@ func TestExtractorComponent_Invoke_HappyPath(t *testing.T) {
 	s1, _ := chunks[1]["summary"].(string)
 	if !((s0 == "answer for chunk 1" && s1 == "answer for chunk 2") || (s0 == "answer for chunk 2" && s1 == "answer for chunk 1")) {
 		t.Errorf("unexpected summaries: chunk0=%q, chunk1=%q", s0, s1)
-	}
-	if out["output_format"] != "chunks" {
-		t.Errorf("output_format = %v, want chunks", out["output_format"])
 	}
 }
 
@@ -568,9 +562,6 @@ func TestExtractorComponent_InputsOutputs_NonEmpty(t *testing.T) {
 	if _, ok := outs["chunks"]; !ok {
 		t.Errorf("Outputs() missing %q", "chunks")
 	}
-	if _, ok := outs["output_format"]; !ok {
-		t.Errorf("Outputs() missing %q", "output_format")
-	}
 }
 
 // TestSplitExtractorLLID covers the composite-id parser in isolation.
@@ -945,7 +936,7 @@ func TestIsBareTenantModelID(t *testing.T) {
 // TestResolveExtractorChatTarget_AtSplitFallback verifies the @ split fallback.
 func TestResolveExtractorChatTarget_AtSplitFallback(t *testing.T) {
 	ctx := t.Context()
-	driver, modelName, apiKey, baseURL, err := resolveExtractorChatTarget(
+	driver, modelName, _, apiKey, baseURL, err := resolveExtractorChatTarget(
 		ctx, dao.DB, "gpt-4o-mini@openai")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -964,7 +955,7 @@ func TestResolveExtractorChatTarget_AtSplitFallback(t *testing.T) {
 // TestResolveExtractorChatTarget_NoDriver verifies a non-@ plain string returns no driver.
 func TestResolveExtractorChatTarget_NoDriver(t *testing.T) {
 	ctx := t.Context()
-	driver, modelName, _, _, err := resolveExtractorChatTarget(
+	driver, modelName, _, _, _, err := resolveExtractorChatTarget(
 		ctx, dao.DB, "plain-name")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1215,7 +1206,7 @@ func TestExtractorComponent_Invoke_ConcurrentKeywordsAndQuestions(t *testing.T) 
 // TestResolveExtractorChatTarget_EmptyLLMID verifies default fallback when llmID is empty.
 func TestResolveExtractorChatTarget_EmptyLLMID(t *testing.T) {
 	ctx := t.Context()
-	driver, modelName, _, _, err := resolveExtractorChatTarget(ctx, dao.DB, "")
+	driver, modelName, _, _, _, err := resolveExtractorChatTarget(ctx, dao.DB, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

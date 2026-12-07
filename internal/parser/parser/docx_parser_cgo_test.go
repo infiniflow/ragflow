@@ -5,8 +5,11 @@ package parser
 import (
 	"archive/zip"
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
+
+	"ragflow/internal/entity"
 )
 
 func TestDOCXParser_ParseWithResult_JSON(t *testing.T) {
@@ -63,7 +66,211 @@ func TestDOCXParser_ParseWithResult_CGOMinimalDocument(t *testing.T) {
 	}
 }
 
+func TestDOCXParserHeaderFooterSetting(t *testing.T) {
+	const documentNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+	const relationshipsNS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	data := writeDOCX(t, `
+    <w:p><w:r><w:t>Body text</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Approval</w:t></w:r></w:p>
+    <w:sectPr xmlns:r="`+relationshipsNS+`">
+      <w:headerReference w:type="default" r:id="rId1"/>
+      <w:footerReference w:type="default" r:id="rId2"/>
+    </w:sectPr>`, map[string]string{
+		"word/_rels/document.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="` + relationshipsNS + `/header" Target="header1.xml"/>
+      <Relationship Id="rId2" Type="` + relationshipsNS + `/footer" Target="footer1.xml"/>
+    </Relationships>`,
+		"word/header1.xml": `<w:hdr xmlns:w="` + documentNS + `">
+      <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Document number</w:t></w:r></w:p></w:tc>
+      <w:tc><w:p><w:r><w:t>DOC-123</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+    </w:hdr>`,
+		"word/footer1.xml": `<w:ftr xmlns:w="` + documentNS + `"><w:p><w:r><w:t>Approval</w:t></w:r></w:p></w:ftr>`,
+	})
+
+	p := NewDOCXParser()
+	res := p.ParseWithResult(t.Context(), "header_footer.docx", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if len(res.JSON) != 4 {
+		t.Fatalf("got %d items, want a header table, two body paragraphs, and a footer", len(res.JSON))
+	}
+	items := ItemsToMaps(res.JSON)
+	if table, ok := items[0]["table"].(*entity.TableData); !ok ||
+		len(table.Grid) != 1 || len(table.Grid[0]) != 2 || table.Grid[0][1].Text != "DOC-123" {
+		t.Fatalf("first item = %+v, want a header table with DOC-123", items[0])
+	}
+	if got := joinItemTexts(items); got != "Body text\nApproval\nApproval" {
+		t.Errorf("text with headers and footers = %q", got)
+	}
+
+	p.ConfigureFromSetup(map[string]any{"remove_header_footer": true})
+	res = p.ParseWithResult(t.Context(), "header_footer.docx", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if got := joinItemTexts(ItemsToMaps(res.JSON)); len(res.JSON) != 2 || got != "Body text\nApproval" {
+		t.Errorf("got %d items with text %q, want both body paragraphs", len(res.JSON), got)
+	}
+}
+
+func TestDOCXParserRemoveTOC(t *testing.T) {
+	const wordNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+	const relNS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	const generatedTOC = `
+      <w:p><w:pPr><w:pStyle w:val="TOCHeading"/></w:pPr><w:r><w:t>Table of Contents</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+        <w:r><w:instrText xml:space="preserve"> T</w:instrText></w:r>
+        <w:r><w:instrText xml:space="preserve">OC \o "1-3" \h </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:hyperlink w:anchor="_Toc1"><w:r><w:t>Introduction</w:t></w:r></w:hyperlink>
+        <w:r><w:tab/><w:t>1</w:t></w:r>
+      </w:p>
+      <w:p><w:pPr><w:pStyle w:val="TOC2"/></w:pPr>
+        <w:hyperlink w:anchor="_Toc2"><w:r><w:t>Details</w:t></w:r><w:r><w:tab/><w:t>2</w:t></w:r></w:hyperlink>
+      </w:p>
+      <w:p><w:pPr><w:pStyle w:val="TOC3"/></w:pPr><w:r><w:t>Style only</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="CustomTOC"/></w:pPr>
+        <w:hyperlink w:anchor="_Toc3"><w:r><w:t>Appendix</w:t></w:r></w:hyperlink>
+        <w:r><w:tab/></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+        <w:r><w:instrText xml:space="preserve"> PAGEREF _Toc3 \h </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:r><w:t>12</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="end"/></w:r>
+      </w:p>
+      <w:p><w:pPr><w:pStyle w:val="CustomTOC"/></w:pPr>
+        <w:hyperlink w:anchor="_Toc4"><w:r><w:t>Preface</w:t></w:r></w:hyperlink>
+        <w:r><w:tab/><w:t>iv</w:t></w:r>
+      </w:p>
+      <w:p><w:pPr><w:pStyle w:val="CustomTOC"/></w:pPr>
+        <w:hyperlink w:anchor="_Toc5"><w:r><w:t>Index</w:t></w:r></w:hyperlink>
+        <w:r><w:tab/><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
+      </w:p>
+      <w:p><w:pPr><w:pStyle w:val="CustomTOC"/></w:pPr>
+        <w:hyperlink w:anchor="_Toc5"><w:r><w:t>Index</w:t></w:r></w:hyperlink>
+        <w:r><w:tab/><w:t>9</w:t></w:r>
+      </w:p>
+      <w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>See Introduction</w:t></w:r></w:hyperlink>
+        <w:r><w:tab/><w:t>2</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+        <w:bookmarkStart w:id="1" w:name="_Toc1"/><w:r><w:t>Introduction</w:t></w:r><w:bookmarkEnd w:id="1"/>
+      </w:p>
+      <w:p><w:r><w:t>Introduction</w:t><w:tab/><w:t>1</w:t></w:r></w:p>
+      <w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>See Introduction</w:t></w:r></w:hyperlink></w:p>
+      <w:p><w:r><w:t>Body text</w:t></w:r></w:p>`
+	const staticTOC = `
+      <w:p><w:r><w:t>Preface text</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Table of Contents</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Introduction .... 1</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Details .... 2</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Body starts here</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Introduction</w:t></w:r></w:p>`
+	const staticTOCMultipleSections = staticTOC + `
+      <w:p><w:pPr><w:sectPr xmlns:r="` + relNS + `">
+        <w:footerReference w:type="default" r:id="rId2"/>
+      </w:sectPr></w:pPr></w:p>
+      <w:p><w:r><w:t>Contents</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Method</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Results</w:t></w:r></w:p>`
+	for _, tc := range []struct {
+		name          string
+		body          string
+		before        []string
+		after         []string
+		headings      []string
+		afterHeadings []string
+	}{
+		{
+			name: "generated",
+			body: generatedTOC,
+			before: []string{"Contents", "Table of Contents", "Introduction\t1", "Details\t2",
+				"Style only", "Appendix\t12", "Preface\tiv", "Index\t9", "Index\t9", "See Introduction\t2", "Introduction", "Introduction\t1", "See Introduction", "Body text", "目录"},
+			// The cached custom entry and the identical body reference cannot
+			// be distinguished in the IR, so conservatively retain both.
+			after:         []string{"Contents", "Index\t9", "Index\t9", "See Introduction\t2", "Introduction", "Introduction\t1", "See Introduction", "Body text", "目录"},
+			headings:      []string{"Introduction"},
+			afterHeadings: []string{"Introduction"},
+		},
+		{
+			name:          "static",
+			body:          staticTOC,
+			before:        []string{"Contents", "Preface text", "Table of Contents", "Introduction .... 1", "Details .... 2", "Body starts here", "Introduction", "目录"},
+			after:         []string{"Contents", "Preface text", "Body starts here", "Introduction", "目录"},
+			headings:      []string{"Introduction"},
+			afterHeadings: []string{"Introduction"},
+		},
+		{
+			name: "static across sections",
+			body: staticTOCMultipleSections,
+			before: []string{"Preface text", "Table of Contents", "Introduction .... 1", "Details .... 2", "Body starts here", "Introduction", "目录",
+				"Contents", "Contents", "Method", "Results", "目录"},
+			after:         []string{"Preface text", "Body starts here", "Introduction", "目录", "Contents", "Results", "目录"},
+			headings:      []string{"Introduction", "Method", "Results"},
+			afterHeadings: []string{"Introduction", "Results"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := writeDOCX(t, tc.body+`
+      <w:sectPr xmlns:r="`+relNS+`">
+        <w:headerReference w:type="default" r:id="rId1"/>
+        <w:footerReference w:type="default" r:id="rId2"/>
+      </w:sectPr>`, map[string]string{
+				"word/_rels/document.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="` + relNS + `/header" Target="header1.xml"/>
+        <Relationship Id="rId2" Type="` + relNS + `/footer" Target="footer1.xml"/>
+        <Relationship Id="rId3" Type="` + relNS + `/styles" Target="styles.xml"/>
+      </Relationships>`,
+				"word/header1.xml": `<w:hdr xmlns:w="` + wordNS + `"><w:p><w:r><w:t>Contents</w:t></w:r></w:p></w:hdr>`,
+				"word/footer1.xml": `<w:ftr xmlns:w="` + wordNS + `"><w:p><w:r><w:t>目录</w:t></w:r></w:p></w:ftr>`,
+				"word/styles.xml": `<w:styles xmlns:w="` + wordNS + `">
+        <w:style w:type="paragraph" w:styleId="TOCHeading"><w:name w:val="TOC Heading"/></w:style>
+        <w:style w:type="paragraph" w:styleId="TOC1"><w:name w:val="toc 1"/></w:style>
+        <w:style w:type="paragraph" w:styleId="TOC2"><w:name w:val="TOC2"/></w:style>
+        <w:style w:type="paragraph" w:styleId="TOC3"><w:name w:val="Toc 3"/></w:style>
+        <w:style w:type="paragraph" w:styleId="CustomTOC"><w:name w:val="Entry style"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+      </w:styles>`,
+			})
+
+			parser := NewDOCXParser()
+			for _, removeTOC := range []bool{false, true} {
+				parser.ConfigureFromSetup(map[string]any{"remove_toc": removeTOC})
+				result := parser.ParseWithResult(t.Context(), "test.docx", data)
+				if result.Err != nil {
+					t.Fatal(result.Err)
+				}
+				items := ItemsToMaps(result.JSON)
+				got := make([]string, 0, len(items))
+				var headings []string
+				for _, item := range items {
+					got = append(got, itemText(item))
+					if item["layout"] == "heading" {
+						headings = append(headings, itemText(item))
+					}
+				}
+				want, wantHeadings := tc.before, tc.headings
+				if removeTOC {
+					want, wantHeadings = tc.after, tc.afterHeadings
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("remove_toc=%t: text items = %q, want %q", removeTOC, got, want)
+				}
+				if !slices.Equal(headings, wantHeadings) {
+					t.Errorf("remove_toc=%t: headings = %q, want %q", removeTOC, headings, wantHeadings)
+				}
+			}
+		})
+	}
+}
+
 func minimalDOCX(t *testing.T, text string) []byte {
+	t.Helper()
+	return writeDOCX(t, `<w:p><w:r><w:t>`+text+`</w:t></w:r></w:p>`, nil)
+}
+
+func writeDOCX(t *testing.T, body string, parts map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -79,10 +286,11 @@ func minimalDOCX(t *testing.T, text string) []byte {
 </Relationships>`)
 	writeZipFile(t, zw, "word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:body>
-    <w:p><w:r><w:t>`+text+`</w:t></w:r></w:p>
-  </w:body>
+  <w:body>`+body+`</w:body>
 </w:document>`)
+	for name, content := range parts {
+		writeZipFile(t, zw, name, content)
+	}
 	if err := zw.Close(); err != nil {
 		t.Fatalf("zip close: %v", err)
 	}

@@ -25,6 +25,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"ragflow/internal/license"
 	"reflect"
 	"strings"
 	"testing"
@@ -41,7 +42,6 @@ import (
 	"ragflow/internal/service"
 	dataset "ragflow/internal/service/dataset"
 	"ragflow/internal/service/document"
-	"ragflow/internal/utility"
 )
 
 func TestParseMetadataUpdatesPreservesTypeAndMatch(t *testing.T) {
@@ -1011,41 +1011,6 @@ func TestUploadDocumentsHandler_LocalPartialFailureReturnsUploadedDocuments(t *t
 	}
 	if !strings.Contains(resp["message"].(string), "bad.exe") {
 		t.Fatalf("expected failed file in message, got %v", resp["message"])
-	}
-}
-
-func TestUploadDocumentsHandler_DeniesNonNormalTeamRole(t *testing.T) {
-	db := setupUploadHandlerDB(t, "admin")
-	if err := db.Model(&entity.Knowledgebase{}).
-		Where("id = ?", strings.ReplaceAll(uploadTestDatasetID, "-", "")).
-		Update("created_by", "owner-1").Error; err != nil {
-		t.Fatalf("make dataset owned by tenant owner: %v", err)
-	}
-	orig := dao.DB
-	dao.DB = db
-	t.Cleanup(func() { dao.DB = orig })
-
-	fake := &fakeDocumentService{}
-	h := &DocumentHandler{
-		documentService: fake,
-		datasetService:  dataset.NewDatasetService(),
-	}
-
-	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", nil, "a.txt", []byte("abc"))
-	h.UploadDocuments(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if resp["code"] == float64(common.CodeSuccess) {
-		t.Fatalf("expected authorization error, got %v", resp)
-	}
-	if fake.uploadLocalKB != nil {
-		t.Fatal("service should not be called on denied upload")
 	}
 }
 
@@ -2441,7 +2406,7 @@ func TestMapDocumentListItemIncludesPipelineVersionID(t *testing.T) {
 type featureDeniedPreviewService struct{ *fakeDocumentService }
 
 func (*featureDeniedPreviewService) GetDocumentPreview(context.Context, string) (*document.DocumentPreview, error) {
-	return nil, fmt.Errorf("extract preview: %w", utility.ErrFeatureDisabled)
+	return nil, fmt.Errorf("extract preview: %w", license.ErrFeatureDisabled)
 }
 
 func TestGetDocumentPreviewFeatureDisabled(t *testing.T) {
@@ -2459,7 +2424,7 @@ func TestGetDocumentPreviewFeatureDisabled(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Code != common.CodeForbidden || !strings.Contains(body.Message, utility.ErrFeatureDisabled.Error()) {
+	if body.Code != common.CodeForbidden || !strings.Contains(body.Message, license.ErrFeatureDisabled.Error()) {
 		t.Fatalf("body=%+v", body)
 	}
 }

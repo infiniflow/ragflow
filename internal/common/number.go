@@ -106,52 +106,48 @@ func ConvertFloatsToPyFormat(v interface{}) interface{} {
 	}
 }
 
-// PairwiseSum returns the sum of xs computed via pairwise (cascade) summation,
-// matching the error behavior of numpy.sum(): O(log n * eps) instead of
-// the O(n * eps) of a naive left-to-right loop.
-//
-// This implementation matches numpy's exact pairwise summation algorithm:
-//   - For n < 16: uses naive left-to-right sum (matching numpy's small-array optimization)
-//   - For n >= 16: processes pairs left-to-right, carrying any odd element to the end
-//     of the next level. This matches numpy's pairwise reduction in
-//     numpy/core/src/umath/reduction.c.
-//
-// xs is modified in place. Pass a copy if the caller still needs the input.
-//
-// Empty input returns 0; single-element input returns xs[0].
+// PairwiseSum sums xs in the addition order of numpy.sum on a contiguous
+// float64 array. It leaves xs untouched.
 func PairwiseSum(xs []float64) float64 {
-	n := len(xs)
-	if n == 0 {
-		return 0
-	}
+	// NumPy adds the pairwise result to the reduction identity, positive zero.
+	return 0.0 + sumPairwise(xs)
+}
 
-	// For small arrays (n < 16), numpy uses naive left-to-right sum.
-	// This is critical for matching Python's exact float64 results.
-	// Empirically verified: numpy's np.sum() uses naive sum for n < 16.
-	if n < 16 {
-		sum := 0.0
+// sumPairwise follows NumPy's float64 pairwise reduction:
+// https://github.com/numpy/numpy/blob/v2.4.0/numpy/_core/src/umath/loops_utils.h.src
+func sumPairwise(xs []float64) float64 {
+	const laneCount = 8
+	const blockSize = 128
+	n := len(xs)
+
+	if n < laneCount {
+		sum := math.Copysign(0, -1)
 		for _, x := range xs {
 			sum += x
 		}
 		return sum
 	}
 
-	// Pairwise summation matching numpy's algorithm:
-	// Process pairs left-to-right, carry odd element to the end.
-	for n > 1 {
-		m := n / 2
-		for i := 0; i < m; i++ {
-			xs[i] = xs[2*i] + xs[2*i+1]
-		}
-		// If odd length, carry the last element to position m
-		if n%2 != 0 {
-			xs[m] = xs[n-1]
-			n = m + 1
-		} else {
-			n = m
+	if n > blockSize {
+		mid := n / 2
+		mid -= mid % laneCount
+		return sumPairwise(xs[:mid]) + sumPairwise(xs[mid:])
+	}
+
+	lanes := [laneCount]float64(xs[:laneCount])
+	end := n - n%laneCount
+	for i := laneCount; i < end; i += laneCount {
+		for lane, x := range xs[i : i+laneCount] {
+			lanes[lane] += x
 		}
 	}
-	return xs[0]
+
+	sum := ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) +
+		((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]))
+	for _, x := range xs[end:] {
+		sum += x
+	}
+	return sum
 }
 
 // GetInt returns the int behind a value and whether it was a number at all.

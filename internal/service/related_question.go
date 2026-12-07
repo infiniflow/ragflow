@@ -28,7 +28,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/permission"
 	"ragflow/internal/rag/prompts"
 )
 
@@ -47,8 +46,8 @@ func GenerateRelatedQuestions(ctx context.Context, question, searchID string, se
 			return nil, err
 		}
 	}
-	modelCtx := permission.WithTenantID(ctx, tenantID)
 	modelID, _ := searchConfig["chat_id"].(string)
+	chatRef := &ChatModelRef{TenantID: tenantID, Ref: strings.TrimSpace(modelID), Factory: modelFactory}
 	prompt, err := (prompts.EmbeddedPromptLoader{}).Load("related_question")
 	if err != nil {
 		return nil, err
@@ -57,20 +56,18 @@ func GenerateRelatedQuestions(ctx context.Context, question, searchID string, se
 		{Role: "system", Content: prompt},
 		{Role: "user", Content: "\nKeywords: " + question + "\nRelated search terms:\n    "},
 	}
-	var chatModel *modelModule.ChatModel
-	if modelID == "" {
-		chatModel, err = modelFactory.NewDefaultChatModel(modelCtx)
+	// Group failover: a gp- reference whose member fails the generation call
+	// flips inactive and retries on the next member.
+	var response *modelModule.ChatResponse
+	err = chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+		r, callErr := chatModel.ChatWithMessages(ctx, messages, relatedQuestionsConfig(searchConfig), nil)
+		response = r
+		return callErr
+	})
+	if err != nil {
 		if errors.Is(err, ErrNoDefaultModel) {
 			return nil, fmt.Errorf("no chat model configured")
 		}
-	} else {
-		chatModel, err = modelFactory.NewChatModel(modelCtx, modelID)
-	}
-	if err != nil {
-		return nil, err
-	}
-	response, err := chatModel.ChatWithMessages(ctx, messages, relatedQuestionsConfig(searchConfig), nil)
-	if err != nil {
 		return nil, err
 	}
 	if response != nil && response.Answer != nil {

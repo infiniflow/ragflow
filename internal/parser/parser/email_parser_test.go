@@ -38,6 +38,35 @@ func mustParseEML(t *testing.T, reader io.Reader, fields []string) map[string]an
 	return content
 }
 
+func TestEmailParserMultipartDefaultBodyType(t *testing.T) {
+	for _, tc := range []struct {
+		name, subtype, part, want string
+	}{
+		{"mixed", "mixed", "\r\nService window moved to Friday.", "Service window moved to Friday."},
+		{"nested alternative", "mixed", "Content-Type: multipart/alternative; boundary=alt\r\n\r\n" +
+			"--alt\r\nContent-Transfer-Encoding: base64\r\n\r\nRnJpZGF5\r\n--alt--", "Friday"},
+		{"digest message", "digest", "\r\nSubject: forwarded\r\n\r\nDigest body", ""},
+		{"unselected attachment", "mixed", "Content-Disposition: attachment; filename=note.txt\r\n\r\nAttachment", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := "MIME-Version: 1.0\r\nContent-Type: multipart/" + tc.subtype + "; boundary=parts\r\n\r\n" +
+				"--parts\r\n" + tc.part + "\r\n--parts--\r\n"
+			p := NewEmailParser()
+			p.ConfigureFromSetup(map[string]any{"fields": []string{"body"}})
+			result := p.ParseWithResult(t.Context(), "message.eml", []byte(message))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			if len(result.JSON) != 1 {
+				t.Fatalf("got %d items, want the body item", len(result.JSON))
+			}
+			if got := result.JSON[0].ToMap()["text"]; got != tc.want {
+				t.Errorf("body = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEmailParser_EmlJSON(t *testing.T) {
 	ctx := t.Context()
 	raw := strings.Join([]string{
@@ -1326,6 +1355,10 @@ func TestDecodeHeaderWord_Charsets(t *testing.T) {
 		{"big5", encodedWord("big5", []byte{0xA4, 0xA4, 0xA4, 0xE5}), "中文"},
 		{"shift_jis", encodedWord("shift_jis", []byte{0x93, 0xFA, 0x96, 0x7B}), "日本"},
 		{"euc-kr", encodedWord("euc-kr", []byte{0xC7, 0xD1, 0xB1, 0xB9}), "한국"},
+		// Code page 949 labels; 0x8C 0x63 is "똠", which strict EUC-KR lacks.
+		{"cp949", encodedWord("cp949", []byte{0x8C, 0x63, 0xB9, 0xE6}), "똠방"},
+		{"ms949", encodedWord("ms949", []byte{0xC7, 0xD1, 0xB1, 0xB9}), "한국"},
+		{"x-windows-949", encodedWord("x-windows-949", []byte{0xC7, 0xD1, 0xB1, 0xB9}), "한국"},
 		{"iso-8859-1", encodedWord("iso-8859-1", []byte{'c', 'a', 'f', 0xE9}), "café"},
 		{"hz-gb-2312 keeps HZ escape decoding", encodedWord("hz-gb-2312", []byte("~{VPND~}")), "中文"},
 		// -- Outlook labels Western European subjects windows-1252, usually Q-encoded --
@@ -1384,6 +1417,11 @@ func TestDecodeMailPayload_DeclaredCharsets(t *testing.T) {
 	}
 	if got := decodeMailPayload([]byte{0xA4, 0xA4, 0xA4, 0xE5}, "big5"); got != "中文" {
 		t.Errorf("big5 body = %q, want 中文", got)
+	}
+	// "회의 안내" under cp949: without the label the short body falls through
+	// to the GB18030 fallback and comes out as "雀狼 救郴".
+	if got := decodeMailPayload([]byte{0xC8, 0xB8, 0xC0, 0xC7, ' ', 0xBE, 0xC8, 0xB3, 0xBB}, "cp949"); got != "회의 안내" {
+		t.Errorf("cp949 body = %q, want 회의 안내", got)
 	}
 }
 

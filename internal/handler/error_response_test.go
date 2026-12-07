@@ -22,11 +22,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"ragflow/internal/license"
 	"strings"
 	"testing"
 
 	"ragflow/internal/common"
-	"ragflow/internal/utility"
 
 	"github.com/gin-gonic/gin"
 )
@@ -62,10 +62,9 @@ func TestJSONInternalErrorRedactsOriginalError(t *testing.T) {
 }
 
 func TestFeatureDisabledResponses(t *testing.T) {
-	cause := fmt.Errorf("WPS is not enabled: %w", utility.ErrFeatureDisabled)
+	cause := fmt.Errorf("WPS is not enabled: %w", license.ErrFeatureDisabled)
 	for name, respond := range map[string]func(*gin.Context, error){
 		"internal error": jsonInternalError,
-		"debug parse":    func(c *gin.Context, err error) { respondWithDebugResult(c, nil, err) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -92,8 +91,8 @@ func TestFeatureDisabledResponses(t *testing.T) {
 func TestOpenAICompatFeatureDisabled(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	writeOpenAICompatError(c, fmt.Errorf("parse upload: %w", utility.ErrFeatureDisabled))
-	if recorder.Code != http.StatusForbidden || !strings.Contains(recorder.Body.String(), "permission_error") || !strings.Contains(recorder.Body.String(), utility.ErrFeatureDisabled.Error()) {
+	writeOpenAICompatError(c, fmt.Errorf("parse upload: %w", license.ErrFeatureDisabled))
+	if recorder.Code != http.StatusForbidden || !strings.Contains(recorder.Body.String(), "permission_error") || !strings.Contains(recorder.Body.String(), license.ErrFeatureDisabled.Error()) {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 }

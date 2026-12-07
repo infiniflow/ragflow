@@ -83,6 +83,7 @@ type ChatSessionSource string
 const (
 	ChatSessionSourceNormal      ChatSessionSource = "normal"
 	ChatSessionSourceChatChannel ChatSessionSource = "chat_channel"
+	ChatSessionSourceEmbedWeb    ChatSessionSource = "embed_web"
 )
 
 // ChatSession chat session model. Messages are hydrated from
