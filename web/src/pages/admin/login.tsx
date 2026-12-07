@@ -136,11 +136,7 @@ function AdminLogin() {
 
         <div className="absolute top-3 left-0 w-full">
           <div className="absolute mt-12 ml-12 flex items-center">
-            <img
-              className="drop-shadow-logo mr-5 size-8"
-              src="/logo.svg"
-              alt="logo"
-            />
+            <img className="mr-5 size-8" src="/logo.svg" alt="logo" />
             <span className="text-xl font-bold">RAGFlow</span>
           </div>
 

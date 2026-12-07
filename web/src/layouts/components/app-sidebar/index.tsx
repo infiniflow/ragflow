@@ -130,7 +130,7 @@ function AppSidebarContent() {
               src="/logo.svg"
               alt="RAGFlow logo"
               className={cn(
-                'size-8 drop-shadow-logo transition-[width,height] duration-300 ease-in-out',
+                'size-8 transition-[width,height] duration-300 ease-in-out',
                 { 'size-5': collapsed },
               )}
             />

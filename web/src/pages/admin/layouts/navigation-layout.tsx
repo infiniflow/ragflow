@@ -105,11 +105,7 @@ const AdminNavigationLayout = () => {
     <main className="w-screen h-screen flex flex-row px-6 pt-12 pb-6 dark:*:focus-visible:ring-white">
       <aside className="w-72 min-h-0 mr-6 flex flex-col gap-6">
         <div className="flex shrink-0 items-center mb-6">
-          <img
-            className="drop-shadow-logo mr-5 size-8"
-            src="/logo.svg"
-            alt="logo"
-          />
+          <img className="mr-5 size-8" src="/logo.svg" alt="logo" />
           <span className="text-xl font-bold">{t('admin.title')}</span>
         </div>
 
