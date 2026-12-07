@@ -695,7 +695,10 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 	indexName := fmt.Sprintf("ragflow_%s", targetTenantID)
 	rawChunk, err := s.docEngine.GetChunk(ctx, indexName, req.ChunkID, []string{req.DatasetID})
 	if err != nil {
-		return nil, chunkNotFoundError{message: "chunk not found"}
+		// A transient engine failure (e.g. ES no_shard_available) is a server
+		// fault, not a missing resource. Keep it uncoded so the handler still
+		// maps it to 500 and monitoring can see the outage.
+		return nil, err
 	}
 	chunk, ok := rawChunk.(map[string]interface{})
 	if !ok || chunk == nil {

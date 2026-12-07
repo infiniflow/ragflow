@@ -100,21 +100,6 @@ const editPayload = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-// Advance past any legacy poll window so the RED run terminates on the
-// assertion, not on a 5s real-timer timeout. Once polling is removed this is a
-// no-op for the hook, but harmless for the test.
-async function settle() {
-  // The legacy poll schedules each retry from inside the previous one, so
-  // timers must be advanced in small steps to let each iteration resolve.
-  for (let i = 0; i < 20; i++) {
-    await act(async () => {
-      jest.advanceTimersByTime(500);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-  }
-}
-
 // The async write contract is fire-and-forget: POST/PATCH returns immediately
 // with "processing", the user is told to check later, and the hook does NOT
 // poll the chunk back. Any follow-up GET would be a client-side guess at when
@@ -127,7 +112,6 @@ describe('useCreateChunk fire-and-forget acknowledgement', () => {
   let wrapper: ({ children }: { children?: any }) => JSX.Element;
 
   beforeEach(() => {
-    jest.useFakeTimers();
     jest.clearAllMocks();
     mockSetChunk.mockReset();
     mockCreateChunk.mockReset();
@@ -151,10 +135,6 @@ describe('useCreateChunk fire-and-forget acknowledgement', () => {
     );
   });
 
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
   it('does not submit when the submitted values match the original chunk', async () => {
     const { result } = renderHook(() => useCreateChunk(), { wrapper });
     let outcome: any;
@@ -176,7 +156,6 @@ describe('useCreateChunk fire-and-forget acknowledgement', () => {
       });
       await Promise.resolve();
     });
-    await settle();
     let outcome: any;
     await act(async () => {
       outcome = await pending!;
@@ -197,7 +176,6 @@ describe('useCreateChunk fire-and-forget acknowledgement', () => {
       );
       await Promise.resolve();
     });
-    await settle();
     let outcome: any;
     await act(async () => {
       outcome = await pending!;
@@ -218,7 +196,6 @@ describe('useCreateChunk fire-and-forget acknowledgement', () => {
       });
       await Promise.resolve();
     });
-    await settle();
     await act(async () => {
       await pending!;
     });

@@ -31,18 +31,15 @@ import (
 // not a server fault: the handler must be able to map it to HTTP 404 instead of
 // the blanket 500 that surfaced as a "chunk not found" toast to the user.
 //
-// Adversarial coverage: each of the four distinct branches that produce
-// "chunk not found" is exercised separately, so an implementation that fixes
-// only one branch (e.g. the engine-error path) still fails this test.
+// Adversarial coverage: each of the three branches that positively resolve to
+// "no such row" is exercised separately, so an implementation that fixes only
+// one of them still fails this test. A genuine engine read failure is NOT a
+// missing resource — it is covered by TestGetEngineReadErrorStaysUncoded.
 func TestGetNotFoundIsCodedNotFound(t *testing.T) {
 	cases := []struct {
 		name   string
 		engine *getChunkTestEngine
 	}{
-		{
-			name:   "engine read error",
-			engine: &getChunkTestEngine{err: errors.New("index unavailable")},
-		},
 		{
 			name:   "engine returned nil row",
 			engine: &getChunkTestEngine{chunk: nil},
@@ -93,5 +90,35 @@ func TestGetNotFoundIsCodedNotFound(t *testing.T) {
 				t.Fatalf("Get() message = %q, want it to contain %q", err, "chunk not found")
 			}
 		})
+	}
+}
+
+// TestGetEngineReadErrorStaysUncoded pins the boundary between "not found" and
+// "engine failed": a transient read error (e.g. ES no_shard_available) is a
+// server fault, not a missing resource. It must stay uncoded so the handler
+// keeps mapping it to 500 — classifying it as 404 would hide real outages from
+// monitoring and retry logic upstream.
+func TestGetEngineReadErrorStaysUncoded(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+
+	svc := &ChunkService{
+		docEngine: &getChunkTestEngine{err: errors.New("index unavailable")},
+		kbDAO:     dao.NewKnowledgebaseDAO(),
+	}
+	_, err := svc.Get(chunkTestContext(t, "user-1", "tenant-1"), &service.GetChunkRequest{
+		DatasetID:  "kb-1",
+		DocumentID: "doc-1",
+		ChunkID:    "chunk-1",
+	})
+	if err == nil {
+		t.Fatal("Get() error = nil, want the engine read error")
+	}
+	var coded service.ErrorCoder
+	if errors.As(err, &coded) {
+		t.Fatalf("Get() engine error carries application code %d; want it uncoded so it maps to 500", coded.Code())
 	}
 }
