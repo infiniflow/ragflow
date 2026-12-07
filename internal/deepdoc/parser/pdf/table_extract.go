@@ -100,6 +100,20 @@ func (p *Parser) enrichOnePageWithDeepDoc(ctx context.Context,
 		// TSR call back to the correct Python intermediate table.
 		tctx := context.WithValue(ctx, tableIdxCtxKey, i)
 		item := p.processOneTable(tctx, pageImg, annotated, pg, docAnalyzer, tb, tm, scale)
+		if parts := tbl.SplitTableMatch(tm, item, annotated); len(parts) > 0 {
+			var splitItems []pdf.TableItem
+			for _, part := range parts {
+				split := p.processOneTable(tctx, pageImg, annotated, pg, docAnalyzer, tb, part, scale)
+				if len(split.Grid) > 0 {
+					splitItems = append(splitItems, split)
+				}
+			}
+			if len(splitItems) == len(parts) {
+				items = append(items, splitItems...)
+				continue
+			}
+			tbl.WriteTableAnnotations(annotated, tm.BoxIdx, item.Cells, scale, item.CropOffX, item.CropOffY, tb)
+		}
 		if len(item.Cells) > 0 || len(item.Positions) > 0 {
 			items = append(items, item)
 		}

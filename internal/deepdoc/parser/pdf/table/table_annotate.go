@@ -49,6 +49,7 @@ func MatchTableRegions(boxes []pdf.TextBox, regions []pdf.DLARegion, scale float
 		if r.Label != pdf.LayoutTypeTable {
 			continue
 		}
+		r = trimOverlappingTableTail(r, regions)
 		var matched []int
 		for i, b := range boxes {
 			if b.LayoutType == pdf.LayoutTypeFigure {
@@ -63,6 +64,70 @@ func MatchTableRegions(boxes []pdf.TextBox, regions []pdf.DLARegion, scale float
 		}
 	}
 	return matches
+}
+
+// A wide DLA region can cover both the end of one table and a separately
+// detected table below it. Give the lower region its text before TSR so the
+// same rows cannot be exported under both tables.
+func trimOverlappingTableTail(region pdf.DLARegion, regions []pdf.DLARegion) pdf.DLARegion {
+	width, height := region.X1-region.X0, region.Y1-region.Y0
+	bottom := region.Y1
+	for _, lower := range regions {
+		if lower.Label != pdf.LayoutTypeTable || lower.Y0 <= region.Y0+.3*height ||
+			lower.Y0 >= region.Y1-.2*height || math.Abs(lower.Y1-region.Y1) > .1*height {
+			continue
+		}
+		if lower.X0 < region.X0-.04*width || lower.X1 > region.X1+.04*width ||
+			lower.X1-lower.X0 < .8*width {
+			continue
+		}
+		bottom = min(bottom, lower.Y0)
+	}
+	region.Y1 = bottom
+	return region
+}
+
+// SplitTableMatch uses separate TSR table outlines to recover a page-local
+// boundary when DLA returned one encompassing region. Each crop is built
+// again so the grids on either side have independent row and column models.
+func SplitTableMatch(match TableMatch, item pdf.TableItem, boxes []pdf.TextBox) []TableMatch {
+	var outlines []pdf.TSRCell
+	width := match.Region.X1 - match.Region.X0
+	for _, cell := range item.Cells {
+		if cell.Label == "table" && cell.X1-cell.X0 >= .65*width {
+			outlines = append(outlines, cell)
+		}
+	}
+	if len(outlines) != 2 || len(item.Grid) == 0 {
+		return nil
+	}
+	if outlines[0].Y0 > outlines[1].Y0 {
+		outlines[0], outlines[1] = outlines[1], outlines[0]
+	}
+	top, bottom := outlines[0], outlines[1]
+	if bottom.Y0-top.Y1 < 8*item.Scale {
+		return nil
+	}
+	first, second := match.Region, match.Region
+	cut := (top.Y1+bottom.Y0)/2 + item.CropOffY
+	first.Y1 = cut
+	second.Y0 = cut
+	if first.Y1 <= first.Y0 || second.Y1 <= second.Y0 {
+		return nil
+	}
+	parts := []TableMatch{{Region: first}, {Region: second}}
+	for _, idx := range match.BoxIdx {
+		for i := range parts {
+			if regionOverlapsBox(parts[i].Region, boxes[idx], item.Scale) {
+				parts[i].BoxIdx = append(parts[i].BoxIdx, idx)
+				break
+			}
+		}
+	}
+	if len(parts[0].BoxIdx) == 0 || len(parts[1].BoxIdx) == 0 {
+		return nil
+	}
+	return parts
 }
 
 // ── layout annotation ──────────────────────────────────────────────────
