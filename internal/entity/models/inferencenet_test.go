@@ -65,6 +65,22 @@ func TestInferenceNetProviderConfig(t *testing.T) {
 	if _, ok := provider.ModelDriver.(*InferenceNetModel); !ok {
 		t.Fatalf("ModelDriver=%T, want *models.InferenceNetModel", provider.ModelDriver)
 	}
+
+	listed, err := GetProviderManager().ListModels("Inference.net")
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	byName := make(map[string]map[string]any, len(listed))
+	for _, entry := range listed {
+		name, _ := entry["name"].(string)
+		byName[name] = entry
+	}
+	if got := byName["deepseek-v4.1-flash-1017"]["tools"]; got != "supported" {
+		t.Errorf("deepseek-v4.1-flash-1017 tools=%v, want supported", got)
+	}
+	if _, hasTools := byName["inference-net/schematron-v2-turbo"]["tools"]; hasTools {
+		t.Errorf("inference-net/schematron-v2-turbo unexpectedly marked tools=%v", byName["inference-net/schematron-v2-turbo"]["tools"])
+	}
 }
 
 func TestInferenceNetChatSendsAPIKey(t *testing.T) {
