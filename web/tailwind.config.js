@@ -35,9 +35,8 @@ module.exports = {
         border: 'var(--border-default)',
         input: 'hsl(var(--input))',
         ring: 'hsl(var(--ring))',
-        background: 'var(--background)',
+        background: 'hsl(var(--background))',
         foreground: 'var(--colors-text-neutral-strong)',
-        buttonBlueText: 'var(--button-blue-text)',
 
         'text-badge': 'var(--text-badge)',
         'text-title': 'var(--text-title)',
@@ -126,10 +125,6 @@ module.exports = {
         },
         card: {
           DEFAULT: 'var(--background-inverse-standard)',
-          foreground: 'var(--background-inverse-standard-foreground)',
-        },
-        'colors-background-neutral-standard': {
-          DEFAULT: 'var(--colors-background-neutral-standard)',
           foreground: 'var(--background-inverse-standard-foreground)',
         },
         sidebar: {
