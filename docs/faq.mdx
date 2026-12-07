@@ -134,7 +134,7 @@ For setup instructions, see [How do I use Ollama with RAGFlow for local LLM infe
 
 ### Why can't Nginx reach the Go API?
 
-Check that the Go API and Admin services started, then review the RAGFlow container and Nginx logs. In the target Go configuration, Nginx forwards API requests to port `9380` and Admin requests to port `9381`. Check the active `ragflow.conf` against `docker/nginx/ragflow.conf.golang` and verify that those services are listening before changing the proxy configuration.
+Check that the Go API and Admin services started, then review the RAGFlow container and Nginx logs. In the target Go configuration, Nginx forwards API requests to port `9380` and Admin requests to port `9381`. Check the active `ragflow.conf` against `docker/nginx/ragflow.conf` and verify that those services are listening before changing the proxy configuration.
 
 ---
 
