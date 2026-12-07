@@ -140,6 +140,7 @@ export enum LLMFactory {
   Straitly = 'Straitly',
   Sarvam = 'Sarvam',
   UncensoredLabs = 'UncensoredLabs',
+  RuAPI = 'RuAPI',
 }
 
 // Please lowercase the file name
@@ -261,6 +262,7 @@ export const IconMap = {
   [LLMFactory.Straitly]: 'straitly',
   [LLMFactory.Sarvam]: 'sarvam',
   [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
+  [LLMFactory.RuAPI]: 'ruapi',
 };
 
 /**
@@ -330,6 +332,7 @@ export const APIMapUrl = {
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
   [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
   [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
+  [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

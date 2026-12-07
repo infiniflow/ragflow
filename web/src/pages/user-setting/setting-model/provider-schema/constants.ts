@@ -61,6 +61,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.Straitly,
   LLMFactory.Sarvam,
   LLMFactory.UncensoredLabs,
+  LLMFactory.RuAPI,
 
   // LLMFactory.HuggingFace,
   // LLMFactory.GoogleCloud,
