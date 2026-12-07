@@ -115,6 +115,120 @@ func insertRunningSyncTask(t *testing.T, db *gorm.DB, taskID string, errorCount,
 	}
 }
 
+func TestFailTaskDoesNotRewriteSettledTask(t *testing.T) {
+	tests := []struct {
+		name   string
+		status string
+	}{
+		{name: "done", status: SyncStatusDone},
+		{name: "fail", status: SyncStatusFail},
+		{name: "cancel", status: SyncStatusCancel},
+		{name: "schedule", status: SyncStatusSchedule},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := setupSyncTaskTestDB(t)
+			if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+				t.Fatalf("migrate connector: %v", err)
+			}
+			if err := db.Create(&entity.Connector{
+				ID: "conn-1", TenantID: "tenant-1", Name: "conn-1", Source: "s3", InputType: "poll",
+				Config: entity.ConnectorConfig{}, Status: SyncStatusRunning,
+			}).Error; err != nil {
+				t.Fatalf("insert connector: %v", err)
+			}
+			if err := db.Create(&entity.SyncLogs{
+				ID: "task-1", ConnectorID: "conn-1", KbID: "kb-1", TaskType: TaskTypeSync,
+				Status: tt.status, ErrorCount: 2, ErrorMsg: "original failure",
+			}).Error; err != nil {
+				t.Fatalf("insert task: %v", err)
+			}
+
+			if err := NewSyncTaskDAO(db).FailTask(t.Context(), "task-1", "", "late failure", 99); err != nil {
+				t.Fatalf("FailTask: %v", err)
+			}
+
+			var task entity.SyncLogs
+			if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+				t.Fatalf("load task: %v", err)
+			}
+			if task.Status != tt.status {
+				t.Fatalf("status = %s, want %s (settled tasks are absorbing)", task.Status, tt.status)
+			}
+			if task.ErrorCount != 2 || task.ErrorMsg != "original failure" {
+				t.Fatalf("error fields = (%d, %q), want (2, %q)", task.ErrorCount, task.ErrorMsg, "original failure")
+			}
+
+			var connector entity.Connector
+			if err := db.First(&connector, "id = ?", "conn-1").Error; err != nil {
+				t.Fatalf("load connector: %v", err)
+			}
+			if connector.Status != SyncStatusRunning {
+				t.Fatalf("connector status = %s, want %s", connector.Status, SyncStatusRunning)
+			}
+		})
+	}
+}
+
+func TestFailTaskSettlesConnectorByPendingWork(t *testing.T) {
+	tests := []struct {
+		name            string
+		siblingStatuses []string
+		wantConnector   string
+	}{
+		{name: "no pending work", wantConnector: SyncStatusFail},
+		{name: "scheduled sibling", siblingStatuses: []string{SyncStatusSchedule}, wantConnector: SyncStatusSchedule},
+		{name: "running sibling", siblingStatuses: []string{SyncStatusRunning}, wantConnector: SyncStatusRunning},
+		{name: "scheduled and running siblings", siblingStatuses: []string{SyncStatusSchedule, SyncStatusRunning}, wantConnector: SyncStatusRunning},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := setupSyncTaskTestDB(t)
+			if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+				t.Fatalf("migrate connector: %v", err)
+			}
+			if err := db.Create(&entity.Connector{
+				ID: "conn-1", TenantID: "tenant-1", Name: "conn-1", Source: "s3", InputType: "poll",
+				Config: entity.ConnectorConfig{}, Status: SyncStatusRunning,
+			}).Error; err != nil {
+				t.Fatalf("insert connector: %v", err)
+			}
+			if err := db.Create(&entity.SyncLogs{
+				ID: "task-1", ConnectorID: "conn-1", KbID: "kb-1", TaskType: TaskTypeSync, Status: SyncStatusRunning,
+			}).Error; err != nil {
+				t.Fatalf("insert task: %v", err)
+			}
+			for i, status := range tt.siblingStatuses {
+				if err := db.Create(&entity.SyncLogs{
+					ID: fmt.Sprintf("sibling-%d", i), ConnectorID: "conn-1", KbID: fmt.Sprintf("kb-%d", i+2),
+					TaskType: TaskTypeSync, Status: status,
+				}).Error; err != nil {
+					t.Fatalf("insert sibling task: %v", err)
+				}
+			}
+
+			if err := NewSyncTaskDAO(db).FailTask(t.Context(), "task-1", "", "boom", 1); err != nil {
+				t.Fatalf("FailTask: %v", err)
+			}
+
+			var task entity.SyncLogs
+			if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+				t.Fatalf("load task: %v", err)
+			}
+			if task.Status != SyncStatusFail {
+				t.Fatalf("status = %s, want %s", task.Status, SyncStatusFail)
+			}
+			var connector entity.Connector
+			if err := db.First(&connector, "id = ?", "conn-1").Error; err != nil {
+				t.Fatalf("load connector: %v", err)
+			}
+			if connector.Status != tt.wantConnector {
+				t.Fatalf("connector status = %s, want %s", connector.Status, tt.wantConnector)
+			}
+		})
+	}
+}
+
 func TestRescheduleClaimedPreservesNewerClaim(t *testing.T) {
 	db := setupSyncTaskTestDB(t)
 	if err := db.AutoMigrate(&entity.Connector{}); err != nil {

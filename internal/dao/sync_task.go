@@ -334,10 +334,24 @@ func (d *SyncTaskDAO) RescheduleClaimed(ctx context.Context, taskID string, star
 	return restored, err
 }
 
-// FailTask marks a task failed without advancing its poll waterline.
-func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, connectorID, message string, errorCount int64) error {
+// FailTask marks a running task failed without advancing its poll waterline.
+// Settled tasks are left untouched, so a delayed failure cannot rewrite a
+// completed, canceled, or rescheduled run.
+func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, _ string, message string, errorCount int64) error {
 	return d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status <> ?", taskID, SyncStatusCancel).Updates(map[string]any{
+		var task entity.SyncLogs
+		query := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := query.Where("id = ? AND status = ?", taskID, SyncStatusRunning).First(&task).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+
+		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ?", taskID, SyncStatusRunning).Updates(map[string]any{
 			"status":      SyncStatusFail,
 			"error_msg":   message,
 			"error_count": errorCount,
@@ -348,11 +362,39 @@ func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, connectorID, message
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if connectorID == "" {
-			return nil
-		}
-		return tx.Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", SyncStatusFail).Error
+		return settleConnectorStatus(tx, task.ConnectorID, SyncStatusFail)
 	})
+}
+
+// settleConnectorStatus mirrors a settled task status onto the connector unless
+// other tasks for that connector still have work pending. Pending running work
+// keeps the connector RUNNING and pending scheduled work keeps it discoverable
+// as SCHEDULE.
+func settleConnectorStatus(tx *gorm.DB, connectorID, terminalStatus string) error {
+	if connectorID == "" {
+		return nil
+	}
+	var running int64
+	if err := tx.Model(&entity.SyncLogs{}).
+		Where("connector_id = ? AND task_type IN ? AND status = ?", connectorID, []string{TaskTypeSync, TaskTypePrune}, SyncStatusRunning).
+		Count(&running).Error; err != nil {
+		return err
+	}
+	status := terminalStatus
+	if running > 0 {
+		status = SyncStatusRunning
+	} else {
+		var scheduled int64
+		if err := tx.Model(&entity.SyncLogs{}).
+			Where("connector_id = ? AND task_type IN ? AND status = ?", connectorID, []string{TaskTypeSync, TaskTypePrune}, SyncStatusSchedule).
+			Count(&scheduled).Error; err != nil {
+			return err
+		}
+		if scheduled > 0 {
+			status = SyncStatusSchedule
+		}
+	}
+	return tx.Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", status).Error
 }
 
 // HandleTransientFailure retries a running task until maxRetries for its error
