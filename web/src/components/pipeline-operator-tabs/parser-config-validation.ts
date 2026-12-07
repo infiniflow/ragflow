@@ -105,7 +105,7 @@ export function parseParserConfig(
 
   const parsed = { ...parserConfig };
   for (const [operatorId, config] of Object.entries(parserConfig)) {
-    const operatorType = getOperatorType(operatorId);
+    const operatorType = getOperatorType(operatorId, components);
     if (
       operatorType === Operator.Extractor &&
       (!isPlainObject(config) || (components && !components[operatorId]))

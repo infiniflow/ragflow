@@ -71,7 +71,11 @@ const PipelineOperatorTabs = ({
         ...node,
         data: {
           ...node.data,
-          form: mergePipelineOperatorForm(operatorId, node.data?.form, values),
+          form: mergePipelineOperatorForm(
+            node.data.label,
+            node.data?.form,
+            values,
+          ),
         },
       };
     });

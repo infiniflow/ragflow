@@ -17,7 +17,11 @@
 import { applyExtractorDefinition } from '@/ee/utils/extractor-params-private';
 import { Operator } from '@/constants/agent';
 import { additionalParserGlobalOptions } from '@/ee/utils/parser-global-options';
-import { DSL, RAGFlowNodeType } from '@/interfaces/database/agent';
+import {
+  DSL,
+  DSLComponents,
+  RAGFlowNodeType,
+} from '@/interfaces/database/agent';
 import {
   getInitialExtractorValues,
   initialCompilationValues,
@@ -41,8 +45,13 @@ import { cloneDeep, isEmpty, isPlainObject, omit } from 'lodash';
 
 export const FileNodeId = 'File';
 
-export function getOperatorType(operatorId: string): Operator {
-  return (operatorId.split(':')[0] || operatorId) as Operator;
+export function getOperatorType(
+  operatorId: string,
+  components?: DSLComponents,
+): Operator {
+  return (components?.[operatorId]?.obj?.component_name ||
+    operatorId.split(':')[0] ||
+    operatorId) as Operator;
 }
 
 // The dataset-level metadata group stored at parser_config.metadata. The group
@@ -402,6 +411,7 @@ export function transformApiConfigToForm(
  */
 export function transformSavedParserConfigToForm(
   parserConfig?: Record<string, any>,
+  components?: DSLComponents,
 ): Record<string, any> | undefined {
   if (
     !parserConfig ||
@@ -414,7 +424,7 @@ export function transformSavedParserConfigToForm(
 
   const formParserConfig: Record<string, any> = {};
   for (const [operatorId, config] of Object.entries(parserConfig)) {
-    const operatorType = getOperatorType(operatorId);
+    const operatorType = getOperatorType(operatorId, components);
     if (operatorType === Operator.Extractor && !isPlainObject(config)) continue;
     const apiConfig =
       operatorType === Operator.Extractor &&
@@ -555,10 +565,10 @@ export function mergePipelineOperatorForm(
 export function buildOperatorNode(
   dslNode: RAGFlowNodeType,
   pipelineParserConfig: Record<string, any> = {},
-  componentParams?: Record<string, unknown>,
+  components?: DSLComponents,
 ): RAGFlowNodeType {
   const operatorId = dslNode.id;
-  const operatorType = getOperatorType(operatorId);
+  const operatorType = getOperatorType(operatorId, components);
 
   // Form-format config from DSL graph
   const configFromDsl = dslNode.data?.form;
@@ -597,9 +607,12 @@ export function buildOperatorNode(
       label: operatorType,
       operatorId,
       form: normalizeOperatorForm(
-        operatorId,
+        operatorType,
         operatorType === Operator.Extractor
-          ? applyExtractorDefinition(rawForm, componentParams)
+          ? applyExtractorDefinition(
+              rawForm,
+              components?.[operatorId]?.obj?.params,
+            )
           : rawForm,
       ),
     },
@@ -640,11 +653,7 @@ export function buildPipelineOperatorNodes(
     .map((id) => nodeById.get(id))
     .filter((node): node is RAGFlowNodeType => node !== undefined)
     .map((node) =>
-      buildOperatorNode(
-        node,
-        pipelineParserConfig,
-        dsl.components?.[node.id]?.obj?.params,
-      ),
+      buildOperatorNode(node, pipelineParserConfig, dsl.components),
     );
 }
 
@@ -671,6 +680,7 @@ export function buildParserConfigFromNodes(
  */
 export function transformOperatorConfig(
   config: Record<string, any>,
+  components?: DSLComponents,
 ): Record<string, any> {
   const transformed: Record<string, any> = {};
   for (const [operatorId, operatorConfig] of Object.entries(config)) {
@@ -678,7 +688,7 @@ export function transformOperatorConfig(
       continue;
     }
     transformed[operatorId] = transformFormConfigToApi(
-      getOperatorType(operatorId),
+      getOperatorType(operatorId, components),
       operatorConfig as Record<string, any>,
     );
   }

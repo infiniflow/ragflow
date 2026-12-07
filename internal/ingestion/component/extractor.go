@@ -238,9 +238,9 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 		}
 
 		attachResumeHook(c, params)
-		if c.resume != nil {
-			return c, nil
-		}
+	}
+
+	if params != nil && c.resume == nil {
 
 		// 1. Keywords
 		if kwRaw, ok := params["keywords"].(map[string]any); ok {

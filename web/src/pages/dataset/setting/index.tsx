@@ -107,7 +107,6 @@ function DatasetSettingForm() {
     loading: datasetSettingLoading,
     sourceData,
   } = useFetchDatasetSettingOnMount(form);
-  const { handleSave, loading: saveLoading } = useSaveDatasetSetting();
   const [applyParserConfigOpen, setApplyParserConfigOpen] = useState(false);
   // What the form held before the save that opens the apply dialog. It has to be
   // taken then, not when the dialog renders: resetting the form moves the
@@ -230,6 +229,9 @@ function DatasetSettingForm() {
     versionPending: versionsLoading || (!!latestVersionId && !savedVersionId),
   });
 
+  const { handleSave, loading: saveLoading } =
+    useSaveDatasetSetting(components);
+
   const parserOptionMissing =
     definitionUnavailable ||
     (!!parserSelectValue && !parserOptionsLoading && !selectedLeafExists);
@@ -272,6 +274,10 @@ function DatasetSettingForm() {
     versionId: isPipelineMode ? pipelineVersionId : undefined,
     savedPipelineId,
     savedVersionId: isPipelineMode ? savedVersionId : undefined,
+    savedParserConfig: isSavedBindingSelected
+      ? pipelineParserConfig
+      : undefined,
+    components,
     operatorNodes,
   });
 
@@ -280,7 +286,7 @@ function DatasetSettingForm() {
   // The tabs' starting values, in the shape the server stores. The enterprise
   // seam supplies them for the version diff it writes; the open-source build
   // gets undefined and the save carries no defaults at all.
-  const panelDefaults = useParserConfigDefaults(operatorNodes);
+  const panelDefaults = useParserConfigDefaults(operatorNodes, components);
 
   const { scrollContainerRef, handleInvalidSubmit } =
     useRevealSubmitErrors(setActiveTab);
@@ -294,7 +300,12 @@ function DatasetSettingForm() {
         savedValues?.parser_config,
         form.getValues('parser_config'),
       ].map((config) =>
-        normalizeParserConfigForComparison(config, operatorDefaults, t),
+        normalizeParserConfigForComparison(
+          config,
+          operatorDefaults,
+          t,
+          components,
+        ),
       );
       const parserSettingsChanged =
         data.parse_type !== savedValues?.parse_type ||
@@ -326,6 +337,7 @@ function DatasetSettingForm() {
       knowledgeDetails.document_count,
       operatorNodes,
       panelDefaults,
+      components,
       readOnly,
       t,
     ],

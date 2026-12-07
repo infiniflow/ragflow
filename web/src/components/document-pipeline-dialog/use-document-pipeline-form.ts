@@ -202,13 +202,18 @@ export function useDocumentPipelineForm({
     versionId: isPipelineMode ? selectedVersionId : undefined,
     savedPipelineId,
     savedVersionId: isPipelineMode ? savedVersionId : undefined,
+    savedParserConfig: isSavedBindingSelected ? parserConfig : undefined,
+    components,
     operatorNodes,
   });
 
   // The tabs' starting values, already in the shape the server stores. The
   // enterprise seam supplies them for the version diff it writes; the
   // open-source build gets undefined and the save carries no defaults at all.
-  const parserConfigDefaults = useParserConfigDefaults(operatorNodes);
+  const parserConfigDefaults = useParserConfigDefaults(
+    operatorNodes,
+    components,
+  );
 
   // Design section 8 (T37): an unpinned document still pre-selects the latest
   // concrete version once the version list resolves. The "switch pipeline
@@ -255,7 +260,7 @@ export function useDocumentPipelineForm({
           config ?? {},
         )) {
           transformed[operatorId] = transformFormConfigToApi(
-            getOperatorType(operatorId),
+            getOperatorType(operatorId, components),
             operatorConfig as Record<string, any>,
           );
         }
@@ -278,7 +283,7 @@ export function useDocumentPipelineForm({
         parse_type: data.parse_type,
       };
     },
-    [parserConfigDefaults],
+    [components, parserConfigDefaults],
   );
 
   return {

@@ -16,10 +16,14 @@
 
 import { usePipelineOperatorNodesPrivate } from '@/ee/hooks/use-pipeline-operator-private';
 import { useFetchPipelineDslByPipelineId } from '@/hooks/use-agent-request';
-import { RAGFlowNodeType } from '@/interfaces/database/agent';
-import { buildParserConfigFromNodes } from '@/utils/pipeline-operator';
+import { DSLComponents, RAGFlowNodeType } from '@/interfaces/database/agent';
+import {
+  buildParserConfigFromNodes,
+  transformSavedParserConfigToForm,
+} from '@/utils/pipeline-operator';
+import isEqual from 'lodash/isEqual';
 import isPlainObject from 'lodash/isPlainObject';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { UseFormReturn } from 'react-hook-form';
 
 export const usePipelineOperatorNodes = ({
@@ -89,6 +93,8 @@ export const useResetParserConfigOnPipelineChange = ({
   versionId,
   savedPipelineId,
   savedVersionId,
+  savedParserConfig,
+  components,
   operatorNodes,
 }: {
   form: UseFormReturn<any>;
@@ -96,9 +102,29 @@ export const useResetParserConfigOnPipelineChange = ({
   versionId: string | undefined;
   savedPipelineId: string | undefined;
   savedVersionId: string | undefined;
+  savedParserConfig?: Record<string, any>;
+  components?: DSLComponents;
   operatorNodes: RAGFlowNodeType[];
 }) => {
   const previousBindingRef = useRef<string>();
+
+  // Initial decoding precedes the DSL fetch and can use the wrong form for
+  // an aliased component. Replace the saved baseline once its type is known.
+  useLayoutEffect(() => {
+    if (!components || !savedParserConfig) return;
+    const current = form.getValues('parser_config');
+    const decoded = transformSavedParserConfigToForm(
+      savedParserConfig,
+      components,
+    );
+    if (
+      isEqual(current, decoded) ||
+      !isEqual(current, transformSavedParserConfigToForm(savedParserConfig))
+    )
+      return;
+    form.register('parser_config');
+    form.resetField('parser_config', { defaultValue: decoded });
+  }, [form, components, savedParserConfig]);
 
   useEffect(() => {
     if (!pipelineId) {

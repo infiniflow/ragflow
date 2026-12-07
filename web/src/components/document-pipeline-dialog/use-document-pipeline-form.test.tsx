@@ -9,7 +9,9 @@ jest.mock('@/hooks/use-pipeline-operator', () => ({
   useActiveTab: () => ({ activeTab: '', setActiveTab: jest.fn() }),
   usePipelineOperatorNodes: jest.requireActual('@/hooks/use-pipeline-operator')
     .usePipelineOperatorNodes,
-  useResetParserConfigOnPipelineChange: () => {},
+  useResetParserConfigOnPipelineChange: jest.requireActual(
+    '@/hooks/use-pipeline-operator',
+  ).useResetParserConfigOnPipelineChange,
 }));
 
 // The hook now fetches the canvas version list itself and derives the latest
@@ -155,7 +157,7 @@ it('waits for version prefill and its definition before validating document sett
     parserId: '',
     pipelineId: 'canvas-1',
     parserConfig: {
-      'Extractor:node': {
+      'Parser:alternate': {
         llm_id: 'saved',
         tags: { enabled: true, top_n: 0 },
       },
@@ -189,7 +191,7 @@ it('waits for version prefill and its definition before validating document sett
     dsl: {
       components: {
         File: { obj: { component_name: 'File' } },
-        'Extractor:node': {
+        'Parser:alternate': {
           obj: {
             component_name: 'Extractor',
             params: {},
@@ -204,21 +206,31 @@ it('waits for version prefill and its definition before validating document sett
       result.current.form.getFieldState('pipeline_id').error,
     ).toBeUndefined(),
   );
+  expect(
+    result.current.form.getValues('parser_config')?.['Parser:alternate'].llm_id,
+  ).toBe('saved');
   await submit();
-  expect(Object.keys(invalid.mock.lastCall[0])).toEqual(['parser_config']);
+  expect(
+    invalid.mock.lastCall[0].parser_config['Parser:alternate'].tags.top_n,
+  ).toBeDefined();
 
   act(() => {
-    result.current.handleOperatorValuesChange('Extractor:node', {
-      llm_id: 'saved',
+    result.current.handleOperatorValuesChange('Parser:alternate', {
+      llm_id: 'edited',
       tags: { enabled: false, top_n: 0 },
     });
   });
+  mockDefinition = {
+    ...mockDefinition,
+    dsl: { components: { ...mockDefinition.dsl!.components } },
+  };
+  rerender(props);
   await submit();
   expect(result.current.buildSubmitData(saved.mock.lastCall[0])).toMatchObject({
     pipeline_version_id: 'latest',
     parser_config: {
-      'Extractor:node': {
-        llm_id: 'saved',
+      'Parser:alternate': {
+        llm_id: 'edited',
         tags: { enabled: false, top_n: 0 },
       },
     },
