@@ -231,6 +231,9 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 	if !filterSearchResponse(c, &result.Chunks, &result.DocAggs) {
 		return
 	}
+	for _, chunk := range result.Chunks {
+		delete(chunk, "vector")
+	}
 	common.RespondSuccess(c, result, "success")
 }
 
