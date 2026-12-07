@@ -64,6 +64,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.Lunomi,
   LLMFactory.RuAPI,
   LLMFactory.Infer,
+  LLMFactory.InferenceNet,
 
   // LLMFactory.HuggingFace,
   // LLMFactory.GoogleCloud,
