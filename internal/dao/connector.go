@@ -426,7 +426,7 @@ func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, t
 	}
 	now := time.Now().Local()
 	taskID := common.GenerateToken()
-	return taskID, tx.WithContext(ctx).Create(&entity.SyncLogs{
+	return taskID, createSyncLog(ctx, tx, &entity.SyncLogs{
 		ID:               taskID,
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -436,7 +436,7 @@ func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, t
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		TotalDocsIndexed: 0,
-	}).Error
+	})
 }
 
 func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool) (string, error) {
@@ -487,7 +487,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 	}
 	now := time.Now().Local()
 	taskID := common.GenerateToken()
-	return taskID, tx.WithContext(ctx).Create(&entity.SyncLogs{
+	return taskID, createSyncLog(ctx, tx, &entity.SyncLogs{
 		ID:               taskID,
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -498,7 +498,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		TotalDocsIndexed: totalDocsIndexed,
-	}).Error
+	})
 }
 
 func connectorConfigBool(config map[string]interface{}, key string) bool {

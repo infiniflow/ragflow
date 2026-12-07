@@ -546,7 +546,7 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		return "", err
 	}
 	taskID := common.GenerateToken()
-	return taskID, tx.WithContext(ctx).Create(&entity.SyncLogs{
+	return taskID, createSyncLog(ctx, tx, &entity.SyncLogs{
 		ID:               taskID,
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -557,5 +557,24 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		TotalDocsIndexed: totalDocsIndexed,
-	}).Error
+	})
+}
+
+// createSyncLog stores identity with the task rather than resolving it from live resources on reads.
+func createSyncLog(ctx context.Context, tx *gorm.DB, task *entity.SyncLogs) error {
+	statement := &gorm.Statement{DB: tx}
+	var snapshot entity.SyncLogs
+	if err := tx.WithContext(ctx).Table("connector AS connector").
+		Select("connector.name AS connector_name, kb.name AS dataset_name, connector.user_id AS owner_user_id, usr.nickname AS owner_nickname, usr.email AS owner_email").
+		Joins("LEFT JOIN knowledgebase AS kb ON kb.id = ?", task.KbID).
+		Joins("LEFT JOIN "+statement.Quote("user")+" AS usr ON usr.id = connector.user_id").
+		Where("connector.id = ?", task.ConnectorID).Take(&snapshot).Error; err != nil {
+		return err
+	}
+	task.ConnectorName = snapshot.ConnectorName
+	task.DatasetName = snapshot.DatasetName
+	task.OwnerUserID = snapshot.OwnerUserID
+	task.OwnerNickname = snapshot.OwnerNickname
+	task.OwnerEmail = snapshot.OwnerEmail
+	return tx.WithContext(ctx).Create(task).Error
 }

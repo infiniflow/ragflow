@@ -33,6 +33,18 @@ The baseline uses the historical `system_settings` marker. Migration `000001`
 deletes the `mysql_migration.database.version` setting after the baseline
 completes. Other system settings are preserved.
 
+Migration `000002` adds nullable connector name, dataset name, owner user ID,
+nickname, and email snapshots to `sync_logs`. New sync and prune tasks capture
+these values on creation; Admin history and name filters read the stored values.
+Existing rows are filled from resources still present at upgrade time, preserving
+any values already captured. Missing resources remain unknown. This does not
+reconstruct historical names or ownership. The migration can be retried after an
+interruption. Apply it before starting the updated API/admin/syncer services.
+The added columns can remain on rollback; the migration runner's database-version
+check still applies. Identity snapshots follow the sync log's retention. Retained rows no longer
+depend on live resources; existing user-deletion and rebuild operations that
+remove whole sync logs keep their behavior.
+
 ### Historical baseline execution order
 
 The baseline runs from [the legacy migration wrapper](https://github.com/infiniflow/ragflow/blob/main/internal/migration/legacy.go).
@@ -62,6 +74,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 
 | Database version  | Scope                                                                                                        | Gate                               |
 |-------------------|--------------------------------------------------------------------------------------------------------------|------------------------------------|
+| `000002` | Preserve identity snapshots in `sync_logs` and fill existing rows from surviving resources | Explicit migration runner |
 | `v0.26.0`         | Rebuild the tenant model tables from `tenant_llm` and normalize stored model ids                             | `modelMigrationBaseVersion`        |
 | `v0.27.2`         | Seed factory-declared models, merge `model_type` into an integer bitmask, populate the `tenant_*_id` columns | `modelMigrationTargetVersion`      |
 | `v1.0.0-rc1`      | Split conversation message and reference payloads into child tables                                          | `conversationHistoryTargetVersion` |
