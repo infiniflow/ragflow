@@ -180,28 +180,9 @@ func TestSingleLoginUserReachesItsHandler(t *testing.T) {
 	}
 }
 
-// A password given on the command line must be used, not thrown away for a
-// prompt that stdin cannot answer: with no password in the statement the
-// handler still reaches the prompt, but with one it must go straight to the
-// server and fail on the connection instead.
-func TestSingleLoginUserUsesSuppliedPassword(t *testing.T) {
-	c := &CLI{Config: &CommandLineConfig{OutputFormat: OutputFormatPlain}}
-
-	cmd, err := NewParser("LOGIN USER 'alice@example.com' PASSWORD 'pw'").Parse(CommandMode)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = c.ExecuteSingleCommand(1, cmd)
-	if err == nil {
-		t.Fatal("login without a reachable server must fail")
-	}
-	if strings.Contains(err.Error(), "no password provided") {
-		t.Fatalf("the supplied password was discarded for the prompt: %v", err)
-	}
-	if !strings.Contains(err.Error(), "authentication failed") {
-		t.Fatalf("err = %v, want an authentication failure", err)
-	}
-}
+// A password given on the command line must be used rather than discarded for
+// a prompt. The credential path is covered in auth_prepare_test.go, where a
+// fixture can observe the login request.
 
 // A reserved word is a valid unquoted one-word question: "retrieve find" must
 // ask "find", not fail, while ON keeps its grammar role before the dataset

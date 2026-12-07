@@ -121,3 +121,89 @@ func TestRunSingleCommandPreparesAdminAuth(t *testing.T) {
 		t.Fatal("admin token was not acquired before the command ran")
 	}
 }
+
+// newRecordingAuthServer serves the ping and login endpoints and counts the
+// login requests, so a test can tell a discarded credential from one that
+// reached the server.
+func newRecordingAuthServer(t *testing.T) (string, int, *int) {
+	t.Helper()
+
+	logins := new(int)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/system/ping":
+			_, _ = w.Write([]byte("pong"))
+		case "/api/v1/auth/login":
+			*logins++
+			w.Header().Set("Authorization", "token-1")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":0,"message":"ok"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, portText, err := net.SplitHostPort(serverURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return host, port, logins
+}
+
+// A LOGIN line carries its own credentials, so it must not trigger the
+// preparation step first: with a configured account that has no password, the
+// preparation prompted for that account and the supplied password was never
+// used for the prompt, which a non-interactive run cannot answer.
+func TestRunSingleCommandLoginSkipsPreparedAuth(t *testing.T) {
+	host, port, logins := newRecordingAuthServer(t)
+	configured := "bob"
+
+	config := &CommandLineConfig{
+		CLIMode:      CommandMode,
+		OutputFormat: OutputFormatPlain,
+		APIClientConfig: &APIModeConfig{
+			CurrentAPIServer: DefaultAPIServer,
+			APIServerMap: map[string]*APIServerConfig{
+				DefaultAPIServer: {IP: host, Port: port, UserName: &configured},
+			},
+		},
+	}
+
+	client, err := NewCLIWithConfig(config)
+	if err != nil {
+		t.Fatalf("NewCLIWithConfig: %v", err)
+	}
+	t.Cleanup(client.Cleanup)
+
+	prompts := 0
+	client.PasswordPrompt = func(string) (string, error) {
+		prompts++
+		return "typed", nil
+	}
+
+	command := "LOGIN USER 'alice@example.com' PASSWORD 'pw'"
+	if err := client.RunSingleCommand(&command); err != nil {
+		t.Fatalf("RunSingleCommand: %v", err)
+	}
+	if prompts != 0 {
+		t.Fatalf("authentication preparation prompted %d times for the configured account", prompts)
+	}
+	if *logins != 1 {
+		t.Fatalf("login requests = %d, want 1", *logins)
+	}
+	if got := client.Config.APIClientConfig.APIServerMap[DefaultAPIServer].UserPassword; got == nil || *got != "pw" {
+		t.Fatalf("the supplied password was replaced before the login: got %v, want pw", got)
+	}
+	if token := client.APIServerClientMap[DefaultAPIServer].LoginToken; token == nil || *token != "token-1" {
+		t.Fatalf("login token = %v, want token-1", token)
+	}
+}

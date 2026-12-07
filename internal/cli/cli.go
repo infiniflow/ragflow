@@ -971,6 +971,11 @@ func (c *CLI) execute(input string) error {
 		return nil
 	}
 
+	return c.executeCommand(cmd)
+}
+
+// executeCommand runs an already parsed command.
+func (c *CLI) executeCommand(cmd *Command) error {
 	// Handle meta commands
 	if cmd.Type == "meta" {
 		return c.handleMetaCommand(1, cmd)
@@ -978,7 +983,7 @@ func (c *CLI) execute(input string) error {
 
 	// Execute the command using the client
 	var result ResponseIf
-	result, err = c.ExecuteCommand(1, cmd)
+	result, err := c.ExecuteCommand(1, cmd)
 	if result != nil {
 		result.PrintOut()
 	}
@@ -1105,15 +1110,32 @@ func (c *CLI) RunSingleCommand(command *string) error {
 	// Ensure cleanup is called on exit to restore terminal settings
 	defer c.Cleanup()
 
-	if err := c.prepareAuth(); err != nil {
+	p := NewParser(*command)
+	cmd, err := p.Parse(c.Config.CLIMode)
+	if err != nil {
 		return err
+	}
+	if cmd == nil {
+		return nil
 	}
 
-	// Execute the command
-	if err := c.execute(*command); err != nil {
-		return err
+	// A LOGIN line establishes the credentials; it never consumes the ones
+	// already configured. Preparing auth for it would prompt for the
+	// configured account's password first, which is not the credential the
+	// command needs and which a non-interactive run cannot answer.
+	if !establishesCredentials(cmd) {
+		if err := c.prepareAuth(); err != nil {
+			return err
+		}
 	}
-	return nil
+
+	return c.executeCommand(cmd)
+}
+
+// establishesCredentials reports whether the parsed command supplies the
+// credentials it runs with, so authentication preparation can be skipped.
+func establishesCredentials(cmd *Command) bool {
+	return cmd.Type == "single_login_user"
 }
 
 // prepareAuth brings the client to an authenticated state before any command
