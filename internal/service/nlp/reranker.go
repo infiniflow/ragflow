@@ -962,26 +962,7 @@ func RerankWithKNN(
 
 // toFloat64 converts various numeric types to float64
 func toFloat64(v interface{}) (float64, bool) {
-	switch val := v.(type) {
-	case float64:
-		return val, true
-	case float32:
-		return float64(val), true
-	case int:
-		return float64(val), true
-	case int64:
-		return float64(val), true
-	case int32:
-		return float64(val), true
-	case string:
-		// The engine's field projection stringifies non-string values
-		// (pagerank_fea arrives as "7"), and Python's rerank coerces the same
-		// string through np.array(..., dtype=float).
-		f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
-		return f, err == nil
-	default:
-		return 0, false
-	}
+	return common.ToFloat(v)
 }
 
 // parseTagFeasRerank parses a tag_feas JSON string into a map
@@ -1027,6 +1008,23 @@ func extractTagFeasMap(v interface{}) map[string]float64 {
 		out := make(map[string]float64, len(t))
 		for k, val := range t {
 			out[k] = float64(val)
+		}
+		return out
+	case []interface{}:
+		// The Infinity backend stores tag_feas as an array of single-key
+		// objects so its rankfeatures analyzer can invert the value (#22454);
+		// fold that shape back here for callers that read the raw column.
+		out := make(map[string]float64, len(t))
+		for _, entry := range t {
+			pair, ok := entry.(map[string]interface{})
+			if !ok || len(pair) != 1 {
+				return nil
+			}
+			for k, val := range pair {
+				if f, ok := toFloat64(val); ok {
+					out[k] = f
+				}
+			}
 		}
 		return out
 	case nil:

@@ -16,6 +16,7 @@
 
 import LLMLabel, { MissingModelLabel } from '@/components/llm-select/llm-label';
 import { LlmIcon } from '@/components/svg-icon';
+import { ModelSharingBadge } from '@/ee/components/model-sharing-badge';
 import {
   FormControl,
   FormField,
@@ -24,8 +25,15 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { ModelTypeProviderMap } from '@/constants/llm';
-import { useFetchAllAddedModels } from '@/hooks/use-llm-request';
-import { useFetchTenantInfo } from '@/hooks/use-user-setting-request';
+import { ModelReferenceSelect } from '@/ee/components/model-reference-select';
+import {
+  useFetchAllAddedModels,
+  useModelValidIds,
+} from '@/hooks/use-llm-request';
+import {
+  useFetchTenantInfo,
+  useFetchUserInfo,
+} from '@/hooks/use-user-setting-request';
 import { IAddedModel } from '@/interfaces/database/llm';
 import { buildModelValue, getRealModelName } from '@/utils/llm-util';
 import { forwardRef, useCallback, useEffect, useMemo } from 'react';
@@ -35,10 +43,11 @@ import { TreeSelect, TreeSelectNode } from './tree-select';
 
 /** Maps form field names to their supported model types */
 export const ModelTypeMap: Record<string, string[]> = {
-  llm_id: ['chat', 'vision'],
+  llm_id: ['chat', 'vlm'],
   decision_id: ['decision'],
   embd_id: ['embedding'],
-  img2txt_id: ['vision'],
+  scoring_id: ['scoring'],
+  img2txt_id: ['vlm'],
   asr_id: ['asr'],
   rerank_id: ['rerank'],
   tts_id: ['tts'],
@@ -49,9 +58,11 @@ function filterAddedModels(
   allModels: IAddedModel[],
   modelTypes: string[],
   providers?: string[],
+  requireModelId = false,
 ): IAddedModel[] {
   return allModels.filter(
     (m) =>
+      (!requireModelId || Boolean(m.model_id)) &&
       m.model_type?.some((t) => modelTypes.includes(t)) &&
       (!providers?.length || providers.includes(m.provider_name)),
   );
@@ -66,78 +77,119 @@ export function buildModelTree(
     model: IAddedModel,
   ) => React.ReactNode,
   providers?: string[],
+  requireModelId = false,
+  currentUserId?: string,
 ): TreeSelectNode[] {
-  const filtered = filterAddedModels(allModels, modelTypes, providers);
+  const filtered = filterAddedModels(
+    allModels,
+    modelTypes,
+    providers,
+    requireModelId,
+  );
 
   const seenLeafIds = new Set<string>();
-  const providerMap = new Map<string, Map<string, IAddedModel[]>>();
+  const providerMap = new Map<
+    string,
+    Map<
+      string,
+      {
+        providerId: string;
+        instanceId: string;
+        instanceName: string;
+        models: IAddedModel[];
+      }
+    >
+  >();
   for (const model of filtered) {
     let instances = providerMap.get(model.provider_name);
     if (!instances) {
       instances = new Map();
       providerMap.set(model.provider_name, instances);
     }
-    let modelList = instances.get(model.instance_name);
-    if (!modelList) {
-      modelList = [];
-      instances.set(model.instance_name, modelList);
+    const instanceKey = `${model.provider_id}||${model.instance_id}`;
+    let instance = instances.get(instanceKey);
+    if (!instance) {
+      instance = {
+        providerId: model.provider_id,
+        instanceId: model.instance_id,
+        instanceName: model.instance_name,
+        models: [],
+      };
+      instances.set(instanceKey, instance);
     }
-    modelList.push(model);
+    instance.models.push(model);
   }
 
   return Array.from(providerMap.entries()).map(([provider, instances]) => ({
     id: provider,
     title: provider,
-    children: Array.from(instances.entries()).map(([instance, models]) => ({
-      id: `${provider}||${instance}`,
-      title: instance,
-      children: models.reduce<TreeSelectNode[]>((acc, m) => {
-        const mTenantId = m.tenant_id;
-        const modelName = getRealModelName(m.name);
-
-        const id =
-          m.model_id ||
-          buildModelValue({
-            model_name: modelName,
-            model_instance: m.instance_name,
-            model_provider: m.provider_name,
-          });
-        if (seenLeafIds.has(id)) return acc;
-        seenLeafIds.add(id);
-        const leafNode: TreeSelectNode = {
-          id,
-          title: modelName,
+    children: Array.from(instances.values()).map(
+      ({ providerId, instanceId, instanceName, models }) => {
+        const source = models[0]!;
+        return {
+          id: `${provider}||${providerId}||${instanceId}`,
+          title: instanceName,
           label: (
-            <span className="flex items-center gap-1.5 truncate">
-              <LlmIcon
-                name={m.provider_name}
-                width={22}
-                height={22}
-                imgClass="size-[22px] flex-shrink-0"
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate">{instanceName}</span>
+              <ModelSharingBadge
+                tenantName={source.tenant_name}
+                tenantId={source.tenant_id}
+                currentTenantId={tenantId}
+                userId={source.user_id}
+                nickname={source.nickname}
+                currentUserId={currentUserId}
               />
-              <span className="truncate">{modelName}</span>
-              {m.tenant_name && mTenantId !== tenantId && (
-                <span className="text-text-secondary bg-bg-card rounded-sm px-1 truncate flex-shrink-0">
-                  {m.tenant_name}
-                </span>
-              )}
             </span>
           ),
-          data: {
-            provider_name: m.provider_name,
-            instance_name: m.instance_name,
-            model_name: modelName,
-            tenant_id: m.tenant_id,
-            tenant_name: m.tenant_name,
-          },
+          searchKeywords: [
+            source.nickname,
+            source.tenant_name,
+            source.user_id,
+          ].filter((value): value is string => Boolean(value?.trim())),
+          children: models.reduce<TreeSelectNode[]>((acc, m) => {
+            const modelName = getRealModelName(m.name);
+
+            const id =
+              m.model_id ||
+              buildModelValue({
+                model_name: modelName,
+                model_instance: m.instance_name,
+                model_provider: m.provider_name,
+              });
+            if (seenLeafIds.has(id)) return acc;
+            seenLeafIds.add(id);
+            const leafNode: TreeSelectNode = {
+              id,
+              title: modelName,
+              label: (
+                <span className="flex items-center gap-1.5 truncate">
+                  <LlmIcon
+                    name={m.provider_name}
+                    width={22}
+                    height={22}
+                    imgClass="size-[22px] flex-shrink-0"
+                  />
+                  <span className="truncate">{modelName}</span>
+                </span>
+              ),
+              data: {
+                provider_name: m.provider_name,
+                instance_name: m.instance_name,
+                model_name: modelName,
+                tenant_id: m.tenant_id,
+                tenant_name: m.tenant_name,
+              },
+            };
+            if (renderLeafLabel) {
+              leafNode.label = renderLeafLabel(leafNode, m);
+            }
+            acc.push(leafNode);
+            return acc;
+          }, []),
         };
-        if (renderLeafLabel) {
-          leafNode.label = renderLeafLabel(leafNode, m);
-        }
-        acc.push(leafNode);
-        return acc;
-      }, []),
-    })),
+      },
+    ),
   }));
 }
 
@@ -148,10 +200,13 @@ export interface UseModelTreeOptions {
    * with ModelTreeSelect, so callers that pass nothing get every provider.
    */
   providers?: string[];
+  requireModelId?: boolean;
   renderLeafLabel?: (
     node: TreeSelectNode,
     model: IAddedModel,
   ) => React.ReactNode;
+  resourceTenantId?: string;
+  accessUserId?: string;
   ownerTenantId?: string;
   /**
    * Set where the tenant endpoint is not part of the page's contract (e.g.
@@ -173,7 +228,10 @@ export interface UseModelTreeOptions {
 export function useModelTree({
   modelTypes = ModelTypeMap.llm_id,
   providers,
+  requireModelId = false,
   renderLeafLabel,
+  resourceTenantId,
+  accessUserId,
   ownerTenantId,
   skipTenantInfo = false,
 }: UseModelTreeOptions = {}) {
@@ -181,12 +239,19 @@ export function useModelTree({
     data: allAddedModels,
     isFetched,
     isError,
-  } = useFetchAllAddedModels(undefined, ownerTenantId);
+  } = useFetchAllAddedModels(
+    undefined,
+    resourceTenantId ?? ownerTenantId,
+    accessUserId,
+  );
   const { data: tenantInfo } = useFetchTenantInfo(!skipTenantInfo);
+  const { data: userInfo } = useFetchUserInfo(!skipTenantInfo);
+  const currentUserId = skipTenantInfo ? undefined : userInfo?.id;
 
   const models = useMemo(
-    () => filterAddedModels(allAddedModels, modelTypes, providers),
-    [allAddedModels, modelTypes, providers],
+    () =>
+      filterAddedModels(allAddedModels, modelTypes, providers, requireModelId),
+    [allAddedModels, modelTypes, providers, requireModelId],
   );
 
   const treeData = useMemo(
@@ -197,6 +262,8 @@ export function useModelTree({
         tenantInfo?.tenant_id,
         renderLeafLabel,
         providers,
+        requireModelId,
+        currentUserId,
       ),
     [
       allAddedModels,
@@ -204,6 +271,8 @@ export function useModelTree({
       tenantInfo?.tenant_id,
       renderLeafLabel,
       providers,
+      requireModelId,
+      currentUserId,
     ],
   );
 
@@ -218,6 +287,9 @@ export interface ModelTreeSelectProps {
    * picks modelTypes automatically inherits the provider restriction.
    */
   providers?: string[];
+  dropdownHeader?: React.ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   value?: string;
   onChange?: (value: string) => void;
   disabled?: boolean;
@@ -227,17 +299,27 @@ export interface ModelTreeSelectProps {
   className?: string;
   renderSelected?: (node: TreeSelectNode | undefined) => React.ReactNode;
   testId?: string;
+  resourceTenantId?: string;
+  accessUserId?: string;
   ownerTenantId?: string;
   skipTenantInfo?: boolean;
 }
 
-export const ModelTreeSelect = forwardRef<
+export interface DirectModelTreeSelectProps extends ModelTreeSelectProps {
+  requireModelId?: boolean;
+}
+
+export const DirectModelTreeSelect = forwardRef<
   HTMLButtonElement,
-  ModelTreeSelectProps
->(function ModelTreeSelect(
+  DirectModelTreeSelectProps
+>(function DirectModelTreeSelect(
   {
     modelTypes = ModelTypeMap.llm_id,
     providers,
+    requireModelId = false,
+    dropdownHeader,
+    open,
+    onOpenChange,
     value,
     onChange,
     disabled,
@@ -247,6 +329,8 @@ export const ModelTreeSelect = forwardRef<
     className,
     renderSelected,
     testId,
+    resourceTenantId,
+    accessUserId,
     ownerTenantId,
     skipTenantInfo = false,
   },
@@ -271,7 +355,10 @@ export const ModelTreeSelect = forwardRef<
   } = useModelTree({
     modelTypes,
     providers: allowedProviders,
+    resourceTenantId,
+    accessUserId,
     ownerTenantId,
+    requireModelId,
     skipTenantInfo,
   });
 
@@ -313,10 +400,11 @@ export const ModelTreeSelect = forwardRef<
             model_instance: node.data.instance_name,
             model_provider: node.data.provider_name,
           })}
+          resourceTenantId={resourceTenantId ?? ownerTenantId}
         />
       );
     },
-    [value],
+    [value, resourceTenantId, ownerTenantId],
   );
 
   // The persisted model no longer matches any added model (e.g. it was
@@ -325,15 +413,21 @@ export const ModelTreeSelect = forwardRef<
   // the raw composite id.
   const renderMissingModel = useCallback(
     (missingValue: string) => (
-      <MissingModelLabel value={missingValue} ownerTenantId={ownerTenantId} />
+      <MissingModelLabel
+        value={missingValue}
+        resourceTenantId={resourceTenantId ?? ownerTenantId}
+      />
     ),
-    [ownerTenantId],
+    [resourceTenantId, ownerTenantId],
   );
 
   return (
     <TreeSelect
       ref={ref}
       data={treeData}
+      dropdownHeader={dropdownHeader}
+      open={open}
+      onOpenChange={onOpenChange}
       value={normalizedValue}
       onChange={onChange}
       placeholder={placeholder}
@@ -346,6 +440,22 @@ export const ModelTreeSelect = forwardRef<
       renderMissingValue={renderMissingModel}
       loading={!modelsFetched || modelsError}
       testId={testId}
+    />
+  );
+});
+
+export const ModelTreeSelect = forwardRef<
+  HTMLButtonElement,
+  ModelTreeSelectProps
+>(function ModelTreeSelect(props, ref) {
+  const modelTypes = props.modelTypes ?? ModelTypeMap.llm_id;
+  return (
+    <ModelReferenceSelect
+      {...props}
+      modelTypes={modelTypes}
+      ownerTenantId={props.ownerTenantId ?? props.resourceTenantId}
+      directModelSelect={DirectModelTreeSelect}
+      ref={ref}
     />
   );
 });
@@ -366,7 +476,13 @@ export function ModelTreeSelectFormField({
 }: ModelTreeSelectFormFieldProps) {
   const form = useFormContext();
   const { t } = useTranslation();
-  const { loading } = useFetchAllAddedModels(undefined, rest.ownerTenantId);
+  const modelTypes = rest.modelTypes ?? ModelTypeMap.llm_id;
+  const { isSettled: modelsSettled } = useModelValidIds(
+    modelTypes,
+    rest.resourceTenantId ?? rest.ownerTenantId,
+    rest.accessUserId,
+    !rest.skipTenantInfo,
+  );
   const value = useWatch({ control: form.control, name });
 
   // `form` from context is a new object on every provider render, so it must
@@ -380,9 +496,9 @@ export function ModelTreeSelectFormField({
   // has loaded, revalidate explicitly — it may reference a model that has
   // since been deleted, and the error should be visible before submit.
   useEffect(() => {
-    if (loading || !value) return;
+    if (!modelsSettled || !value) return;
     trigger(name);
-  }, [trigger, loading, name, value]);
+  }, [trigger, modelsSettled, name, value]);
 
   return (
     <FormField

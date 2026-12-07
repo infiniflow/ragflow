@@ -27,9 +27,11 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
+	"ragflow/internal/compliance"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
 )
@@ -211,6 +213,10 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 	}
 
 	svcReq := toRetrievalServiceRequest(&req)
+	if err := compliance.ValidateQuestion(c.Request.Context(), req.Question); err != nil {
+		common.RespondSuccess(c, service.RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}}, err.Error())
+		return
+	}
 	ctx := c.Request.Context()
 	result, err := h.chunkSvc.RetrievalTest(ctx, svcReq)
 	if err != nil {
@@ -222,6 +228,9 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 		return
 	}
 
+	if !filterSearchResponse(c, &result.Chunks, &result.DocAggs) {
+		return
+	}
 	common.RespondSuccess(c, result, "success")
 }
 
@@ -302,8 +311,18 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 	}
 	if modelID == "" && h.modelFactory != nil {
 		ctx := c.Request.Context()
-		if info, infoErr := h.modelFactory.ResolveDefaultInfo(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeChat); infoErr == nil {
-			modelID = service.ModelReference(info)
+		// A gp- default must keep its group reference: resolving it here would
+		// pin a single member ID into the stream adapter and strip the
+		// adapter's ability to fail over across the group.
+		if ref, refErr := h.modelFactory.DefaultModelReference(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeChat); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+				modelID = ref
+			}
+		}
+		if modelID == "" {
+			if info, infoErr := h.modelFactory.ResolveDefaultInfo(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeChat); infoErr == nil {
+				modelID = service.ModelReference(info)
+			}
 		}
 	}
 	common.FinishOperationLog(c)
@@ -330,19 +349,19 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 	ctx = permission.WithTenantID(ctx, modelTenantID)
 	c.Request = c.Request.WithContext(ctx)
 	hadError := false
-	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: modelID}
+	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: modelID, TenantID: modelTenantID}
 	for delta := range h.askSvc.StreamWithOptions(ctx, adapter, req.Question, filtered, options) {
 		var ok bool
 		switch delta.Kind {
 		case service.AskDeltaAnswer:
-			ok = h.sseWriter.Write(c, sseAnswer(delta.Value, nil, false))
+			ok = h.sseWriter.Write(c, sseAnswer(delta.Value, nil, false, "success"))
 		case service.AskDeltaMarker:
 			ok = h.sseWriter.Write(c, sseMarker(delta.Value))
 		case service.AskDeltaError:
 			hadError = true
 			ok = h.sseWriter.Write(c, sseError(delta.Value))
 		case service.AskDeltaFinal:
-			ok = h.sseWriter.Write(c, sseAnswer(delta.Value, delta.Refs, true))
+			ok = h.sseWriter.Write(c, sseAnswer(delta.Value, delta.Refs, true, delta.Message))
 		}
 		if !ok || ctx.Err() != nil {
 			cancel()
@@ -497,21 +516,20 @@ type askSSEData struct {
 	EndToThink   bool        `json:"end_to_think,omitempty"`
 }
 
-func sseAnswer(answer string, refs interface{}, final bool) string {
+func sseAnswer(answer string, refs interface{}, final bool, message string) string {
 	if refs == nil {
 		refs = map[string]interface{}{}
 	}
 	payload := ssePayload{
 		Code:    0,
-		Message: "success",
+		Message: message,
 		Data: askSSEData{
 			Answer:    answer,
 			Reference: refs,
 			Final:     final,
 		},
 	}
-	b, _ := json.Marshal(payload)
-	return fmt.Sprintf("data: %s\n\n", string(b))
+	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
 // sseError matches Python bot_api.py error format:
@@ -526,8 +544,7 @@ func sseError(message string) string {
 			Reference: []map[string]interface{}{},
 		},
 	}
-	b, _ := json.Marshal(payload)
-	return fmt.Sprintf("data: %s\n\n", string(b))
+	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
 // sseMarker matches Python dialog_service.py think-tag marker format:
@@ -544,8 +561,7 @@ func sseMarker(marker string) string {
 		d.EndToThink = true
 	}
 	payload := ssePayload{Code: 0, Message: "success", Data: d}
-	b, _ := json.Marshal(payload)
-	return fmt.Sprintf("data: %s\n\n", string(b))
+	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
 type SSEWriter interface {

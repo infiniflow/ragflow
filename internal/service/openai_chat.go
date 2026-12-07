@@ -570,11 +570,13 @@ func (s *OpenAIChatService) filterMessages(messages []map[string]interface{}) []
 	return out
 }
 
+// citationMarkerRe matches the "##N$$" citation markers stripped from answers.
+var citationMarkerRe = regexp.MustCompile(`##\d+\$\$`)
+
 // cleanCitationMarkers removes turn-local citation positions before reusing
 // message content with a new retrieval context. Ordinary brackets are preserved.
 func cleanCitationMarkers(s string) string {
-	citationMarkerRegex := regexp.MustCompile(`##\d+\$\$`)
-	s = citationMarkerRegex.ReplaceAllString(s, "")
+	s = citationMarkerRe.ReplaceAllString(s, "")
 	return canonicalIDMarkerPattern.ReplaceAllString(s, "")
 }
 

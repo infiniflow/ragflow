@@ -14,15 +14,18 @@
  *  limitations under the License.
  */
 
+import { PageFrame } from '@/components/page-frame';
+import { SettingsFormLayout } from '@/components/settings-form-layout';
 import { Button } from '@/components/ui/button';
 import { Form } from '@/components/ui/form';
 import { CompilationTemplateKind } from '@/constants/compilation';
+import { ICompilationTemplateBuiltin } from '@/interfaces/database/compilation-template';
 import { FormEvent, useCallback, useMemo, useState } from 'react';
 import { useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { BlueprintSection } from './components/blueprint-section';
-import { CompilationTemplateEditorSidebar } from './components/editor-sidebar';
+import { CompilationTemplateEditorSidebar } from './sidebar';
 import { JsonPreview } from './components/json-preview';
 import { TemplateConfiguration } from './components/template-configuration';
 import { CompilationTemplateEditorView } from './constant';
@@ -33,6 +36,7 @@ const SelectedTemplateIndex = 0;
 
 type CompilationTemplateGroupEditorProps = {
   id?: string;
+  lockedTemplate?: ICompilationTemplateBuiltin;
   onSuccess: (result: CompilationTemplateGroupSaveResult) => void;
   onCancel: () => void;
   cancelText: string;
@@ -45,6 +49,7 @@ type CompilationTemplateGroupEditorProps = {
 // parent must give it a bounded-height flex column to fill.
 export function CompilationTemplateGroupEditor({
   id,
+  lockedTemplate,
   onSuccess,
   onCancel,
   cancelText,
@@ -53,7 +58,11 @@ export function CompilationTemplateGroupEditor({
 }: CompilationTemplateGroupEditorProps) {
   const { t } = useTranslation();
   const { form, kindOptions, builtins, onSubmit, isLoading } =
-    useEditNextCompilationTemplateGroup({ id, onSuccess });
+    useEditNextCompilationTemplateGroup({
+      id,
+      lockedTemplate,
+      onSuccess,
+    });
   const [activeView, setActiveView] = useState(
     CompilationTemplateEditorView.Configuration,
   );
@@ -96,36 +105,43 @@ export function CompilationTemplateGroupEditor({
             />
           )}
 
-          <div className="flex min-w-0 flex-1 flex-col">
-            {activeView === CompilationTemplateEditorView.Json ? (
-              <JsonPreview value={allFormValues} />
-            ) : (
-              <TemplateConfiguration
-                form={form}
-                builtins={builtins}
-                kindOptions={kindOptions}
-                selectedTemplateIndex={SelectedTemplateIndex}
+          <section className="min-h-0 min-w-0 flex-1 pt-3">
+            <PageFrame>
+              <SettingsFormLayout
+                actions={
+                  <>
+                    <Button type="button" variant="outline" onClick={onCancel}>
+                      {cancelText}
+                    </Button>
+                    <Button type="submit" loading={isLoading}>
+                      {t('common.save')}
+                    </Button>
+                  </>
+                }
               >
-                {isArtifacts && (
-                  <BlueprintSection
+                {activeView === CompilationTemplateEditorView.Json ? (
+                  <JsonPreview value={allFormValues} />
+                ) : (
+                  <TemplateConfiguration
                     form={form}
-                    selectedTemplateIndex={SelectedTemplateIndex}
                     builtins={builtins}
-                  />
+                    kindOptions={kindOptions}
+                    selectedTemplateIndex={SelectedTemplateIndex}
+                    templateSelectionDisabled={Boolean(lockedTemplate)}
+                  >
+                    {isArtifacts && (
+                      <BlueprintSection
+                        form={form}
+                        selectedTemplateIndex={SelectedTemplateIndex}
+                        builtins={builtins}
+                      />
+                    )}
+                  </TemplateConfiguration>
                 )}
-              </TemplateConfiguration>
-            )}
-          </div>
+              </SettingsFormLayout>
+            </PageFrame>
+          </section>
         </div>
-
-        <footer className="shrink-0 px-5 py-4 border-t border-border-button flex items-center justify-end gap-5">
-          <Button type="button" variant="outline" onClick={onCancel}>
-            {cancelText}
-          </Button>
-          <Button type="submit" loading={isLoading}>
-            {t('common.save')}
-          </Button>
-        </footer>
       </form>
     </Form>
   );

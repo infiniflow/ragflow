@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 )
 
@@ -35,24 +36,31 @@ type AgentVersionMetadata struct {
 type AgentVersionCatalogItem struct {
 	ID       string                 `json:"id"`
 	Name     string                 `json:"name"`
+	Nickname string                 `json:"nickname"`
 	Versions []AgentVersionMetadata `json:"versions"`
 }
 
 // ListVersionCatalog returns accessible canvases in the selected category and
 // their saved versions, newest first. Empty canvases keep an empty version list.
-func (s *AgentService) ListVersionCatalog(ctx context.Context, canvasCategory string) ([]AgentVersionCatalogItem, error) {
-	scope, err := permission.NewDatabaseChecker(dao.DB).Scope(ctx, permission.ScopeQuery{
+func (s *AgentService) ListVersionCatalog(ctx context.Context, canvasCategory, accessUserID string) ([]AgentVersionCatalogItem, error) {
+	scope, err := queryScopeForAccessUser(ctx, permission.NewDatabaseChecker(dao.DB), permission.ScopeQuery{
 		Kind: permission.ResourceKindCanvas, Operation: permission.OperationRead,
-	})
+	}, accessUserID)
 	if err != nil {
 		return nil, fmt.Errorf("scope version catalog: %w", err)
 	}
 	items := make([]AgentVersionCatalogItem, 0)
-	if scope.Mode == permission.ScopeNone {
-		return items, nil
+	var canvases []struct {
+		ID       string
+		Title    *string
+		Nickname string `gorm:"column:nickname"`
 	}
-	canvases, err := s.canvasDAO.ListMetadataByIDs(ctx, dao.DB, scope.ResourceIDs, canvasCategory)
-	if err != nil {
+	if err := scope.Apply(dao.DB.WithContext(ctx).Model(&entity.UserCanvas{})).
+		Select("user_canvas.id", "user_canvas.title", "owner.nickname AS nickname").
+		Joins("LEFT JOIN user AS owner ON user_canvas.user_id = owner.id").
+		Where("user_canvas.canvas_category = ?", canvasCategory).
+		Order("user_canvas.create_time DESC").Order("user_canvas.id ASC").
+		Scan(&canvases).Error; err != nil {
 		return nil, fmt.Errorf("list version catalog canvases: %w", err)
 	}
 	canvasIDs := make([]string, 0, len(canvases))
@@ -61,7 +69,7 @@ func (s *AgentService) ListVersionCatalog(ctx context.Context, canvasCategory st
 		indexByID[canvas.ID] = len(items)
 		canvasIDs = append(canvasIDs, canvas.ID)
 		items = append(items, AgentVersionCatalogItem{
-			ID: canvas.ID, Name: derefString(canvas.Title),
+			ID: canvas.ID, Name: derefString(canvas.Title), Nickname: canvas.Nickname,
 			Versions: make([]AgentVersionMetadata, 0),
 		})
 	}

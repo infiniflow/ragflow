@@ -31,6 +31,7 @@ const (
 	modelTypeVision    = "vision"
 	modelTypeTTS       = "tts"
 	modelTypeOCR       = "ocr"
+	modelTypeDecision  = "decision"
 )
 
 const (
@@ -119,6 +120,8 @@ func inferModelTypesByName(modelName string) []string {
 		strings.Contains(lowerName, "gpt-4o") ||
 		hasToken("vl", "vlm", "vision", "llava", "internvl", "pixtral", "qvq", "image", "video"):
 		return []string{modelTypeChat, modelTypeVision}
+	case hasToken("decision") || hasToken("nimble", "tev", "clef", "kev"):
+		return []string{modelTypeDecision}
 	default:
 		return nil
 	}
@@ -351,6 +354,12 @@ func normalizeModelTypes(modelTypes []string) []string {
 		hasChat = hasChat || modelType == modelTypeChat
 		hasVision = hasVision || modelType == modelTypeVision
 		hasOCR = hasOCR || modelType == modelTypeOCR
+	}
+	if _, hasDecision := seen[modelTypeDecision]; hasDecision && (hasChat || hasVision) {
+		if hasVision || hasOCR {
+			return []string{modelTypeChat, modelTypeVision, modelTypeDecision}
+		}
+		return []string{modelTypeChat, modelTypeDecision}
 	}
 	if hasChat && hasOCR {
 		return []string{modelTypeChat, modelTypeVision}

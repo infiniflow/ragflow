@@ -88,10 +88,9 @@ type GroupListItem struct {
 	Templates   []*TemplateListItem `json:"templates"`
 }
 
-// ListSaved returns the tenant's groups with nested templates. Mirrors Python
-// list_saved(). total is derived from the full (unpaginated) result set.
-func (s *CompilationTemplateGroupService) ListSaved(ctx context.Context, tenantID, keywords, scope string, terms []dao.OrderTerm) ([]*GroupListItem, error) {
-	groups, err := s.groupDAO.ListSaved(ctx, dao.DB, tenantID, keywords, scope, terms)
+// ListSaved returns the selected groups with nested templates.
+func (s *CompilationTemplateGroupService) ListSaved(ctx context.Context, accessUserID, keywords, scope string, terms []dao.OrderTerm) ([]*GroupListItem, error) {
+	tenantID, groups, err := s.listSavedGroupsForAccessUser(ctx, accessUserID, keywords, scope, terms)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +183,9 @@ func (s *CompilationTemplateGroupService) UpdateGroup(ctx context.Context, group
 	if existing == nil {
 		return nil, nil
 	}
+	if err := authorizeCompilationTemplateGroupOwner(userID, existing); err != nil {
+		return nil, err
+	}
 
 	if err = validateGroupPayload(req, false); err != nil {
 		return nil, err
@@ -236,6 +238,9 @@ func (s *CompilationTemplateGroupService) DeleteGroup(ctx context.Context, group
 	}
 	if existing == nil {
 		return false, nil
+	}
+	if err := authorizeCompilationTemplateGroupOwner(userID, existing); err != nil {
+		return false, err
 	}
 	if err = s.templateDAO.UpdateStatusByGroup(ctx, dao.DB, groupID, string(entity.StatusInvalid)); err != nil {
 		return false, err

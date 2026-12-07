@@ -3,28 +3,19 @@ import {
   useCreateAgentSession,
   useFetchAgent,
 } from '@/hooks/use-agent-request';
+import { IAgentLogResponse } from '@/interfaces/database/agent';
 import { useSendAgentMessage } from '@/pages/agent/chat/use-send-agent-message';
 import { buildBeginInputListFromObject } from '@/pages/agent/form/begin-form/utils';
+import { BeginQuery } from '@/pages/agent/interface';
 import { get, isEmpty } from 'lodash';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router';
 import { BeginId } from '../../constant';
 import { useExploreUrlParams } from './use-explore-url-params';
 
-export const useGetBeginNodePrologue = () => {
-  const { data } = useFetchAgent();
-  const nodes = get(data, 'dsl.graph.nodes', []);
+const EmptyBeginInputs: BeginQuery[] = [];
 
-  return useMemo(() => {
-    const beginNode = nodes.find((node: any) => node.id === BeginId);
-    const formData: Record<string, any> = get(beginNode, 'data.form', {});
-    if (formData?.enablePrologue) {
-      return formData?.prologue;
-    }
-  }, [nodes]);
-};
-
-export const useSendSessionMessage = () => {
+export const useSendSessionMessage = (session?: IAgentLogResponse) => {
   const { setSessionId, sessionId, isNew } = useExploreUrlParams();
 
   const { data: canvasInfo } = useFetchAgent();
@@ -35,9 +26,24 @@ export const useSendSessionMessage = () => {
 
   const isCreatingSession = useRef(false);
 
-  const [beginParams, setBeginParams] = useState<any[]>([]);
+  const [beginParameters, setBeginParameters] = useState<{
+    sessionId?: string;
+    inputs: BeginQuery[];
+  }>();
+  const beginParams =
+    beginParameters && beginParameters.sessionId === sessionId
+      ? beginParameters.inputs
+      : EmptyBeginInputs;
 
-  const prologue = useGetBeginNodePrologue();
+  const activeSession =
+    sessionId && session?.id === sessionId ? session : undefined;
+  const workflow = activeSession?.agent_version_id
+    ? activeSession.dsl
+    : (canvasInfo?.dsl ?? activeSession?.dsl);
+  const beginNode = workflow?.graph?.nodes?.find((node) => node.id === BeginId);
+  const prologue = get(beginNode, 'data.form.enablePrologue')
+    ? get(beginNode, 'data.form.prologue')
+    : undefined;
 
   const {
     visible: parameterDialogVisible,
@@ -45,13 +51,10 @@ export const useSendSessionMessage = () => {
     showModal: showParameterDialog,
   } = useSetModalState();
 
-  const beginInputs = useMemo(() => {
-    const beginNode = canvasInfo?.dsl?.graph?.nodes?.find(
-      (node: any) => node.id === BeginId,
-    );
-    const inputs = beginNode?.data?.form?.inputs;
-    return buildBeginInputListFromObject(inputs || {});
-  }, [canvasInfo]);
+  const beginInputs = useMemo(
+    () => buildBeginInputListFromObject(get(beginNode, 'data.form.inputs', {})),
+    [beginNode],
+  );
 
   const {
     setDerivedMessages,
@@ -68,11 +71,11 @@ export const useSendSessionMessage = () => {
   });
 
   const handleParametersOk = useCallback(
-    (params: any[]) => {
-      setBeginParams(params);
+    (inputs: BeginQuery[]) => {
+      setBeginParameters({ sessionId, inputs });
       hideParameterDialog();
     },
-    [hideParameterDialog],
+    [hideParameterDialog, sessionId],
   );
 
   const shouldShowParameterDialog = useCallback(() => {
@@ -81,9 +84,11 @@ export const useSendSessionMessage = () => {
     }
   }, [beginInputs, beginParams, showParameterDialog]);
 
-  const handlePressEnter = useCallback(async () => {
+  // Resolves to false when the message was not sent, e.g. the session
+  // created for it could not be created.
+  const handlePressEnter = useCallback(async (): Promise<boolean> => {
     if (isCreatingSession.current) {
-      return;
+      return false;
     }
 
     if (
@@ -108,6 +113,7 @@ export const useSendSessionMessage = () => {
 
         exploreSessionId = result.id;
 
+        setBeginParameters({ sessionId: result.id, inputs: beginParams });
         setSessionId(result.id, false);
 
         setTimeout(() => {
@@ -116,13 +122,14 @@ export const useSendSessionMessage = () => {
       } catch (error) {
         isCreatingSession.current = false;
         console.error('Failed to create session:', error);
-        return;
+        return false;
       }
     }
 
-    return handleSendPressEnter?.({ exploreSessionId });
+    return handleSendPressEnter?.({ exploreSessionId }) ?? false;
   }, [
     addPrologue,
+    beginParams,
     canvasId,
     createAgentSession,
     derivedMessages.length,

@@ -659,3 +659,59 @@ func TestPipelineRunWithoutFractionSink(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 }
+
+func TestPipelineParserUsesDownstreamImageWindow(t *testing.T) {
+	pipe, err := NewPipelineFromDSL([]byte(`{"components":{
+		"begin":{"obj":{"component_name":"Begin"},"downstream":["parser"]},
+		"parser":{"obj":{"component_name":"Parser"},"upstream":["begin"],"downstream":["chunks"]},
+		"chunks":{"obj":{"component_name":"GeneralChunker","params":{"image_context_size":5}},"upstream":["parser"]}},"path":["begin","parser","chunks"]}`), "image-window")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got any
+	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
+		if name == "Parser" {
+			got = params["_docx_image_context_size"]
+		}
+		return &factorySentinelStage{marker: name}, nil
+	})
+	for _, tc := range []struct {
+		override map[string]any
+		want     int
+	}{
+		{nil, 5},
+		{map[string]any{"chunks": map[string]any{"image_context_size": 12}}, 12},
+		{map[string]any{"chunks": map[string]any{"image_context_size": 0}}, 0},
+		{map[string]any{
+			"parser": map[string]any{"_docx_image_context_size": 64},
+			"chunks": map[string]any{"image_context_size": 0},
+		}, 0},
+	} {
+		got = nil
+		if _, err = pipe.Run(t.Context(), nil, tc.override); err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("parser received %v; want %d", got, tc.want)
+		}
+	}
+}
+
+func TestSharedParserUsesSmallestImageWindow(t *testing.T) {
+	pipe, err := NewPipelineFromDSL([]byte(`{"components":{
+ "parse":{"obj":{"component_name":"Parser"},"downstream":["large","small"]},
+ "large":{"obj":{"component_name":"GeneralChunker","params":{"image_context_size":64}}},
+ "small":{"obj":{"component_name":"GeneralChunker","params":{"image_context_size":2}}}
+ }}`), "shared-parser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrides := map[string]any{"parse": map[string]any{"enable_vision_enhancement": true}}
+	got := pipe.imageContextOverrides(overrides)["parse"].(map[string]any)
+	if got["_docx_image_context_size"] != 2 || got["enable_vision_enhancement"] != true {
+		t.Fatalf("parser params = %v", got)
+	}
+	if len(overrides["parse"].(map[string]any)) != 1 {
+		t.Fatal("input overrides modified")
+	}
+}

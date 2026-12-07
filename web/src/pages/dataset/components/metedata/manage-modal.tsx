@@ -1,3 +1,4 @@
+import { DataTable } from '@/components/data-table';
 import { BulkOperateBar } from '@/components/bulk-operate-bar';
 import {
   ConfirmDeleteDialog,
@@ -17,10 +18,10 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { MetadataManagedFieldsHint } from '@/ee/components/metadata-managed-fields-hint';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { useRowSelection } from '@/hooks/logic-hooks/use-row-selection';
 import {
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getPaginationRowModel,
@@ -57,6 +58,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
     isDeleteSingleValue,
     tableData: originalTableData,
     isCanAdd,
+    readOnly = false,
     type: metadataType,
     otherData,
     isEditField,
@@ -178,6 +180,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
   );
 
   const handAddValueRow = () => {
+    if (readOnly) return;
     setValueData({
       field: '',
       description: '',
@@ -194,16 +197,18 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
   };
   const handleEditValueRow = useCallback(
     (data: IMetaDataTableData, index: number) => {
+      if (readOnly) return;
       setCurrentValueIndex(index);
       setValueData(data);
       showManageValuesModal();
     },
-    [showManageValuesModal],
+    [readOnly, showManageValuesModal],
   );
   const { rowSelection, rowSelectionIsEmpty, setRowSelection, selectedCount } =
     useRowSelection();
   const { columns, deleteDialogContent } = useMetadataColumns({
     isDeleteSingleValue: !!isDeleteSingleValue,
+    readOnly,
     metadataType,
     setTableData,
     handleDeleteSingleValue,
@@ -230,6 +235,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
   });
 
   const handleSaveValues = (data: IMetaDataTableData) => {
+    if (readOnly) return;
     setTableData((prev) => {
       let newData;
       if (currentValueIndex >= prev.length) {
@@ -266,19 +272,22 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
 
       return Array.from(fieldMap.values());
     });
-    setShouldSave(true);
+    // The values dialog only updates the table the reader is looking at. The
+    // modal's own Save is the one write: confirming here and then saving again
+    // sent the same edit twice, and the server - which reads the metadata before
+    // it writes - recorded one version per request.
     setIsAddValueMode(false);
   };
 
   useEffect(() => {
-    if (shouldSave) {
+    if (shouldSave && !readOnly) {
       const timer = setTimeout(() => {
         handleSave({ callback: () => {}, builtInMetadata: builtInSelection });
         setShouldSave(false);
       }, 0);
       return () => clearTimeout(timer);
     }
-  }, [tableData, shouldSave, handleSave, builtInSelection]);
+  }, [tableData, shouldSave, handleSave, builtInSelection, readOnly]);
 
   const existsKeys = useMemo(() => {
     return tableData.map((item) => item.field);
@@ -296,6 +305,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
       label: t('common.delete'),
       icon: <Trash2 />,
       onClick: async () => {
+        if (readOnly) return;
         await handleDelete();
         setRowSelection({});
         // if (code === 0) {
@@ -304,6 +314,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
       },
     },
   ];
+  const showBulkOperateBar = !readOnly && !rowSelectionIsEmpty;
   return (
     <>
       <Modal
@@ -311,10 +322,15 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
         open={visible}
         onCancel={hideModal}
         maskClosable={false}
+        showfooter={!readOnly}
         okText={t('common.save')}
         testId={testId}
         okButtonTestId={okButtonTestId}
         onOk={async () => {
+          if (readOnly) {
+            hideModal();
+            return;
+          }
           const res = await handleSave({
             callback: hideModal,
             builtInMetadata: builtInSelection,
@@ -323,13 +339,14 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
         }}
       >
         <>
-          <div className="flex flex-col gap-2">
+          <div className="relative flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <div className="w-1/2 text-truncate">
                 {secondTitle || t('knowledgeDetails.metadata.metadata')}
               </div>
               <div>
                 {isCanAdd &&
+                  !readOnly &&
                   activeTab !== 'built-in' &&
                   !(
                     metadataType === MetadataType.Setting ||
@@ -349,13 +366,10 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
               </div>
             </div>
 
-            {rowSelectionIsEmpty || (
-              <BulkOperateBar
-                list={operateList}
-                count={selectedCount}
-                unit={t('knowledgeDetails.metadata.fields')}
-              ></BulkOperateBar>
-            )}
+            <MetadataManagedFieldsHint
+              metadataType={metadataType}
+              doc={otherData}
+            />
             {metadataType === MetadataType.Setting ||
             metadataType === MetadataType.SingleFileSetting ? (
               <Tabs
@@ -385,7 +399,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
                         {t('knowledgeDetails.metadata.toMetadataSetting')}
                       </Button>
                     )} */}
-                    {isCanAdd && activeTab !== 'built-in' && (
+                    {isCanAdd && !readOnly && activeTab !== 'built-in' && (
                       <Button
                         variant="outline"
                         type="button"
@@ -400,53 +414,14 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
                 </div>
 
                 <TabsContent value="generation">
-                  <Table rootClassName="max-h-[800px]">
-                    <TableHeader>
-                      {table.getHeaderGroups().map((headerGroup) => (
-                        <TableRow key={headerGroup.id}>
-                          {headerGroup.headers.map((header) => (
-                            <TableHead key={header.id}>
-                              {header.isPlaceholder
-                                ? null
-                                : flexRender(
-                                    header.column.columnDef.header,
-                                    header.getContext(),
-                                  )}
-                            </TableHead>
-                          ))}
-                        </TableRow>
-                      ))}
-                    </TableHeader>
-                    <TableBody className="relative">
-                      {table.getRowModel().rows?.length ? (
-                        table.getRowModel().rows.map((row) => (
-                          <TableRow
-                            key={row.id}
-                            data-state={row.getIsSelected() && 'selected'}
-                            className="group"
-                          >
-                            {row.getVisibleCells().map((cell) => (
-                              <TableCell key={cell.id}>
-                                {flexRender(
-                                  cell.column.columnDef.cell,
-                                  cell.getContext(),
-                                )}
-                              </TableCell>
-                            ))}
-                          </TableRow>
-                        ))
-                      ) : (
-                        <TableRow>
-                          <TableCell
-                            colSpan={columns.length}
-                            className="h-24 text-center"
-                          >
-                            <Empty type={EmptyType.Data} />
-                          </TableCell>
-                        </TableRow>
-                      )}
-                    </TableBody>
-                  </Table>
+                  <DataTable
+                    table={table}
+                    columnsLength={columns.length}
+                    rootClassName="max-h-[800px]"
+                    bodyClassName="relative"
+                    rowClassName="group"
+                    emptyContent={<Empty type={EmptyType.Data} />}
+                  />
                 </TabsContent>
                 <TabsContent value="built-in">
                   <Table rootClassName="max-h-[800px]">
@@ -524,53 +499,22 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
                 </TabsContent>
               </Tabs>
             ) : (
-              <Table rootClassName="max-h-[800px]">
-                <TableHeader>
-                  {table.getHeaderGroups().map((headerGroup) => (
-                    <TableRow key={headerGroup.id}>
-                      {headerGroup.headers.map((header) => (
-                        <TableHead key={header.id}>
-                          {header.isPlaceholder
-                            ? null
-                            : flexRender(
-                                header.column.columnDef.header,
-                                header.getContext(),
-                              )}
-                        </TableHead>
-                      ))}
-                    </TableRow>
-                  ))}
-                </TableHeader>
-                <TableBody className="relative">
-                  {table.getRowModel().rows?.length ? (
-                    table.getRowModel().rows.map((row) => (
-                      <TableRow
-                        key={row.id}
-                        data-state={row.getIsSelected() && 'selected'}
-                        className="group"
-                      >
-                        {row.getVisibleCells().map((cell) => (
-                          <TableCell key={cell.id}>
-                            {flexRender(
-                              cell.column.columnDef.cell,
-                              cell.getContext(),
-                            )}
-                          </TableCell>
-                        ))}
-                      </TableRow>
-                    ))
-                  ) : (
-                    <TableRow>
-                      <TableCell
-                        colSpan={columns.length}
-                        className="h-24 text-center"
-                      >
-                        <Empty type={EmptyType.Data} />
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
+              <DataTable
+                table={table}
+                columnsLength={columns.length}
+                rootClassName="max-h-[800px]"
+                bodyClassName="relative"
+                rowClassName="group"
+                emptyContent={<Empty type={EmptyType.Data} />}
+              />
+            )}
+
+            {showBulkOperateBar && (
+              <BulkOperateBar
+                list={operateList}
+                count={selectedCount}
+                unit={t('knowledgeDetails.metadata.fields')}
+              ></BulkOperateBar>
             )}
           </div>
           {metadataType === MetadataType.Manage && (

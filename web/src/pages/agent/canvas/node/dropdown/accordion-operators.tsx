@@ -52,7 +52,11 @@ export function AccordionOperators({
       operators.filter((operator) => !blocked.has(operator));
   }, [getOperatorTypeFromId, nodeId]);
 
-  const foundation = allow([Operator.Agent, Operator.Retrieval]);
+  const foundation = allow([
+    Operator.Agent,
+    Operator.Retrieval,
+    Operator.ScoredSwitch,
+  ]);
   const dialog = allow([Operator.Message, Operator.UserFillUp]);
   const flow = allow([
     Operator.Switch,
@@ -90,9 +94,16 @@ export function AccordionOperators({
     Operator.SearXNG,
     Operator.KeenableSearch,
     Operator.YouComSearch,
+    Operator.PerplexitySearch,
     Operator.SofyaSearch,
     Operator.Search1APISearch,
     Operator.Search1APICrawl,
+    Operator.SearchApiSearch,
+    Operator.SpecStreamSearch,
+    Operator.SpecStreamExtract,
+    Operator.AnySearchSearch,
+    Operator.AnySearchExtract,
+    Operator.Datacircle,
     Operator.DocGenerator,
   ]);
 
@@ -186,7 +197,7 @@ export function PipelineAccordionOperators({
   );
   const sourceOperator = getOperatorTypeFromId(nodeId) as Operator | undefined;
 
-  const { operators, chunkerOperators, showChunker } = useMemo(
+  const { operators } = useMemo(
     () =>
       buildPipelineNextOperators(
         sourceOperator,
@@ -196,33 +207,10 @@ export function PipelineAccordionOperators({
   );
 
   return (
-    <>
-      <OperatorItemList
-        operators={operators}
-        isCustomDropdown={isCustomDropdown}
-        mousePosition={mousePosition}
-      ></OperatorItemList>
-      {showChunker && (
-        <Accordion
-          type="single"
-          collapsible
-          className="w-full px-4"
-          defaultValue="item-1"
-        >
-          <AccordionItem value="item-1">
-            <AccordionTrigger className="translate-y-2 hover:no-underline text-text-primary font-normal">
-              Chunker
-            </AccordionTrigger>
-            <AccordionContent className="flex flex-col gap-4">
-              <OperatorItemList
-                operators={chunkerOperators}
-                isCustomDropdown={isCustomDropdown}
-                mousePosition={mousePosition}
-              ></OperatorItemList>
-            </AccordionContent>
-          </AccordionItem>
-        </Accordion>
-      )}
-    </>
+    <OperatorItemList
+      operators={operators}
+      isCustomDropdown={isCustomDropdown}
+      mousePosition={mousePosition}
+    ></OperatorItemList>
   );
 }

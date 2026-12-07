@@ -214,8 +214,8 @@ func TestRerankModelQuotaKeyNamesDeployment(t *testing.T) {
 	// With no BaseURL the driver falls back to its provider's default endpoint, so
 	// the provider name is what keeps two deployments apart.
 	noURL := &APIConfig{ApiKey: &apiKey}
-	provA := NewRerankModelWithInfo(&captureRerankDriver{}, &name, noURL, 10, &ModelInfo{ProviderName: "VLLM"}).QuotaKey()
-	provB := NewRerankModelWithInfo(&captureRerankDriver{}, &name, noURL, 10, &ModelInfo{ProviderName: "OpenAI-API-Compatible"}).QuotaKey()
+	provA := NewRerankModelWithInfo(&captureRerankDriver{}, &name, noURL, 10, &ModelInfo{ProviderName: "VLLM"}, "").QuotaKey()
+	provB := NewRerankModelWithInfo(&captureRerankDriver{}, &name, noURL, 10, &ModelInfo{ProviderName: "OpenAI-API-Compatible"}, "").QuotaKey()
 	if provA == provB {
 		t.Fatalf("QuotaKey() ignored the provider when BaseURL is empty: %q", provA)
 	}

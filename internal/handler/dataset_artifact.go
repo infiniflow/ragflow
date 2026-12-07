@@ -26,23 +26,21 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	dataset "ragflow/internal/service/dataset"
-	"ragflow/internal/service/file"
+	"ragflow/internal/service/datasetartifact"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 )
 
 // DatasetArtifactHandler exposes the knowledge-compilation artifact REST APIs
 // backed by DatasetArtifactService.
 type DatasetArtifactHandler struct {
-	svc           *service.DatasetArtifactService
-	datasetSvc    *dataset.DatasetService
-	fileCommitSvc *file.FileCommitService
+	svc        *datasetartifact.DatasetArtifactService
+	datasetSvc *dataset.DatasetService
 }
 
 // NewDatasetArtifactHandler creates a DatasetArtifactHandler.
-func NewDatasetArtifactHandler(svc *service.DatasetArtifactService, datasetSvc *dataset.DatasetService, fileCommitSvc *file.FileCommitService) *DatasetArtifactHandler {
-	return &DatasetArtifactHandler{svc: svc, datasetSvc: datasetSvc, fileCommitSvc: fileCommitSvc}
+func NewDatasetArtifactHandler(svc *datasetartifact.DatasetArtifactService, datasetSvc *dataset.DatasetService) *DatasetArtifactHandler {
+	return &DatasetArtifactHandler{svc: svc, datasetSvc: datasetSvc}
 }
 
 // datasetOwner resolves the dataset and returns its tenant id. It also enforces
@@ -77,18 +75,133 @@ func (h *DatasetArtifactHandler) datasetOwner(c *gin.Context, datasetID string) 
 	return user, kb.TenantID, msg
 }
 
+func flattenSourceGroups(groups [][]string) []string {
+	ids := make([]string, 0)
+	for _, group := range groups {
+		ids = append(ids, group...)
+	}
+	return ids
+}
+
+func sourceIDsFromMap(value interface{}) []string {
+	switch v := value.(type) {
+	case []string:
+		return v
+	case []interface{}:
+		ids := make([]string, 0, len(v))
+		for _, item := range v {
+			if id, ok := item.(string); ok {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	case string:
+		if v != "" {
+			return []string{v}
+		}
+	}
+	return nil
+}
+
+func (h *DatasetArtifactHandler) filterStructureSources(c *gin.Context, datasetID string, graph *datasetartifact.DatasetStructureGraphResponse) error {
+	if graph == nil {
+		return nil
+	}
+	graph.TotalEntities, graph.TotalRelations = 0, 0
+	graph.ReturnedEntities, graph.ReturnedRelations = 0, 0
+	templates := graph.Templates[:0]
+	for ti := range graph.Templates {
+		template := &graph.Templates[ti]
+		groups := make([][]string, len(template.Entities))
+		for i := range template.Entities {
+			groups[i] = sourceIDsFromMap(template.Entities[i]["source_doc_ids"])
+		}
+		visible, err := readableArtifactSources(c, datasetID, groups)
+		if err != nil {
+			return err
+		}
+		visibleNames := make(map[string]struct{}, len(template.Entities))
+		entities := template.Entities[:0]
+		for i, node := range template.Entities {
+			if i >= len(visible) || !visible[i] {
+				continue
+			}
+			for _, key := range []string{"name", "id", "slug"} {
+				if name, ok := node[key].(string); ok && name != "" {
+					visibleNames[name] = struct{}{}
+				}
+			}
+			delete(node, "source_doc_ids")
+			entities = append(entities, node)
+		}
+		template.Entities = entities
+		relationGroups := make([][]string, len(template.Relations))
+		for i := range template.Relations {
+			relationGroups[i] = sourceIDsFromMap(template.Relations[i]["source_doc_ids"])
+		}
+		relationVisible, err := readableArtifactSources(c, datasetID, relationGroups)
+		if err != nil {
+			return err
+		}
+		relations := template.Relations[:0]
+		for i, relation := range template.Relations {
+			if i >= len(relationVisible) || !relationVisible[i] {
+				continue
+			}
+			from, _ := relation["from"].(string)
+			to, _ := relation["to"].(string)
+			if _, ok := visibleNames[from]; !ok {
+				continue
+			}
+			if _, ok := visibleNames[to]; !ok {
+				continue
+			}
+			delete(relation, "source_doc_ids")
+			relations = append(relations, relation)
+		}
+		template.Relations = relations
+		if len(entities) == 0 && len(relations) == 0 {
+			continue
+		}
+		templates = append(templates, *template)
+		graph.ReturnedEntities += len(entities)
+		graph.ReturnedRelations += len(relations)
+	}
+	graph.Templates = templates
+	graph.TotalEntities = graph.ReturnedEntities
+	graph.TotalRelations = graph.ReturnedRelations
+	return nil
+}
+
+func (h *DatasetArtifactHandler) filterDocumentStructureSources(c *gin.Context, datasetID string, graph *datasetartifact.DocumentStructureGraphResponse) error {
+	if graph == nil {
+		return nil
+	}
+	filtered := &datasetartifact.DatasetStructureGraphResponse{Templates: graph.Templates}
+	if err := h.filterStructureSources(c, datasetID, filtered); err != nil {
+		return err
+	}
+	graph.Templates = filtered.Templates
+	graph.TotalEntities = filtered.ReturnedEntities
+	graph.ReturnedEntities = filtered.ReturnedEntities
+	return nil
+}
+
 // AnyArtifact handles HEAD /artifacts — any wiki artifact present?
 func (h *DatasetArtifactHandler) AnyArtifact(c *gin.Context) {
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
 	if tenantID == "" {
 		return
 	}
-	has, err := h.svc.HasWiki(c.Request.Context(), tenantID, c.Param("dataset_id"))
+	found, err := h.svc.HasWikiWithSourceAccess(c.Request.Context(), tenantID, c.Param("dataset_id"),
+		func(groups [][]string) ([]bool, error) {
+			return readableArtifactSources(c, c.Param("dataset_id"), groups)
+		})
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	if has {
+	if found {
 		c.Status(http.StatusOK)
 	} else {
 		c.Status(http.StatusNotFound)
@@ -111,7 +224,8 @@ func (h *DatasetArtifactHandler) ListArtifacts(c *gin.Context) {
 		return
 	}
 
-	items, total, err := h.svc.ListWikiPages(c.Request.Context(), tenantID, datasetID, pageType, topic, keywords, page, pageSize)
+	items, total, err := h.svc.ListWikiPagesWithSourceAccess(c.Request.Context(), tenantID, datasetID, pageType, topic, keywords, page, pageSize,
+		func(groups [][]string) ([]bool, error) { return readableArtifactSources(c, datasetID, groups) })
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
@@ -132,6 +246,18 @@ func (h *DatasetArtifactHandler) UpdateArtifact(c *gin.Context) {
 		return
 	}
 	datasetID := c.Param("dataset_id")
+	before, err := h.svc.GetWikiPage(c.Request.Context(), tenantID, datasetID, c.Param("page_type"), strings.TrimPrefix(c.Param("slug"), "/"))
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+	if before == nil {
+		common.RespondError(c, common.CodeNotFound, "page not found")
+		return
+	}
+	if !h.checkArtifactWrite(c, datasetID, before.SourceDocIDs) {
+		return
+	}
 	pageType := c.Param("page_type")
 	slug := strings.TrimPrefix(c.Param("slug"), "/")
 	var req struct {
@@ -145,21 +271,7 @@ func (h *DatasetArtifactHandler) UpdateArtifact(c *gin.Context) {
 		return
 	}
 
-	// Read the current page before mutating so an audit commit can record an
-	// accurate old-to-new diff. Only record when the prior state was read
-	// successfully; a failed read must not produce a diff against an unknown
-	// old value.
-	var oldContent string
-	canRecordAudit := false
-	if req.ContentMd != "" {
-		before, gerr := h.svc.GetWikiPage(c.Request.Context(), tenantID, datasetID, pageType, slug)
-		if gerr != nil {
-			common.Warn("failed to read wiki page before recording edit commit", zap.Error(gerr))
-		} else if before != nil {
-			oldContent = before.ContentMd
-			canRecordAudit = true
-		}
-	}
+	oldContent := before.ContentMd
 
 	detail, err := h.svc.UpdateWikiPage(c.Request.Context(), tenantID, datasetID, pageType, slug, req.ContentMd, req.Title, req.Outlinks)
 	if err != nil {
@@ -171,25 +283,27 @@ func (h *DatasetArtifactHandler) UpdateArtifact(c *gin.Context) {
 		return
 	}
 
-	// Record a wiki-page edit audit commit (git-style parent chain) when the
-	// content actually changed. Best-effort: a commit write failure must not
-	// roll back the page edit already persisted above.
-	if canRecordAudit && req.ContentMd != oldContent && h.fileCommitSvc != nil {
+	// Only a body change is a version. The body has already been written, so a
+	// history failure is reported rather than rolled back; the edition decides
+	// whether there is any history at all.
+	if req.ContentMd != "" && req.ContentMd != oldContent {
 		title := req.Title
 		if title == "" {
 			title = detail.Title
 		}
-		if _, cerr := h.fileCommitSvc.RecordPageEdit(c.Request.Context(), file.PageEditCommitInput{
-			DatasetID:  datasetID,
-			Slug:       slug,
-			PageType:   pageType,
-			Title:      title,
-			Comments:   req.Comments,
-			AuthorID:   user.ID,
-			OldContent: oldContent,
-			NewContent: req.ContentMd,
-		}); cerr != nil {
-			common.Warn("failed to record wiki page edit commit", zap.Error(cerr))
+		if verr := recordWikiPageEditVersionEE(c.Request.Context(), wikiPageEditVersionInput{
+			DatasetID: datasetID,
+			PageType:  pageType,
+			Slug:      slug,
+			Title:     title,
+			Comments:  req.Comments,
+			AuthorID:  user.ID,
+			OldBody:   oldContent,
+			NewBody:   req.ContentMd,
+			Page:      detail,
+		}); verr != nil {
+			common.RespondError(c, common.CodeServerError, verr.Error())
+			return
 		}
 	}
 
@@ -215,6 +329,16 @@ func (h *DatasetArtifactHandler) GetArtifact(c *gin.Context) {
 		common.RespondError(c, common.CodeNotFound, "page not found")
 		return
 	}
+	visible, err := readableArtifactSources(c, datasetID, [][]string{detail.SourceDocIDs})
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
+		return
+	}
+	if len(visible) == 0 || !visible[0] {
+		respondPermissionError(c, permission.ErrPermissionDenied, true)
+		return
+	}
+	detail.CanEdit = h.artifactWriteAllowed(c, datasetID, detail.SourceDocIDs)
 	common.RespondSuccess(c, detail, "success")
 }
 
@@ -225,12 +349,13 @@ func (h *DatasetArtifactHandler) ListArtifactTopics(c *gin.Context) {
 		return
 	}
 	datasetID := c.Param("dataset_id")
-	keywords := strings.TrimSpace(c.Query("keywords"))
-	items, total, err := h.svc.ListWikiTopics(c.Request.Context(), tenantID, datasetID, keywords)
+	items, err := h.svc.SearchWikiTopicsWithSourceAccess(c.Request.Context(), tenantID, datasetID, strings.TrimSpace(c.Query("keywords")),
+		func(groups [][]string) ([]bool, error) { return readableArtifactSources(c, datasetID, groups) })
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
+	total := int64(len(items))
 	// Python's list_wiki_topics returns {total, items}; align the Go port so the
 	// shared frontend (which reads data.items) stays compatible.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
@@ -248,6 +373,40 @@ func (h *DatasetArtifactHandler) GetArtifactAlteration(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
+	all := append([]string{}, alt.RemovedDocIDs...)
+	all = append(all, alt.NewlyUploadedDocIDs...)
+	all = append(all, alt.InvolvedDocIDs...)
+	all = append(all, alt.EligibleDocIDs...)
+	groups := make([][]string, len(all))
+	for i, id := range all {
+		groups[i] = []string{id}
+	}
+	visible, err := readableArtifactSources(c, datasetID, groups)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
+		return
+	}
+	readable := make(map[string]struct{})
+	for i, id := range all {
+		if i < len(visible) && visible[i] {
+			readable[id] = struct{}{}
+		}
+	}
+	filterIDs := func(ids []string) []string {
+		filtered := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if _, ok := readable[id]; ok {
+				filtered = append(filtered, id)
+			}
+		}
+		return filtered
+	}
+	alt.RemovedDocIDs = filterIDs(alt.RemovedDocIDs)
+	alt.NewlyUploadedDocIDs = filterIDs(alt.NewlyUploadedDocIDs)
+	alt.InvolvedDocIDs = filterIDs(alt.InvolvedDocIDs)
+	alt.EligibleDocIDs = filterIDs(alt.EligibleDocIDs)
+	alt.Removed = len(alt.RemovedDocIDs)
+	alt.NewlyUploaded = len(alt.NewlyUploadedDocIDs)
 	common.RespondSuccess(c, alt, "success")
 }
 
@@ -283,6 +442,53 @@ func (h *DatasetArtifactHandler) GetArtifactGraph(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
+	entityGroups := make([][]string, len(graph.Entities))
+	for i := range graph.Entities {
+		entityGroups[i] = graph.Entities[i].SourceDocIDs
+	}
+	entityVisible, err := readableArtifactSources(c, datasetID, entityGroups)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
+		return
+	}
+	visibleSlugs := make(map[string]struct{}, len(graph.Entities))
+	entities := graph.Entities[:0]
+	for i, item := range graph.Entities {
+		if i >= len(entityVisible) || !entityVisible[i] {
+			continue
+		}
+		visibleSlugs[item.Slug] = struct{}{}
+		item.SourceDocIDs = nil
+		entities = append(entities, item)
+	}
+	graph.Entities = entities
+	relationGroups := make([][]string, len(graph.Relations))
+	for i := range graph.Relations {
+		relationGroups[i] = graph.Relations[i].SourceDocIDs
+	}
+	relationVisible, err := readableArtifactSources(c, datasetID, relationGroups)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
+		return
+	}
+	relations := graph.Relations[:0]
+	for i, item := range graph.Relations {
+		if i >= len(relationVisible) || !relationVisible[i] {
+			continue
+		}
+		if _, ok := visibleSlugs[item.From]; !ok {
+			continue
+		}
+		if _, ok := visibleSlugs[item.To]; !ok {
+			continue
+		}
+		relations = append(relations, datasetartifact.WikiGraphRelation{From: item.From, To: item.To})
+	}
+	graph.Relations = relations
+	graph.TotalEntities = len(graph.Entities)
+	graph.TotalRelations = len(graph.Relations)
+	graph.ReturnedEntities = len(graph.Entities)
+	graph.ReturnedRelations = len(graph.Relations)
 	common.RespondSuccess(c, graph, "success")
 }
 
@@ -302,7 +508,7 @@ func (h *DatasetArtifactHandler) ListStructures(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "kind is required")
 		return
 	}
-	in := service.DatasetStructureGraphInput{
+	in := datasetartifact.DatasetStructureGraphInput{
 		TenantID:  tenantID,
 		DatasetID: datasetID,
 		Kind:      kind,
@@ -310,11 +516,15 @@ func (h *DatasetArtifactHandler) ListStructures(c *gin.Context) {
 	}
 	resp, err := h.svc.GetDatasetStructure(c.Request.Context(), in)
 	if err != nil {
-		if errors.Is(err, service.ErrInvalidStructureKind) {
+		if errors.Is(err, datasetartifact.ErrInvalidStructureKind) {
 			common.RespondError(c, common.CodeArgumentError, err.Error())
 		} else {
 			common.RespondError(c, common.CodeServerError, err.Error())
 		}
+		return
+	}
+	if err := h.filterStructureSources(c, datasetID, resp); err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
 		return
 	}
 	common.RespondSuccess(c, resp, "success")
@@ -326,9 +536,19 @@ func (h *DatasetArtifactHandler) AnySkill(c *gin.Context) {
 	if tenantID == "" {
 		return
 	}
-	has, err := h.svc.HasSkill(c.Request.Context(), tenantID, c.Param("dataset_id"))
+	datasetID := c.Param("dataset_id")
+	var accessErr error
+	has, err := h.svc.HasSkillWithSourceAccess(c.Request.Context(), tenantID, datasetID, func(groups [][]string) ([]bool, error) {
+		var visible []bool
+		visible, accessErr = readableArtifactSources(c, datasetID, groups)
+		return visible, accessErr
+	})
 	if err != nil {
-		common.RespondError(c, common.CodeDataError, err.Error())
+		if accessErr != nil {
+			common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
+		} else {
+			common.RespondError(c, common.CodeDataError, err.Error())
+		}
 		return
 	}
 	if has {
@@ -386,6 +606,23 @@ func (h *DatasetArtifactHandler) GetSkillTree(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
+	groups := make([][]string, len(items))
+	for i := range items {
+		groups[i] = items[i].SourceDocIDs
+	}
+	visible, err := readableArtifactSources(c, c.Param("dataset_id"), groups)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
+		return
+	}
+	filtered := items[:0]
+	for i, item := range items {
+		if i < len(visible) && visible[i] {
+			filtered = append(filtered, item)
+		}
+	}
+	items = filtered
+	total = int64(len(items))
 	common.RespondSuccess(c, gin.H{"total": total, "tree": items}, "success")
 }
 
@@ -398,7 +635,20 @@ func (h *DatasetArtifactHandler) DeleteSkills(c *gin.Context) {
 	if tenantID == "" {
 		return
 	}
-	n, err := h.svc.DeleteSkills(c.Request.Context(), tenantID, c.Param("dataset_id"), "")
+	datasetID := c.Param("dataset_id")
+	groups, err := h.svc.SkillSourceDocGroups(c.Request.Context(), tenantID, datasetID, "")
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+	if len(groups) == 0 {
+		if !checkDatasetArtifactWrite(c, datasetID) {
+			return
+		}
+	} else if !h.checkArtifactWrite(c, datasetID, flattenSourceGroups(groups)) {
+		return
+	}
+	n, err := h.svc.DeleteSkills(c.Request.Context(), tenantID, datasetID, "")
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
@@ -421,6 +671,15 @@ func (h *DatasetArtifactHandler) GetSkillPage(c *gin.Context) {
 		common.RespondError(c, common.CodeNotFound, "skill not found")
 		return
 	}
+	visible, err := readableArtifactSources(c, c.Param("dataset_id"), [][]string{detail.SourceDocIDs})
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
+		return
+	}
+	if len(visible) == 0 || !visible[0] {
+		respondPermissionError(c, permission.ErrPermissionDenied, true)
+		return
+	}
 	common.RespondSuccess(c, detail, "success")
 }
 
@@ -433,7 +692,20 @@ func (h *DatasetArtifactHandler) DeleteSkill(c *gin.Context) {
 	if tenantID == "" {
 		return
 	}
-	n, err := h.svc.DeleteSkills(c.Request.Context(), tenantID, c.Param("dataset_id"), c.Param("skill_kwd"))
+	datasetID := c.Param("dataset_id")
+	groups, err := h.svc.SkillSourceDocGroups(c.Request.Context(), tenantID, datasetID, c.Param("skill_kwd"))
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+	if len(groups) == 0 {
+		if !checkDatasetArtifactWrite(c, datasetID) {
+			return
+		}
+	} else if !h.checkArtifactWrite(c, datasetID, flattenSourceGroups(groups)) {
+		return
+	}
+	n, err := h.svc.DeleteSkills(c.Request.Context(), tenantID, datasetID, c.Param("skill_kwd"))
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
@@ -449,7 +721,11 @@ func (h *DatasetArtifactHandler) GetDocumentGraph(c *gin.Context) {
 	}
 	datasetID := c.Param("dataset_id")
 	documentID := c.Param("document_id")
-	resp, err := h.svc.GetDocumentGraph(c.Request.Context(), service.DocumentStructureGraphInput{
+	if err := service.CheckDocumentAccess(c.Request.Context(), documentID, datasetID, permission.OperationRead); err != nil {
+		respondPermissionError(c, err, true)
+		return
+	}
+	resp, err := h.svc.GetDocumentGraph(c.Request.Context(), datasetartifact.DocumentStructureGraphInput{
 		TenantID:   tenantID,
 		DatasetID:  datasetID,
 		DocumentID: documentID,
@@ -460,7 +736,11 @@ func (h *DatasetArtifactHandler) GetDocumentGraph(c *gin.Context) {
 		return
 	}
 	if resp == nil {
-		resp = &service.DocumentStructureGraphResponse{Templates: []service.DocumentStructureGraphTemplate{}}
+		resp = &datasetartifact.DocumentStructureGraphResponse{Templates: []datasetartifact.DocumentStructureGraphTemplate{}}
+	}
+	if err := h.filterDocumentStructureSources(c, datasetID, resp); err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
+		return
 	}
 	common.RespondSuccess(c, resp, "success")
 }
@@ -477,6 +757,10 @@ func (h *DatasetArtifactHandler) GetDocumentClaims(c *gin.Context) {
 	}
 	datasetID := c.Param("dataset_id")
 	documentID := c.Param("document_id")
+	if err := service.CheckDocumentAccess(c.Request.Context(), documentID, datasetID, permission.OperationRead); err != nil {
+		respondPermissionError(c, err, true)
+		return
+	}
 
 	templateID := strings.TrimSpace(c.Query("template_id"))
 	var chunkIDs []string
@@ -513,13 +797,27 @@ func (h *DatasetArtifactHandler) DeleteDocumentGraph(c *gin.Context) {
 	common.StartOperationLog(c, "delete_dataset_document_graph")
 	defer common.FinishOperationLog(c)
 
-	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
-	if tenantID == "" {
+	_, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		common.RespondError(c, code, msg)
 		return
 	}
 	datasetID := c.Param("dataset_id")
 	documentID := c.Param("document_id")
-	n, err := h.svc.DeleteDocumentGraph(c.Request.Context(), tenantID, datasetID, documentID)
+	kb, err := h.datasetSvc.GetKnowledgebaseByID(c.Request.Context(), datasetID)
+	if err != nil || kb == nil {
+		if err != nil && !dao.IsNotFoundErr(err) {
+			common.RespondError(c, common.CodeServerError, "failed to resolve dataset")
+		} else {
+			common.RespondError(c, common.CodeNotFound, "dataset not found")
+		}
+		return
+	}
+	if err := checkDocumentGraphWrite(c, documentID); err != nil {
+		respondPermissionError(c, err, true)
+		return
+	}
+	n, err := h.svc.DeleteDocumentGraph(c.Request.Context(), kb.TenantID, datasetID, documentID)
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return

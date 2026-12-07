@@ -22,18 +22,19 @@ import (
 	"errors"
 	"fmt"
 	"math"
-
-	"ragflow/internal/agentic_rag"
-	"ragflow/internal/common"
-	"ragflow/internal/entity"
-	"ragflow/internal/permission"
-	permissionresponse "ragflow/internal/permission/response"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
+
+	"ragflow/internal/agentic_rag"
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/dao/transaction"
+	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	permissionresponse "ragflow/internal/permission/response"
 )
 
 var DefaultRerankModels = map[string]struct{}{
@@ -61,7 +62,7 @@ type ChatService struct {
 	chatDAO           *dao.ChatDAO
 	kbDAO             *dao.KnowledgebaseDAO
 	tenantDAO         *dao.TenantDAO
-	permissionChecker resourceScopeChecker
+	permissionChecker *permission.Checker
 }
 
 // NewChatService create chat service
@@ -109,16 +110,12 @@ type ListChatsResponse struct {
 
 // ListChats list chats for a user
 func (s *ChatService) ListChats(ctx context.Context, status, keywords, id, name string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string) (*ListChatsResponse, error) {
-	chatScope, err := s.permissionChecker.Scope(ctx, permission.ScopeQuery{
+	chatScope, err := s.permissionChecker.QueryScope(ctx, permission.ScopeQuery{
 		Kind:      permission.ResourceKindChat,
 		Operation: permission.OperationRead,
 	})
 	if err != nil {
 		return nil, err
-	}
-	chatIDs := chatScope.ResourceIDs
-	if chatScope.Mode == permission.ScopeNone {
-		chatIDs = []string{}
 	}
 	var ownerFilter []string
 	if len(ownerIDs) > 0 {
@@ -139,29 +136,49 @@ func (s *ChatService) ListChats(ctx context.Context, status, keywords, id, name 
 			return &ListChatsResponse{Chats: []*ChatWithKBNames{}}, nil
 		}
 	}
-	chats, total, err := s.chatDAO.ListByResourceIDs(ctx, dao.DB, chatIDs, ownerFilter, page, pageSize, terms, keywords, id, name)
+	chats, total, err := s.chatDAO.ListByQueryScope(ctx, dao.DB, chatScope, ownerFilter, page, pageSize, terms, keywords, id, name)
 	if err != nil {
 		return nil, err
 	}
 
 	// Enrich with knowledge base names
 	chatsWithKBNames := make([]*ChatWithKBNames, 0, len(chats))
-	checker := permission.NewDatabaseChecker(dao.DB)
+	refs := make([]permission.ResourceRef, 0, len(chats))
 	for _, chat := range chats {
-		access, err := checker.ResolveAccess(ctx, permission.ResourceRef{
+		refs = append(refs, permission.ResourceRef{
 			Kind: permission.ResourceKindChat,
 			ID:   chat.ID,
 		})
-		if err != nil {
-			return nil, err
+	}
+	accesses, err := s.permissionChecker.ResolveAccesses(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	datasetRefs := make(entity.JSONSlice, 0)
+	for _, chat := range chats {
+		datasetRefs = append(datasetRefs, chat.KBIDs...)
+	}
+	datasetNames := s.loadDatasetNames(ctx, datasetRefs)
+	for _, chat := range chats {
+		ref := permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chat.ID}
+		access, ok := accesses[ref]
+		if !ok {
+			access, err = s.permissionChecker.ResolveAccess(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
 		}
 		chat.Chat.OperatorPermission = access.PermissionMask
-		kbNames, datasetIDs := s.getDatasetNamesAndIDs(ctx, chat.KBIDs)
+		kbNames, datasetIDs := datasetNamesAndIDs(chat.KBIDs, datasetNames)
+		nickname := ""
+		if chat.Nickname != nil {
+			nickname = *chat.Nickname
+		}
 		chatsWithKBNames = append(chatsWithKBNames, &ChatWithKBNames{
 			Chat:         &chat.Chat,
 			KBNames:      kbNames,
 			DatasetIDs:   datasetIDs,
-			Nickname:     ownerNickname(chat.Nickname, chat.TenantID),
+			Nickname:     nickname,
 			TenantAvatar: chat.TenantAvatar,
 		})
 	}
@@ -170,13 +187,6 @@ func (s *ChatService) ListChats(ctx context.Context, status, keywords, id, name 
 		Total: total,
 		Chats: chatsWithKBNames,
 	}, nil
-}
-
-func ownerNickname(nickname *string, tenantID string) string {
-	if nickname != nil && strings.TrimSpace(*nickname) != "" {
-		return *nickname
-	}
-	return tenantID
 }
 
 type CreateChatRequest struct {
@@ -407,26 +417,33 @@ func (s *ChatService) validateCreateDatasetIDs(ctx context.Context, value interf
 	}
 
 	normalizedIDs := make([]string, 0, len(values))
-	kbs := make([]*entity.Knowledgebase, 0, len(values))
 	for _, item := range values {
 		if !isTruthy(item) {
 			continue
 		}
-		datasetID := stringFromValue(item)
-		normalizedIDs = append(normalizedIDs, datasetID)
+		normalizedIDs = append(normalizedIDs, stringFromValue(item))
 	}
 
-	for _, datasetID := range normalizedIDs {
-		if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationUse); err != nil {
-			_, permissionErr := permissionresponse.Normalize(err)
-			return nil, permissionErr
+	checker := permission.NewDatabaseChecker(dao.DB)
+	loaded, allowed, err := filterAndLoadKBs(ctx, dao.DB, checker, s.kbDAO, normalizedIDs, permission.OperationUse)
+	if err != nil {
+		_, permissionErr := permissionresponse.Normalize(err)
+		return nil, permissionErr
+	}
+	kbs := make([]*entity.Knowledgebase, 0, len(loaded))
+	for i, kb := range loaded {
+		ref := permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: normalizedIDs[i]}
+		if !allowed[ref] {
+			if err := checker.CheckResource(ctx, ref, permission.OperationUse); err != nil {
+				_, permissionErr := permissionresponse.Normalize(err)
+				return nil, permissionErr
+			}
 		}
-		kb, err := s.kbDAO.GetByID(ctx, dao.DB, datasetID)
-		if err != nil {
-			return nil, fmt.Errorf("you don't own the dataset %s", datasetID)
+		if kb == nil {
+			return nil, fmt.Errorf("you don't own the dataset %s", normalizedIDs[i])
 		}
 		if kb.ChunkNum == 0 {
-			return nil, fmt.Errorf("the dataset %s doesn't own parsed file", datasetID)
+			return nil, fmt.Errorf("the dataset %s doesn't own parsed file", normalizedIDs[i])
 		}
 		kbs = append(kbs, kb)
 	}
@@ -788,21 +805,38 @@ func isTruthy(value interface{}) bool {
 
 // getDatasetNamesAndIDs gets knowledge base names by IDs
 func (s *ChatService) getDatasetNamesAndIDs(ctx context.Context, kbIDs entity.JSONSlice) ([]string, []string) {
-	var names = make([]string, 0, len(kbIDs))
-	var ids = make([]string, 0, len(kbIDs))
-	for _, kbID := range kbIDs {
-		kbIDStr, ok := kbID.(string)
-		if !ok {
+	return datasetNamesAndIDs(kbIDs, s.loadDatasetNames(ctx, kbIDs))
+}
+
+func (s *ChatService) loadDatasetNames(ctx context.Context, kbIDs entity.JSONSlice) map[string]string {
+	ids := make([]string, 0, len(kbIDs))
+	for _, raw := range kbIDs {
+		if id, ok := raw.(string); ok {
+			ids = append(ids, id)
+		}
+	}
+	names := make(map[string]string)
+	for batch := range slices.Chunk(common.Deduplicate(ids), 500) {
+		datasets, err := s.kbDAO.GetByIDs(ctx, dao.DB, batch)
+		if err != nil {
 			continue
 		}
-		kb, err := s.kbDAO.GetByID(ctx, dao.DB, kbIDStr)
-		if err != nil || kb == nil {
-			continue
+		for _, dataset := range datasets {
+			names[dataset.ID] = dataset.Name
 		}
-		// Only include valid KBs
-		if kb.Status != nil && *kb.Status == "1" {
-			names = append(names, kb.Name)
-			ids = append(ids, kbIDStr)
+	}
+	return names
+}
+
+func datasetNamesAndIDs(kbIDs entity.JSONSlice, datasetNames map[string]string) ([]string, []string) {
+	names := make([]string, 0, len(kbIDs))
+	ids := make([]string, 0, len(kbIDs))
+	for _, raw := range kbIDs {
+		if id, ok := raw.(string); ok {
+			if name, exists := datasetNames[id]; exists {
+				names = append(names, name)
+				ids = append(ids, id)
+			}
 		}
 	}
 	return names, ids
@@ -865,6 +899,13 @@ var chatReadonlyFields = map[string]struct{}{
 	"update_time": {},
 	"update_date": {},
 }
+
+// chatLLMSettingServerKeys are llm_setting keys owned by the server/agent layer rather than
+// by the client form. A full (non-PATCH) update that does not mention them must NOT drop
+// them: the web form never round-trips them, so one PUT would silently erase e.g. the
+// provider failover roster configured out-of-band, and mode 8 would lose its instance
+// failover. A client can still clear one by sending it explicitly (including null).
+var chatLLMSettingServerKeys = []string{"failover_llm_ids"}
 
 var defaultRerankModels = map[string]struct{}{
 	"BAAI/bge-reranker-v2-m3":           {},
@@ -996,7 +1037,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 		if patch {
 			req["llm_setting"] = mergeJSONMap(currentChat.LLMSetting, llmSetting)
 		} else {
-			req["llm_setting"] = entity.JSONMap(llmSetting)
+			req["llm_setting"] = preserveServerLLMSetting(currentChat.LLMSetting, llmSetting)
 		}
 	}
 
@@ -1153,26 +1194,39 @@ func (s *ChatService) validateRESTDatasetIDs(ctx context.Context, value interfac
 		return nil, errors.New("`dataset_ids` should be a list")
 	}
 
-	var kbs []*entity.Knowledgebase
+	datasetIDs := make([]string, 0, len(items))
 	kbIDs := make(entity.JSONSlice, 0, len(items))
 	for _, item := range items {
 		if !isTruthy(item) {
 			continue
 		}
 		datasetID := fmt.Sprint(item)
-		if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationUse); err != nil {
-			_, permissionErr := permissionresponse.Normalize(err)
-			return nil, permissionErr
+		datasetIDs = append(datasetIDs, datasetID)
+		kbIDs = append(kbIDs, datasetID)
+	}
+
+	checker := permission.NewDatabaseChecker(dao.DB)
+	loaded, allowed, err := filterAndLoadKBs(ctx, dao.DB, checker, s.kbDAO, datasetIDs, permission.OperationUse)
+	if err != nil {
+		_, permissionErr := permissionresponse.Normalize(err)
+		return nil, permissionErr
+	}
+	kbs := make([]*entity.Knowledgebase, 0, len(loaded))
+	for i, kb := range loaded {
+		ref := permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetIDs[i]}
+		if !allowed[ref] {
+			if err := checker.CheckResource(ctx, ref, permission.OperationUse); err != nil {
+				_, permissionErr := permissionresponse.Normalize(err)
+				return nil, permissionErr
+			}
 		}
-		kb, err := s.kbDAO.GetByID(ctx, dao.DB, datasetID)
-		if err != nil || kb == nil {
-			return nil, fmt.Errorf("you don't own the dataset %s", datasetID)
+		if kb == nil {
+			return nil, fmt.Errorf("you don't own the dataset %s", kbIDs[i])
 		}
 		if kb.ChunkNum == 0 {
-			return nil, fmt.Errorf("the dataset %s doesn't own parsed file", datasetID)
+			return nil, fmt.Errorf("the dataset %s doesn't own parsed file", kbIDs[i])
 		}
 		kbs = append(kbs, kb)
-		kbIDs = append(kbIDs, datasetID)
 	}
 
 	embeddingModelIDs := make([]string, 0, len(kbs))
@@ -1258,6 +1312,25 @@ func mergeJSONMap(base entity.JSONMap, patch map[string]interface{}) entity.JSON
 				value = mergeJSONMap(entity.JSONMap(previous), object)
 			}
 		}
+		merged[key] = value
+	}
+	return merged
+}
+
+// preserveServerLLMSetting is the llm_setting a full (non-PATCH) update should store: the
+// client's map, plus every server-managed key (chatLLMSettingServerKeys) the client did NOT
+// speak about. A key the client sends is taken verbatim -- including null, which clears it.
+func preserveServerLLMSetting(current entity.JSONMap, incoming map[string]interface{}) entity.JSONMap {
+	merged := entity.JSONMap{}
+	for _, key := range chatLLMSettingServerKeys {
+		if _, provided := incoming[key]; provided {
+			continue
+		}
+		if value, ok := current[key]; ok {
+			merged[key] = value
+		}
+	}
+	for key, value := range incoming {
 		merged[key] = value
 	}
 	return merged

@@ -14,6 +14,7 @@ export default {
       next: '下一步',
       create: '創建',
       edit: '編輯',
+      configuration: '配置',
       upload: '上傳',
       english: '英語',
       portugueseBr: '葡萄牙語 (巴西)',
@@ -90,11 +91,18 @@ export default {
       noMoreData: `That's all. Nothing more.`,
     },
     knowledgeDetails: {
+      infoFields: {
+        name: '檔案名稱',
+        size: '大小',
+        type: '類型',
+        create_time: '建立時間',
+        update_time: '更新時間',
+      },
       reselectParserAfterUploadHint:
         '可繼續上傳，系統將自動切換至支援這些檔案類型的內建解析配置。',
       dataset: '數據集',
-      testing: '檢索測試',
-      configuration: '配置',
+      retrievalTesting: '檢索',
+      testing: '檢索',
       knowledgeGraph: '知識圖譜',
       files: '文件',
       name: '名稱',
@@ -119,7 +127,7 @@ export default {
       processDuration: '過程持續時間',
       progressMsg: '進度消息',
       testingDescription:
-        '完成召回測試：確保你的設定可以從資料庫正確地召回文字區塊。請注意這裡的改動不會被自動保存。如果你調整了這裡的默認設置，比如關鍵詞相似度權重，請務必在聊天助手設置或者召回算子設置處同步更新相關設置。',
+        '執行檢索：確保你的設定可以從資料庫正確地召回文字區塊。請注意這裡的改動不會被自動保存。如果你調整了這裡的默認設置，比如關鍵詞相似度權重，請務必在聊天助手設置或者召回算子設置處同步更新相關設置。',
       similarityThreshold: '相似度閾值',
       similarityThresholdTip:
         'RAGFlow 在檢索時會使用加權關鍵詞相似度與加權向量餘弦相似度的組合；選擇重排序模型時，則使用加權關鍵詞相似度與加權重排序分數的組合。此參數設定使用者查詢與文字區塊之間的相似度閾值。相似度分數低於此閾值的文字區塊將從結果中排除。預設閾值為 20，這表示只有混合相似度分數達到 20 或以上的文字區塊才會被檢索。如果向量相似度權重設定為 0，則此閾值不適用。',
@@ -489,7 +497,7 @@ export default {
       key: '關鍵字',
       optional: '可選的',
       operation: '操作',
-      model: '模型',
+      model: '大語言模型',
       modelTip: '大語言聊天模型',
       modelMessage: '請選擇',
       freedom: '自由度',
@@ -600,6 +608,8 @@ export default {
       firecrawlApiKeyTip:
         '選擇 Firecrawl 後，將使用其搜尋結果補充知識庫檢索。只取搜尋摘要，不抓取整頁。',
       firecrawlApiKeyMessage: '請輸入你的 Firecrawl API Key',
+      keirolabsApiKeyTip: '選擇 Keirolabs 後，將使用其搜尋結果補充知識庫檢索。',
+      keirolabsApiKeyMessage: '請輸入你的 Keirolabs API Key',
       linkupApiKeyTip: '選擇 Linkup 後，將使用其搜尋結果補充知識庫檢索。',
       linkupApiKeyMessage: '請輸入你的 Linkup API Key',
       parallelApiKeyTip: '選擇 Parallel 後，將使用其搜尋摘錄補充知識庫檢索。',
@@ -627,7 +637,6 @@ export default {
       avatar: '头像',
       avatarTip: '這會在你的個人主頁展示',
       profileDescription: '在此更新您的照片和個人詳細信息。',
-      dingtalkAITableDescription: '連接釘釘AI表格，同步指定表格中的記錄。',
       gitlabDescription:
         '連接 GitLab，同步儲存庫、Issue、合併請求（MR）及相關文件內容。',
       bedrockCredentialsHint:
@@ -650,6 +659,7 @@ export default {
       passwordDescription: '請輸入您當前的密碼以更改您的密碼。',
       model: '模型供应商',
       modelDescription: '在此設置模型參數和 API Key。',
+      modelTypeFilter: '按模型類型過濾',
       team: '團隊',
       api: 'API',
       logout: '登出',
@@ -717,6 +727,7 @@ export default {
       workspace: '工作空間',
       upgrade: '升級',
       addLlmTitle: '添加Llm',
+      noChangesToSave: '沒有修改，無需保存',
       modelName: '模型名稱',
       modelID: '模型ID',
       modelUid: '模型uid',
@@ -835,6 +846,7 @@ export default {
       azure_devopsDescription: '連接 Azure DevOps 以同步儲存庫檔案和拉取請求。',
       bitbucketDescription: '連接 Bitbucket，同步 PR 內容。',
       zendeskDescription: '連接 Zendesk，同步工單、文章及其他內容。',
+      maydayDescription: '連接 Mayday 知識庫，同步客戶服務文章和合集。',
       bitbucketTopWorkspaceTip:
         '要索引的 Bitbucket 工作區（例如：https://bitbucket.org/atlassian/workspace 中的 "atlassian"）',
       bitbucketWorkspaceTip: '此連接器將索引工作區下的所有倉庫。',
@@ -903,6 +915,8 @@ export default {
       destinationFolder: '目標資料夾',
     },
     flow: {
+      historyVersion: '版本',
+      setting: '設定',
       line: '單行文本',
       paragraph: '段落文字',
       options: '選項',
@@ -951,6 +965,14 @@ export default {
       retrievalDescription: `此元件用於從知識庫中檢索相關資訊。選擇知識庫。如果沒有檢索到任何內容，將傳回「空響應」。`,
       generateDescription: `此元件用於呼叫LLM生成文本，請注意提示的設定。`,
       categorizeDescription: `此組件用於對文字進行分類。請指定類別的名稱、描述和範例。每個類別都指向不同的下游組件。`,
+      scoredSwitchQuestionRequired: '每個附加問題都需要說明',
+      scoredSwitchLevelMinimum: '至少添加兩個等級',
+      scoredSwitchFieldMinimum: '至少添加一個欄位',
+      scoredSwitchFieldNameInvalid: '欄位名稱必須以字母或底線開頭',
+      scoredSwitchListItemsRequired: '清單需要項目類型',
+      scoredSwitchEstimateBoundsRequired: '估計需要最小值和最大值',
+      scoredSwitchForecastRequired: '預測需要步數和間隔',
+      scoredSwitchDecimalsRange: '小數位數必須在 0 到 6 之間',
       relevantDescription: `此元件用來判斷upstream的輸出是否與使用者最新的問題相關，『是』代表相關，『否』代表不相關。`,
       rewriteQuestionDescription: `此元件用於細化使用者的提問。通常，當使用者的原始提問無法從知識庫中檢索相關資訊時，此元件可協助您將問題變更為更符合知識庫表達方式的適當問題。`,
       messageDescription:
