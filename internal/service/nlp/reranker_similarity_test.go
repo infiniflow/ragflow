@@ -15,7 +15,10 @@
 package nlp
 
 import (
+	"fmt"
 	"math"
+	"math/rand/v2"
+	"strings"
 	"testing"
 )
 
@@ -150,55 +153,462 @@ func TestTokensToDict_WeightsAndKeyOrder(t *testing.T) {
 	}
 }
 
-func TestTokenDictSimilarity_Cases(t *testing.T) {
-	t.Run("empty", func(t *testing.T) {
-		if got := tokenDictSimilarity(nil, map[string]float64{"a": 1}, nil); got != 0 {
-			t.Fatalf("empty query -> %v, want 0", got)
+var benchTokenSimSink []float64
+
+func referenceTokenSimilarity(atks []string, btkss [][]string, qb *QueryBuilder, language string) []float64 {
+	atksDict, atksKeyOrder := tokensToDict(atks, qb, language)
+	out := make([]float64, len(btkss))
+	for i, btks := range btkss {
+		btkDict, _ := tokensToDict(btks, qb, language)
+		if len(atksDict) == 0 || len(btkDict) == 0 {
+			continue
 		}
-		if got := tokenDictSimilarity(map[string]float64{"a": 1}, nil, nil); got != 0 {
-			t.Fatalf("empty doc -> %v, want 0", got)
+		s := 1e-9
+		q := 1e-9
+		for _, k := range atksKeyOrder {
+			w := atksDict[k]
+			if _, ok := btkDict[k]; ok {
+				s += w
+			}
+			q += w
+		}
+		out[i] = s / q
+	}
+	return out
+}
+
+func newVariedWeightQueryBuilder() *QueryBuilder {
+	qb := NewQueryBuilder()
+	// Mirror term_weight_test.go:89: unit test CWD does not have internal/rag/res/,
+	// so seed varied df and ne entries to exercise non-uniform float64 weights.
+	qb.termWeight.df["人工"] = 12
+	qb.termWeight.df["智能"] = 850000
+	qb.termWeight.df["人工智能"] = 3
+	qb.termWeight.df["检索"] = 45000
+	qb.termWeight.df["系统"] = 9000000
+	qb.termWeight.df["模型"] = 1700
+	qb.termWeight.df["向量"] = 250
+	qb.termWeight.df["alpha"] = 5
+	qb.termWeight.df["beta"] = 750000
+	qb.termWeight.df["gamma"] = 90000000
+	qb.termWeight.df["delta"] = 42
+	qb.termWeight.ne["人工智能"] = "corp"
+	qb.termWeight.ne["向量"] = "loca"
+	qb.termWeight.ne["检索"] = "toxic"
+	qb.termWeight.ne["系统"] = "func"
+	return qb
+}
+
+func TestTokenSimilarity_BitExactParityWithReference(t *testing.T) {
+	defaultQB := NewQueryBuilder()
+	weightedQB := newVariedWeightQueryBuilder()
+
+	k63 := strings.Repeat("a", 62) + "x"
+	k64 := strings.Repeat("b", 63) + "y"
+	k65 := strings.Repeat("c", 64) + "z"
+	m63 := "m" + strings.Repeat("p", 61) + "1"
+	m64 := "m" + strings.Repeat("q", 62) + "2"
+	m65 := "m" + strings.Repeat("r", 63) + "3"
+
+	// Build a seeded pseudo-random matrix mixing EN, CJK, long, and empty tokens.
+	rng := rand.New(rand.NewPCG(42, 99))
+	vocab := []string{
+		"alpha", "beta", "gamma", "delta", "search", "hybrid", "vector", "rerank",
+		"ab", "c", "a", "bc", "abc", "",
+		"人工", "智能", "人工智能", "检索", "系统", "模型", "向量", "排序", "文档", "切片",
+		k63[:31], k63[31:], k64[:32], k64[32:], k65[:32], k65[32:],
+	}
+	for i := 0; i < 40; i++ {
+		vocab = append(vocab, fmt.Sprintf("tok%02d", i))
+	}
+	randQuery := make([]string, 30)
+	for i := range randQuery {
+		randQuery[i] = vocab[rng.IntN(len(vocab))]
+	}
+	randDocs := make([][]string, 32)
+	for i := range randDocs {
+		doc := make([]string, 200)
+		for j := range doc {
+			doc[j] = vocab[rng.IntN(len(vocab))]
+		}
+		randDocs[i] = doc
+	}
+
+	// Build a repeated-fields candidate mirroring buildRerankTokens (title x2,
+	// important x5, question x6).
+	repeatedCand := []string{"body", "token", "a", "b"}
+	for i := 0; i < titleRepeat; i++ {
+		repeatedCand = append(repeatedCand, "a", "b")
+	}
+	for i := 0; i < importantRepeat; i++ {
+		repeatedCand = append(repeatedCand, "ab")
+	}
+	for i := 0; i < questionRepeat; i++ {
+		repeatedCand = append(repeatedCand, "b", "a")
+	}
+
+	mixedOrderQuery := []string{"a", "b", "系统", "智能", "检索", "模型", "向量", "人工", "人工智能", "alpha", "beta", "gamma", "delta"}
+	mixedOrderCand := []string{"人工智能", "人工", "向量", "模型", "检索", "智能", "系统", "delta", "gamma", "beta", "alpha", "b", "a"}
+
+	cases := []struct {
+		name     string
+		qb       *QueryBuilder
+		language string
+		atks     []string
+		btkss    [][]string
+	}{
+		{
+			name:  "nil qb",
+			qb:    nil,
+			atks:  []string{"alpha", "beta"},
+			btkss: [][]string{{"alpha"}, {}},
+		},
+		{
+			name:  "nil termWeight",
+			qb:    &QueryBuilder{},
+			atks:  []string{"alpha", "beta"},
+			btkss: [][]string{{"alpha"}, {"beta"}},
+		},
+		{
+			name:  "empty nil atks",
+			qb:    defaultQB,
+			atks:  nil,
+			btkss: [][]string{{"alpha"}, {}},
+		},
+		{
+			name:  "empty slice atks",
+			qb:    defaultQB,
+			atks:  []string{},
+			btkss: [][]string{{"alpha"}},
+		},
+		{
+			name:  "nil btkss",
+			qb:    defaultQB,
+			atks:  []string{"alpha", "beta"},
+			btkss: nil,
+		},
+		{
+			name:  "empty btkss",
+			qb:    defaultQB,
+			atks:  []string{"alpha", "beta"},
+			btkss: [][]string{},
+		},
+		{
+			name:  "empty candidate vs disjoint smoothing vs full match",
+			qb:    weightedQB,
+			atks:  []string{"alpha", "beta"},
+			btkss: [][]string{nil, {}, {"omega"}, {"alpha", "beta"}, {"extra", "alpha", "beta", "tail"}},
+		},
+		{
+			name:     "mixed multi-candidate CJK and EN non-uniform weights",
+			qb:       weightedQB,
+			language: "Chinese",
+			atks:     mixedOrderQuery,
+			btkss: [][]string{
+				mixedOrderCand,
+				{"delta", "gamma", "beta", "a", "系统", "人工"},
+				{"人工智能", "向量", "模型", "b", "beta", "alpha"},
+				{"检索", "系统", "模型"},
+				{"无关词"},
+				{},
+			},
+		},
+		{
+			name:     "unigram vs bigram cross-matches EN and CJK",
+			qb:       weightedQB,
+			language: "Chinese",
+			atks:     []string{"abc", "人工智能"},
+			btkss: [][]string{
+				{"ab", "c"},
+				{"人工", "智能"},
+				{"ab", "c", "人工", "智能"},
+				{"abc", "人工智能"},
+				{"a", "b", "c"},
+			},
+		},
+		{
+			name: "query bigram cross-boundary match",
+			qb:   weightedQB,
+			atks: []string{"a", "bc"},
+			btkss: [][]string{
+				{"ab", "c"},
+				{"abc"},
+				{"a", "bc"},
+				{"b", "c"},
+			},
+		},
+		{
+			name: "duplicate query terms and repeated candidate fields",
+			qb:   weightedQB,
+			atks: []string{"a", "b", "ab", "a"},
+			btkss: [][]string{
+				{"a", "b"},
+				{"ab"},
+				repeatedCand,
+				{"ab", "ab", "ab", "ab", "ab"},
+			},
+		},
+		{
+			name: "exact 63 64 65 byte unigram and bigram boundaries",
+			qb:   weightedQB,
+			atks: []string{k63, k64, k65, m63, m64, m65},
+			btkss: [][]string{
+				{k63},
+				{k64},
+				{k65},
+				{k63[:31], k63[31:]},
+				{k64[:32], k64[32:]},
+				{k65[:32], k65[32:]},
+				{m63},
+				{m64},
+				{m65},
+				{m63[:30], m63[30:]},
+				{m64[:32], m64[32:]},
+				{m65[:33], m65[33:]},
+				{k63, k64},
+				{k63[:62], k64[:63] + "z", k65 + "x"},
+			},
+		},
+		{
+			name: "empty string token only in query",
+			qb:   weightedQB,
+			atks: []string{""},
+			btkss: [][]string{
+				{"a"},
+				{""},
+				{"", "a"},
+				{},
+				{"", ""},
+			},
+		},
+		{
+			name: "empty string token paired in query",
+			qb:   weightedQB,
+			atks: []string{"", "a"},
+			btkss: [][]string{
+				{"a"},
+				{""},
+				{"", "a"},
+				{"a", ""},
+				{},
+				{"b"},
+			},
+		},
+		{
+			name: "empty string token in candidate breaks bigram adjacency",
+			qb:   weightedQB,
+			atks: []string{"ab", "a"},
+			btkss: [][]string{
+				{"a", "", "b"},
+				{"", "a"},
+				{"a", ""},
+				{"a", "b"},
+			},
+		},
+		{
+			name:     "seeded pseudo-random EN and CJK matrix",
+			qb:       weightedQB,
+			language: "Chinese",
+			atks:     randQuery,
+			btkss:    randDocs,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := TokenSimilarity(tc.atks, tc.btkss, tc.qb, tc.language)
+			want := referenceTokenSimilarity(tc.atks, tc.btkss, tc.qb, tc.language)
+			if len(got) != len(want) {
+				t.Fatalf("len(got) = %d, want %d", len(got), len(want))
+			}
+			if len(tc.btkss) == 0 && got == nil {
+				t.Fatalf("got nil slice for empty btkss, want non-nil empty slice")
+			}
+			for i := range want {
+				if math.Float64bits(got[i]) != math.Float64bits(want[i]) {
+					t.Fatalf("candidate[%d]: got %.17g (0x%016x), want %.17g (0x%016x)",
+						i, got[i], math.Float64bits(got[i]), want[i], math.Float64bits(want[i]))
+				}
+			}
+		})
+	}
+
+	t.Run("empty candidate token breaks bigram leaving smoothing only", func(t *testing.T) {
+		atks := []string{"ab"}
+		atksDict, atksOrder := tokensToDict(atks, weightedQB, "")
+		q := 1e-9
+		for _, k := range atksOrder {
+			q += atksDict[k]
+		}
+		want := 1e-9 / q
+		got := TokenSimilarity(atks, [][]string{{"a", "", "b"}}, weightedQB, "")
+		if len(got) != 1 || math.Float64bits(got[0]) != math.Float64bits(want) {
+			t.Fatalf("got %v, want smoothing %.17g", got, want)
 		}
 	})
 
-	t.Run("full overlap", func(t *testing.T) {
-		q := map[string]float64{"a": 1, "b": 1}
-		d := map[string]float64{"a": 5, "b": 5}
-		got := tokenDictSimilarity(q, d, []string{"a", "b"})
-		if math.Abs(got-1) > 1e-9 {
-			t.Fatalf("full overlap -> %v, want 1", got)
+	t.Run("non-uniform order sensitivity guard", func(t *testing.T) {
+		atksDict, atksOrder := tokensToDict(mixedOrderQuery, weightedQB, "Chinese")
+		q := 1e-9
+		for _, k := range atksOrder {
+			q += atksDict[k]
 		}
-	})
-
-	t.Run("partial overlap", func(t *testing.T) {
-		q := map[string]float64{"a": 1, "b": 3}
-		d := map[string]float64{"a": 9}
-		want := (1e-9 + 1) / (1e-9 + 4)
-		got := tokenDictSimilarity(q, d, []string{"a", "b"})
-		if math.Abs(got-want) > 1e-12 {
-			t.Fatalf("partial overlap -> %v, want %v", got, want)
+		// Accumulate matched weights in candidate encounter order instead of query order.
+		seen := make(map[string]bool, len(atksDict))
+		sCandOrder := 1e-9
+		for i, tk := range mixedOrderCand {
+			if w, ok := atksDict[tk]; ok && !seen[tk] {
+				seen[tk] = true
+				sCandOrder += w
+			}
+			if i+1 < len(mixedOrderCand) {
+				bg := tk + mixedOrderCand[i+1]
+				if w, ok := atksDict[bg]; ok && !seen[bg] {
+					seen[bg] = true
+					sCandOrder += w
+				}
+			}
 		}
-	})
-
-	t.Run("no overlap is near zero but not zero", func(t *testing.T) {
-		q := map[string]float64{"a": 1}
-		d := map[string]float64{"z": 1}
-		got := tokenDictSimilarity(q, d, []string{"a"})
-		if got == 0 {
-			t.Fatalf("no overlap returned exactly 0, smoothing missing")
+		candOrderScore := sCandOrder / q
+		got := TokenSimilarity(mixedOrderQuery, [][]string{mixedOrderCand}, weightedQB, "Chinese")
+		want := referenceTokenSimilarity(mixedOrderQuery, [][]string{mixedOrderCand}, weightedQB, "Chinese")
+		if math.Float64bits(got[0]) != math.Float64bits(want[0]) {
+			t.Fatalf("got %.17g (0x%016x), want %.17g (0x%016x)",
+				got[0], math.Float64bits(got[0]), want[0], math.Float64bits(want[0]))
 		}
-		if got > 1e-6 {
-			t.Fatalf("no overlap -> %v, want near zero", got)
+		if math.Float64bits(want[0]) == math.Float64bits(candOrderScore) {
+			t.Fatalf("expected query-order and candidate-order sums to differ in ULP to prove order sensitivity")
 		}
 	})
 }
 
-func TestTokenDictSimilarity_NilKeyOrderFallback(t *testing.T) {
-	q := map[string]float64{"alpha": 1, "beta": 2, "gamma": 3}
-	d := map[string]float64{"beta": 1, "gamma": 1}
-	withOrder := tokenDictSimilarity(q, d, []string{"alpha", "beta", "gamma"})
-	withoutOrder := tokenDictSimilarity(q, d, nil)
-	if math.Abs(withOrder-withoutOrder) > 1e-12 {
-		t.Fatalf("nil order = %v, explicit sorted order = %v", withoutOrder, withOrder)
+func TestTokenSimilarity_CandidateScanAllocInvariant(t *testing.T) {
+	qb := newVariedWeightQueryBuilder()
+	longLeft := strings.Repeat("a", 35)
+	longRight := strings.Repeat("b", 35)
+	longKey := longLeft + longRight // 70 bytes: spills stackBuf [64]byte once
+
+	atks := []string{longKey, "alpha", "beta", "gamma", "delta", "unmatched_query_term"}
+	cand := []string{
+		"noise1", "noise2", longLeft, longRight, "noise3",
+		"alpha", "noise4", "beta", "noise5", "noise6",
+	}
+
+	one := [][]string{cand}
+	sixtyFour := make([][]string, 64)
+	for i := range sixtyFour {
+		sixtyFour[i] = cand
+	}
+
+	// Confirm partial match so the scan traverses the full candidate without early break.
+	warmup := TokenSimilarity(atks, sixtyFour, qb, "")
+	if len(warmup) != 64 || warmup[0] <= 0 || warmup[0] >= 1 {
+		t.Fatalf("expected partial match in (0, 1), got %v", warmup[:1])
+	}
+
+	allocs1 := testing.AllocsPerRun(20, func() {
+		benchTokenSimSink = TokenSimilarity(atks, one, qb, "")
+	})
+	allocs64 := testing.AllocsPerRun(20, func() {
+		benchTokenSimSink = TokenSimilarity(atks, sixtyFour, qb, "")
+	})
+	if allocs64 != allocs1 {
+		t.Fatalf("allocs scaled with candidate count: 1 candidate = %.1f allocs/op, 64 candidates = %.1f allocs/op",
+			allocs1, allocs64)
+	}
+}
+
+func BenchmarkTokenSimilarity(b *testing.B) {
+	qb := newVariedWeightQueryBuilder()
+
+	enQuery := []string{
+		"distributed", "vector", "search", "hybrid", "ranking",
+		"token", "similarity", "document", "chunk", "retrieval",
+		"pipeline", "query", "builder", "weight", "index",
+		"cache", "memory", "latency", "throughput", "scoring",
+	}
+	enNoise := make([]string, 120)
+	for i := range enNoise {
+		enNoise[i] = fmt.Sprintf("word%03d", i)
+	}
+
+	cjkQuery := []string{
+		"人工", "智能", "检索", "系统", "模型", "向量", "排序", "文档",
+		"切片", "语义", "混合", "召回", "重排", "索引", "分词", "权重",
+		"缓存", "性能", "延迟", "吞吐", "并发", "引擎", "查询", "知识",
+		"图谱", "问答", "对话", "代理", "流水线", "解析", "存储", "服务",
+	}
+	cjkNoise := make([]string, 120)
+	for i := range cjkNoise {
+		cjkNoise[i] = fmt.Sprintf("词条%03d", i)
+	}
+
+	makeCandidates := func(seed uint64, numDocs, docLen int, query, noise []string) [][]string {
+		rng := rand.New(rand.NewPCG(seed, seed+1))
+		docs := make([][]string, numDocs)
+		// Inject 20%-40% of query terms spread across each chunk so scans walk
+		// the full candidate without triggering the full-match early break.
+		maxOverlap := len(query) * 4 / 10
+		minOverlap := len(query) * 2 / 10
+		for i := range docs {
+			doc := make([]string, docLen)
+			for j := range doc {
+				doc[j] = noise[rng.IntN(len(noise))]
+			}
+			overlap := minOverlap + rng.IntN(maxOverlap-minOverlap+1)
+			perm := rng.Perm(len(query))[:overlap]
+			step := docLen / (overlap + 1)
+			for k, qIdx := range perm {
+				pos := (k + 1) * step
+				if pos < docLen {
+					doc[pos] = query[qIdx]
+				}
+			}
+			docs[i] = doc
+		}
+		return docs
+	}
+
+	benchmarks := []struct {
+		name     string
+		language string
+		query    []string
+		docs     [][]string
+	}{
+		{
+			name:     "EN_64x300",
+			language: "",
+			query:    enQuery,
+			docs:     makeCandidates(1, 64, 300, enQuery, enNoise),
+		},
+		{
+			name:     "CJK_64x300",
+			language: "Chinese",
+			query:    cjkQuery,
+			docs:     makeCandidates(2, 64, 300, cjkQuery, cjkNoise),
+		},
+		{
+			name:     "EN_1024x400",
+			language: "",
+			query:    enQuery,
+			docs:     makeCandidates(3, 1024, 400, enQuery, enNoise),
+		},
+		{
+			name:     "CJK_1024x400",
+			language: "Chinese",
+			query:    cjkQuery,
+			docs:     makeCandidates(4, 1024, 400, cjkQuery, cjkNoise),
+		},
+	}
+
+	for _, bm := range benchmarks {
+		b.Run(bm.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				benchTokenSimSink = TokenSimilarity(bm.query, bm.docs, qb, bm.language)
+			}
+		})
 	}
 }
 
