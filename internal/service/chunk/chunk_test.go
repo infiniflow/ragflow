@@ -1431,11 +1431,10 @@ func TestAddChunkSuccess(t *testing.T) {
 	}
 }
 
-// TestAddChunkPersistsTagKwdOnlyWhenProvided pins the Go/Python parity
-// contract that mirrors api/apps/restful_apis/chunk_api.py: the `tag_kwd`
+// TestAddChunkPersistsTagKwdOnlyWhenProvided pins the contract: the `tag_kwd`
 // field is only persisted on the inserted chunk when the caller actually
-// supplied it, and is echoed back in the response when present. Issue
-// #20138 documented that the Go path was silently dropping the field.
+// supplied it, and is echoed back in the response when present. Issue #20138
+// documented that the Go path was silently dropping the field.
 func TestAddChunkPersistsTagKwdOnlyWhenProvided(t *testing.T) {
 	db := setupChunkTestDB(t)
 	pushChunkTestDB(t, db)

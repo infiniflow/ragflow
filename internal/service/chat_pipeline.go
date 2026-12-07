@@ -262,8 +262,7 @@ type TurnUsage struct {
 	LLMTurns []tokenizer.CallUsage `json:"llm_turns,omitempty"`
 }
 
-// AsyncChat is the Go equivalent of Python's async_chat() in
-// api/db/services/dialog_service.py:541.
+// AsyncChat is the chat entry point.
 //
 // Full pipeline:
 //
@@ -3904,10 +3903,8 @@ The SQL error you provided last time is as follows:
 
 Please correct the error and write SQL again using the exact field names above, only SQL, without any other explanations or text.`
 
-// useSQL is the Go port of dialog_service.use_sql
-// (api/db/services/dialog_service.py:914-1226). It branches on the
-// active document engine, asks the chat model to produce SQL,
-// optionally repairs it once, and executes the query.
+// useSQL branches on the active document engine, asks the chat model to
+// produce SQL, optionally repairs it once, and executes the query.
 //
 // The caller is responsible for resolving fieldMap (typically via
 // s.KbService.GetFieldMap in AsyncChat before invoking this) so the
@@ -3916,7 +3913,7 @@ Please correct the error and write SQL again using the exact field names above, 
 //
 // Returns:
 //
-//   - ans: a map mirroring the Python use_sql return shape:
+//   - ans: a map with the use_sql return shape:
 //
 //     {"answer": <string>, "reference": {"chunks": [], "doc_aggs": [], "total": <int>}}
 //

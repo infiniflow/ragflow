@@ -2931,9 +2931,8 @@ func TestUpdateAgentDSLDoesNotOverwriteLatestReleasedVersion(t *testing.T) {
 // TestResetAgentServiceOtherTenant asserts the access-denied path:
 // a canvas owned by user-2 is not visible to user-1, so the same
 // not-found error type is returned. The service layer does not
-// distinguish "missing" from "not yours" because the Python
-// handler at api/apps/restful_apis/agent_api.py:1002 emits
-// "canvas not found." for both.
+// distinguish "missing" from "not yours": both surface as
+// "canvas not found."
 func TestResetAgentServiceOtherTenant(t *testing.T) {
 	setupAgentSessionServiceTest(t)
 	createAgentSessionTestCanvas(t, "canvas-1", "user-2")
