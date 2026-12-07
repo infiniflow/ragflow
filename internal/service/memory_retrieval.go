@@ -324,7 +324,13 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	page := candidates
 	rawQuota := memoryRawQuotaFor(question, params, offset)
 	if rawQuota > 0 && offset == 0 {
-		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota, !memorySummaryIntent(question)); err != nil {
+		// A summary reads whole sessions, unless the caller said how many
+		// transcript rows it wants: an explicit quota is a caller choosing the
+		// retrieval-sized rows over the session itself (a session row is a
+		// hundred and sixty thousand characters, which no window holds).
+		_, explicitRawQuota := params["raw_quota"]
+		preferChunks := !memorySummaryIntent(question) || explicitRawQuota
+		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota, preferChunks); err != nil {
 			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
 		} else if len(raw) > 0 {
 			transcript := make([]*memoryFusionScore, 0, len(raw))

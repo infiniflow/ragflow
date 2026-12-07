@@ -804,3 +804,16 @@ func TestMemoryYesNoIntentKeepsOpenEndedQuestionsOut(t *testing.T) {
 		}
 	}
 }
+
+// TestMemoryRawQuotaForHonoursAnExplicitQuotaOnASummary pins the channel choice:
+// a summary reads whole sessions by default, and the caller's explicit row count
+// switches it to the retrieval-sized chunks (a session row is 160k characters).
+func TestMemoryRawQuotaForHonoursAnExplicitQuotaOnASummary(t *testing.T) {
+	summary := "Can you provide a comprehensive summary of how my project progressed?"
+	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 0); got != memorySummaryRawQuota {
+		t.Fatalf("default summary quota = %d, want %d", got, memorySummaryRawQuota)
+	}
+	if got := memoryRawQuotaFor(summary, map[string]interface{}{"raw_quota": 20}, 0); got != 20 {
+		t.Fatalf("explicit summary quota = %d, want 20", got)
+	}
+}
