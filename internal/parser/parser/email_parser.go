@@ -246,16 +246,17 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	// header text as raw 8-bit bytes in the message charset instead of as
 	// encoded-words. Such a value is not valid UTF-8; it is converted with
 	// the charset the message declares before encoded-words are decoded.
-	// Reading that charset may need the multipart part headers, so the body
-	// is buffered first and handed to readMailBody from memory.
+	// Reading that charset may need the multipart part headers. Only the
+	// bytes read up to the first part that declares one are kept, and they
+	// are put back in front of the rest of the body for readMailBody.
 	var body io.Reader = msg.Body
 	headerCharset, headerCharsetRead := "", false
 	decodeHeaderValue := func(v string) string {
 		if !utf8.ValidString(v) {
 			if !headerCharsetRead {
-				raw, _ := io.ReadAll(msg.Body)
-				body = bytes.NewReader(raw)
-				headerCharset = declaredMessageCharset(msg.Header.Get("Content-Type"), raw)
+				var consumed bytes.Buffer
+				headerCharset = declaredMessageCharset(msg.Header.Get("Content-Type"), io.TeeReader(msg.Body, &consumed))
+				body = io.MultiReader(&consumed, msg.Body)
 				headerCharsetRead = true
 			}
 			decoded, _ := charsetlib.DecodeToUTF8([]byte(v), headerCharset)
@@ -318,8 +319,10 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 // declaredMessageCharset returns the charset a message declares for its text:
 // the charset parameter of its Content-Type, or else that of the first part
 // (searched depth first through nested multiparts) that declares one. It
-// returns "" when nothing is declared.
-func declaredMessageCharset(contentType string, body []byte) string {
+// returns "" when nothing is declared. The body is read only when the
+// Content-Type itself declares no charset, and only up to the part that
+// does; nested multiparts are read through their part readers, not copied.
+func declaredMessageCharset(contentType string, body io.Reader) string {
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		return ""
@@ -330,17 +333,13 @@ func declaredMessageCharset(contentType string, body []byte) string {
 	if !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
 		return ""
 	}
-	mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	mr := multipart.NewReader(body, params["boundary"])
 	for {
 		part, err := mr.NextPart()
 		if err != nil {
 			return ""
 		}
-		partBody, err := io.ReadAll(part)
-		if err != nil {
-			return ""
-		}
-		if cs := declaredMessageCharset(part.Header.Get("Content-Type"), partBody); cs != "" {
+		if cs := declaredMessageCharset(part.Header.Get("Content-Type"), part); cs != "" {
 			return cs
 		}
 	}

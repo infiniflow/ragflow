@@ -1497,9 +1497,81 @@ func TestDeclaredMessageCharset(t *testing.T) {
 		{"nothing declared", "text/plain", "", ""},
 		{"no content type", "", "", ""},
 	} {
-		if got := declaredMessageCharset(tc.contentType, []byte(tc.body)); got != tc.want {
+		if got := declaredMessageCharset(tc.contentType, strings.NewReader(tc.body)); got != tc.want {
 			t.Errorf("%s: declaredMessageCharset = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// countingReader counts the bytes read from it.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// TestDeclaredMessageCharset_ReadsOnlyWhatItNeeds pins that finding the
+// header charset does not read the whole body: nothing when the Content-Type
+// declares one, and nothing past the first part that declares one.
+func TestDeclaredMessageCharset_ReadsOnlyWhatItNeeds(t *testing.T) {
+	big := strings.Repeat("x", 4<<20)
+	top := &countingReader{r: strings.NewReader(big)}
+	if got := declaredMessageCharset("text/plain; charset=euc-kr", top); got != "euc-kr" || top.n != 0 {
+		t.Errorf("top-level charset: got %q after reading %d bytes, want euc-kr after 0", got, top.n)
+	}
+
+	nested := strings.Join([]string{
+		"--outer",
+		`Content-Type: multipart/alternative; boundary="inner"`,
+		"",
+		"--inner",
+		"Content-Type: text/plain; charset=ks_c_5601-1987",
+		"",
+		"x",
+		"--inner",
+		"Content-Type: application/octet-stream",
+		"",
+		big,
+		"--inner--",
+		"--outer--",
+		"",
+	}, "\r\n")
+	part := &countingReader{r: strings.NewReader(nested)}
+	if got := declaredMessageCharset(`multipart/mixed; boundary="outer"`, part); got != "ks_c_5601-1987" || part.n > 1<<20 {
+		t.Errorf("part charset: got %q after reading %d bytes, want ks_c_5601-1987 after less than 1 MiB", got, part.n)
+	}
+}
+
+// TestParseEML_RawEightBitHeadersKeepLargeBody checks that the body bytes read
+// while looking for the header charset are handed back to the body parser:
+// the text part after a large attachment-free part is still complete.
+func TestParseEML_RawEightBitHeadersKeepLargeBody(t *testing.T) {
+	long := strings.Repeat("가", 50000)
+	raw := strings.Join([]string{
+		"From: hong@example.com",
+		"Subject: " + eucKR(t, "결재 요청"),
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/alternative; boundary="b1"`,
+		"",
+		"--b1",
+		"Content-Type: text/plain; charset=euc-kr",
+		"",
+		eucKR(t, long+" 끝"),
+		"--b1--",
+		"",
+	}, "\r\n")
+
+	content := mustParseEML(t, strings.NewReader(raw), []string{"subject", "body"})
+	if content["subject"] != "결재 요청" {
+		t.Errorf("subject = %q, want 결재 요청", content["subject"])
+	}
+	if text, _ := content["text"].(string); !strings.HasSuffix(strings.TrimSpace(text), long+" 끝") {
+		t.Errorf("text has %d bytes, want the whole %d-byte part", len(text), len(long+" 끝"))
 	}
 }
 
