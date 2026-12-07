@@ -32,6 +32,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AkmalOt/gomsg"
 	"go.uber.org/zap"
@@ -240,12 +241,34 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	// each value explicitly; otherwise a non-ASCII subject/from arrives as
 	// an unreadable "=?utf-8?B?...?=" blob that chunk delimiters then shred
 	// at the "?" characters.
+	//
+	// Older mail clients (common in Korea, China and Japan) write non-ASCII
+	// header text as raw 8-bit bytes in the message charset instead of as
+	// encoded-words. Such a value is not valid UTF-8; it is converted with
+	// the charset the message declares before encoded-words are decoded.
+	// Reading that charset may need the multipart part headers, so the body
+	// is buffered first and handed to readMailBody from memory.
+	var body io.Reader = msg.Body
+	headerCharset, headerCharsetRead := "", false
+	decodeHeaderValue := func(v string) string {
+		if !utf8.ValidString(v) {
+			if !headerCharsetRead {
+				raw, _ := io.ReadAll(msg.Body)
+				body = bytes.NewReader(raw)
+				headerCharset = declaredMessageCharset(msg.Header.Get("Content-Type"), raw)
+				headerCharsetRead = true
+			}
+			decoded, _ := charsetlib.DecodeToUTF8([]byte(v), headerCharset)
+			v = string(decoded)
+		}
+		return decodeHeaderWord(v)
+	}
 	meta := map[string]any{}
 	for key, vals := range msg.Header {
 		keyLower := strings.ToLower(key)
 		decoded := make([]string, len(vals))
 		for i, v := range vals {
-			decoded[i] = decodeHeaderWord(v)
+			decoded[i] = decodeHeaderValue(v)
 		}
 		val := strings.Join(decoded, ", ")
 		switch keyLower {
@@ -275,7 +298,7 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	if target["body"] || needAttachments {
 		contentType := msg.Header.Get("Content-Type")
 		cte := msg.Header.Get("Content-Transfer-Encoding")
-		bodyText, bodyHTML, attachments := readMailBody(msg.Body, contentType, cte, needAttachments)
+		bodyText, bodyHTML, attachments := readMailBody(body, contentType, cte, needAttachments)
 		// Always emit text/text_html when "body" is requested, to match the
 		// Python flow parser contract (rag/flow/parser/parser.py:_email),
 		// which sets both unconditionally (empty string for a missing part)
@@ -290,6 +313,37 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	}
 
 	return content, nil
+}
+
+// declaredMessageCharset returns the charset a message declares for its text:
+// the charset parameter of its Content-Type, or else that of the first part
+// (searched depth first through nested multiparts) that declares one. It
+// returns "" when nothing is declared.
+func declaredMessageCharset(contentType string, body []byte) string {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return ""
+	}
+	if cs := params["charset"]; cs != "" {
+		return cs
+	}
+	if !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
+		return ""
+	}
+	mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			return ""
+		}
+		partBody, err := io.ReadAll(part)
+		if err != nil {
+			return ""
+		}
+		if cs := declaredMessageCharset(part.Header.Get("Content-Type"), partBody); cs != "" {
+			return cs
+		}
+	}
 }
 
 // readMailBody reads the body of an email message, handling
