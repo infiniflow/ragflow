@@ -30,6 +30,7 @@ export const mapModelKey = {
   speech2text: 'ASR',
   chat: 'LLM',
   vision: 'VLM',
+  vlm: 'VLM',
   embedding: 'Embedding',
   asr: 'ASR',
   rerank: 'Rerank',
