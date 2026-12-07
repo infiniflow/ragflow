@@ -145,7 +145,9 @@ The following model types serve different parts of retrieval, generation, and mu
 
 ## Decision Models
 
-Decision models return typed yes/no probabilities, choices, or scores instead of chat text. Configure them under their actual provider and select the **Decision** model type. OpenAI, Gemini, AI/ML API, OpenRouter, Shengsuanyun, Nace, and local Ollama decision models use their provider-specific decision endpoints. A chat model or an OpenAI-compatible chat endpoint alone does not establish decision support.
+Decision models return typed yes/no probabilities, choices, or scores instead of chat text. Configure them under their actual provider and select the **Decision** model type. OpenAI, Gemini, AI/ML API, OpenRouter, Shengsuanyun, SiliconFlow, Nace, and local Ollama decision models use their provider-specific decision endpoints. A chat model or an OpenAI-compatible chat endpoint alone does not establish decision support.
+
+SiliconFlow supports `Kev-4b` and `SemIf` through its `/v1/systemone` endpoint. Add either model under **SILICONFLOW** with the **Decision** type. See the [SiliconFlow decision API documentation](https://docs.siliconflow.cn/docs/api/systemone-post) for availability and API status.
 
 The Categorize component and agentic-RAG relevance filter use the selected decision model's provider and instance credentials. Model verification sends a decision question and requires a valid probability before the model can be saved. A failed configured model does not silently send its input to the environment-configured remote provider.
 

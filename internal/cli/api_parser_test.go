@@ -704,3 +704,29 @@ func TestXHighRemainsABareSearchTerm(t *testing.T) {
 		t.Fatalf("unexpected search command: %#v", cmd)
 	}
 }
+
+func TestParseTTSOptionsAfterParam(t *testing.T) {
+	const command = `tts with "model@instance@provider" text "hello" param '{"speed":1}' `
+	for _, tc := range []struct {
+		option string
+		key    string
+		want   any
+	}{
+		{"play", "play", true},
+		{"format wav", "format", "wav"},
+		{"save 'audio'", "save_path", "audio"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			cmd, err := NewParser(command + tc.option + ";").Parse(APIMode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cmd.Params[tc.key]; got != tc.want {
+				t.Errorf("%s = %v, want %v", tc.key, got, tc.want)
+			}
+			if got := cmd.Params["param_str"]; got != `{"speed":1}` {
+				t.Errorf("param_str = %v", got)
+			}
+		})
+	}
+}
