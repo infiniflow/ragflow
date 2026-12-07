@@ -74,15 +74,8 @@ type memoryFusionScore struct {
 	FusionRank int
 }
 
-// fuseMemoryArms merges the arms with weighted reciprocal rank fusion and drops
-// rows an observation already covers: a statement the page shows makes its raw
-// material redundant.
-//
-// Nothing else reorders the merged list. Recency, how many sources support a
-// row, how close it sits to the question's window and whether the speaker was
-// the assistant are attributes of a row, not votes for it; multiplying them into
-// the fused score is how a ranking stops being the ranking the arms produced.
-// Relevance is decided once, after fusion, by the reranker (see memory_rerank.go).
+// fuseMemoryArms merges all arms by weighted reciprocal rank. Fact and
+// observation candidates stay independent until the final page is selected.
 func fuseMemoryArms(arms []memoryArmResult, k int, limit int, trace *memoryFactTrace) []*memoryFusionScore {
 	if k <= 0 {
 		k = memoryRRFDefaultK
@@ -132,18 +125,9 @@ func fuseMemoryArms(arms []memoryArmResult, k int, limit int, trace *memoryFactT
 		return memoryRowSortKey(scores[i].Row) > memoryRowSortKey(scores[j].Row)
 	})
 
-	covered := observationIDs(scores)
-	out := make([]*memoryFusionScore, 0, len(scores))
-	for _, entry := range scores {
-		if foldedIntoObservation(entry.Row, covered) {
-			continue
-		}
-		out = append(out, entry)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
-	}
-	trace.fusionDecisions(scores, out, covered, limit)
+	out := memoryFusionPool(scores, limit)
+	trace.fusionDecisions(scores, out)
+
 	return out
 }
 
@@ -183,37 +167,6 @@ func memoryRowSortKey(row map[string]interface{}) string {
 func memoryRowSortKeyOf(row map[string]interface{}) string {
 	validAt := strings.TrimSpace(memoryStringParam(row["valid_at"]))
 	return validAt + "\x00" + memoryStringParam(row["message_id"])
-}
-
-// observationIDs is the set of observation rows present in the result. A source
-// row whose observation_id points at one of them is the raw material of a
-// statement the page already shows.
-func observationIDs(scores []*memoryFusionScore) map[string]struct{} {
-	ids := make(map[string]struct{})
-	for _, entry := range scores {
-		if !strings.EqualFold(memoryStringParam(entry.Row["message_type"]), memoryObservationType) {
-			continue
-		}
-		if id := memoryRowKey(entry.Row); id != "" {
-			ids[id] = struct{}{}
-		}
-	}
-	return ids
-}
-
-// foldedIntoObservation reports whether a row was merged into an observation that
-// the same page already carries.
-func foldedIntoObservation(row map[string]interface{}, covered map[string]struct{}) bool {
-	if len(covered) == 0 {
-		return false
-	}
-	meta := decodeMemoryRowMeta(row["meta"])
-	observationID := strings.TrimSpace(meta.ObservationID)
-	if observationID == "" {
-		return false
-	}
-	_, ok := covered[observationID]
-	return ok
 }
 
 // memoryRowAnchor is when the row happened: valid_at, else mentioned_at.
@@ -395,4 +348,115 @@ func memoryProofFactor(row map[string]interface{}) float64 {
 func memoryRowHasTime(row map[string]interface{}) bool {
 	_, ok := memoryRowAnchor(row)
 	return ok
+}
+
+// memoryDuplicateKey marks potential exact duplicates without deleting either
+// candidate. Scope and time are part of the key, and an observation with
+// earlier states cannot be represented by the current fact alone.
+type memoryDuplicateKey struct {
+	observationID, content, validAt, invalidAt, occurredStart, occurredEnd string
+	context, factType, factKind                                            string
+}
+
+func memoryPageDuplicateKey(row map[string]interface{}) (memoryDuplicateKey, bool, bool) {
+	kind := strings.ToLower(memoryStringParam(row["message_type"]))
+	meta := decodeMemoryRowMeta(row["meta"])
+	fact := kind == "memory_facts"
+	id := ""
+	switch {
+	case fact:
+		id = strings.TrimSpace(meta.ObservationID)
+	case kind == memoryObservationType && memoryEarlierStates(meta) == "":
+		id = memoryRowKey(row)
+	}
+	content := strings.TrimSpace(memoryStringParam(row["content"]))
+	if id == "" || content == "" {
+		return memoryDuplicateKey{}, false, fact
+	}
+	return memoryDuplicateKey{id, content, memoryStringParam(row["valid_at"]), memoryStringParam(row["invalid_at"]),
+		memoryAnswerOccurredStart(row), memoryAnswerOccurredEnd(row), meta.Context, meta.FactType, meta.FactKind}, true, fact
+}
+
+// memoryFusionPool reserves slots for potential duplicates and keeps looking
+// for unique candidates. Nothing is removed at this stage; the reranker sees
+// both rows. The existing pool cap bounds the extra work.
+func memoryFusionPool(scores []*memoryFusionScore, limit int) []*memoryFusionScore {
+	if limit <= 0 {
+		return scores
+	}
+	type pair struct{ fact, observation bool }
+	seen := make(map[memoryDuplicateKey]pair)
+	unique := 0
+	end := 0
+	for _, entry := range scores {
+		if unique >= limit || end >= memoryRerankPoolCap {
+			break
+		}
+		k, grouped, fact := memoryPageDuplicateKey(entry.Row)
+		increment := true
+		if grouped {
+			p := seen[k]
+			if fact {
+				if p.observation && !p.fact {
+					increment = false
+				}
+				p.fact = true
+			} else {
+				if p.fact && !p.observation {
+					increment = false
+				}
+				p.observation = true
+			}
+			seen[k] = p
+		}
+		if increment {
+			unique++
+		}
+		end++
+	}
+	return scores[:end]
+}
+
+// dedupMemoryPage groups linked fact/observation rows only when their exact
+// wording, scope and event validity are equal. The fact is the representative
+// because it carries extraction provenance. Replacing the earlier position
+// preserves the best-ranked group position and allows page selection to backfill.
+func dedupMemoryPage(rows []*memoryFusionScore, trace *memoryFactTrace) []*memoryFusionScore {
+	type position struct {
+		index int
+		fact  bool
+	}
+	seen := make(map[memoryDuplicateKey]position)
+	out := make([]*memoryFusionScore, 0, len(rows))
+	for _, entry := range rows {
+		k, grouped, fact := memoryPageDuplicateKey(entry.Row)
+		if !grouped {
+			out = append(out, entry)
+			continue
+		}
+		prior, exists := seen[k]
+		if !exists {
+			seen[k] = position{len(out), fact}
+			out = append(out, entry)
+			continue
+		}
+		// Never deduplicate two facts, or two observations, with each other.
+		if fact == prior.fact {
+			out = append(out, entry)
+			continue
+		}
+		kept, removed := out[prior.index], entry
+		if fact {
+			out[prior.index] = entry
+			seen[k] = position{prior.index, true}
+			kept, removed = entry, kept
+		}
+		if trace != nil {
+			trace.DedupDecisions = append(trace.DedupDecisions, memoryFactDedupDecision{
+				RemovedID: memoryRowKey(removed.Row), KeptID: memoryRowKey(kept.Row),
+				Reason: "linked_exact_content_and_time",
+			})
+		}
+	}
+	return out
 }

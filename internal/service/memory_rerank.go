@@ -49,10 +49,9 @@ const (
 	memoryRerankDepthFactor = 5
 	// memoryNoRerankDepthFactor is the same idea for a memory with no decision
 	// model. Nothing reorders the pool there, but the date balance still has to
-	// cut from something deeper than the page or it has nothing to cut. Two times
-	// the page is enough for the balance to move rows between sessions without
-	// paying for a deeper fusion it cannot use.
-	memoryNoRerankDepthFactor = 2
+	// cut from something deeper than the page or it has nothing to cut. Three
+	// times the page leaves room to backfill exact fact/observation duplicates.
+	memoryNoRerankDepthFactor = 3
 	// memoryRerankPoolCap bounds that pool. It is a fixed number rather than
 	// memoryArmCandidateCap*4 (480): every judged row is one decision-model
 	// question, so the cap is a cost ceiling, not a free depth increase.

@@ -36,10 +36,12 @@ type memoryFactTrace struct {
 	Offset          int                        `json:"offset"`
 	Stages          []memoryFactTraceStage     `json:"stages"`
 	FusionDecisions []memoryFactFusionDecision `json:"fusion_decisions,omitempty"`
+	DedupDecisions  []memoryFactDedupDecision  `json:"dedup_decisions,omitempty"`
+	Backfilled      []memoryFactBackfill       `json:"backfilled,omitempty"`
 }
 
 // RRF ranks refer to the sorted, untruncated candidates before observation
-// folding. Returned means the retrieval API page, not AnswerMemory's based_on.
+// selection. Returned means the retrieval API page, not AnswerMemory's based_on.
 type memoryFactFusionDecision struct {
 	MessageID                  string  `json:"message_id"`
 	DocumentID                 string  `json:"document_id,omitempty"`
@@ -53,6 +55,19 @@ type memoryFactFusionDecision struct {
 	ObservationInFusionPool    bool    `json:"observation_in_fusion_pool"`
 	ObservationReturned        bool    `json:"observation_returned"`
 	FactReturned               bool    `json:"fact_returned"`
+}
+
+// memoryFactDedupDecision records an exact linked duplicate and the row retained.
+type memoryFactDedupDecision struct {
+	RemovedID string `json:"removed_id"`
+	KeptID    string `json:"kept_id"`
+	Reason    string `json:"reason"`
+}
+
+type memoryFactBackfill struct {
+	DocumentID string `json:"document_id"`
+	BeforeRank int    `json:"before_rank"`
+	AfterRank  int    `json:"after_rank"`
 }
 
 type memoryFactTraceStage struct {
@@ -119,26 +134,14 @@ func (t *memoryFactTrace) fused(name string, rows []*memoryFusionScore) {
 	})
 }
 
-// fusionDecisions observes the already sorted candidates without changing the
-// folding or pool limit. An observation can trigger folding and still fall
-// outside the pool or the final page.
-func (t *memoryFactTrace) fusionDecisions(sorted, retained []*memoryFusionScore, covered map[string]struct{}, limit int) {
+// fusionDecisions records RRF ranks and linked observations before page selection.
+func (t *memoryFactTrace) fusionDecisions(sorted, retained []*memoryFusionScore) {
 	if t == nil {
 		return
 	}
 	pool := make(map[string]struct{}, len(retained))
 	for _, entry := range retained {
 		pool[memoryRowKey(entry.Row)] = struct{}{}
-	}
-	cutoff := len(sorted)
-	if limit > 0 && len(retained) >= limit {
-		lastID := memoryRowKey(retained[len(retained)-1].Row)
-		for index, entry := range sorted {
-			if memoryRowKey(entry.Row) == lastID {
-				cutoff = index + 1
-				break
-			}
-		}
 	}
 	observations := make(map[string]int)
 	observationMessages := make(map[string]string)
@@ -158,11 +161,7 @@ func (t *memoryFactTrace) fusionDecisions(sorted, retained []*memoryFusionScore,
 		_, inPool := pool[id]
 		_, observationInPool := pool[observationID]
 		decision := "retained"
-		if index >= cutoff {
-			decision = "outside_fusion_limit"
-		} else if foldedIntoObservation(entry.Row, covered) {
-			decision = "folded_into_observation"
-		} else if !inPool {
+		if !inPool {
 			decision = "outside_fusion_limit"
 		}
 		rank, candidate := observations[observationID]
@@ -173,6 +172,27 @@ func (t *memoryFactTrace) fusionDecisions(sorted, retained []*memoryFusionScore,
 			ObservationCandidate: candidate, ObservationRRFOriginalRank: rank,
 			ObservationInFusionPool: observationInPool,
 		})
+	}
+}
+
+// pageBackfills records rows newly entering the requested page after exact
+// deduplication; a group representative can also move into the page.
+func (t *memoryFactTrace) pageBackfills(before, after []*memoryFusionScore, offset, limit int) {
+	if t == nil {
+		return
+	}
+	original := make(map[string]int, len(before))
+	for i, entry := range before {
+		original[memoryRowKey(entry.Row)] = i + 1
+	}
+	for i, entry := range after {
+		if i < offset || i >= offset+limit {
+			continue
+		}
+		id := memoryRowKey(entry.Row)
+		if rank := original[id]; rank > 0 && (rank <= offset || rank > offset+limit) {
+			t.Backfilled = append(t.Backfilled, memoryFactBackfill{DocumentID: id, BeforeRank: rank, AfterRank: i + 1})
+		}
 	}
 }
 

@@ -67,35 +67,13 @@ func TestFusePrefersRowsFoundByMoreArms(t *testing.T) {
 	}
 }
 
-// TestFuseDropsSourceRowsAlreadyFoldedIntoAnObservation pins the folding rule: a
-// page that shows the observation does not repeat the rows it was built from.
-func TestFuseDropsSourceRowsAlreadyFoldedIntoAnObservation(t *testing.T) {
-	observationMeta := memoryRowMeta{ObservationKey: "alice-employer", MergeGroup: "world:statement"}
-	observation := map[string]interface{}{
-		"id":           "obs-1",
-		"message_id":   "obs-1",
-		"message_type": memoryObservationType,
-		"content":      "Alice works at Acme",
-		"meta":         encodeMemoryRowMeta(observationMeta),
-	}
-	source := memoryTestRow("3", "Alice works at Acme", "", nil, map[string]interface{}{
-		"meta": encodeMemoryRowMeta(memoryRowMeta{ObservationID: "obs-1"}),
-	})
-	unrelated := memoryTestRow("4", "Bob works at Globex", "", nil, nil)
-	arms := []memoryArmResult{
-		{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{observation, source, unrelated}},
-	}
-	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0, nil)
-	ids := make([]string, 0, len(fused))
-	for _, entry := range fused {
-		ids = append(ids, memoryStringParam(entry.Row["id"]))
-	}
-	joined := strings.Join(ids, ",")
-	if strings.Contains(joined, "3") {
-		t.Fatalf("a folded source row was returned: %s", joined)
-	}
-	if !strings.Contains(joined, "obs-1") || !strings.Contains(joined, "4") {
-		t.Fatalf("unexpected page: %s", joined)
+// Source facts stay in the fusion pool even when their observation is recalled.
+func TestFuseRetainsSourceFacts(t *testing.T) {
+	obs := map[string]interface{}{"id": "obs", "message_id": "obs", "message_type": memoryObservationType, "content": "A"}
+	fact := memoryTestRow("fact", "A", "", nil, map[string]interface{}{"meta": encodeMemoryRowMeta(memoryRowMeta{ObservationID: "obs"})})
+	got := fuseMemoryArms([]memoryArmResult{{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{fact, obs}}}, memoryRRFDefaultK, 1, nil)
+	if len(got) != 1 || memoryRowKey(got[0].Row) != "fact" {
+		t.Fatalf("fact hidden by observation: %+v", got)
 	}
 }
 
@@ -697,53 +675,6 @@ func TestMemoryRawQuotaForResolvesTheDefault(t *testing.T) {
 	}
 	if got := memoryRawQuotaFor(summary, map[string]interface{}{"raw_quota": 0}, 0); got != 0 {
 		t.Fatalf("explicit zero = %d, want 0 (the caller must be able to turn it off)", got)
-	}
-}
-
-// TestDropFactsCoveredByPassages pins the cross-channel dedupe: a fact the page's
-// passage already says is one row too many, while a fact that only shares a few
-// words with it stays.
-func TestDropFactsCoveredByPassages(t *testing.T) {
-	passage := &memoryFusionScore{Row: map[string]interface{}{
-		"message_type": memoryTranscriptMessageType,
-		"content":      "User Input: We ship the budget tracker on Fridays.\nAgent Response: Noted, Fridays it is.",
-	}}
-	covered := &memoryFusionScore{Row: map[string]interface{}{
-		"message_type": "memory_facts",
-		"content":      "The budget tracker ships on Fridays.",
-	}}
-	distinct := &memoryFusionScore{Row: map[string]interface{}{
-		"message_type": "memory_facts",
-		"content":      "The staging database is rebuilt every Monday.",
-	}}
-	short := &memoryFusionScore{Row: map[string]interface{}{
-		"message_type": "memory_facts",
-		"content":      "Fridays",
-	}}
-
-	page := dropFactsCoveredByPassages([]*memoryFusionScore{passage, covered, distinct, short}, 1)
-	if len(page) != 3 {
-		t.Fatalf("page kept %d rows, want 3 (the covered fact dropped)", len(page))
-	}
-	for _, row := range page[1:] {
-		if memoryRowText(row.Row) == "The budget tracker ships on Fridays." {
-			t.Fatal("a fact the passage already says must not be paid for twice")
-		}
-	}
-
-	// Without a passage block nothing is deduped.
-	if got := dropFactsCoveredByPassages([]*memoryFusionScore{covered, distinct}, 0); len(got) != 2 {
-		t.Fatalf("page without passages = %d rows, want 2", len(got))
-	}
-
-	// A number the passage does not carry is a claim of its own, even when every
-	// word around it is already there.
-	newNumber := &memoryFusionScore{Row: map[string]interface{}{
-		"message_type": "memory_facts",
-		"content":      "The budget tracker ships on Fridays with 3 retries.",
-	}}
-	if got := dropFactsCoveredByPassages([]*memoryFusionScore{passage, newNumber}, 1); len(got) != 2 {
-		t.Fatal("a fact carrying a new number must not be treated as a duplicate")
 	}
 }
 

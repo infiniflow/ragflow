@@ -208,25 +208,24 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 // memoryAnswerContext renders the recalled rows into the model's context under a
 // character budget, in the order recall produced (the reranker's order).
 //
-// Statements are rendered before consolidated observations: an observation
+// Facts are rendered before consolidated observations and raw passages: an observation
 // restates several facts in one sentence, so it reads as a summary of the page
 // rather than as evidence for one detail the question asks about. Within each
 // group the recall order is kept.
 func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]MemoryAnswerReference, string, bool) {
 	budget := maxTokens * memoryAnswerCharsPerToken
-	facts, observations := partitionMemoryAnswerRows(rows)
+	facts, observations, passages := partitionMemoryAnswerRows(rows)
 	references := make([]MemoryAnswerReference, 0, len(rows))
 	var rendered strings.Builder
 	truncated := false
 	index := 0
-	for _, group := range [][]map[string]interface{}{facts, observations} {
+	for _, group := range [][]map[string]interface{}{facts, observations, passages} {
 		for _, row := range group {
 			text := strings.TrimSpace(memoryStringParam(row["content"]))
 			if text == "" {
 				continue
 			}
-			index++
-			line := fmt.Sprintf("[%d] %s\n", index, text)
+			line := fmt.Sprintf("[%d] %s\n", index+1, text)
 			// Occurred answers "when did it happen"; Mentioned answers "when was
 			// it said". They are separate lines because a row can carry both and
 			// conflating them made every observation look like the newest
@@ -250,8 +249,9 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 			line += "\n"
 			if rendered.Len()+len(line) > budget {
 				truncated = true
-				break
+				continue
 			}
+			index++
 			rendered.WriteString(line)
 			reference := MemoryAnswerReference{
 				MessageID:   strings.TrimSpace(memoryStringParam(row["message_id"])),
@@ -270,26 +270,24 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 			}
 			references = append(references, reference)
 		}
-		if truncated {
-			break
-		}
 	}
 	return references, strings.TrimSpace(rendered.String()), truncated
 }
 
-// partitionMemoryAnswerRows splits the page into statements and observations,
-// keeping the recall order inside each group.
-func partitionMemoryAnswerRows(rows []map[string]interface{}) (facts, observations []map[string]interface{}) {
-	facts = make([]map[string]interface{}, 0, len(rows))
-	observations = make([]map[string]interface{}, 0, len(rows))
+// partitionMemoryAnswerRows places compact evidence ahead of long raw passages.
+// Retrieval order is preserved within each type group.
+func partitionMemoryAnswerRows(rows []map[string]interface{}) (facts, observations, passages []map[string]interface{}) {
 	for _, row := range rows {
-		if strings.EqualFold(memoryStringParam(row["message_type"]), memoryObservationType) {
+		switch strings.ToLower(memoryStringParam(row["message_type"])) {
+		case "memory_facts":
+			facts = append(facts, row)
+		case memoryObservationType:
 			observations = append(observations, row)
-			continue
+		default:
+			passages = append(passages, row)
 		}
-		facts = append(facts, row)
 	}
-	return facts, observations
+	return
 }
 
 // memoryAnswerOccurredStart reads the event's start, falling back to valid_at

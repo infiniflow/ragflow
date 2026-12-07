@@ -169,36 +169,19 @@ func TestMemoryAnswerContextPutsStatementsBeforeObservations(t *testing.T) {
 	}
 }
 
-// TestMemoryAnswerContextStopsAtTheTokenBudget pins the truncation contract:
-// rows are taken in ranked order until the character budget (tokens x 4) is
-// spent, and the rows left out are reported instead of silently dropped.
-func TestMemoryAnswerContextStopsAtTheTokenBudget(t *testing.T) {
+func TestMemoryAnswerContextPrioritizesEvidenceAndSkipsOversizedRows(t *testing.T) {
 	rows := []map[string]interface{}{
-		{"message_id": "1001", "content": strings.Repeat("a", 60)},
-		{"message_id": "1002", "content": strings.Repeat("b", 60)},
-		{"message_id": "1003", "content": strings.Repeat("c", 60)},
+		{"message_id": "raw", "message_type": "raw", "content": strings.Repeat("x", 300)},
+		{"message_id": "large", "message_type": "memory_facts", "content": strings.Repeat("y", 300)},
+		{"message_id": "fact", "message_type": "memory_facts", "content": "key fact"},
+		{"message_id": "obs", "message_type": "observation", "content": "key observation"},
 	}
-	// 10 tokens x 4 characters = 40 characters: not even the first 65-character
-	// line fits, so every row is left out and the flag reports it.
-	references, contextText, truncated := memoryAnswerContext(rows, 10)
-	if !truncated {
-		t.Fatal("expected truncation at a 40-character budget")
+	refs, context, truncated := memoryAnswerContext(rows, 30)
+	if !truncated || len(refs) != 2 || refs[0].MessageID != "fact" || refs[1].MessageID != "obs" {
+		t.Fatalf("refs=%+v truncated=%v", refs, truncated)
 	}
-	if len(references) != 0 || contextText != "" {
-		t.Fatalf("references = %d, context = %q, want empty", len(references), contextText)
-	}
-
-	// 20 tokens x 4 characters = 80 characters: the 65-character first line fits,
-	// the second does not.
-	references, contextText, truncated = memoryAnswerContext(rows, 20)
-	if !truncated {
-		t.Fatal("expected truncation with one row left out")
-	}
-	if len(references) != 1 || references[0].MessageID != "1001" {
-		t.Fatalf("references = %+v, want only the first row", references)
-	}
-	if strings.Contains(contextText, "bbbb") {
-		t.Fatalf("context leaked a row past the budget: %q", contextText)
+	if !strings.Contains(context, "[1] key fact") || !strings.Contains(context, "[2] key observation") {
+		t.Fatalf("bad context numbering: %s", context)
 	}
 }
 
