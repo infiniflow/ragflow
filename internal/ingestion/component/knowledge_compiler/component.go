@@ -522,13 +522,9 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.T
 		if pageType := common.MetaString(p.Meta, "page_type"); pageType != "" {
 			if slug := common.MetaString(p.Meta, "slug"); slug != "" {
 				// Normalize to the full "<page_type>/<slug>" form ( writer
-				// contract). Idempotent: a slug that already carries the prefix
-				// (some producers emit pageType/slug directly) is left as-is.
-				fullSlug := slug
-				if !strings.Contains(slug, "/") {
-					fullSlug = pageType + "/" + slug
-				}
-				if err := doc.SetExtraValue("slug_kwd", fullSlug); err != nil {
+				// contract). The shared helper keeps a page that was planned
+				// with another type's prefix inside its own namespace.
+				if err := doc.SetExtraValue("slug_kwd", common.WikiPageStorageSlug(pageType, slug)); err != nil {
 					return err
 				}
 			}

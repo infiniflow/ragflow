@@ -75,6 +75,35 @@ func TestWikiPageIdentityNormalizesBareSlug(t *testing.T) {
 	}
 }
 
+// A row stored before the namespace fix keeps page_type_kwd=topic with
+// slug_kwd="entity/alpha". Its merge key now normalizes to the topic page's
+// key while its id predates the fix, so it is superseded: deleted only after
+// the replacement is written.
+func TestWikiPageCleanupSupersedesLegacyForeignPrefixRow(t *testing.T) {
+	current := kccommon.Product{
+		Variant: kccommon.VariantWiki,
+		Content: "topic body",
+		Meta: map[string]any{
+			"kind": "page", "page_type": "topic", "slug": "entity/alpha", "title": "Alpha",
+		},
+	}
+	legacy := kccommon.Product{
+		ID:      "legacy-topic-id",
+		Variant: kccommon.VariantWiki,
+		Content: "topic body",
+		Meta: map[string]any{
+			"kind": "page", "page_type": "topic", "slug": "entity/alpha", "title": "Alpha",
+		},
+	}
+	missing, superseded := wikiPageRowIDsToDelete("tenant-1", "kb-1", nil, []kccommon.Product{current}, []kccommon.Product{legacy})
+	if len(missing) != 0 {
+		t.Fatalf("missing = %v, want none", missing)
+	}
+	if len(superseded) != 1 || superseded[0] != "legacy-topic-id" {
+		t.Fatalf("superseded = %v, want [legacy-topic-id]", superseded)
+	}
+}
+
 func TestWikiPageStorageSlugKeepsPrefixedSlugs(t *testing.T) {
 	for _, tc := range []struct {
 		pageType, slug, want string
@@ -84,10 +113,47 @@ func TestWikiPageStorageSlugKeepsPrefixedSlugs(t *testing.T) {
 		{"entity", " alpha ", "entity/alpha"},
 		{"", "alpha", "alpha"},
 		{"entity", "", ""},
+		// A prefix naming another page type is part of the slug, not this
+		// page's identity: it stays inside the page's own namespace.
+		{"topic", "entity/alpha", "topic/entity/alpha"},
+		{"entity", "topic/history", "entity/topic/history"},
 	} {
-		if got := wikiPageStorageSlug(tc.pageType, tc.slug); got != tc.want {
-			t.Errorf("wikiPageStorageSlug(%q, %q) = %q, want %q", tc.pageType, tc.slug, got, tc.want)
+		if got := kccommon.WikiPageStorageSlug(tc.pageType, tc.slug); got != tc.want {
+			t.Errorf("WikiPageStorageSlug(%q, %q) = %q, want %q", tc.pageType, tc.slug, got, tc.want)
 		}
+	}
+}
+
+// A topic page planned with an entity slug must not take the entity page's
+// dataset-level id: the later WriteMerged upsert would replace that page
+// without an error.
+func TestWikiPageIdentitySeparatesForeignTypePrefix(t *testing.T) {
+	topic := kccommon.Product{
+		Variant: kccommon.VariantWiki,
+		Content: "topic body",
+		Meta: map[string]any{
+			"kind": "page", "page_type": "topic", "slug": "entity/alpha", "title": "Alpha",
+		},
+	}
+	entity := kccommon.Product{
+		Variant: kccommon.VariantWiki,
+		Content: "entity body",
+		Meta: map[string]any{
+			"kind": "page", "page_type": "entity", "slug": "alpha", "title": "Alpha",
+		},
+	}
+	if got, other := canonicalKey(topic), canonicalKey(entity); got == other {
+		t.Fatalf("canonicalKey(topic) = canonicalKey(entity) = %q; want distinct", got)
+	}
+	if got, other := datasetLevelID("tenant-1", "kb-1", topic), datasetLevelID("tenant-1", "kb-1", entity); got == other {
+		t.Fatalf("datasetLevelID(topic) = datasetLevelID(entity) = %q; want distinct", got)
+	}
+	if got, other := wikiPageMergeKey(topic), wikiPageMergeKey(entity); got == other {
+		t.Fatalf("wikiPageMergeKey(topic) = wikiPageMergeKey(entity) = %q; want distinct", got)
+	}
+	row := mergedChunkMap("tenant-1", "kb-1", "run-1", "hash-1", time.Unix(0, 0), topic)
+	if got, want := kccommon.MetaString(row, "slug_kwd"), "topic/entity/alpha"; got != want {
+		t.Fatalf("slug_kwd = %q, want %q", got, want)
 	}
 }
 

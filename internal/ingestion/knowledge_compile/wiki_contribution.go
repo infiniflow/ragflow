@@ -290,7 +290,7 @@ func diffWikiDocumentContribution(previous, current wikiDocumentContribution) (m
 			continue
 		}
 		affectedKeys[key] = struct{}{}
-		if slug := wikiPageStorageSlug(page.PageType, page.Slug); slug != "" {
+		if slug := kccommon.WikiPageStorageSlug(page.PageType, page.Slug); slug != "" {
 			affectedSlugs[slug] = struct{}{}
 		}
 	}
@@ -299,7 +299,7 @@ func diffWikiDocumentContribution(previous, current wikiDocumentContribution) (m
 			continue
 		}
 		affectedKeys[key] = struct{}{}
-		if slug := wikiPageStorageSlug(page.PageType, page.Slug); slug != "" {
+		if slug := kccommon.WikiPageStorageSlug(page.PageType, page.Slug); slug != "" {
 			affectedSlugs[slug] = struct{}{}
 		}
 	}

@@ -23,6 +23,30 @@ func NormalizeWikiTopicPath(topic string) string {
 	return strings.Join(normalized, wikiTopicPathSeparator)
 }
 
+// WikiPageStorageSlug returns the "<page_type>/<slug>" identity a Wiki page is
+// stored under in slug_kwd. Callers may hand in a bare slug (the planner falls
+// back to one when the LLM omits the field), but every identity key must use
+// the same form as storage: otherwise one page yields two dataset-level ids
+// that share a slug_kwd, and slug-filtered reads pick an arbitrary row.
+//
+// A slug may also arrive already prefixed. Only the page's own type counts as
+// that prefix: "entity/person/foo" on an entity page keeps its typed form,
+// while "entity/alpha" on a topic page keeps the foreign prefix inside the
+// topic namespace ("topic/entity/alpha"). Without that, a topic page planned
+// with an entity slug would reuse the entity page's dataset-level id and the
+// later write would replace it without an error.
+func WikiPageStorageSlug(pageType, slug string) string {
+	slug = strings.TrimSpace(slug)
+	pageType = strings.TrimSpace(pageType)
+	if slug == "" || pageType == "" {
+		return slug
+	}
+	if prefix, _, ok := strings.Cut(slug, wikiTopicPathSeparator); ok && strings.EqualFold(prefix, pageType) {
+		return slug
+	}
+	return pageType + wikiTopicPathSeparator + slug
+}
+
 // WikiTopicLeaf returns the last segment of a normalized Wiki topic path.
 func WikiTopicLeaf(topic string) string {
 	topic = NormalizeWikiTopicPath(topic)

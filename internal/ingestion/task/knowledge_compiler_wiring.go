@@ -678,15 +678,11 @@ func dirtyWikiPlannedSlugs(request knowledge_compile.WikiDirtyRequest, states []
 			}
 			// Match the chunk writer's full <page_type>/<slug> identity. Plans
 			// already normalize an omitted page type to concept.
-			slug := page.Slug
-			if !strings.Contains(slug, "/") {
-				pageType := strings.TrimSpace(page.PageType)
-				if pageType == "" {
-					pageType = "concept"
-				}
-				slug = pageType + "/" + slug
+			pageType := strings.TrimSpace(page.PageType)
+			if pageType == "" {
+				pageType = "concept"
 			}
-			slugs[slug] = struct{}{}
+			slugs[kc.WikiPageStorageSlug(pageType, page.Slug)] = struct{}{}
 		}
 	}
 	return slugs, nil

@@ -1394,7 +1394,7 @@ func wikiPageMergeKey(product kccommon.Product) string {
 		return ""
 	}
 	pageType := strings.TrimSpace(kccommon.MetaString(product.Meta, "page_type"))
-	slug = wikiPageStorageSlug(pageType, slug)
+	slug = kccommon.WikiPageStorageSlug(pageType, slug)
 	return strings.ToLower(pageType) + "\x00" + strings.ToLower(strings.Join(strings.Fields(slug), " "))
 }
 
