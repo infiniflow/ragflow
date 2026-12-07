@@ -916,6 +916,30 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 	})
 }
 
+// stopOutcome is what a stop attempt achieved. The three "nothing written"
+// answers are not interchangeable: two of them settle the delivery, and only
+// stopWritten means this caller may record a cancellation for its run.
+type stopOutcome int
+
+const (
+	// stopNotWritten means the write failed and nothing was settled: retry.
+	stopNotWritten stopOutcome = iota
+	// stopWritten means this caller moved the task to STOPPED, so it owns the
+	// run's cancellation entry.
+	stopWritten
+	// stopAlreadyTerminal means the task had already reached a terminal state.
+	// Nothing was written and nothing is owed: settle the delivery, but leave
+	// the run's recorded outcome alone.
+	stopAlreadyTerminal
+	// stopRebound means the fence rejected the write because the task now
+	// belongs to a replacement run. Settle the delivery and leave that run
+	// alone.
+	stopRebound
+)
+
+// settled reports whether the delivery can be acknowledged without a retry.
+func (o stopOutcome) settled() bool { return o != stopNotWritten }
+
 // markStopped transitions the task to STOPPED (terminal). It first calls
 // RequestStopForRun to handle RUNNING → STOPPING, then MarkStopped for the
 // final STOPPING → STOPPED transition.
@@ -923,13 +947,10 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 // on failure/cancel/shutdown paths whose context is typically already
 // cancelled, and a contaminated context would make the terminal write fail
 // exactly when it matters most.
-// It reports two independent facts. performed means this caller wrote the
-// STOPPED status, so it owns the run's cancellation entry. obsolete means the
-// fence rejected the write because the task now belongs to a replacement run:
-// the delivery is settled, but nothing was stopped here, so recording a
-// cancellation for this run would invent an outcome for a run that was
-// already settled by whoever rebound the task.
-func (e *Ingestor) markStopped(ctx context.Context, taskID, runID string) (performed, obsolete bool) {
+// The outcome separates "this caller stopped the run" from "the run was
+// already settled": only the former may write a cancellation entry, otherwise a
+// stale worker would overwrite an outcome that already happened.
+func (e *Ingestor) markStopped(ctx context.Context, taskID, runID string) stopOutcome {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	// The task may have been reopened for a replacement run since this worker
@@ -942,22 +963,27 @@ func (e *Ingestor) markStopped(ctx context.Context, taskID, runID string) (perfo
 		var bindingErr *servicepkg.RunBindingChangedError
 		if errors.As(err, &bindingErr) {
 			common.Info(fmt.Sprintf("Task %s was rebound to run %s; leaving the replacement run alone", taskID, bindingErr.ActualRun))
-			return false, true
+			return stopRebound
 		}
 		common.Error(fmt.Sprintf("markStopped: RequestStop task %s: %v", taskID, err), err)
-		return false, false
+		return stopNotWritten
 	}
-	if err := e.ingestionTaskSvc.MarkStopped(ctx, taskID, runID); err != nil {
+	changed, err := e.ingestionTaskSvc.MarkStopped(ctx, taskID, runID)
+	if err != nil {
 		var bindingErr *servicepkg.RunBindingChangedError
 		if errors.As(err, &bindingErr) {
 			// The replacement run's stop is not this worker's to write.
 			common.Info(fmt.Sprintf("Task %s was rebound to run %s; leaving the replacement run alone", taskID, bindingErr.ActualRun))
-			return false, true
+			return stopRebound
 		}
 		common.Error(fmt.Sprintf("markStopped: MarkStopped task %s: %v", taskID, err), err)
-		return false, false
+		return stopNotWritten
 	}
-	return true, false
+	if !changed {
+		common.Info(fmt.Sprintf("Task %s was already terminal; the stop wrote nothing", taskID))
+		return stopAlreadyTerminal
+	}
+	return stopWritten
 }
 
 // markFailed persists FAILED status for the task and reports whether the
@@ -1032,17 +1058,16 @@ func (e *Ingestor) markFailedOrStopped(ctx context.Context, taskID, runID, reaso
 			return false, false, false
 		}
 		if task.Status == common.STOPPING {
-			performed, obsolete := e.markStopped(ctx, taskID, runID)
-			if obsolete {
-				// The fence rejected the stop: the task already belongs to a
-				// replacement run, so this delivery is settled without a
-				// cancellation entry for the run it came from.
+			switch e.markStopped(ctx, taskID, runID) {
+			case stopRebound, stopAlreadyTerminal:
+				// Settled, but not by this caller: the run's cancellation entry
+				// belongs to whoever actually stopped it.
 				return true, false, false
-			}
-			if !performed {
+			case stopWritten:
+				return true, false, true
+			default:
 				return false, false, false
 			}
-			return true, false, true
 		}
 		switch task.Status {
 		case common.COMPLETED, common.STOPPED, common.FAILED:
@@ -1098,13 +1123,14 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 		// without dropping per-task identity (e.g. the observed subject), so
 		// terminal events keep their routing metadata.
 		detachedCtx := context.WithoutCancel(ctx)
-		performed, obsolete := e.markStopped(detachedCtx, task.ID, task.RunID())
-		if performed {
+		outcome := e.markStopped(detachedCtx, task.ID, task.RunID())
+		if outcome == stopWritten {
 			e.recordTerminalPipelineLog(detachedCtx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
 		}
-		// A fence rejection still settles the message: another worker owns the
-		// task now, and redelivering this one would only repeat the rejection.
-		return taskOutcome{terminal: performed || obsolete}
+		// A rejected or already-settled stop still settles the message: another
+		// worker owns the task now, and redelivering this one would only repeat
+		// the same answer.
+		return taskOutcome{terminal: outcome.settled()}
 	default:
 	}
 
@@ -1117,12 +1143,12 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 			}
 			common.Info(fmt.Sprintf("Task %s cancelled during pipeline", task.ID))
 			e.markTerminalProgress(task)
-			performed, obsolete := e.markStopped(ctx, task.ID, task.RunID())
-			if performed {
+			outcome := e.markStopped(ctx, task.ID, task.RunID())
+			if outcome == stopWritten {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
 				e.markProgressTerminal(ctx, task, string(entity.TaskStatusCancel))
 			}
-			return taskOutcome{terminal: performed || obsolete}
+			return taskOutcome{terminal: outcome.settled()}
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			common.Info(fmt.Sprintf("Task %s timed out during pipeline", task.ID))
@@ -1237,7 +1263,7 @@ func (e *Ingestor) settleToTerminal(ctx context.Context, claimed *entity.Ingesti
 	}
 	switch task.Status {
 	case common.STOPPING:
-		if performed, obsolete := e.markStopped(ctx, taskID, claimed.RunID()); !performed && !obsolete {
+		if e.markStopped(ctx, taskID, claimed.RunID()) == stopNotWritten {
 			return "", fmt.Errorf("task %s: settle to STOPPED failed", taskID)
 		}
 		return entity.TaskStatusCancel, nil

@@ -426,12 +426,8 @@ func TestMarkStoppedLeavesAReplacementRunAlone(t *testing.T) {
 	}
 
 	ingestor := newUnitIngestor("test", 1)
-	performed, obsolete := ingestor.markStopped(t.Context(), taskID, "run-"+taskID)
-	if !obsolete {
-		t.Fatal("a stale stop should report the fence rejection")
-	}
-	if performed {
-		t.Fatal("a fence rejection must not claim the STOPPED write")
+	if outcome := ingestor.markStopped(t.Context(), taskID, "run-"+taskID); outcome != stopRebound {
+		t.Fatalf("a stale stop reported %v, want stopRebound", outcome)
 	}
 	final, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
 	if err != nil {
@@ -451,5 +447,43 @@ func TestMarkStoppedLeavesAReplacementRunAlone(t *testing.T) {
 	}
 	if cancelEntries != 0 {
 		t.Fatalf("the rejected stop wrote %d terminal entries into the replacement run", cancelEntries)
+	}
+}
+
+// A task that already reached a terminal state needs no stop write, and that
+// answer must not be reported as one: the caller records a cancellation entry
+// for the run it thinks it stopped, and a run that already finished would then
+// carry a cancel outcome it never earned.
+func TestMarkStoppedLeavesAnAlreadyTerminalRunAlone(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, _, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	ownRun := "run-" + taskID
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("status", common.COMPLETED).Error; err != nil {
+		t.Fatalf("complete the task: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	if outcome := ingestor.markStopped(t.Context(), taskID, ownRun); outcome != stopAlreadyTerminal {
+		t.Fatalf("stop of a completed run reported %v, want stopAlreadyTerminal", outcome)
+	}
+	final, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if final.Status != common.COMPLETED {
+		t.Fatalf("task status = %s, want %s", final.Status, common.COMPLETED)
+	}
+	var cancelEntries int64
+	if err := db.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", ownRun, dao.EventTypeTerminal).
+		Count(&cancelEntries).Error; err != nil {
+		t.Fatalf("count terminal events: %v", err)
+	}
+	if cancelEntries != 0 {
+		t.Fatalf("the no-op stop wrote %d terminal entries into the finished run", cancelEntries)
 	}
 }

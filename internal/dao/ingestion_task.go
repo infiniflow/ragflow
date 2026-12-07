@@ -90,6 +90,32 @@ func (dao *IngestionTaskDAO) updateStatusIfCurrentAndRun(ctx context.Context, db
 	return result.RowsAffected == 1, nil
 }
 
+// UpdateStatusIfCurrentAndBinding is UpdateStatusIfCurrentAndRun with an exact
+// binding fence: the write only lands while the task still points at binding,
+// where a nil binding means "still unbound" (pipeline_log_id IS NULL). A caller
+// that read a task and then acts on that snapshot - writing the run's ledger
+// row, emitting its lifecycle event - fences on the snapshot's own binding, so
+// the row it wrote and the run it names are the same one. Unlike
+// UpdateStatusIfCurrentAndRun there is no "skip the check" mode: an unbound
+// snapshot is still a binding the write must not outlive.
+func (dao *IngestionTaskDAO) UpdateStatusIfCurrentAndBinding(ctx context.Context, db *gorm.DB, taskID string, fromStatuses []string, binding *string, toStatus string) (bool, error) {
+	if len(fromStatuses) == 0 {
+		return false, nil
+	}
+	query := db.WithContext(ctx).Model(&entity.IngestionTask{}).
+		Where("id = ? AND status IN (?)", taskID, fromStatuses)
+	if binding == nil || *binding == "" {
+		query = query.Where("pipeline_log_id IS NULL")
+	} else {
+		query = query.Where("pipeline_log_id = ?", *binding)
+	}
+	result := query.Update("status", toStatus)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
 // UpdateComponentTotal records the number of components in the task's DSL
 // graph. It is the authoritative denominator for progress percentage.
 func (dao *IngestionTaskDAO) UpdateComponentTotal(ctx context.Context, db *gorm.DB, taskID string, total int) error {
