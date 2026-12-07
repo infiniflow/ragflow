@@ -930,16 +930,16 @@ func (e *Ingestor) markStopped(ctx context.Context, taskID, runID string) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	// The task may have been reopened for a replacement run since this worker
-	// claimed it. RequestStop would then stop the replacement run before the
-	// fenced MarkStopped below could report the binding change, so the binding
-	// is checked first; the write itself stays fenced in the database.
-	if runID != "" {
-		if task, err := e.ingestionTaskSvc.GetTask(ctx, taskID); err == nil && task.RunID() != runID {
-			common.Info(fmt.Sprintf("Task %s belongs to run %s, not %s; leaving the replacement run alone", taskID, task.RunID(), runID))
+	// claimed it. The stop is fenced to runID inside the database write rather
+	// than by a read here: a read would only move the window, leaving
+	// RequestStop free to move a replacement run to STOPPING and raise its
+	// cancel flag before the fenced MarkStopped could report the change.
+	if _, err := e.ingestionTaskSvc.RequestStopForRun(ctx, taskID, runID); err != nil {
+		var bindingErr *servicepkg.RunBindingChangedError
+		if errors.As(err, &bindingErr) {
+			common.Info(fmt.Sprintf("Task %s was rebound to run %s; leaving the replacement run alone", taskID, bindingErr.ActualRun))
 			return true
 		}
-	}
-	if _, err := e.ingestionTaskSvc.RequestStop(ctx, taskID); err != nil {
 		common.Error(fmt.Sprintf("markStopped: RequestStop task %s: %v", taskID, err), err)
 		return false
 	}

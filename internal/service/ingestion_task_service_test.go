@@ -2888,7 +2888,7 @@ func TestStopActiveTaskRedirectsQueuedStopToRunning(t *testing.T) {
 	svc := NewIngestionTaskService()
 	ctx := t.Context()
 	stale := &entity.IngestionTask{ID: "task-1", Status: common.SCHEDULED}
-	got, err := svc.stopActiveTask(ctx, stale, nil)
+	got, err := svc.stopActiveTask(ctx, stale, nil, "")
 	if err != nil {
 		t.Fatalf("stopActiveTask should redirect on status drift, got: %v", err)
 	}
@@ -2919,7 +2919,7 @@ func TestStopActiveTaskDoesNotRedirectTerminalStatus(t *testing.T) {
 			svc := NewIngestionTaskService()
 			ctx := t.Context()
 			stale := &entity.IngestionTask{ID: "task-1", Status: common.SCHEDULED}
-			_, err := svc.stopActiveTask(ctx, stale, nil)
+			_, err := svc.stopActiveTask(ctx, stale, nil, "")
 			var conflict *TaskStatusConflictError
 			if !errors.As(err, &conflict) {
 				t.Fatalf("err = %v, want TaskStatusConflictError", err)
@@ -2986,11 +2986,121 @@ func TestStopRunningTaskTreatsTerminalAsIdempotent(t *testing.T) {
 	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.COMPLETED)
 
 	svc := NewIngestionTaskService()
-	got, err := svc.stopRunningTask(t.Context(), "task-1")
+	got, err := svc.stopRunningTask(t.Context(), "task-1", "")
 	if err != nil {
 		t.Fatalf("terminal task should be an idempotent stop, got: %v", err)
 	}
 	if got == nil || got.Status != common.COMPLETED {
 		t.Fatalf("expected live COMPLETED task, got %+v", got)
+	}
+}
+
+// insertBoundIngestionTask inserts a task that already belongs to a run, so the
+// stop paths can be exercised against a real binding.
+func insertBoundIngestionTask(t *testing.T, id, status, runID string) {
+	t.Helper()
+	run := runID
+	task := &entity.IngestionTask{
+		ID:            id,
+		UserID:        "user-1",
+		DocumentID:    "doc-1",
+		DatasetID:     "kb-1",
+		Status:        status,
+		PipelineLogID: &run,
+	}
+	if err := dao.DB.Create(task).Error; err != nil {
+		t.Fatalf("insert bound ingestion task: %v", err)
+	}
+}
+
+// A worker that is settling its own run must not stop the run that replaced it.
+// The caller reads the task while it still points at run A, a re-parse rebinds
+// it to run B, and only then does the stop write run: the binding must be part
+// of that write, otherwise RequestStop would move B to STOPPING and raise its
+// cancel flag even though the fenced terminal write later rejects run A.
+func TestRequestStopForRunLeavesAReplacementRunAlone(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.RUNNING, "run-a")
+
+	svc := NewIngestionTaskService()
+	ctx := t.Context()
+
+	// The read the caller performed before the rebind still saw run A.
+	before, err := svc.GetTask(ctx, "task-1")
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if before.RunID() != "run-a" {
+		t.Fatalf("run binding = %q, want run-a", before.RunID())
+	}
+
+	// A replacement run takes the task over between that read and the stop.
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", "task-1").
+		Update("pipeline_log_id", "run-b").Error; err != nil {
+		t.Fatalf("rebind task to the replacement run: %v", err)
+	}
+
+	_, err = svc.RequestStopForRun(ctx, "task-1", "run-a")
+	var bindingErr *RunBindingChangedError
+	if !errors.As(err, &bindingErr) {
+		t.Fatalf("err = %v, want RunBindingChangedError", err)
+	}
+	if bindingErr.ActualRun != "run-b" {
+		t.Fatalf("reported run = %q, want run-b", bindingErr.ActualRun)
+	}
+
+	live, err := svc.GetTask(ctx, "task-1")
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if live.Status != common.RUNNING {
+		t.Fatalf("replacement run status = %q, want %q", live.Status, common.RUNNING)
+	}
+	if live.RunID() != "run-b" {
+		t.Fatalf("run binding = %q, want run-b", live.RunID())
+	}
+}
+
+// The fence must not block the run that does own the task: the normal
+// RUNNING -> STOPPING stop still happens, binding intact.
+func TestRequestStopForRunStopsItsOwnRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.RUNNING, "run-a")
+
+	svc := NewIngestionTaskService()
+	got, err := svc.RequestStopForRun(t.Context(), "task-1", "run-a")
+	if err != nil {
+		t.Fatalf("RequestStopForRun: %v", err)
+	}
+	if got.Status != common.STOPPING {
+		t.Fatalf("status = %q, want %q", got.Status, common.STOPPING)
+	}
+	if got.RunID() != "run-a" {
+		t.Fatalf("run binding = %q, want run-a", got.RunID())
+	}
+}
+
+// The queued branch carries the same fence: a task still bound to the caller's
+// run is stopped as before, so the guard does not narrow the normal path.
+func TestRequestStopForRunStopsItsOwnQueuedRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.CREATED, "run-a")
+
+	svc := NewIngestionTaskService()
+	got, err := svc.RequestStopForRun(t.Context(), "task-1", "run-a")
+	if err != nil {
+		t.Fatalf("RequestStopForRun: %v", err)
+	}
+	if got.Status != common.STOPPED {
+		t.Fatalf("status = %q, want %q", got.Status, common.STOPPED)
 	}
 }

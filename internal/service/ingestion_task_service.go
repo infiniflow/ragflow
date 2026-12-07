@@ -499,20 +499,47 @@ func (s *IngestionTaskService) RequestStop(ctx context.Context, taskID string) (
 	if err != nil {
 		return nil, err
 	}
-	return s.stopActiveTask(ctx, task, nil)
+	return s.stopActiveTask(ctx, task, nil, "")
+}
+
+// RequestStopForRun stops a task only while it still belongs to runID. A worker
+// that is settling its own run must use this instead of RequestStop: the plain
+// path re-reads the task and then transitions it, so a re-parse that rebinds the
+// task between those two steps would have its replacement run stopped by the
+// previous run's worker. Here the binding rides in the same UPDATE that performs
+// the transition, so the rebind either lands before it (zero rows, the caller
+// learns the task moved on) or after it (the caller already owned the stop).
+// An empty runID behaves like RequestStop for callers without a binding.
+func (s *IngestionTaskService) RequestStopForRun(ctx context.Context, taskID, runID string) (*entity.IngestionTask, error) {
+	task, err := s.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if bindingErr := runBindingChanged(task, runID); bindingErr != nil {
+		return nil, bindingErr
+	}
+	return s.stopActiveTask(ctx, task, nil, runID)
 }
 
 // stopActiveTask performs the state transition for a task already loaded and known
 // to be in a stoppable state. It centralizes the CREATED/SCHEDULED -> STOPPED and
-// RUNNING -> STOPPING logic so RequestStop (unconditional) and RequestStopScoped
-// (scope-checked) share one implementation and cannot drift apart. A nil allowed
-// set means no scope restriction; otherwise a redirect to RUNNING is permitted
-// only when RUNNING is in the caller's scope.
-func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.IngestionTask, allowed []string) (*entity.IngestionTask, error) {
+// RUNNING -> STOPPING logic so RequestStop (unconditional), RequestStopScoped
+// (scope-checked) and RequestStopForRun (run-fenced) share one implementation and
+// cannot drift apart. A nil allowed set means no scope restriction; otherwise a
+// redirect to RUNNING is permitted only when RUNNING is in the caller's scope. A
+// non-empty runID fences every write below to that run.
+func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.IngestionTask, allowed []string, runID string) (*entity.IngestionTask, error) {
 	switch task.Status {
 	case common.CREATED, common.SCHEDULED:
-		stopped, err := s.transitionFrom(ctx, task.ID, []string{common.CREATED, common.SCHEDULED}, common.STOPPED)
+		stopped, err := s.transitionFromRun(ctx, task.ID, []string{common.CREATED, common.SCHEDULED}, runID, common.STOPPED)
 		if err != nil {
+			// A rebind is not a status drift: the replacement run's queued state
+			// is not this caller's to stop, so it must not fall through to the
+			// running-stop redirect below.
+			var bindingErr *RunBindingChangedError
+			if errors.As(err, &bindingErr) {
+				return nil, err
+			}
 			// The CAS can lose a race with the worker promoting the task to
 			// RUNNING between the caller's read and this transition. The
 			// conflict error already re-read the live status; when it is
@@ -524,7 +551,7 @@ func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.
 			var conflict *TaskStatusConflictError
 			if errors.As(err, &conflict) && conflict.ActualCurrent == common.RUNNING &&
 				(allowed == nil || statusInSet(common.RUNNING, allowed)) {
-				return s.stopRunningTask(ctx, task.ID)
+				return s.stopRunningTask(ctx, task.ID, runID)
 			}
 			return nil, err
 		}
@@ -536,7 +563,7 @@ func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.
 		s.emitLifecycleEvent(ctx, stopped, common.STOPPED, "Task stopped by user.")
 		return stopped, nil
 	case common.RUNNING:
-		return s.stopRunningTask(ctx, task.ID)
+		return s.stopRunningTask(ctx, task.ID, runID)
 	default:
 		return task, nil
 	}
@@ -545,10 +572,18 @@ func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.
 // stopRunningTask moves an already-running task to STOPPING and raises the
 // cancel flag the worker polls. It serves both the direct RUNNING branch and
 // the redirect taken when a queued-stop CAS loses the race to the worker's
-// RUNNING transition.
-func (s *IngestionTaskService) stopRunningTask(ctx context.Context, taskID string) (*entity.IngestionTask, error) {
-	task, err := s.transition(ctx, taskID, common.STOPPING)
+// RUNNING transition. The cancel flag is set only after the fenced transition
+// succeeds, so a stop that lost the binding never cancels the replacement run.
+func (s *IngestionTaskService) stopRunningTask(ctx context.Context, taskID, runID string) (*entity.IngestionTask, error) {
+	task, err := s.transitionRun(ctx, taskID, runID, common.STOPPING)
 	if err != nil {
+		// A caller that named a run has already lost the task: report that
+		// instead of pretending the stop succeeded, so it can leave the
+		// replacement run alone.
+		var bindingErr *RunBindingChangedError
+		if errors.As(err, &bindingErr) {
+			return nil, err
+		}
 		// A task that reached a terminal state between the decision and the
 		// STOPPING CAS has already satisfied the stop request. Report the live
 		// terminal task as a no-op success rather than a status conflict.
@@ -595,7 +630,7 @@ func (s *IngestionTaskService) RequestStopScoped(ctx context.Context, taskID str
 	if !statusInSet(task.Status, allowed) {
 		return task, ErrTaskNotInScope
 	}
-	return s.stopActiveTask(ctx, task, allowed)
+	return s.stopActiveTask(ctx, task, allowed, "")
 }
 
 // statusInSet reports whether status equals one of the members of set.
@@ -925,6 +960,14 @@ func (s *IngestionTaskService) newTaskStatusConflictError(ctx context.Context, t
 }
 
 func (s *IngestionTaskService) transitionFrom(ctx context.Context, taskID string, fromStatuses []string, to string) (*entity.IngestionTask, error) {
+	return s.transitionFromRun(ctx, taskID, fromStatuses, "", to)
+}
+
+// transitionFromRun is transitionFrom with an optional run-binding guard. The
+// binding check rides in the same UPDATE as the status check, so a rebind
+// between the caller's read and this write leaves the row untouched and is
+// reported as a binding change rather than as a status conflict.
+func (s *IngestionTaskService) transitionFromRun(ctx context.Context, taskID string, fromStatuses []string, runID, to string) (*entity.IngestionTask, error) {
 	for _, from := range fromStatuses {
 		if err := validateTransition(from, to); err != nil {
 			var transitionErr *InvalidTaskTransitionError
@@ -934,11 +977,18 @@ func (s *IngestionTaskService) transitionFrom(ctx context.Context, taskID string
 			return nil, err
 		}
 	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, dao.DB, taskID, fromStatuses, to)
+	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrentAndRun(ctx, dao.DB, taskID, fromStatuses, runID, to)
 	if err != nil {
 		return nil, err
 	}
 	if !updated {
+		if runID != "" {
+			if current, getErr := s.GetTask(ctx, taskID); getErr == nil {
+				if bindingErr := runBindingChanged(current, runID); bindingErr != nil {
+					return nil, bindingErr
+				}
+			}
+		}
 		expected := strings.Join(fromStatuses, "/")
 		return nil, s.newTaskStatusConflictError(ctx, taskID, expected, to)
 	}
