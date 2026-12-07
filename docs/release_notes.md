@@ -9,7 +9,18 @@ sidebar_custom_props: {
 
 Key features, improvements and bug fixes in the latest releases.
 
-# v1.0.0
+## v1.1.0
+
+Released on Dec 7, 2026
+
+### Highlights
+1. UI redesign: The redesigned interface is easier to use.
+2. Model support: Added support for MiniMax M3.1-Flash, MiniMax M4, Unlimited-OCR-2, and PaddleOCR-VL-1.8.
+3. Integrations: Added 12 model providers and 3 web search providers.
+4. Deployment: Added a standalone single process mode that simplifies deployment and uses fewer resources.
+5. Bug fixes: Fixed several bugs.
+
+## v1.0.0
 
 Released on Nov 6, 2026.
 
