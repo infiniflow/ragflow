@@ -65,6 +65,8 @@ type AnswerMemoryRequest struct {
 	LLMID string `json:"llm_id"`
 	// Arms restricts recall to a subset ("semantic,bm25,graph,temporal").
 	Arms string `json:"arms"`
+	// FactTraceID correlates the retrieval trace with the HTTP request.
+	FactTraceID string `json:"-"`
 }
 
 // MemoryAnswerReference is one row the answer was built from, so the caller can
@@ -166,7 +168,7 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 		maxTokens = memoryAnswerDefaultMaxTokens
 	}
 
-	params := map[string]interface{}{"top_n": topN}
+	params := map[string]interface{}{"query": question, "top_n": topN, "fact_trace_id": req.FactTraceID}
 	if arms := strings.TrimSpace(req.Arms); arms != "" {
 		params["arms"] = arms
 	}

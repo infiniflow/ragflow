@@ -36,6 +36,8 @@ import (
 	"ragflow/internal/service"
 )
 
+const memoryFactTraceHeader = "X-RAGFlow-Fact-Trace"
+
 // MemoryHandler handles Memory-related HTTP requests
 // Responsible for processing all Memory-related HTTP requests
 // Each method corresponds to an API endpoint, implementing the same logic as Python memory_api.py
@@ -1045,6 +1047,9 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 			params["raw_quota"] = quota
 		}
 	}
+	if traceID := c.GetHeader(memoryFactTraceHeader); traceID != "" {
+		params["fact_trace_id"] = traceID
+	}
 
 	res, code, err := h.memoryService.SearchFacts(c.Request.Context(), memoryID, filterDict, params)
 	if err != nil {
@@ -1080,6 +1085,7 @@ func (h *MemoryHandler) AnswerMemory(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "body arguments is required: "+err.Error())
 		return
 	}
+	reqBody.FactTraceID = c.GetHeader(memoryFactTraceHeader)
 	result, err := h.memoryService.AnswerMemory(c.Request.Context(), memoryID, &reqBody)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, true) {

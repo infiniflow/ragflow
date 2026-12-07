@@ -18,7 +18,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -352,6 +355,58 @@ func memoryFactsTestService(docEngine *armsRecordingEngine) *MemoryService {
 
 func memoryFactsTestMemories() []*entity.Memory {
 	return []*entity.Memory{{ID: "mem-1", TenantID: "tenant-1", EmbdID: "emb-1"}}
+}
+
+func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("RAGFLOW_MEMORY_TRACE_DIR", dir)
+	coveredFact := memoryTestRow("11", "Caching reduced dashboard latency to 250 milliseconds.", "2026-03-14 09:30:00", nil, nil)
+	otherFact := memoryTestRow("12", "The main branch reached 165 merged commits.", "2026-03-14 09:30:00", nil, nil)
+	raw := memoryTestRow("10", "Caching reduced dashboard latency to 250 milliseconds.", "2026-03-14 09:30:00", nil,
+		map[string]interface{}{"message_type": "raw"})
+	service := memoryFactsTestService(&armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			if types, _ := req.Filter["message_type"].([]string); len(types) == 1 && types[0] == "raw" {
+				return []map[string]interface{}{raw}, nil
+			}
+			return []map[string]interface{}{coveredFact, otherFact}, nil
+		},
+	})
+	rows, code, err := service.searchFactsWithArms(t.Context(), memoryFactsTestMemories(),
+		map[string]interface{}{"message_type": []string{"memory_facts"}}, memoryValidityFilter{},
+		"Summarize the project", 2, 0,
+		map[string]interface{}{"arms": "bm25", "raw_quota": 1, "fact_trace_id": "test-trace"})
+	if err != nil || code != 0 || len(rows) != 2 || rows[0]["message_type"] != "raw" || rows[1]["message_id"] != "12" {
+		t.Fatalf("recall returned rows %v, code %v, error %v", rows, code, err)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "test-trace-*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("trace files = %v, error %v", files, err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trace memoryFactTrace
+	if err := json.Unmarshal(data, &trace); err != nil {
+		t.Fatal(err)
+	}
+	stages := make(map[string]memoryFactTraceStage, len(trace.Stages))
+	for _, stage := range trace.Stages {
+		stages[stage.Name] = stage
+	}
+	for _, name := range []string{"bm25", "rrf", "chronology"} {
+		if stage := stages[name]; stage.Candidates != 2 || len(stage.Facts) != 2 {
+			t.Fatalf("stage %s = %+v, want both Facts before transcript deduplication", name, stage)
+		}
+	}
+	for _, name := range []string{"after_raw_passages", "before_page", "returned"} {
+		stage := stages[name]
+		if stage.Candidates != 2 || len(stage.Facts) != 1 ||
+			stage.Facts[0].MessageID != "12" || stage.Facts[0].Rank != 2 {
+			t.Fatalf("stage %s = %+v, want the remaining Fact in the second slot", name, stage)
+		}
+	}
 }
 
 // TestSearchFactsWithArmsBuildsTheGraphHop pins the graph arm's two queries: the

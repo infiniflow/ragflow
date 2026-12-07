@@ -192,6 +192,8 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	if len(memories) == 0 || memories[0] == nil {
 		return []map[string]interface{}{}, common.CodeSuccess, nil
 	}
+	trace := startMemoryFactTrace(params, topN, offset)
+	defer trace.write()
 	keywordsWeight := memoryFloatParam(params["keywords_similarity_weight"], 0.7)
 	threshold := memoryFloatParam(params["similarity_threshold"], 0.2)
 	limit := memoryArmCandidateCap
@@ -273,6 +275,11 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			arms = append(arms, memoryArmResult{Name: memoryArmTemporal.String(), Weight: memoryTemporalArmWeight, Rows: rows})
 		}
 	}
+	if trace != nil {
+		for _, arm := range arms {
+			trace.rows(arm.Name, arm.Rows)
+		}
+	}
 	if attempted > 0 && succeeded == 0 {
 		return nil, common.CodeServerError, firstErr
 	}
@@ -288,6 +295,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	depth := memoryFusionDepth(offset, topN, memoryRerankEnabled(memories[0]))
 
 	fused := fuseMemoryArms(arms, memoryRRFDefaultK, depth)
+	trace.fused("rrf", fused)
 	candidates := make([]*memoryFusionScore, 0, len(fused))
 	for _, entry := range fused {
 		if validity.active() && !validity.matches(entry.Row) {
@@ -295,25 +303,31 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		}
 		candidates = append(candidates, entry)
 	}
+	trace.fused("validity", candidates)
 	candidates = s.rerankMemoryRows(ctx, memories[0], question, candidates)
 	// The boosts correct the probability a row already has: recency, a closed
 	// validity, and how many statements agree. They are small multipliers, so
 	// they reorder near-ties and never lift an unjudged row over a judged one.
 	applyMemoryRowBoosts(candidates, params)
+	trace.fused("after_ranking", candidates)
 	// Relevance orders the pool; it does not decide how much of the page one
 	// session may take. Balancing here, before the page is cut, is what keeps a
 	// timeline question from being answered out of the last session only.
 	candidates = balanceMemoryPageByDate(candidates, offset+topN)
+	trace.fused("date_balance", candidates)
 	// Relevance decided which rows are on the page; chronology decides how they
 	// are read. Without this the page is a relevance-sorted sample whose
 	// neighbours come from different sessions, and summary-style questions lose
 	// the narrative a session carries (see groupMemoryPageByChronology).
 	candidates = groupMemoryPageByChronology(candidates, offset+topN)
+	trace.fused("chronology", candidates)
 	// A denial and the claim it contradicts are ranked on their own merits, so
 	// relevance separates them; pairing them is what lets the answer report the
 	// conflict instead of quoting only the half that ranked first.
 	candidates = pairMemoryConflicts(candidates, offset+topN)
+	trace.fused("conflict_pairing", candidates)
 	candidates = applyMemoryContextGuards(candidates, params, offset+topN)
+	trace.fused("context_guards", candidates)
 
 	// The ordered-aspect sequence is not a relevance row and cannot win a place
 	// on the page: a topic line is a dozen words with none of the question's
@@ -343,6 +357,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			// excludes text one section already carries; this is the same rule
 			// across our own channels.
 			page = dropFactsCoveredByPassages(append(transcript, page...), len(transcript))
+			trace.fused("after_raw_passages", page)
 		}
 	}
 	entityQuota := memoryEntityQuotaParam(params)
@@ -359,6 +374,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 				rows = append(rows, &memoryFusionScore{Row: row})
 			}
 			page = append(rows, page...)
+			trace.fused("after_entities", page)
 		}
 	}
 	if quota := memoryTopicQuotaFor(question, params, offset); quota > 0 {
@@ -374,9 +390,11 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			// of this block (the verbatim transcript) would be dropped when the
 			// page was rebuilt from `candidates`.
 			page = append(sequence, page...)
+			trace.fused("after_topics", page)
 		}
 	}
 
+	trace.fused("before_page", page)
 	messages := make([]map[string]interface{}, 0, topN)
 	for index, entry := range page {
 		if index < offset {
@@ -387,6 +405,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			break
 		}
 	}
+	trace.rows("returned", messages)
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
 }
 
