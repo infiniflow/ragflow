@@ -188,6 +188,13 @@ The Go services use Kvrocks as their Redis-compatible cache. NATS JetStream prov
 - `REDIS_PASSWORD`
   The password shared with the Kvrocks service.
 
+- `KVROCKS_USERNAME`
+  The optional ACL username used when connecting to Kvrocks. Leave it empty when the server uses the default user.
+- `KVROCKS_TLS`
+  Set to `true` to enable TLS for the Kvrocks connection. Defaults to `false`.
+- `KVROCKS_TLS_CA_FILE`
+  Optional path to a PEM-encoded CA bundle inside the RAGFlow container when `KVROCKS_TLS=true`.
+
 ### NATS
 
 The Go services use NATS JetStream for ingestion, synchronization, memory, and knowledge-compilation messages.
