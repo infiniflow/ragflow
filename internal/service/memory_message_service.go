@@ -554,8 +554,18 @@ func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context
 		}
 		mem, err := s.memories.getMemoryConfig(ctx, state.MemoryID)
 		if err != nil {
-			// A memory that cannot be read is not retryable: skip it and let the
-			// operator see the state row's error.
+			// A memory that no longer exists leaves an orphan state row behind
+			// (the state table has no foreign key). Re-queueing it can never
+			// succeed, and the reconciler would retry it every five minutes for
+			// as long as the row lives, so the row is dropped instead.
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				if delErr := dao.NewMemoryConsolidationDAO().Delete(ctx, s.memories.db, state.MemoryID); delErr != nil {
+					reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: drop orphan consolidation state %s: %w", state.MemoryID, delErr))
+				} else {
+					common.Info(fmt.Sprintf("memory: dropped consolidation state of deleted memory %s", state.MemoryID))
+				}
+				continue
+			}
 			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: load config of %s: %w", state.MemoryID, err))
 			continue
 		}

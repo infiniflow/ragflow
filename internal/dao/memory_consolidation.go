@@ -19,6 +19,7 @@ package dao
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"ragflow/internal/entity"
@@ -196,6 +197,24 @@ func (d *MemoryConsolidationDAO) ListStale(ctx context.Context, db *gorm.DB, sta
 		return nil, err
 	}
 	return rows, nil
+}
+
+// Delete removes a memory's consolidation state row.
+//
+// It is what a reconciler calls for a memory that no longer exists: the row can
+// outlive the memory (the state table has no foreign key), and a state row whose
+// memory is gone is not retryable — every pass would fail on the missing config
+// and be re-queued five minutes later, forever.
+func (d *MemoryConsolidationDAO) Delete(ctx context.Context, db *gorm.DB, memoryID string) error {
+	if db == nil {
+		return errors.New("memory consolidation: nil database")
+	}
+	if strings.TrimSpace(memoryID) == "" {
+		return nil
+	}
+	return db.WithContext(ctx).
+		Where("memory_id = ?", memoryID).
+		Delete(&entity.MemoryConsolidation{}).Error
 }
 
 // OwnerTaskActive reports whether the task holding a running pass is still

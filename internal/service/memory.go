@@ -1412,6 +1412,35 @@ func memorySearchEmbeddingKey(memory *entity.Memory) string {
 // through. Each element is negated on its own — ES/OpenSearch render one
 // must_not clause per element, Infinity and the SQL engines build one NOT(...)
 // per element.
+// memoryDerivedTypeRequested reports whether the caller asked for a row type the
+// recall arms never search. Those rows are read by type (the transcript channel,
+// the topic sequence, the entity channel), so a query on them is a filtered read,
+// not a recall.
+func memoryDerivedTypeRequested(filterDict map[string]interface{}) bool {
+	raw, ok := filterDict["message_type"]
+	if !ok {
+		return false
+	}
+	var types []string
+	switch typed := raw.(type) {
+	case []string:
+		types = typed
+	case []interface{}:
+		for _, value := range typed {
+			if name, ok := value.(string); ok {
+				types = append(types, name)
+			}
+		}
+	}
+	for _, name := range types {
+		switch name {
+		case memoryTopicsMessageType, memoryTranscriptMessageType, memoryEntityMessageType, memoryLinkMessageType:
+			return true
+		}
+	}
+	return false
+}
+
 func memoryMessageExclusions(hideDerivedRows bool) []interface{} {
 	exclusions := []interface{}{
 		map[string]interface{}{"exists": "forget_at"},
@@ -1508,8 +1537,12 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 
 	// Four-arm recall fuses in Go. The engine still does the per-arm search, so
 	// this branch needs nothing from the backend that the weighted_sum path does
-	// not already use.
-	if question != "" && memorySearchFusionMode(params) == "rrf" {
+	// not already use. A caller that named a derived row type is excluded: the
+	// arms only search facts and observations, and answering
+	// `message_type=memory_topics` with whole sessions is the wrong rows for a
+	// precise request (measured: the same filter returns topics without a query
+	// and raw rows with one).
+	if question != "" && memorySearchFusionMode(params) == "rrf" && !memoryDerivedTypeRequested(filterDict) {
 		return s.searchFactsWithArms(ctx, memories, conditionDict, validity, question, topN, offset, params)
 	}
 
