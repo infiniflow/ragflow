@@ -2331,6 +2331,12 @@ export default {
       addPageNumbers: 'ページ番号を追加',
       addTimestamp: 'タイムスタンプを追加',
       watermarkText: '透かしテキスト',
+      headerText: 'ヘッダーテキスト',
+      footerText: 'フッターテキスト',
+      contentPlaceholder: 'Markdownコンテンツを入力...',
+      filenamePlaceholder: 'document.ext（空欄の場合は自動生成）',
+      contentRequired: 'コンテンツは必須です',
+      fontSizeMin: 'フォントサイズは12以上でなければなりません',
 
       messageHistoryWindowSizeTip:
         'LLMに表示される会話履歴のウィンドウサイズ。大きいほど良いですが、LLMの最大トークン制限に注意してください。',
@@ -2716,6 +2722,13 @@ export default {
       optional: 'オプション',
       pasteFileLink: 'ファイルリンクを貼り付け',
       testRun: 'テスト実行',
+      captureModelInputs: 'モデルの入力をキャプチャ',
+      captureModelInputsHint: 'テスト実行ではエージェントとそのツールが実行されます。キャプチャされた入力を展開したりコピーしたりしても、再実行はされません。',
+      modelInputs: 'モデルの入力',
+      modelInputSummary: '記録されたエントリ：{{count}}件 · 省略された呼び出し：{{omittedCount}}件',
+      noModelInputs: 'この実行ではモデル呼び出しはキャプチャされませんでした。',
+      modelInputsUnavailable: 'この実行ではモデルの入力を利用できません。',
+      testRunError: 'テスト実行に失敗しました（{{code}}）：{{message}}',
       template: 'テンプレート',
 
       templateDescription:
@@ -2751,6 +2764,8 @@ export default {
       contentTip: 'content: メールの内容',
       jsonUploadTypeErrorMessage: 'jsonファイルをアップロードしてください',
       jsonUploadContentErrorMessage: 'jsonファイルエラー',
+      jsonUploadCategoryMismatch: 'JSONファイルの種類が現在のタブと一致しません。対応するタブに切り替えてから再度インポートしてください。',
+      nameExists: '名前は既に存在します',
       prompt: 'プロンプト',
 
       promptTip:
@@ -2764,6 +2779,9 @@ export default {
       created: '作成日',
       id: 'ID',
       logTitle: 'タイトル',
+      conversationDetail: '会話の詳細',
+      user: 'ユーザー',
+      assistant: 'アシスタント',
 
       editTags: 'タグを編集',
       editTagsDescription:
@@ -2945,6 +2963,9 @@ export default {
       keenableSite: 'サイト',
       keenableApiKeyTip:
         '任意項目です。キー不要の無料プランを使用する場合は空欄のままにしてください。',
+      datacircleSortScore: 'Score',
+      datacircleSortPrice: 'Price',
+      datacircleSortProvider: 'Provider',
       channel: 'チャンネル',
       channelTip:
         'コンポーネントの入力に対してテキスト検索またはニュース検索を実行します',
@@ -2982,6 +3003,8 @@ export default {
       variableSettings: '変数設定',
       systemPrompt: 'システムプロンプト',
       userPrompt: 'ユーザープロンプト',
+      tagFile: 'タグファイル',
+      tagFileTip: 'チャンクごとに最大N個の関連タグを自動抽出し、検索精度を向上させます。XLSX、XLS、CSV、TXTファイルに対応し、テキストとタグの2列構成です。複数のタグはカンマで区切ってください。ヘッダーは不要です。タグ抽出には追加のトークンを消費する場合があります。抽出に失敗した場合、元のチャンクが保持されます。詳細は https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration を参照してください。',
       tocDataSource: 'データソース',
       addCategory: 'カテゴリを追加',
       categoryName: 'カテゴリ名',
@@ -3024,6 +3047,7 @@ export default {
         restoreConfirmTitle: 'このバージョンを現在のエージェントとして復元しますか？',
         restoreConfirmContent: '現在のエージェントのDSLはこのバージョンに置き換えられます。再度保存すると新しいバージョンが作成されます。',
       },
+      canvas: 'キャンバス',
 
       setting: '設定',
 
@@ -3084,6 +3108,8 @@ export default {
       switchPromptMessage:
         'プロンプトの内容が変更されます。既存のプロンプトを破棄してよろしいですか?',
       queryRequired: 'クエリは必須です',
+      highlight: 'ハイライト',
+      highlightTip: '取得したチャンク内で一致した単語をマークします。ハイライトテキストは各チャンクと一緒に返されます。',
       queryTip: '使用する変数を選択してください',
       agent: 'エージェント',
       addAgent: 'エージェントを追加',
@@ -3098,6 +3124,10 @@ export default {
       codeExec: 'コード',
       tavilySearch: 'Tavily検索',
       tavilySearchDescription: 'Tavilyサービスによる検索結果です。',
+      queritSearch: 'Querit検索',
+      queritSearchDescription: 'QueritでWebを検索し、エージェント向けにソース付きの結果を返します。',
+      queritContents: 'Queritコンテンツ',
+      queritContentsDescription: 'QueritでWebページをクロールし、そのコンテンツを返します。',
       tavilyExtract: 'Tavily抽出',
       tavilyExtractDescription: 'Tavily Extract',
       log: 'ログ',
@@ -3169,6 +3199,10 @@ export default {
       copyOfAgentName: '{{name}} (コピー)',
       ceateAgent: 'ワークフロー',
       createPipeline: '取り込みパイプライン',
+      createIngestionPipeline: '取り込みパイプラインを作成',
+      createWorkflow: 'ワークフローを作成',
+      createDialogDescription: '続けるにはフォームを入力してください。',
+      createCompilationOperator: 'コンパイル演算子を作成',
       tabList: {
         ingestionPipeline: '取り込みパイプライン',
         compilationOperator: 'コンパイルオペレーター',
@@ -3179,14 +3213,44 @@ export default {
       parserDescription:
         '後続処理のために、ファイルから生のテキストと構造を抽出します。',
       tokenizer: 'インデクサー',
+      nodeFormInvalid: '設定が無効です。先に修正してください',
+      apiKeyRequired: 'APIキーを入力してください',
+      apiKeyMissing: 'APIキーが設定されていません。先に入力してください',
+      agentToolsMissing: 'エージェントツールに空のエントリが含まれています',
+      agentModelMissing: 'モデルが選択されていません。先に選択してください',
+      extractorModelMissing: 'モデルが選択されていません。先に選択してください',
+      extractorKeywordsTopNMissing: '自動キーワードが有効です。抽出するキーワードの数を設定してください（1以上）',
+      extractorQuestionsTopNMissing: '自動質問が有効です。生成する質問の数を設定してください（1以上）',
+      extractorTagsTopNMissing: '自動タグが有効です。タグの数を設定してください（1以上）',
+      extractorTagFileMissing: '自動タグが有効です。先にタグファイルを選択してください',
+      retrievalDatasetMissing: 'データセットが選択されていません。先に選択してください',
+      retrievalMemoryMissing: 'メモリが選択されていません。先に選択してください',
+      checklist: 'チェックリスト',
+      checklistEmpty: '問題は見つかりませんでした',
+      checklistTitle: '以下の問題が実行または公開に影響する可能性があります',
+      loopRowsIncomplete: 'ループ変数と終了条件を入力してください',
+      iterationOutputsIncomplete: 'イテレーションの出力名と参照を入力してください',
+      issueNotConnected: 'このステップはどこにも接続されていません',
+      issueVariableInvalid: '無効な変数：{{variable}}',
+      memoryUnavailable: '選択されたメモリは利用できません（削除されています）。再選択してください',
+      retrievalTemplateDatasetHint: 'このテンプレートには、データセットが紐付けられていない検索ステップが {{num}} 件含まれています。下で1つ選ぶとすべてに適用されます。作成後、エージェント上で各検索を個別に調整することもできます。',
+      retrievalTemplateMemoryHint: 'このテンプレートには、メモリが紐付けられていない検索ステップが {{num}} 件含まれています。下でメモリを選ぶとすべてに適用されます。作成後、エージェント上で各検索を個別に調整することもできます。',
+      retrievalDatasetRequired: '先にナレッジベースを選択してください',
+      retrievalMemoryRequired: '先にメモリを選択してください',
       tokenizerDescription:
         '選択した検索方法に応じて、テキストを必要なデータ構造(埋め込み検索の場合はベクトル埋め込みなど)に変換します。',
+      generalChunkerDescription: 'ほとんどのドキュメントタイプに対応する汎用的なチャンク方法。チャンクサイズ、オーバーラップ、コンテキストを柔軟に制御できます。',
       tokenChunker: 'トークンチャンカー',
       tokenChunkerDescription:
         'トークン長に基づいてテキストをチャンクに分割します。区切り文字やオーバーラップをオプションで指定できます。',
       titleChunkerDescription:
         '見出しの階層構造に基づいてドキュメントをセクションに分割します。正規表現ルールで見出しレベルを定義し、階層モードまたはグループモードを選択してチャンクの構成方法を制御します。',
       titleChunker: 'タイトルチャンカー',
+      manualChunkerDescription: '製品マニュアルやユーザーガイドのようなマニュアル形式のドキュメント向けのチャンク方法。関連するコンテキストを保持しながら構造を意識して分割します。',
+      oneChunkerDescription: 'このチャンカーには追加の設定は不要です。',
+      qAChunkerDescription: 'このチャンカーには追加の設定は不要です。',
+      tableChunkerDescription: 'このチャンカーには追加の設定は不要です。',
+      pageChunkerDescription: 'このチャンカーには追加の設定は不要です。',
       extractor: '抽出器',
       extractorDescription:
         'LLMを使用して、ドキュメントチャンクから要約や分類などの構造化された知見を抽出します。',
@@ -3210,6 +3274,8 @@ export default {
         audio: '音声',
         video: '動画',
       },
+      addFileType: 'ファイルタイプを追加',
+      atLeastOneFileType: 'ファイルタイプが少なくとも1つ必要です',
 
       fields: 'フィールド',
       addParser: 'パーサーを追加',
@@ -3235,6 +3301,8 @@ export default {
       metadata: 'メタデータ',
       toc: 'PageIndex',
       fieldName: '出力先フィールド',
+      enableSummary: '要約を有効にする',
+      useBuiltInTemplate: '組み込みテンプレートを使う',
 
       prompts: {
         system: {
@@ -3329,6 +3397,9 @@ export default {
         removeFirst: '先頭を削除',
         removeLast: '末尾を削除',
       },
+      variableAssignerVariableMissing: '変数は必須です',
+      variableAssignerOperatorMissing: '演算子は必須です',
+      variableAssignerParameterMissing: 'パラメータは必須です',
 
       webhook: {
         name: 'Webhook',
