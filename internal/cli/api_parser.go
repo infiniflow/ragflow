@@ -3719,7 +3719,6 @@ func (p *Parser) parseAPITTS() (*Command, error) {
 			}
 			cmd.Params["param_str"] = strings.Trim(p.curToken.Value, "\"'")
 			p.nextToken()
-			p.nextToken()
 		case TokenSave:
 			p.nextToken()
 
