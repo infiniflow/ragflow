@@ -18,6 +18,7 @@ import { usePipelineOperatorNodesPrivate } from '@/ee/hooks/use-pipeline-operato
 import { useFetchPipelineDslByPipelineId } from '@/hooks/use-agent-request';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { buildParserConfigFromNodes } from '@/utils/pipeline-operator';
+import isPlainObject from 'lodash/isPlainObject';
 import { useEffect, useRef, useState } from 'react';
 import { UseFormReturn } from 'react-hook-form';
 
@@ -26,6 +27,7 @@ export const usePipelineOperatorNodes = ({
   versionId,
   savedParserConfig,
   isBuiltin = false,
+  versionPending = false,
 }: {
   pipelineId?: string;
   // Selected canvas version id; ignored for builtin pipelines. Without it no
@@ -35,6 +37,7 @@ export const usePipelineOperatorNodes = ({
   // saved pipeline+version binding; otherwise defaults come from the DSL.
   savedParserConfig?: Record<string, any>;
   isBuiltin?: boolean;
+  versionPending?: boolean;
 }) => {
   const { dsl, loading } = useFetchPipelineDslByPipelineId(
     pipelineId,
@@ -45,7 +48,24 @@ export const usePipelineOperatorNodes = ({
   const { operatorNodes, loading: privateLoading } =
     usePipelineOperatorNodesPrivate({ dsl, savedParserConfig });
 
-  return { operatorNodes, loading: loading || privateLoading };
+  const definition = dsl?.components;
+  const components =
+    definition && isPlainObject(definition) && Object.keys(definition).length
+      ? definition
+      : undefined;
+  const waitingForVersion =
+    !isBuiltin && !!pipelineId && !versionId && versionPending;
+  return {
+    operatorNodes,
+    components,
+    loading: loading || privateLoading || waitingForVersion,
+    definitionUnavailable:
+      !isBuiltin &&
+      !!pipelineId &&
+      !loading &&
+      !waitingForVersion &&
+      !components,
+  };
 };
 
 /**

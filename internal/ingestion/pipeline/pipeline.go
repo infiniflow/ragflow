@@ -171,12 +171,15 @@ func (p *Pipeline) WithComponentFactory(factory runtime.ComponentFactory) *Pipel
 	return p
 }
 
-// imageContextOverrides gives a shared parser the smallest image window
-// requested by its immediate consumers. Each chunker still applies its own
-// window. A consumer without a GeneralChunker window opts out of VLM context.
-func (p *Pipeline) imageContextOverrides(overrides map[string]any) map[string]any {
+// componentOverrides prepares run-level overrides against the selected canvas.
+func (p *Pipeline) componentOverrides(overrides map[string]any) map[string]any {
 	result := cloneMapOrEmpty(overrides)
 	for id, node := range p.canvas.Components {
+		if params, ok := overrides[id].(map[string]any); ok && common.IsExtractorComponent(id, node.Obj.ComponentName) {
+			result[id] = normalizeExtractorOverrides(params)
+		}
+
+		// Give a shared parser the smallest image window its consumers request.
 		if !strings.EqualFold(node.Obj.ComponentName, schema.ComponentNameParser) || len(node.Downstream) == 0 {
 			continue
 		}
@@ -195,7 +198,7 @@ func (p *Pipeline) imageContextOverrides(overrides map[string]any) map[string]an
 			n, _ := schema.NumericFromAny(v)
 			budget = min(budget, max(0, int(n)))
 		}
-		orig, _ := overrides[id].(map[string]any)
+		orig, _ := result[id].(map[string]any)
 		params := cloneMapOrEmpty(orig)
 		params[schema.DOCXImageContextSize] = budget
 		result[id] = params
@@ -265,7 +268,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	var compileOpts []canvas.CompileOption
 	// Run-level setups (keyed by cpnID) override the DSL-baked component
 	// setups at compile time (higher priority; see canvas.WithOverrideParams).
-	if effective := p.imageContextOverrides(overrideParams); len(effective) > 0 {
+	if effective := p.componentOverrides(overrideParams); len(effective) > 0 {
 		compileOpts = append(compileOpts, canvas.WithOverrideParams(effective))
 	}
 	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)

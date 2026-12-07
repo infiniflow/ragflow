@@ -119,6 +119,7 @@ const PipelineOperatorForm = ({
     case Operator.Extractor:
       return (
         <ExtractorForm
+          fixedExtractionMode
           node={node}
           onValuesChange={handleValuesChange}
           hideOutputs

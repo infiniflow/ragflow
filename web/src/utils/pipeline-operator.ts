@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { applyExtractorDefinition } from '@/ee/utils/extractor-params-private';
 import { Operator } from '@/constants/agent';
 import { additionalParserGlobalOptions } from '@/ee/utils/parser-global-options';
 import { DSL, RAGFlowNodeType } from '@/interfaces/database/agent';
@@ -36,7 +37,7 @@ import {
   transformTitleChunkerParams,
   transformTokenChunkerParams,
 } from '@/pages/agent/utils';
-import { cloneDeep, isEmpty, omit } from 'lodash';
+import { cloneDeep, isEmpty, isPlainObject, omit } from 'lodash';
 
 export const FileNodeId = 'File';
 
@@ -414,6 +415,7 @@ export function transformSavedParserConfigToForm(
   const formParserConfig: Record<string, any> = {};
   for (const [operatorId, config] of Object.entries(parserConfig)) {
     const operatorType = getOperatorType(operatorId);
+    if (operatorType === Operator.Extractor && !isPlainObject(config)) continue;
     const apiConfig =
       operatorType === Operator.Extractor &&
       isDatasetMetadataGroup(parserConfig.metadata)
@@ -524,13 +526,20 @@ export function normalizeOperatorForm(
 // A DSL-built Parser node may carry a resolved vision model (the tenant default,
 // filled before the form mounts). An empty saved model means "use the workspace
 // default", so it must not mask that resolved model in the form.
-export function mergeOperatorFormWithPrefilledVisionModel(
+export function mergePipelineOperatorForm(
   operatorId: string,
   nodeForm: Record<string, any> | undefined,
   values: Record<string, any>,
 ): Record<string, any> {
+  const operatorType = getOperatorType(operatorId);
+  if (operatorType === Operator.Extractor) {
+    return normalizeOperatorForm(
+      operatorId,
+      applyExtractorDefinition(values, nodeForm),
+    );
+  }
   const merged = normalizeOperatorForm(operatorId, values);
-  if (getOperatorType(operatorId) !== Operator.Parser) {
+  if (operatorType !== Operator.Parser) {
     return merged;
   }
   const nodeModel = nodeForm?.vlm?.llm_id;
@@ -546,6 +555,7 @@ export function mergeOperatorFormWithPrefilledVisionModel(
 export function buildOperatorNode(
   dslNode: RAGFlowNodeType,
   pipelineParserConfig: Record<string, any> = {},
+  componentParams?: Record<string, unknown>,
 ): RAGFlowNodeType {
   const operatorId = dslNode.id;
   const operatorType = getOperatorType(operatorId);
@@ -586,7 +596,12 @@ export function buildOperatorNode(
       ...dslNode.data,
       label: operatorType,
       operatorId,
-      form: normalizeOperatorForm(operatorId, rawForm),
+      form: normalizeOperatorForm(
+        operatorId,
+        operatorType === Operator.Extractor
+          ? applyExtractorDefinition(rawForm, componentParams)
+          : rawForm,
+      ),
     },
   };
 }
@@ -624,7 +639,13 @@ export function buildPipelineOperatorNodes(
     .filter((id) => id !== FileNodeId)
     .map((id) => nodeById.get(id))
     .filter((node): node is RAGFlowNodeType => node !== undefined)
-    .map((node) => buildOperatorNode(node, pipelineParserConfig));
+    .map((node) =>
+      buildOperatorNode(
+        node,
+        pipelineParserConfig,
+        dsl.components?.[node.id]?.obj?.params,
+      ),
+    );
 }
 
 /**

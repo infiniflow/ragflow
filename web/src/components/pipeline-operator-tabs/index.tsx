@@ -16,7 +16,7 @@
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
-import { mergeOperatorFormWithPrefilledVisionModel } from '@/utils/pipeline-operator';
+import { mergePipelineOperatorForm } from '@/utils/pipeline-operator';
 import { memo, useCallback, useMemo } from 'react';
 import { FieldErrors } from 'react-hook-form';
 import PipelineOperatorForm from './pipeline-operator-form';
@@ -71,11 +71,7 @@ const PipelineOperatorTabs = ({
         ...node,
         data: {
           ...node.data,
-          form: mergeOperatorFormWithPrefilledVisionModel(
-            operatorId,
-            node.data?.form,
-            values,
-          ),
+          form: mergePipelineOperatorForm(operatorId, node.data?.form, values),
         },
       };
     });

@@ -158,7 +158,8 @@ const ExtractorForm = ({
   onValuesChange,
   hideOutputs,
   externalErrors,
-}: INextOperatorForm) => {
+  fixedExtractionMode = false,
+}: INextOperatorForm & { fixedExtractionMode?: boolean }) => {
   const defaultValues = useNormalizedExtractorFormValues(node);
   const { t } = useTranslation();
 
@@ -215,6 +216,7 @@ const ExtractorForm = ({
     metadataEnabledRaw === true || metadataEnabledRaw === 1;
 
   useEffect(() => {
+    if (resumeExclusive) return;
     if (!form.getValues('keywords.system_prompt')) {
       form.setValue(
         'keywords.system_prompt',
@@ -230,7 +232,7 @@ const ExtractorForm = ({
     if (!form.getValues('summary.system_prompt')) {
       form.setValue('summary.system_prompt', t('flow.prompts.system.summary'));
     }
-  }, [form, t]);
+  }, [form, t, resumeExclusive]);
 
   const handleKeywordsSwitch = useCallback(
     (checked: boolean) => {
@@ -273,7 +275,10 @@ const ExtractorForm = ({
         <LargeModelFormField />
 
         <div className="space-y-4">
-          <ExtractorResumeField />
+          <ExtractorResumeField
+            fixed={fixedExtractionMode}
+            enabled={resumeExclusive}
+          />
 
           {!resumeExclusive && (
             <>

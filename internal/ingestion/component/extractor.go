@@ -203,12 +203,8 @@ type ExtractorComponent struct {
 	resume resumeHook
 }
 
-// resumeHook is an extraction mode: the enabled gate feeding the progress
-// split and the phase run itself. attachResumeHook attaches it at
-// construction; a nil hook means no mode runs. The hook stays unexported:
-// it is this package's internal phase wiring, not a public extension point.
+// A non-nil hook owns extraction for this component.
 type resumeHook interface {
-	Enabled() bool
 	Run(ctx context.Context, db *gorm.DB, in extractorInputs, w progress.Window) error
 }
 
@@ -234,10 +230,16 @@ type resumeHook interface {
 // errors here surface as canvas compile failures so a malformed
 // param is caught at build time rather than mid-run.
 func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
-	p := schema.ExtractorParam{}.Defaults()
+	c := &ExtractorComponent{Param: schema.ExtractorParam{}.Defaults()}
+	p := &c.Param
 	if params != nil {
 		if v, ok := params["llm_id"].(string); ok {
 			p.LLMID = v
+		}
+
+		attachResumeHook(c, params)
+		if c.resume != nil {
+			return c, nil
 		}
 
 		// 1. Keywords
@@ -318,9 +320,6 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("extractor: param check: %w", err)
 	}
-	c := &ExtractorComponent{Param: p}
-	// Attaches the extraction mode when its params are configured.
-	attachResumeHook(c, params)
 	return c, nil
 }
 
@@ -817,7 +816,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		}, nil
 	}
 
-	resumeOn := c.resume != nil && c.resume.Enabled()
+	resumeOn := c.resume != nil
 	keywordsOn := c.Param.Keywords.Enabled
 	tagsOn := c.Param.Tags.Enabled
 	remainingOn := c.Param.Questions.Enabled || c.Param.Summary.Enabled || c.Param.Metadata.Enabled

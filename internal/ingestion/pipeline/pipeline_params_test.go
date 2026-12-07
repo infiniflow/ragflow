@@ -727,7 +727,7 @@ func TestBuildParserConfig_ExtractorBuiltInMetadataRetained(t *testing.T) {
 	}
 }
 
-func TestNormalizeExtractorParams_TableDriven(t *testing.T) {
+func TestNormalizeExtractorOverrides_TableDriven(t *testing.T) {
 	tests := []struct {
 		name     string
 		input    map[string]any
@@ -834,7 +834,7 @@ func TestNormalizeExtractorParams_TableDriven(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			out := NormalizeExtractorParams(tc.input)
+			out := normalizeExtractorOverrides(tc.input)
 			tc.validate(t, out)
 		})
 	}

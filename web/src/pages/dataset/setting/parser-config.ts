@@ -1,3 +1,4 @@
+import { applyExtractorDefinition } from '@/ee/utils/extractor-params-private';
 import { Languages } from '@/components/cross-language-form-field';
 import { ParseDocumentType } from '@/components/layout-recognize-form-field';
 import { Operator } from '@/constants/agent';
@@ -69,7 +70,9 @@ export function normalizeParserConfigForComparison(
           },
         );
       } else if (operatorType === Operator.Extractor) {
-        normalized = transformExtractorConfigToForm(normalized);
+        normalized = transformExtractorConfigToForm(
+          applyExtractorDefinition(normalized, operatorDefaults[operatorId]),
+        );
         for (const feature of ['keywords', 'questions', 'summary']) {
           normalized[feature] = {
             ...normalized[feature],
