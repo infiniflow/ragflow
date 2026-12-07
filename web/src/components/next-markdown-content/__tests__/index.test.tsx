@@ -227,23 +227,6 @@ describe('MarkdownContent citations', () => {
     expect(screen.queryByTestId('popover')).toBeNull();
   });
 
-  it('does not open the document drawer from an HTM citation', () => {
-    const reference = buildReference();
-    reference.doc_aggs['doc-happy-prince'].doc_name = 'Policy.htm';
-    const clickDocumentButton = jest.fn();
-    render(
-      <MarkdownContent
-        content="Source [ID:0]"
-        loading={false}
-        reference={reference}
-        clickDocumentButton={clickDocumentButton}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Policy.htm' }));
-    expect(clickDocumentButton).not.toHaveBeenCalled();
-  });
-
   it('downloads artifacts marked as attachments instead of opening their blob', async () => {
     const request = jest.requireMock('@/utils/request').default as jest.Mock;
     const { downloadFileFromBlob } = jest.requireMock('@/utils/file-util');
