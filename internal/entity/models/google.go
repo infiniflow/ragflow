@@ -618,6 +618,22 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	return err
 }
 
+// googleEmbeddingTaskType returns the embedContent task type for one side of
+// retrieval. gemini-embedding-001 embeds search queries and indexed documents
+// differently and expects RETRIEVAL_QUERY and RETRIEVAL_DOCUMENT respectively.
+// gemini-embedding-2 does not accept the field, so every other model gets ""
+// and the SDK leaves it out of the request.
+// https://ai.google.dev/gemini-api/docs/embeddings#task-types
+func googleEmbeddingTaskType(modelName string, query bool) string {
+	if strings.TrimPrefix(modelName, "models/") != "gemini-embedding-001" {
+		return ""
+	}
+	if query {
+		return "RETRIEVAL_QUERY"
+	}
+	return "RETRIEVAL_DOCUMENT"
+}
+
 // Embed generates embeddings for a batch of texts using the Gemini embeddings API.
 // The SDK routes to batchEmbedContents internally, so all texts are sent in one request.
 func (g *GoogleModel) Embed(ctx context.Context, modelName *string, request EmbedRequest, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
@@ -644,10 +660,10 @@ func (g *GoogleModel) Embed(ctx context.Context, modelName *string, request Embe
 		contents[i] = genai.NewContentFromText(text, genai.RoleUser)
 	}
 
-	var cfg *genai.EmbedContentConfig
+	cfg := &genai.EmbedContentConfig{TaskType: googleEmbeddingTaskType(*modelName, request.Query)}
 	if embeddingConfig != nil && embeddingConfig.Dimension > 0 {
 		dim := int32(embeddingConfig.Dimension)
-		cfg = &genai.EmbedContentConfig{OutputDimensionality: &dim}
+		cfg.OutputDimensionality = &dim
 	}
 
 	resp, err := client.Models.EmbedContent(ctx, *modelName, contents, cfg)
