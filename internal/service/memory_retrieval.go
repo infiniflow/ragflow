@@ -294,7 +294,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// cap at memoryArmCandidateCap, so this only moves the truncation point.
 	depth := memoryFusionDepth(offset, topN, memoryRerankEnabled(memories[0]))
 
-	fused := fuseMemoryArms(arms, memoryRRFDefaultK, depth)
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, depth, trace)
 	trace.fused("rrf", fused)
 	candidates := make([]*memoryFusionScore, 0, len(fused))
 	for _, entry := range fused {
@@ -405,6 +405,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			break
 		}
 	}
+	trace.finalizeFusionDecisions(messages)
 	trace.rows("returned", messages)
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
 }

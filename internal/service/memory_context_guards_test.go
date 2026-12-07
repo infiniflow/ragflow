@@ -56,7 +56,7 @@ func TestFuseMemoryArmsKeepsPerArmScores(t *testing.T) {
 	fused := fuseMemoryArms([]memoryArmResult{
 		{Name: memoryArmSemantic.String(), Weight: 1, Rows: semantic},
 		{Name: memoryArmBm25.String(), Weight: 1, Rows: bm25},
-	}, memoryRRFDefaultK, 10)
+	}, memoryRRFDefaultK, 10, nil)
 
 	byID := make(map[string]*memoryFusionScore, len(fused))
 	for _, entry := range fused {

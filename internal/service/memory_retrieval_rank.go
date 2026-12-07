@@ -83,7 +83,7 @@ type memoryFusionScore struct {
 // the assistant are attributes of a row, not votes for it; multiplying them into
 // the fused score is how a ranking stops being the ranking the arms produced.
 // Relevance is decided once, after fusion, by the reranker (see memory_rerank.go).
-func fuseMemoryArms(arms []memoryArmResult, k int, limit int) []*memoryFusionScore {
+func fuseMemoryArms(arms []memoryArmResult, k int, limit int, trace *memoryFactTrace) []*memoryFusionScore {
 	if k <= 0 {
 		k = memoryRRFDefaultK
 	}
@@ -143,6 +143,7 @@ func fuseMemoryArms(arms []memoryArmResult, k int, limit int) []*memoryFusionSco
 			break
 		}
 	}
+	trace.fusionDecisions(scores, out, covered, limit)
 	return out
 }
 

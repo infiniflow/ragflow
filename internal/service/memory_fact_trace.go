@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"strings"
 
 	"ragflow/internal/common"
 )
@@ -29,11 +30,29 @@ var memoryFactTraceID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 // memoryFactTrace records the order at the actual retrieval boundaries. A
 // non-fact may occupy a slot, so the recorded fact ranks retain any gaps.
 type memoryFactTrace struct {
-	directory string
-	ID        string                 `json:"id"`
-	Limit     int                    `json:"limit"`
-	Offset    int                    `json:"offset"`
-	Stages    []memoryFactTraceStage `json:"stages"`
+	directory       string
+	ID              string                     `json:"id"`
+	Limit           int                        `json:"limit"`
+	Offset          int                        `json:"offset"`
+	Stages          []memoryFactTraceStage     `json:"stages"`
+	FusionDecisions []memoryFactFusionDecision `json:"fusion_decisions,omitempty"`
+}
+
+// RRF ranks refer to the sorted, untruncated candidates before observation
+// folding. Returned means the retrieval API page, not AnswerMemory's based_on.
+type memoryFactFusionDecision struct {
+	MessageID                  string  `json:"message_id"`
+	DocumentID                 string  `json:"document_id,omitempty"`
+	RRFOriginalRank            int     `json:"rrf_original_rank"`
+	RRFScore                   float64 `json:"rrf_score"`
+	Decision                   string  `json:"decision"`
+	ObservationID              string  `json:"observation_id,omitempty"`
+	ObservationMessageID       string  `json:"observation_message_id,omitempty"`
+	ObservationCandidate       bool    `json:"observation_candidate"`
+	ObservationRRFOriginalRank int     `json:"observation_rrf_original_rank,omitempty"`
+	ObservationInFusionPool    bool    `json:"observation_in_fusion_pool"`
+	ObservationReturned        bool    `json:"observation_returned"`
+	FactReturned               bool    `json:"fact_returned"`
 }
 
 type memoryFactTraceStage struct {
@@ -98,6 +117,82 @@ func (t *memoryFactTrace) fused(name string, rows []*memoryFusionScore) {
 		}
 		return row.Row, row.Score
 	})
+}
+
+// fusionDecisions observes the already sorted candidates without changing the
+// folding or pool limit. An observation can trigger folding and still fall
+// outside the pool or the final page.
+func (t *memoryFactTrace) fusionDecisions(sorted, retained []*memoryFusionScore, covered map[string]struct{}, limit int) {
+	if t == nil {
+		return
+	}
+	pool := make(map[string]struct{}, len(retained))
+	for _, entry := range retained {
+		pool[memoryRowKey(entry.Row)] = struct{}{}
+	}
+	cutoff := len(sorted)
+	if limit > 0 && len(retained) >= limit {
+		lastID := memoryRowKey(retained[len(retained)-1].Row)
+		for index, entry := range sorted {
+			if memoryRowKey(entry.Row) == lastID {
+				cutoff = index + 1
+				break
+			}
+		}
+	}
+	observations := make(map[string]int)
+	observationMessages := make(map[string]string)
+	for index, entry := range sorted {
+		if strings.EqualFold(memoryStringParam(entry.Row["message_type"]), memoryObservationType) {
+			id := memoryRowKey(entry.Row)
+			observations[id] = index + 1
+			observationMessages[id] = memoryStringParam(entry.Row["message_id"])
+		}
+	}
+	for index, entry := range sorted {
+		if memoryStringParam(entry.Row["message_type"]) != "memory_facts" {
+			continue
+		}
+		id := memoryRowKey(entry.Row)
+		observationID := strings.TrimSpace(decodeMemoryRowMeta(entry.Row["meta"]).ObservationID)
+		_, inPool := pool[id]
+		_, observationInPool := pool[observationID]
+		decision := "retained"
+		if index >= cutoff {
+			decision = "outside_fusion_limit"
+		} else if foldedIntoObservation(entry.Row, covered) {
+			decision = "folded_into_observation"
+		} else if !inPool {
+			decision = "outside_fusion_limit"
+		}
+		rank, candidate := observations[observationID]
+		t.FusionDecisions = append(t.FusionDecisions, memoryFactFusionDecision{
+			MessageID: memoryStringParam(entry.Row["message_id"]), DocumentID: id,
+			RRFOriginalRank: index + 1, RRFScore: entry.Score, Decision: decision,
+			ObservationID: observationID, ObservationMessageID: observationMessages[observationID],
+			ObservationCandidate: candidate, ObservationRRFOriginalRank: rank,
+			ObservationInFusionPool: observationInPool,
+		})
+	}
+}
+
+func (t *memoryFactTrace) finalizeFusionDecisions(rows []map[string]interface{}) {
+	if t == nil {
+		return
+	}
+	returned := make(map[string]map[string]bool)
+	for _, row := range rows {
+		kind := strings.ToLower(memoryStringParam(row["message_type"]))
+		if returned[kind] == nil {
+			returned[kind] = make(map[string]bool)
+		}
+		returned[kind][memoryStringParam(row["message_id"])] = true
+	}
+	for i := range t.FusionDecisions {
+		decision := &t.FusionDecisions[i]
+		decision.FactReturned = returned["memory_facts"][decision.MessageID]
+		decision.ObservationReturned = decision.ObservationMessageID != "" && returned[memoryObservationType][decision.ObservationMessageID]
+	}
 }
 
 func (t *memoryFactTrace) write() {

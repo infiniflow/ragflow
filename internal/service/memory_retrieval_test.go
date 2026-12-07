@@ -55,7 +55,7 @@ func TestFusePrefersRowsFoundByMoreArms(t *testing.T) {
 		{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{solo, shared}},
 		{Name: "bm25", Weight: 1, Rows: []map[string]interface{}{shared}},
 	}
-	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0)
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0, nil)
 	if len(fused) != 2 {
 		t.Fatalf("fused %d rows, want 2", len(fused))
 	}
@@ -85,7 +85,7 @@ func TestFuseDropsSourceRowsAlreadyFoldedIntoAnObservation(t *testing.T) {
 	arms := []memoryArmResult{
 		{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{observation, source, unrelated}},
 	}
-	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0)
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0, nil)
 	ids := make([]string, 0, len(fused))
 	for _, entry := range fused {
 		ids = append(ids, memoryStringParam(entry.Row["id"]))
@@ -111,7 +111,7 @@ func TestFuseKeepsPureReciprocalRankOrder(t *testing.T) {
 		{Name: "semantic", Weight: 1, Rows: []map[string]interface{}{first, second}},
 		{Name: "bm25", Weight: 1, Rows: []map[string]interface{}{second, third}},
 	}
-	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0)
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, 0, nil)
 	if len(fused) != 3 {
 		t.Fatalf("fused %d rows, want 3", len(fused))
 	}
@@ -390,6 +390,14 @@ func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
 	var trace memoryFactTrace
 	if err := json.Unmarshal(data, &trace); err != nil {
 		t.Fatal(err)
+	}
+	decisions := make(map[string]memoryFactFusionDecision, len(trace.FusionDecisions))
+	for _, decision := range trace.FusionDecisions {
+		decisions[decision.MessageID] = decision
+	}
+	if len(decisions) != 2 || decisions["11"].RRFOriginalRank != 1 || decisions["11"].FactReturned ||
+		decisions["12"].RRFOriginalRank != 2 || !decisions["12"].FactReturned {
+		t.Fatalf("persisted fusion decisions = %+v", decisions)
 	}
 	stages := make(map[string]memoryFactTraceStage, len(trace.Stages))
 	for _, stage := range trace.Stages {
