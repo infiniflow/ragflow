@@ -23,10 +23,18 @@ func NewSarvamModel(baseURL map[string]string, urlSuffix URLSuffix) *SarvamModel
 }
 
 // applySarvamUserAgent identifies RAGFlow traffic to Sarvam while preserving a
-// User-Agent the caller set explicitly.
+// User-Agent the caller set explicitly. It checks for the header's presence, not
+// its value: net/http sends no User-Agent for an explicitly empty one, and that
+// choice is kept too.
 func applySarvamUserAgent(req *http.Request) {
-	if req == nil || req.Header.Get("User-Agent") != "" {
+	if req == nil {
 		return
+	}
+	if _, ok := req.Header["User-Agent"]; ok {
+		return
+	}
+	if req.Header == nil {
+		req.Header = make(http.Header)
 	}
 	req.Header.Set("User-Agent", fmt.Sprintf(
 		"ragflow/%s Go/%s",

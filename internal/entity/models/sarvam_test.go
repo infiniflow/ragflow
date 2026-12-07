@@ -180,6 +180,30 @@ func TestSarvamUserAgentPreservesCallerValue(t *testing.T) {
 	}
 }
 
+func TestSarvamUserAgentPreservesExplicitlyEmptyValue(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPost, "https://api.sarvam.ai/v2/chat/completions", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("User-Agent", "")
+
+	applySarvamUserAgent(req)
+
+	if got, ok := req.Header["User-Agent"]; !ok || len(got) != 1 || got[0] != "" {
+		t.Errorf("User-Agent=%q (present=%v), want the explicitly empty value preserved", got, ok)
+	}
+}
+
+func TestSarvamUserAgentNilHeader(t *testing.T) {
+	req := &http.Request{Method: http.MethodPost}
+
+	applySarvamUserAgent(req)
+
+	if got := req.Header.Get("User-Agent"); !strings.HasPrefix(got, "ragflow/") {
+		t.Errorf("User-Agent=%q, want ragflow/<version> Go/<go-version>", got)
+	}
+}
+
 func TestSarvamListModelsAndCheckConnection(t *testing.T) {
 	withSSRFBypass(t)
 	var userAgent string
