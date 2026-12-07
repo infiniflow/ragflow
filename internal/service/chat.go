@@ -860,7 +860,17 @@ func (s *ChatService) getChatForOperation(ctx context.Context, chatID string, op
 	var err error
 	switch operation {
 	case permission.OperationUpdate:
-		err = authorizeChatManagement(ctx, chatID, s.permissionChecker)
+		chat, getErr := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+		if dao.IsNotFoundErr(getErr) {
+			return nil, permission.ErrResourceNotFound
+		}
+		if getErr != nil {
+			return nil, getErr
+		}
+		if err = authorizeChatManagement(ctx, chatID, chat.TenantID, s.permissionChecker); err != nil {
+			return nil, err
+		}
+		return chat, nil
 	case permission.OperationDelete:
 		err = s.permissionChecker.CheckFeature(ctx, "chat", permission.ActionWrite)
 		if err == nil {

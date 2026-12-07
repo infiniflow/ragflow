@@ -442,7 +442,7 @@ func authorizeChatSessionOwner(ctx context.Context, _ string, session *entity.Ch
 	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, operation)
 }
 
-func authorizeChatManagement(ctx context.Context, chatID string, checker *permission.Checker) error {
+func authorizeChatManagement(ctx context.Context, chatID, _ string, checker *permission.Checker) error {
 	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationUpdate)
 }
 

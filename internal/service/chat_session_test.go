@@ -903,6 +903,7 @@ func TestDeleteSessionMessage_RemovesMessagePairAndReference(t *testing.T) {
 		Message:  json.RawMessage(`[{"role":"assistant","content":"Welcome!"},{"role":"user","content":"first","id":"msg-1"},{"role":"assistant","content":"answer 1","id":"msg-1","reference":{"chunks":[{"id":"chunk-1","kb_id":"kb-1"}]}},{"role":"user","content":"second","id":"msg-2"},{"role":"assistant","content":"answer 2","id":"msg-2","reference":{"chunks":[{"id":"chunk-2","kb_id":"kb-2"}]}}]`),
 	}
 	store.dialogExists["tenant-1|chat-1"] = true
+	store.chatACLs["user-1|chat-1"] = permission.ResourcePermissionWrite
 
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
