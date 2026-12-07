@@ -334,10 +334,27 @@ func (d *SyncTaskDAO) RescheduleClaimed(ctx context.Context, taskID string, star
 	return restored, err
 }
 
-// FailTask marks a task failed without advancing its poll waterline.
-func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, connectorID, message string, errorCount int64) error {
+// FailTask marks a RUNNING task failed without advancing its poll waterline.
+// The connector is resolved from the task row and its status mirror settles
+// by pending work. Terminal or rescheduled tasks are left untouched: a late
+// failure from an old claim must not rewrite a settled or re-claimed run.
+func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, message string, errorCount int64) error {
 	return d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status <> ?", taskID, SyncStatusCancel).Updates(map[string]any{
+		var task entity.SyncLogs
+		query := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := query.Where("id = ?", taskID).First(&task).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if task.Status != SyncStatusRunning {
+			return nil
+		}
+		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ?", taskID, SyncStatusRunning).Updates(map[string]any{
 			"status":      SyncStatusFail,
 			"error_msg":   message,
 			"error_count": errorCount,
@@ -348,11 +365,28 @@ func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, connectorID, message
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if connectorID == "" {
-			return nil
-		}
-		return tx.Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", SyncStatusFail).Error
+		return settleConnectorStatus(ctx, tx, task.ConnectorID, SyncStatusFail)
 	})
+}
+
+// settleConnectorStatus mirrors a terminal task status onto the connector,
+// keeping the connector SCHEDULE while any scheduled sync/prune task remains
+// so the scheduler scan can still discover pending work.
+func settleConnectorStatus(ctx context.Context, tx *gorm.DB, connectorID, terminalStatus string) error {
+	if connectorID == "" {
+		return nil
+	}
+	var pending int64
+	if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+		Where("connector_id = ? AND status = ? AND task_type IN ?", connectorID, SyncStatusSchedule, []string{TaskTypeSync, TaskTypePrune}).
+		Count(&pending).Error; err != nil {
+		return err
+	}
+	status := terminalStatus
+	if pending > 0 {
+		status = SyncStatusSchedule
+	}
+	return tx.WithContext(ctx).Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", status).Error
 }
 
 // HandleTransientFailure retries a running task until maxRetries for its error
@@ -402,10 +436,7 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 			}).Error; err != nil {
 			return err
 		}
-		if connectorID == "" {
-			return nil
-		}
-		return tx.Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", connectorStatus).Error
+		return settleConnectorStatus(ctx, tx, connectorID, connectorStatus)
 	})
 	return attempts, failed, err
 }
@@ -428,7 +459,7 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if err := tx.Model(&entity.Connector{}).Where("id = ?", taskContext.Connector.ID).Update("status", SyncStatusDone).Error; err != nil {
+		if err := settleConnectorStatus(ctx, tx, taskContext.Connector.ID, SyncStatusDone); err != nil {
 			return err
 		}
 
@@ -453,7 +484,7 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if err := tx.Model(&entity.Connector{}).Where("id = ?", taskContext.Connector.ID).Update("status", SyncStatusDone).Error; err != nil {
+		if err := settleConnectorStatus(ctx, tx, taskContext.Connector.ID, SyncStatusDone); err != nil {
 			return err
 		}
 		if !utility.ConfigBool(taskContext.Connector.Config, "sync_deleted_files") {
