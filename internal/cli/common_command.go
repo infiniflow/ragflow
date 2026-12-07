@@ -1176,6 +1176,11 @@ func (c *CLI) CommonListAPIServersCommand(commandCount int, cmd *Command) (Respo
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
+	result.OutputFormat = OutputFormatTable
+
+	if c.Config.APIClientConfig == nil {
+		return &result, nil
+	}
 
 	for serverName, apiServerConfig := range c.Config.APIClientConfig.APIServerMap {
 		element := map[string]interface{}{
@@ -1206,6 +1211,8 @@ func (c *CLI) CommonListIngestorServersCommand(commandCount int, cmd *Command) (
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
+	result.OutputFormat = OutputFormatTable
+
 	if c.Config.IngestorClientConfig == nil {
 		return &result, nil
 	}
@@ -1240,6 +1247,11 @@ func (c *CLI) CommonListFileSyncerServersCommand(commandCount int, cmd *Command)
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
+	result.OutputFormat = OutputFormatTable
+
+	if c.Config.FileSyncerClientConfig == nil {
+		return &result, nil
+	}
 
 	for serverName, syncerServerConfig := range c.Config.FileSyncerClientConfig.SyncerServerMap {
 		element := map[string]interface{}{

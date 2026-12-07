@@ -173,8 +173,12 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 		return p.parseAPIListDefaultModels()
 	case TokenAvailable:
 		return p.parseAPIListAvailableProviders()
-	case TokenAPI:
-		return p.parseAPIListAPIServers()
+	case TokenAPIS:
+		return p.parseAPIListAPIs()
+	case TokenIngestors:
+		return p.parseAPIListIngestors()
+	case TokenSyncers:
+		return p.parseAPIListSyncers()
 	case TokenEnvs:
 		return p.parseAPIListEnvironments()
 	case TokenGroups:
@@ -602,17 +606,36 @@ func (p *Parser) parseAPIListAvailableProviders() (*Command, error) {
 	return NewCommand("api_list_available_providers"), nil
 }
 
-func (p *Parser) parseAPIListAPIServers() (*Command, error) {
-	p.nextToken() // consume API
+func (p *Parser) parseAPIListAPIs() (*Command, error) {
+	p.nextToken() // consume APIS
 
-	var cmd *Command
-	switch p.curToken.Type {
-	case TokenServer:
+	cmd := NewCommand("api_list_api_servers")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
-		cmd = NewCommand("api_list_api_servers")
-	default:
-		return nil, fmt.Errorf("expected SERVER after API")
 	}
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAPIListIngestors() (*Command, error) {
+	p.nextToken() // consume Ingestors
+
+	cmd := NewCommand("api_list_ingestion_servers")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAPIListSyncers() (*Command, error) {
+	p.nextToken() // consume Syncers
+
+	cmd := NewCommand("api_list_syncer_servers")
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
