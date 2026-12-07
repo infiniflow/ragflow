@@ -221,11 +221,14 @@ func TestReapStaleRunningTasks_NilPipelineLogIDStillReaped(t *testing.T) {
 	db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
 		Update("status", common.RUNNING)
 	staleTime := time.Now().Add(-2 * time.Hour).UnixMilli()
+	// Clear the pipeline_log_id and set the stale timestamp in one update.
+	// Using a single Updates map avoids BaseModel.BeforeUpdate overwriting
+	// update_time with the current time when pipeline_log_id is cleared.
 	db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
-		Update("update_time", staleTime)
-	// Clear the pipeline_log_id so the task has no run binding.
-	db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
-		Update("pipeline_log_id", nil)
+		Updates(map[string]interface{}{
+			"pipeline_log_id": nil,
+			"update_time":     staleTime,
+		})
 
 	ingestor := newUnitIngestor("test", 1)
 	ingestor.staleTaskTimeout = 1 * time.Minute

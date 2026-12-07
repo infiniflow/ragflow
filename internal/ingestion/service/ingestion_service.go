@@ -282,6 +282,12 @@ const (
 	defaultStaleTaskTimeout = 1 * time.Hour
 )
 
+// ErrRunBindingMismatch is returned by recordTerminalPipelineLog when the
+// bound run belongs to a different document or dataset than the task. This
+// is a permanent error: the binding will never become valid on a later sweep,
+// so the caller should skip the terminal log and proceed to MarkFailed.
+var ErrRunBindingMismatch = errors.New("run binding mismatch")
+
 func (e *Ingestor) Start() error {
 	common.Info(fmt.Sprintf("Ingestor %s initialized", e.id))
 	e.startOnce.Do(func() {
@@ -1544,7 +1550,7 @@ func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask 
 	}
 	if run.DocumentID != ingestionTask.DocumentID || run.KbID != ingestionTask.DatasetID {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: run %s belongs to document %s/dataset %s, expected %s/%s", ingestionTask.ID, run.ID, run.DocumentID, run.KbID, ingestionTask.DocumentID, ingestionTask.DatasetID))
-		return fmt.Errorf("run %s belongs to document %s/dataset %s, expected %s/%s", run.ID, run.DocumentID, run.KbID, ingestionTask.DocumentID, ingestionTask.DatasetID)
+		return fmt.Errorf("%w: run %s belongs to document %s/dataset %s, expected %s/%s", ErrRunBindingMismatch, run.ID, run.DocumentID, run.KbID, ingestionTask.DocumentID, ingestionTask.DatasetID)
 	}
 	// Keep the run's own binding: the document may have been re-bound since.
 	pipelineID := ""
@@ -1742,8 +1748,12 @@ func (e *Ingestor) reapStaleRunningTasks(ctx context.Context) error {
 		hasRunBinding := task.PipelineLogID != nil && *task.PipelineLogID != ""
 		if hasRunBinding {
 			if err := e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), reason); err != nil {
-				errs = append(errs, fmt.Errorf("reap stale task %s: terminal log: %w", task.ID, err))
-				continue
+				if errors.Is(err, ErrRunBindingMismatch) {
+					common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s: run binding mismatch (%v); skipping terminal log and marking FAILED", task.ID, err))
+				} else {
+					errs = append(errs, fmt.Errorf("reap stale task %s: terminal log: %w", task.ID, err))
+					continue
+				}
 			}
 		} else {
 			common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s without pipeline log binding; marking FAILED without terminal log", task.ID))
