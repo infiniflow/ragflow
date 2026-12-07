@@ -392,17 +392,9 @@ var ErrConnectorDisabled = errors.New("connector is disabled")
 // re-enable the connector and reopen the scheduler discovery gate.
 func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, connectorID, kbID, taskID string) error {
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var task entity.SyncLogs
-		query := tx.WithContext(ctx)
-		if tx.Dialector.Name() != "sqlite" {
-			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-		}
-		if err := query.
-			Where("id = ? AND connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", taskID, connectorID, kbID, connectorTaskTypeSync, string(entity.TaskStatusFail)).
-			First(&task).Error; err != nil {
-			return err
-		}
-
+		// Lock the connector first. cancelConnectorTasks takes the same lock
+		// before it cancels logs, so the enablement check and the task
+		// reschedule serialize with disable instead of interleaving.
 		var connector entity.Connector
 		connQuery := tx.WithContext(ctx)
 		if tx.Dialector.Name() != "sqlite" {
@@ -413,6 +405,17 @@ func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, 
 		}
 		if connector.Status == string(entity.TaskStatusCancel) {
 			return ErrConnectorDisabled
+		}
+
+		var task entity.SyncLogs
+		query := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := query.
+			Where("id = ? AND connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", taskID, connectorID, kbID, connectorTaskTypeSync, string(entity.TaskStatusFail)).
+			First(&task).Error; err != nil {
+			return err
 		}
 
 		now := time.Now().Local()

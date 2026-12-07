@@ -1,17 +1,19 @@
 ---------------------------- MODULE SyncResumeDisable ----------------------------
 (***************************************************************************)
 (* Implicit state machine: connector enablement (CANCEL = disabled) vs the  *)
-(* user "resume failed sync task" command.                                  *)
+(* user "resume failed sync task" command, plus the claim mirror.           *)
 (*                                                                          *)
 (* Code under model:                                                        *)
 (*   internal/service/connector.go                                          *)
 (*     cancelConnectorTasks - CancelRunningOrScheduledLogs + connector      *)
 (*                            status := CANCEL (disable)                    *)
-(*     ResumeFailedSync     - permission + checkpoint checks only; never    *)
+(*     ResumeFailedSync - permission + checkpoint checks only; never        *)
 (*                            reads connector status                        *)
 (*   internal/dao/connector.go                                              *)
-(*     ResumeFailedSyncTask - FAIL -> SCHEDULE under FOR UPDATE, then       *)
-(*                            connector status := SCHEDULE unconditionally  *)
+(*     ResumeFailedSyncTask - locks the connector, refuses CANCEL, then     *)
+(*                            FAIL -> SCHEDULE and connector := SCHEDULE    *)
+(*   internal/dao/sync_task.go                                              *)
+(*     MarkConnectorRunning - connector := RUNNING unless CANCEL            *)
 (*   internal/syncer/scheduler.go - discovery gates on connector.status="5" *)
 (*   internal/syncer/task_worker.go - no connector-enablement recheck       *)
 (*                                                                          *)
@@ -19,45 +21,80 @@
 (* only by an explicit enable command. Resuming one failed task must not    *)
 (* silently re-enable a disabled connector.                                 *)
 (*                                                                          *)
-(* CONSTANT selects the design:                                             *)
+(* CONSTANTS select the design:                                             *)
 (*   GuardedResume - FALSE (current): resume mirrors SCHEDULE onto the      *)
 (*                   connector regardless of its enablement.                *)
 (*                   TRUE (fix): resume refuses a CANCEL (disabled)         *)
 (*                   connector inside the row-lock transaction.             *)
+(*   GuardedMirror - FALSE (current): the claim mirror writes RUNNING       *)
+(*                   unconditionally.                                       *)
+(*                   TRUE (fix): the mirror skips a CANCEL connector.       *)
+(*   AtomicDisable - FALSE (current): log cancellation and the connector    *)
+(*                   CANCEL latch are two statements, so a resume can land  *)
+(*                   between them.                                          *)
+(*                   TRUE (fix): both run under one connector lock.         *)
 (***************************************************************************)
 EXTENDS Naturals, TLC
 
-CONSTANT GuardedResume
-ASSUME GuardedResume \in BOOLEAN
+CONSTANTS GuardedResume, GuardedMirror, AtomicDisable
+ASSUME /\ GuardedResume \in BOOLEAN
+       /\ GuardedMirror \in BOOLEAN
+       /\ AtomicDisable \in BOOLEAN
 
 ConnStatuses == {"Schedule", "Running", "Done", "Fail", "Cancel"}
 TaskStatuses == {"Fail", "Schedule", "Running", "Done", "Cancel"}
 
-VARIABLES conn, task, disabled
-vars == <<conn, task, disabled>>
+VARIABLES conn, task, disabled, logsCancelled, claimPending
+vars == <<conn, task, disabled, logsCancelled, claimPending>>
 
 TypeOK ==
     /\ conn \in ConnStatuses
     /\ task \in TaskStatuses
     /\ disabled \in BOOLEAN
+    /\ logsCancelled \in BOOLEAN
+    /\ claimPending \in BOOLEAN
 
 Init ==
     /\ conn \in {"Cancel", "Done"}
     /\ task = "Fail"
     /\ disabled = (conn = "Cancel")
+    /\ logsCancelled = FALSE
+    /\ claimPending = FALSE
 
-(* cancelConnectorTasks: active logs cancelled, connector disabled. *)
-Disable ==
+(* Fixed disable: cancel active logs and latch CANCEL under one connector
+   lock, so no resume or claim mirror can interleave. *)
+DisableAtomic ==
+    /\ AtomicDisable
     /\ conn' = "Cancel"
     /\ task' = IF task \in {"Schedule", "Running"} THEN "Cancel" ELSE task
     /\ disabled' = TRUE
+    /\ logsCancelled' = FALSE
+    /\ UNCHANGED claimPending
+
+(* Current disable, first statement: active logs cancelled, connector not
+   latched yet. A failed task is left untouched. *)
+CancelLogs ==
+    /\ ~AtomicDisable
+    /\ logsCancelled = FALSE
+    /\ task' = IF task \in {"Schedule", "Running"} THEN "Cancel" ELSE task
+    /\ logsCancelled' = TRUE
+    /\ UNCHANGED <<conn, disabled, claimPending>>
+
+(* Current disable, second statement: the connector latch. *)
+DisableConn ==
+    /\ ~AtomicDisable
+    /\ logsCancelled = TRUE
+    /\ conn' = "Cancel"
+    /\ disabled' = TRUE
+    /\ logsCancelled' = FALSE
+    /\ UNCHANGED <<task, claimPending>>
 
 (* Explicit user re-enable (ScheduleConnectorTasks on an enabled connector). *)
 Enable ==
     /\ conn = "Cancel"
     /\ conn' = "Schedule"
     /\ disabled' = FALSE
-    /\ task' = task
+    /\ UNCHANGED <<task, logsCancelled, claimPending>>
 
 (* ResumeFailedSyncTask: FAIL -> SCHEDULE + connector mirror. Current design
    writes the mirror unconditionally; the fix refuses a disabled connector. *)
@@ -66,24 +103,43 @@ Resume ==
     /\ IF GuardedResume THEN conn # "Cancel" ELSE TRUE
     /\ task' = "Schedule"
     /\ conn' = "Schedule"
-    /\ disabled' = disabled
+    /\ UNCHANGED <<disabled, logsCancelled, claimPending>>
 
-(* Scheduler discovery + ClaimTask: only while the connector gate is open. *)
-Claim ==
+(* ClaimTask: the task row is claimed before the connector mirror. *)
+ClaimTask ==
     /\ task = "Schedule"
     /\ conn = "Schedule"
+    /\ claimPending = FALSE
     /\ task' = "Running"
+    /\ claimPending' = TRUE
+    /\ UNCHANGED <<conn, disabled, logsCancelled>>
+
+(* MarkConnectorRunning: the mirror. Current design writes it without a status
+   condition; the fix skips a connector that disable latched to CANCEL. *)
+MirrorRunning ==
+    /\ claimPending = TRUE
+    /\ IF GuardedMirror THEN conn # "Cancel" ELSE TRUE
     /\ conn' = "Running"
-    /\ disabled' = disabled
+    /\ claimPending' = FALSE
+    /\ UNCHANGED <<task, disabled, logsCancelled>>
 
 (* CompleteSyncTask settlement (no sibling work). *)
 Complete ==
     /\ task = "Running"
+    /\ claimPending = FALSE
     /\ task' = "Done"
     /\ conn' = "Done"
-    /\ disabled' = disabled
+    /\ UNCHANGED <<disabled, logsCancelled, claimPending>>
 
-Next == Disable \/ Enable \/ Resume \/ Claim \/ Complete
+Next ==
+    \/ DisableAtomic
+    \/ CancelLogs
+    \/ DisableConn
+    \/ Enable
+    \/ Resume
+    \/ ClaimTask
+    \/ MirrorRunning
+    \/ Complete
 
 (* A disabled connector stays disabled until an explicit enable: no task
    command may quietly reopen the discovery gate. *)

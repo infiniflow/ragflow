@@ -35,6 +35,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -273,10 +274,27 @@ type boxOAuthTokenResponse struct {
 
 // cancelConnectorTasks Stop connector tasks
 func (s *ConnectorService) cancelConnectorTasks(ctx context.Context, connectorID string) error {
-	if err := s.connectorDAO.CancelRunningOrScheduledLogs(ctx, dao.DB, connectorID); err != nil {
-		return err
-	}
-	return s.connectorDAO.UpdateByID(ctx, dao.DB, connectorID, map[string]interface{}{"status": string(entity.TaskStatusCancel)})
+	// Cancel the active logs and latch the connector CANCEL in one transaction,
+	// with the connector row locked first. ResumeFailedSyncTask takes the same
+	// lock before it reads the connector status, so a resume cannot slip
+	// between the two statements and leave a SCHEDULE task on a disabled
+	// connector.
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		lock := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			lock = lock.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		var connector entity.Connector
+		if err := lock.Select("id").Where("id = ?", connectorID).Take(&connector).Error; err != nil {
+			return err
+		}
+		if err := s.connectorDAO.CancelRunningOrScheduledLogs(ctx, tx, connectorID); err != nil {
+			return err
+		}
+		return tx.WithContext(ctx).Model(&entity.Connector{}).
+			Where("id = ?", connectorID).
+			Update("status", string(entity.TaskStatusCancel)).Error
+	})
 }
 
 // CreateConnector creates a connector owned by the current user.

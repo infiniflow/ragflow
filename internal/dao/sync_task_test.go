@@ -258,3 +258,37 @@ func TestGetTaskContextKeepsCredentialsEncrypted(t *testing.T) {
 		t.Fatalf("connector config = %#v, want the stored value", taskContext.Connector.Config)
 	}
 }
+
+// MarkConnectorRunning must not reopen the scheduler discovery gate on a
+// connector the user disabled; disable latches CANCEL until an explicit enable.
+func TestMarkConnectorRunningSkipsDisabledConnector(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatalf("migrate connector: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		from string
+		want string
+	}{
+		{"disabled", SyncStatusCancel, SyncStatusCancel},
+		{"enabled", SyncStatusSchedule, SyncStatusRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "conn-" + tc.name
+			if err := db.Create(&entity.Connector{ID: id, TenantID: "tenant-1", Name: id, Source: "s3", Config: entity.ConnectorConfig{}, Status: tc.from}).Error; err != nil {
+				t.Fatalf("seed connector: %v", err)
+			}
+			if err := NewSyncTaskDAO(db).MarkConnectorRunning(context.Background(), id); err != nil {
+				t.Fatalf("MarkConnectorRunning: %v", err)
+			}
+			var connector entity.Connector
+			if err := db.First(&connector, "id = ?", id).Error; err != nil {
+				t.Fatalf("load connector: %v", err)
+			}
+			if connector.Status != tc.want {
+				t.Fatalf("connector status = %s, want %s", connector.Status, tc.want)
+			}
+		})
+	}
+}
