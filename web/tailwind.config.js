@@ -36,7 +36,7 @@ module.exports = {
         input: 'hsl(var(--input))',
         ring: 'hsl(var(--ring))',
         background: 'hsl(var(--background))',
-        foreground: 'var(--colors-text-neutral-strong)',
+        foreground: 'rgb(var(--text-primary) / <alpha-value>)',
 
         'text-badge': 'var(--text-badge)',
         'text-title': 'var(--text-title)',
@@ -103,10 +103,6 @@ module.exports = {
           DEFAULT: 'hsl(var(--primary))',
           foreground: 'hsl(var(--primary-foreground))',
         },
-        secondary: {
-          DEFAULT: 'var(--background-inverse-strong)',
-          foreground: 'var(--background-inverse-strong-foreground)',
-        },
         destructive: {
           DEFAULT: 'hsl(var(--destructive))',
           foreground: 'hsl(var(--destructive-foreground))',
@@ -122,10 +118,6 @@ module.exports = {
         popover: {
           DEFAULT: 'hsl(var(--popover))',
           foreground: 'hsl(var(--popover-foreground))',
-        },
-        card: {
-          DEFAULT: 'var(--background-inverse-standard)',
-          foreground: 'var(--background-inverse-standard-foreground)',
         },
         sidebar: {
           DEFAULT: 'hsl(var(--sidebar-background))',
