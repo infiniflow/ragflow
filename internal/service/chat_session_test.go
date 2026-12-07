@@ -29,7 +29,8 @@ type fakeSessionStore struct {
 	mu            sync.Mutex
 	sessions      map[string]*entity.ChatSession
 	dialogs       map[string]*entity.Chat
-	dialogExists  map[string]bool // key: tenantID|chatID
+	dialogExists  map[string]bool  // key: tenantID|chatID
+	chatACLs      map[string]int32 // key: userID|chatID
 	getByIDErr    error
 	createErr     error
 	updateByIDErr error
@@ -49,6 +50,7 @@ func newFakeSessionStore() *fakeSessionStore {
 		sessions:     make(map[string]*entity.ChatSession),
 		dialogs:      make(map[string]*entity.Chat),
 		dialogExists: make(map[string]bool),
+		chatACLs:     make(map[string]int32),
 	}
 }
 
@@ -256,6 +258,53 @@ func (f *fakeSessionStore) CheckResource(ctx context.Context, ref permission.Res
 		return nil
 	}
 	return permission.ErrPermissionDenied
+}
+
+func (f *fakeSessionStore) CheckFeature(context.Context, permission.Feature, permission.Action) error {
+	return nil
+}
+
+func (f *fakeSessionStore) CheckTenant(ctx context.Context, tenantID string, requirement permission.TenantRequirement) error {
+	if requirement == permission.TenantOwner && permission.UserIDFromContext(ctx) == tenantID {
+		return nil
+	}
+	return permission.ErrPermissionDenied
+}
+
+func (f *fakeSessionStore) CheckResourcePermission(ctx context.Context, ref permission.ResourceRef, required int32) error {
+	if ref.Kind == permission.ResourceKindChat {
+		if granted, ok := f.chatACLs[permission.UserIDFromContext(ctx)+"|"+ref.ID]; ok {
+			var implies int32
+			switch required {
+			case permission.ResourcePermissionRead:
+				implies = permission.ResourcePermissionRead | permission.ResourcePermissionWrite | permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionWrite:
+				implies = permission.ResourcePermissionWrite | permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionManage:
+				implies = permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionOwner:
+				implies = permission.ResourcePermissionOwner
+			default:
+				return permission.ErrInvalidPermission
+			}
+			if granted&implies != 0 {
+				return nil
+			}
+			return permission.ErrPermissionDenied
+		}
+	}
+	operation := permission.OperationRead
+	switch required {
+	case permission.ResourcePermissionRead:
+		operation = permission.OperationRead
+	case permission.ResourcePermissionWrite:
+		operation = permission.OperationUpdate
+	case permission.ResourcePermissionManage:
+		operation = permission.OperationDelete
+	default:
+		return permission.ErrInvalidPermission
+	}
+	return f.CheckResource(ctx, ref, operation)
 }
 
 func (f *fakeSessionStore) Scope(ctx context.Context, query permission.ScopeQuery) (permission.Scope, error) {
@@ -1876,6 +1925,7 @@ func TestUpdateSession_SessionCreatorCanRenameInSharedChat(t *testing.T) {
 	// Re-attribute the session to the requester: a team member may still
 	// rename sessions they created themselves on the shared chat.
 	store.sessions["session-1"].UserID = strPtr("user-1")
+	store.chatACLs["user-1|chat-1"] = permission.ResourcePermissionWrite
 
 	resp, code, err := svc.UpdateSession(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", map[string]interface{}{"name": "renamed"})
 	if err != nil {
