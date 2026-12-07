@@ -59,6 +59,12 @@ func canonicalCharsetLabel(label string) string {
 // The "gb2312" label maps to GBK, not HZGB2312: mail labeled gb2312 carries
 // plain 8-bit GB2312 bytes, while HZGB2312 only decodes the 7-bit HZ escape
 // form used under the distinct "hz-gb-2312" label.
+//
+// Korean code page 949 (Unified Hangul Code) is labeled "cp949", "ms949",
+// "uhc" or "x-windows-949" by Python, Java and many Korean mail systems.
+// None of these is a WHATWG label, so htmlcharset.Lookup does not know them;
+// they map to korean.EUCKR, which decodes the full code page 949 (EUC-KR plus
+// the 8,822 extra Hangul syllables such as "똠" and "뷁").
 func CharsetEncoding(charset string) (encoding.Encoding, bool) {
 	switch canonicalCharsetLabel(charset) {
 	case "gb2312", "gbk":
@@ -71,7 +77,7 @@ func CharsetEncoding(charset string) (encoding.Encoding, bool) {
 		return traditionalchinese.Big5, true
 	case "shiftjis", "sjis":
 		return japanese.ShiftJIS, true
-	case "euckr":
+	case "euckr", "cp949", "ms949", "uhc", "xwindows949":
 		return korean.EUCKR, true
 	case "iso88591", "latin1":
 		return charmap.ISO8859_1, true
