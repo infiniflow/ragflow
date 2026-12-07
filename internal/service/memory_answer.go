@@ -185,6 +185,7 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 	}
 
 	references, contextText, truncated := memoryAnswerContext(rows, maxTokens)
+	writeMemoryAnswerTrace(req.FactTraceID, rows, references, maxTokens, truncated)
 	response := &AnswerMemoryResponse{
 		BasedOn:          references,
 		ContextTruncated: truncated,

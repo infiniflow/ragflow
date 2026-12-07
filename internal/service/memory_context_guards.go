@@ -83,10 +83,17 @@ const (
 // page, i.e. no cap at all). Rows past the page are returned untouched so the
 // caller's own cut still sees them.
 func applyMemoryContextGuards(rows []*memoryFusionScore, params map[string]interface{}, pageLen int) []*memoryFusionScore {
+	return applyMemoryContextGuardsTraced(rows, params, pageLen, nil)
+}
+
+func applyMemoryContextGuardsTraced(rows []*memoryFusionScore, params map[string]interface{}, pageLen int, trace *memoryFactTrace) []*memoryFusionScore {
 	if len(rows) == 0 {
 		return rows
 	}
+	before := rows
 	rows = memoryGuardEvidenceFloor(rows, params)
+	trace.guardChanges(before, rows, "evidence_floor")
+	trace.fused("guard_evidence_floor", rows)
 	if len(rows) == 0 {
 		return rows
 	}
@@ -94,14 +101,28 @@ func applyMemoryContextGuards(rows []*memoryFusionScore, params map[string]inter
 		pageLen = len(rows)
 	}
 	if pageLen == len(rows) {
+		before = rows
 		rows = memoryGuardObservationQuota(rows, params)
-		return memoryGuardFactPoolBudget(rows, params)
+		trace.guardChanges(before, rows, "observation_quota")
+		trace.fused("guard_observation_quota", rows)
+		before = rows
+		rows = memoryGuardFactPoolBudget(rows, params)
+		trace.guardChanges(before, rows, "fact_pool_budget")
+		trace.fused("guard_fact_pool_budget", rows)
+		return rows
 	}
 	page := make([]*memoryFusionScore, 0, len(rows))
 	page = append(page, rows[:pageLen]...)
 	page = memoryGuardObservationQuota(page, params)
+	stage := append(append([]*memoryFusionScore(nil), page...), rows[pageLen:]...)
+	trace.guardChanges(rows, stage, "observation_quota")
+	trace.fused("guard_observation_quota", stage)
+	before = stage
 	page = memoryGuardFactPoolBudget(page, params)
-	return append(page, rows[pageLen:]...)
+	stage = append(page, rows[pageLen:]...)
+	trace.guardChanges(before, stage, "fact_pool_budget")
+	trace.fused("guard_fact_pool_budget", stage)
+	return stage
 }
 
 func memoryGuardEvidenceFloor(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {

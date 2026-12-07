@@ -38,6 +38,30 @@ type memoryFactTrace struct {
 	FusionDecisions []memoryFactFusionDecision `json:"fusion_decisions,omitempty"`
 	DedupDecisions  []memoryFactDedupDecision  `json:"dedup_decisions,omitempty"`
 	Backfilled      []memoryFactBackfill       `json:"backfilled,omitempty"`
+	GuardDecisions  []memoryGuardDecision      `json:"guard_decisions,omitempty"`
+}
+
+type memoryGuardDecision struct {
+	DocumentID  string `json:"document_id"`
+	MessageID   string `json:"message_id"`
+	MessageType string `json:"message_type"`
+	Reason      string `json:"reason"`
+}
+
+func (t *memoryFactTrace) guardChanges(before, after []*memoryFusionScore, reason string) {
+	if t == nil {
+		return
+	}
+	retained := make(map[string]struct{}, len(after))
+	for _, row := range after {
+		retained[memoryRowKey(row.Row)] = struct{}{}
+	}
+	for _, row := range before {
+		id := memoryRowKey(row.Row)
+		if _, ok := retained[id]; !ok {
+			t.GuardDecisions = append(t.GuardDecisions, memoryGuardDecision{DocumentID: id, MessageID: memoryStringParam(row.Row["message_id"]), MessageType: memoryStringParam(row.Row["message_type"]), Reason: reason})
+		}
+	}
 }
 
 // RRF ranks refer to the sorted, untruncated candidates before observation
@@ -71,21 +95,25 @@ type memoryFactBackfill struct {
 }
 
 type memoryFactTraceStage struct {
-	Name       string               `json:"name"`
-	Candidates int                  `json:"candidates"`
-	Facts      []memoryFactTraceRow `json:"facts"`
+	Name         string               `json:"name"`
+	Candidates   int                  `json:"candidates"`
+	Facts        []memoryFactTraceRow `json:"facts"`
+	Observations []memoryFactTraceRow `json:"observations,omitempty"`
+	OtherRows    []memoryFactTraceRow `json:"other_rows,omitempty"`
 }
 
 type memoryFactTraceRow struct {
-	Rank       int                `json:"rank"`
-	MessageID  string             `json:"message_id"`
-	DocumentID string             `json:"document_id,omitempty"`
-	SourceID   string             `json:"source_id,omitempty"`
-	SessionID  string             `json:"session_id,omitempty"`
-	ValidAt    string             `json:"valid_at,omitempty"`
-	Content    string             `json:"content"`
-	Score      float64            `json:"score"`
-	Sources    []memoryFactSource `json:"sources,omitempty"`
+	Rank             int                `json:"rank"`
+	MessageID        string             `json:"message_id"`
+	DocumentID       string             `json:"document_id,omitempty"`
+	SourceID         string             `json:"source_id,omitempty"`
+	SessionID        string             `json:"session_id,omitempty"`
+	ValidAt          string             `json:"valid_at,omitempty"`
+	Content          string             `json:"content"`
+	Score            float64            `json:"score"`
+	Sources          []memoryFactSource `json:"sources,omitempty"`
+	MessageType      string             `json:"message_type,omitempty"`
+	SourceMessageIDs []int64            `json:"source_message_ids,omitempty"`
 }
 
 func startMemoryFactTrace(params map[string]interface{}, limit, offset int) *memoryFactTrace {
@@ -104,16 +132,23 @@ func (t *memoryFactTrace) stage(name string, count int, rowAt func(int) (map[str
 	stage := memoryFactTraceStage{Name: name, Candidates: count, Facts: make([]memoryFactTraceRow, 0, count)}
 	for index := 0; index < count; index++ {
 		row, score := rowAt(index)
-		if memoryStringParam(row["message_type"]) != "memory_facts" {
-			continue
-		}
-		stage.Facts = append(stage.Facts, memoryFactTraceRow{
+		kind := memoryStringParam(row["message_type"])
+		meta := decodeMemoryRowMeta(row["meta"])
+		item := memoryFactTraceRow{
 			Rank: index + 1, MessageID: memoryStringParam(row["message_id"]),
 			DocumentID: memoryStringParam(row["id"]), SourceID: memoryStringParam(row["source_id"]),
 			SessionID: memoryStringParam(row["session_id"]), ValidAt: memoryStringParam(row["valid_at"]),
 			Content: memoryStringParam(row["content"]), Score: score,
-			Sources: decodeMemoryRowMeta(row["meta"]).Sources,
-		})
+			Sources: meta.Sources, MessageType: kind, SourceMessageIDs: meta.SourceMessageIDs,
+		}
+		switch kind {
+		case "memory_facts":
+			stage.Facts = append(stage.Facts, item)
+		case memoryObservationType:
+			stage.Observations = append(stage.Observations, item)
+		default:
+			stage.OtherRows = append(stage.OtherRows, item)
+		}
 	}
 	t.Stages = append(t.Stages, stage)
 }
@@ -229,5 +264,47 @@ func (t *memoryFactTrace) write() {
 	}
 	if err != nil {
 		common.Warn("memory: could not save fact retrieval trace: " + err.Error())
+	}
+}
+
+// writeMemoryAnswerTrace records the actual context selection separately from
+// the retrieval trace, which is written before AnswerMemory assembles rows.
+func writeMemoryAnswerTrace(id string, rows []map[string]interface{}, refs []MemoryAnswerReference, maxTokens int, truncated bool) {
+	directory := os.Getenv("RAGFLOW_MEMORY_TRACE_DIR")
+	if directory == "" || !memoryFactTraceID.MatchString(id) {
+		return
+	}
+	type selection struct {
+		MessageID     string `json:"message_id"`
+		MessageType   string `json:"message_type"`
+		RetrievalRank int    `json:"retrieval_rank"`
+		AnswerRank    int    `json:"answer_rank,omitempty"`
+		Status        string `json:"status"`
+	}
+	sent := make(map[string]int, len(refs))
+	for i, ref := range refs {
+		sent[ref.MessageType+"\x00"+ref.MessageID] = i + 1
+	}
+	items := make([]selection, 0, len(rows))
+	for i, row := range rows {
+		mid, kind := memoryStringParam(row["message_id"]), memoryStringParam(row["message_type"])
+		rank := sent[kind+"\x00"+mid]
+		status := "context_budget"
+		if rank > 0 {
+			status = "sent"
+		} else if strings.TrimSpace(memoryStringParam(row["content"])) == "" {
+			status = "empty_content"
+		}
+		items = append(items, selection{MessageID: mid, MessageType: kind, RetrievalRank: i + 1, AnswerRank: rank, Status: status})
+	}
+	file, err := os.CreateTemp(directory, id+"_answer-*.json")
+	if err == nil {
+		err = json.NewEncoder(file).Encode(map[string]interface{}{"id": id, "max_tokens": maxTokens, "context_truncated": truncated, "rows": items})
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		common.Warn("memory: could not save answer context trace: " + err.Error())
 	}
 }

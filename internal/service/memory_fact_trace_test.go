@@ -28,3 +28,23 @@ func TestMemoryFusionTracePreservesFactAndObservation(t *testing.T) {
 		t.Fatalf("decision = %+v", d)
 	}
 }
+
+func TestMemoryTraceIncludesObservationAndGuardDrops(t *testing.T) {
+	fact := &memoryFusionScore{Row: map[string]interface{}{"id": "f1", "message_id": "1", "message_type": "memory_facts", "content": "source"}}
+	obs1 := &memoryFusionScore{Row: map[string]interface{}{"id": "o1", "message_id": "2", "message_type": memoryObservationType, "content": "first"}}
+	obs2 := &memoryFusionScore{Row: map[string]interface{}{"id": "o2", "message_id": "3", "message_type": memoryObservationType, "content": "second"}}
+	trace := &memoryFactTrace{}
+	result := applyMemoryContextGuardsTraced([]*memoryFusionScore{fact, obs1, obs2}, map[string]interface{}{"observation_quota": 0.5}, 3, trace)
+	if len(result) != 2 || len(trace.GuardDecisions) != 1 || trace.GuardDecisions[0].MessageID != "3" || trace.GuardDecisions[0].Reason != "observation_quota" {
+		t.Fatalf("result=%d decisions=%+v", len(result), trace.GuardDecisions)
+	}
+	var found bool
+	for _, stage := range trace.Stages {
+		if stage.Name == "guard_observation_quota" && len(stage.Observations) == 1 && stage.Observations[0].MessageID == "2" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("observation stage missing: %+v", trace.Stages)
+	}
+}

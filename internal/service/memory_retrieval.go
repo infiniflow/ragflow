@@ -324,7 +324,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// conflict instead of quoting only the half that ranked first.
 	candidates = pairMemoryConflicts(candidates, offset+topN)
 	trace.fused("conflict_pairing", candidates)
-	candidates = applyMemoryContextGuards(candidates, params, offset+topN)
+	candidates = applyMemoryContextGuardsTraced(candidates, params, offset+topN, trace)
 	trace.fused("context_guards", candidates)
 
 	// The ordered-aspect sequence is not a relevance row and cannot win a place
