@@ -71,6 +71,7 @@ var registry = map[string]Factory{
 	"search_my_dateset":          buildRetrievalTool,
 	"search1api":                 buildSearch1APITool,
 	"search1api_crawl":           buildSearch1APICrawlTool,
+	"searchapi":                  buildSearchAPITool,
 	"searxng":                    buildSearXNGTool,
 	"sofya":                      buildSofyaTool,
 	"specstream":                 buildSpecStreamTool,
@@ -102,6 +103,7 @@ var canvasToolNames = map[string]string{
 	"queritsearch":      "querit_search",
 	"search1apicrawl":   "search1api_crawl",
 	"search1apisearch":  "search1api",
+	"searchapisearch":   "searchapi",
 	"sofyasearch":       "sofya",
 	"specstreamextract": "specstream_extract",
 	"specstreamsearch":  "specstream",
@@ -961,6 +963,48 @@ func buildPerplexityTool(params map[string]any) (einotool.BaseTool, error) {
 		defaults.TopN = topN
 	}
 	return newPerplexityTool(nil, apiKey, defaults), nil
+}
+
+func buildSearchAPITool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := searchAPIDefaults{}
+	apiKey := ""
+	if value, ok := params["api_key"]; ok {
+		var valid bool
+		apiKey, valid = value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "searchapi")
+		}
+	}
+	if value, ok := params["time_period"]; ok {
+		timePeriod, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(timePeriod))
+		if !valid || (normalized != "" && !slices.Contains(searchAPITimePeriodValues, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q requires time_period to be any, last_hour, last_day, last_week, last_month, last_year, or blank for the default", "searchapi")
+		}
+		defaults.TimePeriod = normalized
+	}
+	if value, ok := params["country"]; ok {
+		country, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param country", "searchapi")
+		}
+		defaults.Country = strings.TrimSpace(country)
+	}
+	if value, ok := params["language"]; ok {
+		language, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param language", "searchapi")
+		}
+		defaults.Language = strings.TrimSpace(language)
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := strictInt(value)
+		if !valid || topN <= 0 || topN > searchAPIMaxResults {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "searchapi", searchAPIMaxResults)
+		}
+		defaults.TopN = topN
+	}
+	return newSearchAPITool(nil, apiKey, defaults), nil
 }
 
 func buildDatacircleTool(params map[string]any) (einotool.BaseTool, error) {

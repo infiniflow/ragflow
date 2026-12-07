@@ -2981,6 +2981,18 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       search1APICrawlUrl: '网页地址',
       search1APICrawlUrlTip:
         '要读取页面的完整 HTTP 或 HTTPS 地址。作为智能体工具时，由智能体提供地址。',
+      searchApiSearch: 'SearchApi',
+      searchApiSearchDescription:
+        '基于 SearchApi 的 Google 网页搜索组件。每条结果包含标题、URL、摘要，以及（如已知）发布日期。需要配置 API Key。',
+      searchApiTimePeriod: '时间范围',
+      searchApiTimePeriodTip: '按发布时间限制搜索结果。',
+      searchApiTimePeriodAny: '不限',
+      searchApiTimePeriodHour: '过去一小时',
+      searchApiTimePeriodDay: '过去一天',
+      searchApiTimePeriodWeek: '过去一周',
+      searchApiTimePeriodMonth: '过去一月',
+      searchApiTimePeriodYear: '过去一年',
+      searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',

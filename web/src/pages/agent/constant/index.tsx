@@ -380,6 +380,34 @@ export const initialSearch1APICrawlValues = {
   },
 };
 
+export enum SearchApiTimePeriod {
+  Any = 'any',
+  LastHour = 'last_hour',
+  LastDay = 'last_day',
+  LastWeek = 'last_week',
+  LastMonth = 'last_month',
+  LastYear = 'last_year',
+}
+
+export const initialSearchApiValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  time_period: SearchApiTimePeriod.Any,
+  country: 'us',
+  language: 'en',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
 export const initialSpecStreamSearchValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
@@ -1025,6 +1053,7 @@ export const RestrictedUpstreamMap = {
   [Operator.SofyaSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APISearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APICrawl]: [Operator.Begin],
+  [Operator.SearchApiSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
@@ -1091,6 +1120,7 @@ export const NodeMap = {
   [Operator.SofyaSearch]: 'ragNode',
   [Operator.Search1APISearch]: 'ragNode',
   [Operator.Search1APICrawl]: 'ragNode',
+  [Operator.SearchApiSearch]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',
