@@ -1203,16 +1203,18 @@ func (s *ChatSessionService) ChatCompletions(
 			if session.Source == entity.ChatSessionSourceEmbedWeb {
 				return fail(common.NewCodedError(common.CodeForbidden, errEmbedWebSessionReadOnly.Error()))
 			}
-		} else if storeHistoryMessages {
-			session, err = s.createSessionForCompletion(ctx, chatID, dialog)
-			if err != nil {
-				return fail(err)
+		} else {
+			if storeHistoryMessages {
+				session, err = s.createSessionForCompletion(ctx, chatID, dialog)
+				if err != nil {
+					return fail(err)
+				}
+				sessionID = session.ID
+				// Fresh-session requests (e.g. the benchmark) carry no session_id,
+				// so the correlation tag has to be (re)applied with the id the
+				// server just allocated.
+				ctx = common.WithSessionID(ctx, sessionID)
 			}
-			sessionID = session.ID
-			// Fresh-session requests (e.g. the benchmark) carry no session_id,
-			// so the correlation tag has to be (re)applied with the id the
-			// server just allocated.
-			ctx = common.WithSessionID(ctx, sessionID)
 		}
 
 		if storeHistoryMessages {
