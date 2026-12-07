@@ -192,6 +192,7 @@ The Go services use Kvrocks as their Redis-compatible cache. NATS JetStream prov
   The optional ACL username used when connecting to Kvrocks. Leave it empty when the server uses the default user.
 - `KVROCKS_TLS`
   Set to `true` to enable TLS for the Kvrocks connection. Defaults to `false`.
+  The bundled Kvrocks service serves plaintext only. Enable TLS only when the connection targets a TLS-enabled server.
 - `KVROCKS_TLS_CA_FILE`
   Optional path to a PEM-encoded CA bundle inside the RAGFlow container when `KVROCKS_TLS=true`.
 

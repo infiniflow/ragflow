@@ -103,7 +103,7 @@ Kvrocks provides the Redis-compatible cache. It is separate from the NATS JetStr
 - `KVROCKS_USERNAME`
   Optional ACL username for Kvrocks or a managed Redis-compatible service that uses RBAC.
 - `KVROCKS_TLS`
-  Set to `true` to enable TLS for the Kvrocks/Redis connection. Required for managed services such as Amazon ElastiCache that enforce in-transit encryption. Defaults to empty (plain TCP).
+  Set to `true` to enable TLS for the Kvrocks/Redis connection. Required for managed services such as Amazon ElastiCache that enforce in-transit encryption. Defaults to empty (plain TCP). The bundled Kvrocks service serves plaintext only; enable TLS only when connecting to a TLS-enabled external server.
 - `KVROCKS_TLS_CA_FILE`
   Optional path to a PEM CA bundle added to the system root CAs when TLS is enabled. Leave empty to use the system roots (suitable for publicly trusted certificates such as ElastiCache's).
 
