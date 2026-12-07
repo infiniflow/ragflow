@@ -129,3 +129,62 @@ func TestFailTaskKeepsConnectorDiscoverableWithPendingTask(t *testing.T) {
 		t.Fatalf("connector status = %s, want schedule while a sibling task is pending", connectorStatus)
 	}
 }
+
+// A running sibling may reschedule itself after the failing task settles. The
+// connector must stay SCHEDULE, otherwise that rescheduled row is not
+// discoverable and the sibling stalls until an unrelated status change.
+func TestFailTaskKeepsConnectorDiscoverableWithRunningSibling(t *testing.T) {
+	db := setupSyncSettleTestDB(t)
+	seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, false)
+	sibling := entity.SyncLogs{
+		ID:          "task-sibling",
+		ConnectorID: "conn-1",
+		KbID:        "kb-2",
+		TaskType:    TaskTypeSync,
+		Status:      SyncStatusRunning,
+	}
+	if err := db.Create(&sibling).Error; err != nil {
+		t.Fatalf("seed running sibling: %v", err)
+	}
+	dao := NewSyncTaskDAO(db)
+	if err := dao.FailTask(context.Background(), "task-1", "context load failed", 1); err != nil {
+		t.Fatalf("FailTask: %v", err)
+	}
+	taskStatus, connectorStatus := syncSettleStatuses(t, db, "task-1")
+	if taskStatus != SyncStatusFail {
+		t.Fatalf("task status = %s, want fail", taskStatus)
+	}
+	if connectorStatus != SyncStatusSchedule {
+		t.Fatalf("connector status = %s, want schedule while a sibling task is still running", connectorStatus)
+	}
+}
+
+func TestHandleTransientFailureKeepsConnectorDiscoverableWithRunningSibling(t *testing.T) {
+	db := setupSyncSettleTestDB(t)
+	seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, false)
+	sibling := entity.SyncLogs{
+		ID:          "task-sibling",
+		ConnectorID: "conn-1",
+		KbID:        "kb-2",
+		TaskType:    TaskTypeSync,
+		Status:      SyncStatusRunning,
+	}
+	if err := db.Create(&sibling).Error; err != nil {
+		t.Fatalf("seed running sibling: %v", err)
+	}
+	dao := NewSyncTaskDAO(db)
+	_, failed, err := dao.HandleTransientFailure(context.Background(), "task-1", "conn-1", "boom", "network", 1)
+	if err != nil {
+		t.Fatalf("HandleTransientFailure: %v", err)
+	}
+	if !failed {
+		t.Fatal("HandleTransientFailure did not exhaust the retry budget")
+	}
+	taskStatus, connectorStatus := syncSettleStatuses(t, db, "task-1")
+	if taskStatus != SyncStatusFail {
+		t.Fatalf("task status = %s, want fail", taskStatus)
+	}
+	if connectorStatus != SyncStatusSchedule {
+		t.Fatalf("connector status = %s, want schedule while a sibling task is still running", connectorStatus)
+	}
+}

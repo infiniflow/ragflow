@@ -370,15 +370,17 @@ func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, message string, erro
 }
 
 // settleConnectorStatus mirrors a terminal task status onto the connector,
-// keeping the connector SCHEDULE while any scheduled sync/prune task remains
-// so the scheduler scan can still discover pending work.
+// keeping the connector SCHEDULE while any scheduled or running sync/prune task
+// remains so the scheduler scan can still discover pending work. Running
+// siblings count as pending: they may reschedule themselves, and a terminal
+// status here would leave that rescheduled row undiscoverable.
 func settleConnectorStatus(ctx context.Context, tx *gorm.DB, connectorID, terminalStatus string) error {
 	if connectorID == "" {
 		return nil
 	}
 	var pending int64
 	if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
-		Where("connector_id = ? AND status = ? AND task_type IN ?", connectorID, SyncStatusSchedule, []string{TaskTypeSync, TaskTypePrune}).
+		Where("connector_id = ? AND status IN ? AND task_type IN ?", connectorID, []string{SyncStatusSchedule, SyncStatusRunning}, []string{TaskTypeSync, TaskTypePrune}).
 		Count(&pending).Error; err != nil {
 		return err
 	}
@@ -439,7 +441,7 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 		if connectorID == "" {
 			return nil
 		}
-		return tx.Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", connectorStatus).Error
+		return settleConnectorStatus(ctx, tx, connectorID, connectorStatus)
 	})
 	return attempts, failed, err
 }
