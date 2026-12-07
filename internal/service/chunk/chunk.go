@@ -1095,10 +1095,10 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 			case "id":
 				result["chunk_id"] = v
 			case "content_with_weight":
-				result["content_with_weight"] = v
+				result["content"] = v
 			case "content":
-				if _, ok := result["content_with_weight"]; !ok {
-					result["content_with_weight"] = v
+				if _, ok := result["content"]; !ok {
+					result["content"] = v
 				}
 			case "docnm":
 				result["docnm_kwd"] = v
@@ -1135,7 +1135,6 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 			}
 		}
 		result["id"] = result["chunk_id"]
-		result["content"] = result["content_with_weight"]
 		utility.SetFieldArray(result, "important_keywords", result["important_kwd"])
 		utility.SetFieldArray(result, "questions", result["question_kwd"])
 		result["document_id"] = req.DocID

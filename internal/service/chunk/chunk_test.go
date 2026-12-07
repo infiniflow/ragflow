@@ -788,8 +788,8 @@ func TestListBuildsMatchTextExprForKeywords(t *testing.T) {
 			t.Fatalf("SelectFields = %#v, missing %q", engine.searchReq.SelectFields, field)
 		}
 	}
-	if got := resp.Chunks[0]["content_with_weight"]; got != "weighted invoice terms body" {
-		t.Fatalf("formatted content_with_weight = %#v, want %q", got, "weighted invoice terms body")
+	if got := resp.Chunks[0]["content"]; got != "weighted invoice terms body" {
+		t.Fatalf("formatted content = %#v, want %q", got, "weighted invoice terms body")
 	}
 	if len(engine.searchReq.MatchExprs) != 1 {
 		t.Fatalf("MatchExprs length = %d, want 1", len(engine.searchReq.MatchExprs))
