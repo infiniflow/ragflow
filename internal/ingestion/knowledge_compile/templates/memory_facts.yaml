@@ -75,8 +75,10 @@ config:
         rule: |
           - `name` is the statement itself, one or two sentences that read on their own. Resolve
             every relative time to an absolute date inside it ("yesterday" → "on November 12, 2024").
-          - `description` is the evidence: the source wording or the detail behind the statement,
-            never a second statement.
+          - `description` is a short, contiguous verbatim quote from the current conversation
+            window that supports the statement. Preserve the original wording and punctuation;
+            do not quote the earlier context, paraphrase or invent a quote. Leave it empty when
+            no single source passage supports the statement.
           - `fact_type` decides the fold: "world" for objective truth and for the user's
             preferences, rules, corrections, constraints, plans and traits, even when stated in a
             conversation; "assistant" for what the agent itself did, tried, found or decided.

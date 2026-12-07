@@ -1127,6 +1127,12 @@ func projectMemoryRow(entry *memoryFusionScore) map[string]interface{} {
 	// replaced live in it, and decoding per field would parse the same JSON
 	// twice for every returned row.
 	meta := decodeMemoryRowMeta(entry.Row["meta"])
+	if len(meta.Sources) > 0 {
+		message["sources"] = meta.Sources
+	}
+	if meta.Evidence != "" {
+		message["extraction_description"] = meta.Evidence
+	}
 	// context is the memory's own scope as the row was written. hindsight
 	// returns the per-fact `context` for the same purpose: "in this project"
 	// names nothing to a reader who cannot see which project the bank holds.

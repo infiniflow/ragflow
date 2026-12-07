@@ -175,7 +175,7 @@ func withObservationTime(config map[string]any, at time.Time) map[string]any {
 }
 
 // compileMemoryKind runs one memory pipeline over the conversation's windows.
-func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *CreateMemoryResponse, kind string, chunks []kccommon.Chunk, llmRef, sourceID, taskID string, conversationAt time.Time) ([]extractedMemory, error) {
+func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *CreateMemoryResponse, kind string, chunks []kccommon.Chunk, llmRef, sourceID, taskID string, conversationAt time.Time, windowSources map[string]memoryFactSource) ([]extractedMemory, error) {
 	template, err := builtinMemoryTemplate(kind)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errPermanentMemoryTask, err)
@@ -218,11 +218,11 @@ func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *Creat
 	if err != nil {
 		return nil, fmt.Errorf("%w: pipeline %s: %w", errMemoryChatCall, kind, err)
 	}
-	return memoryItemsFromProducts(outputs.Products, kind, sourceID, taskID, conversationAt, memoryScopeContext(mem)), nil
+	return memoryItemsFromProducts(outputs.Products, kind, sourceID, taskID, conversationAt, memoryScopeContext(mem), windowSources), nil
 }
 
 // memoryItemsFromProducts turns compiled rows into memory items.
-func memoryItemsFromProducts(products []kccommon.Product, kind string, sourceID, taskID string, conversationAt time.Time, context string) []extractedMemory {
+func memoryItemsFromProducts(products []kccommon.Product, kind string, sourceID, taskID string, conversationAt time.Time, context string, windowSources map[string]memoryFactSource) []extractedMemory {
 	items := make([]extractedMemory, 0, len(products))
 	for _, product := range products {
 		payload := map[string]any{}
@@ -230,6 +230,28 @@ func memoryItemsFromProducts(products []kccommon.Product, kind string, sourceID,
 			continue
 		}
 		if item, ok := memoryFactRow(payload, conversationAt, context); ok {
+			for _, id := range kccommon.MetaStringSlice(product.Meta, "source_chunk_ids") {
+				if source, exists := windowSources[id]; exists {
+					// Only label the model's description as a quotation when it is
+					// actually present in this window. The offsets always locate the
+					// complete original window when the description is a paraphrase.
+					if item.Meta.Evidence != "" && strings.Contains(source.windowText, item.Meta.Evidence) {
+						source.Evidence = item.Meta.Evidence
+						if strings.Count(source.windowText, item.Meta.Evidence) == 1 {
+							start := source.StartByte + strings.Index(source.windowText, item.Meta.Evidence)
+							end := start + len(item.Meta.Evidence)
+							for _, turn := range source.turnSpans {
+								if turn.start < end && start < turn.end {
+									source.EvidenceTurnNumbers = append(source.EvidenceTurnNumbers, turn.number)
+								}
+							}
+						}
+					}
+					source.windowText = ""
+					source.turnSpans = nil
+					item.Meta.Sources = append(item.Meta.Sources, source)
+				}
+			}
 			items = append(items, item)
 		}
 	}
@@ -424,16 +446,17 @@ func factKey(messageType, content string) string {
 // stub: it carries no statement and would only add a noisy row.
 func dedupeExtractedFacts(items []extractedMemory) []extractedMemory {
 	out := make([]extractedMemory, 0, len(items))
-	seen := make(map[string]struct{}, len(items))
+	seen := make(map[string]int, len(items))
 	for _, item := range items {
 		if utf8.RuneCountInString(normalizeFactText(item.Content)) < 2 {
 			continue
 		}
 		key := factKey(item.MessageType, item.Content)
-		if _, duplicate := seen[key]; duplicate {
+		if index, duplicate := seen[key]; duplicate {
+			out[index].Meta.Sources = append(out[index].Meta.Sources, item.Meta.Sources...)
 			continue
 		}
-		seen[key] = struct{}{}
+		seen[key] = len(out)
 		item.Content = strings.TrimSpace(item.Content)
 		out = append(out, item)
 	}

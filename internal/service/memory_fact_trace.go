@@ -43,14 +43,15 @@ type memoryFactTraceStage struct {
 }
 
 type memoryFactTraceRow struct {
-	Rank       int     `json:"rank"`
-	MessageID  string  `json:"message_id"`
-	DocumentID string  `json:"document_id,omitempty"`
-	SourceID   string  `json:"source_id,omitempty"`
-	SessionID  string  `json:"session_id,omitempty"`
-	ValidAt    string  `json:"valid_at,omitempty"`
-	Content    string  `json:"content"`
-	Score      float64 `json:"score"`
+	Rank       int                `json:"rank"`
+	MessageID  string             `json:"message_id"`
+	DocumentID string             `json:"document_id,omitempty"`
+	SourceID   string             `json:"source_id,omitempty"`
+	SessionID  string             `json:"session_id,omitempty"`
+	ValidAt    string             `json:"valid_at,omitempty"`
+	Content    string             `json:"content"`
+	Score      float64            `json:"score"`
+	Sources    []memoryFactSource `json:"sources,omitempty"`
 }
 
 func startMemoryFactTrace(params map[string]interface{}, limit, offset int) *memoryFactTrace {
@@ -77,6 +78,7 @@ func (t *memoryFactTrace) stage(name string, count int, rowAt func(int) (map[str
 			DocumentID: memoryStringParam(row["id"]), SourceID: memoryStringParam(row["source_id"]),
 			SessionID: memoryStringParam(row["session_id"]), ValidAt: memoryStringParam(row["valid_at"]),
 			Content: memoryStringParam(row["content"]), Score: score,
+			Sources: decodeMemoryRowMeta(row["meta"]).Sources,
 		})
 	}
 	t.Stages = append(t.Stages, stage)

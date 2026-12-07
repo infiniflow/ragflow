@@ -215,6 +215,9 @@ type consolidationSourceRow struct {
 // memory pipeline adds keys here instead of a column. The values the engine must
 // filter on are columns (consolidated_at, consolidation_failed_at).
 type memoryRowMeta struct {
+	// Sources identify the extraction windows that produced this fact. Turns
+	// are window-level candidates, not a claim of exact sentence attribution.
+	Sources []memoryFactSource `json:"sources,omitempty"`
 	// ObservationID is set on a source row merged into an observation.
 	ObservationID string `json:"observation_id,omitempty"`
 	// ObservationKey is an observation's stable identity.
@@ -287,7 +290,7 @@ type memoryRowMeta struct {
 // empty reports whether the row carries no state worth storing.
 func (m memoryRowMeta) empty() bool {
 	return m.ObservationID == "" && m.ObservationKey == "" && m.MergeGroup == "" &&
-		len(m.SourceMessageIDs) == 0 && len(m.History) == 0 && m.FactType == "" &&
+		len(m.SourceMessageIDs) == 0 && len(m.Sources) == 0 && len(m.History) == 0 && m.FactType == "" &&
 		m.FactKind == "" && m.Context == "" && len(m.Entities) == 0 && m.Evidence == "" &&
 		len(m.EntityKeys) == 0 && m.SupersededBy == "" &&
 		len(m.CausedBy) == 0 && m.FirstSeen == "" && m.LastSeen == "" && len(m.Aliases) == 0 &&

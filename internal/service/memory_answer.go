@@ -78,13 +78,14 @@ type MemoryAnswerReference struct {
 	MessageID string `json:"message_id,omitempty"`
 	// SourceID is the conversation message the row was extracted from, which is
 	// what a citation opens.
-	SourceID    string  `json:"source_id,omitempty"`
-	MessageType string  `json:"message_type,omitempty"`
-	Text        string  `json:"text"`
-	ValidAt     string  `json:"valid_at,omitempty"`
-	Score       float64 `json:"score"`
-	RerankScore float64 `json:"rerank_score,omitempty"`
-	Arms        string  `json:"retrieval,omitempty"`
+	SourceID    string             `json:"source_id,omitempty"`
+	MessageType string             `json:"message_type,omitempty"`
+	Text        string             `json:"text"`
+	ValidAt     string             `json:"valid_at,omitempty"`
+	Score       float64            `json:"score"`
+	RerankScore float64            `json:"rerank_score,omitempty"`
+	Arms        string             `json:"retrieval,omitempty"`
+	Sources     []memoryFactSource `json:"sources,omitempty"`
 }
 
 // AnswerMemoryResponse is the answer plus what it was built from.
@@ -260,6 +261,9 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 				ValidAt:     strings.TrimSpace(memoryStringParam(row["valid_at"])),
 				Score:       memoryNumberParam(row["score"]),
 				Arms:        strings.TrimSpace(memoryStringParam(row["retrieval"])),
+			}
+			if sources, ok := row["sources"].([]memoryFactSource); ok {
+				reference.Sources = sources
 			}
 			if reranked, ok := row["rerank_score"]; ok {
 				reference.RerankScore = memoryNumberParam(reranked)

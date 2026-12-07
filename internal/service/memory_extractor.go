@@ -163,6 +163,56 @@ type extractedMemory struct {
 	OccurredEnd   string `json:"occurred_end,omitempty"`
 }
 
+// A window can span multiple turns. Turn numbers are one-based within the raw
+// message and identify candidates in the input window, not exact attribution.
+type memoryFactSource struct {
+	RawMessageID        string `json:"raw_message_id,omitempty"`
+	WindowID            string `json:"window_id"`
+	StartByte           int    `json:"start_byte"`
+	EndByte             int    `json:"end_byte"`
+	TurnNumbers         []int  `json:"turn_numbers,omitempty"`
+	Evidence            string `json:"evidence,omitempty"`
+	EvidenceTurnNumbers []int  `json:"evidence_turn_numbers,omitempty"`
+	windowText          string
+	turnSpans           []memoryTurnSpan
+}
+
+type memoryTurnSpan struct{ start, end, number int }
+
+func memoryWindowSources(taskID, conversation string, turns []MemoryTurn) map[string]memoryFactSource {
+	spans := make([]memoryTurnSpan, 0, len(turns))
+	pos := 0
+	for i, turn := range turns {
+		text := renderTranscript([]MemoryTurn{turn})
+		spans = append(spans, memoryTurnSpan{pos, pos + len(text), i + 1})
+		pos += len(text) + 1
+	}
+	sources := make(map[string]memoryFactSource)
+	cursor := 0
+	for i, window := range splitMemoryWindows(conversation, memoryWindowCharBudget) {
+		if cursor > len(conversation) {
+			break
+		}
+		offset := strings.Index(conversation[cursor:], window)
+		if offset < 0 {
+			continue
+		}
+		start := cursor + offset
+		end := start + len(window)
+		id := fmt.Sprintf("%s#%d", taskID, i)
+		source := memoryFactSource{WindowID: id, StartByte: start, EndByte: end, windowText: window}
+		for _, turn := range spans {
+			if turn.start < end && start < turn.end {
+				source.TurnNumbers = append(source.TurnNumbers, turn.number)
+				source.turnSpans = append(source.turnSpans, turn)
+			}
+		}
+		sources[id] = source
+		cursor = end
+	}
+	return sources
+}
+
 type memoryExtractionCheckpoint struct {
 	MessageID     string        `json:"message_id"`
 	MessageType   string        `json:"message_type"`
@@ -610,9 +660,10 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
 	// across conversations, by consolidation.
 	chunks := memoryConversationChunks(sourceID, conversation, s.memorySessionContext(ctx, mem, msg), memoryScopeContext(mem))
+	windowSources := memoryWindowSources(sourceID, conversation, msg.turns())
 	collected := make([]extractedMemory, 0, len(kinds))
 	for _, kind := range kinds {
-		items, err := s.compileMemoryKind(runCtx, mem, kind, chunks, llmRef, sourceID, taskID, memoryReferenceTime(msg))
+		items, err := s.compileMemoryKind(runCtx, mem, kind, chunks, llmRef, sourceID, taskID, memoryReferenceTime(msg), windowSources)
 		if err != nil {
 			// A model that cannot be resolved (deleted, no access, malformed
 			// provider config) will never resolve on retry: keep it permanent.
@@ -841,6 +892,9 @@ func stringFromJSONMap(values entity.JSONMap, key string) string {
 // memory item. Field set matches buildRawMessage except message_type and
 // source_id, which listMemoryMessages uses to aggregate extracts.
 func buildExtractedMessage(sourceID int64, memoryID string, msg MemoryMessage, item extractedMemory) map[string]any {
+	for i := range item.Meta.Sources {
+		item.Meta.Sources[i].RawMessageID = strconv.FormatInt(sourceID, 10)
+	}
 	var storedInvalidAt any
 	if item.InvalidAt != "" {
 		storedInvalidAt = item.InvalidAt
