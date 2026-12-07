@@ -1488,7 +1488,8 @@ func (c *CLI) GetAPIServerInfo(serverName string) (ResponseIf, error) {
 	var result CommonDataResponse
 	result.Data = make(map[string]interface{})
 
-	if c.Config.APIClientConfig.APIServerMap == nil || c.Config.APIClientConfig.APIServerMap[serverName] == nil {
+	// Ingestor and syncer modes start without an API client config.
+	if c.Config.APIClientConfig == nil || c.Config.APIClientConfig.APIServerMap[serverName] == nil {
 		result.Data["api_server"] = "N/A"
 	} else {
 		result.Data["api_server"] = serverName
