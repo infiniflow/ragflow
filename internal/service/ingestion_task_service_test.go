@@ -651,7 +651,7 @@ func TestIngestionTaskServiceMarkFailedUpdatesTaskStatus(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	changed, err := svc.MarkFailed(ctx, "task-1", "")
+	changed, err := svc.MarkFailed(ctx, "task-1", "", "")
 	if err != nil {
 		t.Fatalf("MarkFailed failed: %v", err)
 	}
@@ -1810,7 +1810,7 @@ func TestIngestionTaskServiceMarkStoppedTransitionsStoppingTask(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkStopped(ctx, "task-1"); err != nil {
+	if err := svc.MarkStopped(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkStopped failed: %v", err)
 	}
 
@@ -1834,7 +1834,7 @@ func TestIngestionTaskServiceMarkStoppedIdempotentOnAlreadyStopped(t *testing.T)
 
 	svc := NewIngestionTaskService()
 	ctx := t.Context()
-	if err := svc.MarkStopped(ctx, "task-1"); err != nil {
+	if err := svc.MarkStopped(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkStopped on already STOPPED task should be idempotent, got: %v", err)
 	}
 }
@@ -1889,7 +1889,7 @@ func TestIngestionTaskServiceMarkFailedIdempotentOnAlreadyTerminal(t *testing.T)
 
 	svc := NewIngestionTaskService()
 	ctx := t.Context()
-	changed, err := svc.MarkFailed(ctx, "task-1", "")
+	changed, err := svc.MarkFailed(ctx, "task-1", "", "")
 	if err != nil {
 		t.Fatalf("MarkFailed on already COMPLETED task should be idempotent, got: %v", err)
 	}
@@ -2691,7 +2691,7 @@ func TestIngestionTaskServiceMarkFailedCarriesReason(t *testing.T) {
 	svc := NewIngestionTaskService()
 	svc.SetEventEmitter(emitter)
 	const reason = "boom: nil deref"
-	changed, err := svc.MarkFailed(ctx, "task-1", reason)
+	changed, err := svc.MarkFailed(ctx, "task-1", "", reason)
 	if err != nil {
 		t.Fatalf("MarkFailed failed: %v", err)
 	}

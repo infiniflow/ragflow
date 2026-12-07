@@ -305,7 +305,7 @@ func TestMarkFailedOrStoppedSkipsFailureLogOnAlreadyTerminalTask(t *testing.T) {
 	}
 
 	ingestor := newUnitIngestor("test", 1)
-	settled, failed, stopped := ingestor.markFailedOrStopped(t.Context(), taskID, "Task failed: timeout")
+	settled, failed, stopped := ingestor.markFailedOrStopped(t.Context(), taskID, "run-"+taskID, "Task failed: timeout")
 	if !settled {
 		t.Fatal("an already-terminal task should settle without a retry")
 	}
@@ -362,5 +362,78 @@ func TestSettleMessageRenewsDeliveryWhileTheTerminalWriteRetries(t *testing.T) {
 	}
 	if handle.nacks.Load() != 1 || handle.acks.Load() != 0 {
 		t.Fatalf("expected 1 Nack / 0 Ack, got nacks=%d acks=%d", handle.nacks.Load(), handle.acks.Load())
+	}
+}
+
+// A re-parse can reopen the task for a replacement run while the last delivery
+// retries its FAILED write. The retry must settle the message without touching
+// the replacement run: the failed run is already terminal (that is what allowed
+// the re-parse), and its own ledger entry is already written.
+func TestDeferTransientTaskLeavesAReplacementRunAlone(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	replacementRun := "run-replacement"
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Updates(map[string]any{"status": common.CREATED, "pipeline_log_id": replacementRun}).Error; err != nil {
+		t.Fatalf("rebind task to the replacement run: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	handle := &transientTaskHandle{delivered: 16, limit: 16, budgetKnown: true}
+	// The worker still carries the run it executed, not the replacement.
+	taskCtx := newTransientTaskCtx(t.Context(), taskID, docID, handle)
+
+	if handled := ingestor.deferTransientTask(t.Context(), taskCtx, nil, errors.New("Infinity is initing")); handled {
+		t.Fatal("a rebound task should settle the message instead of nacking it")
+	}
+	final, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if final.Status != common.CREATED {
+		t.Fatalf("task status = %s, want the replacement run's %s", final.Status, common.CREATED)
+	}
+	if final.RunID() != replacementRun {
+		t.Fatalf("run binding = %q, want %q", final.RunID(), replacementRun)
+	}
+	var terminalEvents int64
+	if err := db.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", replacementRun, dao.EventTypeTerminal).
+		Count(&terminalEvents).Error; err != nil {
+		t.Fatalf("count terminal events: %v", err)
+	}
+	if terminalEvents != 0 {
+		t.Fatalf("the failed run wrote %d terminal entries into the replacement run", terminalEvents)
+	}
+}
+
+// The same binding change must keep a stale stop from settling the replacement
+// run: RequestStop alone would move the reopened CREATED task straight to
+// STOPPED and leave the replacement run with a cancel entry it never earned.
+func TestMarkStoppedLeavesAReplacementRunAlone(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, _, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	replacementRun := "run-replacement"
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Updates(map[string]any{"status": common.CREATED, "pipeline_log_id": replacementRun}).Error; err != nil {
+		t.Fatalf("rebind task to the replacement run: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	if stopped := ingestor.markStopped(t.Context(), taskID, "run-"+taskID); !stopped {
+		t.Fatal("a stale stop should report the message settled")
+	}
+	final, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if final.Status != common.CREATED {
+		t.Fatalf("task status = %s, want the replacement run's %s", final.Status, common.CREATED)
 	}
 }

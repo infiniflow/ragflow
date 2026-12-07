@@ -44,6 +44,16 @@ func (IngestionTask) TableName() string {
 	return "ingestion_task"
 }
 
+// RunID returns the run binding as a plain string, or "" when the task never
+// opened a run. Callers compare it against the run they executed: a mismatch
+// means a re-parse has rebound the task to a replacement run.
+func (t *IngestionTask) RunID() string {
+	if t == nil || t.PipelineLogID == nil {
+		return ""
+	}
+	return *t.PipelineLogID
+}
+
 type IngestionTaskLog struct {
 	ID            int     `gorm:"column:id;primaryKey;autoIncrement;index:idx_ingestion_task_log_pipeline_id,priority:2" json:"id"`
 	TaskID        string  `gorm:"column:task_id;size:32;not null;index" json:"task_id"`

@@ -61,12 +61,29 @@ func (dao *IngestionTaskDAO) Create(ctx context.Context, db *gorm.DB, ingestionT
 
 // UpdateStatusIfCurrent updates the task status if its current status matches any of the given fromStatuses.
 func (dao *IngestionTaskDAO) UpdateStatusIfCurrent(ctx context.Context, db *gorm.DB, taskID string, fromStatuses []string, toStatus string) (bool, error) {
+	return dao.updateStatusIfCurrentAndRun(ctx, db, taskID, fromStatuses, "", toStatus)
+}
+
+// UpdateStatusIfCurrentAndRun is UpdateStatusIfCurrent that additionally
+// requires the task to still point at runID. Terminal writes use it because a
+// run that failed must not settle a task that a re-parse has already reopened
+// for a replacement run: the binding check rides in the same WHERE clause as
+// the status check, so a read-then-write window cannot reopen it. An empty
+// runID skips the binding check for callers that never bound a run.
+func (dao *IngestionTaskDAO) UpdateStatusIfCurrentAndRun(ctx context.Context, db *gorm.DB, taskID string, fromStatuses []string, runID, toStatus string) (bool, error) {
+	return dao.updateStatusIfCurrentAndRun(ctx, db, taskID, fromStatuses, runID, toStatus)
+}
+
+func (dao *IngestionTaskDAO) updateStatusIfCurrentAndRun(ctx context.Context, db *gorm.DB, taskID string, fromStatuses []string, runID, toStatus string) (bool, error) {
 	if len(fromStatuses) == 0 {
 		return false, nil
 	}
-	result := db.WithContext(ctx).Model(&entity.IngestionTask{}).
-		Where("id = ? AND status IN (?)", taskID, fromStatuses).
-		Update("status", toStatus)
+	query := db.WithContext(ctx).Model(&entity.IngestionTask{}).
+		Where("id = ? AND status IN (?)", taskID, fromStatuses)
+	if runID != "" {
+		query = query.Where("pipeline_log_id = ?", runID)
+	}
+	result := query.Update("status", toStatus)
 	if result.Error != nil {
 		return false, result.Error
 	}

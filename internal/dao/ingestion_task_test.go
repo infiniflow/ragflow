@@ -61,6 +61,53 @@ func TestIngestionTaskDAOUpdateStatusIfCurrentSucceeds(t *testing.T) {
 	}
 }
 
+// A terminal write must not land on a task a re-parse has rebound to a
+// replacement run: the binding check is part of the same UPDATE, so no
+// read-then-write window exists.
+func TestIngestionTaskDAOUpdateStatusIfCurrentAndRunRejectsAReplacementRun(t *testing.T) {
+	db := setupTaskTestDB(t)
+	orig := DB
+	DB = db
+	t.Cleanup(func() { DB = orig })
+
+	oldRun, newRun := "run-old", "run-new"
+	task := &entity.IngestionTask{
+		ID: "task-1", UserID: "user-1", DocumentID: "doc-1", DatasetID: "kb-1",
+		Status: common.CREATED, PipelineLogID: &newRun,
+	}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	ctx := t.Context()
+	updated, err := NewIngestionTaskDAO().UpdateStatusIfCurrentAndRun(ctx, db, "task-1", []string{common.CREATED}, oldRun, common.FAILED)
+	if err != nil {
+		t.Fatalf("UpdateStatusIfCurrentAndRun failed: %v", err)
+	}
+	if updated {
+		t.Fatal("a stale run must not settle the replacement run's task")
+	}
+	reloaded, err := NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
+	if err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if reloaded.Status != common.CREATED {
+		t.Fatalf("status = %q, want the replacement run's %q", reloaded.Status, common.CREATED)
+	}
+	if reloaded.RunID() != newRun {
+		t.Fatalf("run binding = %q, want %q", reloaded.RunID(), newRun)
+	}
+
+	// The run that owns the binding still settles the task.
+	updated, err = NewIngestionTaskDAO().UpdateStatusIfCurrentAndRun(ctx, db, "task-1", []string{common.CREATED}, newRun, common.FAILED)
+	if err != nil {
+		t.Fatalf("UpdateStatusIfCurrentAndRun for the bound run failed: %v", err)
+	}
+	if !updated {
+		t.Fatal("the bound run must be able to settle its own task")
+	}
+}
+
 func TestIngestionTaskDAOUpdateStatusIfCurrentMatchesMultipleStatuses(t *testing.T) {
 	db := setupTaskTestDB(t)
 	orig := DB
