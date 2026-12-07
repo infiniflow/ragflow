@@ -82,9 +82,8 @@ Coba layanan cloud kami di [https://cloud.ragflow.io](https://cloud.ragflow.io).
 
 ## 🔥 Pembaruan Terbaru
 
-- 2026-11-06 RAGFlow 1.1.0 dirilis.
-- 2026-09-29 RAGFlow 1.1.0-rc1 dirilis.
-
+- 2026-11-06 RAGFlow 1.0.0 dirilis.
+- 2026-09-29 RAGFlow 1.0.0-rc1 dirilis.
 - 2026-09-10 Menambahkan ingest konten situs web melalui sitemap.
 - 2026-08-19 Memperkenalkan Knowledge Compilation untuk menghasilkan Wiki, Graph, Tree, PageIndex, Mind Map, Timeline, dan Skills pada tingkat dokumen dan dataset.
 - 2026-08-19 Memperkenalkan Agentic RAG dengan mode berpikir Low, Medium, High, dan Ultra.

@@ -84,9 +84,8 @@
 
 ## 🔥 Последние обновления
 
-- 2026-11-06 Выпущен RAGFlow 1.1.0.
-- 2026-09-29 Выпущен RAGFlow 1.1.0-rc1.
-
+- 2026-11-06 Выпущен RAGFlow 1.0.0.
+- 2026-09-29 Выпущен RAGFlow 1.0.0-rc1.
 - 2026-09-10 Добавлен сбор веб-контента через sitemap.
 - 2026-08-19 Представлена Knowledge Compilation для создания Wiki, Graph, Tree, PageIndex, Mind Map, Timeline и Skills на уровне документов и наборов данных.
 - 2026-08-19 Представлен Agentic RAG с режимами рассуждения Low, Medium, High и Ultra.

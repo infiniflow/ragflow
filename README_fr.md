@@ -82,9 +82,8 @@ Essayez notre service cloud sur [https://cloud.ragflow.io](https://cloud.ragflow
 
 ## 🔥 Dernières mises à jour
 
-- 2026-11-06 Publication de RAGFlow 1.1.0.
-- 2026-09-29 Publication de RAGFlow 1.1.0-rc1.
-
+- 2026-11-06 Publication de RAGFlow 1.0.0.
+- 2026-09-29 Publication de RAGFlow 1.0.0-rc1.
 - 2026-09-10 Ajout de l’ingestion de contenus Web à partir de sitemaps.
 - 2026-08-19 Lancement de Knowledge Compilation pour générer des wikis, graphes, arbres, PageIndex, cartes mentales, chronologies et compétences au niveau des documents et des bases de connaissances.
 - 2026-08-19 Lancement d’Agentic RAG avec quatre modes de réflexion : Low, Medium, High et Ultra.

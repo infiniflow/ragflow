@@ -84,9 +84,8 @@
 
 ## 🔥 最新情報
 
-- 2026-11-06 RAGFlow 1.1.0 をリリース。
-- 2026-09-29 RAGFlow 1.1.0-rc1 をリリース。
-
+- 2026-11-06 RAGFlow 1.0.0 をリリース。
+- 2026-09-29 RAGFlow 1.0.0-rc1 をリリース。
 - 2026-09-10 SitemapによるWebコンテンツの取り込みに対応。
 - 2026-08-19 Knowledge Compilationを導入。ドキュメントおよびデータセット単位でWiki、Graph、Tree、PageIndex、Mind Map、Timeline、Skillsを生成できます。
 - 2026-08-19 Low、Medium、High、Ultraの思考モードを備えたAgentic RAGを導入。
