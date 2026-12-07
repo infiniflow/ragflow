@@ -17,6 +17,8 @@
 package io
 
 import (
+	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -63,6 +65,46 @@ func TestWriteXLSX_ParsesTablesIntoSheets(t *testing.T) {
 	report := sheets[1]
 	if v, err := f.GetCellValue(report, "B2"); err != nil || v != "42.5" {
 		t.Errorf("report B2 = %q (%v), want 42.5", v, err)
+	}
+}
+
+func TestWriteXLSX_LongIntegerPrecision(t *testing.T) {
+	content := "| Order | Amount |\n| --- | --- |\n" +
+		"| 9007199254740992 | 123456789012345 |\n" +
+		"| 9007199254740993 | 1000000000000000 |\n" +
+		"| -9,007,199,254,740,993 | 125 |\n" +
+		"| 9223372036854770000 | 250 |\n"
+	data, err := WriteXLSX(content, XLSXOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := excelize.OpenReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+
+	for _, tc := range []struct {
+		cell, value string
+		text        bool
+	}{
+		{"A2", "9007199254740992", true},
+		{"A3", "9007199254740993", true},
+		{"A4", "-9,007,199,254,740,993", true},
+		{"A5", "9223372036854770000", true},
+		{"B2", "123456789012345", strconv.IntSize == 32},
+		{"B3", "1000000000000000", strconv.IntSize == 32},
+		{"B4", "125", false},
+	} {
+		value, err := book.GetCellValue("Table_1", tc.cell, excelize.Options{RawCellValue: true})
+		if err != nil || value != tc.value {
+			t.Errorf("%s value = %q, %v; want %q", tc.cell, value, err, tc.value)
+		}
+		kind, err := book.GetCellType("Table_1", tc.cell)
+		isText := kind == excelize.CellTypeSharedString || kind == excelize.CellTypeInlineString
+		if err != nil || isText != tc.text {
+			t.Errorf("%s type = %v, %v; want text=%t", tc.cell, kind, err, tc.text)
+		}
 	}
 }
 
