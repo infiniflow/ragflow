@@ -243,20 +243,27 @@ func (c *GitHubConnector) listRepos(ctx context.Context) ([]githubRepo, error) {
 		return repos, nil
 	}
 
-	repos, err := c.listRepoEndpoint(ctx, "/orgs/"+url.PathEscape(c.owner)+"/repos")
-	if err == nil {
-		return repos, nil
-	}
-	return c.listRepoEndpoint(ctx, "/users/"+url.PathEscape(c.owner)+"/repos")
+	return c.listOwnerRepos(ctx)
 }
 
-// listRepoEndpoint returns all repos from an org or user endpoint.
-func (c *GitHubConnector) listRepoEndpoint(ctx context.Context, path string) ([]githubRepo, error) {
+// listOwnerRepos enumerates one owner without changing endpoints mid-listing.
+func (c *GitHubConnector) listOwnerRepos(ctx context.Context) ([]githubRepo, error) {
+	owner := url.PathEscape(c.owner)
+	path := "/orgs/" + owner + "/repos"
 	repos := []githubRepo{}
 	for page := 1; ; page++ {
 		query := url.Values{"per_page": {strconv.Itoa(githubItemsPerPage)}, "page": {strconv.Itoa(page)}}
 		var batch []githubRepo
 		headers, err := c.getJSON(ctx, c.apiURL(path, query), &batch)
+		if page == 1 {
+			// A missing organization may be a personal account. A later failure
+			// must not substitute a different list for an incomplete org scan.
+			var apiErr *githubAPIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+				path = "/users/" + owner + "/repos"
+				headers, err = c.getJSON(ctx, c.apiURL(path, query), &batch)
+			}
+		}
 		if err != nil {
 			return nil, err
 		}

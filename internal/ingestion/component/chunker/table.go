@@ -83,30 +83,12 @@ func (c *TableChunkerComponent) invoke(_ context.Context, inputs map[string]any)
 		return inputErrorOutput(err), nil
 	}
 
-	switch upstream.OutputFormat {
-	case schema.PayloadFormatMarkdown:
-		if upstream.MarkdownResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.MarkdownResult, "text"), nil
-	case schema.PayloadFormatText:
-		if upstream.TextResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.TextResult, "text"), nil
-	case schema.PayloadFormatHTML:
-		if upstream.HTMLResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.HTMLResult, "text"), nil
-	default:
-		// Row-structured payload: one chunk per upstream record.
-		items := tableItems(upstream.JSONResult, upstream.Chunks)
-		if len(items) == 0 {
-			return emptyOutputs(), nil
-		}
-		return chunkOutputs(items), nil
+	// Row-structured payload: one chunk per upstream record.
+	items := tableItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), nil)
+	if len(items) == 0 {
+		return emptyOutputs(), nil
 	}
+	return chunkOutputs(items), nil
 }
 
 // tableItems returns the per-row records, preferring JSONResult and

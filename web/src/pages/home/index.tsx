@@ -1,20 +1,19 @@
-import { PageContainer } from '@/layouts/components/page-container';
-import { Applications } from './applications';
+import { PageFrame } from '@/components/page-frame';
 import { NextBanner } from './banner';
-import { Datasets } from './datasets';
+import { Recents } from './recents';
+import { Templates } from './templates';
 
 const Home = () => {
   return (
-    <PageContainer>
-      <article>
-        <header className="mb-8">
+    <div className="h-full pt-2.5">
+      <PageFrame className="overflow-y-auto rounded-xl border border-border-default px-5 py-3">
+        <article className="w-full space-y-10 pb-8">
           <NextBanner />
-        </header>
-
-        <Datasets />
-        <Applications />
-      </article>
-    </PageContainer>
+          <Recents />
+          <Templates />
+        </article>
+      </PageFrame>
+    </div>
   );
 };
 

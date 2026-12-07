@@ -36,7 +36,7 @@ function ViewModeItem({ mode, selected, onSelect }: ViewModeItemProps) {
         variant="ghost"
         size="auto"
         className={cn(
-          'w-full justify-start px-3 py-2 font-normal',
+          'w-full justify-start rounded-xl px-3 py-2 font-normal',
           selected
             ? 'bg-bg-card text-text-primary hover:bg-bg-card'
             : 'text-text-secondary hover:bg-bg-base hover:text-text-primary',
@@ -68,7 +68,7 @@ export function ViewModeNav({
         <Button
           variant="ghost"
           size="auto"
-          className="w-full justify-between px-3 py-2 font-medium text-text-primary hover:bg-bg-base"
+          className="w-full justify-between rounded-xl px-3 py-2 font-medium text-text-primary hover:bg-bg-base"
         >
           <span className="truncate">
             {t('knowledgeCompilation.artifacts')}

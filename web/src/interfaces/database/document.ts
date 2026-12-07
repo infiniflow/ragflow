@@ -16,6 +16,7 @@ export interface IDocumentInfo {
   nickname: string;
   id: string;
   dataset_id: string;
+  user_id?: string;
   location: string;
   name: string;
   parser_config: IParserConfig;
@@ -48,6 +49,7 @@ export interface IDocumentInfo {
   meta_fields?: Record<string, any>;
   chunk_method: string;
   chunk_count: number;
+  operator_permission?: number;
 }
 
 export interface IParserConfig {

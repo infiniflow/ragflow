@@ -60,10 +60,6 @@ This guide deploys RAGFlow using Docker images and the Docker Compose configurat
 
    In the RAGFlow open-source 1.0 release, DeepDoc layout analysis, OCR, and table recognition use CPU inference.
 
-   :::caution Development checkouts
-   A development checkout can report a code version older than the database migration version, including immediately after its own migrations. In that case, the RAGFlow server refuses to start with `Refusing to start: database was migrated by a newer version`. For local development with this checkout, set `RAGFLOW_DEV_MODE=true` in `.env` and run the Compose command again. This disables the database downgrade check; leave `RAGFLOW_DEV_MODE=false` for production, and use a binary whose version is at least the database migration version.
-   :::
-
 4. Check that the service is running:
 
    ```bash
@@ -164,7 +160,7 @@ Use this optional check to inspect the document content or investigate answers t
 
    <img src="https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/file_chunks.jpg" alt="View the document chunks" width="100%" />
 
-2. Return to the Dataset and open **Retrieval testing**.
+2. Return to the Dataset and open **Retrieval**.
 3. Enter a question whose answer is in the document in **Test text**, then run the test.
 4. Check that the results contain content that answers your question.
 
@@ -172,7 +168,7 @@ Use this optional check to inspect the document content or investigate answers t
 
 - **A model is not available for selection**: Check that it has been added and verified under **User settings > Model providers**. See [Configure Model Providers](./guides/models/llm_api_key_setup.md#verify-models).
 - **Document parsing fails**: Open the document's **Logs** to view the error, then follow [View Parsing Status](./guides/dataset/files_dataset_document_management.md#view-parsing-status).
-- **The answer has no citations**: Check that **Show citations** is enabled and that your Dataset contains parsed, enabled documents. Use [Retrieval testing](#intervene-with-file-parsing) to check whether your question finds supporting content.
+- **The answer has no citations**: Check that **Show citations** is enabled and that your Dataset contains parsed, enabled documents. Use [Retrieval](#intervene-with-file-parsing) to check whether your question finds supporting content.
 
 ### Next Steps
 

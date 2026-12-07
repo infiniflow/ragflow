@@ -113,6 +113,11 @@ func KeywordExtraction(ctx context.Context, chatModel *modelModule.ChatModel, co
 	return result, nil
 }
 
+var (
+	outputPrefixRe = regexp.MustCompile(`(?i)^output:\s*`)
+	newlineRunRe   = regexp.MustCompile(`\n+`)
+)
+
 // CrossLanguages translates a question into multiple languages using LLM.
 // The model is fetched internally based on llmID:
 //   - If llmID is empty, fetches tenant's default chat model
@@ -124,20 +129,15 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 		zap.Strings("languages", languages))
 
 	modelFactory := NewModelFactory()
-	var chatModel *modelModule.ChatModel
-	var err error
-
-	if llmID != "" {
-		chatModel, err = modelFactory.NewChatModel(permission.WithTenantID(ctx, tenantID), llmID)
-		if err != nil {
+	chatRef := &ChatModelRef{TenantID: tenantID, Ref: strings.TrimSpace(llmID), Factory: modelFactory}
+	chatModel, err := chatRef.Build(permission.WithTenantID(ctx, tenantID))
+	if err != nil {
+		if llmID != "" {
 			return query, fmt.Errorf("failed to get chat model: %w", err)
 		}
-	} else {
-		chatModel, err = modelFactory.NewDefaultChatModel(permission.WithTenantID(ctx, tenantID))
-		if err != nil {
-			return query, fmt.Errorf("failed to get default chat model: %w", err)
-		}
+		return query, fmt.Errorf("failed to get default chat model: %w", err)
 	}
+	chatRef.Model = chatModel
 	if chatModel == nil {
 		return query, fmt.Errorf("failed to get chat model: nil chat model")
 	}
@@ -179,14 +179,21 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 		Temperature: func() *float64 { t := 0.2; return &t }(),
 	}
 
-	// Call LLM using ChatModel
-	response, err := chatModel.ChatWithMessages(ctx, messages, modelConfig, nil)
+	// Group failover: a gp- reference whose member fails the translation call
+	// flips inactive and retries on the next member.
+	var response *modelModule.ChatResponse
+	err = chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+		r, callErr := chatModel.ChatWithMessages(ctx, messages, modelConfig, nil)
+		if callErr == nil && (r == nil || r.Answer == nil) {
+			callErr = fmt.Errorf("empty response from cross languages translation")
+		}
+		if callErr == nil {
+			response = r
+		}
+		return callErr
+	})
 	if err != nil {
 		return query, fmt.Errorf("failed to translate question: %w", err)
-	}
-
-	if response == nil || response.Answer == nil {
-		return query, fmt.Errorf("empty response from cross languages translation")
 	}
 
 	result := *response.Answer
@@ -199,8 +206,8 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 	}
 
 	// Parse response
-	result = regexp.MustCompile(`(?i)^output:\s*`).ReplaceAllString(result, "")
-	result = regexp.MustCompile(`\n+`).ReplaceAllString(result, "")
+	result = outputPrefixRe.ReplaceAllString(result, "")
+	result = newlineRunRe.ReplaceAllString(result, "")
 
 	parts := strings.Split(result, "===")
 	var translations []string

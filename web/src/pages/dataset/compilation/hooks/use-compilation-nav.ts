@@ -8,16 +8,25 @@ import {
   useFetchDatasetNav,
   useFetchDatasetNavChildren,
 } from '@/hooks/use-dataset-nav-request';
-import { useFetchDocumentStructureGraphById } from '@/hooks/use-document-request';
+import {
+  DocumentStructureKeys,
+  useFetchDocumentStructureGraphById,
+  useFetchDocumentStructuresByIds,
+} from '@/hooks/use-document-request';
 import { useKnowledgeBaseId } from '@/hooks/use-knowledge-request';
 import { DatasetNavNode } from '@/interfaces/database/dataset-nav';
 import { IStructureGraphTemplate } from '@/interfaces/database/document-structure';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import { trim } from 'lodash';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { searchPreloadDocIds } from '../utils/nav-tree';
 import { useRunEndEffect } from './use-run-end-effect';
+
+// NAV_SEARCH_PRELOAD_LIMIT bounds how many chapter trees a search preloads: one
+// structure graph per hit, and a search may match hundreds of documents.
+const NAV_SEARCH_PRELOAD_LIMIT = 20;
 
 export interface SelectedNavNode {
   parentName: string | null;
@@ -51,7 +60,7 @@ export function useCompilationNav() {
     Record<string, boolean>
   >({});
   const [loadingDocId, setLoadingDocId] = useState<string | null>(null);
-  const [structureMap, setStructureMap] = useState<
+  const [expandedStructureMap, setExpandedStructureMap] = useState<
     Record<string, IStructureGraphTemplate[]>
   >({});
   const [selectedNode, setSelectedNode] = useState<SelectedNavNode | null>(
@@ -60,9 +69,25 @@ export function useCompilationNav() {
 
   const { data: childrenData, isError: childrenError } =
     useFetchDatasetNavChildren(loadingParent, activeKeywords);
-  // Opened documents get their FULL structure graph, without the nav keywords: a
-  // keyword-filtered read would hide every entity that does not match (keyword
-  // drill-down lives in the structure view's own search box).
+
+  // Every hit's chapter tree, preloaded below because the results mount already
+  // expanded — nothing would otherwise ask for them.
+  //
+  // One hit costs one structure-graph request and a search is not bounded by a
+  // page (the nav list is read with page size 10000), so the preload is capped at
+  // what a panel can show at once; a hit past the cap still expands, because
+  // onExpand fetches its graph on demand.
+  const preloadDocIds = useMemo(
+    () =>
+      activeKeywords
+        ? searchPreloadDocIds(navList?.items, NAV_SEARCH_PRELOAD_LIMIT)
+        : [],
+    [activeKeywords, navList],
+  );
+
+  // Always the whole structure graph, in search mode too: the tree prunes it to
+  // the matched chapters itself, while a keyword-scoped response would arrive
+  // already cut and could not be pruned back.
   const { data: structureData, isPlaceholderData: structurePlaceholder } =
     useFetchDocumentStructureGraphById(kbId, loadingDocId ?? '');
 
@@ -110,7 +135,7 @@ export function useCompilationNav() {
     // keepPreviousData serves the previous document's graph while the new one
     // loads; only store the response once it belongs to loadingDocId.
     if (loadingDocId && structureData && !structurePlaceholder) {
-      setStructureMap((prev) => ({
+      setExpandedStructureMap((prev) => ({
         ...prev,
         [loadingDocId]: structureData.templates,
       }));
@@ -121,7 +146,7 @@ export function useCompilationNav() {
     setChildrenMap({});
     setChildrenErrorParents({});
     setLoadingParent(null);
-    setStructureMap({});
+    setExpandedStructureMap({});
     setLoadingDocId(null);
   }, []);
 
@@ -130,6 +155,16 @@ export function useCompilationNav() {
     // drop them so re-expansion refetches under the active filter.
     clearExpandedData();
   }, [activeKeywords, clearExpandedData]);
+
+  const preloadedStructures = useFetchDocumentStructuresByIds(
+    kbId,
+    preloadDocIds,
+  );
+
+  const structureMap = useMemo(
+    () => ({ ...expandedStructureMap, ...preloadedStructures }),
+    [expandedStructureMap, preloadedStructures],
+  );
 
   const queryClient = useQueryClient();
   // The nav tree is a by-product of tree/structure knowledge compilation.
@@ -141,6 +176,10 @@ export function useCompilationNav() {
 
   const handleCompileRunEnd = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: DatasetNavKeys.all(kbId) });
+    // The chapter trees are keyed by document, not by the nav tree, so the nav
+    // invalidation above leaves them stale — including the ones the search
+    // preloaded, whose queries stay mounted and would never refetch.
+    queryClient.invalidateQueries({ queryKey: DocumentStructureKeys.all() });
     // Children/structure data cached in local state predates the compile, and
     // invalidation cannot refetch their inactive queries — drop the maps so
     // re-expansion fetches fresh data.

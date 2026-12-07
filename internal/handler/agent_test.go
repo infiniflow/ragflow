@@ -363,6 +363,7 @@ func TestCreateAgentSessionSourceAndAgentBinding(t *testing.T) {
 		wantSource  string
 	}{
 		{name: "channel source is server controlled", requestBody: `{"source":"chat_channel"}`, wantSource: string(entity.AgentSessionSourceAgent)},
+		{name: "embed source is server controlled", requestBody: `{"source":"embed_web"}`, wantSource: string(entity.AgentSessionSourceAgent)},
 		{name: "custom source is preserved", requestBody: `{"source":"sdk"}`, wantSource: "sdk"},
 		{name: "missing source defaults to agent", requestBody: `{}`, wantSource: string(entity.AgentSessionSourceAgent)},
 	}

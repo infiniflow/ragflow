@@ -17,17 +17,20 @@
 package bootstrap
 
 import (
+	"errors"
 	"fmt"
-	"time"
-
-	"go.uber.org/zap"
+	"net"
+	"net/http"
+	_ "net/http/pprof"
+	"os"
 
 	"ragflow/internal/common"
 	"ragflow/internal/server"
-	"ragflow/internal/server/local"
-	"ragflow/internal/service"
-	"ragflow/internal/utility"
+
+	"go.uber.org/zap"
 )
+
+var ErrPProfBindFailed = errors.New("pprof bind failed")
 
 // SetLogger opens the configured log destinations and keeps startup INFO logs visible.
 func SetLogger(serverName string, logLevel string) {
@@ -51,9 +54,8 @@ func SetLogger(serverName string, logLevel string) {
 	}
 
 	common.SyncLog()
-	if err := common.InitLogger(logLevel, fileOut, serverName); err != nil {
-		common.Error("Failed to initialize startup logger", err)
-	}
+
+	common.InitLogger(logLevel, fileOut, serverName)
 }
 
 // SetIngestLog (re)initializes the ingestion lifecycle event sink for the given
@@ -70,33 +72,28 @@ func SetIngestLog(serverName string) {
 	}
 }
 
-// StartHeartbeat initializes and starts the heartbeat reporter to the admin
-// server. It is shared by the API, ingestor, and syncer server modes. The
-// caller must stop and wait for the returned task before closing shared resources.
-func StartHeartbeat(serverType common.ServerType, serverID string, port int, heartBeatInterval time.Duration) *utility.ScheduledTask {
-	localIP, err := utility.GetLocalIP()
+func Serve(name string, httpServer *http.Server, listener net.Listener, errorChannel chan error) {
+	err := httpServer.Serve(listener)
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		errorChannel <- fmt.Errorf("%s server failed: %w", name, err)
+	}
+}
+
+func StartPProf() error {
+	addr := os.Getenv("RAGFLOW_PPROF_ADDR")
+	if addr == "" {
+		addr = "localhost:6060"
+	}
+
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		common.Fatal("fail to get local ip address")
+		return fmt.Errorf("%w: %w", ErrPProfBindFailed, err)
 	}
-
-	client := service.NewAdminClient(
-		serverType,
-		serverID,
-		localIP,
-		port,
-	)
-	if err = client.InitHTTPClient(); err != nil {
-		common.Warn("Failed to initialize heartbeat service", zap.Error(err))
-		return nil
-	}
-
-	heartbeatReporter := utility.NewScheduledTask("Heartbeat reporter", heartBeatInterval, func() {
-		if err := client.SendHeartbeat(); err == nil {
-			local.SetAdminStatus(local.Available, "")
-		} else {
-			local.SetAdminStatus(local.Unavailable, err.Error())
+	go func() {
+		common.Info("Starting pprof server", zap.String("addr", addr))
+		if pprofErr := http.Serve(ln, nil); pprofErr != nil {
+			common.Error("pprof server failed", pprofErr)
 		}
-	})
-	heartbeatReporter.Start()
-	return heartbeatReporter
+	}()
+	return nil
 }

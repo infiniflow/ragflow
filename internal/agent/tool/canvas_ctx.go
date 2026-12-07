@@ -18,7 +18,6 @@ package tool
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -61,6 +60,7 @@ func CheckCanvasDependencies(ctx context.Context, db *gorm.DB, kind permission.R
 	checker := permission.NewDatabaseChecker(db)
 	entry := permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID}
 	seen := make(map[string]struct{}, len(ids))
+	dependencies := make([]permission.ResourceRef, 0, len(ids))
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -70,12 +70,9 @@ func CheckCanvasDependencies(ctx context.Context, db *gorm.DB, kind permission.R
 			continue
 		}
 		seen[id] = struct{}{}
-		dependency := permission.ResourceRef{Kind: kind, ID: id}
-		if err := checker.CheckDependency(ctx, entry, dependency, permission.OperationRun, permission.OperationUse); err != nil {
-			return fmt.Errorf("%s %q: %w", kind, id, err)
-		}
+		dependencies = append(dependencies, permission.ResourceRef{Kind: kind, ID: id})
 	}
-	return nil
+	return checker.CheckDependencies(ctx, entry, dependencies, permission.OperationRun, permission.OperationUse)
 }
 
 // canvasTenantID derives the tenant id from canvas state, falling back to
