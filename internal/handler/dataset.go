@@ -1201,10 +1201,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		return
 	}
 
-	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
-		return
-	}
-	common.RespondSuccess(c, resp, "success")
+	respondDatasetSearch(c, resp)
 }
 
 // SearchDataset searches chunks within a single dataset based on a question.
@@ -1275,8 +1272,16 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		return
 	}
 
+	respondDatasetSearch(c, resp)
+}
+
+func respondDatasetSearch(c *gin.Context, resp *service.SearchDatasetsResponse) {
 	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
 		return
+	}
+	for _, chunk := range resp.Chunks {
+		delete(chunk, "content_ltks")
+		delete(chunk, "content_sm_ltks")
 	}
 	common.RespondSuccess(c, resp, "success")
 }
