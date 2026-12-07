@@ -70,13 +70,11 @@ type chatModelInfoResolver interface {
 }
 
 // chunkFeedbackApplier is the dispatch seam for chunk-level feedback
-// persistence. Mirrors the Python ChunkFeedbackService.apply_feedback
-// (api/db/services/chunk_feedback_service.py) call site at
-// api/apps/restful_apis/chat_api.py — that handler records the thumb
-// vote against every chunk that produced the assistant message, in
-// addition to the session-level thumbup field. Production uses
-// *ChatSessionService itself via applyChunkFeedback; tests can swap
-// in a fake by setting ChatSessionService.chunkFeedbackApplier.
+// persistence. apply_feedback records the thumb vote against every chunk
+// that produced the assistant message, in addition to the session-level
+// thumbup field. Production uses *ChatSessionService itself via
+// applyChunkFeedback; tests can swap in a fake by setting
+// ChatSessionService.chunkFeedbackApplier.
 type chunkFeedbackApplier interface {
 	applyChunkFeedback(ctx context.Context, tenantID string, reference map[string]interface{}, isPositive bool) (map[string]interface{}, error)
 }

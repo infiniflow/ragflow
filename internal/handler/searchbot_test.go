@@ -307,8 +307,8 @@ func TestSearchBotsRetrieval_WhitespaceOnlyKbID(t *testing.T) {
 }
 
 func TestSearchBotsRetrieval_DefaultsApplied(t *testing.T) {
-	// Verify that when optional fields are omitted, the handler applies
-	// defaults matching Python bot_api.py retrieval_test endpoint.
+	// Verify that when optional fields are omitted, the handler leaves the
+	// retrieval defaults to the saved search config.
 	// similarity_threshold / vector_similarity_weight / top_k must reach the
 	// service as nil: it resolves them against the saved search_config.
 	_, mockSvc, r := setupSearchbotsTest("user1")

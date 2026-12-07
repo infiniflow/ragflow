@@ -592,17 +592,16 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 	var modelList []map[string]interface{}
 	for _, model := range provider.Models {
 		// Field name "model_type" (singular) matches the IInstanceModel
-		// contract in web/src/interfaces/database/llm.ts:75 and Python's
-		// LLM.to_dict() (api/db/db_models.py). The Go port previously
-		// emitted the plural "model_types", which broke used-model.tsx
-		// — the view rendered empty because the "model_type" key was
-		// undefined. IAvailableProvider.model_types (plural) is the
-		// other interface used by un-add-model.tsx and continues to
-		// receive the plural form from the dedicated /api/v1/providers/
-		// handler.
+		// contract in web/src/interfaces/database/llm.ts:75 and the
+		// LLM.to_dict() shape. The Go port previously emitted the plural
+		// "model_types", which broke used-model.tsx — the view rendered
+		// empty because the "model_type" key was undefined.
+		// IAvailableProvider.model_types (plural) is the other interface
+		// used by un-add-model.tsx and continues to receive the plural form
+		// from the dedicated /api/v1/providers/ handler.
 		//
 		// `max_dimension` and `dimensions` are always emitted (nil → null,
-		// empty slice → null in JSON) to match Python's LLM.to_dict() and
+		// empty slice → null in JSON) to match the LLM.to_dict() shape and
 		// keep the response shape stable for clients that destructure
 		// the object.
 		modelData := map[string]interface{}{
