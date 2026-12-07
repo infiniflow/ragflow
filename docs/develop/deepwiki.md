@@ -44,7 +44,7 @@ For general usage of RAGFlow (configuring Datasets, running chat, etc.), the [Gu
 |---|---|
 | **Overall architecture** | High-level component diagram showing how `cmd/`, `internal/`, and `web/` relate to each other |
 | **Document ingestion pipeline** | How files flow from upload → parsing (`internal/deepdoc/`, `internal/parser/`) → chunking → embedding → storage |
-| **Retrieval pipeline** | How queries are processed, how hybrid search (keyword + vector) works, and how reranking is applied (`internal/rag/`, `internal/engine/`) |
+| **Retrieval pipeline** | How queries are processed, how hybrid search (keyword + vector) works, and how reranking is applied (`internal/service/nlp/` for retrieval and reranking, `internal/engine/` for index backends) |
 | **Agent framework** | How `internal/agent/` orchestrates multi-step reasoning, tool calling, and memory, and how `internal/agentic_rag/` drives agentic retrieval |
 | **LLM / Embedding abstractions** | How `internal/entity/models/` wraps different model providers behind a unified interface |
 | **API layer** | How `internal/router/` and `internal/handler/` map HTTP routes to service calls |

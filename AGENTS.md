@@ -21,12 +21,12 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - `sdk/python/` is still a shipped product: `release-python.yml` publishes it and `sep-tests.yml` runs its tests against the Go API. Treat it as a supported client, not migration leftovers.
 - `test/` holds the Python SDK/API test suite run in CI against the Go backend. Move coverage to Go tests when a test exercises Go internals; keep only tests for supported code.
 - `tools/scripts/download_dev_deps.py` and `deps/download_deps.py` are still the dependency preparation path for the Go build. Replace them with non-Python preparation before removing them.
-- The frontend is Go-only; `web/AGENTS.md` documents its conventions.
+- The frontend targets the Go backend only (there is no Python backend variant); `web/AGENTS.md` documents its conventions.
 - Keep this guide aligned with the checked-in tree.
 
 ## Code Layout to Expect
 - `cmd/ragflow_server.go`: single-process OSS Go server entrypoint; accepts configuration, version, log-level, profiling, and help options. DeepDoc runs in-process.
-- `cmd/ragflow-cli/`: Go CLI entrypoint.
+- `cmd/ragflow-cli.go`: Go CLI entrypoint.
 - `internal/`: main Go application code. Important subtrees:
 - `internal/agent/`: Go agent runtime, canvas execution, components, tool bindings, workflow helpers.
 - `internal/admin/`: Go admin routes, handlers, and services.

@@ -194,7 +194,7 @@ func loadGolden(t *testing.T, caseID string) goldenResult {
 	if err != nil {
 		// Never skip on a missing baseline: an absent golden file means the
 		// case is unverified, which is a failure, not a pass.
-		t.Fatalf("missing golden file %s — fixtures are frozen from the removed Python implementation; restore it from git history (%v)", path, err)
+		t.Fatalf("missing golden file %s — parity fixtures are frozen from the removed Python implementation. New behavior belongs in a regular Go test; for a committed case, restore the golden from git history (%v)", path, err)
 	}
 	var g goldenResult
 	if err := json.Unmarshal(raw, &g); err != nil {
