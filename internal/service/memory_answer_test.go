@@ -220,3 +220,20 @@ func TestMemoryArmErrorCarriesAnArgumentCode(t *testing.T) {
 		t.Fatalf("code = %d, want %d", coded.Code(), common.CodeArgumentError)
 	}
 }
+
+// TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution pins that the
+// system prompt keeps strict abstention on unrecorded factual history while
+// allowing how-to/task requests to execute with stored user preferences.
+func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
+	for _, phrase := range []string{
+		"memory does not record it",
+		"do not guess",
+		"perform a task",
+		"strictly applying every relevant",
+		"ask which one is",
+	} {
+		if !strings.Contains(memoryAnswerSystemPrompt, phrase) {
+			t.Fatalf("memoryAnswerSystemPrompt missing expected contract clause %q", phrase)
+		}
+	}
+}

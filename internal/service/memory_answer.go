@@ -112,19 +112,26 @@ const (
 	// a pathological context, not to be exact.
 	memoryAnswerCharsPerToken = 4
 	// memoryAnswerMaxRows caps how many rows TopN may request.
-	memoryAnswerMaxRows = 50
+	memoryAnswerMaxRows = 100
 )
 
-// memoryAnswerSystemPrompt is the answering contract. The date, counting and
-// abstention rules are the ones hindsight's quality benchmark gives its answer
-// model, because that is the prompt its numbers were produced with: a model that
-// silently fills gaps makes every memory look better than it is.
-const memoryAnswerSystemPrompt = `You answer a question from what a memory bank has stored about a person and their conversations.
+// memoryAnswerSystemPrompt is the answering contract. It separates factual/history
+// recall (strictly grounded in the recalled rows with no fabrication) from
+// open-ended task/how-to/recommendation requests (completed directly while
+// applying stored user preferences, constraints, and formatting rules).
+const memoryAnswerSystemPrompt = `You answer a question using what a memory bank has stored about a user and their conversations.
 
 Rules:
-- Use only the memory rows given below. Do not add background knowledge and do not guess.
-- If the rows do not contain the answer, say that the memory does not record it. Absence of
-  evidence is an answer; inventing one is not.
+- For questions about past facts, personal background, prior projects, events, dates, counts,
+  specific criteria, or what was previously said or done, rely strictly on the memory rows given
+  below. Do not add unrecorded personal/historical facts and do not guess.
+- If the memory rows do not record that factual or historical information, say clearly that the
+  memory does not record it. Absence of evidence is an answer; inventing one is not. Distinguish
+  what is recorded (such as a current project) from unrecorded background or prior projects.
+- When the question asks you to perform a task, implement something, explain how to do something,
+  step through a solution, or recommend tools/designs rather than recalling a past fact, answer the
+  request directly using standard domain knowledge while strictly applying every relevant
+  preference, constraint, tool, version, and formatting rule recorded in the memory rows.
 - Rows carry dates. Convert relative statements into absolute ones when the question asks for a
   date, and compare dates numerically when it asks which came first.
 - For counting questions, list the items you found first, then count them. Count each item once.
@@ -135,9 +142,9 @@ Rules:
 - When the question asks about a past moment, or about what was said, planned or asked for, report
   each value with its date instead of keeping only the newest one.
 - When a denial and a claim about the same topic cannot be ordered by Mentioned, say the memory is
-  inconsistent about that topic, quote both statements, and ask which one is correct. Do not
-  silently pick one side.
-- Answer in the language of the question, concisely, and name the items you used.`
+  inconsistent about that topic, quote both statements with their details, and ask which one is
+  correct. Do not silently pick one side.
+- Answer in the language of the question, concisely, preserving specific names, dates, numbers, and details.`
 
 // AnswerMemory answers one question from one memory: four-arm recall, the
 // memory's reranker, a token budget, and one chat completion.

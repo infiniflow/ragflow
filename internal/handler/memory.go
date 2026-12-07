@@ -1069,7 +1069,7 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 //
 // Request Body (JSON):
 //   - question (required): the question to answer
-//   - top_n (optional): rows considered, default 8, max 50
+//   - top_n (optional): rows considered, default 8, max 100
 //   - max_tokens (optional): context budget, default 4096
 //   - query_date (optional): anchor for relative dates instead of today
 //   - llm_id (optional): answer with this chat model instead of the memory's
