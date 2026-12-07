@@ -9,6 +9,9 @@
 (* Every checkpoint write is a CAS guarded by (state, lease_owner,          *)
 (* lease_expires_at > now). This model verifies that design: two workers,   *)
 (* arbitrary lease expiry and retry-due ticks. Expected result: PASS.       *)
+(*                                                                          *)
+(* MaxAttempt bounds how many claims TLC explores; the DAO has no attempt   *)
+(* limit, so the PASS result covers at most MaxAttempt claims.              *)
 (***************************************************************************)
 EXTENDS Naturals, TLC
 
@@ -97,6 +100,14 @@ Fail(w) ==
     /\ live' = FALSE
     /\ UNCHANGED <<due, attempt>>
 
+(* MarkUnclaimedFailed: an unowned Pending task fails before any claim. *)
+MarkUnclaimedFailed ==
+    /\ state = "Pending"
+    /\ owner = ""
+    /\ ~live
+    /\ state' = "Failed"
+    /\ UNCHANGED <<owner, live, due, attempt>>
+
 (* ScheduleRetry: release the lease, keep the checkpoint, defer the next due. *)
 ScheduleRetry(w) ==
     /\ state \in Active
@@ -109,6 +120,7 @@ ScheduleRetry(w) ==
 
 Next ==
     \/ \E w \in Workers: Claim(w) \/ Extract(w) \/ Store(w) \/ Complete(w) \/ Fail(w) \/ ScheduleRetry(w)
+    \/ MarkUnclaimedFailed
     \/ Expire \/ RetryDue
 
 Spec == Init /\ [][Next]_vars

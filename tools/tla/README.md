@@ -9,19 +9,22 @@ configurations used to exhaustively explore their interleavings.
 
 ```bash
 cd tools/tla
-# current-design models (expected: counterexamples for the two buggy designs)
+# current-design models (expected: counterexamples)
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup IngestionTaskCancel.tla
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup SyncTaskLifecycle.tla
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config SyncTaskLifecycleAbsorption.cfg SyncTaskLifecycle.tla
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config SyncTaskLifecycleDiscoverability.cfg SyncTaskLifecycle.tla
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config AgentCancelContext.cfg AgentCancelContext.tla
 # fixed-design models (expected: PASS)
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config IngestionTaskCancelFixed.cfg IngestionTaskCancel.tla
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config SyncTaskLifecycleFixed.cfg SyncTaskLifecycle.tla
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config AgentCancelContextFixed.cfg AgentCancelContext.tla
 # verified designs (expected: PASS)
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup MemoryTaskLease.tla
-java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup AgentCancelContext.tla
-java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config KnowledgeCompileFence.cfg KnowledgeCompileFence.tla
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config AgentSessionCancel.cfg AgentSessionCancel.tla
+# known gaps (expected: counterexamples, documented)
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config KnowledgeCompileFence.cfg KnowledgeCompileFence.tla
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config KnowledgeCompileFenceExpired.cfg KnowledgeCompileFence.tla
 # unfenced / detached-flag variants (expected: counterexamples)
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config KnowledgeCompileFenceUnfenced.cfg KnowledgeCompileFence.tla
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config AgentSessionCancelDetached.cfg AgentSessionCancel.tla
@@ -85,12 +88,14 @@ fallback, finalize the stop, and the user could retry — all before the delayed
 check or on its next 500ms poll, because `defaultCancelCheck` treated the flag
 as authoritative on its own.
 
-**Fix:** removed the detached Redis flag path entirely. The DB STOPPING status
-is now the single cancel signal (`defaultCancelCheck`), which the worker
-already polled every 500ms. Deleted: the `SET` in `stopActiveTask`,
-`clearCancelFlag` and its call sites, the stale-flag clears in `runTask` and
-`markStopped`. The fixed model (`UseRedisFlag = FALSE`) passes safety and the
-liveness property `StopSettles` (every accepted stop settles terminally).
+**Proposed fix ([#23281](https://github.com/infiniflow/ragflow/pull/23281),
+merged):** remove the detached Redis flag path entirely. The DB STOPPING
+status becomes the single cancel signal (`defaultCancelCheck`), which the
+worker already polls every 500ms. The fixed model (`UseRedisFlag = FALSE`)
+passes safety and the liveness property `StopSettles` (every accepted stop
+settles terminally). This branch was cut before #23281 merged, so the code it
+carries still contains the old Redis path; the counterexample models the
+pre-#23281 design, not a regression introduced here.
 
 ### 2. Sync terminal-state absorption (`SyncTaskLifecycle.tla`, `TerminalAbsorption`)
 
@@ -116,32 +121,65 @@ that gate while pending work existed:
 - `FailTask` (called with `connectorID = ""`) left the connector RUNNING
   forever after a context-load failure.
 
-**Fix:** one settlement rule, `settleConnectorStatus`: mirror the terminal
-status only when no SCHEDULE sync/prune task remains for the connector,
-otherwise keep SCHEDULE. Applied in `FailTask`, `HandleTransientFailure`,
-`CompleteSyncTask`, `CompletePruneTask`. The fixed model
-(`GuardedFail = TRUE`, `SettleByPendingWork = TRUE`) passes.
+**Fix:** one settlement rule, `settleConnectorStatus`: lock the connector row,
+then mirror the terminal status only when no SCHEDULE **or RUNNING** sync/prune
+task remains for the connector, otherwise keep SCHEDULE. Applied in `FailTask`,
+`HandleTransientFailure`, `CompleteSyncTask`, `CompletePruneTask`. The restore
+paths (`RescheduleClaimed`, `RecoverRunning`) mirror SCHEDULE onto any connector
+that is not CANCEL, so a restored row is never stranded under a FAIL/DONE
+connector. The fixed model (`GuardedFail = TRUE`, `SettleByPendingWork = TRUE`)
+passes.
+
+### 4. Agent cancel join overwrites a timeout escalation (`AgentCancelContext.tla`, `EscalationConsistency`)
+
+TLC trace: `CancelReq(Graceful) → JoinRead(Graceful) → TimeoutEscalate → JoinStore(Graceful)`.
+`buildCancelFunc` reads the mode, computes the join, and stores it while the
+timeout goroutine calls `triggerImmediate` without holding `cancelMu`. The
+blind store can overwrite Immediate with Graceful after the interrupt was
+sent, leaving `interruptSent = TRUE` with a graceful mode.
+
+**Fix:** the join store now compare-and-swaps and refuses to downgrade an
+already-Immediate mode (`MonotonicJoin = TRUE`); a late graceful join can no
+longer undo the escalation. The fixed model passes.
+
+### 5. Knowledge-compile rebuild fence gaps (`KnowledgeCompileFence.tla`, `DataGeneration`)
+
+Two gaps are modelled and documented, not fixed here:
+
+- **Expired lease keeps the token.** `CancelInflight` returned early when the
+  claim lease had expired, leaving `claim_token` set. A worker that outlived
+  its lease but was still running passed `withWriteLock` and repopulated the
+  store after the clear (`Claim → Expire → RebuildCancel → RebuildClear →
+  Write`). **Fix:** `CancelInflight` now clears the token whenever one is set,
+  not only while the lease is live (`RevokeExpiredClaim = TRUE`).
+- **Cancel and clear are separate transactions.** `RebuildDataset` commits
+  `CancelInflight` before it takes the dataset lock for the store clear. A
+  claim from another process can start between them, get a fresh token, and
+  write after the clear (`Claim → RebuildCancel → Claim → RebuildClear →
+  Write`). The in-process rebuild pause does not block other processes.
+  Closing it needs the claim and the clear to share one lock/transaction or a
+  persisted "rebuilding" gate; tracked separately.
 
 ## Verified designs (no counterexample)
 
-- `MemoryTaskLease.tla` — 85 distinct states, depth 12: terminal absorption,
-  monotonic checkpoints, and leased-writes-only all hold for two workers with
-  arbitrary lease expiry and retry ticks.
-- `AgentCancelContext.tla` — 8 distinct states: done-channel closure matches
-  terminal states, handled-only-after-cancel, terminal absorption, and
-  escalation consistency hold. (Recursive parent/child propagation and the
-  graceful-mode bitset are abstracted; see the module header.)
-- `KnowledgeCompileFence.tla` — 79 distinct states: merged data always
-  belongs to a claim issued at or after the last rebuild clear, a landed
-  ack is never older than a live newer claim, and completed absorbs. The
-  unfenced variant (`Fenced = FALSE`) repopulates cleared state via a stale
-  worker write — the token re-check inside `withWriteLock` is exactly what
-  prevents it.
-- `AgentSessionCancel.tla` — 33 distinct states: an abort always hits the
-  run the cancel was published for. The detached-flag variant
-  (`TokenGuarded = FALSE`, the ingestion #23266 shape) lets a stale cancel
-  abort a newer run; the token-guarded Lua plus atomic stale-marker clear
-  on registration prevents it.
+- `MemoryTaskLease.tla` — terminal absorption, monotonic checkpoints, and
+  leased-writes-only all hold for two workers with arbitrary lease expiry and
+  retry ticks. `MaxAttempt` bounds the explored claims; the DAO has no attempt
+  limit, so the result covers at most `MaxAttempt` claims per task.
+- `AgentSessionCancel.tla` — 33 distinct states: an abort always hits the run
+  its cancel was published for. The check is recorded at observation time, so
+  correctly targeted successive cancellations do not trip it. The detached-flag
+  variant (`TokenGuarded = FALSE`, the ingestion #23266 shape) lets a stale
+  cancel abort a newer run; the token-guarded Lua plus atomic stale-marker
+  clear on registration prevents it.
+- `AgentCancelContextFixed.cfg` — the monotonic join passes
+  `EscalationConsistency`; `AgentCancelContext.cfg` (`MonotonicJoin = FALSE`)
+  is the counterexample for the pre-fix blind store.
+- `KnowledgeCompileFence.tla` — `NoStaleAck` and `CompletedAbsorption` hold.
+  `DataGeneration` is **violated** by the documented cancel/clear window
+  (see counterexample 5); `KnowledgeCompileFenceExpired.cfg` additionally
+  reproduces the expired-lease token gap, and `KnowledgeCompileFenceUnfenced.cfg`
+  the missing token re-check.
 
 ## Scope notes
 

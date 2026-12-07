@@ -27,8 +27,8 @@ ASSUME TokenGuarded \in BOOLEAN
 
 Tokens == {"t1", "t2"}
 
-VARIABLES reg, marker, cancelFor, live, aborted
-vars == <<reg, marker, cancelFor, live, aborted>>
+VARIABLES reg, marker, cancelFor, live, aborted, mismatch
+vars == <<reg, marker, cancelFor, live, aborted, mismatch>>
 
 TypeOK ==
     /\ reg \in (Tokens \union {"none"})
@@ -36,6 +36,7 @@ TypeOK ==
     /\ cancelFor \in (Tokens \union {"none"})
     /\ live \subseteq Tokens
     /\ aborted \in (Tokens \union {"none"})
+    /\ mismatch \in BOOLEAN
 
 Init ==
     /\ reg = "none"
@@ -43,6 +44,7 @@ Init ==
     /\ cancelFor = "none"
     /\ live = {}
     /\ aborted = "none"
+    /\ mismatch = FALSE
 
 Register(t) ==
     /\ reg = "none"
@@ -51,6 +53,7 @@ Register(t) ==
     /\ IF TokenGuarded THEN marker' = FALSE ELSE marker' = marker
     /\ cancelFor' = cancelFor
     /\ aborted' = aborted
+    /\ mismatch' = mismatch
 
 Cancel(t) ==
     /\ IF TokenGuarded THEN reg = t ELSE TRUE
@@ -59,11 +62,13 @@ Cancel(t) ==
     /\ reg' = reg
     /\ live' = live
     /\ aborted' = aborted
+    /\ mismatch' = mismatch
 
 Observe(t) ==
     /\ t \in live
     /\ marker = TRUE
     /\ aborted' = t
+    /\ mismatch' = (mismatch \/ (t # cancelFor))
     /\ live' = live \ {t}
     /\ reg' = reg
     /\ marker' = marker
@@ -76,6 +81,7 @@ Release(t) ==
     /\ live' = live \ {t}
     /\ cancelFor' = cancelFor
     /\ aborted' = aborted
+    /\ mismatch' = mismatch
 
 Finish(t) ==
     /\ t \in live
@@ -84,6 +90,7 @@ Finish(t) ==
     /\ marker' = marker
     /\ cancelFor' = cancelFor
     /\ aborted' = aborted
+    /\ mismatch' = mismatch
 
 Next ==
     \/ \E t \in Tokens : Register(t)
@@ -92,9 +99,10 @@ Next ==
     \/ \E t \in Tokens : Release(t)
     \/ \E t \in Tokens : Finish(t)
 
-(* An abort must hit the run the cancel was published for: a stale cancel
-   never aborts a newer run. *)
-NoCrossRunAbort == aborted = "none" \/ aborted = cancelFor
+(* An abort must hit the run its cancel was published for. The check is
+   recorded at observation time: comparing the latest abort with the latest
+   cancel would flag correctly targeted successive cancellations. *)
+NoCrossRunAbort == ~mismatch
 
 Spec == Init /\ [][Next]_vars
 

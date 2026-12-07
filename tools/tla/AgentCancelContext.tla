@@ -12,15 +12,29 @@
 (* stays Immediate, matching the join() helper. Channel closes are modelled *)
 (* by doneClosed / interruptSent. Parent/child recursive propagation is     *)
 (* abstracted away (each context is checked in isolation).                  *)
-(* Expected result: PASS.                                                   *)
+(*                                                                          *)
+(* The join is split into JoinRead and JoinStore because buildCancelFunc    *)
+(* reads the mode, computes the join, and stores it while the timeout       *)
+(* goroutine may escalate to Immediate in between without holding          *)
+(* cancelMu.                                                                *)
+(*                                                                          *)
+(* CONSTANT MonotonicJoin selects the design:                               *)
+(*   FALSE (current): the store writes the joined mode blindly, so a join   *)
+(*          can overwrite a concurrent timeout escalation with Graceful     *)
+(*          while interruptSent stays TRUE.                                 *)
+(*   TRUE (fix): the store refuses to downgrade an already-Immediate mode   *)
+(*          (compare-and-swap on the mode), matching cancel.go.             *)
 (***************************************************************************)
 EXTENDS Naturals, TLC
+
+CONSTANT MonotonicJoin
+ASSUME MonotonicJoin \in BOOLEAN
 
 States == {"Running", "Cancelling", "Done", "Handled"}
 Modes == {"Immediate", "Graceful"}
 
-VARIABLES st, mode, escalated, doneClosed, interruptSent
-vars == <<st, mode, escalated, doneClosed, interruptSent>>
+VARIABLES st, mode, escalated, doneClosed, interruptSent, pending
+vars == <<st, mode, escalated, doneClosed, interruptSent, pending>>
 
 TypeOK ==
     /\ st \in States
@@ -28,6 +42,7 @@ TypeOK ==
     /\ escalated \in BOOLEAN
     /\ doneClosed \in BOOLEAN
     /\ interruptSent \in BOOLEAN
+    /\ pending \in (Modes \union {"None"})
 
 Init ==
     /\ st = "Running"
@@ -35,6 +50,7 @@ Init ==
     /\ escalated = FALSE
     /\ doneClosed = FALSE
     /\ interruptSent = FALSE
+    /\ pending = "None"
 
 Join(a, b) == IF a = "Immediate" \/ b = "Immediate" THEN "Immediate" ELSE "Graceful"
 
@@ -46,14 +62,25 @@ CancelReq(m) ==
     /\ mode' = m
     /\ escalated' = (m = "Immediate")
     /\ interruptSent' = (m = "Immediate")
+    /\ pending' = "None"
     /\ doneClosed' = doneClosed
 
-(* buildCancelFunc on stCancelling: join modes; Immediate triggers escalation. *)
-CancelJoin(m) ==
+(* buildCancelFunc on stCancelling, first step: read the current mode and
+   compute the join. The timeout goroutine can escalate before the store. *)
+JoinRead(m) ==
     /\ st = "Cancelling"
-    /\ mode' = Join(mode, m)
-    /\ escalated' = (escalated \/ (Join(mode, m) = "Immediate"))
-    /\ interruptSent' = (interruptSent \/ (Join(mode, m) = "Immediate"))
+    /\ pending' = Join(mode, m)
+    /\ UNCHANGED <<st, mode, escalated, doneClosed, interruptSent>>
+
+(* buildCancelFunc on stCancelling, second step: store the joined mode and
+   escalate when the stored mode is Immediate. *)
+JoinStore ==
+    /\ st = "Cancelling"
+    /\ pending \in Modes
+    /\ mode' = IF MonotonicJoin /\ mode = "Immediate" THEN "Immediate" ELSE pending
+    /\ escalated' = (escalated \/ (mode' = "Immediate"))
+    /\ interruptSent' = (interruptSent \/ (mode' = "Immediate"))
+    /\ pending' = "None"
     /\ UNCHANGED <<st, doneClosed>>
 
 (* startTimeout deadline expiry: escalate to immediate, state unchanged. *)
@@ -62,7 +89,7 @@ TimeoutEscalate ==
     /\ escalated' = TRUE
     /\ mode' = "Immediate"
     /\ interruptSent' = TRUE
-    /\ UNCHANGED <<st, doneClosed>>
+    /\ UNCHANGED <<st, doneClosed, pending>>
 
 (* markDone: execution ended (normally or after cancel), CAS from either
    Running or Cancelling; doneChan closed exactly once. *)
@@ -70,7 +97,7 @@ MarkDone ==
     /\ st \in {"Running", "Cancelling"}
     /\ st' = "Done"
     /\ doneClosed' = TRUE
-    /\ UNCHANGED <<mode, escalated, interruptSent>>
+    /\ UNCHANGED <<mode, escalated, interruptSent, pending>>
 
 (* markHandled: the agent loop consumed the cancel and produced CancelError;
    only legal from Cancelling. *)
@@ -78,10 +105,11 @@ MarkHandled ==
     /\ st = "Cancelling"
     /\ st' = "Handled"
     /\ doneClosed' = TRUE
-    /\ UNCHANGED <<mode, escalated, interruptSent>>
+    /\ UNCHANGED <<mode, escalated, interruptSent, pending>>
 
 Next ==
-    \/ \E m \in Modes: CancelReq(m) \/ CancelJoin(m)
+    \/ \E m \in Modes: CancelReq(m) \/ JoinRead(m)
+    \/ JoinStore
     \/ TimeoutEscalate \/ MarkDone \/ MarkHandled
 
 Spec == Init /\ [][Next]_vars

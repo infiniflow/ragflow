@@ -325,7 +325,10 @@ func (d *SyncTaskDAO) RescheduleClaimed(ctx context.Context, taskID string, star
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if err := tx.Model(&entity.Connector{}).Where("id = ? AND status = ?", task.ConnectorID, SyncStatusRunning).Update("status", SyncStatusSchedule).Error; err != nil {
+		// Restoring the task makes it discoverable only if the connector is not
+		// left in a terminal state. Only an explicit disable (CANCEL) may block
+		// the mirror; FAIL and DONE were settled before this row was rescheduled.
+		if err := tx.Model(&entity.Connector{}).Where("id = ? AND status <> ?", task.ConnectorID, SyncStatusCancel).Update("status", SyncStatusSchedule).Error; err != nil {
 			return err
 		}
 		restored = true
@@ -370,15 +373,31 @@ func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, message string, erro
 }
 
 // settleConnectorStatus mirrors a terminal task status onto the connector,
-// keeping the connector SCHEDULE while any scheduled sync/prune task remains
-// so the scheduler scan can still discover pending work.
+// keeping the connector SCHEDULE while any scheduled or running sync/prune task
+// remains so the scheduler scan can still discover pending work.
+//
+// The connector row is locked before the count. Every path that creates or
+// restores pending work updates the connector under that lock, so a sibling
+// committed between the count and the status write cannot be overwritten with
+// a terminal status.
 func settleConnectorStatus(ctx context.Context, tx *gorm.DB, connectorID, terminalStatus string) error {
 	if connectorID == "" {
 		return nil
 	}
+	lock := tx.WithContext(ctx)
+	if tx.Dialector.Name() != "sqlite" {
+		lock = lock.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var connector entity.Connector
+	if err := lock.Select("id").Where("id = ?", connectorID).Take(&connector).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
 	var pending int64
 	if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
-		Where("connector_id = ? AND status = ? AND task_type IN ?", connectorID, SyncStatusSchedule, []string{TaskTypeSync, TaskTypePrune}).
+		Where("connector_id = ? AND status IN ? AND task_type IN ?", connectorID, []string{SyncStatusSchedule, SyncStatusRunning}, []string{TaskTypeSync, TaskTypePrune}).
 		Count(&pending).Error; err != nil {
 		return err
 	}
@@ -536,7 +555,7 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 		for connectorID := range connectorIDs {
 			ids = append(ids, connectorID)
 		}
-		return tx.Model(&entity.Connector{}).Where("id IN ? AND status = ?", ids, SyncStatusRunning).Update("status", SyncStatusSchedule).Error
+		return tx.Model(&entity.Connector{}).Where("id IN ? AND status <> ?", ids, SyncStatusCancel).Update("status", SyncStatusSchedule).Error
 	})
 }
 

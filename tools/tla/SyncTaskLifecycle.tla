@@ -75,7 +75,10 @@ FailA ==
     /\ b' = b
 
 (* HandleTransientFailure with the retry budget exhausted: task -> FAIL and
-   the connector blindly mirrors FAIL in the current design. *)
+   the connector blindly mirrors FAIL in the current design. The fixed
+   settlement locks the connector row before it counts pending work, so the
+   count and the write are atomic with respect to sibling completion (which
+   takes the same lock); modelling them as one step is faithful to that. *)
 ExhaustA ==
     /\ a = "Running"
     /\ a' = "Fail"

@@ -46,6 +46,13 @@ func setupSyncTaskTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("failed to get sql DB: %v", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
+	// The DSN is shared by name, so the pool must close before a repeated run
+	// (-count=2) reopens it; otherwise the first run's schema and rows leak in.
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Errorf("close sql DB: %v", err)
+		}
+	})
 
 	if err := db.AutoMigrate(&entity.SyncLogs{}); err != nil {
 		t.Fatalf("failed to migrate SyncLogs: %v", err)
@@ -256,5 +263,79 @@ func TestGetTaskContextKeepsCredentialsEncrypted(t *testing.T) {
 	}
 	if taskContext.Connector.Config["credentials"] != "enc:v1:abc" || taskContext.Connector.Config["sync_deleted_files"] != true {
 		t.Fatalf("connector config = %#v, want the stored value", taskContext.Connector.Config)
+	}
+}
+
+// A task restored to SCHEDULE is only discoverable when the connector is not
+// left FAIL; the reschedule mirror must repair the connector instead of
+// requiring it to still be RUNNING.
+func TestRescheduleClaimedRepairsConnectorMirror(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		from string
+		want string
+	}{
+		{"failed connector", SyncStatusFail, SyncStatusSchedule},
+		{"done connector", SyncStatusDone, SyncStatusSchedule},
+		{"disabled connector", SyncStatusCancel, SyncStatusCancel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupSyncTaskTestDB(t)
+			if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+				t.Fatalf("migrate connector: %v", err)
+			}
+			if err := db.Create(&entity.Connector{ID: "conn-1", TenantID: "tenant-1", Name: "connector", Source: "s3", Config: entity.ConnectorConfig{}, Status: tc.from}).Error; err != nil {
+				t.Fatalf("seed connector: %v", err)
+			}
+			if err := db.Create(&entity.SyncLogs{ID: "task-1", ConnectorID: "conn-1", KbID: "kb-1", TaskType: TaskTypeSync, Status: SyncStatusRunning}).Error; err != nil {
+				t.Fatalf("seed task: %v", err)
+			}
+			restored, err := NewSyncTaskDAO(db).RescheduleClaimed(t.Context(), "task-1", nil)
+			if err != nil {
+				t.Fatalf("RescheduleClaimed: %v", err)
+			}
+			if !restored {
+				t.Fatal("running task was not restored")
+			}
+			var connector entity.Connector
+			if err := db.First(&connector, "id = ?", "conn-1").Error; err != nil {
+				t.Fatalf("load connector: %v", err)
+			}
+			if connector.Status != tc.want {
+				t.Fatalf("connector status = %s, want %s", connector.Status, tc.want)
+			}
+		})
+	}
+}
+
+// Startup recovery reschedules RUNNING rows; the connector mirror must follow
+// unless the connector is disabled, so the restored rows are discoverable.
+func TestRecoverRunningRepairsConnectorMirror(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatalf("migrate connector: %v", err)
+	}
+	for _, c := range []struct{ id, status string }{
+		{"conn-fail", SyncStatusFail},
+		{"conn-cancel", SyncStatusCancel},
+	} {
+		if err := db.Create(&entity.Connector{ID: c.id, TenantID: "tenant-1", Name: c.id, Source: "s3", Config: entity.ConnectorConfig{}, Status: c.status}).Error; err != nil {
+			t.Fatalf("seed connector %s: %v", c.id, err)
+		}
+		if err := db.Create(&entity.SyncLogs{ID: "task-" + c.id, ConnectorID: c.id, KbID: "kb-1", TaskType: TaskTypeSync, Status: SyncStatusRunning}).Error; err != nil {
+			t.Fatalf("seed task %s: %v", c.id, err)
+		}
+	}
+	if _, err := NewSyncTaskDAO(db).RecoverRunning(t.Context()); err != nil {
+		t.Fatalf("RecoverRunning: %v", err)
+	}
+	for id, want := range map[string]string{"conn-fail": SyncStatusSchedule, "conn-cancel": SyncStatusCancel} {
+		var connector entity.Connector
+		if err := db.First(&connector, "id = ?", id).Error; err != nil {
+			t.Fatalf("load connector %s: %v", id, err)
+		}
+		if connector.Status != want {
+			t.Fatalf("connector %s status = %s, want %s", id, connector.Status, want)
+		}
 	}
 }

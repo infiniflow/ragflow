@@ -9,8 +9,8 @@
 (*     Ack             - token-checked under the row lock                   *)
 (*     TouchClaim      - token-guarded lease refresh                        *)
 (*     reclaimOne      - expired-lease reclaim back to backlog              *)
-(*     CancelInflight  - drops the live claim (token intentionally NOT      *)
-(*                       checked; workers re-check inside the write lock)   *)
+(*     CancelInflight  - drops the claim token; a token is cleared whether  *)
+(*                       or not its lease is still live                     *)
 (*     WithDatasetLock - per-dataset row lock fencing every destructive write*)
 (*   internal/ingestion/knowledge_compile/consumer.go                       *)
 (*     processClaim heartbeat, withWriteLock token re-check, RebuildDataset *)
@@ -19,22 +19,34 @@
 (* token on the dataset row (0 = none). A rebuild cancels the claim and     *)
 (* clears the store; a stale worker must never repopulate cleared state.    *)
 (*                                                                          *)
-(* CONSTANT selects the design:                                             *)
+(* CONSTANTS select the design:                                             *)
 (*   Fenced - TRUE (current code): every destructive write re-checks the    *)
 (*            claim token inside the dataset row lock.                      *)
 (*            FALSE (hypothetical unfenced): writes land by status alone.   *)
+(*   RevokeExpiredClaim - TRUE (current code): CancelInflight clears a token *)
+(*            even when its lease already expired.                          *)
+(*            FALSE (pre-fix): an expired lease left the token in place, so *)
+(*            a still-running worker could write after the clear.           *)
+(*                                                                          *)
+(* Known gap, surfaced by the split RebuildCancel/RebuildClear actions: the *)
+(* cancel and the store clear are separate transactions. A claim taken      *)
+(* between them gets a fresh token, passes the write-lock check, and can    *)
+(* repopulate data the clear just removed. Only the in-process rebuild      *)
+(* pause guards that window; other processes can claim. This is why        *)
+(* KnowledgeCompileFence.cfg reports DataGeneration violated.               *)
 (***************************************************************************)
 EXTENDS Naturals, TLC, FiniteSets
 
-CONSTANT Fenced
-ASSUME Fenced \in BOOLEAN
+CONSTANTS Fenced, RevokeExpiredClaim
+ASSUME /\ Fenced \in BOOLEAN
+       /\ RevokeExpiredClaim \in BOOLEAN
 
 Workers == {"w1", "w2"}
 MaxTok == 2
 Toks == 0..MaxTok
 
-VARIABLES state, tok, next, lease, live, data, landed, clearGen
-vars == <<state, tok, next, lease, live, data, landed, clearGen>>
+VARIABLES state, tok, next, lease, live, data, landed, clearGen, rebuilding
+vars == <<state, tok, next, lease, live, data, landed, clearGen, rebuilding>>
 
 TypeOK ==
     /\ state \in {"pending", "running", "completed"}
@@ -45,6 +57,7 @@ TypeOK ==
     /\ data \in Toks
     /\ landed \in Toks
     /\ clearGen \in 0..(MaxTok + 1)
+    /\ rebuilding \in BOOLEAN
 
 Init ==
     /\ state = "pending"
@@ -55,6 +68,7 @@ Init ==
     /\ data = 0
     /\ landed = 0
     /\ clearGen = 0
+    /\ rebuilding = FALSE
 
 Claim(w) ==
     /\ state = "pending"
@@ -68,30 +82,20 @@ Claim(w) ==
     /\ data' = data
     /\ landed' = landed
     /\ clearGen' = clearGen
+    /\ rebuilding' = rebuilding
 
 Crash(w, t) ==
     /\ <<w, t>> \in live
     /\ live' = live \ {<<w, t>>}
-    /\ state' = state
-    /\ tok' = tok
-    /\ next' = next
-    /\ lease' = lease
-    /\ data' = data
-    /\ landed' = landed
-    /\ clearGen' = clearGen
+    /\ UNCHANGED <<state, tok, next, lease, data, landed, clearGen, rebuilding>>
 
-(* A live owner refreshes the lease, so expiry implies the owner is gone. *)
+(* Lease expiry. A lapsed lease does not prove the worker stopped: it may
+   still be running without refreshing, exactly the case the fence must
+   handle. *)
 Expire ==
     /\ lease = TRUE
-    /\ \A e \in live : e[2] # tok
     /\ lease' = FALSE
-    /\ state' = state
-    /\ tok' = tok
-    /\ next' = next
-    /\ live' = live
-    /\ data' = data
-    /\ landed' = landed
-    /\ clearGen' = clearGen
+    /\ UNCHANGED <<state, tok, next, live, data, landed, clearGen, rebuilding>>
 
 Reclaim ==
     /\ state = "running"
@@ -99,25 +103,28 @@ Reclaim ==
     /\ state' = "pending"
     /\ tok' = 0
     /\ lease' = FALSE
-    /\ next' = next
-    /\ live' = live
-    /\ data' = data
-    /\ landed' = landed
-    /\ clearGen' = clearGen
+    /\ UNCHANGED <<next, live, data, landed, clearGen, rebuilding>>
 
-(* RebuildDataset: CancelInflight + store clear. The cancel invalidates the
-   token first, so any worker write between cancel and clear is fenced out;
-   modelled atomically under the dataset row lock. *)
-Rebuild ==
+(* RebuildDataset step 1: CancelInflight. The token is cleared while the
+   claim still owns it; the store is cleared in a later transaction. A claim
+   from another process can land between these two steps. *)
+RebuildCancel ==
     /\ state = "running"
     /\ state' = "pending"
-    /\ tok' = 0
+    /\ tok' = IF (RevokeExpiredClaim \/ lease) THEN 0 ELSE tok
     /\ lease' = FALSE
+    /\ rebuilding' = TRUE
+    /\ UNCHANGED <<next, live, data, landed, clearGen>>
+
+(* RebuildDataset step 2: the store clear, under the dataset row lock. It
+   removes whatever was written so far; it cannot fence a claim that started
+   after RebuildCancel, because that claim holds a fresh token. *)
+RebuildClear ==
+    /\ rebuilding = TRUE
     /\ data' = 0
-    /\ next' = next
-    /\ live' = live
-    /\ landed' = landed
     /\ clearGen' = next
+    /\ rebuilding' = FALSE
+    /\ UNCHANGED <<state, tok, next, lease, live, landed>>
 
 (* withWriteLock: destructive merge. Fenced design re-checks the token; the
    unfenced variant writes by liveness alone. *)
@@ -125,13 +132,7 @@ Write(w, t) ==
     /\ <<w, t>> \in live
     /\ IF Fenced THEN tok = t ELSE TRUE
     /\ data' = t
-    /\ state' = state
-    /\ tok' = tok
-    /\ next' = next
-    /\ lease' = lease
-    /\ live' = live
-    /\ landed' = landed
-    /\ clearGen' = clearGen
+    /\ UNCHANGED <<state, tok, next, lease, live, landed, clearGen, rebuilding>>
 
 Ack(w, t) ==
     /\ <<w, t>> \in live
@@ -145,9 +146,7 @@ Ack(w, t) ==
             /\ tok' = tok
             /\ lease' = lease
             /\ landed' = landed
-    /\ next' = next
-    /\ data' = data
-    /\ clearGen' = clearGen
+    /\ UNCHANGED <<next, data, clearGen, rebuilding>>
 
 Next ==
     \/ \E w \in Workers : Claim(w)
@@ -156,7 +155,8 @@ Next ==
     \/ \E w \in Workers, t \in Toks : Ack(w, t)
     \/ Expire
     \/ Reclaim
-    \/ Rebuild
+    \/ RebuildCancel
+    \/ RebuildClear
 
 (* Merged data was written by a claim issued at or after the last rebuild
    clear: a stale worker never repopulates cleared state. *)
