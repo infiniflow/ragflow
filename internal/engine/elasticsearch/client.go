@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
@@ -40,12 +41,24 @@ type Engine struct {
 	config *config.ElasticsearchConfig
 }
 
+// stripAddressUserinfo removes embedded URL userinfo (user:pass@) so
+// elastic-transport-go does not override API key authentication with Basic auth.
+func stripAddressUserinfo(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User == nil {
+		return raw
+	}
+	parsed.User = nil
+	return parsed.String()
+}
+
 // buildClientConfig constructs the go-elasticsearch client configuration.
 // When APIKey is non-empty after trimming whitespace, API key authentication
-// takes precedence and Basic authentication credentials are omitted.
+// takes precedence and Basic authentication credentials (including any URL
+// userinfo in Hosts) are omitted.
 func buildClientConfig(esConfig config.ElasticsearchConfig) elasticsearch.Config {
+	address := esConfig.Hosts
 	cfg := elasticsearch.Config{
-		Addresses: []string{esConfig.Hosts},
 		Transport: &http.Transport{
 			MaxIdleConns:          1000,
 			MaxIdleConnsPerHost:   300,
@@ -58,11 +71,13 @@ func buildClientConfig(esConfig config.ElasticsearchConfig) elasticsearch.Config
 	}
 
 	if apiKey := strings.TrimSpace(esConfig.APIKey); apiKey != "" {
+		address = stripAddressUserinfo(address)
 		cfg.APIKey = apiKey
 	} else {
 		cfg.Username = esConfig.Username
 		cfg.Password = esConfig.Password
 	}
+	cfg.Addresses = []string{address}
 
 	return cfg
 }
