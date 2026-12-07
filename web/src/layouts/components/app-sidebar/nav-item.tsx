@@ -43,7 +43,7 @@ export function NavItemLink({ item }: { item: NavItem }) {
     <NavItemTooltip collapsed={collapsed} label={t(item.labelKey)}>
       <Button
         asLink
-        to={item.path}
+        to={`${item.path}${item.search ?? ''}`}
         block={!collapsed}
         variant="ghost"
         aria-label={t(item.labelKey)}
