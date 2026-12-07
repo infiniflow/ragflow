@@ -102,7 +102,7 @@ export const useUpdateChunk = () => {
         chunk_id: chunkId,
       });
 
-      if (result.action === 'completed' || result.action === 'processing') {
+      if (result.action === 'submitted') {
         hideChunkUpdatingModal();
       }
     },

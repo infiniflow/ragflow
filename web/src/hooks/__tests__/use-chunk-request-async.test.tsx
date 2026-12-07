@@ -100,23 +100,27 @@ const editPayload = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-async function tick(ms: number) {
-  await act(async () => {
-    jest.advanceTimersByTime(ms);
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
-
-async function exhaustPolling() {
-  // The poll loop is bounded; advancing well past its window in small steps
-  // lets each scheduled retry resolve before the next timer fires.
+// Advance past any legacy poll window so the RED run terminates on the
+// assertion, not on a 5s real-timer timeout. Once polling is removed this is a
+// no-op for the hook, but harmless for the test.
+async function settle() {
+  // The legacy poll schedules each retry from inside the previous one, so
+  // timers must be advanced in small steps to let each iteration resolve.
   for (let i = 0; i < 20; i++) {
-    await tick(500);
+    await act(async () => {
+      jest.advanceTimersByTime(500);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
   }
 }
 
-describe('useCreateChunk async acknowledgement', () => {
+// The async write contract is fire-and-forget: POST/PATCH returns immediately
+// with "processing", the user is told to check later, and the hook does NOT
+// poll the chunk back. Any follow-up GET would be a client-side guess at when
+// the background write became visible — the race that produced a 500
+// "chunk not found" toast for a just-added chunk.
+describe('useCreateChunk fire-and-forget acknowledgement', () => {
   // `any` on purpose: jest.mock files go through a Babel pass that cannot
   // strip imported bindings used as type annotations.
   let queryClient: any;
@@ -153,204 +157,89 @@ describe('useCreateChunk async acknowledgement', () => {
 
   it('does not submit when the submitted values match the original chunk', async () => {
     const { result } = renderHook(() => useCreateChunk(), { wrapper });
-
     let outcome: any;
     await act(async () => {
       outcome = await result.current.createChunk(editPayload());
     });
-
-    expect(mockSetChunk).not.toHaveBeenCalled();
-    expect(message.info).toHaveBeenCalledWith('chunk.noChange');
     expect(outcome.action).toBe('noop');
+    expect(mockSetChunk).not.toHaveBeenCalled();
   });
 
-  it('submits when a single field differs, even though the text is identical', async () => {
-    mockGetChunk.mockResolvedValue({
-      data: { code: 0, data: { ...baseline, available_int: 0 } },
-    });
+  it('acknowledges a new chunk as submitted without any follow-up GET', async () => {
     const { result } = renderHook(() => useCreateChunk(), { wrapper });
-
-    let pending: Promise<any>;
-    await act(async () => {
-      pending = result.current.createChunk(editPayload({ available_int: 0 }));
-      await Promise.resolve();
-    });
-
-    expect(mockSetChunk).toHaveBeenCalledTimes(1);
-    await exhaustPolling();
-    let outcome: any;
-    await act(async () => {
-      outcome = await pending;
-    });
-    expect(outcome.action).toBe('completed');
-  });
-
-  it('submits when only an image was attached', async () => {
-    mockGetChunk.mockResolvedValue({
-      data: { code: 0, data: { ...baseline, img_id: 'kb-1-object-key' } },
-    });
-    const { result } = renderHook(() => useCreateChunk(), { wrapper });
-
-    let pending: Promise<any>;
-    await act(async () => {
-      pending = result.current.createChunk(
-        editPayload({ image_base64: 'aGVsbG8=', doc_id: 'doc-1' }),
-      );
-      await Promise.resolve();
-    });
-
-    expect(mockSetChunk).toHaveBeenCalledTimes(1);
-    await exhaustPolling();
-    await act(async () => {
-      await pending;
-    });
-  });
-
-  it('reports the chunk state, never a success toast, when a derived field changes', async () => {
-    mockGetChunk
-      .mockResolvedValueOnce({ data: { code: 0, data: baseline } })
-      .mockResolvedValue({
-        data: {
-          code: 0,
-          data: { ...baseline, important_kwd: ['alpha', 'derived'] },
-        },
-      });
-    const { result } = renderHook(() => useCreateChunk(), { wrapper });
-
-    let pending: Promise<any>;
-    await act(async () => {
-      pending = result.current.createChunk(
-        editPayload({ content_with_weight: 'edited text' }),
-      );
-      await Promise.resolve();
-    });
-    expect(message.info).toHaveBeenCalledWith('chunk.processingTip');
-    expect(message.success).not.toHaveBeenCalledWith('message.created');
-
-    await exhaustPolling();
-    let outcome: any;
-    await act(async () => {
-      outcome = await pending;
-    });
-
-    expect(message.success).toHaveBeenCalledWith('chunk.updated');
-    expect(outcome.action).toBe('completed');
-    expect(mockInvalidateAfterEdit).toHaveBeenCalledTimes(1);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: ['fetchChunkList'],
-    });
-  });
-
-  it('treats a key-order-only difference as unchanged and stops at the timeout', async () => {
-    const reordered = {
-      tag_feas: {},
-      img_id: '',
-      available_int: 1,
-      question_kwd: [],
-      important_kwd: ['alpha'],
-      content_with_weight: 'same text',
-      chunk_id: 'chunk-1',
-      id: 'chunk-1',
-      tag_kwd: [],
-    };
-    mockGetChunk.mockResolvedValue({ data: { code: 0, data: reordered } });
-    const { result } = renderHook(() => useCreateChunk(), { wrapper });
-
-    let pending: Promise<any>;
-    await act(async () => {
-      pending = result.current.createChunk(
-        editPayload({ content_with_weight: 'edited text' }),
-      );
-      await Promise.resolve();
-    });
-    await exhaustPolling();
-    let outcome: any;
-    await act(async () => {
-      outcome = await pending;
-    });
-
-    expect(message.success).not.toHaveBeenCalledWith('chunk.updated');
-    expect(message.info).toHaveBeenCalledWith('chunk.processingLater');
-    expect(outcome.action).toBe('processing');
-  });
-
-  it('bounds the poll and reports a different message when no change is seen', async () => {
-    const { result } = renderHook(() => useCreateChunk(), { wrapper });
-
-    let pending: Promise<any>;
-    await act(async () => {
-      pending = result.current.createChunk(
-        editPayload({ content_with_weight: 'edited text' }),
-      );
-      await Promise.resolve();
-    });
-    await exhaustPolling();
-    let outcome: any;
-    await act(async () => {
-      outcome = await pending;
-    });
-
-    expect(mockGetChunk.mock.calls.length).toBeLessThanOrEqual(12);
-    expect(message.info).toHaveBeenCalledWith('chunk.processingLater');
-    expect(message.success).not.toHaveBeenCalledWith('chunk.updated');
-    expect(outcome.action).toBe('processing');
-    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: ['fetchChunkList'],
-    });
-  });
-
-  it('stops polling when the hook unmounts', async () => {
-    const { result, unmount } = renderHook(() => useCreateChunk(), { wrapper });
-
-    let pending: Promise<any>;
-    await act(async () => {
-      pending = result.current.createChunk(
-        editPayload({ content_with_weight: 'edited text' }),
-      );
-      await Promise.resolve();
-    });
-    await tick(500);
-    expect(mockGetChunk).toHaveBeenCalledTimes(1);
-
-    unmount();
-    const callsAtUnmount = mockGetChunk.mock.calls.length;
-    await exhaustPolling();
-
-    expect(mockGetChunk).toHaveBeenCalledTimes(callsAtUnmount);
-    await act(async () => {
-      await pending;
-    });
-  });
-
-  it('polls a newly added chunk by its preallocated id until the row appears', async () => {
-    mockGetChunk
-      .mockResolvedValueOnce({ data: { code: 0, data: {} } })
-      .mockResolvedValue({
-        data: {
-          code: 0,
-          data: { id: 'new-chunk-1', content_with_weight: 'new text' },
-        },
-      });
-    const { result } = renderHook(() => useCreateChunk(), { wrapper });
-
     let pending: Promise<any>;
     await act(async () => {
       pending = result.current.createChunk({
-        content: 'new text',
         doc_id: 'doc-1',
         kb_id: 'kb-1',
+        content: 'brand new text',
       });
       await Promise.resolve();
     });
-    expect(mockCreateChunk).toHaveBeenCalledTimes(1);
-    await exhaustPolling();
+    await settle();
     let outcome: any;
     await act(async () => {
-      outcome = await pending;
+      outcome = await pending!;
     });
-
-    expect(outcome.action).toBe('completed');
+    expect(outcome.action).toBe('submitted');
     expect(outcome.chunkId).toBe('new-chunk-1');
-    expect(message.success).toHaveBeenCalledWith('chunk.updated');
+    expect(message.info).toHaveBeenCalledWith('chunk.processingTip');
+    // The defining assertion: no polling means no GET for the pending chunk.
+    expect(mockGetChunk).not.toHaveBeenCalled();
+  });
+
+  it('submits an edit when a single field differs, still without polling', async () => {
+    const { result } = renderHook(() => useCreateChunk(), { wrapper });
+    let pending: Promise<any>;
+    await act(async () => {
+      pending = result.current.createChunk(
+        editPayload({ content_with_weight: 'changed text' }),
+      );
+      await Promise.resolve();
+    });
+    await settle();
+    let outcome: any;
+    await act(async () => {
+      outcome = await pending!;
+    });
+    expect(outcome.action).toBe('submitted');
+    expect(mockSetChunk).toHaveBeenCalledTimes(1);
+    expect(mockGetChunk).not.toHaveBeenCalled();
+  });
+
+  it('does not invalidate the chunk list after submitting', async () => {
+    const { result } = renderHook(() => useCreateChunk(), { wrapper });
+    let pending: Promise<any>;
+    await act(async () => {
+      pending = result.current.createChunk({
+        doc_id: 'doc-1',
+        kb_id: 'kb-1',
+        content: 'brand new text',
+      });
+      await Promise.resolve();
+    });
+    await settle();
+    await act(async () => {
+      await pending!;
+    });
+    expect(queryClient.invalidateQueries).not.toHaveBeenCalled();
+    expect(mockInvalidateAfterEdit).not.toHaveBeenCalled();
+  });
+
+  it('reports failure when the backend does not acknowledge processing', async () => {
+    mockCreateChunk.mockResolvedValue({
+      data: { code: 0, data: { status: 'done' } },
+    });
+    const { result } = renderHook(() => useCreateChunk(), { wrapper });
+    let outcome: any;
+    await act(async () => {
+      outcome = await result.current.createChunk({
+        doc_id: 'doc-1',
+        kb_id: 'kb-1',
+        content: 'brand new text',
+      });
+    });
+    expect(outcome.action).toBe('failed');
+    expect(mockGetChunk).not.toHaveBeenCalled();
   });
 });

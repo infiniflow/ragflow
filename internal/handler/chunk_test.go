@@ -20,6 +20,7 @@ import (
 // mockChunkSvc implements chunkSvcIface for testing ChunkHandler.
 // Only the methods actually called by the test are set; others panic.
 type mockChunkSvc struct {
+	getFn            func(ctx context.Context, req *service.GetChunkRequest) (*service.GetChunkResponse, error)
 	addChunkFn       func(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error)
 	listFn           func(ctx context.Context, req *service.ListChunksRequest) (*service.ListChunksResponse, error)
 	switchChunksFn   func(ctx context.Context, datasetID, documentID string, availableInt int, chunkIDs []string) error
@@ -43,7 +44,10 @@ func (e codedTestError) Code() common.ErrorCode {
 	return e.code
 }
 
-func (m *mockChunkSvc) Get(context.Context, *service.GetChunkRequest) (*service.GetChunkResponse, error) {
+func (m *mockChunkSvc) Get(ctx context.Context, req *service.GetChunkRequest) (*service.GetChunkResponse, error) {
+	if m.getFn != nil {
+		return m.getFn(ctx, req)
+	}
 	panic("not implemented")
 }
 func (m *mockChunkSvc) List(ctx context.Context, req *service.ListChunksRequest) (*service.ListChunksResponse, error) {

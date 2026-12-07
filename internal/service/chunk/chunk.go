@@ -695,17 +695,17 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 	indexName := fmt.Sprintf("ragflow_%s", targetTenantID)
 	rawChunk, err := s.docEngine.GetChunk(ctx, indexName, req.ChunkID, []string{req.DatasetID})
 	if err != nil {
-		return nil, fmt.Errorf("chunk not found")
+		return nil, chunkNotFoundError{message: "chunk not found"}
 	}
 	chunk, ok := rawChunk.(map[string]interface{})
 	if !ok || chunk == nil {
-		return nil, fmt.Errorf("chunk not found")
+		return nil, chunkNotFoundError{message: "chunk not found"}
 	}
 	if documentID, _ := chunk["doc_id"].(string); documentID != req.DocumentID {
-		return nil, fmt.Errorf("chunk not found")
+		return nil, chunkNotFoundError{message: "chunk not found"}
 	}
 	if !utility.IsEmpty(chunk["compile_kwd"]) {
-		return nil, fmt.Errorf("chunk not found")
+		return nil, chunkNotFoundError{message: "chunk not found"}
 	}
 
 	// Return the stored row without tokenized/vector runtime fields.
@@ -2171,6 +2171,22 @@ func (s *ChunkService) markWikiDirty(ctx context.Context, tenantID, datasetID, d
 		common.Warn("chunk mutation: failed to schedule Wiki refresh",
 			zap.String("document_id", documentID), zap.Error(err))
 	}
+}
+
+// chunkNotFoundError marks a chunk that is not visible to the requested
+// route. It is a missing resource (404), not a server fault: the handler can
+// map it to CodeNotFound instead of the blanket 500 that previously surfaced
+// as a "chunk not found" error toast to the user.
+type chunkNotFoundError struct {
+	message string
+}
+
+func (e chunkNotFoundError) Error() string {
+	return e.message
+}
+
+func (e chunkNotFoundError) Code() common.ErrorCode {
+	return common.CodeNotFound
 }
 
 type addChunkError struct {
