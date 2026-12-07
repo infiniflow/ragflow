@@ -3,6 +3,7 @@ package dao
 import (
 	"context"
 	"testing"
+	"time"
 
 	"ragflow/internal/entity"
 
@@ -125,6 +126,83 @@ func TestFailTaskKeepsConnectorDiscoverableWithPendingTask(t *testing.T) {
 	if taskStatus != SyncStatusFail {
 		t.Fatalf("task status = %s, want fail", taskStatus)
 	}
+	if connectorStatus != SyncStatusSchedule {
+		t.Fatalf("connector status = %s, want schedule while a sibling task is pending", connectorStatus)
+	}
+}
+
+func TestCompleteSyncTaskReusedScheduleKeepsConnectorDiscoverable(t *testing.T) {
+	db := setupSyncSettleTestDB(t)
+	taskContext := seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, false)
+	reused := entity.SyncLogs{
+		ID:          "task-reuse",
+		ConnectorID: "conn-1",
+		KbID:        "kb-1",
+		TaskType:    TaskTypeSync,
+		Status:      SyncStatusSchedule,
+	}
+	if err := db.Create(&reused).Error; err != nil {
+		t.Fatalf("seed reused schedule task: %v", err)
+	}
+	dao := NewSyncTaskDAO(db)
+	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), 1, 1, 0, "")
+	if err != nil {
+		t.Fatalf("CompleteSyncTask: %v", err)
+	}
+	if nextTaskID != "task-reuse" {
+		t.Fatalf("next task = %s, want the reused schedule task", nextTaskID)
+	}
+	_, connectorStatus := syncSettleStatuses(t, db, "task-1")
+	if connectorStatus != SyncStatusSchedule {
+		t.Fatalf("connector status = %s, want schedule so the reused task stays discoverable", connectorStatus)
+	}
+}
+
+func TestCompleteSyncTaskKeepsConnectorDiscoverableWithPendingSibling(t *testing.T) {
+	db := setupSyncSettleTestDB(t)
+	taskContext := seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, true)
+	dao := NewSyncTaskDAO(db)
+	if _, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), 1, 1, 0, ""); err != nil {
+		t.Fatalf("CompleteSyncTask: %v", err)
+	}
+	_, connectorStatus := syncSettleStatuses(t, db, "task-1")
+	if connectorStatus != SyncStatusSchedule {
+		t.Fatalf("connector status = %s, want schedule while a sibling task is pending", connectorStatus)
+	}
+}
+
+func TestHandleTransientFailureExhaustionKeepsPendingDiscoverable(t *testing.T) {
+	db := setupSyncSettleTestDB(t)
+	seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, true)
+	dao := NewSyncTaskDAO(db)
+	_, failed, err := dao.HandleTransientFailure(context.Background(), "task-1", "conn-1", "boom", "transient", 1)
+	if err != nil {
+		t.Fatalf("HandleTransientFailure: %v", err)
+	}
+	if !failed {
+		t.Fatal("failed = false, want true after the retry budget is exhausted")
+	}
+	taskStatus, connectorStatus := syncSettleStatuses(t, db, "task-1")
+	if taskStatus != SyncStatusFail {
+		t.Fatalf("task status = %s, want fail", taskStatus)
+	}
+	if connectorStatus != SyncStatusSchedule {
+		t.Fatalf("connector status = %s, want schedule while a sibling task is pending", connectorStatus)
+	}
+}
+
+func TestCompletePruneTaskWithoutChainingKeepsPendingDiscoverable(t *testing.T) {
+	db := setupSyncSettleTestDB(t)
+	taskContext := seedSyncSettleFixture(t, db, "task-1", TaskTypePrune, SyncStatusRunning, true)
+	dao := NewSyncTaskDAO(db)
+	nextTaskID, err := dao.CompletePruneTask(context.Background(), taskContext, 2)
+	if err != nil {
+		t.Fatalf("CompletePruneTask: %v", err)
+	}
+	if nextTaskID != "" {
+		t.Fatalf("next task = %s, want none when sync_deleted_files is disabled", nextTaskID)
+	}
+	_, connectorStatus := syncSettleStatuses(t, db, "task-1")
 	if connectorStatus != SyncStatusSchedule {
 		t.Fatalf("connector status = %s, want schedule while a sibling task is pending", connectorStatus)
 	}

@@ -436,10 +436,7 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 			}).Error; err != nil {
 			return err
 		}
-		if connectorID == "" {
-			return nil
-		}
-		return tx.Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", connectorStatus).Error
+		return settleConnectorStatus(ctx, tx, connectorID, connectorStatus)
 	})
 	return attempts, failed, err
 }
@@ -462,7 +459,7 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if err := tx.Model(&entity.Connector{}).Where("id = ?", taskContext.Connector.ID).Update("status", SyncStatusDone).Error; err != nil {
+		if err := settleConnectorStatus(ctx, tx, taskContext.Connector.ID, SyncStatusDone); err != nil {
 			return err
 		}
 
@@ -487,7 +484,7 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if err := tx.Model(&entity.Connector{}).Where("id = ?", taskContext.Connector.ID).Update("status", SyncStatusDone).Error; err != nil {
+		if err := settleConnectorStatus(ctx, tx, taskContext.Connector.ID, SyncStatusDone); err != nil {
 			return err
 		}
 		if !utility.ConfigBool(taskContext.Connector.Config, "sync_deleted_files") {
