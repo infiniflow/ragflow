@@ -44,11 +44,20 @@ jest.mock('./components/blueprint-section', () => ({
 }));
 
 jest.mock('./components/template-configuration', () => ({
-  TemplateConfiguration: () => {
+  TemplateConfiguration: ({
+    templateSelectionDisabled,
+  }: {
+    templateSelectionDisabled?: boolean;
+  }) => {
     const { register } = jest.requireActual('react-hook-form').useFormContext();
 
     return (
-      <input aria-label="Template name" {...register('templates.0.name')} />
+      <>
+        <input aria-label="Template name" {...register('templates.0.name')} />
+        <span data-testid="template-selection-disabled">
+          {String(templateSelectionDisabled)}
+        </span>
+      </>
     );
   },
 }));
@@ -64,10 +73,18 @@ function renderEditor({
   sidebarCollapsed,
   onSidebarCollapse,
   returnTo,
+  lockedTemplate,
 }: {
   sidebarCollapsed?: boolean;
   onSidebarCollapse?: () => void;
   returnTo?: string;
+  lockedTemplate?: {
+    id: string;
+    kind: string;
+    display_name: string;
+    description: string;
+    config: { global_rules?: string };
+  };
 } = {}) {
   return render(
     <MemoryRouter
@@ -84,6 +101,7 @@ function renderEditor({
             path="/compilation-templates/edit-next"
             element={
               <CompilationTemplateGroupEditor
+                lockedTemplate={lockedTemplate}
                 onSuccess={mockSuccess}
                 onCancel={mockCancel}
                 cancelText="common.back"
@@ -118,7 +136,11 @@ describe('CompilationTemplateGroupEditor', () => {
 
     expect(screen.getByTestId('json-editor')).toHaveTextContent('Updated name');
     expect(screen.getByRole('button', { name: 'common.save' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'common.back' })).toBeVisible();
+    for (const button of screen.getAllByRole('button', {
+      name: 'common.back',
+    })) {
+      expect(button).toBeVisible();
+    }
     expect(
       screen.queryByRole('textbox', { name: 'Template name' }),
     ).not.toBeInTheDocument();
@@ -133,6 +155,27 @@ describe('CompilationTemplateGroupEditor', () => {
       'Updated name',
     );
     expect(screen.getByRole('heading', { name: 'Updated name' })).toBeVisible();
+  });
+
+  it('disables template selection only for a home-page locked template', () => {
+    const { unmount } = renderEditor({
+      lockedTemplate: {
+        id: 'general',
+        kind: 'general',
+        display_name: 'General compilation',
+        description: 'Compile documents',
+        config: {},
+      },
+    });
+    expect(screen.getByTestId('template-selection-disabled')).toHaveTextContent(
+      'true',
+    );
+
+    unmount();
+    renderEditor();
+    expect(screen.getByTestId('template-selection-disabled')).toHaveTextContent(
+      'false',
+    );
   });
 
   it('returns to the originating compilation template list from the sidebar', () => {
@@ -151,6 +194,15 @@ describe('CompilationTemplateGroupEditor', () => {
     expect(screen.getByText('Agent list')).toBeInTheDocument();
     expect(mockCancel).not.toHaveBeenCalled();
     expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('returns to the compilation template list without a recorded list location', () => {
+    renderEditor({ onSidebarCollapse: jest.fn() });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'common.back' })[0]);
+
+    expect(screen.getByText('Agent list')).toBeInTheDocument();
+    expect(mockCancel).not.toHaveBeenCalled();
   });
 
   it('forwards cancel from the shared footer', () => {

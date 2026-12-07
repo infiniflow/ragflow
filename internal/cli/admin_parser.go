@@ -142,10 +142,12 @@ func (p *Parser) parseAdminListCommands() (*Command, error) {
 		return p.parseAdminListUserCommand()
 	case TokenIngestors:
 		return p.parseAdminListIngestors()
+	case TokenSyncers:
+		return p.parseAdminListSyncers()
 	case TokenIngestion:
 		return p.parseAdminListIngestionTasks()
 	case TokenAPI:
-		return p.parseAdminListAPIServers()
+		return p.parseAdminListAPIs()
 	case TokenFeatures:
 		return p.parseAdminListFeatures()
 	default:
@@ -250,13 +252,6 @@ func (p *Parser) parseAdminListFiles() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminListIngestors() (*Command, error) {
-	p.nextToken() // consume TASKS
-	cmd := NewCommand("admin_list_ingestors")
-
-	return cmd, nil
-}
-
 // LIST PROVIDER 'provider_name' MODELS;
 func (p *Parser) parseAdminListProviderCommands() (*Command, error) {
 	p.nextToken() // consume PROVIDER
@@ -350,23 +345,39 @@ func (p *Parser) parseAdminListModels() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminListAPIServers() (*Command, error) {
+func (p *Parser) parseAdminListAPIs() (*Command, error) {
 	p.nextToken() // consume API
 
-	var cmd *Command
-	switch p.curToken.Type {
-	case TokenServer:
-		p.nextToken()
-		cmd = NewCommand("admin_list_api_servers")
-	default:
-		return nil, fmt.Errorf("expected SERVER after API")
-	}
+	cmd := NewCommand("admin_list_api_servers")
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
+	return cmd, nil
+}
 
+func (p *Parser) parseAdminListIngestors() (*Command, error) {
+	p.nextToken() // consume INGESTORS
+
+	cmd := NewCommand("admin_list_ingestor_servers")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminListSyncers() (*Command, error) {
+	p.nextToken() // consume SYNCERS
+
+	cmd := NewCommand("admin_list_syncer_servers")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
 	return cmd, nil
 }
 

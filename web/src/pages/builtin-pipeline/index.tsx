@@ -4,7 +4,11 @@ import { TruncatedText } from '@/components/truncated-text';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spin } from '@/components/ui/spin';
-import { useDetailSidebarNavigation } from '@/hooks/logic-hooks/navigate-hooks';
+import { AgentCategory } from '@/constants/agent';
+import {
+  getAgentsListPath,
+  useDetailSidebarNavigation,
+} from '@/hooks/logic-hooks/navigate-hooks';
 import { useFetchBuiltinPipelines } from '@/hooks/use-agent-request';
 import { ReactFlowProvider } from '@xyflow/react';
 import { ArrowLeft } from 'lucide-react';
@@ -17,7 +21,9 @@ import { useFetchBuiltinPipelineDataOnMount } from './use-fetch-builtin-pipeline
 export default function BuiltinPipelinePage() {
   const { id } = useParams();
   const { t } = useTranslation();
-  const { onBack } = useDetailSidebarNavigation();
+  const { onBack } = useDetailSidebarNavigation(
+    getAgentsListPath(AgentCategory.DataflowCanvas),
+  );
   const { loading } = useFetchBuiltinPipelineDataOnMount();
   const { data } = useFetchBuiltinPipelines();
   const title = data.canvas.find((x) => x.id === id)?.title ?? '';
@@ -26,18 +32,16 @@ export default function BuiltinPipelinePage() {
     <section className="h-full" data-testid="builtin-pipeline-page">
       <PageHeader className="pl-0">
         <section className="flex min-w-0 items-center gap-2">
-          {onBack && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t('common.back')}
-              title={t('common.back')}
-              onClick={onBack}
-            >
-              <ArrowLeft className="size-4" />
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t('common.back')}
+            title={t('common.back')}
+            onClick={onBack}
+          >
+            <ArrowLeft className="size-4" />
+          </Button>
           <TruncatedText
             as="h3"
             className="min-w-0 truncate text-lg font-semibold text-text-primary"

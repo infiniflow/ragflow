@@ -182,7 +182,7 @@ func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.Ch
 		zap.Int("groups", len(groups)),
 	)
 	docID := globals.GlobalOrInput(parentCtx, nil, "doc_id", upstream.DocID)
-	chunks, _ := buildChunksFromRecordGroups(groups, nil, p, isPlainTextFormat(upstream), docID)
+	chunks, _ := buildChunksFromRecordGroups(groups, nil, p, false, docID)
 	// Enforce the title-family token ceiling (chunk_token_cap) right after
 	// build_chunks and BEFORE the on-demand crop, mirroring
 	// invoke() order (build -> cap -> set_chunks). ManualChunker passes
@@ -194,7 +194,7 @@ func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.Ch
 		zap.String("component", "Chunker"),
 		zap.String("variant", "group"),
 		zap.Int("chunks", len(chunks)),
-		zap.Bool("plain_text", isPlainTextFormat(upstream)),
+		zap.Bool("plain_text", false),
 	)
 
 	// On-demand PDF preview cropping for image/table/text chunks,
@@ -213,8 +213,7 @@ func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.Ch
 		return emptyOutputs(), nil
 	}
 	out := map[string]any{
-		"output_format": "chunks",
-		"chunks":        chunks,
+		"chunks": chunks,
 	}
 	return out, nil
 }
@@ -286,17 +285,9 @@ func joinGroupText(g []lineRecord) string {
 	return sb.String()
 }
 
-// isPlainTextFormat reports whether the output_format selects the plain
 // "text"-only payload branch (markdown, text, or html). Plain payloads
 // emit only "text"; structured payloads (chunks/json) also carry
 // doc_type_kwd and img_id.
-func isPlainTextFormat(upstream schema.ChunkerFromUpstream) bool {
-	switch upstream.OutputFormat {
-	case schema.PayloadFormatMarkdown, schema.PayloadFormatText, schema.PayloadFormatHTML:
-		return true
-	}
-	return false
-}
 
 // buildChunksFromRecordGroups assembles the final chunks from each record
 // group (minus the deepdoc-only remove_tag / merge_pdf_positions steps):
@@ -616,53 +607,20 @@ func positionRowNumber(raw any) (float64, bool) {
 }
 
 // extractLineRecords converts the decoded upstream payload into records in the
-// same order the BaseTitleChunker.extract_line_records uses: the field
-// named by output_format selects the payload (chunks / json / markdown / text
-// / html), mirroring branch on output_format rather than key
-// presence alone — a declared "markdown" payload is read even when a stray
-// empty "text" key is also present. When output_format is unset the first
-// present payload wins (chunks, json, then text/markdown/html), preserving
-// the legacy key scan.
+// same order the BaseTitleChunker.extract_line_records uses. The active payload
+// is selected by data shape via PickChunks: the chunker-produced `chunks` win
+// over the parser-produced `json`. The payload is read from the decoded upstream
+// (never the raw inputs) so every chunker variant shares one normalization path.
 //
 // The payload is consumed from the decoded upstream — never from the raw
 // inputs — so every chunker variant shares the one normalization entry
 // (decodeChunkerFromUpstream).
 func extractLineRecords(upstream schema.ChunkerFromUpstream) []lineRecord {
-	switch upstream.OutputFormat {
-	case schema.PayloadFormatChunks:
-		return recordsFromStructured(upstream.Chunks)
-	case schema.PayloadFormatJSON:
-		return recordsFromStructured(upstream.JSONResult)
-	case schema.PayloadFormatMarkdown:
-		return lineRecordsFromPayload(upstream.MarkdownResult)
-	case schema.PayloadFormatText:
-		return lineRecordsFromPayload(upstream.TextResult)
-	case schema.PayloadFormatHTML:
-		return lineRecordsFromPayload(upstream.HTMLResult)
-	}
-	// output_format unset: first present payload wins.
-	if upstream.Chunks != nil {
-		return recordsFromStructured(upstream.Chunks)
-	}
-	if upstream.JSONResult != nil {
-		return recordsFromStructured(upstream.JSONResult)
-	}
-	for _, candidate := range []*string{upstream.TextResult, upstream.MarkdownResult, upstream.HTMLResult} {
-		if candidate != nil {
-			return lineRecordsFromPayload(candidate)
-		}
-	}
-	return nil
+	return recordsFromStructured(schema.PickChunks(upstream.Chunks, upstream.JSONResult))
 }
 
 // lineRecordsFromPayload splits a plain-text payload into one record per line.
 // An absent or empty payload yields no records.
-func lineRecordsFromPayload(payload *string) []lineRecord {
-	if payload == nil || *payload == "" {
-		return nil
-	}
-	return lineRecordsFromText(*payload)
-}
 
 // recordsFromStructured converts parser-shaped items into records: text items
 // keep their text, and media items — tables whose TableData has already been
@@ -799,9 +757,8 @@ func (c *GroupTitleChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 	name := globals.GlobalOrInput(ctx, inputs, "name", "")
 	if name == "" {
 		return map[string]any{
-			"output_format": "chunks",
-			"chunks":        []map[string]any{},
-			"_ERROR":        "GroupTitleChunker: missing required upstream field \"name\"",
+			"chunks": []map[string]any{},
+			"_ERROR": "GroupTitleChunker: missing required upstream field \"name\"",
 		}, nil
 	}
 	return invokeGroup(ctx, db, withName(inputs, name), &c.param)

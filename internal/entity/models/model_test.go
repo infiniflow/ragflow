@@ -606,8 +606,8 @@ func TestSiliconFlowProviderConfigLoadsCNAndIntlModelUnion(t *testing.T) {
 	if provider.ModelDriver.Name() != "SILICONFLOW" {
 		t.Errorf("ModelDriver.Name()=%q", provider.ModelDriver.Name())
 	}
-	if len(provider.Models) != 111 {
-		t.Fatalf("SILICONFLOW model count=%d, want 111", len(provider.Models))
+	if len(provider.Models) != 113 {
+		t.Fatalf("SILICONFLOW model count=%d, want 113", len(provider.Models))
 	}
 
 	for _, modelName := range []string{

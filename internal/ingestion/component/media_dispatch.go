@@ -75,7 +75,6 @@ func maybeDispatchVideo(
 	// be provider-specific (OpenAI-compatible: frame extraction -> image_url;
 	// Gemini: raw-bytes inline_data; Qwen: file://).
 	// When video analysis is implemented, it emits standard Text JSON items:
-	// [{"text": transcript, "doc_type_kwd": "text"}] with output_format "json".
 	return parser.ParseResult{}, true,
 		fmt.Errorf("Parser: video parsing is not yet supported; underlying video analysis capability is pending")
 }
@@ -412,6 +411,9 @@ func describeImage(
 	type imageVisionTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
+		// modelID: the tenant-model ID (a gp- member when modelRef is a gp-
+		// group) the target resolved from; the flip retires exactly it.
+		modelID   string
 		apiConfig *modelModule.APIConfig
 		// fromGroup: the target was resolved from the gp- group member. A
 		// fallback to the tenant default says nothing about any member's
@@ -423,16 +425,16 @@ func describeImage(
 		var err error
 		primary := false
 		if modelRef != "" {
-			target.driver, target.modelName, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
 			if err == nil {
 				primary = true
 			} else {
 				common.Warn("media dispatch image: per-call VLM resolve failed, falling back to tenant default",
 					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
-				target.driver, target.modelName, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+				target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 			}
 		} else {
-			target.driver, target.modelName, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 		}
 		if err == nil && target.driver == nil {
 			err = fmt.Errorf("no usable vision model")
@@ -479,6 +481,7 @@ func describeImage(
 			resp = r
 			return invErr
 		},
+		func(t *imageVisionTarget) string { return t.modelID },
 		func(failErr error) bool {
 			return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
 		})
@@ -528,6 +531,9 @@ func maybeDispatchAudio(
 	type asrTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
+		// modelID: the tenant-model ID (a gp- member when modelRef is a gp-
+		// group) the target resolved from; the flip retires exactly it.
+		modelID   string
 		apiConfig *modelModule.APIConfig
 		// fromGroup: the target was resolved from the gp- group member. A
 		// fallback to the tenant default says nothing about any member's
@@ -539,16 +545,16 @@ func maybeDispatchAudio(
 		var err error
 		primary := false
 		if modelRef != "" {
-			target.driver, target.modelName, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeSpeech2Text, modelRef)
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeSpeech2Text, modelRef)
 			if err == nil {
 				primary = true
 			} else {
 				common.Warn("media dispatch audio: per-call ASR resolve failed, falling back to tenant default",
 					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
-				target.driver, target.modelName, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
+				target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
 			}
 		} else {
-			target.driver, target.modelName, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("parser: audio speech2text model: %w", err)
@@ -586,6 +592,7 @@ func maybeDispatchAudio(
 			}
 			return nil
 		},
+		func(t *asrTarget) string { return t.modelID },
 		func(failErr error) bool {
 			return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
 		})

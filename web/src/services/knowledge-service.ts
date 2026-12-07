@@ -365,18 +365,12 @@ export const listDataset = (params?: IFetchKnowledgeListRequestParams) =>
 
 // Fetch datasets by a set of IDs via the `ids` query param (comma-joined).
 // Used to echo back already-selected datasets whose names are not present
-// in the first page of the paginated list. `canvasID` limits results to
-// datasets usable by both the canvas owner and the current user.
-export const listDatasetByIds = (
-  ids: string[],
-  canvasID?: string,
-  accessUserID?: string,
-) =>
+// in the first page of the paginated list.
+export const listDatasetByIds = (ids: string[], accessUserID?: string) =>
   request.get(api.kbList, {
     params: {
       ids: ids.join(','),
       page_size: ids.length,
-      ...(canvasID ? { canvas_id: canvasID } : {}),
       ...(accessUserID ? { access_user_id: accessUserID } : {}),
     },
   });
@@ -621,22 +615,6 @@ export const updateArtifactPage = (
   slug: string,
   data: IUpdateArtifactPageRequestBody,
 ) => request.put(api.getArtifactPage(datasetId, pageType, slug), { data });
-
-export const listWikiCommits = (
-  datasetId: string,
-  pageType: string,
-  slug: string,
-  params?: { page?: number; page_size?: number },
-) =>
-  request.get(api.listWikiCommits(datasetId), {
-    params: {
-      ...params,
-      slug: slug.startsWith(`${pageType}/`) ? slug : `${pageType}/${slug}`,
-    },
-  });
-
-export const getWikiCommit = (datasetId: string, commitId: string) =>
-  request.get(api.getWikiCommit(datasetId, commitId));
 
 export const clearWiki = (datasetId: string) =>
   nextRequest.delete(api.clearWiki(datasetId), {});

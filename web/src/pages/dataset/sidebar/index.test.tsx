@@ -75,7 +75,7 @@ describe('DatasetSidebar', () => {
     'knowledgeDetails.subbarFiles',
     'knowledgeDetails.testing',
     'knowledgeDetails.overview',
-    'knowledgeDetails.configuration',
+    'common.configuration',
     'Artifacts',
   ])('notifies when the %s menu item is selected', (label) => {
     const onMenuSelect = jest.fn();
@@ -88,12 +88,12 @@ describe('DatasetSidebar', () => {
     expect(onCollapse).not.toHaveBeenCalled();
   });
 
-  it('does not show a back button when opened outside the dataset list', () => {
+  it('returns to the dataset list when opened outside it', () => {
     renderSidebar(jest.fn(), jest.fn());
 
-    expect(
-      screen.queryByRole('button', { name: 'common.back' }),
-    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Dataset list')).toBeInTheDocument();
   });
 
   it('returns to the dataset list when opened from it', () => {
@@ -107,9 +107,7 @@ describe('DatasetSidebar', () => {
   it('preserves the dataset list origin when switching sections', () => {
     renderSidebar(jest.fn(), jest.fn(), true);
 
-    fireEvent.click(
-      screen.getByRole('link', { name: 'knowledgeDetails.configuration' }),
-    );
+    fireEvent.click(screen.getByRole('link', { name: 'common.configuration' }));
 
     expect(screen.getByTestId('location-state')).toHaveTextContent(
       JSON.stringify({ listReturnTo: '/datasets' }),

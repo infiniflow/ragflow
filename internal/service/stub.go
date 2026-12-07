@@ -21,6 +21,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
@@ -31,6 +32,35 @@ import (
 
 	"gorm.io/gorm"
 )
+
+func init() {
+	resolveModelListTenantForAccessUser = resolveCommunityModelListTenantForAccessUser
+}
+
+func resolveCommunityModelListTenantForAccessUser(ctx context.Context, requestedTenantID, accessUserID string) (string, error) {
+	accessUserID = strings.TrimSpace(accessUserID)
+	if accessUserID == "" {
+		return requestedTenantID, nil
+	}
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if currentUserID == "" {
+		return "", permission.ErrUnauthenticated
+	}
+	ownerMembership, err := dao.NewUserTenantDAO().GetOwnerByUserID(ctx, dao.DB, accessUserID)
+	if err != nil {
+		if dao.IsNotFoundErr(err) {
+			return "", permission.ErrResourceNotFound
+		}
+		return "", err
+	}
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, currentUserID, ownerMembership.TenantID); err != nil {
+		if dao.IsNotFoundErr(err) {
+			return "", permission.ErrResourceNotFound
+		}
+		return "", err
+	}
+	return ownerMembership.TenantID, nil
+}
 
 func checkAgentSessionDeleteAccess(ctx context.Context, agentID string) (string, bool, error) {
 	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
@@ -47,6 +77,10 @@ func checkAgentDeleteAccess(ctx context.Context, canvasID string) error {
 		Kind: permission.ResourceKindCanvas,
 		ID:   canvasID,
 	}, permission.OperationDelete)
+}
+
+func documentWriteOperations(datasetOperation, documentOperation permission.Operation) (permission.Operation, permission.Operation) {
+	return datasetOperation, documentOperation
 }
 
 // CheckDocumentWrite checks whether the caller can write the document.
@@ -152,8 +186,90 @@ func (m *ModelProviderService) providersForInstanceList(ctx context.Context, pro
 	return []*entity.TenantModelProvider{provider}, nil
 }
 
-func queryScopeForAccessUser(ctx context.Context, checker *permission.Checker, query permission.ScopeQuery, _ string) (permission.QueryScope, error) {
-	return checker.QueryScope(ctx, query)
+func queryScopeForAccessUser(ctx context.Context, checker *permission.Checker, query permission.ScopeQuery, accessUserID string) (permission.QueryScope, error) {
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	accessUserID = strings.TrimSpace(accessUserID)
+	if accessUserID == "" || accessUserID == currentUserID {
+		return checker.QueryScope(ctx, query)
+	}
+	if query.Kind == permission.ResourceKindMemory || query.Kind == permission.ResourceKindCanvas {
+		if currentUserID == "" {
+			return permission.QueryScope{}, permission.ErrUnauthenticated
+		}
+		currentScope, err := checker.QueryScope(ctx, query)
+		if err != nil {
+			return permission.QueryScope{}, err
+		}
+		accessCtx := permission.WithIdentity(ctx, accessUserID, "")
+		accessScope, err := checker.QueryScope(accessCtx, query)
+		if err != nil {
+			return permission.QueryScope{}, err
+		}
+		return currentScope.Intersect(accessScope), nil
+	}
+	if currentUserID == "" {
+		return permission.QueryScope{}, permission.ErrMembershipNotFound
+	}
+	if query.Kind != permission.ResourceKindModelProvider && query.Kind != permission.ResourceKindModel {
+		tenantID := permission.TenantIDFromContext(ctx)
+		if tenantID == "" {
+			return permission.QueryScope{}, permission.ErrMembershipNotFound
+		}
+		if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
+			if dao.IsNotFoundErr(err) {
+				return permission.QueryScope{}, permission.ErrResourceNotFound
+			}
+			return permission.QueryScope{}, err
+		}
+		accessCtx := permission.WithIdentity(ctx, accessUserID, tenantID)
+		currentScope, err := checker.QueryScope(ctx, query)
+		if err != nil {
+			return permission.QueryScope{}, err
+		}
+		accessScope, err := checker.QueryScope(accessCtx, query)
+		if err != nil {
+			return permission.QueryScope{}, err
+		}
+		return currentScope.Intersect(accessScope), nil
+	}
+	ownerMembership, err := dao.NewUserTenantDAO().GetOwnerByUserID(ctx, dao.DB, accessUserID)
+	if err != nil {
+		if dao.IsNotFoundErr(err) {
+			return permission.QueryScope{}, permission.ErrResourceNotFound
+		}
+		return permission.QueryScope{}, err
+	}
+	tenantID := ownerMembership.TenantID
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, currentUserID, tenantID); err != nil {
+		if dao.IsNotFoundErr(err) {
+			return permission.QueryScope{}, permission.ErrResourceNotFound
+		}
+		return permission.QueryScope{}, err
+	}
+	accessCtx := permission.WithIdentity(ctx, accessUserID, tenantID)
+	accessScope, err := checker.QueryScope(accessCtx, query)
+	if err != nil {
+		return permission.QueryScope{}, err
+	}
+	return accessScope, nil
+}
+
+func (s *CompilationTemplateGroupService) listSavedGroupsForAccessUser(ctx context.Context, accessUserID, keywords, scope string, terms []dao.OrderTerm) (string, []*entity.CompilationTemplateGroup, error) {
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if currentUserID == "" {
+		return "", nil, permission.ErrUnauthenticated
+	}
+	tenantID := strings.TrimSpace(accessUserID)
+	if tenantID == "" {
+		tenantID = currentUserID
+	}
+	if tenantID != currentUserID {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantMember); err != nil {
+			return "", nil, err
+		}
+	}
+	groups, err := s.groupDAO.ListTenantSaved(ctx, dao.DB, tenantID, keywords, scope, terms)
+	return tenantID, groups, err
 }
 
 // EnrichMessage leaves the heartbeat unchanged in the community edition.
@@ -331,8 +447,6 @@ func authorizeChatSessionFeedback(ctx context.Context, _ string, session *entity
 
 func additionalBuiltinTemplates() ([]*BuiltinTemplate, error) { return nil, nil }
 
-var additionalDatasetStructureKinds map[string]string
-
 func IngestionPipelinePreviewEnabled() bool { return false }
 
 func checkSearchUpdatePermission(ctx context.Context, searchID string) error {
@@ -343,5 +457,9 @@ func checkSearchUpdatePermission(ctx context.Context, searchID string) error {
 }
 
 func deleteEvaluationsEE(context.Context, *gorm.DB, string, string, *DeleteUserResult) error {
+	return nil
+}
+
+func deleteFileCommitsEE(context.Context, *gorm.DB, string, []string, []string, *DeleteUserResult) error {
 	return nil
 }

@@ -159,12 +159,12 @@ describe('Chat layout navigation', () => {
     const embedButton = screen.getByTestId('chat-detail-embed-open');
     const contentFrame = screen.getByTestId('chat-detail-content-frame');
 
-    fireEvent.click(screen.getByTestId('chat-settings'));
+    const configurationButton = screen.getByRole('button', {
+      name: 'common.configuration',
+    });
+    fireEvent.click(configurationButton);
 
-    expect(screen.getByTestId('chat-settings')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    expect(configurationButton).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('chat-detail-sessions')).toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-settings')).toBeInTheDocument();
     expect(
@@ -269,6 +269,14 @@ describe('Chat layout navigation', () => {
 
   it('returns to the chat list from the secondary sidebar header', () => {
     renderChat('/chats');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Chat list')).toBeInTheDocument();
+  });
+
+  it('returns to the chat list when opened without a list return location', () => {
+    renderChat();
 
     fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
 

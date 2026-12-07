@@ -21,6 +21,7 @@ export default {
       next: 'Напред',
       create: 'Създай',
       edit: 'Редактирай',
+      configuration: 'Конфигурация',
       upload: 'Качване',
       english: 'Английски',
       portugueseBr: 'Португалски (Бразилия)',
@@ -182,7 +183,6 @@ export default {
       },
       sideBar: {
         messages: 'Съобщения',
-        configuration: 'Конфигурация',
       },
     },
     knowledgeList: {
@@ -299,7 +299,6 @@ export default {
       dataset: 'Данни',
       testing: 'Извличане',
       files: 'файлове',
-      configuration: 'Конфигурация',
       knowledgeGraph: 'Граф на знанията',
       name: 'Име',
       namePlaceholder: 'Моля, въведете име!',

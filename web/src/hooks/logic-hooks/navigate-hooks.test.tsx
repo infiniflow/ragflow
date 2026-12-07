@@ -2,23 +2,46 @@ import { Routes as AppRoutes } from '@/routes';
 import { act, renderHook } from '@testing-library/react';
 import { PropsWithChildren } from 'react';
 import { MemoryRouter, useLocation } from 'react-router';
-import { useNavigatePage } from './navigate-hooks';
+import { useDetailSidebarNavigation, useNavigatePage } from './navigate-hooks';
 
-function createWrapper(initialPath: string) {
+type InitialEntry =
+  | string
+  | {
+      pathname: string;
+      search?: string;
+      hash?: string;
+      state?: unknown;
+    };
+
+function createWrapper(initialEntry: InitialEntry) {
   return function Wrapper({ children }: PropsWithChildren) {
     return (
-      <MemoryRouter initialEntries={[initialPath]}>{children}</MemoryRouter>
+      <MemoryRouter initialEntries={[initialEntry]}>{children}</MemoryRouter>
     );
   };
 }
 
-function renderNavigatePage(initialPath: string) {
+function renderNavigatePage(initialEntry: InitialEntry) {
   return renderHook(
     () => ({
       navigation: useNavigatePage(),
       location: useLocation(),
     }),
-    { wrapper: createWrapper(initialPath) },
+    { wrapper: createWrapper(initialEntry) },
+  );
+}
+
+function renderDetailNavigation(
+  listPath: string,
+  state: unknown = null,
+  initialPath = '/detail/1',
+) {
+  return renderHook(
+    () => ({
+      navigation: useDetailSidebarNavigation(listPath),
+      location: useLocation(),
+    }),
+    { wrapper: createWrapper({ pathname: initialPath, state }) },
   );
 }
 
@@ -296,5 +319,99 @@ describe('useNavigatePage', () => {
     });
 
     expect(result.current.location.pathname).toBe('/');
+  });
+});
+
+describe('useDetailSidebarNavigation', () => {
+  const ListReturnTo = '/datasets?keywords=wiki&page=3';
+
+  it('provides a back action without a list return location', () => {
+    const { result } = renderDetailNavigation(AppRoutes.Datasets);
+
+    expect(result.current.navigation.onBack).toEqual(expect.any(Function));
+
+    act(() => {
+      result.current.navigation.onBack();
+    });
+
+    expect(result.current.location.pathname).toBe('/datasets');
+  });
+
+  it('returns to the originating list location', () => {
+    const { result } = renderDetailNavigation(AppRoutes.Datasets, {
+      listReturnTo: ListReturnTo,
+    });
+
+    act(() => {
+      result.current.navigation.onBack();
+    });
+
+    expect(result.current.location.pathname).toBe('/datasets');
+    expect(result.current.location.search).toBe('?keywords=wiki&page=3');
+  });
+
+  it('hands the current location state to section links', () => {
+    const state = { listReturnTo: ListReturnTo };
+    const { result } = renderDetailNavigation(
+      AppRoutes.Datasets,
+      state,
+      '/dataset/files/dataset-1',
+    );
+
+    expect(result.current.navigation.locationState).toEqual(state);
+  });
+});
+
+describe('dataset and chunk navigation', () => {
+  const ListReturnTo = '/datasets?keywords=wiki&page=3';
+
+  it('keeps the dataset list location from the document list into the chunk page', () => {
+    const { result } = renderNavigatePage({
+      pathname: '/dataset/files/dataset-1',
+      state: { listReturnTo: ListReturnTo },
+    });
+
+    act(() => {
+      result.current.navigation.navigateToChunkParsedResult(
+        'doc-1',
+        'dataset-1',
+      )();
+    });
+
+    expect(result.current.location.pathname).toBe('/chunk/parsed/chunks');
+    expect(result.current.location.search).toBe('?id=dataset-1&doc_id=doc-1');
+    expect(result.current.location.state).toEqual({
+      listReturnTo: ListReturnTo,
+    });
+  });
+
+  it('returns from the chunk page to its dataset without losing the list location', () => {
+    const { result } = renderNavigatePage({
+      pathname: '/chunk/parsed/chunks',
+      search: '?id=dataset-1&doc_id=doc-1',
+      state: { listReturnTo: ListReturnTo },
+    });
+
+    act(() => {
+      result.current.navigation.navigateToDataFile('dataset-1')();
+    });
+
+    expect(result.current.location.pathname).toBe('/dataset/files/dataset-1');
+    expect(result.current.location.state).toEqual({
+      listReturnTo: ListReturnTo,
+    });
+  });
+
+  it('returns from a directly opened chunk page to its dataset', () => {
+    const { result } = renderNavigatePage(
+      '/chunk/parsed/chunks?id=dataset-1&doc_id=doc-1',
+    );
+
+    act(() => {
+      result.current.navigation.navigateToDataFile('dataset-1')();
+    });
+
+    expect(result.current.location.pathname).toBe('/dataset/files/dataset-1');
+    expect(result.current.location.state).toBeNull();
   });
 });

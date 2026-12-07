@@ -20,7 +20,6 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { ParseType } from '@/constants/knowledge';
-import { DatasetParserOptions } from '@/ee/components/parser-extension-fields';
 import { buildParserSelectValue } from '@/hooks/use-parser-options';
 import { useParserSelectHandler } from '@/hooks/use-parser-select-handler';
 import {
@@ -442,6 +441,7 @@ function DatasetSettingForm() {
                               outdated={savedVersionOutdated}
                               invalid={fieldState.invalid}
                               disabled={readOnly}
+                              accessUserId={knowledgeDetails?.user_id}
                             />
                             <FormMessage />
                           </FormItem>
@@ -451,22 +451,20 @@ function DatasetSettingForm() {
                   </div>
                 </FormItem>
                 {showOperatorTabs && (
-                  <DatasetParserOptions>
-                    <PipelineOperatorTabs
-                      nodes={operatorNodes}
-                      activeTab={activeTab}
-                      onTabChange={setActiveTab}
-                      onOperatorValuesChange={handleOperatorValuesChange}
-                      operatorValues={parserConfigValues}
-                      operatorFormErrors={
-                        errors.parser_config as
-                          | Record<string, FieldErrors | undefined>
-                          | undefined
-                      }
-                      fixedFileFormats
-                      readOnly={readOnly}
-                    />
-                  </DatasetParserOptions>
+                  <PipelineOperatorTabs
+                    nodes={operatorNodes}
+                    activeTab={activeTab}
+                    onTabChange={setActiveTab}
+                    onOperatorValuesChange={handleOperatorValuesChange}
+                    operatorValues={parserConfigValues}
+                    operatorFormErrors={
+                      errors.parser_config as
+                        | Record<string, FieldErrors | undefined>
+                        | undefined
+                    }
+                    fixedFileFormats
+                    readOnly={readOnly}
+                  />
                 )}
               </fieldset>
             </SettingsFormLayout>

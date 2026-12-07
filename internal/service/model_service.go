@@ -26,6 +26,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 
 	"ragflow/internal/common"
@@ -90,6 +91,10 @@ type ModelProviderService struct {
 	userTenantDAO    *dao.UserTenantDAO
 	modelGroupDAO    *dao.TenantModelGroupDAO
 	modelGroupMapDAO *dao.TenantModelGroupMapDAO
+}
+
+var resolveModelListTenantForAccessUser = func(_ context.Context, requestedTenantID, _ string) (string, error) {
+	return requestedTenantID, nil
 }
 
 // CheckConnectionModelInfo describes a model whose provider connectivity is
@@ -1779,8 +1784,16 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 			decisionProbeQuestionID: modelModule.Noul{Instructions: "Is this passage relevant to the query?"},
 		},
 	}
-	if _, err := driver.Decide(ctx, &modelName, request, apiConfig, nil); err != nil {
+	response, err := driver.Decide(ctx, &modelName, request, apiConfig, nil)
+	if err != nil {
 		return err
+	}
+	if response == nil {
+		return fmt.Errorf("decision model returned no response")
+	}
+	answer, ok := response.Answers[decisionProbeQuestionID]
+	if !ok || answer.Type != "noul" || answer.Noul == nil || math.IsNaN(*answer.Noul) || math.IsInf(*answer.Noul, 0) || *answer.Noul < 0 || *answer.Noul > 1 {
+		return fmt.Errorf("decision model returned no valid verification probability")
 	}
 	return nil
 }
@@ -1868,6 +1881,12 @@ func (m *ModelProviderService) ShowTask(ctx context.Context, providerName, insta
 // requested tenant context. ownerIDs filters by resource owner, while
 // accessUserID intersects visibility with another user's permissions.
 func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, requestedTenantID string, ownerIDs []string, accessUserID, modelTypeFilter string) ([]map[string]interface{}, common.ErrorCode, error) {
+	var err error
+	requestedTenantID, err = resolveModelListTenantForAccessUser(ctx, requestedTenantID, accessUserID)
+	if err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
+	}
 	tenant, code, err := m.resolveModelListTenant(ctx, requestedTenantID)
 	if err != nil {
 		return nil, code, err

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -61,7 +62,7 @@ type ChatService struct {
 	chatDAO           *dao.ChatDAO
 	kbDAO             *dao.KnowledgebaseDAO
 	tenantDAO         *dao.TenantDAO
-	permissionChecker resourceScopeChecker
+	permissionChecker *permission.Checker
 }
 
 // NewChatService create chat service
@@ -109,16 +110,12 @@ type ListChatsResponse struct {
 
 // ListChats list chats for a user
 func (s *ChatService) ListChats(ctx context.Context, status, keywords, id, name string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string) (*ListChatsResponse, error) {
-	chatScope, err := s.permissionChecker.Scope(ctx, permission.ScopeQuery{
+	chatScope, err := s.permissionChecker.QueryScope(ctx, permission.ScopeQuery{
 		Kind:      permission.ResourceKindChat,
 		Operation: permission.OperationRead,
 	})
 	if err != nil {
 		return nil, err
-	}
-	chatIDs := chatScope.ResourceIDs
-	if chatScope.Mode == permission.ScopeNone {
-		chatIDs = []string{}
 	}
 	var ownerFilter []string
 	if len(ownerIDs) > 0 {
@@ -139,24 +136,40 @@ func (s *ChatService) ListChats(ctx context.Context, status, keywords, id, name 
 			return &ListChatsResponse{Chats: []*ChatWithKBNames{}}, nil
 		}
 	}
-	chats, total, err := s.chatDAO.ListByResourceIDs(ctx, dao.DB, chatIDs, ownerFilter, page, pageSize, terms, keywords, id, name)
+	chats, total, err := s.chatDAO.ListByQueryScope(ctx, dao.DB, chatScope, ownerFilter, page, pageSize, terms, keywords, id, name)
 	if err != nil {
 		return nil, err
 	}
 
 	// Enrich with knowledge base names
 	chatsWithKBNames := make([]*ChatWithKBNames, 0, len(chats))
-	checker := permission.NewDatabaseChecker(dao.DB)
+	refs := make([]permission.ResourceRef, 0, len(chats))
 	for _, chat := range chats {
-		access, err := checker.ResolveAccess(ctx, permission.ResourceRef{
+		refs = append(refs, permission.ResourceRef{
 			Kind: permission.ResourceKindChat,
 			ID:   chat.ID,
 		})
-		if err != nil {
-			return nil, err
+	}
+	accesses, err := s.permissionChecker.ResolveAccesses(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	datasetRefs := make(entity.JSONSlice, 0)
+	for _, chat := range chats {
+		datasetRefs = append(datasetRefs, chat.KBIDs...)
+	}
+	datasetNames := s.loadDatasetNames(ctx, datasetRefs)
+	for _, chat := range chats {
+		ref := permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chat.ID}
+		access, ok := accesses[ref]
+		if !ok {
+			access, err = s.permissionChecker.ResolveAccess(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
 		}
 		chat.Chat.OperatorPermission = access.PermissionMask
-		kbNames, datasetIDs := s.getDatasetNamesAndIDs(ctx, chat.KBIDs)
+		kbNames, datasetIDs := datasetNamesAndIDs(chat.KBIDs, datasetNames)
 		nickname := ""
 		if chat.Nickname != nil {
 			nickname = *chat.Nickname
@@ -792,21 +805,38 @@ func isTruthy(value interface{}) bool {
 
 // getDatasetNamesAndIDs gets knowledge base names by IDs
 func (s *ChatService) getDatasetNamesAndIDs(ctx context.Context, kbIDs entity.JSONSlice) ([]string, []string) {
-	var names = make([]string, 0, len(kbIDs))
-	var ids = make([]string, 0, len(kbIDs))
-	for _, kbID := range kbIDs {
-		kbIDStr, ok := kbID.(string)
-		if !ok {
+	return datasetNamesAndIDs(kbIDs, s.loadDatasetNames(ctx, kbIDs))
+}
+
+func (s *ChatService) loadDatasetNames(ctx context.Context, kbIDs entity.JSONSlice) map[string]string {
+	ids := make([]string, 0, len(kbIDs))
+	for _, raw := range kbIDs {
+		if id, ok := raw.(string); ok {
+			ids = append(ids, id)
+		}
+	}
+	names := make(map[string]string)
+	for batch := range slices.Chunk(common.Deduplicate(ids), 500) {
+		datasets, err := s.kbDAO.GetByIDs(ctx, dao.DB, batch)
+		if err != nil {
 			continue
 		}
-		kb, err := s.kbDAO.GetByID(ctx, dao.DB, kbIDStr)
-		if err != nil || kb == nil {
-			continue
+		for _, dataset := range datasets {
+			names[dataset.ID] = dataset.Name
 		}
-		// Only include valid KBs
-		if kb.Status != nil && *kb.Status == "1" {
-			names = append(names, kb.Name)
-			ids = append(ids, kbIDStr)
+	}
+	return names
+}
+
+func datasetNamesAndIDs(kbIDs entity.JSONSlice, datasetNames map[string]string) ([]string, []string) {
+	names := make([]string, 0, len(kbIDs))
+	ids := make([]string, 0, len(kbIDs))
+	for _, raw := range kbIDs {
+		if id, ok := raw.(string); ok {
+			if name, exists := datasetNames[id]; exists {
+				names = append(names, name)
+				ids = append(ids, id)
+			}
 		}
 	}
 	return names, ids

@@ -24,6 +24,7 @@ import (
 	"io"
 	"mime/multipart"
 	"ragflow/internal/engine/kvrocks"
+	"ragflow/internal/license"
 	"strconv"
 	"strings"
 	"time"
@@ -39,7 +40,6 @@ import (
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/service"
 	"ragflow/internal/service/file"
-	"ragflow/internal/utility"
 
 	dslpkg "ragflow/internal/agent/dsl"
 )
@@ -227,7 +227,7 @@ func mapAgentError(err error) (common.ErrorCode, string) {
 	if err == nil {
 		return common.CodeSuccess, ""
 	}
-	if errors.Is(err, utility.ErrFeatureDisabled) {
+	if errors.Is(err, license.ErrFeatureDisabled) {
 		return common.CodeForbidden, err.Error()
 	}
 	if errors.Is(err, service.ErrAgentNotOwner) {
@@ -857,9 +857,10 @@ func (h *AgentHandler) CreateAgentSession(c *gin.Context) {
 
 	canvasID := c.Param("canvas_id")
 	var body struct {
-		Name   string          `json:"name"`
-		Source string          `json:"source"`
-		DSL    json.RawMessage `json:"dsl"`
+		Name           string          `json:"name"`
+		Source         string          `json:"source"`
+		DSL            json.RawMessage `json:"dsl"`
+		AgentVersionID *string         `json:"agent_version_id"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
 		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
@@ -867,10 +868,11 @@ func (h *AgentHandler) CreateAgentSession(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	row, code, err := h.agentService.CreateAgentSession(ctx, &service.CreateAgentSessionRequest{
-		AgentID: canvasID,
-		Name:    body.Name,
-		Source:  body.Source,
-		DSL:     body.DSL,
+		AgentID:        canvasID,
+		Name:           body.Name,
+		Source:         body.Source,
+		DSL:            body.DSL,
+		AgentVersionID: body.AgentVersionID,
 	})
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -1550,7 +1552,7 @@ func (h *AgentHandler) GetAgentLogs(c *gin.Context) {
 		isPipeline = service.IsIngestionCanvas(cv)
 	}
 	if isPipeline && !service.IngestionPipelinePreviewEnabled() {
-		respondFeatureDisabled(c, utility.ErrFeatureDisabled)
+		respondFeatureDisabled(c, license.ErrFeatureDisabled)
 		return
 	}
 	logCanvasID := canvasID

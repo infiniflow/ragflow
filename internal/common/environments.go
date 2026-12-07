@@ -139,7 +139,6 @@ func IsLLMDebugEnabled() bool {
 // environment variables
 const (
 	EnvTensorrtDLAServer                 = "TENSORRT_DLA_SVR"
-	EnvRAGFlowDevMode                    = "RAGFLOW_DEV_MODE"
 	EnvRAGFlowTTSCacheTTLSeconds         = "RAGFLOW_TTS_CACHE_TTL_SECONDS"
 	EnvRerankTokenLimitMode              = "RERANK_TOKEN_LIMIT_MODE"
 	EnvComponentExecTimeout              = "COMPONENT_EXEC_TIMEOUT"
@@ -351,6 +350,11 @@ const (
 	// including retries and backoff. It does not apply to tag extraction.
 	EnvExtractorChatTimeout = "EXTRACTOR_CHAT_TIMEOUT"
 
+	// EnvVisionChatTimeout sets the per-image vision-model call timeout in
+	// seconds for parser media enhancement. Local inference endpoints can need
+	// far longer than the 30s default for one image.
+	EnvVisionChatTimeout = "VISION_CHAT_TIMEOUT"
+
 	// EnvDeepDocModelDir points the in-process (Go) DeepDoc backend at the
 	// model snapshot (see common.DeepDocModelFiles); mirrors
 	// the RAGFlow default model dir (internal/rag/res/deepdoc).
@@ -383,6 +387,16 @@ const (
 	// edition-specific: the community build accepts only the default lane, the
 	// enterprise build accepts its full high/medium/low set.
 	EnvIngestorTier = "RAGFLOW_INGESTOR_TIER"
+
+	// EnvIngestorHost / EnvIngestorPort configure the ingestor control HTTP
+	// endpoint. These live in the ingestor namespace, so no "control" prefix
+	// is needed. Port 0 disables the endpoint.
+	EnvIngestorHost = "RAGFLOW_INGESTOR_HOST"
+	EnvIngestorPort = "RAGFLOW_INGESTOR_PORT"
+
+	EnvFileSyncerHost = "RAGFLOW_SYNCER_HOST"
+	EnvFileSyncerPort = "RAGFLOW_SYNCER_PORT"
+
 	// EnvDeepDocInferenceCPUCores bounds the CPU-core budget N for DeepDoc
 	// in-process inference (0 = all cores). It overrides the
 	// ingestor.inference_cpu_cores config key and is itself overridden by the
@@ -486,11 +500,11 @@ const (
 	// EnvDecisionBackend selects the judge: "decision-api" replaces the head
 	// everywhere the filter asks for a verdict. Empty keeps the default wording.
 	EnvDecisionBackend = "RAGFLOW_DECISION_BACKEND"
-	// EnvDecisionURL is the /v1/systemone endpoint.
+	// EnvDecisionURL is the explicit System One endpoint; it has no default.
 	EnvDecisionURL = "RAGFLOW_DECISION_URL"
 	// EnvDecisionKey is the API key, sent as "Authorization: Bearer <key>".
 	EnvDecisionKey = "RAGFLOW_DECISION_KEY"
-	// EnvDecisionModel is the model name the endpoint expects.
+	// EnvDecisionModel is the explicit model name; it has no default.
 	EnvDecisionModel = "RAGFLOW_DECISION_MODEL"
 	// EnvDecisionMinProb is the P(relevant) at or above which a passage is
 	// kept. The default is the point measured on the labelled set, not a round

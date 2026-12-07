@@ -1112,22 +1112,24 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		modelRef = fmt.Sprintf("%s@%s@%s", *req.ModelName, *req.InstanceName, *req.ProviderName)
 	}
 
+	requireThinkingOff := !req.Thinking && req.Effort != nil && *req.Effort == "none"
 	if !req.Thinking {
 		req.Effort = nil
 		req.Verbosity = nil
 	}
 
 	chatConfig := models.ChatConfig{
-		Thinking:    &req.Thinking,
-		Stream:      &req.Stream,
-		Vision:      nil,
-		Stop:        &[]string{},
-		DoSample:    nil,
-		MaxTokens:   nil,
-		Temperature: nil,
-		TopP:        nil,
-		Effort:      req.Effort,
-		Verbosity:   req.Verbosity,
+		Thinking:           &req.Thinking,
+		RequireThinkingOff: requireThinkingOff,
+		Stream:             &req.Stream,
+		Vision:             nil,
+		Stop:               &[]string{},
+		DoSample:           nil,
+		MaxTokens:          nil,
+		Temperature:        nil,
+		TopP:               nil,
+		Effort:             req.Effort,
+		Verbosity:          req.Verbosity,
 	}
 
 	email := c.GetString("email")
@@ -1718,12 +1720,11 @@ func (h *ProviderHandler) ParseFile(c *gin.Context) {
 // user and selected tenant context.
 func (h *ProviderHandler) ListModelsForUserInTenant(c *gin.Context) {
 	modelType := c.Query("type")
-	tenantID := c.Query("tenant_id")
 	ownerIDs := getOwnerIDs(c)
 	accessUserID := c.Query("access_user_id")
 	ctx := c.Request.Context()
 
-	models, code, err := h.modelProviderService.ListModelsForUserInTenant(ctx, tenantID, ownerIDs, accessUserID, modelType)
+	models, code, err := h.modelProviderService.ListModelsForUserInTenant(ctx, "", ownerIDs, accessUserID, modelType)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return

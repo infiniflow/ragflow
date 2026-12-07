@@ -25,6 +25,7 @@ import (
 	"ragflow/internal/engine/elasticsearch"
 	"ragflow/internal/engine/infinity"
 	"ragflow/internal/engine/oceanbase"
+	"ragflow/internal/engine/opengauss"
 	"ragflow/internal/engine/opensearch"
 	"ragflow/internal/engine/serenedb"
 	"ragflow/internal/engine/vastbase"
@@ -62,6 +63,8 @@ func newDocEngine(ctx context.Context, engineType string) (DocEngine, error) {
 		return serenedb.NewEngine(globalConfig.GetSereneDBConfig())
 	case "vastbase":
 		return vastbase.NewEngine(globalConfig.GetVastbaseConfig())
+	case "opengauss":
+		return opengauss.NewEngine(globalConfig.GetOpenGaussConfig())
 	default:
 		return nil, fmt.Errorf("unsupported doc engine type: %s", engineType)
 	}

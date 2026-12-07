@@ -795,8 +795,9 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 	for id := range targetDocIDs {
 		ids = append(ids, id)
 	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, ids, permission.OperationUpdate, "")
 	for _, docID := range ids {
-		if err := service.CheckDocumentWrite(ctx, docID, datasetID, permission.OperationUpdate, ""); err != nil {
+		if err := checkWrite(docID); err != nil {
 			code, permissionErr := permissionresponse.Normalize(err)
 			return nil, code, permissionErr
 		}

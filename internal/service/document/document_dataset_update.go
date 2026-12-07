@@ -50,6 +50,13 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 	for _, doc := range documents {
 		documentByID[doc.ID] = doc
 	}
+	inDataset := make([]string, 0, len(documentIDs))
+	for _, id := range documentIDs {
+		if doc := documentByID[id]; doc != nil && doc.KbID == datasetID {
+			inDataset = append(inDataset, id)
+		}
+	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationUpdate, permission.OperationUpdate)
 	accessibleDocuments := make(map[string]*entity.Document, len(documentIDs))
 	var permissionDenied error
 	otherFailures := 0
@@ -61,7 +68,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 			hasError = true
 			continue
 		}
-		if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
+		if err := checkWrite(doc.ID); err != nil {
 			_, normalizedErr := permissionresponse.Normalize(err)
 			result[docID] = map[string]string{"error": normalizedErr.Error()}
 			if permissionresponse.IsPermissionError(err) {
@@ -269,10 +276,10 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 	}
 
 	if (sel != nil || present["parser_config"]) && isPipeline && effPipelineID != nil && strings.TrimSpace(*effPipelineID) != "" {
-		accessErr := permission.NewDatabaseChecker(dao.DB).CheckDependency(
+		accessErr := permission.NewDatabaseChecker(dao.DB).CheckDependencies(
 			ctx,
 			permission.ResourceRef{Kind: permission.ResourceKindDocument, ID: doc.ID},
-			permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: strings.TrimSpace(*effPipelineID)},
+			[]permission.ResourceRef{{Kind: permission.ResourceKindCanvas, ID: strings.TrimSpace(*effPipelineID)}},
 			permission.OperationUpdate,
 			permission.OperationUse,
 		)
@@ -317,8 +324,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 			}
 			pipelinepkg.ApplyParentChildChunkerConfig(cleaned, parentChildOverrides)
 			llmID := ""
-			if modelInfo, modelErr := service.NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
-				llmID = service.ModelReference(modelInfo)
+			if modelInfo, modelErr := service.NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
+				llmID = modelInfo
 			}
 			cleaned = service.ApplyComponentScopedParserConfig(cleaned, llmID)
 			parserUpdates["parser_config"] = cleaned
@@ -348,8 +355,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 				zap.String("parserID", effParserID), zap.Error(cpErr))
 		} else {
 			llmID := ""
-			if modelInfo, llmErr := service.NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); llmErr == nil {
-				llmID = service.ModelReference(modelInfo)
+			if modelInfo, llmErr := service.NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); llmErr == nil {
+				llmID = modelInfo
 			} else if !errors.Is(llmErr, service.ErrNoDefaultModel) {
 				common.Warn("document pipeline/version switch: failed to resolve default chat model, falling back to no llm binding",
 					zap.String("tenant_id", kb.TenantID), zap.Error(llmErr))

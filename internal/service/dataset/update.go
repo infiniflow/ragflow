@@ -223,10 +223,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			}
 			isPipeline, _, effectivePipelineID := effective.Effective()
 			if isPipeline && effectivePipelineID != nil && strings.TrimSpace(*effectivePipelineID) != "" {
-				accessErr := permission.NewLockingDatabaseChecker(tx).CheckDependency(
+				accessErr := permission.NewDatabaseChecker(tx).CheckDependencies(
 					ctx,
 					permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: lockedKB.ID},
-					permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: strings.TrimSpace(*effectivePipelineID)},
+					[]permission.ResourceRef{{Kind: permission.ResourceKindCanvas, ID: strings.TrimSpace(*effectivePipelineID)}},
 					permission.OperationUpdate,
 					permission.OperationUse,
 				)
@@ -243,7 +243,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		}
 		if permissionValue, ok := updates["permission"].(string); ok {
 			if permissionValue != lockedKB.Permission {
-				accessErr := permission.NewLockingDatabaseChecker(tx).CheckResource(
+				accessErr := permission.NewDatabaseChecker(tx).CheckResource(
 					ctx,
 					permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
 					permission.OperationShare,
@@ -733,7 +733,7 @@ func (d *DatasetService) lockAccessibleDatasetForUpdate(ctx context.Context, tx 
 		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
 	}
 
-	err = permission.NewLockingDatabaseChecker(tx).CheckResource(
+	err = permission.NewDatabaseChecker(tx).CheckResource(
 		ctx,
 		permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
 		permission.OperationShare,

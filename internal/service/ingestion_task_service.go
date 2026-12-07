@@ -952,11 +952,12 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 				return nil, fmt.Errorf("ensure run identity for task %s: %w", existing.ID, err)
 			}
 			s.emitLifecycleEvent(ctx, existing, common.CREATED, "")
-			if err = s.enqueueTask(ctx, existing, kbCache); err != nil {
+			subject, err := s.enqueueTask(ctx, existing, kbCache)
+			if err != nil {
 				s.settlePublishFailure(ctx, existing)
 				return nil, err
 			}
-			return s.markScheduledAfterPublish(ctx, existing.ID)
+			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing.ID)
 		case common.FAILED, common.STOPPED:
 			boundLogID, err := s.retryWithFreshRunIdentity(ctx, existing, kbCache)
 			if err != nil {
@@ -971,11 +972,12 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 			// the worker's pre-start check.
 			clearCancelFlag(ctx, existing.ID)
 			s.emitLifecycleEvent(ctx, existing, common.CREATED, "")
-			if err = s.enqueueTask(ctx, existing, kbCache); err != nil {
+			subject, err := s.enqueueTask(ctx, existing, kbCache)
+			if err != nil {
 				s.settlePublishFailure(ctx, existing)
 				return nil, err
 			}
-			return s.markScheduledAfterPublish(ctx, existing.ID)
+			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing.ID)
 		default:
 			return nil, fmt.Errorf("document id %s already exists, status: %s, task id: %s", task.DocumentID, existing.Status, existing.ID)
 		}
@@ -992,11 +994,12 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 		return nil, fmt.Errorf("ensure run identity for task %s: %w", created.ID, err)
 	}
 	s.emitLifecycleEvent(ctx, created, common.CREATED, "")
-	if err = s.enqueueTask(ctx, created, kbCache); err != nil {
+	subject, err := s.enqueueTask(ctx, created, kbCache)
+	if err != nil {
 		s.settlePublishFailure(ctx, created)
 		return nil, err
 	}
-	return s.markScheduledAfterPublish(ctx, created.ID)
+	return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), created.ID)
 }
 
 // retryWithFreshRunIdentity reopens a terminal task for a new run. The status
@@ -1120,12 +1123,13 @@ func (s *IngestionTaskService) ScheduleCreatedTasks(ctx context.Context) error {
 			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("ensure run identity for created task %s: %w", task.ID, err))
 			continue
 		}
-		if err := s.enqueueTask(ctx, task, kbCache); err != nil {
+		subject, err := s.enqueueTask(ctx, task, kbCache)
+		if err != nil {
 			s.settlePublishFailure(ctx, task)
 			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("schedule created task %s: %w", task.ID, err))
 			continue
 		}
-		if _, err := s.markScheduledAfterPublish(ctx, task.ID); err != nil {
+		if _, err := s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), task.ID); err != nil {
 			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("mark task %s scheduled: %w", task.ID, err))
 		}
 	}
@@ -1189,20 +1193,23 @@ func (s *IngestionTaskService) resolveTier(ctx context.Context, datasetID string
 	return resolver(ctx, kb.TenantID)
 }
 
-func (s *IngestionTaskService) enqueueTask(ctx context.Context, task *entity.IngestionTask, kbCache map[string]*entity.Knowledgebase) error {
+func (s *IngestionTaskService) enqueueTask(ctx context.Context, task *entity.IngestionTask, kbCache map[string]*entity.Knowledgebase) (string, error) {
 	tier, err := s.resolveTier(ctx, task.DatasetID, kbCache)
 	if err != nil {
-		return err
+		return "", err
 	}
 	subject, err := common.SubjectForTier(tier)
 	if err != nil {
-		return err
+		return "", err
 	}
 	taskMessage := common.TaskMessage{
 		TaskID:   task.ID,
 		TaskType: common.TaskTypeIngestionTask,
 	}
-	return s.taskPublisher.PublishTaskMessage(subject, taskMessage)
+	if err := s.taskPublisher.PublishTaskMessage(subject, taskMessage); err != nil {
+		return "", err
+	}
+	return subject, nil
 }
 
 // logFromUnstart and logFromUnstartOrScheduled are the operation_status values
@@ -1499,18 +1506,21 @@ func rejectIngestionEvent(reason, pipelineLogID, taskID string, err error) error
 }
 
 func (s *IngestionTaskService) insertEvent(ctx context.Context, kind ingestionEventKind, pipelineLogID, taskID, component string, phase int, message string) error {
-	return s.insertEventOnDB(ctx, dao.DB, kind, pipelineLogID, taskID, component, phase, message, "")
+	if dao.DB == nil {
+		return errors.New("ingestion task: nil database")
+	}
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.insertEventOnDB(ctx, tx, kind, pipelineLogID, taskID, component, phase, message, "")
+	})
 }
 
+// insertEventOnDB holds the task lock through the insert in the caller's transaction.
 func (s *IngestionTaskService) insertEventOnDB(ctx context.Context, db *gorm.DB, kind ingestionEventKind, pipelineLogID, taskID, component string, phase int, message, errorCode string) error {
 	if pipelineLogID == "" {
 		return rejectIngestionEvent("missing_pipeline_log_id", pipelineLogID, taskID, errors.New("ingestion event requires a pipeline log id"))
 	}
 	if taskID == "" {
 		return rejectIngestionEvent("missing_task_id", pipelineLogID, taskID, errors.New("ingestion event requires a task id"))
-	}
-	if db == nil {
-		return errors.New("ingestion task: nil database")
 	}
 	eventType := 0
 	switch kind {
@@ -1528,6 +1538,13 @@ func (s *IngestionTaskService) insertEventOnDB(ctx context.Context, db *gorm.DB,
 	if kind != ingestionEventLifecycle {
 		component = ""
 		phase = 0
+	}
+	// Dataset deletion takes the same lock before it removes event rows.
+	if _, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, db, taskID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
 	}
 	message = s.truncateIngestionEventMessage(message)
 	checkpoint := entity.JSONMap{}

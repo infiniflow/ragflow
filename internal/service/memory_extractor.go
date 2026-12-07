@@ -537,7 +537,8 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 			r, callErr := chatModel.ChatWithMessages(ctx, messages, &models.ChatConfig{Temperature: &temperature}, nil)
 			resp = r
 			return callErr
-		}, AuxChatFailoverCanRetry)
+		}, func(m *models.ChatModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, fmt.Errorf("%w: chat model: %w", errMemoryChatCall, err)
 	}

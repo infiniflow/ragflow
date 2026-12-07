@@ -41,10 +41,10 @@ func RunMigrations(ctx context.Context, db *gorm.DB) error {
 	}
 
 	// Rename columns (correct typos)
-	if err := renameColumnIfExists(ctx, db, "task", "process_duation", "process_duration"); err != nil {
+	if err := renameColumnIfExists(ctx, db, &entity.Task{}, "process_duation", "process_duration"); err != nil {
 		return fmt.Errorf("failed to rename task.process_duation: %w", err)
 	}
-	if err := renameColumnIfExists(ctx, db, "document", "process_duation", "process_duration"); err != nil {
+	if err := renameColumnIfExists(ctx, db, &entity.Document{}, "process_duation", "process_duration"); err != nil {
 		return fmt.Errorf("failed to rename document.process_duation: %w", err)
 	}
 
@@ -1063,11 +1063,13 @@ func tenantModelIDFieldTables() []string {
 }
 
 // renameColumnIfExists renames a column if it exists and the new column doesn't exist
-func renameColumnIfExists(ctx context.Context, db *gorm.DB, tableName, oldName, newName string) error {
-	if !db.WithContext(ctx).Migrator().HasTable(tableName) {
+func renameColumnIfExists(ctx context.Context, db *gorm.DB, model interface{ TableName() string }, oldName, newName string) error {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(model) {
 		return nil
 	}
 
+	tableName := model.TableName()
 	oldExists, err := columnExists(ctx, db, tableName, oldName)
 	if err != nil {
 		return err
@@ -1086,14 +1088,14 @@ func renameColumnIfExists(ctx context.Context, db *gorm.DB, tableName, oldName, 
 			zap.String("table", tableName),
 			zap.String("oldColumn", oldName),
 			zap.String("newColumn", newName))
-		return db.WithContext(ctx).Migrator().DropColumn(tableName, oldName)
+		return migrator.DropColumn(model, oldName)
 	}
 
 	common.Info("Renaming column",
 		zap.String("table", tableName),
 		zap.String("oldColumn", oldName),
 		zap.String("newColumn", newName))
-	return db.WithContext(ctx).Migrator().RenameColumn(tableName, oldName, newName)
+	return migrator.RenameColumn(model, oldName, newName)
 }
 
 // addColumnIfNotExists adds a column if it doesn't exist
@@ -1399,6 +1401,12 @@ func applyColumnSpec(ctx context.Context, db *gorm.DB, spec columnSpec) error {
 		return err
 	}
 	if !exists {
+		return nil
+	}
+	// Older Go migrations widened these credentials. Narrowing them is not
+	// needed by readers and can truncate a key before the model backfill.
+	if spec.table == "tenant_llm" && spec.column == "api_key" && nullable &&
+		normalizeColumnType(currentType) == "longtext" {
 		return nil
 	}
 	if normalizeColumnType(currentType) == normalizeColumnType(spec.columnType) && nullable == spec.nullable {

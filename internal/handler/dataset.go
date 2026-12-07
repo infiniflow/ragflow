@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"sort"
@@ -85,7 +84,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 
 	if c.Query("type") == "filter" {
 		ctx := c.Request.Context()
-		data, code, err := h.datasetsService.ListDatasetFilters(ctx, c.Query("canvas_id"))
+		data, code, err := h.datasetsService.ListDatasetFilters(ctx)
 		if err != nil {
 			common.RespondError(c, code, err.Error())
 			return
@@ -197,19 +196,13 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		accessUserID,
 		parserID,
 		ids,
-		c.Query("canvas_id"),
 	)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":           common.CodeSuccess,
-		"data":           data,
-		"message":        "success",
-		"total_datasets": total,
-	})
+	common.RespondSuccessList(c, data, "success", total)
 }
 
 // CreateDataset handles POST /api/v1/datasets.
@@ -401,7 +394,6 @@ var listDatasetsAllowedParams = map[string]bool{
 	"id": true, "ids": true, "name": true, "page": true, "page_size": true,
 	"orderby": true, "desc": true, "sort": true, "include_parsing_status": true,
 	"keywords": true, "owner_ids": true, "access_user_id": true, "parser_id": true, "type": true,
-	"canvas_id": true,
 }
 
 var createDatasetAllowedFields = map[string]bool{
@@ -1137,6 +1129,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	var req service.SearchDatasetsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1234,6 +1227,7 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	datasetID := c.Param("dataset_id")
 	if datasetID == "" {

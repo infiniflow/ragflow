@@ -82,3 +82,5 @@ func InitLicense(ctx context.Context) error { return nil }
 func CheckServicePeriodically() {
 	GlobalServerStore.CleanupStaleStatuses(server.GetConfig().GetHeartbeatInterval() * 10)
 }
+
+func startMetrics(context.Context) func() { return func() {} }

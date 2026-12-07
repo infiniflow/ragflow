@@ -293,7 +293,7 @@ func (o *OpenAIModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 		return nil, fmt.Errorf("invalid models list format")
 	}
 
-	return ParseListModel(modelList), nil
+	return decisionCatalogTypes("OpenAI", ParseListModel(modelList)), nil
 }
 
 // Balance is not exposed by the OpenAI API, so this returns "no such method".
@@ -798,5 +798,5 @@ func (o *OpenAIModel) ShowTask(ctx context.Context, taskID string, apiConfig *AP
 }
 
 func (o *OpenAIModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
-	return nil, fmt.Errorf("%s: no such method: Decide", o.Name())
+	return o.baseModel.decideOpenAI(ctx, modelName, request, apiConfig, modelUsage)
 }
