@@ -65,7 +65,7 @@ func TestParseAddModelWithDimensions(t *testing.T) {
 					"models": []map[string]interface{}{
 						{
 							"model_name":  "x1",
-							"model_types": []string{"chat", "vision"},
+							"model_types": []string{"chat", "vlm"},
 							"max_tokens":  1024,
 							"thinking":    true,
 						},
@@ -76,7 +76,7 @@ func TestParseAddModelWithDimensions(t *testing.T) {
 						},
 						{
 							"model_name":  "x3",
-							"model_types": []string{"vision"},
+							"model_types": []string{"vlm"},
 							"max_tokens":  1024,
 							"thinking":    true,
 						},

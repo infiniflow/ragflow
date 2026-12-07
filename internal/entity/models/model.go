@@ -310,6 +310,7 @@ func InitProviderManager(dirPath string) error {
 				model.Class = &provider.Name
 			}
 
+			model.ModelTypes = canonicalModelTypeNames(model.ModelTypes)
 			model.ModelTypeMap = make(map[string]bool)
 			for _, modelType := range model.ModelTypes {
 				model.ModelTypeMap[modelType] = true
@@ -345,6 +346,10 @@ func InitProviderManager(dirPath string) error {
 	var allModels AllModels
 	if err = json.Unmarshal(data, &allModels); err != nil {
 		return fmt.Errorf("error parsing JSON from file 'conf/all_models.json': %w", err)
+	}
+
+	for idx := range allModels.Models {
+		allModels.Models[idx].ModelTypes = canonicalModelTypeNames(allModels.Models[idx].ModelTypes)
 	}
 
 	alias2ModelIndex := make(map[string]int)

@@ -578,7 +578,7 @@ func (s *ChatPipelineService) AsyncChat(
 
 		// Parse file attachments from the last message.
 		// Split text-file URLs (joined with "\n\n") and image URLs.
-		// Only vision-capable (image2text-typed) models receive image
+		// Only vision-capable (vlm-typed) models receive image
 		// content blocks; text-only chat providers reject them (e.g.
 		// Zhipu GLM error 1210: messages.content.type only allows
 		// 'text'), so their images are dropped here — mirroring
@@ -601,7 +601,7 @@ func (s *ChatPipelineService) AsyncChat(
 				}
 			}
 			var images []string
-			textAttachmentsList, images, err = splitFileAttachments(ctx, files, modelType == "image2text")
+			textAttachmentsList, images, err = splitFileAttachments(ctx, files, modelType == entity.ModelTypeImage2Text.String())
 			if err != nil {
 				sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
 				return
@@ -1270,7 +1270,7 @@ func (s *ChatPipelineService) AsyncChat(
 			zap.Int("msg_count", len(llmMessages)))
 
 		// Multimodal conversion. imageFiles only survives the vision gate
-		// above, so only vision-capable (image2text) models reach this
+		// above, so only vision-capable (vlm) models reach this
 		// with images.
 		if len(llmMessages) >= 2 && len(imageFiles) > 0 {
 			lastIdx := len(llmMessages) - 1
@@ -1800,7 +1800,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			factoryName = factoryFromLLMID(chat.LLMID)
 		}
 
-		// 2. Process file attachments. Only vision-capable (image2text)
+		// 2. Process file attachments. Only vision-capable (vlm)
 		// models receive image content; text-only chat models reject
 		// image blocks at the provider (e.g. Zhipu GLM error 1210:
 		// messages.content.type only allows 'text'), so their image
@@ -1813,7 +1813,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				modelType = mt
 			}
 		}
-		isImage2Text := modelType == "image2text"
+		isImage2Text := modelType == entity.ModelTypeImage2Text.String()
 		if len(messages) > 0 {
 			if files, hasFiles := messages[len(messages)-1]["files"]; hasFiles {
 				var images []string
@@ -2383,7 +2383,7 @@ func tokenizeText(text string) string {
 //	    (IMAGE2TEXT when the default model is vision-capable, else CHAT)
 //
 // The returned `cfg` map's "model_type" field carries the chosen type.
-// Downstream code gates image attachments on it: only image2text
+// Downstream code gates image attachments on it: only vlm
 // (vision-capable) models receive image content blocks; text-only chat
 // models reject them at the provider (e.g. Zhipu GLM error 1210:
 // messages.content.type only allows 'text').
@@ -2403,9 +2403,9 @@ func (s *ChatPipelineService) getLLMModelConfig(ctx context.Context, chat *entit
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	cfg["model_type"] = "chat"
+	cfg["model_type"] = entity.ModelTypeChat.String()
 	if entity.ModelTypeFromStrings(info.ModelTypes).Has(entity.ModelTypeImage2Text) {
-		cfg["model_type"] = "image2text"
+		cfg["model_type"] = entity.ModelTypeImage2Text.String()
 	}
 	cfg["is_tools"] = info.SupportsTools
 	return cfg, modelName, factoryName, baseURL, nil
@@ -2666,7 +2666,7 @@ func lastUserQuestion(messages []map[string]interface{}) string {
 }
 
 // gateImageAttachments applies the vision-capability policy to split
-// attachments: images survive only for vision-capable (image2text-typed)
+// attachments: images survive only for vision-capable (vlm-typed)
 // models — text-only chat providers reject image content blocks (e.g.
 // Zhipu GLM error 1210: messages.content.type only allows 'text'), so
 // their images are dropped with a warning instead of failing the whole
@@ -2676,7 +2676,7 @@ func lastUserQuestion(messages []map[string]interface{}) string {
 // dialog_model_vision_capable gate in dialog_service.py.
 func gateImageAttachments(llmID, modelType string, images []string) (kept []string, attached bool) {
 	attached = len(images) > 0
-	if attached && modelType != "image2text" {
+	if attached && !entity.ModelTypeFromString(modelType).Has(entity.ModelTypeImage2Text) {
 		common.Warn("dropping image attachments for text-only chat model",
 			zap.String("llm_id", llmID),
 			zap.Int("dropped_images", len(images)))
