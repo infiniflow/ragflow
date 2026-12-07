@@ -64,7 +64,11 @@ Upstream issues: [#23266](https://github.com/infiniflow/ragflow/issues/23266)
 [#23267](https://github.com/infiniflow/ragflow/issues/23267)
 (sync terminal absorption),
 [#23268](https://github.com/infiniflow/ragflow/issues/23268)
-(connector discoverability).
+(connector discoverability), and
+[#23294](https://github.com/infiniflow/ragflow/issues/23294)
+(task resume re-enabling a disabled connector; model
+`SyncResumeDisable.tla` ships with its fix PR
+[#23297](https://github.com/infiniflow/ragflow/pull/23297), based on main).
 
 Fix PRs: [#23281](https://github.com/infiniflow/ragflow/pull/23281)
 (ingestion), [#23282](https://github.com/infiniflow/ragflow/pull/23282)
