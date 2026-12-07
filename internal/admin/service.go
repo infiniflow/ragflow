@@ -41,7 +41,6 @@ import (
 	"ragflow/internal/server"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/storage"
-	"ragflow/internal/utility"
 	"strings"
 	"time"
 
@@ -214,7 +213,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role, nick
 	}
 
 	// 2. Create tenant (tenant_id = user_id)
-	tenantName := utility.TruncateRunes(user.Nickname, common.TenantNameLimit)
+	tenantName := user.Nickname
 
 	// Get default model IDs from config
 	cfg := server.GetConfig()
@@ -1523,7 +1522,7 @@ func (s *Service) InitDefaultAdmin() error {
 func (s *Service) addTenantForAdmin(userID, nickname string) error {
 	status := "1"
 	role := "owner"
-	tenantName := utility.TruncateRunes(nickname, common.TenantNameLimit)
+	tenantName := nickname
 
 	tenant := &entity.Tenant{
 		ID:   userID,
