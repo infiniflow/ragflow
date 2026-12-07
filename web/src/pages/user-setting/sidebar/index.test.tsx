@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { SideBar } from './index';
 
@@ -22,7 +22,7 @@ describe('settings SideBar', () => {
     );
 
     expect(
-      screen.getByRole('button', { name: 'setting.profile' }),
+      screen.getByRole('button', { name: 'setting.profilePage' }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: 'setting.api' }),
@@ -32,5 +32,24 @@ describe('settings SideBar', () => {
     expect(
       screen.queryByRole('button', { name: 'setting.logout' }),
     ).not.toBeInTheDocument();
+  });
+
+  it('titles the page as Account and lists Profile then Preferences', () => {
+    render(
+      <MemoryRouter>
+        <SideBar />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByRole('heading', { name: 'setting.account' }),
+    ).toBeVisible();
+
+    const menuButtons = within(screen.getByRole('navigation')).getAllByRole(
+      'button',
+    );
+    expect(
+      menuButtons.map((button) => button.getAttribute('aria-label')),
+    ).toEqual(['setting.profilePage', 'setting.preferences']);
   });
 });

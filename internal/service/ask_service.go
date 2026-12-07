@@ -28,7 +28,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// Defaults for the Ask pipeline — match Python bot_api.py.
+// Defaults for the Ask pipeline.
 const (
 	DefaultAskPage                   = 1
 	DefaultAskPageSize               = 12
@@ -38,8 +38,7 @@ const (
 	DefaultAskVectorSimilarityWeight = 0.3
 	DefaultAskTokenBudget            = 4096
 	DefaultAskStreamMinTokens        = 16
-	// DefaultAskTemperature and DefaultAskTopP mirror Python's
-	// LLM_SETTING_DEFAULTS in api/db/services/llm_service.py.
+	// DefaultAskTemperature and DefaultAskTopP are the default LLM settings.
 	DefaultAskTemperature = 0.1
 	DefaultAskTopP        = 0.3
 )

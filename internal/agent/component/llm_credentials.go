@@ -139,7 +139,7 @@ func modelImageCapability(ctx context.Context, db *gorm.DB, modelRef, modelName 
 		return false, false
 	}
 	for _, typ := range model.ModelTypes {
-		if strings.EqualFold(typ, "vision") || strings.EqualFold(typ, "image2text") {
+		if strings.EqualFold(typ, "vlm") || strings.EqualFold(typ, "vision") || strings.EqualFold(typ, "image2text") {
 			return true, true
 		}
 	}

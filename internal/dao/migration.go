@@ -843,14 +843,14 @@ func dropRemovedParserConfigKeys(config map[string]interface{}) bool {
 	return removed
 }
 
-// modifyColumnTypes aligns columns whose stored type must match the Python
-// models in api/db/db_models.py. The target types are also declared on the Go
-// entities, so AutoMigrate converges on the same definition and the two paths
-// cannot fight over the column.
+// modifyColumnTypes aligns columns whose stored type must match the shared
+// schema. The target types are also declared on the Go entities, so
+// AutoMigrate converges on the same definition and the two paths cannot
+// fight over the column.
 func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 	// The specs carry MySQL type names (int, longtext, datetime) compared
-	// against COLUMN_TYPE to keep the shared schema aligned with the Python
-	// models. On Vastbase the columns are created by AutoMigrate's postgres
+	// against COLUMN_TYPE to keep the shared schema aligned. On Vastbase the
+	// columns are created by AutoMigrate's postgres
 	// mapping, whose reported type names (integer, bigint, timestamp) never
 	// compare equal to the specs, so every startup would re-issue the MODIFY
 	// and AutoMigrate would flip the column back — an ALTER loop measured on
