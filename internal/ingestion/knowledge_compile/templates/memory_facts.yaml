@@ -85,6 +85,7 @@ config:
           - `fact_kind` "event" needs occurred_start and occurred_end; "conversation" needs neither.
           - Resolve generic references to names when both appear ("my roommate" + "Emily" →
             "Emily (user's roommate)").
+            Preserve explicitly stated qualifiers needed to identify the object of the claim.
           - One row is one claim: never fold two items, events or values; duplicates stay one row.
           - Keep the numbers, dates, names and titles given; drop filler only.
           - Only what the source states or clearly implies. No speculation, no hypotheticals.
