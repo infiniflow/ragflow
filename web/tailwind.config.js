@@ -163,6 +163,9 @@ module.exports = {
       fontFamily: {
         sans: ['var(--font-sans)', ...fontFamily.sans],
       },
+      dropShadow: {
+        logo: '0 2px 2px var(--logo-shadow-color)',
+      },
       keyframes: {
         'accordion-down': {
           from: { height: '0' },
