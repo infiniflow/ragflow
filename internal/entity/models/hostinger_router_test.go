@@ -233,8 +233,8 @@ func TestHostingerRouterListModelsKeepsCatalogueTypes(t *testing.T) {
 		got[m.Name] = m.ModelTypes
 	}
 	for _, name := range []string{"claude-sonnet-5", "gpt-5-mini-eu"} {
-		if !slices.ContainsFunc(got[name], func(t string) bool { return strings.EqualFold(t, "vision") }) || !slices.ContainsFunc(got[name], func(t string) bool { return strings.EqualFold(t, "chat") }) {
-			t.Errorf("%s types=%v, want chat and vision", name, got[name])
+		if !slices.ContainsFunc(got[name], func(t string) bool { return strings.EqualFold(t, "vlm") }) || !slices.ContainsFunc(got[name], func(t string) bool { return strings.EqualFold(t, "chat") }) {
+			t.Errorf("%s types=%v, want chat and vlm", name, got[name])
 		}
 	}
 	if !slices.ContainsFunc(got["text-embedding-3-small"], func(t string) bool { return strings.EqualFold(t, "embedding") }) {

@@ -1916,7 +1916,7 @@ optionsLoop:
 			p.nextToken()
 
 		case TokenVision:
-			modelTypes = append(modelTypes, "vision")
+			modelTypes = append(modelTypes, "vlm")
 			p.nextToken()
 
 		case TokenChat:
@@ -2419,7 +2419,7 @@ func (p *Parser) parseAPISetDefault() (*Command, error) {
 	case TokenChat:
 		modelType = "chat"
 	case TokenVision:
-		modelType = "vision"
+		modelType = "vlm"
 	case TokenEmbedding:
 		modelType = "embedding"
 	case TokenRerank:
@@ -2617,7 +2617,7 @@ func (p *Parser) parseAPIResetDefaultModel() (*Command, error) {
 	case TokenChat:
 		modelType = "chat"
 	case TokenVision:
-		modelType = "vision"
+		modelType = "vlm"
 	case TokenEmbedding:
 		modelType = "embedding"
 	case TokenRerank:

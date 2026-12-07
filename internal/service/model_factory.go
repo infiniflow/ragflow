@@ -490,9 +490,16 @@ func modelInfoWithTenantExtra(modelInfo *modelModule.Model, modelEntity *entity.
 		model.ContextLength = &contextLength
 	}
 	if modelEntity.ModelType == 0 && len(extra.ModelTypes) > 0 {
-		model.ModelTypes = append([]string(nil), extra.ModelTypes...)
-		model.ModelTypeMap = make(map[string]bool, len(extra.ModelTypes))
+		// Persisted rows may still carry the pre-Go "image2text" or the
+		// catalog "vision" spelling; collapse both to "vlm".
+		model.ModelTypes = make([]string, 0, len(extra.ModelTypes))
 		for _, modelType := range extra.ModelTypes {
+			if modelType = entity.CanonicalModelTypeName(modelType); modelType != "" {
+				model.ModelTypes = append(model.ModelTypes, modelType)
+			}
+		}
+		model.ModelTypeMap = make(map[string]bool, len(model.ModelTypes))
+		for _, modelType := range model.ModelTypes {
 			model.ModelTypeMap[modelType] = true
 		}
 		if documentParseSupported {

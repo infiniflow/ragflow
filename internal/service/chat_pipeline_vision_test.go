@@ -94,7 +94,7 @@ func TestGetLLMModelConfig_TextOnlyModelResolvesChat(t *testing.T) {
 }
 
 // A vision-capable model (glm-4v, enrolled as chat + image2text) must
-// resolve to model_type "image2text" so image attachments still reach it.
+// resolve to model_type "vlm" so image attachments still reach it.
 func TestGetLLMModelConfig_VisionModelResolvesImage2Text(t *testing.T) {
 	db := setupChatPipelineVisionTestDB(t)
 	seedChatPipelineVisionTenant(t, db, "glm-4v@ZHIPU-AI")
@@ -107,14 +107,14 @@ func TestGetLLMModelConfig_VisionModelResolvesImage2Text(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getLLMModelConfig() error = %v", err)
 	}
-	if got := cfg["model_type"]; got != "image2text" {
-		t.Fatalf("model_type = %v, want image2text for vision-capable model", got)
+	if got := cfg["model_type"]; got != "vlm" {
+		t.Fatalf("model_type = %v, want vlm for vision-capable model", got)
 	}
 }
 
 // A model enrolled as combined chat+image2text (bitmask 1|8, e.g.
 // glm-4.6v-Flash from a ["chat", "vision"] catalog entry) must still resolve
-// to "image2text" so its image inputs are kept, not silently dropped.
+// to "vlm" so its image inputs are kept, not silently dropped.
 func TestGetLLMModelConfig_CombinedChatAndImage2TextResolvesImage2Text(t *testing.T) {
 	db := setupChatPipelineVisionTestDB(t)
 	seedChatPipelineVisionTenant(t, db, "glm-4.6v-Flash@ZHIPU-AI")
@@ -127,8 +127,8 @@ func TestGetLLMModelConfig_CombinedChatAndImage2TextResolvesImage2Text(t *testin
 	if err != nil {
 		t.Fatalf("getLLMModelConfig() error = %v", err)
 	}
-	if got := cfg["model_type"]; got != "image2text" {
-		t.Fatalf("model_type = %v, want image2text for combined chat+image2text model", got)
+	if got := cfg["model_type"]; got != "vlm" {
+		t.Fatalf("model_type = %v, want vlm for combined chat+image2text model", got)
 	}
 }
 
@@ -151,7 +151,7 @@ func TestGetLLMModelConfig_TenantDefaultTextOnlyResolvesChat(t *testing.T) {
 }
 
 // Branch 3 (no explicit dialog LLM): a vision-capable tenant default must
-// still dispatch as image2text, otherwise its image inputs would be lost.
+// still dispatch as vlm, otherwise its image inputs would be lost.
 func TestGetLLMModelConfig_TenantDefaultVisionResolvesImage2Text(t *testing.T) {
 	db := setupChatPipelineVisionTestDB(t)
 	seedChatPipelineVisionTenant(t, db, "glm-4v@ZHIPU-AI")
@@ -163,7 +163,7 @@ func TestGetLLMModelConfig_TenantDefaultVisionResolvesImage2Text(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getLLMModelConfig() error = %v", err)
 	}
-	if got := cfg["model_type"]; got != "image2text" {
-		t.Fatalf("model_type = %v, want image2text for vision-capable tenant default", got)
+	if got := cfg["model_type"]; got != "vlm" {
+		t.Fatalf("model_type = %v, want vlm for vision-capable tenant default", got)
 	}
 }
