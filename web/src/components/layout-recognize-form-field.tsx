@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils';
 import { parseModelValue } from '@/utils/llm-util';
 import { camelCase } from 'lodash';
 import { ReactNode, useMemo } from 'react';
-import { useFormContext } from 'react-hook-form';
+import { useFormContext, useWatch } from 'react-hook-form';
 import { MinerUOptionsFormField } from './mineru-options-form-field';
 import { UnlimitedOCROptionsFormField } from './unlimited-ocr-options-form-field';
 import { useModelTree } from './model-tree-select';
@@ -58,6 +58,34 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
   );
 }
 
+const deepDocProviderName = 'DeepDoc';
+const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
+
+/**
+ * Collapses the model layer of the DeepDoc provider so selecting an instance
+ * is enough. Only the DeepDoc subtree is touched; other providers keep their
+ * model leaves unchanged.
+ */
+function collapseDeepDocInstances(nodes: TreeSelectNode[]): TreeSelectNode[] {
+  return nodes.map((node) => {
+    if (node.id !== deepDocProviderName || !node.children?.length) return node;
+    return {
+      ...node,
+      children: node.children.map((instance) => {
+        const model = instance.children?.[0];
+        if (!model) return instance;
+        return {
+          id: model.id,
+          title: instance.title,
+          label: instance.label,
+          searchKeywords: instance.searchKeywords,
+          disabled: instance.disabled,
+        };
+      }),
+    };
+  });
+}
+
 /** Selects a parser model and scopes provider-specific options to its form path. */
 export function LayoutRecognizeFormField({
   name = 'parser_config.layout_recognize',
@@ -68,6 +96,7 @@ export function LayoutRecognizeFormField({
   showPaddleocrOptions = true,
   testId,
   resourceTenantId,
+  deepDocInstanceField,
 }: {
   name?: string;
   horizontal?: boolean;
@@ -77,8 +106,15 @@ export function LayoutRecognizeFormField({
   showPaddleocrOptions?: boolean;
   testId?: string;
   resourceTenantId?: string;
+  deepDocInstanceField?: string;
 }) {
   const form = useFormContext();
+  // The instance lives in a sibling field, so the tree selection must be
+  // derived from it when the parser method is DeepDoc.
+  const watchedInstanceID = useWatch({
+    control: form.control,
+    name: deepDocInstanceField || '__deepdoc_instance_unused__',
+  });
 
   const { t } = useTranslate('knowledgeDetails');
   const {
@@ -104,10 +140,14 @@ export function LayoutRecognizeFormField({
           ParseDocumentType.OpenDataLoader,
           ParseDocumentType.TCADPParser,
           ParseDocumentType.MonkeyOCRv2,
-        ].map((x) => ({
-          label: x === ParseDocumentType.PlainText ? t(camelCase(x)) : x,
-          value: x,
-        }));
+        ]
+          .filter(
+            (x) => !(deepDocInstanceField && x === ParseDocumentType.DeepDOC),
+          )
+          .map((x) => ({
+            label: x === ParseDocumentType.PlainText ? t(camelCase(x)) : x,
+            value: x,
+          }));
 
     const prependNodes: TreeSelectNode[] = [...list, ...extraParserOptions].map(
       (x) => ({
@@ -116,8 +156,19 @@ export function LayoutRecognizeFormField({
       }),
     );
 
-    return [...prependNodes, ...modelTree];
-  }, [modelTree, optionsWithoutLLM, t, extraParserOptions]);
+    return [
+      ...prependNodes,
+      ...(deepDocInstanceField
+        ? collapseDeepDocInstances(modelTree)
+        : modelTree),
+    ];
+  }, [
+    modelTree,
+    optionsWithoutLLM,
+    t,
+    extraParserOptions,
+    deepDocInstanceField,
+  ]);
 
   return (
     <FormField
@@ -138,6 +189,53 @@ export function LayoutRecognizeFormField({
           typeof provider === 'string' &&
           provider.toLowerCase().replaceAll('_', '-').includes('unlimited-ocr');
         const namePrefix = name.split('.').slice(0, -1).join('.');
+        const isDeepDocMethod =
+          typeof field.value === 'string' &&
+          field.value.toLowerCase() === ParseDocumentType.DeepDOC.toLowerCase();
+        const hasBuiltInNode = allAddedModels.some(
+          (model) => model.model_id === ParseDocumentType.DeepDOC.toLowerCase(),
+        );
+        const hasInMemoryNode = allAddedModels.some(
+          (model) => model.model_id === deepDocInMemoryRef,
+        );
+        const normalizedValue =
+          deepDocInstanceField && isDeepDocMethod
+            ? typeof watchedInstanceID === 'string' &&
+              watchedInstanceID.trim() !== ''
+              ? watchedInstanceID
+              : hasBuiltInNode
+                ? ParseDocumentType.DeepDOC.toLowerCase()
+                : hasInMemoryNode
+                  ? deepDocInMemoryRef
+                  : ParseDocumentType.DeepDOC.toLowerCase()
+            : field.value;
+        const handleChange = (value: string) => {
+          if (
+            !deepDocInstanceField ||
+            allAddedModels.find((model) => model.model_id === value)
+              ?.provider_name !== deepDocProviderName
+          ) {
+            field.onChange(value);
+            // A parser that is not DeepDoc must not keep a stale instance
+            // reference; otherwise the backend would route it back to DeepDoc.
+            if (deepDocInstanceField) {
+              form.setValue(deepDocInstanceField, '', {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+            }
+            return;
+          }
+          form.setValue(name, ParseDocumentType.DeepDOC.toLowerCase(), {
+            shouldDirty: true,
+            shouldValidate: true,
+          });
+          form.setValue(
+            deepDocInstanceField,
+            value === ParseDocumentType.DeepDOC.toLowerCase() ? '' : value,
+            { shouldDirty: true, shouldValidate: true },
+          );
+        };
         return (
           <>
             <FormItem className={'items-center space-y-0 '}>
@@ -162,6 +260,8 @@ export function LayoutRecognizeFormField({
                   <FormControl>
                     <TreeSelect
                       {...field}
+                      value={normalizedValue}
+                      onChange={handleChange}
                       data={treeData}
                       testId={testId}
                       showSearch

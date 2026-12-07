@@ -97,6 +97,7 @@ export const initialParserValues = {
     {
       fileFormat: FileType.PDF,
       parse_method: ParseDocumentType.DeepDOC,
+      deepdoc_instance_id: '',
       remove_header_footer: false,
       pages: [{ from: 1, to: 100000 }],
     },
@@ -107,6 +108,7 @@ export const initialParserValues = {
     {
       fileFormat: FileType.Image,
       ocr_enabled: true,
+      deepdoc_instance_id: '',
     },
     {
       fileFormat: FileType.Email,

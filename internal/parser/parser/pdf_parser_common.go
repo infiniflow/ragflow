@@ -156,6 +156,17 @@ type PDFParser struct {
 	RemoveHeaderFooter bool
 	EnableMultiColumn  bool
 	ParseMethod        string
+	// DeepDocInstanceID is the parser_config reference selecting which DeepDoc
+	// inference backend to use: empty (deployment default), the in-memory
+	// composite key, or a tenant instance ID. It is read from the per-file
+	// family setup like ocr_model_id; the OSS build carries it but keeps its
+	// in-memory-only behavior, while a routing build sends it to the
+	// selected inference instance.
+	DeepDocInstanceID string
+	// InstanceResolver, when set by the ingestion component, resolves a
+	// deepdoc_instance_id to a tenant-scoped analyzer. Runtime-only; never
+	// persisted. Takes priority over the package-level resolver hook.
+	InstanceResolver func(instanceID string) (deepdoctype.DocAnalyzer, error)
 	// UseTenantModelConfig disables global endpoint/credential/option fallback
 	// for explicitly resolved SoMark/OpenDataLoader instances. Runtime-only;
 	// ConfigureFromSetup does not accept this flag from persisted settings.
@@ -249,6 +260,9 @@ func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
 	}
 	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
+	}
+	if v, ok := setup["deepdoc_instance_id"].(string); ok && v != "" {
+		p.DeepDocInstanceID = v
 	}
 	if v, ok := setup["mineru_apiserver"].(string); ok && v != "" {
 		p.MinerUAPIServer = v
@@ -505,6 +519,8 @@ func (p *PDFParser) parseWithResult(ctx context.Context, filename string, data [
 		zoom:              cfg.Zoom,
 		enableMultiColumn: p.EnableMultiColumn,
 		parseMethod:       p.ParseMethod,
+		deepDocInstanceID: p.DeepDocInstanceID,
+		instanceResolver:  p.InstanceResolver,
 	}, deepdocpdf.NewParser(cfg).Parse)
 	if res.Err != nil {
 		if errors.Is(res.Err, deepdocpdf.ErrNoPDFData) ||
@@ -626,6 +642,51 @@ func ReportsPageProgress(method string) bool {
 // the dispatcher never interprets it as a path.
 func externalAnalyzerURL(method string) string {
 	return strings.TrimSpace(os.Getenv(strings.ToUpper(method) + "_URL"))
+}
+
+// deepDocInstanceResolver, when installed by a routing build, resolves a
+// parser_config deepdoc_instance_id reference to the selected DocAnalyzer.
+// It is nil by default (any build without instance routing), so the
+// normal method-based path is preserved with zero behavior change.
+var deepDocInstanceResolver func(instanceID string) (deepdoctype.DocAnalyzer, error)
+
+// resolveAnalyzerForInstanceWithField is the single selection policy. A
+// registered external analyzer method is an explicit backend choice and wins
+// over instance routing; the sole exception is the DeepDoc method with a
+// non-empty instance reference, where that reference is itself the explicit
+// choice of which DeepDoc backend to use.
+//
+// Otherwise a resolver (per-parser field first, then package-level hook) owns
+// all reference values — including the empty reference, which it interprets
+// as "use the startup default URL". Only when no resolver is installed at all
+// (a legacy deployment) does it fall back to the historical parse-method path.
+// A configured startup URL is the empty-reference default; when none is set the
+// caller skips resolver installation and local inference is used or, where
+// local inference is disabled, fails loud.
+func resolveAnalyzerForInstanceWithField(instanceID, method string, nativeFactory func() (deepdoctype.DocAnalyzer, bool), fieldResolver func(string) (deepdoctype.DocAnalyzer, error)) (deepdoctype.DocAnalyzer, error) {
+	ref := strings.TrimSpace(instanceID)
+	normalizedMethod := normalizePDFParseMethod(method)
+	// A parse method backed by a registered external factory is an explicit
+	// backend choice that instance routing must not override. The exception is
+	// the DeepDoc method with a non-empty instance reference: that reference is
+	// itself the explicit choice of which DeepDoc backend to use.
+	if _, registered := analyzerFactories[normalizedMethod]; registered &&
+		(ref == "" || normalizedMethod != "deepdoc") {
+		return resolveDocAnalyzerForMethod(method, nativeFactory)
+	}
+	if fieldResolver != nil {
+		return fieldResolver(ref)
+	}
+	if deepDocInstanceResolver != nil {
+		return deepDocInstanceResolver(ref)
+	}
+	if ref == "" {
+		// Legacy deployment with no instance routing configured at all.
+		return resolveDocAnalyzerForMethod(method, nativeFactory)
+	}
+	// A reference was supplied but no resolver is installed: fail loud rather
+	// than silently falling back to the method path (no silent degradation).
+	return nil, fmt.Errorf("parser: deepdoc instance %q specified but no instance resolver is installed", instanceID)
 }
 
 // resolveDocAnalyzerForMethod selects the DeepDoc backend for a parse method:
@@ -842,7 +903,7 @@ func parsePDFWithDeepDocOptions(ctx context.Context, filename string, data []byt
 	if len(data) == 0 {
 		return emptyPDFResult(filename)
 	}
-	analyzer, aerr := resolveDocAnalyzerForMethod(opts.parseMethod, deepdoctype.NativeDocAnalyzerFactory)
+	analyzer, aerr := resolveAnalyzerForInstanceWithField(opts.deepDocInstanceID, opts.parseMethod, deepdoctype.NativeDocAnalyzerFactory, opts.instanceResolver)
 	if aerr != nil {
 		return ParseResult{Err: aerr}
 	}

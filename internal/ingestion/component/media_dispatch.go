@@ -36,6 +36,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	imageparser "ragflow/internal/deepdoc/parser/image"
+	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/progress"
@@ -163,7 +164,7 @@ func maybeDispatchImage(
 				img, ocrErr = decodeDispatchImage(rasterizedData, true)
 			}
 			if ocrErr == nil {
-				text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, inputs, img, rasterizedData, release)
+				text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, getStringOr(setup, "deepdoc_instance_id", ""), inputs, img, rasterizedData, release)
 			}
 		}
 	} else {
@@ -172,7 +173,7 @@ func maybeDispatchImage(
 			return parser.ParseResult{}, true, err
 		}
 		if useOCR {
-			text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, inputs, img, binary, release)
+			text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, getStringOr(setup, "deepdoc_instance_id", ""), inputs, img, binary, release)
 		}
 	}
 	release()
@@ -262,17 +263,31 @@ func maybeDispatchImage(
 // runImageOCR runs local DeepDoc OCR/layout parsing or a selected remote OCR
 // model against one image. When a remote OCR model is selected, release is
 // called early so media admission does not span database lookup or network I/O.
+// resolveImageDeepDocAnalyzerHook resolves the analyzer for the image DeepDoc
+// path from an instance reference. The default keeps the historical in-process
+// backend; a deployment may install a tenant-scoped resolver that honors
+// deepdoc_instance_id (startup URL / in-memory / tenant instance).
+var resolveImageDeepDocAnalyzerHook = func(_ context.Context, _ *gorm.DB, _ string, _ string) (deepdoctype.DocAnalyzer, error) {
+	return parser.GetDocAnalyzer()
+}
+
 func runImageOCR(
 	ctx context.Context,
 	db *gorm.DB,
 	ocrModelID string,
+	instanceID string,
 	inputs map[string]any,
 	img image.Image,
 	rawBytes []byte,
 	release func(),
 ) (string, []imageparser.Block, error) {
 	if ocrModelID == "" {
-		analyzer, err := parser.GetDocAnalyzer()
+		// The image family can select a DeepDoc inference instance just like
+		// PDF does. Empty reference is delegated to the resolver (startup URL
+		// when a startup URL is configured, in-process backend otherwise).
+		analyzer, err := resolveImageDeepDocAnalyzerHook(
+			ctx, db, getStringOr(inputs, "tenant_id", ""), strings.TrimSpace(instanceID),
+		)
 		if err != nil {
 			return "", nil, err
 		}

@@ -321,3 +321,77 @@ func TestResolveDocAnalyzerForMethod_ConcurrentResolvesSafe(t *testing.T) {
 		}
 	}
 }
+
+// A stale instance reference must not override an explicitly selected
+// registered analyzer. The instance resolver is installed but must stay
+// untouched because the parse method itself names a different backend.
+func TestParsePDFWithDeepDocOptions_RegisteredMethodWinsOverStaleInstance(t *testing.T) {
+	want := &stubDispatchAnalyzer{tag: "external-wins"}
+	RegisterAnalyzerFactory("ext_stale_ref", func(u string) (deepdoctype.DocAnalyzer, error) {
+		return want, nil
+	})
+	t.Setenv("EXT_STALE_REF_URL", "http://external.example:9380")
+
+	resolverCalled := false
+	var got deepdoctype.DocAnalyzer
+	parseFn := func(_ context.Context, _ []byte, a deepdoctype.DocAnalyzer) (*deepdoctype.ParseResult, error) {
+		got = a
+		return &deepdoctype.ParseResult{}, nil
+	}
+	res := parsePDFWithDeepDocOptions(context.Background(), "f.pdf", []byte("dummy"),
+		pdfPostProcessOptions{
+			parseMethod:       "ext_stale_ref",
+			deepDocInstanceID: "tenant-model-id",
+			instanceResolver: func(string) (deepdoctype.DocAnalyzer, error) {
+				resolverCalled = true
+				return &stubDispatchAnalyzer{tag: "wrong-instance"}, nil
+			},
+		}, parseFn)
+	if res.Err != nil {
+		t.Fatalf("unexpected error: %v", res.Err)
+	}
+	if resolverCalled {
+		t.Fatal("instance resolver was called for an explicitly selected registered analyzer")
+	}
+	if got != want {
+		t.Fatalf("parseFn received %#v, want the registered factory analyzer %#v", got, want)
+	}
+}
+
+// The guard must keep instance selection working when the DeepDoc method
+// itself has an external factory registered: the instance is the explicit
+// choice in that case, unlike a different registered engine.
+func TestParsePDFWithDeepDocOptions_InstanceWinsForDeepDocMethod(t *testing.T) {
+	prev, had := analyzerFactories["deepdoc"]
+	analyzerFactories["deepdoc"] = func(string) (deepdoctype.DocAnalyzer, error) {
+		return &stubDispatchAnalyzer{tag: "wrong-deepdoc-factory"}, nil
+	}
+	t.Cleanup(func() {
+		if had {
+			analyzerFactories["deepdoc"] = prev
+		} else {
+			delete(analyzerFactories, "deepdoc")
+		}
+	})
+
+	want := &stubDispatchAnalyzer{tag: "selected-instance"}
+	var got deepdoctype.DocAnalyzer
+	parseFn := func(_ context.Context, _ []byte, a deepdoctype.DocAnalyzer) (*deepdoctype.ParseResult, error) {
+		got = a
+		return &deepdoctype.ParseResult{}, nil
+	}
+	res := parsePDFWithDeepDocOptions(context.Background(), "f.pdf", []byte("dummy"),
+		pdfPostProcessOptions{
+			parseMethod:       "deepdoc",
+			deepDocInstanceID: "tenant-model-id",
+			instanceResolver: func(string) (deepdoctype.DocAnalyzer, error) {
+				return want, nil
+			},
+		}, parseFn)
+	if res.Err != nil {
+		t.Fatalf("unexpected error: %v", res.Err)
+	}
+	if got != want {
+		t.Fatalf("parseFn received %#v, want the selected instance %#v", got, want)
+	}
+}

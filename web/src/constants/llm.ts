@@ -86,6 +86,7 @@ export enum LLMFactory {
   MinerUNet = 'MinerU.Net',
   PaddleOCR = 'PaddleOCR',
   PaddleOCRLocal = 'PaddleOCR.local',
+  DeepDoc = 'DeepDoc',
   MiniCPMOCR = 'MiniCPM-OCR',
   OpenDataLoader = 'OpenDataLoader',
   UnlimitedOCR = 'Unlimited-OCR-2',
