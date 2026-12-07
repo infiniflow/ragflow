@@ -1291,6 +1291,9 @@ func (s *ConnectorService) ResumeFailedSync(ctx context.Context, connectorID str
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, common.CodeDataError, fmt.Errorf("failed sync task not found")
 		}
+		if errors.Is(err, dao.ErrConnectorDisabled) {
+			return false, common.CodeDataError, fmt.Errorf("connector is disabled; enable it before resuming a task")
+		}
 		return false, common.CodeServerError, err
 	}
 	if err = publishSyncerTaskWakeup(req.TaskID); err != nil {

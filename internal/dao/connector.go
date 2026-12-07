@@ -383,7 +383,13 @@ func (dao *ConnectorDAO) RebuildConnector(ctx context.Context, db *gorm.DB, conn
 	return taskIDs, oldSyncTaskIDs, err
 }
 
+// ErrConnectorDisabled is returned when a task command targets a connector
+// the user has disabled (status CANCEL).
+var ErrConnectorDisabled = errors.New("connector is disabled")
+
 // ResumeFailedSyncTask schedules one failed sync task for checkpoint resume.
+// A disabled connector is refused: resuming one task must not silently
+// re-enable the connector and reopen the scheduler discovery gate.
 func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, connectorID, kbID, taskID string) error {
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var task entity.SyncLogs
@@ -395,6 +401,18 @@ func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, 
 			Where("id = ? AND connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", taskID, connectorID, kbID, connectorTaskTypeSync, string(entity.TaskStatusFail)).
 			First(&task).Error; err != nil {
 			return err
+		}
+
+		var connector entity.Connector
+		connQuery := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			connQuery = connQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := connQuery.Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			return err
+		}
+		if connector.Status == string(entity.TaskStatusCancel) {
+			return ErrConnectorDisabled
 		}
 
 		now := time.Now().Local()
