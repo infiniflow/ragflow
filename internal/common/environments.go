@@ -621,6 +621,11 @@ const (
 	EnvChapterMinPages            = "PARSER_CHAPTER_MIN_PAGES"
 	EnvChapterMaxPages            = "PARSER_CHAPTER_MAX_PAGES"
 	EnvChapterConcurrency         = "PARSER_CHAPTER_CONCURRENCY"
+
+	// EnvMemoryConsolidationMergeBatchSize overrides how many source rows one
+	// consolidation merge exchange carries. Unset or non-positive keeps the
+	// default (12); values above the pass load size (200) are clamped to it.
+	EnvMemoryConsolidationMergeBatchSize = "RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE"
 )
 
 // EnvLLMHTTPResponseHeaderTimeout bounds how long an outbound provider call may

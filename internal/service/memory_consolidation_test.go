@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
@@ -1294,6 +1295,7 @@ func consolidationTestRows(n int) []map[string]interface{} {
 func TestConsolidationMergeCallsCarryBoundedBatches(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
+	t.Setenv(common.EnvMemoryConsolidationMergeBatchSize, "")
 	db := setupConsolidationTestDB(t)
 
 	const rowCount = 30
@@ -1338,6 +1340,63 @@ func TestConsolidationMergeCallsCarryBoundedBatches(t *testing.T) {
 	}
 	if wantCalls := (rowCount + memoryConsolidationMergeBatchSize - 1) / memoryConsolidationMergeBatchSize; len(batches) != wantCalls {
 		t.Fatalf("merge calls = %d, want %d bounded batches", len(batches), wantCalls)
+	}
+}
+
+func TestConsolidationMergeBatchSizeConfig(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		want int
+	}{
+		{name: "unset uses default", env: "", want: memoryConsolidationMergeBatchSize},
+		{name: "positive override", env: "25", want: 25},
+		{name: "zero falls back to default", env: "0", want: memoryConsolidationMergeBatchSize},
+		{name: "negative falls back to default", env: "-4", want: memoryConsolidationMergeBatchSize},
+		{name: "invalid falls back to default", env: "abc", want: memoryConsolidationMergeBatchSize},
+		{name: "above pass limit clamps to pass limit", env: "500", want: memoryConsolidationBatchSize},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(common.EnvMemoryConsolidationMergeBatchSize, tc.env)
+			if got := consolidationMergeBatchSize(); got != tc.want {
+				t.Fatalf("consolidationMergeBatchSize() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestConsolidationMergeCallsRespectConfiguredBatchSize(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	t.Setenv(common.EnvMemoryConsolidationMergeBatchSize, "20")
+	db := setupConsolidationTestDB(t)
+
+	const rowCount = 30
+	docEngine := &consolidationDocEngine{rows: consolidationTestRows(rowCount)}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+		docEngine.inserted = append(docEngine.inserted, messages...)
+		return nil
+	}
+	var sizes []int
+	svc.consolidationChat = func(_ context.Context, _ *CreateMemoryResponse, _, userPrompt string) (string, error) {
+		ids := consolidationPromptRowIDs(userPrompt)
+		sizes = append(sizes, len(ids))
+		actions := make([]string, 0, len(ids))
+		for _, id := range ids {
+			actions = append(actions, fmt.Sprintf(
+				`{"action":"create","key":"row-%d","text":"row %d","source_message_ids":[%d]}`, id, id, id))
+		}
+		return `{"actions":[` + strings.Join(actions, ",") + `]}`, nil
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-configured-batch")
+
+	if len(sizes) != 2 || sizes[0] != 20 || sizes[1] != 10 {
+		t.Fatalf("batch sizes = %v, want [20 10]", sizes)
 	}
 }
 

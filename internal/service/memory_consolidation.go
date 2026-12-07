@@ -550,14 +550,28 @@ func (s *MemoryMessageService) consolidateBatch(ctx context.Context, mem *Create
 	return applied + handled, failed, err
 }
 
+// consolidationMergeBatchSize returns the per-call row limit for the merge
+// exchange, falling back to memoryConsolidationMergeBatchSize when unset or
+// non-positive and clamping to memoryConsolidationBatchSize.
+func consolidationMergeBatchSize() int {
+	size := common.GetEnvInt(common.EnvMemoryConsolidationMergeBatchSize, memoryConsolidationMergeBatchSize)
+	if size <= 0 {
+		return memoryConsolidationMergeBatchSize
+	}
+	if size > memoryConsolidationBatchSize {
+		return memoryConsolidationBatchSize
+	}
+	return size
+}
+
 // consolidateRows runs the merge exchange over one group, one bounded batch at a
 // time. The loop keeps the 200-row load window (a pass still picks up where the
 // previous one stopped) while every model call carries at most
-// memoryConsolidationMergeBatchSize rows, which is the size the merge contract
-// was tuned for.
+// consolidationMergeBatchSize rows (default memoryConsolidationMergeBatchSize).
 func (s *MemoryMessageService) consolidateRows(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, now time.Time) (applied, failed int, err error) {
-	for start := 0; start < len(rows); start += memoryConsolidationMergeBatchSize {
-		end := start + memoryConsolidationMergeBatchSize
+	batchSize := consolidationMergeBatchSize()
+	for start := 0; start < len(rows); start += batchSize {
+		end := start + batchSize
 		if end > len(rows) {
 			end = len(rows)
 		}
