@@ -23,11 +23,13 @@ export function PdfFormFields({ prefix }: CommonProps) {
   });
 
   const languageShown = useMemo(() => {
+    const method =
+      typeof parseMethod === 'string' ? parseMethod.toLowerCase() : '';
     return (
       !isEmpty(parseMethod) &&
-      parseMethod !== ParseDocumentType.DeepDOC &&
-      parseMethod !== ParseDocumentType.PlainText &&
-      parseMethod !== ParseDocumentType.TCADPParser
+      method !== ParseDocumentType.DeepDOC.toLowerCase() &&
+      method !== ParseDocumentType.PlainText.toLowerCase() &&
+      method !== ParseDocumentType.TCADPParser.toLowerCase()
     );
   }, [parseMethod]);
 

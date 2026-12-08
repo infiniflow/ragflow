@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -204,6 +205,9 @@ func maybeDispatchImage(
 		parsed.Warnings = append(parsed.Warnings, fmt.Sprintf("image SVG rasterization unavailable: %v", svgTranscodeErr))
 	}
 	if ocrErr != nil {
+		if errors.Is(ocrErr, errImageInstanceResolution) {
+			return parsed, true, ocrErr
+		}
 		parsed.Warnings = append(parsed.Warnings, fmt.Sprintf("image OCR unavailable: %v", ocrErr))
 	} else if isSVG && strings.TrimSpace(text) == "" && !hasTables {
 		parsed.Warnings = append(parsed.Warnings, "image SVG contains no text")
@@ -263,6 +267,11 @@ func maybeDispatchImage(
 // runImageOCR runs local DeepDoc OCR/layout parsing or a selected remote OCR
 // model against one image. When a remote OCR model is selected, release is
 // called early so media admission does not span database lookup or network I/O.
+// errImageInstanceResolution marks a failure to resolve the selected DeepDoc
+// instance. Unlike an OCR execution failure it is a configuration error and
+// must fail the parse instead of being downgraded to a warning.
+var errImageInstanceResolution = errors.New("deepdoc instance resolution failed")
+
 // resolveImageDeepDocAnalyzerHook resolves the analyzer for the image DeepDoc
 // path from an instance reference. The default keeps the historical in-process
 // backend; a deployment may install a tenant-scoped resolver that honors
@@ -285,10 +294,17 @@ func runImageOCR(
 		// The image family can select a DeepDoc inference instance just like
 		// PDF does. Empty reference is delegated to the resolver (startup URL
 		// when a startup URL is configured, in-process backend otherwise).
+		ref := strings.TrimSpace(instanceID)
 		analyzer, err := resolveImageDeepDocAnalyzerHook(
-			ctx, db, getStringOr(inputs, "tenant_id", ""), strings.TrimSpace(instanceID),
+			ctx, db, getStringOr(inputs, "tenant_id", ""), ref,
 		)
 		if err != nil {
+			// Only an explicit reference makes this a configuration error. An
+			// empty reference with no local backend remains a recoverable OCR
+			// failure and keeps the existing warning path.
+			if ref != "" {
+				return "", nil, fmt.Errorf("%w: %v", errImageInstanceResolution, err)
+			}
 			return "", nil, err
 		}
 		finish := agentruntime.TrackIO(ctx, "DeepDOC", "image OCR", "media=image")
