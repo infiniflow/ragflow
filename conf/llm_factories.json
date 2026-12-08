@@ -3608,6 +3608,14 @@
             "url": "https://uncensoredlabs.dev/v1"
         },
         {
+            "name": "Lunomi",
+            "logo": "",
+            "tags": "LLM",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.lunomi.io/v1"
+        },
+        {
             "name": "RuAPI",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",
