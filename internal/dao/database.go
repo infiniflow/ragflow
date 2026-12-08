@@ -757,13 +757,15 @@ func buildVastbaseMetaDSN(cfg config.VastbaseMetaConfig) string {
 // autoMigrateModels lists every entity AutoMigrate converges, as one source
 // for InitDB and the dialect shape tests.
 func autoMigrateModels() []interface{} {
+	// tenant_llm, llm and llm_factories are historical tables. They are not
+	// created or converged here; the HasTable-guarded manual migrations still
+	// read tenant_llm when an existing installation has data in it.
 	dataModels := []interface{}{
 		&entity.User{},
 		&entity.Tenant{},
 		&entity.UserTenant{},
 		&entity.File{},
 		&entity.File2Document{},
-		&entity.TenantLLM{},
 		&entity.Chat{},
 		&entity.ChatChannel{},
 		&entity.ChatSession{},
@@ -779,8 +781,6 @@ func autoMigrateModels() []interface{} {
 		&entity.AgentWebhookCredential{},
 		&entity.CanvasTemplate{},
 		&entity.UserCanvasVersion{},
-		&entity.LLMFactories{},
-		&entity.LLM{},
 		&entity.TenantLangfuse{},
 		&entity.SystemSettings{},
 		&entity.Connector{},

@@ -65,7 +65,6 @@ type Service struct {
 	chatSessionDAO       *dao.ChatSessionDAO
 	apiTokenDAO          *dao.APITokenDAO
 	api4ConvDAO          *dao.API4ConversationDAO
-	llmDAO               *dao.LLMDAO
 	ingestionTaskDAO     *dao.IngestionTaskDAO
 	ingestionTaskLogDao  *dao.IngestionTaskLogDAO
 	ingestionTaskSvc     *servicepkg.IngestionTaskService
@@ -95,7 +94,6 @@ func NewService() *Service {
 		chatSessionDAO:       dao.NewChatSessionDAO(),
 		apiTokenDAO:          dao.NewAPITokenDAO(),
 		api4ConvDAO:          dao.NewAPI4ConversationDAO(),
-		llmDAO:               dao.NewLLMDAO(),
 		ingestionTaskDAO:     dao.NewIngestionTaskDAO(),
 		ingestionTaskLogDao:  dao.NewIngestionTaskLogDAO(),
 		ingestionTaskSvc:     servicepkg.NewIngestionTaskService(),

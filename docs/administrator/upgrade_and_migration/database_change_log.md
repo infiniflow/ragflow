@@ -580,6 +580,14 @@ separate required widening of `tenant_model_instance.api_key` is unchanged.
 | `document` | Adds `pipeline_version_id varchar(32) NULL` (inherits the dataset pinned version at upload; design section 5). |
 | `user_canvas_version` | Adds `alias varchar(255) NULL` (free-text version alias for the version list filter; design A2/F1). |
 
+`tenant_llm`, `llm` and `llm_factories` are no longer registered in
+`autoMigrateModels()`, so fresh installs do not create them and existing tables
+are neither converged nor dropped. Their entity definitions and the unused DAO
+accessors have been removed as well. The `HasTable`-guarded manual migrations
+(primary-key repair, tenant-model backfill and the `max_tokens` backfill) still
+read `tenant_llm` when the table exists; they use string table names, and the
+tests that seed the historical table use a minimal local schema.
+
 `migrateColumnWidths` performs the width changes above. It reads
 `ColumnTypes().Length()` and only issues `ALTER COLUMN` when the current width is
 below the target. On MySQL with `utf8mb4`, widening a VARCHAR column changes its

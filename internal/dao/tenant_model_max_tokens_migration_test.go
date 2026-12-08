@@ -28,6 +28,22 @@ import (
 
 const tenantModelMaxTokensPreviousSharedVersion = "v1.0.0-rc1"
 
+// legacyTenantLLMSchema is the minimal historical schema needed by the
+// guarded tenant_llm backfill; the entity was removed with the legacy table.
+type legacyTenantLLMSchema struct {
+	ID         int64   `gorm:"column:id;primaryKey;autoIncrement"`
+	TenantID   string  `gorm:"column:tenant_id"`
+	LLMFactory string  `gorm:"column:llm_factory"`
+	ModelType  *string `gorm:"column:model_type"`
+	LLMName    *string `gorm:"column:llm_name"`
+	APIKey     *string `gorm:"column:api_key"`
+	APIBase    *string `gorm:"column:api_base"`
+	MaxTokens  int64   `gorm:"column:max_tokens"`
+	Status     string  `gorm:"column:status"`
+}
+
+func (legacyTenantLLMSchema) TableName() string { return "tenant_llm" }
+
 func TestTenantModelMaxTokensMigrationVersionFollowsParserConfig(t *testing.T) {
 	if compareMigrationVersion(knowledgebaseParserConfigTargetVersion, tenantModelMaxTokensTargetVersion) >= 0 {
 		t.Fatalf("parser-config migration version %q must precede max_tokens version %q", knowledgebaseParserConfigTargetVersion, tenantModelMaxTokensTargetVersion)
@@ -52,7 +68,7 @@ func setupTenantModelMaxTokensMigrationDB(t *testing.T) *gorm.DB {
 	}
 	if err := db.AutoMigrate(
 		&entity.SystemSettings{},
-		&entity.TenantLLM{},
+		&legacyTenantLLMSchema{},
 		&entity.TenantModelProvider{},
 		&entity.TenantModelInstance{},
 		&entity.TenantModel{},
@@ -83,7 +99,7 @@ func seedLegacyTenantModelMaxTokens(t *testing.T, db *gorm.DB, maxTokens int64) 
 	}).Error; err != nil {
 		t.Fatalf("failed to seed model instance: %v", err)
 	}
-	if err := db.Create(&entity.TenantLLM{
+	if err := db.Create(&legacyTenantLLMSchema{
 		TenantID:   "tenant-1",
 		LLMFactory: "Ollama",
 		LLMName:    &modelName,
@@ -109,7 +125,7 @@ func TestMigrateTenantModelMaxTokensBackfillsOnlyMissingValues(t *testing.T) {
 	} {
 		modelType := "chat"
 		apiKey := `{"api_key":"secret","is_tools":true}`
-		if err := db.Create(&entity.TenantLLM{
+		if err := db.Create(&legacyTenantLLMSchema{
 			TenantID:   "tenant-1",
 			LLMFactory: "Ollama",
 			LLMName:    &legacy.name,
@@ -238,7 +254,7 @@ func TestBackfillTenantModelMaxTokensSkipsCatalogDefaults(t *testing.T) {
 			if err := db.Model(&entity.TenantModelProvider{}).Where("id = ?", "provider-1").Update("provider_name", providerName).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Model(&entity.TenantLLM{}).Where("tenant_id = ?", "tenant-1").Updates(map[string]any{
+			if err := db.Model(&legacyTenantLLMSchema{}).Where("tenant_id = ?", "tenant-1").Updates(map[string]any{
 				"llm_factory": providerName, "llm_name": modelName, "model_type": modelType,
 			}).Error; err != nil {
 				t.Fatal(err)
