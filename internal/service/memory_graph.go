@@ -334,6 +334,8 @@ func memoryNumberParam(value any) float64 {
 	switch typed := value.(type) {
 	case float64:
 		return typed
+	case common.PyFloat64:
+		return float64(typed)
 	case float32:
 		return float64(typed)
 	case int:

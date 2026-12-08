@@ -227,15 +227,56 @@ func TestMemoryArmErrorCarriesAnArgumentCode(t *testing.T) {
 func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
 	for _, phrase := range []string{
 		"memory does not record it",
+		"very first sentence",
+		"opening with adjacent facts",
 		"guessing",
 		"perform a task",
 		"never refuse or defer",
 		"strictly apply every",
 		"tree diagrams",
+		"Session identifier",
+		"direct differences or spans",
+		"never done before",
 		"ask which one is",
 	} {
 		if !strings.Contains(memoryAnswerSystemPrompt, phrase) {
 			t.Fatalf("memoryAnswerSystemPrompt missing expected contract clause %q", phrase)
 		}
+	}
+}
+
+// TestMemoryAnswerContextPreservesPyFloatScoresAndSessionID pins that SearchFacts
+// scores converted to common.PyFloat64 survive into MemoryAnswerReference and
+// non-empty session_id values render as explicit Session boundaries.
+func TestMemoryAnswerContextPreservesPyFloatScoresAndSessionID(t *testing.T) {
+	rows := []map[string]interface{}{
+		{
+			"message_id":   "2001",
+			"session_id":   "conv-s1",
+			"message_type": "memory_facts",
+			"content":      "Added category column.",
+			"score":        common.PyFloat64(0.84),
+			"rerank_score": common.PyFloat64(0.93),
+		},
+		{
+			"message_id":   "2002",
+			"session_id":   "conv-s2",
+			"message_type": "memory_facts",
+			"content":      "Added notes column.",
+			"score":        common.PyFloat64(0.61),
+		},
+	}
+	references, contextText, truncated := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens)
+	if truncated || len(references) != 2 {
+		t.Fatalf("references=%+v truncated=%v", references, truncated)
+	}
+	if references[0].Score != 0.84 || references[0].RerankScore != 0.93 || references[0].SessionID != "conv-s1" {
+		t.Fatalf("first reference = %+v", references[0])
+	}
+	if references[1].Score != 0.61 || references[1].RerankScore != 0 || references[1].SessionID != "conv-s2" {
+		t.Fatalf("second reference = %+v", references[1])
+	}
+	if !strings.Contains(contextText, "Session: conv-s1\nType: memory_facts") || !strings.Contains(contextText, "Session: conv-s2\nType: memory_facts") {
+		t.Fatalf("expected Session lines in context: %q", contextText)
 	}
 }

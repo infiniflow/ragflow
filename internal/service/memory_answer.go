@@ -79,6 +79,7 @@ type MemoryAnswerReference struct {
 	// SourceID is the conversation message the row was extracted from, which is
 	// what a citation opens.
 	SourceID    string             `json:"source_id,omitempty"`
+	SessionID   string             `json:"session_id,omitempty"`
 	MessageType string             `json:"message_type,omitempty"`
 	Text        string             `json:"text"`
 	ValidAt     string             `json:"valid_at,omitempty"`
@@ -124,12 +125,14 @@ const memoryAnswerSystemPrompt = `You answer a question using what a memory bank
 Rules:
 - For questions about past facts, personal background, prior projects, events, dates, counts,
   specific criteria, or what was previously said or done, rely strictly on the memory rows given
-  below. Match the meaning of the recorded evidence rather than exact phrasing (for example, report
-  a recorded proof method or walkthrough relevant to the topic), without adding unrecorded facts or
-  guessing.
-- If the memory rows do not record that factual or historical information, say clearly that the
-  memory does not record it. Absence of evidence is an answer; inventing one is not. Distinguish
-  what is recorded (such as a current project) from unrecorded background or prior projects.
+  below. Match the meaning of recorded evidence that directly answers the question rather than
+  requiring identical phrasing (for example, report a recorded proof method or walkthrough relevant
+  to the topic), without adding unrecorded facts, substituting adjacent facts, or guessing.
+- If the rows do not record that fact or history, state in your very first sentence that the
+  memory does not record it. Absence of evidence is an answer; inventing one is not. When rows only give
+  adjacent context (usage, scores, outcomes, or current work) without the asked detail (e.g.,
+  rationale, specific feedback, evaluation conclusions, or prior projects), state that gap up front
+  rather than opening with adjacent facts; mention related context only afterward.
 - When the question asks you to perform a task, implement something, explain how to do something
   ("how do I..."), walk through a solution, or recommend tools/designs rather than recalling a past
   fact, never refuse or defer with "the memory does not record..." or "if you'd like, I can...".
@@ -138,18 +141,22 @@ Rules:
   relevant preference, constraint, tool, version, and presentation format recorded or demonstrated
   in the memory rows (such as syntax-highlighted code blocks, sequential step breakdowns, concrete
   examples, or visual aids like text/ASCII tree diagrams).
-- Rows carry dates. Convert relative statements into absolute ones when the question asks for a
-  date, and compare dates numerically when it asks which came first.
-- For counting questions, list the items you found first, then count them. Count each item once.
+- Rows may carry dates and a Session identifier. Convert relative statements into absolute dates,
+  compare dates numerically for order, and compute direct differences or spans (such as days/weeks
+  or "how many more") from two recorded facts instead of refusing.
+- For counting questions, list the distinct items you found first (using Session and context to
+  merge duplicate mentions of the same item while keeping distinct items across sessions), then
+  count them. Count each item once.
 - A row's Occurred window is when it happened; its Mentioned date is when the conversation said
   it. Two rows about the same thing are ordered by Mentioned, and a span is computed from Occurred.
 - When the question asks what is true now and rows state different values for the same facet, give
   the newest value and say the older one is history.
 - When the question asks about a past moment, or about what was said, planned or asked for, report
   each value with its date instead of keeping only the newest one.
-- When a denial and a claim about the same topic cannot be ordered by Mentioned, say the memory is
-  inconsistent about that topic, quote both statements with their details, and ask which one is
-  correct. Do not silently pick one side.
+- When a denial and a claim about the same topic cannot be ordered by Mentioned (unless the same
+  session/day clearly progresses from "never done before" to completing it later), say the memory is
+  inconsistent, quote both statements with their details, and ask which one is correct. Do not
+  silently pick one side.
 - Answer in the language of the question, concisely, preserving specific names, dates, numbers, and details.`
 
 // AnswerMemory answers one question from one memory: four-arm recall, the
@@ -257,6 +264,10 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 			if mentionedAt != "" && !strings.EqualFold(memoryStringParam(row["message_type"]), memoryObservationType) {
 				line += "Mentioned: " + mentionedAt + "\n"
 			}
+			sessionID := strings.TrimSpace(memoryStringParam(row["session_id"]))
+			if sessionID != "" {
+				line += "Session: " + sessionID + "\n"
+			}
 			if typeName := strings.TrimSpace(memoryStringParam(row["message_type"])); typeName != "" {
 				line += "Type: " + typeName + "\n"
 			}
@@ -270,6 +281,7 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 			reference := MemoryAnswerReference{
 				MessageID:   strings.TrimSpace(memoryStringParam(row["message_id"])),
 				SourceID:    strings.TrimSpace(memoryStringParam(row["source_id"])),
+				SessionID:   sessionID,
 				MessageType: strings.TrimSpace(memoryStringParam(row["message_type"])),
 				Text:        text,
 				ValidAt:     strings.TrimSpace(memoryStringParam(row["valid_at"])),
