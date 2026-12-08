@@ -193,6 +193,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Huawei Cloud** | Hosts GLM, Kimi, etc. |
 | **JieKouAI** | Multi-provider aggregator |
 | **LongCat** | Meituan's model platform |
+| **Lunomi** | Zero-data-retention OpenAI- and Anthropic-compatible inference API for uncensored open-weight models with 1M context and automatic prefix caching |
 | **Morse** | Private, OpenAI-compatible inference: 80+ open-weight models at a privacy tier chosen per request (Private, TEE or E2EE), from an open-source, attestable enclave |
 | **N1N** | Multi-provider aggregator |
 | **Novita** | Open-source model hosting |
@@ -204,6 +205,8 @@ The following providers are **aggregators** — they host models from multiple u
 | **Qiniu** | Chinese cloud platform |
 | **Replicate** | Open-source model hosting |
 | **Runcrate** | GPU cloud with an OpenAI-compatible inference API for open models |
+| **Sarvam** | India-first OpenAI-compatible API: Sarvam 105B plus open-weight GLM, Gemma, DeepSeek and Qwen models on `/v2` |
+| **Scaleway** | European cloud provider: serverless, OpenAI-compatible inference for open-weight models (Llama, Mistral, Qwen, DeepSeek, etc.), optionally scoped to a Scaleway Project |
 | **SiliconFlow** | Chinese aggregator |
 | **Straitly** | OpenAI-compatible AI gateway: one key for 150+ models including Claude, GPT, Gemini, Grok and DeepSeek |
 | **Synap** | Linkrra's OpenAI-compatible router for open-weight models served on self-operated GPUs |
@@ -211,6 +214,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **TogetherAI** | Open-source model hosting |
 | **TokenHub** | Multi-provider aggregator |
 | **TrustedRouter** | OpenAI-compatible router |
+| **UncensoredLabs** | Privacy-first OpenAI- and Anthropic-compatible API for standard and abliterated frontier models |
 | **Wally** | OpenAI-compatible API for open-weight models |
 | **Wiro AI** | Multi-provider LLM gateway with an OpenAI-compatible API |
 | **WorldRouter** | Multi-provider gateway with an OpenAI-compatible inference API |

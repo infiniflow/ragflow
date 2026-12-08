@@ -44,6 +44,7 @@ const (
 	TokenAdmin
 	TokenServer
 	TokenAPI
+	TokenAPIS
 	TokenAdd
 	TokenLive
 	TokenHealth
@@ -181,6 +182,8 @@ const (
 	TokenTasks
 	TokenIngestor
 	TokenIngestors
+	TokenSyncer
+	TokenSyncers
 	TokenStart
 	TokenStop
 	TokenIngestion

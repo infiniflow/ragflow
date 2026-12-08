@@ -41,10 +41,10 @@ func RunMigrations(ctx context.Context, db *gorm.DB) error {
 	}
 
 	// Rename columns (correct typos)
-	if err := renameColumnIfExists(ctx, db, "task", "process_duation", "process_duration"); err != nil {
+	if err := renameColumnIfExists(ctx, db, &entity.Task{}, "process_duation", "process_duration"); err != nil {
 		return fmt.Errorf("failed to rename task.process_duation: %w", err)
 	}
-	if err := renameColumnIfExists(ctx, db, "document", "process_duation", "process_duration"); err != nil {
+	if err := renameColumnIfExists(ctx, db, &entity.Document{}, "process_duation", "process_duration"); err != nil {
 		return fmt.Errorf("failed to rename document.process_duation: %w", err)
 	}
 
@@ -843,14 +843,14 @@ func dropRemovedParserConfigKeys(config map[string]interface{}) bool {
 	return removed
 }
 
-// modifyColumnTypes aligns columns whose stored type must match the Python
-// models in api/db/db_models.py. The target types are also declared on the Go
-// entities, so AutoMigrate converges on the same definition and the two paths
-// cannot fight over the column.
+// modifyColumnTypes aligns columns whose stored type must match the shared
+// schema. The target types are also declared on the Go entities, so
+// AutoMigrate converges on the same definition and the two paths cannot
+// fight over the column.
 func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 	// The specs carry MySQL type names (int, longtext, datetime) compared
-	// against COLUMN_TYPE to keep the shared schema aligned with the Python
-	// models. On Vastbase the columns are created by AutoMigrate's postgres
+	// against COLUMN_TYPE to keep the shared schema aligned. On Vastbase the
+	// columns are created by AutoMigrate's postgres
 	// mapping, whose reported type names (integer, bigint, timestamp) never
 	// compare equal to the specs, so every startup would re-issue the MODIFY
 	// and AutoMigrate would flip the column back — an ALTER loop measured on
@@ -1063,11 +1063,13 @@ func tenantModelIDFieldTables() []string {
 }
 
 // renameColumnIfExists renames a column if it exists and the new column doesn't exist
-func renameColumnIfExists(ctx context.Context, db *gorm.DB, tableName, oldName, newName string) error {
-	if !db.WithContext(ctx).Migrator().HasTable(tableName) {
+func renameColumnIfExists(ctx context.Context, db *gorm.DB, model interface{ TableName() string }, oldName, newName string) error {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(model) {
 		return nil
 	}
 
+	tableName := model.TableName()
 	oldExists, err := columnExists(ctx, db, tableName, oldName)
 	if err != nil {
 		return err
@@ -1086,14 +1088,14 @@ func renameColumnIfExists(ctx context.Context, db *gorm.DB, tableName, oldName, 
 			zap.String("table", tableName),
 			zap.String("oldColumn", oldName),
 			zap.String("newColumn", newName))
-		return db.WithContext(ctx).Migrator().DropColumn(tableName, oldName)
+		return migrator.DropColumn(model, oldName)
 	}
 
 	common.Info("Renaming column",
 		zap.String("table", tableName),
 		zap.String("oldColumn", oldName),
 		zap.String("newColumn", newName))
-	return db.WithContext(ctx).Migrator().RenameColumn(tableName, oldName, newName)
+	return migrator.RenameColumn(model, oldName, newName)
 }
 
 // addColumnIfNotExists adds a column if it doesn't exist

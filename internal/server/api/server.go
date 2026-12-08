@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/service"
 	"ragflow/internal/service/chunk"
 	"ragflow/internal/service/dataset"
+	"ragflow/internal/service/datasetartifact"
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/file"
 	"ragflow/internal/service/nlp"
@@ -159,7 +160,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	pipelineHandler := handler.NewPipelineHandler()
 	compilationTemplateHandler := handler.NewCompilationTemplateHandler(service.NewCompilationTemplateService())
 	compilationTemplateGroupHandler := handler.NewCompilationTemplateGroupHandler(service.NewCompilationTemplateGroupService())
-	datasetArtifactHandler := handler.NewDatasetArtifactHandler(service.NewDatasetArtifactService(), datasetsService)
+	datasetArtifactHandler := handler.NewDatasetArtifactHandler(datasetartifact.NewDatasetArtifactService(), datasetsService)
 
 	// Initialize router
 	r := router.NewRouter(authHandler,

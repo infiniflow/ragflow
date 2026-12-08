@@ -55,7 +55,12 @@ export function SessionChat({ session }: SessionChatProps) {
   const isEmbedSession =
     session?.id === sessionId &&
     session?.source === AgentSessionSource.EmbedWeb;
-  const hasLocalMessageRef = useRef(false);
+  // The list holds a question typed in this view rather than messages loaded
+  // from the session detail.
+  const hasLocalQuestionRef = useRef(false);
+  // The next session navigation lands on the session created for that
+  // question, which must not drop it.
+  const awaitingCreatedSessionRef = useRef(false);
 
   const sessionLoading = false;
 
@@ -81,7 +86,7 @@ export function SessionChat({ session }: SessionChatProps) {
     streamSessionId,
     requestedSessionId,
     reapplyStreamedAnswer,
-  } = useSendSessionMessage();
+  } = useSendSessionMessage(session);
 
   const { buildInputList, handleOk, isWaiting } = useAwaitComponentData({
     derivedMessages,
@@ -103,7 +108,7 @@ export function SessionChat({ session }: SessionChatProps) {
     sendLoading &&
     (streamOwnerSessionId ? streamOwnerSessionId === sessionId : true);
   const hasActiveSession = Boolean(
-    sessionId || isNew || hasLocalMessageRef.current,
+    sessionId || isNew || hasLocalQuestionRef.current,
   );
 
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
@@ -126,12 +131,20 @@ export function SessionChat({ session }: SessionChatProps) {
     shouldShowParameterDialog();
   }, [shouldShowParameterDialog]);
 
+  // Selecting another session replaces the list with that session's detail.
   useEffect(() => {
-    hasLocalMessageRef.current = false;
+    if (awaitingCreatedSessionRef.current) {
+      awaitingCreatedSessionRef.current = false;
+      return;
+    }
+    hasLocalQuestionRef.current = false;
   }, [sessionId, isNew]);
 
+  // The session detail is fetched as soon as the created session is
+  // selected, while its first turn is still running, so it cannot contain
+  // the question and answer being streamed.
   useEffect(() => {
-    if (hasLocalMessageRef.current) {
+    if (hasLocalQuestionRef.current) {
       return;
     }
     if (sessionId && session?.id === sessionId && session?.message) {
@@ -159,16 +172,22 @@ export function SessionChat({ session }: SessionChatProps) {
   ]);
 
   useEffect(() => {
-    if (!sessionId && !isNew && !hasLocalMessageRef.current && !sendLoading) {
+    if (!sessionId && !isNew && !hasLocalQuestionRef.current && !sendLoading) {
       setDerivedMessages([]);
     }
   }, [sessionId, isNew, sendLoading, setDerivedMessages]);
 
   const handleSessionPressEnter = useCallback(async () => {
-    if (value.trim()) {
-      hasLocalMessageRef.current = true;
+    if (!value.trim()) {
+      return handlePressEnter();
     }
-    return handlePressEnter();
+    hasLocalQuestionRef.current = true;
+    awaitingCreatedSessionRef.current = true;
+    const sent = await handlePressEnter();
+    if (!sent) {
+      awaitingCreatedSessionRef.current = false;
+    }
+    return sent;
   }, [handlePressEnter, value]);
 
   return (

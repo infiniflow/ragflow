@@ -490,9 +490,16 @@ func modelInfoWithTenantExtra(modelInfo *modelModule.Model, modelEntity *entity.
 		model.ContextLength = &contextLength
 	}
 	if modelEntity.ModelType == 0 && len(extra.ModelTypes) > 0 {
-		model.ModelTypes = append([]string(nil), extra.ModelTypes...)
-		model.ModelTypeMap = make(map[string]bool, len(extra.ModelTypes))
+		// Persisted rows may still carry the pre-Go "image2text" or the
+		// catalog "vision" spelling; collapse both to "vlm".
+		model.ModelTypes = make([]string, 0, len(extra.ModelTypes))
 		for _, modelType := range extra.ModelTypes {
+			if modelType = entity.CanonicalModelTypeName(modelType); modelType != "" {
+				model.ModelTypes = append(model.ModelTypes, modelType)
+			}
+		}
+		model.ModelTypeMap = make(map[string]bool, len(model.ModelTypes))
+		for _, modelType := range model.ModelTypes {
 			model.ModelTypeMap[modelType] = true
 		}
 		if documentParseSupported {
@@ -619,6 +626,30 @@ func (f *ModelFactory) resolveDefaultConfig(ctx context.Context, modelType entit
 // fail over across the group.
 func (f *ModelFactory) DefaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
 	return f.defaultModelReference(ctx, modelType)
+}
+
+// DefaultModelRefPreservingGroup resolves the tenant's default model reference
+// of modelType while keeping a gp- group default UN-picked. ResolveDefaultInfo
+// + ModelReference collapse a group default to its first active member, which
+// both shows a member name where the UI expects the group name and pins the
+// consuming feature to one member at creation time, stripping the group's
+// failover provenance. Group defaults come back as the raw gp- reference;
+// anything else falls through to the resolved member reference. The error is
+// ErrNoDefaultModel-wrapped when no default is configured.
+func (f *ModelFactory) DefaultModelRefPreservingGroup(ctx context.Context, modelType entity.ModelType) (string, error) {
+	if err := f.authorize(ctx); err != nil {
+		return "", err
+	}
+	if ref, err := f.defaultModelReference(ctx, modelType); err == nil {
+		if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+			return ref, nil
+		}
+	}
+	info, err := f.ResolveDefaultInfo(ctx, modelType)
+	if err != nil {
+		return "", err
+	}
+	return ModelReference(info), nil
 }
 
 func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {

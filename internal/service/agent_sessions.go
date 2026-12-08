@@ -121,23 +121,24 @@ func normalizeAgentSession(session *entity.API4Conversation, includeDSL bool) ma
 	messages := parseAgentSessionMessages(session.Message)
 
 	result := map[string]interface{}{
-		"id":            session.ID,
-		"name":          session.Name,
-		"agent_id":      session.DialogID,
-		"user_id":       session.UserID,
-		"exp_user_id":   session.ExpUserID,
-		"message":       messages,
-		"tokens":        session.Tokens,
-		"source":        session.Source,
-		"duration":      session.Duration,
-		"round":         session.Round,
-		"thumb_up":      session.ThumbUp,
-		"errors":        session.Errors,
-		"version_title": session.VersionTitle,
-		"create_time":   session.CreateTime,
-		"create_date":   session.CreateDate,
-		"update_time":   session.UpdateTime,
-		"update_date":   session.UpdateDate,
+		"agent_version_id": session.AgentVersionID,
+		"id":               session.ID,
+		"name":             session.Name,
+		"agent_id":         session.DialogID,
+		"user_id":          session.UserID,
+		"exp_user_id":      session.ExpUserID,
+		"message":          messages,
+		"tokens":           session.Tokens,
+		"source":           session.Source,
+		"duration":         session.Duration,
+		"round":            session.Round,
+		"thumb_up":         session.ThumbUp,
+		"errors":           session.Errors,
+		"version_title":    session.VersionTitle,
+		"create_time":      session.CreateTime,
+		"create_date":      session.CreateDate,
+		"update_time":      session.UpdateTime,
+		"update_date":      session.UpdateDate,
 	}
 	if includeDSL {
 		result["dsl"] = session.DSL
@@ -304,7 +305,6 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 		Desc:           req.Desc,
 		SessionID:      req.SessionID,
 		UserID:         req.UserID,
-		IncludeDSL:     req.IncludeDSL,
 		NoHistory:      req.NoHistory,
 		HistoryOptions: sessionHistoryOptions(dao.ConversationHistoryOptions{IncludeReference: req.IncludeReference, IncludePrompt: req.IncludePrompt}),
 		Keywords:       req.Keywords,
@@ -313,6 +313,9 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 		ExpUserID:      req.ExpUserID,
 	})
 	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+	if err := s.loadAgentSessionVersions(ctx, agentID, sessions, req.IncludeDSL); err != nil {
 		return nil, common.CodeServerError, err
 	}
 
@@ -342,12 +345,15 @@ func (s *AgentService) GetAgentSession(ctx context.Context, agentID, sessionID s
 		return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
 	}
 
-	data, err := s.api4ConversationDAO.GetBySessionID(ctx, dao.DB, sessionID, agentID, includeDSL, sessionHistoryOptions(options...))
+	data, err := s.api4ConversationDAO.GetBySessionID(ctx, dao.DB, sessionID, agentID, sessionHistoryOptions(options...))
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to fetch session: %w", err)
 	}
 	if data == nil {
 		return nil, common.CodeNotFound, fmt.Errorf("agent session not found")
+	}
+	if err := s.loadAgentSessionVersions(ctx, agentID, []*entity.API4Conversation{data}, includeDSL); err != nil {
+		return nil, common.CodeServerError, err
 	}
 	data.Message, err = json.Marshal(parseAgentSessionMessages(data.Message))
 	if err != nil {
@@ -609,38 +615,78 @@ func (s *AgentService) UpdateAgentTags(ctx context.Context, canvasID string, tag
 	return true, common.CodeSuccess, nil
 }
 
+func (s *AgentService) getAgentSessionVersion(ctx context.Context, agentID, versionID string) (*entity.UserCanvasVersion, error) {
+	version, err := s.versionDAO.GetByID(ctx, dao.DB, versionID)
+	if err != nil {
+		return nil, err
+	}
+	if version.UserCanvasID != agentID {
+		return nil, dao.ErrUserCanvasVersionNotFound
+	}
+	return version, nil
+}
+
+func (s *AgentService) loadAgentSessionVersions(ctx context.Context, agentID string, sessions []*entity.API4Conversation, includeDSL bool) error {
+	versionsByID := make(map[string]entity.UserCanvasVersion)
+	var ids []string
+	var draftSessions []*entity.API4Conversation
+	for _, session := range sessions {
+		if session.AgentVersionID == nil {
+			if includeDSL {
+				draftSessions = append(draftSessions, session)
+			}
+			continue
+		}
+		id := *session.AgentVersionID
+		if _, exists := versionsByID[id]; !exists {
+			ids = append(ids, id)
+			versionsByID[id] = entity.UserCanvasVersion{}
+		}
+	}
+	if len(draftSessions) > 0 {
+		canvas, err := s.canvasDAO.GetByID(ctx, dao.DB, agentID)
+		if err != nil {
+			return fmt.Errorf("load agent session draft: %w", err)
+		}
+		for _, session := range draftSessions {
+			session.DSL = canvas.DSL
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	versions, err := s.versionDAO.ListSessionVersions(ctx, dao.DB, agentID, ids, includeDSL)
+	if err != nil {
+		return fmt.Errorf("load agent session versions: %w", err)
+	}
+	if len(versions) != len(ids) {
+		return dao.ErrUserCanvasVersionNotFound
+	}
+	for _, version := range versions {
+		versionsByID[version.ID] = version
+	}
+	for _, session := range sessions {
+		if session.AgentVersionID != nil {
+			version := versionsByID[*session.AgentVersionID]
+			session.DSL = version.DSL
+			session.VersionTitle = version.Title
+		}
+	}
+	return nil
+}
+
 // CreateAgentSessionRequest is the wire shape for POST
 // /api/v1/agents/:agent_id/sessions.
 type CreateAgentSessionRequest struct {
-	AgentID  string
-	Name     string
-	Source   string
-	DSL      json.RawMessage
-	Messages json.RawMessage
+	AgentID        string
+	Name           string
+	Source         string
+	DSL            json.RawMessage
+	Messages       json.RawMessage
+	AgentVersionID *string
 }
 
-// CreateAgentSession inserts a fresh conversation row tied to the
-// given agent canvas. The Phase 5 stub intentionally does NOT run
-// Canvas(dsl).reset() (Eino runtime is still unimplemented in the Go
-// port); instead it stores a minimal but well-shaped row so that
-// subsequent ListAgentSessions / GetAgentSession / chat-completion
-// stubs can return a stable id and the integration suite can verify
-// the creation + read + delete cycle without depending on a real LLM
-// run. When Eino lands, the function will gain a pre-run prologue
-// pass that calls Canvas.Reset() and stores the assistant message.
-//
-// Required columns (per the API4Conversation entity, see
-// internal/entity/api_token.go:37-52):
-//   - id          : 32-hex uuid, matches Python uuid.uuid4().hex
-//   - dialog_id   : agent canvas id
-//   - user_id     : caller's id
-//   - message     : ordered rows in api_4_conversation_message
-//   - dsl         : JSON map; copied from user_canvas.dsl if the
-//     caller did not pass one
-//   - create_time : unix-millis
-//   - update_time : unix-millis
-//   - create_date : local-time.Truncate(time.Second)
-//   - update_date : local-time.Truncate(time.Second)
+// CreateAgentSession uses the current draft unless the caller pins a saved version.
 func (s *AgentService) CreateAgentSession(ctx context.Context, req *CreateAgentSessionRequest) (*entity.API4Conversation, common.ErrorCode, error) {
 	if req == nil {
 		return nil, common.CodeArgumentError, errors.New("create agent session: nil request")
@@ -671,12 +717,23 @@ func (s *AgentService) CreateAgentSession(ctx context.Context, req *CreateAgentS
 		messages = json.RawMessage(`[]`)
 	}
 
-	var dsl entity.JSONMap
+	dsl := canvas.DSL
 	if len(req.DSL) > 0 {
-		_ = json.Unmarshal(req.DSL, &dsl)
+		var supplied entity.JSONMap
+		if err := json.Unmarshal(req.DSL, &supplied); err != nil || len(supplied) > 0 {
+			return nil, common.CodeArgumentError, errors.New("use agent_version_id to select a saved workflow")
+		}
 	}
-	if len(dsl) == 0 {
-		dsl = canvas.DSL
+	var version *entity.UserCanvasVersion
+	if req.AgentVersionID != nil {
+		version, err = s.getAgentSessionVersion(ctx, req.AgentID, *req.AgentVersionID)
+		if errors.Is(err, dao.ErrUserCanvasVersionNotFound) {
+			return nil, common.CodeNotFound, err
+		}
+		if err != nil {
+			return nil, common.CodeServerError, fmt.Errorf("load agent session version: %w", err)
+		}
+		dsl = version.DSL
 	}
 	if err := validateAgentChatModels(ctx, canvas.EffectiveTenantID(), dsl); err != nil {
 		if errors.Is(err, ErrAgentStorageError) {
@@ -688,9 +745,6 @@ func (s *AgentService) CreateAgentSession(ctx context.Context, req *CreateAgentS
 		return nil, common.CodeDataError, err
 	}
 
-	// The session stores the draft DSL (or a caller-supplied one), never a
-	// version row's DSL, so VersionTitle stays nil: the log's Version column
-	// must name the version actually run, and a draft run is bound to none.
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = "session"
@@ -710,16 +764,23 @@ func (s *AgentService) CreateAgentSession(ctx context.Context, req *CreateAgentS
 	// by entity.BaseModel.BeforeCreate when the DAO Create() call runs,
 	// so we do not set them explicitly here.
 	row := &entity.API4Conversation{
-		ID:        id,
-		Name:      namePtr,
-		DialogID:  req.AgentID,
-		UserID:    userID,
-		ExpUserID: &userID,
-		Message:   messages,
-		Source:    &source,
-		DSL:       dsl,
+		ID:             id,
+		Name:           namePtr,
+		DialogID:       req.AgentID,
+		UserID:         userID,
+		ExpUserID:      &userID,
+		Message:        messages,
+		Source:         &source,
+		DSL:            dsl,
+		AgentVersionID: req.AgentVersionID,
+	}
+	if version != nil {
+		row.VersionTitle = version.Title
 	}
 	if err := s.api4ConversationDAO.Create(ctx, dao.DB, row); err != nil {
+		if errors.Is(err, dao.ErrUserCanvasVersionNotFound) {
+			return nil, common.CodeNotFound, err
+		}
 		return nil, common.CodeServerError, fmt.Errorf("create agent session: %w", err)
 	}
 	return row, common.CodeSuccess, nil

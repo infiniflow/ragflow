@@ -1,20 +1,19 @@
-import { IconFontFill } from '@/components/icon-font';
-import { cn } from '@/lib/utils';
+import { AgentQuery } from '@/constants/agent';
+import { AgentListItemType } from '@/interfaces/database/agent';
 import { Routes } from '@/routes';
 import {
   LucideBotMessageSquare,
-  LucideBox,
-  LucideBoxes,
   LucideHome,
-  LucideLibrary,
-  LucideMessagesSquare,
+  LucideLayoutGrid,
+  LucideLibraryBig,
   LucidePlug,
   LucideServer,
   LucideSparkles,
   LucideUserGroup,
 } from 'lucide-react';
-import { createElement, useMemo, type ComponentType } from 'react';
+import { useMemo, type ComponentType } from 'react';
 import { useLocation } from 'react-router';
+import { ContextIcon, McpIcon, ModelIcon } from './nav-icons';
 
 // Match on path-segment boundaries, not a loose substring, so e.g.
 // "/user-setting/chat-channel" does not match the "/chat" prefix.
@@ -34,16 +33,10 @@ export enum NavItemKey {
 
 export type NavIcon = ComponentType<{ className?: string }>;
 
-export function McpIcon({ className }: { className?: string }) {
-  return createElement(IconFontFill, {
-    name: 'mcp',
-    className: cn('origin-center scale-[1.2]', className),
-  });
-}
-
 export interface NavItem {
   key: NavItemKey;
   path: string;
+  search?: string;
   labelKey: string;
   icon: NavIcon;
   // Path prefixes (besides the destination itself) that keep this item
@@ -63,19 +56,20 @@ export const NavItems: NavItem[] = [
     key: NavItemKey.Context,
     path: Routes.Datasets,
     labelKey: 'sidebar.context',
-    icon: LucideBoxes,
+    icon: ContextIcon,
     activeAliases: [Routes.DatasetBase, Routes.Memories, Routes.Memory],
   },
   {
     key: NavItemKey.Application,
     path: Routes.Chats,
     labelKey: 'sidebar.application',
-    icon: LucideMessagesSquare,
+    icon: LucideLayoutGrid,
     activeAliases: [Routes.Chat, Routes.Searches, Routes.Search],
   },
   {
     key: NavItemKey.Studio,
     path: Routes.Agents,
+    search: `?${AgentQuery.CanvasCategory}=${AgentListItemType.CompilationTemplateGroup}`,
     labelKey: 'sidebar.studio',
     icon: LucideSparkles,
     activeAliases: [
@@ -90,7 +84,7 @@ export const NavItems: NavItem[] = [
     key: NavItemKey.Library,
     path: Routes.Files,
     labelKey: 'sidebar.library',
-    icon: LucideLibrary,
+    icon: LucideLibraryBig,
     activeAliases: [],
   },
   {
@@ -115,7 +109,7 @@ export const IntegrationChildren: IntegrationChild[] = [
     key: 'model',
     path: `${Routes.Integrations}${Routes.Model}`,
     labelKey: 'setting.model',
-    icon: LucideBox,
+    icon: ModelIcon,
   },
   {
     key: 'data-source',

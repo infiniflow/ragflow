@@ -31,7 +31,13 @@ type ChunkState struct {
 	// Version is the number of the row the snapshot was read from, so a rebuild
 	// can record what it restored from and notice that the chunk's history has
 	// moved past the anchor.
-	Version  int
+	Version int
+	// Kind is the history row's kind. The document axis carries two kinds of
+	// rows: the chunks the document is made of, and the compiled wiki pages the
+	// compile pass wrote for it. A replay has to tell them apart - the chunks are
+	// what the document's counters count, the pages are document-level artifacts
+	// that ride the same axis because their doc_id is the document.
+	Kind     string
 	Snapshot entity.JSONMap
 	Exists   bool
 }

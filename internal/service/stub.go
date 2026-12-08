@@ -192,6 +192,21 @@ func queryScopeForAccessUser(ctx context.Context, checker *permission.Checker, q
 	if accessUserID == "" || accessUserID == currentUserID {
 		return checker.QueryScope(ctx, query)
 	}
+	if query.Kind == permission.ResourceKindMemory || query.Kind == permission.ResourceKindCanvas {
+		if currentUserID == "" {
+			return permission.QueryScope{}, permission.ErrUnauthenticated
+		}
+		currentScope, err := checker.QueryScope(ctx, query)
+		if err != nil {
+			return permission.QueryScope{}, err
+		}
+		accessCtx := permission.WithIdentity(ctx, accessUserID, "")
+		accessScope, err := checker.QueryScope(accessCtx, query)
+		if err != nil {
+			return permission.QueryScope{}, err
+		}
+		return currentScope.Intersect(accessScope), nil
+	}
 	if currentUserID == "" {
 		return permission.QueryScope{}, permission.ErrMembershipNotFound
 	}
@@ -237,6 +252,24 @@ func queryScopeForAccessUser(ctx context.Context, checker *permission.Checker, q
 		return permission.QueryScope{}, err
 	}
 	return accessScope, nil
+}
+
+func (s *CompilationTemplateGroupService) listSavedGroupsForAccessUser(ctx context.Context, accessUserID, keywords, scope string, terms []dao.OrderTerm) (string, []*entity.CompilationTemplateGroup, error) {
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if currentUserID == "" {
+		return "", nil, permission.ErrUnauthenticated
+	}
+	tenantID := strings.TrimSpace(accessUserID)
+	if tenantID == "" {
+		tenantID = currentUserID
+	}
+	if tenantID != currentUserID {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantMember); err != nil {
+			return "", nil, err
+		}
+	}
+	groups, err := s.groupDAO.ListTenantSaved(ctx, dao.DB, tenantID, keywords, scope, terms)
+	return tenantID, groups, err
 }
 
 // EnrichMessage leaves the heartbeat unchanged in the community edition.
@@ -394,6 +427,14 @@ func chatSessionOwnerFilter(ctx context.Context, chatID string, crossUserOperati
 	return requestedOwnerID, nil
 }
 
+func authorizeChatSessionRead(ctx context.Context, chatID string, session *entity.ChatSession, checker chatSessionPermissionChecker) error {
+	operation := permission.OperationUpdate
+	if session != nil && session.Source == entity.ChatSessionSourceEmbedWeb {
+		operation = permission.OperationRead
+	}
+	return authorizeChatSessionOwner(ctx, chatID, session, operation, checker)
+}
+
 func authorizeChatSessionOwner(ctx context.Context, _ string, session *entity.ChatSession, operation permission.Operation, checker chatSessionPermissionChecker) error {
 	if session == nil {
 		return permission.ErrResourceNotFound
@@ -401,8 +442,31 @@ func authorizeChatSessionOwner(ctx context.Context, _ string, session *entity.Ch
 	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, operation)
 }
 
-func authorizeChatSessionConversation(context.Context, string, *entity.ChatSession, chatSessionPermissionChecker) error {
+func authorizeChatManagement(ctx context.Context, chatID, _ string, checker *permission.Checker) error {
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationUpdate)
+}
+
+func authorizeChatOwner(ctx context.Context, chatID string, checker *permission.Checker) error {
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationDelete)
+}
+
+func chatIDsForBulkDelete(ctx context.Context, checker *permission.Checker) ([]string, error) {
+	scope, err := checker.Scope(ctx, permission.ScopeQuery{
+		Kind:      permission.ResourceKindChat,
+		Operation: permission.OperationDelete,
+	})
+	if err != nil || scope.Mode == permission.ScopeNone {
+		return []string{}, err
+	}
+	return scope.ResourceIDs, nil
+}
+
+func authorizeChatSessionConversation(context.Context, string, string, *entity.ChatSession, chatSessionPermissionChecker) error {
 	return nil
+}
+
+func authorizeChatSessionLookup(ctx context.Context, chatID string, checker chatSessionPermissionChecker) error {
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRun)
 }
 
 func authorizeChatSessionFeedback(ctx context.Context, _ string, session *entity.ChatSession, checker chatSessionPermissionChecker) error {
@@ -413,8 +477,6 @@ func authorizeChatSessionFeedback(ctx context.Context, _ string, session *entity
 }
 
 func additionalBuiltinTemplates() ([]*BuiltinTemplate, error) { return nil, nil }
-
-var additionalDatasetStructureKinds map[string]string
 
 func IngestionPipelinePreviewEnabled() bool { return false }
 

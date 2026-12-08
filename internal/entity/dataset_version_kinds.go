@@ -80,6 +80,21 @@ const (
 	// own history in the file commit chain. It needs a version of its own so a
 	// hand edit can be restored like a document.
 	DatasetVersionKindArtifactEdit = "artifact_edit"
+	// DatasetVersionKindArtifactRegen is a regeneration of compiled wiki pages:
+	// the compiler rewrote the bodies of pages it derives from the dataset's
+	// chunks. Like a hand edit it moves pages and nothing else - no document row
+	// and no chunk is touched - so it is its own kind rather than a parse, and
+	// the change set names the pages whose commit chain gained a version. The
+	// entry is written only when at least one page actually changed, so a compile
+	// that regenerated identical bodies leaves the timeline alone.
+	//
+	// Its actor is DatasetVersionSystemActor: nobody hand-edited the pages, and the
+	// change that scheduled the rebuild has a version of its own that already names
+	// its author (see DatasetVersion.SourceVersion).
+	DatasetVersionKindArtifactRegen = "artifact_regen"
+	// DatasetVersionSystemActor is the actor a version carries when no user wrote
+	// it. The timeline renders it as "System" instead of the raw id.
+	DatasetVersionSystemActor = "system"
 	// The content milestones: an upload, a deletion, a parse and a chunk edit.
 	DatasetVersionKindUpload = "upload"
 	DatasetVersionKindDelete = "delete"
@@ -112,6 +127,18 @@ const (
 	// describes the whole version.
 	DatasetVersionKindChunkEnable  = "chunk_enable"
 	DatasetVersionKindChunkDisable = "chunk_disable"
+	// DatasetVersionKindWikiActive is a state row rather than a timeline
+	// milestone: it carries the wiki compile pointer of one document at one
+	// version - which MAP extract each of its chunks stands behind, and the page
+	// plan those extracts produced. A restore reads it to put the pointer back,
+	// so the next compile diffs against the plan the restored pages came from
+	// instead of treating every page as affected and regenerating bodies the
+	// page history had already returned to the version.
+	//
+	// The rows live in document_version beside the parse settings and the
+	// metadata values, keyed by (document_id, kind, dataset_version). The value
+	// is "wiki_active" (11 bytes), which fits the varchar(16) kind columns.
+	DatasetVersionKindWikiActive = "wiki_active"
 )
 
 // DatasetVersionKindRecordsState reports whether a version of this kind records

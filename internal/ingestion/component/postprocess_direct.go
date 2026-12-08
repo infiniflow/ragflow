@@ -50,8 +50,7 @@ type PostChunkDirectRequest struct {
 func RunPostChunkDirect(ctx context.Context, req PostChunkDirectRequest) (map[string]any, error) {
 	if len(req.Chunks) == 0 {
 		return map[string]any{
-			"chunks":        []map[string]any{},
-			"output_format": "chunks",
+			"chunks": []map[string]any{},
 		}, nil
 	}
 
@@ -72,10 +71,9 @@ func RunPostChunkDirect(ctx context.Context, req PostChunkDirectRequest) (map[st
 	runCtx := runtime.WithState(ctx, state)
 
 	inputs := map[string]any{
-		"llm_id":        req.LLMID,
-		"lang":          req.Lang,
-		"chunks":        req.Chunks,
-		"output_format": "chunks",
+		"llm_id": req.LLMID,
+		"lang":   req.Lang,
+		"chunks": req.Chunks,
 	}
 	return comp.Invoke(runCtx, req.DB, inputs)
 }

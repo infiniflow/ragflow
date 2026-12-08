@@ -1,6 +1,17 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes as RouterRoutes } from 'react-router';
+import {
+  MemoryRouter,
+  Route,
+  Routes as RouterRoutes,
+  useLocation,
+} from 'react-router';
 import { AgentSidebar } from './index';
+
+function LocationSearch() {
+  const location = useLocation();
+
+  return <output data-testid="location-search">{location.search}</output>;
+}
 
 function MockTruncatedText({ children }: { children: React.ReactNode }) {
   return children;
@@ -45,6 +56,7 @@ function renderSidebar(
         />
         <Route path="/agents" element={<div>Agent list</div>} />
       </RouterRoutes>
+      <LocationSearch />
     </MemoryRouter>,
   );
 
@@ -136,12 +148,24 @@ describe('AgentSidebar', () => {
     expect(screen.getByText('Agent list')).toBeInTheDocument();
   });
 
-  it('does not show the back button without a list return location', () => {
+  it('returns to the agent list when opened without a list return location', () => {
     renderSidebar('/agent/agent-1');
 
-    expect(
-      screen.queryByRole('button', { name: 'common.back' }),
-    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Agent list')).toBeInTheDocument();
+    expect(screen.getByTestId('location-search')).toHaveTextContent('');
+  });
+
+  it('returns to the pipeline tab when a pipeline is opened without a list return location', () => {
+    renderSidebar('/agent/pipeline-1?category=dataflow_canvas');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Agent list')).toBeInTheDocument();
+    expect(screen.getByTestId('location-search')).toHaveTextContent(
+      '?canvas_category=dataflow_canvas',
+    );
   });
 
   it('notifies menu selection and secondary sidebar collapse separately', () => {

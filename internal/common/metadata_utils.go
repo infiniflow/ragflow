@@ -581,21 +581,17 @@ func DeclaredMetadataFieldsFromParserConfig(parserConfig map[string]any) []Metad
 }
 
 // combinedValueDelim splits a single combined metadata value into its parts.
-// Mirrors Python doc_metadata_service.py _split_combined_values regex
-// r"[、,，;；|]+" (Chinese comma 、, ASCII comma ,, full-width comma ，,
-// semicolon ;, full-width semicolon ；, pipe |).
+// The delimiter set is r"[、,，;；|]+" (Chinese comma 、, ASCII comma ,
+// full-width comma ，, semicolon ;, full-width semicolon ；, pipe |).
 var combinedValueDelim = regexp.MustCompile(`[、,，;；|]+`)
 
 // SplitCombinedMetadataValues post-processes a metadata map by splitting
-// combined values written to the doc-metadata index, mirroring Python
-// api/db/services/doc_metadata_service.py:_split_combined_values (applied at
-// both insert_document_metadata:383 and update_document_metadata:468).
+// combined values written to the doc-metadata index on both insert and update.
 //
-// List values are walked element by element, as the Python implementation does:
-// a string element is split on the delimiters, trimmed, and its empty parts
-// dropped; a non-string element is kept untouched. A list of strings stays a
-// []string, a list that also holds other types comes back as []any. Scalar
-// values pass through unchanged.
+// List values are walked element by element: a string element is split on the
+// delimiters, trimmed, and its empty parts dropped; a non-string element is
+// kept untouched. A list of strings stays a []string, a list that also holds
+// other types comes back as []any. Scalar values pass through unchanged.
 func SplitCombinedMetadataValues(meta map[string]any) map[string]any {
 	if len(meta) == 0 {
 		return meta

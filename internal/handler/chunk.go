@@ -80,7 +80,7 @@ const chunkAsyncTimeout = 30 * time.Minute
 
 // chunkAsyncMessage is returned once validation passes; the actual write runs
 // in the background and the user is asked to check the chunk content later.
-const chunkAsyncMessage = "处理中，请稍后查看 chunk 内容"
+const chunkAsyncMessage = "Processing, please check the chunk content later"
 
 // dispatchChunkWork routes the heavy service call through the dispatcher
 // configured at construction. Handlers must be built with NewChunkHandler (or
@@ -129,6 +129,14 @@ func (h *ChunkHandler) Get(c *gin.Context) {
 	resp, err := h.chunkService.Get(ctx, req)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
+		// A chunk that is not visible to this route is a missing resource, not
+		// a server fault. Carry its application code (404) so callers can tell
+		// the difference; genuine uncoded failures stay a 500.
+		var coded service.ErrorCoder
+		if errors.As(err, &coded) {
+			common.RespondError(c, coded.Code(), err.Error())
 			return
 		}
 		common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
@@ -601,7 +609,7 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 		}
 	})
 
-	common.RespondSuccess(c, nil, chunkAsyncMessage)
+	common.RespondSuccess(c, map[string]interface{}{"status": "processing"}, chunkAsyncMessage)
 }
 
 // RemoveChunks handles chunk removal requests
@@ -776,6 +784,7 @@ func (h *ChunkHandler) AddChunk(c *gin.Context) {
 	// it with the acknowledgement. SDK/HTTP clients rely on data.chunk to track
 	// the pending chunk by id; only the derived fields arrive later.
 	common.RespondSuccess(c, map[string]interface{}{
-		"chunk": service.PendingChunk(&req),
+		"status": "processing",
+		"chunk":  service.PendingChunk(&req),
 	}, chunkAsyncMessage)
 }

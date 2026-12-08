@@ -46,6 +46,22 @@ func chunkEditMovesDataset(_, _ map[string]interface{}) bool { return true }
 // records no version in this edition, so nothing downstream depends on it.
 func chunkSwitchMoves(_ map[string]interface{}, _ int) bool { return false }
 
+// beginChunkAddEE keeps no history: the chunk is inserted and nothing is
+// recorded, so there is no transaction to hold open across the insert.
+func (s *ChunkService) beginChunkAddEE(
+	_ context.Context, _, _, _ string, _ map[string]interface{}, _ chunkversion.SnapshotMeta,
+) (func(error) error, int64, error) {
+	return nil, 0, nil
+}
+
+// beginChunkSwitchEE has no history to write, so a toggle holds no transaction:
+// the caller flips the rows and records nothing.
+func (s *ChunkService) beginChunkSwitchEE(
+	_ context.Context, _, _ string, _ []chunkSwitchTarget, _ map[string]bool, _ int, _ string, _ chunkversion.SnapshotMeta,
+) (func(error) error, int64, error) {
+	return nil, 0, nil
+}
+
 // beginChunkEditEE has no history counter to compare an expected version
 // against, so a request that carries one is rejected instead of silently
 // ignored: the caller would believe its edit was conflict-checked.

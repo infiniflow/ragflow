@@ -14,8 +14,7 @@
 //  limitations under the License.
 //
 
-// Gap A — `GET /api/v1/agents/download` (Python
-// api/apps/restful_apis/agent_api.py:523-530).
+// Gap A — `GET /api/v1/agents/download`.
 //
 // Reads the authenticated caller's downloads bucket and streams the selected
 // file as application/octet-stream.

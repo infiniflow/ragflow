@@ -16,13 +16,12 @@
 package wiki
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 
+	ragflowcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -249,8 +248,7 @@ func (p *wikiPipeline) wikiMapTemplateFingerprint() (string, error) {
 }
 
 func wikiMapHash(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:])
+	return ragflowcommon.SHA256Hex(value)
 }
 
 func splitWikiExtractByChunk(extract wikiExtract, batch []common.Chunk) map[string]wikiExtract {

@@ -18,6 +18,7 @@ package ingestor
 
 import (
 	"net/http"
+	"ragflow/internal/service"
 
 	"github.com/gin-gonic/gin"
 
@@ -25,13 +26,15 @@ import (
 )
 
 type Handler struct {
-	service *Service
+	service     *Service
+	userService *service.UserService
 }
 
-// NewHandler create admin handler
+// NewHandler creates the ingestor handler
 func NewHandler(svc *Service) *Handler {
 	return &Handler{
-		service: svc,
+		service:     svc,
+		userService: service.NewUserService(),
 	}
 }
 

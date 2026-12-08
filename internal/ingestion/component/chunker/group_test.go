@@ -82,9 +82,8 @@ func decodedRecords(t *testing.T, payload map[string]any) []lineRecord {
 // output that carried output_format="markdown".
 func TestExtractLineRecords_MarkdownKey(t *testing.T) {
 	records := decodedRecords(t, map[string]any{
-		"name":          "t.md",
-		"output_format": "markdown",
-		"markdown":      "line1\nline2\nline3",
+		"name": "t.md",
+		"json": []map[string]any{{"text": "line1\nline2\nline3", "doc_type_kwd": "text"}},
 	})
 	if len(records) != 3 {
 		t.Fatalf("got %d records, want 3", len(records))
@@ -102,10 +101,9 @@ func TestExtractLineRecords_MarkdownKey(t *testing.T) {
 // so an empty alias key cannot silently swallow the whole document.
 func TestExtractLineRecords_DeclaredFormatBeatsStrayEmptyText(t *testing.T) {
 	records := decodedRecords(t, map[string]any{
-		"name":          "t.md",
-		"output_format": "markdown",
-		"markdown":      "line1\nline2",
-		"text":          "",
+		"name": "t.md",
+		"json": []map[string]any{{"text": "line1\nline2", "doc_type_kwd": "text"}},
+		"text": "",
 	})
 	if len(records) != 2 {
 		t.Fatalf("got %d records, want 2 from the declared markdown payload", len(records))
@@ -116,9 +114,8 @@ func TestExtractLineRecords_DeclaredFormatBeatsStrayEmptyText(t *testing.T) {
 // "html" payload key, same safety-net rationale as TestMarkdownKey.
 func TestExtractLineRecords_HTMLKey(t *testing.T) {
 	records := decodedRecords(t, map[string]any{
-		"name":          "t.html",
-		"output_format": "html",
-		"html":          "<p>first</p>\n<p>second</p>",
+		"name": "t.html",
+		"json": []map[string]any{{"text": "<p>first</p>\n<p>second</p>", "doc_type_kwd": "text"}},
 	})
 	if len(records) != 2 {
 		t.Fatalf("got %d records, want 2", len(records))
@@ -130,7 +127,7 @@ func TestExtractLineRecords_HTMLKey(t *testing.T) {
 func TestExtractLineRecords_TextKeyStillWorks(t *testing.T) {
 	records := decodedRecords(t, map[string]any{
 		"name": "t.txt",
-		"text": "hello\nworld",
+		"json": []map[string]any{{"text": "hello\nworld", "doc_type_kwd": "text"}},
 	})
 	if len(records) != 2 {
 		t.Fatalf("got %d records, want 2", len(records))
@@ -213,9 +210,6 @@ func TestGroupTitleChunker_InvokeEmptyInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got, want := out["output_format"], "chunks"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
-	}
 	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 0 {
 		t.Errorf("chunks = %d, want 0", len(chunks))
@@ -235,7 +229,7 @@ func TestGroupTitleChunker_Headings_ASCII(t *testing.T) {
 	input := "# Heading One\nBody line under H1.\nAnother body line.\n# Heading Two\nBody under second H1."
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.md",
-		"text": input,
+		"json": []map[string]any{{"text": input, "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -258,7 +252,7 @@ func TestGroupTitleChunker_RootChunkAsHeading_StillSingleGroup(t *testing.T) {
 	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.md",
-		"text": "Body without any heading here.\nMore body.",
+		"json": []map[string]any{{"text": "Body without any heading here.\nMore body.", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -308,7 +302,7 @@ func TestGroupChunker_MergeCeilingFollowsChunkTokenCap(t *testing.T) {
 		text := "# Section A\n" + line + "\n" + line + "\n" + line
 		out, err := c.Invoke(t.Context(), nil, map[string]any{
 			"name": "doc.md",
-			"text": text,
+			"json": []map[string]any{{"text": text, "doc_type_kwd": "text"}},
 		})
 		if err != nil {
 			t.Fatalf("Invoke(cap=%d): %v", cap, err)
@@ -427,7 +421,7 @@ func TestGroupTitleChunker_InvokeDeterministic(t *testing.T) {
 	}
 	inputs := map[string]any{
 		"name": "doc.md",
-		"text": "# A\nbody a1\nbody a2\n# B\nbody b1\nbody b2",
+		"json": []map[string]any{{"text": "# A\nbody a1\nbody a2\n# B\nbody b1\nbody b2", "doc_type_kwd": "text"}},
 	}
 	var firstLen int
 	var firstTexts []string

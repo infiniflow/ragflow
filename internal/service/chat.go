@@ -468,30 +468,43 @@ func validateChatDatasetAccess(ctx context.Context, kbIDs entity.JSONSlice) erro
 	return nil
 }
 
+// imageCapableLLMSetting reports whether a persisted llm_setting marks the
+// model as vision-capable. Sessions saved before the rename carry
+// "image2text"; current ones carry "vlm". Both, and a comma-joined multi-type
+// value, resolve to the same bit.
+func imageCapableLLMSetting(llmSetting map[string]interface{}) bool {
+	raw, ok := llmSetting["model_type"]
+	if !ok {
+		return false
+	}
+	var names []string
+	switch typed := raw.(type) {
+	case string:
+		names = append(names, typed)
+	case []interface{}:
+		for _, item := range typed {
+			names = append(names, fmt.Sprint(item))
+		}
+	case []string:
+		names = append(names, typed...)
+	}
+	for _, name := range names {
+		for _, part := range strings.Split(name, ",") {
+			if entity.ModelTypeFromString(strings.TrimSpace(part)).Has(entity.ModelTypeImage2Text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func resolveCreateLLMID(ctx context.Context, llmID, tenantID string, llmSetting map[string]interface{}) (string, error) {
 	if llmID == "" {
 		return "", nil
 	}
 	modelType := entity.ModelTypeChat
-	switch confModelType := llmSetting["model_type"].(type) {
-	case string:
-		if confModelType == entity.ModelTypeImage2Text.String() {
-			modelType = entity.ModelTypeImage2Text
-		}
-	case []interface{}:
-		for _, item := range confModelType {
-			if item == entity.ModelTypeImage2Text.String() {
-				modelType = entity.ModelTypeImage2Text
-				break
-			}
-		}
-	case []string:
-		for _, item := range confModelType {
-			if item == entity.ModelTypeImage2Text.String() {
-				modelType = entity.ModelTypeImage2Text
-				break
-			}
-		}
+	if imageCapableLLMSetting(llmSetting) {
+		modelType = entity.ModelTypeImage2Text
 	}
 	modelFactory := NewModelFactory()
 	target, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), modelType, llmID)
@@ -857,10 +870,36 @@ const (
 )
 
 func (s *ChatService) getChatForOperation(ctx context.Context, chatID string, operation permission.Operation) (*entity.Chat, error) {
-	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, operation); err != nil {
+	var err error
+	switch operation {
+	case permission.OperationUpdate:
+		chat, getErr := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+		if dao.IsNotFoundErr(getErr) {
+			return nil, permission.ErrResourceNotFound
+		}
+		if getErr != nil {
+			return nil, getErr
+		}
+		if err = authorizeChatManagement(ctx, chatID, chat.TenantID, s.permissionChecker); err != nil {
+			return nil, err
+		}
+		return chat, nil
+	case permission.OperationDelete:
+		err = s.permissionChecker.CheckFeature(ctx, "chat", permission.ActionWrite)
+		if err == nil {
+			err = authorizeChatOwner(ctx, chatID, s.permissionChecker)
+		}
+	default:
+		err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, operation)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+	chat, err := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+	if dao.IsNotFoundErr(err) {
+		return nil, permission.ErrResourceNotFound
+	}
+	return chat, err
 }
 
 var chatPersistedFields = map[string]struct{}{
@@ -1247,20 +1286,8 @@ func (s *ChatService) resolveRESTLLMID(ctx context.Context, llmID, tenantID stri
 		return "", nil
 	}
 	modelType := entity.ModelTypeChat
-	if rawModelType, ok := llmSetting["model_type"]; ok {
-		switch typedModelType := rawModelType.(type) {
-		case string:
-			if typedModelType == entity.ModelTypeImage2Text.String() {
-				modelType = entity.ModelTypeImage2Text
-			}
-		case []interface{}:
-			for _, item := range typedModelType {
-				if fmt.Sprint(item) == entity.ModelTypeImage2Text.String() {
-					modelType = entity.ModelTypeImage2Text
-					break
-				}
-			}
-		}
+	if imageCapableLLMSetting(llmSetting) {
+		modelType = entity.ModelTypeImage2Text
 	}
 	modelFactory := NewModelFactory()
 	target, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), modelType, llmID)
@@ -1420,16 +1447,9 @@ func checkDuplicateChatIDs(ids []string) ([]string, []string) {
 func (s *ChatService) BulkDeleteChats(ctx context.Context, req *BulkDeleteChatsRequest) (map[string]interface{}, error) {
 	ids := req.IDs
 	if len(ids) == 0 && req.DeleteAll {
-		chatScope, err := s.permissionChecker.Scope(ctx, permission.ScopeQuery{
-			Kind:      permission.ResourceKindChat,
-			Operation: permission.OperationDelete,
-		})
+		chatIDs, err := chatIDsForBulkDelete(ctx, s.permissionChecker)
 		if err != nil {
 			return nil, err
-		}
-		chatIDs := chatScope.ResourceIDs
-		if chatScope.Mode == permission.ScopeNone {
-			chatIDs = []string{}
 		}
 		ids = append(ids, chatIDs...)
 		if len(ids) == 0 {

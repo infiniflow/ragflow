@@ -27,8 +27,12 @@ import (
 )
 
 type RecentApp struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
+	ID          string  `json:"id"`
+	Type        string  `json:"type"`
+	Name        *string `json:"name,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Avatar      *string `json:"avatar,omitempty"`
+	UpdateTime  int64   `json:"update_time"`
 }
 
 // ListRecentApps returns up to ten readable apps ordered by last modification.
@@ -45,16 +49,19 @@ func ListRecentApps(ctx context.Context, db *gorm.DB) ([]RecentApp, error) {
 	active := func(model any) *gorm.DB {
 		return base.Model(model).Where("status = ?", entity.StatusValid)
 	}
+	// columns selects the card fields under their RecentApp names; chat stores
+	// its avatar as icon and canvas stores its name as title.
 	sources := []struct {
 		appType string
 		kind    permission.ResourceKind
 		query   *gorm.DB
+		columns string
 	}{
-		{"dataset", permission.ResourceKindDataset, active(&entity.Knowledgebase{})},
-		{"memory", permission.ResourceKindMemory, base.Model(&entity.Memory{})},
-		{"chat", permission.ResourceKindChat, active(&entity.Chat{})},
-		{"search", permission.ResourceKindSearchApp, active(&entity.Search{})},
-		{"agent", permission.ResourceKindCanvas, base.Model(&entity.UserCanvas{}).Where("canvas_category = ?", "agent_canvas")},
+		{"dataset", permission.ResourceKindDataset, active(&entity.Knowledgebase{}), "id, name, description, avatar"},
+		{"memory", permission.ResourceKindMemory, base.Model(&entity.Memory{}), "id, name, description, avatar"},
+		{"chat", permission.ResourceKindChat, active(&entity.Chat{}), "id, name, description, icon AS avatar"},
+		{"search", permission.ResourceKindSearchApp, active(&entity.Search{}), "id, name, description, avatar"},
+		{"agent", permission.ResourceKindCanvas, base.Model(&entity.UserCanvas{}).Where("canvas_category = ?", "agent_canvas"), "id, title AS name, description, avatar"},
 	}
 
 	// An app outside its type's top ten cannot make the combined top ten.
@@ -65,12 +72,13 @@ func ListRecentApps(ctx context.Context, db *gorm.DB) ([]RecentApp, error) {
 			return nil, fmt.Errorf("scope recent %s apps: %w", source.appType, err)
 		}
 		var apps []rankedApp
-		if err := scope.Apply(source.query).Select("id, " + appTime + " AS app_time").
+		if err := scope.Apply(source.query).Select(source.columns + ", " + appTime + " AS app_time").
 			Order("app_time DESC, id ASC").Limit(limit).Find(&apps).Error; err != nil {
 			return nil, fmt.Errorf("list recent %s apps: %w", source.appType, err)
 		}
 		for _, app := range apps {
 			app.Type = source.appType
+			app.UpdateTime = app.AppTime
 			ranked = append(ranked, app)
 		}
 	}

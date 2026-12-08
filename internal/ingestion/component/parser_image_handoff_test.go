@@ -25,7 +25,6 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
 )
 
@@ -70,9 +69,6 @@ func TestImageHandoffAlwaysEmitsJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
-	}
 
 	items, ok := out["json"].([]parser.DocItem)
 	if !ok || len(items) != 1 {
@@ -89,9 +85,6 @@ func TestImageHandoffAlwaysEmitsJSON(t *testing.T) {
 	upstream, err := decodeTokenizerFromUpstream(out)
 	if err != nil {
 		t.Fatalf("decodeTokenizerFromUpstream: %v", err)
-	}
-	if got := upstream.OutputFormat; got != schema.PayloadFormatJSON {
-		t.Fatalf("tokenizer output_format = %q, want %q", got, schema.PayloadFormatJSON)
 	}
 	chunks := chunksFromTokenizerUpstream(upstream)
 	if len(chunks) != 1 {
