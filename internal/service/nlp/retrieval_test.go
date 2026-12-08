@@ -978,22 +978,22 @@ func (parentChunkMissingEngine) Search(context.Context, *types.SearchRequest) (*
 
 type parentChunkScopeEngine struct {
 	engine.DocEngine
-	engineType   engine.EngineType
-	parentSearch *types.SearchRequest
-	parentChunk  map[string]interface{}
+	engineType  engine.EngineType
+	searches    []*types.SearchRequest
+	parentChunk map[string]interface{}
 }
 
 func (e *parentChunkScopeEngine) GetType() string { return string(e.engineType) }
 
 func (e *parentChunkScopeEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
-	e.parentSearch = req
+	e.searches = append(e.searches, req)
 	if e.parentChunk != nil {
 		return &types.SearchResult{Chunks: []map[string]interface{}{e.parentChunk}}, nil
 	}
 	return &types.SearchResult{}, nil
 }
 
-func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
+func TestRetrievalByChildrenKeysParentsByDocument(t *testing.T) {
 	docEngine := &parentChunkScopeEngine{engineType: engine.EngineElasticsearch}
 	child := map[string]interface{}{
 		"chunk_id":            "child-a",
@@ -1011,20 +1011,30 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 	if len(got) != 1 || got[0]["chunk_id"] != "child-a" {
 		t.Fatalf("retrieval result = %#v, want fallback child", got)
 	}
-	if docEngine.parentSearch == nil {
-		t.Fatal("parent lookup did not use a document-scoped search")
+	if len(docEngine.searches) == 0 {
+		t.Fatal("parent batch lookup was not issued")
 	}
-	if ids, ok := docEngine.parentSearch.Filter["id"].([]string); !ok || !slices.Equal(ids, []string{"legacy-shared-parent-id"}) {
-		t.Fatalf("parent lookup filter = %#v, want id [legacy-shared-parent-id]", docEngine.parentSearch.Filter)
+	batch := docEngine.searches[0]
+	if ids, ok := batch.Filter["id"].([]string); !ok || !slices.Equal(ids, []string{"legacy-shared-parent-id"}) {
+		t.Fatalf("parent batch filter = %#v, want id [legacy-shared-parent-id]", batch.Filter)
 	}
-	if !slices.Equal(docEngine.parentSearch.IndexNames, buildIndexNames([]string{"tenant-1", "tenant-2"})) {
-		t.Fatalf("parent lookup indices = %v, want both tenant indices", docEngine.parentSearch.IndexNames)
+	if !slices.Equal(batch.IndexNames, buildIndexNames([]string{"tenant-1", "tenant-2"})) {
+		t.Fatalf("parent batch indices = %v, want both tenant indices", batch.IndexNames)
 	}
-	if !slices.Equal(docEngine.parentSearch.KbIDs, []string{"kb-1"}) {
-		t.Fatalf("parent lookup KBs = %v, want the child's dataset", docEngine.parentSearch.KbIDs)
+	if !slices.Equal(batch.KbIDs, []string{"kb-1"}) {
+		t.Fatalf("parent batch KBs = %v, want the child's dataset", batch.KbIDs)
 	}
-	if !docEngine.parentSearch.IncludeUnavailable {
-		t.Fatal("parent lookup must include hidden parent chunks")
+	if !batch.IncludeUnavailable {
+		t.Fatal("parent batch must include hidden parent chunks")
+	}
+	// The batch resolved nothing, so the unresolved key must be retried
+	// individually with the previous id + doc_id filter.
+	if len(docEngine.searches) < 2 {
+		t.Fatal("unresolved parent should trigger a per-key retry")
+	}
+	retry := docEngine.searches[1]
+	if retry.Filter["id"] != "legacy-shared-parent-id" || retry.Filter["doc_id"] != "doc-a" {
+		t.Fatalf("retry filter = %#v, want id+doc_id", retry.Filter)
 	}
 	docEngine.parentChunk = map[string]interface{}{
 		"id": "legacy-shared-parent-id", "doc_id": "doc-a", "kb_id": "kb-1",
@@ -1049,6 +1059,7 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 		{engineType: engine.EngineOpenSearch, wantTerm: 0.7, wantVector: 0.7},
 	} {
 		docEngine.engineType = tc.engineType
+		docEngine.searches = nil
 		got = RetrievalByChildren([]map[string]interface{}{child, sibling}, []string{"tenant-1", "tenant-2"}, docEngine, t.Context())
 		if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
 			t.Fatalf("%s retrieval result = %#v, want aggregated parent", tc.engineType, got)
@@ -1064,6 +1075,66 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 	}
 	if docEngine.parentChunk["available_int"] != 0 {
 		t.Fatal("stored parent availability should remain unchanged")
+	}
+}
+
+// duplicateParentBatchEngine simulates a batch result window filled by
+// duplicate rows for one document, leaving another requested document missing.
+type duplicateParentBatchEngine struct {
+	engine.DocEngine
+	searches []*types.SearchRequest
+}
+
+func (e *duplicateParentBatchEngine) GetType() string { return string(engine.EngineElasticsearch) }
+
+func (e *duplicateParentBatchEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.searches = append(e.searches, req)
+	if _, batch := req.Filter["id"].([]string); batch {
+		// Duplicate rows for doc-a consume the batch limit; doc-b is omitted.
+		return &types.SearchResult{Chunks: []map[string]interface{}{
+			{"id": "shared-parent", "doc_id": "doc-a", "kb_id": "kb-1", "content_with_weight": "parent a"},
+			{"id": "shared-parent", "doc_id": "doc-a", "kb_id": "kb-1", "content_with_weight": "parent a"},
+		}}, nil
+	}
+	if req.Filter["id"] == "shared-parent" && req.Filter["doc_id"] == "doc-b" {
+		return &types.SearchResult{Chunks: []map[string]interface{}{
+			{"id": "shared-parent", "doc_id": "doc-b", "kb_id": "kb-1", "content_with_weight": "parent b"},
+		}}, nil
+	}
+	return &types.SearchResult{}, nil
+}
+
+func TestRetrievalByChildrenRetriesUnresolvedDuplicateParentIDs(t *testing.T) {
+	docEngine := &duplicateParentBatchEngine{}
+	children := []map[string]interface{}{
+		{"chunk_id": "child-a", "mom_id": "shared-parent", "doc_id": "doc-a", "kb_id": "kb-1", "similarity": 0.9},
+		{"chunk_id": "child-b", "mom_id": "shared-parent", "doc_id": "doc-b", "kb_id": "kb-1", "similarity": 0.8},
+	}
+
+	got := RetrievalByChildren(children, []string{"tenant-1"}, docEngine, t.Context())
+
+	if len(docEngine.searches) != 2 {
+		t.Fatalf("parent searches = %d, want batch lookup plus one unresolved-key retry", len(docEngine.searches))
+	}
+	batch := docEngine.searches[0]
+	if _, ok := batch.Filter["id"].([]string); !ok || batch.Filter["doc_id"] != nil {
+		t.Fatalf("first lookup filter = %#v, want batch id filter only", batch.Filter)
+	}
+	retry := docEngine.searches[1]
+	if retry.Filter["id"] != "shared-parent" || retry.Filter["doc_id"] != "doc-b" {
+		t.Fatalf("retry filter = %#v, want id and doc_id for doc-b", retry.Filter)
+	}
+	if len(got) != 2 {
+		t.Fatalf("retrieval results = %#v, want both parent chunks", got)
+	}
+	parentsByDoc := make(map[string]string, len(got))
+	for _, chunk := range got {
+		docID, _ := chunk["doc_id"].(string)
+		content, _ := chunk["content_with_weight"].(string)
+		parentsByDoc[docID] = content
+	}
+	if parentsByDoc["doc-a"] != "parent a" || parentsByDoc["doc-b"] != "parent b" {
+		t.Fatalf("parents by document = %#v, want doc-a and retried doc-b parents", parentsByDoc)
 	}
 }
 

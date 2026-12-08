@@ -1284,6 +1284,43 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		}
 	}
 
+	// A batch can return duplicate IDs from different documents. Those rows
+	// may consume the result limit before the requested document's parent is
+	// returned, so retry only keys that were not resolved by the batch.
+	for key := range momChunks {
+		if _, ok := parentsByKey[key]; ok {
+			continue
+		}
+		parentResult, err := docEngine.Search(ctx, &types.SearchRequest{
+			IndexNames:         indexNames,
+			KbIDs:              []string{key.kbID},
+			Limit:              1,
+			IncludeUnavailable: true,
+			Filter: map[string]interface{}{
+				"id":     key.momID,
+				"doc_id": key.docID,
+			},
+		})
+		if err != nil {
+			common.Warn("Failed to retry parent chunk lookup", zap.String("momID", key.momID), zap.String("docID", key.docID), zap.Error(err))
+			continue
+		}
+		if parentResult == nil {
+			continue
+		}
+		for _, chunk := range parentResult.Chunks {
+			parentID, _ := chunk["id"].(string)
+			if parentID == "" {
+				parentID, _ = chunk["_id"].(string)
+			}
+			parentDocID, _ := chunk["doc_id"].(string)
+			if parentID == key.momID && parentDocID == key.docID {
+				parentsByKey[key] = chunk
+				break
+			}
+		}
+	}
+
 	vectorSize := 1024
 	for key, childList := range momChunks {
 		momID := key.momID
