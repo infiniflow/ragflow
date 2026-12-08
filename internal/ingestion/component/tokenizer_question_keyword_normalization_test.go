@@ -43,13 +43,14 @@ func TestTokenizerQuestionKeywordNormalizationBeforeIndexing(t *testing.T) {
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			for _, tc := range []struct {
-				name       string
-				field      string
-				enrichment map[string]any
-				extract    bool
-				wantQ      []string
-				wantK      []string
-				input      string
+				name           string
+				field          string
+				enrichment     map[string]any
+				extract        bool
+				wantQ          []string
+				wantK          []string
+				input          string
+				retainedTokens map[string]string
 			}{
 				{
 					name: "generated_questions", field: "questions", extract: true,
@@ -69,6 +70,11 @@ func TestTokenizerQuestionKeywordNormalizationBeforeIndexing(t *testing.T) {
 						"questions": "", "keywords": "",
 						"question_kwd":  []string{"Oil, coolant and power?", "Who runs it?"},
 						"important_kwd": []string{"drive, belts", "motor"},
+						"question_tks":  "oil coolant power who runs",
+						"important_tks": "drive belts motor",
+					},
+					retainedTokens: map[string]string{
+						"question_tks": "oil coolant power who runs", "important_tks": "drive belts motor",
 					},
 					wantQ: []string{"Oil, coolant and power?", "Who runs it?"},
 					wantK: []string{"drive, belts", "motor"},
@@ -91,6 +97,13 @@ func TestTokenizerQuestionKeywordNormalizationBeforeIndexing(t *testing.T) {
 					},
 					wantK: []string{"drive", "", "motor；housing"},
 					input: "drive,,motor；housing",
+				},
+				{
+					name: "orphaned_tokens_without_terms",
+					enrichment: map[string]any{
+						"question_tks": "old question tokens", "important_tks": "old keyword tokens",
+					},
+					input: body,
 				},
 				{
 					name: "default_text_selection",
@@ -172,9 +185,17 @@ func TestTokenizerQuestionKeywordNormalizationBeforeIndexing(t *testing.T) {
 						if got, _ := doc[check.list].([]string); !slices.Equal(got, check.want) {
 							t.Errorf("indexed %s = %q, want %q", check.list, got, check.want)
 						}
-						if mode.fullText && len(check.want) > 0 {
+						if len(check.want) == 0 {
+							if got, ok := doc[check.tokens]; ok {
+								t.Errorf("indexed %s = %q, want absent with no source terms", check.tokens, got)
+							}
+						} else if mode.fullText {
 							if want := strings.Join(check.want, check.separator); doc[check.tokens] != want {
 								t.Errorf("indexed %s = %q, want %q", check.tokens, doc[check.tokens], want)
+							}
+						} else if want, ok := tc.retainedTokens[check.tokens]; ok {
+							if got := doc[check.tokens]; got != want {
+								t.Errorf("indexed %s = %q, want retained %q", check.tokens, got, want)
 							}
 						} else if raw, _ := doc[check.tokens].(string); strings.HasPrefix(raw, "old ") {
 							t.Errorf("conflicting tokens carried into index: %s = %q", check.tokens, raw)

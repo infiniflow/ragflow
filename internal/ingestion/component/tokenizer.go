@@ -1023,10 +1023,8 @@ func normalizeTokenizerTerms(ck *schema.ChunkDoc, explicit, termsKey, tokensKey,
 		}
 	}
 	if len(terms) == 0 {
-		if _, exists := ck.Extra[termsKey]; exists {
-			delete(ck.Extra, termsKey)
-			delete(ck.Extra, tokensKey)
-		}
+		delete(ck.Extra, termsKey)
+		delete(ck.Extra, tokensKey)
 		return nil
 	}
 	if slices.Equal(terms, previous) {
