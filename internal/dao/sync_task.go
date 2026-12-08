@@ -292,9 +292,14 @@ func (d *SyncTaskDAO) GetTaskStatus(ctx context.Context, taskID string) (status 
 	return task.Status, true, nil
 }
 
-// MarkConnectorRunning marks a connector running.
+// MarkConnectorRunning marks a connector running unless it is disabled. A
+// claim commits before this mirror runs; without the guard a disable that
+// lands in between would be overwritten with RUNNING and the connector would
+// silently re-enable.
 func (d *SyncTaskDAO) MarkConnectorRunning(ctx context.Context, connectorID string) error {
-	return d.db.WithContext(ctx).Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", SyncStatusRunning).Error
+	return d.db.WithContext(ctx).Model(&entity.Connector{}).
+		Where("id = ? AND status <> ?", connectorID, SyncStatusCancel).
+		Update("status", SyncStatusRunning).Error
 }
 
 // RescheduleClaimed puts a claimed task back into schedule state. When

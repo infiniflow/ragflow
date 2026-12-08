@@ -43,14 +43,13 @@ func TestTokenizerQuestionKeywordNormalizationBeforeIndexing(t *testing.T) {
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			for _, tc := range []struct {
-				name           string
-				field          string
-				enrichment     map[string]any
-				extract        bool
-				wantQ          []string
-				wantK          []string
-				input          string
-				retainedTokens map[string]string
+				name       string
+				field      string
+				enrichment map[string]any
+				extract    bool
+				wantQ      []string
+				wantK      []string
+				input      string
 			}{
 				{
 					name: "generated_questions", field: "questions", extract: true,
@@ -67,40 +66,36 @@ func TestTokenizerQuestionKeywordNormalizationBeforeIndexing(t *testing.T) {
 				{
 					name: "retained_lists", field: "keywords",
 					enrichment: map[string]any{
-						"questions": "", "keywords": "",
-						"question_kwd":  []string{"Oil, coolant and power?", "Who runs it?"},
-						"important_kwd": []string{"drive, belts", "motor"},
-						"question_tks":  "oil coolant power who runs",
-						"important_tks": "drive belts motor",
-					},
-					retainedTokens: map[string]string{
-						"question_tks": "oil coolant power who runs", "important_tks": "drive belts motor",
+						"questions": []string{"Oil, coolant and power?", "Who runs it?"},
+						"keywords":  []string{"drive, belts", "motor"},
 					},
 					wantQ: []string{"Oil, coolant and power?", "Who runs it?"},
 					wantK: []string{"drive, belts", "motor"},
 					input: "drive, belts,motor",
 				},
 				{
-					name: "explicit_questions_override_old_list", field: "questions",
+					name: "stale_exports_are_replaced", field: "questions",
 					enrichment: map[string]any{
-						"questions":    "Is it on?\nIs it hot?",
+						"questions":    []string{"Is it on?", "Is it hot?"},
 						"question_kwd": []string{"Old question"}, "question_tks": "old question tokens",
 					},
 					wantQ: []string{"Is it on?", "Is it hot?"},
 					input: "Is it on?\nIs it hot?",
 				},
 				{
-					name: "explicit_keywords_override_old_list", field: "keywords",
+					name: "keywords_are_trimmed_and_empties_dropped", field: "keywords",
 					enrichment: map[string]any{
-						"keywords":      "drive,,motor；housing",
+						"keywords":      []string{"drive", "", " motor；housing "},
 						"important_kwd": []string{"Old keyword"}, "important_tks": "old keyword tokens",
 					},
-					wantK: []string{"drive", "", "motor；housing"},
-					input: "drive,,motor；housing",
+					wantK: []string{"drive", "motor；housing"},
+					input: "drive,motor；housing",
 				},
 				{
-					name: "orphaned_tokens_without_terms",
+					name: "stale_exports_without_terms",
 					enrichment: map[string]any{
+						"questions": []string{" "}, "keywords": []string{""},
+						"question_kwd": []string{"Old question"}, "important_kwd": []string{"Old keyword"},
 						"question_tks": "old question tokens", "important_tks": "old keyword tokens",
 					},
 					input: body,
@@ -108,8 +103,8 @@ func TestTokenizerQuestionKeywordNormalizationBeforeIndexing(t *testing.T) {
 				{
 					name: "default_text_selection",
 					enrichment: map[string]any{
-						"questions": "Canonical question?", "question_kwd": []string{"Old question"},
-						"keywords": "explicit,keyword", "important_kwd": []string{"Old keyword"},
+						"questions": []string{"Canonical question?"}, "question_kwd": []string{"Old question"},
+						"keywords": []string{"explicit", "keyword"}, "important_kwd": []string{"Old keyword"},
 					},
 					wantQ: []string{"Canonical question?"},
 					wantK: []string{"explicit", "keyword"},
@@ -193,12 +188,8 @@ func TestTokenizerQuestionKeywordNormalizationBeforeIndexing(t *testing.T) {
 							if want := strings.Join(check.want, check.separator); doc[check.tokens] != want {
 								t.Errorf("indexed %s = %q, want %q", check.tokens, doc[check.tokens], want)
 							}
-						} else if want, ok := tc.retainedTokens[check.tokens]; ok {
-							if got := doc[check.tokens]; got != want {
-								t.Errorf("indexed %s = %q, want retained %q", check.tokens, got, want)
-							}
-						} else if raw, _ := doc[check.tokens].(string); strings.HasPrefix(raw, "old ") {
-							t.Errorf("conflicting tokens carried into index: %s = %q", check.tokens, raw)
+						} else if got, ok := doc[check.tokens]; ok {
+							t.Errorf("embedding-only index carried %s = %q", check.tokens, got)
 						}
 					}
 				})
