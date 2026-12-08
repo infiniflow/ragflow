@@ -18,6 +18,15 @@ package models
 
 import "strings"
 
+// extractThinkContent splits inline reasoning out of a completion. It returns
+// (nil, content) when the content carries no closing </think> tag.
+//
+// Reasoning models served through a chat template (DeepSeek-R1 and its
+// distills, QwQ, ...) often end the generation prompt with "<think>\n", so the
+// completion starts inside the reasoning block and only the closing tag comes
+// back. Everything before that closing tag is reasoning too; requiring the
+// opening tag left the whole chain of thought, plus a stray "</think>", in the
+// answer.
 func extractThinkContent(content *string) (*string, *string) {
 	if content == nil {
 		return nil, nil
@@ -26,14 +35,15 @@ func extractThinkContent(content *string) (*string, *string) {
 	startTag := "<think>"
 	endTag := "</think>"
 
-	startIdx := strings.Index(*content, startTag)
 	endIdx := strings.Index(*content, endTag)
-
-	if startIdx == -1 || endIdx == -1 || endIdx <= startIdx {
+	if endIdx == -1 {
 		return nil, content
 	}
 
-	thinking := (*content)[startIdx+len(startTag) : endIdx]
+	thinking := (*content)[:endIdx]
+	if startIdx := strings.Index(thinking, startTag); startIdx != -1 {
+		thinking = thinking[startIdx+len(startTag):]
+	}
 	answer := (*content)[endIdx+len(endTag):]
 
 	thinking = strings.TrimLeft(thinking, "\n")
