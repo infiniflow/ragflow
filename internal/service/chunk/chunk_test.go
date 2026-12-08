@@ -3056,6 +3056,51 @@ func TestUpdateChunkRefreshesKeywordTokens(t *testing.T) {
 	}
 }
 
+// TestUpdateChunkTreatsBlankTermsAsClear pins that blank-only keyword and
+// question lists reach post-processing as empty lists, which deriveFieldsFromDSL
+// treats as an explicit clear of the stored token columns.
+func TestUpdateChunkTreatsBlankTermsAsClear(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-a", "kb-1")
+
+	var seen map[string]interface{}
+	svc := &ChunkService{
+		docEngine: &updateChunkTestEngine{existingChunk: map[string]interface{}{
+			"doc_id":              "doc-a",
+			"content_with_weight": "body",
+		}},
+		kbDAO:       dao.NewKnowledgebaseDAO(),
+		documentDAO: dao.NewDocumentDAO(),
+		postProcessDerivedFunc: func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, _ string, d, _ map[string]interface{}) error {
+			seen = d
+			return nil
+		},
+	}
+
+	if err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
+		DatasetID:    "kb-1",
+		DocumentID:   "doc-a",
+		ChunkID:      "chunk-1",
+		ImportantKwd: []string{" ", ""},
+		Questions:    []string{"\t"},
+	}); err != nil {
+		t.Fatalf("UpdateChunk() error = %v", err)
+	}
+	for _, field := range []string{"important_kwd", "question_kwd"} {
+		raw, ok := seen[field]
+		if !ok {
+			t.Fatalf("%s missing from the update", field)
+		}
+		if got := stringListValue(raw); len(got) != 0 {
+			t.Fatalf("%s = %q, want empty", field, got)
+		}
+	}
+}
+
 // addChunkLegacyDerivedFunc reproduces the pre-unification derived fields for
 // AddChunk unit tests that assert token/vector values. It runs on the new
 // postProcessDerivedFunc seam so those tests exercise AddChunk's own logic
