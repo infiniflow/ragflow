@@ -3646,6 +3646,11 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       // hierarchy: '层次结构',
       regularExpressions: '正则表达式',
       overlappedPercent: '重叠比例（%）',
+      tableRowsPerChunk: '每块行数',
+      tableRowsPerChunkUnit: '行',
+      tableRowsPerChunkRangeMessage: '请输入 {{min}} 到 {{max}} 之间的整数',
+      tableRowsPerChunkTip:
+        '每个分块包含的非空数据行数，每个分块都会保留完整表头。',
       searchMethod: '搜索方法',
       searchMethodTip: `决定该知识库启用的搜索方式，可选择全文、向量，或两者兼有。
 Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
