@@ -88,6 +88,19 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 		return
 	}
 
+	if c.Query("type") == "filter" {
+		result, err := h.chatService.ListChatFilters(c.Request.Context())
+		if err != nil {
+			if respondPermissionErrorIf(c, err, false) {
+				return
+			}
+			common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
+			return
+		}
+		common.RespondSuccess(c, result, "success")
+		return
+	}
+
 	// `sort` supersedes the older pair, so a request it can order is not rejected
 	// for the spelling of an `orderby` that will not be read.
 	sortTerms := sortTermsFromQuery(c)

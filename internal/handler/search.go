@@ -93,6 +93,19 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 		return
 	}
 
+	if c.Query("type") == "filter" {
+		result, err := h.searchService.ListSearchFilters(c.Request.Context())
+		if err != nil {
+			if respondPermissionErrorIf(c, err, false) {
+				return
+			}
+			common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
+			return
+		}
+		common.RespondSuccess(c, result, "success")
+		return
+	}
+
 	orderby := c.DefaultQuery("orderby", "create_time")
 
 	desc := true

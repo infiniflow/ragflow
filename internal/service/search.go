@@ -63,6 +63,13 @@ type ListSearchAppsResponse struct {
 	Total      int64                    `json:"total"`
 }
 
+type SearchFiltersResponse struct {
+	Filter struct {
+		Owner []*entity.SearchOwnerFilter `json:"owner"`
+	} `json:"filter"`
+	Total int64 `json:"total"`
+}
+
 type SearchShareDetail struct {
 	ID           string                 `json:"id"`
 	Avatar       *string                `json:"avatar"`
@@ -118,6 +125,28 @@ func (s *SearchService) ListSearches(ctx context.Context, keywords string, page,
 		SearchApps: searchApps,
 		Total:      total,
 	}, nil
+}
+
+func (s *SearchService) ListSearchFilters(ctx context.Context) (*SearchFiltersResponse, error) {
+	cachedCtx := permission.WithRequestCache(ctx)
+	checker := permission.NewDatabaseChecker(dao.DB)
+	scope, err := checker.QueryScope(cachedCtx, permission.ScopeQuery{
+		Kind:      permission.ResourceKindSearchApp,
+		Operation: permission.OperationRead,
+	})
+	if err != nil {
+		return nil, err
+	}
+	owners, err := s.searchDAO.GetOwnerFilterByQuery(cachedCtx, scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})))
+	if err != nil {
+		return nil, err
+	}
+	resp := &SearchFiltersResponse{}
+	resp.Filter.Owner = owners
+	for _, owner := range owners {
+		resp.Total += owner.Count
+	}
+	return resp, nil
 }
 
 // toSearchAppResponse converts search model to response format

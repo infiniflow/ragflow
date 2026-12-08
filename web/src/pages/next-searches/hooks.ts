@@ -29,6 +29,11 @@ import { useDebounce } from 'ahooks';
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, useSearchParams } from 'react-router';
+
+export const SearchKeys = {
+  filters: () => ['searchFilters'] as const,
+};
+
 interface CreateSearchProps {
   name: string;
   description?: string;
@@ -101,6 +106,13 @@ interface SearchListResponse {
   message: string;
 }
 
+export interface SearchFiltersResponse {
+  filter: {
+    owner: Array<{ id: string; label: string; count: number }>;
+  };
+  total: number;
+}
+
 export const useFetchSearchList = () => {
   const {
     handleInputChange,
@@ -158,6 +170,29 @@ export const useFetchSearchList = () => {
     setFilterValue,
     handleFilterSubmit,
   };
+};
+
+export const useFetchSearchFilters = () => {
+  const {
+    data,
+    isFetching: isLoading,
+    isError,
+  } = useQuery<SearchFiltersResponse, Error>({
+    queryKey: SearchKeys.filters(),
+    initialData: { filter: { owner: [] }, total: 0 },
+    queryFn: async () => {
+      const { data: response } = await searchService.getSearchList(
+        { params: { type: 'filter' } },
+        true,
+      );
+      if (response.code !== 0) {
+        throw new Error(response.message || 'Failed to fetch search filters');
+      }
+      return response.data;
+    },
+  });
+
+  return { data, isLoading, isError };
 };
 
 interface DeleteSearchProps {
@@ -277,6 +312,7 @@ export const useDeleteSearch = () => {
       }
 
       queryClient.invalidateQueries({ queryKey: ['searchList'] });
+      queryClient.invalidateQueries({ queryKey: SearchKeys.filters() });
       markListItemsDeleted(ListDeletionKey.SearchList);
       return response;
     },

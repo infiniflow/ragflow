@@ -108,6 +108,13 @@ type ListChatsResponse struct {
 	Chats []*ChatWithKBNames `json:"chats"`
 }
 
+type ChatFiltersResponse struct {
+	Filter struct {
+		Owner []*entity.ChatOwnerFilter `json:"owner"`
+	} `json:"filter"`
+	Total int64 `json:"total"`
+}
+
 // ListChats list chats for a user
 func (s *ChatService) ListChats(ctx context.Context, status, keywords, id, name string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string) (*ListChatsResponse, error) {
 	chatScope, err := s.permissionChecker.QueryScope(ctx, permission.ScopeQuery{
@@ -187,6 +194,28 @@ func (s *ChatService) ListChats(ctx context.Context, status, keywords, id, name 
 		Total: total,
 		Chats: chatsWithKBNames,
 	}, nil
+}
+
+func (s *ChatService) ListChatFilters(ctx context.Context) (*ChatFiltersResponse, error) {
+	cachedCtx := permission.WithRequestCache(ctx)
+	checker := permission.NewDatabaseChecker(dao.DB)
+	scope, err := checker.QueryScope(cachedCtx, permission.ScopeQuery{
+		Kind:      permission.ResourceKindChat,
+		Operation: permission.OperationRead,
+	})
+	if err != nil {
+		return nil, err
+	}
+	owners, err := s.chatDAO.GetOwnerFilterByQuery(cachedCtx, scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Chat{})))
+	if err != nil {
+		return nil, err
+	}
+	resp := &ChatFiltersResponse{}
+	resp.Filter.Owner = owners
+	for _, owner := range owners {
+		resp.Total += owner.Count
+	}
+	return resp, nil
 }
 
 type CreateChatRequest struct {
