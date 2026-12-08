@@ -127,8 +127,11 @@ task remains for the connector, otherwise keep SCHEDULE. Applied in `FailTask`,
 `HandleTransientFailure`, `CompleteSyncTask`, `CompletePruneTask`. The restore
 paths (`RescheduleClaimed`, `RecoverRunning`) mirror SCHEDULE onto any connector
 that is not CANCEL, so a restored row is never stranded under a FAIL/DONE
-connector. The fixed model (`GuardedFail = TRUE`, `SettleByPendingWork = TRUE`)
-passes.
+connector. Sibling B has its own claim and completion transitions, so the
+model reaches `b = "Running"` and checks the settlement rule's RUNNING branch:
+`SettlementCountsRunningSiblings` fails if exhausting A leaves the connector
+terminal while B runs. The fixed model (`GuardedFail = TRUE`,
+`SettleByPendingWork = TRUE`) passes.
 
 ### 4. Agent cancel join overwrites a timeout escalation (`AgentCancelContext.tla`, `EscalationConsistency`)
 

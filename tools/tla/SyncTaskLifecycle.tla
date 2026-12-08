@@ -31,14 +31,13 @@ ASSUME SettleByPendingWork \in BOOLEAN
 
 TaskStatuses == {"Schedule", "Running", "Done", "Fail", "Cancel"}
 ConnStatuses == {"Schedule", "Running", "Done", "Fail", "Cancel"}
-SiblingStatuses == TaskStatuses \ {"Running"}
 
 VARIABLES a, b, conn
 vars == <<a, b, conn>>
 
 TypeOK ==
     /\ a \in TaskStatuses
-    /\ b \in {"none"} \cup SiblingStatuses
+    /\ b \in {"none"} \cup TaskStatuses
     /\ conn \in ConnStatuses
 
 Init == a = "Schedule" /\ b = "none" /\ conn = "Schedule"
@@ -62,6 +61,24 @@ CompleteA ==
             /\ conn' = "Schedule"
        ELSE /\ b' = b
             /\ conn' = IF SettleByPendingWork THEN "Schedule" ELSE "Done"
+
+(* Claim sibling B (another KB of the same connector). Both tasks may run at
+   once because the connector lock is per connector+KB; the connector mirror
+   is RUNNING while either one executes. *)
+ClaimB ==
+    /\ b = "Schedule"
+    /\ b' = "Running"
+    /\ conn' = "Running"
+    /\ a' = a
+
+(* CompleteB settles the sibling. The fixed settlement keeps the connector
+   SCHEDULE while A is still pending or running; the current design mirrors
+   DONE unconditionally. *)
+CompleteB ==
+    /\ b = "Running"
+    /\ b' = "Done"
+    /\ conn' = IF SettleByPendingWork /\ a \in {"Schedule", "Running"} THEN "Schedule" ELSE "Done"
+    /\ a' = a
 
 (* FailTask: worker could not load the task context after claiming. Current
    design guards only status <> CANCEL and (connectorID = "") never touches
@@ -119,6 +136,7 @@ CancelConnector ==
 
 Next ==
     \/ ClaimA \/ CompleteA \/ FailA \/ ExhaustA \/ RetryA
+    \/ ClaimB \/ CompleteB
     \/ RecoverA \/ CreateB \/ CancelConnector
 
 Spec == Init /\ [][Next]_vars
@@ -127,11 +145,18 @@ Spec == Init /\ [][Next]_vars
    a settled run. Violated by the unguarded FailTask (DONE -> FAIL). *)
 TerminalAbsorption == [][(a \in {"Done", "Fail", "Cancel"}) => (a' = a)]_vars
 
-(* Liveness prerequisite of the scheduler scan: whenever no task is running,
-   any pending SCHEDULE task must be discoverable, i.e. conn = "Schedule".
-   Violated by the reuse branch of createScheduledTask, by the FAIL mirror,
-   and by FailTask leaving the connector RUNNING forever. *)
+(* Liveness prerequisite of the scheduler scan: whenever neither task is
+   running, any pending SCHEDULE task must be discoverable, i.e.
+   conn = "Schedule". Violated by the reuse branch of createScheduledTask, by
+   the FAIL mirror, and by FailTask leaving the connector RUNNING forever. *)
 PendingWorkDiscoverable ==
-    (a # "Running" /\ (a = "Schedule" \/ b \in {"Schedule", "Running"})) => conn = "Schedule"
+    (a # "Running" /\ b # "Running" /\ (a = "Schedule" \/ b = "Schedule")) => conn = "Schedule"
+
+(* A terminal task A must not leave the connector terminal while sibling B is
+   still running: settlement counts RUNNING siblings as pending work, so the
+   gate stays open if B reschedules itself. RUNNING is allowed because B may
+   be claimed after A has already settled. *)
+SettlementCountsRunningSiblings ==
+    (b = "Running" /\ a \in {"Done", "Fail"}) => conn \in {"Schedule", "Running"}
 
 =============================================================================
