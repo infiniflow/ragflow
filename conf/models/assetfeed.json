@@ -12,15 +12,15 @@
   "class": "assetfeed",
   "models": [
     {
-      "name": "assetfeed/assetfeed-embed-v1",
+      "name": "assetfeed/assetfeed-embed-v1.3",
       "max_tokens": 1024,
       "model_types": [
         "embedding"
       ],
-      "max_dimension": 1024,
+      "max_dimension": 768,
       "max_batch_size": 64,
       "dimensions": [
-        1024,
+        768,
         512,
         256
       ]
