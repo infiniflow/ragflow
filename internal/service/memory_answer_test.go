@@ -235,8 +235,9 @@ func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
 		"strictly apply every",
 		"tree diagrams",
 		"Session identifier",
-		"direct differences or spans",
+		"direct totals, differences, or spans",
 		"never done before",
+		"summaries or",
 		"ask which one is",
 	} {
 		if !strings.Contains(memoryAnswerSystemPrompt, phrase) {

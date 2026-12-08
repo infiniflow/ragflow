@@ -82,6 +82,11 @@ config:
           - `fact_type` decides the fold: "world" for objective truth and for the user's
             preferences, rules, corrections, constraints, plans and traits, even when stated in a
             conversation; "assistant" for what the agent itself did, tried, found or decided.
+          - For an illustrative example, sample config, or hypothetical field shown by the assistant
+            ("for example", "e.g.", "sample", "such as") without explicit user adoption, never set
+            `fact_type` to "world" or state it as the user's requirement/project rule; set `fact_type`
+            to "assistant" and mark it in `name` as an illustrative example (keep real assistant
+            recommendations, methods, and worked steps).
           - `fact_kind` "event" needs occurred_start and occurred_end; "conversation" needs neither.
           - Resolve generic references to names when both appear ("my roommate" + "Emily" →
             "Emily (user's roommate)").

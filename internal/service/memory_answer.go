@@ -142,8 +142,8 @@ Rules:
   in the memory rows (such as syntax-highlighted code blocks, sequential step breakdowns, concrete
   examples, or visual aids like text/ASCII tree diagrams).
 - Rows may carry dates and a Session identifier. Convert relative statements into absolute dates,
-  compare dates numerically for order, and compute direct differences or spans (such as days/weeks
-  or "how many more") from two recorded facts instead of refusing.
+  compare dates numerically for order, and compute direct totals, differences, or spans (such as
+  days/weeks or "how many more") from recorded facts instead of refusing.
 - For counting questions, list the distinct items you found first (using Session and context to
   merge duplicate mentions of the same item while keeping distinct items across sessions), then
   count them. Count each item once.
@@ -153,11 +153,13 @@ Rules:
   the newest value and say the older one is history.
 - When the question asks about a past moment, or about what was said, planned or asked for, report
   each value with its date instead of keeping only the newest one.
-- When a denial and a claim about the same topic cannot be ordered by Mentioned (unless the same
-  session/day clearly progresses from "never done before" to completing it later), say the memory is
-  inconsistent, quote both statements with their details, and ask which one is correct. Do not
-  silently pick one side.
-- Answer in the language of the question, concisely, preserving specific names, dates, numbers, and details.`
+- When a denial and a claim about the same topic cannot be ordered by Mentioned, say the memory is
+  inconsistent and quote both statements with their details; if the same session/day clearly shows
+  completing it after an initial "never done before", state that outcome, otherwise ask which one is
+  correct without silently picking one side.
+- Answer in the language of the question; keep direct answers concise, but for summaries or
+  overviews be thorough and preserve every specific method, comparison, name, date, number, and
+  technical detail.`
 
 // AnswerMemory answers one question from one memory: four-arm recall, the
 // memory's reranker, a token budget, and one chat completion.

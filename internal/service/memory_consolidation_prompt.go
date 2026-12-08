@@ -110,7 +110,7 @@ func buildConsolidationPrompt(mem *CreateMemoryResponse, rows []consolidationSou
 		"",
 		"Actions:",
 		`- "create": the rows state knowledge no observation covers. Give "key", "text" and "source_message_ids".`,
-		`- "update": an observation covers the same subject and attribute but its text must change (a new value, a corrected date). Give "target_observation_id" (or its key), "text" and "source_message_ids". Keep the previous value as history inside the same sentence ("... ; previously ...").`,
+		`- "update": an observation covers the same subject and attribute but its text must change (a new value, a corrected date). Give "target_observation_id" (or its key), "text" and "source_message_ids". Keep the newer value (later valid_at, or higher id / later row when valid_at matches) as the main current statement, and place the older value after "; previously ...".`,
 		`- "merge": the rows restate an observation and add nothing. Give "target_observation_id" and "source_message_ids"; never send "text".`,
 		`- "delete": an observation is no longer true and no row replaces it. Give "target_observation_id" and the rows that invalidate it.`,
 		`- "skip": the rows carry no lasting knowledge (greeting, thanks, small talk, a momentary screen state). Give "source_message_ids" and a short "reason".`,
@@ -131,8 +131,12 @@ func buildConsolidationPrompt(mem *CreateMemoryResponse, rows []consolidationSou
 		user.WriteString("(none)\n")
 	}
 	for _, observation := range observations {
-		user.WriteString(fmt.Sprintf("- id: %s | key: %s | proof_count: %d | text: %s\n",
-			observation.ID, observation.Key, observation.ProofCount, oneLine(observation.Text)))
+		user.WriteString(fmt.Sprintf("- id: %s", observation.ID))
+		if validAt := strings.TrimSpace(observation.ValidAt); validAt != "" {
+			user.WriteString(" | valid_at: " + validAt)
+		}
+		user.WriteString(fmt.Sprintf(" | key: %s | proof_count: %d | text: %s\n",
+			observation.Key, observation.ProofCount, oneLine(observation.Text)))
 	}
 	user.WriteString("\n## New rows\n")
 	for _, row := range rows {

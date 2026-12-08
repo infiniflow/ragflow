@@ -349,6 +349,7 @@ type consolidationObservation struct {
 	MergeGroup       string
 	Key              string
 	Text             string
+	ValidAt          string
 	ProofCount       int
 	SourceMessageIDs []int64
 	History          []string
@@ -777,7 +778,7 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 	req := &enginetypes.SearchRequest{
 		IndexNames:   memoryRowIndexNames(mem, s.docEngine),
 		Limit:        memoryConsolidationObservationScan,
-		SelectFields: []string{"id", "meta", "content"},
+		SelectFields: []string{"id", "valid_at", "meta", "content"},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
 			"message_type": []string{memoryObservationType},
@@ -804,6 +805,7 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 			MergeGroup:       meta.MergeGroup,
 			Key:              meta.ObservationKey,
 			Text:             memoryStringParam(chunk["content"]),
+			ValidAt:          memoryStringParam(chunk["valid_at"]),
 			ProofCount:       len(meta.SourceMessageIDs),
 			SourceMessageIDs: meta.SourceMessageIDs,
 			History:          meta.History,
@@ -886,7 +888,7 @@ func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, 
 	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
 		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
 		Limit:        memoryConsolidationCandidateTopN * 4,
-		SelectFields: []string{"id", "meta", "content"},
+		SelectFields: []string{"id", "valid_at", "meta", "content"},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
 			"message_type": []string{memoryObservationType},
@@ -916,6 +918,7 @@ func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, 
 			MergeGroup:       meta.MergeGroup,
 			Key:              meta.ObservationKey,
 			Text:             text,
+			ValidAt:          memoryStringParam(chunk["valid_at"]),
 			ProofCount:       len(meta.SourceMessageIDs),
 			SourceMessageIDs: meta.SourceMessageIDs,
 			History:          meta.History,

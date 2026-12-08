@@ -109,8 +109,12 @@ func TestDefaultMemoryTypesSelectsFacts(t *testing.T) {
 // selection re-renders the stored prompt unless the request supplies one.
 func TestUpdateMemoryTypeRerendersSystemPrompt(t *testing.T) {
 	assembler := PromptAssembler{}
-	if got := assembler.AssembleSystemPrompt([]string{"memory_facts"}); !strings.Contains(got, "fact_type") && !strings.Contains(got, "polarity") {
+	got := assembler.AssembleSystemPrompt([]string{"memory_facts"})
+	if !strings.Contains(got, "fact_type") && !strings.Contains(got, "polarity") {
 		t.Fatalf("memory_facts prompt = %q, want the fact graph rules", got)
+	}
+	if !strings.Contains(got, "illustrative example") {
+		t.Fatalf("memory_facts prompt missing illustrative example qualification: %q", got)
 	}
 	if got := strings.Join(resolveMemoryCompileKinds([]string{"memory_facts"}), ","); got != "memory_facts" {
 		t.Fatalf("resolveMemoryCompileKinds([memory_facts]) = %q", got)

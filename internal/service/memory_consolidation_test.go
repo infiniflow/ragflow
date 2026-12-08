@@ -98,10 +98,11 @@ func TestBuildConsolidationPromptCarriesRowsAndObservations(t *testing.T) {
 			Content: "Alice  works\nat Acme", ValidAt: "2026-01-01 00:00:00"},
 	}
 	observations := []consolidationObservation{
-		{ID: "mem-1_90", Key: "alice-employer", Text: "Alice works at Initech.", ProofCount: 2},
+		{ID: "mem-1_90", Key: "alice-employer", Text: "Alice works at Initech.", ValidAt: "2025-11-01 00:00:00", ProofCount: 2},
 	}
 	system, user := buildConsolidationPrompt(mem, rows, observations)
 	for _, want := range []string{"Return JSON only", `"create"`, `"update"`, `"merge"`, `"delete"`, `"skip"`,
+		"later valid_at, or higher id",
 		"These rows and observations are world facts"} {
 		if !strings.Contains(system, want) {
 			t.Fatalf("system prompt missing %q:\n%s", want, system)
@@ -109,7 +110,7 @@ func TestBuildConsolidationPromptCarriesRowsAndObservations(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Track only work decisions.",
-		"id: mem-1_90 | key: alice-employer | proof_count: 2",
+		"id: mem-1_90 | valid_at: 2025-11-01 00:00:00 | key: alice-employer | proof_count: 2",
 		"id: 11 | valid_at: 2026-01-01 00:00:00",
 		"Alice works at Acme",
 	} {
