@@ -970,7 +970,7 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 		}
 	}
 	task.Status = common.CREATED
-	created, err := s.ingestionTaskDAO.Create(ctx, dao.DB, task)
+	created, err := s.createDocumentIngestionTask(ctx, task)
 	if err != nil {
 		return nil, err
 	}
@@ -1006,6 +1006,9 @@ func (s *IngestionTaskService) retryWithFreshRunIdentity(ctx context.Context, ta
 	input.OperationStatus = string(entity.TaskStatusUnstart)
 	var boundLogID string
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDatasetForDocumentIngestion(ctx, tx, task.DatasetID); err != nil {
+			return err
+		}
 		lockedDocument, err := s.documentDAO.GetByIDForUpdate(ctx, tx, task.DocumentID)
 		if err != nil {
 			return err
@@ -1182,7 +1185,7 @@ func (s *IngestionTaskService) enqueueTask(ctx context.Context, task *entity.Ing
 	}
 	taskMessage := common.TaskMessage{
 		TaskID:   task.ID,
-		TaskType: common.TaskTypeIngestionTask,
+		TaskType: ingestionMessageType(task),
 	}
 	if err := s.taskPublisher.PublishTaskMessage(subject, taskMessage); err != nil {
 		return "", err
@@ -1208,6 +1211,9 @@ var (
 func (s *IngestionTaskService) ensureRunIdentity(ctx context.Context, task *entity.IngestionTask, kbCache map[string]*entity.Knowledgebase) error {
 	if task == nil || task.ID == "" || task.DocumentID == "" || s.pipelineLogDAO == nil {
 		return errors.New("run identity requires a task, document, and pipeline log DAO")
+	}
+	if datasetRun, err := s.hasDatasetRunIdentity(ctx, task); datasetRun {
+		return err
 	}
 	input, err := s.buildOpenLogInput(ctx, task, kbCache)
 	if err != nil {
@@ -1592,6 +1598,10 @@ func (s *IngestionTaskService) FinalizeStoppingTask(ctx context.Context, taskID 
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
 		return err
+	}
+	if ingestionMessageType(task) != common.TaskTypeIngestionTask {
+		// Its worker must settle the dataset log and undo any partial writes.
+		return nil
 	}
 	if isTerminalIngestionTask(task.Status) {
 		// A prior finalize may have written STOPPED but crashed before
