@@ -396,9 +396,13 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     expect(mockTreeProps.current.value).toBe('deepdoc');
   });
 
-  it.each([['deepdoc@default@infiniflow'], ['tenant-model-id']])(
-    'restores the selected DeepDoc instance %s from the instance field',
-    (instanceId) => {
+  it.each([
+    ['deepdoc@default@infiniflow', 'deepdoc@default@infiniflow'],
+    ['instance-id', 'tenant-model-id'],
+    ['tenant-model-id', 'tenant-model-id'],
+  ])(
+    'restores the selected DeepDoc node for stored instance %s',
+    (instanceId, nodeId) => {
       render(
         <Fixture
           method="deepdoc"
@@ -406,7 +410,7 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
           instanceId={instanceId}
         />,
       );
-      expect(mockTreeProps.current.value).toBe(instanceId);
+      expect(mockTreeProps.current.value).toBe(nodeId);
     },
   );
 
@@ -468,7 +472,7 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
   it.each([
     ['deepdoc', ''],
     ['deepdoc@default@infiniflow', 'deepdoc@default@infiniflow'],
-    ['tenant-model-id', 'tenant-model-id'],
+    ['tenant-model-id', 'instance-id'],
   ])(
     'writes both fields when a DeepDoc instance %s is selected',
     async (nodeId, instanceID) => {

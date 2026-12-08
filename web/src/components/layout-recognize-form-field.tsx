@@ -198,11 +198,43 @@ export function LayoutRecognizeFormField({
         const hasInMemoryNode = allAddedModels.some(
           (model) => model.model_id === deepDocInMemoryRef,
         );
+        // A tree node carries a model_id. Real DeepDoc instances need their
+        // instance_id persisted: the backend resolves instance references by
+        // tenant_model_instance.id, not by tenant_model.id.
+        const instanceIDForNode = (nodeID: string) => {
+          if (
+            nodeID === ParseDocumentType.DeepDOC.toLowerCase() ||
+            nodeID === deepDocInMemoryRef
+          ) {
+            return nodeID === ParseDocumentType.DeepDOC.toLowerCase()
+              ? ''
+              : nodeID;
+          }
+          return (
+            allAddedModels.find((model) => model.model_id === nodeID)
+              ?.instance_id || nodeID
+          );
+        };
+        const nodeIDForInstance = (instanceID: string) => {
+          if (
+            instanceID === deepDocInMemoryRef ||
+            allAddedModels.some((model) => model.model_id === instanceID)
+          ) {
+            return instanceID;
+          }
+          return (
+            allAddedModels.find(
+              (model) =>
+                model.provider_name === deepDocProviderName &&
+                model.instance_id === instanceID,
+            )?.model_id || instanceID
+          );
+        };
         const normalizedValue =
           deepDocInstanceField && isDeepDocMethod
             ? typeof watchedInstanceID === 'string' &&
               watchedInstanceID.trim() !== ''
-              ? watchedInstanceID
+              ? nodeIDForInstance(watchedInstanceID)
               : hasBuiltInNode
                 ? ParseDocumentType.DeepDOC.toLowerCase()
                 : hasInMemoryNode
@@ -230,11 +262,10 @@ export function LayoutRecognizeFormField({
             shouldDirty: true,
             shouldValidate: true,
           });
-          form.setValue(
-            deepDocInstanceField,
-            value === ParseDocumentType.DeepDOC.toLowerCase() ? '' : value,
-            { shouldDirty: true, shouldValidate: true },
-          );
+          form.setValue(deepDocInstanceField, instanceIDForNode(value), {
+            shouldDirty: true,
+            shouldValidate: true,
+          });
         };
         return (
           <>
