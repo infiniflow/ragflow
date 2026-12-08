@@ -471,6 +471,12 @@ func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 					common.RespondError(c, common.CodeArgumentError, "parser_config.ext is not supported; send parser configuration fields directly")
 					return
 				}
+				for _, field := range []string{"rerank_id", "rerank_candidates_count"} {
+					if _, ok := config[field]; ok {
+						common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("parser_config.%s is not supported; set %s on the retrieval request", field, field))
+						return
+					}
+				}
 			}
 		}
 	}

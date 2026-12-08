@@ -241,6 +241,23 @@ func TestDatasetsHandlerSearchDatasetsIgnoresUnknownFields(t *testing.T) {
 	}
 }
 
+func TestDatasetsHandlerRetrievalBindsRerankWindow(t *testing.T) {
+	fake := &fakeSearchDatasetsService{resp: &service.SearchDatasetsResponse{}}
+	h := &DatasetsHandler{searchDatasetsService: fake}
+	r := newDatasetErrorResponseRouter(http.MethodPost, "/api/v1/retrieval", h.SearchDatasets)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/retrieval", strings.NewReader(`{"question":"hello","dataset_ids":["ds-1"],"page_size":2,"top_k":1024,"rerank_candidates_count":3,"rerank_id":""}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, req)
+	if body := decodeSearchResponse(t, rec); body["code"] != float64(common.CodeSuccess) {
+		t.Fatalf("retrieval response = %v", body)
+	}
+	got := fake.req
+	if got == nil || got.RerankCandidatesCount == nil || *got.RerankCandidatesCount != 3 || got.TopK == nil || *got.TopK != 1024 || got.RerankID == nil || *got.RerankID != "" {
+		t.Fatalf("bound request = %#v, want candidate count 3, top_k 1024 and explicit empty rerank_id", got)
+	}
+}
+
 func TestDatasetsHandlerSearchDatasetsValidationErrorsUseArgumentEnvelope(t *testing.T) {
 	tests := []struct {
 		name string

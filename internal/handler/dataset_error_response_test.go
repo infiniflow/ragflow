@@ -21,12 +21,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/service/dataset"
 )
 
 // Dataset errors omit absent data. Malformed requests must receive exactly
@@ -138,6 +141,39 @@ func TestUpdateDatasetRespondsExactlyOnceOnMalformedRequest(t *testing.T) {
 	}
 	if _, ok := parsed["data"]; ok {
 		t.Fatalf("error body must omit absent data: body=%s", resp.Body.String())
+	}
+}
+
+func TestUpdateDatasetRejectsRerankSettings(t *testing.T) {
+	db := setupListDatasetsTestDB(t)
+	if err := db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}); err != nil {
+		t.Fatal(err)
+	}
+	insertListDatasetsTestKB(t, listDatasetsTestKBID, "user-1", "KB")
+	h := NewDatasetsHandler(dataset.NewDatasetService(), nil)
+	r := newDatasetErrorResponseRouter(http.MethodPut, "/api/v1/datasets/:dataset_id", func(c *gin.Context) {
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
+		h.UpdateDataset(c)
+	})
+	path := "/api/v1/datasets/" + listDatasetsTestKBID
+	for _, tc := range []struct{ name, json, field string }{
+		{"top-level", `{"rerank_id":"ranker"}`, "rerank_id"},
+		{"parser_config", `{"parser_config":{"rerank_id":"ranker"}}`, "parser_config.rerank_id"},
+		{"parser_config candidate count", `{"parser_config":{"rerank_candidates_count":32}}`, "parser_config.rerank_candidates_count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := assertDatasetErrorBodyOmitsData(t, r, http.MethodPut, path, tc.json, common.CodeArgumentError)
+			if !strings.Contains(body["message"].(string), tc.field) {
+				t.Fatalf("response does not name %s: %v", tc.field, body)
+			}
+		})
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, path, bytes.NewBufferString(`{"parser_config":{}}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, req)
+	if body := decodeSearchResponse(t, rec); body["code"] != float64(common.CodeSuccess) {
+		t.Fatalf("empty parser_config should still succeed: %v", body)
 	}
 }
 

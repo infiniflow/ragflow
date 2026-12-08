@@ -2,6 +2,7 @@ package dataset
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -88,10 +89,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	if req.SearchID != nil {
 		searchID = *req.SearchID
 	}
-	rerankID := ""
-	if req.RerankID != nil {
-		rerankID = *req.RerankID
-	}
+	rerankRef := req.RerankID
 
 	question := req.Question
 	datasetIDs := req.DatasetIDs
@@ -205,8 +203,8 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 				keyword = scKeyword
 			}
 			if scRerankID, ok := searchConfig["rerank_id"].(string); ok {
-				rerankID = scRerankID
-				if rerankID != "" {
+				rerankRef = &scRerankID
+				if scRerankID != "" {
 					searchTenantID, _ := searchDetail["tenant_id"].(string)
 					searchTenantID = strings.TrimSpace(searchTenantID)
 					if searchTenantID == "" {
@@ -339,6 +337,22 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	// the next member. With both behind groups the failing side cannot be
 	// told apart from the error alone, so failover only covers the
 	// single-group case.
+	modelCtx := permission.WithTenantID(ctx, tenantIDs[0])
+	rerankID := ""
+	if rerankRef != nil {
+		rerankID = *rerankRef // An explicit empty reference disables reranking.
+	} else {
+		// The default comes from the request's active tenant. Keep that scope
+		// for model construction and group failover as well.
+		rerankCtx = ctx
+		rerankFailoverTenantID = permission.TenantIDFromContext(rerankCtx)
+		defaultRef, lookupErr := modelFactory.DefaultModelReference(rerankCtx, entity.ModelTypeRerank)
+		if lookupErr == nil {
+			rerankID = defaultRef
+		} else if !errors.Is(lookupErr, service.ErrNoDefaultModel) && !dao.IsNotFoundErr(lookupErr) {
+			return nil, fmt.Errorf("failed to get default rerank model: %w", lookupErr)
+		}
+	}
 	embdRef := kbRecords[0].EmbdID
 	failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, rerankID)
 
@@ -398,7 +412,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		// Get embedding model
 		var embeddingModel *modelModule.EmbeddingModel
 		if embdRef != "" {
-			embeddingModel, err = modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), embdRef)
+			embeddingModel, err = modelFactory.NewEmbeddingModel(modelCtx, embdRef)
 			if err != nil {
 				return nil, fmt.Errorf("failed to get embedding model by embd_id: %w", err)
 			}

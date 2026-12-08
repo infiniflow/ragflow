@@ -92,6 +92,7 @@ func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDoc
 		DatasetIDs:  datasetIDs,
 		Question:    req.Question,
 		DocumentIDs: req.DocumentIDs,
+		RerankID:    &req.RerankID, // MCP reranks only when the caller requests a model.
 	}
 
 	if req.Page > 0 {
@@ -113,10 +114,6 @@ func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDoc
 	{
 		v := req.VectorSimilarityWeight
 		searchReq.VectorSimilarityWeight = &v
-	}
-	if req.RerankID != "" {
-		v := req.RerankID
-		searchReq.RerankID = &v
 	}
 	{
 		v := mcpRerankCandidatesCount
