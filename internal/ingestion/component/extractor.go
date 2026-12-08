@@ -368,8 +368,8 @@ func (c *ExtractorComponent) Inputs() map[string]string {
 // consumers can wire into. Mirrors schema.ExtractorOutputs.
 //
 //	chunks         []map[string]any — input chunks, each augmented with
-//	                                 extracted modular fields (important_kwd,
-//	                                 question_kwd, tag_feas, summary, metadata).
+//	                                 extracted modular fields (keywords,
+//	                                 questions, tag_feas, summary, metadata).
 //
 // set_output contract
 //
@@ -380,7 +380,7 @@ func (c *ExtractorComponent) Inputs() map[string]string {
 //	set_output("_ERROR", ...)).
 func (c *ExtractorComponent) Outputs() map[string]string {
 	return map[string]string{
-		"chunks": "Extraction results — input chunks, each enriched with modular extraction fields (important_kwd, question_kwd, tag_feas, summary, metadata).",
+		"chunks": "Extraction results — input chunks, each enriched with modular extraction fields (keywords, questions, tag_feas, summary, metadata).",
 		"_ERROR": "Optional short-circuit error message (reserved for the future TOC branch and other error paths).",
 	}
 }
@@ -822,7 +822,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	remainingOn := c.Param.Questions.Enabled || c.Param.Summary.Enabled || c.Param.Metadata.Enabled
 	phaseWindows := progress.NewSplit(resumeOn, keywordsOn, tagsOn, remainingOn)
 
-	// The attached mode runs first so its important_kwd and metadata are
+	// The attached mode runs first so its keywords and metadata are
 	// available to downstream stages without triggering generic summary
 	// shadowing.
 	if resumeOn {
@@ -924,13 +924,13 @@ func (c *ExtractorComponent) callTextCached(ctx context.Context, db *gorm.DB, in
 }
 
 // runAutoKeywords extracts keywords for the current chunk and stores
-// them on ck["important_kwd"]. Keyword extraction pins
-// temperature to extractorTemperature (0.2) to mirror
+// them on ck["keywords"]; the Tokenizer derives the index fields from it.
+// Keyword extraction pins temperature to extractorTemperature (0.2).
 func (c *ExtractorComponent) runAutoKeywords(ctx context.Context, db *gorm.DB, in extractorInputs, ck map[string]any, chunkText string) error {
 	if strings.TrimSpace(chunkText) == "" {
 		return nil
 	}
-	if _, exists := ck["important_kwd"]; exists {
+	if _, exists := ck["keywords"]; exists {
 		return nil
 	}
 	if !c.Param.Keywords.Enabled {
@@ -960,22 +960,17 @@ func (c *ExtractorComponent) runAutoKeywords(ctx context.Context, db *gorm.DB, i
 	if len(kwds) == 0 {
 		return nil
 	}
-	tok := tokenizer.New(in.lang)
-	tks, tkErr := tok.Tokenize(strings.Join(kwds, " "))
-	ck["important_kwd"] = kwds
-	if tkErr == nil {
-		ck["important_tks"] = tks
-	}
+	ck["keywords"] = kwds
 	return nil
 }
 
 // runAutoQuestions extracts questions for the current chunk and stores
-// them on ck["question_kwd"]. See runAutoKeywords for the temperature pin.
+// them on ck["questions"]. See runAutoKeywords for the temperature pin.
 func (c *ExtractorComponent) runAutoQuestions(ctx context.Context, db *gorm.DB, in extractorInputs, ck map[string]any, chunkText string) error {
 	if strings.TrimSpace(chunkText) == "" {
 		return nil
 	}
-	if _, exists := ck["question_kwd"]; exists {
+	if _, exists := ck["questions"]; exists {
 		return nil
 	}
 	if !c.Param.Questions.Enabled {
@@ -1013,12 +1008,7 @@ func (c *ExtractorComponent) runAutoQuestions(ctx context.Context, db *gorm.DB, 
 	if len(filtered) == 0 {
 		return nil
 	}
-	tok := tokenizer.New(in.lang)
-	tks, tkErr := tok.Tokenize(strings.Join(filtered, "\n"))
-	ck["question_kwd"] = filtered
-	if tkErr == nil {
-		ck["question_tks"] = tks
-	}
+	ck["questions"] = filtered
 	return nil
 }
 

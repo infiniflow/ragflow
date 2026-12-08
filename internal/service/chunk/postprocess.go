@@ -220,8 +220,8 @@ func copyParams(in map[string]any) map[string]any {
 }
 
 // ProjectEngineRowToChunk converts an engine row into the shape a component
-// expects: "text" carries the body, "keywords"/"questions" carry the joined
-// string form used by tokenizeChunks/concatFields. Engine-only columns that
+// expects: "text" carries the body, "keywords"/"questions" carry the stored
+// term lists. Engine-only columns that
 // the components do not consume are dropped: the engine stores some of them
 // in shapes (e.g. scalar top_int) that ChunkDoc cannot decode, so carrying
 // them into a component would fail the input decode. Engine fields are
@@ -235,13 +235,10 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 		}
 	}
 	out["text"] = engineText(row)
-	// Keep both shapes: the Extractor's skip check looks for important_kwd /
-	// question_kwd lists (so a user's existing values are not re-extracted),
-	// while the Tokenizer reads the joined keywords / questions strings.
-	out["important_kwd"] = stringListValue(row["important_kwd"])
-	out["question_kwd"] = stringListValue(row["question_kwd"])
-	out["keywords"] = strings.Join(stringListValue(row["important_kwd"]), ",")
-	out["questions"] = strings.Join(stringListValue(row["question_kwd"]), "\n")
+	// The Extractor's skip check looks for the keys themselves, so a user's
+	// existing values are not re-extracted.
+	out["keywords"] = stringListValue(row["important_kwd"])
+	out["questions"] = stringListValue(row["question_kwd"])
 	return out
 }
 
@@ -252,7 +249,7 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 func componentInputField(key string) bool {
 	switch key {
 	case "id", "docnm_kwd", "doc_type_kwd", "img_id",
-		"summary", "important_tks", "question_tks", "content_ltks", "content_sm_ltks",
+		"summary", "content_ltks", "content_sm_ltks",
 		"title_tks", "title_sm_tks":
 		return true
 	}
@@ -419,15 +416,7 @@ func runPostChunkNodes(
 		}
 		next := make([]map[string]any, 0, len(chunks))
 		for i := range chunks {
-			merged := mergeComponentChunk(chunks[i], outChunks[i])
-			// The Extractor writes important_kwd / question_kwd arrays; the
-			// Tokenizer reads the joined keywords / questions strings. Bridge
-			// the generated lists into those strings so freshly extracted
-			// terms are tokenized and embedded.
-			if node.Name == common.ComponentNameExtractor {
-				bridgeKeywordLists(merged)
-			}
-			next = append(next, merged)
+			next = append(next, mergeComponentChunk(chunks[i], outChunks[i]))
 		}
 		chunks = next
 		inputs["chunks"] = chunks
@@ -582,8 +571,8 @@ func (s *ChunkService) deriveFieldsFromDSL(
 		}
 	}
 	// When the user explicitly clears important_keywords/questions, the update
-	// carries an empty list. The Tokenizer skips an empty joined string and
-	// emits no *_tks column, so MergeChunkIntoEngineRow restores the pre-edit
+	// carries an empty list. The Tokenizer emits no *_tks column for no terms,
+	// so MergeChunkIntoEngineRow restores the pre-edit
 	// value. Without this the deleted terms keep ranking for the chunk: clear
 	// the token columns explicitly whenever the list field is present-but-empty.
 	for _, field := range []struct{ list, tokens string }{
@@ -616,17 +605,4 @@ func isDerivedColumn(key string) bool {
 		return true
 	}
 	return common.IsVectorColumn(key)
-}
-
-// bridgeKeywordLists refreshes the joined keyword/question strings from the
-// canonical list fields after an Extractor run. The Tokenizer reads the joined
-// strings (tokenizeChunks / concatFields), so generated terms must be copied
-// there or they are silently dropped from tokens and embedding input.
-func bridgeKeywordLists(chunk map[string]any) {
-	if list, ok := chunk["important_kwd"]; ok {
-		chunk["keywords"] = strings.Join(stringListValue(list), ",")
-	}
-	if list, ok := chunk["question_kwd"]; ok {
-		chunk["questions"] = strings.Join(stringListValue(list), "\n")
-	}
 }

@@ -410,14 +410,12 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	for i := range chunks {
 		ck := &chunks[i]
 		ck.ChunkOrderInt = intPtr(i)
-		// Resolve the source strings and extractor lists once, before any
-		// search mode runs. The normalized arrays also go to the index.
-		if err := normalizeTokenizerTerms(ck, ck.Questions, "question_kwd", "question_tks", "\n", nil); err != nil {
-			return nil, fmt.Errorf("tokenizer: normalize chunk[%d] questions: %w", i, err)
-		}
-		if err := normalizeTokenizerTerms(ck, ck.Keywords, "important_kwd", "important_tks", ",", sanitizeKeywordTerm); err != nil {
-			return nil, fmt.Errorf("tokenizer: normalize chunk[%d] keywords: %w", i, err)
-		}
+		// The Tokenizer owns the *_tks fields: drop inherited ones so they
+		// never outlive the terms they were built from.
+		delete(ck.Extra, "question_tks")
+		delete(ck.Extra, "important_tks")
+		ck.Questions = cleanTerms(ck.Questions, strings.TrimSpace)
+		ck.Keywords = cleanTerms(ck.Keywords, sanitizeKeywordTerm)
 	}
 
 	language := globals.GlobalOrInput(ctx, inputs, "lang", "English")
@@ -428,22 +426,26 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		}
 	}
 
-	out := map[string]any{
-		"chunks": schema.ChunkDocsToMaps(chunks),
-	}
+	out := map[string]any{}
 	copyPipelineControlValues(out, inputs)
 
 	if shouldHaveEmbedding(c.param.SearchMethod, kbID) {
-		chunks, tokenCount, err := c.embedChunks(ctx, tenantID, kbID, name, chunks, chunkcache.Client())
+		embedded, tokenCount, err := c.embedChunks(ctx, tenantID, kbID, name, chunks, chunkcache.Client())
 		if err != nil {
 			return nil, err
 		}
+		chunks = embedded
 		out["embedding_token_consumption"] = tokenCount
-		out["chunks"] = schema.ChunkDocsToMaps(chunks)
 	}
 	if err := validateTokenizerOutputs(chunks, c.param.SearchMethod, c.param.Fields, kbID); err != nil {
 		return nil, err
 	}
+	for i := range chunks {
+		if err := exportTerms(&chunks[i]); err != nil {
+			return nil, fmt.Errorf("tokenizer: chunk[%d] terms: %w", i, err)
+		}
+	}
+	out["chunks"] = schema.ChunkDocsToMaps(chunks)
 
 	common.Debug("tokenizer stage",
 		zap.String("component", "Tokenizer"),
@@ -968,39 +970,37 @@ func declaredTitleTokens(chunks []schema.ChunkDoc) []string {
 	return out
 }
 
-// normalizeTokenizerTerms gives a non-empty explicit DSL string precedence;
-// absent/empty strings fall back to a valid extractor list. Questions split on
-// newlines and keywords on English commas only, preserving empty elements and
-// the original boundaries of pre-existing list entries. If the effective list
-// changes, discard inherited tokens for the old list; full-text mode rebuilds
-// them, while embedding-only mode does not manufacture full-text tokens.
-func normalizeTokenizerTerms(ck *schema.ChunkDoc, explicit, termsKey, tokensKey, separator string, cleanTerm func(string) string) error {
-	previous, _ := ck.GetExtraStringSlice(termsKey)
-	terms := previous
-	if explicit != "" {
-		terms = strings.Split(explicit, separator)
-	}
-	if cleanTerm != nil && len(terms) > 0 {
-		terms = slices.Clone(terms)
-		for i, term := range terms {
-			terms[i] = cleanTerm(term)
+// cleanTerms applies clean to every term and drops the ones that end up empty.
+func cleanTerms(terms []string, clean func(string) string) []string {
+	var out []string
+	for _, term := range terms {
+		if term = clean(term); term != "" {
+			out = append(out, term)
 		}
 	}
-	if len(terms) == 0 {
-		delete(ck.Extra, termsKey)
-		delete(ck.Extra, tokensKey)
-		return nil
-	}
-	if slices.Equal(terms, previous) {
-		return nil
-	}
-	delete(ck.Extra, tokensKey)
-	return ck.SetExtraValue(termsKey, terms)
+	return out
 }
 
-func tokenizerTermText(ck *schema.ChunkDoc, termsKey, separator string) string {
-	terms, _ := ck.GetExtraStringSlice(termsKey)
-	return strings.Join(terms, separator)
+// exportTerms is the single exit of the extracted terms: it writes them under
+// their index field names, replacing whatever the chunk carried, and clears the
+// pipeline-internal fields so only the index form leaves the Tokenizer.
+func exportTerms(ck *schema.ChunkDoc) error {
+	for _, f := range []struct {
+		terms *[]string
+		key   string
+	}{
+		{&ck.Questions, "question_kwd"},
+		{&ck.Keywords, "important_kwd"},
+	} {
+		delete(ck.Extra, f.key)
+		if len(*f.terms) > 0 {
+			if err := ck.SetExtraValue(f.key, *f.terms); err != nil {
+				return fmt.Errorf("%s marshal: %w", f.key, err)
+			}
+		}
+		*f.terms = nil
+	}
+	return nil
 }
 
 // tokenizeChunks annotates each chunk with title_tks, content_ltks,
@@ -1025,7 +1025,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 		ck.TitleTks = titleTk
 		ck.TitleSmTks = titleSmTk
 
-		if q := tokenizerTermText(ck, "question_kwd", "\n"); q != "" {
+		if q := strings.Join(ck.Questions, "\n"); q != "" {
 			qt, err := tok.Tokenize(q)
 			if err != nil {
 				return fmt.Errorf("tokenizer: question tokenize: %w", err)
@@ -1034,7 +1034,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 				return fmt.Errorf("tokenizer: question tokens marshal: %w", err)
 			}
 		}
-		if kw := tokenizerTermText(ck, "important_kwd", ","); kw != "" {
+		if kw := strings.Join(ck.Keywords, ","); kw != "" {
 			it, err := tok.Tokenize(kw)
 			if err != nil {
 				return fmt.Errorf("tokenizer: keyword tokenize: %w", err)
@@ -1095,9 +1095,9 @@ func concatFields(ck schema.ChunkDoc, fields []string) string {
 		case "text":
 			b.WriteString(schema.ContextualText(ck))
 		case "questions":
-			b.WriteString(tokenizerTermText(&ck, "question_kwd", "\n"))
+			b.WriteString(strings.Join(ck.Questions, "\n"))
 		case "keywords":
-			b.WriteString(tokenizerTermText(&ck, "important_kwd", ","))
+			b.WriteString(strings.Join(ck.Keywords, ","))
 		case "summary":
 			b.WriteString(ck.Summary)
 		default:
