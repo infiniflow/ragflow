@@ -646,3 +646,68 @@ func TestDeferTransientTaskClearsTheGaugeAfterAnUncertainTerminalWrite(t *testin
 		t.Fatalf("terminal events = %d, want exactly 1 for the settled run", terminalEvents)
 	}
 }
+
+// An ownership read that never succeeds is not a confirmed nonmatch. The
+// caller Acks once the terminal write reports settled, so answering "not ours"
+// for a database error would settle the message with the gauge still active and
+// no later delivery to clear it.
+func TestGaugeOwnedStatusReportsAnUnreadableBinding(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, _, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	ingestor := newUnitIngestor("test", 1)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("underlying sql.DB: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close the test database: %v", err)
+	}
+
+	status, resolved := ingestor.gaugeOwnedStatus(t.Context(), taskID, "")
+	if resolved {
+		t.Fatalf("gaugeOwnedStatus reported status %q as resolved although every read failed", status)
+	}
+	if status != "" {
+		t.Fatalf("gaugeOwnedStatus status = %q, want empty for an unreadable binding", status)
+	}
+}
+
+// The delivery limit leaves no later attempt, so the gauge reset keeps trying
+// for as long as this worker owns the message instead of giving up after the
+// delay schedule: a reset that only logged its error would leave a terminal
+// task showing an active gauge forever.
+func TestResetRunGaugeKeepsRetryingUntilTheWorkerStops(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	ingestor := newUnitIngestor("test", 1)
+	handle := &fakeTaskHandle{}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("underlying sql.DB: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close the test database: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ingestor.resetRunGauge(ctx, handle, &entity.IngestionTask{ID: taskID, DocumentID: docID}, nil)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("resetRunGauge never returned after the worker stopped")
+	}
+	if got := handle.inProgress.Load(); got == 0 {
+		t.Fatal("expected the delivery to be renewed while the reset kept failing")
+	}
+}

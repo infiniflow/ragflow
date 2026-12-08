@@ -1106,7 +1106,16 @@ func (e *Ingestor) markFailedOrStopped(ctx context.Context, taskID, runID, reaso
 	// binding the task actually carries - FAILED or STOPPED of this run is the
 	// lost-response retry (the row landed, the response did not), which is the
 	// case this reset exists for.
-	return true, false, false, e.gaugeOwnedStatus(ctx, taskID, runID)
+	status, resolved := e.gaugeOwnedStatus(ctx, taskID, runID)
+	if !resolved {
+		// An unreadable binding is not a confirmed nonmatch: the caller Acks
+		// once this reports settled, so answering "not ours" here would settle
+		// the message with the gauge still active and no later delivery to
+		// clear it. Reporting unsettled keeps the retry loop going, which
+		// renews the delivery between attempts.
+		return false, false, false, ""
+	}
+	return true, false, false, status
 }
 
 // gaugeOwnedStatus reports which terminal status the task now carries for
@@ -1119,8 +1128,9 @@ func (e *Ingestor) markFailedOrStopped(ctx context.Context, taskID, runID, reaso
 // A failed read is NOT a confirmed nonmatch: the caller Acks once this returns,
 // and answering "" for a database error would settle the message with the gauge
 // still active and no later delivery to clear it. The read is therefore retried
-// on error and only a confirmed status answers for this run.
-func (e *Ingestor) gaugeOwnedStatus(ctx context.Context, taskID, runID string) string {
+// on error, and an unreadable binding is reported as unresolved so the caller
+// keeps the delivery instead of settling it.
+func (e *Ingestor) gaugeOwnedStatus(ctx context.Context, taskID, runID string) (string, bool) {
 	var task *entity.IngestionTask
 	for attempt := 0; ; attempt++ {
 		read, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
@@ -1129,29 +1139,29 @@ func (e *Ingestor) gaugeOwnedStatus(ctx context.Context, taskID, runID string) s
 			break
 		}
 		if errors.Is(err, common.ErrTaskNotFound) {
-			return ""
+			return "", true
 		}
 		if attempt >= len(gaugeOwnershipRetryDelays) {
 			common.Error(fmt.Sprintf("Failed to read task %s to confirm which run settled it", taskID), err)
-			return ""
+			return "", false
 		}
 		common.Warn(fmt.Sprintf("retry reading task %s to confirm which run settled it: %v", taskID, err))
 		select {
 		case <-ctx.Done():
-			return ""
+			return "", false
 		case <-time.After(gaugeOwnershipRetryDelays[attempt]):
 		}
 	}
 	if task == nil {
-		return ""
+		return "", true
 	}
 	if runID != "" && task.RunID() != runID {
-		return ""
+		return "", true
 	}
 	if task.Status == common.FAILED || task.Status == common.STOPPED {
-		return task.Status
+		return task.Status, true
 	}
-	return ""
+	return "", true
 }
 
 // gaugeOwnershipRetryDelays paces the retries of the ownership read above. The
@@ -1342,20 +1352,17 @@ func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask, claimAt *tim
 	return true
 }
 
-// resetRunGauge clears the gauge before the message is settled, retrying a
-// transient failure. The caller Acks right after this returns, and the delivery
-// limit means no later attempt exists, so a reset that only logged its error
-// would leave the document showing an active gauge for a terminal task forever.
-func (e *Ingestor) resetRunGauge(task *entity.IngestionTask, claimAt *time.Time) {
-	for attempt := 0; ; attempt++ {
-		if e.markTerminalProgress(task, claimAt) {
-			return
-		}
-		if attempt >= len(gaugeResetRetryDelays) {
-			common.Error(fmt.Sprintf("document %s keeps an active gauge: the terminal reset never landed", task.DocumentID), nil)
-			return
-		}
-		time.Sleep(gaugeResetRetryDelays[attempt])
+// resetRunGauge clears the gauge before the message is settled. The delivery
+// limit leaves no later attempt, so giving up after a fixed number of tries
+// would leave the document showing an active gauge for a terminal task with
+// nothing left to clear it. The reset therefore keeps retrying while this
+// worker owns the message and renews the in-flight deadline between attempts,
+// the same contract the FAILED write above follows. Only a worker that is
+// shutting down stops early, and that is logged: no later delivery can finish
+// the reset, because a terminal task is ack-skipped on redelivery.
+func (e *Ingestor) resetRunGauge(ctx context.Context, handle common.TaskHandle, task *entity.IngestionTask, claimAt *time.Time) {
+	if !retryTerminalWrite(ctx, handle, func() bool { return e.markTerminalProgress(task, claimAt) }, gaugeResetRetryDelays) {
+		common.Error(fmt.Sprintf("document %s keeps an active gauge: the terminal reset never landed", task.DocumentID), nil)
 	}
 }
 
@@ -1589,7 +1596,12 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 			}
 			if settledStatus != "" {
 				e.recordTerminalPipelineLog(ctx, task, settledStatus, settledMessage)
-				e.markProgressTerminal(ctx, task, settledStatus)
+				// The snapshot store rejects a terminal write whose attempt
+				// token does not match the one the run opened, and that token
+				// lives on taskCtx.Ctx - not on the root context this
+				// settlement runs under. Passing the root context would leave
+				// the snapshot at RUNNING for a task that is already terminal.
+				e.markProgressTerminal(taskCtx.Ctx, task, settledStatus)
 			}
 			// The document's progress gauge lives on the document row, not on
 			// the task, and the ordinary terminal paths reset it to -1 before
@@ -1606,7 +1618,7 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 			// The reset is retried because this caller Acks next and no later
 			// delivery exists to finish it.
 			if settledStatus != "" {
-				e.resetRunGauge(task, claimAt)
+				e.resetRunGauge(ctx, taskCtx.Handle, task, claimAt)
 			}
 			return false
 		}
