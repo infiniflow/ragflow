@@ -287,3 +287,27 @@ func TestDeleteMissingScopedWikiPagesRequiresDeletionForSupersededRows(t *testin
 		t.Fatalf("cleanup without deletions must not require deletion support: %v", err)
 	}
 }
+
+// The post-write cleanup deletes by id, so an id the same batch just wrote must
+// survive it: a topic page stored as `entity/alpha` is superseded by its
+// normalized id, and its old row id is exactly the id the entity page now owns.
+func TestCleanupPageIDsKeepsWhatTheBatchJustWrote(t *testing.T) {
+	entity := kccommon.Product{Variant: kccommon.VariantWiki, Meta: map[string]any{
+		"kind": "page", "page_type": "entity", "slug": "alpha",
+	}}
+	entityID := datasetLevelID("tenant-1", "kb-1", entity)
+	otherStale := "stale-row-id"
+
+	cleanup := cleanupPageIDs("tenant-1", "kb-1",
+		[]string{otherStale}, []string{entityID}, []kccommon.Product{entity})
+	if len(cleanup) != 1 || cleanup[0] != otherStale {
+		t.Fatalf("cleanup ids = %v, want only the id the batch did not write", cleanup)
+	}
+
+	// Without a written page carrying that id, the superseded row is still
+	// removed: the filter only protects what this batch stored.
+	cleanup = cleanupPageIDs("tenant-1", "kb-1", nil, []string{entityID}, nil)
+	if len(cleanup) != 1 || cleanup[0] != entityID {
+		t.Fatalf("cleanup ids = %v, want the superseded row removed", cleanup)
+	}
+}

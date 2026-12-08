@@ -1167,7 +1167,11 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		if err := c.writer.WriteMerged(ctx, tenant, kb, mergedFinal); err != nil {
 			return err
 		}
-		cleanupIDs := append(append([]string{}, staleTopicIDs...), supersededIDs...)
+		// Deletion is by id only, so an id this batch just wrote must never be
+		// cleaned up: normalizing a page's storage slug can hand a superseded
+		// row's id to a different page of this same batch (a topic page stored
+		// as `entity/alpha` supersedes the id the entity page now owns).
+		cleanupIDs := cleanupPageIDs(tenant, kb, staleTopicIDs, supersededIDs, mergedFinal)
 		if len(cleanupIDs) == 0 {
 			return nil
 		}
@@ -1450,6 +1454,28 @@ func (c *Consumer) deleteMissingScopedWikiPages(ctx context.Context, tenant, kb,
 // storing "<page_type>/<slug>" in slug_kwd. A superseded row must be removed
 // only after its replacement is written. Leaving either kind in place would put
 // two rows under one slug_kwd, and a slug-filtered read could return either.
+// cleanupPageIDs returns the page ids the post-write cleanup may delete: the
+// batch's stale and superseded ids, minus every id the batch itself wrote.
+// DeleteMergedWikiPages filters by id alone, and normalizing a page's storage
+// slug can hand a superseded row's id to another page written in the same batch
+// (a topic page stored as `entity/alpha` yields `topic/entity/alpha`, so its old
+// row id equals the entity page's id). Cleaning that id up would delete the row
+// WriteMerged just stored, while the batch still reports success.
+func cleanupPageIDs(tenant, kb string, stale, superseded []string, written []kccommon.Product) []string {
+	keep := make(map[string]struct{}, len(written))
+	for _, p := range written {
+		keep[datasetLevelID(tenant, kb, p)] = struct{}{}
+	}
+	ids := make([]string, 0, len(stale)+len(superseded))
+	for _, id := range append(append([]string{}, stale...), superseded...) {
+		if _, written := keep[id]; written {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func wikiPageRowIDsToDelete(tenant, kb string, affected map[string]struct{}, current, existingPages []kccommon.Product) (missing, superseded []string) {
 	expectedID := make(map[string]string, len(current))
 	for _, page := range current {
