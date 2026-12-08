@@ -111,7 +111,12 @@ type RunProgressFence struct {
 // therefore not required on its own. Returns the number of rows changed; zero
 // means the document no longer belongs to that run (or is gone), which the
 // caller reports instead of treating as an error.
-func (dao *DocumentDAO) ResetRunProgress(ctx context.Context, db *gorm.DB, id string, fence RunProgressFence, duration float64) (int64, error) {
+//
+// duration is optional for the same reason ClaimAt is: a caller that could not
+// read the claim stamp has no measurement to store, and must not overwrite the
+// duration an earlier progress flush wrote with a zero it did not observe. A
+// nil duration leaves the column untouched; the gauge is cleared either way.
+func (dao *DocumentDAO) ResetRunProgress(ctx context.Context, db *gorm.DB, id string, fence RunProgressFence, duration *float64) (int64, error) {
 	query := db.WithContext(ctx).Model(&entity.Document{}).Where("id = ?", id)
 	if fence.RunID != "" && fence.TaskID != "" {
 		query = query.Where(
@@ -127,10 +132,11 @@ func (dao *DocumentDAO) ResetRunProgress(ctx context.Context, db *gorm.DB, id st
 		// applies only while the row still carries none.
 		query = query.Where("process_begin_at IS NULL")
 	}
-	result := query.Updates(map[string]interface{}{
-		"progress":         float64(-1),
-		"process_duration": duration,
-	})
+	updates := map[string]interface{}{"progress": float64(-1)}
+	if duration != nil {
+		updates["process_duration"] = *duration
+	}
+	result := query.Updates(updates)
 	return result.RowsAffected, result.Error
 }
 

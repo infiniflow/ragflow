@@ -316,7 +316,7 @@ func TestMarkFailedOrStoppedSkipsFailureLogOnAlreadyTerminalTask(t *testing.T) {
 	}
 
 	ingestor := newUnitIngestor("test", 1)
-	settled, failed, stopped, gaugeOwned := ingestor.markFailedOrStopped(t.Context(), taskID, "run-"+taskID, "Task failed: timeout")
+	settled, failed, stopped, owned := ingestor.markFailedOrStopped(t.Context(), taskID, "run-"+taskID, "Task failed: timeout")
 	if !settled {
 		t.Fatal("an already-terminal task should settle without a retry")
 	}
@@ -326,8 +326,8 @@ func TestMarkFailedOrStoppedSkipsFailureLogOnAlreadyTerminalTask(t *testing.T) {
 	if stopped {
 		t.Fatal("a pre-existing COMPLETED task must not be reported as settled STOPPED")
 	}
-	if gaugeOwned {
-		t.Fatal("a COMPLETED run's gauge belongs to the success path, not to this reset")
+	if owned != "" {
+		t.Fatalf("a COMPLETED run's gauge belongs to the success path, not to this reset (owned=%q)", owned)
 	}
 	final, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
 	if err != nil {
@@ -616,5 +616,33 @@ func TestDeferTransientTaskClearsTheGaugeAfterAnUncertainTerminalWrite(t *testin
 	}
 	if doc.Progress != -1 {
 		t.Fatalf("document progress = %v, want -1 for the settled run", doc.Progress)
+	}
+
+	// The Ack that follows must not leave the run open: the confirmed status of
+	// this run is what the ledger and the terminal event have to carry.
+	runID := ""
+	if task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID); err != nil {
+		t.Fatalf("load task: %v", err)
+	} else if task.PipelineLogID != nil {
+		runID = *task.PipelineLogID
+	}
+	if runID == "" {
+		t.Fatal("seeded task carries no run identity")
+	}
+	run, err := dao.NewPipelineOperationLogDAO().GetByID(t.Context(), db, runID)
+	if err != nil {
+		t.Fatalf("load run: %v", err)
+	}
+	if run.OperationStatus != string(entity.TaskStatusFail) {
+		t.Fatalf("run operation status = %q, want %q after an Acked settlement", run.OperationStatus, entity.TaskStatusFail)
+	}
+	var terminalEvents int64
+	if err := db.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", runID, dao.EventTypeTerminal).
+		Count(&terminalEvents).Error; err != nil {
+		t.Fatalf("count terminal events: %v", err)
+	}
+	if terminalEvents != 1 {
+		t.Fatalf("terminal events = %d, want exactly 1 for the settled run", terminalEvents)
 	}
 }
