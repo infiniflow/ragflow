@@ -386,7 +386,7 @@ func settleConnectorStatus(ctx context.Context, tx *gorm.DB, connectorID, termin
 	if connectorID == "" {
 		return nil
 	}
-// Lock the connector row before the pending count so concurrent
+	// Lock the connector row before the pending count so concurrent
 	// settlements of sibling tasks serialize. A count cannot see another
 	// transaction's uncommitted terminal update, so without the lock two
 	// settlements could both observe the sibling as RUNNING and both write
