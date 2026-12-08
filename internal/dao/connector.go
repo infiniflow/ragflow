@@ -168,14 +168,19 @@ func (dao *ConnectorDAO) LinkDatasetConnectorsTx(ctx context.Context, tx *gorm.D
 			return nil, err
 		}
 
-		taskID, err := scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true)
+		identities, err := loadSyncLogIdentities(ctx, tx, connector.ID, []string{kbID})
+		if err != nil {
+			return nil, err
+		}
+		identity := identities[kbID]
+		taskID, err := scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true, identity)
 		if err != nil {
 			return nil, err
 		}
 		taskIDs = append(taskIDs, taskID)
 
 		if connectorConfigBool(fullConnector.Config, "sync_deleted_files") {
-			taskID, err = scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false)
+			taskID, err = scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false, identity)
 			if err != nil {
 				return nil, err
 			}
@@ -247,8 +252,18 @@ func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB
 			return err
 		}
 
+		kbIDs := make([]string, 0, len(mappings))
 		for _, mapping := range mappings {
-			taskID, err := scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypeSync, false)
+			kbIDs = append(kbIDs, mapping.KbID)
+		}
+		identities, err := loadSyncLogIdentities(ctx, tx, connectorID, kbIDs)
+		if err != nil {
+			return err
+		}
+
+		for _, mapping := range mappings {
+			identity := identities[mapping.KbID]
+			taskID, err := scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypeSync, false, identity)
 			if err != nil {
 				return err
 			}
@@ -256,7 +271,7 @@ func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB
 				taskIDs = append(taskIDs, taskID)
 			}
 			if connectorConfigBool(connector.Config, "sync_deleted_files") {
-				taskID, err = scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypePrune, false)
+				taskID, err = scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypePrune, false, identity)
 				if err != nil {
 					return err
 				}
@@ -366,13 +381,18 @@ func (dao *ConnectorDAO) RebuildConnector(ctx context.Context, db *gorm.DB, conn
 			return err
 		}
 
-		taskID, err := createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true)
+		identities, err := loadSyncLogIdentities(ctx, tx, connector.ID, []string{kbID})
+		if err != nil {
+			return err
+		}
+		identity := identities[kbID]
+		taskID, err := createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true, identity)
 		if err != nil {
 			return err
 		}
 		taskIDs = append(taskIDs, taskID)
 		if syncDeletedFiles, _ := connector.Config["sync_deleted_files"].(bool); syncDeletedFiles {
-			taskID, err = createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false)
+			taskID, err = createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false, identity)
 			if err != nil {
 				return err
 			}
@@ -419,7 +439,7 @@ const (
 	connectorTaskTypePrune = "prune"
 )
 
-func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool) (string, error) {
+func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool, identity syncLogIdentity) (string, error) {
 	fromBeginning := "0"
 	if reindex {
 		fromBeginning = "1"
@@ -436,10 +456,10 @@ func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, t
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		TotalDocsIndexed: 0,
-	})
+	}, identity)
 }
 
-func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool) (string, error) {
+func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool, identity syncLogIdentity) (string, error) {
 	var scheduled entity.SyncLogs
 	err := tx.WithContext(ctx).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, string(entity.TaskStatusSchedule)).
@@ -498,7 +518,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		TotalDocsIndexed: totalDocsIndexed,
-	})
+	}, identity)
 }
 
 func connectorConfigBool(config map[string]interface{}, key string) bool {
