@@ -113,8 +113,8 @@ Querit Search finds web pages for a query. Configure **API Key** and **Query**, 
 
 | Setting | Description |
 | --- | --- |
-| Result count | Maximum number of documents. Defaults to `10`. |
-| Chunks per document | Number of content chunks requested for each document. |
+| Result count | Maximum number of documents, from 1 to 100. Leave empty to use Querit's default. |
+| Chunks per document | Deprecated option for the number of snippets per document. Leave empty to use Querit's default. Values above `1` require a Querit Enterprise plan. |
 | Sites to include / Sites to exclude | Limit results to selected sites or exclude them. |
 | Time range | Restrict results by date. |
 | Countries to include / Languages to include | Restrict results by country or language. |
