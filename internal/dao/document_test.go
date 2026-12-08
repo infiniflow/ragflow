@@ -628,6 +628,70 @@ func TestDocumentDAOGetParsingStatusByKBID(t *testing.T) {
 	}
 }
 
+// The per-dataset counts follow the status the document list shows: the latest
+// task when one exists, otherwise the legacy run column.
+func TestDocumentDAOGetParsingStatusByKBIDs(t *testing.T) {
+	db := setupDocumentTestDB(t)
+	if err := db.AutoMigrate(&entity.IngestionTask{}); err != nil {
+		t.Fatalf("migrate IngestionTask: %v", err)
+	}
+	if err := db.Exec("ALTER TABLE document ADD COLUMN run TEXT").Error; err != nil {
+		t.Fatalf("add legacy run fixture column: %v", err)
+	}
+
+	docs := []struct {
+		kbID, id, run, task string
+	}{
+		{kbID: "kb-task", id: "task-done", task: common.COMPLETED},
+		{kbID: "kb-task", id: "task-failed", task: common.FAILED},
+		{kbID: "kb-task", id: "task-created", task: common.CREATED},
+		{kbID: "kb-task", id: "task-wins-over-run", run: "3", task: common.RUNNING},
+		{kbID: "kb-legacy", id: "legacy-done-1", run: "3"},
+		{kbID: "kb-legacy", id: "legacy-done-2", run: "3"},
+		{kbID: "kb-legacy", id: "legacy-failed", run: "4"},
+		{kbID: "kb-legacy", id: "legacy-stopped", run: "2"},
+		{kbID: "kb-legacy", id: "legacy-running", run: "1"},
+		{kbID: "kb-legacy", id: "legacy-scheduled", run: "5"},
+		{kbID: "kb-legacy", id: "legacy-unstarted", run: "0"},
+		{kbID: "kb-not-requested", id: "other-done", run: "3"},
+	}
+	for _, doc := range docs {
+		if err := db.Create(&entity.Document{ID: doc.id, KbID: doc.kbID, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+			t.Fatalf("create %s: %v", doc.id, err)
+		}
+		if doc.run != "" {
+			if err := db.Table("document").Where("id = ?", doc.id).UpdateColumn("run", doc.run).Error; err != nil {
+				t.Fatalf("set legacy run for %s: %v", doc.id, err)
+			}
+		}
+		if doc.task != "" {
+			if err := db.Create(&entity.IngestionTask{ID: "task-" + doc.id, DocumentID: doc.id, Status: doc.task}).Error; err != nil {
+				t.Fatalf("create task for %s: %v", doc.id, err)
+			}
+		}
+	}
+
+	got, err := NewDocumentDAO().GetParsingStatusByKBIDs(t.Context(), db, []string{"kb-task", "kb-legacy", "kb-empty"})
+	if err != nil {
+		t.Fatalf("GetParsingStatusByKBIDs failed: %v", err)
+	}
+	want := map[string]map[string]int64{
+		"kb-task":   {"unstart_count": 1, "running_count": 1, "cancel_count": 0, "done_count": 1, "fail_count": 1},
+		"kb-legacy": {"unstart_count": 2, "running_count": 1, "cancel_count": 1, "done_count": 2, "fail_count": 1},
+		"kb-empty":  {"unstart_count": 0, "running_count": 0, "cancel_count": 0, "done_count": 0, "fail_count": 0},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got counts for %d datasets, want %d: %#v", len(got), len(want), got)
+	}
+	for kbID, wantCounts := range want {
+		for field, wantCount := range wantCounts {
+			if got[kbID][field] != wantCount {
+				t.Errorf("%s %s = %d, want %d", kbID, field, got[kbID][field], wantCount)
+			}
+		}
+	}
+}
+
 func sp(s string) *string { return &s }
 
 func TestDocumentListParserConfigsByKBIDs(t *testing.T) {
