@@ -75,25 +75,17 @@ config:
         rule: |
           - `name` is the statement itself, one or two sentences that read on their own. Resolve
             every relative time to an absolute date inside it ("yesterday" → "on November 12, 2024").
-          - `description` is a short, contiguous verbatim quote from the current conversation
-            window that supports the statement. Preserve the original wording and punctuation;
-            do not quote the earlier context, paraphrase or invent a quote. Leave it empty when
-            no single source passage supports the statement.
+          - `description` is a short verbatim quote from the current window supporting the statement;
+            leave empty if none directly supports it.
           - `fact_type` decides the fold: "world" for objective truth and for the user's
             preferences, rules, corrections, constraints, plans and traits, even when stated in a
-            conversation; "assistant" for what the agent itself did, tried, found or decided.
-          - For an illustrative example, sample config, or hypothetical field shown by the assistant
-            ("for example", "e.g.", "sample", "such as") without explicit user adoption, never set
-            `fact_type` to "world" or state it as the user's requirement/project rule; set `fact_type`
-            to "assistant" and mark it in `name` as an illustrative example (keep real assistant
-            recommendations, methods, and worked steps).
+            conversation; "assistant" for what the agent itself did, tried, found or decided (or
+            unadopted illustrative examples).
           - `fact_kind` "event" needs occurred_start and occurred_end; "conversation" needs neither.
           - Resolve generic references to names when both appear ("my roommate" + "Emily" →
-            "Emily (user's roommate)").
-            Preserve explicitly stated qualifiers needed to identify the object of the claim.
+            "Emily (user's roommate)"), preserving identifying qualifiers.
           - One row is one claim: never fold two items, events or values; duplicates stay one row.
-          - Keep the numbers, dates, names and titles given; drop filler only.
-          - Only what the source states or clearly implies. No speculation, no hypotheticals.
+          - Keep numbers, dates, names and titles given; drop filler only. No speculation.
   # The compiler renders {observation_time} with the moment the conversation
   # happened, not with the extraction clock. An imported conversation from 2024
   # must not resolve "March 29" to the year the job ran.
@@ -119,6 +111,13 @@ config:
     - Expertise: skills, knowledge, certifications.
     - Context that explains later work: projects, problems, constraints.
     - What the agent itself did, found, changed, or failed at.
+    - Quote `description` contiguously from the current window with original wording and
+      punctuation; do not quote earlier context or paraphrase.
+    - For an illustrative example, sample config, or hypothetical field shown by the assistant
+      ("for example", "e.g.", "sample", "such as") without explicit user adoption, never set
+      `fact_type` to "world" or state it as the user's requirement/project rule; set `fact_type`
+      to "assistant" and mark it in `name` as an illustrative example (keep real assistant
+      recommendations, methods, and worked steps).
 
     What to drop:
     - Greetings, thanks, "ok", "sounds good".

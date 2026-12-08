@@ -352,9 +352,10 @@ func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
 	})
 	rows, code, err := service.searchFactsWithArms(t.Context(), memoryFactsTestMemories(),
 		map[string]interface{}{"message_type": []string{"memory_facts"}}, memoryValidityFilter{},
-		"Summarize the project", 2, 0,
-		map[string]interface{}{"arms": "bm25", "raw_quota": 1, "fact_trace_id": "test-trace"})
-	if err != nil || code != 0 || len(rows) != 2 || rows[0]["message_type"] != "raw" || rows[1]["message_id"] != "12" {
+		"Summarize the project", 3, 0,
+		map[string]interface{}{"arms": "bm25", "fact_trace_id": "test-trace"})
+	if err != nil || code != 0 || len(rows) != 3 || rows[0]["message_type"] != "raw" ||
+		rows[1]["message_id"] != "11" || rows[2]["message_id"] != "12" {
 		t.Fatalf("recall returned rows %v, code %v, error %v", rows, code, err)
 	}
 	files, err := filepath.Glob(filepath.Join(dir, "test-trace-*.json"))
@@ -373,7 +374,7 @@ func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
 	for _, decision := range trace.FusionDecisions {
 		decisions[decision.MessageID] = decision
 	}
-	if len(decisions) != 2 || decisions["11"].RRFOriginalRank != 1 || decisions["11"].FactReturned ||
+	if len(decisions) != 2 || decisions["11"].RRFOriginalRank != 1 || !decisions["11"].FactReturned ||
 		decisions["12"].RRFOriginalRank != 2 || !decisions["12"].FactReturned {
 		t.Fatalf("persisted fusion decisions = %+v", decisions)
 	}
@@ -383,14 +384,15 @@ func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
 	}
 	for _, name := range []string{"bm25", "rrf", "chronology"} {
 		if stage := stages[name]; stage.Candidates != 2 || len(stage.Facts) != 2 {
-			t.Fatalf("stage %s = %+v, want both Facts before transcript deduplication", name, stage)
+			t.Fatalf("stage %s = %+v, want both Facts before raw passages", name, stage)
 		}
 	}
 	for _, name := range []string{"after_raw_passages", "before_page", "returned"} {
 		stage := stages[name]
-		if stage.Candidates != 2 || len(stage.Facts) != 1 ||
-			stage.Facts[0].MessageID != "12" || stage.Facts[0].Rank != 2 {
-			t.Fatalf("stage %s = %+v, want the remaining Fact in the second slot", name, stage)
+		if stage.Candidates != 3 || len(stage.Facts) != 2 ||
+			stage.Facts[0].MessageID != "11" || stage.Facts[0].Rank != 2 ||
+			stage.Facts[1].MessageID != "12" || stage.Facts[1].Rank != 3 {
+			t.Fatalf("stage %s = %+v, want raw passage ahead of both retained Facts", name, stage)
 		}
 	}
 }
