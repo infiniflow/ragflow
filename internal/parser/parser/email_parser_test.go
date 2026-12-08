@@ -27,6 +27,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"golang.org/x/text/encoding/korean"
 )
@@ -1438,6 +1439,37 @@ func TestParseEML_RawEightBitHeadersUseMessageCharset(t *testing.T) {
 	}
 	if meta, _ := content["metadata"].(map[string]any); meta["x-mailer"] != "사내 메일" {
 		t.Errorf("metadata x-mailer = %q, want 사내 메일", meta["x-mailer"])
+	}
+}
+
+// TestParseEML_RawEightBitHeadersKeepEncodedWords covers a raw 8-bit header
+// that also holds an encoded-word, in a charset that is not ASCII-compatible:
+// only the raw text is converted, so the encoded-word still decodes.
+func TestParseEML_RawEightBitHeadersKeepEncodedWords(t *testing.T) {
+	utf16le := func(s string) string {
+		var b strings.Builder
+		for _, r := range utf16.Encode([]rune(s)) {
+			b.WriteByte(byte(r))
+			b.WriteByte(byte(r >> 8))
+		}
+		return b.String()
+	}
+	raw := strings.Join([]string{
+		"From: hong@example.com",
+		"Subject: " + utf16le("안녕 ") + "=?utf-8?Q?Hi?=",
+		"Content-Type: text/plain; charset=utf-16le",
+		"",
+		utf16le("본문"),
+	}, "\r\n")
+
+	content := mustParseEML(t, strings.NewReader(raw), []string{"subject"})
+	if want := "안녕 Hi"; content["subject"] != want {
+		t.Errorf("subject = %q, want %q", content["subject"], want)
+	}
+
+	// A header with only raw text is converted whole.
+	if got := decodeRawHeaderSpans(eucKR(t, "회의 안내"), "euc-kr"); got != "회의 안내" {
+		t.Errorf("decodeRawHeaderSpans = %q, want 회의 안내", got)
 	}
 }
 

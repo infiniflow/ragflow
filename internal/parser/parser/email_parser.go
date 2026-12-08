@@ -226,6 +226,33 @@ func decodeHeaderWord(val string) string {
 	return decoded
 }
 
+// encodedWordRe matches an RFC 2047 encoded-word.
+var encodedWordRe = regexp.MustCompile(`=\?[^?\s]+\?[BbQq]\?[^?\s]*\?=`)
+
+// decodeRawHeaderSpans converts the raw 8-bit text of a header value from
+// charset to UTF-8 and leaves its encoded-words as they are, so that
+// decodeHeaderWord can still find them. Converting the whole value would
+// turn an ASCII encoded-word into other text when the charset is not
+// ASCII-compatible, such as UTF-16.
+func decodeRawHeaderSpans(v, charset string) string {
+	var out strings.Builder
+	last := 0
+	convert := func(span string) {
+		if span == "" {
+			return
+		}
+		decoded, _ := charsetlib.DecodeToUTF8([]byte(span), charset)
+		out.Write(decoded)
+	}
+	for _, loc := range encodedWordRe.FindAllStringIndex(v, -1) {
+		convert(v[last:loc[0]])
+		out.WriteString(v[loc[0]:loc[1]])
+		last = loc[1]
+	}
+	convert(v[last:])
+	return out.String()
+}
+
 // -- .eml parsing (RFC 5322 with multipart support) --
 
 func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
@@ -259,8 +286,7 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 				body = io.MultiReader(&consumed, msg.Body)
 				headerCharsetRead = true
 			}
-			decoded, _ := charsetlib.DecodeToUTF8([]byte(v), headerCharset)
-			v = string(decoded)
+			v = decodeRawHeaderSpans(v, headerCharset)
 		}
 		return decodeHeaderWord(v)
 	}
