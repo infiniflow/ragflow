@@ -1953,7 +1953,7 @@ func (p *Parser) parseAdminSetRoleDefaultModel() (*Command, error) {
 	case TokenChat:
 		modelType = "chat"
 	case TokenVision:
-		modelType = "vision"
+		modelType = "vlm"
 	case TokenEmbedding:
 		modelType = "embedding"
 	case TokenRerank:
@@ -2056,7 +2056,7 @@ func (p *Parser) parseAdminResetCommand() (*Command, error) {
 	case TokenChat:
 		modelType = "chat"
 	case TokenVision:
-		modelType = "vision"
+		modelType = "vlm"
 	case TokenEmbedding:
 		modelType = "embedding"
 	case TokenRerank:

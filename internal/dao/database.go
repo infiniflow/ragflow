@@ -257,25 +257,24 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 		return "real", "0.2"
 	case "dialog.vector_similarity_weight":
 		return "real", "0.3"
-	// dialog.description: peewee TextField created it as text, the Go model
+	// dialog.description: existing tables store it as text, the Go model
 	// declares longtext — a type change MySQL can only apply by copying the
 	// whole table. Keep the stored text for existing tables; new tables get
 	// longtext.
 	case "dialog.description":
 		return "text", ""
 	// dialog.llm_id / dialog.rerank_id: the stored default may or may not be
-	// present depending on which Python release created the column, and gorm
+	// present depending on which release created the column, and gorm
 	// reconciles defaults bidirectionally. Adopt the stored default state so
 	// either stored shape converges without DDL.
 	case "dialog.llm_id", "dialog.rerank_id":
 		return "model_ref", ""
-	// document content_hash / size / source_type / status: peewee does not
-	// emit DEFAULT into DDL (verified against its Field.ddl), so the columns
-	// created by create_tables carry no DB-level default, while the Go model
-	// declares defaults on all four — gorm would MODIFY each column on the
-	// first Go start to add the default. Adopt the stored default state; new
-	// tables keep the declared rendering. source_type reuses the varchar(128)
-	// model_ref kind.
+	// document content_hash / size / source_type / status: the historical DDL
+	// emits no DEFAULT, so the columns created by create_tables carry no
+	// DB-level default, while the Go model declares defaults on all four —
+	// gorm would MODIFY each column on the first Go start to add the default.
+	// Adopt the stored default state; new tables keep the declared rendering.
+	// source_type reuses the varchar(128) model_ref kind.
 	case "document.content_hash":
 		return "category", ""
 	case "document.size":
@@ -284,13 +283,13 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 		return "model_ref", ""
 	case "document.status":
 		return "char1", ""
-	// file_commit.comments: peewee TextField created it as text, the Go model
+	// file_commit.comments: existing tables store it as text, the Go model
 	// declares longtext — a type change MySQL can only apply by copying the
 	// whole table. Keep the stored text for existing tables; new tables get
 	// longtext.
 	case "file_commit.comments":
 		return "text", ""
-	// knowledgebase.parser_config: the Python release's custom JSONField
+	// knowledgebase.parser_config: the historical custom JSONField
 	// subclasses LongTextField, so the stored column is longtext while the Go
 	// model declares type:json — a type change MySQL can only apply by
 	// copying the whole table. Keep the stored longtext for existing tables;
@@ -298,32 +297,32 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	case "knowledgebase.parser_config":
 		return "json", ""
 	// knowledgebase.parser_id / permission and the memory varchar columns:
-	// peewee does not emit DEFAULT into DDL, so columns it created carry no
+	// the historical DDL emits no DEFAULT, so columns created then carry no
 	// DB-level default while the Go model declares defaults — gorm would
 	// MODIFY each on the first Go start. Where a stored default does exist
-	// (columns created by Python's migration scripts), adopting it avoids
-	// the same ALTER in reverse. The policies are direction-agnostic: adopt
-	// the stored default state whatever it is.
+	// (columns created by migration scripts), adopting it avoids the same
+	// ALTER in reverse. The policies are direction-agnostic: adopt the
+	// stored default state whatever it is.
 	case "knowledgebase.parser_id":
 		return "category", "naive"
 	case "knowledgebase.permission", "memory.permissions", "user_canvas.permission":
 		return "short_status", "me"
 	case "memory.storage_type", "memory.forgetting_policy":
 		return "category", "table"
-	// user_canvas.tags: the Python release added it through its migration
-	// helper, whose apply_default step writes DEFAULT ''; whether a DB-level
-	// default survived depends on the creating path. Adopt the stored default
+	// user_canvas.tags: a migration added it through its helper, whose
+	// apply_default step writes DEFAULT ''; whether a DB-level default
+	// survived depends on the creating path. Adopt the stored default
 	// state; new tables keep the declared rendering.
 	case "user_canvas.tags":
 		return "extra", ""
-	// user_canvas.description: peewee TextField created it as text, the Go
+	// user_canvas.description: existing tables store it as text, the Go
 	// model declares longtext — a type change MySQL can only apply by copying
 	// the whole table. Keep the stored text for existing tables; new tables
 	// get longtext.
 	case "user_canvas.description":
 		return "text", ""
 	// llm_factories.logo, mcp_server.description and the memory prompt
-	// columns: peewee TextField created them as text, the Go model declares
+	// columns: existing tables store them as text, the Go model declares
 	// longtext — a type change MySQL can only apply by copying the whole
 	// table. Keep the stored text for existing tables; new tables get
 	// longtext.
@@ -331,14 +330,14 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 		"memory.description", "memory.system_prompt", "memory.user_prompt":
 		return "text", ""
 	// pipeline_operation_log.progress_msg, search.description and the
-	// sync_logs message columns: same peewee TextField → Go type:longtext
+	// sync_logs message columns: same stored-text vs Go type:longtext
 	// signature. Keep the stored text for existing tables; new tables get
 	// longtext.
 	case "pipeline_operation_log.progress_msg", "search.description",
 		"sync_logs.error_msg", "sync_logs.full_exception_trace":
 		return "text", ""
-	// pipeline_operation_log.task_type: peewee does not emit DEFAULT into
-	// DDL, so tables it created carry no DB-level default while the Go model
+	// pipeline_operation_log.task_type: the historical DDL emits no DEFAULT,
+	// so tables created then carry no DB-level default while the Go model
 	// declares default:'' — gorm would MODIFY the column on the first Go
 	// start. Adopt the stored default state; new tables keep the declared
 	// rendering.
@@ -434,7 +433,7 @@ func isVastbaseMetaDB(db *gorm.DB) bool {
 
 // newVastbaseDialector builds the metadata-database dialector. lib/pq is the
 // driver (DriverName "postgres"), matching the document engine's connection to
-// the same instance; WithoutReturning is the peewee returning_clause=False
+// the same instance; WithoutReturning is the returning_clause=False
 // escape hatch, off by default because plain RETURNING is how GORM reads back
 // auto-increment ids.
 //

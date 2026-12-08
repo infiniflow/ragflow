@@ -1916,7 +1916,7 @@ optionsLoop:
 			p.nextToken()
 
 		case TokenVision:
-			modelTypes = append(modelTypes, "vision")
+			modelTypes = append(modelTypes, "vlm")
 			p.nextToken()
 
 		case TokenChat:
@@ -2419,7 +2419,7 @@ func (p *Parser) parseAPISetDefault() (*Command, error) {
 	case TokenChat:
 		modelType = "chat"
 	case TokenVision:
-		modelType = "vision"
+		modelType = "vlm"
 	case TokenEmbedding:
 		modelType = "embedding"
 	case TokenRerank:
@@ -2617,7 +2617,7 @@ func (p *Parser) parseAPIResetDefaultModel() (*Command, error) {
 	case TokenChat:
 		modelType = "chat"
 	case TokenVision:
-		modelType = "vision"
+		modelType = "vlm"
 	case TokenEmbedding:
 		modelType = "embedding"
 	case TokenRerank:
@@ -3370,21 +3370,19 @@ optionsLoop:
 				effort = "xhigh"
 			}
 			p.nextToken()
-			break optionsLoop
 		case TokenVerbosity:
 			p.nextToken() // pass VERBOSITY
 			switch p.curToken.Type {
 			case TokenLow:
 				verbosity = "low"
 			case TokenMedium:
-				verbosity = "median"
+				verbosity = "medium"
 			case TokenHigh:
 				verbosity = "high"
 			default:
 				return nil, fmt.Errorf("invalid verbosity level")
 			}
 			p.nextToken()
-			break optionsLoop
 		case TokenSemicolon:
 			p.nextToken()
 			break optionsLoop // done

@@ -1141,9 +1141,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       noChange: 'No changes were made; nothing was submitted.',
       processingTip:
         'Submitted. The chunk is being processed in the background.',
-      updated: 'Chunk content updated. Please review the latest content.',
-      processingLater:
-        'Still processing in the background. Please check again later.',
       type: 'Type',
       docType: {
         image: 'Image',
@@ -2286,7 +2283,10 @@ Example: Virtual Hosted Style`,
       modelTypeFilter: 'Filter by model type',
       recommended: 'Recommended',
       settings: 'Settings',
+      account: 'Account',
       profile: 'Account',
+      profilePage: 'Profile',
+      preferences: 'Preferences',
       displayLanguage: 'Display language',
       avatar: 'Avatar',
       avatarTip: 'This will be displayed on your profile.',

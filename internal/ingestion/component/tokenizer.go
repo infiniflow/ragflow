@@ -408,7 +408,16 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	// just chunks+full_text. Because it enumerates the slice after filtering,
 	// the values are contiguous and 0-based within Go.
 	for i := range chunks {
-		chunks[i].ChunkOrderInt = intPtr(i)
+		ck := &chunks[i]
+		ck.ChunkOrderInt = intPtr(i)
+		// Resolve the source strings and extractor lists once, before any
+		// search mode runs. The normalized arrays also go to the index.
+		if err := normalizeTokenizerTerms(ck, ck.Questions, "question_kwd", "question_tks", "\n", nil); err != nil {
+			return nil, fmt.Errorf("tokenizer: normalize chunk[%d] questions: %w", i, err)
+		}
+		if err := normalizeTokenizerTerms(ck, ck.Keywords, "important_kwd", "important_tks", ",", sanitizeKeywordTerm); err != nil {
+			return nil, fmt.Errorf("tokenizer: normalize chunk[%d] keywords: %w", i, err)
+		}
 	}
 
 	language := globals.GlobalOrInput(ctx, inputs, "lang", "English")
@@ -959,6 +968,41 @@ func declaredTitleTokens(chunks []schema.ChunkDoc) []string {
 	return out
 }
 
+// normalizeTokenizerTerms gives a non-empty explicit DSL string precedence;
+// absent/empty strings fall back to a valid extractor list. Questions split on
+// newlines and keywords on English commas only, preserving empty elements and
+// the original boundaries of pre-existing list entries. If the effective list
+// changes, discard inherited tokens for the old list; full-text mode rebuilds
+// them, while embedding-only mode does not manufacture full-text tokens.
+func normalizeTokenizerTerms(ck *schema.ChunkDoc, explicit, termsKey, tokensKey, separator string, cleanTerm func(string) string) error {
+	previous, _ := ck.GetExtraStringSlice(termsKey)
+	terms := previous
+	if explicit != "" {
+		terms = strings.Split(explicit, separator)
+	}
+	if cleanTerm != nil && len(terms) > 0 {
+		terms = slices.Clone(terms)
+		for i, term := range terms {
+			terms[i] = cleanTerm(term)
+		}
+	}
+	if len(terms) == 0 {
+		delete(ck.Extra, termsKey)
+		delete(ck.Extra, tokensKey)
+		return nil
+	}
+	if slices.Equal(terms, previous) {
+		return nil
+	}
+	delete(ck.Extra, tokensKey)
+	return ck.SetExtraValue(termsKey, terms)
+}
+
+func tokenizerTermText(ck *schema.ChunkDoc, termsKey, separator string) string {
+	terms, _ := ck.GetExtraStringSlice(termsKey)
+	return strings.Join(terms, separator)
+}
+
 // tokenizeChunks annotates each chunk with title_tks, content_ltks,
 // and (when applicable) question_tks / important_tks / summary fields,
 // matching the upstream tokenize_chunks() step.
@@ -981,12 +1025,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 		ck.TitleTks = titleTk
 		ck.TitleSmTks = titleSmTk
 
-		// Question / keyword / summary fields are optional. The
-		// path branches on each independently.
-		if q := ck.Questions; q != "" {
-			if err = ck.SetExtraValue("question_kwd", strings.Split(q, "\n")); err != nil {
-				return fmt.Errorf("tokenizer: question keywords marshal: %w", err)
-			}
+		if q := tokenizerTermText(ck, "question_kwd", "\n"); q != "" {
 			qt, err := tok.Tokenize(q)
 			if err != nil {
 				return fmt.Errorf("tokenizer: question tokenize: %w", err)
@@ -995,24 +1034,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 				return fmt.Errorf("tokenizer: question tokens marshal: %w", err)
 			}
 		}
-		if kw := ck.Keywords; kw != "" {
-			// Split keywords on the ENGLISH COMMA ONLY. The keyword_prompt
-			// contract specifies "delimited by ENGLISH COMMA", so CJK commas,
-			// semicolons and newlines stay part of the keyword rather than
-			// acting as separators. strings.Split also preserves empty
-			// elements, matching "a,,b".split(",") == ["a","","b"]
-			// Each piece is then bounded to the ES keyword field byte limit and
-			// truncated at a UTF-8 character boundary.
-			rawParts := strings.Split(kw, ",")
-			kwdParts := make([]string, len(rawParts))
-			for i, part := range rawParts {
-				// Empty parts are intentionally preserved to match the contract
-				// tested by TestTokenizerComponent_ImportantKwd_PreservesEmptyElements.
-				kwdParts[i] = sanitizeKeywordTerm(part)
-			}
-			if err = ck.SetExtraValue("important_kwd", kwdParts); err != nil {
-				return fmt.Errorf("tokenizer: keyword list marshal: %w", err)
-			}
+		if kw := tokenizerTermText(ck, "important_kwd", ","); kw != "" {
 			it, err := tok.Tokenize(kw)
 			if err != nil {
 				return fmt.Errorf("tokenizer: keyword tokenize: %w", err)
@@ -1073,9 +1095,9 @@ func concatFields(ck schema.ChunkDoc, fields []string) string {
 		case "text":
 			b.WriteString(schema.ContextualText(ck))
 		case "questions":
-			b.WriteString(ck.Questions)
+			b.WriteString(tokenizerTermText(&ck, "question_kwd", "\n"))
 		case "keywords":
-			b.WriteString(ck.Keywords)
+			b.WriteString(tokenizerTermText(&ck, "important_kwd", ","))
 		case "summary":
 			b.WriteString(ck.Summary)
 		default:

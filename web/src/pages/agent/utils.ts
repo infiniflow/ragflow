@@ -1,5 +1,5 @@
 import { FileType } from '@/constants/file';
-import { extraExtractorParams } from '@/ee/pages/agent/extractor-params-private';
+import { extraExtractorParams } from '@/ee/utils/extractor-params-private';
 import { pickAdditionalParserSetupParams } from '@/ee/utils/parser-setup-params';
 import {
   DSL,

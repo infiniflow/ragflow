@@ -70,9 +70,8 @@ type webhookPayloadKey struct{}
 // have permission..." — the choice must stay at the HTTP layer where
 // each handler knows its own spec.
 //
-// Mirrors python: api/apps/restful_apis/agent_api.py:1570
-// (`UserCanvasService.get_by_id(agent_id)`), with the same IDOR guard
-// the chat handler uses.
+// The read uses the same IDOR guard the chat handler uses: a canvas owned
+// by another tenant is reported as not found.
 func (s *AgentService) LoadCanvasByID(ctx context.Context, canvasID string) (*entity.UserCanvas, error) {
 	return s.loadCanvasForUser(ctx, canvasID, permission.OperationRead)
 }
@@ -84,9 +83,6 @@ func (s *AgentService) LoadCanvasByID(ctx context.Context, canvasID string) (*en
 // The payload is intentionally passed via context value (rather than a new
 // RunAgent parameter) to keep the public RunAgent signature stable for
 // the existing chat tests.
-//
-// Mirrors python: api/apps/restful_apis/agent_api.py:2125
-// (`canvas.run(..., webhook_payload=clean_request)`).
 func (s *AgentService) RunAgentWithWebhook(
 	ctx context.Context, canvasID string, payload map[string]any,
 ) (<-chan canvas.RunEvent, error) {
@@ -1456,9 +1452,8 @@ func agentSettingsChanged(canvas *entity.UserCanvas, patch map[string]interface{
 }
 
 // ResetAgent clears the per-run state of a canvas (history, retrieval,
-// memory, path) and zeroes every "sys.*" / "env.*" global, mirroring
-// the Python handler at api/apps/restful_apis/agent_api.py:992. The
-// reset transform is a pure DSL mutation; the persisted row in
+// memory, path) and zeroes every "sys.*" / "env.*" global. The reset
+// transform is a pure DSL mutation; the persisted row in
 // user_canvas.dsl is rewritten in place and the freshly reset DSL is
 // returned so the caller can render it back to the client without an
 // extra GET.

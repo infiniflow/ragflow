@@ -65,7 +65,7 @@ func TestParseAddModelWithDimensions(t *testing.T) {
 					"models": []map[string]interface{}{
 						{
 							"model_name":  "x1",
-							"model_types": []string{"chat", "vision"},
+							"model_types": []string{"chat", "vlm"},
 							"max_tokens":  1024,
 							"thinking":    true,
 						},
@@ -76,7 +76,7 @@ func TestParseAddModelWithDimensions(t *testing.T) {
 						},
 						{
 							"model_name":  "x3",
-							"model_types": []string{"vision"},
+							"model_types": []string{"vlm"},
 							"max_tokens":  1024,
 							"thinking":    true,
 						},
@@ -684,6 +684,25 @@ func TestParseChatEffort(t *testing.T) {
 			}
 			if cmd.Params["effort"] != tc.effort || cmd.Params["thinking"] != tc.thinking {
 				t.Fatalf("unexpected chat settings: %#v", cmd.Params)
+			}
+		})
+	}
+}
+
+func TestParseChatOptionsInAnyOrder(t *testing.T) {
+	for _, input := range []string{
+		"chat effort high verbosity medium message 'hi';",
+		"chat verbosity medium message 'hi' effort high;",
+		"chat message 'hi' effort high verbosity medium;",
+	} {
+		t.Run(input, func(t *testing.T) {
+			cmd, err := NewParser(input).Parse(APIMode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cmd.Params["effort"] != "high" || cmd.Params["verbosity"] != "medium" ||
+				!reflect.DeepEqual(cmd.Params["messages"], []string{"hi"}) {
+				t.Fatalf("unexpected chat parameters: %#v", cmd.Params)
 			}
 		})
 	}

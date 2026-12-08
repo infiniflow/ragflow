@@ -8,7 +8,7 @@ export function useCreateCategorizeFormSchema() {
   const FormSchema = z.object({
     query: z.string().optional(),
     ...LlmSettingSchema,
-    message_history_window_size: z.coerce.number(),
+    message_history_window_size: z.coerce.number().int(),
     items: z.array(
       z
         .object({

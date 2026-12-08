@@ -76,6 +76,7 @@ export function ModelRow({
       <div className="flex items-center gap-2 shrink-0">
         <ModelVerifyButton
           status={verifyStatus}
+          disabled={hideActions}
           onVerify={onVerify}
           modelName={model.name}
         />
