@@ -41,7 +41,10 @@ func NewDeepDocModel(baseURL map[string]string, urlSuffix URLSuffix) *DeepDocMod
 			URLSuffix:        urlSuffix,
 			AllowEmptyAPIKey: true,
 		},
-		httpClient: common.GetSSRFHTTPClient(),
+		// DeepDoc inference endpoints are self-hosted and often private.
+		// Use the scheme-safe client (allows private hosts) rather than the
+		// public-IP-only SSRF client, matching DeepDoc's inference client.
+		httpClient: common.GetSchemeSafeHTTPClient(),
 	}
 }
 

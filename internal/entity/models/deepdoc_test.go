@@ -77,3 +77,33 @@ func TestDeepDocDriverRejectsUnhealthyAndMissingEndpoints(t *testing.T) {
 		t.Fatalf("unhealthy endpoint error = %v, want a health error", err)
 	}
 }
+
+// TestDeepDocVerifyAcceptsPrivateEndpoint proves that provider verification
+// uses the same network policy as DeepDoc inference itself: self-hosted
+// inference endpoints are typically private (e.g. 192.168.x.x or loopback)
+// and must not be rejected by the public-IP SSRF guard.
+func TestDeepDocVerifyAcceptsPrivateEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	driver, err := NewModelFactory().CreateModelDriver("DeepDoc", nil, URLSuffix{})
+	if err != nil {
+		t.Fatalf("CreateModelDriver(DeepDoc): %v", err)
+	}
+	// Deliberately keep the driver's real httpClient — replacing it with
+	// server.Client() would bypass the SSRF guard under test.
+	verifier, ok := driver.(ocrConnectionVerifier)
+	if !ok {
+		t.Fatalf("DeepDoc driver %T does not support OCR connection verification", driver)
+	}
+	baseURL := server.URL // httptest binds 127.0.0.1 (non-public)
+	if err := verifier.VerifyOCRConnection(t.Context(), &APIConfig{BaseURL: &baseURL}); err != nil {
+		t.Fatalf("private inference endpoint rejected: %v", err)
+	}
+}
