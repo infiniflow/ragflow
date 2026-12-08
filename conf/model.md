@@ -193,6 +193,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Huawei Cloud** | Hosts GLM, Kimi, etc. |
 | **JieKouAI** | Multi-provider aggregator |
 | **LongCat** | Meituan's model platform |
+| **Lunomi** | Zero-data-retention OpenAI- and Anthropic-compatible inference API for uncensored open-weight models with 1M context and automatic prefix caching |
 | **Morse** | Private, OpenAI-compatible inference: 80+ open-weight models at a privacy tier chosen per request (Private, TEE or E2EE), from an open-source, attestable enclave |
 | **N1N** | Multi-provider aggregator |
 | **Novita** | Open-source model hosting |

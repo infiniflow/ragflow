@@ -870,10 +870,36 @@ const (
 )
 
 func (s *ChatService) getChatForOperation(ctx context.Context, chatID string, operation permission.Operation) (*entity.Chat, error) {
-	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, operation); err != nil {
+	var err error
+	switch operation {
+	case permission.OperationUpdate:
+		chat, getErr := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+		if dao.IsNotFoundErr(getErr) {
+			return nil, permission.ErrResourceNotFound
+		}
+		if getErr != nil {
+			return nil, getErr
+		}
+		if err = authorizeChatManagement(ctx, chatID, chat.TenantID, s.permissionChecker); err != nil {
+			return nil, err
+		}
+		return chat, nil
+	case permission.OperationDelete:
+		err = s.permissionChecker.CheckFeature(ctx, "chat", permission.ActionWrite)
+		if err == nil {
+			err = authorizeChatOwner(ctx, chatID, s.permissionChecker)
+		}
+	default:
+		err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, operation)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+	chat, err := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+	if dao.IsNotFoundErr(err) {
+		return nil, permission.ErrResourceNotFound
+	}
+	return chat, err
 }
 
 var chatPersistedFields = map[string]struct{}{
@@ -1421,16 +1447,9 @@ func checkDuplicateChatIDs(ids []string) ([]string, []string) {
 func (s *ChatService) BulkDeleteChats(ctx context.Context, req *BulkDeleteChatsRequest) (map[string]interface{}, error) {
 	ids := req.IDs
 	if len(ids) == 0 && req.DeleteAll {
-		chatScope, err := s.permissionChecker.Scope(ctx, permission.ScopeQuery{
-			Kind:      permission.ResourceKindChat,
-			Operation: permission.OperationDelete,
-		})
+		chatIDs, err := chatIDsForBulkDelete(ctx, s.permissionChecker)
 		if err != nil {
 			return nil, err
-		}
-		chatIDs := chatScope.ResourceIDs
-		if chatScope.Mode == permission.ScopeNone {
-			chatIDs = []string{}
 		}
 		ids = append(ids, chatIDs...)
 		if len(ids) == 0 {

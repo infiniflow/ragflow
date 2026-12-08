@@ -427,6 +427,14 @@ func chatSessionOwnerFilter(ctx context.Context, chatID string, crossUserOperati
 	return requestedOwnerID, nil
 }
 
+func authorizeChatSessionRead(ctx context.Context, chatID string, session *entity.ChatSession, checker chatSessionPermissionChecker) error {
+	operation := permission.OperationUpdate
+	if session != nil && session.Source == entity.ChatSessionSourceEmbedWeb {
+		operation = permission.OperationRead
+	}
+	return authorizeChatSessionOwner(ctx, chatID, session, operation, checker)
+}
+
 func authorizeChatSessionOwner(ctx context.Context, _ string, session *entity.ChatSession, operation permission.Operation, checker chatSessionPermissionChecker) error {
 	if session == nil {
 		return permission.ErrResourceNotFound
@@ -434,8 +442,31 @@ func authorizeChatSessionOwner(ctx context.Context, _ string, session *entity.Ch
 	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, operation)
 }
 
-func authorizeChatSessionConversation(context.Context, string, *entity.ChatSession, chatSessionPermissionChecker) error {
+func authorizeChatManagement(ctx context.Context, chatID, _ string, checker *permission.Checker) error {
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationUpdate)
+}
+
+func authorizeChatOwner(ctx context.Context, chatID string, checker *permission.Checker) error {
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationDelete)
+}
+
+func chatIDsForBulkDelete(ctx context.Context, checker *permission.Checker) ([]string, error) {
+	scope, err := checker.Scope(ctx, permission.ScopeQuery{
+		Kind:      permission.ResourceKindChat,
+		Operation: permission.OperationDelete,
+	})
+	if err != nil || scope.Mode == permission.ScopeNone {
+		return []string{}, err
+	}
+	return scope.ResourceIDs, nil
+}
+
+func authorizeChatSessionConversation(context.Context, string, string, *entity.ChatSession, chatSessionPermissionChecker) error {
 	return nil
+}
+
+func authorizeChatSessionLookup(ctx context.Context, chatID string, checker chatSessionPermissionChecker) error {
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRun)
 }
 
 func authorizeChatSessionFeedback(ctx context.Context, _ string, session *entity.ChatSession, checker chatSessionPermissionChecker) error {
