@@ -1567,7 +1567,6 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 			settled, failed, stopped, owned = e.markFailedOrStopped(ctx, task.ID, task.RunID(), reason)
 			return settled
 		}, terminalWriteRetryDelays)
-		hb.Stop() // no InProgress may race the settlement below
 		if written {
 			// Close the run and the snapshot for whichever status this run
 			// actually settled with: the one written here, or - when an earlier
@@ -1620,8 +1619,17 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 			if settledStatus != "" {
 				e.resetRunGauge(ctx, taskCtx.Handle, task, claimAt)
 			}
+			// The lease is released only after the bookkeeping above. Those
+			// writes reach the database (run ledger, snapshot, gauge reset) and
+			// can block for as long as a struggling database keeps them
+			// waiting; releasing the lease first would let the broker's AckWait
+			// expire mid-settlement and hand the message to another worker while
+			// this one is still writing. Stop still runs before the caller
+			// Acks, so no InProgress races the settlement.
+			hb.Stop()
 			return false
 		}
+		hb.Stop() // no InProgress may race the nack below
 		// The worker is stopping and the FAILED write still did not land. Keep
 		// the message in the stream rather than Acking it away.
 		common.Error(fmt.Sprintf("Task %s stays RUNNING: FAILED write failed", task.ID), cause)

@@ -702,6 +702,13 @@ func TestResetRunGaugeKeepsRetryingUntilTheWorkerStops(t *testing.T) {
 		defer close(done)
 		ingestor.resetRunGauge(ctx, handle, &entity.IngestionTask{ID: taskID, DocumentID: docID}, nil)
 	}()
+	// The reset must block while the worker owns the delivery, not give up
+	// after its delay schedule runs out.
+	select {
+	case <-done:
+		t.Fatal("resetRunGauge returned while the worker still owned the delivery")
+	case <-time.After(200 * time.Millisecond):
+	}
 	select {
 	case <-done:
 	case <-time.After(20 * time.Second):
@@ -709,5 +716,57 @@ func TestResetRunGaugeKeepsRetryingUntilTheWorkerStops(t *testing.T) {
 	}
 	if got := handle.inProgress.Load(); got == 0 {
 		t.Fatal("expected the delivery to be renewed while the reset kept failing")
+	}
+}
+
+// The settlement bookkeeping - the run ledger, the snapshot and the gauge reset
+// - reaches the database, and any of those writes can block long enough for the
+// broker's AckWait to expire. The heartbeat therefore has to keep renewing the
+// delivery until that work is done; releasing the lease first would let the
+// message be redelivered to another worker while this one is still settling it.
+func TestTerminalBookkeepingKeepsRenewingTheLease(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+	// Dropping the document table keeps the gauge reset - the last write of the
+	// settlement - failing, so the settlement is still running while the
+	// renewal count is sampled below. The terminal task write and the run
+	// ledger live in other tables and still land.
+	if err := db.Migrator().DropTable(&entity.Document{}); err != nil {
+		t.Fatalf("drop the document table: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	handle := &transientTaskHandle{delivered: 16, limit: 16, budgetKnown: true}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	taskCtx := newTransientTaskCtx(ctx, taskID, docID, handle)
+	hb := NewHeartbeat("test", handle, 5*time.Millisecond).WithContext(ctx)
+	hb.Start()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ingestor.deferTransientTask(ctx, taskCtx, hb, errors.New("Infinity is initing"))
+	}()
+
+	// Sample before the first gauge-reset retry delay (250ms) elapses: the
+	// retry loop only renews between attempts, so a count this high can only
+	// come from the heartbeat still running during the bookkeeping.
+	time.Sleep(200 * time.Millisecond)
+	if got := handle.inProgress.Load(); got < 10 {
+		t.Fatalf("in-flight renewals during the terminal bookkeeping = %d, want the heartbeat to keep renewing the delivery", got)
+	}
+	select {
+	case <-done:
+		t.Fatal("the settlement returned while the worker still owned the delivery")
+	default:
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the settlement never returned after the worker stopped")
 	}
 }
