@@ -341,11 +341,18 @@ func TestBuildTranscriptMessagesStoresChunks(t *testing.T) {
 		}
 	}
 
+	// A session that fits in one chunk still gets its row: the transcript channel
+	// reads only `memory_transcript`, so a session that wrote none was invisible
+	// to every question about it (measured on LoComo conv-26: four of nineteen
+	// sessions had no row, and they were the early ones a question needed).
 	short := buildTranscriptMessages(t.Context(), nil, "mem-1", MemoryMessage{
 		SessionID: "s1",
 		Turns:     []MemoryTurn{{UserInput: "hi", AgentResponse: "hello"}},
 	})
-	if len(short) != 0 {
-		t.Fatalf("a single-chunk transcript wrote %d rows, want none", len(short))
+	if len(short) != 1 {
+		t.Fatalf("a single-chunk transcript wrote %d rows, want 1", len(short))
+	}
+	if short[0]["message_type"] != memoryTranscriptMessageType {
+		t.Fatalf("short transcript row type = %v", short[0]["message_type"])
 	}
 }

@@ -211,10 +211,17 @@ func buildTranscriptMessages(
 ) []map[string]any {
 	content := renderTranscript(msg.turns())
 	chunks := splitTranscriptChunks(content)
-	if len(chunks) < 2 {
-		// A single chunk adds nothing the raw row does not already hold.
+	if len(chunks) == 0 {
 		return nil
 	}
+	// A session that fits in one chunk still gets its row. Skipping it used to
+	// look harmless — the whole-session raw row holds the same text — but the
+	// two rows have different message types, and the transcript channel reads
+	// only `memory_transcript`: every session shorter than the chunk size was
+	// therefore invisible to it. Measured on LoComo conv-26, whose sessions run
+	// 1.5-3k characters: four of nineteen sessions had no transcript row at all,
+	// and they were exactly the ones a question about the early conversation
+	// needed.
 	anchor := msg.lastTurnAt()
 	now := memoryNow()
 	if anchor != "" {

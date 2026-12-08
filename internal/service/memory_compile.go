@@ -218,7 +218,67 @@ func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *Creat
 	if err != nil {
 		return nil, fmt.Errorf("%w: pipeline %s: %w", errMemoryChatCall, kind, err)
 	}
-	return memoryItemsFromProducts(outputs.Products, kind, sourceID, taskID, conversationAt, memoryScopeContext(mem), windowSources), nil
+	items := memoryItemsFromProducts(outputs.Products, kind, sourceID, taskID, conversationAt, memoryScopeContext(mem), windowSources)
+	if len(items) > 0 || !memoryChunksHaveSubstance(chunks) {
+		return items, nil
+	}
+	// The extractor can answer with a valid but empty item list. The compiler
+	// accepts that (the JSON parsed, there was no error), the task completes
+	// with "No memory extracted from raw message.", and the window is then
+	// unanswerable for the rest of the run whatever the retrieval does. Measured
+	// on this box: the same window produced 8 facts on one call and 0 on the
+	// next, so the empty answer is a sampling outcome, not a property of the
+	// text. Re-reading the window is the only way to tell the two apart, and it
+	// costs one call only for the windows that would otherwise be lost.
+	//
+	// Only memory windows are retried: an empty section is a normal answer for
+	// tree/page_index/claim compilation (a heading chunk carries no claim), so
+	// the expectation is declared here rather than in the shared compiler.
+	for attempt := 1; attempt <= memoryEmptyExtractionRetries && len(items) == 0; attempt++ {
+		common.Warn(fmt.Sprintf(
+			"memory: %s extracted nothing from %s (%d rune(s), attempt %d/%d), re-reading the window",
+			kind, sourceID, memoryChunkRunes(chunks), attempt, memoryEmptyExtractionRetries,
+		))
+		outputs, err = structure.Run(ctx, deps, param, inputs)
+		if err != nil {
+			return nil, fmt.Errorf("%w: pipeline %s: %w", errMemoryChatCall, kind, err)
+		}
+		items = memoryItemsFromProducts(outputs.Products, kind, sourceID, taskID, conversationAt, memoryScopeContext(mem), windowSources)
+	}
+	return items, nil
+}
+
+const (
+	// memoryEmptyExtractionRetries bounds the re-reads of one window whose
+	// extraction came back empty. Two is enough to recover the measured cases
+	// without turning a genuinely empty window into an unbounded loop.
+	memoryEmptyExtractionRetries = 2
+	// memoryWindowMinRunes is the amount of dialogue below which an empty
+	// extraction is taken at face value. A greeting exchange carries nothing
+	// worth remembering, and re-reading it would pay twice for the same answer.
+	memoryWindowMinRunes = 200
+)
+
+// memoryChunkRunes is the dialogue volume of one window.
+func memoryChunkRunes(chunks []kccommon.Chunk) int {
+	total := 0
+	for _, chunk := range chunks {
+		total += utf8.RuneCountInString(strings.TrimSpace(memoryChunkText(chunk)))
+	}
+	return total
+}
+
+// memoryChunksHaveSubstance reports whether a window carries enough dialogue
+// that an empty extraction is a miss rather than the correct answer.
+func memoryChunksHaveSubstance(chunks []kccommon.Chunk) bool {
+	return memoryChunkRunes(chunks) >= memoryWindowMinRunes
+}
+
+func memoryChunkText(chunk kccommon.Chunk) string {
+	if text := strings.TrimSpace(chunk.Content); text != "" {
+		return text
+	}
+	return chunk.Text
 }
 
 // memoryItemsFromProducts turns compiled rows into memory items.
