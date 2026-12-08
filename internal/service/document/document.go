@@ -285,7 +285,7 @@ type MetadataUpdate struct {
 	Key       string      `json:"key"`
 	Value     interface{} `json:"value"`
 	Match     interface{} `json:"match,omitempty"`
-	ValueType string      `json:"valueType,omitempty"`
+	ValueType string      `json:"value_type,omitempty"`
 }
 
 // MetadataDelete removes a whole key, or a specific value from a list field.

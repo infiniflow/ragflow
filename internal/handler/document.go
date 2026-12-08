@@ -2017,7 +2017,7 @@ func parseMetadataUpdates(raw interface{}) ([]document.MetadataUpdate, string) {
 		if !hasValue {
 			return nil, `Each update requires key and value; send "value": null to clear the field.`
 		}
-		valueType, _ := m["valueType"].(string)
+		valueType, _ := m["value_type"].(string)
 		updates = append(updates, document.MetadataUpdate{
 			Key:       key,
 			Value:     value,

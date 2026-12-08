@@ -47,8 +47,8 @@ import (
 func TestParseMetadataUpdatesPreservesTypeAndMatch(t *testing.T) {
 	var body map[string]any
 	if err := json.Unmarshal([]byte(`{"updates":[
-		{"key":"score","value":"42","valueType":"number"},
-		{"key":"tags","value":"new","match":"old","valueType":"list"}
+		{"key":"score","value":"42","value_type":"number"},
+		{"key":"tags","value":"new","match":"old","value_type":"list"}
 	]}`), &body); err != nil {
 		t.Fatal(err)
 	}

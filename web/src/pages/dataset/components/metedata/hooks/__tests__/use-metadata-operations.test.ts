@@ -78,7 +78,7 @@ describe('a full-field write replaces what was queued for that field', () => {
         key: 'character',
         match: '',
         value: ['关羽', '孙权'],
-        valueType: 'list',
+        value_type: 'list',
       },
     ]);
   });
@@ -93,8 +93,8 @@ describe('a full-field write replaces what was queued for that field', () => {
     });
 
     expect(result.current.operations.updates).toEqual([
-      { key: 'author', match: 'Alice', value: 'Alicia', valueType: 'string' },
-      { key: 'character', match: '', value: ['关羽'], valueType: 'list' },
+      { key: 'author', match: 'Alice', value: 'Alicia', value_type: 'string' },
+      { key: 'character', match: '', value: ['关羽'], value_type: 'list' },
     ]);
   });
 });
@@ -118,7 +118,7 @@ describe.each<[MetadataValueType, string[], string | string[]]>([
           key: newKey,
           match: '',
           value,
-          valueType,
+          value_type: valueType,
         },
       ],
       deletes: newKey === 'status' ? [] : [{ key: 'status' }],
@@ -193,7 +193,7 @@ describe('a deletion and the edits queued for the same field', () => {
     });
 
     expect(result.current.operations.updates).toEqual([
-      { key: 'c', match: '', value: ['3'], valueType: 'list' },
+      { key: 'c', match: '', value: ['3'], value_type: 'list' },
     ]);
     expect(result.current.operations.deletes).toEqual([
       { key: 'a' },
@@ -212,7 +212,7 @@ describe('a deletion and the edits queued for the same field', () => {
     });
 
     expect(result.current.operations.updates).toEqual([
-      { key: 'author', match: 'Bob', value: 'Bobby', valueType: 'string' },
+      { key: 'author', match: 'Bob', value: 'Bobby', value_type: 'string' },
     ]);
     expect(result.current.operations.deletes).toEqual([
       { key: 'author', value: 'Alice' },

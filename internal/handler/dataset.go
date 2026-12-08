@@ -1077,7 +1077,7 @@ func (h *DatasetsHandler) ListMetadataFlattened(c *gin.Context) {
 	common.RespondSuccess(c, flattenedMeta, "success")
 }
 
-// ListMetadataFieldTypes handles GET /api/v1/datasets/metadata/field_types.
+// ListMetadataFieldTypes handles GET /api/v1/datasets/metadata/field-types.
 // @Summary List metadata field types for datasets
 // @Description Get each metadata field's value type so the filter UI can offer only the operators the type supports
 // @Tags datasets
@@ -1085,7 +1085,7 @@ func (h *DatasetsHandler) ListMetadataFlattened(c *gin.Context) {
 // @Security ApiKeyAuth
 // @Param dataset_ids query string true "Comma-separated dataset IDs"
 // @Success 200 {object} map[string]service.MetadataFieldType
-// @Router /api/v1/datasets/metadata/field_types [get]
+// @Router /api/v1/datasets/metadata/field-types [get]
 func (h *DatasetsHandler) ListMetadataFieldTypes(c *gin.Context) {
 
 	rawIDs := strings.Split(c.Query("dataset_ids"), ",")

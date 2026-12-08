@@ -265,7 +265,7 @@ export const useMetadataOperations = () => {
             key,
             match: originalValue,
             value: newValuesRes,
-            valueType: type || DEFAULT_VALUE_TYPE,
+            value_type: type || DEFAULT_VALUE_TYPE,
           };
 
           // operationsRef.current = updatedOperations;
@@ -274,7 +274,7 @@ export const useMetadataOperations = () => {
             key,
             match: originalValue,
             value: newValuesRes,
-            valueType: type,
+            value_type: type,
           });
         }
         updatedUpdates = updatedUpdates.reduce((pre, cur) => {
