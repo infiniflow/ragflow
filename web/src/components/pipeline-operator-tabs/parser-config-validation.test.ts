@@ -51,3 +51,46 @@ describe('parseParserConfig: extractor toggles', () => {
     expect(collectIssues({ 'Extractor:abc': {} })).toEqual([]);
   });
 });
+
+describe('parseParserConfig: TableChunker', () => {
+  it('accepts untouched defaults and integers in [1, 50]', () => {
+    expect(collectIssues({ 'TableChunker:tbl': {} })).toEqual([]);
+    expect(
+      collectIssues({ 'TableChunker:tbl': { rows_per_chunk: 5 } }),
+    ).toEqual([]);
+    expect(
+      collectIssues({ 'TableChunker:tbl': { rows_per_chunk: 50 } }),
+    ).toEqual([]);
+  });
+
+  it('rejects out-of-range or fractional rows_per_chunk', () => {
+    const expectedMessage = i18n.t('flow.tableRowsPerChunkRangeMessage', {
+      min: 1,
+      max: 50,
+    });
+    const zeroIssues = collectIssues({
+      'TableChunker:tbl': { rows_per_chunk: 0 },
+    });
+    expect(zeroIssues).toEqual([
+      {
+        path: ['parser_config', 'TableChunker:tbl', 'rows_per_chunk'],
+        message: expectedMessage,
+        code: z.ZodIssueCode.custom,
+      },
+    ]);
+
+    const overMaxIssues = collectIssues({
+      'TableChunker:tbl': { rows_per_chunk: 51 },
+    });
+    expect(overMaxIssues.map((x) => x.path.join('.'))).toEqual([
+      'parser_config.TableChunker:tbl.rows_per_chunk',
+    ]);
+
+    const fractionalIssues = collectIssues({
+      'TableChunker:tbl': { rows_per_chunk: 1.5 },
+    });
+    expect(fractionalIssues.map((x) => x.path.join('.'))).toEqual([
+      'parser_config.TableChunker:tbl.rows_per_chunk',
+    ]);
+  });
+});

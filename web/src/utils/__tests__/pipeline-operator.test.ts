@@ -400,3 +400,23 @@ describe('mergePipelineOperatorForm', () => {
     expect(merged.vision?.llm_id).toBe('');
   });
 });
+
+describe('TableChunker operator bridge', () => {
+  it('defaults rows_per_chunk to 1 and round-trips custom values', () => {
+    expect(getOperatorType('TableChunker:FastFoxesJump')).toBe('TableChunker');
+
+    const defaulted = mergePipelineOperatorForm('TableChunker', undefined, {});
+    expect(defaulted.rows_per_chunk).toBe(1);
+
+    const form = transformApiConfigToForm('TableChunker', {
+      rows_per_chunk: 5,
+    });
+    expect(form.rows_per_chunk).toBe(5);
+
+    const api = transformFormConfigToApi('TableChunker', {
+      outputs: { chunks: { type: 'Array<Object>', value: [] } },
+      ...form,
+    });
+    expect(api).toEqual({ rows_per_chunk: 5 });
+  });
+});

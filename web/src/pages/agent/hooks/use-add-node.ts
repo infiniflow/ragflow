@@ -57,6 +57,7 @@ import {
   initialSwitchValues,
   initialTavilyExtractValues,
   initialTavilyValues,
+  initialTableChunkerValues,
   initialTitleChunkerValues,
   initialTokenChunkerValues,
   initialGeneralChunkerValues,
@@ -229,9 +230,9 @@ export const useInitializeOperatorParams = () => {
       // The manual chunker shares the title chunker's form (TitleChunkerForm
       // with pinMethodGroup) and initial values, like normalizeOperatorForm.
       [Operator.ManualChunker]: initialTitleChunkerValues,
+      [Operator.TableChunker]: initialTableChunkerValues,
       // Parser-internal chunkers are never added through the canvas; these
       // entries only keep the map exhaustive over Operator.
-      [Operator.TableChunker]: {},
       [Operator.QAChunker]: {},
       [Operator.OneChunker]: {},
       [Operator.PageChunker]: {},

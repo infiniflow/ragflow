@@ -28,6 +28,7 @@ import {
   initialExtractorValues,
   initialGeneralChunkerValues,
   initialParserValues,
+  initialTableChunkerValues,
   initialTitleChunkerValues,
   initialTokenChunkerValues,
   initialTokenizerValues,
@@ -462,6 +463,8 @@ export function transformFormConfigToApi(
       return transformTokenChunkerParams(config as any);
     case Operator.GeneralChunker:
       return transformGeneralChunkerParams(config as any);
+    case Operator.TableChunker:
+      return omit(config, ['outputs']);
     case Operator.TitleChunker:
       return transformTitleChunkerParams(config as any);
     case Operator.ManualChunker:
@@ -511,6 +514,11 @@ export function normalizeOperatorForm(
     case Operator.GeneralChunker:
       return {
         ...cloneDeep(initialGeneralChunkerValues),
+        ...rawForm,
+      };
+    case Operator.TableChunker:
+      return {
+        ...cloneDeep(initialTableChunkerValues),
         ...rawForm,
       };
     case Operator.Extractor:

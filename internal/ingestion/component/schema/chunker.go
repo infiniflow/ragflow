@@ -406,3 +406,32 @@ func (p *TitleChunkerParam) Validate() error {
 
 type GroupTitleChunkerParam = TitleChunkerParam
 type HierarchyTitleChunkerParam = TitleChunkerParam
+
+// ---------------------------------------------------------------------------
+// TableChunkerParam
+// ---------------------------------------------------------------------------
+
+// MaxTableChunkerRowsPerChunk is the upper bound for TableChunkerParam.RowsPerChunk.
+const MaxTableChunkerRowsPerChunk = 50
+
+type TableChunkerParam struct {
+	// RowsPerChunk is the number of non-empty data rows grouped into each
+	// emitted table chunk. Defaults to 1 (one chunk per data row); valid range
+	// is [1, MaxTableChunkerRowsPerChunk].
+	RowsPerChunk int `json:"rows_per_chunk"`
+}
+
+// Defaults returns the default TableChunkerParam.
+func (TableChunkerParam) Defaults() TableChunkerParam {
+	return TableChunkerParam{
+		RowsPerChunk: 1,
+	}
+}
+
+// Validate enforces that RowsPerChunk is in [1, MaxTableChunkerRowsPerChunk].
+func (p *TableChunkerParam) Validate() error {
+	if p.RowsPerChunk < 1 || p.RowsPerChunk > MaxTableChunkerRowsPerChunk {
+		return errInvalidValue{Field: "rows_per_chunk", Value: fmt.Sprintf("%d", p.RowsPerChunk)}
+	}
+	return nil
+}
