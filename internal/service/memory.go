@@ -2067,10 +2067,15 @@ func (s *MemoryService) getRecentMessage(ctx context.Context, memories []*entity
 	// MessageService.get_recent_messages which relies on hide_forgotten=True in
 	// the store connectors. Without this, non-OceanBase engines return records
 	// whose forget_at is set.
-	// Topic rows stay out of the recent-message feed: it is what the writer reads
-	// before answering, and a sequence position is not something the user said.
+	// Derived rows stay out of the recent-message feed: it is what the writer
+	// reads before answering. A topic row is a sequence position, a transcript
+	// chunk re-renders turns the raw row already carries, and neither is
+	// something the user said. Leaving the transcript in showed the conversation
+	// twice, once per chunk, next to the raw row that holds it whole.
 	conditionDict["must_not"] = append(memoryMessageExclusions(false),
-		map[string]interface{}{"message_type": []string{memoryTopicsMessageType}})
+		map[string]interface{}{"message_type": []string{
+			memoryTopicsMessageType, memoryTranscriptMessageType,
+		}})
 	req := &enginetypes.SearchRequest{
 		IndexNames:   indexNames,
 		Offset:       0,

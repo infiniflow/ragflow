@@ -814,6 +814,26 @@ func TestGetMessagesFiltersAccessibleMemoryAndBuildsRecentSearch(t *testing.T) {
 	if req.OrderBy == nil || len(req.OrderBy.Fields) != 1 || req.OrderBy.Fields[0].Field != "valid_at" || req.OrderBy.Fields[0].Type != enginetypes.SortDesc {
 		t.Fatalf("unexpected order by: %+v", req.OrderBy)
 	}
+	// The recent feed carries what a user or the agent said, plus the forgotten
+	// exclusion. Topic rows and transcript chunks are derived: the transcript
+	// re-renders turns the raw row already holds, so leaving it in listed the
+	// same conversation twice (test/api/memory_messages_api_test.go caught it).
+	exclusions, ok := req.Filter["must_not"].([]interface{})
+	if !ok || len(exclusions) != 2 {
+		t.Fatalf("must_not = %#v, want two exclusions", req.Filter["must_not"])
+	}
+	if forget, ok := exclusions[0].(map[string]interface{}); !ok || forget["exists"] != "forget_at" {
+		t.Fatalf("first exclusion = %#v, want exists forget_at", exclusions[0])
+	}
+	derived, ok := exclusions[1].(map[string]interface{})
+	if !ok {
+		t.Fatalf("second exclusion = %#v", exclusions[1])
+	}
+	if types, ok := derived["message_type"].([]string); !ok || !reflect.DeepEqual(types, []string{
+		memoryTopicsMessageType, memoryTranscriptMessageType,
+	}) {
+		t.Fatalf("second exclusion = %#v, want the topic and transcript types", derived)
+	}
 }
 
 func TestSearchMessageFiltersAccessibleMemoryAndDefaultsStatus(t *testing.T) {
