@@ -2,7 +2,6 @@ package parser
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -141,8 +140,8 @@ func TestJSONParser_DoclingPreservesTablesWithCaptionsAndProvenance(t *testing.T
 		t.Fatal(res.Err)
 	}
 	items := ItemsToMaps(res.JSON)
-	if len(items) != 3 {
-		t.Fatalf("expected 3 items (heading, table, paragraph) without duplicate caption/footnote, got %d: %#v", len(items), items)
+	if len(items) != 4 {
+		t.Fatalf("expected 4 items (heading, table, footnote, paragraph) without duplicate caption/footnote, got %d: %#v", len(items), items)
 	}
 	if items[0]["text"] != "Financial Summary\n" {
 		t.Fatalf("item[0] = %#v, want heading", items[0])
@@ -150,6 +149,9 @@ func TestJSONParser_DoclingPreservesTablesWithCaptionsAndProvenance(t *testing.T
 	tbl := items[1]
 	if tbl[DocTypeKey] != DocTypeTable || tbl["layout"] != "table" {
 		t.Fatalf("item[1] should be a table item, got %#v", tbl)
+	}
+	if tbl["text"] != nil {
+		t.Fatalf("table item text should be empty so downstream chunkers render TableData, got %#v", tbl["text"])
 	}
 	td, ok := tbl["table"].(*entity.TableData)
 	if !ok || td == nil {
@@ -166,16 +168,17 @@ func TestJSONParser_DoclingPreservesTablesWithCaptionsAndProvenance(t *testing.T
 		td.Grid[1][0].Text != "Q1" || td.Grid[1][1].Text != "120" {
 		t.Fatalf("unexpected table grid: headerRows=%d grid=%#v", td.HeaderRows, td.Grid)
 	}
-	if note, _ := tbl["text"].(string); !strings.Contains(note, "All figures in USD millions.") {
-		t.Fatalf("table footnote missing from note text: %q", note)
-	}
 	wantPos := [][]any{{2, 15.0, 85.0, 20.0, 60.0}}
 	gotPos, ok := ExtractPDFPositions(tbl)
 	if !ok || !reflect.DeepEqual(gotPos, wantPos) || !reflect.DeepEqual(tbl["_pdf_positions"], wantPos) {
 		t.Fatalf("table positions = (%#v, %#v), want %#v", gotPos, tbl["_pdf_positions"], wantPos)
 	}
-	if items[2]["text"] != "Margins expanded in Q2.\n" {
-		t.Fatalf("item[2] = %#v, want trailing paragraph", items[2])
+	note := items[2]
+	if note[DocTypeKey] != DocTypeText || note["layout"] != "text" || note["text"] != "All figures in USD millions." || note["page_number"] != 2 {
+		t.Fatalf("item[2] = %#v, want split table footnote on page 2", note)
+	}
+	if items[3]["text"] != "Margins expanded in Q2.\n" {
+		t.Fatalf("item[3] = %#v, want trailing paragraph", items[3])
 	}
 }
 

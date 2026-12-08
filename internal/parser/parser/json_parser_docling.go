@@ -40,9 +40,7 @@ func parseDoclingJSONItems(document map[string]any) ([]map[string]any, bool) {
 		}
 		visited[ref] = true
 		if collection == "tables" {
-			if item := doclingJSONTableItem(document, node, heights); item != nil {
-				items = append(items, item)
-			}
+			items = append(items, doclingJSONTableItems(document, node, heights)...)
 			// A table's children are its captions and cell text, already
 			// captured in the rendered table item.
 			for _, childRef := range doclingRefs(node["children"]) {
@@ -95,7 +93,7 @@ func doclingJSONAttachedTexts(document map[string]any, raw any) []string {
 	return texts
 }
 
-func doclingJSONTableItem(document, node map[string]any, heights map[int]float64) map[string]any {
+func doclingJSONTableItems(document, node map[string]any, heights map[int]float64) []map[string]any {
 	data, _ := node["data"].(map[string]any)
 	item := externalTableItem(ExternalBlock{
 		Type:      ExternalBlockTable,
@@ -107,7 +105,15 @@ func doclingJSONTableItem(document, node map[string]any, heights map[int]float64
 		return nil
 	}
 	doclingJSONApplyProv(item, node, heights)
-	return item
+	// externalTableItem keeps footnotes in item["text"] expecting PDF
+	// normalization to split them out; chunkers only materialize TableData
+	// when a table item's text is empty.
+	normalized := appendPDFItem(nil, item)
+	out := make([]map[string]any, 0, len(normalized))
+	for _, docItem := range normalized {
+		out = append(out, docItem.ToMap())
+	}
+	return out
 }
 
 func doclingJSONNode(document map[string]any, ref string) (map[string]any, string) {
