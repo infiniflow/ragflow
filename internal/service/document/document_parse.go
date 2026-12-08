@@ -139,7 +139,7 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 			return permissionErr
 		}
 	}
-	if err := requireDocumentParserFeature(ctx, doc); err != nil {
+	if err := RequireDocumentParserFeature(ctx, doc); err != nil {
 		return err
 	}
 	// Validate storage first so we don't clear prior results and then fail

@@ -59,7 +59,7 @@ func (s *DocumentService) IngestDocuments(ctx context.Context, datasetID string,
 			_, permissionErr := permissionresponse.Normalize(err)
 			return nil, permissionErr
 		}
-		if err := requireDocumentParserFeature(ctx, doc); err != nil {
+		if err := RequireDocumentParserFeature(ctx, doc); err != nil {
 			return nil, err
 		}
 	}
@@ -152,7 +152,7 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 			return code, permissionErr
 		}
 		if run == string(entity.TaskStatusRunning) {
-			if err := requireDocumentParserFeature(ctx, doc); err != nil {
+			if err := RequireDocumentParserFeature(ctx, doc); err != nil {
 				if errors.Is(err, license.ErrFeatureDisabled) {
 					return common.CodeForbidden, err
 				}
