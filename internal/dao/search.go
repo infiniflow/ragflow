@@ -64,6 +64,16 @@ func (dao *SearchDAO) ListByQueryScope(ctx context.Context, db *gorm.DB, scope p
 	return dao.listByScope(ctx, db, scope.Apply, ownerIDs, page, pageSize, terms, keywords)
 }
 
+func (dao *SearchDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.SearchOwnerFilter, error) {
+	owners := make([]*entity.SearchOwnerFilter, 0)
+	err := query.WithContext(ctx).Model(&entity.Search{}).
+		Select("search.user_id as id, owner.nickname as label, COUNT(*) as count").
+		Joins("LEFT JOIN user AS owner ON search.user_id = owner.id").
+		Group("search.user_id, owner.nickname").
+		Scan(&owners).Error
+	return owners, err
+}
+
 func (dao *SearchDAO) listByScope(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string) ([]*entity.SearchListItem, int64, error) {
 	var searches []*entity.SearchListItem
 	var total int64

@@ -324,6 +324,12 @@ func (h *MemoryHandler) ListMemories(c *gin.Context) {
 		return
 	}
 
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
 	// Parse query parameters
 	storageType := c.Query("storage_type")
 	keywords := c.Query("keywords")
@@ -336,7 +342,7 @@ func (h *MemoryHandler) ListMemories(c *gin.Context) {
 	ctx := c.Request.Context()
 
 	// Call service layer to get memory list
-	result, err := h.memoryService.ListMemories(ctx, ownerIDs, memoryTypes, storageType, keywords, page, pageSize, c.Query("access_user_id"))
+	result, err := h.memoryService.ListMemories(ctx, ownerIDs, memoryTypes, storageType, keywords, page, pageSize, c.Query("access_user_id"), permissionFilter)
 	if err != nil {
 		code := common.CodeServerError
 		if errors.Is(err, permission.ErrUnauthenticated) || errors.Is(err, permission.ErrPermissionDenied) ||

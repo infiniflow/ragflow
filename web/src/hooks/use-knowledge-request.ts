@@ -15,6 +15,7 @@
  */
 
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import message from '@/components/ui/message';
 import { isDatasetId } from '@/utils/dataset-util';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
@@ -206,6 +207,7 @@ export const useFetchNextKnowledgeListByPage = () => {
   const debouncedSearchString = useDebounce(searchString, { wait: 500 });
   const { filterValue, setFilterValue, handleFilterSubmit } =
     useHandleFilterSubmit();
+  const extraListParams = getPermissionListParams(filterValue);
 
   const { data, isFetching: loading } = useQuery<IDatasetListResult>({
     queryKey: [
@@ -219,12 +221,14 @@ export const useFetchNextKnowledgeListByPage = () => {
     placeholderData: (previousData) => previousData ?? { kbs: [], total: 0 },
     gcTime: 0,
     queryFn: async () => {
-      const { data } = await listDataset({
+      const params = {
         page_size: pagination.pageSize,
         page: pagination.current,
         keywords: debouncedSearchString,
         owner_ids: filterValue.owner as string[],
-      });
+        ...extraListParams,
+      };
+      const { data } = await listDataset(params);
 
       return { kbs: data?.data, total: data?.total };
     },
