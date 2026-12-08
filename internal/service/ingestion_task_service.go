@@ -198,7 +198,7 @@ const emitIngestLogTimeout = 3 * time.Second
 // inside it (slow sink, DB error, panic). The caller snapshots the identity
 // scalars and returns immediately; enrichment + emit run on a detached,
 // panic-recovered goroutine.
-func (s *IngestionTaskService) emitLifecycleEvent(ctx context.Context, task *entity.IngestionTask, status, errorInfo string) {
+func (s *IngestionTaskService) emitLifecycleEvent(ctx context.Context, task *entity.IngestionTask, status, errorInfo string, causes ...error) {
 	if s.eventEmitter == nil || task == nil {
 		return
 	}
@@ -219,6 +219,7 @@ func (s *IngestionTaskService) emitLifecycleEvent(ctx context.Context, task *ent
 		pipelineLogID: task.PipelineLogID,
 		status:        status,
 		errorInfo:     errorInfo,
+		errorCode:     ingestionErrorCode(errors.Join(causes...)),
 	}
 	go s.emitLifecycleEventAsync(ctx, snap, db)
 }
@@ -235,6 +236,7 @@ type ingestEventSnapshot struct {
 	pipelineLogID *string
 	status        string
 	errorInfo     string
+	errorCode     string
 }
 
 // emitLifecycleEventAsync performs the actual enrichment + emit off the business
@@ -279,7 +281,11 @@ func (s *IngestionTaskService) emitLifecycleEventAsync(parentCtx context.Context
 	ctx = s.enrichIngestIdentity(ctx, db, task, doc)
 	// event_type now carries the event scope, which for lifecycle events is
 	// always "task"; the lifecycle state itself is carried by status.
-	s.eventEmitter.EmitIngestLog(ctx, observability.BuildIngestLog(ctx, task, doc, run, "task", snap.status, snap.errorInfo))
+	log := observability.BuildIngestLog(ctx, task, doc, run, "task", snap.status, snap.errorInfo)
+	if snap.errorCode != "" {
+		log.Operation = map[string]any{"error_code": snap.errorCode}
+	}
+	s.eventEmitter.EmitIngestLog(ctx, log)
 }
 
 // enrichIngestIdentity attaches the owning user and tenant display names to the
@@ -502,15 +508,19 @@ func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.
 		// The stop finalizes without a worker (no RUNNING phase, so no
 		// terminal pipeline-log writer will run). Advance the open row to
 		// CANCEL here, otherwise the detail page keeps a queued entry.
-		s.advanceOpenLog(ctx, stopped, logFromUnstartOrScheduled, string(entity.TaskStatusCancel))
-		s.recordRunTerminal(ctx, stopped, "Task stopped by user.")
-		s.emitLifecycleEvent(ctx, stopped, common.STOPPED, "Task stopped by user.")
+		s.finishQueuedTaskStop(ctx, stopped)
 		return stopped, nil
 	case common.RUNNING:
 		return s.stopRunningTask(ctx, task.ID)
 	default:
 		return task, nil
 	}
+}
+
+func (s *IngestionTaskService) finishQueuedTaskStop(ctx context.Context, task *entity.IngestionTask) {
+	s.advanceOpenLog(ctx, task, logFromUnstartOrScheduled, string(entity.TaskStatusCancel))
+	s.recordRunTerminal(ctx, task, "Task stopped by user.")
+	s.emitLifecycleEvent(ctx, task, common.STOPPED, "Task stopped by user.")
 }
 
 // stopRunningTask moves an already-running task to STOPPING, the single
@@ -661,16 +671,17 @@ func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID string)
 // MarkFailed transitions a task to FAILED and emits a lifecycle event carrying
 // the terminal reason. This is the public entry point used by the ingestor,
 // which has the failure reason (timeout/panic/run-identity error) available at
-// the call site; passing it here is what populates the event's ErrorInfo.
-func (s *IngestionTaskService) MarkFailed(ctx context.Context, taskID, reason string) error {
-	return s.markFailed(ctx, taskID, reason)
+// the call site. Causes preserve structured classification independently of
+// the event's ErrorInfo text.
+func (s *IngestionTaskService) MarkFailed(ctx context.Context, taskID, reason string, causes ...error) error {
+	return s.markFailed(ctx, taskID, reason, causes...)
 }
 
 // markFailed transitions a task to FAILED and emits a lifecycle event carrying
 // the terminal reason. The public MarkFailed forwards the reason supplied by
 // the ingestor (timeout/panic/run-identity error); internal paths such as
 // settlePublishFailure pass an explicit reason too.
-func (s *IngestionTaskService) markFailed(ctx context.Context, taskID, reason string) error {
+func (s *IngestionTaskService) markFailed(ctx context.Context, taskID, reason string, causes ...error) error {
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
 		return err
@@ -682,7 +693,7 @@ func (s *IngestionTaskService) markFailed(ctx context.Context, taskID, reason st
 	if err != nil {
 		return err
 	}
-	s.emitLifecycleEvent(ctx, updated, common.FAILED, reason)
+	s.emitLifecycleEvent(ctx, updated, common.FAILED, reason, causes...)
 	return nil
 }
 
