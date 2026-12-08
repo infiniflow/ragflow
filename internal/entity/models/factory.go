@@ -256,6 +256,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewLunomiModel(baseURL, urlSuffix), nil
 	case "ruapi":
 		return NewRuAPIModel(baseURL, urlSuffix), nil
+	case "infer":
+		return NewInferModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}
