@@ -236,7 +236,9 @@ func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
 		"tree diagrams",
 		"Session identifier",
 		"direct totals, differences, or spans",
+		"lack of a stored total",
 		"never done before",
+		"concrete record is correct",
 		"summaries or",
 		"ask which one is",
 	} {

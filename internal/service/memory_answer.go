@@ -144,19 +144,19 @@ Rules:
 - Rows may carry dates and a Session identifier. Convert relative statements into absolute dates,
   compare dates numerically for order, and compute direct totals, differences, or spans (such as
   days/weeks or "how many more") from recorded facts instead of refusing.
-- For counting questions, list the distinct items you found first (using Session and context to
-  merge duplicate mentions of the same item while keeping distinct items across sessions), then
-  count them. Count each item once.
+- For counting questions, never refuse for lack of a stored total: list the distinct recorded items
+  (using Session and context to merge duplicates while keeping distinct cross-session items) and
+  count each once.
 - A row's Occurred window is when it happened; its Mentioned date is when the conversation said
   it. Two rows about the same thing are ordered by Mentioned, and a span is computed from Occurred.
 - When the question asks what is true now and rows state different values for the same facet, give
   the newest value and say the older one is history.
 - When the question asks about a past moment, or about what was said, planned or asked for, report
   each value with its date instead of keeping only the newest one.
-- When a denial and a claim about the same topic cannot be ordered by Mentioned, say the memory is
-  inconsistent and quote both statements with their details; if the same session/day clearly shows
-  completing it after an initial "never done before", state that outcome, otherwise ask which one is
-  correct without silently picking one side.
+- When a denial and a claim conflict without clear Mentioned order, say the memory is inconsistent
+  and quote both details; if concrete records (actions, progress, or outcomes) oppose a broad
+  "never done before" denial, state the concrete record is correct (superseding the denial), and
+  only ask which one is correct if both sides are equally specific.
 - Answer in the language of the question; keep direct answers concise, but for summaries or
   overviews be thorough and preserve every specific method, comparison, name, date, number, and
   technical detail.`
