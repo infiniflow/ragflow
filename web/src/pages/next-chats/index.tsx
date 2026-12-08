@@ -7,6 +7,8 @@ import { RenameDialog } from '@/components/rename-dialog';
 import { Button } from '@/components/ui/button';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import { Spin } from '@/components/ui/spin';
+import { useCanCreateChat } from '@/ee/pages/next-chats/chat-session-access';
+import { useShowPrivilegeDialog } from '@/ee/pages/next-chats/use-show-privilege-dialog';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useGoToPreviousPageOnEmpty } from '@/hooks/logic-hooks';
 import { useFetchChatList } from '@/hooks/use-chat-request';
@@ -19,9 +21,9 @@ import { useSearchParams } from 'react-router';
 import { ChatCard } from './chat-card';
 import { useCreateChatDialog } from './hooks/use-create-chat';
 import { useRenameChat } from './hooks/use-rename-chat';
-import { useShowPrivilegeDialog } from '@/ee/pages/next-chats/use-show-privilege-dialog';
 
 export default function ChatList() {
+  const canCreateChat = useCanCreateChat();
   const {
     data,
     setPagination,
@@ -76,11 +78,19 @@ export default function ChatList() {
   const isCreate = searchParams.get('isCreate') === 'true';
   useEffect(() => {
     if (isCreate) {
-      handleShowCreateModal();
+      if (canCreateChat) {
+        handleShowCreateModal();
+      }
       searchParams.delete('isCreate');
       setSearchParams(searchParams);
     }
-  }, [isCreate, handleShowCreateModal, searchParams, setSearchParams]);
+  }, [
+    isCreate,
+    canCreateChat,
+    handleShowCreateModal,
+    searchParams,
+    setSearchParams,
+  ]);
 
   const {
     handleShowPrivilegeModal,
@@ -136,14 +146,16 @@ export default function ChatList() {
             value={filterValue}
             onChange={handleFilterSubmit}
           >
-            <Button
-              data-testid="create-chat"
-              size="icon"
-              onClick={handleShowCreateModal}
-              aria-label={t('chat.createChat')}
-            >
-              <Plus />
-            </Button>
+            {canCreateChat && (
+              <Button
+                data-testid="create-chat"
+                size="icon"
+                onClick={handleShowCreateModal}
+                aria-label={t('chat.createChat')}
+              >
+                <Plus />
+              </Button>
+            )}
           </NavGroupListFilterBar>
         </header>
 
@@ -180,7 +192,11 @@ export default function ChatList() {
               className="w-[480px] p-14"
               isSearch={Boolean(searchString)}
               type={EmptyCardType.Chat}
-              onClick={searchString ? undefined : handleShowCreateModal}
+              onClick={
+                canCreateChat && !searchString
+                  ? handleShowCreateModal
+                  : undefined
+              }
               testId="chats-empty-create"
             />
           </div>
