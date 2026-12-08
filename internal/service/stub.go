@@ -360,6 +360,14 @@ func (*ChatPipelineService) filterChatOutput(_ context.Context, _ *entity.Chat, 
 
 func filterAskOutput(_ context.Context, input <-chan AskDelta) <-chan AskDelta { return input }
 
+func logSearchCompletion(_ context.Context, _, _ string, input <-chan AskDelta) <-chan AskDelta {
+	return input
+}
+
+func StartSearchCompletionLog(context.Context, string, string) func(any, error) {
+	return func(any, error) {}
+}
+
 func logAgentCompletion(_ context.Context, _, _ string, _ any, in <-chan canvas.RunEvent) <-chan canvas.RunEvent {
 	return in
 }

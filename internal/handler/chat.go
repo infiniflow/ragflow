@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"ragflow/internal/common"
+	"ragflow/internal/permission"
 	"strconv"
 	"strings"
 
@@ -217,6 +218,14 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 		return
 	}
 
+	var finishCompletion func(any, error)
+	if req.SearchID != "" {
+		logCtx := ctx
+		if modelTenantID != "" {
+			logCtx = permission.WithTenantID(ctx, modelTenantID)
+		}
+		finishCompletion = service.StartSearchCompletionLog(logCtx, req.SearchID, req.Question)
+	}
 	mindMap, err := runMindMap(ctx, mindMapRunConfig{
 		Question:      req.Question,
 		KbIDs:         kbIDs,
@@ -227,6 +236,9 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 		LLM:           h.modelFactory,
 		TenantSvc:     h.tenantSvc,
 	})
+	if finishCompletion != nil {
+		finishCompletion(mindMap, err)
+	}
 	if err != nil {
 		common.Warn("mindmap failed", zap.String("error", err.Error()))
 		common.RespondError(c, common.CodeOperatingError, err.Error())
