@@ -216,18 +216,17 @@ export function LayoutRecognizeFormField({
           );
         };
         const nodeIDForInstance = (instanceID: string) => {
-          if (
-            instanceID === deepDocInMemoryRef ||
-            allAddedModels.some((model) => model.model_id === instanceID)
-          ) {
+          if (instanceID === deepDocInMemoryRef) {
             return instanceID;
           }
+          // Only a real instance reference maps to a node. Legacy model_id
+          // values are invalid here and must not appear as a selected node.
           return (
             allAddedModels.find(
               (model) =>
                 model.provider_name === deepDocProviderName &&
                 model.instance_id === instanceID,
-            )?.model_id || instanceID
+            )?.model_id ?? ''
           );
         };
         const normalizedValue =

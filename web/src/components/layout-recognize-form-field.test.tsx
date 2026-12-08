@@ -399,7 +399,6 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
   it.each([
     ['deepdoc@default@infiniflow', 'deepdoc@default@infiniflow'],
     ['instance-id', 'tenant-model-id'],
-    ['tenant-model-id', 'tenant-model-id'],
   ])(
     'restores the selected DeepDoc node for stored instance %s',
     (instanceId, nodeId) => {
@@ -413,6 +412,17 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
       expect(mockTreeProps.current.value).toBe(nodeId);
     },
   );
+
+  it('does not treat a stored model_id as a valid instance selection', () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        instanceId="tenant-model-id"
+      />,
+    );
+    expect(mockTreeProps.current.value).not.toBe('tenant-model-id');
+  });
 
   it('ignores a stale instance field when the parser method is not DeepDoc', () => {
     render(
