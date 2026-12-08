@@ -1669,7 +1669,8 @@ export default {
       dataSourceFieldOperatorId: 'オペレーターID',
       dataSourceFieldProjectOwner: 'プロジェクトオーナー',
       dataSourceFieldProjectName: 'プロジェクト名',
-      dataSourceFieldGitlabPersonalAccessToken: 'GitLabパーソナルアクセストークン',
+      dataSourceFieldGitlabPersonalAccessToken:
+        'GitLabパーソナルアクセストークン',
       dataSourceFieldGitlabUrl: 'GitLab URL',
       dataSourceFieldIncludeIssues: 'Issueを含める',
       dataSourceFieldWorkspaceId: 'ワークスペースID',
@@ -1690,9 +1691,11 @@ export default {
       dataSourceFieldMaydayBaseUrl: 'APIベースURL',
       dataSourceFieldMaydayTokenUrl: 'OAuthトークンURL',
       dataSourceFieldMaydayCollections: 'コレクション',
-      dataSourceFieldMaydayCollectionsTip: '任意。コレクションIDまたは名前をカンマ区切りで指定します。サブコレクションも含まれます。空欄の場合はすべてのコレクションを同期します。',
+      dataSourceFieldMaydayCollectionsTip:
+        '任意。コレクションIDまたは名前をカンマ区切りで指定します。サブコレクションも含まれます。空欄の場合はすべてのコレクションを同期します。',
       dataSourceFieldMaydayLanguages: '言語',
-      dataSourceFieldMaydayLanguagesTip: '任意。fr-fr や en-gb のような Mayday のロケールをカンマ区切りで指定します。空欄の場合は、公開済み記事があるすべての言語を同期します。',
+      dataSourceFieldMaydayLanguagesTip:
+        '任意。fr-fr や en-gb のような Mayday のロケールをカンマ区切りで指定します。空欄の場合は、公開済み記事があるすべての言語を同期します。',
       dataSourceFieldContent: 'コンテンツ',
       dataSourceFieldDatabase: 'データベース',
       dataSourceFieldSqlQuery: 'SQLクエリ',
@@ -1767,31 +1770,43 @@ export default {
       webdavDescription: 'WebDAVサーバーに接続してファイルを同期します。',
       webdavRemotePathTip:
         '任意項目: WebDAVサーバー上のフォルダパスを指定してください（例: /Documents）。空欄にするとルートから同期します。',
-      webdavCaCertPathTip: '任意：RAGFlowコンテナ内にマウントされたCA証明書バンドルのパス。',
+      webdavCaCertPathTip:
+        '任意：RAGFlowコンテナ内にマウントされたCA証明書バンドルのパス。',
       google_driveTokenTip:
         'OAuthヘルパーまたはGoogle Cloud Consoleで生成したOAuthトークンのJSONをアップロードしてください。「installed」または「web」アプリケーションのclient_secret JSONをアップロードすることもできます。初回同期時は、OAuthの同意を完了するためブラウザウィンドウが開きます。JSONにリフレッシュトークンが既に含まれている場合は、自動的に再利用されます。',
       google_drivePrimaryAdminTip:
         '同期対象のDriveコンテンツにアクセス権を持つメールアドレスです',
       zendeskDescription:
         'Zendeskに接続し、チケットや記事などのコンテンツを同期します。',
-      maydayDescription: 'Maydayナレッジベースを接続して、カスタマーサービス記事とコレクションを同期します。',
-      zoteroDescription: 'Zoteroライブラリを接続して、論文や参考文献のPDF添付ファイルを同期します。',
+      maydayDescription:
+        'Maydayナレッジベースを接続して、カスタマーサービス記事とコレクションを同期します。',
+      zoteroDescription:
+        'Zoteroライブラリを接続して、論文や参考文献のPDF添付ファイルを同期します。',
       dataSourceFieldZoteroUserId: 'ZoteroユーザーID',
       dataSourceFieldZoteroApiKey: 'Zotero APIキー',
       dataSourceFieldZoteroStorageMode: '添付ファイルの保存先',
       dataSourceOptionZoteroCloudStorage: 'Zoteroクラウド',
       dataSourceOptionZoteroWebdav: 'WebDAV',
       dataSourceFieldZoteroWebdavPassword: 'WebDAVパスワード',
-      zoteroUserIdTip: 'https://www.zotero.org/settings/keys に表示される数値のZoteroユーザーID。',
-      zoteroApiKeyTip: 'https://www.zotero.org/settings/keys でライブラリへのアクセス権を持つ個人用APIキーを作成してください。',
-      zoteroStorageModeTip: 'Web API経由でファイルをダウンロードする場合はZoteroクラウドを、添付ファイルが自分のWebDAVサーバーにある場合はWebDAVを選択してください。',
-      zoteroWebdavUrlTip: 'WebDAVサーバーのHTTPS URL。Zoteroクラウドストレージにはホスト型のWebDAVエンドポイントはありません。',
-      zoteroWebdavUrlRequired: '添付ファイルの保存先がWebDAVの場合、WebDAVサーバーURLは必須です。',
+      zoteroUserIdTip:
+        'https://www.zotero.org/settings/keys に表示される数値のZoteroユーザーID。',
+      zoteroApiKeyTip:
+        'https://www.zotero.org/settings/keys でライブラリへのアクセス権を持つ個人用APIキーを作成してください。',
+      zoteroStorageModeTip:
+        'Web API経由でファイルをダウンロードする場合はZoteroクラウドを、添付ファイルが自分のWebDAVサーバーにある場合はWebDAVを選択してください。',
+      zoteroWebdavUrlTip:
+        'WebDAVサーバーのHTTPS URL。Zoteroクラウドストレージにはホスト型のWebDAVエンドポイントはありません。',
+      zoteroWebdavUrlRequired:
+        '添付ファイルの保存先がWebDAVの場合、WebDAVサーバーURLは必須です。',
       dataSourceFieldZoteroWebdavUsername: 'WebDAVユーザー名',
-      zoteroWebdavUsernameTip: 'WebDAV Basic認証のユーザー名。ZoteroユーザーIDとは異なる場合が多いです。',
-      zoteroWebdavUsernameRequired: '添付ファイルの保存先がWebDAVの場合、WebDAVユーザー名は必須です。',
-      zoteroWebdavPasswordTip: 'Zoteroのストレージ設定で発行したWebDAVパスワード（Zoteroアカウントのパスワードではありません）。',
-      zoteroWebdavPasswordRequired: '添付ファイルの保存先がWebDAVの場合、WebDAVパスワードは必須です。',
+      zoteroWebdavUsernameTip:
+        'WebDAV Basic認証のユーザー名。ZoteroユーザーIDとは異なる場合が多いです。',
+      zoteroWebdavUsernameRequired:
+        '添付ファイルの保存先がWebDAVの場合、WebDAVユーザー名は必須です。',
+      zoteroWebdavPasswordTip:
+        'Zoteroのストレージ設定で発行したWebDAVパスワード（Zoteroアカウントのパスワードではありません）。',
+      zoteroWebdavPasswordRequired:
+        '添付ファイルの保存先がWebDAVの場合、WebDAVパスワードは必須です。',
       google_driveMyDriveEmailsTip:
         '「マイドライブ」の内容をインデックス対象にするメールアドレスをカンマ区切りで指定してください（プライマリ管理者を含めてください）。',
       google_driveSharedFoldersTip:
@@ -1816,20 +1831,32 @@ export default {
         'Microsoft Graph経由でSharePointサイトに接続し、ドキュメントライブラリを同期します。',
       sharepointSiteUrlTip:
         'インデックス対象のSharePointサイトの完全なURLです（例: https://contoso.sharepoint.com/sites/MySite）。Sites.Read.AllおよびFiles.Read.Allのアプリケーション権限（管理者の同意）を持つAzure ADアプリが必要です。',
-      azureDevOpsPatTip: 'Code（読み取り）スコープを持つパーソナルアクセストークン。',
-      azureDevOpsBaseUrlTip: 'Azure DevOpsインスタンスのベースURL（例：https://dev.azure.com、Azure DevOps Server／閉域網の場合は http://tfs.corp.local:8080/tfs）。省略すると https://dev.azure.com が使われます。',
-      azureDevOpsOrganizationTip: '組織名（例：「contoso」）、プロジェクトコレクション名（例：「DefaultCollection」）、またはセルフホスト型Azure DevOps ServerのコレクションURL全体を指定します。',
-      azureDevOpsProjectsTip: 'チームプロジェクト名をカンマ区切りで指定します。例：Project1,Project2',
-      azureDevOpsRepositoriesTip: 'リポジトリをカンマ区切りで指定します。同名のリポジトリを区別するには project/repo の形式で指定してください。',
-      azureDevOpsOrganizationScopeTip: 'この組織内でトークンから参照できるすべてのリポジトリがインデックスされます。',
-      azureDevOpsContentTypesTip: 'インデックス対象を選択します：ソースファイル、プルリクエスト、または両方。',
+      azureDevOpsPatTip:
+        'Code（読み取り）スコープを持つパーソナルアクセストークン。',
+      azureDevOpsBaseUrlTip:
+        'Azure DevOpsインスタンスのベースURL（例：https://dev.azure.com、Azure DevOps Server／閉域網の場合は http://tfs.corp.local:8080/tfs）。省略すると https://dev.azure.com が使われます。',
+      azureDevOpsOrganizationTip:
+        '組織名（例：「contoso」）、プロジェクトコレクション名（例：「DefaultCollection」）、またはセルフホスト型Azure DevOps ServerのコレクションURL全体を指定します。',
+      azureDevOpsProjectsTip:
+        'チームプロジェクト名をカンマ区切りで指定します。例：Project1,Project2',
+      azureDevOpsRepositoriesTip:
+        'リポジトリをカンマ区切りで指定します。同名のリポジトリを区別するには project/repo の形式で指定してください。',
+      azureDevOpsOrganizationScopeTip:
+        'この組織内でトークンから参照できるすべてのリポジトリがインデックスされます。',
+      azureDevOpsContentTypesTip:
+        'インデックス対象を選択します：ソースファイル、プルリクエスト、または両方。',
       sitemapDescription:
         '公開されている sitemap.xml を接続し、記載されたウェブページと PDF ドキュメントをナレッジベースに同期します。',
-      sitemapUrlTip: 'クロール対象の sitemap.xml またはサイトマップインデックスのURL。例：https://example.com/sitemap.xml。サイトマップインデックスは最大5階層まで再帰的にたどります。',
-      sitemapUrlFilterTip: '任意の正規表現。マッチしたURLのみがインデックスされます。例：^https://example\\.com/docs/ とするとサイトの特定セクションに同期を制限できます。',
-      sitemapFollowPdfLinksTip: 'クロールしたHTMLページからリンクされたPDFファイルもインデックスします。',
-      sitemapRestrictPdfToDomainTip: 'サイトマップと同じドメインでホストされたPDFリンクのみをたどります。',
-      sitemapUserAgentTip: 'すべてのリクエストに付けるUser-Agentヘッダー。空欄の場合は RAGFlow-SitemapConnector/1.0 を使用します。',
+      sitemapUrlTip:
+        'クロール対象の sitemap.xml またはサイトマップインデックスのURL。例：https://example.com/sitemap.xml。サイトマップインデックスは最大5階層まで再帰的にたどります。',
+      sitemapUrlFilterTip:
+        '任意の正規表現。マッチしたURLのみがインデックスされます。例：^https://example\\.com/docs/ とするとサイトの特定セクションに同期を制限できます。',
+      sitemapFollowPdfLinksTip:
+        'クロールしたHTMLページからリンクされたPDFファイルもインデックスします。',
+      sitemapRestrictPdfToDomainTip:
+        'サイトマップと同じドメインでホストされたPDFリンクのみをたどります。',
+      sitemapUserAgentTip:
+        'すべてのリクエストに付けるUser-Agentヘッダー。空欄の場合は RAGFlow-SitemapConnector/1.0 を使用します。',
       sitemapBatchSizeTip: 'バッチごとに取得してRAGFlowへ送るページ数。',
       azure_devopsDescription:
         'Azure DevOps に接続し、リポジトリのファイルとプルリクエストを同期します。',
@@ -1930,7 +1957,8 @@ export default {
         'ドキュメントの一意なIDとして使用するカラムです。指定しない場合は、内容のハッシュ値が使用されます。',
       mysqlTimestampColumnTip:
         '差分同期に使用する日時/タイムスタンプのカラムです。前回の同期以降に変更された行のみが取得されます。',
-      mysqlFileExtensionTip: 'このソースから同期されるドキュメントに使う拡張子（デフォルト：.txt）。各行は1ファイルとして保存されるため、.html や .md に設定する場合は、純粋なHTMLまたはMarkdownのコンテンツ列のみを選択してください。',
+      mysqlFileExtensionTip:
+        'このソースから同期されるドキュメントに使う拡張子（デフォルト：.txt）。各行は1ファイルとして保存されるため、.html や .md に設定する場合は、純粋なHTMLまたはMarkdownのコンテンツ列のみを選択してください。',
       postgresqlDescription:
         'PostgreSQLデータベースに接続し、SQLクエリでテーブルからデータを同期します。',
       postgresqlQueryTip:
@@ -1943,7 +1971,8 @@ export default {
         'ドキュメントの一意なIDとして使用するカラムです。指定しない場合は、内容のハッシュ値が使用されます。',
       postgresqlTimestampColumnTip:
         '差分同期に使用する日時/タイムスタンプのカラムです。前回の同期以降に変更された行のみが取得されます。',
-      postgresqlFileExtensionTip: 'このソースから同期されるドキュメントに使う拡張子（デフォルト：.txt）。各行は1ファイルとして保存されるため、.html や .md に設定する場合は、純粋なHTMLまたはMarkdownのコンテンツ列のみを選択してください。',
+      postgresqlFileExtensionTip:
+        'このソースから同期されるドキュメントに使う拡張子（デフォルト：.txt）。各行は1ファイルとして保存されるため、.html や .md に設定する場合は、純粋なHTMLまたはMarkdownのコンテンツ列のみを選択してください。',
       bigqueryDescription:
         'Google BigQueryに接続し、テーブルまたはカスタムのGoogleSQLクエリから行を同期します。',
       bigqueryProjectIdTip:
@@ -1972,13 +2001,20 @@ export default {
         'クエリジョブごとの任意のタイムアウト時間です（ミリ秒単位）。',
       rest_apiDescription:
         '柔軟な設定ベースのコネクタを使用して、任意のREST APIエンドポイントをデータソースとして接続します。',
-      xquikDescription: 'XquikでXの投稿を検索し、一致した投稿をナレッジベースに同期します。',
-      xquikApiKeyTip: 'Xquik APIキーを作成し、このパスワード欄にのみ保存してください。',
-      xquikQueryTip: 'キーワード、ハッシュタグ、または from:username のようなX検索演算子が使えます。',
-      xquikPageSizeTip: 'APIの1ページあたりにリクエストする投稿の最大数。返された投稿1件につき1 Xquikクレジットを消費します。',
-      xquikMaxPagesTip: 'API使用量を抑えるため、各同期はこのページ数で停止します。',
-      xquikPageSizeValidation: '1ページあたりの投稿数は1から10000の範囲で指定してください。',
-      xquikMaxPagesValidation: '最大ページ数は1から1000の範囲で指定してください。',
+      xquikDescription:
+        'XquikでXの投稿を検索し、一致した投稿をナレッジベースに同期します。',
+      xquikApiKeyTip:
+        'Xquik APIキーを作成し、このパスワード欄にのみ保存してください。',
+      xquikQueryTip:
+        'キーワード、ハッシュタグ、または from:username のようなX検索演算子が使えます。',
+      xquikPageSizeTip:
+        'APIの1ページあたりにリクエストする投稿の最大数。返された投稿1件につき1 Xquikクレジットを消費します。',
+      xquikMaxPagesTip:
+        'API使用量を抑えるため、各同期はこのページ数で停止します。',
+      xquikPageSizeValidation:
+        '1ページあたりの投稿数は1から10000の範囲で指定してください。',
+      xquikMaxPagesValidation:
+        '最大ページ数は1から1000の範囲で指定してください。',
       onedriveDescription:
         'OneDriveまたはOneDrive for Businessに接続し、Microsoft Graphの差分クエリでファイルとフォルダをインデックスします。',
       onedriveTenantIdTip:
@@ -2061,12 +2097,18 @@ export default {
         'Auth TypeがBasic Authの場合、ユーザー名は必須です。',
       restApiValidationBasicPasswordRequired:
         'Auth TypeがBasic Authの場合、パスワードは必須です。',
-      restApiValidationTokenUrlRequired: '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、トークンURLは必須です。',
-      restApiValidationClientIdRequired: '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、クライアントIDは必須です。',
-      restApiValidationClientSecretRequired: '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、クライアントシークレットは必須です。',
-      restApiTokenUrlTip: 'OAuth 2.0のトークンエンドポイント。RAGFlowはここでクライアントIDとシークレットをアクセストークンと交換し、有効期限が切れる前に新しいトークンをリクエストします。トークンURLとベースURLはHTTPSである必要があります。',
-      restApiScopeTip: 'アクセストークンと一緒にリクエストする任意のスコープ（スペース区切り）。',
-      restApiTokenParamsTip: 'audience のような追加のトークンリクエストパラメータを key=value 形式で1行に1つずつ指定します（任意）。',
+      restApiValidationTokenUrlRequired:
+        '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、トークンURLは必須です。',
+      restApiValidationClientIdRequired:
+        '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、クライアントIDは必須です。',
+      restApiValidationClientSecretRequired:
+        '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、クライアントシークレットは必須です。',
+      restApiTokenUrlTip:
+        'OAuth 2.0のトークンエンドポイント。RAGFlowはここでクライアントIDとシークレットをアクセストークンと交換し、有効期限が切れる前に新しいトークンをリクエストします。トークンURLとベースURLはHTTPSである必要があります。',
+      restApiScopeTip:
+        'アクセストークンと一緒にリクエストする任意のスコープ（スペース区切り）。',
+      restApiTokenParamsTip:
+        'audience のような追加のトークンリクエストパラメータを key=value 形式で1行に1つずつ指定します（任意）。',
       restApiTestConnection: '接続テスト',
       restApiTestSuccess: 'REST APIコネクタの検証に成功しました。',
       restApiTestFailed:
@@ -2084,7 +2126,8 @@ export default {
       },
       dataSourceTestConnection: '接続テスト',
       dataSourceTestSuccess: 'データソースの接続確認に成功しました。',
-      dataSourceTestFailed: 'データソースの接続確認に失敗しました。設定とログを確認してください。',
+      dataSourceTestFailed:
+        'データソースの接続確認に失敗しました。設定とログを確認してください。',
       availableSourcesDescription: '追加するデータソースを選択してください',
       availableSources: '利用可能なソース',
       datasourceDescription: 'データソースと接続を管理します',
@@ -3272,9 +3315,11 @@ export default {
       youComFreshnessYear: '過去1年',
       youComApiKeyTip: '任意。空欄の場合はキーレスの無料枠を使用します。',
       perplexitySearch: 'Perplexity',
-      perplexitySearchDescription: 'Perplexity Search APIを使うWeb検索コンポーネント。各結果にはタイトル、URL、スニペットと、分かる場合は公開日が含まれます。APIキーが必要です。',
+      perplexitySearchDescription:
+        'Perplexity Search APIを使うWeb検索コンポーネント。各結果にはタイトル、URL、スニペットと、分かる場合は公開日が含まれます。APIキーが必要です。',
       perplexitySearchType: '検索タイプ',
-      perplexitySearchTypeTip: 'Webがデフォルトの検索タイプです。Fastは低レイテンシを優先します。',
+      perplexitySearchTypeTip:
+        'Webがデフォルトの検索タイプです。Fastは低レイテンシを優先します。',
       perplexitySearchTypeWeb: 'Web',
       perplexitySearchTypeFast: 'Fast',
       perplexityRecency: '新しさ',
@@ -3286,60 +3331,84 @@ export default {
       perplexityRecencyMonth: '過去1か月',
       perplexityRecencyYear: '過去1年',
       perplexityDomainFilter: 'ドメインフィルター',
-      perplexityDomainFilterTip: 'ドメインをカンマ区切りで最大20件まで指定します。1回のリクエストではどちらか1つのモードだけを使います。検索対象のドメインだけを列挙するか（例："ragflow.io, docs.example.com"）、除外するドメインに "-" プレフィックスを付けて列挙します（例："-pinterest.com, -reddit.com"）。両方の混在は拒否されます。空欄の場合はWeb全体を検索します。',
+      perplexityDomainFilterTip:
+        'ドメインをカンマ区切りで最大20件まで指定します。1回のリクエストではどちらか1つのモードだけを使います。検索対象のドメインだけを列挙するか（例："ragflow.io, docs.example.com"）、除外するドメインに "-" プレフィックスを付けて列挙します（例："-pinterest.com, -reddit.com"）。両方の混在は拒否されます。空欄の場合はWeb全体を検索します。',
       perplexityCountry: '国',
-      perplexityCountryTip: 'その国の結果を優先するために使う任意のISO 3166-1 alpha-2国コード（例：US）。',
-      perplexityApiKeyTip: '必須。perplexity.ai/account/api/keys でAPIキーを作成してください。',
+      perplexityCountryTip:
+        'その国の結果を優先するために使う任意のISO 3166-1 alpha-2国コード（例：US）。',
+      perplexityApiKeyTip:
+        '必須。perplexity.ai/account/api/keys でAPIキーを作成してください。',
       sofyaSearch: 'Sofya',
-      sofyaSearchDescription: 'Sofyaを使うWeb検索コンポーネント。検索の深さに応じて、各結果ページのコンテンツ、または検索スニペットのみが返ります。APIキーが必要です。',
+      sofyaSearchDescription:
+        'Sofyaを使うWeb検索コンポーネント。検索の深さに応じて、各結果ページのコンテンツ、または検索スニペットのみが返ります。APIキーが必要です。',
       sofyaSearchDepth: '検索の深さ',
-      sofyaSearchDepthTip: 'Basicは各結果ページのコンテンツを返します。Snippetsは検索スニペットのみを返すため、高速でコストも低くなります。',
+      sofyaSearchDepthTip:
+        'Basicは各結果ページのコンテンツを返します。Snippetsは検索スニペットのみを返すため、高速でコストも低くなります。',
       sofyaSearchDepthBasic: 'ページコンテンツ',
       sofyaSearchDepthSnippets: 'スニペットのみ',
       sofyaApiKeyTip: '必須。sofya.co でAPIキーを作成してください。',
       search1APISearch: 'Search1API',
-      search1APISearchDescription: 'Search1APIを使うWeb・ニュース検索コンポーネント。Google、Bing、Baidu、GitHub、arXiv、Reddit、YouTube、Hacker News、Reutersなどの検索サービスをカバーします。エージェントツールとしては、エージェントが呼び出しごとにチャンネルと検索サービスを選べます。APIキーが必要です。',
-      search1APIChannelTip: 'Webは一般のWebを、Newsはニュースソースを検索します。エージェントツールとしては、エージェントが呼び出しごとにチャンネルを切り替えられます。',
+      search1APISearchDescription:
+        'Search1APIを使うWeb・ニュース検索コンポーネント。Google、Bing、Baidu、GitHub、arXiv、Reddit、YouTube、Hacker News、Reutersなどの検索サービスをカバーします。エージェントツールとしては、エージェントが呼び出しごとにチャンネルと検索サービスを選べます。APIキーが必要です。',
+      search1APIChannelTip:
+        'Webは一般のWebを、Newsはニュースソースを検索します。エージェントツールとしては、エージェントが呼び出しごとにチャンネルを切り替えられます。',
       search1APIChannelGeneral: 'Web',
       search1APIChannelNews: 'ニュース',
       search1APIService: '検索サービス',
-      search1APIServiceTip: '選択したチャンネルのデフォルト検索サービス。エージェントツールとしては、エージェントが呼び出しごとにチャンネルが対応する別のサービスを選べます。',
+      search1APIServiceTip:
+        '選択したチャンネルのデフォルト検索サービス。エージェントツールとしては、エージェントが呼び出しごとにチャンネルが対応する別のサービスを選べます。',
       search1APIApiKeyTip: '必須。app.s1.dev でAPIキーを作成してください。',
       search1APICrawl: 'Search1APIクロール',
-      search1APICrawlDescription: 'Search1APIでWebページを読み取り、タイトルと全文を返します。APIキーが必要です。',
+      search1APICrawlDescription:
+        'Search1APIでWebページを読み取り、タイトルと全文を返します。APIキーが必要です。',
       search1APICrawlUrl: 'URL',
-      search1APICrawlUrlTip: '読み取るページの絶対URL（HTTPまたはHTTPS）。エージェントツールとしては、エージェントがURLを指定します。',
+      search1APICrawlUrlTip:
+        '読み取るページの絶対URL（HTTPまたはHTTPS）。エージェントツールとしては、エージェントがURLを指定します。',
       specStreamSearch: 'SpecStream',
-      specStreamSearchDescription: 'SpecStream Search APIでライブWebを検索し、タイトル、URL、スニペット付きのランク付けされた結果を返します。APIキーが必要です。',
+      specStreamSearchDescription:
+        'SpecStream Search APIでライブWebを検索し、タイトル、URL、スニペット付きのランク付けされた結果を返します。APIキーが必要です。',
       specStreamApiKeyTip: '必須。specstream.ai でAPIキーを作成してください。',
       specStreamPassages: 'パッセージ',
-      specStreamPassagesTip: '上位の一致ページから抽出したテキストパッセージも返すため、別途取得する必要がありません。',
+      specStreamPassagesTip:
+        '上位の一致ページから抽出したテキストパッセージも返すため、別途取得する必要がありません。',
       specStreamExtract: 'SpecStream抽出',
-      specStreamExtractDescription: 'SpecStream Extract APIでWebページやドキュメント（PDF、Word、Excel）を読み取り、タイトルと本文を返します。APIキーが必要です。',
+      specStreamExtractDescription:
+        'SpecStream Extract APIでWebページやドキュメント（PDF、Word、Excel）を読み取り、タイトルと本文を返します。APIキーが必要です。',
       specStreamExtractUrl: 'URL',
-      specStreamExtractUrlTip: '読み取るページまたはドキュメントの絶対URL（HTTPまたはHTTPS）。エージェントツールとしては、エージェントがURLを指定します。',
+      specStreamExtractUrlTip:
+        '読み取るページまたはドキュメントの絶対URL（HTTPまたはHTTPS）。エージェントツールとしては、エージェントがURLを指定します。',
       anySearchSearch: 'AnySearch',
-      anySearchSearchDescription: 'AnySearchによるWeb検索とバーティカル検索。一般のWeb結果のほか、金融、学術、コード、法律などの分野別検索ができます。APIキーなしで動作します。',
+      anySearchSearchDescription:
+        'AnySearchによるWeb検索とバーティカル検索。一般のWeb結果のほか、金融、学術、コード、法律などの分野別検索ができます。APIキーなしで動作します。',
       anySearchDiscover: 'AnySearch Discover',
-      anySearchDiscoverDescription: 'AnySearchの現在のドメインと、各ドメインが受け付けるバーティカルタグとパラメータを一覧表示します。エージェントは有効なタグを選べます。',
+      anySearchDiscoverDescription:
+        'AnySearchの現在のドメインと、各ドメインが受け付けるバーティカルタグとパラメータを一覧表示します。エージェントは有効なタグを選べます。',
       anySearchExtract: 'AnySearch Extract',
-      anySearchExtractDescription: 'AnySearch経由でWebページを1つ読み取り、そのテキストを返します。HTML、テキスト、JSON、Markdownに対応します（PDFやOfficeファイルは不可）。APIキーなしで動作します。',
+      anySearchExtractDescription:
+        'AnySearch経由でWebページを1つ読み取り、そのテキストを返します。HTML、テキスト、JSON、Markdownに対応します（PDFやOfficeファイルは不可）。APIキーなしで動作します。',
       anySearchExtractUrl: 'URL',
-      anySearchExtractUrlTip: '読み取るページの絶対URL（HTTPまたはHTTPS）。エージェントツールとしては、エージェントがURLを指定します。',
-      anySearchApiKeyTip: '任意。AnySearchはキーなしで動作します。キーを追加すると自分のアカウントのクォータを使えます。サービスの制限が適用されます。',
+      anySearchExtractUrlTip:
+        '読み取るページの絶対URL（HTTPまたはHTTPS）。エージェントツールとしては、エージェントがURLを指定します。',
+      anySearchApiKeyTip:
+        '任意。AnySearchはキーなしで動作します。キーを追加すると自分のアカウントのクォータを使えます。サービスの制限が適用されます。',
       anySearchZone: 'ゾーン',
-      anySearchZoneTip: '検索する地域。未設定の場合はAnySearchのデフォルトを使用します。エージェントツールとしては、エージェントが呼び出しごとにゾーンを選べます。',
+      anySearchZoneTip:
+        '検索する地域。未設定の場合はAnySearchのデフォルトを使用します。エージェントツールとしては、エージェントが呼び出しごとにゾーンを選べます。',
       anySearchZoneUnset: '未設定',
       anySearchZoneIntl: '国際',
       anySearchZoneCn: '中国',
       anySearchLanguage: '言語',
-      anySearchLanguageTip: '優先する結果の言語（en や zh-CN など）。空欄の場合はAnySearchのデフォルトを使用します。エージェントツールとしては、エージェントが呼び出しごとに言語を選べます。',
+      anySearchLanguageTip:
+        '優先する結果の言語（en や zh-CN など）。空欄の場合はAnySearchのデフォルトを使用します。エージェントツールとしては、エージェントが呼び出しごとに言語を選べます。',
       datacircle: 'Datacircle',
-      datacircleDescription: 'Datacircleで最適なGTM APIを探します。すべてのAPIを一覧表示し、それぞれに最適なプロバイダーを確認し、すべてのプランを検索できます。APIキーは不要です。',
+      datacircleDescription:
+        'Datacircleで最適なGTM APIを探します。すべてのAPIを一覧表示し、それぞれに最適なプロバイダーを確認し、すべてのプランを検索できます。APIキーは不要です。',
       datacircleApi: 'API',
-      datacircleApiTip: 'プランを一覧表示するAPI（Employee email や email-finder など）。これとクエリを空欄にすると、すべてのAPIとそのベストプランが一覧表示されます。エージェントツールとしては、エージェントが呼び出しごとにAPIを選びます。',
+      datacircleApiTip:
+        'プランを一覧表示するAPI（Employee email や email-finder など）。これとクエリを空欄にすると、すべてのAPIとそのベストプランが一覧表示されます。エージェントツールとしては、エージェントが呼び出しごとにAPIを選びます。',
       datacircleSort: '並び替え',
-      datacircleSortTip: 'Scoreは最適なプランを先に表示します。Priceは1,000件あたりの価格が最も低いものを先に表示します。Providerは名前順です。エージェントツールとしては、エージェントが呼び出しごとに順序を変更できます。',
+      datacircleSortTip:
+        'Scoreは最適なプランを先に表示します。Priceは1,000件あたりの価格が最も低いものを先に表示します。Providerは名前順です。エージェントツールとしては、エージェントが呼び出しごとに順序を変更できます。',
       channel: 'チャンネル',
       channelTip:
         'コンポーネントの入力に対してテキスト検索またはニュース検索を実行します',
