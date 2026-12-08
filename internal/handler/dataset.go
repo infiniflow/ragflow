@@ -938,7 +938,10 @@ func (h *DatasetsHandler) CheckEmbedding(c *gin.Context) {
 	ctx := c.Request.Context()
 	data, code, err := h.datasetsService.CheckEmbedding(ctx, datasetID, &req)
 	if err != nil {
-		common.RespondError(c, code, err.Error())
+		if data != nil {
+			data.Results = nil
+		}
+		common.Respond(c, 0, code, data, err.Error(), common.ResponseOptions{})
 		return
 	}
 	common.RespondSuccess(c, data, "success")

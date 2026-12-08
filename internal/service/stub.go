@@ -502,3 +502,17 @@ func deleteEvaluationsEE(context.Context, *gorm.DB, string, string, *DeleteUserR
 func deleteFileCommitsEE(context.Context, *gorm.DB, string, []string, []string, *DeleteUserResult) error {
 	return nil
 }
+
+func ingestionMessageType(*entity.IngestionTask) string { return common.TaskTypeIngestionTask }
+
+func (s *IngestionTaskService) hasDatasetRunIdentity(context.Context, *entity.IngestionTask) (bool, error) {
+	return false, nil
+}
+
+func (s *IngestionTaskService) createDocumentIngestionTask(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {
+	return s.ingestionTaskDAO.Create(ctx, dao.DB, task)
+}
+
+func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { return nil }
+
+func CheckDatasetReembedding(context.Context, *gorm.DB, string) error { return nil }
