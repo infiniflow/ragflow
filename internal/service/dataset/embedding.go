@@ -233,7 +233,7 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 	if len(run.sims) == 0 {
 		return response, common.CodeDataError, errors.New("No embedded chunks are available to compare.")
 	}
-	if summary.AvgCosSim > 0.9 {
+	if summary.AvgCosSim >= 0.9 {
 		return response, common.CodeSuccess, nil
 	}
 	return response, common.CodeNotEffective, errors.New("Embedding model switch failed: the average similarity between old and new vectors must be above 0.9.")
