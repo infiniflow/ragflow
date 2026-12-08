@@ -226,14 +226,18 @@ func decodeHeaderWord(val string) string {
 	return decoded
 }
 
-// encodedWordRe matches an RFC 2047 encoded-word.
-var encodedWordRe = regexp.MustCompile(`=\?[^?\s]+\?[BbQq]\?[^?\s]*\?=`)
+// encodedWordRe matches an RFC 2047 encoded-word. Its tokens are printable
+// ASCII other than "?", so a malformed word holding raw 8-bit bytes is not
+// matched and goes through charset conversion with the text around it.
+var encodedWordRe = regexp.MustCompile(`=\?[\x21-\x3E\x40-\x7E]+\?[BbQq]\?[\x21-\x3E\x40-\x7E]*\?=`)
 
 // decodeRawHeaderSpans converts the raw 8-bit text of a header value from
 // charset to UTF-8 and leaves its encoded-words as they are, so that
 // decodeHeaderWord can still find them. Converting the whole value would
 // turn an ASCII encoded-word into other text when the charset is not
-// ASCII-compatible, such as UTF-16.
+// ASCII-compatible, such as UTF-16. For the same reason, the ASCII linear
+// whitespace between two encoded-words is kept as it is, so that
+// decodeHeaderWord still joins the words (RFC 2047 section 6.2).
 func decodeRawHeaderSpans(v, charset string) string {
 	var out strings.Builder
 	last := 0
@@ -244,8 +248,12 @@ func decodeRawHeaderSpans(v, charset string) string {
 		decoded, _ := charsetlib.DecodeToUTF8([]byte(span), charset)
 		out.Write(decoded)
 	}
-	for _, loc := range encodedWordRe.FindAllStringIndex(v, -1) {
-		convert(v[last:loc[0]])
+	for i, loc := range encodedWordRe.FindAllStringIndex(v, -1) {
+		if gap := v[last:loc[0]]; i > 0 && strings.Trim(gap, " \t\r\n") == "" {
+			out.WriteString(gap)
+		} else {
+			convert(gap)
+		}
 		out.WriteString(v[loc[0]:loc[1]])
 		last = loc[1]
 	}

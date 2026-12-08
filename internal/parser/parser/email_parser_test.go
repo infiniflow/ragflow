@@ -1456,15 +1456,21 @@ func TestParseEML_RawEightBitHeadersKeepEncodedWords(t *testing.T) {
 	}
 	raw := strings.Join([]string{
 		"From: hong@example.com",
-		"Subject: " + utf16le("안녕 ") + "=?utf-8?Q?Hi?=",
+		"Subject: " + utf16le("안녕 ") + "=?utf-8?Q?Hi?=  =?utf-8?Q?There?=",
 		"Content-Type: text/plain; charset=utf-16le",
 		"",
 		utf16le("본문"),
 	}, "\r\n")
 
 	content := mustParseEML(t, strings.NewReader(raw), []string{"subject"})
-	if want := "안녕 Hi"; content["subject"] != want {
+	if want := "안녕 HiThere"; content["subject"] != want {
 		t.Errorf("subject = %q, want %q", content["subject"], want)
+	}
+
+	// A malformed encoded-word holding a raw 8-bit byte is converted with the
+	// text around it, so the result is valid UTF-8.
+	if got := decodeRawHeaderSpans("caf\xe9 =?utf-8?Q?\xe9?=", "windows-1252"); got != "café =?utf-8?Q?é?=" {
+		t.Errorf("decodeRawHeaderSpans = %q, want %q", got, "café =?utf-8?Q?é?=")
 	}
 
 	// A header with only raw text is converted whole.
