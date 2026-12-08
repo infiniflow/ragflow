@@ -1338,7 +1338,7 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 		}
 		// Settlement authority is the DB, not the in-memory bool (BP1).
 		// Fall back to the in-memory bool only when the DB is unavailable.
-		if dbTerminal, ok := e.safeGetTerminal(ctx, taskCtx.IngestionTask.ID); ok {
+		if dbTerminal, ok := e.safeGetTerminal(ctx, taskCtx.IngestionTask.ID, taskCtx.IngestionTask.RunID()); ok {
 			terminal = dbTerminal
 		}
 		if !terminal && outcome.transientErr != nil {
@@ -1414,6 +1414,15 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 				// already closed the run.
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
 			}
+			// The document's progress gauge lives on the document row, not on
+			// the task, and the ordinary terminal paths reset it to -1 before
+			// settling. This branch reaches a terminal status without passing
+			// through them, so without the reset the document keeps the value
+			// its run last wrote (0, set when the run was claimed) and shows an
+			// active gauge for a FAILED or STOPPED task. The reset stays inside
+			// this branch: a write that did not land must leave the message
+			// unacked and the task retryable, gauge included.
+			e.markTerminalProgress(task)
 			return false
 		}
 		// The worker is stopping and the FAILED write still did not land. Keep
@@ -1489,11 +1498,21 @@ func (e *Ingestor) nackTask(taskCtx *taskpkg.TaskContext, taskID string) {
 // whether it is terminal (COMPLETED/STOPPED/FAILED). A recover guards
 // against nil-DB panics in test environments — in that case (false, false)
 // is returned so the caller falls back to the in-memory bool.
-func (e *Ingestor) safeGetTerminal(ctx context.Context, taskID string) (terminal bool, ok bool) {
+// safeGetTerminal reports whether the task reached a terminal state, and
+// whether the read succeeded. The read is bound to claimedRun: once the row
+// points at another run, this delivery has nothing left to settle, because the
+// replacement run owns the task and its own delivery. Reporting that run's
+// status would answer for a run this delivery never executed - a replacement
+// run that is still CREATED or RUNNING would Nack a message the caller already
+// answered, returning it to the stream to run the same document again.
+func (e *Ingestor) safeGetTerminal(ctx context.Context, taskID, claimedRun string) (terminal bool, ok bool) {
 	defer func() { recover() }()
 	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
 	if err != nil {
 		return false, false
+	}
+	if task.RunID() != claimedRun {
+		return true, true
 	}
 	return task.Status == common.COMPLETED ||
 		task.Status == common.STOPPED ||

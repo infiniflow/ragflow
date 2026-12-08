@@ -92,6 +92,17 @@ func TestDeferTransientTaskFailsAtDeliveryLimit(t *testing.T) {
 	if task.Status != common.FAILED {
 		t.Fatalf("task status = %s, want FAILED at the delivery limit", task.Status)
 	}
+	// The task row alone is not what the user sees: the document's progress
+	// gauge is a separate row that the ordinary terminal paths reset to -1.
+	// A FAILED task whose document still shows an active gauge reads as "still
+	// running" on the detail page.
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, docID)
+	if err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+	if doc.Progress != -1 {
+		t.Fatalf("document progress = %v, want -1: a terminal task must not leave an active gauge", doc.Progress)
+	}
 }
 
 // The terminal write is the last chance to move the task out of RUNNING, so a
@@ -321,6 +332,41 @@ func TestMarkFailedOrStoppedSkipsFailureLogOnAlreadyTerminalTask(t *testing.T) {
 	}
 	if final.Status != common.COMPLETED {
 		t.Fatalf("task status = %s, want the pre-existing COMPLETED", final.Status)
+	}
+}
+
+// A worker whose stop lost the binding still owns its delivery. Settlement
+// reads the DB as the authority, but that read must answer for the run this
+// delivery executed: the replacement run took the row and is still CREATED, so
+// reporting its status would nack a message the worker already answered and
+// return the same document to the stream to run twice.
+func TestSettleMessageAcksAReboundTaskInsteadOfNackingIt(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	replacementRun := "run-replacement"
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Updates(map[string]any{"status": common.CREATED, "pipeline_log_id": replacementRun}).Error; err != nil {
+		t.Fatalf("rebind task to the replacement run: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	handle := &transientTaskHandle{delivered: 3, limit: 16, budgetKnown: true}
+	taskCtx := newTransientTaskCtx(t.Context(), taskID, docID, handle)
+	hb := NewHeartbeat(taskID, handle, time.Minute)
+
+	terminal := ingestor.settleMessage(t.Context(), taskCtx, hb, func(context.Context) taskOutcome {
+		// markStopped reported stopRebound: the fence rejected the write
+		// because the task now belongs to a replacement run.
+		return taskOutcome{terminal: true}
+	})
+	if !terminal {
+		t.Fatal("a stop rejected because the task was rebound must settle the delivery")
+	}
+	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+		t.Fatalf("expected 1 Ack / 0 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
 	}
 }
 

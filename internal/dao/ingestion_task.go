@@ -92,7 +92,9 @@ func (dao *IngestionTaskDAO) updateStatusIfCurrentAndRun(ctx context.Context, db
 
 // UpdateStatusIfCurrentAndBinding is UpdateStatusIfCurrentAndRun with an exact
 // binding fence: the write only lands while the task still points at binding,
-// where a nil binding means "still unbound" (pipeline_log_id IS NULL). A caller
+// where a nil binding means "still unbound" (pipeline_log_id IS NULL) and any
+// non-nil binding is compared as stored - a pointer to "" matches the empty
+// string, not an unbound row. A caller
 // that read a task and then acts on that snapshot - writing the run's ledger
 // row, emitting its lifecycle event - fences on the snapshot's own binding, so
 // the row it wrote and the run it names are the same one. Unlike
@@ -104,7 +106,7 @@ func (dao *IngestionTaskDAO) UpdateStatusIfCurrentAndBinding(ctx context.Context
 	}
 	query := db.WithContext(ctx).Model(&entity.IngestionTask{}).
 		Where("id = ? AND status IN (?)", taskID, fromStatuses)
-	if binding == nil || *binding == "" {
+	if binding == nil {
 		query = query.Where("pipeline_log_id IS NULL")
 	} else {
 		query = query.Where("pipeline_log_id = ?", *binding)

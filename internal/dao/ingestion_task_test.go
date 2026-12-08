@@ -108,6 +108,53 @@ func TestIngestionTaskDAOUpdateStatusIfCurrentAndRunRejectsAReplacementRun(t *te
 	}
 }
 
+// A binding is compared as stored: a row holding the empty string is not an
+// unbound row. A caller that read that value must be able to stop the row it
+// read; matching IS NULL instead would affect zero rows on every attempt and
+// report a status conflict no concurrent writer caused.
+func TestIngestionTaskDAOUpdateStatusIfCurrentAndBindingComparesAnEmptyBindingAsStored(t *testing.T) {
+	db := setupTaskTestDB(t)
+	orig := DB
+	DB = db
+	t.Cleanup(func() { DB = orig })
+
+	empty := ""
+	task := &entity.IngestionTask{
+		ID: "task-1", UserID: "user-1", DocumentID: "doc-1", DatasetID: "kb-1",
+		Status: common.CREATED, PipelineLogID: &empty,
+	}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	ctx := t.Context()
+	// An unbound snapshot must not match a row that holds a value, even an
+	// empty one: the fence still separates "never bound" from "bound to ''".
+	updated, err := NewIngestionTaskDAO().UpdateStatusIfCurrentAndBinding(ctx, db, "task-1", []string{common.CREATED}, nil, common.STOPPED)
+	if err != nil {
+		t.Fatalf("UpdateStatusIfCurrentAndBinding with a nil binding failed: %v", err)
+	}
+	if updated {
+		t.Fatal("a nil binding must not match a row that stores the empty string")
+	}
+
+	// The snapshot's own value matches the row it read.
+	updated, err = NewIngestionTaskDAO().UpdateStatusIfCurrentAndBinding(ctx, db, "task-1", []string{common.CREATED}, &empty, common.STOPPED)
+	if err != nil {
+		t.Fatalf("UpdateStatusIfCurrentAndBinding with the stored binding failed: %v", err)
+	}
+	if !updated {
+		t.Fatal("the binding the snapshot read must match the row it read")
+	}
+	reloaded, err := NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
+	if err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if reloaded.Status != common.STOPPED {
+		t.Fatalf("status = %q, want %q", reloaded.Status, common.STOPPED)
+	}
+}
+
 func TestIngestionTaskDAOUpdateStatusIfCurrentMatchesMultipleStatuses(t *testing.T) {
 	db := setupTaskTestDB(t)
 	orig := DB

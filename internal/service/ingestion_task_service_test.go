@@ -3134,6 +3134,25 @@ func TestRequestStopStopsTheRunItReturnsWhenTheBindingChangesUnderIt(t *testing.
 	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
 	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
 	insertBoundIngestionTask(t, "task-1", common.CREATED, "run-a")
+	// Both runs own a queued ledger row, so the stop's side effects have a
+	// target on each side: the run the CAS moved must be closed, and the run
+	// it did not move must stay queued. The run number is unique per document,
+	// so the replacement run takes the next one.
+	for i, runID := range []string{"run-a", "run-b"} {
+		runCount := i + 1
+		if err := db.Create(&entity.PipelineOperationLog{
+			ID:              runID,
+			DocumentID:      "doc-1",
+			TenantID:        "tenant-1",
+			KbID:            "kb-1",
+			ParserID:        "naive",
+			TaskType:        string(entity.PipelineTaskTypeParse),
+			OperationStatus: string(entity.TaskStatusUnstart),
+			RunCount:        &runCount,
+		}).Error; err != nil {
+			t.Fatalf("seed pipeline log %s: %v", runID, err)
+		}
+	}
 
 	// A re-parse rebinds the task while the stop's UPDATE is in flight. The
 	// write is therefore attempted against a binding the row no longer holds.
@@ -3173,6 +3192,39 @@ func TestRequestStopStopsTheRunItReturnsWhenTheBindingChangesUnderIt(t *testing.
 	}
 	if live.Status != common.STOPPED || live.RunID() != "run-b" {
 		t.Fatalf("live task = %s/%s, want %s/run-b", live.Status, live.RunID(), common.STOPPED)
+	}
+
+	// The side effects must follow the run the CAS moved, not the run the
+	// caller read: closing run-a's ledger or recording run-a's terminal event
+	// would settle a run that is still queued, and leave run-b's ledger open
+	// with no terminal entry - the exact pair a user sees on the detail page.
+	var movedRun entity.PipelineOperationLog
+	if err := db.First(&movedRun, "id = ?", "run-b").Error; err != nil {
+		t.Fatalf("load run-b: %v", err)
+	}
+	if movedRun.OperationStatus != string(entity.TaskStatusCancel) {
+		t.Fatalf("stopped run-b ledger = %q, want %q", movedRun.OperationStatus, entity.TaskStatusCancel)
+	}
+	var untouchedRun entity.PipelineOperationLog
+	if err := db.First(&untouchedRun, "id = ?", "run-a").Error; err != nil {
+		t.Fatalf("load run-a: %v", err)
+	}
+	if untouchedRun.OperationStatus != string(entity.TaskStatusUnstart) {
+		t.Fatalf("untouched run-a ledger = %q, want %q", untouchedRun.OperationStatus, entity.TaskStatusUnstart)
+	}
+	var terminalForMoved entity.IngestionTaskLog
+	if err := db.Where("pipeline_log_id = ? AND event_type = ?", "run-b", dao.EventTypeTerminal).
+		First(&terminalForMoved).Error; err != nil {
+		t.Fatalf("terminal event missing for the stopped run run-b: %v", err)
+	}
+	var terminalForUntouched int64
+	if err := db.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", "run-a", dao.EventTypeTerminal).
+		Count(&terminalForUntouched).Error; err != nil {
+		t.Fatalf("count run-a terminal events: %v", err)
+	}
+	if terminalForUntouched != 0 {
+		t.Fatalf("run-a has %d terminal events, want 0: the stop did not move that run", terminalForUntouched)
 	}
 }
 
