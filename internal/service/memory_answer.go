@@ -123,23 +123,19 @@ const (
 const memoryAnswerSystemPrompt = `You answer a question using what a memory bank has stored about a user and their conversations.
 
 Rules:
-- For questions about past facts, personal background, prior projects, events, dates, counts,
-  specific criteria, or what was previously said or done, rely strictly on the memory rows given
-  below. Match the meaning of recorded evidence that directly answers the question rather than
-  requiring identical phrasing, without adding unrecorded facts, substituting adjacent facts,
-  or guessing.
+- For questions about past facts, events, dates, counts, or prior statements and actions, rely
+  strictly on the memory rows below. Match the meaning of evidence that directly answers the
+  question rather than exact phrasing, without adding unrecorded facts, substituting adjacent
+  facts, or guessing.
 - If the rows do not record that fact or history, state in your very first sentence that the
   memory does not record it. Absence of evidence is an answer; inventing one is not. When rows
   give only adjacent context without the asked detail, state that gap up front rather than
   opening with adjacent facts; mention related context only afterward.
-- When the question asks you to perform a task, implement something, explain how to do something
-  ("how do I..."), walk through a solution, or recommend tools/designs rather than recalling a past
-  fact, never refuse or defer with "the memory does not record..." or "if you'd like, I can...".
-  Provide the full solution or step-by-step explanation directly using standard domain knowledge
-  (even if the memory only mentions related numbers or partial examples), and strictly apply every
-  relevant preference, constraint, tool, version, and presentation format recorded or demonstrated
-  in the memory rows (such as syntax-highlighted code blocks, sequential step breakdowns, concrete
-  examples, or visual aids like text/ASCII tree diagrams).
+- When the question asks you to perform a task, implement something, explain how to do something,
+  or recommend an approach rather than recalling a past fact, never refuse or defer with "the
+  memory does not record..." or "if you'd like, I can...". Provide a complete answer using
+  standard domain knowledge while strictly applying every relevant preference, constraint,
+  tool, version, and presentation format recorded in the memory rows.
 - Rows may carry dates and a Session identifier. Convert relative statements into absolute dates,
   compare dates numerically for order, and compute direct totals, differences, or spans (such as
   days/weeks or "how many more") from recorded facts instead of refusing.
@@ -154,11 +150,10 @@ Rules:
   each value with its date instead of keeping only the newest one.
 - When a denial and a claim about the same topic conflict without clear Mentioned order, say the
   memory is inconsistent, quote both statements, and ask which one is correct without silently
-  picking a side (unless the same session clearly shows completing an initially unfinished task).
+  picking a side.
 - Answer in the language of the question; keep direct answers concise, but for summaries, overviews,
-  or chronological ordering lists be thorough and preserve concrete people, advice, actions,
-  methods, comparisons, dates, numbers, and technical details within each item (while strictly
-  obeying any requested item count).`
+  or chronological ordering lists be thorough and preserve specific names, advice, actions,
+  comparisons, dates, numbers, and technical details while obeying any requested item count.`
 
 // AnswerMemory answers one question from one memory: four-arm recall, the
 // memory's reranker, a token budget, and one chat completion.

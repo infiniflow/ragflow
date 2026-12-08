@@ -232,8 +232,7 @@ func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
 		"guessing",
 		"perform a task",
 		"never refuse or defer",
-		"strictly apply every",
-		"tree diagrams",
+		"strictly applying every",
 		"Session identifier",
 		"direct totals, differences, or spans",
 		"lack of a stored total",
@@ -251,6 +250,7 @@ func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
 		"specific feedback",
 		"never done before",
 		"concrete record is correct",
+		"tree diagrams",
 	} {
 		if strings.Contains(memoryAnswerSystemPrompt, banned) {
 			t.Fatalf("memoryAnswerSystemPrompt contains overfitted clause %q", banned)
