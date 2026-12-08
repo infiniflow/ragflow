@@ -486,8 +486,8 @@ func (s *IngestionTaskService) RequestStop(ctx context.Context, taskID string) (
 // set means no scope restriction; otherwise a redirect to RUNNING is permitted
 // only when RUNNING is in the caller's scope.
 func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.IngestionTask, allowed []string) (*entity.IngestionTask, error) {
-	switch task.Status {
-	case common.CREATED, common.SCHEDULED:
+	switch stopTargetStatus(task.Status) {
+	case common.STOPPED:
 		stopped, err := s.transitionFrom(ctx, task.ID, []string{common.CREATED, common.SCHEDULED}, common.STOPPED)
 		if err != nil {
 			// The CAS can lose a race with the worker promoting the task to
@@ -510,10 +510,22 @@ func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.
 		// CANCEL here, otherwise the detail page keeps a queued entry.
 		s.finishQueuedTaskStop(ctx, stopped)
 		return stopped, nil
-	case common.RUNNING:
+	case common.STOPPING:
 		return s.stopRunningTask(ctx, task.ID)
 	default:
 		return task, nil
+	}
+}
+
+// stopTargetStatus owns the cancellation transition policy; empty means inactive.
+func stopTargetStatus(status string) string {
+	switch status {
+	case common.CREATED, common.SCHEDULED:
+		return common.STOPPED
+	case common.RUNNING:
+		return common.STOPPING
+	default:
+		return ""
 	}
 }
 
