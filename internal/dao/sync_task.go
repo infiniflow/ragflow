@@ -378,6 +378,22 @@ func settleConnectorStatus(ctx context.Context, tx *gorm.DB, connectorID, termin
 	if connectorID == "" {
 		return nil
 	}
+	// Lock the connector row before the pending count so concurrent
+	// settlements of sibling tasks serialize. A count cannot see another
+	// transaction's uncommitted terminal update, so without the lock two
+	// settlements could both observe the sibling as RUNNING and both write
+	// SCHEDULE even though no pending work remains.
+	lock := tx.WithContext(ctx)
+	if tx.Dialector.Name() != "sqlite" {
+		lock = lock.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var connector entity.Connector
+	if err := lock.Select("id").Where("id = ?", connectorID).Take(&connector).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
 	var pending int64
 	if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
 		Where("connector_id = ? AND status IN ? AND task_type IN ?", connectorID, []string{SyncStatusSchedule, SyncStatusRunning}, []string{TaskTypeSync, TaskTypePrune}).
