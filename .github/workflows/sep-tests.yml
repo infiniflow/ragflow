@@ -17,7 +17,7 @@ on:
   # We use pull_request_target so that GITEE_TOKEN (and other repo secrets) are available when building
   # ragflow:nightly from a fork PR, while still running the full test suite on PRs labeled with `ci`.
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [synchronize, labeled]
     paths-ignore:
       - 'docs/**'
       - '*.md'
@@ -74,7 +74,7 @@ jobs:
     needs: ragflow_preflight_migrations
     # https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution
     # https://github.com/orgs/community/discussions/26261
-    if: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci') && (github.event.action == 'synchronize' || (github.event.action == 'labeled' && github.event.label.name == 'ci'))) }}
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci') && (github.event.action != 'labeled' || github.event.label.name == 'ci')) }}
     permissions:
       actions: write
       contents: read
