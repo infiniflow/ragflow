@@ -1111,7 +1111,7 @@ var operatorFormParamKeys = map[string][]string{
 	},
 	"TableChunker": {"rows_per_chunk"},
 	"Tokenizer":    {"search_method", "filename_embd_weight", "fields"},
-	"Extractor": {"llm_id", "keywords", "questions", "tags", "summary", "metadata"},
+	"Extractor":    {"llm_id", "keywords", "questions", "tags", "summary", "metadata"},
 }
 
 func TestBuildParserConfig_AcceptsOperatorFormParams(t *testing.T) {
