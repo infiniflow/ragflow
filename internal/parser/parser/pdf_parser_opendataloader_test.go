@@ -551,3 +551,87 @@ func TestOpenDataLoaderItems_NestedTableBudgetKeepsText(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenDataLoaderItems_NestedTableKeepsDistinctCaption(t *testing.T) {
+	cell := func(column int, text string) any {
+		return map[string]any{
+			"type": "table cell", "column number": column,
+			"kids": []any{map[string]any{"type": "paragraph", "content": text}},
+		}
+	}
+	for _, tc := range []struct {
+		summary, caption string
+	}{
+		{"Quarterly figures", "Quarterly figures"},
+		{"Revenue", ""},
+		{"Revenue\n30", ""},
+	} {
+		t.Run(tc.summary, func(t *testing.T) {
+			root := map[string]any{
+				"type": "table", "content": tc.summary,
+				"rows": []any{map[string]any{"cells": []any{cell(1, "Revenue"), cell(2, "30")}}},
+			}
+			items, warnings := openDataLoaderItemsWithGeometry(root, nil)
+			if len(items) != 1 || len(warnings) != 0 {
+				t.Fatalf("got %d items and warnings %v, want one table without warnings", len(items), warnings)
+			}
+			td, ok := items[0]["table"].(*entity.TableData)
+			if !ok || td.Caption != tc.caption {
+				t.Fatalf("table = %#v, want caption %q", td, tc.caption)
+			}
+			if got := td.CellTexts(); !reflect.DeepEqual(got, [][]string{{"Revenue", "30"}}) {
+				t.Fatalf("cell texts = %#v", got)
+			}
+		})
+	}
+}
+
+func TestOpenDataLoaderItems_NestedTableKeepsFigureAndRegion(t *testing.T) {
+	root := map[string]any{
+		"type": "table",
+		"rows": []any{map[string]any{"cells": []any{map[string]any{
+			"type": "table cell", "kids": []any{
+				map[string]any{"type": "paragraph", "content": "Cell text"},
+				map[string]any{
+					"type": "figure", "page number": 1,
+					"bounding box": []any{10, 20, 30, 40},
+				},
+			},
+		}}}},
+	}
+	for _, budget := range []int{openDataLoaderTableSlotBudget, 0} {
+		items, _ := openDataLoaderItemsWithTableBudget(root, map[int][2]float64{0: {100, 100}}, budget)
+		if len(items) != 2 || items[1]["doc_type_kwd"] != "image" {
+			t.Fatalf("budget %d: items = %#v, want a table or text fallback followed by a figure", budget, items)
+		}
+		want := [][]any{{1, float64(10), float64(30), float64(60), float64(80)}}
+		if got := items[1]["positions"]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("figure positions = %#v, want %#v", got, want)
+		}
+	}
+}
+
+func TestOpenDataLoaderItems_NestedTableUsesLogicalRows(t *testing.T) {
+	root := map[string]any{
+		"type": "table",
+		"rows": []any{
+			map[string]any{"row number": 1, "cells": []any{map[string]any{
+				"column number": 1, "row span": 2, "content": "Merged",
+			}}},
+			map[string]any{"row_number": 3, "cells": []any{map[string]any{
+				"column_number": 1, "content": "Third row",
+			}}},
+		},
+	}
+	items, warnings := openDataLoaderItemsWithTableBudget(root, nil, 3)
+	if len(items) != 1 || len(warnings) != 0 {
+		t.Fatalf("items = %#v, warnings = %v", items, warnings)
+	}
+	td, ok := items[0]["table"].(*entity.TableData)
+	if !ok || len(td.Grid) != 3 || len(td.Grid[2]) != 1 || td.Grid[2][0].Text != "Third row" || !td.Grid[1][0].Covered {
+		t.Fatalf("table = %#v, want the continued span at row 2 and the next cell in row 3, column 1", td)
+	}
+	if markup, over := openDataLoaderNestedTableHTML(root, 2); markup != "" || !over {
+		t.Fatalf("short budget: markup = %q, over budget = %t", markup, over)
+	}
+}

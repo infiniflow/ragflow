@@ -156,29 +156,31 @@ func openDataLoaderItemsWithGeometry(root any, pageSizes map[int][2]float64) ([]
 func openDataLoaderItemsWithTableBudget(root any, pageSizes map[int][2]float64, tableBudget int) ([]map[string]any, []string) {
 	var blocks []ExternalBlock
 	var tableOverBudget bool
-	var walk func(any)
-	walk = func(node any) {
+	var walk func(any, bool)
+	walk = func(node any, figuresOnly bool) {
 		switch v := node.(type) {
 		case map[string]any:
-			if block, ok, overBudget := openDataLoaderBlock(v, tableBudget); ok {
-				tableOverBudget = tableOverBudget || overBudget
-				blocks = append(blocks, block)
-				if block.Type == ExternalBlockTable || overBudget {
-					// The table block already represents its cells, including the
-					// plain-text fallback when the nested layout exceeds the budget.
-					return
+			if !figuresOnly || openDataLoaderIsFigure(v) {
+				if block, ok, overBudget := openDataLoaderBlock(v, tableBudget); ok {
+					tableOverBudget = tableOverBudget || overBudget
+					blocks = append(blocks, block)
+					if block.Type == ExternalBlockTable || overBudget {
+						// The table has consumed its cell text, but separately
+						// located figures still need their own crop regions.
+						figuresOnly = true
+					}
 				}
 			}
 			for _, child := range v {
-				walk(child)
+				walk(child, figuresOnly)
 			}
 		case []any:
 			for _, child := range v {
-				walk(child)
+				walk(child, figuresOnly)
 			}
 		}
 	}
-	walk(root)
+	walk(root, false)
 	items, warnings := externalBlockMaps(blocks, ExternalBlockOptions{
 		Provider:          "OpenDataLoader",
 		PageSizes:         externalPageSizes(pageSizes),
@@ -189,6 +191,14 @@ func openDataLoaderItemsWithTableBudget(root any, pageSizes map[int][2]float64, 
 		warnings = append(warnings, "OpenDataLoader: omitted nested table layout exceeding the rendering budget")
 	}
 	return items, warnings
+}
+
+func openDataLoaderIsFigure(el map[string]any) bool {
+	switch strings.ToLower(strings.TrimSpace(stringValue(el["type"]))) {
+	case "image", "picture", "figure":
+		return true
+	}
+	return false
 }
 
 // openDataLoaderBlock reads one typed element. Nodes without a type are
@@ -214,6 +224,12 @@ func openDataLoaderBlock(el map[string]any, tableBudget int) (block ExternalBloc
 		// nested rows/cells table is rendered to markup so its spans survive.
 		if strings.TrimSpace(block.HTML) == "" {
 			block.HTML, tableOverBudget = openDataLoaderNestedTableHTML(el, tableBudget)
+			if summary := strings.TrimSpace(block.Text); block.HTML != "" && summary != "" {
+				parts := openDataLoaderNestedTableTextParts(el)
+				if summary != strings.Join(parts, "\n") && !slices.Contains(parts, summary) {
+					block.Captions = []string{summary}
+				}
+			}
 		}
 		if strings.TrimSpace(block.HTML) == "" {
 			block.TableCells = openDataLoaderCellRows(el["cells"])
@@ -330,19 +346,38 @@ func openDataLoaderNestedTableHTML(el map[string]any, budget int) (markup string
 		cells  []any
 	}
 	rows := make([]rowNode, 0, len(rawRows))
+	height, remainingCells := 0, budget
 	for i, rawRow := range rawRows {
 		row, ok := rawRow.(map[string]any)
 		if !ok {
 			continue
 		}
-		number := int(numberValue(row["row number"]))
-		if number <= 0 {
-			number = int(numberValue(row["row_number"]))
+		logical := numberValue(row["row number"])
+		if logical < 1 {
+			logical = numberValue(row["row_number"])
 		}
-		if number <= 0 {
-			number = i + 1
+		if logical > float64(budget) {
+			return "", true
+		}
+		number := i + 1
+		if logical >= 1 && logical == float64(int(logical)) {
+			number = int(logical)
 		}
 		cells, _ := row["cells"].([]any)
+		if len(cells) > remainingCells {
+			return "", true
+		}
+		remainingCells -= len(cells)
+		height = max(height, number)
+		for _, rawCell := range cells {
+			if cell, ok := rawCell.(map[string]any); ok {
+				span := openDataLoaderSpan(cell, "row span", "row_span")
+				if span-1 > budget-number {
+					return "", true
+				}
+				height = max(height, number+span-1)
+			}
+		}
 		rows = append(rows, rowNode{number: number, cells: cells})
 	}
 	if len(rows) == 0 {
@@ -361,7 +396,7 @@ func openDataLoaderNestedTableHTML(el map[string]any, budget int) (markup string
 	origins := make(map[int]map[int]originCell)
 	covered := make(map[int]map[int]bool)
 	markCovered := func(row, col int) {
-		if row < 0 || row >= len(rows) || col < 0 {
+		if row < 0 || row >= height || col < 0 {
 			return
 		}
 		if covered[row] == nil {
@@ -370,13 +405,14 @@ func openDataLoaderNestedTableHTML(el map[string]any, budget int) (markup string
 		covered[row][col] = true
 	}
 	width := 0
-	maxWidth := budget / len(rows)
-	remainingCells, remainingSpans := budget, budget
-	for r, row := range rows {
-		if len(row.cells) > remainingCells {
-			return "", true
+	maxWidth := budget / height
+	remainingSpans := budget
+	previousRow, next := -1, 0
+	for _, row := range rows {
+		r := row.number - 1
+		if r != previousRow {
+			previousRow, next = r, 0
 		}
-		remainingCells -= len(row.cells)
 		source := make([]sourceCell, 0, len(row.cells))
 		for j, rawCell := range row.cells {
 			cell, ok := rawCell.(map[string]any)
@@ -415,7 +451,6 @@ func openDataLoaderNestedTableHTML(el map[string]any, budget int) (markup string
 			}
 			return source[i].order < source[j].order
 		})
-		next := 0
 		for _, cell := range source {
 			col := cell.col - 1
 			if col < next {
@@ -427,7 +462,7 @@ func openDataLoaderNestedTableHTML(el map[string]any, budget int) (markup string
 			if cell.colSpan > maxWidth-col {
 				return "", true
 			}
-			spanRows := min(cell.rowSpan, len(rows)-r)
+			spanRows := cell.rowSpan
 			if spanRows > remainingSpans/cell.colSpan {
 				return "", true
 			}
@@ -455,7 +490,7 @@ func openDataLoaderNestedTableHTML(el map[string]any, budget int) (markup string
 	}
 	var b strings.Builder
 	b.WriteString("<table>")
-	for r := range rows {
+	for r := range height {
 		b.WriteString("<tr>")
 		for c := 0; c < width; c++ {
 			if cell, ok := origins[r][c]; ok {
@@ -506,6 +541,9 @@ func openDataLoaderTableCellText(cell map[string]any) string {
 	walk = func(node any) {
 		switch v := node.(type) {
 		case map[string]any:
+			if openDataLoaderIsFigure(v) {
+				return
+			}
 			if s := strings.TrimSpace(stringValue(v["content"])); s != "" {
 				parts = append(parts, s)
 			} else if s := strings.TrimSpace(stringValue(v["text"])); s != "" {
@@ -527,9 +565,9 @@ func openDataLoaderTableCellText(cell map[string]any) string {
 	return strings.Join(parts, "\n")
 }
 
-// openDataLoaderNestedTableText retains the actual cells without expanding
-// their coordinates or spans. Keep a distinct table summary once.
-func openDataLoaderNestedTableText(el map[string]any, summary string) string {
+// openDataLoaderNestedTableTextParts reads actual cells without expanding
+// coordinates or spans.
+func openDataLoaderNestedTableTextParts(el map[string]any) []string {
 	rows, _ := el["rows"].([]any)
 	var parts []string
 	for _, rawRow := range rows {
@@ -542,6 +580,12 @@ func openDataLoaderNestedTableText(el map[string]any, summary string) string {
 			}
 		}
 	}
+	return parts
+}
+
+// openDataLoaderNestedTableText retains a distinct summary once alongside the actual cells.
+func openDataLoaderNestedTableText(el map[string]any, summary string) string {
+	parts := openDataLoaderNestedTableTextParts(el)
 	summary = strings.TrimSpace(summary)
 	if len(parts) == 0 {
 		return summary
