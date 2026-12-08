@@ -1,0 +1,11 @@
+# Chunk content display
+
+`ChunkContent` derives a read-only display from `content_with_weight`. It does not change the source, update a chunk, or trigger parsing/indexing. The original-text view displays the exact string as escaped text; editing continues to use the existing chunk editor.
+
+The scanner recognizes `$...$`, `$$...$$`, `\(...\)` and `\[...\]` in text outside HTML attributes, comments, `code`/`pre` and raw-text elements. It does not apply Markdown to ordinary prose. Escaped dollars and ambiguous single-dollar currency remain literal. Expressions are never joined across markup or table cells. If an unfinished expression reaches a tag-shaped boundary, the complete escaped source and a failure notice are shown instead of guessing whether the input is math or HTML. Incorrect or incomplete recognition output is not corrected by the display layer.
+
+Math is protected before HTML parsing, preserving comparison signs and entities. DOMPurify sanitizes the surrounding HTML, retaining tables and the existing image-as-text policy. The local renderer removes untrusted styles, embedded resources, SVG/MathML and resource attributes. Only random markers in sanitized text nodes can become formulas; parsed ancestors are checked again to exclude code and literal contexts. Entities inside math are decoded once, individually. Generated KaTeX output is inserted after sanitization, with `trust: false`, strict errors, bounded expansion/size and a separate macro dictionary per expression. URL, image and HTML extension commands fall back to their original source.
+
+Failed expressions retain their exact delimiters and source with an accessible failure notice. Limits are 4096 characters per math scan/expression, 256 expressions, 32768 total math characters, 8192 characters per HTML token and 2000000 characters per content string. Scan/token/content limits and unexpected errors show the whole escaped original text. The source view is always complete. The collapsed rendered view can be expanded; changing the source or remounting a virtual row resets the view.
+
+Adjacent tests use synthetic content to cover math, HTML boundaries, literal contexts, source fidelity, failures and lifecycle behavior.
