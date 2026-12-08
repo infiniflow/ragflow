@@ -53,20 +53,20 @@ describe('parseParserConfig: extractor toggles', () => {
 });
 
 describe('parseParserConfig: TableChunker', () => {
-  it('accepts untouched defaults and integers in [1, 50]', () => {
+  it('accepts untouched defaults and integers in [1, 100]', () => {
     expect(collectIssues({ 'TableChunker:tbl': {} })).toEqual([]);
     expect(
       collectIssues({ 'TableChunker:tbl': { rows_per_chunk: 5 } }),
     ).toEqual([]);
     expect(
-      collectIssues({ 'TableChunker:tbl': { rows_per_chunk: 50 } }),
+      collectIssues({ 'TableChunker:tbl': { rows_per_chunk: 100 } }),
     ).toEqual([]);
   });
 
   it('rejects out-of-range or fractional rows_per_chunk', () => {
     const expectedMessage = i18n.t('flow.tableRowsPerChunkRangeMessage', {
       min: 1,
-      max: 50,
+      max: 100,
     });
     const zeroIssues = collectIssues({
       'TableChunker:tbl': { rows_per_chunk: 0 },
@@ -80,7 +80,7 @@ describe('parseParserConfig: TableChunker', () => {
     ]);
 
     const overMaxIssues = collectIssues({
-      'TableChunker:tbl': { rows_per_chunk: 51 },
+      'TableChunker:tbl': { rows_per_chunk: 101 },
     });
     expect(overMaxIssues.map((x) => x.path.join('.'))).toEqual([
       'parser_config.TableChunker:tbl.rows_per_chunk',

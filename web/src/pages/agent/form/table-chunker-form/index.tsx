@@ -19,7 +19,7 @@ import { Output } from '../components/output';
 
 const outputList = buildOutputList(initialTableChunkerValues.outputs);
 const BlockedPositiveIntegerKeys = ['.', ',', 'e', 'E', '+', '-'];
-const MaxRowsPerChunk = 50;
+const MaxRowsPerChunk = 100;
 
 export function buildTableChunkerFormSchema(t: TFunction) {
   const message = t('flow.tableRowsPerChunkRangeMessage', {

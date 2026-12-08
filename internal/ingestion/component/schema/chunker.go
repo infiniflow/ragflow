@@ -412,7 +412,7 @@ type HierarchyTitleChunkerParam = TitleChunkerParam
 // ---------------------------------------------------------------------------
 
 // MaxTableChunkerRowsPerChunk is the upper bound for TableChunkerParam.RowsPerChunk.
-const MaxTableChunkerRowsPerChunk = 50
+const MaxTableChunkerRowsPerChunk = 100
 
 type TableChunkerParam struct {
 	// RowsPerChunk is the number of non-empty data rows grouped into each
