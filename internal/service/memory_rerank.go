@@ -364,10 +364,14 @@ func memoryRowSequence(row map[string]interface{}) float64 {
 	return sequence
 }
 
-// memoryDateBalanceFloor is the smallest share of the page a session keeps once
-// the page is balanced, so a page of six dates does not leave a session with a
-// single row.
-const memoryDateBalanceFloor = 8
+// memoryDateBalanceFloor caps how many slots per session are reserved during
+// date balancing; total reserved slots stay within half the page so high-ranked
+// rows from a dominant session are not displaced by an equal per-date ceiling.
+const memoryDateBalanceFloor = 6
+
+// memoryDateBalanceMinRerankRatio gates cross-boundary promotions (i >= limit)
+// against the page cutoff's rerank score when rows were reranked.
+const memoryDateBalanceMinRerankRatio = 0.5
 
 // memoryDateCoverage is how much of the page's rows the "sessions" must hold:
 // dates are taken from the largest downwards until this share of the pool is
@@ -375,23 +379,9 @@ const memoryDateBalanceFloor = 8
 // incidental date (a relative-time mention, a stray anchor).
 const memoryDateCoverage = 0.9
 
-// balanceMemoryPageByDate caps how much of the page one session may take.
-//
-// Relevance answers "which rows are about this", and a conversation's last
-// session restates what came before it, so the most relevant rows cluster on it:
-// measured on BEAM, 46 of 60 rows came from the last session while the corpus
-// holds only 38% of its rows there. A question that asks for an order, a count
-// across time, or a summary then has nothing to order or count, and the newest
-// value of an attribute loses to an older restatement of it. The cap keeps every
-// session that has evidence represented; the rows it holds back still follow, so
-// an offset past the page keeps walking the same order.
-//
-// A pool no deeper than the page is still balanced. The early return used to
-// skip it on the grounds that nothing had been fetched from the other sessions,
-// but the cap is a per-date share of the page, not of the pool: a pool of
-// exactly one page with 40 rows on its newest date still has to give the older
-// dates their share, and skipping it made the balance a no-op on every memory
-// without a reranker.
+// balanceMemoryPageByDate reserves a small per-session floor so multi-session
+// queries keep every represented session on the page, then fills the remaining
+// slots in original ranked order without an equal per-date ceiling.
 func balanceMemoryPageByDate(rows []*memoryFusionScore, limit int) []*memoryFusionScore {
 	if limit <= 0 || len(rows) < 2 {
 		return rows
@@ -437,26 +427,68 @@ func balanceMemoryPageByDate(rows []*memoryFusionScore, limit int) []*memoryFusi
 		return rows
 	}
 
-	capPerDate := limit / len(sessions)
-	if capPerDate < memoryDateBalanceFloor {
-		capPerDate = memoryDateBalanceFloor
+	floorPerDate := limit / (2 * len(sessions))
+	if floorPerDate > memoryDateBalanceFloor {
+		floorPerDate = memoryDateBalanceFloor
 	}
+	if floorPerDate < 1 {
+		floorPerDate = 1
+	}
+
+	var minPromotionRerank float64
+	if limit <= len(rows) && rows[limit-1].Reranked {
+		minPromotionRerank = rows[limit-1].RerankScore * memoryDateBalanceMinRerankRatio
+	}
+
+	chosen := make([]bool, len(rows))
 	taken := make(map[string]int, len(sessions))
-	page := make([]*memoryFusionScore, 0, len(rows))
-	rest := make([]*memoryFusionScore, 0, len(rows))
+	selected := 0
+
+	// Pass 1: guarantee each session date up to floorPerDate slots, gating tail
+	// promotions (i >= limit) on rerank relevance when reranked scores exist.
 	for i, row := range rows {
+		if selected >= limit {
+			break
+		}
 		key := memoryRowDateKey(row.Row)
-		_, inSession := sessions[key]
-		// Keep undated rows and low-rank incidental dates in rest so they are never
-		// promoted ahead of real session rows, but preserve rare event dates that
-		// already ranked inside the page instead of kicking RRF/rerank leaders past
-		// the page boundary.
-		if key == "" || len(page) >= limit || (!inSession && i >= limit) || taken[key] >= capPerDate {
-			rest = append(rest, row)
+		if _, inSession := sessions[key]; !inSession || taken[key] >= floorPerDate {
 			continue
 		}
+		if i >= limit && row.Reranked && row.RerankScore < minPromotionRerank {
+			continue
+		}
+		chosen[i] = true
 		taken[key]++
-		page = append(page, row)
+		selected++
+	}
+
+	// Pass 2: fill remaining page slots strictly by rank, keeping undated rows
+	// and far-tail incidental dates in rest while preserving high-ranked
+	// minority event dates already inside the page.
+	for i, row := range rows {
+		if selected >= limit {
+			break
+		}
+		if chosen[i] {
+			continue
+		}
+		key := memoryRowDateKey(row.Row)
+		_, inSession := sessions[key]
+		if key == "" || (!inSession && i >= limit) {
+			continue
+		}
+		chosen[i] = true
+		selected++
+	}
+
+	page := make([]*memoryFusionScore, 0, selected)
+	rest := make([]*memoryFusionScore, 0, len(rows)-selected)
+	for i, row := range rows {
+		if chosen[i] {
+			page = append(page, row)
+		} else {
+			rest = append(rest, row)
+		}
 	}
 	return append(page, rest...)
 }

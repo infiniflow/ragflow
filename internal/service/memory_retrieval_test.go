@@ -532,7 +532,7 @@ func TestMemoryTopicPageSpreadsAcrossSessions(t *testing.T) {
 		{"id": "t4", "session_id": "s2", "content": "transaction errors"},
 		{"id": "t5", "session_id": "s3", "content": "security before deploy"},
 	}
-	page := memoryTopicPage(rows, 4)
+	page := memoryTopicPage(rows, 4, false)
 	got := make([]string, 0, len(page))
 	for _, entry := range page {
 		got = append(got, memoryStringParam(entry.Row["id"]))
@@ -543,14 +543,40 @@ func TestMemoryTopicPageSpreadsAcrossSessions(t *testing.T) {
 		t.Fatalf("topic page = %v, want %v", got, want)
 	}
 
-	if page := memoryTopicPage(rows, 0); page != nil {
+	// Default ordering path takes round 0 only: 3 sessions stay at 3 rows even when
+	// quota is memoryOrderingTopicQuota (8).
+	oneRound := memoryTopicPage(rows, memoryOrderingTopicQuota, true)
+	gotOne := make([]string, 0, len(oneRound))
+	for _, entry := range oneRound {
+		gotOne = append(gotOne, memoryStringParam(entry.Row["id"]))
+	}
+	if wantOne := []string{"t1", "t4", "t5"}; strings.Join(gotOne, ",") != strings.Join(wantOne, ",") {
+		t.Fatalf("one-per-session topic page (3 sessions) = %v, want %v", gotOne, wantOne)
+	}
+
+	// A 5-session memory gets all 5 session headlines under the default ordering quota.
+	fiveSessions := append(append([]map[string]interface{}{}, rows...),
+		map[string]interface{}{"id": "t6", "session_id": "s4", "content": "caching"},
+		map[string]interface{}{"id": "t7", "session_id": "s4", "content": "redis tuning"},
+		map[string]interface{}{"id": "t8", "session_id": "s5", "content": "launch checklist"},
+	)
+	fivePage := memoryTopicPage(fiveSessions, memoryOrderingTopicQuota, true)
+	gotFive := make([]string, 0, len(fivePage))
+	for _, entry := range fivePage {
+		gotFive = append(gotFive, memoryStringParam(entry.Row["id"]))
+	}
+	if wantFive := []string{"t1", "t4", "t5", "t6", "t8"}; strings.Join(gotFive, ",") != strings.Join(wantFive, ",") {
+		t.Fatalf("one-per-session topic page (5 sessions) = %v, want %v", gotFive, wantFive)
+	}
+
+	if page := memoryTopicPage(rows, 0, false); page != nil {
 		t.Fatalf("quota 0 must leave the page untouched, got %d rows", len(page))
 	}
 	// A quota past the sequence returns what exists instead of padding.
-	if page := memoryTopicPage(rows, 20); len(page) != len(rows) {
+	if page := memoryTopicPage(rows, 20, false); len(page) != len(rows) {
 		t.Fatalf("quota past the sequence produced %d rows, want %d", len(page), len(rows))
 	}
-	if page := memoryTopicPage(nil, 4); page != nil {
+	if page := memoryTopicPage(nil, 4, false); page != nil {
 		t.Fatalf("no rows must produce no page, got %d rows", len(page))
 	}
 }
@@ -656,6 +682,9 @@ func TestMemoryRawQuotaForResolvesTheDefault(t *testing.T) {
 	summary := "Can you provide a comprehensive summary of the project?"
 	fact := "What is the average response time of the dashboard API?"
 
+	if memorySummaryRawQuota != memoryTopicPageSessions {
+		t.Fatalf("memorySummaryRawQuota = %d, want %d (memoryTopicPageSessions)", memorySummaryRawQuota, memoryTopicPageSessions)
+	}
 	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 0); got != memorySummaryRawQuota {
 		t.Fatalf("summary page quota = %d, want the default %d", got, memorySummaryRawQuota)
 	}
@@ -721,20 +750,20 @@ func TestMemoryTopicQuotaForGivesOrderingQuestionsTheSequence(t *testing.T) {
 	ordering := "Can you list the order in which I brought up different aspects of the work?"
 	fact := "What is the average response time of the dashboard API?"
 
-	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{}, 0); got != memoryOrderingTopicQuota {
-		t.Fatalf("ordering quota = %d, want %d", got, memoryOrderingTopicQuota)
+	if got, onePerSession := memoryTopicQuotaFor(ordering, map[string]interface{}{}, 0); got != memoryOrderingTopicQuota || !onePerSession {
+		t.Fatalf("ordering quota = (%d, %v), want (%d, true)", got, onePerSession, memoryOrderingTopicQuota)
 	}
-	if got := memoryTopicQuotaFor(fact, map[string]interface{}{}, 0); got != 0 {
-		t.Fatalf("fact question quota = %d, want none", got)
+	if got, onePerSession := memoryTopicQuotaFor(fact, map[string]interface{}{}, 0); got != 0 || onePerSession {
+		t.Fatalf("fact question quota = (%d, %v), want (0, false)", got, onePerSession)
 	}
-	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{"topic_quota": 7}, 0); got != 7 {
-		t.Fatalf("explicit quota = %d, want 7", got)
+	if got, onePerSession := memoryTopicQuotaFor(ordering, map[string]interface{}{"topic_quota": 7}, 0); got != 7 || onePerSession {
+		t.Fatalf("explicit quota = (%d, %v), want (7, false)", got, onePerSession)
 	}
-	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{"topic_quota": 0}, 0); got != 0 {
-		t.Fatalf("explicit zero = %d, want 0", got)
+	if got, onePerSession := memoryTopicQuotaFor(ordering, map[string]interface{}{"topic_quota": 0}, 0); got != 0 || onePerSession {
+		t.Fatalf("explicit zero = (%d, %v), want (0, false)", got, onePerSession)
 	}
-	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{}, 40); got != 0 {
-		t.Fatalf("second page quota = %d, want none", got)
+	if got, onePerSession := memoryTopicQuotaFor(ordering, map[string]interface{}{}, 40); got != 0 || onePerSession {
+		t.Fatalf("second page quota = (%d, %v), want (0, false)", got, onePerSession)
 	}
 }
 

@@ -372,7 +372,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			trace.fused("after_entities", page)
 		}
 	}
-	if quota := memoryTopicQuotaFor(question, params, offset); quota > 0 {
+	if quota, onePerSession := memoryTopicQuotaFor(question, params, offset); quota > 0 {
 		// The read has to cover every session of the memory: rows arrive oldest
 		// session first, so a limit of quota*4 was spent entirely on the first
 		// session's aspects and the round-robin below never saw the later ones
@@ -380,7 +380,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		limit := memorySessionTopicMaxRows * memoryTopicPageSessions
 		if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, limit); err != nil {
 			common.Warn("memory: ordered topics unavailable: " + err.Error())
-		} else if sequence := memoryTopicPage(topics, quota); len(sequence) > 0 {
+		} else if sequence := memoryTopicPage(topics, quota, onePerSession); len(sequence) > 0 {
 			// Appended onto the page, not onto the fusion: a channel placed ahead
 			// of this block (the verbatim transcript) would be dropped when the
 			// page was rebuilt from `candidates`.
@@ -436,10 +436,10 @@ func memorySummaryIntent(question string) bool {
 	return memorySummaryQuestion.MatchString(question)
 }
 
-// memorySummaryRawQuota is how much of a summary page the transcript may take
-// when the caller did not ask for a specific amount: one session row per session
-// is what the measurement used.
-const memorySummaryRawQuota = 3
+// memorySummaryRawQuota bounds how many session raw rows a summary page reads
+// by default, matching memoryTopicPageSessions so multi-session memories are
+// not truncated to three sessions.
+const memorySummaryRawQuota = memoryTopicPageSessions
 
 // memoryPassageRawQuota is how much of an ordinary page the transcript takes.
 // Six chunks is about eighteen thousand characters, which fits beside the fact
@@ -688,24 +688,24 @@ func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.
 // memoryTopicQuotaFor resolves how many of the page's rows the ordered-aspect
 // sequence may take.
 //
-// An explicit `topic_quota` wins. Otherwise an ordering question gets one line
-// per session: measured on BEAM, those rows are what lifts event ordering from
-// 0.527 to 0.607 on the rubric, and they cannot win a place on their own — a
-// topic line carries none of the question's keywords, so every arm ranks it
-// below the fusion depth. A fact question keeps the page it had.
-func memoryTopicQuotaFor(question string, params map[string]interface{}, offset int) int {
+// memoryTopicQuotaFor resolves the topic quota and whether selection stops
+// after one headline per session. An explicit `topic_quota` allows multi-round
+// round-robin; the default ordering path takes one headline per session up to
+// memoryOrderingTopicQuota so 3-session memories stay at 3 rows while 5-session
+// memories cover all 5 sessions.
+func memoryTopicQuotaFor(question string, params map[string]interface{}, offset int) (int, bool) {
 	if _, explicit := params["topic_quota"]; explicit {
-		return memoryTopicQuotaParam(params)
+		return memoryTopicQuotaParam(params), false
 	}
 	if offset != 0 || !memoryOrderingIntent(question) {
-		return 0
+		return 0, false
 	}
-	return memoryOrderingTopicQuota
+	return memoryOrderingTopicQuota, true
 }
 
-// memoryOrderingTopicQuota is one line per session, the shape the measurement
-// used: BEAM's ordering answer names one dominant theme per session.
-const memoryOrderingTopicQuota = 3
+// memoryOrderingTopicQuota caps how many session headlines an ordering question
+// takes by default, matching memoryTopicPageSessions.
+const memoryOrderingTopicQuota = memoryTopicPageSessions
 
 // memoryOrderingIntent reports whether a question asks for a sequence rather
 // than a fact. Any of the three words is enough: the sequence is supplementary
@@ -765,7 +765,7 @@ const memoryTopicPageSessions = 8
 // session, which is the same failure as a relevance page: the aspects raised
 // later never appear. One line per session, round-robin, keeps every session of
 // the sequence represented while the order inside a session is preserved.
-func memoryTopicPage(rows []map[string]interface{}, quota int) []*memoryFusionScore {
+func memoryTopicPage(rows []map[string]interface{}, quota int, onePerSession bool) []*memoryFusionScore {
 	if quota <= 0 || len(rows) == 0 {
 		return nil
 	}
@@ -780,6 +780,9 @@ func memoryTopicPage(rows []map[string]interface{}, quota int) []*memoryFusionSc
 	}
 	page := make([]*memoryFusionScore, 0, quota)
 	for round := 0; len(page) < quota; round++ {
+		if onePerSession && round > 0 {
+			break
+		}
 		progressed := false
 		for _, session := range order {
 			sessionRows := bySession[session]
