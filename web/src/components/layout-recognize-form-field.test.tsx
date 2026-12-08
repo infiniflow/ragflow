@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useForm } from 'react-hook-form';
 import { LayoutRecognizeFormField } from './layout-recognize-form-field';
-import { useExtraParserOptions } from '@/ee/hooks/use-extra-parser-options';
 import { useModelTree } from './model-tree-select';
 import { Form } from './ui/form';
 import { TooltipProvider } from './ui/tooltip';
@@ -72,10 +71,6 @@ jest.mock('./tree-select', () => {
 });
 jest.mock('./paddleocr-options-form-field', () => ({
   PaddleOCROptionsFormField: () => null,
-}));
-
-jest.mock('@/ee/hooks/use-extra-parser-options', () => ({
-  useExtraParserOptions: jest.fn(() => []),
 }));
 
 // The opt-in prop is still being introduced; cast keeps the RED test compiling
@@ -201,10 +196,6 @@ describe('MinerU PDF options', () => {
 });
 
 describe('backend-contributed parser options', () => {
-  beforeEach(() => {
-    (useExtraParserOptions as jest.Mock).mockReturnValue([]);
-  });
-
   const staticParserIds = [
     'DeepDOC',
     'Plain Text',
@@ -222,28 +213,15 @@ describe('backend-contributed parser options', () => {
     expect(ids).toEqual(staticParserIds);
   });
 
-  it('appends the extra options after the static parser list', () => {
-    (useExtraParserOptions as jest.Mock).mockReturnValue([
-      { value: 'deepdoc_cpu_ee', label: 'DeepDoc EE (CPU)' },
-      { value: 'deepdoc_gpu_ee', label: 'DeepDoc EE (GPU)' },
-    ]);
+  it('never renders hardware-suffixed parser options after the static list', () => {
     render(<Fixture method="DeepDOC" defaultSelector />);
-    const nodes = mockTreeProps.current.data as Array<{
-      id: string;
-      title: string;
-    }>;
-    expect(nodes.map((node) => node.id)).toEqual([
-      ...staticParserIds,
-      'deepdoc_cpu_ee',
-      'deepdoc_gpu_ee',
-    ]);
-    expect(nodes.at(-2)?.title).toBe('DeepDoc EE (CPU)');
+    const ids = (mockTreeProps.current.data as Array<{ id: string }>).map(
+      (node) => node.id,
+    );
+    expect(ids).toEqual(staticParserIds);
   });
 
-  it('appends the extra options to an explicit option list too', () => {
-    (useExtraParserOptions as jest.Mock).mockReturnValue([
-      { value: 'deepdoc_cpu_ee', label: 'DeepDoc EE (CPU)' },
-    ]);
+  it('never renders hardware-suffixed options in an explicit option list', () => {
     render(
       <Fixture
         method="DeepDOC"
@@ -253,7 +231,7 @@ describe('backend-contributed parser options', () => {
     const ids = (mockTreeProps.current.data as Array<{ id: string }>).map(
       (node) => node.id,
     );
-    expect(ids).toEqual(['DeepDOC', 'deepdoc_cpu_ee']);
+    expect(ids).toEqual(['DeepDOC']);
   });
 });
 
@@ -369,7 +347,6 @@ function values() {
 describe('DeepDoc instance selection scoped to the PDF parser', () => {
   beforeEach(() => {
     mockDeepDocModels();
-    (useExtraParserOptions as jest.Mock).mockReturnValue([]);
   });
 
   it('removes the DeepDOC static option only when opted in', () => {
@@ -513,7 +490,7 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     expect(nodes[0].id).toBe('DeepDoc');
   });
 
-  it('clears the instance field when switching to an external analyzer', async () => {
+  it('clears the instance field when switching to another parser', async () => {
     render(
       <Fixture
         method="deepdoc"
@@ -522,10 +499,10 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
       />,
     );
     await act(async () => {
-      await mockTreeProps.current.onChange!('deepdoc_cpu_ee');
+      await mockTreeProps.current.onChange!('mineru');
     });
     expect(values().setups[0]).toMatchObject({
-      parse_method: 'deepdoc_cpu_ee',
+      parse_method: 'mineru',
       deepdoc_instance_id: '',
     });
   });

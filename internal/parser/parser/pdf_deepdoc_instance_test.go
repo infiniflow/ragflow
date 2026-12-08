@@ -19,10 +19,30 @@
 package parser
 
 import (
+	"context"
+	"image"
 	"testing"
 
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
+
+// stubDispatchAnalyzer is a no-op DocAnalyzer used to observe which resolver
+// path won. It lives here now that the external-dispatch tests are gone.
+type stubDispatchAnalyzer struct{ tag string }
+
+func (s *stubDispatchAnalyzer) DLA(context.Context, image.Image) ([]deepdoctype.DLARegion, error) {
+	return nil, nil
+}
+func (s *stubDispatchAnalyzer) TSR(context.Context, image.Image) ([]deepdoctype.TSRCell, error) {
+	return nil, nil
+}
+func (s *stubDispatchAnalyzer) OCRDetect(context.Context, image.Image) ([]deepdoctype.OCRBox, error) {
+	return nil, nil
+}
+func (s *stubDispatchAnalyzer) OCRRecognize(context.Context, image.Image) ([]deepdoctype.OCRText, error) {
+	return nil, nil
+}
+func (s *stubDispatchAnalyzer) Health() bool { return true }
 
 // TestPDFParserConfigureFromSetupDeepDocInstance proves the per-file family
 // setup carries the DeepDoc instance reference into the PDF parser, mirroring
