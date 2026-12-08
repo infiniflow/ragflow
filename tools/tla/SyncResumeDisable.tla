@@ -115,11 +115,13 @@ ClaimTask ==
     /\ UNCHANGED <<conn, disabled, logsCancelled>>
 
 (* MarkConnectorRunning: the mirror. Current design writes it without a status
-   condition; the fix skips a connector that disable latched to CANCEL. *)
+   condition; the fix skips a connector that disable latched to CANCEL. A
+   skipped mirror still finishes the claim: the update matches no row and
+   returns no error, so claimPending is cleared and the connector keeps its
+   status. *)
 MirrorRunning ==
     /\ claimPending = TRUE
-    /\ IF GuardedMirror THEN conn # "Cancel" ELSE TRUE
-    /\ conn' = "Running"
+    /\ conn' = IF GuardedMirror /\ conn = "Cancel" THEN conn ELSE "Running"
     /\ claimPending' = FALSE
     /\ UNCHANGED <<task, disabled, logsCancelled>>
 

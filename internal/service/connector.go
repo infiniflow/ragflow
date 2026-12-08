@@ -35,7 +35,6 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -274,20 +273,13 @@ type boxOAuthTokenResponse struct {
 
 // cancelConnectorTasks Stop connector tasks
 func (s *ConnectorService) cancelConnectorTasks(ctx context.Context, connectorID string) error {
-	// Cancel the active logs and latch the connector CANCEL in one transaction,
-	// with the connector row locked first. ResumeFailedSyncTask takes the same
-	// lock before it reads the connector status, so a resume cannot slip
-	// between the two statements and leave a SCHEDULE task on a disabled
-	// connector.
+	// Cancel the active logs and latch the connector CANCEL in one transaction.
+	// The log update takes the task row locks first and the connector write
+	// takes the connector lock last, matching ResumeFailedSyncTask and the
+	// worker's settlement (task -> connector). Taking the connector first
+	// would deadlock against a settlement that holds a running task and is
+	// waiting for the connector.
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		lock := tx.WithContext(ctx)
-		if tx.Dialector.Name() != "sqlite" {
-			lock = lock.Clauses(clause.Locking{Strength: "UPDATE"})
-		}
-		var connector entity.Connector
-		if err := lock.Select("id").Where("id = ?", connectorID).Take(&connector).Error; err != nil {
-			return err
-		}
 		if err := s.connectorDAO.CancelRunningOrScheduledLogs(ctx, tx, connectorID); err != nil {
 			return err
 		}

@@ -392,15 +392,10 @@ var ErrConnectorDisabled = errors.New("connector is disabled")
 // re-enable the connector and reopen the scheduler discovery gate.
 func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, connectorID, kbID, taskID string) error {
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Lock the connector first. cancelConnectorTasks takes the same lock
-		// before it cancels logs, so the enablement check and the task
-		// reschedule serialize with disable instead of interleaving.
+		// Fast-path enablement check; the connector is re-read under its row
+		// lock below.
 		var connector entity.Connector
-		connQuery := tx.WithContext(ctx)
-		if tx.Dialector.Name() != "sqlite" {
-			connQuery = connQuery.Clauses(clause.Locking{Strength: "UPDATE"})
-		}
-		if err := connQuery.Where("id = ?", connectorID).First(&connector).Error; err != nil {
+		if err := tx.WithContext(ctx).Select("id", "status").Where("id = ?", connectorID).First(&connector).Error; err != nil {
 			return err
 		}
 		if connector.Status == string(entity.TaskStatusCancel) {
@@ -416,6 +411,21 @@ func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, 
 			Where("id = ? AND connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", taskID, connectorID, kbID, connectorTaskTypeSync, string(entity.TaskStatusFail)).
 			First(&task).Error; err != nil {
 			return err
+		}
+
+		// Lock the connector after the task row, the same order as
+		// cancelConnectorTasks and the worker's settlement. Re-check the
+		// enablement flag now that the lock is held, so a disable that
+		// committed while this transaction waited cannot be overwritten.
+		connQuery := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			connQuery = connQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := connQuery.Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			return err
+		}
+		if connector.Status == string(entity.TaskStatusCancel) {
+			return ErrConnectorDisabled
 		}
 
 		now := time.Now().Local()
