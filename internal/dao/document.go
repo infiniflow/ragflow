@@ -89,21 +89,43 @@ func (dao *DocumentDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, 
 	return db.WithContext(ctx).Model(&entity.Document{}).Where("id = ?", id).Updates(updates).Error
 }
 
+// RunProgressFence identifies the run allowed to clear a document's gauge.
+//
+// RunID is the ownership proof: the reset only lands while the task row still
+// names that run, so a re-parse that rebinds the task (and stamps the document
+// for the replacement run) makes the update match nothing. ClaimAt narrows the
+// same decision to the claim this run stamped; it is optional because reading it
+// can fail, and a failed read must not silently disable the reset.
+type RunProgressFence struct {
+	TaskID  string
+	RunID   string
+	ClaimAt *time.Time
+}
+
 // ResetRunProgress clears the live progress gauge of a run that has just become
-// terminal. The update is fenced on the claim stamp that run wrote on the
-// document: a retry rebinds the document to a replacement run by stamping
-// process_begin_at again, so comparing the stamp inside the same UPDATE is what
-// keeps this reset from wiping the replacement run's gauge. Returns the number
-// of rows changed; zero means the document no longer belongs to that run (or is
-// gone), which the caller reports instead of treating as an error.
-func (dao *DocumentDAO) ResetRunProgress(ctx context.Context, db *gorm.DB, id string, claimAt *time.Time, duration float64) (int64, error) {
+// terminal. The update is fenced on the run that owns the task row: a retry
+// rebinds both the task and the document to a replacement run, so checking the
+// binding inside the same UPDATE is what keeps this reset from wiping the
+// replacement run's gauge. The claim stamp is a second, narrower fence - two
+// runs can share a stamp when the column keeps only second precision - and is
+// therefore not required on its own. Returns the number of rows changed; zero
+// means the document no longer belongs to that run (or is gone), which the
+// caller reports instead of treating as an error.
+func (dao *DocumentDAO) ResetRunProgress(ctx context.Context, db *gorm.DB, id string, fence RunProgressFence, duration float64) (int64, error) {
 	query := db.WithContext(ctx).Model(&entity.Document{}).Where("id = ?", id)
-	if claimAt == nil {
-		// A run that never stamped a claim time cannot own a stamp; the reset
-		// then applies only while the row still carries none.
+	if fence.RunID != "" && fence.TaskID != "" {
+		query = query.Where(
+			"EXISTS (SELECT 1 FROM ingestion_task WHERE id = ? AND pipeline_log_id = ?)",
+			fence.TaskID, fence.RunID)
+	}
+	switch {
+	case fence.ClaimAt != nil:
+		query = query.Where("process_begin_at = ?", *fence.ClaimAt)
+	case fence.RunID == "":
+		// Without a run binding the stamp is the only fence available. A run
+		// that never stamped a claim time cannot own a stamp, so the reset then
+		// applies only while the row still carries none.
 		query = query.Where("process_begin_at IS NULL")
-	} else {
-		query = query.Where("process_begin_at = ?", *claimAt)
 	}
 	result := query.Updates(map[string]interface{}{
 		"progress":         float64(-1),

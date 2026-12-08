@@ -316,7 +316,7 @@ func TestMarkFailedOrStoppedSkipsFailureLogOnAlreadyTerminalTask(t *testing.T) {
 	}
 
 	ingestor := newUnitIngestor("test", 1)
-	settled, failed, stopped := ingestor.markFailedOrStopped(t.Context(), taskID, "run-"+taskID, "Task failed: timeout")
+	settled, failed, stopped, gaugeOwned := ingestor.markFailedOrStopped(t.Context(), taskID, "run-"+taskID, "Task failed: timeout")
 	if !settled {
 		t.Fatal("an already-terminal task should settle without a retry")
 	}
@@ -325,6 +325,9 @@ func TestMarkFailedOrStoppedSkipsFailureLogOnAlreadyTerminalTask(t *testing.T) {
 	}
 	if stopped {
 		t.Fatal("a pre-existing COMPLETED task must not be reported as settled STOPPED")
+	}
+	if gaugeOwned {
+		t.Fatal("a COMPLETED run's gauge belongs to the success path, not to this reset")
 	}
 	final, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
 	if err != nil {
@@ -575,5 +578,43 @@ func TestMarkTerminalProgressKeepsADocumentReboundAfterTheWrite(t *testing.T) {
 	}
 	if doc.Progress != 0 {
 		t.Fatalf("document progress = %v, want the replacement run's live 0", doc.Progress)
+	}
+}
+
+// A terminal write can land and lose its response. The retry then observes an
+// already-FAILED task of this run, writes nothing, and would settle the message
+// with the document's gauge still showing the claimed 0. The gauge belongs to
+// this run, so the settlement must clear it.
+func TestDeferTransientTaskClearsTheGaugeAfterAnUncertainTerminalWrite(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	claimAt := time.Now().Add(-time.Minute).Truncate(time.Second)
+	if err := dao.DB.Model(&entity.Document{}).Where("id = ?", docID).
+		Updates(map[string]any{"progress": float64(0), "process_begin_at": claimAt}).Error; err != nil {
+		t.Fatalf("claim the document: %v", err)
+	}
+	// The FAILED row already landed in an earlier attempt; only its response
+	// was lost, so this attempt's MarkFailed is an idempotent no-op.
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("status", common.FAILED).Error; err != nil {
+		t.Fatalf("settle the task: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	handle := &transientTaskHandle{delivered: 16, limit: 16, budgetKnown: true}
+	taskCtx := newTransientTaskCtx(t.Context(), taskID, docID, handle)
+
+	if handled := ingestor.deferTransientTask(t.Context(), taskCtx, nil, errors.New("Infinity is initing")); handled {
+		t.Fatal("a task an earlier attempt already settled should Ack, not Nack")
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, docID)
+	if err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+	if doc.Progress != -1 {
+		t.Fatalf("document progress = %v, want -1 for the settled run", doc.Progress)
 	}
 }
