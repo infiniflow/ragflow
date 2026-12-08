@@ -1408,6 +1408,9 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	if err := service.CheckDocumentWrite(ctx, req.DocumentID, req.DatasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 		return err
 	}
+	if err := service.CheckDatasetReembedding(ctx, dao.DB, req.DatasetID); err != nil {
+		return err
+	}
 	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)
 	if err != nil || kb == nil {
 		return fmt.Errorf("knowledge base not found")
@@ -1673,6 +1676,9 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 	}
 
 	if err = service.CheckDocumentWrite(ctx, req.DocID, doc.KbID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
+		return 0, err
+	}
+	if err = service.CheckDatasetReembedding(ctx, dao.DB, doc.KbID); err != nil {
 		return 0, err
 	}
 	kb, err := s.getKnowledgebaseByID(ctx, doc.KbID)
@@ -1987,6 +1993,9 @@ func insertChunksForBackground(eng engine.DocEngine, ctx context.Context, chunks
 
 func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
 	if err := s.PrecheckAddChunk(ctx, req); err != nil {
+		return nil, err
+	}
+	if err := service.CheckDatasetReembedding(ctx, dao.DB, req.DatasetID); err != nil {
 		return nil, err
 	}
 	kb, err := s.getKnowledgebaseByID(ctx, req.DatasetID)

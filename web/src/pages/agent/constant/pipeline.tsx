@@ -188,6 +188,13 @@ export const initialGeneralChunkerValues = {
   children_delimiters: [],
 };
 
+export const initialTableChunkerValues = {
+  outputs: {
+    chunks: { type: 'Array<Object>', value: [] },
+  },
+  rows_per_chunk: 1,
+};
+
 export enum Hierarchy {
   H1 = '1',
   H2 = '2',

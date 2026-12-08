@@ -299,6 +299,16 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			updates["parser_id"] = parserID
 		}
 		if embdIDProvided {
+			if embdID != "" && embdID != lockedKB.EmbdID {
+				if guardErr := service.CheckDatasetReembedding(ctx, tx, datasetID); guardErr != nil {
+					txCode = common.CodeConflict
+					return guardErr
+				}
+				if kb.EmbdID != lockedKB.EmbdID {
+					txCode = common.CodeConflict
+					return errors.New("the dataset's embedding model changed. Reopen settings and try again")
+				}
+			}
 			effectiveEmbdID := embdID
 			tenantEmbdID := ptrStringValue(lockedKB.TenantEmbdID)
 			if effectiveEmbdID == "" {
