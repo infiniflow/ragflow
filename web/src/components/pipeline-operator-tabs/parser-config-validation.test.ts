@@ -1,9 +1,10 @@
 import i18n from '@/locales/config';
 import { z } from 'zod';
-import { addParserConfigIssues } from './parser-config-validation';
+import { parseParserConfig } from './parser-config-validation';
 
 // The operator form schemas reach @/routes via navigate-hooks, which builds a
 // browser router at import time and crashes outside a browser.
+jest.mock('@/components/compilation-template-form-field', () => ({}));
 jest.mock('@/routes', () => ({ Routes: {} }));
 
 type CollectedIssue = {
@@ -19,11 +20,11 @@ function collectIssues(parserConfig: Record<string, any> | undefined) {
       issues.push(issue);
     },
   };
-  addParserConfigIssues(parserConfig, ctx as never, i18n.t);
+  parseParserConfig(parserConfig, ctx as never, i18n.t);
   return issues;
 }
 
-describe('addParserConfigIssues: extractor toggles', () => {
+describe('parseParserConfig: extractor toggles', () => {
   it('re-paths an enabled keywords group with top_n 0 onto parser_config', () => {
     const issues = collectIssues({
       'Extractor:abc': { keywords: { enabled: true, top_n: 0 } },
