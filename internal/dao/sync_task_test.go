@@ -310,6 +310,37 @@ func TestRescheduleClaimedRepairsConnectorMirror(t *testing.T) {
 
 // Startup recovery reschedules RUNNING rows; the connector mirror must follow
 // unless the connector is disabled, so the restored rows are discoverable.
+func TestRecoverRunningRollbackReturnsZero(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatalf("migrate connector: %v", err)
+	}
+	if err := db.Exec("CREATE TRIGGER fail_connector_update BEFORE UPDATE ON connector BEGIN SELECT RAISE(ABORT, 'connector update blocked'); END").Error; err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	if err := db.Create(&entity.Connector{ID: "conn-1", TenantID: "tenant-1", Name: "conn-1", Source: "s3", Config: entity.ConnectorConfig{}, Status: SyncStatusRunning}).Error; err != nil {
+		t.Fatalf("seed connector: %v", err)
+	}
+	if err := db.Create(&entity.SyncLogs{ID: "task-1", ConnectorID: "conn-1", KbID: "kb-1", TaskType: TaskTypeSync, Status: SyncStatusRunning}).Error; err != nil {
+		t.Fatalf("seed task: %v", err)
+	}
+
+	recovered, err := NewSyncTaskDAO(db).RecoverRunning(t.Context())
+	if err == nil {
+		t.Fatal("RecoverRunning succeeded despite connector update trigger")
+	}
+	if recovered != 0 {
+		t.Fatalf("recovered = %d, want 0 after rollback", recovered)
+	}
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != SyncStatusRunning {
+		t.Fatalf("task status = %s, want running after rollback", task.Status)
+	}
+}
+
 func TestRecoverRunningRepairsConnectorMirror(t *testing.T) {
 	db := setupSyncTaskTestDB(t)
 	if err := db.AutoMigrate(&entity.Connector{}); err != nil {

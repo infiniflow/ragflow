@@ -31,13 +31,14 @@ ASSUME SettleByPendingWork \in BOOLEAN
 
 TaskStatuses == {"Schedule", "Running", "Done", "Fail", "Cancel"}
 ConnStatuses == {"Schedule", "Running", "Done", "Fail", "Cancel"}
+SiblingStatuses == TaskStatuses \ {"Running"}
 
 VARIABLES a, b, conn
 vars == <<a, b, conn>>
 
 TypeOK ==
     /\ a \in TaskStatuses
-    /\ b \in {"none", "Schedule"}
+    /\ b \in {"none"} \cup SiblingStatuses
     /\ conn \in ConnStatuses
 
 Init == a = "Schedule" /\ b = "none" /\ conn = "Schedule"
@@ -70,7 +71,7 @@ FailA ==
     /\ IF GuardedFail THEN a = "Running" ELSE a # "Cancel"
     /\ a' = "Fail"
     /\ conn' = IF SettleByPendingWork
-               THEN (IF b = "Schedule" THEN "Schedule" ELSE "Fail")
+               THEN (IF b \in {"Schedule", "Running"} THEN "Schedule" ELSE "Fail")
                ELSE conn
     /\ b' = b
 
@@ -82,7 +83,7 @@ FailA ==
 ExhaustA ==
     /\ a = "Running"
     /\ a' = "Fail"
-    /\ conn' = IF SettleByPendingWork /\ b = "Schedule" THEN "Schedule" ELSE "Fail"
+    /\ conn' = IF SettleByPendingWork /\ b \in {"Schedule", "Running"} THEN "Schedule" ELSE "Fail"
     /\ b' = b
 
 (* HandleTransientFailure below budget: task back to SCHEDULE for retry. *)
@@ -92,12 +93,13 @@ RetryA ==
     /\ conn' = "Schedule"
     /\ b' = b
 
-(* RecoverRunning at syncer startup: RUNNING tasks return to SCHEDULE; the
-   connector mirror is reset only when it is RUNNING. *)
+(* RecoverRunning at syncer startup: RUNNING tasks return to SCHEDULE and the
+   connector mirror is reset from any non-CANCEL status (the Go update uses
+   "status <> Cancel"); a disabled connector keeps its CANCEL latch. *)
 RecoverA ==
     /\ a = "Running"
     /\ a' = "Schedule"
-    /\ conn' = IF conn = "Running" THEN "Schedule" ELSE conn
+    /\ conn' = IF conn # "Cancel" THEN "Schedule" ELSE conn
     /\ b' = b
 
 (* User-triggered sync creates a sibling SCHEDULE task and resets the mirror
@@ -130,6 +132,6 @@ TerminalAbsorption == [][(a \in {"Done", "Fail", "Cancel"}) => (a' = a)]_vars
    Violated by the reuse branch of createScheduledTask, by the FAIL mirror,
    and by FailTask leaving the connector RUNNING forever. *)
 PendingWorkDiscoverable ==
-    (a # "Running" /\ (a = "Schedule" \/ b = "Schedule")) => conn = "Schedule"
+    (a # "Running" /\ (a = "Schedule" \/ b \in {"Schedule", "Running"})) => conn = "Schedule"
 
 =============================================================================

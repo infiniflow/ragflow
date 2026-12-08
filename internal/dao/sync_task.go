@@ -536,6 +536,7 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 	}
 
 	connectorIDs := map[string]struct{}{}
+	var recoveredRows int64
 	var recovered int64
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		dueAt := time.Unix(0, 0).Local()
@@ -556,20 +557,25 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 			if result.RowsAffected == 0 {
 				continue
 			}
-			recovered++
+			recoveredRows++
 			connectorIDs[row.ConnectorID] = struct{}{}
 		}
 
 		if len(connectorIDs) == 0 {
 			return nil
 		}
+		recovered = recoveredRows
 		ids := make([]string, 0, len(connectorIDs))
 		for connectorID := range connectorIDs {
 			ids = append(ids, connectorID)
 		}
 		return tx.Model(&entity.Connector{}).Where("id IN ? AND status <> ?", ids, SyncStatusCancel).Update("status", SyncStatusSchedule).Error
 	})
-	return recovered, err
+	if err != nil {
+		// recovered counts committed rows; after a rollback none persisted.
+		return 0, err
+	}
+	return recovered, nil
 }
 
 // createScheduledTask creates the next Python-compatible scheduled task.
