@@ -134,6 +134,11 @@ func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID str
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
+	// Both lists live in one metadata namespace, so a key declared twice with
+	// different types would make every value's type ambiguous.
+	if err := validateMetadataConfigTypes(metadata, builtInMetadata); err != nil {
+		return nil, common.CodeDataError, err
+	}
 
 	parserConfig := kb.ParserConfig
 	if parserConfig == nil {
@@ -164,6 +169,21 @@ func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID str
 		llmID = modelInfo
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
+
+	// A field the dataset already holds values for keeps the type it was
+	// recorded with: the registry row is the contract writes are checked
+	// against, so a declaration that disagrees with it would reject every
+	// later write instead of converting the stored values.
+	if err = validateDeclaredMetadataTypeChanges(
+		ctx, dao.DB, datasetID, common.DeclaredMetadataTypes(map[string]interface{}(parserConfig)),
+	); err != nil {
+		return nil, common.CodeDataError, err
+	}
+	// Built-in fields are written as text by the pipeline, so only string/time
+	// can describe them.
+	if err = validateBuiltInMetadataTypes(map[string]interface{}(parserConfig)); err != nil {
+		return nil, common.CodeDataError, err
+	}
 
 	if err = d.kbDAO.UpdateByID(ctx, dao.DB, kb.ID, map[string]interface{}{"parser_config": parserConfig}); err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("update auto-metadata error.(Database error): %w", err)

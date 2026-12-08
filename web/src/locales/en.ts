@@ -536,6 +536,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         metadata: 'Metadata',
         values: 'Values',
         value: 'Value',
+        valueRequired: 'Metadata values cannot be empty',
         action: 'Action',
         field: 'Field',
         type: 'Type',

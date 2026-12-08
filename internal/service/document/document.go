@@ -37,6 +37,7 @@ type DocumentService struct {
 	ingestionTaskSvc    *service.IngestionTaskService
 	docEngine           engine.DocEngine
 	metadataSvc         *service.MetadataService
+	metadataFieldDAO    *dao.DatasetMetadataFieldDAO
 	taskDAO             *dao.TaskDAO
 	file2DocumentDAO    *dao.File2DocumentDAO
 	fileDAO             *dao.FileDAO
@@ -61,6 +62,7 @@ func NewDocumentService() *DocumentService {
 		kbDAO:               dao.NewKnowledgebaseDAO(),
 		docEngine:           engine.Get(),
 		metadataSvc:         service.NewMetadataService(),
+		metadataFieldDAO:    dao.NewDatasetMetadataFieldDAO(),
 		taskDAO:             dao.NewTaskDAO(),
 		file2DocumentDAO:    dao.NewFile2DocumentDAO(),
 		fileDAO:             dao.NewFileDAO(),

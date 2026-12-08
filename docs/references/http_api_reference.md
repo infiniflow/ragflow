@@ -2343,7 +2343,7 @@ Success:
   "data": {
     "summary": {
       "tags": {
-        "type": "string",
+        "type": "list",
         "values": [["bar", 2], ["foo", 1], ["baz", 1]]
       },
       "author": {
@@ -2355,6 +2355,53 @@ Success:
 }
 ```
 
+`type` is the field's value type (`string`, `number`, `time` or `list`): the dataset's declaration, or, for an undeclared field, the type its values have. It is also the write contract. `values` lists each value with its document count, from up to 1000 metadata records; a list field's elements are listed individually. To pick filter operators, use [`GET /api/v1/datasets/metadata/field_types`](#list-metadata-field-types).
+
+---
+
+### List metadata field types
+
+**GET** `/api/v1/datasets/metadata/field_types`
+
+Returns each metadata field's value type across the given datasets, for choosing filter operators (a `list` field has no equality operator).
+
+The type is the datasets' declaration, or else the type recorded when the field was first written (`list` if any selected dataset says so); stored values are not re-scanned. A field that is neither declared nor recorded is omitted — treat an unknown field as any type.
+
+#### Request
+
+- Method: GET
+- URL: `/api/v1/datasets/metadata/field_types?dataset_ids={dataset_ids}`
+- Headers:
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request parameters
+
+- `dataset_ids`: (*Query parameter*), `string`
+  A comma-separated list of dataset IDs, required. Read access is required for every dataset listed.
+
+##### Response
+
+Success:
+
+```json
+{
+  "code": 0,
+  "data": {
+    "tags": {
+      "type": "list"
+    },
+    "author": {
+      "type": "string"
+    },
+    "labels": {
+      "type": "list"
+    }
+  }
+}
+```
+
+A type is fixed once the dataset holds values for that field: a settings save declaring another type is refused with code `102` instead of converting them. Delete the field's values, or use a new key, to give it another type.
+
 ---
 
 ### Update or delete metadata
@@ -2362,6 +2409,10 @@ Success:
 **POST** `/api/v1/datasets/{dataset_id}/metadata/update`
 
 Batch update or delete document-level metadata within a specified dataset. If both `document_ids` and `metadata_condition` are omitted, all documents within that dataset are selected. When both are provided, the intersection is used.
+
+A field has one type per dataset, checked for the whole batch before any document is written. A `valueType` that differs from the field's fails with code `102`; without `valueType`, only the list/scalar split is enforced and the value is coerced (a numeric string becomes a number). A new key takes its type from its first write; an existing field's type can only be changed in the dataset settings.
+
+`"value": null` (or `""`, `[]`) clears the field: the key is removed from the documents, and its recorded type is dropped once no document holds it. Omitting `"value"` is a malformed update, not a clear, and is rejected with code `102`.
 
 #### Request
 
@@ -2407,16 +2458,19 @@ Batch update or delete document-level metadata within a specified dataset. If bo
         - `"not empty"`
       - `"value"`: `string` The key value to search by.
 - `"updates"`: (*Body parameter*), `list[object]`, *optional*
-  Replaces metadata of the retrieved documents. Each object: `{ "key": string, "match": string, "value": string }`.
+  Replaces metadata of the retrieved documents. Each object: `{ "key": string, "match"?: string, "value": string | list[string] | null, "valueType"?: string }`.
   - `"key"`: `string` The name of the key to update.
   - `"match"`: `string` *optional* The current value of the key to update. When omitted, the corresponding keys are updated to `"value"` regardless of their current values.
-  - `"value"`: `string` The new value to set for the specified keys.
+  - `"value"`: `string | list[string] | null` The new value to set for the specified keys. A `list` field takes a list; a `string`/`number`/`time` field takes a single value. `null` clears the key.
+  - `"valueType"`: `string` *optional* `string`, `number`, `time` or `list`. The intended type; one that differs from the field's type is rejected. When omitted, the value is coerced to the field's type, but a list/scalar mismatch is still rejected.
 - `"deletes"`: (*Body parameter*), `list[object]`, *optional*
   Deletes metadata of the retrieved documents. Each object: `{ "key": string, "value": string }`.
   - `"key"`: `string` The name of the key to delete.
   - `"value"`: `string` *Optional* The value of the key to delete.
     - When provided, only keys with a matching value are deleted.
     - When omitted, all specified keys are deleted.
+
+A `time` value is normalized before it is stored: `2026-01-02 03:04:05` → `2026-01-02T03:04:05`, `2026/01/02` → `2026-01-02`, a zoned timestamp is converted to UTC, milliseconds are dropped. An unparseable value is rejected with code `102`; the extraction pipeline and connector sync drop such a value instead of failing the document.
 
 ##### Request example
 
@@ -2435,7 +2489,7 @@ curl --request POST \
          }
        },
        "updates": [
-         {"key": "tags", "match": "foo", "value": "foo_new"}
+         {"key": "tags", "match": "foo", "value": ["foo_new"], "valueType": "list"}
        ],
        "deletes": [
          {"key": "obsolete_key"},
@@ -2455,6 +2509,15 @@ Success:
     "updated": 1,
     "matched_docs": 2
   }
+}
+```
+
+A type mismatch fails before any document is written:
+
+```json
+{
+  "code": 102,
+  "message": "metadata field \"character\" is string in this dataset, a list value cannot be written to it."
 }
 ```
 

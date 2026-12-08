@@ -1077,6 +1077,44 @@ func (h *DatasetsHandler) ListMetadataFlattened(c *gin.Context) {
 	common.RespondSuccess(c, flattenedMeta, "success")
 }
 
+// ListMetadataFieldTypes handles GET /api/v1/datasets/metadata/field_types.
+// @Summary List metadata field types for datasets
+// @Description Get each metadata field's value type so the filter UI can offer only the operators the type supports
+// @Tags datasets
+// @Produce json
+// @Security ApiKeyAuth
+// @Param dataset_ids query string true "Comma-separated dataset IDs"
+// @Success 200 {object} map[string]service.MetadataFieldType
+// @Router /api/v1/datasets/metadata/field_types [get]
+func (h *DatasetsHandler) ListMetadataFieldTypes(c *gin.Context) {
+
+	rawIDs := strings.Split(c.Query("dataset_ids"), ",")
+	datasetIDs := make([]string, 0, len(rawIDs))
+	for _, id := range rawIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			datasetIDs = append(datasetIDs, id)
+		}
+	}
+	if len(datasetIDs) == 0 {
+		common.RespondError(c, common.CodeDataError, "dataset_ids is required")
+		return
+	}
+
+	ctx := c.Request.Context()
+	if err := checkDatasetsReadable(ctx, dao.DB, datasetIDs); err != nil {
+		respondPermissionError(c, err, false)
+		return
+	}
+
+	fieldTypes, err := h.metadataService.GetMetadataFieldTypes(ctx, datasetIDs)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "Failed to get metadata field types: "+err.Error())
+		return
+	}
+
+	common.RespondSuccess(c, fieldTypes, "success")
+}
+
 func (h *DatasetsHandler) UpdateDocumentMetadataConfig(c *gin.Context) {
 	common.StartOperationLog(c, "update_dataset_document_metadata_config")
 	defer common.FinishOperationLog(c)

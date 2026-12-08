@@ -2010,10 +2010,17 @@ func parseMetadataUpdates(raw interface{}) ([]document.MetadataUpdate, string) {
 		if key == "" {
 			return nil, "Each update requires key and value."
 		}
+		// An explicit null clears the field; a missing "value" is a malformed
+		// update, not a clear. The two arrive as the same nil here, so the
+		// presence of the key is what tells them apart.
+		value, hasValue := m["value"]
+		if !hasValue {
+			return nil, `Each update requires key and value; send "value": null to clear the field.`
+		}
 		valueType, _ := m["valueType"].(string)
 		updates = append(updates, document.MetadataUpdate{
 			Key:       key,
-			Value:     m["value"],
+			Value:     value,
 			Match:     m["match"],
 			ValueType: valueType,
 		})

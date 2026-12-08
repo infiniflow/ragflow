@@ -39,6 +39,7 @@ import {
 import {
   useManageMetaDataModal,
   useOperateData,
+  util,
 } from './hooks/use-manage-modal';
 import {
   IBuiltInMetadataItem,
@@ -100,6 +101,8 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
     addUpdateValue,
     addDeleteValue,
     handleDeleteBatchRow,
+    saveError,
+    clearSaveError,
   } = useManageMetaDataModal(
     originalTableData,
     metadataType,
@@ -121,12 +124,6 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
     hideManageValuesModal();
   };
 
-  const isSettingsMode =
-    metadataType === MetadataType.Setting ||
-    metadataType === MetadataType.SingleFileSetting ||
-    metadataType === MetadataType.UpdateSingle;
-
-  const showTypeColumn = isSettingsMode;
   const builtInRows = useMemo(
     () => [
       {
@@ -155,6 +152,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
 
   useEffect(() => {
     if (!visible) return;
+    clearSaveError();
     setBuiltInSelection(
       (builtInMetadata || []).map((item) => {
         if (typeof item === 'string') {
@@ -172,7 +170,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
       }),
     );
     setActiveTab('generation');
-  }, [builtInMetadata, builtInTypeByKey, visible]);
+  }, [builtInMetadata, builtInTypeByKey, visible, clearSaveError]);
 
   const builtInSelectionKeys = useMemo(
     () => new Set(builtInSelection.map((item) => item.key)),
@@ -215,7 +213,6 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
     handleDeleteSingleRow,
     handleEditValueRow,
     isShowDescription,
-    showTypeColumn,
     setShouldSave,
     addUpdateValue,
   });
@@ -236,42 +233,9 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
 
   const handleSaveValues = (data: IMetaDataTableData) => {
     if (readOnly) return;
-    setTableData((prev) => {
-      let newData;
-      if (currentValueIndex >= prev.length) {
-        // Add operation
-        newData = [...prev, data];
-      } else {
-        // Edit operation
-        newData = prev.map((item, index) => {
-          if (index === currentValueIndex) {
-            return data;
-          }
-          return item;
-        });
-      }
-
-      // Deduplicate by field and merge values
-      const fieldMap = new Map<string, IMetaDataTableData>();
-      newData.forEach((item) => {
-        if (fieldMap.has(item.field)) {
-          // Merge values if field exists
-          const existingItem = fieldMap.get(item.field)!;
-          const mergedValues = [
-            ...new Set([...existingItem.values, ...item.values]),
-          ];
-          fieldMap.set(item.field, {
-            ...existingItem,
-            ...item,
-            values: mergedValues,
-          });
-        } else {
-          fieldMap.set(item.field, item);
-        }
-      });
-
-      return Array.from(fieldMap.values());
-    });
+    setTableData((prev) =>
+      util.upsertMetadataTableData(prev, currentValueIndex, data),
+    );
     // The values dialog only updates the table the reader is looking at. The
     // modal's own Save is the one write: confirming here and then saving again
     // sent the same edit twice, and the server - which reads the metadata before
@@ -515,6 +479,18 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
                 count={selectedCount}
                 unit={t('knowledgeDetails.metadata.fields')}
               ></BulkOperateBar>
+            )}
+
+            {/* Last line before the footer: a refused save (e.g. a type the
+                dataset declared differently) is explained next to Save. */}
+            {saveError && (
+              <div
+                role="alert"
+                data-testid="metadata-save-error"
+                className="sticky bottom-0 bg-bg-base text-state-error text-sm"
+              >
+                {saveError}
+              </div>
             )}
           </div>
           {metadataType === MetadataType.Manage && (
