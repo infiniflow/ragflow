@@ -200,19 +200,19 @@ func (p *Parser) parseIngestorShowAdmin() (*Command, error) {
 
 // SHOW API SERVER <server_name>
 func (p *Parser) parseIngestorShowAPI() (*Command, error) {
-	p.nextToken() // consume Ingestor
+	p.nextToken() // consume API
 
 	var cmd *Command
 	switch p.curToken.Type {
 	case TokenServer:
 		p.nextToken()
-		cmd = NewCommand("ingestor_show_ingestor_server")
+		cmd = NewCommand("ingestor_show_api_server")
 
 		serverName, err := p.parseQuotedString()
 		if err != nil {
 			return nil, fmt.Errorf("expected API server name: %w", err)
 		}
-		cmd.Params["ingestor_server_name"] = serverName
+		cmd.Params["api_server_name"] = serverName
 		p.nextToken()
 
 	default:
