@@ -156,12 +156,18 @@ export function LayoutRecognizeFormField({
       }),
     );
 
-    return [
-      ...prependNodes,
-      ...(deepDocInstanceField
-        ? collapseDeepDocInstances(modelTree)
-        : modelTree),
-    ];
+    const models = deepDocInstanceField
+      ? collapseDeepDocInstances(modelTree)
+      : modelTree;
+    // DeepDoc is the default engine for PDF parsing; keep its tree at the top
+    // instead of burying it after static options and ranked model providers.
+    const deepDocNodes = deepDocInstanceField
+      ? models.filter((node) => node.id === deepDocProviderName)
+      : [];
+    const otherNodes = deepDocInstanceField
+      ? models.filter((node) => node.id !== deepDocProviderName)
+      : models;
+    return [...deepDocNodes, ...prependNodes, ...otherNodes];
   }, [
     modelTree,
     optionsWithoutLLM,

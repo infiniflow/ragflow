@@ -502,6 +502,17 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     },
   );
 
+  it('puts the DeepDoc tree before other parser options', () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+      />,
+    );
+    const nodes = mockTreeProps.current.data as Array<{ id: string }>;
+    expect(nodes[0].id).toBe('DeepDoc');
+  });
+
   it('clears the instance field when switching to an external analyzer', async () => {
     render(
       <Fixture
