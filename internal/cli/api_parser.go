@@ -3370,21 +3370,19 @@ optionsLoop:
 				effort = "xhigh"
 			}
 			p.nextToken()
-			break optionsLoop
 		case TokenVerbosity:
 			p.nextToken() // pass VERBOSITY
 			switch p.curToken.Type {
 			case TokenLow:
 				verbosity = "low"
 			case TokenMedium:
-				verbosity = "median"
+				verbosity = "medium"
 			case TokenHigh:
 				verbosity = "high"
 			default:
 				return nil, fmt.Errorf("invalid verbosity level")
 			}
 			p.nextToken()
-			break optionsLoop
 		case TokenSemicolon:
 			p.nextToken()
 			break optionsLoop // done

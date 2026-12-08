@@ -689,6 +689,25 @@ func TestParseChatEffort(t *testing.T) {
 	}
 }
 
+func TestParseChatOptionsInAnyOrder(t *testing.T) {
+	for _, input := range []string{
+		"chat effort high verbosity medium message 'hi';",
+		"chat verbosity medium message 'hi' effort high;",
+		"chat message 'hi' effort high verbosity medium;",
+	} {
+		t.Run(input, func(t *testing.T) {
+			cmd, err := NewParser(input).Parse(APIMode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cmd.Params["effort"] != "high" || cmd.Params["verbosity"] != "medium" ||
+				!reflect.DeepEqual(cmd.Params["messages"], []string{"hi"}) {
+				t.Fatalf("unexpected chat parameters: %#v", cmd.Params)
+			}
+		})
+	}
+}
+
 func TestXHighRemainsABareSearchTerm(t *testing.T) {
 	lexer := NewLexer("SEARCH xhigh ON DATASETS 'kb';")
 	lexer.NextToken() // SEARCH
