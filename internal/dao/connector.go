@@ -232,6 +232,9 @@ func (dao *ConnectorDAO) DeleteByID(ctx context.Context, db *gorm.DB, id string)
 // passed it and leave the task scheduled on a disabled connector. SQLite has no
 // row locks, so the clause is skipped there.
 func (dao *ConnectorDAO) LockFailedSyncLogs(ctx context.Context, db *gorm.DB, connectorID string) error {
+	if db.Dialector.Name() == "sqlite" {
+		return nil
+	}
 	query := db.WithContext(ctx).Select("id")
 	if db.Dialector.Name() != "sqlite" {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
