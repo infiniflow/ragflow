@@ -101,6 +101,7 @@ const ApiKeyRequiredOperators: string[] = [
   Operator.PerplexitySearch,
   Operator.SofyaSearch,
   Operator.Search1APISearch,
+  Operator.SearchApiSearch,
   Operator.SpecStreamSearch,
   Operator.SpecStreamExtract,
 ];

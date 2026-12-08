@@ -190,8 +190,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		RegisterEENoAuthRouter(engine, apiNoAuth, r)
 	}
 
-	// Beta-token routes. Mirrors python's
-	// @login_required(auth_types=AUTH_BETA) on bot_api.py bot endpoints.
+	// Beta-token routes. Bot endpoints require AUTH_BETA.
 	apiBetaAuth := engine.Group("/api/v1")
 	apiBetaAuth.Use(r.authHandler.BetaAuthMiddleware())
 	{

@@ -16,15 +16,15 @@
 
 // Attachment download & preview handlers.
 //
-// Mirrors the Python handlers in api/apps/restful_apis/agent_api.py:
-//   - download_attachment (agent_api.py:2368)
-//   - preview_attachment  (agent_api.py:2496)
+// The handlers are:
+//   - download_attachment
+//   - preview_attachment
 //   - _attachment_request_metadata
 //   - _stream_agent_attachment
 //
-// The Python PR #15399 added a dedicated preview endpoint that returns
-// Content-Disposition: inline for safe types (PDF, images, Markdown,
-// etc.) while still forcing attachment on HTML, SVG, and XML.
+// The dedicated preview endpoint returns Content-Disposition: inline for
+// safe types (PDF, images, Markdown, etc.) while still forcing attachment
+// on HTML, SVG, and XML.
 
 package handler
 
@@ -119,20 +119,17 @@ func (h *AgentHandler) streamAgentAttachment(c *gin.Context, attachmentID string
 // DownloadAttachment GET /api/v1/agents/attachments/<attachment_id>/download
 //
 // Supports optional ?disposition=inline for browsers that prefer inline
-// rendering. Mirrors Python download_attachment() at agent_api.py:2507.
+// rendering.
 func (h *AgentHandler) DownloadAttachment(c *gin.Context) {
 	attachmentID := c.Param("attachment_id")
 	if attachmentID == "" {
 		common.RespondError(c, common.CodeArgumentError, "`attachment_id` is required.")
 		return
 	}
-	// Note (review F9): the plan explicitly defers attachment-id
-	// shape validation to the storage layer. The python download
-	// endpoint at api/apps/restful_apis/agent_api.py:2368 and the
-	// existing Go DownloadAgentFile path rely on storage lookup +
-	// header sanitization; we DO NOT gate on UUID here because
-	// attachment IDs in storage are not guaranteed UUIDs and the
-	// review found no evidence of a UUID invariant. The
+	// Note (review F9): attachment-id shape validation belongs to the
+	// storage layer. This handler and DownloadAgentFile rely on storage
+	// lookup + header sanitization; we DO NOT gate on UUID here because
+	// attachment IDs in storage are not guaranteed UUIDs. The
 	// filepath.Base + CR/LF/quote check below is the only defensive
 	// layer and runs BEFORE the file-service call so an unsafe id
 	// never crosses the service boundary.

@@ -111,12 +111,7 @@ function AppSidebarContent() {
         collapsed && activeSecondarySidebar && 'border-r border-border-button',
       )}
     >
-      <SidebarHeader
-        className={cn(
-          'justify-center px-4',
-          !collapsed && 'md:justify-start pl-4',
-        )}
-      >
+      <SidebarHeader className="justify-start px-4">
         {!(collapsed && collapsedSecondarySidebar) && (
           <Link
             to={Routes.Root}
@@ -142,12 +137,7 @@ function AppSidebarContent() {
           </div>
         )}
         {collapsedSecondarySidebar && (
-          <div
-            className={cn(
-              'flex size-10 shrink-0 items-center justify-center',
-              !collapsed && 'md:ml-auto',
-            )}
-          >
+          <div className="flex size-10 shrink-0 items-center justify-center md:ml-auto">
             <Button
               variant="ghost"
               size="icon-sm"

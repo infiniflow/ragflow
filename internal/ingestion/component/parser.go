@@ -96,6 +96,12 @@ import (
 	"ragflow/internal/utility"
 )
 
+// attachDeepDocResolverHook lets a deployment install a tenant-scoped
+// DeepDoc instance resolver on the PDF parser before dispatch. The default
+// no-op keeps instance references ignored and parsing in-memory-only. It is a
+// function variable (not a direct call) to keep routing behind one seam.
+var attachDeepDocResolverHook = func(ctx context.Context, p parser.ParseResultProducer, db *gorm.DB, tenantID, instanceID string) {}
+
 // ComponentNameParser is the canonical Parser component name; the value lives
 // in common and is re-exported by the schema package so both layers reference
 // the same identity.
@@ -525,6 +531,9 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		}
 		langHint, _ := getString(inputs, "lang")
 		configureParserLanguage(fileParser, langHint)
+		tenantIDForResolver, _ := getString(inputs, "tenant_id")
+		instanceIDForResolver, _ := setups["pdf"]["deepdoc_instance_id"].(string)
+		attachDeepDocResolverHook(ctx, fileParser, db, tenantIDForResolver, instanceIDForResolver)
 		dispatched = dispatchParse(ctx, fileParser, fileTypeExt, filename, binary, setups, pageWin)
 		if dispatched.Err == nil && ctx.Err() == nil {
 			pageWin.Report(ctx, 1.0)

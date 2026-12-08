@@ -619,7 +619,7 @@ func (c *CLI) SearchOnDatasets(commandCount int, cmd *Command) (ResponseIf, erro
 		}
 	}
 
-	PrintTableSimple(tableData)
+	PrintTableSimpleByFormat(tableData, OutputFormatTable)
 	return nil, nil
 }
 

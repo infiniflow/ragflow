@@ -37,6 +37,11 @@ func TestCharsetEncodingSharedLabelContract(t *testing.T) {
 		"ISO8859-1":  "iso-8859-1",
 		"Latin1":     "latin1",
 		" Big5 ":     "big5",
+		// Code page 949 labels used by Python, Java and Korean mail systems.
+		"CP949":         "euc-kr",
+		"ms949":         "euc-kr",
+		"UHC":           "euc-kr",
+		"x-windows-949": "euc-kr",
 	}
 	for alias, label := range aliases {
 		aliasEnc, aliasOK := CharsetEncoding(alias)
@@ -267,5 +272,25 @@ func TestDecodeToUTF8_KeepsNonLeadingZeroWidthNoBreakSpace(t *testing.T) {
 	out, _ := DecodeToUTF8([]byte(src), "text/plain")
 	if string(out) != src {
 		t.Errorf("got %q, want %q", out, src)
+	}
+}
+
+// TestDecodeToUTF8_CP949Hint covers a payload declared with a code page 949
+// label. The label is not a WHATWG label, so before it was resolved the
+// declared charset was skipped and the short Korean text fell through to the
+// GB18030 fallback (returning Chinese characters). The text includes "똠",
+// which exists only in code page 949, not in strict EUC-KR.
+func TestDecodeToUTF8_CP949Hint(t *testing.T) {
+	const want = "똠방각하 회의 안내"
+	raw, err := korean.EUCKR.NewEncoder().Bytes([]byte(want))
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	for _, hint := range []string{"cp949", "CP949", "ms949", "x-windows-949", "text/plain; charset=cp949"} {
+		got, label := DecodeToUTF8(raw, hint)
+		wantLabel := canonicalCharsetLabel(extractCharsetHint(hint))
+		if string(got) != want || label != wantLabel {
+			t.Errorf("DecodeToUTF8(hint=%q) = (%q, %q), want (%q, %q)", hint, got, label, want, wantLabel)
+		}
 	}
 }

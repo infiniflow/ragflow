@@ -301,7 +301,12 @@ export const useManageMetaDataModal = (
   const { id } = useParams();
   const { t } = useTranslation();
   const { data, loading } = useFetchMetaDataManageData(type, documentIds);
-  const { saveBuiltinMetadata } = useSaveBuiltinMetadata();
+  // Local-save callers (the agent extractor form) are not on a dataset route;
+  // skip the dataset-detail fetch the built-in metadata hook would otherwise
+  // make with the current route id.
+  const { saveBuiltinMetadata } = useSaveBuiltinMetadata({
+    enabled: !isLocalSave,
+  });
 
   const [tableData, setTableData] = useState<IMetaDataTableData[]>(metaData);
   const queryClient = useQueryClient();

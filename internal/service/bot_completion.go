@@ -282,9 +282,7 @@ func writeSSEJSON(w http.ResponseWriter, payload map[string]any) error {
 // same RAG pipeline that serves the regular chat endpoints — so
 // knowledge-base retrieval, the dialog's configured empty_response
 // fallback, citations and the system prompt all behave identically
-// to the in-app chat. Mirrors the python
-// api/db/services/conversation_service.py::async_iframe_completion,
-// which delegates to the same async_chat used by regular sessions.
+// to the in-app chat, which uses the same async_chat path.
 //
 // Authorization is checked against the Chat resource before the
 // completion pipeline or session state is touched.
@@ -395,14 +393,13 @@ func (s *BotService) ChatbotCompletion(
 
 	// 4. Build the pipeline input. The hydrated Message value is a JSON array of
 	// {role, content, created_at} dicts; the pipeline expects the
-	// same filtered shape python builds in async_iframe_completion
-	// (drop system turns, drop the leading assistant prologue,
-	// append the new user turn last).
+	// filtered shape used by async_iframe_completion (drop system turns,
+	// drop the leading assistant prologue, append the new user turn last).
 	messageID := common.GenerateUUID()
 	messages := buildChatbotPipelineMessages(session.Message, req.Question, messageID)
 
-	// python bot_api.py:72-73 defaults quote to False for chatbot
-	// completions when the caller omits it.
+	// Quote defaults to false for chatbot completions when the caller
+	// omits it.
 	kwargs := map[string]interface{}{
 		"quote": req.Quote != nil && *req.Quote,
 	}

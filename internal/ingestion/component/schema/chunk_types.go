@@ -97,8 +97,8 @@ type ChunkDoc struct {
 	Image         string          `json:"image,omitempty"`
 	ContextAbove  string          `json:"context_above,omitempty"`
 	ContextBelow  string          `json:"context_below,omitempty"`
-	Questions     string          `json:"questions,omitempty"`
-	Keywords      string          `json:"keywords,omitempty"`
+	Questions     []string        `json:"questions,omitempty"`
+	Keywords      []string        `json:"keywords,omitempty"`
 	Summary       string          `json:"summary,omitempty"`
 	ChunkOrderInt *int            `json:"chunk_order_int,omitempty"`
 	TitleTks      string          `json:"title_tks,omitempty"`

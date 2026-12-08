@@ -86,7 +86,6 @@ Yerel dağıtım için [Yerel Dağıtım](#-yerel-dağıtım) bölümüne bakın
 
 - 2026-11-06 RAGFlow 1.0.0 yayımlandı.
 - 2026-09-29 RAGFlow 1.0.0-rc1 yayımlandı.
-
 - 2026-09-10 Site haritaları üzerinden web içeriği alımı eklendi.
 - 2026-08-19 Belge ve veri kümesi düzeyinde Wiki, Graph, Tree, PageIndex, Mind Map, Timeline ve Skills üretmek için Knowledge Compilation tanıtıldı.
 - 2026-08-19 Low, Medium, High ve Ultra düşünme modlarına sahip Agentic RAG tanıtıldı.
@@ -180,7 +179,7 @@ Docker; hızlı değerlendirme, entegrasyon testi ve üretim ortamları için, k
 
    ```bash
    cd ragflow/docker
-   git checkout v1.0.0
+   git checkout v1.1.0
    docker compose -f docker-compose.yml up -d
    ```
 

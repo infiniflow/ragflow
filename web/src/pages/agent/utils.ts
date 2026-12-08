@@ -1,5 +1,5 @@
 import { FileType } from '@/constants/file';
-import { extraExtractorParams } from '@/ee/pages/agent/extractor-params-private';
+import { extraExtractorParams } from '@/ee/utils/extractor-params-private';
 import { pickAdditionalParserSetupParams } from '@/ee/utils/parser-setup-params';
 import {
   DSL,
@@ -296,6 +296,7 @@ export function transformParserParams(params: ParserFormSchemaType) {
           filteredSetup = {
             ...filteredSetup,
             parse_method: cur.parse_method,
+            deepdoc_instance_id: cur.deepdoc_instance_id,
             mineru_parse_method: cur.mineru_parse_method,
             mineru_lang: cur.mineru_lang,
             mineru_formula_enable: cur.mineru_formula_enable ?? true,
@@ -346,6 +347,7 @@ export function transformParserParams(params: ParserFormSchemaType) {
             ...filteredSetup,
             ocr_enabled: cur.ocr_enabled || false,
             ocr_model_id: cur.ocr_model_id,
+            deepdoc_instance_id: cur.deepdoc_instance_id,
           };
           break;
         case FileType.Email:

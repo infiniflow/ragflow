@@ -73,6 +73,7 @@
                 "obj": {
                     "component_name": "TableChunker",
                     "params": {
+                        "rows_per_chunk": 1,
                         "outputs": {
                             "chunks": {
                                 "type": "Array<Object>",
@@ -206,6 +207,7 @@
                 {
                     "data": {
                         "form": {
+                            "rows_per_chunk": 1,
                             "outputs": {
                                 "chunks": {
                                     "type": "Array<Object>",

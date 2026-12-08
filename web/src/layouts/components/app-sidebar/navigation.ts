@@ -1,3 +1,5 @@
+import { AgentQuery } from '@/constants/agent';
+import { AgentListItemType } from '@/interfaces/database/agent';
 import { Routes } from '@/routes';
 import {
   LucideBotMessageSquare,
@@ -34,6 +36,7 @@ export type NavIcon = ComponentType<{ className?: string }>;
 export interface NavItem {
   key: NavItemKey;
   path: string;
+  search?: string;
   labelKey: string;
   icon: NavIcon;
   // Path prefixes (besides the destination itself) that keep this item
@@ -66,6 +69,7 @@ export const NavItems: NavItem[] = [
   {
     key: NavItemKey.Studio,
     path: Routes.Agents,
+    search: `?${AgentQuery.CanvasCategory}=${AgentListItemType.CompilationTemplateGroup}`,
     labelKey: 'sidebar.studio',
     icon: LucideSparkles,
     activeAliases: [

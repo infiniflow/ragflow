@@ -16,11 +16,10 @@
 
 // memory_extractor.go — async memory extraction worker.
 //
-// Port of the Python task-executor memory path:
+// The worker covers the memory path:
 //
-//	rag/svr/task_executor.py:handle_task (task_type == "memory")
-//	api/db/joint_services/memory_message_service.py:
-//	    handle_save_to_memory_task / save_extracted_to_memory_only / extract_by_llm
+//	handle_task (task_type == "memory")
+//	handle_save_to_memory_task / save_extracted_to_memory_only / extract_by_llm
 //
 // queueSaveToMemoryTask persists the raw message and publishes a
 // task_type="memory" TaskMessage on the NATS tasks.RAGFLOW subject. The
@@ -29,9 +28,8 @@
 // executeMemoryTask), which runs LLM extraction for the non-raw memory types
 // configured on the memory and persists the extracted messages with source_id
 // pointing at the raw message so listMemoryMessages can aggregate them under
-// `extract`. Publishing over NATS (instead of the Python te.*.common Redis
-// stream) keeps Go out of the Python executor's queue and removes the
-// cross-consumer contention that previously stole Python dataflow tasks.
+// `extract`. Publishing over NATS instead of a Redis stream keeps the worker
+// path isolated and removes cross-consumer contention.
 package service
 
 import (

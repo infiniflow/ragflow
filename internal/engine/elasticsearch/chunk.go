@@ -161,9 +161,8 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 // visibility - against a measured ~0.5s median (1.0s p90, 5.0s max) of pure
 // latency per write when waiting.
 //
-// This is the ingestion path's contract, and it matches Python's: the Python
-// ingestion inserts chunks with refresh=False (rag/svr/task_executor_refactor/
-// chunk_service.py:386 and :423), while its API default stays "wait_for".
+// This is the ingestion path's contract: ingestion inserts chunks with
+// refresh=False, while the API default stays "wait_for".
 func (e *Engine) InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
 	return e.insertChunks(ctx, chunks, baseName, datasetID, language, "")
 }

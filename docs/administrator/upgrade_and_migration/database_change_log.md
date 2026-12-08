@@ -33,6 +33,18 @@ The baseline uses the historical `system_settings` marker. Migration `000001`
 deletes the `mysql_migration.database.version` setting after the baseline
 completes. Other system settings are preserved.
 
+Migration `000002` adds nullable connector name, dataset name, owner user ID,
+nickname, and email snapshots to `sync_logs`. New sync and prune tasks capture
+these values on creation; Admin history and name filters read the stored values.
+Existing rows are filled from resources still present at upgrade time, preserving
+any values already captured. Missing resources remain unknown. This does not
+reconstruct historical names or ownership. The migration can be retried after an
+interruption. Apply it before starting the updated API/admin/syncer services.
+The added columns can remain on rollback; the migration runner's database-version
+check still applies. Identity snapshots follow the sync log's retention. Retained rows no longer
+depend on live resources; existing user-deletion and rebuild operations that
+remove whole sync logs keep their behavior.
+
 ### Historical baseline execution order
 
 The baseline runs from [the legacy migration wrapper](https://github.com/infiniflow/ragflow/blob/main/internal/migration/legacy.go).
@@ -81,6 +93,7 @@ Normal startup also runs `SeedCanvasTemplates` without a version gate. It seeds 
 | `v1.0.0.6` | Restore live drafts for agent sessions and remove automatic draft snapshots and earlier checkpoint DSL storage | `agentSessionVersionTargetVersion` |
 | Unversioned | Preserve the precision of existing MySQL `datetime` columns during `AutoMigrate` | Stored column type checked on each run; no version marker |
 | `000001`          | Delete the historical `mysql_migration.database.version` setting                                             | Highest applied `database_version.id` is below `1` |
+| `000002` | Preserve identity snapshots in `sync_logs` and fill existing rows from surviving resources | Explicit migration runner |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
 

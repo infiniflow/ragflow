@@ -153,6 +153,7 @@ var toolComponentRegistrations = []struct {
 	{componentName: "QueritSearch", toolName: "querit_search"},
 	{componentName: "Search1APICrawl", toolName: "search1api_crawl"},
 	{componentName: "Search1APISearch", toolName: "search1api"},
+	{componentName: "SearchApiSearch", toolName: "searchapi"},
 	{componentName: "SearXNG", toolName: "searxng"},
 	{componentName: "SofyaSearch", toolName: "sofya"},
 	{componentName: "SpecStreamExtract", toolName: "specstream_extract"},

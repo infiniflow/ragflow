@@ -170,7 +170,31 @@ func (*ModelProviderService) setModelOwnerInfoEE(context.Context, []map[string]i
 	return nil
 }
 
-func (*ModelProviderService) appendRoleDefaultModelsEE(context.Context, string, string, *int32, string, string, map[string]int, *[]map[string]interface{}, map[string]*entity.TenantModelProvider) error {
+func (*ModelProviderService) appendRoleDefaultModelsEE(_ context.Context, _, _ string, _ *int32, _, modelTypeFilter string, _ map[string]int, models *[]map[string]interface{}, _ map[string]*entity.TenantModelProvider) error {
+	if modelTypeFilter != "" &&
+		entity.ModelTypeFromString(modelTypeFilter)&entity.ModelTypeFromString("ocr") == 0 {
+		return nil
+	}
+	for _, row := range *models {
+		if id, ok := row["model_id"].(string); ok && id == "deepdoc" {
+			return nil
+		}
+	}
+	// The in-process backend is the only DeepDoc option here; its value must
+	// equal the stored parse_method so an empty instance reference has a node.
+	*models = append(*models, map[string]interface{}{
+		"model_id":      "deepdoc",
+		"status":        "active",
+		"tenant_id":     "",
+		"tenant_name":   "",
+		"model_type":    []string{"ocr"},
+		"name":          "deepdoc",
+		"provider_id":   "builtin-deepdoc-provider",
+		"provider_name": "DeepDoc",
+		"instance_id":   "builtin-inmemory",
+		"instance_name": "Local in-process",
+		"rank":          500,
+	})
 	return nil
 }
 
@@ -360,6 +384,14 @@ func (*ChatPipelineService) filterChatOutput(_ context.Context, _ *entity.Chat, 
 
 func filterAskOutput(_ context.Context, input <-chan AskDelta) <-chan AskDelta { return input }
 
+func logSearchCompletion(_ context.Context, _, _ string, input <-chan AskDelta) <-chan AskDelta {
+	return input
+}
+
+func StartSearchCompletionLog(context.Context, string, string) func(any, error) {
+	return func(any, error) {}
+}
+
 func logAgentCompletion(_ context.Context, _, _ string, _ any, in <-chan canvas.RunEvent) <-chan canvas.RunEvent {
 	return in
 }
@@ -427,6 +459,14 @@ func chatSessionOwnerFilter(ctx context.Context, chatID string, crossUserOperati
 	return requestedOwnerID, nil
 }
 
+func authorizeChatSessionRead(ctx context.Context, chatID string, session *entity.ChatSession, checker chatSessionPermissionChecker) error {
+	operation := permission.OperationUpdate
+	if session != nil && session.Source == entity.ChatSessionSourceEmbedWeb {
+		operation = permission.OperationRead
+	}
+	return authorizeChatSessionOwner(ctx, chatID, session, operation, checker)
+}
+
 func authorizeChatSessionOwner(ctx context.Context, _ string, session *entity.ChatSession, operation permission.Operation, checker chatSessionPermissionChecker) error {
 	if session == nil {
 		return permission.ErrResourceNotFound
@@ -434,8 +474,31 @@ func authorizeChatSessionOwner(ctx context.Context, _ string, session *entity.Ch
 	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, operation)
 }
 
-func authorizeChatSessionConversation(context.Context, string, *entity.ChatSession, chatSessionPermissionChecker) error {
+func authorizeChatManagement(ctx context.Context, chatID, _ string, checker *permission.Checker) error {
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationUpdate)
+}
+
+func authorizeChatOwner(ctx context.Context, chatID string, checker *permission.Checker) error {
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationDelete)
+}
+
+func chatIDsForBulkDelete(ctx context.Context, checker *permission.Checker) ([]string, error) {
+	scope, err := checker.Scope(ctx, permission.ScopeQuery{
+		Kind:      permission.ResourceKindChat,
+		Operation: permission.OperationDelete,
+	})
+	if err != nil || scope.Mode == permission.ScopeNone {
+		return []string{}, err
+	}
+	return scope.ResourceIDs, nil
+}
+
+func authorizeChatSessionConversation(context.Context, string, string, *entity.ChatSession, chatSessionPermissionChecker) error {
 	return nil
+}
+
+func authorizeChatSessionLookup(ctx context.Context, chatID string, checker chatSessionPermissionChecker) error {
+	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRun)
 }
 
 func authorizeChatSessionFeedback(ctx context.Context, _ string, session *entity.ChatSession, checker chatSessionPermissionChecker) error {
@@ -463,3 +526,17 @@ func deleteEvaluationsEE(context.Context, *gorm.DB, string, string, *DeleteUserR
 func deleteFileCommitsEE(context.Context, *gorm.DB, string, []string, []string, *DeleteUserResult) error {
 	return nil
 }
+
+func ingestionMessageType(*entity.IngestionTask) string { return common.TaskTypeIngestionTask }
+
+func (s *IngestionTaskService) hasDatasetRunIdentity(context.Context, *entity.IngestionTask) (bool, error) {
+	return false, nil
+}
+
+func (s *IngestionTaskService) createDocumentIngestionTask(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {
+	return s.ingestionTaskDAO.Create(ctx, dao.DB, task)
+}
+
+func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { return nil }
+
+func CheckDatasetReembedding(context.Context, *gorm.DB, string) error { return nil }

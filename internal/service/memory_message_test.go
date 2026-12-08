@@ -45,10 +45,10 @@ func TestMemoryIndexNameMatchesPythonPrefix(t *testing.T) {
 }
 
 // The FusionExpr weight slots are [text, vector], and keywords_similarity_weight is the
-// text weight, so it belongs in slot 0. Both this and Python's
-// api/db/joint_services/memory_message_service.py emitted the pair reversed, which handed
-// every memory search the inverse of the requested hybrid balance. The weights below are
-// asymmetric on purpose: an even split cannot tell the two orders apart.
+// text weight, so it belongs in slot 0. The earlier implementation emitted the pair
+// reversed, which handed every memory search the inverse of the requested hybrid
+// balance. The weights below are asymmetric on purpose: an even split cannot tell the
+// two orders apart.
 func TestMemoryFusionWeightsPutTheKeywordWeightInTheTextSlot(t *testing.T) {
 	for _, keywordsSimilarityWeight := range []float64{0.7, 0.9, 0.2} {
 		weights := memoryFusionWeights(keywordsSimilarityWeight)
@@ -79,8 +79,7 @@ func TestMemoryFusionWeightsPutTheKeywordWeightInTheTextSlot(t *testing.T) {
 
 // The slot test above deliberately accepts any numeric rendering, so nothing there
 // would notice a quiet return to %g. This pins the other half: the strings below are
-// what Python's :g emits for the same inputs in
-// api/db/joint_services/memory_message_service.py, so a regression that reintroduces
+// the :g-formatted values for the same inputs, so a regression that reintroduces
 // 0.30000000000000004 on the Go side turns this red. 0.1234567 is here because it is
 // the case that actually exercises the six-digit rounding.
 func TestMemoryFusionWeightsMatchesPythonFormatting(t *testing.T) {

@@ -106,11 +106,16 @@ func buildTestEPUBWithOptions(t *testing.T, chapters []epubTestChapter, images [
 		}
 		fmt.Fprintf(&manifest, `<item id="m%d" href="%s" media-type="%s"/>`, i, href, mime)
 	}
+	return buildTestEPUBWithManifest(t, manifest.String(), spine.String(), chapters, images, opt)
+}
+
+func buildTestEPUBWithManifest(t *testing.T, manifest, spine string, chapters []epubTestChapter, images []epubTestImage, opt epubTestPackageOptions) []byte {
+	t.Helper()
 	spineAttr := ""
 	ncxItem := ""
 	if opt.spineTOC != "" {
 		spineAttr = fmt.Sprintf(` toc="%s"`, opt.spineTOC)
-		fmt.Fprintf(&manifest, `<item id="%s" href="toc.ncx" media-type="application/x-dtbncx+xml"/>`, opt.spineTOC)
+		manifest += fmt.Sprintf(`<item id="%s" href="toc.ncx" media-type="application/x-dtbncx+xml"/>`, opt.spineTOC)
 		ncxItem = opt.spineTOC
 	}
 	guide := ""
@@ -118,7 +123,7 @@ func buildTestEPUBWithOptions(t *testing.T, chapters []epubTestChapter, images [
 		guide = fmt.Sprintf(`<guide><reference type="toc" href="%s"/></guide>`, opt.guideTOCHref)
 	}
 	containerXML := `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
-	contentOPF := `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest>` + manifest.String() + `</manifest><spine` + spineAttr + `>` + spine.String() + `</spine>` + guide + `</package>`
+	contentOPF := `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest>` + manifest + `</manifest><spine` + spineAttr + `>` + spine + `</spine>` + guide + `</package>`
 
 	buf := new(bytes.Buffer)
 	zw := zip.NewWriter(buf)
@@ -254,6 +259,161 @@ func TestEPUBParser_IntactBookReadsEveryChapter(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in %q", want, text)
 		}
+	}
+}
+
+func TestEPUBParserSpineFallbacks(t *testing.T) {
+	const manifest = `
+		<item id="prices" href="data/prices.csv" media-type="text/csv" fallback="sheet"/>
+		<item id="sheet" href="data/prices.xml" media-type="application/xml" fallback="chapter"/>
+		<item id="chapter" href="text/prices.xhtml" media-type="application/xhtml+xml"/>
+		<item id="chart" href="data/chart.csv" media-type="text/csv" fallback="diagram"/>
+		<item id="diagram" href="chart.svg" media-type="image/svg+xml" fallback="chapter"/>
+		<item id="next" href="next.xhtml" media-type="application/xhtml+xml" fallback="chapter"/>`
+	const spine = `<itemref idref="prices"/><itemref idref="chart"/><itemref idref="next"/>`
+	book := buildTestEPUBWithManifest(t, manifest, spine, []epubTestChapter{
+		{name: "data/prices.csv", content: "item,price\ntea,5"},
+		{name: "data/prices.xml", content: `<sheet><price>5</price></sheet>`},
+		{name: "text/prices.xhtml", content: epubTestHTML("<p>Tea costs five dollars.</p>")},
+		{name: "data/chart.csv", content: "month,sales\nMay,8"},
+		{name: "chart.svg", content: `<svg xmlns="http://www.w3.org/2000/svg"><text>May sales</text></svg>`},
+		{name: "next.xhtml", content: epubTestHTML("<p>Delivery is included.</p>")},
+	}, nil, epubTestPackageOptions{})
+	res := NewEPUBParser().ParseWithResult(context.Background(), "prices.epub", book)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if got, want := epubTestText(res), "Test Tea costs five dollars.\nMay sales\nTest Delivery is included."; got != want {
+		t.Errorf("spine text = %q, want %q", got, want)
+	}
+}
+
+func TestEPUBParser_RemoveTOCSkipsGuideFallback(t *testing.T) {
+	manifest := `<item id="prices" href="prices.csv" media-type="text/csv" fallback="contents"/>
+<item id="contents" href="toc.xhtml" media-type="application/xhtml+xml"/>
+<item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>`
+	spine := `<itemref idref="prices"/><itemref idref="chapter"/>`
+	data := buildTestEPUBWithManifest(t, manifest, spine, []epubTestChapter{
+		{name: "prices.csv", content: "original CSV"},
+		{name: "toc.xhtml", content: epubTestHTML("<p>Contents page</p>")},
+		{name: "chapter.xhtml", content: epubTestHTML("<p>Chapter body</p>")},
+	}, nil, epubTestPackageOptions{guideTOCHref: "toc.xhtml"})
+
+	withTOC := epubResultText(t, parseEPUBWithTOCFlag(t, data, false))
+	if !strings.Contains(withTOC, "Contents page") {
+		t.Fatalf("expected the fallback TOC in the unfiltered output: %q", withTOC)
+	}
+	body := epubResultText(t, parseEPUBWithTOCFlag(t, data, true))
+	if strings.Contains(body, "Contents page") || strings.Contains(body, "original CSV") || !strings.Contains(body, "Chapter body") {
+		t.Fatalf("unexpected output after removing the fallback TOC: %q", body)
+	}
+}
+
+func TestEPUBParserGraphicsOnlySVGFallback(t *testing.T) {
+	for _, tc := range []struct{ name, fallback, want string }{
+		{"next document", ` fallback="text"`, "Test Tea costs five."},
+		{"end of chain", "", "tea,5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := `<item id="prices" href="prices.csv" media-type="text/csv" fallback="plot"/>
+				<item id="plot" href="plot.svg" media-type="image/svg+xml"` + tc.fallback + `/>
+				<item id="text" href="prices.xhtml" media-type="application/xhtml+xml"/>`
+			book := buildTestEPUBWithManifest(t, manifest, `<itemref idref="prices"/>`, []epubTestChapter{
+				{name: "prices.csv", content: "tea,5"},
+				{name: "plot.svg", content: `<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>`},
+				{name: "prices.xhtml", content: epubTestHTML("<p>Tea costs five.</p>")},
+			}, nil, epubTestPackageOptions{})
+			res := NewEPUBParser().ParseWithResult(t.Context(), "prices.epub", book)
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			if got := epubTestText(res); got != tc.want {
+				t.Errorf("chapter text = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEPUBParserSVGTextFallback(t *testing.T) {
+	const manifest = `<item id="plot" href="plot.svg" media-type="image/svg+xml" fallback="prose"/>
+		<item id="prose" href="prose.xhtml" media-type="application/xhtml+xml"/>`
+	const graphic = `<g><title>Sales chart</title><desc>Weekly totals</desc><rect width="4" height="4"/></g>`
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"description only", graphic, "Chapter prose"},
+		{"unused text definition", graphic + `<defs><text>Legend</text></defs>`, "Chapter prose"},
+		{"used text definition", `<use href="#label"/><defs><text id="label">May sales</text></defs>`, "May sales"},
+		{"same file and encoded fragment", `<defs><text id="may-sales">May sales</text></defs><use href="./plot.svg#may%2Dsales"/>`, "May sales"},
+		{"nested symbol and xlink", `<defs><symbol id="legend"><use xlink:href="#label"/></symbol><text id="label">May sales</text></defs><use href="#legend"/>`, "May sales"},
+		{"reference cycle", `<defs><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></defs><use href="#a"/>`, "Chapter prose"},
+		{"external reference", `<defs><text id="label">Legend</text></defs><use href="other.svg#label"/>`, "Chapter prose"},
+		{"href takes precedence", `<defs><text id="label">Legend</text></defs><use xlink:href="#label" href="#missing"/>`, "Chapter prose"},
+		{"drawn label", graphic + `<g><text><tspan>May sales</tspan></text></g>`, "May sales"},
+		{"foreign object", graphic + `<foreignObject><p>Sales details</p></foreignObject>`, "Sales details"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			book := buildTestEPUBWithManifest(t, manifest, `<itemref idref="plot"/>`, []epubTestChapter{
+				{name: "plot.svg", content: `<svg xmlns="http://www.w3.org/2000/svg">` + tc.body + `</svg>`},
+				{name: "prose.xhtml", content: epubTestHTML("<p>Chapter prose</p>")},
+			}, nil, epubTestPackageOptions{})
+			res := NewEPUBParser().ParseWithResult(t.Context(), "chart.epub", book)
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			text := epubTestText(res)
+			if !strings.Contains(text, tc.want) || (tc.want != "Chapter prose" && strings.Contains(text, "Chapter prose")) {
+				t.Errorf("spine text = %q, want candidate containing %q", text, tc.want)
+			}
+		})
+	}
+}
+
+func TestEPUBParserUnreadableXHTMLFallback(t *testing.T) {
+	const manifest = `<item id="data" href="data.csv" media-type="text/csv" fallback="chapter"/>
+		<item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>`
+	for _, tc := range []struct {
+		name    string
+		chapter epubTestChapter
+		want    string
+	}{
+		{"missing entry", epubTestChapter{name: "chapter.xhtml", missing: true}, "tea,5"},
+		{"readable empty body", epubTestChapter{name: "chapter.xhtml", content: "<html><body></body></html>"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			book := buildTestEPUBWithManifest(t, manifest, `<itemref idref="data"/>`, []epubTestChapter{
+				{name: "data.csv", content: "tea,5"}, tc.chapter,
+			}, nil, epubTestPackageOptions{})
+			res := NewEPUBTextParser().ParseWithResult(t.Context(), "prices.epub", book)
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			if got := epubTestText(res); got != tc.want {
+				t.Errorf("chapter text = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEPUBParserBrokenSpineFallbacks(t *testing.T) {
+	const manifest = `
+		<item id="a" href="a.txt" media-type="text/plain" fallback="b"/>
+		<item id="b" href="b.txt" media-type="text/plain" fallback="a"/>
+		<item id="c" href="c.txt" media-type="text/plain" fallback="missing"/>`
+	const spine = `<itemref idref="a"/><itemref idref="c"/>`
+	book := buildTestEPUBWithManifest(t, manifest, spine, []epubTestChapter{
+		{name: "a.txt", content: "First chapter."},
+		{name: "b.txt", content: "Alternate chapter."},
+		{name: "c.txt", content: "Last chapter."},
+	}, nil, epubTestPackageOptions{})
+	res := NewEPUBParser().ParseWithResult(context.Background(), "book.epub", book)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if got, want := epubTestText(res), "First chapter.\nLast chapter."; got != want {
+		t.Errorf("spine text = %q, want %q", got, want)
 	}
 }
 

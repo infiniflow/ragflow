@@ -15,18 +15,15 @@
  */
 
 // src/hooks/useProfile.ts
-import { DEFAULT_TIMEZONE } from '@/constants/setting';
 import {
   useFetchUserInfo,
   useSaveSetting,
 } from '@/hooks/use-user-setting-request';
-import { TimezoneList } from '@/pages/user-setting/constants';
 import { rsaPsw } from '@/utils';
 import { useCallback, useEffect, useState } from 'react';
 
 interface ProfileData {
   userName: string;
-  timeZone: string;
   currPasswd?: string;
   newPasswd?: string;
   avatar: string;
@@ -37,7 +34,6 @@ interface ProfileData {
 
 export const EditType = {
   editName: 'editName',
-  editTimeZone: 'editTimeZone',
   editPassword: 'editPassword',
 } as const;
 
@@ -45,24 +41,14 @@ export type IEditType = keyof typeof EditType;
 
 export const modalTitle = {
   [EditType.editName]: 'editName',
-  [EditType.editTimeZone]: 'editTimeZone',
   [EditType.editPassword]: 'editPassword',
 } as const;
-
-const normalizeTimezone = (tz: string | undefined): string => {
-  if (!tz) return '';
-  // Support both backend format "UTC+8\tAsia/Shanghai" and frontend format "GMT+08:00 Asia/Shanghai"
-  const parts = tz.split(/\t|\s+/);
-  const ianaName = parts.length > 1 ? parts[parts.length - 1] : tz;
-  return TimezoneList.find((item) => item.id === ianaName)?.name ?? '';
-};
 
 export const useProfile = () => {
   const { data: userInfo } = useFetchUserInfo();
   const [profile, setProfile] = useState<ProfileData>({
     userName: '',
     avatar: '',
-    timeZone: '',
     email: '',
     currPasswd: '',
   });
@@ -79,7 +65,6 @@ export const useProfile = () => {
   useEffect(() => {
     const profile = {
       userName: userInfo.nickname,
-      timeZone: normalizeTimezone(userInfo.timezone) || DEFAULT_TIMEZONE?.name,
       avatar: userInfo.avatar || '',
       email: userInfo.email,
       currPasswd: userInfo.password,
@@ -100,11 +85,9 @@ export const useProfile = () => {
       password: string;
       new_password: string;
       avatar: string;
-      timezone: string;
     }> = {
       nickname: newProfile.userName,
       avatar: newProfile.avatar,
-      timezone: newProfile.timeZone,
     };
 
     if (
@@ -118,10 +101,6 @@ export const useProfile = () => {
     }
     if (editType === EditType.editName && payload.nickname) {
       saveSetting({ nickname: payload.nickname });
-      setProfile(newProfile);
-    }
-    if (editType === EditType.editTimeZone && payload.timezone) {
-      saveSetting({ timezone: payload.timezone });
       setProfile(newProfile);
     }
     if (editType === EditType.editPassword && payload.password) {

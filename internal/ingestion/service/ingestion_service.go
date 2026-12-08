@@ -39,7 +39,6 @@ import (
 	"ragflow/internal/service/datasetversion"
 	documentpkg "ragflow/internal/service/document"
 	"ragflow/internal/service/ingestprogress"
-	"ragflow/internal/utility"
 
 	"github.com/cenkalti/backoff/v5"
 	"github.com/google/uuid"
@@ -151,9 +150,8 @@ type Ingestor struct {
 	// cancelCheck is polled periodically (pollCancelInterval) during task
 	// execution. When it returns true the task's context is cancelled, which
 	// causes the pipeline to stop at the next ctx.Err() check. Defaults to a
-	// Redis cancel-flag lookup that mirrors has_canceled(), with a
-	// DB fallback when Redis is unavailable. Tests may override this to
-	// simulate cancel without Redis.
+	// DB status check: STOPPING is the single cancel signal. Tests may
+	// override this to simulate cancel.
 	cancelCheck func(ctx context.Context, taskID string) bool
 
 	// deps bundles the process-wide singletons the ingestor depends on
@@ -610,6 +608,9 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	if e.handleEvaluationTask(handle, hb) {
 		return
 	}
+	if e.handleReembeddingTask(taskRootCtx, handle, hb) {
+		return
+	}
 
 	if taskMessage.TaskType != common.TaskTypeIngestionTask {
 		common.Info(fmt.Sprintf("task %s is not an ingestion task", taskMessage.TaskID))
@@ -908,8 +909,8 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 	defer e.releaseTask(task.ID)
 
 	// Derive a per-task cancelable context so that an external cancel
-	// signal (Redis cancel flag, mirrored from {task_id}-cancel)
-	// can stop only this task without affecting the whole Ingestor.
+	// signal (the task's STOPPING status) can stop only this task without
+	// affecting the whole Ingestor.
 	perTaskCtx, perTaskCancel := context.WithCancel(taskCtx.Ctx)
 	taskCtx.Ctx = perTaskCtx
 	cancelDone := make(chan struct{})
@@ -924,10 +925,10 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 		perTaskCancel()
 	}()
 
-	// Synchronous check: if already cancelled (e.g. flag set between MQ
-	// delivery and worker claim), stop before the pipeline even starts.
+	// Synchronous check: if a stop was accepted between MQ delivery and
+	// worker claim, stop before the pipeline even starts.
 	if e.cancelCheck(ctx, task.ID) {
-		common.Info(fmt.Sprintf("Task %s cancel flag detected before pipeline start, cancelling", task.ID))
+		common.Info(fmt.Sprintf("Task %s cancel detected before pipeline start, cancelling", task.ID))
 		perTaskCancel()
 	}
 
@@ -938,8 +939,7 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 
 // markStopped transitions the task to STOPPED (terminal). It first calls
 // RequestStop to handle RUNNING → STOPPING, then MarkStopped for the final
-// STOPPING → STOPPED transition. Finally it cleans up the Redis cancel flag
-// so that a future retry of the same task does not immediately re-cancel.
+// STOPPING → STOPPED transition.
 // The caller's context is detached before touching the DB: markStopped runs
 // on failure/cancel/shutdown paths whose context is typically already
 // cancelled, and a contaminated context would make the terminal write fail
@@ -954,12 +954,6 @@ func (e *Ingestor) markStopped(ctx context.Context, taskID string) bool {
 	if err := e.ingestionTaskSvc.MarkStopped(ctx, taskID); err != nil {
 		common.Error(fmt.Sprintf("markStopped: MarkStopped task %s: %v", taskID, err), err)
 		return false
-	}
-	if rc := e.deps.KV; rc != nil {
-		utility.BestEffort(fmt.Sprintf("clear cancel flag for %s", taskID), func() error {
-			rc.Delete(ctx, fmt.Sprintf("%s-cancel", taskID))
-			return nil // Delete returns bool; the bool does not distinguish "not found" from "error"
-		})
 	}
 	return true
 }
@@ -1001,20 +995,6 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 		}
 		return stopped
 	default:
-	}
-
-	// Any Redis cancel flag that exists now is stale — a leftover from a previous
-	// run whose
-	// markStopped failed to delete it. The current run's cancel is signalled
-	// by the DB status (STOPPING), which defaultCancelCheck falls back to
-	// when the Redis flag is absent. Clearing a stale flag here is safe:
-	// a genuine concurrent cancel sets the task to STOPPING in DB.
-	if rc := e.deps.KV; rc != nil {
-		key := fmt.Sprintf("%s-cancel", task.ID)
-		utility.BestEffort(fmt.Sprintf("clear stale cancel flag for %s", task.ID), func() error {
-			rc.Delete(ctx, key)
-			return nil // Delete returns bool; false may mean "key not found" or "error"
-		})
 	}
 
 	if err := e.runDocumentTask(ctx, task); err != nil {
@@ -1124,11 +1104,10 @@ func isTerminalTransitionError(err error) bool {
 }
 
 // settleToTerminal finalizes a task whose MarkCompleted failed because it was
-// no longer RUNNING. STOPPING is moved to STOPPED via markStopped (which also
-// clears the Redis cancel flag so a future retry does not immediately
-// re-cancel); already-terminal states (COMPLETED/STOPPED/FAILED) need no
-// action. An unexpected status returns an error so the caller nacks and
-// redelivery settles it.
+// no longer RUNNING. STOPPING is moved to STOPPED via markStopped;
+// already-terminal states (COMPLETED/STOPPED/FAILED) need no action. An
+// unexpected status returns an error so the caller nacks and redelivery
+// settles it.
 func (e *Ingestor) settleToTerminal(ctx context.Context, taskID string) (entity.TaskStatus, error) {
 	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
 	if err != nil {
@@ -1247,17 +1226,11 @@ func (e *Ingestor) ackOrNack(taskCtx *taskpkg.TaskContext, terminal bool) {
 	}
 }
 
-// defaultCancelCheck reads the Redis cancel flag that sets via
-// REDIS_CONN.set(f"{task_id}-cancel", "x"). Falls back to checking the
-// task status in DB when Redis is unavailable — a STOPPING status
-// (set by RequestStop) is treated as a cancel signal.
+// defaultCancelCheck reports whether the task's DB status is STOPPING, the
+// single cancel signal set by RequestStop's RUNNING → STOPPING CAS. A
+// detached Redis flag was removed: its write could land after a stop
+// finalized and a retry opened a new run, spuriously cancelling the new run.
 func (e *Ingestor) defaultCancelCheck(ctx context.Context, taskID string) bool {
-	rc := e.deps.KV
-	if rc != nil {
-		if ok, _ := rc.Exist(ctx, fmt.Sprintf("%s-cancel", taskID)); ok {
-			return true
-		}
-	}
 	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
 	if err != nil {
 		return false
@@ -1267,15 +1240,14 @@ func (e *Ingestor) defaultCancelCheck(ctx context.Context, taskID string) bool {
 
 const pollCancelInterval = 500 * time.Millisecond
 
-// pollCancel ticks every pollCancelInterval to check the cancel flag. When cancelCheck
-// returns true it cancels the per-task context, which causes the pipeline's
-// next ctx.Err() check to abort and runTask to record progress=-1. The
-// goroutine exits when done is closed (executeTask returns).
+// pollCancel ticks every pollCancelInterval to check the cancel signal. When
+// cancelCheck returns true it cancels the per-task context, which causes the
+// pipeline's next ctx.Err() check to abort and runTask to record progress=-1.
+// The goroutine exits when done is closed (executeTask returns).
 //
-// Cost note: without Redis in the deployment, every tick falls through to the
-// DB fallback in defaultCancelCheck — two GetTask reads per second per running
-// task. That is the accepted trade-off for fast cancel detection; with Redis
-// configured the hot path is a single EXISTS lookup.
+// Cost note: every tick reads the task status in defaultCancelCheck — two
+// GetTask reads per second per running task. That is the accepted trade-off
+// for fast cancel detection with a single authoritative signal.
 func (e *Ingestor) pollCancel(taskID string, cancel context.CancelFunc, done <-chan struct{}) {
 	// checkOnce runs cancelCheck in a goroutine so the caller can select
 	// between the result and the done signal. This prevents a blocked
@@ -1296,7 +1268,7 @@ func (e *Ingestor) pollCancel(taskID string, cancel context.CancelFunc, done <-c
 		return
 	case ok := <-checkOnce():
 		if ok {
-			common.Info(fmt.Sprintf("Task %s cancel flag detected during polling, cancelling pipeline", taskID))
+			common.Info(fmt.Sprintf("Task %s cancel detected during polling, cancelling pipeline", taskID))
 			cancel()
 			return
 		}
@@ -1314,7 +1286,7 @@ func (e *Ingestor) pollCancel(taskID string, cancel context.CancelFunc, done <-c
 				return
 			case ok := <-checkOnce():
 				if ok {
-					common.Info(fmt.Sprintf("Task %s cancel flag detected during polling, cancelling pipeline", taskID))
+					common.Info(fmt.Sprintf("Task %s cancel detected during polling, cancelling pipeline", taskID))
 					cancel()
 					return
 				}

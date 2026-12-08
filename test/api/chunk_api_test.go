@@ -188,7 +188,7 @@ func waitForChunk(t *testing.T, path, content string) map[string]interface{} {
 				if !ok {
 					continue
 				}
-				if body, _ := chunk["content_with_weight"].(string); body == content {
+				if body, _ := chunk["content"].(string); body == content {
 					// The list maps the key to chunk_id; the detail/created forms
 					// use id. Carry both so callers can use either name.
 					if _, ok := chunk["id"]; !ok {
