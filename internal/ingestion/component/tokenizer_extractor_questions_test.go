@@ -37,13 +37,10 @@ func TestExtractorQuestionsReachTokenizerEmbedding(t *testing.T) {
 	}{
 		{"generated_questions", []string{"questions"}, map[string]any{"text": body}, questions, 1, true},
 		{"generated_questions_and_text", []string{"questions", "text"}, map[string]any{"text": body}, questions + body, 1, true},
-		{"retained_questions", []string{"questions"}, map[string]any{"text": body, "question_kwd": []string{"Existing question?", "Another question?"}}, "Existing question?\nAnother question?", 0, true},
-		{"empty_canonical_uses_generated_questions", []string{"questions"}, map[string]any{"text": body, "questions": "", "question_kwd": []string{"Retained question?"}}, "Retained question?", 0, true},
-		{"canonical_questions_take_priority", []string{"questions"}, map[string]any{"text": body, "questions": "Explicit question?", "question_kwd": []string{"Extracted question?"}}, "Explicit question?", 0, true},
+		{"retained_questions", []string{"questions"}, map[string]any{"text": body, "questions": []string{"Existing question?", "Another question?"}}, "Existing question?\nAnother question?", 0, true},
 		{"default_text_is_unchanged", nil, map[string]any{"text": body}, body, 1, true},
 		{"no_questions_uses_selected_text", []string{"questions", "text"}, map[string]any{"text": body}, body, 0, false},
-		{"empty_question_list_uses_selected_text", []string{"questions", "text"}, map[string]any{"text": body, "question_kwd": []string{}}, body, 0, true},
-		{"invalid_question_list_uses_selected_text", []string{"questions", "text"}, map[string]any{"text": body, "question_kwd": 42}, body, 0, true},
+		{"empty_question_list_uses_selected_text", []string{"questions", "text"}, map[string]any{"text": body, "questions": []string{}}, body, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			llm := withStubChatInvoker(t, stubResponse{Content: questions})
@@ -103,7 +100,7 @@ func TestGeneratedQuestionChangesInvalidateEmbeddingCache(t *testing.T) {
 	store := newMemCacheStore()
 	chunk := func(question string) []schema.ChunkDoc {
 		doc, err := schema.ChunkDocFromMap(map[string]any{
-			"id": "same-chunk", "text": "unchanged body", "question_kwd": []string{question},
+			"id": "same-chunk", "text": "unchanged body", "questions": []string{question},
 		})
 		if err != nil {
 			t.Fatal(err)

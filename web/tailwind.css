@@ -187,8 +187,8 @@
       'calt' 1;
   }
 
-  tbody tr {
-    /* Table rows ignore border-radius with collapsed borders. */
+  tbody:not(:has(> tr > [rowspan])) > tr {
+    /* Clipping a row would hide cell content that spans into later rows. */
     clip-path: inset(0 round 12px);
   }
 

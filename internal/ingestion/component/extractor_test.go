@@ -531,7 +531,7 @@ func TestExtractorComponent_Invoke_ToggleOffSkipsExtraction(t *testing.T) {
 		t.Errorf("LLM calls = %d, want 0 for a switched-off keywords group", calls)
 	}
 	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
-	if _, exists := chunks[0]["important_kwd"]; exists {
+	if _, exists := chunks[0]["keywords"]; exists {
 		t.Errorf("switched-off keywords should not enrich the chunk: %#v", chunks[0])
 	}
 }
@@ -1188,13 +1188,13 @@ func TestExtractorComponent_Invoke_ConcurrentKeywordsAndQuestions(t *testing.T) 
 	}
 
 	for i, ck := range chunks {
-		kwds, hasKW := ck["important_kwd"].([]string)
+		kwds, hasKW := ck["keywords"].([]string)
 		if !hasKW || len(kwds) == 0 {
-			t.Errorf("chunk %d: missing important_kwd", i)
+			t.Errorf("chunk %d: missing keywords", i)
 		}
-		qs, hasQ := ck["question_kwd"].([]string)
+		qs, hasQ := ck["questions"].([]string)
 		if !hasQ || len(qs) == 0 {
-			t.Errorf("chunk %d: missing question_kwd", i)
+			t.Errorf("chunk %d: missing questions", i)
 		}
 	}
 
@@ -1599,11 +1599,16 @@ func TestExtractorModularPromptsExecution(t *testing.T) {
 	}
 
 	ck := chunks[0]
-	if kwds, ok := ck["important_kwd"].([]string); !ok || len(kwds) != 2 {
-		t.Errorf("expected important_kwd = [kw1, kw2], got %v", ck["important_kwd"])
+	if kwds, ok := ck["keywords"].([]string); !ok || len(kwds) != 2 {
+		t.Errorf("expected keywords = [kw1, kw2], got %v", ck["keywords"])
 	}
-	if qs, ok := ck["question_kwd"].([]string); !ok || len(qs) != 2 {
-		t.Errorf("expected question_kwd = [question 1?, question 2?], got %v", ck["question_kwd"])
+	if qs, ok := ck["questions"].([]string); !ok || len(qs) != 2 {
+		t.Errorf("expected questions = [question 1?, question 2?], got %v", ck["questions"])
+	}
+	for _, k := range []string{"important_kwd", "question_kwd", "important_tks", "question_tks"} {
+		if _, exists := ck[k]; exists {
+			t.Errorf("Extractor must not write %s; the Tokenizer owns index fields", k)
+		}
 	}
 	if sum, ok := ck["summary"].(string); !ok || sum != "Summary of chunk" {
 		t.Errorf("expected summary = 'Summary of chunk', got %v", ck["summary"])
@@ -2231,9 +2236,9 @@ func TestExtractor_KeywordsThenTagsSynergy(t *testing.T) {
 		t.Fatalf("expected 1 chunk, got %v", out)
 	}
 
-	kwds, ok := chunks[0]["important_kwd"].([]string)
+	kwds, ok := chunks[0]["keywords"].([]string)
 	if !ok || len(kwds) != 2 {
-		t.Fatalf("expected important_kwd populated with 2 keywords, got %v", chunks[0]["important_kwd"])
+		t.Fatalf("expected keywords populated with 2 keywords, got %v", chunks[0]["keywords"])
 	}
 
 	// Verify getChunkText on the resulting chunk merges extracted keywords and content without title pollution

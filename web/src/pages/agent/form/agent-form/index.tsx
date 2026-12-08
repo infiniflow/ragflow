@@ -67,7 +67,10 @@ const FormSchema = z.object({
   //     }),
   //   )
   //   .optional(),
-  message_history_window_size: z.coerce.number().int(),
+  message_history_window_size: z.coerce
+    .number()
+    .int()
+    .max(Number.MAX_SAFE_INTEGER),
   ...LlmSettingSchema,
   max_retries: z.coerce.number().int(),
   delay_after_error: z.coerce.number().optional(),

@@ -266,13 +266,8 @@ func TestEmbedChunks_CacheKeyScopedByFields(t *testing.T) {
 	}
 
 	store := newMemCacheStore()
-	// This test calls embedChunks directly with the normalized input that
-	// the production Invoke boundary would pass to it.
-	doc := schema.ChunkDoc{Text: "hello", Questions: "q1;q2"}
+	doc := schema.ChunkDoc{Text: "hello", Questions: []string{"q1", "q2"}}
 	doc.Extra = map[string]json.RawMessage{}
-	if err := doc.SetExtraValue("question_kwd", []string{"q1;q2"}); err != nil {
-		t.Fatalf("SetExtraValue(question_kwd): %v", err)
-	}
 	if err := doc.SetExtraValue("id", "chunk-1"); err != nil {
 		t.Fatalf("SetExtraValue(id): %v", err)
 	}
