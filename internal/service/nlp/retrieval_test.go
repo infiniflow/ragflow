@@ -1014,8 +1014,8 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 	if docEngine.parentSearch == nil {
 		t.Fatal("parent lookup did not use a document-scoped search")
 	}
-	if docEngine.parentSearch.Filter["doc_id"] != "doc-a" {
-		t.Fatalf("parent lookup filter = %#v, want doc_id doc-a", docEngine.parentSearch.Filter)
+	if ids, ok := docEngine.parentSearch.Filter["id"].([]string); !ok || !slices.Equal(ids, []string{"legacy-shared-parent-id"}) {
+		t.Fatalf("parent lookup filter = %#v, want id [legacy-shared-parent-id]", docEngine.parentSearch.Filter)
 	}
 	if !slices.Equal(docEngine.parentSearch.IndexNames, buildIndexNames([]string{"tenant-1", "tenant-2"})) {
 		t.Fatalf("parent lookup indices = %v, want both tenant indices", docEngine.parentSearch.IndexNames)
@@ -1091,6 +1091,81 @@ func TestRetrievalByChildrenKeepsChildWhenParentIsMissing(t *testing.T) {
 	}
 	if got[0]["chunk_id"] != "child-1" {
 		t.Fatalf("fallback chunk_id = %#v, want child-1", got[0]["chunk_id"])
+	}
+}
+
+// batchParentEngine records every parent lookup and returns the requested
+// parents from a fixture keyed by chunk id.
+type batchParentEngine struct {
+	engine.DocEngine
+	searches []*types.SearchRequest
+	parents  map[string]map[string]interface{}
+}
+
+func (e *batchParentEngine) GetType() string { return string(engine.EngineElasticsearch) }
+
+func (e *batchParentEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.searches = append(e.searches, req)
+	requested, _ := req.Filter["id"].([]string)
+	chunks := make([]map[string]interface{}, 0, len(requested))
+	for _, id := range requested {
+		if parent, ok := e.parents[id]; ok {
+			chunks = append(chunks, parent)
+		}
+	}
+	return &types.SearchResult{Chunks: chunks}, nil
+}
+
+// TestRetrievalByChildrenBatchesParentLookupPerDataset guards the N+1 fix: a
+// retrieval with many parents must issue one terms query per knowledge base
+// instead of one request per parent.
+func TestRetrievalByChildrenBatchesParentLookupPerDataset(t *testing.T) {
+	docEngine := &batchParentEngine{parents: map[string]map[string]interface{}{
+		"parent-1": {"id": "parent-1", "doc_id": "doc-1", "kb_id": "kb-1", "content_with_weight": "p1"},
+		"parent-2": {"id": "parent-2", "doc_id": "doc-1", "kb_id": "kb-1", "content_with_weight": "p2"},
+		"parent-3": {"id": "parent-3", "doc_id": "doc-2", "kb_id": "kb-2", "content_with_weight": "p3"},
+	}}
+	children := []map[string]interface{}{
+		{"chunk_id": "c1", "mom_id": "parent-1", "doc_id": "doc-1", "kb_id": "kb-1", "similarity": 0.7},
+		{"chunk_id": "c2", "mom_id": "parent-2", "doc_id": "doc-1", "kb_id": "kb-1", "similarity": 0.9},
+		{"chunk_id": "c3", "mom_id": "parent-3", "doc_id": "doc-2", "kb_id": "kb-2", "similarity": 0.8},
+	}
+
+	got := RetrievalByChildren(children, []string{"tenant-1"}, docEngine, t.Context())
+
+	if len(docEngine.searches) != 2 {
+		t.Fatalf("parent lookups = %d, want one per knowledge base (2)", len(docEngine.searches))
+	}
+	idsByKB := make(map[string][]string, len(docEngine.searches))
+	for _, search := range docEngine.searches {
+		if len(search.KbIDs) != 1 {
+			t.Fatalf("parent lookup KbIDs = %v, want a single dataset", search.KbIDs)
+		}
+		ids, _ := search.Filter["id"].([]string)
+		idsByKB[search.KbIDs[0]] = ids
+		if search.Limit != len(ids) {
+			t.Fatalf("parent lookup limit = %d, want %d", search.Limit, len(ids))
+		}
+	}
+	for kbID, want := range map[string][]string{
+		"kb-1": {"parent-1", "parent-2"},
+		"kb-2": {"parent-3"},
+	} {
+		gotIDs := slices.Clone(idsByKB[kbID])
+		slices.Sort(gotIDs)
+		slices.Sort(want)
+		if !slices.Equal(gotIDs, want) {
+			t.Fatalf("%s parent ids = %v, want %v", kbID, gotIDs, want)
+		}
+	}
+	if len(got) != 3 {
+		t.Fatalf("retrieval result count = %d, want 3", len(got))
+	}
+	wantOrder := []string{"parent-2", "parent-3", "parent-1"}
+	for i, want := range wantOrder {
+		if got[i]["chunk_id"] != want {
+			t.Fatalf("result[%d] chunk_id = %#v, want %s (similarity descending)", i, got[i]["chunk_id"], want)
+		}
 	}
 }
 
