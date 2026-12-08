@@ -134,7 +134,7 @@ func (s *UserTenantService) GetUserTenantRelationByUserIDWithContext(ctx context
 	return result, nil
 }
 
-var defaultModelTypeNames = [...]string{"chat", "embedding", "rerank", "asr", "vision", "tts", "ocr", "decision", "scoring"}
+var defaultModelTypeNames = [...]string{"chat", "embedding", "rerank", "asr", "vlm", "tts", "ocr", "decision", "scoring"}
 
 // SetModelSettings validates and updates default models on the user's active tenant membership.
 func (s *UserTenantService) SetModelSettings(ctx context.Context, req *SetModelSettingsRequest) (common.ErrorCode, error) {

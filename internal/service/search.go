@@ -154,14 +154,13 @@ func (s *SearchService) toSearchAppResponse(search *entity.SearchListItem) map[s
 }
 
 // CreateSearchResponse create search response
-// Reference: api/apps/restful_apis/search_api.py::create - returns {"search_id": req["id"]}
+// Returns {"search_id": <search id>}.
 type CreateSearchResponse struct {
 	SearchID string `json:"search_id"` // UUID format
 }
 
 // CreateSearch creates a new search app
-// Reference: api/apps/restful_apis/search_api.py::create
-// Python implementation steps:
+// Steps:
 // 1. Get JSON request body with name (required) and description (optional)
 // 2. Validate name is a string, non-empty, and at most 128 characters
 // 3. Generate unique name using duplicate_name(SearchService.query, name, tenant_id)
@@ -560,7 +559,6 @@ func BuildSearchConfigResponse(searchConfig map[string]interface{}) map[string]i
 }
 
 // UpdateSearchRequest update search request
-// Reference: api/apps/restful_apis/search_api.py::update
 // Required fields: name, search_config
 // Optional fields: description
 // Immutable fields: search_id, tenant_id, created_by, update_time, id (will be removed)

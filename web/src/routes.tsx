@@ -51,6 +51,7 @@ export enum Routes {
   Skills = '/files/skills',
   ProfileSetting = '/profile-setting',
   Profile = '/profile',
+  Preferences = '/preferences',
   Api = '/api',
   Mcp = '/mcp',
   Team = '/team',
@@ -192,6 +193,10 @@ const routeConfigOptions = [
       {
         path: `${Routes.UserSetting}/profile`,
         Component: () => import('@/pages/user-setting/profile'),
+      },
+      {
+        path: `${Routes.UserSetting}${Routes.Preferences}`,
+        Component: () => import('@/pages/user-setting/preferences'),
       },
       {
         path: `${Routes.UserSetting}${Routes.Model}`,

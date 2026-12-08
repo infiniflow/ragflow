@@ -65,7 +65,7 @@ func TestParseAddModelWithDimensions(t *testing.T) {
 					"models": []map[string]interface{}{
 						{
 							"model_name":  "x1",
-							"model_types": []string{"chat", "vision"},
+							"model_types": []string{"chat", "vlm"},
 							"max_tokens":  1024,
 							"thinking":    true,
 						},
@@ -76,7 +76,7 @@ func TestParseAddModelWithDimensions(t *testing.T) {
 						},
 						{
 							"model_name":  "x3",
-							"model_types": []string{"vision"},
+							"model_types": []string{"vlm"},
 							"max_tokens":  1024,
 							"thinking":    true,
 						},
@@ -689,6 +689,25 @@ func TestParseChatEffort(t *testing.T) {
 	}
 }
 
+func TestParseChatOptionsInAnyOrder(t *testing.T) {
+	for _, input := range []string{
+		"chat effort high verbosity medium message 'hi';",
+		"chat verbosity medium message 'hi' effort high;",
+		"chat message 'hi' effort high verbosity medium;",
+	} {
+		t.Run(input, func(t *testing.T) {
+			cmd, err := NewParser(input).Parse(APIMode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cmd.Params["effort"] != "high" || cmd.Params["verbosity"] != "medium" ||
+				!reflect.DeepEqual(cmd.Params["messages"], []string{"hi"}) {
+				t.Fatalf("unexpected chat parameters: %#v", cmd.Params)
+			}
+		})
+	}
+}
+
 func TestXHighRemainsABareSearchTerm(t *testing.T) {
 	lexer := NewLexer("SEARCH xhigh ON DATASETS 'kb';")
 	lexer.NextToken() // SEARCH
@@ -702,5 +721,31 @@ func TestXHighRemainsABareSearchTerm(t *testing.T) {
 	}
 	if cmd.Type != "search_on_datasets" || cmd.Params["question"] != "xhigh" || cmd.Params["datasets"] != "kb" {
 		t.Fatalf("unexpected search command: %#v", cmd)
+	}
+}
+
+func TestParseTTSOptionsAfterParam(t *testing.T) {
+	const command = `tts with "model@instance@provider" text "hello" param '{"speed":1}' `
+	for _, tc := range []struct {
+		option string
+		key    string
+		want   any
+	}{
+		{"play", "play", true},
+		{"format wav", "format", "wav"},
+		{"save 'audio'", "save_path", "audio"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			cmd, err := NewParser(command + tc.option + ";").Parse(APIMode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cmd.Params[tc.key]; got != tc.want {
+				t.Errorf("%s = %v, want %v", tc.key, got, tc.want)
+			}
+			if got := cmd.Params["param_str"]; got != `{"speed":1}` {
+				t.Errorf("param_str = %v", got)
+			}
+		})
 	}
 }

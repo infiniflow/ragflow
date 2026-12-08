@@ -67,12 +67,15 @@ const FormSchema = z.object({
   //     }),
   //   )
   //   .optional(),
-  message_history_window_size: z.coerce.number(),
+  message_history_window_size: z.coerce
+    .number()
+    .int()
+    .max(Number.MAX_SAFE_INTEGER),
   ...LlmSettingSchema,
-  max_retries: z.coerce.number(),
+  max_retries: z.coerce.number().int(),
   delay_after_error: z.coerce.number().optional(),
   visual_files_var: z.string().optional(),
-  max_rounds: z.coerce.number().optional(),
+  max_rounds: z.coerce.number().int().optional(),
   exception_method: z.string().optional(),
   exception_goto: z.array(z.string()).optional(),
   exception_default_value: z.string().optional(),
@@ -216,7 +219,7 @@ function AgentForm({ node }: INextOperatorForm) {
                   label={t('flow.maxRounds')}
                   className="flex-1"
                 >
-                  <NumberInput min={0} className="w-full" />
+                  <NumberInput min={0} integer className="w-full" />
                 </RAGFlowFormItem>
               )}
               <MessageHistoryWindowSizeFormField></MessageHistoryWindowSizeFormField>
@@ -225,7 +228,7 @@ function AgentForm({ node }: INextOperatorForm) {
                 label={t('flow.maxRetries')}
                 className="flex-1"
               >
-                <NumberInput max={8} min={0} className="w-full" />
+                <NumberInput max={8} min={0} integer className="w-full" />
               </RAGFlowFormItem>
               <RAGFlowFormItem
                 name="delay_after_error"

@@ -199,10 +199,10 @@ func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context) ([]map
 	hasInstanceByName := make(map[string]bool, len(providerRows))
 	for _, providerRow := range providerRows {
 		providerName := providerRow.ProviderName
-		// Mirror Python's list_providers tenant branch: silently skip system-excluded
+		// list_providers tenant branch: silently skip system-excluded
 		// factory names (e.g. "Builtin", "Youdao", "FastEmbed", "BAAI",
 		// "siliconflow_intl") and any stale entries whose factory is no longer in
-		// the system pool. See api/apps/services/provider_api_service.py:108.
+		// the system pool.
 		if isExcludedTenantProvider(providerName) {
 			continue
 		}
@@ -214,17 +214,17 @@ func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context) ([]map
 		provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
 		if err != nil {
 			// Treat "provider not found in system pool" as a stale tenant entry
-			// rather than a 500. Mirrors Python's factory_info_mapping.get(name)
-			// truthy gate in api/apps/services/provider_api_service.py:108.
+			// rather than a 500, matching the factory_info_mapping.get(name)
+			// truthy gate.
 			if strings.Contains(err.Error(), "not found") {
 				continue
 			}
 			return nil, common.CodeServerError, err
 		}
 		// provider["name"] is the catalog name from GetProviderByName (e.g.,
-		// "SILICONFLOW"), which matches Python's factory_info["name"]. Do NOT
-		// override it with providerName (the DB value), which may differ in
-		// case from historical ToLower writes.
+		// "SILICONFLOW"), matching factory_info["name"]. Do NOT override it
+		// with providerName (the DB value), which may differ in case from
+		// historical ToLower writes.
 
 		listed = append(listed, listedProvider{nameKey: providerKey, info: provider})
 		seenProviderNames[providerKey] = struct{}{}
@@ -238,9 +238,8 @@ func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context) ([]map
 	return result, common.CodeSuccess, nil
 }
 
-// isExcludedTenantProvider returns true for system-pool names that the Python
-// implementation (api/apps/services/provider_api_service.py:108) intentionally
-// filters out when listing a tenant's providers.
+// isExcludedTenantProvider returns true for system-pool names that are
+// intentionally filtered out when listing a tenant's providers.
 func isExcludedTenantProvider(name string) bool {
 	switch name {
 	case "Youdao", "FastEmbed", "BAAI", "Builtin", "siliconflow_intl":
@@ -1553,7 +1552,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 			var err error
 
 			switch mtLower {
-			case "chat", "vision":
+			case "chat", "vlm", "vision", "image2text":
 				msg := []modelModule.Message{{Role: "user", Content: "Hi"}}
 				chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
 				_, err = chatModel.ChatWithMessages(ctx, msg, nil, nil)

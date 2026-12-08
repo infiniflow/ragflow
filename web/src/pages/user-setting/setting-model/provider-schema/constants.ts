@@ -62,6 +62,9 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.Sarvam,
   LLMFactory.AtmoRouter,
   LLMFactory.UncensoredLabs,
+  LLMFactory.Lunomi,
+  LLMFactory.RuAPI,
+  LLMFactory.Infer,
 
   // LLMFactory.HuggingFace,
   // LLMFactory.GoogleCloud,

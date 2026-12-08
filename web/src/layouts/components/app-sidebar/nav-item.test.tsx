@@ -2,8 +2,9 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { LucidePlug } from 'lucide-react';
 import { Link, MemoryRouter } from 'react-router';
-import { CollapsibleNavGroup } from './nav-item';
+import { CollapsibleNavGroup, NavItemLink } from './nav-item';
 import { McpIcon, ModelIcon } from './nav-icons';
+import { NavItems, NavItemKey } from './navigation';
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -49,6 +50,27 @@ function renderGroup(initialPath: string) {
     </MemoryRouter>,
   );
 }
+
+describe('NavItemLink', () => {
+  it('opens Studio with the Compilation tab selected', () => {
+    const studioItem = NavItems.find((item) => item.key === NavItemKey.Studio)!;
+
+    render(
+      <MemoryRouter initialEntries={['/agents?canvas_category=agent_canvas']}>
+        <TooltipProvider>
+          <NavItemLink item={studioItem} />
+        </TooltipProvider>
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByRole('link', { name: 'sidebar.studio' }),
+    ).toHaveAttribute(
+      'href',
+      '/agents?canvas_category=compilation_template_group',
+    );
+  });
+});
 
 describe('CollapsibleNavGroup children', () => {
   it('renders each child with its own icon', () => {

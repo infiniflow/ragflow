@@ -1141,9 +1141,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       noChange: 'No changes were made; nothing was submitted.',
       processingTip:
         'Submitted. The chunk is being processed in the background.',
-      updated: 'Chunk content updated. Please review the latest content.',
-      processingLater:
-        'Still processing in the background. Please check again later.',
       type: 'Type',
       docType: {
         image: 'Image',
@@ -2286,7 +2283,10 @@ Example: Virtual Hosted Style`,
       modelTypeFilter: 'Filter by model type',
       recommended: 'Recommended',
       settings: 'Settings',
+      account: 'Account',
       profile: 'Account',
+      profilePage: 'Profile',
+      preferences: 'Preferences',
       displayLanguage: 'Display language',
       avatar: 'Avatar',
       avatarTip: 'This will be displayed on your profile.',
@@ -3417,6 +3417,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       search1APICrawlUrl: 'URL',
       search1APICrawlUrlTip:
         'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
+      searchApiSearch: 'SearchApi',
+      searchApiSearchDescription:
+        'A Google web search component powered by SearchApi. Each result carries a title, URL, snippet and, when known, a publication date. Requires an API Key.',
+      searchApiTimePeriod: 'Time period',
+      searchApiTimePeriodTip:
+        'Restrict results by how recently they were published.',
+      searchApiTimePeriodAny: 'Any time',
+      searchApiTimePeriodHour: 'Past hour',
+      searchApiTimePeriodDay: 'Past day',
+      searchApiTimePeriodWeek: 'Past week',
+      searchApiTimePeriodMonth: 'Past month',
+      searchApiTimePeriodYear: 'Past year',
+      searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',
@@ -4176,6 +4189,12 @@ This process aggregates variables from multiple branches into a single variable 
       addRegularExpressions: 'Add regular expressions',
       regularExpressions: 'Regular Expressions',
       overlappedPercent: 'Overlapped percent (%)',
+      tableRowsPerChunk: 'Rows per chunk',
+      tableRowsPerChunkUnit: 'rows',
+      tableRowsPerChunkRangeMessage:
+        'Enter an integer between {{min}} and {{max}}',
+      tableRowsPerChunkTip:
+        'Number of non-empty data rows grouped into each chunk. Every chunk retains the full table header.',
       searchMethod: 'Search method',
       searchMethodTip: `Defines how the content can be searched — by full-text, embedding, or both.
 The Indexer will store the content in the corresponding data structures for the selected methods.`,

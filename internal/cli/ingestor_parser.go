@@ -88,15 +88,15 @@ func (p *Parser) parseIngestorListCommands() (*Command, error) {
 	case TokenIngestors:
 		return p.parseIngestorListIngestors()
 	case TokenSyncers:
-		return p.parseIngestorListSyncerServers()
+		return p.parseIngestorListSyncers()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
 }
 
 func (p *Parser) parseIngestorListAPIs() (*Command, error) {
-	cmd := NewCommand("ingestor_list_ingestor_servers")
-	p.nextToken() // consume DATASETS
+	cmd := NewCommand("ingestor_list_api_servers")
+	p.nextToken() // consume API
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -107,7 +107,7 @@ func (p *Parser) parseIngestorListAPIs() (*Command, error) {
 
 func (p *Parser) parseIngestorListIngestors() (*Command, error) {
 	cmd := NewCommand("ingestor_list_ingestor_servers")
-	p.nextToken() // consume DATASETS
+	p.nextToken() // consume INGESTOR
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -116,7 +116,7 @@ func (p *Parser) parseIngestorListIngestors() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseIngestorListSyncerServers() (*Command, error) {
+func (p *Parser) parseIngestorListSyncers() (*Command, error) {
 	cmd := NewCommand("ingestor_list_syncer_servers")
 	p.nextToken() // consume DATASETS
 
@@ -200,19 +200,19 @@ func (p *Parser) parseIngestorShowAdmin() (*Command, error) {
 
 // SHOW API SERVER <server_name>
 func (p *Parser) parseIngestorShowAPI() (*Command, error) {
-	p.nextToken() // consume Ingestor
+	p.nextToken() // consume API
 
 	var cmd *Command
 	switch p.curToken.Type {
 	case TokenServer:
 		p.nextToken()
-		cmd = NewCommand("ingestor_show_ingestor_server")
+		cmd = NewCommand("ingestor_show_api_server")
 
 		serverName, err := p.parseQuotedString()
 		if err != nil {
 			return nil, fmt.Errorf("expected API server name: %w", err)
 		}
-		cmd.Params["ingestor_server_name"] = serverName
+		cmd.Params["api_server_name"] = serverName
 		p.nextToken()
 
 	default:

@@ -47,7 +47,7 @@ func TestExpandHTMLTableRowsFromTableData(t *testing.T) {
 		Grid:       [][]entity.TableCell{{{Text: "Name"}, {Text: "Age"}}, {{Text: "Alice"}, {Text: "30"}}, {{Text: "Bob"}, {Text: "25"}}},
 		HeaderRows: 1,
 	}
-	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td})
+	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td}, 1)
 	if len(out) != 2 {
 		t.Fatalf("got %d chunks, want 2", len(out))
 	}
@@ -62,7 +62,7 @@ func TestExpandHTMLTableRowsFromTableData(t *testing.T) {
 
 func TestExpandHTMLTableRowsHeaderOnlySingleChunk(t *testing.T) {
 	td := &entity.TableData{Grid: [][]entity.TableCell{{{Text: "Name"}, {Text: "Age"}}}, HeaderRows: 1}
-	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td})
+	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td}, 1)
 	if len(out) != 1 {
 		t.Fatalf("got %d chunks, want 1 (header-only)", len(out))
 	}
@@ -73,7 +73,7 @@ func TestExpandHTMLTableRowsHeaderOnlySingleChunk(t *testing.T) {
 
 func TestExpandHTMLTableRowsNonTablePassesThrough(t *testing.T) {
 	item := schema.ChunkDoc{DocType: "text", Text: "just prose"}
-	out := expandHTMLTableRows(item)
+	out := expandHTMLTableRows(item, 1)
 	if len(out) != 1 || out[0].Text != "just prose" {
 		t.Fatalf("non-table not passed through: %+v", out)
 	}
@@ -102,7 +102,7 @@ func TestExpandHTMLTableRowsKeepsRowspanColumns(t *testing.T) {
 			td.Grid[r][c].OriginCol = 0
 		}
 	}
-	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td})
+	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td}, 1)
 	if len(out) != 2 {
 		t.Fatalf("got %d chunks, want 2", len(out))
 	}
@@ -135,7 +135,7 @@ func TestExpandHTMLTableRowsKeepsRowColSpanBlock(t *testing.T) {
 			td.Grid[r][c].OriginCol = 0
 		}
 	}
-	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td})
+	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td}, 1)
 	if len(out) != 2 {
 		t.Fatalf("got %d chunks, want 2 (one per data row)", len(out))
 	}
@@ -164,7 +164,7 @@ func TestExpandHTMLTableRowsKeepsColspanColumns(t *testing.T) {
 			td.Grid[r][c].OriginCol = 0
 		}
 	}
-	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td})
+	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td}, 1)
 	if len(out) != 1 {
 		t.Fatalf("got %d chunks, want 1", len(out))
 	}

@@ -103,10 +103,6 @@ func NewSynonym(redis Client, resPath string, wordnetDir string) *Synonym {
 		common.Warn("Missing synonym.json", zap.Error(err))
 	}
 
-	if redis == nil {
-		common.Warn("Realtime synonym is disabled, since no redis connection.")
-	}
-
 	if len(s.dictionary) == 0 {
 		common.Warn("Fail to load synonym")
 	}

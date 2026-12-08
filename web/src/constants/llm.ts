@@ -141,6 +141,9 @@ export enum LLMFactory {
   Sarvam = 'Sarvam',
   AtmoRouter = 'AtmoRouter',
   UncensoredLabs = 'UncensoredLabs',
+  Lunomi = 'Lunomi',
+  RuAPI = 'RuAPI',
+  Infer = 'Infer',
 }
 
 // Please lowercase the file name
@@ -263,6 +266,9 @@ export const IconMap = {
   [LLMFactory.Sarvam]: 'sarvam',
   [LLMFactory.AtmoRouter]: 'atmorouter',
   [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
+  [LLMFactory.Lunomi]: 'lunomi',
+  [LLMFactory.RuAPI]: 'ruapi',
+  [LLMFactory.Infer]: 'infer',
 };
 
 /**
@@ -333,6 +339,9 @@ export const APIMapUrl = {
   [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
   [LLMFactory.AtmoRouter]: 'https://atmorouter.dev/dashboard',
   [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
+  [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
+  [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
+  [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

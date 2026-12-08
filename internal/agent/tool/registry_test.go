@@ -73,6 +73,7 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "QueritSearch", wantToolName: "querit_search"},
 		{name: "Search1APICrawl", wantToolName: "search1api_crawl"},
 		{name: "Search1APISearch", wantToolName: "search1api_search"},
+		{name: "SearchApiSearch", wantToolName: "searchapi_search"},
 		{name: "SofyaSearch", wantToolName: "sofya_search"},
 		{name: "SpecStreamExtract", wantToolName: "specstream_extract"},
 		{name: "SpecStreamSearch", wantToolName: "specstream_search"},
@@ -173,7 +174,7 @@ func TestBuildByName_QueritAliases(t *testing.T) {
 		if !ok {
 			t.Fatalf("BuildByName(%q) returned %T, want *QueritTool", name, built)
 		}
-		if querit.defaults.Count != 8 || querit.defaults.ChunksPerDoc == nil || *querit.defaults.ChunksPerDoc != 2 || len(querit.defaults.SiteInclude) != 1 {
+		if querit.defaults.Count == nil || *querit.defaults.Count != 8 || querit.defaults.ChunksPerDoc == nil || *querit.defaults.ChunksPerDoc != 2 || len(querit.defaults.SiteInclude) != 1 {
 			t.Fatalf("BuildByName(%q) defaults = %#v", name, querit.defaults)
 		}
 		info, infoErr := built.Info(t.Context())
@@ -252,6 +253,43 @@ func TestBuildByName_YouComReadsCanvasParams(t *testing.T) {
 	}
 }
 
+func TestBuildByName_SearchAPIReadsCanvasParams(t *testing.T) {
+	tools, err := BuildAll([]string{"SearchApiSearch"}, map[string]map[string]any{
+		"searchapisearch": {
+			"api_key":     "stored-key",
+			"time_period": "Last_Week",
+			"country":     " de ",
+			"language":    "de",
+			"top_n":       float64(4),
+			"outputs":     map[string]any{"json": map[string]any{}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildAll: %v", err)
+	}
+	searchAPITool, ok := tools[0].(*SearchAPITool)
+	if !ok {
+		t.Fatalf("tools[0] = %T, want *SearchAPITool", tools[0])
+	}
+	want := searchAPIDefaults{TimePeriod: "last_week", Country: "de", Language: "de", TopN: 4}
+	if searchAPITool.apiKey != "stored-key" || searchAPITool.defaults != want {
+		t.Fatalf("defaults = %#v, apiKey = %q", searchAPITool.defaults, searchAPITool.apiKey)
+	}
+
+	for _, params := range []map[string]any{
+		{"api_key": 1},
+		{"time_period": "last_decade"},
+		{"country": 1},
+		{"language": 1},
+		{"top_n": float64(0)},
+		{"top_n": float64(11)},
+	} {
+		if _, err := BuildByName("searchapi", params); err == nil {
+			t.Errorf("BuildByName(searchapi, %v) succeeded, want an error", params)
+		}
+	}
+}
+
 func TestBuildAll_AllRegisteredTools(t *testing.T) {
 	// Every key in registry.
 	names := []string{
@@ -259,7 +297,7 @@ func TestBuildAll_AllRegisteredTools(t *testing.T) {
 		"duckduckgo", "email", "exesql", "execute_sql", "github", "google",
 		"google_scholar", "google_scholar_search", "jin10", "keenable", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searxng", "sofya", "specstream", "specstream_extract",
+		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 		"yahoo_finance", "youcom",
 	}
@@ -352,7 +390,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 		"duckduckgo", "email", "execute_sql", "exesql", "github", "google",
 		"google_scholar", "google_scholar_search", "jin10", "keenable", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searxng", "sofya", "specstream", "specstream_extract",
+		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 		"yahoo_finance", "youcom",
 	}

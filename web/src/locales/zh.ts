@@ -1044,8 +1044,6 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
     chunk: {
       noChange: '内容未变化，未提交修改。',
       processingTip: '已提交，后台正在处理。',
-      updated: '解析块内容已更新，请查看最新内容。',
-      processingLater: '后台仍在处理，请稍后查看。',
       chunk: '解析块',
       chunks: '个解析块',
       createChunk: '创建解析块',
@@ -1907,7 +1905,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       modelTypeFilter: '按模型类型过滤',
       recommended: '推荐',
       settings: '设置',
+      account: '账户',
       profile: '账户',
+      profilePage: '个人资料',
+      preferences: '偏好设置',
       displayLanguage: '显示语言',
       avatar: '头像',
       avatarTip: '这会在你的个人主页展示',
@@ -2981,6 +2982,18 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       search1APICrawlUrl: '网页地址',
       search1APICrawlUrlTip:
         '要读取页面的完整 HTTP 或 HTTPS 地址。作为智能体工具时，由智能体提供地址。',
+      searchApiSearch: 'SearchApi',
+      searchApiSearchDescription:
+        '基于 SearchApi 的 Google 网页搜索组件。每条结果包含标题、URL、摘要，以及（如已知）发布日期。需要配置 API Key。',
+      searchApiTimePeriod: '时间范围',
+      searchApiTimePeriodTip: '按发布时间限制搜索结果。',
+      searchApiTimePeriodAny: '不限',
+      searchApiTimePeriodHour: '过去一小时',
+      searchApiTimePeriodDay: '过去一天',
+      searchApiTimePeriodWeek: '过去一周',
+      searchApiTimePeriodMonth: '过去一月',
+      searchApiTimePeriodYear: '过去一年',
+      searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',
@@ -3633,6 +3646,11 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       // hierarchy: '层次结构',
       regularExpressions: '正则表达式',
       overlappedPercent: '重叠比例（%）',
+      tableRowsPerChunk: '每块行数',
+      tableRowsPerChunkUnit: '行',
+      tableRowsPerChunkRangeMessage: '请输入 {{min}} 到 {{max}} 之间的整数',
+      tableRowsPerChunkTip:
+        '每个分块包含的非空数据行数，每个分块都会保留完整表头。',
       searchMethod: '搜索方法',
       searchMethodTip: `决定该知识库启用的搜索方式，可选择全文、向量，或两者兼有。
 Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
