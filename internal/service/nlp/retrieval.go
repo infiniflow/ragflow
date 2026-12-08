@@ -407,6 +407,13 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		if kind := common.FirstEngineString(chunk["compile_kwd"]); kind != "" {
 			resultChunk["compile_kwd"] = kind
 		}
+		// Dataset-level compiled rows carry doc_id=kb by design; source_doc_ids is
+		// the only provenance link back to the contributing documents. Project it
+		// whenever the engine returned it (shape-agnostic: callers accept
+		// []string, []interface{} and CSV forms).
+		if v, ok := chunk["source_doc_ids"]; ok && v != nil {
+			resultChunk["source_doc_ids"] = v
+		}
 		if v, ok := chunk["important_kwd"]; ok {
 			resultChunk["important_kwd"] = v
 		}
@@ -485,6 +492,13 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 			}
 		}
 		filteredChunks = append(filteredChunks, resultChunk)
+	}
+
+	// A compiled dataset-level row is admitted by dataset ID alone, so the
+	// document filter above cannot speak for the documents it was compiled
+	// from. Drop the ones this caller may not read before the page leaves.
+	if err := filterUnreadableProvenance(ctx, req, filteredChunks); err != nil {
+		return nil, err
 	}
 
 	// Build document aggregation, aggregates document-level statistics across all valid chunks
@@ -878,6 +892,11 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		// out scored every chunk at pagerank 0 and dropped the tag-feature
 		// weight entirely. Python's default src carries both.
 		common.PAGERANK_FLD, common.TAG_FLD,
+		// Dataset-level compiled rows (scope_kwd=dataset) set doc_id=kb by design;
+		// source_doc_ids is the provenance record consumers need to attribute a
+		// merged artifact back to its contributing documents. Without projecting
+		// it, compiled rows become unattributable once they leave the engine.
+		"source_doc_ids",
 		"_score",
 	}
 
