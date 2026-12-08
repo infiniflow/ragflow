@@ -141,6 +141,7 @@ export enum LLMFactory {
   Sarvam = 'Sarvam',
   UncensoredLabs = 'UncensoredLabs',
   Lunomi = 'Lunomi',
+  RuAPI = 'RuAPI',
 }
 
 // Please lowercase the file name
@@ -263,6 +264,7 @@ export const IconMap = {
   [LLMFactory.Sarvam]: 'sarvam',
   [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
   [LLMFactory.Lunomi]: 'lunomi',
+  [LLMFactory.RuAPI]: 'ruapi',
 };
 
 /**
@@ -333,6 +335,7 @@ export const APIMapUrl = {
   [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
   [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
   [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
+  [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

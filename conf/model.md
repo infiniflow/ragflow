@@ -204,6 +204,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **PPIO** | Edge AI platform |
 | **Qiniu** | Chinese cloud platform |
 | **Replicate** | Open-source model hosting |
+| **RuAPI** | OpenAI-compatible API gateway |
 | **Runcrate** | GPU cloud with an OpenAI-compatible inference API for open models |
 | **Sarvam** | India-first OpenAI-compatible API: Sarvam 105B plus open-weight GLM, Gemma, DeepSeek and Qwen models on `/v2` |
 | **Scaleway** | European cloud provider: serverless, OpenAI-compatible inference for open-weight models (Llama, Mistral, Qwen, DeepSeek, etc.), optionally scoped to a Scaleway Project |
