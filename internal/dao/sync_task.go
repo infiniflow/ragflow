@@ -577,8 +577,12 @@ type syncLogIdentity struct {
 func loadSyncLogIdentities(ctx context.Context, tx *gorm.DB, connectorID string, kbIDs []string) (map[string]syncLogIdentity, error) {
 	statement := &gorm.Statement{DB: tx}
 	var snapshots []struct {
-		syncLogIdentity
-		KbID string `gorm:"column:kb_id"`
+		ConnectorName *string `gorm:"column:connector_name"`
+		DatasetName   *string `gorm:"column:dataset_name"`
+		OwnerUserID   *string `gorm:"column:owner_user_id"`
+		OwnerNickname *string `gorm:"column:owner_nickname"`
+		OwnerEmail    *string `gorm:"column:owner_email"`
+		KbID          string  `gorm:"column:kb_id"`
 	}
 	if err := tx.WithContext(ctx).Table("connector AS connector").
 		Select("connector.name AS connector_name, kb.name AS dataset_name, connector.user_id AS owner_user_id, usr.nickname AS owner_nickname, usr.email AS owner_email, kb.id AS kb_id").
@@ -589,7 +593,13 @@ func loadSyncLogIdentities(ctx context.Context, tx *gorm.DB, connectorID string,
 	}
 	identities := make(map[string]syncLogIdentity, len(snapshots))
 	for _, snapshot := range snapshots {
-		identities[snapshot.KbID] = snapshot.syncLogIdentity
+		identities[snapshot.KbID] = syncLogIdentity{
+			ConnectorName: snapshot.ConnectorName,
+			DatasetName:   snapshot.DatasetName,
+			OwnerUserID:   snapshot.OwnerUserID,
+			OwnerNickname: snapshot.OwnerNickname,
+			OwnerEmail:    snapshot.OwnerEmail,
+		}
 	}
 	return identities, nil
 }
