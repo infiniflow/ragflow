@@ -108,9 +108,6 @@ func TestTokenizerComponent_Invoke_HappyPath(t *testing.T) {
 			t.Errorf("chunk[%d].%s[0] = %v, want non-zero", i, key, v[0])
 		}
 	}
-	if out["output_format"] != "chunks" {
-		t.Errorf("output_format = %v, want chunks", out["output_format"])
-	}
 	if out["embedding_token_consumption"] == nil {
 		t.Error("embedding_token_consumption missing")
 	}
@@ -167,9 +164,8 @@ func TestTokenizerComponent_Invoke_TextPayload(t *testing.T) {
 		"search_method": []any{"full_text"},
 	})
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
-		"name":          "note.txt",
-		"output_format": "text",
-		"text":          "plain payload",
+		"name":   "note.txt",
+		"chunks": []map[string]any{{"text": "plain payload", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -874,5 +870,48 @@ func TestTokenizerComponent_Embedding_ReportsChunkDetail(t *testing.T) {
 		if d.unit != "chunk:embed" || d.total != 5 || d.current > d.total {
 			t.Errorf("malformed detail: %+v", d)
 		}
+	}
+}
+
+// The embedding counter must establish 0/N before the first batch settles, so
+// the progress snapshot has an Active unit while the first (slow) encode runs.
+func TestTokenizerComponent_Embedding_ReportsInitialPosition(t *testing.T) {
+	requireTokenizerPool(t)
+	c, _ := withStubEmbedder(t, 2)
+	t.Setenv("TOKENIZER_EMBEDDING_BATCH_SIZE", "2")
+
+	type rec struct {
+		unit    string
+		current uint32
+		total   uint32
+	}
+	var mu sync.Mutex
+	var details []rec
+	ctx := runtime.WithProgressDetailCallback(context.Background(), func(_ string, d runtime.ProgressDetail) {
+		mu.Lock()
+		defer mu.Unlock()
+		details = append(details, rec{d.Unit, d.Current, d.Total})
+	})
+	ctx = runtime.BindComponentDetail(ctx, "Tokenizer")
+
+	if _, err := c.Invoke(ctx, nil, map[string]any{
+		"name":          "doc.pdf",
+		"kb_id":         "kb-1",
+		"output_format": "chunks",
+		"chunks": []map[string]any{
+			{"text": "one"}, {"text": "two"}, {"text": "three"}, {"text": "four"},
+		},
+	}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(details) == 0 {
+		t.Fatal("expected chunk detail events, got none")
+	}
+	first := details[0]
+	if first.unit != "chunk:embed" || first.current != 0 || first.total != 4 {
+		t.Fatalf("first detail = %+v, want chunk:embed 0/4", first)
 	}
 }

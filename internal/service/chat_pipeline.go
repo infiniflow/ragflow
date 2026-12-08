@@ -25,6 +25,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"ragflow/internal/license"
 
 	"ragflow/internal/agentic_rag"
 	"ragflow/internal/common"
@@ -38,8 +39,8 @@ import (
 	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -261,8 +262,7 @@ type TurnUsage struct {
 	LLMTurns []tokenizer.CallUsage `json:"llm_turns,omitempty"`
 }
 
-// AsyncChat is the Go equivalent of Python's async_chat() in
-// api/db/services/dialog_service.py:541.
+// AsyncChat is the chat entry point.
 //
 // Full pipeline:
 //
@@ -328,6 +328,7 @@ func (s *ChatPipelineService) AsyncChat(
 ) (results <-chan AsyncChatResult, runErr error) {
 	defer func() {
 		if runErr == nil && results != nil {
+			results = s.filterChatOutput(ctx, chat, stream, results)
 			results = logChatCompletion(ctx, chat, messages, stream, results)
 		}
 	}()
@@ -352,6 +353,15 @@ func (s *ChatPipelineService) AsyncChat(
 	}
 	question, err := NormalizeOpenAIMessageContent(lastMsg["content"])
 	if err != nil {
+		return nil, err
+	}
+	ctx, err = compliance.WithOutputFilter(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			out := make(chan AsyncChatResult)
+			close(out)
+			return out, nil
+		}
 		return nil, err
 	}
 	if err := compliance.ValidateQuestion(ctx, question); err != nil {
@@ -577,7 +587,7 @@ func (s *ChatPipelineService) AsyncChat(
 
 		// Parse file attachments from the last message.
 		// Split text-file URLs (joined with "\n\n") and image URLs.
-		// Only vision-capable (image2text-typed) models receive image
+		// Only vision-capable (vlm-typed) models receive image
 		// content blocks; text-only chat providers reject them (e.g.
 		// Zhipu GLM error 1210: messages.content.type only allows
 		// 'text'), so their images are dropped here — mirroring
@@ -600,7 +610,7 @@ func (s *ChatPipelineService) AsyncChat(
 				}
 			}
 			var images []string
-			textAttachmentsList, images, err = splitFileAttachments(ctx, files, modelType == "image2text")
+			textAttachmentsList, images, err = splitFileAttachments(ctx, files, modelType == entity.ModelTypeImage2Text.String())
 			if err != nil {
 				sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
 				return
@@ -835,8 +845,20 @@ func (s *ChatPipelineService) AsyncChat(
 
 		// keyword — extract top-N keywords from the question via LLM and
 		// append them to the question text to boost lexical retrieval recall.
+		// Group failover: a gp- chat_id whose member fails the keyword call
+		// flips inactive and retries on the next member. The keyword stage
+		// resolves fresh instead of reusing the pipeline's pre-resolved
+		// chatModel: earlier refinement stages (e.g. metadata filtering) may
+		// already have flipped that member inactive, and re-targeting it
+		// would fail and flip a healthy member behind it.
 		if useKW, _ := chat.PromptConfig["keyword"].(bool); useKW && chatModel != nil && len(questions) > 0 {
-			if kw, err := KeywordExtraction(ctx, chatModel, questions[len(questions)-1], 3); err == nil && kw != "" {
+			keywordRef := &ChatModelRef{TenantID: chat.TenantID, Ref: strings.TrimSpace(chat.LLMID)}
+			var kw string
+			if err := keywordRef.Invoke(ctx, func(ctx context.Context, model *modelModule.ChatModel) error {
+				extracted, xerr := KeywordExtraction(ctx, model, questions[len(questions)-1], 3)
+				kw = extracted
+				return xerr
+			}); err == nil && kw != "" {
 				original := questions[len(questions)-1]
 				questions[len(questions)-1] = AppendKeywords(original, kw)
 				common.Debug("keyword extraction applied",
@@ -1007,6 +1029,11 @@ func (s *ChatPipelineService) AsyncChat(
 								}
 								result = r
 								return nil
+							}, func(m *retrievalModels) string {
+								if failoverType == entity.ModelTypeEmbedding {
+									return m.embedding.ModelID
+								}
+								return m.rerank.ModelID
 							}, failoverCanRetry)
 						if retErr != nil {
 							resetResult()
@@ -1252,7 +1279,7 @@ func (s *ChatPipelineService) AsyncChat(
 			zap.Int("msg_count", len(llmMessages)))
 
 		// Multimodal conversion. imageFiles only survives the vision gate
-		// above, so only vision-capable (image2text) models reach this
+		// above, so only vision-capable (vlm) models reach this
 		// with images.
 		if len(llmMessages) >= 2 && len(imageFiles) > 0 {
 			lastIdx := len(llmMessages) - 1
@@ -1560,6 +1587,7 @@ func (s *ChatPipelineService) AsyncChat(
 					}
 					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
 				if ctx.Err() != nil {
@@ -1658,6 +1686,7 @@ func (s *ChatPipelineService) AsyncChat(
 					}
 					return nil
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				nil)
 			timer.Exit(common.PhaseGenerateAnswer)
 
@@ -1780,7 +1809,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			factoryName = factoryFromLLMID(chat.LLMID)
 		}
 
-		// 2. Process file attachments. Only vision-capable (image2text)
+		// 2. Process file attachments. Only vision-capable (vlm)
 		// models receive image content; text-only chat models reject
 		// image blocks at the provider (e.g. Zhipu GLM error 1210:
 		// messages.content.type only allows 'text'), so their image
@@ -1793,7 +1822,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				modelType = mt
 			}
 		}
-		isImage2Text := modelType == "image2text"
+		isImage2Text := modelType == entity.ModelTypeImage2Text.String()
 		if len(messages) > 0 {
 			if files, hasFiles := messages[len(messages)-1]["files"]; hasFiles {
 				var images []string
@@ -1995,6 +2024,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 					fullAnswer = ""
 					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
 				if ctx.Err() != nil {
@@ -2082,6 +2112,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 					resp = r
 					return nil
 				},
+				func(m *modelModule.ChatModel) string { return m.ModelID },
 				nil)
 			if err != nil {
 				sendResult(AsyncChatResult{
@@ -2117,23 +2148,6 @@ func (s *ChatPipelineService) AsyncChatSolo(
 	return out, nil
 }
 
-// flipChatGroupMember deactivates the currently picked member of a gp- chat
-// model reference (best-effort) so the next NewChatModel on the same
-// reference picks the next member, mirroring the ingestion dispatchers'
-// failover. No-op for non-group references; failures are logged without
-// masking the original model error.
-func (s *ChatPipelineService) flipChatGroupMember(ctx context.Context, tenantID, llmID string) {
-	groupID, ok := common.ParseGroupModelRef(llmID)
-	if !ok {
-		return
-	}
-	if _, err := dao.MarkGroupMemberInactive(ctx, dao.DB, strings.TrimSpace(tenantID), groupID, entity.ModelTypeChat); err != nil {
-		common.WarnCtx(ctx, "chat completions: model group failover flip failed",
-			zap.String("llm_id", llmID),
-			zap.Error(err))
-	}
-}
-
 // text content (entries joined by "\n\n") and image data URIs, reading
 // each blob from storage at most once.
 //
@@ -2153,7 +2167,7 @@ func (s *ChatPipelineService) splitChatAttachments(ctx context.Context, files in
 		fileSvc := file.NewFileService(nil)
 		texts, images, err := fileSvc.GetFileContents(ctx, fileDicts)
 		if err != nil {
-			if errors.Is(err, utility.ErrFeatureDisabled) {
+			if errors.Is(err, license.ErrFeatureDisabled) {
 				return "", nil, err
 			}
 			common.Warn("GetFileContents failed in splitChatAttachments",
@@ -2378,7 +2392,7 @@ func tokenizeText(text string) string {
 //	    (IMAGE2TEXT when the default model is vision-capable, else CHAT)
 //
 // The returned `cfg` map's "model_type" field carries the chosen type.
-// Downstream code gates image attachments on it: only image2text
+// Downstream code gates image attachments on it: only vlm
 // (vision-capable) models receive image content blocks; text-only chat
 // models reject them at the provider (e.g. Zhipu GLM error 1210:
 // messages.content.type only allows 'text').
@@ -2398,9 +2412,9 @@ func (s *ChatPipelineService) getLLMModelConfig(ctx context.Context, chat *entit
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	cfg["model_type"] = "chat"
+	cfg["model_type"] = entity.ModelTypeChat.String()
 	if entity.ModelTypeFromStrings(info.ModelTypes).Has(entity.ModelTypeImage2Text) {
-		cfg["model_type"] = "image2text"
+		cfg["model_type"] = entity.ModelTypeImage2Text.String()
 	}
 	cfg["is_tools"] = info.SupportsTools
 	return cfg, modelName, factoryName, baseURL, nil
@@ -2661,7 +2675,7 @@ func lastUserQuestion(messages []map[string]interface{}) string {
 }
 
 // gateImageAttachments applies the vision-capability policy to split
-// attachments: images survive only for vision-capable (image2text-typed)
+// attachments: images survive only for vision-capable (vlm-typed)
 // models — text-only chat providers reject image content blocks (e.g.
 // Zhipu GLM error 1210: messages.content.type only allows 'text'), so
 // their images are dropped with a warning instead of failing the whole
@@ -2671,7 +2685,7 @@ func lastUserQuestion(messages []map[string]interface{}) string {
 // dialog_model_vision_capable gate in dialog_service.py.
 func gateImageAttachments(llmID, modelType string, images []string) (kept []string, attached bool) {
 	attached = len(images) > 0
-	if attached && modelType != "image2text" {
+	if attached && !entity.ModelTypeFromString(modelType).Has(entity.ModelTypeImage2Text) {
 		common.Warn("dropping image attachments for text-only chat model",
 			zap.String("llm_id", llmID),
 			zap.Int("dropped_images", len(images)))
@@ -2725,7 +2739,7 @@ func splitFileAttachments(ctx context.Context, files interface{}, raw bool) (tex
 		fileSvc := file.NewFileService(nil)
 		texts, images, err := fileSvc.GetFileContents(ctx, fileDicts)
 		if err != nil {
-			if errors.Is(err, utility.ErrFeatureDisabled) {
+			if errors.Is(err, license.ErrFeatureDisabled) {
 				return nil, nil, err
 			}
 			common.Warn("GetFileContents failed, falling back to string splitting", zap.Error(err))
@@ -2891,6 +2905,11 @@ func stripTTSTags(text string) string {
 
 // synthesizeTTS calls the TTS model to convert text to audio.
 func (s *ChatPipelineService) synthesizeTTS(ctx context.Context, ttsModel *modelModule.TTSModel, text string) interface{} {
+	// Filtered turns synthesize the sanitized final answer in filterChatOutput;
+	// per-delta synthesis could speak a word before its remaining chunks arrive.
+	if compliance.OutputFilterEnabled(ctx) {
+		return nil
+	}
 	if ttsModel == nil || text == "" {
 		return nil
 	}
@@ -3233,14 +3252,9 @@ func (s *ChatPipelineService) buildChatDriver(ctx context.Context, chat *entity.
 	return model
 }
 
-// HydrateChunkVectors fills the `vector` field on each chunk in `kbinfos`
-// that lacks one, by issuing a single batched fetch via
-// RetrievalService.FetchChunkVectors. Mirrors Python's
-// `async_chat._hydrate_chunk_vectors` at
-// api/db/services/dialog_service.py:62-106.
-//
-// The vector dimension is auto-detected from chunks that already carry a
-// vector. If no chunk has a vector yet, no fetch is attempted (returns 0).
+// HydrateChunkVectors fetches missing vectors for citation and retrieval hits.
+// For openGauss, each dataset uses its own batch and embedding dimension.
+// A stored vector takes precedence over the caller's model dimension.
 //
 // Returns the number of chunks that gained a vector.
 //
@@ -3260,11 +3274,8 @@ func (s *ChatPipelineService) buildChatDriver(ctx context.Context, chat *entity.
 //     "infer from the chunks"; the agentic evidence pool carries no chunk
 //     vectors at all, so its caller passes the model dimension explicitly.
 func HydrateChunkVectors(ctx context.Context, kbinfos map[string]interface{}, tenantIDs []string, kbIDs []string, dim int, docEngine engine.DocEngine) (int, error) {
-	if kbinfos == nil {
-		return 0, nil
-	}
-	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
-	if !ok || len(chunksRaw) == 0 {
+	chunks, _ := kbinfos["chunks"].([]map[string]interface{})
+	if len(chunks) == 0 || len(tenantIDs) == 0 {
 		return 0, nil
 	}
 	if docEngine == nil {
@@ -3282,51 +3293,71 @@ func HydrateChunkVectors(ctx context.Context, kbinfos map[string]interface{}, te
 	// only when `any(x for x in v)` (dialog_service.py:93-95). A length check
 	// alone skips exactly the chunks hydration exists for, leaving them at zero
 	// similarity where they can never be cited.
-	if dim <= 0 {
-		dim = firstChunkVectorDim(chunksRaw)
+	svc := nlp.NewRetrievalService(docEngine, dao.NewDocumentDAO())
+	if engine.Type(docEngine) != engine.EngineOpenGauss {
+		if dim <= 0 {
+			dim = firstChunkVectorDim(chunks)
+		}
+		if dim <= 0 {
+			return 0, nil
+		}
+		return hydrateVectorBatch(ctx, svc, chunks, tenantIDs, kbIDs, dim)
 	}
-	var missing []string
-	for _, cm := range chunksRaw {
-		if vectorHasSignal(chunkVector(cm)) {
+	batches := make(map[string][]map[string]any)
+	for _, chunk := range chunks {
+		kb := common.FirstEngineString(chunk["kb_id"])
+		if kb == "" {
+			kb = common.FirstEngineString(chunk["dataset_id"])
+		}
+		if kb == "" && len(kbIDs) == 1 {
+			kb = kbIDs[0]
+		}
+		if kb == "" || (len(kbIDs) > 0 && !slices.Contains(kbIDs, kb)) {
 			continue
 		}
-		if cid, ok := cm["chunk_id"].(string); ok && cid != "" {
-			missing = append(missing, cid)
+		batches[kb] = append(batches[kb], chunk)
+	}
+	hits := 0
+	var batchErr error
+	for kb, batch := range batches {
+		batchDim := dim
+		if storedDim := storedChunkVectorDim(batch); storedDim > 0 {
+			batchDim = storedDim
+		}
+		if batchDim <= 0 {
+			continue
+		}
+		n, err := hydrateVectorBatch(ctx, svc, batch, tenantIDs, []string{kb}, batchDim)
+		if err != nil {
+			batchErr = errors.Join(batchErr, err)
+		}
+		hits += n
+	}
+	return hits, batchErr
+}
+
+func hydrateVectorBatch(ctx context.Context, svc *nlp.RetrievalService, chunks []map[string]any, tenantIDs, kbIDs []string, dim int) (int, error) {
+	var ids []string
+	for _, chunk := range chunks {
+		if id, _ := chunk["chunk_id"].(string); id != "" && !vectorHasSignal(chunkVector(chunk)) {
+			ids = append(ids, id)
 		}
 	}
-	if len(missing) == 0 || dim <= 0 || len(tenantIDs) == 0 {
+	if len(ids) == 0 {
 		return 0, nil
 	}
-
-	// Use RetrievalService which mirrors Python's Dealer.fetch_chunk_vectors.
-	retrievalSvc := nlp.NewRetrievalService(docEngine, dao.NewDocumentDAO())
-	vectors, err := retrievalSvc.FetchChunkVectors(ctx, missing, tenantIDs, kbIDs, dim)
+	vectors, err := svc.FetchChunkVectors(ctx, ids, tenantIDs, kbIDs, dim)
 	if err != nil {
-		common.Warn("HydrateChunkVectors: FetchChunkVectors failed", zap.Error(err))
 		return 0, err
 	}
-
-	// Stitch the vectors back onto the chunks. FetchChunkVectors answers with
-	// zeros for chunks it could not resolve, so only a vector with signal counts
-	// as a hit.
 	hits := 0
-	for _, cm := range chunksRaw {
-		if vectorHasSignal(chunkVector(cm)) {
-			continue
+	for _, chunk := range chunks {
+		id, _ := chunk["chunk_id"].(string)
+		if vec := vectors[id]; vectorHasSignal(vec) && !vectorHasSignal(chunkVector(chunk)) {
+			chunk["vector"] = vec
+			hits++
 		}
-		cid, _ := cm["chunk_id"].(string)
-		if cid == "" {
-			continue
-		}
-		vec := vectors[cid]
-		if !vectorHasSignal(vec) {
-			continue
-		}
-		cm["vector"] = vec
-		hits++
 	}
-	common.Debug("HydrateChunkVectors complete",
-		zap.Int("hits", hits), zap.Int("requested", len(missing)))
 	return hits, nil
 }
 
@@ -3370,6 +3401,15 @@ func firstChunkVectorDim(chunksRaw []map[string]interface{}) int {
 	for _, cm := range chunksRaw {
 		if v := chunkVector(cm); len(v) > 0 {
 			return len(v)
+		}
+	}
+	return 0
+}
+
+func storedChunkVectorDim(chunks []map[string]any) int {
+	for _, chunk := range chunks {
+		if vec := chunkVector(chunk); vectorHasSignal(vec) {
+			return len(vec)
 		}
 	}
 	return 0
@@ -3453,13 +3493,16 @@ func (s *ChatPipelineService) decorateAnswer(
 			normalizedOutput := normalizeArabicDigits(think + ans)
 			// P7 — _hydrate_chunk_vectors. Mirrors
 			// dialog_service.py:794. Fetch the chunk embeddings insertCitations
-			// scores against, in one batched engine call. The agentic evidence
+			// scores against. The agentic evidence
 			// pool reaches here with no `vector` key at all and the naive path
 			// ships zero placeholders, so the dimension comes from the embedding
 			// model whenever no chunk carries one. Only needed when we'll
 			// actually call insertCitations (the LLM didn't emit markers).
 			if embModel != nil && !HasCitationMarkers(normalizedOutput) {
 				dim := firstChunkVectorDim(chunksRaw)
+				if engine.Type(engine.Get()) == engine.EngineOpenGauss {
+					dim = storedChunkVectorDim(chunksRaw)
+				}
 				if dim <= 0 {
 					// One short probe encode buys the q_{dim}_vec field name.
 					// Every citation-scored answer already pays for a full
@@ -3860,10 +3903,8 @@ The SQL error you provided last time is as follows:
 
 Please correct the error and write SQL again using the exact field names above, only SQL, without any other explanations or text.`
 
-// useSQL is the Go port of dialog_service.use_sql
-// (api/db/services/dialog_service.py:914-1226). It branches on the
-// active document engine, asks the chat model to produce SQL,
-// optionally repairs it once, and executes the query.
+// useSQL branches on the active document engine, asks the chat model to
+// produce SQL, optionally repairs it once, and executes the query.
 //
 // The caller is responsible for resolving fieldMap (typically via
 // s.KbService.GetFieldMap in AsyncChat before invoking this) so the
@@ -3872,7 +3913,7 @@ Please correct the error and write SQL again using the exact field names above, 
 //
 // Returns:
 //
-//   - ans: a map mirroring the Python use_sql return shape:
+//   - ans: a map with the use_sql return shape:
 //
 //     {"answer": <string>, "reference": {"chunks": [], "doc_aggs": [], "total": <int>}}
 //
@@ -3941,7 +3982,7 @@ func (s *ChatPipelineService) useSQL(
 	// scope). When the scope cannot be enforced safely, skip SQL retrieval so
 	// the caller falls back to vector search instead of running an unfiltered
 	// query.
-	if filtered, ok := addKBFilter(sqlText, engineName, kbs); ok {
+	if filtered, ok := scopeChatSQL(sqlText, docEngine, kbs); ok {
 		sqlText = filtered
 	} else {
 		common.Warn("SQL retrieval: SQL cannot be scoped to the authorized datasets; falling back")
@@ -3963,7 +4004,7 @@ func (s *ChatPipelineService) useSQL(
 			return nil, nil
 		}
 		// Re-apply the kb filter after the LLM-driven repair.
-		filtered, ok := addKBFilter(repaired, engineName, kbs)
+		filtered, ok := scopeChatSQL(repaired, docEngine, kbs)
 		if !ok {
 			common.Warn("SQL retrieval: repaired SQL cannot be scoped to the authorized datasets; falling back")
 			return nil, nil
@@ -3998,7 +4039,7 @@ func (s *ChatPipelineService) useSQL(
 			// Re-apply the kb filter after the LLM-driven repair. The current
 			// rows are already scope-safe, so when the repaired SQL cannot be
 			// scoped we keep them instead of running an unfiltered query.
-			filtered, ok := addKBFilter(repaired, engineName, kbs)
+			filtered, ok := scopeChatSQL(repaired, docEngine, kbs)
 			if !ok {
 				common.Warn("SQL retrieval: repaired SQL cannot be scoped to the authorized datasets; keeping the scoped result")
 			} else {
@@ -4128,7 +4169,7 @@ func sqlScanDialectFor(engineName string) sqlScanDialect {
 	switch {
 	case engine.IsOceanBaseFamily(engineName):
 		return sqlScanDialect{backslashEscapes: true, hashLineComments: true, executableComments: true}
-	case engine.IsVastbase(engineName), engineName == string(engine.EngineSereneDB):
+	case engine.IsVastbase(engineName), engineName == string(engine.EngineOpenGauss), engineName == string(engine.EngineSereneDB):
 		return sqlScanDialect{dollarQuotes: true, nestedBlockComments: true}
 	default:
 		// Elasticsearch / OpenSearch / unknown: standard literals only.
@@ -4297,6 +4338,24 @@ func scanScalarWords(sqlText string, dialect sqlScanDialect) (words []scalarWord
 		return nil, nil, false
 	}
 	return words, lineComments, true
+}
+
+func scopeChatSQL(sqlText string, docEngine engine.DocEngine, kbs []*entity.Knowledgebase) (string, bool) {
+	scoper, ok := docEngine.(interface {
+		ScopeChatSQL(string, map[string][]string) (string, bool)
+	})
+	if !ok {
+		return addKBFilter(sqlText, docEngine.GetType(), kbs)
+	}
+	datasets := make(map[string][]string)
+	for _, kb := range kbs {
+		if kb == nil || kb.TenantID == "" || !isValidUUID(kb.ID) {
+			return "", false
+		}
+		table := "ragflow_" + kb.TenantID
+		datasets[table] = append(datasets[table], kb.ID)
+	}
+	return scoper.ScopeChatSQL(sqlText, datasets)
 }
 
 // addKBFilter constrains sqlText to the caller's authorized kb_ids. Infinity is
@@ -4945,8 +5004,9 @@ func (s *ChatPipelineService) fetchAggregateChunks(
 	ctx context.Context,
 	docEngine engine.DocEngine,
 	tableName, originalSQL, expectedCol string,
-	kbIDs []string,
+	kbs []*entity.Knowledgebase,
 ) (chunks []map[string]interface{}, docAggs []map[string]interface{}) {
+	kbIDs := kbIDStrings(kbs)
 	multiKB := len(kbIDs) > 1
 
 	// Infinity's RunSQL rejects multi-KB (see infinity/sql.go:63-65).
@@ -4970,11 +5030,7 @@ func (s *ChatPipelineService) fetchAggregateChunks(
 	if len(kbIDs) == 0 {
 		return nil, nil
 	}
-	kbs := make([]*entity.Knowledgebase, len(kbIDs))
-	for i, kbID := range kbIDs {
-		kbs[i] = &entity.Knowledgebase{ID: kbID}
-	}
-	chunksSQL, ok = addKBFilter(chunksSQL, engineName, kbs)
+	chunksSQL, ok = scopeChatSQL(chunksSQL, docEngine, kbs)
 	if !ok {
 		common.Warn("SQL retrieval: aggregate secondary fetch cannot be scoped to the authorized datasets; skipping")
 		return nil, nil
@@ -5214,7 +5270,7 @@ func (s *ChatPipelineService) buildSQLReference(
 
 	// Source columns missing — try the aggregate secondary fetch.
 	if isAggregateSQL(originalSQL) {
-		chunks, docAggs := s.fetchAggregateChunks(ctx, docEngine, tableName, originalSQL, expectedCol, kbIDs)
+		chunks, docAggs := s.fetchAggregateChunks(ctx, docEngine, tableName, originalSQL, expectedCol, kbs)
 		if len(chunks) > 0 {
 			ref["chunks"] = chunksFormat(chunks)
 			ref["doc_aggs"] = docAggs
@@ -5234,9 +5290,8 @@ func jsonMarshal(v interface{}) ([]byte, error) {
 	return json.Marshal(v)
 }
 
-// kbIDStrings extracts the string KB IDs from a slice of Knowledgebase.
-// Returns nil if no KB has a non-empty ID. Mirrors Python's `kb_ids`
-// iteration in dialog_service.py:651-660.
+// kbTenantIDStrings returns the deduplicated tenant IDs of kbs. Returns nil
+// if no KB carries a non-empty tenant ID.
 func kbTenantIDStrings(kbs []*entity.Knowledgebase) []string {
 	if len(kbs) == 0 {
 		return nil
@@ -5456,6 +5511,8 @@ func chatConfigFloat(value interface{}) (float64, bool) {
 	return 0, false
 }
 
+// kbIDStrings extracts the string KB IDs from a slice of Knowledgebase.
+// Returns nil if no KB has a non-empty ID.
 func kbIDStrings(kbs []*entity.Knowledgebase) []string {
 	if len(kbs) == 0 {
 		return nil

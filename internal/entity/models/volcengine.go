@@ -447,7 +447,7 @@ func inferVolcengineModelTypes(m volcengineModelData) []string {
 		case "image":
 			for _, out := range outputModalities {
 				if out == "text" {
-					types = append(types, "image2text")
+					types = append(types, modelTypeVision)
 				}
 			}
 		case "audio":

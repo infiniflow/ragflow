@@ -41,7 +41,7 @@ func TestTenantMemberSeesOnlyOwnedFilesAndPaths(t *testing.T) {
 	seedFileBrowsing(t)
 	svc := testFileService()
 	ctx := permission.WithIdentity(t.Context(), "reader", "owner")
-	list, err := svc.ListFilesForTenant(ctx, "owner", "", 1, 1, nil, "")
+	list, err := svc.ListFilesForTenant(ctx, "owner", "reader", "", 1, 1, nil, "")
 	if err != nil {
 		t.Fatalf("list tenant files: %v", err)
 	}
@@ -54,14 +54,14 @@ func TestTenantMemberSeesOnlyOwnedFilesAndPaths(t *testing.T) {
 	if _, exists := list.Files[0]["operator_permission"]; exists {
 		t.Fatal("file list must not expose independent permission state")
 	}
-	ancestors, err := svc.GetAllParentFoldersForTenant(ctx, "owner", "tags")
+	ancestors, err := svc.GetAllParentFoldersForTenant(ctx, "owner", "reader", "tags")
 	if err != nil {
 		t.Fatalf("resolve owned tenant tag file: %v", err)
 	}
 	if len(ancestors) != 2 {
 		t.Fatalf("ancestor count = %d, want 2", len(ancestors))
 	}
-	if _, err := svc.GetAllParentFoldersForTenant(ctx, "owner", "private"); !errors.Is(err, permission.ErrPermissionDenied) {
+	if _, err := svc.GetAllParentFoldersForTenant(ctx, "owner", "reader", "private"); !errors.Is(err, permission.ErrPermissionDenied) {
 		t.Fatalf("resolve private file path error = %v, want permission denied", err)
 	}
 	if _, err := svc.GetFileContent(ctx, "private"); !errors.Is(err, permission.ErrPermissionDenied) {
@@ -76,17 +76,17 @@ func TestTenantFileBrowsingRejectsNonmember(t *testing.T) {
 	seedFileBrowsing(t)
 	svc := testFileService()
 	outsiderCtx := permission.WithIdentity(t.Context(), "outsider", "owner")
-	if _, err := svc.ListFilesForTenant(outsiderCtx, "owner", "", 1, 100, nil, ""); err == nil {
+	if _, err := svc.ListFilesForTenant(outsiderCtx, "owner", "outsider", "", 1, 100, nil, ""); err == nil {
 		t.Fatal("nonmember listed another tenant's files")
 	}
-	if _, err := svc.GetAllParentFoldersForTenant(outsiderCtx, "owner", "tags"); err == nil {
+	if _, err := svc.GetAllParentFoldersForTenant(outsiderCtx, "owner", "outsider", "tags"); err == nil {
 		t.Fatal("nonmember resolved another tenant's file path")
 	}
 	if err := dao.DB.Model(&entity.UserTenant{}).Where("id = ?", "reader-membership").Update("status", "0").Error; err != nil {
 		t.Fatal(err)
 	}
 	readerCtx := permission.WithIdentity(t.Context(), "reader", "owner")
-	if _, err := svc.ListFilesForTenant(readerCtx, "owner", "", 1, 100, nil, ""); err == nil {
+	if _, err := svc.ListFilesForTenant(readerCtx, "owner", "reader", "", 1, 100, nil, ""); err == nil {
 		t.Fatal("inactive member listed another tenant's files")
 	}
 }
@@ -95,10 +95,10 @@ func TestTenantFileBrowsingRejectsForeignEntries(t *testing.T) {
 	seedFileBrowsing(t)
 	svc := testFileService()
 	readerCtx := permission.WithIdentity(t.Context(), "reader", "owner")
-	if _, err := svc.ListFilesForTenant(readerCtx, "owner", "foreign-root", 1, 100, nil, ""); !errors.Is(err, permission.ErrResourceNotFound) {
+	if _, err := svc.ListFilesForTenant(readerCtx, "owner", "reader", "foreign-root", 1, 100, nil, ""); !errors.Is(err, permission.ErrResourceNotFound) {
 		t.Fatalf("foreign folder error = %v, want resource not found", err)
 	}
-	if _, err := svc.GetAllParentFoldersForTenant(readerCtx, "owner", "foreign-tags"); !errors.Is(err, permission.ErrResourceNotFound) {
+	if _, err := svc.GetAllParentFoldersForTenant(readerCtx, "owner", "reader", "foreign-tags"); !errors.Is(err, permission.ErrResourceNotFound) {
 		t.Fatalf("foreign file error = %v, want resource not found", err)
 	}
 }

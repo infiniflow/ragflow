@@ -411,6 +411,20 @@ func TestNLPRetrievalAdapter_RequestKeepsEveryDatasetTenant(t *testing.T) {
 	}
 }
 
+func TestNLPRetrievalAdapter_SearchRequiresTenantContext(t *testing.T) {
+	adapter := &NLPRetrievalAdapter{svc: &nlp.RetrievalService{}}
+	state := runtime.NewCanvasState("run-1", "session-1")
+	state.SeedIdentity("user-1", "")
+	ctx := runtime.WithState(t.Context(), state)
+
+	_, err := adapter.Search(ctx, nil, RetrievalRequest{
+		Query: "hello", DatasetIDs: []string{"kb-1"}, TenantID: "request-tenant",
+	})
+	if !errors.Is(err, permission.ErrPermissionDenied) {
+		t.Fatalf("Search error = %v, want permission denial for missing tenant context", err)
+	}
+}
+
 func TestNLPRetrievalAdapter_SearchRequiresDatasetUsePermission(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
@@ -495,68 +509,6 @@ func TestNLPRetrievalAdapter_ResolveDatasetsUsesDatasetTenants(t *testing.T) {
 	}
 }
 
-func TestNLPRetrievalAdapter_ResolveEmbeddingModelPriority(t *testing.T) {
-	tenantEmbeddingID := "tenant-embedding-1"
-	tests := []struct {
-		name     string
-		kb       *entity.Knowledgebase
-		wantCall string
-	}{
-		{
-			name: "tenant embedding id",
-			kb: &entity.Knowledgebase{
-				ID:           "kb-1",
-				TenantID:     "tenant-1",
-				EmbdID:       "embedding@provider",
-				TenantEmbdID: &tenantEmbeddingID,
-			},
-			wantCall: "resolve:tenant-embedding-1",
-		},
-		{
-			name: "knowledge base embedding reference",
-			kb: &entity.Knowledgebase{
-				ID:       "kb-1",
-				TenantID: "tenant-1",
-				EmbdID:   "embedding@provider",
-			},
-			wantCall: "resolve:embedding@provider",
-		},
-		{
-			name: "tenant default only when knowledge base has no model",
-			kb: &entity.Knowledgebase{
-				ID:       "kb-1",
-				TenantID: "tenant-1",
-			},
-			wantCall: "resolve:",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			var gotRef string
-			adapter := &NLPRetrievalAdapter{
-				modelConstructors: RetrievalModelConstructors{
-					Embedding: func(_ context.Context, _ string, modelRef string) (*modelModule.EmbeddingModel, error) {
-						gotRef = modelRef
-						modelName := "resolved-model"
-						return modelModule.NewEmbeddingModel(&modelModule.DummyModel{}, &modelName, &modelModule.APIConfig{}, 512), nil
-					},
-				},
-			}
-			model, err := adapter.resolveEmbeddingModel(t.Context(), test.kb)
-			if err != nil {
-				t.Fatalf("resolveEmbeddingModel: %v", err)
-			}
-			if got := "resolve:" + gotRef; got != test.wantCall {
-				t.Fatalf("constructor model ref = %q, want %q", got, test.wantCall)
-			}
-			if model == nil || model.ModelName == nil || *model.ModelName != "resolved-model" {
-				t.Fatalf("resolved model = %#v", model)
-			}
-		})
-	}
-}
-
 func TestValidateEmbeddingModelsRejectsDifferentTenantModels(t *testing.T) {
 	firstID := "tenant-embedding-1"
 	secondID := "tenant-embedding-2"
@@ -633,7 +585,7 @@ func (s *stubRankFeatureEnhancer) CrossLanguages(context.Context, string, string
 }
 
 func (s *stubRankFeatureEnhancer) FilterDocuments(
-	context.Context, map[string]any, string, *modelModule.ChatModel, []string, []string,
+	context.Context, map[string]any, string, string, *modelModule.ChatModel, []string, []string,
 ) ([]string, error) {
 	return nil, nil
 }

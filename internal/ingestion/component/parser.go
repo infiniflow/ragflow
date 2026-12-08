@@ -126,9 +126,10 @@ type ParserComponent struct {
 // language is an optional override for the response language; empty follows the
 // knowledge base language, which also drives tokenization.
 type visionSettings struct {
-	modelID      string
-	systemPrompt string
-	language     string
+	docxImageContextSize int
+	modelID              string
+	systemPrompt         string
+	language             string
 }
 
 // NewParserComponent constructs a Parser from a DSL param map.
@@ -166,6 +167,9 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 		}
 	}
 	var vision visionSettings
+	if size, ok := schema.NumericFromAny(params[schema.DOCXImageContextSize]); ok {
+		vision.docxImageContextSize = int(size)
+	}
 	if raw, exists := params["vlm"]; exists {
 		vlm, ok := raw.(map[string]any)
 		if !ok {
@@ -353,7 +357,9 @@ func defaultSetups() map[string]schema.ParserSetup {
 		"video": {
 			"prompt": "",
 		},
-		"epub": {},
+		"epub": {
+			"remove_toc": false,
+		},
 		"json": {},
 	}
 	return s
@@ -391,7 +397,6 @@ func (c *ParserComponent) Inputs() map[string]string {
 //	name          string  — carried over from the upstream file/document
 //	                        name (or doc_id when no name is available).
 //	file_type     string  — canonical extension used for parser dispatch.
-//	output_format string  — always "json".
 //	json          []map[string]any — canonical structured parser items.
 //	lang          string  — language for tokenization.
 //	file          map[string]any — backend-produced file metadata, when present.
@@ -404,15 +409,14 @@ func (c *ParserComponent) Inputs() map[string]string {
 // output field.
 func (c *ParserComponent) Outputs() map[string]string {
 	return map[string]string{
-		"name":          "string: the upstream file/document name (or doc_id when no name is available).",
-		"file_type":     "string: canonical extension used for parser dispatch (for example pdf, md, xlsx, or other).",
-		"output_format": "string: always \"json\".",
-		"json":          "[]parser.DocItem: canonical structured parser items.",
-		"lang":          "string: the language for tokenization (e.g. English, Dutch, Chinese).",
-		"file":          "map[string]any: backend-produced file metadata, when present.",
-		"doc_id":        "string: source document ID, when present.",
-		"bucket":        "string: source storage bucket, when present.",
-		"path":          "string: source storage object path, when present.",
+		"name":      "string: the upstream file/document name (or doc_id when no name is available).",
+		"file_type": "string: canonical extension used for parser dispatch (for example pdf, md, xlsx, or other).",
+		"json":      "[]parser.DocItem: canonical structured parser items.",
+		"lang":      "string: the language for tokenization (e.g. English, Dutch, Chinese).",
+		"file":      "map[string]any: backend-produced file metadata, when present.",
+		"doc_id":    "string: source document ID, when present.",
+		"bucket":    "string: source storage bucket, when present.",
+		"path":      "string: source storage object path, when present.",
 	}
 }
 
@@ -423,7 +427,6 @@ func (c *ParserComponent) Outputs() map[string]string {
 //	{
 //	  "name":           string (from inputs["name"], file.name, or doc_id),
 //	  "file_type":      string (canonical extension used for parser dispatch),
-//	  "output_format": "json",
 //	  "json":           []parser.DocItem,
 //	  "lang":           string (from inputs["lang"]; e.g. English, Dutch),
 //	  "_created_time":  RFC3339Nano (via TrackElapsed),
@@ -743,6 +746,6 @@ func parseRunKey(ctx context.Context) string {
 	if taskID := globals.TaskID(ctx); taskID != "" {
 		return "task:" + taskID
 	}
-	// No task scope means a debug/dry-run preview: nothing is metered.
+	// Metering requires a stable ingestion-task identity.
 	return ""
 }

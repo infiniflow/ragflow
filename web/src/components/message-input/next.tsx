@@ -173,12 +173,10 @@ export function NextMessageInput({
     ...extraThinkingOptions.map((option) => ({
       label: t(option.labelKey),
       value: option.value,
-      description: option.descriptionKey ? t(option.descriptionKey) : undefined,
     })),
     {
       label: t('chat.thinkingLevelAgentic'),
       value: '5',
-      description: t('chat.thinkingLevelAgenticDescription'),
     },
     { label: t('chat.thinkingLevelNone'), value: '0' },
   ];

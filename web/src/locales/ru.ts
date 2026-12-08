@@ -21,6 +21,7 @@ export default {
       next: 'Далее',
       create: 'Создать',
       edit: 'Редактировать',
+      configuration: 'Конфигурация',
       upload: 'Загрузить',
       english: 'Английский',
       portugueseBr: 'Португальский (Бразилия)',
@@ -195,7 +196,6 @@ export default {
       },
       sideBar: {
         messages: 'Сообщения',
-        configuration: 'Конфигурация',
       },
     },
     knowledgeList: {
@@ -317,7 +317,6 @@ export default {
       dataset: 'Датасет',
       testing: 'Извлечение',
       files: 'файлы',
-      configuration: 'Конфигурация',
       knowledgeGraph: 'Граф знаний',
       name: 'Название',
       namePlaceholder: 'Пожалуйста, введите название!',
@@ -2274,7 +2273,6 @@ export default {
       parserDescription:
         'Извлекает сырой текст и структуру из файлов для последующей обработки.',
       tokenizer: 'Индексатор',
-      tokenizerRequired: 'Сначала добавьте узел индексатора',
       tokenizerDescription:
         'Преобразует текст в нужную структуру данных (например, векторные эмбеддинги для embedding-поиска) в зависимости от выбранного метода поиска.',
       splitter: 'Токен',
@@ -2314,8 +2312,6 @@ export default {
       // systemPrompt: 'System Prompt',
       systemPromptPlaceholder:
         'Системный промпт для анализа изображений; если пусто — используется значение по умолчанию',
-      exportJson: 'Экспорт JSON',
-      viewResult: 'Результат',
       running: 'Выполняется',
       summary: 'Сводка',
       keywords: 'Ключевые слова',

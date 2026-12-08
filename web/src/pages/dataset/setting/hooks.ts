@@ -1,3 +1,4 @@
+import type { DSLComponents } from '@/interfaces/database/agent';
 import { ParseType } from '@/constants/knowledge';
 import {
   useFetchDatasetPipelineConfiguration,
@@ -6,8 +7,7 @@ import {
 import { IConnector } from '@/interfaces/database/dataset';
 import { useDataSourceInfo } from '@/pages/user-setting/data-source/constant';
 import {
-  getOperatorType,
-  transformFormConfigToApi,
+  transformOperatorConfig,
   transformSavedParserConfigToForm,
 } from '@/utils/pipeline-operator';
 import { pick } from 'lodash';
@@ -81,12 +81,20 @@ export const useFetchDatasetSettingOnMount = (
   return { knowledgeDetails, loading, sourceData };
 };
 
-export const useSaveDatasetSetting = () => {
+export const useSaveDatasetSetting = (components?: DSLComponents) => {
   const { saveKnowledgeConfiguration, loading } = useUpdateKnowledge();
 
   const handleSave = useCallback(
-    async (values: DatasetSettingFormValues) => {
-      const payload = { ...values };
+    async (
+      values: DatasetSettingFormValues,
+      // What the operator tabs started from, already in the shape the server
+      // stores. The enterprise seam supplies it; the open-source build gets
+      // undefined and sends nothing. The version diff is computed on save, so the
+      // values travel with the request and are not stored: without them the
+      // history reads a model setting the form preset as one the user chose.
+      parserConfigDefaults?: Record<string, any>,
+    ) => {
+      const payload: Record<string, any> = { ...values };
 
       // Apply forward transforms to parser_config if in pipeline mode. Each node
       // (e.g. Extractor:AutoExtractDefault) already carries its own modular
@@ -94,20 +102,13 @@ export const useSaveDatasetSetting = () => {
       // — the Go backend requires component-scoped keys. Skip any non-operator
       // (flat, key-without-":") entries that may linger from a stale form copy.
       if (payload.parser_config) {
-        const transformedConfig: Record<string, any> = {};
-        for (const [operatorId, config] of Object.entries(
+        payload.parser_config = transformOperatorConfig(
           payload.parser_config,
-        )) {
-          if (!operatorId.includes(':')) {
-            continue;
-          }
-          const operatorType = getOperatorType(operatorId);
-          transformedConfig[operatorId] = transformFormConfigToApi(
-            operatorType,
-            config as Record<string, any>,
-          );
-        }
-        payload.parser_config = transformedConfig;
+          components,
+        );
+      }
+      if (parserConfigDefaults) {
+        payload.parser_config_defaults = parserConfigDefaults;
       }
 
       if (payload.parse_type === ParseType.BuiltIn) {
@@ -120,7 +121,7 @@ export const useSaveDatasetSetting = () => {
       }
       return saveKnowledgeConfiguration(payload);
     },
-    [saveKnowledgeConfiguration],
+    [saveKnowledgeConfiguration, components],
   );
 
   return { handleSave, loading };

@@ -34,6 +34,7 @@ import {
   ExtractorResumeField,
   useExtractorResumeExclusive,
 } from '@/ee/pages/agent/form/extractor-resume-field';
+import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { MetadataType } from '@/pages/dataset/components/metedata/constant';
 import {
@@ -48,11 +49,10 @@ import { ManageMetadataModal } from '@/pages/dataset/components/metedata/manage-
 import { transformExtractorConfigToForm } from '@/utils/pipeline-operator';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Settings } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo } from 'react';
 import { useForm, useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { initialExtractorValues } from '../../constant/pipeline';
-import { useResourceTenantId } from '../../context';
 import { useFormChangeCallback } from '../../hooks/use-form-change-callback';
 import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
@@ -158,7 +158,8 @@ const ExtractorForm = ({
   onValuesChange,
   hideOutputs,
   externalErrors,
-}: INextOperatorForm) => {
+  fixedExtractionMode = false,
+}: INextOperatorForm & { fixedExtractionMode?: boolean }) => {
   const defaultValues = useNormalizedExtractorFormValues(node);
   const { t } = useTranslation();
 
@@ -177,13 +178,13 @@ const ExtractorForm = ({
   useWatchFormChange(node?.id, form);
   useFormChangeCallback(form, onValuesChange);
 
-  const resourceTenantId = useResourceTenantId();
+  const accessUserId = useContext(ModelResourceAccessUserIdContext);
 
   const tagFileId = useWatch({
     control: form.control,
     name: 'tags.tag_file_id',
   });
-  const { treeData, loadData } = useTagFileTree(tagFileId, resourceTenantId);
+  const { treeData, loadData } = useTagFileTree(tagFileId, accessUserId);
 
   const keywordsEnabledRaw = useWatch({
     control: form.control,
@@ -215,6 +216,7 @@ const ExtractorForm = ({
     metadataEnabledRaw === true || metadataEnabledRaw === 1;
 
   useEffect(() => {
+    if (resumeExclusive) return;
     if (!form.getValues('keywords.system_prompt')) {
       form.setValue(
         'keywords.system_prompt',
@@ -230,7 +232,7 @@ const ExtractorForm = ({
     if (!form.getValues('summary.system_prompt')) {
       form.setValue('summary.system_prompt', t('flow.prompts.system.summary'));
     }
-  }, [form, t]);
+  }, [form, t, resumeExclusive]);
 
   const handleKeywordsSwitch = useCallback(
     (checked: boolean) => {
@@ -270,12 +272,13 @@ const ExtractorForm = ({
   return (
     <Form {...form}>
       <FormWrapper>
-        <LargeModelFormField
-          resourceTenantId={resourceTenantId}
-        ></LargeModelFormField>
+        <LargeModelFormField />
 
         <div className="space-y-4">
-          <ExtractorResumeField />
+          <ExtractorResumeField
+            fixed={fixedExtractionMode}
+            enabled={resumeExclusive}
+          />
 
           {!resumeExclusive && (
             <>

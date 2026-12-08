@@ -47,7 +47,7 @@ func setupSyncTaskTestDB(t *testing.T) *gorm.DB {
 	}
 	sqlDB.SetMaxOpenConns(1)
 
-	if err := db.AutoMigrate(&entity.SyncLogs{}); err != nil {
+	if err := db.AutoMigrate(&entity.SyncLogs{}, &entity.Connector{}, &entity.User{}, &entity.Knowledgebase{}); err != nil {
 		t.Fatalf("failed to migrate SyncLogs: %v", err)
 	}
 	return db

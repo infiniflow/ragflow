@@ -50,7 +50,7 @@ func TestDeleteUserPreservesAdminRestrictions(t *testing.T) {
 }
 
 func TestDeleteUserCleanupWarningsPrecedeDone(t *testing.T) {
-	db := testutil.SetupTestDB(t,
+	models := []interface{}{
 		&entity.User{}, &entity.Tenant{}, &entity.UserTenant{},
 		&entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.File{}, &entity.File2Document{},
 		&entity.Chat{}, &entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ConversationReference{},
@@ -61,10 +61,12 @@ func TestDeleteUserCleanupWarningsPrecedeDone(t *testing.T) {
 		&entity.CompilationTemplate{}, &entity.CompilationTemplateGroup{},
 		&entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{},
 		&entity.KnowledgeCompileDataset{}, &entity.WikiDocumentDirty{}, &entity.PipelineOperationLog{},
-		&entity.IngestionTask{}, &entity.IngestionTaskLog{}, &entity.FileCommit{}, &entity.FileCommitItem{},
+		&entity.IngestionTask{}, &entity.IngestionTaskLog{},
 		&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{},
 		&entity.TenantLangfuse{}, &entity.APIToken{}, &entity.InvitationCode{},
-	)
+	}
+	models = append(models, fileCommitAdminTestModels()...)
+	db := testutil.SetupTestDB(t, models...)
 	t.Cleanup(testutil.ReplaceDBForTest(t, db))
 	user := &entity.User{ID: "victim", Email: "victim@example.test", Nickname: "Victim", IsActive: "0", IsAuthenticated: "1", IsAnonymous: "0"}
 	if err := db.Create(user).Error; err != nil {

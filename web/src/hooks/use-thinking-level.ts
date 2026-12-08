@@ -24,13 +24,12 @@ import { useSyncExternalStore } from 'react';
 export const ThinkingMode = { Naive: '0', Agentic: '5' } as const;
 export type ThinkingMode = (typeof ThinkingMode)[keyof typeof ThinkingMode];
 
-// ThinkingOption is one row of the reasoning selector. It carries i18n keys
+// ThinkingOption is one row of the reasoning selector. It carries an i18n key
 // rather than rendered text so the edition overlay can declare options without
-// importing react-i18next; the shared selector resolves them with `t()`.
+// importing react-i18next; the shared selector resolves it with `t()`.
 export type ThinkingOption = {
   value: string;
   labelKey: string;
-  descriptionKey?: string;
 };
 
 const listeners = new Set<() => void>();

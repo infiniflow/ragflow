@@ -481,9 +481,6 @@ RAGFLOW_SINGLE_PROCESS_TEST_CONFIG=/absolute/path/to/test-service-conf.yaml bash
 The test migrates the supplied test database, checks both HTTP listeners and
 verifies that no child RAGFlow server is launched before shutting everything down.
 
-Leave `RAGFLOW_DEV_MODE` unset in production. It bypasses the code-versus-database
-version check and is intended only for development checkouts.
-
 ```bash
 # Run CLI in API mode
 ./bin/ragflow-cli

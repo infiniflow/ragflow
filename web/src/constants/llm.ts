@@ -135,9 +135,15 @@ export enum LLMFactory {
   HopBase = 'HopBase',
   GreenNode = 'GreenNode',
   Morse = 'Morse',
+  Scaleway = 'Scaleway',
   TeamoRouter = 'TeamoRouter',
   Straitly = 'Straitly',
   AssetFeed = 'AssetFeed',
+  Sarvam = 'Sarvam',
+  UncensoredLabs = 'UncensoredLabs',
+  Lunomi = 'Lunomi',
+  RuAPI = 'RuAPI',
+  Infer = 'Infer',
 }
 
 // Please lowercase the file name
@@ -254,9 +260,15 @@ export const IconMap = {
   [LLMFactory.HopBase]: 'hopbase',
   [LLMFactory.GreenNode]: 'greennode',
   [LLMFactory.Morse]: 'morse',
+  [LLMFactory.Scaleway]: 'scaleway',
   [LLMFactory.TeamoRouter]: 'teamorouter',
   [LLMFactory.Straitly]: 'straitly',
   [LLMFactory.AssetFeed]: 'assetfeed',
+  [LLMFactory.Sarvam]: 'sarvam',
+  [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
+  [LLMFactory.Lunomi]: 'lunomi',
+  [LLMFactory.RuAPI]: 'ruapi',
+  [LLMFactory.Infer]: 'infer',
 };
 
 /**
@@ -264,9 +276,8 @@ export const IconMap = {
  *
  * Types without an entry are unrestricted — listing every provider here would
  * be a second copy of the catalog that goes stale. Decision is intentionally
- * unrestricted: the backend derives the System One endpoint from the selected
- * instance's own base URL, so any provider that serves that path on its
- * instances can offer decision models.
+ * unrestricted: the backend catalog and selected provider driver determine
+ * which instances can serve decision models.
  */
 export const ModelTypeProviderMap: Record<string, string[]> = {};
 
@@ -322,9 +333,15 @@ export const APIMapUrl = {
   [LLMFactory.Crusoe]: 'https://console.crusoecloud.com',
   [LLMFactory.HopBase]: 'https://api.hop-base.com/login',
   [LLMFactory.Morse]: 'https://console.trymorse.ai',
+  [LLMFactory.Scaleway]: 'https://console.scaleway.com/iam/api-keys',
   [LLMFactory.TeamoRouter]: 'https://teamorouter.com/dashboard?tab=api-keys',
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
   [LLMFactory.AssetFeed]: 'https://assetfeed.com/api-keys',
+  [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
+  [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
+  [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
+  [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
+  [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

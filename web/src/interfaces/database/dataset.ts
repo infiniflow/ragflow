@@ -98,7 +98,7 @@ interface Parentchild {
 
 export interface IDatasetListResult {
   kbs: IDataset[];
-  total_datasets: number;
+  total: number;
 }
 
 // Types migrated from knowledge.ts
@@ -239,31 +239,6 @@ export interface IArtifactPage {
   related_kb_pages: string[];
   source_chunk_ids: string[];
   source_doc_ids: string[];
-}
-
-export interface IWikiCommit {
-  id: string;
-  title: string;
-  comments: string;
-  user_id: string;
-  // version is the page's own version: the edit's position in the page's commit
-  // chain, so the history can number the edit "3". Absent when the chain does not
-  // place the commit - it was pruned, or the page is not in it - and the item then
-  // simply shows no number.
-  version?: number;
-  create_time: number;
-  create_date: string;
-  user_nickname: string;
-}
-
-export interface IWikiCommitDetail extends IWikiCommit {
-  diff: string;
-  content_after: string;
-}
-
-export interface IWikiCommitListResponse {
-  total: number;
-  items: IWikiCommit[];
 }
 
 export interface IArtifactGraphEntity {

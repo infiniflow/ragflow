@@ -16,12 +16,7 @@
 
 package entity
 
-import (
-	"database/sql/driver"
-	"encoding/json"
-	"fmt"
-	"strings"
-)
+import "encoding/json"
 
 // DatasetVersionChange is one entry of a version's change set: a document or a
 // chunk that the change touched, and what happened to it.
@@ -91,49 +86,6 @@ func (c DatasetVersionChange) Identity() string {
 	return c.ChunkID
 }
 
-// DatasetVersionChanges is a version's change set as one JSON document, in the
-// order the writer stored it.
-type DatasetVersionChanges []DatasetVersionChange
-
-// Value implements driver.Valuer: the slice travels as one JSON array, and an
-// empty set stays NULL so a version written without changes costs no bytes.
-func (c DatasetVersionChanges) Value() (driver.Value, error) {
-	if len(c) == 0 {
-		return nil, nil
-	}
-	return json.Marshal(c)
-}
-
-// Scan implements sql.Scanner.
-func (c *DatasetVersionChanges) Scan(value interface{}) error {
-	if value == nil {
-		*c = nil
-		return nil
-	}
-	var raw string
-	switch v := value.(type) {
-	case []byte:
-		raw = string(v)
-	case string:
-		raw = v
-	default:
-		raw = fmt.Sprint(value)
-	}
-	if strings.TrimSpace(raw) == "" {
-		*c = nil
-		return nil
-	}
-	// Decode into fresh slices: unmarshalling into a reused non-nil slice keeps
-	// stale entries from a previous Scan.
-	var fresh DatasetVersionChanges
-	if err := json.Unmarshal([]byte(raw), &fresh); err != nil {
-		return fmt.Errorf("decode a dataset version change set: %w", err)
-	}
-	*c = fresh
-	return nil
-}
-
-// Dataset version change entities.
 const (
 	DatasetVersionChangeEntityDocument = "document"
 	DatasetVersionChangeEntityChunk    = "chunk"

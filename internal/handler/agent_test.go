@@ -363,6 +363,7 @@ func TestCreateAgentSessionSourceAndAgentBinding(t *testing.T) {
 		wantSource  string
 	}{
 		{name: "channel source is server controlled", requestBody: `{"source":"chat_channel"}`, wantSource: string(entity.AgentSessionSourceAgent)},
+		{name: "embed source is server controlled", requestBody: `{"source":"embed_web"}`, wantSource: string(entity.AgentSessionSourceAgent)},
 		{name: "custom source is preserved", requestBody: `{"source":"sdk"}`, wantSource: "sdk"},
 		{name: "missing source defaults to agent", requestBody: `{}`, wantSource: string(entity.AgentSessionSourceAgent)},
 	}
@@ -772,10 +773,8 @@ var _ = func() bool {
 // both surface as CodeOperatingError(103) with the same "Make sure you
 // have permission to access the agent." message, so the front-end
 // cannot use the response code to distinguish a missing canvas from a
-// foreign one. This matches the Python agent API's
-// _require_canvas_access_sync / _require_canvas_owner_sync decorators
-// (api/apps/restful_apis/agent_api.py:74-100). ErrAgentNotOwner is the
-// owner-level sentinel used by DeleteAgent only.
+// foreign one. The access and ownership checks share that same message.
+// ErrAgentNotOwner is the owner-level sentinel used by DeleteAgent only.
 //
 // Storage failures use a generic message even when a wrapped cause contains
 // database diagnostics; errors.Is must still find the classification sentinel.
@@ -1192,8 +1191,7 @@ func TestAgentChatCompletions_EmptyOutputReturnsGeneratedSession(t *testing.T) {
 // TestAgentChatCompletions_DerivesUserInputFromMessages covers the
 // fallback path: the request omits `query` but supplies `messages`
 // with a trailing user message. The handler must use that message's
-// content as the user input — mirrors the Python derivation in
-// api/apps/restful_apis/agent_api.py:1258.
+// content as the user input.
 func TestAgentChatCompletions_DerivesUserInputFromMessages(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

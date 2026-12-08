@@ -92,8 +92,8 @@ func TestParseListModelAssignsModelTypes(t *testing.T) {
 	}
 
 	got := ParseListModel(ModelList{Models: []ModelListItem{
-		{ID: "qwen3-vl-plus"},             // catalog hit: chat+vision+ocr -> chat+vision
-		{ID: "qwen-vl-plus"},              // catalog hit: chat+vision
+		{ID: "qwen3-vl-plus"},             // catalog hit: chat+vlm+ocr -> chat+vlm
+		{ID: "qwen-vl-plus"},              // catalog hit: chat+vlm
 		{ID: "qwen3-vl-flash-2099-01-01"}, // miss: future dated variant -> inferred
 		{ID: "gpt-4o-2099-01-01"},         // miss -> inferred
 		{ID: "text-embedding-v4"},         // miss -> inferred
@@ -104,14 +104,14 @@ func TestParseListModelAssignsModelTypes(t *testing.T) {
 	}})
 
 	want := map[string][]string{
-		"qwen3-vl-plus":             {"chat", "vision"},
-		"qwen-vl-plus":              {"chat", "vision"},
-		"qwen3-vl-flash-2099-01-01": {"chat", "vision"},
-		"gpt-4o-2099-01-01":         {"chat", "vision"},
+		"qwen3-vl-plus":             {"chat", "vlm"},
+		"qwen-vl-plus":              {"chat", "vlm"},
+		"qwen3-vl-flash-2099-01-01": {"chat", "vlm"},
+		"gpt-4o-2099-01-01":         {"chat", "vlm"},
 		"text-embedding-v4":         {"embedding"},
 		"qwen3-reranker-2099":       {"rerank"},
 		"some-unknown-model":        {"chat"},
-		"qwen-vl-max-2099-01-01":    {"chat", "vision"},
+		"qwen-vl-max-2099-01-01":    {"chat", "vlm"},
 	}
 
 	if len(got) != len(want) {
@@ -181,19 +181,27 @@ func TestBuildRequestBodyJSONMode(t *testing.T) {
 }
 
 // IsRequestRejected gates failover: a refused payload (HTTP 4xx other than
-// the transient 408/429) fails identically on any group member, so it must
-// not deactivate one. 5xx and unclassified errors keep the conservative flip
-// behavior.
+// the transient 408/429 and the member-health 401/402/403) fails identically
+// on any group member, so it must not deactivate one. 401/402/403 describe
+// the member itself (credentials, quota, access), so they stay flip-eligible.
+// 5xx and unclassified errors keep the conservative flip behavior.
+//
+// wantRejected is the expected IsRequestRejected result. Failover callers
+// derive their retry decision as !IsRequestRejected, so wantRejected=false
+// means the error flips to the next group member; wantRejected=true means
+// the retry is blocked.
 func TestIsRequestRejected(t *testing.T) {
 	cases := []struct {
-		name string
-		err  error
-		want bool
+		name         string
+		err          error
+		wantRejected bool
 	}{
 		{"nil", nil, false},
 		{"plain error", errors.New("connection refused"), false},
 		{"400 bad request", &APIStatusError{Status: http.StatusBadRequest}, true},
-		{"401 unauthorized", &APIStatusError{Status: http.StatusUnauthorized}, true},
+		{"401 unauthorized", &APIStatusError{Status: http.StatusUnauthorized}, false},        // member-health: flip to next member
+		{"402 payment required", &APIStatusError{Status: http.StatusPaymentRequired}, false}, // member-health: flip to next member
+		{"403 forbidden", &APIStatusError{Status: http.StatusForbidden}, false},              // member-health: flip to next member
 		{"413 payload too large", &APIStatusError{Status: http.StatusRequestEntityTooLarge}, true},
 		{"422 unprocessable", &APIStatusError{Status: http.StatusUnprocessableEntity}, true},
 		{"408 request timeout", &APIStatusError{Status: http.StatusRequestTimeout}, false},
@@ -204,8 +212,8 @@ func TestIsRequestRejected(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := IsRequestRejected(tc.err); got != tc.want {
-				t.Fatalf("IsRequestRejected(%v) = %v, want %v", tc.err, got, tc.want)
+			if got := IsRequestRejected(tc.err); got != tc.wantRejected {
+				t.Fatalf("IsRequestRejected(%v) = %v, want %v", tc.err, got, tc.wantRejected)
 			}
 		})
 	}

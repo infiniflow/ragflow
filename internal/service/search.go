@@ -76,32 +76,40 @@ type SearchShareDetail struct {
 
 // ListSearches list search apps with advanced filtering (equivalent to list_search_app)
 func (s *SearchService) ListSearches(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string) (*ListSearchAppsResponse, error) {
-	scope, err := permission.NewDatabaseChecker(dao.DB).Scope(ctx, permission.ScopeQuery{
+	checker := permission.NewDatabaseChecker(dao.DB)
+	scope, err := checker.QueryScope(ctx, permission.ScopeQuery{
 		Kind:      permission.ResourceKindSearchApp,
 		Operation: permission.OperationRead,
 	})
 	if err != nil {
 		return nil, err
 	}
-	var resourceIDs []string
-	if scope.Mode == permission.ScopeIDs {
-		resourceIDs = scope.ResourceIDs
-	}
-	searches, total, err := s.searchDAO.ListByResourceIDs(ctx, dao.DB, resourceIDs, ownerIDs, page, pageSize, terms, keywords)
+	searches, total, err := s.searchDAO.ListByQueryScope(ctx, dao.DB, scope, ownerIDs, page, pageSize, terms, keywords)
 	if err != nil {
 		return nil, err
 	}
 
 	// Convert to response format
 	searchApps := make([]map[string]interface{}, len(searches))
-	checker := permission.NewDatabaseChecker(dao.DB)
-	for i, search := range searches {
-		access, err := checker.ResolveAccess(ctx, permission.ResourceRef{
+	refs := make([]permission.ResourceRef, 0, len(searches))
+	for _, search := range searches {
+		refs = append(refs, permission.ResourceRef{
 			Kind: permission.ResourceKindSearchApp,
 			ID:   search.ID,
 		})
-		if err != nil {
-			return nil, err
+	}
+	accesses, err := checker.ResolveAccesses(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	for i, search := range searches {
+		ref := permission.ResourceRef{Kind: permission.ResourceKindSearchApp, ID: search.ID}
+		access, ok := accesses[ref]
+		if !ok {
+			access, err = checker.ResolveAccess(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
 		}
 		searchApps[i] = s.toSearchAppResponse(search)
 		searchApps[i]["operator_permission"] = access.PermissionMask
@@ -146,14 +154,13 @@ func (s *SearchService) toSearchAppResponse(search *entity.SearchListItem) map[s
 }
 
 // CreateSearchResponse create search response
-// Reference: api/apps/restful_apis/search_api.py::create - returns {"search_id": req["id"]}
+// Returns {"search_id": <search id>}.
 type CreateSearchResponse struct {
 	SearchID string `json:"search_id"` // UUID format
 }
 
 // CreateSearch creates a new search app
-// Reference: api/apps/restful_apis/search_api.py::create
-// Python implementation steps:
+// Steps:
 // 1. Get JSON request body with name (required) and description (optional)
 // 2. Validate name is a string, non-empty, and at most 128 characters
 // 3. Generate unique name using duplicate_name(SearchService.query, name, tenant_id)
@@ -373,8 +380,20 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, 
 
 	modelID, _ := stringFromSearchConfig(searchConfig["chat_id"])
 	if modelID == "" {
-		if info, infoErr := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat); infoErr == nil {
-			modelID = ModelReference(info)
+		factory := NewModelFactory()
+		tenantCtx := permission.WithTenantID(ctx, tenantID)
+		// A gp- default must keep its group reference: resolving it here
+		// would pin a single member ID into the completion plan and strip
+		// the streaming adapter's ability to fail over across the group.
+		if ref, refErr := factory.defaultModelReference(tenantCtx, entity.ModelTypeChat); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+				modelID = ref
+			}
+		}
+		if modelID == "" {
+			if info, infoErr := factory.ResolveDefaultInfo(tenantCtx, entity.ModelTypeChat); infoErr == nil {
+				modelID = ModelReference(info)
+			}
 		}
 	}
 
@@ -540,7 +559,6 @@ func BuildSearchConfigResponse(searchConfig map[string]interface{}) map[string]i
 }
 
 // UpdateSearchRequest update search request
-// Reference: api/apps/restful_apis/search_api.py::update
 // Required fields: name, search_config
 // Optional fields: description
 // Immutable fields: search_id, tenant_id, created_by, update_time, id (will be removed)

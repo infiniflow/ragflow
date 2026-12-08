@@ -534,6 +534,11 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		return existing.ID, nil
 	}
 
+	identities, err := loadSyncLogIdentities(ctx, tx, connectorID, []string{kbID})
+	if err != nil {
+		return "", err
+	}
+
 	reindex := "0"
 	if fromBeginning {
 		reindex = "1"
@@ -546,7 +551,7 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		return "", err
 	}
 	taskID := common.GenerateToken()
-	return taskID, tx.WithContext(ctx).Create(&entity.SyncLogs{
+	return taskID, createSyncLog(ctx, tx, &entity.SyncLogs{
 		ID:               taskID,
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -557,5 +562,54 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		TotalDocsIndexed: totalDocsIndexed,
-	}).Error
+	}, identities[kbID])
+}
+
+type syncLogIdentity struct {
+	ConnectorName *string `gorm:"column:connector_name"`
+	DatasetName   *string `gorm:"column:dataset_name"`
+	OwnerUserID   *string `gorm:"column:owner_user_id"`
+	OwnerNickname *string `gorm:"column:owner_nickname"`
+	OwnerEmail    *string `gorm:"column:owner_email"`
+}
+
+// loadSyncLogIdentities captures metadata once for all logs created in a scheduling operation.
+func loadSyncLogIdentities(ctx context.Context, tx *gorm.DB, connectorID string, kbIDs []string) (map[string]syncLogIdentity, error) {
+	statement := &gorm.Statement{DB: tx}
+	var snapshots []struct {
+		ConnectorName *string `gorm:"column:connector_name"`
+		DatasetName   *string `gorm:"column:dataset_name"`
+		OwnerUserID   *string `gorm:"column:owner_user_id"`
+		OwnerNickname *string `gorm:"column:owner_nickname"`
+		OwnerEmail    *string `gorm:"column:owner_email"`
+		KbID          string  `gorm:"column:kb_id"`
+	}
+	if err := tx.WithContext(ctx).Table("connector AS connector").
+		Select("connector.name AS connector_name, kb.name AS dataset_name, connector.user_id AS owner_user_id, usr.nickname AS owner_nickname, usr.email AS owner_email, kb.id AS kb_id").
+		Joins("JOIN knowledgebase AS kb ON kb.id IN ?", kbIDs).
+		Joins("LEFT JOIN "+statement.Quote("user")+" AS usr ON usr.id = connector.user_id").
+		Where("connector.id = ?", connectorID).Find(&snapshots).Error; err != nil {
+		return nil, err
+	}
+	identities := make(map[string]syncLogIdentity, len(snapshots))
+	for _, snapshot := range snapshots {
+		identities[snapshot.KbID] = syncLogIdentity{
+			ConnectorName: snapshot.ConnectorName,
+			DatasetName:   snapshot.DatasetName,
+			OwnerUserID:   snapshot.OwnerUserID,
+			OwnerNickname: snapshot.OwnerNickname,
+			OwnerEmail:    snapshot.OwnerEmail,
+		}
+	}
+	return identities, nil
+}
+
+// createSyncLog persists the identity captured for this scheduling operation.
+func createSyncLog(ctx context.Context, tx *gorm.DB, task *entity.SyncLogs, identity syncLogIdentity) error {
+	task.ConnectorName = identity.ConnectorName
+	task.DatasetName = identity.DatasetName
+	task.OwnerUserID = identity.OwnerUserID
+	task.OwnerNickname = identity.OwnerNickname
+	task.OwnerEmail = identity.OwnerEmail
+	return tx.WithContext(ctx).Create(task).Error
 }

@@ -16,6 +16,7 @@
 
 import { Button } from '@/components/ui/button';
 import { Plus } from 'lucide-react';
+import type { MouseEvent } from 'react';
 import { useVisibleRoleIntegrationItems } from '@/ee/hooks/use-visible-role-integration-items';
 import { useTranslation } from 'react-i18next';
 import { ProfileSettingWrapperCard } from '../components/user-setting-header';
@@ -33,13 +34,20 @@ const AvailableChannelCard = ({
 }: IChatChannelInfo & { onAdd: () => void }) => {
   const { t } = useTranslation();
 
+  const handleButtonClick = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    onAdd();
+  };
+
   return (
     <article
       className="
         size-full p-2.5 border-0.5 border-border-button rounded-lg relative group hover:bg-bg-card focus-within:bg-bg-card
-        grid grid-cols-[auto_1fr] grid-rows-[auto_1fr] gap-x-2.5 gap-y-1"
-      style={{ gridTemplateAreas: '"icon title" "icon description"' }}
-      onClick={() => onAdd()}
+        grid grid-cols-[auto_1fr_auto] grid-rows-[auto_1fr] gap-x-2.5 gap-y-1"
+      style={{
+        gridTemplateAreas: '"icon title button" "icon description button"',
+      }}
+      onClick={onAdd}
     >
       <span className="w-6" style={{ gridArea: 'icon' }}>
         {icon}
@@ -47,17 +55,6 @@ const AvailableChannelCard = ({
 
       <header className="flex items-center gap-2" style={{ gridArea: 'title' }}>
         <h3 className="text-base text-text-primary">{name}</h3>
-        <Button
-          size="auto"
-          className="ml-auto px-1 py-0.5 gap-0.5 text-xs items-center opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100"
-          onClick={(e: any) => {
-            e.stopPropagation();
-            onAdd();
-          }}
-        >
-          <Plus className="size-[1em]" />
-          {t('setting.add')}
-        </Button>
       </header>
 
       <p
@@ -66,6 +63,17 @@ const AvailableChannelCard = ({
       >
         {description}
       </p>
+
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="ml-auto shrink-0 self-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+        style={{ gridArea: 'button' }}
+        aria-label={t('setting.add')}
+        onClick={handleButtonClick}
+      >
+        <Plus className="size-4" />
+      </Button>
     </article>
   );
 };

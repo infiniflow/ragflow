@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -116,6 +132,9 @@ func (s *DocumentService) deletePreparedDocumentTask(ctx context.Context, docID 
 func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, opts StartParseOptions) error {
 	if permission.UserIDFromContext(ctx) == "" {
 		return permission.ErrUnauthenticated
+	}
+	if err := requireDocumentParserFeature(ctx, doc); err != nil {
+		return err
 	}
 	// Validate storage first so we don't clear prior results and then fail
 	// because the document can't be read, leaving the document with neither
@@ -435,29 +454,41 @@ func (s *DocumentService) ParseDocuments(ctx context.Context, datasetID string, 
 
 	var responses []*service.ParseDocumentResponse
 
-	// query database, if the document ids are valid
-	for _, docID := range uniqueDocIDs {
-		doc, err := s.documentDAO.GetByID(ctx, dao.DB, docID)
+	documents := make(map[string]*entity.Document, len(uniqueDocIDs))
+	loadErrors := make(map[string]error)
+	for _, batch := range chunkDocumentIDs(uniqueDocIDs, cancelAllTaskBatchSize) {
+		rows, err := s.documentDAO.GetByIDs(ctx, dao.DB, batch)
 		if err != nil {
-			errorMessage := err.Error()
-			responses = append(responses, &service.ParseDocumentResponse{
-				DocumentID: docID,
-				Result:     errorMessage,
-			})
+			for _, id := range batch {
+				documents[id], loadErrors[id] = s.documentDAO.GetByID(ctx, dao.DB, id)
+			}
 			continue
 		}
+		for _, doc := range rows {
+			documents[doc.ID] = doc
+		}
+	}
+	inDataset := make([]string, 0, len(documents))
+	for _, id := range uniqueDocIDs {
+		if doc := documents[id]; doc != nil && doc.KbID == datasetID {
+			inDataset = append(inDataset, id)
+		}
+	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationRun, "")
+	for _, docID := range uniqueDocIDs {
+		doc := documents[docID]
 		if doc == nil {
-			errorMessage := "no such document"
-			responses = append(responses, &service.ParseDocumentResponse{
-				DocumentID: docID,
-				Result:     errorMessage,
-			})
+			err := loadErrors[docID]
+			if err == nil {
+				err = gorm.ErrRecordNotFound
+			}
+			responses = append(responses, &service.ParseDocumentResponse{DocumentID: docID, Result: err.Error()})
 			continue
 		}
 		if doc.KbID != datasetID {
 			return nil, fmt.Errorf("document %s not found in dataset", docID)
 		}
-		if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationRun, ""); err != nil {
+		if err := checkWrite(doc.ID); err != nil {
 			_, permissionErr := permissionresponse.Normalize(err)
 			return nil, permissionErr
 		}
@@ -505,8 +536,9 @@ func (s *DocumentService) StopParseDocuments(ctx context.Context, datasetID stri
 		}
 		return nil, err
 	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, deduped, permission.OperationRun, "")
 	for _, doc := range docs {
-		if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationRun, ""); err != nil {
+		if err := checkWrite(doc.ID); err != nil {
 			_, permissionErr := permissionresponse.Normalize(err)
 			return nil, permissionErr
 		}
@@ -608,11 +640,16 @@ func (s *DocumentService) StopParseDocumentsAll(ctx context.Context, datasetID s
 		if err != nil {
 			return nil, err
 		}
+		inDataset := make([]string, 0, len(docs))
 		for _, doc := range docs {
 			if doc == nil || doc.KbID != datasetID {
 				continue
 			}
-			if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationRun, ""); err != nil {
+			inDataset = append(inDataset, doc.ID)
+		}
+		checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationRun, "")
+		for _, id := range inDataset {
+			if err := checkWrite(id); err != nil {
 				_, permissionErr := permissionresponse.Normalize(err)
 				return nil, permissionErr
 			}

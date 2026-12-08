@@ -28,6 +28,8 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/agentic_rag"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
@@ -193,16 +195,34 @@ func (s *ChatPipelineService) agenticRag(
 			return sendResult(result)
 		}
 
-		chain, chainErr := s.agenticModelChain(runCtx, chat)
+		chain, chainFlipGroups, chainErr := s.agenticModelChain(runCtx, chat)
 		if chainErr != nil {
 			common.ErrorCtx(runCtx, "agentic_rag: resolve chat model", chainErr)
 			emitResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", chainErr.Error()), Final: true})
 			return
 		}
+		// A chain entry that failed a provider-wide failure reports its
+		// tenant-model ID here; members expanded from a gp- group are
+		// retired from exactly the groups they came from, so the dialog's
+		// next turn re-resolves onto a healthy member — the same convergence
+		// the regular chat path gets from dao.InvokeWithGroupFailover.
+		onMemberFailure := func(fctx context.Context, memberID string, err error) {
+			for _, groupID := range chainFlipGroups[memberID] {
+				flipped, ferr := dao.MarkGroupMemberInactive(fctx, dao.DB, chat.TenantID, groupID, memberID, entity.ModelTypeChat)
+				if ferr != nil {
+					common.WarnCtx(fctx, "agentic_rag: model group flip failed",
+						zap.String("member_id", memberID), zap.String("group_id", groupID), zap.Error(ferr))
+					continue
+				}
+				common.InfoCtx(fctx, "agentic_rag: failed model member retired from group",
+					zap.String("member_id", memberID), zap.String("group_id", groupID),
+					zap.Bool("flipped", flipped), zap.Error(err))
+			}
+		}
 		docIDs := s.chatMetadataDocIDs(runCtx, chat, lastUserQuestion(messages), chain[0], nil, chatDatasetIDs(chat))
-		modelType := "chat"
+		modelType := entity.ModelTypeChat.String()
 		if info := chain[0].Info(); info != nil && entity.ModelTypeFromStrings(info.ModelTypes).Has(entity.ModelTypeImage2Text) {
-			modelType = "image2text"
+			modelType = entity.ModelTypeImage2Text.String()
 		}
 		agentMessages, attachmentErr := s.convertMessagesToEino(runCtx, modelType, messages)
 		if attachmentErr != nil {
@@ -239,13 +259,13 @@ func (s *ChatPipelineService) agenticRag(
 		// A single-member chain is wrapped by the same failover constructor: it
 		// is the identity case (one entry, nothing to fail over to) and keeps
 		// one construction path instead of branching on len(chain).
-		model, chainErr := modelModule.NewFailoverEinoChatModel(chain, chatCfg)
+		model, chainErr := modelModule.NewFailoverEinoChatModelWithFlip(chain, nil, chatCfg, onMemberFailure)
 		if chainErr != nil {
 			common.ErrorCtx(runCtx, "agentic_rag: build chat model", chainErr)
 			emitResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", chainErr.Error()), Final: true})
 			return
 		}
-		synth, synthErr := modelModule.NewFailoverEinoChatModel(chain, chatCfg)
+		synth, synthErr := modelModule.NewFailoverEinoChatModelWithFlip(chain, nil, chatCfg, onMemberFailure)
 		if synthErr != nil {
 			common.ErrorCtx(runCtx, "agentic_rag: build synthesis model", synthErr)
 			emitResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", synthErr.Error()), Final: true})
@@ -257,11 +277,8 @@ func (s *ChatPipelineService) agenticRag(
 		toolCounts := map[string]int{}
 		toolErrors := map[string]int{}
 
-		// thinking tracks whether we are inside the think block so the
-		// StartToThink marker is emitted once and EndToThink fires when the
-		// agent's final answer arrives.
-		thinking := false
 		var reasoning strings.Builder
+		onDelta, closeThinking := newAgenticOnDelta(emitResult, &reasoning)
 		final, runErr := agentic_rag.Run(runCtx, agentic_rag.Input{
 			Model:           model,
 			SynthModel:      synth,
@@ -276,40 +293,9 @@ func (s *ChatPipelineService) agenticRag(
 			Stream:          stream,
 			ToolCallCounts:  toolCounts,
 			ToolCallErrors:  toolErrors,
-			OnDelta: func(contentDelta, thinkingDelta string) {
-				reasoning.WriteString(thinkingDelta)
-				startToThink, endToThink := false, false
-				if thinkingDelta != "" {
-					if !thinking {
-						startToThink = true
-						thinking = true
-					}
-				} else if thinking {
-					endToThink = true
-					thinking = false
-				}
-				// Markers travel on their own chunks: the frontend appends
-				// '<think>' / '</think>' AFTER the chunk's answer text, so a
-				// marker riding on a content chunk would strand that text on
-				// the wrong side of the think section.
-				if startToThink {
-					emitResult(AsyncChatResult{Final: false, StartToThink: true})
-				}
-				if endToThink {
-					emitResult(AsyncChatResult{Final: false, EndToThink: true})
-				}
-				if contentDelta != "" || thinkingDelta != "" {
-					emitResult(AsyncChatResult{
-						Answer:    contentDelta,
-						Reasoning: thinkingDelta,
-						Final:     false,
-					})
-				}
-			},
+			OnDelta:         onDelta,
 		})
-		if thinking {
-			emitResult(AsyncChatResult{Final: false, EndToThink: true})
-		}
+		closeThinking()
 		usageFields := agenticUsageFields(runCtx, tokenizer.GetRunUsage(runCtx))
 		if runErr != nil {
 			common.ErrorCtx(runCtx, "agentic_rag: run", runErr)
@@ -375,6 +361,54 @@ func (s *ChatPipelineService) agenticRag(
 	}()
 
 	return out, nil
+}
+
+// newAgenticOnDelta frames agentic_rag reasoning deltas with a single
+// StartToThink / EndToThink pair. Empty deltas (such as tool-call-only chunks
+// at the end of a ReAct round) must not close the think block; EndToThink fires
+// only when final answer content arrives or closeThinking is called.
+func newAgenticOnDelta(
+	emitResult func(AsyncChatResult) bool,
+	reasoning *strings.Builder,
+) (onDelta func(contentDelta, thinkingDelta string), closeThinking func()) {
+	thinking := false
+	onDelta = func(contentDelta, thinkingDelta string) {
+		reasoning.WriteString(thinkingDelta)
+		startToThink, endToThink := false, false
+		if thinkingDelta != "" {
+			if !thinking {
+				startToThink = true
+				thinking = true
+			}
+		} else if thinking && contentDelta != "" {
+			endToThink = true
+			thinking = false
+		}
+		// Markers travel on their own chunks: the frontend appends
+		// '<think>' / '</think>' AFTER the chunk's answer text, so a
+		// marker riding on a content chunk would strand that text on
+		// the wrong side of the think section.
+		if startToThink {
+			emitResult(AsyncChatResult{Final: false, StartToThink: true})
+		}
+		if endToThink {
+			emitResult(AsyncChatResult{Final: false, EndToThink: true})
+		}
+		if contentDelta != "" || thinkingDelta != "" {
+			emitResult(AsyncChatResult{
+				Answer:    contentDelta,
+				Reasoning: thinkingDelta,
+				Final:     false,
+			})
+		}
+	}
+	closeThinking = func() {
+		if thinking {
+			thinking = false
+			emitResult(AsyncChatResult{Final: false, EndToThink: true})
+		}
+	}
+	return onDelta, closeThinking
 }
 
 // agenticUsageFields renders a turn's LLM cost as structured log fields.
@@ -448,14 +482,81 @@ func agenticUsageFields(ctx context.Context, usage *tokenizer.RunUsage) []zap.Fi
 // the dialog configures. Agentic RAG must not silently broaden the dialog's
 // model choice to every chat model owned by the tenant: a failover chain is
 // exactly the list the dialog's author chose, and nothing else.
-func (s *ChatPipelineService) agenticModelChain(ctx context.Context, chat *entity.Chat) ([]*modelModule.ChatModel, error) {
+//
+// A gp- reference is the author's choice of a GROUP: it expands to that
+// group's active members in position order, so the in-memory sweep can walk
+// the whole roster the dialog points at. It returns the members that came
+// from a group expansion mapped to the groups they came from — the flip
+// callback retires a failed member exactly from those groups, the same
+// convergence dao.InvokeWithGroupFailover gives the regular chat path.
+func (s *ChatPipelineService) agenticModelChain(ctx context.Context, chat *entity.Chat) ([]*modelModule.ChatModel, map[string][]string, error) {
 	ctx = permission.WithTenantID(ctx, chat.TenantID)
-	primary, err := s.agenticPrimaryModel(ctx, chat)
-	if err != nil {
-		return nil, err
+	var (
+		chain      []*modelModule.ChatModel
+		flipGroups = map[string][]string{}
+		seen       = map[string]bool{}
+	)
+	appendModel := func(model *modelModule.ChatModel) {
+		if model == nil || model.ModelDriver == nil {
+			return
+		}
+		if model.ModelID != "" && seen[model.ModelID] {
+			return
+		}
+		if model.ModelID != "" {
+			seen[model.ModelID] = true
+		}
+		chain = append(chain, model)
 	}
-
-	chain := []*modelModule.ChatModel{primary}
+	appendRef := func(ref string) error {
+		// A gp- reference expands to the group's active members, each built
+		// against its own tenant-model record (so its ModelID is set).
+		if groupID, ok := common.ParseGroupModelRef(ref); ok {
+			members, lerr := transaction.ListActiveGroupMembers(ctx, dao.DB, groupID, entity.ModelTypeChat)
+			if lerr != nil {
+				return fmt.Errorf("resolve model group %s: %w", groupID, lerr)
+			}
+			for _, member := range members {
+				model, merr := s.ModelFactory.NewChatModel(ctx, member.ID)
+				if merr != nil || model == nil {
+					common.WarnCtx(ctx, "agentic_rag: skipping unresolvable group member",
+						zap.String("group_id", groupID), zap.String("member_id", member.ID), zap.Error(merr))
+					continue
+				}
+				appendModel(model)
+				if model.ModelID != "" {
+					flipGroups[model.ModelID] = append(flipGroups[model.ModelID], groupID)
+				}
+			}
+			return nil
+		}
+		model, err := s.ModelFactory.NewChatModel(ctx, ref)
+		if err != nil {
+			return err
+		}
+		if model == nil {
+			return fmt.Errorf("no chat model resolved for reference %q", ref)
+		}
+		appendModel(model)
+		return nil
+	}
+	// The primary fails the turn loudly: a dialog pointing at a model (or a
+	// group with no usable member) has nothing to serve on. An empty dialog
+	// reference falls back to the tenant's default chat model — resolved as a
+	// REFERENCE first, so a gp- default still expands to the whole group with
+	// per-member flip provenance instead of collapsing to the one picked
+	// member (DefaultModelReference exists exactly for that).
+	primaryRef := chat.LLMID
+	if primaryRef == "" {
+		ref, derr := s.ModelFactory.DefaultModelReference(ctx, entity.ModelTypeChat)
+		if derr != nil {
+			return nil, nil, fmt.Errorf("resolve chat model: %w", derr)
+		}
+		primaryRef = ref
+	}
+	if err := appendRef(primaryRef); err != nil {
+		return nil, nil, fmt.Errorf("resolve chat model: %w", err)
+	}
 	// Failover members are best-effort per entry: a member that no longer
 	// resolves (deleted, deactivated, or re-typed) must not take the whole turn
 	// down when a working primary exists. Skipping it keeps the surviving
@@ -464,38 +565,18 @@ func (s *ChatPipelineService) agenticModelChain(ctx context.Context, chat *entit
 		if llmID == "" || llmID == chat.LLMID {
 			continue
 		}
-		model, resolveErr := s.ModelFactory.NewChatModel(ctx, llmID)
-		if resolveErr != nil || model == nil {
+		if err := appendRef(llmID); err != nil {
 			common.WarnCtx(ctx, "agentic_rag: skipping unresolvable failover model",
-				zap.String("llm_id", llmID), zap.Error(resolveErr))
+				zap.String("llm_id", llmID), zap.Error(err))
 			continue
 		}
-		chain = append(chain, model)
+	}
+	if len(chain) == 0 {
+		return nil, nil, fmt.Errorf("resolve chat model: no chat model resolved for tenant %s", chat.TenantID)
 	}
 	common.InfoCtx(ctx, "agentic model chain resolved",
 		zap.Int("chain", len(chain)), zap.String("primary", chat.LLMID))
-	return chain, nil
-}
-
-// agenticPrimaryModel resolves the dialog's own model, or the tenant default
-// when it selected none.
-func (s *ChatPipelineService) agenticPrimaryModel(ctx context.Context, chat *entity.Chat) (*modelModule.ChatModel, error) {
-	var (
-		model *modelModule.ChatModel
-		err   error
-	)
-	if chat.LLMID == "" {
-		model, err = s.ModelFactory.NewDefaultChatModel(ctx)
-	} else {
-		model, err = s.ModelFactory.NewChatModel(ctx, chat.LLMID)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("resolve chat model: %w", err)
-	}
-	if model == nil {
-		return nil, fmt.Errorf("resolve chat model: no chat model resolved for tenant %s", chat.TenantID)
-	}
-	return model, nil
+	return chain, flipGroups, nil
 }
 
 // agenticFailoverModelIDs reads the dialog's ordered failover list from

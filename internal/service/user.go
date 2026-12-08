@@ -175,7 +175,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		IsSuperuser:     &isSuperuser,
 	}
 
-	tenantName := req.Nickname + "'s Kingdom"
+	tenantName := req.Nickname
 
 	llmID := cfg.GetDefaultChatModel().Name
 	if llmID == "" {

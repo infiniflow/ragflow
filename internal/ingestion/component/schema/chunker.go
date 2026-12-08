@@ -42,7 +42,6 @@ import (
 //	file_type: str              (canonical parser routing extension)
 //	file: dict | None
 //	chunks: list[dict] | None
-//	output_format: Literal["json","markdown","text","html","chunks"] | None
 //	json_result:      list[dict] | None  (alias "json")
 //	markdown_result:  str        | None  (alias "markdown")
 //	text_result:      str        | None  (alias "text")
@@ -71,77 +70,27 @@ type ChunkerFromUpstream struct {
 	// File is the optional upstream file descriptor.
 	File *ChunkerFileMeta `json:"file,omitempty"`
 
-	// Chunks is the upstream chunk list, set when output_format == "chunks".
+	// Chunks is the upstream chunker-produced payload.
 	Chunks []ChunkDoc `json:"chunks,omitempty"`
 
-	// OutputFormat controls which of the *Result fields below is the
-	// active payload. Allowed values:
-	//   "json"     -> JSONResult
-	//   "markdown" -> MarkdownResult
-	//   "text"     -> TextResult
-	//   "html"     -> HTMLResult
-	//   "chunks"   -> Chunks
-	OutputFormat PayloadFormat `json:"output_format,omitempty"`
-
-	// JSONResult is the upstream structured JSON list (alias "json"). Set when OutputFormat == "json"
+	// JSONResult is the parser-produced structured payload (alias "json").
 	JSONResult []ChunkDoc `json:"json,omitempty"`
-
-	// MarkdownResult is the upstream Markdown payload (alias "markdown").
-	// Set when OutputFormat == "markdown".
-	MarkdownResult *string `json:"markdown,omitempty"`
-
-	// TextResult is the upstream plain-text payload (alias "text").
-	// Set when OutputFormat == "text".
-	TextResult *string `json:"text,omitempty"`
-
-	// HTMLResult is the upstream HTML payload (alias "html").
-	// Set when OutputFormat == "html".
-	HTMLResult *string `json:"html,omitempty"`
 }
 
 // Validate enforces the only required field in ChunkerFromUpstream: Name.
-// OutputFormat is not strictly required (defaults to "" and the
-// component decides what to do with an empty payload), but the
-// combination of `OutputFormat == "chunks"` with a non-nil Chunks is the
-// happy path.
+// The active payload is selected by PickChunks from Chunks/JSONResult; an
+// empty payload is a valid no-op input that each component handles as an
+// empty result, so no format discriminator is needed here.
 func (c *ChunkerFromUpstream) Validate() error {
 	if c.Name == "" {
 		return errRequiredField{Field: "name"}
-	}
-	if !c.OutputFormat.isKnown() {
-		return errInvalidValue{Field: "output_format", Value: string(c.OutputFormat)}
-	}
-	switch c.OutputFormat {
-	case PayloadFormatChunks:
-		return nil
-	case PayloadFormatJSON:
-		if c.JSONResult == nil {
-			return errRequiredField{Field: "json"}
-		}
-	case PayloadFormatMarkdown:
-		if c.MarkdownResult == nil {
-			return errRequiredField{Field: "markdown"}
-		}
-	case PayloadFormatText:
-		if c.TextResult == nil {
-			return errRequiredField{Field: "text"}
-		}
-	case PayloadFormatHTML:
-		if c.HTMLResult == nil {
-			return errRequiredField{Field: "html"}
-		}
 	}
 	return nil
 }
 
 // ChunkerOutputs is the result of invoking any chunker variant. All
 // four chunker components emit the same shape: a list of chunk maps
-// under the "chunks" key, plus a marker output_format = "chunks".
-//
-// Mirrors what each chunker sets at the end of _invoke:
-//
-//	self.set_output("output_format", "chunks")
-//	self.set_output("chunks", chunks)
+// under the "chunks" key.
 //
 // Unlike the runtime (which auto-merges every input kwarg into the
 // output via ProcessBase.invoke), the Go runtime only forwards the explicit
@@ -152,9 +101,6 @@ func (c *ChunkerFromUpstream) Validate() error {
 // published by the File component — and is read directly from ctx, not
 // re-emitted by each chunker. The fields below are the chunker-owned outputs.
 type ChunkerOutputs struct {
-	// OutputFormat is always "chunks" on success.
-	OutputFormat PayloadFormat `json:"output_format,omitempty"`
-
 	// Chunks is the produced chunk list. Each entry is a free-form map
 	// mirroring the dict shape the code builds (text, doc_type_kwd
 	// tk_nums, PDF_POSITIONS_KEY, mom, img_id, etc.).
@@ -218,6 +164,9 @@ func (TokenChunkerParam) Defaults() TokenChunkerParam {
 		ImageContextSize:   0,
 	}
 }
+
+// DOCXImageContextSize is the run-derived Parser budget for Word table images.
+const DOCXImageContextSize = "_docx_image_context_size"
 
 // NumericFromAny normalises JSON-decoded ints to float64 so the
 // schema-defaults-vs-Param-Update convention doesn't depend on the
