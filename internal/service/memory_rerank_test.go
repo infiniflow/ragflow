@@ -17,7 +17,6 @@
 package service
 
 import (
-	"fmt"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -146,10 +145,10 @@ func datedRerankRows(days ...string) []*memoryFusionScore {
 	return rows
 }
 
-// TestBalanceMemoryPageByDateReservesFloorAndPreservesDominantRanks pins the
-// floor-plus-rank-fill rule: every represented session keeps at least the
-// per-session floor on the page while remaining slots follow ranked order.
-func TestBalanceMemoryPageByDateReservesFloorAndPreservesDominantRanks(t *testing.T) {
+// TestBalanceMemoryPageByDateCapsTheDominantSession pins the page composition
+// rule: relevance alone put 46 of 60 rows on the last session, and a question
+// that asks for an order then has nothing to order.
+func TestBalanceMemoryPageByDateCapsTheDominantSession(t *testing.T) {
 	days := make([]string, 0, 90)
 	for i := 0; i < 60; i++ {
 		days = append(days, "2024-04-25")
@@ -165,98 +164,70 @@ func TestBalanceMemoryPageByDateReservesFloorAndPreservesDominantRanks(t *testin
 	if len(balanced) != len(days) {
 		t.Fatalf("balancing dropped rows: %d of %d", len(balanced), len(days))
 	}
+	// The cap is a third of the page (60/3), so the balanced head is 20 + 20 + 10
+	// rows; the dominant session's surplus follows it. Only 30 rows of this pool
+	// come from the other sessions, so a 60-row page cannot hold fewer than 30
+	// dominant rows — what the cap guarantees is that the other sessions are all
+	// on the page before any surplus row is.
+	const head = 20 + 20 + 10
 	counts := map[string]int{}
-	for _, row := range balanced[:60] {
-		counts[memoryRowDateKey(row.Row)]++
+	for index, row := range balanced {
+		day := memoryRowDateKey(row.Row)
+		if index >= head {
+			if day != "2024-04-25" {
+				t.Fatalf("surplus row %d is %s, want only the dominant session", index, day)
+			}
+			continue
+		}
+		counts[day]++
 	}
-	if counts["2024-04-25"] != 48 {
-		t.Fatalf("dominant session kept %d rows on page, want 48", counts["2024-04-25"])
+	if counts["2024-04-25"] != 20 {
+		t.Fatalf("dominant session kept %d rows in the balanced head, want 20", counts["2024-04-25"])
 	}
-	for _, day := range []string{"2024-04-05", "2024-03-15"} {
-		if counts[day] != memoryDateBalanceFloor {
-			t.Fatalf("%s kept %d rows on page, want floor %d", day, counts[day], memoryDateBalanceFloor)
+	for day, count := range counts {
+		if count < memoryDateBalanceFloor {
+			t.Fatalf("%s kept only %d rows on the page", day, count)
 		}
 	}
 }
 
-// TestBalanceMemoryPageByDatePreservesFiveSessionDominantRows pins that a
-// 5-session memory reserves the floor per session without crushing the dominant
-// session down to limit/5.
-func TestBalanceMemoryPageByDatePreservesFiveSessionDominantRows(t *testing.T) {
-	days := make([]string, 0, 85)
-	for i := 0; i < 45; i++ {
-		days = append(days, "2024-05-01")
+// TestBalanceMemoryPageByDateCapsAPoolTheSizeOfThePage pins the case that used
+// to be skipped. The cap is a share of the page, so a pool of exactly one page
+// still has to give the older sessions their rows; returning early left every
+// memory without a reranker unbalanced.
+func TestBalanceMemoryPageByDateCapsAPoolTheSizeOfThePage(t *testing.T) {
+	days := make([]string, 0, 60)
+	for i := 0; i < 40; i++ {
+		days = append(days, "2024-04-25")
 	}
-	for _, day := range []string{"2024-04-20", "2024-04-10", "2024-03-28", "2024-03-15"} {
-		for i := 0; i < 10; i++ {
-			days = append(days, day)
-		}
+	for i := 0; i < 20; i++ {
+		days = append(days, "2024-04-05")
 	}
-
-	balanced := balanceMemoryPageByDate(datedRerankRows(days...), 60)
-	if len(balanced) != len(days) {
-		t.Fatalf("balancing dropped rows: %d of %d", len(balanced), len(days))
-	}
-	counts := map[string]int{}
-	for _, row := range balanced[:60] {
-		counts[memoryRowDateKey(row.Row)]++
-	}
-	if counts["2024-05-01"] != 36 {
-		t.Fatalf("dominant session kept %d rows on 5-session page, want 36", counts["2024-05-01"])
-	}
-	for _, day := range []string{"2024-04-20", "2024-04-10", "2024-03-28", "2024-03-15"} {
-		if counts[day] != memoryDateBalanceFloor {
-			t.Fatalf("%s kept %d rows on page, want floor %d", day, counts[day], memoryDateBalanceFloor)
-		}
-	}
-}
-
-// TestBalanceMemoryPageByDateGatesLowRerankTailPromotions pins that when rows
-// were reranked, low-relevance tail rows past the page cutoff cannot displace
-// strong dominant-session rows while relevant tail rows still receive their floor.
-func TestBalanceMemoryPageByDateGatesLowRerankTailPromotions(t *testing.T) {
-	rows := make([]*memoryFusionScore, 0, 80)
-	for i := 0; i < 60; i++ {
-		rows = append(rows, &memoryFusionScore{
-			Row:         map[string]interface{}{"id": fmt.Sprintf("dom-%d", i), "valid_at": "2024-03-28 00:00:00"},
-			Score:       1.0 - float64(i)*0.005,
-			RerankScore: 0.90 - float64(i)*0.005, // cutoff at index 59 is ~0.605, gate ~0.3025
-			Reranked:    true,
-		})
-	}
-	// 10 tail rows on 2024-04-10: 3 relevant (>= 0.3025), 7 irrelevant (< 0.3025)
-	for i := 0; i < 10; i++ {
-		score := 0.45
-		if i >= 3 {
-			score = 0.15
-		}
-		rows = append(rows, &memoryFusionScore{
-			Row:         map[string]interface{}{"id": fmt.Sprintf("mid-%d", i), "valid_at": "2024-04-10 00:00:00"},
-			Score:       0.1,
-			RerankScore: score,
-			Reranked:    true,
-		})
-	}
-	// 10 tail rows on 2024-03-15: all irrelevant (< 0.3025)
-	for i := 0; i < 10; i++ {
-		rows = append(rows, &memoryFusionScore{
-			Row:         map[string]interface{}{"id": fmt.Sprintf("low-%d", i), "valid_at": "2024-03-15 00:00:00"},
-			Score:       0.05,
-			RerankScore: 0.10,
-			Reranked:    true,
-		})
-	}
+	rows := datedRerankRows(days...)
 
 	balanced := balanceMemoryPageByDate(rows, 60)
 	if len(balanced) != len(rows) {
 		t.Fatalf("balancing dropped rows: %d of %d", len(balanced), len(rows))
 	}
-	counts := map[string]int{}
-	for _, row := range balanced[:60] {
-		counts[memoryRowDateKey(row.Row)]++
+	// The cap is 60/2 = 30 per date, so the 30th row onward is the other date
+	// before the dominant session's surplus resumes.
+	const capPerDate = 30
+	if day := memoryRowDateKey(balanced[capPerDate].Row); day != "2024-04-05" {
+		t.Fatalf("row %d is %s, want the other session", capPerDate, day)
 	}
-	if counts["2024-03-28"] != 57 || counts["2024-04-10"] != 3 || counts["2024-03-15"] != 0 {
-		t.Fatalf("unexpected gated page counts: %v (want dom=57, mid=3, low=0)", counts)
+	// The balanced head is 30 + 20 rows; the dominant session's remaining 10
+	// rows follow it, so the head must hold exactly the cap and nothing more.
+	head := 0
+	for index := 0; index < capPerDate+20; index++ {
+		if day := memoryRowDateKey(balanced[index].Row); day == "2024-04-25" {
+			head++
+		}
+	}
+	if head != capPerDate {
+		t.Fatalf("dominant session kept %d rows in the head, want %d", head, capPerDate)
+	}
+	if day := memoryRowDateKey(balanced[capPerDate+20].Row); day != "2024-04-25" {
+		t.Fatalf("surplus row is %s, want the dominant session's remainder", day)
 	}
 }
 
