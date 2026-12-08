@@ -133,6 +133,12 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 	if permission.UserIDFromContext(ctx) == "" {
 		return permission.ErrUnauthenticated
 	}
+	if doc != nil {
+		if err := service.CheckDocumentWrite(ctx, doc.ID, doc.KbID, permission.OperationRun, ""); err != nil {
+			_, permissionErr := permissionresponse.Normalize(err)
+			return permissionErr
+		}
+	}
 	if err := requireDocumentParserFeature(ctx, doc); err != nil {
 		return err
 	}

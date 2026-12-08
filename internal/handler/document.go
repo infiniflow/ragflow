@@ -1407,6 +1407,9 @@ func (h *DocumentHandler) Ingest(c *gin.Context) {
 		}
 	}
 	if code, err := h.documentService.Ingest(ctx, &req); err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		common.RespondError(c, code, err.Error())
 		return
 	}
@@ -1478,6 +1481,9 @@ func (h *DocumentHandler) StartIngestionTask(c *gin.Context) {
 
 	parseResult, err := h.documentService.IngestDocuments(ctx, datasetID, req.DocumentIDs)
 	if err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		if respondPermissionErrorIf(c, err, false) {
 			return
 		}
