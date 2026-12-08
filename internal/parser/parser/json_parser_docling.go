@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"ragflow/internal/entity"
 )
 
 func parseDoclingJSONItems(document map[string]any) ([]map[string]any, bool) {
@@ -17,6 +19,7 @@ func parseDoclingJSONItems(document map[string]any) ([]map[string]any, bool) {
 	}
 
 	heights := doclingPageHeights(document)
+	owned := doclingJSONOwnedRefs(document)
 	children, _ := body["children"].([]any)
 	// Walk the body tree in reading order. The arrays store referenced nodes.
 	pending := slices.Clone(children)
@@ -28,7 +31,7 @@ func parseDoclingJSONItems(document map[string]any) ([]map[string]any, bool) {
 		child, _ := pending[last].(map[string]any)
 		pending = pending[:last]
 		ref, _ := child["$ref"].(string)
-		if visited[ref] {
+		if visited[ref] || owned[ref] {
 			continue
 		}
 		node, collection := doclingJSONNode(document, ref)
@@ -36,6 +39,17 @@ func parseDoclingJSONItems(document map[string]any) ([]map[string]any, bool) {
 			continue
 		}
 		visited[ref] = true
+		if collection == "tables" {
+			if item := doclingJSONTableItem(document, node, heights); item != nil {
+				items = append(items, item)
+			}
+			// A table's children are its captions and cell text, already
+			// captured in the rendered table item.
+			for _, childRef := range doclingRefs(node["children"]) {
+				visited[childRef] = true
+			}
+			continue
+		}
 		nested, _ := node["children"].([]any)
 		for _, child := range slices.Backward(nested) {
 			pending = append(pending, child)
@@ -47,6 +61,53 @@ func parseDoclingJSONItems(document map[string]any) ([]map[string]any, bool) {
 		}
 	}
 	return items, true
+}
+
+func doclingJSONOwnedRefs(document map[string]any) map[string]bool {
+	owned := make(map[string]bool)
+	tables, _ := document["tables"].([]any)
+	for _, raw := range tables {
+		node, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, ref := range doclingRefs(node["captions"]) {
+			owned[ref] = true
+		}
+		for _, ref := range doclingRefs(node["footnotes"]) {
+			owned[ref] = true
+		}
+	}
+	return owned
+}
+
+func doclingJSONAttachedTexts(document map[string]any, raw any) []string {
+	var texts []string
+	for _, ref := range doclingRefs(raw) {
+		node, _ := doclingJSONNode(document, ref)
+		if node == nil {
+			continue
+		}
+		if text := doclingText(node); text != "" {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
+
+func doclingJSONTableItem(document, node map[string]any, heights map[int]float64) map[string]any {
+	data, _ := node["data"].(map[string]any)
+	item := externalTableItem(ExternalBlock{
+		Type:      ExternalBlockTable,
+		HTML:      doclingTableHTML(data),
+		Captions:  doclingJSONAttachedTexts(document, node["captions"]),
+		Footnotes: doclingJSONAttachedTexts(document, node["footnotes"]),
+	}, "")
+	if item == nil {
+		return nil
+	}
+	doclingJSONApplyProv(item, node, heights)
+	return item
 }
 
 func doclingJSONNode(document map[string]any, ref string) (map[string]any, string) {
@@ -89,6 +150,11 @@ func doclingJSONTextItem(node map[string]any, heights map[int]float64) map[strin
 		item["heading_level"] = level
 	}
 
+	doclingJSONApplyProv(item, node, heights)
+	return item
+}
+
+func doclingJSONApplyProv(item, node map[string]any, heights map[int]float64) {
 	var positions [][]any
 	for _, prov := range doclingProvs(node) {
 		page, ok := numericAny(prov["page_no"])
@@ -97,6 +163,9 @@ func doclingJSONTextItem(node map[string]any, heights map[int]float64) map[strin
 		}
 		if _, found := item["page_number"]; !found {
 			item["page_number"] = int(page)
+			if td, ok := item["table"].(*entity.TableData); ok && td != nil {
+				td.Page = int(page)
+			}
 		}
 		if position := doclingProvPosition(prov, heights); position != nil {
 			positions = append(positions, position)
@@ -106,7 +175,6 @@ func doclingJSONTextItem(node map[string]any, heights map[int]float64) map[strin
 		item["positions"] = positions
 		item["_pdf_positions"] = positions
 	}
-	return item
 }
 
 // doclingPageHeights maps 1-based page numbers to page heights from the
