@@ -35,6 +35,8 @@ func filterSearchResponse(*gin.Context, *[]map[string]interface{}, *[]map[string
 	return true
 }
 
+func (*ProviderHandler) requireModelProviderFeature(*gin.Context) bool { return true }
+
 func filterDifyRecords(context.Context, []difyRecord) error { return nil }
 
 func filterChunkResponse(_ context.Context, data any) (any, error) { return data, nil }
