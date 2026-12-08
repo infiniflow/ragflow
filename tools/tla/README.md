@@ -144,7 +144,7 @@ longer undo the escalation. The fixed model passes.
 
 ### 5. Knowledge-compile rebuild fence gaps (`KnowledgeCompileFence.tla`, `DataGeneration`)
 
-Two gaps are modelled and documented, not fixed here:
+One gap is fixed here; the other is modelled and documented, not fixed:
 
 - **Expired lease keeps the token.** `CancelInflight` returned early when the
   claim lease had expired, leaving `claim_token` set. A worker that outlived
