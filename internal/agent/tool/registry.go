@@ -744,10 +744,10 @@ func buildQueritTool(params map[string]any) (einotool.BaseTool, error) {
 	}
 	if value, exists := params["count"]; exists {
 		count, valid := strictInt(value)
-		if !valid || count < 1 {
-			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param count of at least 1", "querit_search")
+		if !valid || count < 1 || count > 100 {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param count within [1, 100]", "querit_search")
 		}
-		defaults.Count = count
+		defaults.Count = queritInt(count)
 	}
 	if value, exists := params["chunks_per_doc"]; exists {
 		chunksPerDoc, valid := strictInt(value)
