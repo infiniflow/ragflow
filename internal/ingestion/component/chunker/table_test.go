@@ -576,3 +576,66 @@ func TestTableChunker_RowsPerChunkPreservesHeaderOnlyTable(t *testing.T) {
 		t.Errorf("chunk0 = %s", txt)
 	}
 }
+
+func TestTableChunker_SkipsSpacerRowsInsideVerticalMerge(t *testing.T) {
+	table := `<table>` +
+		`<tr><th>Phase</th><th>Doc</th></tr>` +
+		`<tr><td rowspan="3">Design</td><td>Spec</td></tr>` +
+		`<tr><td></td></tr>` +
+		`<tr><td>Report</td></tr>` +
+		`</table>`
+	positions := [][]float64{
+		{1, 1, 1, 1, 2},
+		{1, 2, 2, 1, 2},
+		{1, 3, 3, 1, 1},
+		{1, 4, 4, 1, 2},
+	}
+
+	single := tableChunksWithParams(t, map[string]any{"rows_per_chunk": 1}, map[string]any{
+		"name":          "flow.xls",
+		"output_format": "json",
+		"json": []map[string]any{
+			tableItem(t, table, map[string]any{
+				"sheet_index": 1,
+				"positions":   positions,
+			}),
+		},
+	})
+	if len(single) != 2 {
+		t.Fatalf("rows_per_chunk=1 got %d chunks, want 2 (spacer row skipped)", len(single))
+	}
+	c0, _ := single[0]["text"].(string)
+	c1, _ := single[1]["text"].(string)
+	if !strings.Contains(c0, "<td>Design</td><td>Spec</td>") {
+		t.Errorf("chunk0 = %s", c0)
+	}
+	if !strings.Contains(c1, "<td>Design</td><td>Report</td>") {
+		t.Errorf("chunk1 = %s", c1)
+	}
+	rawPos1, _ := json.Marshal(single[1]["positions"])
+	var gotPos1 [][]float64
+	if err := json.Unmarshal(rawPos1, &gotPos1); err != nil {
+		t.Fatalf("unmarshal chunk1 positions: %v", err)
+	}
+	if want := [][]float64{{1, 4, 4, 1, 2}}; !reflect.DeepEqual(gotPos1, want) {
+		t.Errorf("chunk1 positions = %v, want %v", gotPos1, want)
+	}
+
+	batched := tableChunksWithParams(t, map[string]any{"rows_per_chunk": 2}, map[string]any{
+		"name":          "flow.xls",
+		"output_format": "json",
+		"json": []map[string]any{
+			tableItem(t, table, map[string]any{
+				"sheet_index": 1,
+				"positions":   positions,
+			}),
+		},
+	})
+	if len(batched) != 1 {
+		t.Fatalf("rows_per_chunk=2 got %d chunks, want 1", len(batched))
+	}
+	b0, _ := batched[0]["text"].(string)
+	if strings.Count(b0, "<tr>") != 3 || !strings.Contains(b0, "<td>Design</td><td>Spec</td>") || !strings.Contains(b0, "<td>Design</td><td>Report</td>") {
+		t.Errorf("batched chunk0 = %s", b0)
+	}
+}

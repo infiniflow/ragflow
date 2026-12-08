@@ -186,19 +186,22 @@ func expandHTMLTableRows(item schema.ChunkDoc, rowsPerChunk int) []schema.ChunkD
 	}
 	dataRows := make([]indexedRow, 0, len(rows)-headerCount)
 	for i, row := range rows[headerCount:] {
-		// Skip empty rows (no cell content) before grouping so each chunk
-		// holds up to rowsPerChunk non-empty data rows.
-		hasText := false
-		for _, cell := range row {
-			if strings.TrimSpace(cell) != "" {
-				hasText = true
+		rowIdx := headerCount + i
+		// Skip rows without any own non-empty cell (including pure layout
+		// spacer rows inside a vertical merge whose text only comes from an
+		// earlier origin row) so each chunk holds up to rowsPerChunk real data
+		// rows.
+		hasOwnText := false
+		for _, cell := range td.Grid[rowIdx] {
+			if !cell.Covered && strings.TrimSpace(cell.Text) != "" {
+				hasOwnText = true
 				break
 			}
 		}
-		if !hasText {
+		if !hasOwnText {
 			continue
 		}
-		dataRows = append(dataRows, indexedRow{cells: row, rowIdx: headerCount + i})
+		dataRows = append(dataRows, indexedRow{cells: row, rowIdx: rowIdx})
 	}
 	if len(dataRows) == 0 {
 		single := item
