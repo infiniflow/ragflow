@@ -227,9 +227,11 @@ func TestMemoryArmErrorCarriesAnArgumentCode(t *testing.T) {
 func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
 	for _, phrase := range []string{
 		"memory does not record it",
-		"do not guess",
+		"guessing",
 		"perform a task",
-		"strictly applying every relevant",
+		"never refuse or defer",
+		"strictly apply every",
+		"tree diagrams",
 		"ask which one is",
 	} {
 		if !strings.Contains(memoryAnswerSystemPrompt, phrase) {

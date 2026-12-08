@@ -444,9 +444,14 @@ func balanceMemoryPageByDate(rows []*memoryFusionScore, limit int) []*memoryFusi
 	taken := make(map[string]int, len(sessions))
 	page := make([]*memoryFusionScore, 0, len(rows))
 	rest := make([]*memoryFusionScore, 0, len(rows))
-	for _, row := range rows {
+	for i, row := range rows {
 		key := memoryRowDateKey(row.Row)
-		if _, session := sessions[key]; !session || taken[key] >= capPerDate {
+		_, inSession := sessions[key]
+		// Keep undated rows and low-rank incidental dates in rest so they are never
+		// promoted ahead of real session rows, but preserve rare event dates that
+		// already ranked inside the page instead of kicking RRF/rerank leaders past
+		// the page boundary.
+		if key == "" || len(page) >= limit || (!inSession && i >= limit) || taken[key] >= capPerDate {
 			rest = append(rest, row)
 			continue
 		}

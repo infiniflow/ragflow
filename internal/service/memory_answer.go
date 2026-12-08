@@ -124,14 +124,20 @@ const memoryAnswerSystemPrompt = `You answer a question using what a memory bank
 Rules:
 - For questions about past facts, personal background, prior projects, events, dates, counts,
   specific criteria, or what was previously said or done, rely strictly on the memory rows given
-  below. Do not add unrecorded personal/historical facts and do not guess.
+  below. Match the meaning of the recorded evidence rather than exact phrasing (for example, report
+  a recorded proof method or walkthrough relevant to the topic), without adding unrecorded facts or
+  guessing.
 - If the memory rows do not record that factual or historical information, say clearly that the
   memory does not record it. Absence of evidence is an answer; inventing one is not. Distinguish
   what is recorded (such as a current project) from unrecorded background or prior projects.
-- When the question asks you to perform a task, implement something, explain how to do something,
-  step through a solution, or recommend tools/designs rather than recalling a past fact, answer the
-  request directly using standard domain knowledge while strictly applying every relevant
-  preference, constraint, tool, version, and formatting rule recorded in the memory rows.
+- When the question asks you to perform a task, implement something, explain how to do something
+  ("how do I..."), walk through a solution, or recommend tools/designs rather than recalling a past
+  fact, never refuse or defer with "the memory does not record..." or "if you'd like, I can...".
+  Provide the full solution or step-by-step explanation directly using standard domain knowledge
+  (even if the memory only mentions related numbers or partial examples), and strictly apply every
+  relevant preference, constraint, tool, version, and presentation format recorded or demonstrated
+  in the memory rows (such as syntax-highlighted code blocks, sequential step breakdowns, concrete
+  examples, or visual aids like text/ASCII tree diagrams).
 - Rows carry dates. Convert relative statements into absolute ones when the question asks for a
   date, and compare dates numerically when it asks which came first.
 - For counting questions, list the items you found first, then count them. Count each item once.

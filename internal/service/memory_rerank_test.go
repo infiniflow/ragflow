@@ -275,6 +275,57 @@ func TestBalanceMemoryPageByDateKeepsUndatedRowsLast(t *testing.T) {
 	}
 }
 
+// TestBalanceMemoryPageByDatePreservesHighRankedMinorityEventDates pins that rare
+// event dates already inside the top-limit page are not exiled past the page
+// boundary by the 90% session-coverage split, while far-tail incidental dates
+// remain unpromoted.
+func TestBalanceMemoryPageByDatePreservesHighRankedMinorityEventDates(t *testing.T) {
+	days := make([]string, 0, 100)
+	for i := 0; i < 4; i++ {
+		days = append(days, "2024-03-15")
+	}
+	days = append(days, "2024-03-12", "2024-03-10") // ranks 5 and 6 (minority event dates)
+	for i := 0; i < 30; i++ {
+		days = append(days, "2024-03-15")
+	}
+	for i := 0; i < 30; i++ {
+		days = append(days, "2024-03-28")
+	}
+	for i := 0; i < 30; i++ {
+		days = append(days, "2024-04-10")
+	}
+	days = append(days, "2021-01-01") // far-tail incidental date past limit=60
+
+	rows := datedRerankRows(days...)
+	march12 := rows[4]
+	march10 := rows[5]
+	strayTail := rows[len(rows)-1]
+
+	balanced := balanceMemoryPageByDate(rows, 60)
+	if len(balanced) != len(rows) {
+		t.Fatalf("balancing dropped rows: %d of %d", len(balanced), len(rows))
+	}
+	page := balanced[:60]
+	found12, found10, foundTail := false, false, false
+	for _, r := range page {
+		if r == march12 {
+			found12 = true
+		}
+		if r == march10 {
+			found10 = true
+		}
+		if r == strayTail {
+			foundTail = true
+		}
+	}
+	if !found12 || !found10 {
+		t.Fatalf("minority event dates inside limit were dropped from top 60: march12=%v march10=%v", found12, found10)
+	}
+	if foundTail {
+		t.Fatalf("far-tail incidental date past limit should not be promoted into top 60")
+	}
+}
+
 // TestMemoryRerankEnabledReadsBothModels pins what turns the deeper fusion pool
 // on: either configured model, and nothing else.
 func TestMemoryRerankEnabledReadsBothModels(t *testing.T) {
