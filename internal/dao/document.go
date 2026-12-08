@@ -24,6 +24,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -86,6 +87,29 @@ func (dao *DocumentDAO) Update(ctx context.Context, db *gorm.DB, document *entit
 // UpdateByID updates document by ID with the given fields
 func (dao *DocumentDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
 	return db.WithContext(ctx).Model(&entity.Document{}).Where("id = ?", id).Updates(updates).Error
+}
+
+// ResetRunProgress clears the live progress gauge of a run that has just become
+// terminal. The update is fenced on the claim stamp that run wrote on the
+// document: a retry rebinds the document to a replacement run by stamping
+// process_begin_at again, so comparing the stamp inside the same UPDATE is what
+// keeps this reset from wiping the replacement run's gauge. Returns the number
+// of rows changed; zero means the document no longer belongs to that run (or is
+// gone), which the caller reports instead of treating as an error.
+func (dao *DocumentDAO) ResetRunProgress(ctx context.Context, db *gorm.DB, id string, claimAt *time.Time, duration float64) (int64, error) {
+	query := db.WithContext(ctx).Model(&entity.Document{}).Where("id = ?", id)
+	if claimAt == nil {
+		// A run that never stamped a claim time cannot own a stamp; the reset
+		// then applies only while the row still carries none.
+		query = query.Where("process_begin_at IS NULL")
+	} else {
+		query = query.Where("process_begin_at = ?", *claimAt)
+	}
+	result := query.Updates(map[string]interface{}{
+		"progress":         float64(-1),
+		"process_duration": duration,
+	})
+	return result.RowsAffected, result.Error
 }
 
 // IncrementCounts atomically increments chunk_num, token_num, and process_duration for a document

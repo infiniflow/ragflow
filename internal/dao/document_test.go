@@ -917,3 +917,90 @@ func TestDocumentListStatusLetsARestoreDecideOnlyForRestoredContent(t *testing.T
 		}
 	}
 }
+
+// The terminal reset must not land on a document a retry has already rebound to
+// a replacement run: the claim stamp written when that run started is the fence,
+// so a reset that still carries the failed run's stamp changes nothing.
+func TestDocumentDAOResetRunProgressKeepsAReclaimedDocument(t *testing.T) {
+	db := setupDocumentTestDB(t)
+	failedClaim := time.Now().Add(-time.Minute).Truncate(time.Second)
+	replacementClaim := time.Now().Truncate(time.Second)
+	if err := db.Create(&entity.Document{
+		ID: "doc-reset", KbID: "kb-reset", ParserConfig: entity.JSONMap{},
+		Progress: 0, ProcessBeginAt: &replacementClaim,
+	}).Error; err != nil {
+		t.Fatalf("create doc: %v", err)
+	}
+
+	documentDAO := NewDocumentDAO()
+	changed, err := documentDAO.ResetRunProgress(t.Context(), db, "doc-reset", &failedClaim, 42)
+	if err != nil {
+		t.Fatalf("reset progress with a stale claim: %v", err)
+	}
+	if changed != 0 {
+		t.Fatalf("a stale claim changed %d rows, want 0", changed)
+	}
+	doc, err := documentDAO.GetByID(t.Context(), db, "doc-reset")
+	if err != nil {
+		t.Fatalf("load doc: %v", err)
+	}
+	if doc.Progress != 0 || doc.ProcessDuration != 0 {
+		t.Fatalf("document progress/duration = %v/%v, want the replacement run's 0/0", doc.Progress, doc.ProcessDuration)
+	}
+
+	// The run that owns the current claim does reset the gauge.
+	changed, err = documentDAO.ResetRunProgress(t.Context(), db, "doc-reset", &replacementClaim, 42)
+	if err != nil {
+		t.Fatalf("reset progress with the current claim: %v", err)
+	}
+	if changed != 1 {
+		t.Fatalf("the owning claim changed %d rows, want 1", changed)
+	}
+	doc, err = documentDAO.GetByID(t.Context(), db, "doc-reset")
+	if err != nil {
+		t.Fatalf("reload doc: %v", err)
+	}
+	if doc.Progress != -1 || doc.ProcessDuration != 42 {
+		t.Fatalf("document progress/duration = %v/%v, want -1/42", doc.Progress, doc.ProcessDuration)
+	}
+}
+
+// A document that never carried a claim is only reset while it still carries
+// none: the first claim makes it another run's row.
+func TestDocumentDAOResetRunProgressFencesAnUnclaimedDocument(t *testing.T) {
+	db := setupDocumentTestDB(t)
+	if err := db.Create(&entity.Document{
+		ID: "doc-unclaimed", KbID: "kb-reset", ParserConfig: entity.JSONMap{}, Progress: 0,
+	}).Error; err != nil {
+		t.Fatalf("create doc: %v", err)
+	}
+
+	documentDAO := NewDocumentDAO()
+	changed, err := documentDAO.ResetRunProgress(t.Context(), db, "doc-unclaimed", nil, 0)
+	if err != nil {
+		t.Fatalf("reset an unclaimed document: %v", err)
+	}
+	if changed != 1 {
+		t.Fatalf("an unclaimed document changed %d rows, want 1", changed)
+	}
+
+	claimedAt := time.Now().Truncate(time.Second)
+	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-unclaimed").
+		Updates(map[string]any{"progress": float64(0), "process_begin_at": claimedAt}).Error; err != nil {
+		t.Fatalf("claim the document: %v", err)
+	}
+	changed, err = documentDAO.ResetRunProgress(t.Context(), db, "doc-unclaimed", nil, 0)
+	if err != nil {
+		t.Fatalf("reset after the claim: %v", err)
+	}
+	if changed != 0 {
+		t.Fatalf("a claimed document changed %d rows, want 0", changed)
+	}
+	doc, err := documentDAO.GetByID(t.Context(), db, "doc-unclaimed")
+	if err != nil {
+		t.Fatalf("load doc: %v", err)
+	}
+	if doc.Progress != 0 {
+		t.Fatalf("document progress = %v, want the new run's 0", doc.Progress)
+	}
+}

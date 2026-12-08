@@ -38,7 +38,6 @@ import (
 	"ragflow/internal/permission"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/service/datasetversion"
-	documentpkg "ragflow/internal/service/document"
 	"ragflow/internal/service/ingestprogress"
 
 	"github.com/cenkalti/backoff/v5"
@@ -1111,6 +1110,9 @@ func transientRedeliveryDelay(delivered uint64) time.Duration {
 // durably-persisted terminal status, or a transient failure that warrants a
 // redelivery.
 func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) taskOutcome {
+	// Read the claim stamp before the pipeline runs: it still belongs to this
+	// run here, and the terminal resets below fence on it.
+	claimAt := e.documentRunClaim(ctx, task.DocumentID)
 	select {
 	case <-ctx.Done():
 		if e.ctx.Err() != nil || e.dispatchCtx.Err() != nil {
@@ -1118,7 +1120,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 			return taskOutcome{}
 		}
 		common.Info(fmt.Sprintf("Task %s cancelled", task.ID))
-		e.markTerminalProgress(task)
+		e.markTerminalProgress(task, claimAt)
 		// The cancel branch runs with an already-cancelled context. Detach it
 		// without dropping per-task identity (e.g. the observed subject), so
 		// terminal events keep their routing metadata.
@@ -1142,7 +1144,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 				return taskOutcome{}
 			}
 			common.Info(fmt.Sprintf("Task %s cancelled during pipeline", task.ID))
-			e.markTerminalProgress(task)
+			e.markTerminalProgress(task, claimAt)
 			outcome := e.markStopped(ctx, task.ID, task.RunID())
 			if outcome == stopWritten {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
@@ -1152,7 +1154,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			common.Info(fmt.Sprintf("Task %s timed out during pipeline", task.ID))
-			e.markTerminalProgress(task)
+			e.markTerminalProgress(task, claimAt)
 			written, changed := e.markFailed(ctx, task.ID, task.RunID(), "Task timed out.")
 			if changed {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), "Task timed out.")
@@ -1194,17 +1196,57 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 	return taskOutcome{terminal: true}
 }
 
+// documentRunClaim reads the claim stamp the current run wrote on the document
+// row. Callers take it while the delivery still owns the run (before the
+// pipeline runs, or before the terminal write is attempted), because the value
+// fences the terminal reset later: a retry rebinds the document by stamping
+// process_begin_at again, so a reset that carries the old stamp cannot land on
+// the replacement run. Returns nil when the document carries no stamp; the
+// reset then applies only to a row that still carries none.
+func (e *Ingestor) documentRunClaim(ctx context.Context, docID string) *time.Time {
+	if docID == "" || e == nil || e.deps == nil || e.deps.DB == nil {
+		return nil
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	doc, err := dao.NewDocumentDAO().GetByID(readCtx, e.deps.DB, docID)
+	if err != nil {
+		common.Warn(fmt.Sprintf("read run claim for document %s: %v", docID, err))
+		return nil
+	}
+	if doc == nil {
+		return nil
+	}
+	return doc.ProcessBeginAt
+}
+
 // markTerminalProgress preserves the numeric document state used by existing
 // status projections without rewriting the legacy progress_msg column. The
 // human-readable explanation is written as a run-scoped terminal event.
-func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask) {
-	if task == nil || task.DocumentID == "" {
+//
+// claimAt is the stamp the settling run wrote on the document. The reset is
+// fenced on it, so a document already rebound to a replacement run keeps that
+// run's gauge instead of being reset to -1 by a delivery that no longer owns it.
+func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask, claimAt *time.Time) {
+	if task == nil || task.DocumentID == "" || e.deps == nil || e.deps.DB == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
 	defer cancel()
-	if err := documentpkg.NewDocumentService().UpdateRunState(ctx, task.DocumentID, -1); err != nil {
+	duration := float64(0)
+	if claimAt != nil {
+		duration = time.Since(*claimAt).Seconds()
+		if duration < 0 {
+			duration = 0
+		}
+	}
+	changed, err := dao.NewDocumentDAO().ResetRunProgress(ctx, e.deps.DB, task.DocumentID, claimAt, duration)
+	if err != nil {
 		common.Warn(fmt.Sprintf("mark terminal progress for document %s: %v", task.DocumentID, err))
+		return
+	}
+	if changed == 0 {
+		common.Info(fmt.Sprintf("document %s no longer carries the claim of task %s; leaving its progress alone", task.DocumentID, task.ID))
 	}
 }
 
@@ -1381,6 +1423,9 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 		return false
 	}
 	task := taskCtx.IngestionTask
+	// The task is still non-terminal here, so the document still carries this
+	// run's claim; reading it now is what makes the reset below fenceable.
+	claimAt := e.documentRunClaim(ctx, task.DocumentID)
 	var delivered, limit uint64
 	if counter, ok := taskCtx.Handle.(interface {
 		RedeliveryBudget() (uint64, uint64, bool)
@@ -1422,7 +1467,15 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 			// active gauge for a FAILED or STOPPED task. The reset stays inside
 			// this branch: a write that did not land must leave the message
 			// unacked and the task retryable, gauge included.
-			e.markTerminalProgress(task)
+			//
+			// Only a settlement this delivery wrote resets the gauge. A rebound
+			// run settles without a terminal write, and its document already
+			// belongs to the replacement run, whose gauge must survive; the
+			// reset is additionally fenced on the claim stamp for the window
+			// between our own write and this call.
+			if failed || stopped {
+				e.markTerminalProgress(task, claimAt)
+			}
 			return false
 		}
 		// The worker is stopping and the FAILED write still did not land. Keep

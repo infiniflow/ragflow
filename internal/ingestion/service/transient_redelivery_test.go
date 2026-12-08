@@ -426,6 +426,13 @@ func TestDeferTransientTaskLeavesAReplacementRunAlone(t *testing.T) {
 		Updates(map[string]any{"status": common.CREATED, "pipeline_log_id": replacementRun}).Error; err != nil {
 		t.Fatalf("rebind task to the replacement run: %v", err)
 	}
+	// The replacement run has already claimed the document: progress 0 is its
+	// live gauge, and the claim stamp is what marks the row as its own.
+	replacementClaim := time.Now().Truncate(time.Second)
+	if err := dao.DB.Model(&entity.Document{}).Where("id = ?", docID).
+		Updates(map[string]any{"progress": float64(0), "process_begin_at": replacementClaim}).Error; err != nil {
+		t.Fatalf("claim the document for the replacement run: %v", err)
+	}
 
 	ingestor := newUnitIngestor("test", 1)
 	handle := &transientTaskHandle{delivered: 16, limit: 16, budgetKnown: true}
@@ -444,6 +451,15 @@ func TestDeferTransientTaskLeavesAReplacementRunAlone(t *testing.T) {
 	}
 	if final.RunID() != replacementRun {
 		t.Fatalf("run binding = %q, want %q", final.RunID(), replacementRun)
+	}
+	// Settling without a terminal write must leave the replacement run's gauge
+	// alone: resetting it to -1 would show its document as finished.
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, docID)
+	if err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+	if doc.Progress != 0 {
+		t.Fatalf("document progress = %v, want the replacement run's live 0", doc.Progress)
 	}
 	var terminalEvents int64
 	if err := db.Model(&entity.IngestionTaskLog{}).
@@ -531,5 +547,33 @@ func TestMarkStoppedLeavesAnAlreadyTerminalRunAlone(t *testing.T) {
 	}
 	if cancelEntries != 0 {
 		t.Fatalf("the no-op stop wrote %d terminal entries into the finished run", cancelEntries)
+	}
+}
+
+// A retry can rebind the document between this delivery's terminal write and
+// the progress reset. The reset carries the stamp the delivery read while it
+// still owned the run, so it must leave the replacement run's gauge alone.
+func TestMarkTerminalProgressKeepsADocumentReboundAfterTheWrite(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	staleClaim := time.Now().Add(-time.Minute).Truncate(time.Second)
+	replacementClaim := time.Now().Truncate(time.Second)
+	if err := dao.DB.Model(&entity.Document{}).Where("id = ?", docID).
+		Updates(map[string]any{"progress": float64(0), "process_begin_at": replacementClaim}).Error; err != nil {
+		t.Fatalf("claim the document for the replacement run: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	ingestor.markTerminalProgress(&entity.IngestionTask{ID: taskID, DocumentID: docID}, &staleClaim)
+
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, docID)
+	if err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+	if doc.Progress != 0 {
+		t.Fatalf("document progress = %v, want the replacement run's live 0", doc.Progress)
 	}
 }
