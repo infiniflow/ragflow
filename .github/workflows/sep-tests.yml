@@ -78,7 +78,7 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: ragflow_preflight_migrations
+      - name: Check database migration
         env:
           BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
