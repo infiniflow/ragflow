@@ -423,10 +423,7 @@ function DatasetSettingForm() {
               scrollContainerRef={scrollContainerRef}
               actions={settingsActions}
             >
-              <fieldset
-                disabled={readOnly}
-                className="m-0 w-full min-w-0 space-y-5 border-0 p-0 text-text-secondary"
-              >
+              <fieldset className="m-0 w-full min-w-0 space-y-5 border-0 p-0 text-text-secondary">
                 <fieldset
                   disabled={readOnly}
                   className="m-0 w-full min-w-0 space-y-5 border-0 p-0"
