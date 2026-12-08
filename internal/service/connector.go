@@ -274,18 +274,29 @@ type boxOAuthTokenResponse struct {
 // cancelConnectorTasks Stop connector tasks
 func (s *ConnectorService) cancelConnectorTasks(ctx context.Context, connectorID string) error {
 	// Cancel the active logs and latch the connector CANCEL in one transaction.
-	// The log update takes the task row locks first and the connector write
-	// takes the connector lock last, matching ResumeFailedSyncTask and the
-	// worker's settlement (task -> connector). Taking the connector first
-	// would deadlock against a settlement that holds a running task and is
-	// waiting for the connector.
-	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.connectorDAO.CancelRunningOrScheduledLogs(ctx, tx, connectorID); err != nil {
-			return err
-		}
-		return tx.WithContext(ctx).Model(&entity.Connector{}).
-			Where("id = ?", connectorID).
-			Update("status", string(entity.TaskStatusCancel)).Error
+	// The transaction locks task rows first and the connector last, matching
+	// ResumeFailedSyncTask and the worker's settlement (task -> connector).
+	// Taking the connector first would deadlock against a settlement that holds
+	// a running task and is waiting for the connector.
+	//
+	// The failed rows are locked before the cancel scan so a resume cannot move
+	// one to SCHEDULE after the scan passed it. The retry covers the remaining
+	// gap-lock cycle: the cancel holds gaps that a concurrent settlement's
+	// createScheduledTask insert needs while it waits on the task the cancel is
+	// waiting for. Both writes are idempotent, so a rerun after a rollback is
+	// safe.
+	return dao.RetryWrite(ctx, func() error {
+		return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := s.connectorDAO.LockFailedSyncLogs(ctx, tx, connectorID); err != nil {
+				return err
+			}
+			if err := s.connectorDAO.CancelRunningOrScheduledLogs(ctx, tx, connectorID); err != nil {
+				return err
+			}
+			return tx.WithContext(ctx).Model(&entity.Connector{}).
+				Where("id = ?", connectorID).
+				Update("status", string(entity.TaskStatusCancel)).Error
+		})
 	})
 }
 

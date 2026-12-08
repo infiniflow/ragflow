@@ -226,6 +226,22 @@ func (dao *ConnectorDAO) DeleteByID(ctx context.Context, db *gorm.DB, id string)
 	return db.WithContext(ctx).Where("id = ?", id).Delete(&entity.Connector{}).Error
 }
 
+// LockFailedSyncLogs holds the connector's failed sync logs without changing
+// them. CancelRunningOrScheduledLogs only touches SCHEDULE and RUNNING rows, so
+// without this lock a resume could move a FAIL row to SCHEDULE after that scan
+// passed it and leave the task scheduled on a disabled connector. SQLite has no
+// row locks, so the clause is skipped there.
+func (dao *ConnectorDAO) LockFailedSyncLogs(ctx context.Context, db *gorm.DB, connectorID string) error {
+	query := db.WithContext(ctx).Select("id")
+	if db.Dialector.Name() != "sqlite" {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var logs []entity.SyncLogs
+	return query.
+		Where("connector_id = ? AND status = ?", connectorID, string(entity.TaskStatusFail)).
+		Find(&logs).Error
+}
+
 // CancelRunningOrScheduledLogs marks active sync logs as canceled for a connector.
 func (dao *ConnectorDAO) CancelRunningOrScheduledLogs(ctx context.Context, db *gorm.DB, connectorID string) error {
 	return db.WithContext(ctx).Model(&entity.SyncLogs{}).
