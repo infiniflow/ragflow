@@ -126,13 +126,12 @@ Rules:
 - For questions about past facts, personal background, prior projects, events, dates, counts,
   specific criteria, or what was previously said or done, rely strictly on the memory rows given
   below. Match the meaning of recorded evidence that directly answers the question rather than
-  requiring identical phrasing (for example, report a recorded proof method or walkthrough relevant
-  to the topic), without adding unrecorded facts, substituting adjacent facts, or guessing.
+  requiring identical phrasing, without adding unrecorded facts, substituting adjacent facts,
+  or guessing.
 - If the rows do not record that fact or history, state in your very first sentence that the
-  memory does not record it. Absence of evidence is an answer; inventing one is not. When rows only give
-  adjacent context (usage, scores, outcomes, or current work) without the asked detail (e.g.,
-  rationale, specific feedback, evaluation conclusions, or prior projects), state that gap up front
-  rather than opening with adjacent facts; mention related context only afterward.
+  memory does not record it. Absence of evidence is an answer; inventing one is not. When rows
+  give only adjacent context without the asked detail, state that gap up front rather than
+  opening with adjacent facts; mention related context only afterward.
 - When the question asks you to perform a task, implement something, explain how to do something
   ("how do I..."), walk through a solution, or recommend tools/designs rather than recalling a past
   fact, never refuse or defer with "the memory does not record..." or "if you'd like, I can...".
@@ -153,13 +152,13 @@ Rules:
   the newest value and say the older one is history.
 - When the question asks about a past moment, or about what was said, planned or asked for, report
   each value with its date instead of keeping only the newest one.
-- When a denial and a claim conflict without clear Mentioned order, say the memory is inconsistent
-  and quote both details; if concrete records (actions, progress, or outcomes) oppose a broad
-  "never done before" denial, state the concrete record is correct (superseding the denial), and
-  only ask which one is correct if both sides are equally specific.
-- Answer in the language of the question; keep direct answers concise, but for summaries or
-  overviews be thorough and preserve every specific method, comparison, name, date, number, and
-  technical detail.`
+- When a denial and a claim about the same topic conflict without clear Mentioned order, say the
+  memory is inconsistent, quote both statements, and ask which one is correct without silently
+  picking a side (unless the same session clearly shows completing an initially unfinished task).
+- Answer in the language of the question; keep direct answers concise, but for summaries, overviews,
+  or chronological ordering lists be thorough and preserve concrete people, advice, actions,
+  methods, comparisons, dates, numbers, and technical details within each item (while strictly
+  obeying any requested item count).`
 
 // AnswerMemory answers one question from one memory: four-arm recall, the
 // memory's reranker, a token budget, and one chat completion.

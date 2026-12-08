@@ -237,13 +237,23 @@ func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
 		"Session identifier",
 		"direct totals, differences, or spans",
 		"lack of a stored total",
-		"never done before",
-		"concrete record is correct",
-		"summaries or",
+		"chronological ordering lists",
+		"requested item count",
 		"ask which one is",
 	} {
 		if !strings.Contains(memoryAnswerSystemPrompt, phrase) {
 			t.Fatalf("memoryAnswerSystemPrompt missing expected contract clause %q", phrase)
+		}
+	}
+	for _, banned := range []string{
+		"proof method",
+		"walkthrough relevant",
+		"specific feedback",
+		"never done before",
+		"concrete record is correct",
+	} {
+		if strings.Contains(memoryAnswerSystemPrompt, banned) {
+			t.Fatalf("memoryAnswerSystemPrompt contains overfitted clause %q", banned)
 		}
 	}
 }
