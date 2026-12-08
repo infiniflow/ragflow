@@ -3088,6 +3088,11 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'DeepDoc runs locally and performs OCR, layout analysis, and table structure recognition. An external OCR model uses an added PaddleOCR model and returns text only. Turning OCR off keeps this choice but skips OCR; SVG text is read directly.',
       imageOcrDeepDoc: 'DeepDoc',
       imageOcrDeepDocDescription: 'OCR + layout analysis + table structure',
+      deepdocInstance: 'Inference instance',
+      deepdocInstanceTip:
+        'Choose which DeepDoc inference backend parses this file. Use the startup default, the built-in local backend, or a configured instance.',
+      builtInInstance: 'Built In Instance',
+      localInProcess: 'Local in-process',
       imageOcrExternal: 'External OCR model',
       imageOcrExternalDescription: 'Text only; no table structure',
       imageOcrModelPlaceholder: 'Select an OCR model',

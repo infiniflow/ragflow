@@ -2637,6 +2637,11 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         'DeepDoc 在本地运行，执行 OCR、版面分析与表格结构识别；外部 OCR 模型使用已添加的 PaddleOCR 模型，仅返回文字。关闭 OCR 会保留选择但不执行 OCR；SVG 直接读取文字。',
       imageOcrDeepDoc: 'DeepDoc',
       imageOcrDeepDocDescription: 'OCR + 版面分析 + 表格结构',
+      deepdocInstance: '推理实例',
+      deepdocInstanceTip:
+        '选择解析此文件所用的 DeepDoc 推理后端：使用启动默认、内置本地推理，或已配置的实例。',
+      builtInInstance: '内置实例',
+      localInProcess: '本地推理',
       imageOcrExternal: '外部 OCR 模型',
       imageOcrExternalDescription: '仅提取文字，无表格结构',
       imageOcrModelPlaceholder: '选择 OCR 模型',
