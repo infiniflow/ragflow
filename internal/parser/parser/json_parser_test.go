@@ -184,3 +184,44 @@ func TestJSONParser_JSONLinesKeepOneValuePerRecord(t *testing.T) {
 		})
 	}
 }
+
+// Objects written one after another over several lines, as `jq '.[]'` prints
+// them, are a stream of JSON values, not JSON Lines: reading them line by line
+// failed on every line and left one empty item.
+func TestJSONParser_PrettyPrintedStream(t *testing.T) {
+	stream := "{\n  \"name\": \"alice\",\n  \"age\": 30\n}\n{\n  \"name\": \"bob\",\n  \"age\": 41\n}\n"
+	for _, test := range []struct {
+		name, filename, input string
+		want                  []string
+	}{
+		{
+			name:     "json file",
+			filename: "people.json",
+			input:    stream,
+			want:     []string{`{"age":30,"name":"alice"}`, `{"age":41,"name":"bob"}`},
+		},
+		{
+			name:     "jsonl file",
+			filename: "people.jsonl",
+			input:    stream,
+			want:     []string{`{"age":30,"name":"alice"}`, `{"age":41,"name":"bob"}`},
+		},
+		{
+			name:     "values of any type",
+			filename: "values.json",
+			input:    "{\n  \"a\": 1\n}\n[\n  1,\n  2\n]\n\"text\"\n",
+			want:     []string{`{"a":1}`, `[1,2]`, "text"},
+		},
+		{
+			name:     "raw text when the stream is malformed",
+			filename: "broken.json",
+			input:    "{\n  \"a\": 1\n}\n{\n  \"b\": \n}\n",
+			want:     []string{"{\n  \"a\": 1\n}\n{\n  \"b\": \n}"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := NewJSONParser().ParseWithResult(t.Context(), test.filename, []byte(test.input))
+			assertJSONTexts(t, result, test.want...)
+		})
+	}
+}
