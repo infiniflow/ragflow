@@ -82,6 +82,9 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
   const formMethods = useForm<SearchSettingFormData>({
     resolver: zodResolver(formSchema),
     mode: 'onChange',
+    // Radix sliders are span-based and ignore <fieldset disabled>, so disable
+    // the whole form to also lock slider dragging for read-only users.
+    disabled: !canEdit,
   });
 
   useRevalidateStaleDatasetIds(
