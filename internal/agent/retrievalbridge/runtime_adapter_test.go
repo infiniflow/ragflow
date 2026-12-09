@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package retrievalbridge
 
 import (
@@ -8,7 +24,6 @@ import (
 
 	agentrunt "ragflow/internal/agent/runtime"
 	agenttool "ragflow/internal/agent/tool"
-	agenticruntime "ragflow/internal/rag/agentic-rag/runtime"
 
 	"gorm.io/gorm"
 )
@@ -79,29 +94,6 @@ func TestRuntimeAdapterPreservesCompiledExclusion(t *testing.T) {
 				t.Fatalf("RerankID = %q, want %q", service.req.RerankID, req.RerankID)
 			}
 		})
-	}
-}
-
-func TestRuntimeRetrieverSurvivesProductionBridge(t *testing.T) {
-	previous := agentrunt.GetRetrievalService()
-	service := &captureRetrievalService{}
-	agentrunt.SetRetrievalService(NewRuntimeAdapter(service))
-	t.Cleanup(func() { agentrunt.SetRetrievalService(previous) })
-
-	filter := map[string]any{"method": "manual", "value": "invoice"}
-	_, err := (&agenticruntime.RuntimeRetriever{}).Retrieve(t.Context(), agenticruntime.RetrieveRequest{
-		Query:           "test",
-		MetaDataFilter:  filter,
-		ExcludeCompiled: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(service.req.MetaDataFilter, filter) {
-		t.Fatalf("MetaDataFilter = %#v, want %#v", service.req.MetaDataFilter, filter)
-	}
-	if !service.req.ExcludeCompiled {
-		t.Fatal("ExcludeCompiled was dropped across RuntimeRetriever and RuntimeAdapter")
 	}
 }
 

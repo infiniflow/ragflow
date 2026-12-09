@@ -141,7 +141,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
           <Label
             htmlFor={minLengthId}
             className={
-              (!!minMaxError || !!minLengthError) && 'text-destructive'
+              !!minMaxError || !!minLengthError ? 'text-destructive' : undefined
             }
           >
             {t.stringMinimumLengthLabel}
@@ -167,7 +167,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
           <Label
             htmlFor={maxLengthId}
             className={
-              (!!minMaxError || !!maxLengthError) && 'text-destructive'
+              !!minMaxError || !!maxLengthError ? 'text-destructive' : undefined
             }
           >
             {t.stringMaximumLengthLabel}
@@ -200,7 +200,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
       <div className="space-y-2">
         <Label
           htmlFor={patternId}
-          className={!!patternError && 'text-destructive'}
+          className={patternError ? 'text-destructive' : undefined}
         >
           {t.stringPatternLabel}
         </Label>
@@ -220,7 +220,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
       <div className="space-y-2">
         <Label
           htmlFor={formatId}
-          className={!!formatError && 'text-destructive'}
+          className={formatError ? 'text-destructive' : undefined}
         >
           {t.stringFormatLabel}
         </Label>
@@ -292,7 +292,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
           <button
             type="button"
             onClick={handleAddEnumValue}
-            className="px-3 py-1 h-8 rounded-md bg-secondary text-xs font-medium hover:bg-secondary/80"
+            className="px-3 py-1 h-8 rounded-md bg-bg-card text-xs font-medium hover:bg-border-button"
           >
             Add
           </button>

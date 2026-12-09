@@ -30,7 +30,6 @@ import (
 	"net/url"
 	"ragflow/internal/engine/kvrocks"
 	syncerconnector "ragflow/internal/syncer/connector"
-	"ragflow/internal/utility"
 	"strings"
 	"time"
 
@@ -41,6 +40,8 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	permissionresponse "ragflow/internal/permission/response"
 )
 
 const (
@@ -75,8 +76,6 @@ var (
 var (
 	// ErrConnectorNotFound is returned when a connector is not found.
 	ErrConnectorNotFound = errors.New("can't find this Connector")
-	// ErrConnectorNoAuth is returned when the caller cannot access the connector or knowledge base.
-	ErrConnectorNoAuth = errors.New("no authorization")
 	// ErrConnectorNotBoundToKB is returned when the connector is not bound to the kb being rebuilt.
 	ErrConnectorNotBoundToKB = errors.New("connector is not bound to this knowledge base")
 	// ErrConnectorIDRequired is returned when a connector ID is missing.
@@ -85,15 +84,19 @@ var (
 	ErrConnectorTestUnsupported = errors.New("connector test is not supported for this source")
 	// ErrConnectorSourceNotImplemented is returned for connector sources not registered in the Go syncer.
 	ErrConnectorSourceNotImplemented = errors.New("connector source is not implemented")
-	// ErrConnectorInternal is a generic, safe-to-expose internal failure.
-	ErrConnectorInternal = errors.New("Internal server error")
+	// ErrConnectorEncryptedCredentials is returned when a request sends credentials in the stored "enc:" form.
+	ErrConnectorEncryptedCredentials = errors.New("config.credentials must be plaintext, not an \"enc:\" value")
+	// ErrConnectorInvalidFreq is returned when a connector frequency is not
+	// positive. Handlers map it to a client error; callers match with errors.Is.
+	ErrConnectorInvalidFreq = errors.New("connector frequency must be positive")
+	// ErrConnectorInvalidName is returned when a connector name is empty or
+	// wider than the connector.name column. Handlers map it to a client error.
+	ErrConnectorInvalidName = errors.New("connector name is invalid")
 )
 
 // ConnectorService connector service
 type ConnectorService struct {
 	connectorDAO      *dao.ConnectorDAO
-	knowledgebaseDAO  *dao.KnowledgebaseDAO
-	userTenantDAO     *dao.UserTenantDAO
 	connectorRegistry *syncerconnector.Registry
 }
 
@@ -132,8 +135,6 @@ var getSyncCheckpointDeleter = func() (syncCheckpointDeleter, bool) {
 func NewConnectorService() *ConnectorService {
 	return &ConnectorService{
 		connectorDAO:      dao.NewConnectorDAO(),
-		knowledgebaseDAO:  dao.NewKnowledgebaseDAO(),
-		userTenantDAO:     dao.NewUserTenantDAO(),
 		connectorRegistry: newConnectorRegistry(),
 	}
 }
@@ -270,31 +271,65 @@ type boxOAuthTokenResponse struct {
 	ErrorDesc    string `json:"error_description,omitempty"`
 }
 
-// canAccessConnector Test Authentication
-func (s *ConnectorService) canAccessConnector(ctx context.Context, connector *entity.Connector, userID string) (bool, error) {
-	if connector.TenantID == userID {
-		return true, nil
-	}
-	_, err := s.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, userID, connector.TenantID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
-}
-
 // cancelConnectorTasks Stop connector tasks
 func (s *ConnectorService) cancelConnectorTasks(ctx context.Context, connectorID string) error {
-	if err := s.connectorDAO.CancelRunningOrScheduledLogs(ctx, dao.DB, connectorID); err != nil {
-		return err
-	}
-	return s.connectorDAO.UpdateByID(ctx, dao.DB, connectorID, map[string]interface{}{"status": string(entity.TaskStatusCancel)})
+	// Cancel the active logs and latch the connector CANCEL in one transaction.
+	// The transaction locks task rows first and the connector last, matching
+	// ResumeFailedSyncTask and the worker's settlement (task -> connector).
+	// Taking the connector first would deadlock against a settlement that holds
+	// a running task and is waiting for the connector.
+	//
+	// The failed rows are locked before the cancel scan so a resume cannot move
+	// one to SCHEDULE after the scan passed it. The retry covers the remaining
+	// gap-lock cycle: the cancel holds gaps that a concurrent settlement's
+	// createScheduledTask insert needs while it waits on the task the cancel is
+	// waiting for. Both writes are idempotent, so a rerun after a rollback is
+	// safe.
+	return dao.RetryWrite(ctx, func() error {
+		return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := s.connectorDAO.LockFailedSyncLogs(ctx, tx, connectorID); err != nil {
+				return err
+			}
+			if err := s.connectorDAO.CancelRunningOrScheduledLogs(ctx, tx, connectorID); err != nil {
+				return err
+			}
+			return tx.WithContext(ctx).Model(&entity.Connector{}).
+				Where("id = ?", connectorID).
+				Update("status", string(entity.TaskStatusCancel)).Error
+		})
+	})
 }
 
 // CreateConnector creates a connector owned by the current user.
-func (s *ConnectorService) CreateConnector(ctx context.Context, userID string, req *CreateConnectorRequest) (*entity.Connector, error) {
+func (s *ConnectorService) CreateConnector(ctx context.Context, req *CreateConnectorRequest) (*entity.Connector, error) {
+	userID := permission.UserIDFromContext(ctx)
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
+	tenantID, err := requireCurrentTenantID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "data_source", permission.ActionEnable); err != nil {
+		return nil, err
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, permission.Feature("data_source::"+strings.TrimSpace(req.Source)), permission.ActionEnable); err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(req.Name)
+	if err := common.ValidateNameRunes(name, common.NameLimit128); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrConnectorInvalidName, err)
+	}
+	req.Name = name
+	if req.RefreshFreq != nil && *req.RefreshFreq <= 0 {
+		return nil, fmt.Errorf("%w: refresh_freq got %d", ErrConnectorInvalidFreq, *req.RefreshFreq)
+	}
+	if req.PruneFreq != nil && *req.PruneFreq <= 0 {
+		return nil, fmt.Errorf("%w: prune_freq got %d", ErrConnectorInvalidFreq, *req.PruneFreq)
+	}
+	if common.HasEncryptedConnectorCredentials(req.Config) {
+		return nil, ErrConnectorEncryptedCredentials
+	}
 	refreshFreq := int64(defaultConnectorFreq)
 	if req.RefreshFreq != nil {
 		refreshFreq = *req.RefreshFreq
@@ -311,29 +346,42 @@ func (s *ConnectorService) CreateConnector(ctx context.Context, userID string, r
 	}
 
 	connector := &entity.Connector{
-		ID:          utility.GenerateUUID(),
-		TenantID:    userID,
+		ID:          common.GenerateUUID(),
+		UserID:      userID,
+		TenantID:    tenantID,
 		Name:        req.Name,
 		Source:      req.Source,
 		InputType:   connectorInputTypePoll,
-		Config:      req.Config,
+		Config:      entity.ConnectorConfig(req.Config),
 		RefreshFreq: refreshFreq,
 		PruneFreq:   pruneFreq,
 		TimeoutSecs: timeoutSecs,
 		Status:      connectorStatusUnstarted,
 	}
 
-	if err := s.connectorDAO.Create(ctx, dao.DB, connector); err != nil {
+	if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.connectorDAO.Create(ctx, tx, connector); err != nil {
+			return err
+		}
+		return permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connector.ID})
+	}); err != nil {
 		return nil, err
 	}
 
-	return s.connectorDAO.GetByID(ctx, dao.DB, connector.ID)
+	created, err := s.connectorDAO.GetByID(ctx, dao.DB, connector.ID)
+	if err != nil {
+		return nil, err
+	}
+	return withDecryptedCredentials(created)
 }
 
-// GetConnector returns one connector when the user can access its tenant.
-func (s *ConnectorService) GetConnector(ctx context.Context, connectorID, userID string) (*entity.Connector, error) {
+// GetConnector returns one connector when the user has read permission.
+func (s *ConnectorService) GetConnector(ctx context.Context, connectorID string) (*entity.Connector, error) {
 	if strings.TrimSpace(connectorID) == "" {
 		return nil, ErrConnectorIDRequired
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}, permission.OperationRead); err != nil {
+		return nil, err
 	}
 
 	connector, err := s.connectorDAO.GetByID(ctx, dao.DB, connectorID)
@@ -342,73 +390,100 @@ func (s *ConnectorService) GetConnector(ctx context.Context, connectorID, userID
 			return nil, ErrConnectorNotFound
 		}
 		common.Error("get connector failed", err, zap.String("connector_id", connectorID))
-		return nil, ErrConnectorInternal
+		return nil, fmt.Errorf("get connector: %w", err)
 	}
 
-	canAccess, err := s.canAccessConnector(ctx, connector, userID)
+	return withDecryptedCredentials(connector)
+}
+
+// withDecryptedCredentials decrypts the credentials of a connector that goes
+// back to the client. The web form sends this config back on update.
+func withDecryptedCredentials(connector *entity.Connector) (*entity.Connector, error) {
+	config, err := common.DecryptConnectorCredentials(connector.Config)
 	if err != nil {
 		return nil, err
 	}
-	if !canAccess {
-		return nil, ErrConnectorNoAuth
-	}
+	connector.Config = config
 	return connector, nil
 }
 
-// ListConnectors list connectors for a user
-func (s *ConnectorService) ListConnectors(ctx context.Context, userID string) (*ListConnectorsResponse, error) {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return nil, fmt.Errorf("user_id is required")
+// ListConnectors returns connectors belonging to the requested user in the current tenant.
+func (s *ConnectorService) ListConnectors(ctx context.Context, accessUserID string) (*ListConnectorsResponse, error) {
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "data_source", permission.ActionEnable); err != nil {
+		return nil, err
 	}
-
-	// Query connectors by tenant ID
-	connectors, err := s.connectorDAO.ListByTenantID(ctx, dao.DB, userID)
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
+	tenantID, err := requireCurrentTenantID(ctx)
+	if errors.Is(err, permission.ErrMembershipNotFound) {
+		return &ListConnectorsResponse{Connectors: []*dao.ConnectorListItem{}}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
+	accessUserID = strings.TrimSpace(accessUserID)
+	if accessUserID == "" {
+		accessUserID = userID
+	}
+	connectors, err := s.connectorDAO.ListByTenantIDAndUserID(ctx, dao.DB, tenantID, accessUserID)
+	if err != nil {
+		return nil, err
+	}
+	visibleConnectors := connectors[:0]
+	checker := permission.NewDatabaseChecker(dao.DB)
+	for _, connector := range connectors {
+		checkErr := checker.CheckFeature(ctx, permission.Feature("data_source::"+connector.Source), permission.ActionEnable)
+		if checkErr == nil {
+			visibleConnectors = append(visibleConnectors, connector)
+		} else if !errors.Is(checkErr, permission.ErrPermissionDenied) {
+			return nil, checkErr
+		}
+	}
 
 	return &ListConnectorsResponse{
-		Connectors: connectors,
+		Connectors: visibleConnectors,
 	}, nil
 }
 
-// accessible reports whether the user can access the connector's tenant.
-func (s *ConnectorService) accessible(ctx context.Context, connectorID, userID string) (bool, error) {
-	connector, err := s.connectorDAO.GetByID(ctx, dao.DB, connectorID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, ErrConnectorNotFound
-		}
-		return false, err
-	}
-	return s.canAccessConnector(ctx, connector, userID)
-}
-
 // TestConnector validates connector settings without persisting or syncing.
-func (s *ConnectorService) TestConnector(ctx context.Context, connectorID, userID string, config entity.JSONMap) error {
+func (s *ConnectorService) TestConnector(ctx context.Context, connectorID string, config entity.JSONMap) error {
 	var storedConnector *entity.Connector
 	if connectorID != "" {
-		ok, err := s.accessible(ctx, connectorID, userID)
-		if err != nil && !errors.Is(err, ErrConnectorNotFound) {
-			return err
+		permissionErr := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}, permission.OperationUse)
+		if permissionErr != nil && !errors.Is(permissionErr, permission.ErrResourceNotFound) {
+			return permissionErr
 		}
-		if err == nil && !ok {
-			return ErrConnectorNoAuth
-		}
-		if err == nil {
-			storedConnector, err = s.connectorDAO.GetByID(ctx, dao.DB, connectorID)
-			if err != nil {
+		if errors.Is(permissionErr, permission.ErrResourceNotFound) {
+			if config == nil {
 				return ErrConnectorNotFound
 			}
-		}
-		if errors.Is(err, ErrConnectorNotFound) && config == nil {
-			return ErrConnectorNotFound
+			// A caller may test settings for an unsaved connector by supplying a
+			// request config, but must not use that path to test an existing
+			// connector they cannot access.
+			if _, lookupErr := s.connectorDAO.GetByID(ctx, dao.DB, connectorID); lookupErr == nil {
+				return ErrConnectorNotFound
+			} else if !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+				return lookupErr
+			}
+		} else {
+			loadedConnector, err := s.connectorDAO.GetByID(ctx, dao.DB, connectorID)
+			if err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrConnectorNotFound
+				}
+				return err
+			}
+			storedConnector = loadedConnector
 		}
 	}
 
 	source, connectorConfig, err := testConnectorSettings(storedConnector, config)
 	if err != nil {
+		return err
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, permission.Feature("data_source::"+source), permission.ActionEnable); err != nil {
 		return err
 	}
 	connector, err := s.connectorRegistry.OpenFromConfig(source, connectorConfig)
@@ -446,16 +521,19 @@ func testConnectorSettings(stored *entity.Connector, request entity.JSONMap) (st
 	var config entity.JSONMap
 	if stored != nil {
 		source = strings.TrimSpace(stored.Source)
-		config = stored.Config
+		config = entity.JSONMap(stored.Config)
 	}
+	fromRequest := false
 	if request != nil {
 		if value := strings.TrimSpace(stringConfigValue(request["source"])); value != "" {
 			source = value
 		}
 		if nested, ok := request["config"]; ok {
 			config = jsonMapValue(nested)
+			fromRequest = true
 		} else if _, ok := request["source"]; !ok {
 			config = request
+			fromRequest = true
 		}
 	}
 	if source == "" {
@@ -464,7 +542,18 @@ func testConnectorSettings(stored *entity.Connector, request entity.JSONMap) (st
 	if config == nil {
 		return "", nil, fmt.Errorf("connector configuration is missing")
 	}
-	return source, config, nil
+	if fromRequest {
+		if common.HasEncryptedConnectorCredentials(config) {
+			return "", nil, &syncerconnector.ConnectorValidationError{Message: ErrConnectorEncryptedCredentials.Error()}
+		}
+		return source, config, nil
+	}
+	// Decrypt only the stored fallback, so testing new credentials works without the key.
+	decrypted, err := common.DecryptConnectorCredentials(config)
+	if err != nil {
+		return "", nil, err
+	}
+	return source, decrypted, nil
 }
 
 func jsonMapValue(value any) entity.JSONMap {
@@ -489,13 +578,20 @@ func stringConfigValue(value any) string {
 	}
 }
 
-func (s *ConnectorService) StartGoogleWebOAuth(ctx context.Context, userID, source string, req *StartGoogleWebOAuthRequest) (*StartGoogleWebOAuthResponse, common.ErrorCode, error) {
+func (s *ConnectorService) StartGoogleWebOAuth(ctx context.Context, source string, req *StartGoogleWebOAuthRequest) (*StartGoogleWebOAuthResponse, common.ErrorCode, error) {
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if userID == "" {
+		return nil, common.CodeUnauthorized, permission.ErrUnauthenticated
+	}
 	source = strings.TrimSpace(source)
 	if source == "" {
 		source = "google-drive"
 	}
 	if source != "google-drive" && source != "gmail" {
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid Google OAuth type")
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, permission.Feature("data_source::"+source), permission.ActionEnable); err != nil {
+		return nil, common.CodeForbidden, err
 	}
 
 	if req == nil || len(req.Credentials) == 0 {
@@ -538,10 +634,10 @@ func (s *ConnectorService) StartGoogleWebOAuth(ctx context.Context, userID, sour
 		return nil, common.CodeServerError, err
 	}
 
-	flowID := utility.GenerateUUID()
+	flowID := common.GenerateUUID()
 	authorizationURL, err := buildGoogleAuthorizationURL(authURI, clientID, redirectURI, flowID, googleOAuthScopesForSource(source), codeChallenge)
 	if err != nil {
-		return nil, common.CodeServerError, fmt.Errorf("failed to initialize Google OAuth flow. Please verify the uploaded client configuration")
+		return nil, common.CodeServerError, fmt.Errorf("failed to initialize Google OAuth flow. Please verify the uploaded client configuration: %w", err)
 	}
 
 	redisClient := kvrocks.Get()
@@ -630,7 +726,11 @@ func (s *ConnectorService) GoogleWebOAuthCallback(ctx context.Context, source, s
 	return renderWebOAuthPopup(stateID, true, "Authorization completed successfully.", source)
 }
 
-func (s *ConnectorService) PollGoogleWebOAuthResult(ctx context.Context, userID, source string, req *PollGoogleWebOAuthResultRequest) (*PollGoogleWebOAuthResultResponse, common.ErrorCode, error) {
+func (s *ConnectorService) PollGoogleWebOAuthResult(ctx context.Context, source string, req *PollGoogleWebOAuthResultRequest) (*PollGoogleWebOAuthResultResponse, common.ErrorCode, error) {
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if userID == "" {
+		return nil, common.CodeUnauthorized, permission.ErrUnauthenticated
+	}
 	source = strings.TrimSpace(source)
 	if source != "google-drive" && source != "gmail" {
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid Google OAuth type")
@@ -769,13 +869,14 @@ func exchangeGoogleWebOAuthCode(clientConfig map[string]interface{}, scopes []st
 
 	clientID := strings.TrimSpace(stringValue(webConfig["client_id"]))
 	clientSecret := strings.TrimSpace(stringValue(webConfig["client_secret"]))
-	tokenURI := strings.TrimSpace(stringValue(webConfig["token_uri"]))
-	if tokenURI == "" {
-		tokenURI = googleOAuthTokenURL
+	configuredTokenURI := strings.TrimSpace(stringValue(webConfig["token_uri"]))
+	if configuredTokenURI != "" && configuredTokenURI != googleOAuthTokenURL {
+		return "", fmt.Errorf("invalid Google OAuth client configuration: token_uri must use Google's token endpoint")
 	}
-	if clientID == "" || tokenURI == "" {
+	if clientID == "" {
 		return "", fmt.Errorf("invalid Google OAuth client configuration")
 	}
+	tokenURI := googleOAuthTokenURL
 
 	form := url.Values{}
 	form.Set("client_id", clientID)
@@ -934,9 +1035,13 @@ func webOAuthSourceDisplayName(source string) string {
 	return "OAuth"
 }
 
-func (s *ConnectorService) DeleteConnector(ctx context.Context, connectorID, userID string) (bool, common.ErrorCode, error) {
+func (s *ConnectorService) DeleteConnector(ctx context.Context, connectorID string) (bool, common.ErrorCode, error) {
 	if connectorID == "" {
 		return false, common.CodeDataError, fmt.Errorf("connector_id is required")
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}, permission.OperationDelete); err != nil {
+		code, permissionErr := permissionresponse.NormalizeHidden(err)
+		return false, code, permissionErr
 	}
 
 	connector, err := s.connectorDAO.GetByID(ctx, dao.DB, connectorID)
@@ -945,14 +1050,6 @@ func (s *ConnectorService) DeleteConnector(ctx context.Context, connectorID, use
 			return false, common.CodeDataError, fmt.Errorf("can't find this Connector")
 		}
 		return false, common.CodeServerError, err
-	}
-
-	canAccess, err := s.canAccessConnector(ctx, connector, userID)
-	if err != nil {
-		return false, common.CodeServerError, err
-	}
-	if !canAccess {
-		return false, common.CodeAuthenticationError, fmt.Errorf("no authorization")
 	}
 
 	if err = s.cancelConnectorTasks(ctx, connector.ID); err != nil {
@@ -974,9 +1071,19 @@ type UpdateConnectorRequest struct {
 	Status      string         `json:"status,omitempty"`
 }
 
-func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID, userID string, req *UpdateConnectorRequest) (*entity.Connector, common.ErrorCode, error) {
+func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID string, req *UpdateConnectorRequest) (*entity.Connector, common.ErrorCode, error) {
 	if connectorID == "" {
 		return nil, common.CodeDataError, fmt.Errorf("connector_id is required")
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}, permission.OperationUpdate); err != nil {
+		code, permissionErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, permissionErr
+	}
+	if req != nil && (req.Reschedule || isConnectorCancelStatus(req.Status) || isConnectorScheduleStatus(req.Status)) {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}, permission.OperationRun); err != nil {
+			code, permissionErr := permissionresponse.NormalizeHidden(err)
+			return nil, code, permissionErr
+		}
 	}
 
 	connector, err := s.connectorDAO.GetByID(ctx, dao.DB, connectorID)
@@ -987,24 +1094,34 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID, use
 		return nil, common.CodeServerError, err
 	}
 
-	canAccess, err := s.canAccessConnector(ctx, connector, userID)
-	if err != nil {
-		return nil, common.CodeServerError, err
-	}
-	if !canAccess {
-		return nil, common.CodeAuthenticationError, fmt.Errorf("no authorization")
+	// The response returns the stored credentials. Fail before any write when they
+	// cannot be decrypted; a request with new credentials replaces them instead.
+	if req == nil || req.Config == nil {
+		if _, err = common.DecryptConnectorCredentials(connector.Config); err != nil {
+			return nil, common.CodeServerError, err
+		}
 	}
 
 	updates := map[string]interface{}{}
 	if req != nil {
 		if req.PruneFreq != nil {
+			if *req.PruneFreq <= 0 {
+				return nil, common.CodeDataError, fmt.Errorf("%w: prune_freq got %d", ErrConnectorInvalidFreq, *req.PruneFreq)
+			}
 			updates["prune_freq"] = *req.PruneFreq
 		}
 		if req.RefreshFreq != nil {
+			if *req.RefreshFreq <= 0 {
+				return nil, common.CodeDataError, fmt.Errorf("%w: refresh_freq got %d", ErrConnectorInvalidFreq, *req.RefreshFreq)
+			}
 			updates["refresh_freq"] = *req.RefreshFreq
 		}
 		if req.Config != nil {
-			updates["config"] = req.Config
+			if common.HasEncryptedConnectorCredentials(req.Config) {
+				return nil, common.CodeDataError, ErrConnectorEncryptedCredentials
+			}
+			// GORM writes map update values as given, so the value itself must be the type that encrypts.
+			updates["config"] = entity.ConnectorConfig(req.Config)
 		}
 		if req.TimeoutSecs != nil {
 			updates["timeout_secs"] = *req.TimeoutSecs
@@ -1048,6 +1165,10 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID, use
 		return nil, common.CodeServerError, err
 	}
 
+	connector, err = withDecryptedCredentials(connector)
+	if err != nil {
+		return nil, common.CodeServerError, err
+	}
 	return connector, common.CodeSuccess, nil
 }
 
@@ -1062,12 +1183,16 @@ func isConnectorScheduleStatus(status string) bool {
 }
 
 // RebuildConnector schedules a rebuild for an accessible connector and knowledge base.
-func (s *ConnectorService) RebuildConnector(ctx context.Context, connectorID, userID, kbID string) (bool, common.ErrorCode, error) {
+func (s *ConnectorService) RebuildConnector(ctx context.Context, connectorID, kbID string) (bool, common.ErrorCode, error) {
 	if connectorID == "" {
 		return false, common.CodeDataError, fmt.Errorf("connector_id is required")
 	}
 	if kbID == "" {
 		return false, common.CodeArgumentError, fmt.Errorf("required argument is missing: kb_id")
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}, permission.OperationRun); err != nil {
+		code, permissionErr := permissionresponse.NormalizeHidden(err)
+		return false, code, permissionErr
 	}
 
 	connector, err := s.connectorDAO.GetByID(ctx, dao.DB, connectorID)
@@ -1078,20 +1203,13 @@ func (s *ConnectorService) RebuildConnector(ctx context.Context, connectorID, us
 		return false, common.CodeServerError, err
 	}
 
-	canAccess, err := s.canAccessConnector(ctx, connector, userID)
-	if err != nil {
-		return false, common.CodeServerError, err
-	}
-	if !canAccess {
-		return false, common.CodeAuthenticationError, fmt.Errorf("no authorization")
-	}
-
 	// The caller-supplied kb is targeted by delete + re-sync below, so it must
 	// be accessible to the caller and the connector must be bound to it.
-	if !s.knowledgebaseDAO.Accessible(ctx, dao.DB, kbID, userID) {
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: kbID}, permission.OperationRun); err != nil {
 		common.Warn("rebuild denied: kb not accessible",
-			zap.String("connector_id", connectorID), zap.String("kb_id", kbID), zap.String("user_id", userID))
-		return false, common.CodeAuthenticationError, ErrConnectorNoAuth
+			zap.String("connector_id", connectorID), zap.String("kb_id", kbID), zap.String("user_id", permission.UserIDFromContext(ctx)))
+		code, permissionErr := permissionresponse.Normalize(err)
+		return false, code, permissionErr
 	}
 	bound, err := s.connectorDAO.Connector2KBExists(ctx, dao.DB, connectorID, kbID)
 	if err != nil {
@@ -1099,7 +1217,7 @@ func (s *ConnectorService) RebuildConnector(ctx context.Context, connectorID, us
 	}
 	if !bound {
 		common.Warn("rebuild denied: connector not bound to kb",
-			zap.String("connector_id", connectorID), zap.String("kb_id", kbID), zap.String("user_id", userID))
+			zap.String("connector_id", connectorID), zap.String("kb_id", kbID), zap.String("user_id", permission.UserIDFromContext(ctx)))
 		return false, common.CodeAuthenticationError, ErrConnectorNotBoundToKB
 	}
 
@@ -1126,7 +1244,7 @@ func (s *ConnectorService) RebuildConnector(ctx context.Context, connectorID, us
 }
 
 // ResumeFailedSync schedules a failed sync task to continue from its saved checkpoint.
-func (s *ConnectorService) ResumeFailedSync(ctx context.Context, connectorID, userID string, req *ResumeFailedSyncRequest) (bool, common.ErrorCode, error) {
+func (s *ConnectorService) ResumeFailedSync(ctx context.Context, connectorID string, req *ResumeFailedSyncRequest) (bool, common.ErrorCode, error) {
 	if connectorID == "" {
 		return false, common.CodeDataError, fmt.Errorf("connector_id is required")
 	}
@@ -1142,23 +1260,37 @@ func (s *ConnectorService) ResumeFailedSync(ctx context.Context, connectorID, us
 	if req.TaskID == "" {
 		return false, common.CodeArgumentError, fmt.Errorf("required argument is missing: task_id")
 	}
-	// get connector
-	connector, err := s.connectorDAO.GetByID(ctx, dao.DB, connectorID)
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}, permission.OperationRun); err != nil {
+		code, permissionErr := permissionresponse.NormalizeHidden(err)
+		return false, code, permissionErr
+	}
+	connectorRef := permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}
+	taskScope, err := permission.NewDatabaseChecker(dao.DB).Scope(ctx, permission.ScopeQuery{
+		Kind:      permission.ResourceKindSyncTask,
+		Parent:    connectorRef,
+		Operation: permission.OperationRun,
+		Entry:     &connectorRef,
+		EntryOp:   permission.OperationRun,
+	})
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, common.CodeDataError, fmt.Errorf("can't find this Connector")
+		code, permissionErr := permissionresponse.NormalizeHidden(err)
+		return false, code, permissionErr
+	}
+	taskAccessible := false
+	for _, taskID := range taskScope.ResourceIDs {
+		if taskID == req.TaskID {
+			taskAccessible = true
+			break
 		}
-		return false, common.CodeServerError, err
 	}
-	// check access
-	canAccess, err := s.canAccessConnector(ctx, connector, userID)
-	if err != nil {
-		return false, common.CodeServerError, err
+	if !taskAccessible {
+		code, permissionErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
+		return false, code, permissionErr
 	}
-	if !canAccess {
-		return false, common.CodeAuthenticationError, fmt.Errorf("no authorization")
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: req.KbID}, permission.OperationRun); err != nil {
+		code, permissionErr := permissionresponse.NormalizeHidden(err)
+		return false, code, permissionErr
 	}
-
 	// load the checkpoint
 	loader, ok := getSyncCheckpointLoader()
 	if !ok {
@@ -1179,6 +1311,9 @@ func (s *ConnectorService) ResumeFailedSync(ctx context.Context, connectorID, us
 	if err = s.connectorDAO.ResumeFailedSyncTask(ctx, dao.DB, connectorID, req.KbID, req.TaskID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, common.CodeDataError, fmt.Errorf("failed sync task not found")
+		}
+		if errors.Is(err, dao.ErrConnectorDisabled) {
+			return false, common.CodeDataError, fmt.Errorf("connector is disabled; enable it before resuming a task")
 		}
 		return false, common.CodeServerError, err
 	}
@@ -1250,36 +1385,50 @@ func (s *ConnectorService) deleteConnectorDocumentChunks(ctx context.Context, te
 	}
 }
 
-func (s *ConnectorService) ListLog(ctx context.Context, connectorID, userID string, page, pageSize int) ([]*entity.ConnectorSyncLog, int64, common.ErrorCode, error) {
+func (s *ConnectorService) ListLog(ctx context.Context, connectorID string, page, pageSize int) ([]*entity.ConnectorSyncLog, int64, common.ErrorCode, error) {
 	if connectorID == "" {
 		return nil, 0, common.CodeDataError, fmt.Errorf("connector_id is required")
 	}
 
-	connector, err := s.connectorDAO.GetByID(ctx, dao.DB, connectorID)
+	checker := permission.NewDatabaseChecker(dao.DB)
+	queryScope, scoped, err := checker.SyncLogQueryScope(ctx, connectorID)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, 0, common.CodeDataError, fmt.Errorf("can't find this Connector")
+		code, permissionErr := permissionresponse.NormalizeHidden(err)
+		return nil, 0, code, permissionErr
+	}
+	var taskIDs []string
+	if !scoped {
+		connectorRef := permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}
+		if err := checker.CheckResource(ctx, connectorRef, permission.OperationRead); err != nil {
+			code, permissionErr := permissionresponse.NormalizeHidden(err)
+			return nil, 0, code, permissionErr
 		}
-		return nil, 0, common.CodeServerError, err
-	}
-
-	canAccess, err := s.canAccessConnector(ctx, connector, userID)
-	if err != nil {
-		return nil, 0, common.CodeServerError, err
-	}
-	if !canAccess {
-		return nil, 0, common.CodeAuthenticationError, fmt.Errorf("no authorization")
+		taskScope, err := checker.Scope(ctx, permission.ScopeQuery{
+			Kind:      permission.ResourceKindSyncTask,
+			Parent:    connectorRef,
+			Operation: permission.OperationRead,
+			Entry:     &connectorRef,
+			EntryOp:   permission.OperationRead,
+		})
+		if err != nil {
+			code, permissionErr := permissionresponse.NormalizeHidden(err)
+			return nil, 0, code, permissionErr
+		}
+		taskIDs = taskScope.ResourceIDs
+		if taskScope.Mode != permission.ScopeIDs {
+			taskIDs = []string{}
+		}
 	}
 
 	if page < 1 {
-		page = 1
+		page = common.DefaultPage
 	}
-	if pageSize <= 0 || pageSize > 100 {
-		pageSize = 15
+	if pageSize <= 0 || pageSize > common.MaxPageSize {
+		pageSize = common.DefaultPageSize
 	}
 	offset := (page - 1) * pageSize
 
-	logs, total, err := s.connectorDAO.ListLogsByConnectorID(ctx, dao.DB, connectorID, offset, pageSize)
+	logs, total, err := s.listScopedSyncLogs(ctx, queryScope, scoped, taskIDs, "", offset, pageSize)
 	if err != nil {
 		return nil, 0, common.CodeServerError, fmt.Errorf("failed to fetch connector logs: %w", err)
 	}
@@ -1291,33 +1440,74 @@ func (s *ConnectorService) ListLog(ctx context.Context, connectorID, userID stri
 
 // ListLogs lists sync logs for the current user with pagination.
 // When datasetID is non-empty, only logs of that dataset are returned.
-func (s *ConnectorService) ListLogs(ctx context.Context, userID, datasetID string, page, pageSize int) ([]*entity.ConnectorSyncLog, int64, common.ErrorCode, error) {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return nil, 0, common.CodeDataError, fmt.Errorf("user_id is required")
+func (s *ConnectorService) ListLogs(ctx context.Context, datasetID string, page, pageSize int) ([]*entity.ConnectorSyncLog, int64, common.ErrorCode, error) {
+	if strings.TrimSpace(permission.UserIDFromContext(ctx)) == "" {
+		return nil, 0, common.CodeUnauthorized, permission.ErrUnauthenticated
 	}
 
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
+	if datasetID != "" {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRead); err != nil {
+			code, permissionErr := permissionresponse.NormalizeHidden(err)
+			return nil, 0, code, permissionErr
+		}
+	}
+	checker := permission.NewDatabaseChecker(dao.DB)
+	queryScope, scoped, err := checker.SyncLogQueryScope(ctx, "")
 	if err != nil {
 		return nil, 0, common.CodeServerError, err
 	}
-	tenantIDs = append(tenantIDs, userID)
-
+	var taskIDs []string
+	if !scoped {
+		connectorScope, err := checker.Scope(ctx, permission.ScopeQuery{
+			Kind:      permission.ResourceKindConnector,
+			Operation: permission.OperationRead,
+		})
+		if err != nil {
+			return nil, 0, common.CodeServerError, err
+		}
+		connectorIDs := connectorScope.ResourceIDs
+		if connectorScope.Mode != permission.ScopeIDs {
+			connectorIDs = []string{}
+		}
+		if len(connectorIDs) > 0 {
+			taskRefs, err := s.connectorDAO.ListLinkedSyncTasksByConnectorIDs(ctx, dao.DB, connectorIDs, datasetID)
+			if err != nil {
+				return nil, 0, common.CodeServerError, fmt.Errorf("list sync task candidates: %w", err)
+			}
+			tasksByConnector := make(map[string][]permission.ResourceRef, len(connectorIDs))
+			for _, task := range taskRefs {
+				tasksByConnector[task.ConnectorID] = append(tasksByConnector[task.ConnectorID], permission.ResourceRef{
+					Kind: permission.ResourceKindSyncTask, ID: task.ID,
+				})
+			}
+			for _, connectorID := range connectorIDs {
+				entry := permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}
+				accessible, err := checker.FilterDependencies(ctx, entry, tasksByConnector[connectorID], permission.OperationRead, permission.OperationRead)
+				if err != nil {
+					code, permissionErr := permissionresponse.NormalizeHidden(err)
+					return nil, 0, code, permissionErr
+				}
+				for _, task := range accessible {
+					taskIDs = append(taskIDs, task.ID)
+				}
+			}
+		}
+	}
 	offset, limit := 0, pageSize
 	if pageSize <= 0 {
 		// pageSize == 0 means no pagination: return every matching row.
 		limit = 0
 	} else {
 		if page < 1 {
-			page = 1
+			page = common.DefaultPage
 		}
-		if pageSize > 100 {
-			limit = 15
+		if pageSize > common.MaxPageSize {
+			limit = common.DefaultPageSize
 		}
 		offset = (page - 1) * limit
 	}
 
-	logs, total, err := s.connectorDAO.ListLogs(ctx, dao.DB, tenantIDs, datasetID, offset, limit)
+	logs, total, err := s.listScopedSyncLogs(ctx, queryScope, scoped, taskIDs, datasetID, offset, limit)
 	if err != nil {
 		return nil, 0, common.CodeServerError, fmt.Errorf("failed to fetch sync logs: %w", err)
 	}
@@ -1327,7 +1517,21 @@ func (s *ConnectorService) ListLogs(ctx context.Context, userID, datasetID strin
 	return logs, total, common.CodeSuccess, nil
 }
 
-func (s *ConnectorService) StartBoxWebOAuth(ctx context.Context, userID string, req *StartBoxWebOAuthRequest) (*StartBoxWebOAuthResponse, common.ErrorCode, error) {
+func (s *ConnectorService) listScopedSyncLogs(ctx context.Context, scope permission.QueryScope, scoped bool, taskIDs []string, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
+	if scoped {
+		return s.connectorDAO.ListLogsByQueryScope(ctx, dao.DB, scope, datasetID, offset, limit)
+	}
+	return s.connectorDAO.ListLogsByTaskIDs(ctx, dao.DB, taskIDs, datasetID, offset, limit)
+}
+
+func (s *ConnectorService) StartBoxWebOAuth(ctx context.Context, req *StartBoxWebOAuthRequest) (*StartBoxWebOAuthResponse, common.ErrorCode, error) {
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if userID == "" {
+		return nil, common.CodeUnauthorized, permission.ErrUnauthenticated
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, permission.Feature("data_source::box"), permission.ActionEnable); err != nil {
+		return nil, common.CodeForbidden, err
+	}
 	var clientID, clientSecret, redirectURI string
 	if req != nil {
 		clientID = strings.TrimSpace(req.ClientID)
@@ -1341,7 +1545,7 @@ func (s *ConnectorService) StartBoxWebOAuth(ctx context.Context, userID string, 
 		redirectURI = defaultBoxWebOAuthRedirectURI()
 	}
 
-	flowID := utility.GenerateUUID()
+	flowID := common.GenerateUUID()
 	authorizationURL, err := buildBoxAuthorizationURL(clientID, redirectURI, flowID)
 	if err != nil {
 		return nil, common.CodeServerError, err
@@ -1427,7 +1631,11 @@ func (s *ConnectorService) BoxWebOAuthCallback(ctx context.Context, flowID strin
 	return renderWebOAuthPopup(flowID, true, "Authorization completed successfully.", "box")
 }
 
-func (s *ConnectorService) PollBoxWebOAuthResult(ctx context.Context, userID string, req *PollBoxWebOAuthResultRequest) (*PollBoxWebOAuthResultResponse, common.ErrorCode, error) {
+func (s *ConnectorService) PollBoxWebOAuthResult(ctx context.Context, req *PollBoxWebOAuthResultRequest) (*PollBoxWebOAuthResultResponse, common.ErrorCode, error) {
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if userID == "" {
+		return nil, common.CodeUnauthorized, permission.ErrUnauthenticated
+	}
 	if req == nil || strings.TrimSpace(req.FlowID) == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("required argument is missing: flow_id")
 	}

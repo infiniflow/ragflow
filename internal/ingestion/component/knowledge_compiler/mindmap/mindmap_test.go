@@ -9,6 +9,7 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/utility"
 )
 
@@ -62,6 +63,9 @@ func TestTreeToProducts_ParentLinks(t *testing.T) {
 	entCount, relCount := 0, 0
 	fromTo := map[string]bool{}
 	for _, p := range products {
+		if p.Meta["compile_kwd"] != "mind_map" {
+			t.Errorf("product %s compile_kwd = %v, want mind_map", p.ID, p.Meta["compile_kwd"])
+		}
 		kind, _ := p.Meta["kind"].(string)
 		switch kind {
 		case "entity":
@@ -70,14 +74,11 @@ func TestTreeToProducts_ParentLinks(t *testing.T) {
 			if err := json.Unmarshal([]byte(p.Content), &payload); err != nil {
 				t.Fatalf("entity %q content is not JSON: %v", p.Meta["name"], err)
 			}
-			if payload["name"] != p.Meta["name"] || payload["type"] != "mindmap" {
-				t.Errorf("entity payload = %v, want name=%v and type=mindmap", payload, p.Meta["name"])
+			if payload["name"] != p.Meta["name"] || payload["type"] != "mind_map" {
+				t.Errorf("entity payload = %v, want name=%v and type=mind_map", payload, p.Meta["name"])
 			}
-			if p.Meta["entity_type"] != "mindmap" {
-				t.Errorf("entity %v type = %v, want mindmap", p.Meta["name"], p.Meta["entity_type"])
-			}
-			if p.Meta["compile_kwd"] != "mindmap" {
-				t.Errorf("entity %v compile_kwd = %v, want mindmap", p.Meta["name"], p.Meta["compile_kwd"])
+			if p.Meta["entity_type"] != "mind_map" {
+				t.Errorf("entity %v type = %v, want mind_map", p.Meta["name"], p.Meta["entity_type"])
 			}
 		case "relation":
 			relCount++
@@ -205,6 +206,39 @@ func TestRunRetriesInvalidJSON(t *testing.T) {
 	}
 	if len(outputs.Products) != 3 {
 		t.Fatalf("products = %d, want root, child, and relation", len(outputs.Products))
+	}
+}
+
+func TestRunReportsBatchGenerateUnit(t *testing.T) {
+	// The generation counter advances once per batch (including a batch whose
+	// JSON retries were exhausted), so it must be reported as a batch unit,
+	// not as a number of generated entities.
+	var details []runtime.ProgressDetail
+	base := runtime.WithProgressDetailCallback(t.Context(), func(_ string, d runtime.ProgressDetail) {
+		details = append(details, d)
+	})
+	ctx := runtime.BindComponentDetail(base, "mindmap")
+	_, err := Run(ctx, common.Deps{
+		Chat:     &retryChat{},
+		TenantID: "t1",
+		Progress: progress.Window{Span: 1},
+	}, common.Param{}, common.Inputs{
+		Chunks: []common.Chunk{{ID: "c1", Text: "source text"}},
+		DocID:  "d1",
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if len(details) == 0 {
+		t.Fatal("no progress detail reported")
+	}
+	for _, d := range details {
+		if d.Unit != "batch:generate" {
+			t.Fatalf("unit = %q, want batch:generate (counter tracks batches, not entities)", d.Unit)
+		}
+		if d.Total != 1 || d.Current == 0 {
+			t.Fatalf("position = %d/%d, want a batch position", d.Current, d.Total)
+		}
 	}
 }
 

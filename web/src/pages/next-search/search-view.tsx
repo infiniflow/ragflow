@@ -31,7 +31,14 @@ import { useAutoResizeTextarea } from '@/hooks/use-auto-resize-textarea';
 import { cn } from '@/lib/utils';
 import { isEmpty } from 'lodash';
 import { ListTree, Search, X } from 'lucide-react';
-import { Dispatch, SetStateAction, useEffect, useRef, useState } from 'react';
+import {
+  Dispatch,
+  SetStateAction,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { ISearchAppDetailProps } from '../next-searches/hooks';
 import PdfDrawer from './document-preview-modal';
@@ -42,15 +49,9 @@ import MarkdownContent from './markdown-content';
 import MindMapSheet from './mindmap-sheet';
 import { RAGFlowLogo } from './ragflow-logo';
 import RetrievalDocuments from './retrieval-documents';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import classNames from 'classnames';
 
-const formatMetadataValue = (value: unknown) => {
-  if (Array.isArray(value)) return value.join(', ');
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
-};
 export default function SearchingView({
   setIsSearching,
   searchData,
@@ -80,13 +81,16 @@ export default function SearchingView({
   handleSearch,
   pageSize,
   handleTopChange,
-  showEmbedLogo,
+  showLogo = true,
 }: ISearchReturnProps & {
   setIsSearching?: Dispatch<SetStateAction<boolean>>;
   searchData: ISearchAppDetailProps;
-  showEmbedLogo?: boolean;
+  showLogo?: boolean;
 }) {
   const { t } = useTranslation();
+  const handleLogoClick = useCallback(() => {
+    setIsSearching?.(false);
+  }, [setIsSearching]);
 
   const [searchText, setSearchText] = useState<string>('');
   const [retrievalLoading, setRetrievalLoading] = useState(false);
@@ -106,18 +110,14 @@ export default function SearchingView({
       {/* search header */}
       <div
         className={cn(
-          'relative z-10 px-8 pt-8 flex  text-transparent justify-start items-start w-full h-full',
+          'relative z-10 mx-auto flex h-full w-full max-w-5xl items-start justify-start px-8 pt-8 text-transparent',
         )}
       >
-        <RAGFlowLogo
-          onClick={() => {
-            setIsSearching?.(false);
-          }}
-          showEmbedIcon={showEmbedLogo}
-        ></RAGFlowLogo>
+        {showLogo && <RAGFlowLogo onClick={handleLogoClick} />}
         <div
           className={cn(
-            ' rounded-lg text-primary text-xl sticky flex flex-col justify-center  transform scale-100 ml-16 h-full flex-1 3xl:w-2/3 3xl:flex-none',
+            'rounded-lg text-primary text-xl sticky flex h-full min-w-0 flex-1 flex-col justify-center',
+            showLogo ? 'ml-16 3xl:w-2/3 3xl:flex-none' : 'ml-0',
           )}
         >
           <div className={cn('flex flex-col justify-start items-start w-full')}>
@@ -259,49 +259,36 @@ export default function SearchingView({
                             )}
                             <div
                               dangerouslySetInnerHTML={{
-                                __html: sanitizeHtmlWithImagesAsText(
+                                __html: sanitizeChunkText(
                                   chunk.highlight || chunk.content,
                                 ).trim(),
                               }}
                               className={classNames(
                                 // Keep whitespaces?
-                                'text-wrap break-words whitespace-pre text-base',
+                                'text-wrap break-words whitespace-pre text-base overflow-x-auto scrollbar-thin',
                                 '[&_em]:text-accent-primary [&_em]:not-italic',
+                                '[&_table]:w-full [&_table]:min-w-max [&_table]:border-collapse [&_table]:text-sm',
+                                '[&_th]:border [&_th]:border-border-button [&_th]:bg-bg-card [&_th]:px-2 [&_th]:py-1 [&_th]:text-left',
+                                '[&_td]:border [&_td]:border-border-button [&_td]:px-2 [&_td]:py-1 [&_td]:whitespace-nowrap',
                               )}
                             />
                           </div>
-                          {chunk.document_metadata &&
-                            Object.keys(chunk.document_metadata).length > 0 && (
-                              <div className="flex flex-wrap gap-2 mt-2">
-                                {Object.entries(chunk.document_metadata).map(
-                                  ([key, value]) => (
-                                    <div
-                                      key={key}
-                                      className="text-xs border border-border-default rounded px-2 py-1"
-                                    >
-                                      <span className="text-text-secondary">
-                                        {key}:
-                                      </span>{' '}
-                                      <span className="text-text-primary">
-                                        {formatMetadataValue(value)}
-                                      </span>
-                                    </div>
-                                  ),
-                                )}
-                              </div>
-                            )}
-                          <div
-                            className="flex gap-2 items-center text-xs text-text-secondary border p-1 rounded-lg w-fit mt-3"
-                            onClick={() =>
-                              clickDocumentButton(
-                                chunk.document_id,
-                                chunk as any,
-                              )
-                            }
-                          >
-                            <FileIcon name={chunk.document_keyword}></FileIcon>
-                            {chunk.document_keyword}
-                          </div>
+                          {chunk.document_id !== chunk.dataset_id && (
+                            <div
+                              className="flex gap-2 items-center text-xs text-text-secondary border p-1 rounded-lg w-fit mt-3"
+                              onClick={() =>
+                                clickDocumentButton(
+                                  chunk.document_id,
+                                  chunk as any,
+                                )
+                              }
+                            >
+                              <FileIcon
+                                name={chunk.document_keyword}
+                              ></FileIcon>
+                              {chunk.document_keyword}
+                            </div>
+                          )}
                         </div>
                         {index < chunks.length - 1 && (
                           <div className="w-full border-b border-border-default/80 mt-6 mb-2"></div>
@@ -351,28 +338,28 @@ export default function SearchingView({
                 </div>
               )}
           </div>
-
-          {!mindMapVisible &&
-            !isFirstRender &&
-            !isSearchStrEmpty &&
-            !isEmpty(searchData.search_config.kb_ids) &&
-            searchData.search_config.query_mindmap && (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    onClick={showMindMapModal}
-                    variant={'outline'}
-                    className="absolute top-16 translate-y-2 right-10 z-30 rounded-full size-6"
-                  >
-                    <ListTree />
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent className="w-fit">
-                  {t('chunk.mind')}
-                </PopoverContent>
-              </Popover>
-            )}
         </div>
+        {!mindMapVisible &&
+          !isFirstRender &&
+          !isSearchStrEmpty &&
+          !isEmpty(searchData.search_config.kb_ids) &&
+          searchData.search_config.query_mindmap && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  onClick={showMindMapModal}
+                  variant={'outline'}
+                  // className="absolute top-16 translate-y-2 right-10 z-30 rounded-full size-6"
+                  className=" translate-y-2 ml-2 mt-16 z-30 rounded-full size-6"
+                >
+                  <ListTree />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-fit">
+                {t('chunk.mind')}
+              </PopoverContent>
+            </Popover>
+          )}
         {mindMapVisible && (
           <MindMapSheet
             visible={mindMapVisible}
@@ -394,3 +381,9 @@ export default function SearchingView({
     </section>
   );
 }
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - Constrain search result widths and make wide chunk tables horizontally
+ *   scrollable; this page-specific markup cannot be replaced by an overlay.
+ */

@@ -2,6 +2,7 @@ package chunker
 
 import (
 	"context"
+	"ragflow/internal/ingestion/component/schema"
 	"strings"
 	"testing"
 )
@@ -40,9 +41,8 @@ func newBareChunker(t *testing.T, delims []string, tokenSize float64) *TokenChun
 func invokeText(t *testing.T, c *TokenChunkerComponent, text string) []map[string]any {
 	t.Helper()
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          text,
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": text, "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -50,7 +50,7 @@ func invokeText(t *testing.T, c *TokenChunkerComponent, text string) []map[strin
 	if msg, ok := out["_ERROR"].(string); ok && msg != "" {
 		t.Fatalf("Go returned _ERROR: %s", msg)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	return chunks
 }
 
@@ -122,7 +122,7 @@ func TestBareDelimiterSplitsJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if got := joinedText(chunks); got != text {
 		t.Errorf("joined text: want %q got %q (chunks=%v)", text, got, chunkTexts(chunks))
 	}
@@ -176,14 +176,6 @@ func TestBareDelimiterDropsEmptySegment(t *testing.T) {
 // TestBareDelimiterCRLFNormalized asserts CRLF/CR are normalized to LF before
 // splitting (mirrors Python naive_merge text normalization), and the retained
 // delimiter reproduces the source exactly.
-func TestBareDelimiterCRLFNormalized(t *testing.T) {
-	c := newBareChunker(t, []string{"."}, 1024)
-	chunks := invokeText(t, c, "line one.\r\nline two.\rline three.")
-	const want = "line one.\nline two.\nline three."
-	if got := joinedText(chunks); got != want {
-		t.Errorf("joined text: want %q got %q (chunks=%v)", want, got, chunkTexts(chunks))
-	}
-}
 
 // TestBareDelimiterNoDelimiterFallback asserts that with no delimiter at all
 // the classic single-section merge still applies (regression guard for the

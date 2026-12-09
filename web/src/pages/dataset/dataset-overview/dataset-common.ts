@@ -1,4 +1,5 @@
 export enum LogTabs {
-  FILE_LOGS = 'fileLogs',
-  DATASET_LOGS = 'datasetLogs',
+  FILE_LOGS = 'file',
+  DATASET_LOGS = 'dataset',
+  DATASOURCE_LOGS = 'datasource',
 }

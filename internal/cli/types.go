@@ -43,7 +43,10 @@ const (
 	TokenInactive
 	TokenAdmin
 	TokenServer
+	TokenClient
+	TokenClients
 	TokenAPI
+	TokenAPIS
 	TokenAdd
 	TokenLive
 	TokenHealth
@@ -103,6 +106,9 @@ const (
 	TokenParser
 	TokenPipeline
 	TokenSearch
+	TokenFind
+	TokenWS
+	TokenNew
 	TokenAgent
 	TokenMemories
 	TokenMemory
@@ -178,6 +184,8 @@ const (
 	TokenTasks
 	TokenIngestor
 	TokenIngestors
+	TokenSyncer
+	TokenSyncers
 	TokenStart
 	TokenStop
 	TokenIngestion
@@ -215,6 +223,12 @@ const (
 	TokenError
 	TokenFatal
 	TokenPanic
+	TokenBy
+	TokenDate
+	TokenGroup
+	TokenGroups
+	TokenFeatures
+	TokenDeploy
 	// Literals
 	TokenIdentifier
 	TokenQuotedString

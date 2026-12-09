@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,8 @@ import (
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
+
+	"ragflow/internal/utility"
 )
 
 const (
@@ -210,7 +213,7 @@ func (c *GoogleDriveConnector) buildScopes(ctx context.Context) ([]googleDriveSc
 	scopes := make([]googleDriveScope, 0)
 	includeSharedWithMe := c.effectiveIncludeSharedWithMe()
 	for _, email := range users {
-		if c.includeMyDrives || containsString(c.myDriveEmails, email) {
+		if c.includeMyDrives || slices.Contains(c.myDriveEmails, email) {
 			scopes = append(scopes, googleDriveScope{userEmail: email, corpora: "user", includeSharedWithMe: includeSharedWithMe})
 		}
 	}
@@ -275,7 +278,7 @@ func (c *GoogleDriveConnector) userEmails(ctx context.Context) ([]string, error)
 				return nil, err
 			}
 			for _, user := range page.Users {
-				if user.PrimaryEmail != "" && !containsString(users, user.PrimaryEmail) {
+				if user.PrimaryEmail != "" && !slices.Contains(users, user.PrimaryEmail) {
 					users = append(users, user.PrimaryEmail)
 				}
 			}
@@ -332,7 +335,7 @@ func (c *GoogleDriveConnector) listFilePage(ctx context.Context, scope googleDri
 		return googleDriveFilePage{}, err
 	}
 	query := url.Values{
-		"fields":   {"nextPageToken,files(id,name,mimeType,modifiedTime,createdTime,webViewLink,shortcutDetails,owners(emailAddress),size,md5Checksum,fileExtension)"},
+		"fields":   {"nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime,createdTime,webViewLink,shortcutDetails,owners(emailAddress),size,md5Checksum,fileExtension)"},
 		"pageSize": {strconv.Itoa(googleDriveItemsPerPage)},
 		"orderBy":  {"modifiedTime"},
 		"q":        {googleDriveFileQuery(scope, windowStart, windowEnd)},
@@ -361,11 +364,15 @@ func (c *GoogleDriveConnector) listFilePage(ctx context.Context, scope googleDri
 	return page, err
 }
 
+// listFilePageWithRetry retries rate limits and rejects incomplete search results.
 func (c *GoogleDriveConnector) listFilePageWithRetry(ctx context.Context, scope googleDriveScope, pageToken string, windowStart *time.Time, windowEnd time.Time) (googleDriveFilePage, error) {
 	var lastErr error
 	for attempt := 1; attempt <= googleDriveListRetryCount; attempt++ {
 		page, err := c.listFilePage(ctx, scope, pageToken, windowStart, windowEnd)
 		if err == nil {
+			if page.IncompleteSearch {
+				return googleDriveFilePage{}, fmt.Errorf("Google Drive file search is incomplete; narrow the connector's retrieval scope and retry")
+			}
 			return page, nil
 		}
 		lastErr = err
@@ -382,6 +389,7 @@ func (c *GoogleDriveConnector) listFilePageWithRetry(ctx context.Context, scope 
 	return googleDriveFilePage{}, lastErr
 }
 
+// listFolderIDs lists child folders, failing if any page reports an incomplete search.
 func (c *GoogleDriveConnector) listFolderIDs(ctx context.Context, userEmail, parentID string) ([]string, error) {
 	if c.listFolders != nil {
 		return c.listFolders(ctx, userEmail, parentID)
@@ -395,7 +403,7 @@ func (c *GoogleDriveConnector) listFolderIDs(ctx context.Context, userEmail, par
 	for {
 		query := url.Values{
 			"corpora":                   {"allDrives"},
-			"fields":                    {"nextPageToken,files(id)"},
+			"fields":                    {"nextPageToken,incompleteSearch,files(id)"},
 			"includeItemsFromAllDrives": {"true"},
 			"supportsAllDrives":         {"true"},
 			"pageSize":                  {strconv.Itoa(googleDriveItemsPerPage)},
@@ -407,6 +415,9 @@ func (c *GoogleDriveConnector) listFolderIDs(ctx context.Context, userEmail, par
 		var page googleDriveFilePage
 		if err = c.getJSON(ctx, client, "https://www.googleapis.com/drive/v3/files?"+query.Encode(), &page); err != nil {
 			return nil, err
+		}
+		if page.IncompleteSearch {
+			return nil, fmt.Errorf("Google Drive folder search for %s is incomplete; narrow the connector's retrieval scope and retry", parentID)
 		}
 		for _, file := range page.Files {
 			if file.ID != "" {
@@ -997,8 +1008,9 @@ type googleDriveListRequest struct {
 }
 
 type googleDriveFilePage struct {
-	NextPageToken string            `json:"nextPageToken"`
-	Files         []googleDriveFile `json:"files"`
+	NextPageToken    string            `json:"nextPageToken"`
+	IncompleteSearch bool              `json:"incompleteSearch"`
+	Files            []googleDriveFile `json:"files"`
 }
 
 type googleDriveDrivePage struct {
@@ -1046,7 +1058,7 @@ func (f googleDriveFile) toSourceDocument(userEmail string, allowImages bool) (S
 	}
 	updatedAt := f.updatedAt()
 	fetch := googleDriveFetchReference{FileID: f.ID, UserEmail: userEmail, MimeType: f.MimeType, Name: f.Name, Size: f.Size}
-	fetchKey, _ := json.Marshal(fetch)
+	fetchKey := utility.MustJSON(fetch)
 	metadata := map[string]any{
 		"file_id":       f.ID,
 		"mime_type":     f.MimeType,
@@ -1057,7 +1069,7 @@ func (f googleDriveFile) toSourceDocument(userEmail string, allowImages bool) (S
 		SourceID:           sourceID,
 		SemanticIdentifier: f.Name,
 		Extension:          f.extension(),
-		FetchRef:           &FetchReference{Key: string(fetchKey), SizeHint: f.sizeInt()},
+		FetchRef:           &FetchReference{Key: fetchKey, SizeHint: f.sizeInt()},
 		UpdatedAt:          updatedAt,
 		SizeBytes:          f.sizeInt(),
 		Metadata:           metadata,
@@ -1281,13 +1293,4 @@ func uniqueSorted(values []string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func containsString(values []string, value string) bool {
-	for _, item := range values {
-		if item == value {
-			return true
-		}
-	}
-	return false
 }

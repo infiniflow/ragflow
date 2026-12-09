@@ -19,20 +19,31 @@ package common
 import (
 	"math"
 	"strconv"
+	"strings"
 )
 
 // PyFloat64 is a float64 that serializes to JSON using the same format as Python's json.dumps.
-// Python uses the "shortest unique representation" algorithm (dtoa) for float64,
-// which is equivalent to Go's strconv.FormatFloat with 'g' and precision -1.
-// This ensures deterministic and Python-compatible float serialization.
+// Python prints the shortest digits that round-trip (repr), in positional form with a
+// trailing ".0" for whole numbers, and in exponent form only when the decimal exponent
+// is below -4 or at least 16 (1e-05, 1e+16).
 type PyFloat64 float64
 
 // MarshalJSON implements the json.Marshaler interface for PyFloat64.
-// Uses strconv.FormatFloat with 'g' format and -1 precision to produce
-// the shortest decimal representation that uniquely identifies the float64,
-// matching Python's json.dumps behavior.
+// NaN and infinities have no JSON form and are returned as Go formats them,
+// so json.Marshal reports them as an error.
 func (f PyFloat64) MarshalJSON() ([]byte, error) {
-	return []byte(strconv.FormatFloat(float64(f), 'g', -1, 64)), nil
+	v := float64(f)
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return []byte(strconv.FormatFloat(v, 'g', -1, 64)), nil
+	}
+	if abs := math.Abs(v); abs != 0 && (abs < 1e-4 || abs >= 1e16) {
+		return []byte(strconv.FormatFloat(v, 'e', -1, 64)), nil
+	}
+	s := strconv.FormatFloat(v, 'f', -1, 64)
+	if !strings.Contains(s, ".") {
+		s += ".0"
+	}
+	return []byte(s), nil
 }
 
 // ConvertFloatsToPyFormat recursively converts all float64 values in nested
@@ -95,58 +106,64 @@ func ConvertFloatsToPyFormat(v interface{}) interface{} {
 	}
 }
 
-// PairwiseSum returns the sum of xs computed via pairwise (cascade) summation,
-// matching the error behavior of numpy.sum(): O(log n * eps) instead of
-// the O(n * eps) of a naive left-to-right loop.
-//
-// This implementation matches numpy's exact pairwise summation algorithm:
-//   - For n < 16: uses naive left-to-right sum (matching numpy's small-array optimization)
-//   - For n >= 16: processes pairs left-to-right, carrying any odd element to the end
-//     of the next level. This matches numpy's pairwise reduction in
-//     numpy/core/src/umath/reduction.c.
-//
-// xs is modified in place. Pass a copy if the caller still needs the input.
-//
-// Empty input returns 0; single-element input returns xs[0].
+// PairwiseSum sums xs in the addition order of numpy.sum on a contiguous
+// float64 array. It leaves xs untouched.
 func PairwiseSum(xs []float64) float64 {
-	n := len(xs)
-	if n == 0 {
-		return 0
-	}
+	// NumPy adds the pairwise result to the reduction identity, positive zero.
+	return 0.0 + sumPairwise(xs)
+}
 
-	// For small arrays (n < 16), numpy uses naive left-to-right sum.
-	// This is critical for matching Python's exact float64 results.
-	// Empirically verified: numpy's np.sum() uses naive sum for n < 16.
-	if n < 16 {
-		sum := 0.0
+// sumPairwise follows NumPy's float64 pairwise reduction:
+// https://github.com/numpy/numpy/blob/v2.4.0/numpy/_core/src/umath/loops_utils.h.src
+func sumPairwise(xs []float64) float64 {
+	const laneCount = 8
+	const blockSize = 128
+	n := len(xs)
+
+	if n < laneCount {
+		sum := math.Copysign(0, -1)
 		for _, x := range xs {
 			sum += x
 		}
 		return sum
 	}
 
-	// Pairwise summation matching numpy's algorithm:
-	// Process pairs left-to-right, carry odd element to the end.
-	for n > 1 {
-		m := n / 2
-		for i := 0; i < m; i++ {
-			xs[i] = xs[2*i] + xs[2*i+1]
-		}
-		// If odd length, carry the last element to position m
-		if n%2 != 0 {
-			xs[m] = xs[n-1]
-			n = m + 1
-		} else {
-			n = m
+	if n > blockSize {
+		mid := n / 2
+		mid -= mid % laneCount
+		return sumPairwise(xs[:mid]) + sumPairwise(xs[mid:])
+	}
+
+	lanes := [laneCount]float64(xs[:laneCount])
+	end := n - n%laneCount
+	for i := laneCount; i < end; i += laneCount {
+		for lane, x := range xs[i : i+laneCount] {
+			lanes[lane] += x
 		}
 	}
-	return xs[0]
+
+	sum := ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) +
+		((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]))
+	for _, x := range xs[end:] {
+		sum += x
+	}
+	return sum
 }
 
+// GetInt returns the int behind a value and whether it was a number at all.
+// Callers read values that come from config files, JSON decoding, or a document
+// engine row — the last two hand numbers back as int, int32, int64, float32 or
+// float64 depending on the encoder and the driver, so all of them are accepted.
 func GetInt(value interface{}) (int, bool) {
 	switch v := value.(type) {
 	case int:
 		return v, true
+	case int32:
+		return int(v), true
+	case int64:
+		return int(v), true
+	case float32:
+		return int(v), true
 	case float64:
 		return int(v), true
 	default:

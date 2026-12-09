@@ -16,13 +16,12 @@
 package wiki
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 
+	ragflowcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -70,7 +69,7 @@ func (p *wikiPipeline) runVersionedMap() error {
 		if strings.TrimSpace(chunk.ID) == "" {
 			continue
 		}
-		contentHash := wikiMapHash(firstNonEmpty(chunk.Text, chunk.Content))
+		contentHash := wikiMapHash(common.FirstNonEmpty(chunk.Text, chunk.Content))
 		key := wikiMapHash(strings.Join([]string{
 			p.tenantID,
 			p.datasetID,
@@ -111,7 +110,7 @@ func (p *wikiPipeline) runVersionedMap() error {
 	}
 
 	batches := common.PackBatches(misses, wikiMapTokenBudget, p.deps.Tokenizer)
-	batchExtracts, err := runMapBatches(p.ctx, batches, p.mapBatch)
+	batchExtracts, err := runMapBatches(p.ctx, batches, p.deps.Progress.Sub(0, 6).Sub(0, 2), p.mapBatch)
 	if err != nil {
 		return err
 	}
@@ -159,7 +158,7 @@ func (p *wikiPipeline) runVersionedMap() error {
 		uncacheable = append(uncacheable, chunk)
 	}
 	uncacheableBatches := common.PackBatches(uncacheable, wikiMapTokenBudget, p.deps.Tokenizer)
-	uncachedExtracts, err := runMapBatches(p.ctx, uncacheableBatches, p.mapBatch)
+	uncachedExtracts, err := runMapBatches(p.ctx, uncacheableBatches, p.deps.Progress.Sub(0, 6).Sub(1, 2), p.mapBatch)
 	if err != nil {
 		return err
 	}
@@ -208,18 +207,39 @@ func (p *wikiPipeline) wikiMapTemplateFingerprint() (string, error) {
 	if configured, ok := p.inputs.VariantSpecific["parser_config"].(map[string]any); ok {
 		mapConfig = configured
 	}
+	// Existing MAP results used generic defaults for canonical claim fields.
+	// Refresh only configurations whose claim guidance now renders differently.
+	claimGuidanceFormat := ""
+	claimFields := wikiTemplateFields(mapConfig, "claim")
+	if wikiJoinFields(claimFields, "statement", "\n") != "" || wikiJoinFields(claimFields, "subject", "\n") != "" {
+		claimGuidanceFormat = "statement-subject-v1"
+	}
+	typeGuidanceFormat := ""
+	typeGuidanceLanguage := ""
+	if len(wikiTemplateFields(mapConfig, "entity")) > 0 || len(wikiTemplateFields(mapConfig, "relation")) > 0 {
+		typeGuidanceFormat = "type-description-rule-v1"
+		if normalized := normalizeWikiGuidanceLanguage(p.param.Language); normalized != p.param.Language {
+			typeGuidanceLanguage = normalized
+		}
+	}
 	payload, err := json.Marshal(struct {
-		TemplateID     string         `json:"template_id"`
-		TemplateConfig map[string]any `json:"template_config"`
-		Language       string         `json:"language"`
-		SystemPrompt   string         `json:"system_prompt"`
-		UserTemplate   string         `json:"user_template"`
+		TemplateID           string         `json:"template_id"`
+		TemplateConfig       map[string]any `json:"template_config"`
+		Language             string         `json:"language"`
+		SystemPrompt         string         `json:"system_prompt"`
+		UserTemplate         string         `json:"user_template"`
+		ClaimGuidanceFormat  string         `json:"claim_guidance_format,omitempty"`
+		TypeGuidanceFormat   string         `json:"type_guidance_format,omitempty"`
+		TypeGuidanceLanguage string         `json:"type_guidance_language,omitempty"`
 	}{
-		TemplateID:     p.param.TemplateID,
-		TemplateConfig: mapConfig,
-		Language:       p.param.Language,
-		SystemPrompt:   wikiMapSystem,
-		UserTemplate:   wikiMapUserTemplate,
+		TemplateID:           p.param.TemplateID,
+		TemplateConfig:       mapConfig,
+		Language:             p.param.Language,
+		SystemPrompt:         wikiMapSystem,
+		UserTemplate:         wikiMapUserTemplate,
+		ClaimGuidanceFormat:  claimGuidanceFormat,
+		TypeGuidanceFormat:   typeGuidanceFormat,
+		TypeGuidanceLanguage: typeGuidanceLanguage,
 	})
 	if err != nil {
 		return "", fmt.Errorf("wiki: fingerprint MAP template: %w", err)
@@ -228,8 +248,7 @@ func (p *wikiPipeline) wikiMapTemplateFingerprint() (string, error) {
 }
 
 func wikiMapHash(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:])
+	return ragflowcommon.SHA256Hex(value)
 }
 
 func splitWikiExtractByChunk(extract wikiExtract, batch []common.Chunk) map[string]wikiExtract {

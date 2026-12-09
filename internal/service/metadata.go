@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 
 	"ragflow/internal/common"
@@ -40,13 +41,17 @@ type DocMetaMap map[string]map[string]interface{}
 type MetadataService struct {
 	kbDAO     *dao.KnowledgebaseDAO
 	docEngine engine.DocEngine
+	// metadataFieldDAO reads the recorded field types of hand-added keys, so a
+	// field's type does not have to be re-inferred from its values.
+	metadataFieldDAO *dao.DatasetMetadataFieldDAO
 }
 
 // NewMetadataService creates a new metadata service
 func NewMetadataService() *MetadataService {
 	return &MetadataService{
-		kbDAO:     dao.NewKnowledgebaseDAO(),
-		docEngine: engine.Get(),
+		kbDAO:            dao.NewKnowledgebaseDAO(),
+		docEngine:        engine.Get(),
+		metadataFieldDAO: dao.NewDatasetMetadataFieldDAO(),
 	}
 }
 
@@ -57,6 +62,14 @@ func NewMetadataServiceForTest(kbDAO *dao.KnowledgebaseDAO, docEngine engine.Doc
 		kbDAO:     kbDAO,
 		docEngine: docEngine,
 	}
+}
+
+// Available reports whether the metadata store is wired. A service built without an
+// engine cannot read or write metadata, so a caller that only wants to know whether
+// a write changed something can skip the store instead of dereferencing a nil
+// engine.
+func (s *MetadataService) Available() bool {
+	return s != nil && s.docEngine != nil
 }
 
 // BuildMetadataIndexName constructs the metadata index name for a tenant
@@ -90,17 +103,8 @@ func (s *MetadataService) GetTenantIDByKBID(ctx context.Context, kbID string) (s
 	return dao.GetTenantIDByKBID(ctx, dao.DB, kbID)
 }
 
-// GetTenantIDByKBIDs retrieves tenant ID from the first knowledge base ID in the list
-func (s *MetadataService) GetTenantIDByKBIDs(ctx context.Context, kbIDs []string) (string, error) {
-	if len(kbIDs) == 0 {
-		return "", fmt.Errorf("no kb_ids provided")
-	}
-	return dao.GetTenantIDByKBID(ctx, dao.DB, kbIDs[0])
-}
-
 // SearchMetadataResponse holds the result of a metadata search
 type SearchMetadataResponse struct {
-	IndexName       string
 	MetadataRecords []map[string]interface{}
 }
 
@@ -111,9 +115,11 @@ func (s *MetadataService) SearchMetadata(ctx context.Context, kbID, tenantID str
 		Offset:   0,
 		Limit:    size,
 		Filter: map[string]interface{}{
-			"id":    docIDs,
 			"kb_id": kbID,
 		},
+	}
+	if len(docIDs) > 0 {
+		searchReq.Filter["id"] = docIDs
 	}
 
 	searchResult, err := s.docEngine.SearchMetadata(ctx, searchReq)
@@ -122,40 +128,38 @@ func (s *MetadataService) SearchMetadata(ctx context.Context, kbID, tenantID str
 	}
 
 	return &SearchMetadataResponse{
-		IndexName:       BuildMetadataIndexName(tenantID),
 		MetadataRecords: searchResult.MetadataRecords,
 	}, nil
 }
 
-// SearchMetadataByKBs searches the metadata index for multiple knowledge bases
+// SearchMetadataByKBs searches each tenant's metadata store, with size as the
+// per-tenant limit and the KB filter scoped to that tenant.
 func (s *MetadataService) SearchMetadataByKBs(ctx context.Context, kbIDs []string, size int) (*SearchMetadataResponse, error) {
 	if len(kbIDs) == 0 {
 		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
 	}
 
-	tenantID, err := s.GetTenantIDByKBIDs(ctx, kbIDs)
+	groups, err := dao.GroupKBIDsByTenant(ctx, dao.DB, kbIDs)
 	if err != nil {
 		return nil, err
 	}
 
-	searchReq := &types.SearchMetadataRequest{
-		TenantID: tenantID,
-		Offset:   0,
-		Limit:    size,
-		Filter: map[string]interface{}{
-			"kb_id": kbIDs,
-		},
+	response := &SearchMetadataResponse{MetadataRecords: make([]map[string]interface{}, 0)}
+	for _, group := range groups {
+		searchReq := &types.SearchMetadataRequest{
+			TenantID: group.TenantID,
+			Limit:    size,
+			Filter: map[string]interface{}{
+				"kb_id": group.KBIDs,
+			},
+		}
+		searchResult, err := s.docEngine.SearchMetadata(ctx, searchReq)
+		if err != nil {
+			return nil, fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
+		}
+		response.MetadataRecords = append(response.MetadataRecords, searchResult.MetadataRecords...)
 	}
-
-	searchResult, err := s.docEngine.SearchMetadata(ctx, searchReq)
-	if err != nil {
-		return nil, fmt.Errorf("search failed: %w", err)
-	}
-
-	return &SearchMetadataResponse{
-		IndexName:       BuildMetadataIndexName(tenantID),
-		MetadataRecords: searchResult.MetadataRecords,
-	}, nil
+	return response, nil
 }
 
 // MetadataForDocIDs returns doc_id → its metadata fields, reading ONLY the given documents
@@ -225,8 +229,12 @@ func (s *MetadataService) GetFlattedMetaByKBs(ctx context.Context, kbIDs []strin
 		return make(common.MetaData), nil
 	}
 
-	// Get metadata for all docs in KBs (use large limit like Python's 10000)
-	result, err := s.SearchMetadataByKBs(ctx, kbIDs, 10000)
+	limit := 10000
+	if engine.Type(s.docEngine) == engine.EngineOpenGauss {
+		// Read each tenant's complete result in one repeatable-read snapshot.
+		limit = math.MaxInt
+	}
+	result, err := s.SearchMetadataByKBs(ctx, kbIDs, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -384,15 +392,42 @@ func ConvertSearchResultToDocMeta(chunks []map[string]interface{}) DocMetaMap {
 	return metaByDoc
 }
 
-// FetchDocMetaByKB fetches document metadata from ES for each KB.
+// FetchDocMetaByKB fetches document metadata for every KB while keeping each
+// engine request within the result window. The per-KB document lists are
+// combined into bounded batches keyed by all KB IDs and a slice of document
+// IDs; the store is queried once per window instead of once per KB. A failed
+// batch contributes nothing but does not discard metadata from other batches,
+// matching the old per-KB best-effort behavior.
 func (s *MetadataService) FetchDocMetaByKB(ctx context.Context, docIDsByKB KBDocIDsMap, tenantID string) DocMetaMap {
 	metaByDoc := make(DocMetaMap)
-	for kbID, docIDs := range docIDsByKB {
-		result, err := s.SearchMetadata(ctx, kbID, tenantID, docIDs, len(docIDs))
+	kbIDs := make([]string, 0, len(docIDsByKB))
+	docIDs := make([]string, 0)
+	for kbID, ids := range docIDsByKB {
+		if len(ids) == 0 {
+			continue
+		}
+		kbIDs = append(kbIDs, kbID)
+		docIDs = append(docIDs, ids...)
+	}
+	if len(kbIDs) == 0 || s.docEngine == nil {
+		return metaByDoc
+	}
+
+	for start := 0; start < len(docIDs); start += common.MAX_RESULT_WINDOW {
+		end := min(start+common.MAX_RESULT_WINDOW, len(docIDs))
+		searchReq := &types.SearchMetadataRequest{
+			TenantID: tenantID,
+			Limit:    end - start,
+			Filter: map[string]interface{}{
+				"kb_id": kbIDs,
+				"id":    docIDs[start:end],
+			},
+		}
+		searchResult, err := s.docEngine.SearchMetadata(ctx, searchReq)
 		if err != nil {
 			continue
 		}
-		for docID, meta := range ConvertSearchResultToDocMeta(result.MetadataRecords) {
+		for docID, meta := range ConvertSearchResultToDocMeta(searchResult.MetadataRecords) {
 			metaByDoc[docID] = meta
 		}
 	}
@@ -515,7 +550,7 @@ func ExtractMetaFields(chunk map[string]interface{}) (map[string]interface{}, er
 	return metaFields, nil
 }
 
-// mergeFieldValues merges two field values when the same key appears multiple times
+// MergeFieldValues merges two field values when the same key appears multiple times
 // If both are arrays, append all elements. If one is array and other is string, append string to array.
 // Returns []interface{} with all merged values (flattened).
 func MergeFieldValues(existing, new interface{}) []interface{} {

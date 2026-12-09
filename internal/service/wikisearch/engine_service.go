@@ -5,14 +5,12 @@ import (
 	"fmt"
 	"strings"
 
+	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 )
 
-// compileKWDWikiPage is the canonical compile_kwd for compiled wiki pages. It
-// must match Python's WIKI_PAGE_COMPILE_KWD ("wiki_page", wiki.py:1661) AND the
-// Go compiler's variantCompileKWD[VariantWiki] (component.go), so both Python-
-// and Go-produced wiki pages are surfaced by this service.
+// compileKWDWikiPage identifies the wiki page role.
 const compileKWDWikiPage = "wiki_page"
 
 // tenantIndexName returns the tenant-scoped chunk index name
@@ -59,7 +57,7 @@ func (s *engineWikiService) AvailableFor(ctx context.Context, tenantID string, d
 		KbIDs:      datasetIDs,
 		Limit:      1,
 		Filter: map[string]interface{}{
-			"compile_kwd":   compileKWDWikiPage,
+			"type_kwd":      compileKWDWikiPage,
 			"available_int": 1,
 		},
 	})
@@ -91,12 +89,9 @@ func (s *engineWikiService) QueryPages(ctx context.Context, tenantID string, dat
 			"id", "kb_id", "doc_id", "docnm_kwd", "content_with_weight",
 			"slug_kwd", "source_chunk_ids",
 		},
-		// Discriminate wiki pages by compile_kwd="wiki_page". There is NO
-		// "kc_kind" column in the chunk schema (infinity_mapping.json:47-56), so
-		// it must not be used as a filter. Sections (page.go kind:"section") are
-		// stamped compile_kwd="wiki_section", so this filter returns pages only.
+		// Page roles exclude sections and internal wiki state.
 		Filter: map[string]interface{}{
-			"compile_kwd":   compileKWDWikiPage,
+			"type_kwd":      compileKWDWikiPage,
 			"available_int": 1,
 		},
 		MatchExprs: []interface{}{
@@ -117,18 +112,18 @@ func (s *engineWikiService) QueryPages(ctx context.Context, tenantID string, dat
 		// Engine raw rows carry the chunk id under "id" (shimmed to _id) and the
 		// dataset under "kb_id". Normalize explicitly to the agent chunk shape
 		// (chunk_id/dataset_id) so a stable id and KB scope are never lost.
-		id := firstString(row["id"])
-		datasetID := firstString(row["kb_id"])
-		content := firstString(row["content_with_weight"])
+		id := common.FirstEngineString(row["id"])
+		datasetID := common.FirstEngineString(row["kb_id"])
+		content := common.FirstEngineString(row["content_with_weight"])
 		if id == "" && content == "" {
 			continue
 		}
-		docID := firstString(row["doc_id"])
+		docID := common.FirstEngineString(row["doc_id"])
 		chunk := map[string]interface{}{
 			"chunk_id": id, "content_with_weight": content,
-			"doc_id": docID, "docnm_kwd": firstString(row["docnm_kwd"]),
+			"doc_id": docID, "docnm_kwd": common.FirstEngineString(row["docnm_kwd"]),
 			"dataset_id":    datasetID,
-			"wiki_slug_kwd": firstString(row["slug_kwd"]),
+			"wiki_slug_kwd": common.FirstEngineString(row["slug_kwd"]),
 		}
 		if src := stringArray(row["source_chunk_ids"]); len(src) > 0 {
 			chunk["source_chunk_ids"] = src
@@ -136,7 +131,7 @@ func (s *engineWikiService) QueryPages(ctx context.Context, tenantID string, dat
 		out.Chunks = append(out.Chunks, chunk)
 		if docID != "" && !seenDoc[docID] {
 			seenDoc[docID] = true
-			out.DocAggs = append(out.DocAggs, map[string]interface{}{"doc_id": docID, "doc_name": firstString(row["docnm_kwd"])})
+			out.DocAggs = append(out.DocAggs, map[string]interface{}{"doc_id": docID, "doc_name": common.FirstEngineString(row["docnm_kwd"])})
 		}
 	}
 	return out, nil
@@ -175,33 +170,12 @@ func (s *engineWikiService) BackfillChunks(ctx context.Context, tenantID string,
 		// GetChunk rows also carry id/kb_id (ES shims id to _id; source["id"]
 		// set in chunk.go:1991). Normalize to the agent chunk shape.
 		out = append(out, map[string]interface{}{
-			"chunk_id": firstString(m["id"]), "content_with_weight": firstString(m["content_with_weight"]),
-			"doc_id": firstString(m["doc_id"]), "docnm_kwd": firstString(m["docnm_kwd"]),
-			"dataset_id": firstString(m["kb_id"]),
+			"chunk_id": common.FirstEngineString(m["id"]), "content_with_weight": common.FirstEngineString(m["content_with_weight"]),
+			"doc_id": common.FirstEngineString(m["doc_id"]), "docnm_kwd": common.FirstEngineString(m["docnm_kwd"]),
+			"dataset_id": common.FirstEngineString(m["kb_id"]),
 		})
 	}
 	return out, nil
-}
-
-// firstString returns the first string of a possibly array-shaped engine field
-// value (the document engine surfaces keyword fields as arrays), matching the
-// firstStringValue helper used by the artifact service.
-func firstString(v interface{}) string {
-	switch t := v.(type) {
-	case string:
-		return t
-	case []string:
-		if len(t) > 0 {
-			return t[0]
-		}
-	case []interface{}:
-		if len(t) > 0 {
-			if s, ok := t[0].(string); ok {
-				return s
-			}
-		}
-	}
-	return ""
 }
 
 func stringArray(v interface{}) []string {

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -35,9 +36,10 @@ import (
 	"go.uber.org/zap"
 )
 
-// Elasticsearch it pushes the regex down to a native `regexp` query; on engines
-// without native regex support it falls back to a broad recall + in-memory RE2
-// filter. It is stateless and safe to share across goroutines.
+// Elasticsearch it pushes the regex down to a native `regexp` query, and on
+// Infinity to a native `regex()` filter; on engines without native regex
+// support it falls back to a broad recall + in-memory RE2 filter. It is
+// stateless and safe to share across goroutines.
 type GrepAdapter struct {
 	docEngine engine.DocEngine
 }
@@ -48,72 +50,24 @@ func NewGrepAdapter(docEngine engine.DocEngine) *GrepAdapter {
 }
 
 // regexpSearchable is the narrow engine capability for native regex search.
-// *elasticsearch.Engine implements it; other engines do not.
+// *elasticsearch.Engine and *infinity.Engine implement it; other engines do not.
 type regexpSearchable interface {
 	SearchByRegexp(ctx context.Context, req *enginetypes.RegexpSearchRequest) (*enginetypes.SearchResult, error)
 }
 
 // ListByDocIDs reads the full original chunks belonging to the given document
 // ids, skipping graph (relation/entity/location) chunks so callers get the
-// actual document text. It backs the list_chunks deep-read runtime.
-// Because content_with_weight is now a searchable keyword field, it reads the
-// docs' chunks directly via the regexp pushdown (match-all "." scoped by
-// doc_id), no longer needing a content_ltks-based general recall.
+// actual document text. It reads through a pure metadata filter scoped by
+// doc_id, never through content matching.
 func (g *GrepAdapter) ListByDocIDs(ctx context.Context, req runtime.GrepRequest) ([]runtime.RetrievalChunk, error) {
 	if g == nil || g.docEngine == nil {
 		return nil, runtime.ErrGrepServiceMissing
 	}
-	docIDs := nonEmptyStrings(req.DocScope)
-	if len(docIDs) == 0 {
+	if len(nonEmptyStrings(req.DocScope)) == 0 {
 		return nil, nil
 	}
-	// Use a derived engine context with no per-query timeout, same rationale
-	// as Grep.
-	ectx, ecancel := engineCallContext(ctx)
-	defer ecancel()
-
-	se, ok := g.docEngine.(regexpSearchable)
-	if !ok {
-		return nil, runtime.ErrRegexpNotSupported
-	}
-	// Match-all on the (now keyword) content_with_weight, scoped to the docs,
-	// restricted to ordinary text chunks (available_int=1, no compile_kwd). When
-	// the caller requests a sort (e.g. reading order), push it down so ES returns
-	// the deterministic first page.
-	res, err := se.SearchByRegexp(ectx, &enginetypes.RegexpSearchRequest{
-		TenantID:     req.TenantID,
-		KbIDs:        req.DatasetIDs,
-		Pattern:      ".*",
-		Sort:         sortExprFromFields(req.Sort), // reading order: doc_id, page_num_int, chunk_order_int
-		SelectFields: req.SelectFields,
-		ReturnAll:    true,
-		Filter: map[string]interface{}{
-			"available_int": 1,
-			"doc_id":        docIDs,
-			"must_not":      map[string]interface{}{"exists": "compile_kwd"},
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list_chunks: deep-read recall: %w", err)
-	}
-
-	out := make([]runtime.RetrievalChunk, 0, len(res.Chunks))
-	for _, raw := range res.Chunks {
-		content := contentWithWeightFromRaw(raw)
-		if content == "" || isGraphChunkContent(content) {
-			continue
-		}
-		out = append(out, runtime.RetrievalChunk{
-			ID:           runtime.FirstStringFromMap(raw, "id", "_id"),
-			Content:      content,
-			DocumentID:   runtime.StringFromMap(raw, "doc_id"),
-			DocumentName: runtime.StringFromMap(raw, "docnm_kwd"),
-			DatasetID:    runtime.StringFromMap(raw, "kb_id"),
-			ChunkIndex:   runtime.IntFromMap(raw, "chunk_order_int"),
-			PageNum:      runtime.IntFromMap(raw, "page_num_int"),
-		})
-	}
-	return out, nil
+	req.ChunkScope = nil
+	return g.fetchScoped(ctx, req, req.SelectFields, true)
 }
 
 // resolveDocumentOwner looks up a document row by id via MySQL. It is a
@@ -156,7 +110,7 @@ func (g *GrepAdapter) ResolveDocDatasetID(ctx context.Context, req runtime.GrepR
 	}
 	// Enforce the bound scope: a doc whose owning dataset is not in the bound set
 	// must not be deep-read, even if the model guessed a valid-looking doc_id.
-	if !containsString(req.DatasetIDs, kbID) {
+	if !slices.Contains(req.DatasetIDs, kbID) {
 		return "", fmt.Errorf("list_chunks: document %q belongs to dataset %q outside the bound dataset scope", docIDs[0], kbID)
 	}
 	return kbID, nil
@@ -177,11 +131,23 @@ func (g *GrepAdapter) FetchChunksByID(ctx context.Context, req runtime.GrepReque
 	return g.fetchScoped(ctx, req, grepChunksSelectFields, true)
 }
 
-// fetchScoped issues one regexp-pushdown match-all query over the scoped docs,
-// narrowed by req.ChunkScope term filter when non-empty. selectFields controls
-// the ES _source payload; withFullContent=false leaves RetrievalChunk.Content
-// empty so the index pass stays lightweight. Results come back in reading
-// order (doc_id, page_num_int, chunk_order_int).
+// deepReadPathFilterSearch tags every list_chunks deep-read log line, so a run
+// can be traced to the filter-based Search rather than the regexp pushdown.
+const deepReadPathFilterSearch = "filter_search"
+
+// deepReadFetchLimit is the single-page window for one deep read. A document has
+// to fit inside the engine's max result window (10 000); a document with more
+// chunks than this is reported as truncated rather than silently cut.
+const deepReadFetchLimit = common.MAX_RESULT_WINDOW
+
+// fetchScoped reads the chunks of scoped documents — optionally narrowed to a
+// set of chunk ids — via a pure metadata filter. Matching on content_with_weight
+// (e.g. a match-all regexp) silently drops chunks longer than an engine's
+// keyword ignore_above limit (10 000 chars on ES, 8 191 on OpenSearch), so
+// scoped deep reads must filter on doc_id/id metadata alone. selectFields
+// controls the _source payload, and withFullContent=false leaves
+// RetrievalChunk.Content empty so the index pass stays lightweight. Results
+// come back in reading order (doc_id, page_num_int, chunk_order_int).
 func (g *GrepAdapter) fetchScoped(
 	ctx context.Context, req runtime.GrepRequest,
 	selectFields []string, withFullContent bool,
@@ -198,30 +164,42 @@ func (g *GrepAdapter) fetchScoped(
 	ectx, ecancel := engineCallContext(ctx)
 	defer ecancel()
 
-	se, ok := g.docEngine.(regexpSearchable)
-	if !ok {
-		return nil, runtime.ErrRegexpNotSupported
-	}
+	// Scope filter: ordinary text chunks (available_int=1, no compile_kwd),
+	// narrowed to the requested docs and/or chunk ids.
 	filter := map[string]interface{}{
 		"available_int": 1,
-		"doc_id":        docIDs,
 		"must_not":      map[string]interface{}{"exists": "compile_kwd"},
 	}
-	if ids := nonEmptyStrings(req.ChunkScope); len(ids) > 0 {
-		filter["id"] = ids
+	if len(docIDs) > 0 {
+		filter["doc_id"] = docIDs
+	}
+	if len(chunkIDs) > 0 {
+		filter["id"] = chunkIDs
 	}
 
-	res, err := se.SearchByRegexp(ectx, &enginetypes.RegexpSearchRequest{
-		TenantID:     req.TenantID,
+	sortFields := req.Sort
+	if len(sortFields) == 0 {
+		sortFields = grepChunksSortFields
+	}
+
+	res, err := g.docEngine.Search(ectx, &enginetypes.SearchRequest{
+		IndexNames:   IndexNamesFor(ctx, req.DatasetIDs),
 		KbIDs:        req.DatasetIDs,
-		Pattern:      ".*",
-		Sort:         sortExprFromFields(grepChunksSortFields),
-		SelectFields: selectFields,
-		ReturnAll:    true,
+		Limit:        deepReadFetchLimit,
 		Filter:       filter,
+		SelectFields: selectFields,
+		OrderBy:      sortExprFromFields(sortFields),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list_chunks: scoped recall: %w", err)
+	}
+	// A document with more chunks than deepReadFetchLimit loses its tail;
+	// warn because neighbor math assumes a complete index.
+	if res.Total > int64(len(res.Chunks)) {
+		common.WarnCtx(ctx, "agentic_rag: list_chunks deep read TRUNCATED by the engine result window",
+			zap.String("path", deepReadPathFilterSearch),
+			zap.Int("returned", len(res.Chunks)), zap.Int64("total", res.Total),
+			zap.Int("limit", deepReadFetchLimit))
 	}
 
 	out := make([]runtime.RetrievalChunk, 0, len(res.Chunks))
@@ -281,13 +259,18 @@ func (g *GrepAdapter) Grep(ctx context.Context, req runtime.GrepRequest) ([]runt
 	ectx, ecancel := engineCallContext(ctx)
 	defer ecancel()
 
-	// Path 1: native regex pushdown (Elasticsearch). With content_with_weight
-	// mapped as a searchable keyword field, ES regexp matching is the sole path;
-	// there is intentionally no in-memory RE2 fallback (a pushdown failure is a
-	// real error the caller should surface, not silently "no matches").
+	// Path 1: native regex pushdown (Elasticsearch, Infinity). With
+	// content_with_weight mapped as a searchable keyword field, native regexp
+	// matching is the sole path; there is intentionally no in-memory RE2
+	// fallback (a pushdown failure is a real error the caller should surface,
+	// not silently "no matches").
 	if se, ok := g.docEngine.(regexpSearchable); ok {
+		indexNames := IndexNamesFor(ctx, req.DatasetIDs)
+		if len(indexNames) == 0 {
+			return nil, runtime.ErrCorpusScopeUnresolved
+		}
 		res, err := se.SearchByRegexp(ectx, &enginetypes.RegexpSearchRequest{
-			TenantID:     req.TenantID,
+			IndexNames:   indexNames,
 			KbIDs:        req.DatasetIDs,
 			Pattern:      req.Pattern,
 			Sort:         sortExprFromFields(req.Sort), // same reading order as list_chunks
@@ -300,7 +283,7 @@ func (g *GrepAdapter) Grep(ctx context.Context, req runtime.GrepRequest) ([]runt
 		return translateGrepChunks(res.Chunks), nil
 	}
 
-	// Non-ES engines do not implement regex matching on chunk content; surface
+	// Engines without native regex support cannot match on chunk content; surface
 	// an explicit error rather than returning (empty) regex "matches".
 	return nil, runtime.ErrRegexpNotSupported
 }
@@ -318,13 +301,6 @@ const (
 	// noise while under-fetching loses recall the caveat cannot recover.
 	grepDegradeTopNFactor = 4
 )
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
 
 // degradeGrep recovers from a pushdown the engine refused, in three steps,
 // cheapest and most faithful first.
@@ -378,8 +354,7 @@ func degradeGrep(
 				Queries:    queries,
 				DatasetIDs: req.DatasetIDs,
 				DocScope:   req.DocScope,
-				TopN:       maxInt(req.Limit, grepChunksMaxResults) * grepDegradeTopNFactor,
-				TenantID:   req.TenantID,
+				TopN:       max(req.Limit, grepChunksMaxResults) * grepDegradeTopNFactor,
 			})
 			if bmErr == nil && len(chunks) > 0 {
 				common.WarnCtx(ctx, "agentic_rag: grep pushdown degraded to a lexical prefilter (approximate coverage)",
@@ -399,9 +374,9 @@ func degradeGrep(
 	return nil, "", pushErr
 }
 
-// pushdownWarning keeps the original ES rejection visible whenever a fallback
-// produces results. The model must distinguish a real regexp result from a
-// result obtained after the engine rejected the requested pattern.
+// pushdownWarning keeps the original pushdown rejection visible whenever a
+// fallback produces results. The model must distinguish a real regexp result
+// from a result obtained after the engine rejected the requested pattern.
 func pushdownWarning(pushErr error, detail string) string {
 	if detail == "" {
 		detail = "the pattern was split into smaller regexp branches and the returned matches were verified with the original Go regexp"
@@ -413,7 +388,7 @@ func pushdownWarning(pushErr error, detail string) string {
 	if r := []rune(summary); len(r) > 400 {
 		summary = string(r[:400]) + "…"
 	}
-	return fmt.Sprintf("ES regexp query was rejected: %s. %s", summary, detail)
+	return fmt.Sprintf("regexp query was rejected by the engine: %s. %s", summary, detail)
 }
 
 // grepBySplitAlternation pushes each top-level alternation branch as its own
@@ -619,18 +594,25 @@ func regexpLiteralTokens(branch string) []string {
 // per-query timeout — the run-level smartReasoningTimeout in
 // internal/service/chat_pipeline.go caps the whole agent run. The only concern
 // here is a defensive one: eino's streaming ReAct can hand the tool an
-// already-canceled context right after the model emits tool_calls; deriving
-// from context.Background() in that case keeps the query alive instead of being
-// killed by that streaming artifact. Live parents are honored as-is so genuine
-// run-level cancellation still reaches the engine.
+// already-canceled context right after the model emits tool_calls; dropping
+// that parent's cancellation in that case keeps the query alive instead of
+// being killed by that streaming artifact. Live parents are honored as-is so
+// genuine run-level cancellation still reaches the engine.
+//
+// The dropped-cancellation fallback strips the DEADLINE, not the VALUES: the
+// retrieval tools authorize their datasets from the run's identity, which
+// travels in the context (state.Sys["user_id"], see
+// internal/agent/tool/retrieval_nlp.go). Rebuilding from context.Background()
+// here silently erased that identity — and with it every dataset permission
+// check — whenever the streaming artifact above fired.
 func engineCallContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx.Err() == nil {
 		return context.WithCancel(ctx)
 	}
-	return context.WithCancel(context.Background())
+	return context.WithCancel(context.WithoutCancel(ctx))
 }
 
-// translateGrepChunks converts ES regexp-search result maps into RetrievalChunk.
+// translateGrepChunks converts regexp-search result maps into RetrievalChunk.
 // regexpPushdownHint turns an engine-side regexp rejection into something the
 // caller can act on.
 //
@@ -649,8 +631,8 @@ func engineCallContext(ctx context.Context) (context.Context, context.CancelFunc
 func regexpPushdownHint(pattern string) string {
 	if m := boundedRepetitionRe.FindString(pattern); m != "" {
 		return " Retry WITHOUT the bounded repetition `" + m + "`: the engine compiles a pattern " +
-			"into an automaton with a fixed state budget (it already wraps every pattern in " +
-			"`.*(...).*`), and repetition over CJK text exhausts it. Join the terms with `.*` " +
+			"into a bounded automaton, and repetition over CJK text can exhaust it (Elasticsearch " +
+			"wraps every pattern in `.*(...).*`, which costs more states). Join the terms with `.*` " +
 			"(e.g. `关羽.*杀`) or list them as alternatives (`关羽.*杀|关公.*斩`)."
 	}
 	if backreferenceRe.MatchString(pattern) {
@@ -662,7 +644,7 @@ func regexpPushdownHint(pattern string) string {
 			"express the constraint as plain terms."
 	}
 	return " Retry with a CHEAPER pattern: literal terms joined by `.*`, at most 2-3 alternation " +
-		"branches, no bounded repetition — this pattern exceeded the engine's automaton state budget."
+		"branches, no bounded repetition — this pattern was too expensive for the engine to compile."
 }
 
 var (
@@ -726,15 +708,6 @@ func nonEmptyStrings(in []string) []string {
 }
 
 // containsString reports whether s is present in in.
-func containsString(in []string, s string) bool {
-	for _, v := range in {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
 // isGraphChunkContent reports whether a chunk's content looks like a knowledge
 // graph relation/entity/location JSON payload (e.g.
 // {"head":"何进","relation_type":"鸩杀","tail":"董太后","type":"relation"}) rather

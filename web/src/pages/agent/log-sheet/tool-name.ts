@@ -12,6 +12,32 @@ export function getToolOperatorName(toolName?: string | null) {
   if (normalizedName === Operator.QueritContents.toLowerCase()) {
     return Operator.QueritContents;
   }
+  // Search1API keeps its brand casing, which the generic split below loses.
+  if (normalizedName === Operator.Search1APISearch.toLowerCase()) {
+    return Operator.Search1APISearch;
+  }
+  if (normalizedName === Operator.Search1APICrawl.toLowerCase()) {
+    return Operator.Search1APICrawl;
+  }
+  if (normalizedName === Operator.SearchApiSearch.toLowerCase()) {
+    return Operator.SearchApiSearch;
+  }
+  if (normalizedName === Operator.SpecStreamSearch.toLowerCase()) {
+    return Operator.SpecStreamSearch;
+  }
+  if (normalizedName === Operator.SpecStreamExtract.toLowerCase()) {
+    return Operator.SpecStreamExtract;
+  }
+  // Same for AnySearch, whose brand is one word.
+  if (normalizedName === Operator.AnySearchSearch.toLowerCase()) {
+    return Operator.AnySearchSearch;
+  }
+  if (normalizedName === Operator.AnySearchDiscover.toLowerCase()) {
+    return Operator.AnySearchDiscover;
+  }
+  if (normalizedName === Operator.AnySearchExtract.toLowerCase()) {
+    return Operator.AnySearchExtract;
+  }
 
   return toolName
     .split('_')

@@ -38,7 +38,7 @@ function resolveMinify(value: string | undefined): MinifyValue {
 }
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   // Load env from .env file (also loads .env.local, .env.[mode], .env.[mode].local)
   const env = loadEnv(mode, process.cwd(), '');
 
@@ -85,17 +85,22 @@ export default defineConfig(({ mode }) => {
           },
         ],
       }),
-      createHtmlPlugin({
-        inject: {
-          data: {
-            title: appName,
+      // Its dev middleware rewrites iframe HTML requests to the SPA entry.
+      command === 'build' &&
+        createHtmlPlugin({
+          inject: {
+            data: {
+              title: appName,
+            },
           },
-        },
-      }),
+        }),
       inspectorServer(),
     ],
     resolve: {
       alias: {
+        // Mirror the backend's stub.go / *_ee.go split: OSS resolves the
+        // logical seam to no-op stubs, while EE uses real src/ee files.
+        '@/ee': path.resolve(__dirname, './src/ee-stub'),
         '@': path.resolve(__dirname, './src'),
         '@parent': path.resolve(__dirname, '../'),
       },
@@ -218,7 +223,7 @@ export default defineConfig(({ mode }) => {
       },
       sourcemap: env.VITE_BUILD_SOURCEMAP !== 'false',
       cssCodeSplit: true,
-      target: 'es2015',
+      target: 'es2020',
     },
     esbuild: {
       tsconfigRaw: {

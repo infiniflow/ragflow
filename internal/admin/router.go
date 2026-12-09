@@ -17,6 +17,8 @@
 package admin
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -32,9 +34,9 @@ func NewRouter(handler *Handler) *Router {
 	}
 }
 
-// Setup setup routes
-func (r *Router) Setup(engine *gin.Engine) {
-	SetupEERouter(engine)
+// Setup registers admin routes and returns the handler for the admin listener.
+func (r *Router) Setup(engine *gin.Engine) http.Handler {
+	handler := SetupEERouter(engine)
 
 	// Healthz to get system health
 	engine.GET("/healthz", r.handler.Healthz)
@@ -52,7 +54,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 		//admin.POST("/ingestion/tasks", r.handler.StartIngestionTask)
 		//admin.DELETE("/ingestion", r.handler.CancelIngestionTask) // cancel ingestion
-		//admin.GET("/ingestion/tasks", r.handler.ListIngestionTasks)
 
 		// Protected routes
 		protected := admin.Group("")
@@ -74,7 +75,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 			// Service management
 			protected.GET("/services", r.handler.GetServices)
-			protected.GET("/service_types/:service_type", r.handler.GetServicesByType)
+			protected.GET("/service-types/:service_type", r.handler.GetServicesByType)
 			protected.GET("/services/:service_name", r.handler.GetService)
 			protected.DELETE("/services/:service_name", r.handler.ShutdownService)
 			protected.PUT("/services/:service_name", r.handler.RestartService)
@@ -123,15 +124,11 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.GET("/all-models", r.handler.ListAllModels)
 			protected.GET("/all-models/:model_name", r.handler.ShowModel)
 
-			// Ingestion tasks
-			protected.DELETE("/ingestion/tasks", r.handler.RemoveIngestionTasks)
-			protected.PUT("/ingestion/tasks", r.handler.StopIngestionTasks)
-			protected.GET("/ingestion/tasks", r.handler.ListIngestionTasks)
-
 			RegisterEERouter(protected, r)
 		}
 	}
 
 	// Handle undefined routes
 	engine.NoRoute(r.handler.HandleNoRoute)
+	return handler
 }

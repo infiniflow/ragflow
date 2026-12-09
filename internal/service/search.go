@@ -19,34 +19,29 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
+	"strings"
+
+	"gorm.io/gorm"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/utility"
-	"strings"
+	"ragflow/internal/permission"
+	permissionresponse "ragflow/internal/permission/response"
 )
 
 // SearchService search service
 type SearchService struct {
-	searchDAO     *dao.SearchDAO
-	userTenantDAO *dao.UserTenantDAO
-	datasetDAO    *dao.KnowledgebaseDAO
-	tenantService *TenantService
+	searchDAO  *dao.SearchDAO
+	datasetDAO *dao.KnowledgebaseDAO
 }
 
 // NewSearchService create search service
 func NewSearchService() *SearchService {
 	return &SearchService{
-		searchDAO:     dao.NewSearchDAO(),
-		userTenantDAO: dao.NewUserTenantDAO(),
-		datasetDAO:    dao.NewKnowledgebaseDAO(),
-		tenantService: NewTenantService(),
-	}
-}
-
-func (s *SearchService) SetTenantService(tenantService *TenantService) {
-	if tenantService != nil {
-		s.tenantService = tenantService
+		searchDAO:  dao.NewSearchDAO(),
+		datasetDAO: dao.NewKnowledgebaseDAO(),
 	}
 }
 
@@ -68,6 +63,19 @@ type ListSearchAppsResponse struct {
 	Total      int64                    `json:"total"`
 }
 
+type SearchPermissionFilter struct {
+	ID    string `json:"id"`
+	Count int64  `json:"count"`
+}
+
+type SearchFiltersResponse struct {
+	Filter struct {
+		Owner      []*entity.SearchOwnerFilter `json:"owner"`
+		Permission []SearchPermissionFilter    `json:"permission,omitempty"`
+	} `json:"filter"`
+	Total int64 `json:"total"`
+}
+
 type SearchShareDetail struct {
 	ID           string                 `json:"id"`
 	Avatar       *string                `json:"avatar"`
@@ -80,96 +88,115 @@ type SearchShareDetail struct {
 }
 
 // ListSearches list search apps with advanced filtering (equivalent to list_search_app)
-func (s *SearchService) ListSearches(ctx context.Context, userID string, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string) (*ListSearchAppsResponse, error) {
-	var searches []*entity.SearchListItem
-	var total int64
-	var err error
-
-	if len(ownerIDs) == 0 {
-		searches, total, err = s.searchDAO.ListByTenantIDs(ctx, dao.DB, nil, userID, page, pageSize, terms, keywords)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		ownerIDs, err = s.filterAccessibleSearchOwnerIDs(ctx, userID, ownerIDs)
-		if err != nil {
-			return nil, err
-		}
-		if len(ownerIDs) == 0 {
-			return &ListSearchAppsResponse{
-				SearchApps: []map[string]interface{}{},
-				Total:      0,
-			}, nil
-		}
-
-		searches, total, err = s.searchDAO.ListByOwnerIDs(ctx, dao.DB, ownerIDs, userID, terms, keywords)
-		if err != nil {
-			return nil, err
-		}
-
-		if page > 0 && pageSize > 0 {
-			start := (page - 1) * pageSize
-			end := start + pageSize
-			if start < int(total) {
-				if end > int(total) {
-					end = int(total)
-				}
-				searches = searches[start:end]
-			} else {
-				searches = []*entity.SearchListItem{}
-			}
-		}
+func (s *SearchService) ListSearches(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string, permissionFilter int32) (*ListSearchAppsResponse, error) {
+	checker := permission.NewDatabaseChecker(dao.DB)
+	scope, err := checker.QueryScope(ctx, permission.ScopeQuery{
+		Kind:             permission.ResourceKindSearchApp,
+		Operation:        permission.OperationRead,
+		PermissionFilter: permissionFilter,
+	})
+	if err != nil {
+		return nil, err
+	}
+	searches, total, err := s.searchDAO.ListByQueryScope(ctx, dao.DB, scope, ownerIDs, page, pageSize, terms, keywords)
+	if err != nil {
+		return nil, err
 	}
 
 	// Convert to response format
 	searchApps := make([]map[string]interface{}, len(searches))
-	for i, search := range searches {
-		searchApps[i] = s.toSearchAppResponse(search)
+	refs := make([]permission.ResourceRef, 0, len(searches))
+	for _, search := range searches {
+		refs = append(refs, permission.ResourceRef{
+			Kind: permission.ResourceKindSearchApp,
+			ID:   search.ID,
+		})
 	}
-
+	accesses, err := checker.ResolveAccesses(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	for i, search := range searches {
+		ref := permission.ResourceRef{Kind: permission.ResourceKindSearchApp, ID: search.ID}
+		access, ok := accesses[ref]
+		if !ok {
+			access, err = checker.ResolveAccess(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
+		}
+		searchApps[i] = s.toSearchAppResponse(search)
+		searchApps[i]["operator_permission"] = access.PermissionMask
+	}
 	return &ListSearchAppsResponse{
 		SearchApps: searchApps,
 		Total:      total,
 	}, nil
 }
 
-func (s *SearchService) filterAccessibleSearchOwnerIDs(ctx context.Context, userID string, ownerIDs []string) ([]string, error) {
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
+func (s *SearchService) ListSearchFilters(ctx context.Context) (*SearchFiltersResponse, error) {
+	cachedCtx := permission.WithRequestCache(ctx)
+	checker := permission.NewDatabaseChecker(dao.DB)
+	scopeQuery := permission.ScopeQuery{
+		Kind:      permission.ResourceKindSearchApp,
+		Operation: permission.OperationRead,
+	}
+	scope, err := checker.QueryScope(cachedCtx, scopeQuery)
 	if err != nil {
 		return nil, err
 	}
-
-	allowed := map[string]struct{}{userID: {}}
-	for _, tenantID := range tenantIDs {
-		tenantID = strings.TrimSpace(tenantID)
-		if tenantID != "" {
-			allowed[tenantID] = struct{}{}
+	var total int64
+	if err := scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})).Count(&total).Error; err != nil {
+		return nil, err
+	}
+	owners, err := s.searchDAO.GetOwnerFilterByQuery(cachedCtx, scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})))
+	if err != nil {
+		return nil, err
+	}
+	resp := &SearchFiltersResponse{Total: total}
+	resp.Filter.Owner = owners
+	resp.Filter.Permission = make([]SearchPermissionFilter, 0)
+	if !permission.ResourcePermissionFilterEnabled() {
+		return resp, nil
+	}
+	for _, option := range []struct {
+		id         string
+		permission int32
+	}{
+		{"read", permission.ResourcePermissionRead},
+		{"write", permission.ResourcePermissionWrite},
+		{"manage", permission.ResourcePermissionManage},
+		{"owner", permission.ResourcePermissionOwner},
+	} {
+		filterQuery := scopeQuery
+		filterQuery.PermissionFilter = option.permission
+		filterScope, err := checker.QueryScope(cachedCtx, filterQuery)
+		if err != nil {
+			return nil, err
+		}
+		var count int64
+		if err := filterScope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})).Count(&count).Error; err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			resp.Filter.Permission = append(resp.Filter.Permission, SearchPermissionFilter{ID: option.id, Count: count})
 		}
 	}
-
-	filtered := make([]string, 0, len(ownerIDs))
-	seen := make(map[string]struct{}, len(ownerIDs))
-	for _, ownerID := range ownerIDs {
-		ownerID = strings.TrimSpace(ownerID)
-		if ownerID == "" {
-			continue
-		}
-		if _, ok := allowed[ownerID]; !ok {
-			continue
-		}
-		if _, ok := seen[ownerID]; ok {
-			continue
-		}
-		seen[ownerID] = struct{}{}
-		filtered = append(filtered, ownerID)
-	}
-	return filtered, nil
+	return resp, nil
 }
 
 // toSearchAppResponse converts search model to response format
 func (s *SearchService) toSearchAppResponse(search *entity.SearchListItem) map[string]interface{} {
+	nickname := ""
+	if search.Nickname != nil {
+		nickname = *search.Nickname
+	}
+	if nickname == "" {
+		nickname = search.UserID
+	}
 	result := map[string]interface{}{
 		"id":            search.ID,
+		"user_id":       search.UserID,
 		"tenant_id":     search.TenantID,
 		"name":          search.Name,
 		"description":   search.Description,
@@ -178,7 +205,7 @@ func (s *SearchService) toSearchAppResponse(search *entity.SearchListItem) map[s
 		"create_time":   search.CreateTime,
 		"update_time":   search.UpdateTime,
 		"search_config": BuildSearchConfigResponse(map[string]interface{}(search.SearchConfig)),
-		"nickname":      ownerNickname(search.Nickname, search.TenantID),
+		"nickname":      nickname,
 	}
 
 	if search.Avatar != nil {
@@ -192,34 +219,45 @@ func (s *SearchService) toSearchAppResponse(search *entity.SearchListItem) map[s
 }
 
 // CreateSearchResponse create search response
-// Reference: api/apps/restful_apis/search_api.py::create - returns {"search_id": req["id"]}
+// Returns {"search_id": <search id>}.
 type CreateSearchResponse struct {
 	SearchID string `json:"search_id"` // UUID format
 }
 
 // CreateSearch creates a new search app
-// Reference: api/apps/restful_apis/search_api.py::create
-// Python implementation steps:
+// Steps:
 // 1. Get JSON request body with name (required) and description (optional)
-// 2. Validate name is string, non-empty, and max 255 bytes
+// 2. Validate name is a string, non-empty, and at most 128 characters
 // 3. Generate unique name using duplicate_name(SearchService.query, name, tenant_id)
 // 4. Generate UUID for search ID
 // 5. Set fields: id, name, description, tenant_id, created_by
 // 6. Save to database within DB.atomic() transaction
 // 7. Return {search_id: id} on success
-func (s *SearchService) CreateSearch(ctx context.Context, userID string, name string, description *string) (*CreateSearchResponse, error) {
-	if err := common.ValidateName(name); err != nil {
+func (s *SearchService) CreateSearch(ctx context.Context, name string, description *string) (*CreateSearchResponse, error) {
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	tenantID, err := requireCurrentTenantID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "search", permission.ActionWrite); err != nil {
+		return nil, err
+	}
+	if err := common.ValidateNameRunes(name, common.NameLimit128); err != nil {
 		return nil, err
 	}
 
 	// Generate UUID for search ID (same as Python get_uuid())
-	searchID := utility.GenerateUUID()
+	searchID := common.GenerateUUID()
 
 	// Generate unique name (same as Python duplicate_name)
-	uniqueName, err := common.DuplicateName(func(name string, tid string) bool {
-		existing, _ := s.searchDAO.GetByNameAndTenant(ctx, dao.DB, name, tid)
-		return len(existing) > 0
-	}, name, userID)
+	// search.name is a 128-character column; keep generated names within it.
+	uniqueName, err := common.UniqueName(name, common.NameLimit128, func(candidate string) (bool, error) {
+		existing, err := s.searchDAO.GetByNameAndTenant(ctx, dao.DB, candidate, tenantID)
+		if err != nil {
+			return false, err
+		}
+		return len(existing) > 0, nil
+	})
 
 	if err != nil {
 		return nil, err
@@ -228,7 +266,8 @@ func (s *SearchService) CreateSearch(ctx context.Context, userID string, name st
 	// Create search entity
 	search := &entity.Search{
 		ID:           searchID,
-		TenantID:     userID,
+		UserID:       userID,
+		TenantID:     tenantID,
 		Name:         uniqueName,
 		CreatedBy:    userID,
 		SearchConfig: make(entity.JSONMap),
@@ -243,7 +282,12 @@ func (s *SearchService) CreateSearch(ctx context.Context, userID string, name st
 	search.Status = &status
 
 	// Save to database
-	if err = s.searchDAO.Create(ctx, dao.DB, search); err != nil {
+	if err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.searchDAO.Create(ctx, tx, search); err != nil {
+			return err
+		}
+		return permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{Kind: permission.ResourceKindSearchApp, ID: search.ID})
+	}); err != nil {
 		return nil, fmt.Errorf("failed to create search: %w", err)
 	}
 
@@ -252,35 +296,13 @@ func (s *SearchService) CreateSearch(ctx context.Context, userID string, name st
 	}, nil
 }
 
-func (s *SearchService) GetSearchDetail(ctx context.Context, userID string, searchID string) (*entity.Search, error) {
-	// Step 1: Get user tenants (same as Python UserTenantService.query(user_id=current_user.id))
-	tenants, err := s.userTenantDAO.GetByUserID(ctx, dao.DB, userID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user tenants: %w", err)
+func (s *SearchService) GetSearchDetail(ctx context.Context, searchID string) (*entity.Search, error) {
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
+		Kind: permission.ResourceKindSearchApp,
+		ID:   searchID,
+	}, permission.OperationRead); err != nil {
+		return nil, err
 	}
-
-	// Step 2: Check if user has permission to access this search
-	// Python: for tenant in tenants: if SearchService.query(tenant_id=tenant.tenant_id, id=search_id): break
-	hasPermission := false
-	for _, tenant := range tenants {
-		searches, err := s.searchDAO.QueryByTenantIDAndID(ctx, dao.DB, tenant.TenantID, searchID)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			continue // Try next tenant
-		}
-		if len(searches) > 0 {
-			hasPermission = true
-			break
-		}
-	}
-
-	if !hasPermission {
-		return nil, fmt.Errorf("has no permission for this operation")
-	}
-
-	// Step 3: Get search detail (same as Python SearchService.get_detail(search_id))
 	search, err := s.searchDAO.GetByID(ctx, dao.DB, searchID)
 	if err != nil {
 		return nil, fmt.Errorf("can't find this Search App")
@@ -289,10 +311,21 @@ func (s *SearchService) GetSearchDetail(ctx context.Context, userID string, sear
 	return search, nil
 }
 
+func (s *SearchService) GetSearchOperatorPermission(ctx context.Context, searchID string) (int32, error) {
+	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(ctx, permission.ResourceRef{
+		Kind: permission.ResourceKindSearchApp,
+		ID:   searchID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return access.PermissionMask, nil
+}
+
 // GetSearchShareDetail returns the joined share-detail payload for public
 // searchbot pages after verifying the caller can access the search app.
-func (s *SearchService) GetSearchShareDetail(ctx context.Context, userID, searchID string) (*SearchShareDetail, error) {
-	if _, err := s.GetSearchDetail(ctx, userID, searchID); err != nil {
+func (s *SearchService) GetSearchShareDetail(ctx context.Context, searchID string) (*SearchShareDetail, error) {
+	if _, err := s.GetSearchDetail(ctx, searchID); err != nil {
 		return nil, err
 	}
 
@@ -317,35 +350,22 @@ func (s *SearchService) GetSearchShareDetail(ctx context.Context, userID, search
 }
 
 // DeleteSearch deletes a search app by ID
-func (s *SearchService) DeleteSearch(ctx context.Context, userID string, searchID string) error {
-	// Step 1: Check deletion permission (same as Python SearchService.accessible4deletion)
-	// Python: cls.model.select().where(cls.model.id == search_id, cls.model.created_by == user_id, cls.model.status == StatusEnum.VALID.value).first()
-
-	status, err := s.searchDAO.Accessible4Deletion(ctx, dao.DB, searchID, userID)
-	if err != nil {
-		return fmt.Errorf("failed to check deletion permission: %w", err)
+func (s *SearchService) DeleteSearch(ctx context.Context, searchID string) error {
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
+		Kind: permission.ResourceKindSearchApp,
+		ID:   searchID,
+	}, permission.OperationDelete); err != nil {
+		return err
 	}
-
-	if !status {
-		return fmt.Errorf("no authorization")
-	}
-
-	// Step 2: Execute delete (same as Python SearchService.delete_by_id)
-	// Python: cls.model.delete().where(cls.model.id == pid).execute()
-	if err = s.searchDAO.DeleteByID(ctx, dao.DB, userID, searchID); err != nil {
+	if err := s.searchDAO.DeleteByID(ctx, dao.DB, searchID); err != nil {
 		return fmt.Errorf("failed to delete search App %s: %w", searchID, err)
 	}
 
 	return nil
 }
 
-// AccessibleForCompletion check if it is accessible
-func (s *SearchService) AccessibleForCompletion(ctx context.Context, userID string, searchID string) (bool, error) {
-	return s.searchDAO.Accessible4Deletion(ctx, dao.DB, searchID, userID)
-}
-
 type SearchCompletionPlan struct {
-	UserID     string
+	TenantID   string
 	SearchID   string
 	Question   string
 	DatasetIDs []string
@@ -353,11 +373,32 @@ type SearchCompletionPlan struct {
 	Options    AskStreamOptions
 }
 
-func (s *SearchService) PrepareCompletion(ctx context.Context, userID, searchID string, req *SearchCompletionsRequest) (*SearchCompletionPlan, common.ErrorCode, error) {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return nil, common.CodeBadRequest, fmt.Errorf("user id is required")
+// newDatasetUseChecker is the seam used by completion-plan authorization.
+var newDatasetUseChecker = func(db *gorm.DB) permission.ResourceChecker {
+	return permission.NewDatabaseChecker(db)
+}
+
+// checkDatasetsUsable maps dataset IDs to resource refs and delegates the
+// batch load plus ordered fallback to the shared permission helper. Reusing
+// that helper keeps completion-plan authorization consistent with every other
+// caller that authorizes a set of datasets.
+func checkDatasetsUsable(ctx context.Context, checker permission.ResourceChecker, datasetIDs []string) error {
+	if len(datasetIDs) == 0 {
+		return nil
 	}
+	refs := make([]permission.ResourceRef, 0, len(datasetIDs))
+	seen := make(map[string]bool, len(datasetIDs))
+	for _, id := range datasetIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: id})
+	}
+	return permission.CheckResources(ctx, checker, refs, permission.OperationUse)
+}
+
+func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, req *SearchCompletionsRequest) (*SearchCompletionPlan, common.ErrorCode, error) {
 	searchID = strings.TrimSpace(searchID)
 	if searchID == "" {
 		return nil, common.CodeBadRequest, fmt.Errorf("search_id is required")
@@ -374,16 +415,12 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, userID, searchID 
 		return nil, common.CodeArgumentError, fmt.Errorf("question is required")
 	}
 
-	accessible, err := s.AccessibleForCompletion(ctx, userID, searchID)
-	if err != nil {
-		return nil, common.CodeServerError, err
-	}
-	if !accessible {
-		return nil, common.CodeAuthenticationError, fmt.Errorf("no authorization")
-	}
-
 	searchDetail, err := s.GetDetail(ctx, searchID)
 	if err != nil || searchDetail == nil {
+		if permissionresponse.IsPermissionError(err) {
+			code, permissionErr := permissionresponse.NormalizeHidden(err)
+			return nil, code, permissionErr
+		}
 		return nil, common.CodeDataError, fmt.Errorf("cannot find search %s", searchID)
 	}
 	searchConfig := searchConfigMapFromValue(searchDetail["search_config"])
@@ -396,29 +433,37 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, userID, searchID 
 		return nil, common.CodeDataError, fmt.Errorf("`kb_ids` is required")
 	}
 
-	for _, datasetID := range datasetIDs {
-		accessible = s.datasetDAO.Accessible(ctx, dao.DB, datasetID, userID)
-		if !accessible {
-			// Mirror Python's search completion endpoint message.
-			return nil, common.CodeDataError, fmt.Errorf("You don't own the dataset %s", datasetID)
-		}
+	if err := checkDatasetsUsable(ctx, newDatasetUseChecker(dao.DB), datasetIDs); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
+	tenantID, _ := searchDetail["tenant_id"].(string)
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return nil, common.CodeDataError, fmt.Errorf("search %s has no tenant", searchID)
 	}
 
 	modelID, _ := stringFromSearchConfig(searchConfig["chat_id"])
 	if modelID == "" {
-		tenantSvc := s.tenantService
-		if tenantSvc == nil {
-			tenantSvc = NewTenantService()
+		factory := NewModelFactory()
+		tenantCtx := permission.WithTenantID(ctx, tenantID)
+		// A gp- default must keep its group reference: resolving it here
+		// would pin a single member ID into the completion plan and strip
+		// the streaming adapter's ability to fail over across the group.
+		if ref, refErr := factory.defaultModelReference(tenantCtx, entity.ModelTypeChat); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+				modelID = ref
+			}
 		}
-		var defaultModelName string
-		defaultModelName, err = tenantSvc.GetDefaultModelName(ctx, userID, entity.ModelTypeChat)
-		if err == nil {
-			modelID = strings.TrimSpace(defaultModelName)
+		if modelID == "" {
+			if info, infoErr := factory.ResolveDefaultInfo(tenantCtx, entity.ModelTypeChat); infoErr == nil {
+				modelID = ModelReference(info)
+			}
 		}
 	}
 
 	return &SearchCompletionPlan{
-		UserID:     userID,
+		TenantID:   tenantID,
 		SearchID:   searchID,
 		Question:   question,
 		DatasetIDs: datasetIDs,
@@ -545,33 +590,21 @@ func stringFromSearchConfig(value interface{}) (string, bool) {
 }
 
 func intFromSearchConfig(value interface{}) (int, bool) {
-	switch typed := value.(type) {
-	case int:
-		return typed, true
-	case int64:
-		return int(typed), true
-	case float64:
-		return int(typed), true
-	case float32:
-		return int(typed), true
-	default:
-		return 0, false
-	}
+	return common.ToIntNum(value)
 }
 
 func floatFromSearchConfig(value interface{}) (float64, bool) {
-	switch typed := value.(type) {
-	case float64:
-		return typed, true
-	case float32:
-		return float64(typed), true
-	case int:
-		return float64(typed), true
-	case int64:
-		return float64(typed), true
-	default:
-		return 0, false
+	// Keep the original narrow contract: common.ToFloat also parses strings
+	// (including "NaN" and "Inf"), which would let a persisted llm_setting
+	// value reach the LLM request body and break json.Marshal.
+	switch value.(type) {
+	case float64, float32, int, int64:
+		f, ok := common.ToFloat(value)
+		if ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f, true
+		}
 	}
+	return 0, false
 }
 
 // BuildSearchConfigResponse returns the public search configuration without
@@ -591,7 +624,6 @@ func BuildSearchConfigResponse(searchConfig map[string]interface{}) map[string]i
 }
 
 // UpdateSearchRequest update search request
-// Reference: api/apps/restful_apis/search_api.py::update
 // Required fields: name, search_config
 // Optional fields: description
 // Immutable fields: search_id, tenant_id, created_by, update_time, id (will be removed)
@@ -602,41 +634,39 @@ type UpdateSearchRequest struct {
 	Avatar       *string                `json:"avatar,omitempty"`
 }
 
-func (s *SearchService) UpdateSearch(ctx context.Context, userID string, searchID string, req *UpdateSearchRequest) (*entity.Search, error) {
-	// Step 1: Check update permission (same as delete - uses accessible4deletion)
-	// Only creator can update. A missing or non-owned search is treated as
-	// unauthorized so the contract returns a clear "no authorization" error.
-
-	accessible, err := s.searchDAO.Accessible4Deletion(ctx, dao.DB, searchID, userID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check deletion permission: %w", err)
-	}
-	if !accessible {
-		return nil, fmt.Errorf("no authorization")
+func (s *SearchService) UpdateSearch(ctx context.Context, searchID string, req *UpdateSearchRequest) (*entity.Search, error) {
+	if err := checkSearchUpdatePermission(ctx, searchID); err != nil {
+		return nil, err
 	}
 
-	// Step 2: Get existing search
-	// Python: search_app = SearchService.query(tenant_id=current_user.id, id=search_id)[0]
-	search, err := s.searchDAO.GetByTenantIDAndID(ctx, dao.DB, userID, searchID)
+	search, err := s.searchDAO.GetByID(ctx, dao.DB, searchID)
 	if err != nil {
 		return nil, fmt.Errorf("cannot find search %s", searchID)
 	}
 
-	// Step 3: Check for duplicate name (if name changed)
-	// Python: if req["name"].lower() != search_app.name.lower() and len(SearchService.query(...)) >= 1
-	trimmedName := req.Name
-	if search.Name != trimmedName {
-		existing, _ := s.searchDAO.GetByNameAndTenant(ctx, dao.DB, trimmedName, userID)
-		if len(existing) > 0 {
-			return nil, fmt.Errorf("duplicated search name")
+	// Check for duplicate names within the Search App's tenant.
+	trimmedName := strings.TrimSpace(req.Name)
+	if err := common.ValidateNameRunes(trimmedName, common.NameLimit128); err != nil {
+		return nil, err
+	}
+	available, err := common.NameAvailable(search.Name, trimmedName, func(candidate string) (bool, error) {
+		existing, err := s.searchDAO.GetByNameAndTenant(ctx, dao.DB, candidate, search.TenantID)
+		if err != nil {
+			return false, err
 		}
+		return len(existing) > 0, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !available {
+		return nil, fmt.Errorf("duplicated search name")
 	}
 	if err := NormalizeSimilarityWeights(req.SearchConfig); err != nil {
 		return nil, err
 	}
 
-	// Step 4: Merge search_config
-	// Python: req["search_config"] = {**current_config, **new_config}
+	// Merge the provided search configuration into the stored configuration.
 	currentConfig := search.SearchConfig
 	if currentConfig == nil {
 		currentConfig = make(entity.JSONMap)
@@ -651,8 +681,7 @@ func (s *SearchService) UpdateSearch(ctx context.Context, userID string, searchI
 		mergedConfig[k] = v
 	}
 
-	// Step 5: Prepare updates (excluding immutable fields)
-	// Python removes: search_id, tenant_id, created_by, update_time, id
+	// Keep ownership and identity fields immutable.
 	updates := map[string]interface{}{
 		"name":          trimmedName,
 		"search_config": mergedConfig,
@@ -665,14 +694,11 @@ func (s *SearchService) UpdateSearch(ctx context.Context, userID string, searchI
 		updates["avatar"] = *req.Avatar
 	}
 
-	// Step 6: Execute update
-	// Python: SearchService.update_by_id(search_id, req)
+	// Persist the update and reload the resource.
 	if err = s.searchDAO.UpdateByID(ctx, dao.DB, searchID, updates); err != nil {
 		return nil, fmt.Errorf("failed to update search: %w", err)
 	}
 
-	// Step 7: Fetch updated search
-	// Python: e, updated_search = SearchService.get_by_id(search_id)
 	updatedSearch, err := s.searchDAO.GetByID(ctx, dao.DB, searchID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch updated search: %w", err)
@@ -681,10 +707,15 @@ func (s *SearchService) UpdateSearch(ctx context.Context, userID string, searchI
 	return updatedSearch, nil
 }
 
-// GetDetail gets search details by ID including search_config
+// GetDetail returns Search App configuration to a caller that is executing it.
 func (s *SearchService) GetDetail(ctx context.Context, searchID string) (map[string]interface{}, error) {
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
+		Kind: permission.ResourceKindSearchApp,
+		ID:   searchID,
+	}, permission.OperationRun); err != nil {
+		return nil, err
+	}
 	search, err := s.searchDAO.GetByID(ctx, dao.DB, searchID)
-
 	if err != nil {
 		return nil, err
 	}
@@ -700,6 +731,14 @@ func (s *SearchService) GetDetail(ctx context.Context, searchID string) (map[str
 		"update_time":   search.UpdateTime,
 		"search_config": map[string]interface{}(search.SearchConfig),
 	}
+	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(ctx, permission.ResourceRef{
+		Kind: permission.ResourceKindSearchApp,
+		ID:   search.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	result["operator_permission"] = access.PermissionMask
 
 	if search.Avatar != nil {
 		result["avatar"] = *search.Avatar

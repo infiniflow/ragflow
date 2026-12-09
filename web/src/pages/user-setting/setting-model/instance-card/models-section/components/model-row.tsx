@@ -65,7 +65,7 @@ export function ModelRow({
         <div className="flex flex-wrap items-center gap-1">
           <ModelTypeBadges
             types={model.model_types ?? []}
-            showEdit={!hideActions}
+            showEdit={!hideActions && isAdded}
             onEdit={onEdit}
             editLabel={editLabel}
             editTestSuffix={model.name}
@@ -76,6 +76,7 @@ export function ModelRow({
       <div className="flex items-center gap-2 shrink-0">
         <ModelVerifyButton
           status={verifyStatus}
+          disabled={hideActions}
           onVerify={onVerify}
           modelName={model.name}
         />
@@ -84,7 +85,7 @@ export function ModelRow({
           <ConfirmDeleteDialog
             hidden={!isAdded}
             onOk={onRemove}
-            title={t('common.removeModalTitle')}
+            title={t('common.removeIt')}
             okButtonText={t('common.remove')}
             content={{ title: model.name }}
           >

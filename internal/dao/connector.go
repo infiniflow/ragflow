@@ -20,8 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
-	"ragflow/internal/utility"
+	"ragflow/internal/permission"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -60,14 +62,12 @@ type ConnectorDatasetListItem struct {
 	Status    string `json:"status" gorm:"column:status"`
 }
 
-// ListByTenantID list connectors by tenant ID
-// Only selects id, name, source, status fields (matching Python implementation)
-func (dao *ConnectorDAO) ListByTenantID(ctx context.Context, db *gorm.DB, tenantID string) ([]*ConnectorListItem, error) {
-	var connectors []*ConnectorListItem
-
+// ListByTenantIDAndUserID returns connector summaries owned by a user in a tenant.
+func (dao *ConnectorDAO) ListByTenantIDAndUserID(ctx context.Context, db *gorm.DB, tenantID, userID string) ([]*ConnectorListItem, error) {
+	connectors := make([]*ConnectorListItem, 0)
 	err := db.WithContext(ctx).Model(&entity.Connector{}).
 		Select("id", "name", "source", "status").
-		Where("tenant_id = ?", tenantID).
+		Where("tenant_id = ? AND user_id = ?", tenantID, userID).
 		Find(&connectors).Error
 
 	if err != nil {
@@ -87,6 +87,7 @@ func (dao *ConnectorDAO) ListByDatasetIDTx(ctx context.Context, db *gorm.DB, dat
 	var connectors []*ConnectorDatasetListItem
 
 	err := db.WithContext(ctx).Model(&entity.Connector2Kb{}).
+		Distinct().
 		Select("connector.id, connector.source, connector.name, connector2kb.auto_parse, connector.status").
 		Joins("JOIN connector ON connector2kb.connector_id = connector.id").
 		Where("connector2kb.kb_id = ?", datasetID).
@@ -159,7 +160,7 @@ func (dao *ConnectorDAO) LinkDatasetConnectorsTx(ctx context.Context, tx *gorm.D
 		}
 
 		if err := tx.WithContext(ctx).Create(&entity.Connector2Kb{
-			ID:          utility.GenerateUUID(),
+			ID:          common.GenerateUUID(),
 			ConnectorID: connector.ID,
 			KbID:        kbID,
 			AutoParse:   autoParse,
@@ -167,14 +168,19 @@ func (dao *ConnectorDAO) LinkDatasetConnectorsTx(ctx context.Context, tx *gorm.D
 			return nil, err
 		}
 
-		taskID, err := scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true)
+		identities, err := loadSyncLogIdentities(ctx, tx, connector.ID, []string{kbID})
+		if err != nil {
+			return nil, err
+		}
+		identity := identities[kbID]
+		taskID, err := scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true, identity)
 		if err != nil {
 			return nil, err
 		}
 		taskIDs = append(taskIDs, taskID)
 
 		if connectorConfigBool(fullConnector.Config, "sync_deleted_files") {
-			taskID, err = scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false)
+			taskID, err = scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false, identity)
 			if err != nil {
 				return nil, err
 			}
@@ -225,6 +231,25 @@ func (dao *ConnectorDAO) DeleteByID(ctx context.Context, db *gorm.DB, id string)
 	return db.WithContext(ctx).Where("id = ?", id).Delete(&entity.Connector{}).Error
 }
 
+// LockFailedSyncLogs holds the connector's failed sync logs without changing
+// them. CancelRunningOrScheduledLogs only touches SCHEDULE and RUNNING rows, so
+// without this lock a resume could move a FAIL row to SCHEDULE after that scan
+// passed it and leave the task scheduled on a disabled connector. SQLite has no
+// row locks, so the clause is skipped there.
+func (dao *ConnectorDAO) LockFailedSyncLogs(ctx context.Context, db *gorm.DB, connectorID string) error {
+	if db.Dialector.Name() == "sqlite" {
+		return nil
+	}
+	query := db.WithContext(ctx).Select("id")
+	if db.Dialector.Name() != "sqlite" {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var logs []entity.SyncLogs
+	return query.
+		Where("connector_id = ? AND status = ?", connectorID, string(entity.TaskStatusFail)).
+		Find(&logs).Error
+}
+
 // CancelRunningOrScheduledLogs marks active sync logs as canceled for a connector.
 func (dao *ConnectorDAO) CancelRunningOrScheduledLogs(ctx context.Context, db *gorm.DB, connectorID string) error {
 	return db.WithContext(ctx).Model(&entity.SyncLogs{}).
@@ -246,8 +271,18 @@ func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB
 			return err
 		}
 
+		kbIDs := make([]string, 0, len(mappings))
 		for _, mapping := range mappings {
-			taskID, err := scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypeSync, false)
+			kbIDs = append(kbIDs, mapping.KbID)
+		}
+		identities, err := loadSyncLogIdentities(ctx, tx, connectorID, kbIDs)
+		if err != nil {
+			return err
+		}
+
+		for _, mapping := range mappings {
+			identity := identities[mapping.KbID]
+			taskID, err := scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypeSync, false, identity)
 			if err != nil {
 				return err
 			}
@@ -255,7 +290,7 @@ func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB
 				taskIDs = append(taskIDs, taskID)
 			}
 			if connectorConfigBool(connector.Config, "sync_deleted_files") {
-				taskID, err = scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypePrune, false)
+				taskID, err = scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypePrune, false, identity)
 				if err != nil {
 					return err
 				}
@@ -365,13 +400,18 @@ func (dao *ConnectorDAO) RebuildConnector(ctx context.Context, db *gorm.DB, conn
 			return err
 		}
 
-		taskID, err := createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true)
+		identities, err := loadSyncLogIdentities(ctx, tx, connector.ID, []string{kbID})
+		if err != nil {
+			return err
+		}
+		identity := identities[kbID]
+		taskID, err := createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true, identity)
 		if err != nil {
 			return err
 		}
 		taskIDs = append(taskIDs, taskID)
 		if syncDeletedFiles, _ := connector.Config["sync_deleted_files"].(bool); syncDeletedFiles {
-			taskID, err = createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false)
+			taskID, err = createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false, identity)
 			if err != nil {
 				return err
 			}
@@ -382,9 +422,25 @@ func (dao *ConnectorDAO) RebuildConnector(ctx context.Context, db *gorm.DB, conn
 	return taskIDs, oldSyncTaskIDs, err
 }
 
+// ErrConnectorDisabled is returned when a task command targets a connector
+// the user has disabled (status CANCEL).
+var ErrConnectorDisabled = errors.New("connector is disabled")
+
 // ResumeFailedSyncTask schedules one failed sync task for checkpoint resume.
+// A disabled connector is refused: resuming one task must not silently
+// re-enable the connector and reopen the scheduler discovery gate.
 func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, connectorID, kbID, taskID string) error {
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Fast-path enablement check; the connector is re-read under its row
+		// lock below.
+		var connector entity.Connector
+		if err := tx.WithContext(ctx).Select("id", "status").Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			return err
+		}
+		if connector.Status == string(entity.TaskStatusCancel) {
+			return ErrConnectorDisabled
+		}
+
 		var task entity.SyncLogs
 		query := tx.WithContext(ctx)
 		if tx.Dialector.Name() != "sqlite" {
@@ -394,6 +450,21 @@ func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, 
 			Where("id = ? AND connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", taskID, connectorID, kbID, connectorTaskTypeSync, string(entity.TaskStatusFail)).
 			First(&task).Error; err != nil {
 			return err
+		}
+
+		// Lock the connector after the task row, the same order as
+		// cancelConnectorTasks and the worker's settlement. Re-check the
+		// enablement flag now that the lock is held, so a disable that
+		// committed while this transaction waited cannot be overwritten.
+		connQuery := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			connQuery = connQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := connQuery.Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			return err
+		}
+		if connector.Status == string(entity.TaskStatusCancel) {
+			return ErrConnectorDisabled
 		}
 
 		now := time.Now().Local()
@@ -418,14 +489,14 @@ const (
 	connectorTaskTypePrune = "prune"
 )
 
-func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool) (string, error) {
+func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool, identity syncLogIdentity) (string, error) {
 	fromBeginning := "0"
 	if reindex {
 		fromBeginning = "1"
 	}
 	now := time.Now().Local()
-	taskID := utility.GenerateToken()
-	return taskID, tx.WithContext(ctx).Create(&entity.SyncLogs{
+	taskID := common.GenerateToken()
+	return taskID, createSyncLog(ctx, tx, &entity.SyncLogs{
 		ID:               taskID,
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -435,10 +506,10 @@ func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, t
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		TotalDocsIndexed: 0,
-	}).Error
+	}, identity)
 }
 
-func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool) (string, error) {
+func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool, identity syncLogIdentity) (string, error) {
 	var scheduled entity.SyncLogs
 	err := tx.WithContext(ctx).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, string(entity.TaskStatusSchedule)).
@@ -485,8 +556,8 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 		fromBeginning = "1"
 	}
 	now := time.Now().Local()
-	taskID := utility.GenerateToken()
-	return taskID, tx.WithContext(ctx).Create(&entity.SyncLogs{
+	taskID := common.GenerateToken()
+	return taskID, createSyncLog(ctx, tx, &entity.SyncLogs{
 		ID:               taskID,
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -497,7 +568,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		TotalDocsIndexed: totalDocsIndexed,
-	}).Error
+	}, identity)
 }
 
 func connectorConfigBool(config map[string]interface{}, key string) bool {
@@ -528,59 +599,47 @@ func syncLogsStatusPriorityOrder() string {
 	)
 }
 
-// ListLogsByConnectorID lists sync logs for one connector with pagination.
-func (dao *ConnectorDAO) ListLogsByConnectorID(ctx context.Context, db *gorm.DB, connectorID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
-	baseQuery := db.WithContext(ctx).Model(&entity.SyncLogs{}).
-		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
-		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
-		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
-		Where("sync_logs.connector_id = ?", connectorID)
-
-	var total int64
-	if err := baseQuery.Distinct("sync_logs.id").Count(&total).Error; err != nil {
-		return nil, 0, err
+// ListLinkedSyncTasksByConnectorIDs loads the linked log IDs for the supplied connectors.
+func (dao *ConnectorDAO) ListLinkedSyncTasksByConnectorIDs(ctx context.Context, db *gorm.DB, connectorIDs []string, datasetID string) ([]entity.SyncLogs, error) {
+	var tasks []entity.SyncLogs
+	for batch := range slices.Chunk(connectorIDs, 500) {
+		var rows []entity.SyncLogs
+		query := db.WithContext(ctx).Model(&entity.SyncLogs{}).
+			Select("sync_logs.id, sync_logs.connector_id").
+			Where("sync_logs.connector_id IN ?", batch).
+			Where("EXISTS (SELECT 1 FROM connector2kb JOIN knowledgebase ON knowledgebase.id = connector2kb.kb_id WHERE connector2kb.connector_id = sync_logs.connector_id AND connector2kb.kb_id = sync_logs.kb_id)")
+		if datasetID != "" {
+			query = query.Where("sync_logs.kb_id = ?", datasetID)
+		}
+		if err := query.Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, rows...)
 	}
-
-	var logs []*entity.ConnectorSyncLog
-	err := baseQuery.
-		Select(
-			"sync_logs.id",
-			"sync_logs.connector_id",
-			"sync_logs.task_type",
-			"sync_logs.kb_id",
-			"sync_logs.update_date",
-			"sync_logs.new_docs_indexed",
-			"sync_logs.total_docs_indexed",
-			"sync_logs.docs_removed_from_index",
-			"sync_logs.error_msg",
-			"sync_logs.error_count",
-			"sync_logs.time_started",
-			"connector.refresh_freq AS refresh_freq",
-			"connector.prune_freq AS prune_freq",
-			"knowledgebase.name AS kb_name",
-			"sync_logs.status",
-			"sync_logs.update_time",
-		).
-		Distinct().
-		Order(syncLogsStatusPriorityOrder()).
-		Offset(offset).
-		Limit(limit).
-		Scan(&logs).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return logs, total, nil
+	return tasks, nil
 }
 
-// ListLogs lists sync logs for the given tenant IDs with pagination.
-// When datasetID is non-empty, only logs of that dataset are returned.
-func (dao *ConnectorDAO) ListLogs(ctx context.Context, db *gorm.DB, tenantIDs []string, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
+// ListLogsByTaskIDs returns logs only for authorized sync task IDs.
+func (dao *ConnectorDAO) ListLogsByTaskIDs(ctx context.Context, db *gorm.DB, taskIDs []string, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
+	if len(taskIDs) == 0 {
+		return []*entity.ConnectorSyncLog{}, 0, nil
+	}
+	return dao.listLogs(ctx, db, func(query *gorm.DB) *gorm.DB {
+		return query.Where("sync_logs.id IN ?", taskIDs)
+	}, datasetID, offset, limit)
+}
+
+// ListLogsByQueryScope filters linked logs before counting and paginating.
+func (dao *ConnectorDAO) ListLogsByQueryScope(ctx context.Context, db *gorm.DB, scope permission.QueryScope, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
+	return dao.listLogs(ctx, db, scope.Apply, datasetID, offset, limit)
+}
+
+func (dao *ConnectorDAO) listLogs(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
 	baseQuery := db.WithContext(ctx).Model(&entity.SyncLogs{}).
 		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
 		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
-		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
-		Where("connector.tenant_id IN ?", tenantIDs)
+		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id")
+	baseQuery = applyScope(baseQuery)
 
 	if datasetID != "" {
 		baseQuery = baseQuery.Where("sync_logs.kb_id = ?", datasetID)

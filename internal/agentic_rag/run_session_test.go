@@ -1,14 +1,35 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package agentic_rag
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/session"
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+
+	"ragflow/internal/agent/runtime"
+	"ragflow/internal/entity/models"
 )
 
 // newTestConversation returns a conversation over a fresh in-memory store,
@@ -139,7 +160,7 @@ func TestConversationRestartWhenNothingCommitted(t *testing.T) {
 		t.Error("a restarted conversation must re-seed the caller's history")
 	}
 	base := []*schema.Message{schema.UserMessage("who signed?")}
-	got := conv.turnMessages(base, "Final Answer: **1897**", "FIX IT")
+	got := conv.turnMessages(base, "Final Answer: **1897**", schema.UserMessage("FIX IT"))
 	if len(got) != 3 || got[0].Content != "who signed?" || got[2].Content != "FIX IT" {
 		t.Fatalf("reseeded turn = %v, want history + final + directive", got)
 	}
@@ -153,26 +174,44 @@ func TestConversationRestartWhenNothingCommitted(t *testing.T) {
 
 // The caller's chat history belongs to ONE turn: later turns hand over nothing
 // but their own message.
+func TestConversationTurnMessagesPreservesImages(t *testing.T) {
+	conv := newTestConversation()
+	uri := "data:image/jpeg;base64,AAAA"
+	question := schema.UserMessage("describe")
+	question.UserInputMultiContent = []schema.MessageInputPart{{
+		Type:  schema.ChatMessagePartTypeImageURL,
+		Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: &uri}},
+	}}
+	got := conv.turnMessages(nil, "", question)
+	if len(got) != 1 || len(got[0].UserInputMultiContent) != 1 {
+		t.Fatalf("got %#v, want image-bearing user turn", got)
+	}
+}
+
 func TestConversationTurnMessagesSeedsOnce(t *testing.T) {
 	conv := newTestConversation()
 	base := []*schema.Message{schema.UserMessage("who signed?")}
 
-	first := conv.turnMessages(base, "", "FIX IT")
+	first := conv.turnMessages(base, "", schema.UserMessage("FIX IT"))
 	if len(first) != 2 || first[0].Content != "who signed?" || first[1].Content != "FIX IT" {
 		t.Fatalf("unseeded turn = %v, want history + directive", first)
 	}
-	second := conv.turnMessages(base, "Final Answer: **1897**", "AGAIN")
+	second := conv.turnMessages(base, "Final Answer: **1897**", schema.UserMessage("AGAIN"))
 	if len(second) != 1 || second[0].Content != "AGAIN" {
 		t.Fatalf("seeded turn = %v, want the directive alone", second)
 	}
 }
 
-// lastAssistant reads the recovery path straight out of the session: the
-// newest assistant message that carries a cited answer, even when later turns
-// were pure narration.
+// lastAssistant reads the recovery ladder straight out of the session: the
+// newest assistant message that carries an answer, even when later turns were
+// pure narration.
 func TestConversationLastAssistant(t *testing.T) {
 	conv := newTestConversation()
-	const deliverable = "The pass holds 14 people.\n\nchunk_id: abc123"
+	const deliverable = "## Reasoning Chain\n- Clue: b\n\nFinal Answer: **14 人**"
+	// The predicate is local on purpose: this test exercises the
+	// conversation's lastAssistant walk, not any particular answer-line
+	// contract.
+	carriesAnswer := func(s string) bool { return strings.Contains(s, "Final Answer:") }
 	agent := &scriptedSessionAgent{out: func(turn int) string {
 		if turn == 1 {
 			return deliverable
@@ -188,13 +227,13 @@ func TestConversationLastAssistant(t *testing.T) {
 
 	ctx := context.Background()
 	answer := func(m *schema.Message) bool {
-		return strings.TrimSpace(m.Content) != "" && strings.Contains(m.Content, "chunk_id:")
+		return strings.TrimSpace(m.Content) != "" && carriesAnswer(m.Content)
 	}
 	if got := conv.lastAssistant(ctx, answer); got != deliverable {
 		t.Errorf("lastAssistant(answer) = %q, want the earlier deliverable", got)
 	}
 	substantive := func(m *schema.Message) bool { return strings.TrimSpace(m.Content) != "" }
-	if got := conv.lastAssistant(ctx, substantive); strings.Contains(got, "chunk_id:") || got == "" {
+	if got := conv.lastAssistant(ctx, substantive); carriesAnswer(got) || got == "" {
 		t.Errorf("lastAssistant(substantive) = %q, want the narration tail", got)
 	}
 }
@@ -206,5 +245,40 @@ func TestConversationHeadOnEmptySession(t *testing.T) {
 	}
 	if got := conv.lastAssistant(context.Background(), func(*schema.Message) bool { return true }); got != "" {
 		t.Errorf("empty conversation has no assistant message, got %q", got)
+	}
+}
+
+func TestRunPreservesUserImageAttachments(t *testing.T) {
+	setupTestConfig(t)
+	runtime.SetRetrievalService(newCaptureService())
+	t.Cleanup(func() { runtime.SetRetrievalService(nil) })
+
+	const uri = "data:image/png;base64,iVBORw0KGgo="
+	var seenImage bool
+	driver := &retrievalToolDriver{respond: func(msgs []models.Message, _ *models.ChatConfig) *models.ChatResponse {
+		raw, _ := json.Marshal(msgs)
+		seenImage = seenImage || strings.Contains(string(raw), uri)
+		answer := "Answer describing the attached image."
+		return &models.ChatResponse{Answer: &answer}
+	}}
+	name := driver.Name()
+
+	userMsg := schema.UserMessage("What is in this image?")
+	userMsg.UserInputMultiContent = []schema.MessageInputPart{
+		{Type: schema.ChatMessagePartTypeText, Text: "What is in this image?"},
+		{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: new(uri)}}},
+	}
+
+	answer, err := Run(t.Context(), Input{
+		Model:         models.NewEinoChatModel(models.NewChatModel(driver, &name, &models.APIConfig{}), nil),
+		TemplateID:    "smart-reasoning",
+		TenantID:      "tenant",
+		Tools:         []tool.BaseTool{NewThinkTool()},
+		Messages:      []*schema.Message{userMsg},
+		MaxIterations: 2,
+		OnDelta:       func(string, string) {},
+	})
+	if err != nil || answer == "" || !seenImage {
+		t.Fatalf("Run: answer=%q err=%v seenImage=%v", answer, err, seenImage)
 	}
 }

@@ -18,6 +18,7 @@ package config
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/viper"
 )
@@ -31,7 +32,21 @@ type StorageConfig struct {
 }
 
 func (c *Config) ParseStorageEngineConfig(v *viper.Viper) error {
-	switch c.general.StorageEngine {
+	if envStorage := c.environments.StorageType; envStorage != "" {
+		configuredStorage := strings.ToLower(strings.TrimSpace(c.general.StorageEngine))
+		if configuredStorage == "aws_s3" {
+			configuredStorage = "s3"
+		}
+		if configuredStorage != envStorage {
+			if !c.generalStorageEngineSet {
+				return fmt.Errorf("STORAGE_IMPL selects %q, but general.storage_engine must be set explicitly; changing storage backends does not migrate existing object keys", envStorage)
+			}
+			return fmt.Errorf("STORAGE_IMPL selects %q but general.storage_engine is %q; set both to the same backend after migrating existing object data", envStorage, c.general.StorageEngine)
+		}
+	}
+
+	storageEngine := c.StorageEngineType()
+	switch storageEngine {
 	case "minio":
 		c.parseMinioConfig(v)
 	case "s3":
@@ -41,7 +56,7 @@ func (c *Config) ParseStorageEngineConfig(v *viper.Viper) error {
 	case "gcs":
 		c.parseGCSConfig(v)
 	default:
-		return fmt.Errorf("invalid storage type: %s", c.general.StorageEngine)
+		return fmt.Errorf("invalid storage type: %s", storageEngine)
 	}
 
 	return nil
@@ -286,6 +301,16 @@ func (c *Config) parseGCSConfig(v *viper.Viper) {
 
 func (c *Config) GetMinioConfig() MinioConfig {
 	return c.storageEngine.Minio
+}
+
+// SetMinioEndpoint replaces the object-store endpoint and credentials. The
+// desktop build uses it to point the process at the in-process S3 gateway,
+// which speaks plain HTTP on loopback.
+func (c *Config) SetMinioEndpoint(host, user, password string) {
+	c.storageEngine.Minio.Host = host
+	c.storageEngine.Minio.User = user
+	c.storageEngine.Minio.Password = password
+	c.storageEngine.Minio.Secure = false
 }
 
 func (m MinioConfig) ExportConfigs() map[string]interface{} {

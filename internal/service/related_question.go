@@ -19,25 +19,36 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/rag/prompts"
 )
 
 // GenerateRelatedQuestions generates related search questions for chat/searchbot endpoints.
-func GenerateRelatedQuestions(ctx context.Context, tenantID, question, searchID string, searchSvc *SearchService, tenantSvc *TenantService, modelProviderSvc *ModelProviderService) ([]string, error) {
-	if modelProviderSvc == nil {
-		return nil, fmt.Errorf("model provider service not configured")
+func GenerateRelatedQuestions(ctx context.Context, question, searchID string, searchSvc *SearchService, modelFactory *ModelFactory) ([]string, error) {
+	if modelFactory == nil {
+		return nil, fmt.Errorf("model factory not configured")
 	}
-	searchConfig := relatedQuestionsSearchConfig(ctx, searchID, searchSvc)
-	modelID := relatedQuestionsModelID(ctx, tenantID, searchConfig, tenantSvc)
-	if modelID == "" {
-		return nil, fmt.Errorf("no chat model configured")
+	searchConfig, tenantID, err := relatedQuestionsSearchConfig(ctx, searchID, searchSvc)
+	if err != nil {
+		return nil, err
 	}
-	prompt, err := LoadPrompt("related_question")
+	if tenantID == "" {
+		tenantID, err = requireCurrentTenantID(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	modelID, _ := searchConfig["chat_id"].(string)
+	chatRef := &ChatModelRef{TenantID: tenantID, Ref: strings.TrimSpace(modelID), Factory: modelFactory}
+	prompt, err := (prompts.EmbeddedPromptLoader{}).Load("related_question")
 	if err != nil {
 		return nil, err
 	}
@@ -45,8 +56,18 @@ func GenerateRelatedQuestions(ctx context.Context, tenantID, question, searchID 
 		{Role: "system", Content: prompt},
 		{Role: "user", Content: "\nKeywords: " + question + "\nRelated search terms:\n    "},
 	}
-	response, err := modelProviderSvc.Chat(ctx, tenantID, modelID, messages, relatedQuestionsConfig(searchConfig))
+	// Group failover: a gp- reference whose member fails the generation call
+	// flips inactive and retries on the next member.
+	var response *modelModule.ChatResponse
+	err = chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+		r, callErr := chatModel.ChatWithMessages(ctx, messages, relatedQuestionsConfig(searchConfig), nil)
+		response = r
+		return callErr
+	})
 	if err != nil {
+		if errors.Is(err, ErrNoDefaultModel) {
+			return nil, fmt.Errorf("no chat model configured")
+		}
 		return nil, err
 	}
 	if response != nil && response.Answer != nil {
@@ -55,14 +76,19 @@ func GenerateRelatedQuestions(ctx context.Context, tenantID, question, searchID 
 	return []string{}, nil
 }
 
-func relatedQuestionsSearchConfig(ctx context.Context, searchID string, searchSvc *SearchService) map[string]interface{} {
-	if searchID == "" || searchSvc == nil {
-		return map[string]interface{}{}
+func relatedQuestionsSearchConfig(ctx context.Context, searchID string, searchSvc *SearchService) (map[string]interface{}, string, error) {
+	if searchID == "" {
+		return map[string]interface{}{}, "", nil
 	}
-	if detail, err := searchSvc.GetDetail(ctx, searchID); err == nil && detail != nil {
-		return relatedQuestionsSearchConfigFromDetail(detail)
+	if searchSvc == nil {
+		return nil, "", fmt.Errorf("search service not configured")
 	}
-	return map[string]interface{}{}
+	detail, err := searchSvc.GetDetail(ctx, searchID)
+	if err != nil {
+		return nil, "", err
+	}
+	tenantID, _ := detail["tenant_id"].(string)
+	return relatedQuestionsSearchConfigFromDetail(detail), strings.TrimSpace(tenantID), nil
 }
 
 func relatedQuestionsSearchConfigFromDetail(detail map[string]interface{}) map[string]interface{} {
@@ -73,18 +99,6 @@ func relatedQuestionsSearchConfigFromDetail(detail map[string]interface{}) map[s
 		return map[string]interface{}(sc)
 	}
 	return map[string]interface{}{}
-}
-
-func relatedQuestionsModelID(ctx context.Context, tenantID string, searchConfig map[string]interface{}, tenantSvc *TenantService) string {
-	modelID, _ := searchConfig["chat_id"].(string)
-	if modelID != "" || tenantSvc == nil {
-		return modelID
-	}
-	defaultModel, err := tenantSvc.GetDefaultModelName(ctx, tenantID, entity.ModelTypeChat)
-	if err == nil {
-		modelID = defaultModel
-	}
-	return modelID
 }
 
 func relatedQuestionsConfig(searchConfig map[string]interface{}) *modelModule.ChatConfig {
@@ -150,34 +164,22 @@ func relatedQuestionsConfig(searchConfig map[string]interface{}) *modelModule.Ch
 }
 
 func intFromRelatedQuestionConfig(value interface{}) (int, bool) {
-	switch v := value.(type) {
-	case int:
-		return v, true
-	case int64:
-		return int(v), true
-	case float64:
-		return int(v), true
-	case json.Number:
-		if n, err := v.Int64(); err == nil {
-			return int(n), true
-		}
+	if n, ok := value.(json.Number); ok {
+		v, err := n.Int64()
+		return int(v), err == nil
 	}
-	return 0, false
+	return common.ToIntNum(value)
 }
 
 func floatFromRelatedQuestionConfig(value interface{}) (float64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return v, true
-	case float32:
-		return float64(v), true
-	case int:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	case json.Number:
-		if n, err := v.Float64(); err == nil {
-			return n, true
+	// Keep the pre-convergence contract: native numeric kinds and json.Number
+	// only. common.ToFloat also parses strings, and non-finite values must not
+	// reach the LLM request body (json.Marshal rejects them).
+	switch value.(type) {
+	case float64, float32, int, int64, json.Number:
+		f, ok := common.ToFloat(value)
+		if ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f, true
 		}
 	}
 	return 0, false

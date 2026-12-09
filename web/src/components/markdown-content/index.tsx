@@ -25,6 +25,7 @@ import { citationMarkerReg } from '@/utils/citation-utils';
 import { getExtension } from '@/utils/document-util';
 import { supportsSourceLocate } from '@/utils/source-locate';
 import { getDirAttribute } from '@/utils/text-direction';
+import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
 import DOMPurify from 'dompurify';
 import { memo, useCallback, useEffect, useMemo } from 'react';
 import Markdown from 'react-markdown';
@@ -41,6 +42,7 @@ import 'katex/dist/katex.min.css'; // `rehype-katex` does not import the CSS for
 import { useFetchDocumentThumbnailsByIds } from '@/hooks/use-document-request';
 import { useLoadingPause } from '@/hooks/use-loading-pause';
 import {
+  decodeAngleBracketEntities,
   escapeUnmatchedAngleBrackets,
   parseCitationIndex,
   preprocessLaTeX,
@@ -61,7 +63,7 @@ import {
   HoverCardTrigger,
 } from '../ui/hover-card';
 import styles from './index.module.less';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { SafeImg } from '@/components/safe-img';
 
 const getChunkIndex = (match: string) => parseCitationIndex(match);
@@ -103,6 +105,9 @@ const MarkdownCode = (props: any) => {
   const { children, className, ...rest } = props;
   const restProps = omit(rest, 'node');
   const match = /language-(\w+)/.exec(className || '');
+  // Code content is literal for react-markdown, so the &lt;/&gt; entities
+  // restored by unescapeAngleBrackets survive parsing; decode them back.
+  const codeText = decodeAngleBracketEntities(String(children));
   return match ? (
     <SyntaxHighlighter
       {...restProps}
@@ -110,20 +115,13 @@ const MarkdownCode = (props: any) => {
       language={match[1]}
       wrapLongLines
     >
-      {String(children).replace(/\n$/, '')}
+      {codeText.replace(/\n$/, '')}
     </SyntaxHighlighter>
   ) : (
     <code {...restProps} className={classNames(className, 'text-wrap')}>
-      {children}
+      {codeText}
     </code>
   );
-};
-
-const formatMetadataValue = (value: unknown) => {
-  if (Array.isArray(value)) return value.join(', ');
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
 };
 
 // TODO: The display of the table is inconsistent with the display previously placed in the MessageItem.
@@ -170,6 +168,8 @@ const MarkdownContent = ({
         (value: string) => replaceThinkToSection(value, thinkSummary),
         replaceRetrievingToSection,
         preprocessLaTeX,
+        // Entity decoding can expose a line-leading > after the first escape.
+        escapeUnmatchedAngleBrackets,
       )(nextText),
     );
   }, [content, loading, t]);
@@ -200,6 +200,12 @@ const MarkdownContent = ({
           return;
         }
         if (!documentUrl) return;
+        // Web page documents carry their own url; opening the internal
+        // /document route for them lands on an empty page.
+        if (/^https?:\/\//i.test(documentUrl)) {
+          window.open(documentUrl, '_blank', 'noopener,noreferrer');
+          return;
+        }
         window.open(
           `/document/${documentId}?ext=${fileExtension}&resource=${'document'}`,
           '_blank',
@@ -269,26 +275,11 @@ const MarkdownContent = ({
           <div className={'space-y-2 max-w-[40vw]'}>
             <div
               dangerouslySetInnerHTML={{
-                __html: sanitizeHtmlWithImagesAsText(chunkItem?.content ?? ''),
+                __html: sanitizeChunkText(chunkItem?.content ?? ''),
               }}
               className={classNames(styles.chunkContentText)}
               dir="auto"
             ></div>
-            {chunkItem?.document_metadata &&
-              Object.keys(chunkItem.document_metadata).length > 0 && (
-                <section className="space-y-1 border border-border-default rounded p-2">
-                  {Object.entries(chunkItem.document_metadata).map(
-                    ([key, value]) => (
-                      <div key={key} className="text-xs">
-                        <span className="text-text-secondary">{key}:</span>{' '}
-                        <span className="text-text-primary">
-                          {formatMetadataValue(value)}
-                        </span>
-                      </div>
-                    ),
-                  )}
-                </section>
-              )}
             {documentId && (
               <section className="flex gap-1">
                 {fileThumbnail ? (
@@ -305,7 +296,10 @@ const MarkdownContent = ({
                 )}
                 <Button
                   variant="link"
-                  className={'text-wrap p-0 flex-1 h-auto'}
+                  className={classNames('text-wrap p-0 flex-1 h-auto', {
+                    'hover:no-underline cursor-default':
+                      !documentUrl && !supportsSourceLocate(fileExtension),
+                  })}
                   onClick={handleDocumentButtonClick(
                     documentId,
                     chunkItem,
@@ -339,18 +333,33 @@ const MarkdownContent = ({
           if (!hasReference && !(loading && match.startsWith('[ID:'))) {
             return match;
           }
+          const { documentId, documentUrl, fileExtension, chunkItem } =
+            getReferenceInfo(chunkIndex);
 
           return (
             <HoverCard key={i}>
-              <HoverCardTrigger>
+              <HoverCardTrigger
+                onClick={
+                  hasReference && documentId
+                    ? handleDocumentButtonClick(
+                        documentId,
+                        chunkItem,
+                        fileExtension,
+                        documentUrl,
+                      )
+                    : undefined
+                }
+              >
                 <bdi className="text-text-secondary bg-bg-card rounded-2xl px-1 mx-1 text-nowrap inline-block">
                   [{chunkIndex + 1}]
                 </bdi>
               </HoverCardTrigger>
               {hasReference && (
-                <HoverCardContent className="max-w-3xl">
-                  {getPopoverContent(chunkIndex)}
-                </HoverCardContent>
+                <HoverCardPrimitive.Portal>
+                  <HoverCardContent className="max-w-3xl">
+                    {getPopoverContent(chunkIndex)}
+                  </HoverCardContent>
+                </HoverCardPrimitive.Portal>
               )}
             </HoverCard>
           );
@@ -359,7 +368,13 @@ const MarkdownContent = ({
 
       return replacedText;
     },
-    [getPopoverContent, loading, reference?.chunks],
+    [
+      getPopoverContent,
+      getReferenceInfo,
+      handleDocumentButtonClick,
+      loading,
+      reference?.chunks,
+    ],
   );
 
   const dir = getDirAttribute(content.replace(citationMarkerReg, ''));

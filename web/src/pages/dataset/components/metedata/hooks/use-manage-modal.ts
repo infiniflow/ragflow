@@ -1,4 +1,5 @@
 import message from '@/components/ui/message';
+import { useSaveBuiltinMetadata } from '@/ee/pages/dataset/components/metedata/hooks/use-save-builtin-metadata';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { useSelectedIds } from '@/hooks/logic-hooks/use-row-selection';
 import { DocumentApiAction } from '@/hooks/use-document-request';
@@ -10,11 +11,12 @@ import {
 } from '@/services/knowledge-service';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RowSelectionState } from '@tanstack/react-table';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import {
   DEFAULT_VALUE_TYPE,
+  isBlankMetadataValue,
   MetadataType,
   metadataValueTypeEnum,
 } from '../constant';
@@ -85,6 +87,49 @@ export const util = {
     });
   },
 
+  // upsertMetadataTableData applies one values-dialog confirmation to the table.
+  // An add appends and an edit replaces at its index, so a confirmation replaces
+  // the field's value list rather than merging into it: the write the modal sends
+  // is the whole field, and merging would keep a value the reader removed.
+  upsertMetadataTableData(
+    data: IMetaDataTableData[],
+    index: number,
+    row: IMetaDataTableData,
+  ): IMetaDataTableData[] {
+    const next =
+      index >= data.length
+        ? [...data, row]
+        : data.map((item, i) => (i === index ? row : item));
+
+    // One row per field name, and the row just confirmed is the newest statement
+    // about its name - so it takes the name over wherever it sits. Keeping the
+    // later row instead (the previous rule) dropped the edit when a rename landed
+    // on a name an earlier row already had: the values the reader had just typed
+    // vanished, while the write they queued still went to the server.
+    const confirmedAt = index >= data.length ? next.length - 1 : index;
+    const result: IMetaDataTableData[] = [];
+    const positionByName = new Map<string, number>();
+    next.forEach((item, i) => {
+      const position = positionByName.get(item.field);
+      if (i === confirmedAt) {
+        if (position === undefined) {
+          positionByName.set(item.field, result.length);
+          result.push(item);
+        } else {
+          // The name is already there (another row, or the one being edited): the
+          // confirmed values replace that row's, and the row's own slot is dropped
+          // so the table keeps one row per name.
+          result[position] = item;
+        }
+        return;
+      }
+      if (position !== undefined) return;
+      positionByName.set(item.field, result.length);
+      result.push(item);
+    });
+    return result;
+  },
+
   tableDataToMetaDataJSON(data: IMetaDataTableData[]): IMetaDataReturnJSONType {
     return data.reduce<IMetaDataReturnJSONType>((pre, cur) => {
       pre[cur.field] = cur.values;
@@ -144,22 +189,38 @@ export const useMetadataOperations = () => {
 
   const addDeleteRow = useCallback((key: string) => {
     setOperations((prev) => ({
-      ...prev,
-      deletes: [...prev.deletes, { key }],
+      // A field that is going away makes every value edit queued for it moot.
+      // Sending both would leave the outcome to the order the server applies
+      // them in, which the client never promised; one whole-field delete says
+      // exactly what the reader did.
+      updates: prev.updates.filter((update) => update.key !== key),
+      deletes: [...prev.deletes.filter((item) => item.key !== key), { key }],
     }));
   }, []);
 
   const addDeleteBatch = useCallback((keys: string[]) => {
     setOperations((prev) => ({
-      ...prev,
-      deletes: [...prev.deletes, ...keys.map((key) => ({ key }))],
+      updates: prev.updates.filter((update) => !keys.includes(update.key)),
+      deletes: [
+        ...prev.deletes.filter((item) => !keys.includes(item.key)),
+        ...keys.map((key) => ({ key })),
+      ],
     }));
   }, []);
 
   const addDeleteValue = useCallback((key: string, value: string) => {
     setOperations((prev) => ({
-      ...prev,
-      deletes: [...prev.deletes, { key, value }],
+      // The value is being removed, so an edit that replaced it has nothing left
+      // to replace: keeping both would send an update and a delete for one value.
+      updates: prev.updates.filter(
+        (update) => !(update.key === key && update.match === value),
+      ),
+      deletes: [
+        ...prev.deletes.filter(
+          (item) => !(item.key === key && item.value === value),
+        ),
+        { key, value },
+      ],
     }));
   }, []);
 
@@ -180,8 +241,19 @@ export const useMetadataOperations = () => {
       } else {
         newValuesRes = newValue;
       }
+      // A blank is never a write: the server reads it as "drop this key". The
+      // editors refuse one first; this is the last guard.
+      if (isBlankMetadataValue(newValuesRes)) {
+        return;
+      }
       setOperations((prev) => {
-        let updatedUpdates = [...prev.updates];
+        // A full-field write (match '' - a new field or a type change) replaces
+        // whatever was queued for the field, including an earlier per-value edit
+        // carrying the old type.
+        let updatedUpdates =
+          originalValue === ''
+            ? prev.updates.filter((update) => update.key !== key)
+            : [...prev.updates];
         const existsIndex = prev.updates.findIndex(
           (update) =>
             update.key === key &&
@@ -193,7 +265,7 @@ export const useMetadataOperations = () => {
             key,
             match: originalValue,
             value: newValuesRes,
-            valueType: type || DEFAULT_VALUE_TYPE,
+            value_type: type || DEFAULT_VALUE_TYPE,
           };
 
           // operationsRef.current = updatedOperations;
@@ -202,7 +274,7 @@ export const useMetadataOperations = () => {
             key,
             match: originalValue,
             value: newValuesRes,
-            valueType: type,
+            value_type: type,
           });
         }
         updatedUpdates = updatedUpdates.reduce((pre, cur) => {
@@ -222,6 +294,12 @@ export const useMetadataOperations = () => {
         const updatedOperations = {
           ...prev,
           updates: updatedUpdates,
+          deletes:
+            originalValue === ''
+              ? prev.deletes.filter(
+                  (item) => item.key !== key || item.value !== undefined,
+                )
+              : prev.deletes,
         };
         return updatedOperations;
       });
@@ -294,9 +372,24 @@ export const useManageMetaDataModal = (
   const { id } = useParams();
   const { t } = useTranslation();
   const { data, loading } = useFetchMetaDataManageData(type, documentIds);
+  // Local-save callers (the agent extractor form) are not on a dataset route;
+  // skip the dataset-detail fetch the built-in metadata hook would otherwise
+  // make with the current route id.
+  const { saveBuiltinMetadata } = useSaveBuiltinMetadata({
+    enabled: !isLocalSave,
+  });
 
   const [tableData, setTableData] = useState<IMetaDataTableData[]>(metaData);
+  // Why the last write was refused, e.g. a value type the dataset already
+  // declared differently. Shown inside the modal, above its Save button, so the
+  // reason sits next to the edit that caused it instead of in a corner toast.
+  const [saveError, setSaveError] = useState('');
   const queryClient = useQueryClient();
+  // The write already on its way, if any. The dataset history records one version
+  // per metadata write, and a second request sent while the first is in flight
+  // reads the metadata before that write lands: both then find a change and one
+  // edit ends up as two versions. A save that arrives now waits for this promise.
+  const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
   const {
     // operationsRef,
     operations,
@@ -306,8 +399,6 @@ export const useManageMetaDataModal = (
     addUpdateValue,
     resetOperations,
   } = useMetadataOperations();
-
-  // const { setDocumentMeta } = useSetDocumentMeta();
 
   useEffect(() => {
     if (fetchTypeList.includes(type)) {
@@ -376,25 +467,69 @@ export const useManageMetaDataModal = (
   );
 
   const handleSaveManage = useCallback(
-    async (callback: () => void) => {
-      console.log('handleSaveManage', tableData);
-      const { data: res } = await updateDocumentsMetadata({
-        dataset_id: id as string,
-        selector: { document_ids: documentIds },
-        updates: operations.updates,
-        deletes: operations.deletes,
-      });
-      if (res.code === 0) {
-        queryClient.invalidateQueries({
-          queryKey: [DocumentApiAction.FetchDocumentList],
-        });
-        resetOperations();
-        message.success(t('message.operated'));
-        callback();
+    async (callback: () => void): Promise<boolean> => {
+      // One write at a time: the values dialog and the modal's Save are two
+      // triggers for the same operations, and a write that overlaps the one it
+      // repeats is what turns one edit into two versions.
+      //
+      // A save that arrives while one is in flight waits for it instead of being
+      // dropped: its own operations are the newer ones, so dropping them loses the
+      // edit that triggered it, and closing the modal on its way out would hide a
+      // failure of the write it waited on.
+      //
+      // The queue is a chain, not a barrier: this save waits for the one it found
+      // in flight and immediately becomes the one the next save waits for. Waiting
+      // outside the promise would let two saves that both found the same write
+      // resume together and send their requests side by side - the overlap this
+      // exists to prevent.
+      const previous = inFlightSaveRef.current;
+      const write = (async () => {
+        if (previous) {
+          await previous.catch(() => false);
+        }
+        setSaveError('');
+        try {
+          const { data: res } = await updateDocumentsMetadata({
+            dataset_id: id as string,
+            selector: { document_ids: documentIds },
+            updates: operations.updates,
+            deletes: operations.deletes,
+            skipGlobalErrorNotification: true,
+          });
+          if (res.code === 0) {
+            queryClient.invalidateQueries({
+              queryKey: [DocumentApiAction.FetchDocumentList],
+            });
+            resetOperations();
+            message.success(t('message.operated'));
+            callback();
+            return true;
+          }
+          setSaveError(res.message || t('message.hint'));
+          return false;
+        } catch (error) {
+          // Transport failures reach this point as a rejection; the response
+          // interceptor already renders the HTTP-level detail, so keep the
+          // message the user can act on and leave the modal open to retry.
+          setSaveError((error as Error)?.message || t('message.hint'));
+          return false;
+        }
+      })();
+      inFlightSaveRef.current = write;
+      try {
+        return await write;
+      } finally {
+        if (inFlightSaveRef.current === write) {
+          inFlightSaveRef.current = null;
+        }
       }
     },
-    [operations, id, t, queryClient, resetOperations, documentIds, tableData],
+    [operations, id, t, queryClient, resetOperations, documentIds],
   );
+
+  const clearSaveError = useCallback(() => {
+    setSaveError('');
+  }, []);
 
   // const handleSaveUpdateSingle = useCallback(
   //   async (callback: () => void) => {
@@ -468,12 +603,30 @@ export const useManageMetaDataModal = (
       builtInMetadata?: IBuiltInMetadataItem[];
     }) => {
       switch (type) {
-        case MetadataType.UpdateSingle:
-          // handleSaveUpdateSingle(callback);
-          handleSaveManage(callback);
+        case MetadataType.UpdateSingle: {
+          // Two requests make this save: the metadata write and the built-in
+          // fields. Closing the modal from the first one hides whatever the second
+          // answers, and not awaiting the first reports a save before it landed.
+          const saved = await handleSaveManage(() => {});
+          if (!saved) {
+            return;
+          }
+          try {
+            await saveBuiltinMetadata({
+              kbId: id,
+              documentId: documentIds?.[0],
+              builtInMetadata,
+              metadata: util.tableDataToMetaDataSettingJSON(tableData),
+            });
+          } catch (error) {
+            setSaveError((error as Error)?.message || t('message.hint'));
+            return;
+          }
+          callback();
           break;
+        }
         case MetadataType.Manage:
-          handleSaveManage(callback);
+          await handleSaveManage(callback);
           break;
         case MetadataType.Setting:
           return handleSaveSettings(callback, builtInMetadata);
@@ -481,13 +634,18 @@ export const useManageMetaDataModal = (
         case MetadataType.SingleFileSetting:
           return handleSaveSingleFileSettings(callback, builtInMetadata);
         default:
-          handleSaveManage(callback);
+          await handleSaveManage(callback);
           break;
       }
     },
     [
+      id,
+      documentIds,
+      tableData,
       handleSaveManage,
       type,
+      t,
+      saveBuiltinMetadata,
       // handleSaveUpdateSingle,
       handleSaveSettings,
       handleSaveSingleFileSettings,
@@ -504,6 +662,8 @@ export const useManageMetaDataModal = (
     handleSave,
     addUpdateValue,
     addDeleteValue,
+    saveError,
+    clearSaveError,
   };
 };
 

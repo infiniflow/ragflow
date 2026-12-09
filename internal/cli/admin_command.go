@@ -17,12 +17,17 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"ragflow/internal/cli/utils"
 	"ragflow/internal/common"
 	"strconv"
+	"strings"
 )
 
 // PingAdmin pings the server to check if it's alive
@@ -830,7 +835,7 @@ func (c *CLI) AdminSetLicenseConfigCommand(commandCount int, cmd *Command) (Resp
 		return nil, fmt.Errorf("failed to set license config: %w", err)
 	}
 
-	return HandleCommonDataResponse(resp, "set license config")
+	return HandleSimpleResponse(resp, "set license config")
 }
 
 // AdminSetVariableCommand updates a system variable (admin mode only).
@@ -1019,53 +1024,6 @@ func (c *CLI) AdminDropUserAPIKeyCommand(commandCount int, cmd *Command) (Respon
 	return HandleCommonDataResponse(resp, "drop API key")
 }
 
-// ListUserDatasets lists datasets for a specific user (admin mode)
-// Returns (result_map, error) - result_map is non-nil for benchmark mode
-func (c *CLI) ListUserDatasets(commandCount int, cmd *Command) (ResponseIf, error) {
-	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
-
-	userName, ok := cmd.Params["user_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("user_name not provided")
-	}
-
-	encodedUserName := url.PathEscape(userName)
-	apiURL := fmt.Sprintf("/admin/users/%s/datasets", encodedUserName)
-
-	resp, err := c.AdminServerClient.Request(commandCount, "GET", apiURL, "admin", nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list datasets: %w", err)
-	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list datasets: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	resJSON, err := resp.JSON()
-	if err != nil {
-		return nil, fmt.Errorf("invalid JSON response: %w", err)
-	}
-
-	data, ok := resJSON["data"].([]interface{})
-	if !ok {
-		return nil, fmt.Errorf("invalid response format")
-	}
-
-	// Convert to slice of maps and remove avatar
-	tableData := make([]map[string]interface{}, 0, len(data))
-	for _, item := range data {
-		if itemMap, ok := item.(map[string]interface{}); ok {
-			delete(itemMap, "avatar")
-			tableData = append(tableData, itemMap)
-		}
-	}
-
-	PrintTableSimple(tableData)
-	return nil, nil
-}
-
 // ShowUserPermission shows user's permissions (admin mode only)
 func (c *CLI) ShowUserPermission(commandCount int, cmd *Command) (ResponseIf, error) {
 	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
@@ -1130,61 +1088,6 @@ func (c *CLI) ListAdminIngestors(commandCount int, cmd *Command) (ResponseIf, er
 	}
 
 	return HandleCommonResponse(resp, "list ingestors")
-}
-
-func (c *CLI) ListAdminIngestionTasks(commandCount int, cmd *Command) (ResponseIf, error) {
-	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
-
-	resp, err := c.AdminServerClient.Request(commandCount, "GET", "/admin/ingestion/tasks", "admin", nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list admin tasks: %w", err)
-	}
-
-	return HandleCommonResponse(resp, "list admin tasks")
-}
-
-func (c *CLI) AdminStopIngestionCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
-
-	tasks, ok := cmd.Params["tasks"].([]string)
-	if !ok {
-		return nil, fmt.Errorf("uri not provided")
-	}
-	payload := map[string]interface{}{
-		"tasks": tasks,
-	}
-
-	resp, err := c.AdminServerClient.Request(commandCount, "PUT", "/admin/ingestion/tasks", "admin", nil, payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to stop ingestion: %w", err)
-	}
-
-	return HandleCommonResponse(resp, "stop ingestion")
-}
-
-func (c *CLI) AdminRemoveIngestionCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
-
-	tasks, ok := cmd.Params["tasks"].([]string)
-	if !ok {
-		return nil, fmt.Errorf("uri not provided")
-	}
-	payload := map[string]interface{}{
-		"tasks": tasks,
-	}
-
-	resp, err := c.AdminServerClient.Request(commandCount, "DELETE", "/admin/ingestion/tasks", "admin", nil, payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to remove ingestion: %w", err)
-	}
-
-	return HandleCommonResponse(resp, "remove ingestion")
 }
 
 func (c *CLI) AdminShutdownIngestor(commandCount int, cmd *Command) (ResponseIf, error) {
@@ -1318,6 +1221,26 @@ func (c *CLI) AdminCheckLicenseCommand(commandCount int, cmd *Command) (Response
 	}
 
 	return HandleCommonDataResponse(resp, "check license")
+}
+
+func (c *CLI) AdminVerifyLicenseCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	licenseStr, ok := cmd.Params["license"].(string)
+	if !ok {
+		return nil, fmt.Errorf("license not provided")
+	}
+
+	apiURL := fmt.Sprintf("/admin/system/license?license=%s", licenseStr)
+
+	resp, err := c.AdminServerClient.Request(commandCount, "GET", apiURL, "admin", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to verify license: %w", err)
+	}
+
+	return HandleCommonDataResponse(resp, "verify license")
 }
 
 // AdminShowFingerprintCommand show fingerprint command (admin mode only)
@@ -1847,43 +1770,53 @@ func (c *CLI) AdminStatsSummaryCommand(commandCount int, cmd *Command) (Response
 	return HandleCommonDataResponse(resp, "get stats summary")
 }
 
-// ListUsers lists all users (admin mode only)
-// Returns (result_map, error) - result_map is non-nil for benchmark mode
-func (c *CLI) AdminListUsersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
+// adminUserReportRunner is implemented by *CLI in the EE file
+// internal/cli/admin_user_report_ee.go, enabled by the ee build tag.
+type adminUserReportRunner interface {
+	runAdminUserReport(int, *Command) (ResponseIf, error)
+}
 
-	resp, err := c.AdminServerClient.Request(commandCount, "GET", "/admin/users", "admin", nil, nil)
+func (c *CLI) runAdminUserReport(commandCount int, cmd *Command) (ResponseIf, error) {
+	path := "/admin/users"
+	status, _ := cmd.Params["user_status"].(string)
+	_, hasPlan := cmd.Params["plan"]
+	_, hasQuota := cmd.Params["quota"]
+	_, hasOrder := cmd.Params["order_by"]
+	if strings.EqualFold(status, "inactive") || (hasPlan && !hasQuota && !hasOrder) {
+		path += "/reports"
+	}
+	query := url.Values{}
+	for name, value := range cmd.Params {
+		switch name {
+		case "order_by":
+			name = "order"
+		case "user_status":
+			name = "status"
+		}
+		query.Set(name, fmt.Sprint(value))
+	}
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	response, err := c.AdminServerClient.Request(commandCount, http.MethodGet, path, "admin", nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list users: %w", err)
+		return nil, err
 	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list users: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	result, err := HandleCommonResponse(response, "get user report")
+	if err != nil {
+		return nil, err
 	}
-
-	var result CommonResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("list users failed: invalid JSON (%w), body: %s", err, string(resp.Body))
-	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-
-	for _, user := range result.Data {
-		delete(user, "create_date")
-	}
-
-	result.Duration = resp.Duration
-	return &result, nil
+	result.SetOutputFormat(c.Config.OutputFormat)
+	return &OrderedCommonResponse{CommonResponse: *result.(*CommonResponse)}, nil
 }
 
 func (c *CLI) AdminListUsersConditionCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
 		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+	if reports, ok := any(c).(adminUserReportRunner); ok {
+		return reports.runAdminUserReport(commandCount, cmd)
 	}
 
 	// Server-side ListUsers reads these via c.Query(), so GET parameters must
@@ -1907,6 +1840,11 @@ func (c *CLI) AdminListUsersConditionCommand(commandCount int, cmd *Command) (Re
 	}
 	if daysInt, ok := cmd.Params["days"].(int); ok {
 		q.Set("days", fmt.Sprintf("%d", daysInt))
+	}
+	for _, name := range []string{"page", "page_size"} {
+		if value, ok := cmd.Params[name].(int); ok {
+			q.Set(name, strconv.Itoa(value))
+		}
 	}
 
 	apiURL := "/admin/users"
@@ -2222,92 +2160,6 @@ func (c *CLI) AdminPurgeUsersCommand(commandCount int, cmd *Command) (ResponseIf
 	return HandleCommonDataResponse(resp, "purge users data")
 }
 
-func (c *CLI) AdminListUserIngestionTasksCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-
-	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
-
-	userName, ok := cmd.Params["user_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("plan_name not provided")
-	}
-
-	payload := map[string]interface{}{
-		"email": userName,
-	}
-
-	status, ok := cmd.Params["status"].(string)
-	if ok {
-		payload["status"] = status
-	}
-
-	apiURL := "/admin/ingestion/tasks"
-
-	resp, err := c.AdminServerClient.Request(commandCount, "GET", apiURL, "admin", nil, payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list user %s ingestion tasks: %w", userName, err)
-	}
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to list user %s ingestion tasks: HTTP %d, body: %s", userName, resp.StatusCode, string(resp.Body))
-	}
-
-	var result OrderedCommonResponse
-	if err = json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("list user %s ingestion tasks failed: invalid JSON (%w)", userName, err)
-	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("%s", result.Message)
-	}
-
-	result.Duration = resp.Duration
-	return &result, nil
-}
-
-func (c *CLI) AdminListUserDatasetsCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-
-	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
-
-	userName, ok := cmd.Params["user_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("user_name not provided")
-	}
-
-	encodedUserName := url.PathEscape(userName)
-	apiURL := fmt.Sprintf("/admin/users/%s/datasets", encodedUserName)
-
-	resp, err := c.AdminServerClient.Request(commandCount, "GET", apiURL, "admin", nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list user %s datasets: %w", userName, err)
-	}
-
-	return HandleCommonResponse(resp, fmt.Sprintf("list user %s datasets", userName))
-}
-func (c *CLI) AdminListUserAgentsCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-
-	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
-
-	userName, ok := cmd.Params["user_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("user_name not provided")
-	}
-
-	encodedUserName := url.PathEscape(userName)
-	apiURL := fmt.Sprintf("/admin/users/%s/agents", encodedUserName)
-
-	resp, err := c.AdminServerClient.Request(commandCount, "GET", apiURL, "admin", nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list user %s agents: %w", userName, err)
-	}
-
-	return HandleCommonResponse(resp, fmt.Sprintf("list user %s agents", userName))
-}
 func (c *CLI) AdminListUserChatsCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
@@ -2573,66 +2425,6 @@ func (c *CLI) AdminListUserLogsCommand(commandCount int, cmd *Command) (Response
 	return HandleCommonResponse(resp, fmt.Sprintf("list user %s logs", userName))
 }
 
-func (c *CLI) AdminStopUserIngestionTasksCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-
-	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
-
-	userName, ok := cmd.Params["user_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("user_name not provided")
-	}
-
-	payload := map[string]interface{}{
-		"email": userName,
-	}
-
-	status, ok := cmd.Params["status"].(string)
-	if ok {
-		payload["status"] = status
-	}
-
-	apiURL := "/admin/ingestion/tasks"
-
-	resp, err := c.AdminServerClient.Request(commandCount, "PUT", apiURL, "admin", nil, payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to stop user %s ingestion tasks: %w", userName, err)
-	}
-
-	return HandleCommonResponse(resp, fmt.Sprintf("stop user %s ingestion tasks", userName))
-}
-
-func (c *CLI) AdminRemoveUserIngestionTasksCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-
-	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
-		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
-	}
-
-	userName, ok := cmd.Params["user_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("user_name not provided")
-	}
-
-	payload := map[string]interface{}{
-		"email": userName,
-	}
-
-	status, ok := cmd.Params["status"].(string)
-	if ok {
-		payload["status"] = status
-	}
-
-	apiURL := "/admin/ingestion/tasks"
-
-	resp, err := c.AdminServerClient.Request(commandCount, "DELETE", apiURL, "admin", nil, payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to remove user %s ingestion tasks: %w", userName, err)
-	}
-
-	return HandleCommonResponse(resp, fmt.Sprintf("remove user %s ingestion tasks", userName))
-}
-
 // AdminAddProviderCommand add provider
 func (c *CLI) AdminAddProviderCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 
@@ -2869,4 +2661,385 @@ func (c *CLI) AdminListBucketObjects(commandCount int, cmd *Command) (ResponseIf
 	}
 
 	return HandleCommonResponse(resp, fmt.Sprintf("get bucket objects"))
+}
+
+// AdminListUserAgentsCommand lists agents or pipelines created by the target user.
+func (c *CLI) AdminListUserAgentsCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	if c.Config.CLIMode != AdminMode || c.AdminServerClient.LoginToken == nil {
+		return nil, fmt.Errorf("this command is only allowed in ADMIN mode or already login")
+	}
+
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	query := url.Values{}
+	for _, name := range []string{"canvas_category", "page", "page_size", "order_by", "desc"} {
+		if value, ok := cmd.Params[name]; ok {
+			query.Set(name, fmt.Sprint(value))
+		}
+	}
+	apiURL := fmt.Sprintf("/admin/users/%s/agents", url.PathEscape(userName))
+	if len(query) > 0 {
+		apiURL += "?" + query.Encode()
+	}
+	resp, err := c.AdminServerClient.Request(commandCount, "GET", apiURL, "admin", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list agents created by user %s: %w", userName, err)
+	}
+	return HandleCommonResponse(resp, fmt.Sprintf("list agents created by user %s", userName))
+}
+
+// LIST USER 'user@example.com' AGENTS WITH canvas_category 'agent_canvas' order_by update_time desc true;
+func (p *Parser) parseAdminListUserAgentsEE(userName string) (*Command, error) {
+	p.nextToken()
+	cmd := NewCommand("admin_list_user_agents")
+	if p.curToken.Type == TokenWith {
+		p.nextToken()
+		if p.curToken.Type == TokenEOF || p.curToken.Type == TokenSemicolon {
+			return nil, fmt.Errorf("expected an AGENTS parameter after WITH")
+		}
+		for p.curToken.Type != TokenEOF && p.curToken.Type != TokenSemicolon {
+			name := strings.ToLower(p.curToken.Value)
+			switch name {
+			case "canvas_category", "page", "page_size", "order_by", "desc":
+			default:
+				return nil, fmt.Errorf("unknown AGENTS parameter %q", name)
+			}
+			if _, exists := cmd.Params[name]; exists {
+				return nil, fmt.Errorf("duplicate AGENTS parameter %q", name)
+			}
+			p.nextToken()
+			value, err := p.parseVariableValue()
+			if err != nil {
+				return nil, fmt.Errorf("invalid value for %s: %w", name, err)
+			}
+			cmd.Params[name] = value
+			p.nextToken()
+		}
+	}
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	if p.curToken.Type != TokenEOF {
+		return nil, fmt.Errorf("expected WITH or end of AGENTS command, got %s", p.curToken.Value)
+	}
+	cmd.Params["user_name"] = userName
+	return cmd, nil
+}
+
+func (c *CLI) AdminListUserDatasetsCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	if c.Config == nil || c.Config.CLIMode != AdminMode || c.AdminServerClient == nil || c.AdminServerClient.LoginToken == nil {
+		return nil, fmt.Errorf("this command requires ADMIN mode and an authenticated admin client")
+	}
+	userName, ok := cmd.Params["user_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("user_name not provided")
+	}
+
+	query := url.Values{}
+	for _, name := range []string{"page", "page_size", "order_by", "desc"} {
+		if value, ok := cmd.Params[name]; ok {
+			query.Set(name, fmt.Sprint(value))
+		}
+	}
+	apiURL := fmt.Sprintf("/admin/users/%s/datasets", url.PathEscape(userName))
+	if len(query) > 0 {
+		apiURL += "?" + query.Encode()
+	}
+	resp, err := c.AdminServerClient.Request(commandCount, "GET", apiURL, "admin", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list user %s datasets: %w", userName, err)
+	}
+	return HandleCommonResponse(resp, fmt.Sprintf("list user %s datasets", userName))
+}
+
+// LIST USER 'user@example.com' DATASETS WITH page 2 page_size 5 order_by create_time desc true;
+func (p *Parser) parseAdminListUserDatasetsEE(userName string) (*Command, error) {
+	p.nextToken()
+	cmd := NewCommand("admin_list_user_datasets")
+	if p.curToken.Type == TokenWith {
+		p.nextToken()
+		if p.curToken.Type == TokenEOF || p.curToken.Type == TokenSemicolon {
+			return nil, fmt.Errorf("expected a DATASETS parameter after WITH")
+		}
+		for p.curToken.Type != TokenEOF && p.curToken.Type != TokenSemicolon {
+			name := strings.ToLower(p.curToken.Value)
+			switch name {
+			case "page", "page_size", "order_by", "desc":
+			default:
+				return nil, fmt.Errorf("unknown DATASETS parameter %q", name)
+			}
+			if _, exists := cmd.Params[name]; exists {
+				return nil, fmt.Errorf("duplicate DATASETS parameter %q", name)
+			}
+			p.nextToken()
+			value, err := p.parseVariableValue()
+			if err != nil {
+				return nil, fmt.Errorf("invalid value for %s: %w", name, err)
+			}
+			cmd.Params[name] = value
+			p.nextToken()
+		}
+	}
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	if p.curToken.Type != TokenEOF {
+		return nil, fmt.Errorf("expected WITH or end of DATASETS command, got %s", p.curToken.Value)
+	}
+	cmd.Params["user_name"] = userName
+	return cmd, nil
+}
+
+func (c *CLI) ListAdminIngestionTasks(commandCount int, cmd *Command) (ResponseIf, error) {
+	return c.listAdminIngestionTasks(commandCount, cmd)
+}
+
+func (p *Parser) parseAdminListIngestionTasks() (*Command, error) {
+	return p.parseAdminIngestionTaskList("list_admin_ingestion_tasks", "")
+}
+
+// SHOW INGESTION LOG '<log_id>' [MESSAGES [WITH limit N before_id N|after_id N]];
+func (p *Parser) parseAdminIngestionLog() (*Command, error) {
+	p.nextToken() // consume INGESTION
+	if p.curToken.Type != TokenLog {
+		return nil, fmt.Errorf("expected LOG after INGESTION")
+	}
+	p.nextToken()
+	logID, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(logID) == "" {
+		return nil, fmt.Errorf("log_id must not be empty")
+	}
+	cmd := NewCommand("admin_show_ingestion_log")
+	cmd.Params["log_id"] = logID
+	p.nextToken()
+	if p.curToken.Type == TokenIdentifier && strings.EqualFold(p.curToken.Value, "MESSAGES") {
+		cmd.Type = "admin_show_ingestion_messages"
+		p.nextToken()
+		if p.curToken.Type == TokenWith {
+			p.nextToken()
+			if p.curToken.Type == TokenEOF || p.curToken.Type == TokenSemicolon {
+				return nil, fmt.Errorf("expected limit, before_id or after_id after WITH")
+			}
+			for p.curToken.Type != TokenEOF && p.curToken.Type != TokenSemicolon {
+				name := strings.ToLower(p.curToken.Value)
+				switch name {
+				case "limit", "before_id", "after_id":
+				default:
+					return nil, fmt.Errorf("unknown MESSAGES parameter %q", name)
+				}
+				if _, exists := cmd.Params[name]; exists {
+					return nil, fmt.Errorf("duplicate MESSAGES parameter %q", name)
+				}
+				p.nextToken()
+				value, err := p.parseVariableValue()
+				if err != nil {
+					return nil, fmt.Errorf("invalid value for %s: %w", name, err)
+				}
+				cmd.Params[name] = value
+				p.nextToken()
+			}
+		}
+	}
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	if p.curToken.Type != TokenEOF {
+		return nil, fmt.Errorf("unexpected token after INGESTION LOG command: %s", p.curToken.Value)
+	}
+	return cmd, nil
+}
+
+func (c *CLI) showAdminIngestionLog(commandCount int, cmd *Command, messages bool) (ResponseIf, error) {
+	if c.Config == nil || c.Config.CLIMode != AdminMode || c.AdminServerClient == nil || c.AdminServerClient.LoginToken == nil {
+		return nil, fmt.Errorf("this command requires ADMIN mode and an authenticated admin client")
+	}
+	logID, ok := cmd.Params["log_id"].(string)
+	if !ok || strings.TrimSpace(logID) == "" {
+		return nil, fmt.Errorf("log_id must not be empty")
+	}
+	apiURL := "/admin/ingestion/logs/" + url.PathEscape(logID)
+	command := "show ingestion log"
+	if messages {
+		apiURL += "/messages"
+		command = "show ingestion messages"
+		query := url.Values{}
+		for _, name := range []string{"limit", "before_id", "after_id"} {
+			if value, ok := cmd.Params[name]; ok {
+				query.Set(name, fmt.Sprint(value))
+			}
+		}
+		if len(query) > 0 {
+			apiURL += "?" + query.Encode()
+		}
+	}
+	response, err := c.AdminServerClient.Request(commandCount, http.MethodGet, apiURL, "admin", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to %s: %w", command, err)
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to %s: HTTP %d, body: %s", command, response.StatusCode, response.Body)
+	}
+	var result adminIngestionLogResponse
+	decoder := json.NewDecoder(bytes.NewReader(response.Body))
+	// Event IDs are pagination cursors; decoding through float64 can change them.
+	decoder.UseNumber()
+	if err := decoder.Decode(&result.CommonDataResponse); err != nil {
+		return nil, fmt.Errorf("%s failed: invalid JSON (%w)", command, err)
+	}
+	if err := decoder.Decode(new(interface{})); err != io.EOF {
+		return nil, fmt.Errorf("%s failed: invalid JSON after response object", command)
+	}
+	if result.Code != 0 {
+		return nil, fmt.Errorf("%s", result.Message)
+	}
+	result.Duration = response.Duration
+	result.SetOutputFormat(c.Config.OutputFormat)
+	return &result, nil
+}
+
+func (p *Parser) parseAdminShowIngestionLog() (*Command, error) {
+	return p.parseAdminIngestionLog()
+}
+
+func (c *CLI) AdminShowIngestionLogCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	return c.showAdminIngestionLog(commandCount, cmd, false)
+}
+
+func (c *CLI) AdminShowIngestionMessagesCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	return c.showAdminIngestionLog(commandCount, cmd, true)
+}
+
+func (c *CLI) AdminListUserIngestionTasksCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	if userName, ok := cmd.Params["user_name"].(string); !ok || strings.TrimSpace(userName) == "" {
+		return nil, errors.New("user_name not provided")
+	}
+	return c.listAdminIngestionTasks(commandCount, cmd)
+}
+
+func (p *Parser) parseAdminListUserIngestionTasks(userName string) (*Command, error) {
+	if strings.TrimSpace(userName) == "" {
+		return nil, errors.New("user_name is required")
+	}
+	return p.parseAdminIngestionTaskList("admin_list_user_ingestion_tasks", userName)
+}
+
+func (c *CLI) listAdminIngestionTasks(commandCount int, cmd *Command) (ResponseIf, error) {
+	if c.Config == nil || c.Config.CLIMode != AdminMode || c.AdminServerClient == nil || c.AdminServerClient.LoginToken == nil {
+		return nil, errors.New("listing admin ingestion tasks requires admin mode and login")
+	}
+	query := url.Values{}
+	for name, value := range cmd.Params {
+		if !isAdminIngestionTaskParameter(name) {
+			return nil, fmt.Errorf("unknown ingestion task parameter %q", name)
+		}
+		text, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("invalid value for %s", name)
+		}
+		query.Set(name, text)
+	}
+	path := "/admin/ingestion/tasks"
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	response, err := c.AdminServerClient.Request(commandCount, http.MethodGet, path, "admin", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list admin ingestion tasks: %w", err)
+	}
+	result, err := handleAdminIngestionTasksResponse(response)
+	if err != nil {
+		return nil, err
+	}
+	result.SetOutputFormat(c.Config.OutputFormat)
+	return result, nil
+}
+
+// LIST [USER 'email'] INGESTION TASKS [WITH parameter value ...].
+// USER and the user_name filter both take an account email address.
+func (p *Parser) parseAdminIngestionTaskList(commandType, userName string) (*Command, error) {
+	p.nextToken() // INGESTION
+	if p.curToken.Type != TokenTasks {
+		return nil, errors.New("expected TASKS after INGESTION")
+	}
+	p.nextToken()
+	cmd := NewCommand(commandType)
+	if userName != "" {
+		cmd.Params["user_name"] = userName
+	}
+	if p.curToken.Type == TokenWith {
+		p.nextToken()
+		if p.curToken.Type == TokenEOF || p.curToken.Type == TokenSemicolon {
+			return nil, errors.New("expected an ingestion task parameter after WITH")
+		}
+		for p.curToken.Type != TokenEOF && p.curToken.Type != TokenSemicolon {
+			name := strings.ToLower(p.curToken.Value)
+			if !isAdminIngestionTaskParameter(name) {
+				return nil, fmt.Errorf("unknown ingestion task parameter %q", name)
+			}
+			if _, exists := cmd.Params[name]; exists {
+				return nil, fmt.Errorf("duplicate ingestion task parameter %q", name)
+			}
+			p.nextToken()
+			value, err := p.parseVariableValue()
+			if err != nil {
+				return nil, fmt.Errorf("invalid value for %s: %w", name, err)
+			}
+			cmd.Params[name] = value
+			p.nextToken()
+		}
+	}
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	if p.curToken.Type != TokenEOF {
+		return nil, errors.New("expected WITH or end of ingestion task command")
+	}
+	return cmd, nil
+}
+
+func isAdminIngestionTaskParameter(name string) bool {
+	switch name {
+	case "user_name", "status", "dataset_id", "dataset_name", "document_name", "order_by", "page", "page_size", "desc":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *CLI) AdminStopIngestionCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	return nil, errors.New("stopping admin ingestion tasks is not supported in the open-source edition")
+}
+
+func (c *CLI) AdminRemoveIngestionCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	return nil, errors.New("removing admin ingestion tasks is not supported in the open-source edition")
+}
+
+func (c *CLI) AdminStopUserIngestionTasksCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	return nil, errors.New("stopping user ingestion tasks in admin mode is not supported in the open-source edition")
+}
+
+func (c *CLI) AdminRemoveUserIngestionTasksCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	return nil, errors.New("removing user ingestion tasks in admin mode is not supported in the open-source edition")
+}
+
+func (p *Parser) parseAdminStopIngestionTasks() (*Command, error) {
+	return nil, errors.New("stopping admin ingestion tasks is not supported in the open-source edition")
+}
+
+func (p *Parser) parseAdminRemoveIngestionTasks() (*Command, error) {
+	return nil, errors.New("removing admin ingestion tasks is not supported in the open-source edition")
+}
+
+func (p *Parser) parseAdminStopUserIngestionTasks(userName string) (*Command, error) {
+	return nil, errors.New("stopping user ingestion tasks in admin mode is not supported in the open-source edition")
+}
+
+func (p *Parser) parseAdminRemoveUserIngestionTasks(userName string) (*Command, error) {
+	return nil, errors.New("removing user ingestion tasks in admin mode is not supported in the open-source edition")
 }

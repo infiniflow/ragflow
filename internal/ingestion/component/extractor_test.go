@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,9 +124,6 @@ func TestExtractorComponent_Registered(t *testing.T) {
 	if _, has := md.Outputs["chunks"]; !has {
 		t.Errorf("metadata.Outputs missing %q", "chunks")
 	}
-	if _, has := md.Outputs["output_format"]; !has {
-		t.Errorf("metadata.Outputs missing %q", "output_format")
-	}
 }
 
 // TestExtractorComponent_Invoke_HappyPath covers the per-chunk
@@ -150,7 +148,7 @@ func TestExtractorComponent_Invoke_HappyPath(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok {
 		t.Fatalf("chunks key missing or wrong shape: %T", out["chunks"])
 	}
@@ -161,9 +159,6 @@ func TestExtractorComponent_Invoke_HappyPath(t *testing.T) {
 	s1, _ := chunks[1]["summary"].(string)
 	if !((s0 == "answer for chunk 1" && s1 == "answer for chunk 2") || (s0 == "answer for chunk 2" && s1 == "answer for chunk 1")) {
 		t.Errorf("unexpected summaries: chunk0=%q, chunk1=%q", s0, s1)
-	}
-	if out["output_format"] != "chunks" {
-		t.Errorf("output_format = %v, want chunks", out["output_format"])
 	}
 }
 
@@ -186,7 +181,7 @@ func TestExtractorComponent_SkipsMediaChunksWithoutTextAndUsesContext(t *testing
 	if calls := stub.Calls(); calls != 1 {
 		t.Fatalf("LLM calls = %d, want one call for the context-bearing media chunk", calls)
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 2 {
 		t.Fatalf("chunks = %#v, want two input chunks", out["chunks"])
 	}
@@ -265,7 +260,7 @@ func TestExtractorComponent_Invoke_RetrySucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if s, _ := chunks[0]["summary"].(string); s != "recovered" {
 		t.Errorf("summary = %q, want recovered", s)
 	}
@@ -306,7 +301,7 @@ func TestExtractorComponent_Invoke_EmptyChunksReturnsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok {
 		t.Fatalf("chunks missing or wrong shape")
 	}
@@ -331,7 +326,7 @@ func TestExtractorComponent_Invoke_JSONListInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("chunks malformed: %v", out["chunks"])
 	}
@@ -453,6 +448,95 @@ func TestExtractorComponent_NewExtractorComponent_Happy(t *testing.T) {
 	}
 }
 
+// TestExtractorComponent_ToggleDerivation covers the enabled-switch contract
+// for keywords/questions/tags: an explicit "enabled" key is authoritative,
+// a group without the key (legacy DSL) derives enabled from top_n > 0.
+func TestExtractorComponent_ToggleDerivation(t *testing.T) {
+	c, err := NewExtractorComponent(map[string]any{
+		// legacy group: no enabled key, top_n > 0 → on
+		"keywords": map[string]any{"top_n": 3},
+		// legacy group: no enabled key, top_n = 0 → off
+		"questions": map[string]any{"top_n": 0},
+		// new contract: explicit switch wins over a positive top_n
+		"tags": map[string]any{"enabled": false, "top_n": 5},
+	})
+	if err != nil {
+		t.Fatalf("NewExtractorComponent: %v", err)
+	}
+	ext := c.(*ExtractorComponent)
+	if !ext.Param.Keywords.Enabled {
+		t.Errorf("legacy keywords top_n=3 should derive Enabled=true: %+v", ext.Param.Keywords)
+	}
+	if ext.Param.Questions.Enabled {
+		t.Errorf("legacy questions top_n=0 should derive Enabled=false: %+v", ext.Param.Questions)
+	}
+	if ext.Param.Tags.Enabled || ext.Param.Tags.TopN != 5 {
+		t.Errorf("explicit enabled=false must win over top_n=5 (kept for re-enable): %+v", ext.Param.Tags)
+	}
+
+	// Numeric enabled values are accepted like summary/metadata do.
+	c, err = NewExtractorComponent(map[string]any{
+		"keywords": map[string]any{"enabled": 1, "top_n": 2},
+	})
+	if err != nil {
+		t.Fatalf("NewExtractorComponent numeric enabled: %v", err)
+	}
+	if !c.(*ExtractorComponent).Param.Keywords.Enabled {
+		t.Error("enabled: 1 should parse as true")
+	}
+}
+
+// TestExtractorComponent_ToggleOnWithoutTopNFails covers the contradictory
+// new-contract config: enabled=true with top_n < 1 must fail at canvas build
+// time for keywords/questions/tags alike.
+func TestExtractorComponent_ToggleOnWithoutTopNFails(t *testing.T) {
+	for _, group := range []string{"keywords", "questions", "tags"} {
+		for _, topN := range []any{0, -2} {
+			_, err := NewExtractorComponent(map[string]any{
+				group: map[string]any{"enabled": true, "top_n": topN},
+			})
+			if err == nil {
+				t.Errorf("%s enabled=true top_n=%v: expected error, got nil", group, topN)
+			} else if !strings.Contains(err.Error(), group+".enabled requires top_n >= 1") {
+				t.Errorf("%s enabled=true top_n=%v: unexpected error: %v", group, topN, err)
+			}
+		}
+		// enabled=true with top_n absent entirely is the same contradiction.
+		if _, err := NewExtractorComponent(map[string]any{
+			group: map[string]any{"enabled": true},
+		}); err == nil {
+			t.Errorf("%s enabled=true without top_n: expected error, got nil", group)
+		}
+	}
+}
+
+// TestExtractorComponent_Invoke_ToggleOffSkipsExtraction verifies a group
+// switched off (enabled=false) performs no LLM call even when top_n is set.
+func TestExtractorComponent_Invoke_ToggleOffSkipsExtraction(t *testing.T) {
+	stub := withStubChatInvoker(t, stubResponse{Content: "kw1, kw2"})
+
+	c, err := NewExtractorComponent(map[string]any{
+		"llm_id":   "gpt-4o-mini",
+		"keywords": map[string]any{"enabled": false, "top_n": 3},
+	})
+	if err != nil {
+		t.Fatalf("NewExtractorComponent: %v", err)
+	}
+	out, err := c.(*ExtractorComponent).Invoke(t.Context(), nil, map[string]any{
+		"chunks": []map[string]any{{"text": "first doc"}},
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if calls := stub.Calls(); calls != 0 {
+		t.Errorf("LLM calls = %d, want 0 for a switched-off keywords group", calls)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	if _, exists := chunks[0]["keywords"]; exists {
+		t.Errorf("switched-off keywords should not enrich the chunk: %#v", chunks[0])
+	}
+}
+
 // TestExtractorComponent_InputsOutputs_NonEmpty verifies Inputs and Outputs shapes.
 func TestExtractorComponent_InputsOutputs_NonEmpty(t *testing.T) {
 	c := &ExtractorComponent{}
@@ -478,9 +562,6 @@ func TestExtractorComponent_InputsOutputs_NonEmpty(t *testing.T) {
 	}
 	if _, ok := outs["chunks"]; !ok {
 		t.Errorf("Outputs() missing %q", "chunks")
-	}
-	if _, ok := outs["output_format"]; !ok {
-		t.Errorf("Outputs() missing %q", "output_format")
 	}
 }
 
@@ -724,7 +805,7 @@ func TestExtractorComponent_runEnableMetadata_CrossChunkUnion(t *testing.T) {
 		stubResponse{Content: `{"people":["关羽","张辽"]}`},
 		stubResponse{Content: `{"people":["张辽","刘备"]}`},
 	)
-	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "string"})
+	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "list"})
 	ck1 := map[string]any{}
 	ck2 := map[string]any{}
 	if err := c.runEnableMetadata(t.Context(), nil, extractorInputs{llmID: "m"}, ck1, "chunk one"); err != nil {
@@ -764,7 +845,7 @@ func TestExtractorComponent_runEnableMetadata_CrossChunkUnion(t *testing.T) {
 // common.SplitCombinedMetadataValues.
 func TestExtractorComponent_runEnableMetadata_CombinedValueSplit(t *testing.T) {
 	withStubChatInvoker(t, stubResponse{Content: `{"people":["关羽、张辽、刘备"]}`})
-	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "string"})
+	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "list"})
 	ck := map[string]any{}
 	if err := c.runEnableMetadata(t.Context(), nil, extractorInputs{llmID: "m"}, ck, "chunk text"); err != nil {
 		t.Fatalf("runEnableMetadata: %v", err)
@@ -790,6 +871,52 @@ func TestExtractorComponent_runEnableMetadata_CombinedValueSplit(t *testing.T) {
 		if !want[p] {
 			t.Errorf("unexpected %q", p)
 		}
+	}
+}
+
+// TestCoerceMetadataToDeclaredTypes covers the type contract applied to what the
+// model returned: a list field takes a bare scalar, a number field parses a
+// numeric string, and a string field folds a list into one value.
+func TestCoerceMetadataToDeclaredTypes(t *testing.T) {
+	fields := []common.MetadataFieldDef{
+		{Key: "tags", Type: "list"},
+		{Key: "year", Type: "number"},
+		{Key: "author", Type: "string"},
+		{Key: "untyped"},
+	}
+	parsed := map[string]any{
+		"tags":    "solo",
+		"year":    "2024",
+		"author":  []any{"alice", "bob"},
+		"untyped": "kept",
+	}
+
+	got := coerceMetadataToDeclaredTypes(t.Context(), "", parsed, fields)
+
+	want := map[string]any{
+		"tags":    []any{"solo"},
+		"year":    int64(2024),
+		"author":  "alice, bob",
+		"untyped": "kept",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want %#v", got, want)
+	}
+}
+
+func TestCoerceMetadataToDeclaredTypesDropsUnrepresentableValues(t *testing.T) {
+	fields := []common.MetadataFieldDef{{Key: "year", Type: "number"}}
+	got := coerceMetadataToDeclaredTypes(t.Context(), "", map[string]any{"year": "many"}, fields)
+	if len(got) != 0 {
+		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want the value dropped", got)
+	}
+}
+
+func TestCoerceMetadataToDeclaredTypesWithoutTypesIsANoOp(t *testing.T) {
+	parsed := map[string]any{"year": "2024"}
+	got := coerceMetadataToDeclaredTypes(t.Context(), "", parsed, []common.MetadataFieldDef{{Key: "year"}})
+	if !reflect.DeepEqual(got, parsed) {
+		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want %#v", got, parsed)
 	}
 }
 
@@ -856,7 +983,7 @@ func TestIsBareTenantModelID(t *testing.T) {
 // TestResolveExtractorChatTarget_AtSplitFallback verifies the @ split fallback.
 func TestResolveExtractorChatTarget_AtSplitFallback(t *testing.T) {
 	ctx := t.Context()
-	driver, modelName, apiKey, baseURL, err := resolveExtractorChatTarget(
+	driver, modelName, _, apiKey, baseURL, err := resolveExtractorChatTarget(
 		ctx, dao.DB, "gpt-4o-mini@openai")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -875,7 +1002,7 @@ func TestResolveExtractorChatTarget_AtSplitFallback(t *testing.T) {
 // TestResolveExtractorChatTarget_NoDriver verifies a non-@ plain string returns no driver.
 func TestResolveExtractorChatTarget_NoDriver(t *testing.T) {
 	ctx := t.Context()
-	driver, modelName, _, _, err := resolveExtractorChatTarget(
+	driver, modelName, _, _, _, err := resolveExtractorChatTarget(
 		ctx, dao.DB, "plain-name")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -896,7 +1023,7 @@ func TestExtractorComponent_Invoke_TemperatureSet(t *testing.T) {
 
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
 		LLMID:    "gpt-4o-mini",
-		Keywords: schema.KeywordExtractConfig{TopN: 3},
+		Keywords: schema.KeywordExtractConfig{Enabled: true, TopN: 3},
 	}}
 	_, err := c.Invoke(t.Context(), nil, map[string]any{
 		"chunks": []map[string]any{{"text": "document content"}},
@@ -1089,8 +1216,8 @@ func TestExtractorComponent_Invoke_ConcurrentKeywordsAndQuestions(t *testing.T) 
 
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
 		LLMID:     "gpt-4o-mini",
-		Keywords:  schema.KeywordExtractConfig{TopN: 2},
-		Questions: schema.QuestionExtractConfig{TopN: 2},
+		Keywords:  schema.KeywordExtractConfig{Enabled: true, TopN: 2},
+		Questions: schema.QuestionExtractConfig{Enabled: true, TopN: 2},
 	}}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"chunks": []map[string]any{
@@ -1102,19 +1229,19 @@ func TestExtractorComponent_Invoke_ConcurrentKeywordsAndQuestions(t *testing.T) 
 		t.Fatalf("Invoke: %v", err)
 	}
 
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 2 {
 		t.Fatalf("expected 2 chunks, got %v", out["chunks"])
 	}
 
 	for i, ck := range chunks {
-		kwds, hasKW := ck["important_kwd"].([]string)
+		kwds, hasKW := ck["keywords"].([]string)
 		if !hasKW || len(kwds) == 0 {
-			t.Errorf("chunk %d: missing important_kwd", i)
+			t.Errorf("chunk %d: missing keywords", i)
 		}
-		qs, hasQ := ck["question_kwd"].([]string)
+		qs, hasQ := ck["questions"].([]string)
 		if !hasQ || len(qs) == 0 {
-			t.Errorf("chunk %d: missing question_kwd", i)
+			t.Errorf("chunk %d: missing questions", i)
 		}
 	}
 
@@ -1126,7 +1253,7 @@ func TestExtractorComponent_Invoke_ConcurrentKeywordsAndQuestions(t *testing.T) 
 // TestResolveExtractorChatTarget_EmptyLLMID verifies default fallback when llmID is empty.
 func TestResolveExtractorChatTarget_EmptyLLMID(t *testing.T) {
 	ctx := t.Context()
-	driver, modelName, _, _, err := resolveExtractorChatTarget(ctx, dao.DB, "")
+	driver, modelName, _, _, _, err := resolveExtractorChatTarget(ctx, dao.DB, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1279,7 +1406,7 @@ func openExtractorContextTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&entity.Tenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return db
@@ -1288,19 +1415,20 @@ func openExtractorContextTestDB(t *testing.T) *gorm.DB {
 func seedExtractorContextModel(t *testing.T, db *gorm.DB, tenantLLMID string) {
 	t.Helper()
 	status := "1"
-	tenant := entity.Tenant{
-		ID:     "tenant-1",
-		LLMID:  "gpt-4o@openai",
-		Status: &status,
-	}
-	if tenantLLMID != "" {
-		tenant.TenantLLMID = &tenantLLMID
-	}
+	tenant := entity.Tenant{ID: "tenant-1", Status: &status}
 	if err := db.Create(&tenant).Error; err != nil {
 		t.Fatalf("create tenant: %v", err)
 	}
+	membership := entity.UserTenant{ID: "ut-tenant1", UserID: "tenant-1", TenantID: "tenant-1", Role: "owner", Status: &status, LLMID: "gpt-4o@openai"}
+	if tenantLLMID != "" {
+		membership.TenantLLMID = &tenantLLMID
+	}
+	if err := db.Create(&membership).Error; err != nil {
+		t.Fatalf("create owner membership: %v", err)
+	}
 	if err := db.Create(&entity.TenantModelProvider{
 		ID:           "provider-openai",
+		UserID:       "tenant-1",
 		ProviderName: "OpenAI",
 		TenantID:     "tenant-1",
 	}).Error; err != nil {
@@ -1512,17 +1640,22 @@ func TestExtractorModularPromptsExecution(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("expected 1 chunk output, got %v", out)
 	}
 
 	ck := chunks[0]
-	if kwds, ok := ck["important_kwd"].([]string); !ok || len(kwds) != 2 {
-		t.Errorf("expected important_kwd = [kw1, kw2], got %v", ck["important_kwd"])
+	if kwds, ok := ck["keywords"].([]string); !ok || len(kwds) != 2 {
+		t.Errorf("expected keywords = [kw1, kw2], got %v", ck["keywords"])
 	}
-	if qs, ok := ck["question_kwd"].([]string); !ok || len(qs) != 2 {
-		t.Errorf("expected question_kwd = [question 1?, question 2?], got %v", ck["question_kwd"])
+	if qs, ok := ck["questions"].([]string); !ok || len(qs) != 2 {
+		t.Errorf("expected questions = [question 1?, question 2?], got %v", ck["questions"])
+	}
+	for _, k := range []string{"important_kwd", "question_kwd", "important_tks", "question_tks"} {
+		if _, exists := ck[k]; exists {
+			t.Errorf("Extractor must not write %s; the Tokenizer owns index fields", k)
+		}
 	}
 	if sum, ok := ck["summary"].(string); !ok || sum != "Summary of chunk" {
 		t.Errorf("expected summary = 'Summary of chunk', got %v", ck["summary"])
@@ -1625,7 +1758,7 @@ func TestExtractorModularMetadataExecution(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("expected 1 chunk output, got %v", out)
 	}
@@ -1669,7 +1802,7 @@ func TestExtractorDefaultSummaryPromptInjection(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("expected 1 chunk output, got %v", out)
 	}
@@ -1724,7 +1857,7 @@ func TestExtractorCustomSummarySystemPrompt(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("expected 1 chunk output, got %v", out)
 	}
@@ -1782,7 +1915,7 @@ func TestExtractorCustomKeywordsAndQuestionsSystemPrompt(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("expected 1 chunk output, got %v", out)
 	}
@@ -1927,7 +2060,7 @@ func TestExtractorDisabledSummarySkipsCall(t *testing.T) {
 		t.Errorf("expected 0 LLM calls when summary is disabled, got %d", stub.Calls())
 	}
 
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("expected 1 chunk output, got %v", out)
 	}
@@ -2077,7 +2210,7 @@ func TestExtractorBuiltInDoesNotCallLLM(t *testing.T) {
 	if stub.calls.Load() != 0 {
 		t.Fatalf("built_in-only must not call LLM, got %d calls, requests=%v", stub.calls.Load(), stub.requests)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 1 {
 		t.Fatalf("expected 1 chunk, got %v", out)
 	}
@@ -2112,7 +2245,7 @@ func TestExtractorEnabledFalseDoesNotCallLLM(t *testing.T) {
 	if stub.calls.Load() != 0 {
 		t.Fatalf("enabled=false must not call LLM, got %d", stub.calls.Load())
 	}
-	if chunks, _ := out["chunks"].([]map[string]any); len(chunks) != 1 {
+	if chunks, _ := schema.ChunkCarrierToMaps(out["chunks"]); len(chunks) != 1 {
 		t.Fatalf("expected 1 chunk, got %v", out)
 	}
 }
@@ -2145,14 +2278,14 @@ func TestExtractor_KeywordsThenTagsSynergy(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("expected 1 chunk, got %v", out)
 	}
 
-	kwds, ok := chunks[0]["important_kwd"].([]string)
+	kwds, ok := chunks[0]["keywords"].([]string)
 	if !ok || len(kwds) != 2 {
-		t.Fatalf("expected important_kwd populated with 2 keywords, got %v", chunks[0]["important_kwd"])
+		t.Fatalf("expected keywords populated with 2 keywords, got %v", chunks[0]["keywords"])
 	}
 
 	// Verify getChunkText on the resulting chunk merges extracted keywords and content without title pollution
@@ -2229,8 +2362,35 @@ func TestExtractor_CallTextCached_NoRedis_FailOpen(t *testing.T) {
 	if calls := stub.Calls(); calls != 3 {
 		t.Fatalf("Expected 3 LLM calls, got %d", calls)
 	}
-	ck := out["chunks"].([]map[string]any)[0]
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	ck := chunks[0]
 	if sum, ok := ck["summary"].(string); !ok || sum != "This is a summary without Redis." {
 		t.Errorf("got summary %v, want 'This is a summary without Redis.'", ck["summary"])
+	}
+}
+
+// TestUserTurnTrimmed verifies the trimmed-user-turn signal callRaw stamps on
+// the chat response: fitting shortens the user turn only when the context
+// budget actually cut it.
+func TestUserTurnTrimmed(t *testing.T) {
+	msgs := buildExtractorMessages("extract contract", "user text")
+	if userTurnTrimmed("user text", msgs) {
+		t.Fatal("an untrimmed user turn must not report trimmed")
+	}
+
+	short := make([]eschema.Message, len(msgs))
+	copy(short, msgs)
+	short[len(short)-1].Content = "user"
+	if !userTurnTrimmed("user text", short) {
+		t.Fatal("a shortened user turn must report trimmed")
+	}
+
+	if userTurnTrimmed("user text", nil) {
+		t.Fatal("no fitted messages must not report trimmed")
+	}
+
+	systemOnly := []eschema.Message{{Role: eschema.System, Content: "contract"}}
+	if userTurnTrimmed("user text", systemOnly) {
+		t.Fatal("a fitted slice without a user turn must not report trimmed")
 	}
 }

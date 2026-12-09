@@ -2,13 +2,16 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { DatePicker } from '@/components/ui/date-picker';
 import { Input } from '@/components/ui/input';
+import message from '@/components/ui/message';
 import { formatDate } from '@/utils/date';
 import { ColumnDef, Row, Table } from '@tanstack/react-table';
+import dayjs from 'dayjs';
 import { ListChevronsDownUp, LucidePencil, Trash2 } from 'lucide-react';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   getMetadataValueTypeLabel,
+  isBlankMetadataValue,
   MetadataDeleteMap,
   MetadataType,
   metadataValueTypeEnum,
@@ -21,8 +24,8 @@ interface IUseMetadataColumns {
   handleDeleteSingleValue: (field: string, value: string) => void;
   handleDeleteSingleRow: (field: string) => void;
   handleEditValueRow: (data: IMetaDataTableData, index: number) => void;
-  showTypeColumn: boolean;
   isShowDescription: boolean;
+  readOnly: boolean;
   setTableData: React.Dispatch<React.SetStateAction<IMetaDataTableData[]>>;
   setShouldSave: React.Dispatch<React.SetStateAction<boolean>>;
   addUpdateValue: (
@@ -40,6 +43,7 @@ export const useMetadataColumns = ({
   handleDeleteSingleRow,
   handleEditValueRow,
   isShowDescription,
+  readOnly,
   setTableData,
   setShouldSave,
   addUpdateValue,
@@ -81,6 +85,14 @@ export const useMetadataColumns = ({
     }) => {
       const realValue = newValue || editingValue;
       if (realValue) {
+        // Clearing a value is the delete action, not an empty write: the API
+        // reads "" as "drop this key", so an emptied cell would delete the whole
+        // field (or one entry) instead of editing it.
+        if (isBlankMetadataValue(realValue.newValue)) {
+          message.warning(t('knowledgeDetails.metadata.valueRequired'));
+          setEditingValue(null);
+          return;
+        }
         setTableData((prev) => {
           return prev.map((row) => {
             if (row.field === realValue.field) {
@@ -104,7 +116,7 @@ export const useMetadataColumns = ({
         setShouldSave(true);
       }
     },
-    [editingValue, setTableData, setShouldSave, addUpdateValue],
+    [editingValue, setTableData, setShouldSave, addUpdateValue, t],
   );
 
   const cancelEditValue = () => {
@@ -122,8 +134,9 @@ export const useMetadataColumns = ({
   };
   const columns = useMemo(() => {
     const cols: ColumnDef<IMetaDataTableData>[] = [
-      ...(MetadataType.Manage === metadataType ||
-      MetadataType.UpdateSingle === metadataType
+      ...(!readOnly &&
+      (MetadataType.Manage === metadataType ||
+        MetadataType.UpdateSingle === metadataType)
         ? [
             {
               id: 'select',
@@ -262,8 +275,7 @@ export const useMetadataColumns = ({
                           onChange={(value) => {
                             const newValue = {
                               ...editingValue,
-                              newValue: formatDate(
-                                value,
+                              newValue: dayjs(value).format(
                                 'YYYY-MM-DDTHH:mm:ss',
                               ),
                             };
@@ -302,23 +314,27 @@ export const useMetadataColumns = ({
                       key={value}
                       variant={'ghost'}
                       className="border border-border-button"
-                      onClick={() =>
-                        handleEditValue(
-                          row.getValue('field'),
-                          value,
-                          row.original.valueType ||
-                            metadataValueTypeEnum.string,
-                        )
+                      disabled={readOnly}
+                      onClick={
+                        readOnly
+                          ? undefined
+                          : () =>
+                              handleEditValue(
+                                row.getValue('field'),
+                                value,
+                                row.original.valueType ||
+                                  metadataValueTypeEnum.string,
+                              )
                       }
-                      aria-label="Edit"
+                      aria-label={readOnly ? undefined : 'Edit'}
                     >
                       <div className="flex gap-1 items-center">
                         <div className="text-sm truncate max-w-24">
                           {row.original.valueType === metadataValueTypeEnum.time
-                            ? formatDate(value, 'DD/MM/YYYY HH:mm:ss')
+                            ? formatDate(value)
                             : value}
                         </div>
-                        {isDeleteSingleValue && (
+                        {isDeleteSingleValue && !readOnly && (
                           <Button
                             variant={'delete'}
                             className="p-0 bg-transparent"
@@ -343,20 +359,19 @@ export const useMetadataColumns = ({
                   </div>
                 </Button>
               )}
-              {hasMore &&
-                isRowExpanded && (
-                  // <div className="self-end mt-1">
-                  <Button
-                    variant={'ghost'}
-                    className="bg-transparent px-2 py-1"
-                    onClick={handleToggleExpand}
-                  >
-                    <div className="text-text-secondary">
-                      <ListChevronsDownUp size={14} />
-                    </div>
-                  </Button>
-                  // </div>
-                )}
+              {hasMore && isRowExpanded && (
+                // <div className="self-end mt-1">
+                <Button
+                  variant={'ghost'}
+                  className="bg-transparent px-2 py-1"
+                  onClick={handleToggleExpand}
+                >
+                  <div className="text-text-secondary">
+                    <ListChevronsDownUp size={14} />
+                  </div>
+                </Button>
+                // </div>
+              )}
             </div>
           );
         },
@@ -367,56 +382,65 @@ export const useMetadataColumns = ({
         meta: {
           cellClassName: 'w-12',
         },
-        cell: ({ row }) => (
-          <div className=" flex opacity-0 group-hover:opacity-100 gap-2">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => {
-                handleEditValueRow(row.original, row.index);
-              }}
-            >
-              <LucidePencil />
-            </Button>
-            <Button
-              variant="delete"
-              size="icon-sm"
-              onClick={() => {
-                setDeleteDialogContent({
-                  visible: true,
-                  title:
-                    // t('common.delete') +
-                    // ' ' +
-                    // t('knowledgeDetails.metadata.metadata')
-                    MetadataDeleteMap(t)[metadataType as MetadataType].title,
-                  name: row.getValue('field'),
-                  warnText:
-                    MetadataDeleteMap(t)[metadataType as MetadataType]
-                      .warnFieldText,
-                  onOk: () => {
-                    hideDeleteModal();
-                    handleDeleteSingleRow(row.getValue('field'));
-                  },
-                  onCancel: () => {
-                    hideDeleteModal();
-                  },
-                });
-              }}
-            >
-              <Trash2 />
-            </Button>
-          </div>
-        ),
+        cell: ({ row }) =>
+          readOnly ? null : (
+            <div className=" flex opacity-0 group-hover:opacity-100 gap-2">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => {
+                  handleEditValueRow(row.original, row.index);
+                }}
+              >
+                <LucidePencil />
+              </Button>
+              <Button
+                variant="delete"
+                size="icon-sm"
+                onClick={() => {
+                  setDeleteDialogContent({
+                    visible: true,
+                    title:
+                      // t('common.delete') +
+                      // ' ' +
+                      // t('knowledgeDetails.metadata.metadata')
+                      MetadataDeleteMap(t)[metadataType as MetadataType].title,
+                    name: row.getValue('field'),
+                    warnText:
+                      MetadataDeleteMap(t)[metadataType as MetadataType]
+                        .warnFieldText,
+                    onOk: () => {
+                      hideDeleteModal();
+                      handleDeleteSingleRow(row.getValue('field'));
+                    },
+                    onCancel: () => {
+                      hideDeleteModal();
+                    },
+                  });
+                }}
+              >
+                <Trash2 />
+              </Button>
+            </div>
+          ),
       },
     ];
 
     if (!isShowDescription) {
       return cols.filter((col) => {
+        if (readOnly && 'accessorKey' in col && col.accessorKey === 'action') {
+          return false;
+        }
         if ('accessorKey' in col && col.accessorKey === 'description') {
           return false;
         }
         return true;
       });
+    }
+    if (readOnly) {
+      return cols.filter(
+        (col) => !('accessorKey' in col && col.accessorKey === 'action'),
+      );
     }
     return cols;
   }, [
@@ -424,6 +448,7 @@ export const useMetadataColumns = ({
     t,
     handleDeleteSingleValue,
     isShowDescription,
+    readOnly,
     isDeleteSingleValue,
     handleEditValueRow,
     metadataType,

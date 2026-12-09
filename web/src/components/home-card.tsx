@@ -18,6 +18,7 @@ import { RAGFlowAvatar } from '@/components/ragflow-avatar';
 import { TruncatedText } from '@/components/truncated-text';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatDate } from '@/utils/date';
+import { cn } from '@/lib/utils';
 import { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -36,6 +37,9 @@ interface IProps {
   testId?: string;
   showReleaseTime?: boolean;
   extra?: ReactNode;
+  descriptionClassName?: string;
+  contentClassName?: string;
+  className?: string;
 }
 
 function Time({ time }: { time: string | number | undefined }) {
@@ -51,6 +55,9 @@ export function HomeCard({
   testId,
   showReleaseTime = false,
   extra,
+  descriptionClassName,
+  contentClassName,
+  className,
 }: IProps) {
   const { t } = useTranslation();
 
@@ -60,11 +67,14 @@ export function HomeCard({
       data-testid={testId}
       data-agent-name={data.name}
       onClick={() => {
-        // navigateToSearch(data?.id);
         onClick?.();
       }}
-      tabIndex={0}
-      className="px-2.5 py-4 flex gap-2 items-start group h-full w-full hover:shadow-md"
+      tabIndex={onClick ? 0 : undefined}
+      className={cn(
+        'rounded-xl px-2.5 py-4 flex gap-2 items-start group h-full w-full',
+        onClick && 'hover:shadow-md cursor-pointer',
+        className,
+      )}
     >
       <div>
         <RAGFlowAvatar
@@ -96,12 +106,20 @@ export function HomeCard({
         </CardHeader>
 
         <CardContent className="p-0">
-          <div className="flex flex-col justify-between gap-1 flex-1 h-full w-[calc(100%-50px)]">
+          <div
+            className={cn(
+              'flex flex-col justify-between gap-1 flex-1 h-full w-[calc(100%-50px)]',
+              contentClassName,
+            )}
+          >
             <section className="flex justify-between"></section>
 
             <section className="flex flex-col gap-1 mt-1">
               <TruncatedText
-                className="whitespace-nowrap overflow-hidden text-ellipsis"
+                className={cn(
+                  'whitespace-nowrap overflow-hidden text-ellipsis',
+                  descriptionClassName,
+                )}
                 tooltip={data.description}
               >
                 {data.description}
@@ -125,9 +143,9 @@ export function HomeCard({
                       </div>
                     )}
                   </section>
-                ) : (
+                ) : data.update_time ? (
                   <Time time={data.update_time}></Time>
-                )}
+                ) : null}
                 {sharedBadge}
               </div>
             </section>

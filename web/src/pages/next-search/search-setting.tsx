@@ -14,9 +14,8 @@
  *  limitations under the License.
  */
 
-// src/pages/next-search/search-setting.tsx
-
 import AvatarNameDescription from '@/components/avatar-name-description';
+import { SettingsFormLayout } from '@/components/settings-form-layout';
 import { KnowledgeBaseFormField } from '@/components/knowledge-base-item';
 import { LlmSettingFieldItems } from '@/components/llm-setting-items/next';
 import { MetadataFilter } from '@/components/metadata-filter';
@@ -29,22 +28,21 @@ import {
   FormField,
   FormItem,
   FormLabel,
-  FormMessage,
 } from '@/components/ui/form';
-import { MultiSelect } from '@/components/ui/multi-select';
 import { Spin } from '@/components/ui/spin';
 import { Switch } from '@/components/ui/switch';
-import { useFetchKnowledgeMetadataKeys } from '@/hooks/use-knowledge-request';
 import {
   useRevalidateStaleDatasetIds,
   useStaleDatasetFormSchema,
 } from '@/hooks/use-stale-dataset-validation';
 import { useFetchTenantInfo } from '@/hooks/use-user-setting-request';
-import { cn } from '@/lib/utils';
+import {
+  ModelResourceAccessUserIdContext,
+  ModelResourceTenantIdContext,
+} from '@/hooks/use-llm-request';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useForm, useWatch } from 'react-hook-form';
+import { useCallback, useEffect, useState } from 'react';
+import { useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import {
   ISearchAppDetailProps,
@@ -54,6 +52,7 @@ import {
 } from '../next-searches/hooks';
 import { RerankFormFields } from '@/components/rerank';
 import { resolveInitialLlmSetting } from './llm-setting-defaults';
+import { canManageSearch } from '@/ee/pages/next-searches/search-dropdown-guard';
 import {
   SearchSettingFormData,
   useRevalidatePersistedModels,
@@ -61,32 +60,31 @@ import {
 } from './search-setting-hooks';
 
 interface SearchSettingProps {
-  open: boolean;
-  setOpen: (open: boolean) => void;
-  className?: string;
+  onClose: () => void;
   data: ISearchAppDetailProps;
 }
 
-function SearchSetting({
-  open = false,
-  setOpen,
-  className,
-  data,
-}: SearchSettingProps) {
-  const [width0, setWidth0] = useState('w-[440px]');
+function SearchSetting({ onClose, data }: SearchSettingProps) {
+  const canEdit = canManageSearch(data?.operator_permission ?? 0);
   const { search_config } = data || {};
   const { llm_setting } = search_config || {};
   const { t } = useTranslation();
   const { formSchema: searchSettingSchema, modelsFetched } =
-    useSearchSettingFormSchema();
+    useSearchSettingFormSchema(data?.tenant_id, data?.user_id ?? null);
   const { formSchema, datasetsFetched } = useStaleDatasetFormSchema(
     searchSettingSchema,
     search_config?.kb_ids,
-    { fieldName: 'search_config.kb_ids' },
+    {
+      fieldName: 'search_config.kb_ids',
+      accessUserId: data?.user_id ?? null,
+    },
   );
   const formMethods = useForm<SearchSettingFormData>({
     resolver: zodResolver(formSchema),
     mode: 'onChange',
+    // Radix sliders are span-based and ignore <fieldset disabled>, so disable
+    // the whole form to also lock slider dragging for read-only users.
+    disabled: !canEdit,
   });
 
   useRevalidateStaleDatasetIds(
@@ -125,14 +123,6 @@ function SearchSetting({
         related_search: search_config?.related_search || false,
         query_mindmap: search_config?.query_mindmap || false,
         meta_data_filter: search_config?.meta_data_filter,
-        reference_metadata: {
-          include: search_config?.reference_metadata?.include || false,
-          fields:
-            search_config?.reference_metadata?.fields &&
-            search_config.reference_metadata.fields.length > 0
-              ? search_config.reference_metadata.fields
-              : undefined,
-        },
       },
       temperatureEnabled: llm_setting?.temperature_enabled ?? true,
       topPEnabled: llm_setting?.top_p_enabled ?? true,
@@ -145,73 +135,16 @@ function SearchSetting({
     resetForm();
   }, [resetForm]);
 
-  useEffect(() => {
-    if (!open) {
-      setTimeout(() => {
-        setWidth0('w-0 hidden');
-      }, 500);
-    } else {
-      setWidth0('w-[440px]');
-    }
-  }, [open]);
+  const handleCancel = useCallback(() => {
+    resetForm();
+    onClose();
+  }, [onClose, resetForm]);
 
-  const { rerankModelEnabled, aiSummaryEnabled } = useRevalidatePersistedModels(
-    {
-      control: formMethods.control,
-      trigger: formMethods.trigger,
-      modelsFetched,
-    },
-  );
-
-  const selectedKbIds = useWatch({
+  const { rerankModelEnabled, llmRequired } = useRevalidatePersistedModels({
     control: formMethods.control,
-    name: 'search_config.kb_ids',
+    trigger: formMethods.trigger,
+    modelsFetched,
   });
-  const referenceMetadataEnabled = useWatch({
-    control: formMethods.control,
-    name: 'search_config.reference_metadata.include',
-  });
-  const { data: metadataKeys, loading: metadataKeysLoading } =
-    useFetchKnowledgeMetadataKeys(selectedKbIds || []);
-  const metadataFieldOptions = useMemo(() => {
-    return (metadataKeys || []).map((key) => ({
-      label: key,
-      value: key,
-    }));
-  }, [metadataKeys]);
-
-  useEffect(() => {
-    const currentFields = formMethods.getValues(
-      'search_config.reference_metadata.fields',
-    );
-    if (
-      referenceMetadataEnabled &&
-      Array.isArray(currentFields) &&
-      currentFields.length > 0 &&
-      metadataKeys
-    ) {
-      const validFields = currentFields.filter((field) =>
-        metadataKeys.includes(field),
-      );
-      if (validFields.length !== currentFields.length) {
-        formMethods.setValue(
-          'search_config.reference_metadata.fields',
-          validFields,
-        );
-      }
-    } else if (!referenceMetadataEnabled) {
-      formMethods.setValue(
-        'search_config.reference_metadata.fields',
-        undefined,
-      );
-    }
-  }, [
-    selectedKbIds,
-    metadataKeys,
-    metadataKeysLoading,
-    referenceMetadataEnabled,
-    formMethods,
-  ]);
 
   const { updateSearch } = useUpdateSearch();
   const [formSubmitLoading, setFormSubmitLoading] = useState(false);
@@ -219,6 +152,7 @@ function SearchSetting({
   const onSubmit = async (
     formData: IUpdateSearchProps & { tenant_id: string },
   ) => {
+    if (!canEdit) return;
     try {
       setFormSubmitLoading(true);
       const {
@@ -246,7 +180,6 @@ function SearchSetting({
         ...other_config
       } = search_config;
       const llmSetting = {
-        // llm_id: llm_setting.llm_id,
         parameter: llm_setting.parameter,
         temperature: llm_setting.temperature,
         top_p: llm_setting.top_p,
@@ -257,22 +190,11 @@ function SearchSetting({
         frequency_penalty_enabled: _frequencyPenaltyEnabled,
         presence_penalty_enabled: _presencePenaltyEnabled,
       } as IllmSettingProps;
-      const referenceMetadata = other_config.reference_metadata;
-      const normalizedReferenceMetadata = referenceMetadata
-        ? {
-            ...referenceMetadata,
-            ...(Array.isArray(referenceMetadata.fields) &&
-            referenceMetadata.fields.length === 0
-              ? { fields: undefined }
-              : {}),
-          }
-        : referenceMetadata;
 
       await updateSearch({
         ...other_formdata,
         search_config: {
           ...other_config,
-          reference_metadata: normalizedReferenceMetadata,
           chat_id: llm_setting.llm_id,
           keywords_similarity_weight,
           rerank_id: use_rerank ? rerank_id : '',
@@ -280,248 +202,171 @@ function SearchSetting({
         },
         tenant_id: systemSetting.tenant_id,
       });
-      setOpen(false);
+      onClose();
     } catch (error) {
       console.error('Failed to update search:', error);
     } finally {
       setFormSubmitLoading(false);
     }
   };
-  return (
-    <div
-      className={cn(
-        'text-text-primary border-l-0.5 p-4 pb-12',
-        {
-          'animate-fade-in-right': open,
-          'animate-fade-out-right': !open,
-        },
-        width0,
-        className,
+
+  const handleFormSubmit = formMethods.handleSubmit(
+    (data) => {
+      onSubmit(data as unknown as IUpdateSearchProps);
+    },
+    (error) => {
+      console.error(error, formMethods.getValues());
+    },
+  );
+
+  const searchActions = (
+    <>
+      <Button type="button" variant="transparent" onClick={handleCancel}>
+        {t('search.cancelText')}
+      </Button>
+      {canEdit && (
+        <Button
+          data-testid="search-settings-save"
+          type="submit"
+          disabled={formSubmitLoading}
+        >
+          {formSubmitLoading && (
+            <div className="size-4">
+              <Spin size="small" />
+            </div>
+          )}
+          {t('search.okText')}
+        </Button>
       )}
-    >
-      <div className="flex justify-between items-center text-base mb-8">
-        <div className="text-text-primary">{t('search.searchSettings')}</div>
-        <div onClick={() => setOpen(false)}>
-          <X size={16} className="text-text-primary cursor-pointer" />
-        </div>
-      </div>
-      <div
-        style={{ maxHeight: 'calc(100dvh - 270px)' }}
-        className="overflow-y-auto scrollbar-auto p-1 text-text-secondary"
-      >
+    </>
+  );
+
+  return (
+    <ModelResourceTenantIdContext.Provider value={data?.tenant_id}>
+      <ModelResourceAccessUserIdContext.Provider value={data?.user_id ?? null}>
         <Form {...formMethods}>
           <form
-            onSubmit={formMethods.handleSubmit(
-              (data) => {
-                onSubmit(data as unknown as IUpdateSearchProps);
-              },
-              (error) => {
-                console.error(error, formMethods.getValues());
-              },
-            )}
-            className="space-y-6"
+            onSubmit={handleFormSubmit}
+            className="flex h-full min-h-0 flex-col"
           >
-            <AvatarNameDescription avatarField="avatar" />
+            <SettingsFormLayout
+              className="text-text-primary"
+              data-testid="search-detail-settings"
+              header={
+                <div className="mb-8 text-base text-text-primary">
+                  {t('search.searchSettings')}
+                </div>
+              }
+              actions={searchActions}
+            >
+              <fieldset disabled={!canEdit} className="contents">
+                <div className="space-y-6 p-1 text-text-secondary">
+                  <AvatarNameDescription avatarField="avatar" />
 
-            <KnowledgeBaseFormField
-              name="search_config.kb_ids"
-              required
-            ></KnowledgeBaseFormField>
-            <MetadataFilter prefix="search_config."></MetadataFilter>
-            <FormField
-              control={formMethods.control}
-              name="search_config.reference_metadata.include"
-              render={({ field }) => (
-                <FormItem className="flex flex-row items-start space-x-3 space-y-0">
-                  <FormControl>
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={(value) => {
-                        field.onChange(value);
-                        if (!value) {
-                          formMethods.setValue(
-                            'search_config.reference_metadata.fields',
-                            undefined,
-                          );
-                        }
-                      }}
-                    />
-                  </FormControl>
-                  <FormLabel tooltip={t('chat.showChunkMetadataTip')}>
-                    {t('chat.showChunkMetadata')}
-                  </FormLabel>
-                </FormItem>
-              )}
-            />
-            {referenceMetadataEnabled && (
-              <FormField
-                control={formMethods.control}
-                name="search_config.reference_metadata.fields"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel tooltip={t('chat.metadataFieldsTip')}>
-                      {t('chat.metadataFields')}
-                    </FormLabel>
-                    <FormControl className="bg-bg-input">
-                      <MultiSelect
-                        options={metadataFieldOptions}
-                        onValueChange={field.onChange}
-                        showSelectAll={false}
-                        placeholder={t('common.pleaseSelect')}
-                        maxCount={20}
-                        defaultValue={
-                          Array.isArray(field.value) ? field.value : []
-                        }
-                        value={Array.isArray(field.value) ? field.value : []}
-                        name={field.name}
-                        ref={field.ref}
-                        onBlur={field.onBlur}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-            <SimilaritySliderFormField
-              isTooltipShown
-              similarityName="search_config.similarity_threshold"
-              similarityWeightName="search_config.keywords_similarity_weight"
-              numberInputClassName="rounded-sm"
-            ></SimilaritySliderFormField>
-            <RerankCandidatesCountFormField
-              name="search_config.rerank_candidates_count"
-              defaultValue={100}
-            ></RerankCandidatesCountFormField>
-            {/* Rerank Model */}
-            <FormField
-              control={formMethods.control}
-              name="search_config.use_rerank"
-              render={({ field }) => (
-                <FormItem className="flex flex-row items-start space-x-3 space-y-0">
-                  <FormControl>
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                  <FormLabel>{t('search.rerankModel')}</FormLabel>
-                </FormItem>
-              )}
-            />
-            {rerankModelEnabled && (
-              <>
-                <RerankFormFields
-                  prefix={'search_config.'}
-                  required
-                ></RerankFormFields>
-              </>
-            )}
-            {/* AI Summary */}
-            <FormField
-              control={formMethods.control}
-              name="search_config.summary"
-              render={({ field }) => (
-                <FormItem className="flex flex-row items-start space-x-3 space-y-0">
-                  <FormControl>
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                  <FormLabel>{t('search.AISummary')}</FormLabel>
-                </FormItem>
-              )}
-            />
-            {aiSummaryEnabled && (
-              <LlmSettingFieldItems
-                prefix="search_config.llm_setting"
-                llmRequired
-                showFields={[
-                  'temperature',
-                  'top_p',
-                  'presence_penalty',
-                  'frequency_penalty',
-                ]}
-              ></LlmSettingFieldItems>
-            )}
-            {/* Feature Controls */}
-            {/* <FormField
-              control={formMethods.control}
-              name="search_config.web_search"
-              render={({ field }) => (
-                <FormItem className="flex flex-row items-start space-x-3 space-y-0">
-                  <FormControl>
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                  <FormLabel>{t('search.enableWebSearch')}</FormLabel>
-                </FormItem>
-              )}
-            /> */}
-
-            <FormField
-              control={formMethods.control}
-              name="search_config.related_search"
-              render={({ field }) => (
-                <FormItem className="flex flex-row items-start space-x-3 space-y-0">
-                  <FormControl>
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                  <FormLabel>{t('search.enableRelatedSearch')}</FormLabel>
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={formMethods.control}
-              name="search_config.query_mindmap"
-              render={({ field }) => (
-                <FormItem className="flex flex-row items-start space-x-3 space-y-0">
-                  <FormControl>
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                  <FormLabel>{t('search.showQueryMindmap')}</FormLabel>
-                </FormItem>
-              )}
-            />
-            {/* Submit Button */}
-            <div className="flex justify-end"></div>
-            <div className="flex justify-end gap-2 absolute bottom-1 right-3 bg-bg-base w-[calc(100%-1em)] py-2">
-              <Button
-                type="reset"
-                variant={'transparent'}
-                onClick={() => {
-                  resetForm();
-                  setOpen(false);
-                }}
-              >
-                {t('search.cancelText')}
-              </Button>
-              <Button
-                data-testid="search-settings-save"
-                type="submit"
-                disabled={formSubmitLoading}
-              >
-                {formSubmitLoading && (
-                  <div className="size-4">
-                    <Spin size="small" />
-                  </div>
-                )}
-                {t('search.okText')}
-              </Button>
-            </div>
+                  <KnowledgeBaseFormField
+                    name="search_config.kb_ids"
+                    required
+                    accessUserId={data?.user_id}
+                  ></KnowledgeBaseFormField>
+                  <MetadataFilter prefix="search_config."></MetadataFilter>
+                  <SimilaritySliderFormField
+                    isTooltipShown
+                    similarityName="search_config.similarity_threshold"
+                    similarityWeightName="search_config.keywords_similarity_weight"
+                    numberInputClassName="rounded-sm"
+                  ></SimilaritySliderFormField>
+                  <RerankCandidatesCountFormField
+                    name="search_config.rerank_candidates_count"
+                    defaultValue={100}
+                  ></RerankCandidatesCountFormField>
+                  {/* Rerank Model */}
+                  <FormField
+                    control={formMethods.control}
+                    name="search_config.use_rerank"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-start space-x-3 space-y-0">
+                        <FormControl>
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                        <FormLabel>{t('search.rerankModel')}</FormLabel>
+                      </FormItem>
+                    )}
+                  />
+                  {rerankModelEnabled && (
+                    <>
+                      <RerankFormFields
+                        prefix={'search_config.'}
+                        required
+                      ></RerankFormFields>
+                    </>
+                  )}
+                  <LlmSettingFieldItems
+                    prefix="search_config.llm_setting"
+                    showCollapse
+                    llmRequired={llmRequired}
+                    showFields={[
+                      'temperature',
+                      'top_p',
+                      'presence_penalty',
+                      'frequency_penalty',
+                    ]}
+                  ></LlmSettingFieldItems>
+                  {/* AI Summary */}
+                  <FormField
+                    control={formMethods.control}
+                    name="search_config.summary"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-start space-x-3 space-y-0">
+                        <FormControl>
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                        <FormLabel>{t('search.AISummary')}</FormLabel>
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={formMethods.control}
+                    name="search_config.related_search"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-start space-x-3 space-y-0">
+                        <FormControl>
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                        <FormLabel>{t('search.enableRelatedSearch')}</FormLabel>
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={formMethods.control}
+                    name="search_config.query_mindmap"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-start space-x-3 space-y-0">
+                        <FormControl>
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                        <FormLabel>{t('search.showQueryMindmap')}</FormLabel>
+                      </FormItem>
+                    )}
+                  />
+                </div>
+              </fieldset>
+            </SettingsFormLayout>
           </form>
         </Form>
-      </div>
-    </div>
+      </ModelResourceAccessUserIdContext.Provider>
+    </ModelResourceTenantIdContext.Provider>
   );
 }
 

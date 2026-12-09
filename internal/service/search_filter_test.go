@@ -1,0 +1,46 @@
+package service
+
+import (
+	"testing"
+
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+)
+
+func TestSearchServiceListSearchFiltersCountsOwners(t *testing.T) {
+	setupSearchServiceTestDB(t)
+
+	status := string(entity.StatusValid)
+	if err := dao.DB.Create(&entity.User{ID: "user-1", Nickname: "Alice", Status: &status}).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	for _, search := range []*entity.Search{
+		{ID: "search-1", UserID: "user-1", TenantID: "tenant-1", Name: "One", CreatedBy: "user-1", SearchConfig: entity.JSONMap{}, Status: &status},
+		{ID: "search-2", UserID: "user-1", TenantID: "tenant-1", Name: "Two", CreatedBy: "user-1", SearchConfig: entity.JSONMap{}, Status: &status},
+	} {
+		if err := dao.DB.Create(search).Error; err != nil {
+			t.Fatalf("create search %s: %v", search.ID, err)
+		}
+	}
+
+	ctx := serviceTestContext(t, "user-1", "tenant-1")
+	filters, err := NewSearchService().ListSearchFilters(ctx)
+	if err != nil {
+		t.Fatalf("ListSearchFilters: %v", err)
+	}
+	if filters.Total != 2 || len(filters.Filter.Owner) != 1 {
+		t.Fatalf("filters = %+v, want total=2 and one owner", filters)
+	}
+	owner := filters.Filter.Owner[0]
+	if owner.ID != "user-1" || owner.Label != "Alice" || owner.Count != 2 {
+		t.Fatalf("owner filter = %+v, want user-1/Alice/2", owner)
+	}
+
+	list, err := NewSearchService().ListSearches(ctx, "", 0, 0, nil, []string{"user-1"}, 0)
+	if err != nil {
+		t.Fatalf("ListSearches: %v", err)
+	}
+	if list.Total != 2 || len(list.SearchApps) != 2 {
+		t.Fatalf("owner filter returned total=%d rows=%d, want 2", list.Total, len(list.SearchApps))
+	}
+}

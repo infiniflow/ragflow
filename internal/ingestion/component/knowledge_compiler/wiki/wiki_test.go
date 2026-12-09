@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/progress"
 )
 
 func TestReduceExtracts_MergesProvenance(t *testing.T) {
@@ -194,7 +195,7 @@ func TestRunMapBatches_PreservesBatchOrderWithSubmitter(t *testing.T) {
 		{{ID: "fast-1", Text: "fast-1"}},
 		{{ID: "fast-2", Text: "fast-2"}},
 	}
-	got, err := runMapBatches(context.Background(), batches, func(batch []common.Chunk) (wikiExtract, error) {
+	got, err := runMapBatches(context.Background(), batches, progress.Window{}, func(batch []common.Chunk) (wikiExtract, error) {
 		if batch[0].ID == "slow" {
 			time.Sleep(25 * time.Millisecond)
 		}
@@ -613,26 +614,11 @@ func TestReconcilePlanPage_LowScoreSkipsLLM(t *testing.T) {
 	}
 }
 
-func TestMergeWikiPageContent_PreservesShortExistingPage(t *testing.T) {
-	p := &wikiPipeline{
-		ctx: context.Background(),
-		deps: common.Deps{
-			Chat: reconcileChatStub{resp: "# Alpha\n\nAlpha launched a new process in 2026.\n"},
-		},
-	}
-	merged, err := p.mergeWikiPageContent(
-		"# Alpha\n\nExisting fact.\n",
-		"# Alpha\n\nAlpha launched a new process in 2026.\n",
-		"entity/alpha",
-	)
-	if err != nil {
-		t.Fatalf("mergeWikiPageContent err = %v", err)
-	}
-	if !strings.Contains(merged, "Existing fact.") {
-		t.Fatalf("merged page dropped existing content: %q", merged)
-	}
-	if !strings.Contains(merged, "Alpha launched a new process in 2026.") {
-		t.Fatalf("merged page dropped incoming content: %q", merged)
+func TestDeduplicateMarkdownBlocksKeepsCodeFencesIntact(t *testing.T) {
+	input := "# Alpha\n\nRepeated fact.\n\nRepeated fact.\n\n```text\nline one\n\nline two\n```\n\n```text\nline one\n\nline two\n```"
+	want := "# Alpha\n\nRepeated fact.\n\n```text\nline one\n\nline two\n```"
+	if got := common.DeduplicateMarkdownBlocks(input); got != want {
+		t.Fatalf("DeduplicateMarkdownBlocks() = %q, want %q", got, want)
 	}
 }
 
@@ -722,5 +708,31 @@ func TestEntityPageSlugIncludesType(t *testing.T) {
 func TestCosine32RejectsDifferentDimensions(t *testing.T) {
 	if got := cosine32([]float32{1}, []float32{1, 1}); got != 0 {
 		t.Fatalf("cosine32 unequal dimensions = %v, want 0", got)
+	}
+}
+
+func TestAssembleWikiPageEvidence_UnicodeWordBoundary(t *testing.T) {
+	subjects := func(plan wikiPlanPage, claims []wikiClaim) []string {
+		var out []string
+		for _, ev := range assembleWikiPageEvidence(plan, claims, nil, nil) {
+			out = append(out, ev.Subject)
+		}
+		return out
+	}
+	claims := []wikiClaim{
+		{Statement: "发布于2023年。", Subject: "华为 Mate 60", SourceChunkIDs: []string{"c1"}},
+		{Statement: "总部在深圳。", Subject: "华为（中国）", SourceChunkIDs: []string{"c2"}},
+		{Statement: "是另一家公司。", Subject: "华为公司", SourceChunkIDs: []string{"c3"}},
+		{Statement: "是一款手机。", Subject: "华为Mate手机", SourceChunkIDs: []string{"c4"}},
+		{Statement: "Alpha ships it.", Subject: "Alpha Corp", SourceChunkIDs: []string{"c5"}},
+	}
+	if got := subjects(wikiPlanPage{Title: "华为", EntityNames: []string{"华为"}}, claims); !reflect.DeepEqual(got, []string{"华为 Mate 60", "华为（中国）"}) {
+		t.Fatalf("华为 evidence subjects = %q", got)
+	}
+	if got := subjects(wikiPlanPage{Title: "Mate", EntityNames: []string{"Mate"}}, claims); !reflect.DeepEqual(got, []string{"华为 Mate 60"}) {
+		t.Fatalf("Mate evidence subjects = %q", got)
+	}
+	if got := subjects(wikiPlanPage{Title: "Alpha", EntityNames: []string{"Alpha"}}, claims); !reflect.DeepEqual(got, []string{"Alpha Corp"}) {
+		t.Fatalf("Alpha evidence subjects = %q", got)
 	}
 }

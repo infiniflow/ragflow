@@ -27,7 +27,7 @@ const JsonSchemaEditor: FC<JsonSchemaEditorProps> = ({
 }) => {
   // Handle schema changes and propagate to parent if needed
   const handleSchemaChange = (newSchema: JSONSchema) => {
-    setSchema(newSchema);
+    setSchema?.(newSchema);
   };
 
   const t = useTranslation();
@@ -90,7 +90,7 @@ const JsonSchemaEditor: FC<JsonSchemaEditorProps> = ({
               <button
                 type="button"
                 onClick={toggleFullscreen}
-                className="p-1.5 rounded-md hover:bg-secondary transition-colors"
+                className="p-1.5 rounded-md hover:bg-border-button transition-colors"
                 aria-label="Toggle fullscreen"
               >
                 <Maximize2 size={16} />
@@ -144,7 +144,7 @@ const JsonSchemaEditor: FC<JsonSchemaEditorProps> = ({
           <button
             type="button"
             onClick={toggleFullscreen}
-            className="p-1.5 rounded-md hover:bg-secondary transition-colors"
+            className="p-1.5 rounded-md hover:bg-border-button transition-colors"
             aria-label={t.schemaEditorToggleFullscreen}
           >
             <Maximize2 size={16} />

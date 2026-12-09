@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,8 +27,11 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
+	"ragflow/internal/compliance"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
 )
@@ -48,7 +52,7 @@ type SearchBotMindMapRequest struct {
 	SearchID string             `json:"search_id,omitempty"`
 }
 
-// SearchBotRetrievalTestRequest is the request body for POST /api/v1/searchbots/retrieval_test.
+// SearchBotRetrievalTestRequest is the request body for POST /api/v1/searchbots/retrieval.
 type SearchBotRetrievalTestRequest struct {
 	KbIDs                    common.StringSlice     `json:"kb_ids" binding:"required"`
 	Question                 string                 `json:"question" binding:"required"`
@@ -88,7 +92,7 @@ func (r *SearchBotRetrievalTestRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// SearchBotRequest is the request body for POST /api/v1/searchbots/related_questions.
+// SearchBotRequest is the request body for POST /api/v1/searchbots/related-questions.
 // Question is validated manually below so the error message follows the
 // established API contract instead of the Gin validator format.
 type SearchBotRequest struct {
@@ -98,27 +102,23 @@ type SearchBotRequest struct {
 
 // SearchBotHandler handles searchbot endpoints:
 //
-//	POST /api/v1/searchbots/related_questions
-//	POST /api/v1/searchbots/retrieval_test
+//	POST /api/v1/searchbots/related-questions
+//	POST /api/v1/searchbots/retrieval
 //	POST /api/v1/searchbots/ask
 //	POST /api/v1/searchbots/mindmap
 type SearchBotHandler struct {
-	searchSvc *service.SearchService
-	tenantSvc *service.TenantService
-	llm       *service.ModelProviderService
-	streamLLM *service.ModelProviderService
-	chunkSvc  service.Retriever
-	askSvc    *service.AskService
-	sseWriter SSEWriter
+	searchSvc    *service.SearchService
+	tenantSvc    *service.TenantService
+	modelFactory *service.ModelFactory
+	chunkSvc     service.Retriever
+	askSvc       *service.AskService
+	sseWriter    SSEWriter
 }
 
 // NewSearchBotHandler creates a new SearchBotHandler.
-func NewSearchBotHandler(searchSvc *service.SearchService, tenantSvc *service.TenantService, llm *service.ModelProviderService, chunkSvc service.Retriever) *SearchBotHandler {
-	return &SearchBotHandler{searchSvc: searchSvc, tenantSvc: tenantSvc, llm: llm, chunkSvc: chunkSvc, sseWriter: &ginSSEWriter{}}
+func NewSearchBotHandler(searchSvc *service.SearchService, tenantSvc *service.TenantService, modelFactory *service.ModelFactory, chunkSvc service.Retriever) *SearchBotHandler {
+	return &SearchBotHandler{searchSvc: searchSvc, tenantSvc: tenantSvc, modelFactory: modelFactory, chunkSvc: chunkSvc, sseWriter: &ginSSEWriter{}}
 }
-
-// SetStreamLLM sets the streaming LLM for the Ask endpoint.
-func (h *SearchBotHandler) SetStreamLLM(llm *service.ModelProviderService) { h.streamLLM = llm }
 
 // SetAskService sets the AskService used by the Ask endpoint.
 func (h *SearchBotHandler) SetAskService(svc *service.AskService) { h.askSvc = svc }
@@ -131,34 +131,32 @@ func (h *SearchBotHandler) SetAskService(svc *service.AskService) { h.askSvc = s
 // @Produce json
 // @Param request body SearchBotRequest true "Request body"
 // @Success 200 {object} map[string]interface{}
-// @Router /api/v1/searchbots/related_questions [post]
+// @Router /api/v1/searchbots/related-questions [post]
 func (h *SearchBotHandler) Handle(c *gin.Context) {
 	ctx := c.Request.Context()
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
 
 	var req SearchBotRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
 
 	if req.Question == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "question is required")
+		common.RespondError(c, common.CodeArgumentError, "question is required")
 		return
 	}
 
-	questions, err := service.GenerateRelatedQuestions(ctx, user.ID, req.Question, req.SearchID, h.searchSvc, h.tenantSvc, h.llm)
+	questions, err := service.GenerateRelatedQuestions(ctx, req.Question, req.SearchID, h.searchSvc, h.modelFactory)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
 		common.Warn("searchbot related questions failed", zap.String("error", err.Error()))
-		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, err.Error())
+		common.RespondError(c, common.CodeOperatingError, err.Error())
 		return
 	}
 
-	common.SuccessWithData(c, questions, "success")
+	common.RespondSuccessList(c, questions, "success")
 }
 
 // RetrievalTest performs a retrieval test against specified knowledge bases.
@@ -167,18 +165,19 @@ func (h *SearchBotHandler) Handle(c *gin.Context) {
 // @Tags searchBots
 // @Param request body SearchBotRetrievalTestRequest true "Retrieval test parameters"
 // @Success 200 {object} map[string]interface{}
-// @Router /api/v1/searchbots/retrieval_test [post]
+// @Router /api/v1/searchbots/retrieval [post]
 func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, errorCode, nil, errorMessage)
-		return
-	}
+	common.StartOperationLog(c, "request_search_query")
+	defer common.FinishOperationLog(c)
 
 	var req SearchBotRetrievalTestRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
+	}
+
+	if req.SearchID != nil {
+		common.SetOperationResource(c, "search_id", *req.SearchID)
 	}
 
 	// Filter out empty strings from KbIDs before validation.
@@ -191,34 +190,51 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 	req.KbIDs = filtered
 
 	if len(req.KbIDs) == 0 || req.Question == "" {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, "kb_id and question are required")
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "kb_id and question are required")
 		return
 	}
 
 	vectorSimilarityWeight, err := service.ResolveVectorSimilarityWeight(req.KeywordsSimilarityWeight, req.VectorSimilarityWeight)
 	if err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	req.VectorSimilarityWeight = vectorSimilarityWeight
 
+	if err := common.ValidatePagination(req.Page, nil, req.Size); err != nil {
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
+		return
+	}
 	applyRetrievalDefaults(&req)
 
 	if req.TopK != nil && *req.TopK <= 0 {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, "top_k must be greater than 0")
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "top_k must be greater than 0")
 		return
 	}
 
 	svcReq := toRetrievalServiceRequest(&req)
+	if err := compliance.ValidateQuestion(c.Request.Context(), req.Question); err != nil {
+		common.RespondSuccess(c, service.RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}}, err.Error())
+		return
+	}
 	ctx := c.Request.Context()
-	result, err := h.chunkSvc.RetrievalTest(ctx, svcReq, user.ID)
+	result, err := h.chunkSvc.RetrievalTest(ctx, svcReq)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
 		common.Warn("search bot retrieval test failed", zap.String("error", err.Error()))
-		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
+		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
 
-	common.SuccessWithData(c, result, "success")
+	if !filterSearchResponse(c, &result.Chunks, &result.DocAggs) {
+		return
+	}
+	for _, chunk := range result.Chunks {
+		delete(chunk, "vector")
+	}
+	common.RespondSuccess(c, result, "success")
 }
 
 // Ask performs a retrieval-augmented Q&A with streaming SSE response.
@@ -231,21 +247,20 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/ask [post]
 func (h *SearchBotHandler) Ask(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
+	common.StartOperationLog(c, "request_search_answer")
+	defer common.FinishOperationLog(c)
 
 	var req SearchBotAskRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 
+	common.SetOperationResource(c, "search_id", req.SearchID)
+
 	question, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
 	if err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	req.Question = question
@@ -259,30 +274,61 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 		filtered = append(filtered, id)
 	}
 	if len(filtered) == 0 || strings.TrimSpace(req.Question) == "" {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, "kb_ids and question are required")
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "kb_ids and question are required")
 		return
 	}
 
 	// Resolve chat model ID.
 	modelID := ""
 	options := service.AskStreamOptions{}
-	if req.SearchID != "" && h.searchSvc != nil {
+	modelTenantID := strings.TrimSpace(permission.TenantIDFromContext(c.Request.Context()))
+	if modelTenantID == "" {
+		modelTenantID = permission.UserIDFromContext(c.Request.Context())
+	}
+	if modelTenantID == "" {
+		jsonInternalError(c, permission.ErrUnauthenticated)
+		return
+	}
+	if req.SearchID != "" {
+		if h.searchSvc == nil {
+			jsonInternalError(c, fmt.Errorf("search service not configured"))
+			return
+		}
 		ctx := c.Request.Context()
-		if detail, err := h.searchSvc.GetDetail(ctx, req.SearchID); err == nil {
-			searchConfig := searchConfigFromDetail(detail)
-			options = service.BuildAskStreamOptions(req.SearchID, searchConfig)
-			if chatID, ok := searchConfig["chat_id"].(string); ok && chatID != "" {
-				modelID = chatID
+		detail, err := h.searchSvc.GetDetail(ctx, req.SearchID)
+		if err != nil {
+			if respondPermissionErrorIf(c, err, true) {
+				return
+			}
+			common.RespondError(c, common.CodeDataError, err.Error())
+			return
+		}
+		searchConfig := searchConfigFromDetail(detail)
+		if tenantID, ok := detail["tenant_id"].(string); ok && strings.TrimSpace(tenantID) != "" {
+			modelTenantID = strings.TrimSpace(tenantID)
+		}
+		options = service.BuildAskStreamOptions(req.SearchID, searchConfig)
+		if chatID, ok := searchConfig["chat_id"].(string); ok && chatID != "" {
+			modelID = chatID
+		}
+	}
+	if modelID == "" && h.modelFactory != nil {
+		ctx := c.Request.Context()
+		// A gp- default must keep its group reference: resolving it here would
+		// pin a single member ID into the stream adapter and strip the
+		// adapter's ability to fail over across the group.
+		if ref, refErr := h.modelFactory.DefaultModelReference(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeChat); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+				modelID = ref
+			}
+		}
+		if modelID == "" {
+			if info, infoErr := h.modelFactory.ResolveDefaultInfo(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeChat); infoErr == nil {
+				modelID = service.ModelReference(info)
 			}
 		}
 	}
-	if modelID == "" && h.tenantSvc != nil {
-		ctx := c.Request.Context()
-		defaultModel, err := h.tenantSvc.GetDefaultModelName(ctx, user.ID, entity.ModelTypeChat)
-		if err == nil && defaultModel != "" {
-			modelID = defaultModel
-		}
-	}
+	common.FinishOperationLog(c)
 	if modelID == "" {
 		h.sseWriter.Write(c, sseError("chat model not configured"))
 		return
@@ -297,28 +343,37 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 		h.sseWriter.Write(c, sseError("ask service not configured"))
 		return
 	}
-	if h.streamLLM == nil {
-		h.sseWriter.Write(c, sseError("streaming LLM not configured"))
+	if h.modelFactory == nil {
+		h.sseWriter.Write(c, sseError("model factory not configured"))
 		return
 	}
-	ctx := c.Request.Context()
-	adapter := &service.TenantStreamAdapter{LLM: h.streamLLM, TenantID: user.ID, ModelID: modelID}
-	for delta := range h.askSvc.StreamWithOptions(ctx, adapter, user.ID, req.Question, filtered, options) {
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	ctx = permission.WithTenantID(ctx, modelTenantID)
+	c.Request = c.Request.WithContext(ctx)
+	hadError := false
+	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: modelID, TenantID: modelTenantID}
+	for delta := range h.askSvc.StreamWithOptions(ctx, adapter, req.Question, filtered, options) {
+		var ok bool
 		switch delta.Kind {
 		case service.AskDeltaAnswer:
-			h.sseWriter.Write(c, sseAnswer(delta.Value, nil, false))
+			ok = h.sseWriter.Write(c, sseAnswer(delta.Value, nil, false, "success"))
 		case service.AskDeltaMarker:
-			h.sseWriter.Write(c, sseMarker(delta.Value))
+			ok = h.sseWriter.Write(c, sseMarker(delta.Value))
 		case service.AskDeltaError:
-			h.sseWriter.Write(c, sseError(delta.Value))
+			hadError = true
+			ok = h.sseWriter.Write(c, sseError(delta.Value))
 		case service.AskDeltaFinal:
-			h.sseWriter.Write(c, sseAnswer(delta.Value, delta.Refs, true))
+			ok = h.sseWriter.Write(c, sseAnswer(delta.Value, delta.Refs, true, delta.Message))
+		}
+		if !ok || ctx.Err() != nil {
+			cancel()
+			break
 		}
 	}
-	c.Stream(func(w io.Writer) bool {
-		fmt.Fprintf(w, "data: {\"code\": 0, \"message\": \"\", \"data\": true}\n\n")
-		return false
-	})
+	if !hadError && ctx.Err() == nil {
+		h.sseWriter.Write(c, "data: {\"code\": 0, \"message\": \"success\", \"data\": true}\n\n")
+	}
 
 }
 
@@ -332,17 +387,16 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/mindmap [post]
 func (h *SearchBotHandler) MindMap(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
+	common.StartOperationLog(c, "request_search_mindmap")
+	defer common.FinishOperationLog(c)
 
 	var req SearchBotMindMapRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
+
+	common.SetOperationResource(c, "search_id", req.SearchID)
 
 	filtered := make(common.StringSlice, 0, len(req.KbIDs))
 	for _, id := range req.KbIDs {
@@ -351,19 +405,23 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 		}
 	}
 	if len(filtered) == 0 || strings.TrimSpace(req.Question) == "" {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, "kb_ids and question are required")
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "kb_ids and question are required")
 		return
 	}
 	if h.chunkSvc == nil {
 		jsonInternalError(c, fmt.Errorf("chunk service not configured"))
 		return
 	}
-	if h.llm == nil {
+	if h.modelFactory == nil {
 		jsonInternalError(c, fmt.Errorf("LLM not configured"))
 		return
 	}
 
 	searchConfig := map[string]interface{}{}
+	modelTenantID := strings.TrimSpace(permission.TenantIDFromContext(c.Request.Context()))
+	if modelTenantID == "" {
+		modelTenantID = permission.UserIDFromContext(c.Request.Context())
+	}
 	if req.SearchID != "" {
 		if h.searchSvc == nil {
 			jsonInternalError(c, fmt.Errorf("search service not configured"))
@@ -372,30 +430,40 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 		ctx := c.Request.Context()
 		detail, err := h.searchSvc.GetDetail(ctx, req.SearchID)
 		if err != nil {
+			if respondPermissionErrorIf(c, err, true) {
+				return
+			}
 			jsonInternalError(c, err)
 			return
 		}
 		searchConfig = searchConfigFromDetail(detail)
+		if tenantID, ok := detail["tenant_id"].(string); ok && strings.TrimSpace(tenantID) != "" {
+			modelTenantID = strings.TrimSpace(tenantID)
+		}
 	}
 
 	ctx := c.Request.Context()
+	finishCompletion := service.StartSearchCompletionLog(permission.WithTenantID(ctx, modelTenantID), req.SearchID, req.Question)
 	mindMap, err := runMindMap(ctx, mindMapRunConfig{
 		Question:      req.Question,
 		KbIDs:         filtered,
 		SearchID:      req.SearchID,
 		SearchConfig:  searchConfig,
-		AuthUserID:    user.ID,
-		ModelTenantID: user.ID,
+		ModelTenantID: modelTenantID,
 		ChunkSvc:      h.chunkSvc,
-		LLM:           h.llm,
+		LLM:           h.modelFactory,
 		TenantSvc:     h.tenantSvc,
 	})
+	finishCompletion(mindMap, err)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
 		common.Warn("searchbot mindmap failed", zap.String("error", err.Error()))
-		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, err.Error())
+		common.RespondError(c, common.CodeOperatingError, err.Error())
 		return
 	}
-	common.SuccessWithData(c, mindMap, "success")
+	common.RespondSuccess(c, mindMap, "success")
 }
 
 // SearchBotDetail returns the public share-page bootstrap payload for a
@@ -405,30 +473,33 @@ func (h *SearchBotHandler) SearchBotDetail(c *gin.Context) {
 	ctx := c.Request.Context()
 	searchID := strings.TrimSpace(c.Query("search_id"))
 	if searchID == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "search_id is required")
+		common.RespondError(c, common.CodeArgumentError, "search_id is required")
 		return
 	}
 
 	userSvc := service.NewUserService()
-	user, code, err := userSvc.GetUserByBetaAPIToken(ctx, c.GetHeader("Authorization"))
+	identity, code, err := userSvc.ResolveBetaAPIToken(ctx, c.GetHeader("Authorization"))
 	if err != nil {
-		common.ResponseWithCodeData(c, code, nil, "Authentication error: API key is invalid!")
+		common.RespondError(c, code, "Authentication error: API key is invalid!")
 		return
 	}
-	detail, err := h.searchSvc.GetSearchShareDetail(ctx, user.ID, searchID)
+	setAuthIdentity(c, identity)
+	ctx = c.Request.Context()
+	c.Set("auth_via_beta_token", true)
+	if h.searchSvc == nil {
+		jsonInternalError(c, fmt.Errorf("search service not configured"))
+		return
+	}
+	detail, err := h.searchSvc.GetSearchShareDetail(ctx, searchID)
 	if err != nil {
-		switch err.Error() {
-		case "has no permission for this operation":
-			common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Has no permission for this operation.")
-		case "can't find this Search App!":
-			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Can't find this Search App!")
-		default:
-			jsonInternalError(c, err)
+		if respondPermissionErrorIf(c, err, true) {
+			return
 		}
+		jsonInternalError(c, err)
 		return
 	}
 
-	common.SuccessWithData(c, detail, "success")
+	common.RespondSuccess(c, detail, "success")
 }
 
 // ---- SSE helpers ----
@@ -439,7 +510,7 @@ type ssePayload struct {
 	Data    interface{} `json:"data"`
 }
 
-// askSSEData is the inner data object for SSE events, matching Python bot_api.py.
+// askSSEData is the inner data object for SSE events.
 // The Reference field is always present (non-nil) so the frontend can safely
 // access .chunks or .reduce without a null guard.
 type askSSEData struct {
@@ -450,24 +521,23 @@ type askSSEData struct {
 	EndToThink   bool        `json:"end_to_think,omitempty"`
 }
 
-func sseAnswer(answer string, refs interface{}, final bool) string {
+func sseAnswer(answer string, refs interface{}, final bool, message string) string {
 	if refs == nil {
 		refs = map[string]interface{}{}
 	}
 	payload := ssePayload{
 		Code:    0,
-		Message: "",
+		Message: message,
 		Data: askSSEData{
 			Answer:    answer,
 			Reference: refs,
 			Final:     final,
 		},
 	}
-	b, _ := json.Marshal(payload)
-	return fmt.Sprintf("data: %s\n\n", string(b))
+	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
-// sseError matches Python bot_api.py error format:
+// sseError emits the standard SSE error payload:
 //
 //	{"code": 500, "message": "...", "data": {"answer": "**ERROR**: ...", "reference": []}}
 func sseError(message string) string {
@@ -479,8 +549,7 @@ func sseError(message string) string {
 			Reference: []map[string]interface{}{},
 		},
 	}
-	b, _ := json.Marshal(payload)
-	return fmt.Sprintf("data: %s\n\n", string(b))
+	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
 // sseMarker matches Python dialog_service.py think-tag marker format:
@@ -496,23 +565,27 @@ func sseMarker(marker string) string {
 	} else {
 		d.EndToThink = true
 	}
-	payload := ssePayload{Code: 0, Message: "", Data: d}
-	b, _ := json.Marshal(payload)
-	return fmt.Sprintf("data: %s\n\n", string(b))
+	payload := ssePayload{Code: 0, Message: "success", Data: d}
+	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
 type SSEWriter interface {
-	Write(c *gin.Context, data string)
+	Write(c *gin.Context, data string) bool
 }
 
 // ginSSEWriter is the production SSEWriter backed by gin.Context.Stream.
 type ginSSEWriter struct{}
 
-func (w *ginSSEWriter) Write(c *gin.Context, data string) {
-	c.Stream(func(w io.Writer) bool {
-		fmt.Fprint(w, data)
+func (w *ginSSEWriter) Write(c *gin.Context, data string) bool {
+	if c.Request.Context().Err() != nil {
+		return false
+	}
+	var writeErr error
+	clientGone := c.Stream(func(w io.Writer) bool {
+		_, writeErr = fmt.Fprint(w, data)
 		return false
 	})
+	return !clientGone && writeErr == nil && c.Request.Context().Err() == nil
 }
 
 // toRetrievalServiceRequest maps the handler DTO to the service DTO.
@@ -540,26 +613,20 @@ func toRetrievalServiceRequest(h *SearchBotRetrievalTestRequest) *service.Retrie
 	}
 }
 
-// ptrFloat64 returns a pointer to a float64 value.
-func ptrFloat64(v float64) *float64 { return &v }
-
-func intPtr(v int) *int           { return &v }
-func floatPtr(v float64) *float64 { return &v }
-
-// applyRetrievalDefaults fills in default values for optional fields,
-// matching Python bot_api.py retrieval_test endpoint.
+// applyRetrievalDefaults fills in default values for optional fields
+// on the retrieval_test endpoint.
+//
+// similarity_threshold, vector_similarity_weight and top_k are left nil:
+// ChunkService.RetrievalTest resolves them against the search app's saved
+// search_config, which a default here would hide.
 func applyRetrievalDefaults(req *SearchBotRetrievalTestRequest) {
 	if req.Page == nil {
-		v := 1
+		v := common.DefaultPage
 		req.Page = &v
 	}
 	if req.Size == nil {
-		v := 30
+		v := common.DefaultPageSize
 		req.Size = &v
-	}
-	if req.TopK == nil {
-		v := 1024
-		req.TopK = &v
 	}
 	if req.UseKG == nil {
 		v := false
@@ -568,13 +635,5 @@ func applyRetrievalDefaults(req *SearchBotRetrievalTestRequest) {
 	if req.Keyword == nil {
 		v := false
 		req.Keyword = &v
-	}
-	if req.SimilarityThreshold == nil {
-		v := 0.0
-		req.SimilarityThreshold = &v
-	}
-	if req.VectorSimilarityWeight == nil {
-		v := 0.3
-		req.VectorSimilarityWeight = &v
 	}
 }

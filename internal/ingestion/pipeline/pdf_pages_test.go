@@ -61,6 +61,17 @@ func TestNormalizeParserConfigPages(t *testing.T) {
 		}
 	})
 
+	t.Run("fractional endpoint -> error", func(t *testing.T) {
+		cfg := map[string]any{
+			"Parser:X": map[string]any{
+				"pdf": map[string]any{"pages": f64([2]float64{1.5, 3})},
+			},
+		}
+		if err := NormalizeParserConfigPages(cfg); err == nil {
+			t.Fatal("expected an error for a fractional page number")
+		}
+	})
+
 	t.Run("non-list pages -> error", func(t *testing.T) {
 		cfg := map[string]any{
 			"Parser:X": map[string]any{
@@ -76,7 +87,7 @@ func TestNormalizeParserConfigPages(t *testing.T) {
 	t.Run("no pages key -> unchanged", func(t *testing.T) {
 		cfg := map[string]any{
 			"Parser:X": map[string]any{
-				"pdf": map[string]any{"output_format": "json"},
+				"pdf": map[string]any{"parse_method": "DeepDOC"},
 			},
 		}
 		if err := NormalizeParserConfigPages(cfg); err != nil {
@@ -86,7 +97,7 @@ func TestNormalizeParserConfigPages(t *testing.T) {
 		if _, ok := pdf["pages"]; ok {
 			t.Error("pages key should not exist")
 		}
-		if pdf["output_format"] != "json" {
+		if pdf["parse_method"] != "DeepDOC" {
 			t.Error("other fields should not be touched")
 		}
 	})

@@ -15,6 +15,7 @@ import { DynamicPageRange } from './dynamic-page-range';
 import { useSetInitialLanguage } from './use-set-initial-language';
 import { buildFieldNameWithPrefix } from './utils';
 
+/** Renders PDF parsing controls shared by canvas and dataset configuration. */
 export function PdfFormFields({ prefix }: CommonProps) {
   const parseMethodName = buildFieldNameWithPrefix('parse_method', prefix);
   const parseMethod = useWatch({
@@ -22,11 +23,13 @@ export function PdfFormFields({ prefix }: CommonProps) {
   });
 
   const languageShown = useMemo(() => {
+    const method =
+      typeof parseMethod === 'string' ? parseMethod.toLowerCase() : '';
     return (
       !isEmpty(parseMethod) &&
-      parseMethod !== ParseDocumentType.DeepDOC &&
-      parseMethod !== ParseDocumentType.PlainText &&
-      parseMethod !== ParseDocumentType.TCADPParser
+      method !== ParseDocumentType.DeepDOC.toLowerCase() &&
+      method !== ParseDocumentType.PlainText.toLowerCase() &&
+      method !== ParseDocumentType.TCADPParser.toLowerCase()
     );
   }, [parseMethod]);
 
@@ -37,7 +40,14 @@ export function PdfFormFields({ prefix }: CommonProps) {
       <TwoColumnCheckFormField prefix={prefix} />
       <RmdirFormField prefix={prefix} />
       <RemoveHeaderFooterFormField prefix={prefix} />
-      <ParserMethodFormField prefix={prefix}></ParserMethodFormField>
+      <ParserMethodFormField
+        prefix={prefix}
+        showMineruOptions
+        layoutRecognizerField={buildFieldNameWithPrefix(
+          'layout_recognizer',
+          prefix,
+        )}
+      />
       <DynamicPageRange prefix={prefix} />
 
       {languageShown && <LanguageFormField prefix={prefix}></LanguageFormField>}

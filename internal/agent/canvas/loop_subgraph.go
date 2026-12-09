@@ -38,6 +38,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"ragflow/internal/common"
 	"slices"
 	"strings"
 
@@ -85,6 +86,10 @@ func buildLoopExpansion(ctx context.Context, c *Canvas, loopID string) (*loopExp
 	}
 
 	loopComp := c.Components[loopID]
+	// Loop expansion bypasses normal node construction; validate its params here.
+	if _, err := buildNodeBody(ctx, loopID, "Loop", "", loopComp.Obj.Params); err != nil {
+		return nil, fmt.Errorf("agent: loop %q: %w", loopID, err)
+	}
 
 	members := collectLoopMembers(c, loopID)
 
@@ -250,11 +255,7 @@ func buildSubWorkflow(
 		if name == "" {
 			return nil, fmt.Errorf("agent: loop %q member %q has empty component_name", loopID, cpnID)
 		}
-		deferToMessage := directMessageDownstream(c, cpnID)
-		nodeOpts := runtime.ComponentExecutionOptions{
-			DeferAgentToMessage:        deferToMessage,
-			SuppressAgentMessageEvents: strings.EqualFold(name, "Agent") && !deferToMessage,
-		}
+		nodeOpts := resolveComponentExecutionOptions(c, cpnID, name)
 		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, c.Components[cpnID].Obj.Params, nodeOpts)
 		if err != nil {
 			return nil, err
@@ -273,20 +274,9 @@ func buildSubWorkflow(
 	for cpnID := range members {
 		upstreams := c.Components[cpnID].Upstream
 		first := true
-		for _, up := range upstreams {
-			if up == loopID {
-				// Upstream is the parent Loop; in the sub-graph the
-				// data source is the synthetic init node.
-				if first {
-					nodes[cpnID].AddInput(loopInitKey)
-					first = false
-				} else {
-					nodes[cpnID].AddDependency(loopInitKey)
-				}
-				continue
-			}
+		wireMember := func(up string) {
 			if !members[up] {
-				continue
+				return
 			}
 			if first {
 				nodes[cpnID].AddInput(up)
@@ -295,10 +285,31 @@ func buildSubWorkflow(
 				nodes[cpnID].AddDependency(up)
 			}
 		}
+		for _, up := range upstreams {
+			if up == loopID {
+				if first {
+					nodes[cpnID].AddInput(loopInitKey)
+					first = false
+				} else {
+					nodes[cpnID].AddDependency(loopInitKey)
+				}
+				continue
+			}
+			if messageEdgeIsOrderingOnly(c, up) {
+				continue
+			}
+			wireMember(up)
+		}
+		for _, up := range upstreams {
+			if !members[up] || !messageEdgeIsOrderingOnly(c, up) {
+				continue
+			}
+			nodes[cpnID].AddDependency(up)
+		}
 		if first {
-			// No in-subgraph upstream: wire from init (this happens
-			// for body entries whose only upstream in the DSL is the
-			// Loop itself).
+			// No in-subgraph data upstream. The loop input stays the
+			// data source, including when the only body predecessor is
+			// a Message. That edge only orders execution.
 			nodes[cpnID].AddInput(loopInitKey)
 		}
 	}
@@ -362,7 +373,7 @@ func restoreLoopVariables(ctx context.Context, loopID string, data []byte) error
 		return err
 	}
 	var values map[string]any
-	if err := json.Unmarshal(data, &values); err != nil {
+	if err := runtime.UnmarshalCheckpointJSON(data, &values); err != nil {
 		return err
 	}
 	for name, value := range values {
@@ -655,6 +666,12 @@ func evaluateCondition(varVal any, op string, value any) (bool, error) {
 		return evalNumberOp(float64(v), op, value)
 	case float64:
 		return evalNumberOp(v, op, value)
+	case json.Number:
+		n, ok := common.ToFloat(v)
+		if !ok {
+			return false, fmt.Errorf("invalid loop condition number %q", v)
+		}
+		return evalNumberOp(n, op, value)
 	case map[string]any:
 		return evalDictOp(v, op, value)
 	case []any:
@@ -707,7 +724,7 @@ func evalBoolOp(b bool, op string, value any) (bool, error) {
 }
 
 func evalNumberOp(n float64, op string, value any) (bool, error) {
-	cmp, ok := toFloat(value)
+	cmp, ok := common.ToFloat(value)
 	if !ok && !isNilOp(op) {
 		return false, fmt.Errorf("invalid operator: %s (number variable, non-numeric value)", op)
 	}
@@ -745,9 +762,9 @@ func evalDictOp(m map[string]any, op string, _ any) (bool, error) {
 func evalListOp(lst []any, op string, value any) (bool, error) {
 	switch op {
 	case "contains":
-		return slices.Contains(lst, value), nil
+		return slices.ContainsFunc(lst, func(item any) bool { return loopElementEqual(item, value) }), nil
 	case "not contains":
-		return !slices.Contains(lst, value), nil
+		return !slices.ContainsFunc(lst, func(item any) bool { return loopElementEqual(item, value) }), nil
 	case "is":
 		return listEqual(lst, value), nil
 	case "is not":
@@ -769,27 +786,24 @@ func listEqual(lst []any, value any) bool {
 		return false
 	}
 	for i := range lst {
-		if lst[i] != other[i] {
+		if !loopElementEqual(lst[i], other[i]) {
 			return false
 		}
 	}
 	return true
 }
 
-func toFloat(v any) (float64, bool) {
-	switch x := v.(type) {
-	case float64:
-		return x, true
-	case float32:
-		return float64(x), true
-	case int:
-		return float64(x), true
-	case int32:
-		return float64(x), true
-	case int64:
-		return float64(x), true
+// loopElementEqual keeps ordinary element equality while recognizing the numeric
+// values newly preserved by checkpoint restore. Compare their exact ratios so
+// an adjacent ID cannot become equal by rounding through float64.
+func loopElementEqual(a, b any) bool {
+	_, aPreserved := a.(json.Number)
+	_, bPreserved := b.(json.Number)
+	if aPreserved || bPreserved {
+		ar, br := runtime.ExactNumberRatio(a), runtime.ExactNumberRatio(b)
+		return ar != nil && br != nil && ar.Cmp(br) == 0
 	}
-	return 0, false
+	return a == b
 }
 
 func isNilOp(op string) bool {

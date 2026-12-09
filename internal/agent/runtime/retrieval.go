@@ -50,7 +50,9 @@ type RetrievalChunk struct {
 	// for top-level chunks. It is threaded through so the harness can run
 	// retrieval_by_children (child fragments are promoted to their parent chunk)
 	// after search, mirroring Python settings.retriever.retrieval_by_children.
-	MomID            string
+	MomID string
+	// Highlight is the retrieval snippet with matched words wrapped in <em>.
+	Highlight        string
 	Score            float64
 	TermSimilarity   float64
 	VectorSimilarity float64
@@ -76,13 +78,13 @@ type RetrievalRequest struct {
 	AllowDenseFallback       *bool
 	RerankID                 string
 	CrossLanguages           []string
-	TOCEnhance               bool
+	Highlight                bool
 	MetaDataFilter           map[string]any
 	RetrievalFrom            string
 	// DocScope restricts retrieval to a set of document ids (the doc_id list
 	// routed by the dataset_navigation_by_tree tool). Empty = no doc filter.
 	DocScope []string
-	// TenantID is the calling tenant (== user_id in RAGFlow's data model).
+	// TenantID is the tenant that owns the running canvas.
 	TenantID string
 	// RankFeature is the label_question term→weight map passed through to the
 	// engine so retrieval is biased toward the query's predicted topic class.
@@ -154,7 +156,6 @@ type GrepRequest struct {
 	Sort []string // Ordered ascending sort fields.
 	// SelectFields limits the ES _source fields returned per hit.
 	SelectFields []string
-	TenantID     string // Calling tenant (== user_id in RAGFlow's data model).
 }
 
 // Bm25Service is the lexical full-text (BM25) search surface used by
@@ -173,7 +174,6 @@ type Bm25Request struct {
 	DatasetIDs []string // Knowledge base IDs to restrict to.
 	DocScope   []string // Document IDs to restrict to (empty = no doc filter).
 	TopN       int      // Max chunks per query before merging.
-	TenantID   string   // Calling tenant (== user_id in RAGFlow's data model).
 }
 
 // ErrRetrievalServiceMissing is returned when no RetrievalService is registered.
@@ -195,8 +195,13 @@ var ErrGrepServiceMissing = errors.New(
 	"grep service not registered — call runtime.SetGrepService(...) at boot",
 )
 
+// ErrBm25ServiceMissing is returned when no Bm25Service has been registered.
+var ErrBm25ServiceMissing = errors.New(
+	"bm25 service not registered — call runtime.SetBm25Service(...) at boot",
+)
+
 // ErrRegexpNotSupported is returned when the underlying doc engine does not
-// implement regex matching on chunk content (e.g. Infinity).
+// implement regex matching on chunk content (no SearchByRegexp method).
 var ErrRegexpNotSupported = errors.New(
 	"grep_chunks: regex matching is not supported by this document engine",
 )
@@ -209,10 +214,7 @@ var ErrRegexpNotSupported = errors.New(
 // surfacing an opaque backend error.
 var ErrRegexpPushdown = errors.New("grep_chunks: regexp pushdown failed")
 
-// ErrBm25ServiceMissing is returned when no Bm25Service has been registered.
-var ErrBm25ServiceMissing = errors.New(
-	"bm25 service not registered — call runtime.SetBm25Service(...) at boot",
-)
+var ErrCorpusScopeUnresolved = errors.New("grep_chunks: corpus scope could not be resolved")
 
 var (
 	retrievalServiceMu   sync.RWMutex

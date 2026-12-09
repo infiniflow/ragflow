@@ -14,14 +14,21 @@
  *  limitations under the License.
  */
 
+import { applyExtractorDefinition } from '@/ee/utils/extractor-params-private';
 import { Operator } from '@/constants/agent';
-import { DSL, RAGFlowNodeType } from '@/interfaces/database/agent';
+import { additionalParserGlobalOptions } from '@/ee/utils/parser-global-options';
+import {
+  DSL,
+  DSLComponents,
+  RAGFlowNodeType,
+} from '@/interfaces/database/agent';
 import {
   getInitialExtractorValues,
   initialCompilationValues,
-  initialGoExtractorValues,
+  initialExtractorValues,
   initialGeneralChunkerValues,
   initialParserValues,
+  initialTableChunkerValues,
   initialTitleChunkerValues,
   initialTokenChunkerValues,
   initialTokenizerValues,
@@ -35,12 +42,17 @@ import {
   transformTitleChunkerParams,
   transformTokenChunkerParams,
 } from '@/pages/agent/utils';
-import { cloneDeep, isEmpty, omit } from 'lodash';
+import { cloneDeep, isEmpty, isPlainObject, omit } from 'lodash';
 
 export const FileNodeId = 'File';
 
-export function getOperatorType(operatorId: string): Operator {
-  return (operatorId.split(':')[0] || operatorId) as Operator;
+export function getOperatorType(
+  operatorId: string,
+  components?: DSLComponents,
+): Operator {
+  return (components?.[operatorId]?.obj?.component_name ||
+    operatorId.split(':')[0] ||
+    operatorId) as Operator;
 }
 
 // The dataset-level metadata group stored at parser_config.metadata. The group
@@ -83,8 +95,10 @@ export function transformParserConfigSetups(
       'allowed_output_format',
       'enable_vision_enhancement',
       'vlm',
+      ...Object.keys(additionalParserGlobalOptions.shape),
     ]),
   )
+    .filter(([, config]) => typeof config === 'object')
     .map(([fileFormat, config]) => {
       const { pages, ...rest } = (config ?? {}) as Record<string, any>;
       const normalizedPages = Array.isArray(pages)
@@ -121,9 +135,17 @@ function transformLevelsToRules(
     .filter((rule) => rule !== null);
 }
 
-// Base normalization: flatten the DSL prompts array into the form's single
-// field. The Go transform below builds on top of this.
-function transformExtractorConfigToFormPython(
+/**
+ * Converts Extractor config from API/DSL format to form format: flattens the
+ * DSL prompts array into the form's single field and normalizes the nested
+ * per-feature groups the extractor schema reads (schema.ExtractorParam).
+ * Legacy flat keys (auto_keywords, keywords_sys_prompt, enable_summary, ...)
+ * are accepted as read fallbacks and never re-emitted.
+ *
+ * DSL:  { prompts: [{ content: "text", role: "user" }] }
+ * Form: { prompts: "text" }
+ */
+export function transformExtractorConfigToForm(
   config: Record<string, any> | undefined,
 ): Record<string, any> {
   if (!config) return {};
@@ -132,17 +154,6 @@ function transformExtractorConfigToFormPython(
   if (Array.isArray(config.prompts) && config.prompts.length > 0) {
     result.prompts = config.prompts[0]?.content ?? '';
   }
-
-  return result;
-}
-
-// Go form: additionally normalize the nested per-feature groups the Go
-// extractor schema reads (schema.ExtractorParam).
-function transformExtractorConfigToFormGo(
-  config: Record<string, any> | undefined,
-): Record<string, any> {
-  const result = transformExtractorConfigToFormPython(config);
-  if (!config) return result;
 
   const isSummaryEnabled =
     config.summary?.enabled !== undefined
@@ -164,27 +175,44 @@ function transformExtractorConfigToFormGo(
       ? Boolean(metadataGroup.enabled)
       : config.enable_metadata === 1 || config.enable_metadata === true;
 
+  // The enabled switch is authoritative when the group carries it; legacy
+  // configs without it derive enabled from top_n > 0, matching the Go
+  // extractor's resolveExtractToggle.
+  const keywordsTopN =
+    config.keywords?.top_n ??
+    config.auto_keywords ??
+    initialExtractorValues.keywords.top_n;
+  const questionsTopN =
+    config.questions?.top_n ??
+    config.auto_questions ??
+    initialExtractorValues.questions.top_n;
+  const tagsTopN =
+    config.tags?.top_n ?? config.auto_tags ?? initialExtractorValues.tags.top_n;
+
   result.keywords = {
-    top_n:
-      config.keywords?.top_n ??
-      config.auto_keywords ??
-      initialGoExtractorValues.keywords.top_n,
+    enabled:
+      config.keywords?.enabled !== undefined
+        ? Boolean(config.keywords.enabled)
+        : keywordsTopN > 0,
+    top_n: keywordsTopN,
     system_prompt:
       config.keywords?.system_prompt ?? config.keywords_sys_prompt ?? '',
   };
   result.questions = {
-    top_n:
-      config.questions?.top_n ??
-      config.auto_questions ??
-      initialGoExtractorValues.questions.top_n,
+    enabled:
+      config.questions?.enabled !== undefined
+        ? Boolean(config.questions.enabled)
+        : questionsTopN > 0,
+    top_n: questionsTopN,
     system_prompt:
       config.questions?.system_prompt ?? config.questions_sys_prompt ?? '',
   };
   result.tags = {
-    top_n:
-      config.tags?.top_n ??
-      config.auto_tags ??
-      initialGoExtractorValues.tags.top_n,
+    enabled:
+      config.tags?.enabled !== undefined
+        ? Boolean(config.tags.enabled)
+        : tagsTopN > 0,
+    top_n: tagsTopN,
     tag_file_id: config.tags?.tag_file_id ?? config.tag_file_id ?? '',
   };
   result.summary = {
@@ -201,23 +229,12 @@ function transformExtractorConfigToFormGo(
       metadataGroup?.built_in_metadata ?? config.built_in_metadata ?? [],
   };
   // Drop the historical keys so they don't linger in form state and get
-  // re-emitted into the DSL on save — the Go extractor only reads the group.
+  // re-emitted into the DSL on save — the extractor only reads the group.
   delete result.metadata_config;
   delete result.enable_metadata;
   delete result.built_in_metadata;
 
   return result;
-}
-
-/**
- * Converts Extractor config from API/DSL format to form format.
- * DSL:  { prompts: [{ content: "text", role: "user" }] }
- * Form: { prompts: "text" }
- */
-export function transformExtractorConfigToForm(
-  config: Record<string, any> | undefined,
-): Record<string, any> {
-  return transformExtractorConfigToFormGo(config);
 }
 
 /**
@@ -283,8 +300,8 @@ function transformGeneralChunkerConfigToForm(
 
 /**
  * Converts TitleChunker config from API/DSL format to form format.
- * DSL:  { method: "hierarchy", hierarchy: "3", levels: [...], include_heading_content, root_chunk_as_heading }
- * Form: { method, hierarchyHierarchy, hierarchyGroup, include_heading_content, root_chunk_as_heading, hierarchyRules, groupRules }
+ * DSL:  { method: "hierarchy", hierarchy: "3", levels: [...], chunk_token_cap, include_heading_content, root_chunk_as_heading }
+ * Form: { method, hierarchyHierarchy, hierarchyGroup, hierarchyChunkTokenCap, groupChunkTokenCap, include_heading_content, root_chunk_as_heading, hierarchyRules, groupRules }
  */
 function transformTitleChunkerConfigToForm(
   config: Record<string, any> | undefined,
@@ -316,10 +333,22 @@ function transformTitleChunkerConfigToForm(
     result.groupRules = transformLevelsToRules(config.levels);
   }
 
+  // Split the backend-facing shared `chunk_token_cap` into the per-method
+  // fields the form edits (mirroring the rules/hierarchy split above).
+  if (config.chunk_token_cap !== undefined) {
+    if (result.hierarchyChunkTokenCap === undefined) {
+      result.hierarchyChunkTokenCap = config.chunk_token_cap;
+    }
+    if (result.groupChunkTokenCap === undefined) {
+      result.groupChunkTokenCap = config.chunk_token_cap;
+    }
+  }
+
   // Clean up DSL-only fields
   delete result.hierarchy;
   delete result.levels;
   delete result.rules;
+  delete result.chunk_token_cap;
 
   return result;
 }
@@ -342,7 +371,8 @@ export function transformApiConfigToForm(
   config: Record<string, any> | undefined,
 ): Record<string, any> {
   switch (operatorType) {
-    case Operator.Parser:
+    case Operator.Parser: {
+      const additional = additionalParserGlobalOptions.safeParse(config ?? {});
       // Lift the global vision options back onto the form's top level; omit
       // them when absent so an explicit undefined cannot clobber template or
       // default baselines downstream (Object.assign/spread copies undefined).
@@ -352,7 +382,9 @@ export function transformApiConfigToForm(
           ? { enable_vision_enhancement: config.enable_vision_enhancement }
           : {}),
         ...(config?.vlm !== undefined ? { vlm: config.vlm } : {}),
+        ...(additional.success ? additional.data : {}),
       };
+    }
     case Operator.Extractor:
       return transformExtractorConfigToForm(config);
     case Operator.Tokenizer:
@@ -380,6 +412,7 @@ export function transformApiConfigToForm(
  */
 export function transformSavedParserConfigToForm(
   parserConfig?: Record<string, any>,
+  components?: DSLComponents,
 ): Record<string, any> | undefined {
   if (
     !parserConfig ||
@@ -392,7 +425,8 @@ export function transformSavedParserConfigToForm(
 
   const formParserConfig: Record<string, any> = {};
   for (const [operatorId, config] of Object.entries(parserConfig)) {
-    const operatorType = getOperatorType(operatorId);
+    const operatorType = getOperatorType(operatorId, components);
+    if (operatorType === Operator.Extractor && !isPlainObject(config)) continue;
     const apiConfig =
       operatorType === Operator.Extractor &&
       isDatasetMetadataGroup(parserConfig.metadata)
@@ -429,6 +463,8 @@ export function transformFormConfigToApi(
       return transformTokenChunkerParams(config as any);
     case Operator.GeneralChunker:
       return transformGeneralChunkerParams(config as any);
+    case Operator.TableChunker:
+      return omit(config, ['outputs']);
     case Operator.TitleChunker:
       return transformTitleChunkerParams(config as any);
     case Operator.ManualChunker:
@@ -436,7 +472,12 @@ export function transformFormConfigToApi(
       // the backend ManualChunker component (manual.go pins method=group,
       // ignores the token cap).
       return transformTitleChunkerParams(
-        omit(config, ['include_heading_content', 'chunk_token_cap']) as any,
+        omit(config, [
+          'include_heading_content',
+          'chunk_token_cap',
+          'hierarchyChunkTokenCap',
+          'groupChunkTokenCap',
+        ]) as any,
       );
     default:
       return config;
@@ -475,6 +516,11 @@ export function normalizeOperatorForm(
         ...cloneDeep(initialGeneralChunkerValues),
         ...rawForm,
       };
+    case Operator.TableChunker:
+      return {
+        ...cloneDeep(initialTableChunkerValues),
+        ...rawForm,
+      };
     case Operator.Extractor:
       return {
         ...cloneDeep(getInitialExtractorValues()),
@@ -495,12 +541,42 @@ export function normalizeOperatorForm(
   }
 }
 
+// A DSL-built Parser node may carry a resolved vision model (the tenant default,
+// filled before the form mounts). An empty saved model means "use the workspace
+// default", so it must not mask that resolved model in the form.
+export function mergePipelineOperatorForm(
+  operatorId: string,
+  nodeForm: Record<string, any> | undefined,
+  values: Record<string, any>,
+): Record<string, any> {
+  const operatorType = getOperatorType(operatorId);
+  if (operatorType === Operator.Extractor) {
+    return normalizeOperatorForm(
+      operatorId,
+      applyExtractorDefinition(values, nodeForm),
+    );
+  }
+  const merged = normalizeOperatorForm(operatorId, values);
+  if (operatorType !== Operator.Parser) {
+    return merged;
+  }
+  const nodeModel = nodeForm?.vlm?.llm_id;
+  if (!nodeModel || merged?.vlm?.llm_id) {
+    return merged;
+  }
+  return {
+    ...merged,
+    vlm: { ...merged.vlm, llm_id: nodeModel },
+  };
+}
+
 export function buildOperatorNode(
   dslNode: RAGFlowNodeType,
   pipelineParserConfig: Record<string, any> = {},
+  components?: DSLComponents,
 ): RAGFlowNodeType {
   const operatorId = dslNode.id;
-  const operatorType = getOperatorType(operatorId);
+  const operatorType = getOperatorType(operatorId, components);
 
   // Form-format config from DSL graph
   const configFromDsl = dslNode.data?.form;
@@ -538,7 +614,15 @@ export function buildOperatorNode(
       ...dslNode.data,
       label: operatorType,
       operatorId,
-      form: normalizeOperatorForm(operatorId, rawForm),
+      form: normalizeOperatorForm(
+        operatorType,
+        operatorType === Operator.Extractor
+          ? applyExtractorDefinition(
+              rawForm,
+              components?.[operatorId]?.obj?.params,
+            )
+          : rawForm,
+      ),
     },
   };
 }
@@ -576,7 +660,9 @@ export function buildPipelineOperatorNodes(
     .filter((id) => id !== FileNodeId)
     .map((id) => nodeById.get(id))
     .filter((node): node is RAGFlowNodeType => node !== undefined)
-    .map((node) => buildOperatorNode(node, pipelineParserConfig));
+    .map((node) =>
+      buildOperatorNode(node, pipelineParserConfig, dsl.components),
+    );
 }
 
 /**
@@ -593,4 +679,26 @@ export function buildParserConfigFromNodes(
       node.data?.form ?? {},
     ]),
   );
+}
+
+/**
+ * Converts a whole operator-keyed config from the form's shape to the API's.
+ * Entries without a ":" are not operators (a flat key left over from an older
+ * form) and are dropped, because the Go backend requires component-scoped keys.
+ */
+export function transformOperatorConfig(
+  config: Record<string, any>,
+  components?: DSLComponents,
+): Record<string, any> {
+  const transformed: Record<string, any> = {};
+  for (const [operatorId, operatorConfig] of Object.entries(config)) {
+    if (!operatorId.includes(':')) {
+      continue;
+    }
+    transformed[operatorId] = transformFormConfigToApi(
+      getOperatorType(operatorId, components),
+      operatorConfig as Record<string, any>,
+    );
+  }
+  return transformed;
 }

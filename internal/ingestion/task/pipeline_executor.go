@@ -21,23 +21,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	agentruntime "ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component"
-	"ragflow/internal/ingestion/component/globals"
+	knowledgecompiler "ragflow/internal/ingestion/component/knowledge_compiler"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
+	"ragflow/internal/ingestion/mediacache"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	indexdoc "ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/service/chunkversion"
+	"ragflow/internal/service/datasetversion"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -45,16 +54,42 @@ import (
 // indexed, and these bookkeeping inputs remain for the caller to apply to
 // document state (metadata merge + chunk/token counter bumps).
 type PipelineResult struct {
-	DocID            string
-	KbID             string
-	Metadata         map[string]any
-	Chunks           []map[string]any // populated only in debug (dry-run) mode
-	ChunkCount       int
+	DocID string
+	KbID  string
+	// TenantID names the tenant whose index holds the document. The finalizer
+	// needs it to delete the chunks a re-parse dropped; the index is built from
+	// the tenant, not from the dataset.
+	TenantID string
+	Metadata map[string]any
+	// ManagedMetadataKeys lists document metadata keys owned by the pipeline
+	// (e.g. Resume mode). On re-parse, any key in this set absent from Metadata
+	// is removed while user-maintained keys outside this set stay untouched.
+	ManagedMetadataKeys []string
+	pipelinePreviewResult
+	ChunkCount int
+	// OriginalChunkIDs is the set of source chunk ids this run wrote. It drives
+	// the document's chunk counter, so parent rows and compiled products are
+	// deliberately excluded.
+	OriginalChunkIDs []string
+	// WrittenChunkIDs is every engine row id this run wrote: source chunks, the
+	// parent rows materialised from them and the compiled products. The
+	// document-state finalizer diffs it against the chunk history to tombstone
+	// the chunks a re-parse dropped. It must hold the complete written set:
+	// diffing the source-only set would tombstone the parent and compiled rows
+	// the same run just wrote, and a content restore could then never bring
+	// them back.
+	WrittenChunkIDs []string
+	// DatasetVersion is the number this run's chunk baselines are anchored at,
+	// reserved once for the whole run. Zero when the run wrote no chunk, i.e. when
+	// it has no baselines to anchor. The document-state finalizer records the
+	// parse version on this same number, so one parse advances the dataset by one
+	// version instead of leaving a reserved gap behind.
+	DatasetVersion   int64
 	TokenConsumption int
 	Duration         float64 // pipeline wall-clock seconds
 	// DocName, BuiltInMetadataConfig and AutoMetadataEnabled carry what the
 	// document-state finalizer needs to apply built-in metadata
-	// (update_time / file_name), mirroring Python apply_built_in_metadata.
+	// (update_time / file_name), mirroring apply_built_in_metadata
 	DocName               string
 	BuiltInMetadataConfig []any
 	AutoMetadataEnabled   bool
@@ -63,22 +98,25 @@ type PipelineResult struct {
 	// reaches its terminal COMPLETED state.
 	CompiledVariants  []string
 	CompiledTaskTypes []string
-	// MessageID is the polling key for the debug-run log. The front-end reads
-	// it from the run response and polls GET /agents/:id/logs/:message_id to
-	// render progress; it is empty for non-debug (persist) runs.
-	MessageID string
 }
 
 type PipelineExecutor struct {
 	taskCtx     *TaskContext
 	canvasID    string
 	docBulkSize int
+	deps        *ingestion.Deps
+
+	resolvedVersionID string
 
 	indexWriter      *chunkIndexWriter
 	deleteChunksFunc DeleteChunksFunc
-	loadDSLFunc      func(ctx context.Context, canvasID string) (string, string, error)
-	runPipelineFunc  func(ctx context.Context, dsl string) (map[string]any, string, error)
-	progressSink     pipelinepkg.ProgressSink
+	// historyAnchor is the dataset version every chunk baseline of this run is
+	// stamped with, reserved once on the first batch (see parseBaselineAnchor).
+	historyAnchor   *parseBaselineAnchor
+	loadDSLFunc     func(ctx context.Context, canvasID string) (string, string, error)
+	runPipelineFunc func(ctx context.Context, dsl string) (map[string]any, string, error)
+	purgeTaskState  func(ctx context.Context, taskID string) error
+	progressSink    pipelinepkg.ProgressSink
 }
 
 func validateTaskContext(taskCtx *TaskContext) error {
@@ -88,9 +126,7 @@ func validateTaskContext(taskCtx *TaskContext) error {
 	if taskCtx.Doc.ID == "" {
 		return fmt.Errorf("pipeline executor: empty document id")
 	}
-	// A debug (dry-run) context carries no knowledgebase (see
-	// TaskContext.IsDebug), so it must not be required to supply one.
-	if !taskCtx.IsDebug() && taskCtx.Doc.KbID == "" {
+	if taskCtx.Doc.KbID == "" && !taskCtx.IsDebug() {
 		return fmt.Errorf("pipeline executor: empty document knowledgebase id")
 	}
 	if taskCtx.Doc.Name == nil || *taskCtx.Doc.Name == "" {
@@ -106,7 +142,7 @@ func validateTaskContext(taskCtx *TaskContext) error {
 // an engine that implements it can write chunks without waiting for an index
 // refresh.
 type noRefreshChunkInserter interface {
-	InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string) ([]string, error)
+	InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error)
 }
 
 // insertChunksForIngestion writes non-final chunks through the engine's
@@ -116,28 +152,119 @@ type noRefreshChunkInserter interface {
 // Refreshing every batch adds unnecessary latency. The writer uses the regular
 // inserter for its final batch, so all preceding batches become searchable
 // before the document task is acknowledged and its completion event is sent.
-func insertChunksForIngestion(eng engine.DocEngine) InsertFunc {
+//
+// The first write creates the chunk store, and on Infinity that fixes the
+// fulltext analyzer, so the dataset language has to travel with it.
+func insertChunksForIngestion(eng engine.DocEngine, db *gorm.DB, language string, meta chunkversion.SnapshotMeta, anchor *parseBaselineAnchor) InsertFunc {
 	return func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error) {
+		var (
+			ids []string
+			err error
+		)
 		if bulk, ok := eng.(noRefreshChunkInserter); ok {
-			return bulk.InsertChunksNoRefresh(ctx, chunks, baseName, datasetID)
+			ids, err = bulk.InsertChunksNoRefresh(ctx, chunks, baseName, datasetID, language)
+		} else {
+			ids, err = eng.InsertChunks(ctx, chunks, baseName, datasetID, language)
 		}
-		return eng.InsertChunks(ctx, chunks, baseName, datasetID)
+		recordParseBaseline(ctx, db, anchor, datasetID, meta, chunks, err)
+		return ids, err
 	}
 }
 
 // insertFinalChunksForIngestion waits for the index refresh before returning.
 // The final write makes every preceding no-refresh batch searchable before the
 // document task is acknowledged and its completion event is published.
-func insertFinalChunksForIngestion(eng engine.DocEngine) InsertFunc {
+func insertFinalChunksForIngestion(eng engine.DocEngine, db *gorm.DB, language string, meta chunkversion.SnapshotMeta, anchor *parseBaselineAnchor) InsertFunc {
 	return func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error) {
-		return eng.InsertChunks(ctx, chunks, baseName, datasetID)
+		ids, err := eng.InsertChunks(ctx, chunks, baseName, datasetID, language)
+		recordParseBaseline(ctx, db, anchor, datasetID, meta, chunks, err)
+		return ids, err
 	}
 }
 
+// parseBaselineAnchor is the dataset version number a parse anchors its chunk
+// baselines at.
+//
+// It is reserved once per run and shared by every batch: a parse writes its
+// chunks batch by batch, and a reservation per batch would spend a number each
+// time, pushing the dataset's version far past the few history rows it actually
+// gains. The version that closes the run is recorded on this same number (see
+// docStateUpdater.apply), so one parse advances the dataset by one version and
+// the history has no gap.
+//
+// Batches may be written concurrently, so the number is taken under a lock: two
+// batches must not reserve twice.
+type parseBaselineAnchor struct {
+	mu      sync.Mutex
+	version int64
+}
+
+// number returns the number the run's baselines are anchored at, reserving it on
+// the first batch. Zero means no number could be taken; the baselines are then
+// skipped (a chunk with no history is still a chunk).
+func (a *parseBaselineAnchor) number(ctx context.Context, db *gorm.DB, datasetID string) int64 {
+	if a == nil || db == nil || datasetID == "" {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.version > 0 {
+		return a.version
+	}
+	version, err := datasetversion.ReserveVersion(ctx, db, datasetID)
+	if err != nil {
+		common.Warn("Ingestion: failed to reserve a dataset version for the parse baseline",
+			zap.String("dataset_id", datasetID), zap.Error(err))
+		return 0
+	}
+	a.version = version
+	return version
+}
+
+// Version reports the number reserved for the run so far, 0 when it took none.
+// It is read once the run finishes, to record its version on the same number.
+func (a *parseBaselineAnchor) Version() int64 {
+	if a == nil {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.version
+}
+
+// recordParseBaseline stores version 0 of the chunks a batch just wrote.
+//
+// Without it a chunk nobody edits has no history at all, and a content version
+// could not put it back once the document is removed: the parser writes the
+// engine row and moves on. A failure only logs — the chunk content is already
+// indexed, and the history is an observation of it rather than a precondition.
+//
+// The anchor is taken before the parse finishes because the run's version row is
+// recorded once the whole document is written and has to include every baseline
+// it covers; it is reserved rather than recorded because a version row per batch
+// would fill the history with entries describing a run that has not finished.
+func recordParseBaseline(ctx context.Context, db *gorm.DB, anchor *parseBaselineAnchor, datasetID string, meta chunkversion.SnapshotMeta, chunks []map[string]any, insertErr error) {
+	if insertErr != nil || len(chunks) == 0 || db == nil {
+		return
+	}
+	datasetVersion := anchor.number(ctx, db, datasetID)
+	if datasetVersion <= 0 {
+		return
+	}
+	if err := chunkversion.AppendParseBaseline(ctx, db, datasetID, datasetVersion, meta, chunks); err != nil {
+		common.Warn("Ingestion: failed to record the parse baseline of the chunks",
+			zap.String("dataset_id", datasetID), zap.Error(err))
+	}
+}
+
+// NewPipelineExecutor builds the executor for one document run. deps carries
+// the process-wide singletons (doc engine, database handle) resolved at the
+// server assembly point; the executor never resolves them itself.
 func NewPipelineExecutor(
 	taskCtx *TaskContext,
 	canvasID string,
 	docBulkSize int,
+	deps *ingestion.Deps,
 ) (*PipelineExecutor, error) {
 	if err := validateTaskContext(taskCtx); err != nil {
 		return nil, err
@@ -145,22 +272,38 @@ func NewPipelineExecutor(
 	if strings.TrimSpace(canvasID) == "" {
 		return nil, fmt.Errorf("pipeline executor: empty canvas id")
 	}
+	if deps == nil {
+		return nil, fmt.Errorf("pipeline executor: nil dependency bundle")
+	}
+	anchor := &parseBaselineAnchor{}
 	svc := &PipelineExecutor{
-		taskCtx:     taskCtx,
-		canvasID:    canvasID,
-		docBulkSize: docBulkSize,
+		taskCtx:       taskCtx,
+		canvasID:      canvasID,
+		docBulkSize:   docBulkSize,
+		deps:          deps,
+		historyAnchor: anchor,
 		indexWriter: newChunkIndexWriter(
-			insertChunksForIngestion(engine.Get()),
+			insertChunksForIngestion(deps.Engine, deps.DB, datasetLanguage(taskCtx), datasetSnapshotMeta(taskCtx), anchor),
 			fmt.Sprintf("ragflow_%s", taskCtx.Tenant.ID),
 			taskCtx.Doc.KbID,
 			docBulkSize,
-		).withFinalInsertFunc(insertFinalChunksForIngestion(engine.Get())),
+		).withFinalInsertFunc(insertFinalChunksForIngestion(deps.Engine, deps.DB, datasetLanguage(taskCtx), datasetSnapshotMeta(taskCtx), anchor)),
 		deleteChunksFunc: func(ctx context.Context, condition map[string]any, baseName, datasetID string) (int64, error) {
-			return engine.Get().DeleteChunks(ctx, condition, baseName, datasetID)
+			return deps.Engine.DeleteChunks(ctx, condition, baseName, datasetID)
 		},
 	}
 	svc.loadDSLFunc = svc.loadDSLFromCanvas
+	svc.configurePreview()
 	svc.runPipelineFunc = svc.runPipelineWithDSL
+	svc.purgeTaskState = func(ctx context.Context, taskID string) error {
+		if deps.KV == nil {
+			return nil
+		}
+		return errors.Join(
+			chunkcache.PurgeTask(ctx, deps.KV, taskID),
+			mediacache.PurgeTask(ctx, deps.KV, taskID),
+		)
+	}
 	return svc, nil
 }
 
@@ -202,6 +345,10 @@ func (s *PipelineExecutor) Doc() *entity.Document     { return &s.taskCtx.Doc }
 func (s *PipelineExecutor) Tenant() *entity.Tenant    { return &s.taskCtx.Tenant }
 
 func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error) {
+	ctx = s.withProgressMessageReporter(ctx)
+	ctx, finishIOProgress := agentruntime.WithIOProgress(ctx)
+	defer finishIOProgress()
+
 	start := time.Now()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -214,21 +361,28 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 	if correctedID != "" {
 		s.canvasID = correctedID
 	}
+	var savePreview func(context.Context)
+	if !s.taskCtx.IsDebug() {
+		s.persistResolvedPipeline(context.WithoutCancel(ctx))
+		ctx, savePreview = component.PrepareDocumentPreview(ctx, s.deps.DB, s.taskCtx.Doc)
+	}
 
 	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(ctx, dsl)
 	if err != nil {
 		return nil, err
 	}
 
-	// A debug (dry-run) run produces no persistent side effect (no MinIO
-	// image upload, no index insert, no pipeline log); see TaskContext.IsDebug.
-	if s.taskCtx.IsDebug() {
-		return s.collectDebugOutput(ctx, pipelineOutput, start)
+	if result, handled := s.previewOutput(ctx, pipelineOutput, start); handled {
+		return result, nil
 	}
 
 	result, err := s.processOutput(ctx, pipelineOutput, start)
 	if err != nil {
 		return nil, err
+	}
+
+	if savePreview != nil {
+		savePreview(ctx)
 	}
 
 	if pipelineDSL != "" && s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.PipelineLogID != nil && *s.taskCtx.IngestionTask.PipelineLogID != "" {
@@ -243,30 +397,45 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 			d := s.terminalDuration(start)
 			terminalDuration = &d
 		}
-		s.recordPipelineLog(context.WithoutCancel(ctx), dao.DB, s.taskCtx.Doc.ID, pipelineDSL, string(entity.TaskStatusDone), terminalDuration)
+		s.recordPipelineLog(context.WithoutCancel(ctx), s.deps.DB, s.taskCtx.Doc.ID, pipelineDSL, string(entity.TaskStatusDone), terminalDuration)
 	}
 
 	return result, nil
 }
 
-// collectDebugOutput builds a PipelineResult for a debug (dry-run) run.
-// It surfaces the pipeline's chunks so a debug endpoint can render them, but
-// performs no DB/index writes — the embedding vectors already computed by the
-// pipeline run are left on the chunks. This keeps debug runs side-effect free.
-func (s *PipelineExecutor) collectDebugOutput(ctx context.Context, pipelineOutput map[string]any, start time.Time) (*PipelineResult, error) {
-	chunks := indexdoc.NormalizeChunks(pipelineOutput)
-	return &PipelineResult{
-		DocID:            s.taskCtx.Doc.ID,
-		KbID:             s.taskCtx.Doc.KbID,
-		Chunks:           chunks,
-		ChunkCount:       countOriginalChunkIDs(chunks),
-		TokenConsumption: indexdoc.GetEmbeddingTokenConsumption(pipelineOutput),
-		Duration:         time.Since(start).Seconds(),
-	}, nil
+type pipelineMessageReporter interface {
+	OnComponentMessage(ctx context.Context, taskID, documentID, component, message string)
+}
+
+func (s *PipelineExecutor) withProgressMessageReporter(ctx context.Context) context.Context {
+	if s.taskCtx == nil {
+		return ctx
+	}
+	sink, hasSink := s.progressSink.(pipelineMessageReporter)
+	taskID := ""
+	if s.taskCtx.IngestionTask != nil {
+		taskID = s.taskCtx.IngestionTask.ID
+	}
+	documentID := s.taskCtx.Doc.ID
+	return agentruntime.WithProgressMessageCallback(ctx, func(component, message string) {
+		common.Info("component progress detail",
+			zap.String("component", component),
+			zap.String("task_id", taskID),
+			zap.String("document_id", documentID),
+			zap.String("message", message),
+		)
+		if !hasSink {
+			return
+		}
+		sinkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		sink.OnComponentMessage(sinkCtx, taskID, documentID, component, message)
+	})
 }
 
 func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map[string]any, start time.Time) (*PipelineResult, error) {
 	if pipelineOutput == nil {
+		s.purgeRunState(ctx)
 		return nil, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -275,10 +444,12 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 
 	chunks := indexdoc.NormalizeChunks(pipelineOutput)
 	if len(chunks) == 0 {
+		s.purgeRunState(ctx)
 		return nil, nil
 	}
 
 	embeddingTokenConsumption := indexdoc.GetEmbeddingTokenConsumption(pipelineOutput)
+	managedMetadataKeys := collectManagedMetadataKeys(chunks)
 	metadata, err := indexdoc.ProcessChunksForPipeline(
 		chunks,
 		s.taskCtx.Doc.ID,
@@ -302,18 +473,16 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 		}
 	}
 
-	// Per-document compiled knowledge products (those emitted by the
-	// KnowledgeCompiler component and stamped with `compile_kwd`) are persisted
-	// as available_int=0: invisible to the normal retriever until the dataset-level
-	// post-processing consumer (§11) merges them into available_int=1 products.
-	// Ordinary source chunks stay available_int=1 (the index default) unless the
-	// document itself is disabled (status=0).
+	// Per-document wiki products are staged as available_int=0 until the
+	// dataset-level consumer merges them into available_int=1 products.
+	// Final per-document structures and ordinary source chunks are written with
+	// available_int=1 unless the document itself is disabled (status=0).
 	markCompiledProductsHidden(chunks)
 	// Reload status immediately before write: LoadFromIngestionTask copied a
 	// snapshot that may be stale if BatchUpdateDocumentStatus ran mid-pipeline.
 	docStatus := s.taskCtx.Doc.Status
-	if dao.DB != nil {
-		if persisted, err := dao.NewDocumentDAO().GetByID(ctx, dao.DB, s.taskCtx.Doc.ID); err == nil && persisted != nil {
+	if s.deps.DB != nil {
+		if persisted, err := dao.NewDocumentDAO().GetByID(ctx, s.deps.DB, s.taskCtx.Doc.ID); err == nil && persisted != nil {
 			docStatus = persisted.Status
 			s.taskCtx.Doc.Status = persisted.Status
 		} else if err != nil {
@@ -327,21 +496,48 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 		return nil, err
 	}
 	indexChunks := append(chunks, parentChunks...)
-	if err := s.indexWriter.Write(ctx, indexChunks); err != nil {
+	indexdoc.StampDatasetPagerank(indexChunks, s.taskCtx.KB.Pagerank)
+	indexWriteStart := time.Now()
+	finishIndexWrite := agentruntime.TrackIO(ctx, "Indexer", "Write chunks", fmt.Sprintf("count=%d", len(indexChunks)))
+	indexWriteErr := s.indexWriter.Write(ctx, indexChunks)
+	finishIndexWrite()
+	indexMessage := fmt.Sprintf("Write chunks | count=%d elapsed=%s", len(indexChunks), time.Since(indexWriteStart).Round(time.Millisecond))
+	if indexWriteErr != nil {
+		indexMessage += " error=" + kccommon.CompactError(indexWriteErr)
+	}
+	agentruntime.ReportIOProgress(ctx, "Indexer", indexMessage)
+	if indexWriteErr != nil {
 		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks); cleanupErr != nil {
-			return nil, fmt.Errorf("write chunks: %w; compensate partial index write: %v", err, cleanupErr)
+			return nil, fmt.Errorf("write chunks: %w; compensate partial index write: %v", indexWriteErr, cleanupErr)
 		}
-		return nil, fmt.Errorf("write chunks: %w", err)
+		return nil, fmt.Errorf("write chunks: %w", indexWriteErr)
 	}
 	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
 		return nil, err
+	}
+	// The per-document wiki page rows are the input the dataset-level merge and
+	// the graph projection read, and they ride the document axis (doc_id = the
+	// document). Recording them here is what makes a restore able to put the
+	// pages back: without a row at the anchor the replay cannot tell a page the
+	// version had from one written after it. Best effort like the chunk history
+	// writes - the pages are already in the engine.
+	if err := s.recordDocumentWikiStagingVersions(ctx, chunks); err != nil {
+		common.Warn(fmt.Sprintf("failed to record the document wiki rows of %s: %v", s.taskCtx.Doc.ID, err))
 	}
 	activeStates, err := wikiActiveStates(pipelineOutput)
 	if err != nil {
 		return nil, err
 	}
-	if err := putWikiActiveStates(ctx, engine.Get(), activeStates); err != nil {
+	if err := putWikiActiveStates(ctx, s.deps.Engine, activeStates); err != nil {
 		return nil, fmt.Errorf("persist Wiki active MAP state: %w", err)
+	}
+	// The active MAP state is the one compile input neither replay can produce:
+	// its engine row is overwritten in place by the next compile, so the version
+	// keeps its own copy. Best effort like the history writes above - the pages
+	// are already in the engine, and a missing pointer only costs the next
+	// compile a plan rebuild.
+	if err := knowledge_compile.RecordWikiActiveVersions(ctx, s.deps.DB, s.historyAnchor.Version(), activeStates); err != nil {
+		common.Warn(fmt.Sprintf("failed to record the wiki active state of %s: %v", s.taskCtx.Doc.ID, err))
 	}
 
 	// All chunks are now persisted. Defer the dataset-level post-processing
@@ -362,21 +558,25 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 
 	// Persist is now fully durable: every failure-capable step above
 	// (index write, compiled-product reconcile, Wiki active-MAP state) has
-	// succeeded. Only now drop the per-chunk cache entries this task produced,
-	// so a failure in any of those steps leaves the cache intact for the retry —
-	// the retry resumes after the Parser checkpoint and would otherwise have to
-	// re-pay every embedding/LLM call, which is exactly the cost this cache
-	// exists to absorb. PurgeTask is best-effort and silent when no manifest
-	// exists (e.g. a Redis-less run, where chunkcache.Client() is nil).
-	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.ID != "" {
-		chunkcache.PurgeTask(ctx, chunkcache.Client(), s.taskCtx.IngestionTask.ID)
-	}
+	// succeeded. Only now drop the run-scoped cache entries this task produced,
+	// so a failure in any of those steps leaves chunk results and parser media
+	// intact for retry.
+	//
+	// The dataset version this run represents is recorded by the caller once the
+	// counters are applied — see docStateUpdater.apply — because the version's
+	// counters come from the dataset row.
+	s.purgeRunState(ctx)
 
 	return &PipelineResult{
 		DocID:                 s.taskCtx.Doc.ID,
 		KbID:                  s.taskCtx.Doc.KbID,
+		TenantID:              s.taskCtx.Tenant.ID,
 		Metadata:              metadata,
+		ManagedMetadataKeys:   managedMetadataKeys,
 		ChunkCount:            chunkCount,
+		OriginalChunkIDs:      originalChunkIDs(chunks),
+		WrittenChunkIDs:       writtenChunkIDs(indexChunks),
+		DatasetVersion:        s.historyAnchor.Version(),
 		TokenConsumption:      embeddingTokenConsumption,
 		Duration:              s.terminalDuration(start),
 		DocName:               docNameValue(s.taskCtx.Doc.Name),
@@ -385,6 +585,30 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 		CompiledVariants:      eventVariants,
 		CompiledTaskTypes:     eventTaskTypes,
 	}, nil
+}
+
+func (s *PipelineExecutor) purgeRunState(ctx context.Context) {
+	if s == nil || s.taskCtx == nil || s.purgeTaskState == nil {
+		return
+	}
+	taskID := ""
+	if s.taskCtx.IngestionTask != nil {
+		taskID = s.taskCtx.IngestionTask.ID
+	}
+	if taskID == "" {
+		taskID = s.previewTaskID()
+	}
+	if taskID == "" {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runStateCleanupTimeout)
+	defer cancel()
+	if err := s.purgeTaskState(cleanupCtx, taskID); err != nil {
+		common.Warn("failed to purge task run state",
+			zap.String("task_id", taskID),
+			zap.Error(err),
+		)
+	}
 }
 
 func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunks []map[string]any) error {
@@ -409,13 +633,53 @@ func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunk
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	started := time.Now()
+	finish := agentruntime.TrackIO(ctx, "Indexer", "Delete partial write", fmt.Sprintf("count=%d", len(ids)))
 	_, err := s.deleteChunksFunc(
 		cleanupCtx,
 		map[string]any{"id": ids, "kb_id": s.taskCtx.Doc.KbID},
 		s.indexWriter.baseName,
 		s.taskCtx.Doc.KbID,
 	)
-	return err
+	finish()
+	message := fmt.Sprintf("Delete partial write | count=%d elapsed=%s", len(ids), time.Since(started).Round(time.Millisecond))
+	if err != nil {
+		message += " error=" + kccommon.CompactError(err)
+	}
+	agentruntime.ReportIOProgress(ctx, "Indexer", message)
+	if err != nil {
+		return err
+	}
+	// The rows are gone, so the chunk history has to say so. The batches before
+	// the failing one already recorded their parse baseline (recordParseBaseline
+	// runs per batch), and a baseline left "open" makes a content restore bring
+	// those rows back into a document whose parse never completed. Tombstones are
+	// what a re-parse records for the chunks it dropped, and a later successful
+	// parse revives them (AppendParseBaseline writes one past a tombstone).
+	//
+	// The tombstones carry the number the run already reserved for its baselines:
+	// a run that fails must not take a version of its own, and the removal does
+	// not need one — AppendTombstones writes one past the latest row of each
+	// chunk, so the chunk history already orders the removal after the baseline
+	// it cancels, and carving out a fresh dataset number only pushes the
+	// dataset's counter past a version nothing describes.
+	//
+	// A run that failed before its first batch had nothing to anchor and reserved
+	// no number: there is no baseline to cancel, so nothing is written.
+	if s.deps != nil && s.deps.DB != nil {
+		if datasetVersion := s.historyAnchor.Version(); datasetVersion > 0 {
+			// A fresh budget: the delete above may have spent most of cleanupCtx, and
+			// a cancelled write would leave exactly the stale baseline this is meant
+			// to clear.
+			historyCtx, historyCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer historyCancel()
+			// No actor: the chunks are cancelled by a failed index write, not by a
+			// user's removal.
+			chunkversion.AppendTombstones(
+				historyCtx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, datasetVersion, ids, "")
+		}
+	}
+	return nil
 }
 
 // terminalDuration measures the run from the document's process_begin_at —
@@ -457,6 +721,44 @@ func builtInMetadataFromParserConfig(parserConfig entity.JSONMap) ([]any, bool) 
 	return common.MetadataRawFieldList(metaObj["built_in_metadata"]), common.ParserConfigBool(metaObj["enabled"])
 }
 
+// collectManagedMetadataKeys gathers the deduplicated managed metadata keys
+// declared by pipeline components (such as Extractor in Resume mode) before
+// ProcessChunksForPipeline strips the internal bookkeeping key.
+func collectManagedMetadataKeys(chunks []map[string]any) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; ok {
+			return
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	for _, ck := range chunks {
+		raw, ok := ck["_managed_metadata_keys"]
+		if !ok || raw == nil {
+			continue
+		}
+		switch list := raw.(type) {
+		case []string:
+			for _, k := range list {
+				add(k)
+			}
+		case []any:
+			for _, item := range list {
+				if k, ok := item.(string); ok {
+					add(k)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func docNameValue(name *string) string {
 	if name == nil {
 		return ""
@@ -473,6 +775,12 @@ func docNameValue(name *string) string {
 // is the number of unique ids — not len(chunks). Mirrors the index-side
 // deduplication that happens at write time.
 func countOriginalChunkIDs(chunks []map[string]any) int {
+	return len(originalChunkIDs(chunks))
+}
+
+// originalChunkIDs lists the source chunk ids of a run in first-seen order.
+func originalChunkIDs(chunks []map[string]any) []string {
+	ids := make([]string, 0, len(chunks))
 	seen := make(map[string]struct{}, len(chunks))
 	for _, ck := range chunks {
 		if _, compiled := ck["compile_kwd"]; compiled {
@@ -482,9 +790,36 @@ func countOriginalChunkIDs(chunks []map[string]any) int {
 		if id == "" {
 			continue
 		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
 		seen[id] = struct{}{}
+		ids = append(ids, id)
 	}
-	return len(seen)
+	return ids
+}
+
+// writtenChunkIDs lists every engine row id a run wrote in first-seen order:
+// source chunks, the parent rows materialised from them, and the knowledge
+// compiler's products. The document-state finalizer tombstones the difference
+// between this set and the document's open history, so it has to be the
+// complete written set — the source-only set of originalChunkIDs would mark
+// the parent and compiled rows the same run wrote as deleted.
+func writtenChunkIDs(rows []map[string]any) []string {
+	ids := make([]string, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		id, _ := row["id"].(string)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // markCompiledProductsHidden stages wiki per-document page rows as
@@ -493,7 +828,7 @@ func countOriginalChunkIDs(chunks []map[string]any) int {
 // every wiki read path selects merged rows only.
 //
 // Tree / structure (page_index) / mindmap rows are the FINAL per-document
-// products — Python writes them visible at compile time
+// products — writes them visible at compile time
 // (_struct_to_doc_storage_doc sets no available_int, index default 1) and its
 // claim recall / hybrid retrieval filter on available_int=1, so they stay
 // searchable here too. Merged dataset-level products are written by the
@@ -510,27 +845,83 @@ func markCompiledProductsHidden(chunks []map[string]any) {
 	}
 }
 
+// recordDocumentWikiStagingVersions puts the per-document wiki page rows a run
+// wrote on the document's history axis, stamped with the dataset version the run
+// belongs to.
+//
+// Those rows are the input the dataset-level merge and the graph projection read,
+// and they carry the document's doc_id: they ride the chunk axis without being
+// chunks. Without a row at the anchor a restore can only fall back to the row's
+// create stamp, which cannot tell a page the version had from one written after it.
+//
+// Pages and sections are both recorded. A section is planned by the model and
+// carries prose of its own, so it cannot be rebuilt from the page's text once the
+// document is gone: without a snapshot of its own a restore would put the page back
+// with nothing under it until the document is compiled again. Tree and mindmap rows
+// stay out - they have their own per-document strategy and are not replayed here.
+func (s *PipelineExecutor) recordDocumentWikiStagingVersions(ctx context.Context, chunks []map[string]any) error {
+	if s.deps.DB == nil || s.taskCtx.KB.ID == "" || s.taskCtx.Doc.ID == "" {
+		return nil
+	}
+	kb := &s.taskCtx.KB
+	// The rows belong to the version this run reserved, not to whatever the head
+	// is: the run's version row is written after the whole document is indexed, and
+	// recording them under the head would put them one version too early.
+	version := s.historyAnchor.number(ctx, s.deps.DB, kb.ID)
+	if version <= 0 {
+		return nil
+	}
+	rows := make([]map[string]any, 0)
+	for _, chunk := range chunks {
+		switch enginetypes.CompilationRowType(chunk) {
+		case "wiki_page", "wiki_section":
+			rows = append(rows, chunk)
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	language := ""
+	if kb.Language != nil {
+		language = *kb.Language
+	}
+	return chunkversion.AppendWikiStagingVersions(ctx, s.deps.DB, kb.ID, version,
+		chunkversion.SnapshotMeta{EmbeddingID: kb.EmbdID, Language: language}, rows)
+}
+
 // loadDocumentCompiledState snapshots the previous successful document
 // compiler generation before the new pipeline output is written. Reading first
 // avoids relying on immediate search visibility after a bulk index write.
 func (s *PipelineExecutor) loadDocumentCompiledState(ctx context.Context) ([]string, []string, []string, error) {
-	docEngine := engine.Get()
-	if docEngine == nil || s == nil || s.taskCtx == nil {
+	if s == nil || s.taskCtx == nil || s.deps == nil || s.deps.Engine == nil {
 		return nil, nil, nil, nil
 	}
+	docEngine := s.deps.Engine
 	const pageSize = 1000
 	indexName := fmt.Sprintf("ragflow_%s", s.taskCtx.Tenant.ID)
 	oldIDs := make([]string, 0)
 	oldProducts := make([]map[string]any, 0)
 	for offset := 0; ; offset += pageSize {
+		started := time.Now()
+		finish := agentruntime.TrackIO(ctx, "Indexer", "Search compiled products", fmt.Sprintf("offset=%d limit=%d", offset, pageSize))
 		result, err := docEngine.Search(ctx, &enginetypes.SearchRequest{
 			IndexNames:   []string{indexName},
 			KbIDs:        []string{s.taskCtx.Doc.KbID},
 			Offset:       offset,
 			Limit:        pageSize,
-			SelectFields: []string{"id", "compile_kwd", "compilation_template_kind_kwd"},
+			SelectFields: []string{"id", "compile_kwd", "compilation_template_kind_kwd", "type_kwd"},
 			Filter:       map[string]any{"doc_id": []string{s.taskCtx.Doc.ID}},
 		})
+		finish()
+		hits := 0
+		if result != nil {
+			hits = len(result.Chunks)
+		}
+		message := fmt.Sprintf("Search compiled products | offset=%d limit=%d hits=%d elapsed=%s", offset, pageSize, hits, time.Since(started).Round(time.Millisecond))
+		if err != nil {
+			message += " error=" + kccommon.CompactError(err)
+		}
+		agentruntime.ReportIOProgress(ctx, "Indexer", message)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("load document compiler products: %w", err)
 		}
@@ -538,7 +929,7 @@ func (s *PipelineExecutor) loadDocumentCompiledState(ctx context.Context) ([]str
 			break
 		}
 		for _, row := range result.Chunks {
-			if strings.TrimSpace(asCompiledKwd(row)) == "" {
+			if strings.TrimSpace(asCompiledKwd(row)) == "" || enginetypes.IsNavigationRow(row) {
 				continue
 			}
 			oldProducts = append(oldProducts, row)
@@ -559,10 +950,10 @@ func (s *PipelineExecutor) loadDocumentCompiledState(ctx context.Context) ([]str
 // the last usable document Wiki; this method removes rows absent from the new
 // successful generation immediately before the dataset completion event.
 func (s *PipelineExecutor) reconcileDocumentCompiledProducts(ctx context.Context, oldIDs []string, chunks []map[string]any) error {
-	docEngine := engine.Get()
-	if docEngine == nil || s == nil || s.taskCtx == nil {
+	if s == nil || s.taskCtx == nil || s.deps == nil || s.deps.Engine == nil {
 		return nil
 	}
+	docEngine := s.deps.Engine
 	newIDs := make(map[string]struct{})
 	for _, chunk := range chunks {
 		if strings.TrimSpace(asCompiledKwd(chunk)) == "" {
@@ -582,11 +973,28 @@ func (s *PipelineExecutor) reconcileDocumentCompiledProducts(ctx context.Context
 	indexName := fmt.Sprintf("ragflow_%s", s.taskCtx.Tenant.ID)
 	for start := 0; start < len(staleIDs); start += pageSize {
 		end := min(start+pageSize, len(staleIDs))
-		if _, err := docEngine.DeleteChunks(ctx, map[string]any{
+		started := time.Now()
+		finish := agentruntime.TrackIO(ctx, "Indexer", "Delete stale products", fmt.Sprintf("batch=%d/%d count=%d", start/pageSize+1, (len(staleIDs)+pageSize-1)/pageSize, end-start))
+		_, deleteErr := docEngine.DeleteChunks(ctx, map[string]any{
 			"id":    staleIDs[start:end],
 			"kb_id": s.taskCtx.Doc.KbID,
-		}, indexName, s.taskCtx.Doc.KbID); err != nil {
-			return fmt.Errorf("delete stale document compiler products: %w", err)
+		}, indexName, s.taskCtx.Doc.KbID)
+		finish()
+		message := fmt.Sprintf("Delete stale products | count=%d elapsed=%s", end-start, time.Since(started).Round(time.Millisecond))
+		if deleteErr != nil {
+			message += " error=" + kccommon.CompactError(deleteErr)
+		}
+		agentruntime.ReportIOProgress(ctx, "Indexer", message)
+		if deleteErr != nil {
+			return fmt.Errorf("delete stale document compiler products: %w", deleteErr)
+		}
+		// The removal belongs on the timeline at the version this parse writes:
+		// recorded under the new anchor, it is invisible to a restore of an older
+		// version (which still held these rows) and visible to a restore of this
+		// one. Without it the previous baseline would keep describing products the
+		// parse just dropped, and a restore would resurrect them.
+		if version := s.historyAnchor.Version(); version > 0 {
+			chunkversion.AppendTombstones(ctx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, version, staleIDs[start:end], "")
 		}
 	}
 	return nil
@@ -598,7 +1006,7 @@ func (s *PipelineExecutor) reconcileDocumentCompiledProducts(ctx context.Context
 // this, later parsing would still write searchable available_int=1 rows.
 // Wiki staging rows are already available_int=0 from markCompiledProductsHidden,
 // so the stamp is a no-op for them; tree / structure rows become hidden
-// together with their document, matching Python's doc_id-scoped availability
+// together with their document, matching doc_id-scoped availability
 // toggle.
 func applyDocumentAvailability(chunks []map[string]any, status *string) {
 	if status == nil || *status != "0" {
@@ -609,22 +1017,16 @@ func applyDocumentAvailability(chunks []map[string]any, status *string) {
 	}
 }
 
-// compiledVariants returns the sorted, de-duplicated set of compile types a
-// document's compiled products carry. It reads the authoritative
-// `compilation_template_kind_kwd` the KnowledgeCompiler component stamps on each
-// compiled product (the resolved template's kind) and maps it through
-// common.KindToVariant (O2a whitelist: unknown kinds are skipped). Products
-// without an authoritative kind fall back to their `compile_kwd`-derived variant.
-// This surfaces the compiler's runtime variant inference to PublishCompleted so
-// the consumer can route the dataset-level re-compile per compile type.
+// compiledVariants returns the sorted, de-duplicated execution variants needed
+// to route document completion to the dataset consumer.
 func compiledVariants(chunks []map[string]any) []string {
 	seen := map[string]struct{}{}
 	for _, ck := range chunks {
-		if _, ok := ck["compile_kwd"]; !ok {
+		if _, ok := ck["compile_kwd"]; !ok || enginetypes.IsNavigationRow(ck) {
 			continue
 		}
 		var v kccommon.Variant
-		if kind, ok := ck["compilation_template_kind_kwd"].(string); ok && kind != "" {
+		if kind := enginetypes.CompilationKind(ck); kind != "" {
 			mapped, err := kccommon.KindToVariant(kind)
 			if err != nil {
 				continue // unknown template kind (O2a): skip, do not mis-route
@@ -662,11 +1064,11 @@ func compiledVariants(chunks []map[string]any) []string {
 func compiledTaskTypes(chunks []map[string]any) []string {
 	seen := map[string]struct{}{}
 	for _, ck := range chunks {
-		if _, ok := ck["compile_kwd"]; !ok {
+		if _, ok := ck["compile_kwd"]; !ok || enginetypes.IsNavigationRow(ck) {
 			continue
 		}
 		taskType := ""
-		if kind, ok := ck["compilation_template_kind_kwd"].(string); ok && strings.TrimSpace(kind) != "" {
+		if kind := enginetypes.CompilationKind(ck); kind != "" {
 			if mapped, err := kccommon.KindToTaskType(kind); err == nil {
 				taskType = mapped
 			}
@@ -696,12 +1098,10 @@ func mergeTaskTypes(groups ...[]string) []string {
 }
 
 func sortedTaskTypes(seen map[string]struct{}) []string {
-	out := make([]string, 0, len(seen))
-	for taskType := range seen {
-		out = append(out, taskType)
+	if len(seen) == 0 {
+		return []string{}
 	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // mergeCompiledVariants returns the union of the previous and current
@@ -822,7 +1222,9 @@ type PipelineLogInput struct {
 	// (ingestion_task.pipeline_log_id). The public writer requires it and updates
 	// exactly that row, never creating a second one — so a superseded run whose
 	// row was deleted cannot adopt the replacement run's row.
-	PipelineLogID string
+	PipelineLogID           string
+	PipelineVersionID       string
+	PipelineBindingResolved bool
 	// TerminalDuration, when set, is this run's final duration in seconds,
 	// measured from the document's process_begin_at. updateOpenLogRow records
 	// it instead of the reloaded document's last mid-run value, so
@@ -836,6 +1238,12 @@ type PipelineLogInput struct {
 // ErrMissingRunIdentity reports an attempt to persist an ingestion terminal
 // outcome without the run row that owns it.
 var ErrMissingRunIdentity = errors.New("pipeline log id is required")
+
+// ErrPipelineVersionMissing is the single multi-version Missing sentinel. It is
+// defined once in the dao package (dao.ErrPipelineVersionMissing) and re-exported
+// here so the service and task layers share one identity (review: merge the
+// duplicate service/task sentinels into one implementation).
+var ErrPipelineVersionMissing = dao.ErrPipelineVersionMissing
 
 // RecordPipelineLog persists a pipeline operation log without requiring
 // executor setup. Callers should pass the status in Status.
@@ -861,16 +1269,10 @@ func recordPipelineLog(
 	if db == nil {
 		return errors.New("pipeline log database is required")
 	}
-	var dslMap entity.JSONMap
-	if strings.TrimSpace(input.DSL) == "" {
-		dslMap = entity.JSONMap{}
-	} else if err := json.Unmarshal([]byte(input.DSL), &dslMap); err != nil {
-		dslMap = entity.JSONMap{"raw": input.DSL}
-	}
 
 	// The task context contains the document snapshot loaded when the task
 	// started. Reload it here so the operation log reflects the final progress
-	// state written by the progress sink, matching the Python operation-log
+	// state written by the progress sink, matching the operation-log
 	// creation path.
 	doc := input.Document
 	if doc.ID == "" {
@@ -887,9 +1289,6 @@ func recordPipelineLog(
 	if input.KbID == "" {
 		input.KbID = doc.KbID
 	}
-	if input.PipelineID == "" && doc.PipelineID != nil {
-		input.PipelineID = strings.TrimSpace(*doc.PipelineID)
-	}
 	if input.TenantID == "" && db != nil && input.KbID != "" {
 		if kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, input.KbID); err == nil && kb != nil {
 			input.TenantID = kb.TenantID
@@ -904,31 +1303,22 @@ func recordPipelineLog(
 	// parser_id, reuses the document thumbnail as avatar, and leaves
 	// pipeline_id empty. The canvas lookup must not depend on the DSL: terminal
 	// failure/cancel logs are recorded without a DSL, and their pipeline title
-	// and avatar must still resolve from the canvas row (mirrors the Python
+	// and avatar must still resolve from the canvas row (mirrors the
 	// operation-log creation path).
 	pipelineTitle := doc.ParserID
 	pipelineAvatar := doc.Thumbnail
-	var pipelineID *string
 	if input.PipelineID != "" {
-		pipelineID = &input.PipelineID
-		if db != nil {
-			if canvas, err := dao.NewUserCanvasDAO().GetByID(ctx, db, input.PipelineID); err == nil && canvas != nil {
-				if canvas.Title != nil {
-					pipelineTitle = *canvas.Title
-				}
-				pipelineAvatar = canvas.Avatar
-			} else if err != nil && !errors.Is(err, dao.ErrUserCanvasNotFound) {
-				common.Warn(fmt.Sprintf("failed to reload pipeline %s for operation log: %v", input.PipelineID, err))
+		if canvas, err := dao.NewUserCanvasDAO().GetByID(ctx, db, input.PipelineID); err == nil && canvas != nil {
+			if canvas.Title != nil {
+				pipelineTitle = *canvas.Title
 			}
+			pipelineAvatar = canvas.Avatar
+		} else if err != nil && !errors.Is(err, dao.ErrUserCanvasNotFound) {
+			common.Warn(fmt.Sprintf("failed to reload pipeline %s for operation log: %v", input.PipelineID, err))
 		}
 	}
 
-	operationStatus := input.Status
-	statusValue := "1"
-	if doc.Status != nil && *doc.Status != "" {
-		statusValue = *doc.Status
-	}
-	if err := updateOpenLogRow(ctx, db, input, operationStatus, statusValue, pipelineID, pipelineTitle, pipelineAvatar, dslMap, doc); err != nil {
+	if err := updateOpenLogRow(ctx, db, input, pipelineTitle, pipelineAvatar, doc); err != nil {
 		return fmt.Errorf("advance pipeline log for document %s: %w", input.DocumentID, err)
 	}
 	return nil
@@ -938,19 +1328,39 @@ func recordPipelineLog(
 // state, filling in the DSL, the pipeline identity, and the final progress
 // snapshot.
 //
+// operationStatus / pipelineID / dslMap are derived from input here so the
+// caller no longer passes the same data it already put into PipelineLogInput.
 // The row is targeted by PipelineLogID, so a superseded run whose row was
 // deleted with the task can never reach into the replacement run's row.
 // RowsAffected is not used to decide whether to create: once a target row is
 // known, the write is final — a lost CAS means another writer already finalized
 // this run or the row was dropped with a superseded run, and neither may
 // produce a second entry.
-func updateOpenLogRow(ctx context.Context, db *gorm.DB, input PipelineLogInput, operationStatus, statusValue string, pipelineID *string, pipelineTitle string, pipelineAvatar *string, dslMap entity.JSONMap, doc entity.Document) error {
+func updateOpenLogRow(ctx context.Context, db *gorm.DB, input PipelineLogInput, pipelineTitle string, pipelineAvatar *string, doc entity.Document) error {
 	targetID := input.PipelineLogID
+
+	operationStatus := input.Status
+	statusValue := "1"
+	if doc.Status != nil && *doc.Status != "" {
+		statusValue = *doc.Status
+	}
+
+	var pipelineID *string
+	if input.PipelineID != "" {
+		pipelineID = &input.PipelineID
+	}
+
+	var dslMap entity.JSONMap
+	if strings.TrimSpace(input.DSL) == "" {
+		dslMap = entity.JSONMap{}
+	} else if err := json.Unmarshal([]byte(input.DSL), &dslMap); err != nil {
+		dslMap = entity.JSONMap{"raw": input.DSL}
+	}
+
 	updates := map[string]interface{}{
 		"operation_status": operationStatus,
 		"status":           statusValue,
 		"dsl":              dslMap,
-		"pipeline_id":      pipelineID,
 		"pipeline_title":   pipelineTitle,
 		"avatar":           pipelineAvatar,
 		"progress":         doc.Progress,
@@ -962,6 +1372,14 @@ func updateOpenLogRow(ctx context.Context, db *gorm.DB, input PipelineLogInput, 
 	}
 	if doc.Name != nil {
 		updates["document_name"] = *doc.Name
+	}
+	if input.PipelineBindingResolved {
+		var versionValue interface{}
+		if pipelineID != nil && input.PipelineVersionID != "" {
+			versionValue = input.PipelineVersionID
+		}
+		updates["pipeline_id"] = pipelineID
+		updates["pipeline_version_id"] = versionValue
 	}
 	if input.TerminalDuration != nil {
 		updates["process_duration"] = *input.TerminalDuration
@@ -998,17 +1416,33 @@ func (s *PipelineExecutor) recordPipelineLog(ctx context.Context, db *gorm.DB, d
 		pipelineLogID = *s.taskCtx.IngestionTask.PipelineLogID
 	}
 	if err := recordPipelineLog(ctx, db, PipelineLogInput{
-		TenantID:         s.Tenant().ID,
-		KbID:             s.KB().ID,
-		DocumentID:       docID,
-		PipelineID:       pipelineID,
-		DSL:              dsl,
-		Status:           status,
-		Document:         s.taskCtx.Doc,
-		PipelineLogID:    pipelineLogID,
-		TerminalDuration: terminalDuration,
+		TenantID:                s.Tenant().ID,
+		KbID:                    s.KB().ID,
+		DocumentID:              docID,
+		PipelineID:              pipelineID,
+		DSL:                     dsl,
+		Status:                  status,
+		Document:                s.taskCtx.Doc,
+		PipelineLogID:           pipelineLogID,
+		PipelineVersionID:       s.resolvedVersionID,
+		PipelineBindingResolved: true,
+		TerminalDuration:        terminalDuration,
 	}); err != nil {
 		common.Warn(fmt.Sprintf("failed to record pipeline log: %v", err))
+	}
+}
+
+func (s *PipelineExecutor) persistResolvedPipeline(ctx context.Context) {
+	task := s.taskCtx.IngestionTask
+	if task == nil || task.PipelineLogID == nil || *task.PipelineLogID == "" || s.deps == nil || s.deps.DB == nil {
+		return
+	}
+	pipelineID := ""
+	if s.taskCtx.PipelineID != "" {
+		pipelineID = s.canvasID
+	}
+	if err := dao.NewPipelineOperationLogDAO().SetResolvedPipeline(ctx, s.deps.DB, *task.PipelineLogID, pipelineID, s.resolvedVersionID); err != nil {
+		common.Warn(fmt.Sprintf("persist pipeline %s version %s for run %s: %v", pipelineID, s.resolvedVersionID, *task.PipelineLogID, err))
 	}
 }
 
@@ -1019,7 +1453,8 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, canvasID strin
 	if canvasID == "" {
 		return "", "", fmt.Errorf("pipeline executor: empty canvas id")
 	}
-	canvas, err := dao.NewUserCanvasDAO().GetByID(ctx, dao.DB, canvasID)
+	s.resolvedVersionID = ""
+	canvas, err := dao.NewUserCanvasDAO().GetByID(ctx, s.deps.DB, canvasID)
 	if err != nil {
 		return "", "", fmt.Errorf("load canvas %s: %w", canvasID, err)
 	}
@@ -1030,6 +1465,25 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, canvasID strin
 	}
 	common.Info(fmt.Sprintf("load canvas %s, name %s", canvasID, canvasTitle))
 
+	// dataflow canvases are versioned (design section 6.2). An explicit pin
+	// resolves that exact version; an empty pin resolves the latest version.
+	// A missing or mis-owned version maps to ErrPipelineVersionMissing so the
+	// parse task fails and the file enters an unparseable Missing state (C4).
+	if canvas.CanvasCategory == "dataflow_canvas" {
+		// Dataflow canvases are versioned (design section 6.2). An explicit pin
+		// resolves that exact version; an empty pin resolves the latest published
+		// version. A missing or mis-owned version returns ErrPipelineVersionMissing
+		// so the parse task fails and the file enters an unparseable Missing state.
+		raw, resolvedVersionID, verr := dao.LoadCanvasVersionDSL(ctx, s.deps.DB, canvasID, s.taskCtx.PipelineVersionID)
+		if verr != nil {
+			return "", "", verr
+		}
+		s.resolvedVersionID = resolvedVersionID
+		return string(raw), canvasID, nil
+	}
+
+	// Agent / non-versioned canvases: read the live draft column (out of scope
+	// for multi-version; mirrors the agent read path in the service layer).
 	raw, err := json.Marshal(canvas.DSL)
 	if err != nil {
 		return "", "", fmt.Errorf("marshal canvas dsl %s: %w", canvasID, err)
@@ -1086,17 +1540,13 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 
 	parserConfig := map[string]interface{}(s.taskCtx.Doc.ParserConfig)
 	if parserConfig == nil {
-		// Debug (dataflow dry-run) contexts intentionally carry no
-		// ParserConfig; start from an empty map so the debug page cap can be
-		// injected in place below without a nil-map assignment panic.
 		parserConfig = map[string]interface{}{}
 	}
-	// Legacy parser_config rows saved by the Python-era frontend nest the
+	// Legacy parser_config rows saved by the -era frontend nest the
 	// Parser's setups under a "setups" key. Lift them BEFORE the runtime
 	// merges this map over the DSL-baked params (override-wins on top-level
 	// key): a nested entry merged as-is would lose to the DSL's flat families
-	// when NewParserComponent applies its own flattening, and the debug page
-	// cap below reads the flat shape too.
+	// when NewParserComponent applies its own flattening.
 	parserConfig = pipelinepkg.NormalizeParserConfigSetups(parserConfig)
 
 	// Surface component params whose cpnID is absent from the DSL. The
@@ -1111,7 +1561,8 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 	}
 	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID,
 		pipelinepkg.WithProgressSink(s.progressSink),
-		pipelinepkg.WithDocumentID(s.taskCtx.Doc.ID))
+		pipelinepkg.WithDocumentID(s.taskCtx.Doc.ID),
+		pipelinepkg.WithKV(s.deps.KV))
 	if err != nil {
 		return nil, dsl, fmt.Errorf("compile pipeline dsl: %w", err)
 	}
@@ -1119,61 +1570,19 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 	if s.taskCtx.Doc.ID != "" {
 		inputs["doc_id"] = s.taskCtx.Doc.ID
 	}
-	// Run-level metadata shared by both persist and debug (dataflow
-	// dry-run) runs. In debug the KB is absent (NewDebugTaskContext forces
-	// KB.ID == ""); in persist it is the document's own KB. Either way the
-	// Tokenizer reads kb_id from CanvasState.Globals.
 	inputs["tenant_id"] = s.taskCtx.Tenant.ID
 	inputs["kb_id"] = s.taskCtx.KB.ID
+	if embeddingModel := knowledgeCompilerEmbeddingModelForDataset(&s.taskCtx.KB); embeddingModel != "" {
+		ctx = knowledgecompiler.WithDatasetEmbeddingModel(ctx, embeddingModel)
+	}
 	if s.taskCtx.KB.Language != nil {
 		inputs["lang"] = *s.taskCtx.KB.Language
 	}
 
-	// File delivery and doc metadata differ between the two run modes.
-	debug := s.taskCtx.IsDebug()
-	if debug {
-		// A debug (dry-run) run has no DB document row, so the parser
-		// cannot resolve its bytes via doc_id → storage. Deliver the
-		// uploaded bytes directly as `binary` (what the parser actually
-		// reads) and surface the doc name/type so family detection works.
-		if s.taskCtx.File != nil {
-			inputs["file"] = s.taskCtx.File
-			inputs["binary"] = s.taskCtx.File
-		}
-		if s.taskCtx.Doc.Name != nil && *s.taskCtx.Doc.Name != "" {
-			inputs["name"] = *s.taskCtx.Doc.Name
-		}
-		if s.taskCtx.Doc.Type != "" {
-			inputs["file_type"] = s.taskCtx.Doc.Type
-		}
-		// A debug (dry-run) run with a chunker node keeps only the leading
-		// N chunks for preview. The cap is delivered through pipeline inputs
-		// (seeded into CanvasState.Globals by the pipeline run, read by the
-		// chunker decorator via globals.DebugChunkCap) — the same run-level
-		// channel as the other shared metadata, not override_params (the
-		// decorator is built at compile time and cannot read run-time
-		// override_params). An explicit caller-supplied cap is respected.
-		inputs = injectDebugChunkCap(inputs)
-	} else {
-		if s.taskCtx.File != nil {
-			inputs["file"] = s.taskCtx.File
-		}
+	if s.taskCtx.File != nil {
+		inputs["file"] = s.taskCtx.File
 	}
-
-	// A canvas-debug (dataflow dry-run) must return a fast preview, so it
-	// caps the parser to the first few pages. The cap is delivered through
-	// override_params (Run's 3rd argument) — the SAME channel the
-	// production ParserConfig uses — keyed by the Parser component's cpnID
-	// and the document's filetype family. It is NOT passed through pipeline
-	// inputs: the parser selects pages from ParserConfig[cpnID][family]
-	// ["pages"] (a list of 1-indexed inclusive ranges), exactly mirroring
-	// NormalizeParserConfigPages / pdf_pages_test.go. The DSL/parser-family
-	// knowledge now lives in pipeline.BuildParserPageCapOverride.
-	if debug {
-		parserConfig = pipelinepkg.BuildParserPageCapOverride(
-			parserConfig, []byte(dsl), s.taskCtx.Doc.Type,
-			debugPageCapPages, component.ComponentNameParser, component.ParserFileFamily)
-	}
+	parserConfig = s.preparePreviewInputs(dsl, inputs, parserConfig)
 
 	// Component params from Doc.ParserConfig — including the tenant LLM id
 	// injected into Extractor components above — are passed to Run as
@@ -1193,30 +1602,7 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 	return payload, logDSL, nil
 }
 
-// buildLogDSL returns the DSL string recorded for a pipeline run. The PERSISTED
-// copy carries the DSL DEFINITION only (static canvas structure + static
-// params + downstream + graph + path + …) — business data is never constructed
-// for it (BuildDebugResultDSL(dsl, output, false)). Log recording must never
-// fail a run, so on any build error the static dsl is returned unchanged.
-//
-// BuildDebugResultDSL needs the full run output, which is in scope only inside
-// runPipelineWithDSL: the extracted payload returned there no longer carries
-// output["state"]. Two consumers, split by the includeOutputs flag:
-//   - canvas-debug (dry-run) runs wire a DebugLogSink, which implements the
-//     optional ResultSink capability. buildLogDSL hands it the FULL result DSL
-//     (BuildDebugResultDSL(dsl, output, true)) so the front-end "View result"
-//     page renders parsed chunks from the Redis END marker
-//     (rag/flow/pipeline.py:98). This is the ONLY place business data leaves
-//     the executor, and it targets Redis — never pipeline_operation_log.
-//   - persist (dataset parse) runs use a DB-backed sink that is NOT a
-//     ResultSink, so the preview branch is skipped. The returned logDSL (DSL
-//     definition only) is what recordPipelineLog persists, matching the
-//     "log stores the DSL definition, not business data" contract; the
-//     dataset log "View result" page therefore renders from the dry-run
-//     preview, not from the persisted row.
-//
-// The sink probe stays an optional capability: non-debug (DB-backed) sinks
-// ignore it and the ProgressSink contract is unchanged.
+// buildLogDSL keeps operation logs definition-only, excluding component outputs.
 func (s *PipelineExecutor) buildLogDSL(dsl string, output map[string]any) string {
 	// Start from the static dsl: log recording must never fail a run, so on any
 	// build error we fall back to the static dsl unchanged rather than a
@@ -1225,12 +1611,7 @@ func (s *PipelineExecutor) buildLogDSL(dsl string, output map[string]any) string
 	// persisted copy stays definition-only and the log row is preserved for
 	// observability.
 	logDSL := dsl
-	// Persisted log DSL: DSL definition ONLY. Business data is never
-	// constructed for the persisted copy (includeOutputs=false). Real parses
-	// persist this string via recordPipelineLog; a dry-run also builds it here
-	// but discards it at the IsDebug() early-return before recordPipelineLog,
-	// so no business data is written to pipeline_operation_log.
-	if persisted, e := BuildDebugResultDSL(dsl, output, false); e == nil {
+	if persisted, e := buildPipelineLogDSL(dsl); e == nil {
 		if raw, e := json.Marshal(persisted); e == nil {
 			logDSL = string(raw)
 		} else {
@@ -1239,39 +1620,36 @@ func (s *PipelineExecutor) buildLogDSL(dsl string, output map[string]any) string
 	} else {
 		common.Warn(fmt.Sprintf("build run-result dsl for pipeline log: %v", e))
 	}
-	// Dry-run live preview: the ResultSink (DebugLogSink, wired ONLY for
-	// canvas-debug runs) receives the FULL result DSL with business data
-	// (includeOutputs=true) so the front-end "View result" page renders parsed
-	// chunks from Redis. Real-parse sinks are NOT ResultSink, so this branch is
-	// skipped and no business data is handed anywhere on the persist path.
-	if rs, ok := s.progressSink.(ResultSink); ok {
-		if previewDSL, e := BuildDebugResultDSL(dsl, output, true); e == nil {
-			rs.SetResult(previewDSL, output)
-		}
-	}
+	s.publishPreviewResult(dsl, output)
 	return logDSL
 }
 
-// debugPageCapPages is the number of leading pages a canvas-debug
-// (dataflow dry-run) parses. The debug preview must return fast, so we cap
-// the parser to the first few pages. The cap is expressed as the 1-indexed
-// inclusive range [1, debugPageCapPages], matching the production
-// ParserConfig[cpnID][filetype]["pages"] shape (see NormalizeParserConfigPages).
-const debugPageCapPages = 2
+const runStateCleanupTimeout = 5 * time.Second
 
-// injectDebugChunkCap sets the canvas-debug chunk cap on the run inputs when
-// not already present. The cap is read by the chunker decorator (via
-// CanvasState.Globals / globals.DebugChunkCap) and limits a debug (dry-run)
-// preview to the leading N chunks. An existing value (a future caller-supplied
-// override) is respected, mirroring BuildParserPageCapOverride's respect for an
-// explicit page cap. A nil inputs map is initialized, so callers may pass a
-// concrete or nil map.
-func injectDebugChunkCap(inputs map[string]any) map[string]any {
-	if inputs == nil {
-		inputs = map[string]any{}
+// datasetLanguage is the language of the dataset being ingested, or "" when it
+// is unset. It selects the fulltext analyzer on engines that fix it when the
+// chunk store is created.
+func datasetLanguage(taskCtx *TaskContext) string {
+	if taskCtx == nil || taskCtx.KB.Language == nil {
+		return ""
 	}
-	if _, ok := inputs[globals.DebugChunkCapKey]; !ok {
-		inputs[globals.DebugChunkCapKey] = DebugChunkCapDefault
+	return *taskCtx.KB.Language
+}
+
+// datasetSnapshotMeta names how the derived fields of a parse baseline were
+// produced, so a replay can tell whether the stored tokens and vector are still
+// the ones this dataset's queries read.
+//
+// The embedding model is the dataset's embd_id, the same id the editor records
+// when it rewrites a chunk: a baseline and an edit of the same chunk must agree
+// about their producer, or a restore would refuse one of the two rows and
+// silently re-embed it.
+func datasetSnapshotMeta(taskCtx *TaskContext) chunkversion.SnapshotMeta {
+	if taskCtx == nil {
+		return chunkversion.SnapshotMeta{}
 	}
-	return inputs
+	return chunkversion.SnapshotMeta{
+		EmbeddingID: taskCtx.KB.EmbdID,
+		Language:    datasetLanguage(taskCtx),
+	}
 }

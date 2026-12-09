@@ -33,11 +33,21 @@ func NewCompilationTemplateGroupDAO() *CompilationTemplateGroupDAO {
 	return &CompilationTemplateGroupDAO{}
 }
 
-// ListSaved returns the tenant's valid groups with optional keyword/scope
-// filtering and ordering, mirroring Python list_saved(). Built-in template
-// definitions are not persisted as a group and therefore never appear here.
-func (dao *CompilationTemplateGroupDAO) ListSaved(ctx context.Context, db *gorm.DB, tenantID, keywords, scope string, terms []OrderTerm) ([]*entity.CompilationTemplateGroup, error) {
-	q := db.WithContext(ctx).
+// ListSaved returns a user's valid groups in a tenant with optional keyword/scope
+// filtering and ordering. Built-in template definitions are not persisted as
+// a group and therefore never appear here.
+func (dao *CompilationTemplateGroupDAO) ListSaved(ctx context.Context, db *gorm.DB, tenantID, userID, keywords, scope string, terms []OrderTerm) ([]*entity.CompilationTemplateGroup, error) {
+	q := savedCompilationGroupQuery(ctx, db, tenantID, userID, keywords, scope)
+	var groups []*entity.CompilationTemplateGroup
+	if err := q.Order(compilationTemplateGroupOrderClause(terms)).Find(&groups).Error; err != nil {
+		return nil, err
+	}
+	return groups, nil
+}
+
+// ListTenantSaved returns valid groups in a tenant without filtering by their creator.
+func (dao *CompilationTemplateGroupDAO) ListTenantSaved(ctx context.Context, db *gorm.DB, tenantID, keywords, scope string, terms []OrderTerm) ([]*entity.CompilationTemplateGroup, error) {
+	q := db.WithContext(ctx).Model(&entity.CompilationTemplateGroup{}).
 		Where("tenant_id = ? AND status = ?", tenantID, string(entity.StatusValid))
 	if keywords != "" {
 		q = q.Where("name LIKE ?", "%"+keywords+"%")
@@ -52,31 +62,51 @@ func (dao *CompilationTemplateGroupDAO) ListSaved(ctx context.Context, db *gorm.
 	return groups, nil
 }
 
-// ListOwnedSaved returns only the tenant's own valid groups, mirroring the
-// Python list_saved() query (cls.model.tenant_id == tenant_id). The merged
-// /agents list uses this for tenant-owned canvas groups.
-func (dao *CompilationTemplateGroupDAO) ListOwnedSaved(ctx context.Context, db *gorm.DB, tenantID, keywords, scope string, terms []OrderTerm) ([]*entity.CompilationTemplateGroup, error) {
-	q := db.WithContext(ctx).
-		Where("tenant_id = ? AND status = ?", tenantID, string(entity.StatusValid))
+// ListSavedPage returns a page of saved groups and their full matching count.
+func (dao *CompilationTemplateGroupDAO) ListSavedPage(ctx context.Context, db *gorm.DB, tenantID, userID, keywords string, terms []OrderTerm, page, pageSize int) ([]*entity.CompilationTemplateGroup, int64, error) {
+	query := savedCompilationGroupQuery(ctx, db, tenantID, userID, keywords, "")
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || page > 0 && pageSize > 0 && int64(page-1) > (total-1)/int64(pageSize) {
+		return nil, total, nil
+	}
+	if page > 0 && pageSize > 0 {
+		query = query.Offset((page - 1) * pageSize).Limit(pageSize)
+	}
+	var groups []*entity.CompilationTemplateGroup
+	err := query.Order(compilationTemplateGroupOrderClause(terms)).Order("id ASC").Find(&groups).Error
+	return groups, total, err
+}
+
+// ListSavedByIDs loads the selected groups within the caller's tenant and ownership boundary.
+func (dao *CompilationTemplateGroupDAO) ListSavedByIDs(ctx context.Context, db *gorm.DB, tenantID, userID string, ids []string) ([]*entity.CompilationTemplateGroup, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var groups []*entity.CompilationTemplateGroup
+	err := savedCompilationGroupQuery(ctx, db, tenantID, userID, "", "").Where("id IN ?", ids).Find(&groups).Error
+	return groups, err
+}
+
+func savedCompilationGroupQuery(ctx context.Context, db *gorm.DB, tenantID, userID, keywords, scope string) *gorm.DB {
+	q := db.WithContext(ctx).Model(&entity.CompilationTemplateGroup{}).
+		Where("tenant_id = ? AND user_id = ? AND status = ?", tenantID, userID, string(entity.StatusValid))
 	if keywords != "" {
 		q = q.Where("name LIKE ?", "%"+keywords+"%")
 	}
 	if scope != "" {
 		q = q.Where("scope = ?", scope)
 	}
-	var groups []*entity.CompilationTemplateGroup
-	if err := q.Order(compilationTemplateGroupOrderClause(terms)).Find(&groups).Error; err != nil {
-		return nil, err
-	}
-	return groups, nil
+	return q
 }
 
-// CountSavedByTenant counts the tenant's own valid groups, mirroring the
-// group_count query in Python get_owner_filter / get_category_filter.
-func (dao *CompilationTemplateGroupDAO) CountSavedByTenant(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
+// CountSavedByTenantAndUser counts a user's valid groups in a tenant.
+func (dao *CompilationTemplateGroupDAO) CountSavedByTenantAndUser(ctx context.Context, db *gorm.DB, tenantID, userID string) (int64, error) {
 	var count int64
 	err := db.WithContext(ctx).Model(&entity.CompilationTemplateGroup{}).
-		Where("tenant_id = ? AND status = ?", tenantID, string(entity.StatusValid)).
+		Where("tenant_id = ? AND user_id = ? AND status = ?", tenantID, userID, string(entity.StatusValid)).
 		Count(&count).Error
 	return count, err
 }
@@ -101,7 +131,7 @@ func (dao *CompilationTemplateGroupDAO) GetSaved(ctx context.Context, db *gorm.D
 // tenant, excluding excludeID. Mirrors Python name_exists().
 func (dao *CompilationTemplateGroupDAO) NameExists(ctx context.Context, db *gorm.DB, tenantID, name, excludeID string) (bool, error) {
 	q := db.WithContext(ctx).Model(&entity.CompilationTemplateGroup{}).
-		Where("tenant_id = ? AND name = ? AND status = ?", tenantID, name, string(entity.StatusValid))
+		Where("tenant_id = ? AND LOWER(name) = LOWER(?) AND status = ?", tenantID, name, string(entity.StatusValid))
 	if excludeID != "" {
 		q = q.Where("id <> ?", excludeID)
 	}

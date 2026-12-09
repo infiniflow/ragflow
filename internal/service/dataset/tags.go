@@ -10,9 +10,12 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/ingestion/component"
+	"ragflow/internal/permission"
+	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/service"
 )
 
-func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string, userID string) ([]map[string]interface{}, common.ErrorCode, error) {
+func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string) ([]map[string]interface{}, common.ErrorCode, error) {
 	if len(datasetIDs) == 0 {
 		return nil, common.CodeDataError, errors.New("Lack of dataset_ids in query parameters")
 	}
@@ -32,7 +35,9 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string,
 	// chunk-level aggregation.
 	loader := d.tagVocabularyLoader
 	if loader == nil {
-		loader = component.TagVocabularyFromTagFileID
+		loader = func(ctx context.Context, tagFileID, ownerTenantID string) (map[string]int, error) {
+			return component.TagVocabularyFromTagFileID(ctx, dao.DB, tagFileID, ownerTenantID)
+		}
 	}
 	merged := make(map[string]int)
 	// The handler accepts repeated IDs, and distinct raw IDs can normalize to
@@ -60,31 +65,29 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string,
 
 	// Authorize and load every dataset before reading any document config, so
 	// nothing belonging to an inaccessible dataset is fetched.
+	loadedKBs, loadErr := service.LoadAuthorizedKBs(ctx, dao.DB, permission.NewDatabaseChecker(dao.DB), d.kbDAO, orderedIDs, permission.OperationRead)
+	if loadErr != nil {
+		code, permissionErr := permissionresponse.Normalize(loadErr)
+		return nil, code, permissionErr
+	}
 	type authorizedDataset struct {
 		id     string
 		tenant string
 	}
-	authorized := make([]authorizedDataset, 0, len(orderedIDs))
-	for _, datasetID := range orderedIDs {
-		if !d.kbDAO.Accessible(ctx, dao.DB, datasetID, userID) {
-			return nil, common.CodeDataError, fmt.Errorf("No authorization for dataset '%s'", datasetID)
-		}
-		kb, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
-		if err != nil {
-			if dao.IsNotFoundErr(err) {
-				return nil, common.CodeDataError, fmt.Errorf("Invalid Dataset ID '%s'", datasetID)
-			}
-			return nil, common.CodeServerError, errors.New("Database operation failed")
+	authorized := make([]authorizedDataset, 0, len(loadedKBs))
+	for i, kb := range loadedKBs {
+		if kb == nil {
+			return nil, common.CodeDataError, fmt.Errorf("Invalid Dataset ID '%s'", orderedIDs[i])
 		}
 		authorized = append(authorized, authorizedDataset{
-			id:     datasetID,
+			id:     orderedIDs[i],
 			tenant: kb.TenantID,
 		})
 	}
 
 	docConfigs, err := d.documentDAO.ListParserConfigsByKBIDs(ctx, dao.DB, orderedIDs)
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("Database operation failed: %w", err)
 	}
 
 	// Every source below comes from a document — that is the copy the extractor

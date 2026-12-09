@@ -15,20 +15,17 @@
  */
 
 import Spotlight from '@/components/spotlight';
-import message from '@/components/ui/message';
+import { ModelGroupsView } from '@/ee/pages/user-setting/setting-model-group/model-groups-view';
+import { ProviderInstanceCardWithPrivilege } from '@/ee/pages/user-setting/setting-model/provider-instance-card-with-privilege';
 import { useTranslate } from '@/hooks/common-hooks';
 import {
-  LlmKeys,
-  useAddProviderInstance,
   useFetchAddedProviders,
   useFetchProviderInstances,
-  useUpdateProviderInstance,
 } from '@/hooks/use-llm-request';
 import { IProviderInstance } from '@/interfaces/database/llm';
-import { useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ProviderInstanceCardRef } from './instance-card/interface';
+import { InstanceSavePayload } from './instance-card/interface';
 import { ProviderInstanceCard } from './instance-card/provider-instance-card';
 import { ProviderHeaderBar } from './layout/provider-header-bar';
 import { Sidebar, SidebarSelection } from './layout/sidebar';
@@ -41,17 +38,15 @@ import SystemSetting from './layout/system-setting';
  *  - Left: `Sidebar` (Default-models entry, search, provider list).
  *  - Right:
  *      * 'default' selection -> `SystemSetting`.
- *      * provider selection  -> a sticky `ProviderHeaderBar` at the top
- *        (with a batch Save button), a vertical stack of
- *        `ProviderInstanceCard` in the middle, and a sticky "+ Instance"
- *        button at the bottom. Each click of that button adds a new
- *        draft card; multiple drafts can coexist.
+ *      * provider selection  -> a sticky `ProviderHeaderBar` at the top,
+ *        a vertical stack of `ProviderInstanceCard` in the middle, and a
+ *        sticky "+ Instance" button at the bottom. Each click of that
+ *        button adds a new draft card; multiple drafts can coexist.
  *
- * Save flow: the top Save button validates every visible card through
- * the imperative ref API; if all are valid it collects each card's
- * payload (skipping non-dirty saved cards) and dispatches one API call
- * per dirty card - `addProviderInstance` for drafts and
- * `updateProviderInstance` for saved cards.
+ * Save flow: each instance card owns its Save button and persists only
+ * its own instance (drafts via `addProviderInstance`, saved cards via
+ * `updateProviderInstance`). The page just reacts to a draft being
+ * persisted by dropping its card and expanding the persisted one.
  *
  * Special-case providers (handled inside `ProviderInstanceCard`):
  *  - `Bedrock`: rendered inline via `BedrockInstanceCard`.
@@ -60,17 +55,16 @@ import SystemSetting from './layout/system-setting';
  */
 const SettingModelV2: FC = () => {
   const { t: tSetting } = useTranslate('setting');
-  const [selection, setSelection] = useState<SidebarSelection>('default');
+  const [activeSelection, setActiveSelection] =
+    useState<SidebarSelection>('default');
   // Stack of draft-instance identifiers, rendered as `ProviderInstanceCard`
-  // entries below the persisted instances. Each draft can be cancelled
-  // independently; saving is driven by the top Save button.
+  // entries below the persisted instances. Each draft is saved or
+  // cancelled from its own card.
   const [draftIds, setDraftIds] = useState<string[]>([]);
 
-  const [saving, setSaving] = useState(false);
-
-  // Tracks the instance name that was just persisted by the top Save
-  // button. The corresponding saved card mounts expanded so the user
-  // can immediately see (and edit) what was just saved. Reset on every
+  // Tracks the instance name that was just persisted from a draft card.
+  // The corresponding saved card mounts expanded so the user can
+  // immediately see (and edit) what was just saved. Reset on every
   // selection change so it does not bleed across providers.
   const [newlySavedInstanceName, setNewlySavedInstanceName] = useState<
     string | null
@@ -82,33 +76,19 @@ const SettingModelV2: FC = () => {
   // for the current selection. Reset on every selection change.
   const cancelledRef = useRef(false);
 
-  // Imperative refs to every visible card, keyed by the card's React key
-  // (instance name for saved cards, draft id for drafts). Used by the
-  // top Save button to validate + collect payloads in a single batch.
-  const cardRefs = useRef<Map<string, ProviderInstanceCardRef | null>>(
-    new Map(),
-  );
-  const setCardRef = useCallback(
-    (id: string) => (ref: ProviderInstanceCardRef | null) => {
-      if (ref) {
-        cardRefs.current.set(id, ref);
-      } else {
-        cardRefs.current.delete(id);
-      }
-    },
-    [],
-  );
-
   const { data: addedProviders } = useFetchAddedProviders();
   const providerQueryName = useMemo(() => {
-    if (selection === 'default') return '';
-    return addedProviders.some((p) => p.name === selection && p.has_instance)
-      ? selection
+    if (activeSelection === 'default' || activeSelection === 'model-groups') {
+      return '';
+    }
+    return addedProviders.some(
+      (p) => p.name === activeSelection && p.has_instance,
+    )
+      ? activeSelection
       : '';
-  }, [selection, addedProviders]);
+  }, [activeSelection, addedProviders]);
   const { data: instances, loading: instancesLoading } =
     useFetchProviderInstances(providerQueryName);
-  const queryClient = useQueryClient();
 
   // Append a new draft id to the visible list.
   const addDraft = useCallback(() => {
@@ -123,14 +103,12 @@ const SettingModelV2: FC = () => {
   }, []);
 
   // When the selection changes, clear the cancelled flag, drop any
-  // in-flight drafts, and reset the ref registry so stale refs from
-  // the previous provider don't leak into the next save batch.
+  // in-flight drafts, and reset the just-saved marker.
   useEffect(() => {
     cancelledRef.current = false;
     setDraftIds([]);
-    cardRefs.current.clear();
     setNewlySavedInstanceName(null);
-  }, [selection]);
+  }, [activeSelection]);
 
   // If the user switches to a provider with no existing instances and
   // no drafts already on screen, auto-show a "new instance" draft so
@@ -145,125 +123,18 @@ const SettingModelV2: FC = () => {
   // resolves. Gating on `!instancesLoading` skips that flicker and
   // keeps the UI clean for providers that do have instances.
   useEffect(() => {
-    if (selection === 'default' || cancelledRef.current) return;
+    if (
+      activeSelection === 'default' ||
+      activeSelection === 'model-groups' ||
+      cancelledRef.current
+    ) {
+      return;
+    }
     if (instancesLoading) return;
     if (instances.length === 0 && draftIds.length === 0) {
       addDraft();
     }
-  }, [selection, instances, instancesLoading, draftIds, addDraft]);
-
-  const { addProviderInstance } = useAddProviderInstance();
-  const { updateProviderInstance } = useUpdateProviderInstance();
-
-  // Batch save handler, wired to the top Save button.
-  //
-  // Flow:
-  //   1. Collect every card ref.
-  //   2. Ask each for its save payload. Drafts always return one
-  //      (provided the name is non-empty); saved cards return `null`
-  //      when not dirty so we skip the redundant API call.
-  //   3. If any card is invalid (or a draft has no name), abort the
-  //      whole batch - errors are surfaced in the form UI by `trigger()`.
-  //   4. Dispatch one API call per dirty card, in order. Drafts go through
-  //      `addProviderInstance`; saved cards go through
-  //      `updateProviderInstance`.
-  //   5. On success: clear drafts (they're persisted now), mark each
-  //      saved card's baseline so the next save short-circuits, and
-  //      invalidate the instance query so the new/updated cards appear.
-  const handleSaveAll = useCallback(async () => {
-    const refs = Array.from(cardRefs.current.values()).filter(
-      (r): r is ProviderInstanceCardRef => r !== null,
-    );
-    if (refs.length === 0) return;
-
-    const dirty = refs
-      .map((r) => ({ ref: r, payload: r.getSavePayload() }))
-      .filter((e) => e.payload !== null);
-    if (dirty.length === 0) return;
-
-    // Reject duplicate instance names before any API call: a draft may
-    // not reuse the name of a persisted instance, nor of another draft
-    // in the same batch. Without this the backend would either error or
-    // silently create a second instance sharing the name.
-    const takenNames = new Set(instances.map((i) => i.instance_name));
-    for (const { payload } of dirty) {
-      if (!payload) continue;
-      const name = payload.instanceName.trim();
-      if (payload.isDraft && takenNames.has(name)) {
-        message.error(tSetting('instanceNameExists'));
-        return;
-      }
-      takenNames.add(name);
-    }
-
-    const validations = await Promise.all(
-      dirty.map(async (e) => ({ ...e, valid: await e.ref.validate() })),
-    );
-    if (validations.some((v) => !v.valid)) {
-      return;
-    }
-
-    setSaving(true);
-    // Pin the auto-show guard so a draft isn't re-spawned while the
-    // providerInstances refetch is in flight (during that window both
-    // `instances` and `draftIds` are empty and would otherwise re-trigger
-    // `addDraft()`).
-    cancelledRef.current = true;
-    try {
-      // 3. Dispatch one API call per dirty card. Sequential so any
-      //    backend error stops the batch and the user can retry the
-      //    remaining cards after fixing the issue.
-      for (const { ref, payload } of validations) {
-        if (!payload) continue;
-        if (payload.apiKind === 'add') {
-          const ret = await addProviderInstance(payload.payload as any);
-          if (ret?.code !== 0) {
-            // Stop on the first failure so the user can see the error.
-            return;
-          }
-          // Remember the just-saved name so the persisted card mounts
-          // expanded once it surfaces via the invalidated instances
-          // query below.
-          if (payload.isDraft) {
-            setNewlySavedInstanceName(payload.instanceName);
-          }
-        } else {
-          const ret = await updateProviderInstance(payload.payload as any);
-          if (ret?.code !== 0) {
-            return;
-          }
-          // Saved card: update its dirty baseline so the next save
-          // short-circuits. Drafts are removed below so they don't
-          // need this.
-          ref.markSaved();
-        }
-      }
-      // 4. Clear drafts (all valid drafts were just persisted) and
-      //    invalidate the instance query so the newly-saved cards
-      //    appear in the persisted list.
-      setDraftIds([]);
-      queryClient.invalidateQueries({
-        queryKey: LlmKeys.providerInstances(providerQueryName),
-      });
-    } finally {
-      setSaving(false);
-    }
-  }, [
-    addProviderInstance,
-    updateProviderInstance,
-    queryClient,
-    providerQueryName,
-    instances,
-    tSetting,
-  ]);
-
-  // Whether the Save button should be enabled. We avoid an O(n) ref
-  // scan on every render by treating "has any draft OR any saved
-  // instance" as a conservative proxy - if there is nothing on screen
-  // there is nothing to save, and if there is something the user can
-  // always attempt a save (dirty saved cards short-circuit inside
-  // `getSavePayload`). The button is disabled while a save is in flight.
-  const canSave = !saving && (draftIds.length > 0 || instances.length > 0);
+  }, [activeSelection, instances, instancesLoading, draftIds, addDraft]);
 
   // User clicked Cancel on a specific draft - remove it from the list
   // and stop the auto-show effect from re-opening it for the current
@@ -272,6 +143,20 @@ const SettingModelV2: FC = () => {
     (id: string) => {
       cancelledRef.current = true;
       removeDraft(id);
+    },
+    [removeDraft],
+  );
+
+  // A draft card persisted its instance. Drop the draft card and pin the
+  // auto-show guard so a new draft isn't re-spawned while the instances
+  // refetch is in flight (during that window both `instances` and
+  // `draftIds` are empty and would otherwise re-trigger `addDraft()`).
+  // The saved name makes the persisted card mount expanded.
+  const handleDraftSaved = useCallback(
+    (draftId: string) => (payload: InstanceSavePayload) => {
+      cancelledRef.current = true;
+      removeDraft(draftId);
+      setNewlySavedInstanceName(payload.instanceName);
     },
     [removeDraft],
   );
@@ -285,22 +170,22 @@ const SettingModelV2: FC = () => {
     <div className="flex w-full h-full border-[0.5px] border-border-button rounded-lg relative overflow-hidden">
       <Spotlight />
       <section className="flex flex-col gap-4 w-[320px] shrink-0 px-5 border-r-[0.5px] border-border-button overflow-auto scrollbar-auto">
-        <Sidebar selection={selection} onSelect={setSelection} />
+        <Sidebar selection={activeSelection} onSelect={setActiveSelection} />
       </section>
       <section className="flex-1 flex flex-col overflow-hidden">
-        {selection === 'default' ? (
+        {activeSelection === 'default' ? (
           <div className="flex-1 overflow-auto scrollbar-auto">
             <SystemSetting />
           </div>
+        ) : activeSelection === 'model-groups' ? (
+          <div className="flex-1 overflow-auto scrollbar-auto">
+            <ModelGroupsView />
+          </div>
         ) : (
           <>
-            {/* Sticky top: provider name + doc-link arrow + batch Save */}
-            <ProviderHeaderBar
-              providerName={selection as string}
-              onSave={handleSaveAll}
-              saving={saving}
-              canSave={canSave}
-            />
+            {/* Sticky top: provider name + doc-link arrow. Saving lives
+                in each instance card's header. */}
+            <ProviderHeaderBar providerName={activeSelection as string} />
 
             {/* Scrollable middle: instance cards + optional draft cards */}
             <div className="flex-1 overflow-auto scrollbar-auto p-4 flex flex-col gap-4">
@@ -310,25 +195,25 @@ const SettingModelV2: FC = () => {
                 </div>
               )}
               {instances.map((instance, index) => (
-                <ProviderInstanceCard
-                  key={instance.instance_name}
-                  ref={setCardRef(instance.instance_name)}
-                  providerName={selection as string}
+                <ProviderInstanceCardWithPrivilege
+                  key={instance.id}
+                  providerName={activeSelection as string}
                   instance={instance}
                   defaultOpen={
                     index === 0 ||
-                    instance.instance_name === newlySavedInstanceName
+                    (instance.is_owner !== false &&
+                      instance.instance_name === newlySavedInstanceName)
                   }
                 />
               ))}
               {draftIds.map((id) => (
                 <ProviderInstanceCard
                   key={id}
-                  ref={setCardRef(id)}
-                  providerName={selection as string}
+                  providerName={activeSelection as string}
                   instance={draftInstance}
                   isDraft
                   onDelete={() => handleDraftCancel(id)}
+                  onSaved={handleDraftSaved(id)}
                 />
               ))}
               <div className="z-10 border-border-button py-4">
@@ -351,3 +236,11 @@ const SettingModelV2: FC = () => {
 };
 
 export default SettingModelV2;
+
+/*
+ * ENTERPRISE OVERLAY (kept upstream-merge friendly):
+ * - Imports `ModelGroupsView` from `@/ee` (open source resolves it to an
+ *   inert ee-stub implementation).
+ * - The page opens on default models; Model groups remains a sidebar choice
+ *   for tenants that have the feature enabled.
+ */

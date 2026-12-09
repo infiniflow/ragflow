@@ -26,13 +26,21 @@ interface EditTagsProps {
   value?: string[];
   onChange?: (tags: string[]) => void;
   disabled?: boolean;
+  placeholder?: string;
   addButtonTestId?: string;
   inputTestId?: string;
 }
 
 const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
   function EditTag(
-    { value = [], onChange, disabled, addButtonTestId, inputTestId },
+    {
+      value = [],
+      onChange,
+      disabled,
+      placeholder,
+      addButtonTestId,
+      inputTestId,
+    },
     ref,
   ) {
     const [inputVisible, setInputVisible] = useState(false);
@@ -89,10 +97,8 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
                   <Button
                     variant="delete"
                     size="icon-xs"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleClose(tag);
-                    }}
+                    type="button"
+                    onClick={() => handleClose(tag)}
                   >
                     <Trash2 className="size-[1em]" />
                   </Button>
@@ -114,6 +120,7 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
             type="text"
             className="h-8 bg-bg-card mb-1"
             value={inputValue}
+            placeholder={placeholder}
             onChange={handleInputChange}
             onBlur={handleInputConfirm}
             disabled={disabled}
@@ -135,6 +142,7 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
             <Button
               variant="outline"
               size="icon"
+              type="button"
               onClick={showInput}
               disabled={disabled}
               data-testid={addButtonTestId}

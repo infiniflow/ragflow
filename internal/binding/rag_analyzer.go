@@ -21,9 +21,17 @@ package rag_analyzer
 /*
 #cgo CXXFLAGS: -std=c++20 -I${SRCDIR}/..
 #cgo linux LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.a -lstdc++ -lm -lpthread -lpcre2-8
-// Apple Silicon: Homebrew installs to /opt/homebrew; Intel Macs keep /usr/local.
-#cgo darwin,arm64 LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.a -lstdc++ -lm -lpthread /opt/homebrew/lib/libpcre2-8.a
-#cgo darwin,amd64 LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.a -lstdc++ -lm -lpthread /usr/local/lib/libpcre2-8.a
+// macOS links the static pcre2 the CMake build stages next to the tokenizer
+// archive: cgo cannot search library paths, and naming a Homebrew prefix here
+// breaks every host whose Homebrew lives elsewhere.
+#cgo darwin LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.a -lstdc++ -lm -lpthread ${SRCDIR}/cpp/cmake-build-release/libpcre2-8.a
+// Windows links the import library of the tokenizer DLL: Go assembles the PE
+// image itself, so a statically linked C++ archive never gets MinGW's CRT
+// startup and faults once the analyzer allocates its dictionary. The DLL runs
+// its own startup, and pcre2/libstdc++ are resolved inside it — nothing but the
+// extern "C" entry points crosses the boundary here. The DLL itself has to sit
+// beside the executable (see build.sh, which copies it next to the Go binary).
+#cgo windows LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.dll.a
 
 #include <stdlib.h>
 #include "cpp/rag_analyzer_c_api.h"
@@ -97,7 +105,8 @@ func (a *Analyzer) SetEnablePosition(enablePosition bool) {
 }
 
 // SetLanguage configures the Snowball stemmer for the given language (e.g. "English", "Dutch").
-// Falls back to the English Porter stemmer for unmapped languages.
+// Diacritic-folding languages ("Slovak", "Czech") disable stemming and
+// lemmatization instead; other unmapped languages keep the previous stemmer.
 func (a *Analyzer) SetLanguage(language string) {
 	if a.handle == nil {
 		return
@@ -263,9 +272,9 @@ func (a *Analyzer) GetTermTag(term string) string {
 	return C.GoString(cResult)
 }
 
-// Copy creates a new independent analyzer instance from the current one
-// The new instance shares the loaded dictionaries but has independent internal state
-// This is useful for creating per-request analyzer instances in concurrent environments
+// Copy creates a new independent analyzer instance from the current one.
+// The instance shares the tokenizer dictionaries and owns an independent OpenCC converter.
+// This is useful for creating per-request analyzer instances in concurrent environments.
 func (a *Analyzer) Copy() *Analyzer {
 	if a.handle == nil {
 		return nil
