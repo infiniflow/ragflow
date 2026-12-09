@@ -599,7 +599,9 @@ full-table-copy level DDL, but the algorithm differs:
 | `tenant.name` | `varchar(100)` → `varchar(128)` | `INPLACE` — stays in the 2-byte-prefix range |
 
 Run `ragflow_server --migrate` in a maintenance window and confirm free disk
-space. The existing `pipeline_title` index is preserved.
+space. The existing `pipeline_title` index is preserved. Column specs that target
+the same table are combined into one ALTER, so the tenant model-id widening and
+the later removal of its legacy columns each rebuild `tenant` only once.
 
 ### Data changes
 
