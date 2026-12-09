@@ -159,6 +159,7 @@ func taskadeTestConnector(t *testing.T, api *taskadeFakeAPI, config map[string]a
 	connector.apiBaseURL = server.URL + "/api/v1"
 	connector.httpClient = server.Client()
 	connector.minInterval = 0
+	connector.pacer = &taskadePacer{}
 	return connector
 }
 
@@ -455,6 +456,7 @@ func TestTaskadeConnectorValidateReportsRateLimitBeforeTimeout(t *testing.T) {
 	connector.apiBaseURL = server.URL
 	connector.httpClient = server.Client()
 	connector.minInterval = 0
+	connector.pacer = &taskadePacer{}
 	started := time.Now()
 	err := connector.ValidateConnectorSetting(context.Background(), map[string]any{
 		"credentials": map[string]any{"taskade_api_token": "tskdp_test"},
@@ -484,18 +486,66 @@ func TestTaskadeRetryAfter(t *testing.T) {
 	}
 }
 
-func TestTaskadeConnectorPacesRequests(t *testing.T) {
+func TestTaskadeConnectorPacesRequestsAcrossConnectors(t *testing.T) {
 	api := newTaskadeFakeAPI()
-	connector := taskadeTestConnector(t, api, nil)
-	connector.minInterval = 30 * time.Millisecond
+	first := taskadeTestConnector(t, api, nil)
+	second := taskadeTestConnector(t, api, nil)
+	if fresh, _ := NewTaskadeConnector(map[string]any{}); fresh.pacer != taskadeSharedPacer {
+		t.Fatal("a new connector does not use the shared pacer")
+	}
+	shared := &taskadePacer{}
+	for _, connector := range []*TaskadeConnector{first, second} {
+		connector.pacer = shared
+		connector.minInterval = 30 * time.Millisecond
+	}
 	started := time.Now()
-	for range 3 {
+	for _, connector := range []*TaskadeConnector{first, second, first} {
 		if _, err := connector.selectWorkspaces(context.Background()); err != nil {
 			t.Fatalf("selectWorkspaces failed: %v", err)
 		}
 	}
 	if elapsed := time.Since(started); elapsed < 60*time.Millisecond {
-		t.Fatalf("3 requests took %s, want at least 2 intervals", elapsed)
+		t.Fatalf("3 requests from two connectors took %s, want at least 2 intervals", elapsed)
+	}
+
+	shared.holdOff(80 * time.Millisecond)
+	started = time.Now()
+	if err := shared.wait(context.Background(), 0); err != nil {
+		t.Fatalf("wait failed: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 60*time.Millisecond {
+		t.Fatalf("wait after a hold-off took %s", elapsed)
+	}
+}
+
+func TestTaskadeConnectorSkipsNotesThatCannotFitTheTaskTimeout(t *testing.T) {
+	api := newTaskadeFakeAPI()
+	connector := taskadeTestConnector(t, api, nil)
+	connector.minInterval = time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ref := taskadeProjectRef{project: taskadeProject{ID: "p1", Name: "Roadmap"}, workspace: taskadeSpace{ID: "ws1"}, folder: taskadeSpace{ID: "ws1"}}
+	document, ok, err := connector.projectDocument(ctx, ref, time.Now(), 3*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("projectDocument = %v, %v", ok, err)
+	}
+	if strings.Contains(string(document.Blob), "Budget") {
+		t.Fatalf("notes of a 5 task project were read with a 3 second budget: %q", document.Blob)
+	}
+	if calls := api.requestCount(func(path string) bool { return strings.HasSuffix(path, "/note") }); calls != 0 {
+		t.Fatalf("note requests = %d, want none", calls)
+	}
+}
+
+func TestTaskadeFingerprintFollowsTheLocation(t *testing.T) {
+	api := newTaskadeFakeAPI()
+	connector := taskadeTestConnector(t, api, map[string]any{"include_notes": false})
+	ref := taskadeProjectRef{project: taskadeProject{ID: "p2", Name: "Launch plan"}, workspace: taskadeSpace{ID: "ws1", Name: "Team"}, folder: taskadeSpace{ID: "f2", Name: "Marketing"}}
+	before, _, _ := connector.projectDocument(context.Background(), ref, time.Now(), 0)
+	ref.folder.ID = "f3"
+	after, _, _ := connector.projectDocument(context.Background(), ref, time.Now(), 0)
+	if before.Fingerprint == after.Fingerprint {
+		t.Fatal("moving a project to a folder of the same name kept its fingerprint")
 	}
 }
 

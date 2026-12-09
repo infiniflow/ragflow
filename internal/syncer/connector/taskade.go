@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -64,9 +65,47 @@ type TaskadeConnector struct {
 	apiBaseURL   string
 	httpClient   *http.Client
 	minInterval  time.Duration
-	lastRequest  time.Time
+	pacer        *taskadePacer
 
 	doJSON func(ctx context.Context, apiPath string, query url.Values, out any) error
+}
+
+// taskadePacer hands out request slots. The rate limit counts every request
+// from one IP address, so every Taskade connector in the process shares one
+// pacer, and a 429 holds all of them back for its Retry-After.
+type taskadePacer struct {
+	mu   sync.Mutex
+	next time.Time
+}
+
+var taskadeSharedPacer = &taskadePacer{}
+
+// wait blocks until the next free slot and reserves the one after it.
+func (p *taskadePacer) wait(ctx context.Context, interval time.Duration) error {
+	p.mu.Lock()
+	slot := p.next
+	if now := time.Now(); slot.Before(now) {
+		slot = now
+	}
+	p.next = slot.Add(interval)
+	p.mu.Unlock()
+	if delay := time.Until(slot); delay > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return nil
+}
+
+// holdOff keeps every caller back until now plus delay.
+func (p *taskadePacer) holdOff(delay time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if until := time.Now().Add(delay); until.After(p.next) {
+		p.next = until
+	}
 }
 
 type taskadeAPIError struct {
@@ -138,6 +177,7 @@ func NewTaskadeConnector(config map[string]any) (*TaskadeConnector, error) {
 		apiBaseURL:   taskadeAPIBaseURL,
 		httpClient:   &http.Client{Timeout: taskadeRequestTimeout},
 		minInterval:  taskadeMinRequestInterval,
+		pacer:        taskadeSharedPacer,
 	}
 	connector.doJSON = connector.doTaskadeJSON
 	return connector, nil
@@ -198,6 +238,7 @@ func (c *TaskadeConnector) ValidateConnectorSetting(ctx context.Context, request
 			candidate.apiBaseURL = c.apiBaseURL
 		}
 		candidate.minInterval = c.minInterval
+		candidate.pacer = c.pacer
 	}
 	return candidate.Validate(ctx)
 }
@@ -208,6 +249,9 @@ func (c *TaskadeConnector) OpenSync(ctx context.Context, request SyncRequest) (S
 		return nil, err
 	}
 	session := &taskadeSyncSession{connector: c, request: request, batchSize: c.batchSize}
+	if deadline, ok := ctx.Deadline(); ok {
+		session.noteBudget = time.Until(deadline)
+	}
 	if request.Resume != nil {
 		sourceID := firstNonEmpty(request.Resume.SourceID, request.Resume.Cursor)
 		if !strings.HasPrefix(sourceID, taskadeSourcePrefix) {
@@ -267,26 +311,14 @@ func (c *TaskadeConnector) apiURL(apiPath string, query url.Values) string {
 	return base + "?" + query.Encode()
 }
 
-// waitForRequestSlot spaces requests by minInterval.
-func (c *TaskadeConnector) waitForRequestSlot(ctx context.Context) error {
-	if c.minInterval > 0 && !c.lastRequest.IsZero() {
-		if wait := c.minInterval - time.Since(c.lastRequest); wait > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(wait):
-			}
-		}
-	}
-	c.lastRequest = time.Now()
-	return nil
-}
-
 func (c *TaskadeConnector) doTaskadeJSON(ctx context.Context, apiPath string, query url.Values, out any) error {
 	delay := taskadeRetryBaseDelay
 	var lastErr error
 	for attempt := 1; attempt <= taskadeRetryCount; attempt++ {
-		if err := c.waitForRequestSlot(ctx); err != nil {
+		if c.pacer == nil {
+			c.pacer = taskadeSharedPacer
+		}
+		if err := c.pacer.wait(ctx, c.minInterval); err != nil {
 			return err
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, taskadeRequestTimeout)
@@ -316,6 +348,9 @@ func (c *TaskadeConnector) doTaskadeJSON(ctx context.Context, apiPath string, qu
 					return lastErr
 				}
 				wait = taskadeRetryAfter(response, delay)
+				if response.StatusCode == http.StatusTooManyRequests {
+					c.pacer.holdOff(wait)
+				}
 			} else {
 				if int64(len(body)) > taskadeMaxJSONResponseSize {
 					return fmt.Errorf("Taskade API response exceeds maximum size of %d bytes", taskadeMaxJSONResponseSize)
@@ -510,8 +545,10 @@ func (c *TaskadeConnector) taskNote(ctx context.Context, projectID, taskID strin
 }
 
 // projectDocument builds the Markdown document of one project. It returns
-// false when the project is gone or no longer readable.
-func (c *TaskadeConnector) projectDocument(ctx context.Context, ref taskadeProjectRef, updatedAt time.Time) (SourceDocument, bool, error) {
+// false when the project is gone or no longer readable. noteBudget is the time
+// a whole task run has (0: no limit): a project whose note reads alone take
+// longer could never finish, so it is synced without notes.
+func (c *TaskadeConnector) projectDocument(ctx context.Context, ref taskadeProjectRef, updatedAt time.Time, noteBudget time.Duration) (SourceDocument, bool, error) {
 	tasks, err := c.listTasks(ctx, ref.project.ID)
 	if err != nil {
 		if status := taskadeStatus(err); status == http.StatusForbidden || status == http.StatusNotFound {
@@ -521,7 +558,13 @@ func (c *TaskadeConnector) projectDocument(ctx context.Context, ref taskadeProje
 		return SourceDocument{}, false, err
 	}
 	notes := map[string]string{}
-	if c.includeNotes {
+	readNotes := c.includeNotes
+	if readNotes && noteBudget > 0 && time.Duration(len(tasks))*c.minInterval > noteBudget {
+		common.Warn("taskade: sync a project without its notes, which cannot be read within the task timeout",
+			zap.String("project_id", ref.project.ID), zap.Int("tasks", len(tasks)), zap.Duration("timeout", noteBudget))
+		readNotes = false
+	}
+	if readNotes {
 		for _, task := range tasks {
 			note, err := c.taskNote(ctx, ref.project.ID, task.ID)
 			if err != nil {
@@ -557,6 +600,8 @@ func (c *TaskadeConnector) projectDocument(ctx context.Context, ref taskadeProje
 		},
 		Fingerprint: stableFingerprint(map[string]any{
 			"semantic_identifier": semanticIdentifier,
+			"workspace_id":        ref.workspace.ID,
+			"folder_id":           ref.folder.ID,
 			"completed":           ref.project.Completed,
 			"content":             contentFingerprint(blob),
 		}),
@@ -662,6 +707,7 @@ type taskadeSyncSession struct {
 	projectsLoaded bool
 	index          int
 	resumeSourceID string
+	noteBudget     time.Duration
 }
 
 // NextBatch returns the next batch of project documents. Taskade has no
@@ -697,7 +743,7 @@ func (s *taskadeSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 	for len(documents) < s.batchSize && s.index < len(s.projects) {
 		ref := s.projects[s.index]
 		s.index++
-		document, ok, err := s.connector.projectDocument(ctx, ref, updatedAt)
+		document, ok, err := s.connector.projectDocument(ctx, ref, updatedAt, s.noteBudget)
 		if err != nil {
 			return SyncBatch{}, err
 		}
