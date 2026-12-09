@@ -894,20 +894,6 @@ func (s *Service) getESClusterStats(ctx context.Context, serviceType string) map
 	}
 }
 
-// getInfinityStatus gets Infinity service status
-func (s *Service) getInfinityStatus(serviceType string) map[string]interface{} {
-	name := "infinity"
-	startTime := time.Now()
-	// TODO: Implement actual Infinity health check
-	return map[string]interface{}{
-		"type":    serviceType,
-		"name":    name,
-		"status":  "unknown",
-		"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-		"message": "Infinity health check not implemented",
-	}
-}
-
 // checkTaskExecutorAlive checks if task executor is alive
 func (s *Service) checkTaskExecutorAlive(name string) (map[string]interface{}, error) {
 	// TODO: Implement actual task executor health check
