@@ -32,6 +32,9 @@ func gnaniSpeechBody(name, text *string, cfg *TTSConfig) (map[string]any, string
 		if cfg.Format != "" {
 			format = cfg.Format
 		}
+		if lang, ok := cfg.Params["lang"]; ok {
+			body["language"] = lang
+		}
 		for _, k := range []string{"voice", "language", "speed"} {
 			if v, ok := cfg.Params[k]; ok {
 				body[k] = v

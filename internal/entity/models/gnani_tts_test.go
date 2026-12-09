@@ -10,7 +10,7 @@ import (
 
 func TestGnaniTimbreOptions(t *testing.T) {
 	name, text := "timbre-v2.5", "hello"
-	b, mt, err := gnaniSpeechBody(&name, &text, &TTSConfig{Format: "wav", Params: map[string]any{"voice": "Ambuja", "language": "hi-IN", "speed": 0.9, "sample_rate": 16000}})
+	b, mt, err := gnaniSpeechBody(&name, &text, &TTSConfig{Format: "wav", Params: map[string]any{"voice": "Ambuja", "language": "hi-IN", "lang": "en-IN", "speed": 0.9, "sample_rate": 16000}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,6 +18,20 @@ func TestGnaniTimbreOptions(t *testing.T) {
 		t.Fatalf("wrong options: %v, %s", b, mt)
 	}
 }
+
+func TestGnaniTimbreDispatcherLanguage(t *testing.T) {
+	name, text := "timbre-v3.0", "hello"
+	for _, tc := range []struct {
+		params map[string]any
+		want   string
+	}{{nil, "auto"}, {map[string]any{"lang": "hi-IN"}, "hi-IN"}} {
+		body, _, err := gnaniSpeechBody(&name, &text, &TTSConfig{Params: tc.params})
+		if err != nil || body["language"] != tc.want {
+			t.Fatalf("language = %v, want %q, err = %v", body["language"], tc.want, err)
+		}
+	}
+}
+
 func TestGnaniTimbreStream(t *testing.T) {
 	withSSRFBypass(t)
 	for _, tc := range []struct {
