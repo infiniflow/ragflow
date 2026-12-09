@@ -74,39 +74,70 @@ type TaskadeConnector struct {
 // from one IP address, so every Taskade connector in the process shares one
 // pacer, and a 429 holds all of them back for its Retry-After.
 type taskadePacer struct {
-	mu   sync.Mutex
-	next time.Time
+	mu       sync.Mutex
+	next     time.Time
+	cooldown time.Time
 }
 
 var taskadeSharedPacer = &taskadePacer{}
 
-// wait blocks until the next free slot and reserves the one after it.
+// wait blocks until a free slot outside any cooldown, and reserves the slot
+// after it. A cooldown that starts while a caller waits holds that caller too.
 func (p *taskadePacer) wait(ctx context.Context, interval time.Duration) error {
-	p.mu.Lock()
-	slot := p.next
-	if now := time.Now(); slot.Before(now) {
-		slot = now
-	}
-	p.next = slot.Add(interval)
-	p.mu.Unlock()
-	if delay := time.Until(slot); delay > 0 {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(delay):
+	for {
+		p.mu.Lock()
+		now := time.Now()
+		if p.cooldown.After(now) {
+			until := p.cooldown
+			p.mu.Unlock()
+			if err := taskadeSleep(ctx, time.Until(until)); err != nil {
+				return err
+			}
+			continue
+		}
+		slot := p.next
+		if slot.Before(now) {
+			slot = now
+		}
+		p.next = slot.Add(interval)
+		p.mu.Unlock()
+		if err := taskadeSleep(ctx, time.Until(slot)); err != nil {
+			return err
+		}
+		p.mu.Lock()
+		cooling := p.cooldown.After(time.Now())
+		p.mu.Unlock()
+		if !cooling {
+			return nil
 		}
 	}
-	return nil
 }
 
 // holdOff keeps every caller back until now plus delay.
 func (p *taskadePacer) holdOff(delay time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if until := time.Now().Add(delay); until.After(p.next) {
-		p.next = until
+	if until := time.Now().Add(delay); until.After(p.cooldown) {
+		p.cooldown = until
 	}
 }
+
+func taskadeSleep(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delay):
+		return nil
+	}
+}
+
+// errTaskadeOutOfTime stops a sync run before a project whose note reads need
+// more time than the run has left. It wraps context.DeadlineExceeded, so the
+// task is retried and resumes at that project with a fresh timeout.
+var errTaskadeOutOfTime = fmt.Errorf("Taskade project notes need more time than this sync run has left: %w", context.DeadlineExceeded)
 
 type taskadeAPIError struct {
 	Status  int
@@ -249,9 +280,6 @@ func (c *TaskadeConnector) OpenSync(ctx context.Context, request SyncRequest) (S
 		return nil, err
 	}
 	session := &taskadeSyncSession{connector: c, request: request, batchSize: c.batchSize}
-	if deadline, ok := ctx.Deadline(); ok {
-		session.noteBudget = time.Until(deadline)
-	}
 	if request.Resume != nil {
 		sourceID := firstNonEmpty(request.Resume.SourceID, request.Resume.Cursor)
 		if !strings.HasPrefix(sourceID, taskadeSourcePrefix) {
@@ -545,10 +573,11 @@ func (c *TaskadeConnector) taskNote(ctx context.Context, projectID, taskID strin
 }
 
 // projectDocument builds the Markdown document of one project. It returns
-// false when the project is gone or no longer readable. noteBudget is the time
-// a whole task run has (0: no limit): a project whose note reads alone take
-// longer could never finish, so it is synced without notes.
-func (c *TaskadeConnector) projectDocument(ctx context.Context, ref taskadeProjectRef, updatedAt time.Time, noteBudget time.Duration) (SourceDocument, bool, error) {
+// false when the project is gone or no longer readable. When its note reads
+// need more time than the run has left, it returns errTaskadeOutOfTime, unless
+// the project is the first of the run (first): a retry could not do better, so
+// that project is synced without its notes.
+func (c *TaskadeConnector) projectDocument(ctx context.Context, ref taskadeProjectRef, updatedAt time.Time, first bool) (SourceDocument, bool, error) {
 	tasks, err := c.listTasks(ctx, ref.project.ID)
 	if err != nil {
 		if status := taskadeStatus(err); status == http.StatusForbidden || status == http.StatusNotFound {
@@ -559,10 +588,15 @@ func (c *TaskadeConnector) projectDocument(ctx context.Context, ref taskadeProje
 	}
 	notes := map[string]string{}
 	readNotes := c.includeNotes
-	if readNotes && noteBudget > 0 && time.Duration(len(tasks))*c.minInterval > noteBudget {
-		common.Warn("taskade: sync a project without its notes, which cannot be read within the task timeout",
-			zap.String("project_id", ref.project.ID), zap.Int("tasks", len(tasks)), zap.Duration("timeout", noteBudget))
-		readNotes = false
+	if deadline, ok := ctx.Deadline(); ok && readNotes {
+		if cost := time.Duration(len(tasks)) * c.minInterval; cost > time.Until(deadline) {
+			if !first {
+				return SourceDocument{}, false, errTaskadeOutOfTime
+			}
+			common.Warn("taskade: sync a project without its notes, which cannot be read within the task timeout",
+				zap.String("project_id", ref.project.ID), zap.Int("tasks", len(tasks)), zap.Duration("needed", cost))
+			readNotes = false
+		}
 	}
 	if readNotes {
 		for _, task := range tasks {
@@ -707,7 +741,7 @@ type taskadeSyncSession struct {
 	projectsLoaded bool
 	index          int
 	resumeSourceID string
-	noteBudget     time.Duration
+	emitted        bool
 }
 
 // NextBatch returns the next batch of project documents. Taskade has no
@@ -741,12 +775,14 @@ func (s *taskadeSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 	}
 	documents := make([]SourceDocument, 0, s.batchSize)
 	for len(documents) < s.batchSize && s.index < len(s.projects) {
-		ref := s.projects[s.index]
-		s.index++
-		document, ok, err := s.connector.projectDocument(ctx, ref, updatedAt, s.noteBudget)
+		document, ok, err := s.connector.projectDocument(ctx, s.projects[s.index], updatedAt, !s.emitted && len(documents) == 0)
+		if errors.Is(err, errTaskadeOutOfTime) && len(documents) > 0 {
+			break // commit what is done; the next call stops before this project
+		}
 		if err != nil {
 			return SyncBatch{}, err
 		}
+		s.index++
 		if ok {
 			documents = append(documents, document)
 		}
@@ -754,6 +790,7 @@ func (s *taskadeSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 	if len(documents) == 0 {
 		return SyncBatch{}, io.EOF
 	}
+	s.emitted = true
 	last := documents[len(documents)-1].SourceID
 	return SyncBatch{Documents: documents, Checkpoint: &SyncCheckpoint{Cursor: last, SourceID: last, UpdatedAt: &updatedAt}}, nil
 }
