@@ -111,13 +111,14 @@ function AppSidebarContent() {
         collapsed && activeSecondarySidebar && 'border-r border-border-button',
       )}
     >
-      <SidebarHeader className="justify-start px-4">
+      <SidebarHeader className="justify-start px-2 md:px-3">
         {!(collapsed && collapsedSecondarySidebar) && (
           <Link
             to={Routes.Root}
             aria-label="RAGFlow"
             className={cn(
               'flex size-10 shrink-0 items-center justify-center',
+              !collapsed && 'ml-1.5',
               collapsedSecondarySidebar && 'max-md:hidden',
             )}
           >
@@ -137,7 +138,12 @@ function AppSidebarContent() {
           </div>
         )}
         {collapsedSecondarySidebar && (
-          <div className="flex size-10 shrink-0 items-center justify-center md:ml-auto">
+          <div
+            className={cn(
+              'flex size-10 shrink-0 items-center justify-center md:ml-auto',
+              !collapsed && 'md:-translate-x-3',
+            )}
+          >
             <Button
               variant="ghost"
               size="icon-sm"
