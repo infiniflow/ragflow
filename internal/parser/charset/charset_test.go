@@ -5,6 +5,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -161,6 +162,40 @@ func TestDecodeToUTF8(t *testing.T) {
 	}
 	if label != "gb2312" && label != "gb18030" && label != "gbk" {
 		t.Errorf("XML declaration label: got %q", label)
+	}
+}
+
+func TestDecodeToUTF8_UndeclaredKoreanAndChinese(t *testing.T) {
+	tests := []struct {
+		text     string
+		encoding encoding.Encoding
+		label    string
+	}{
+		{"회의록", korean.EUCKR, "euc-kr"},
+		{"서울", korean.EUCKR, "euc-kr"},
+		{"가격: 1,000원", korean.EUCKR, "euc-kr"},
+		{"회의록: 2027 예산안 검토 완료", korean.EUCKR, "euc-kr"},
+		{"안녕하세요. 오늘 회의는 3시에 시작합니다. 참석자는 모두 자료를 미리 읽어 주세요.", korean.EUCKR, "euc-kr"},
+		{"똠방각하", korean.EUCKR, "euc-kr"},
+		{"中文", simplifiedchinese.GBK, "gb18030"},
+		{"北京", simplifiedchinese.GBK, "gb18030"},
+		{"价格", simplifiedchinese.GBK, "gb18030"},
+		{"你好", simplifiedchinese.GBK, "gb18030"},
+		{"你好，世界！", simplifiedchinese.GBK, "gb18030"},
+		{"版本", simplifiedchinese.GBK, "gb18030"},
+		{"登录", simplifiedchinese.GBK, "gb18030"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.text, func(t *testing.T) {
+			raw, err := tt.encoding.NewEncoder().Bytes([]byte(tt.text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, label := DecodeToUTF8(raw, "text/plain")
+			if string(out) != tt.text || label != tt.label {
+				t.Errorf("DecodeToUTF8 = (%q, %q), want (%q, %q)", out, label, tt.text, tt.label)
+			}
+		})
 	}
 }
 

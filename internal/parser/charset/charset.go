@@ -28,6 +28,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/saintfish/chardet"
@@ -149,6 +150,72 @@ func decodeFirstCharsetMatch(data []byte, labels []string) (string, string, bool
 	return "", "", false
 }
 
+const charsetSampleSize = 1024
+
+const commonAmbiguousHan = "三不且东两个丰串举久么乐了二互井交产亮人仅今仍从仓代令们件价任份企会传伯估但低何你佳例供侧便俄保候借假偏储充光克" +
+	"免入全公兰共关其具典兼内册决况减凭出击函分切划列创初判利别到前剪副割力功加动包化匹区匿华单南即历去参及反发取变叠" +
+	"口句另可号各合名后吗否含启告命和品器回国地场均块垂基境处备复多够大夹好如存安定客家容宽密富对导将尔尝就尼局层屏嵌" +
+	"工差己布带帮常平年并幻库度建开强归当录径待很律得德必快念忽恢您情惩成或截戳户才打扮批承技抄把报抽拆拉拒括持按换据" +
+	"捷排接控描插撤播操擎改放料断方日旦旧明普景暗更服期本机权杠来板构枚果架某查标栏核根格框案档检概模次欢款此步段母每" +
+	"比气求汇没法波洁洛活流测海混清渠港满滤火点然爬爱片版牌独率环班理瑞电画界留略登白百的监盖盘目眉看短码础确票禁离科" +
+	"秒称程稿究空窗立端符第等答策签简管篇类精紧繁级经绑结给络绝继缓编缺罚美群翻考而耗耳聊联聚股背能脚腊航节芬若范草荐" +
+	"荷获落葡藏虑融衡补表被裁裹覆见观规览觉角解触计订认记论访评词话该请读调谨负贡财败货贯费赖起超距跟跨路车轮轻较辑边" +
+	"达迁过近返还进连迟迭递逗逻道邻部都配采里量金钉钮链错键镜长门闭间队阶阿附际陆降除隆隔集静非面韩领频额风餐马高默"
+
+func decodeAmbiguousKorean(data []byte, chinese string) (string, bool) {
+	if len(data) > charsetSampleSize {
+		return "", false
+	}
+	decoded, err := decodeWithCharset(data, "euc-kr")
+	if err != nil {
+		return "", false
+	}
+	hangulSyllables := 0
+	for _, r := range decoded {
+		if '\uac00' <= r && r <= '\ud7a3' {
+			hangulSyllables++
+		} else if r > unicode.MaxASCII && unicode.IsLetter(r) {
+			return "", false
+		}
+	}
+	if hangulSyllables < 2 {
+		return "", false
+	}
+
+	commonHan, totalHan := 0, 0
+	for _, r := range chinese {
+		if unicode.Is(unicode.Han, r) {
+			totalHan++
+			if strings.ContainsRune(commonAmbiguousHan, r) {
+				commonHan++
+			}
+		}
+	}
+	if commonHan > totalHan/2 {
+		return "", false
+	}
+
+	sample := data
+	const multibyteFrequencySampleSize = 12
+	if hangulSyllables < multibyteFrequencySampleSize {
+		sample = bytes.Repeat(data, multibyteFrequencySampleSize)
+	}
+	results, err := chardet.NewTextDetector().DetectAll(sample)
+	if err != nil {
+		return "", false
+	}
+	var koreanScore, chineseScore int
+	for _, result := range results {
+		switch result.Charset {
+		case "EUC-KR":
+			koreanScore = result.Confidence
+		case "GB-18030":
+			chineseScore = result.Confidence
+		}
+	}
+	return decoded, chineseScore > 0 && koreanScore > chineseScore
+}
+
 // fallbackCharsetLabels is the ordered brute-force decode loop for bytes
 // that are neither valid UTF-8 nor carrying a BOM / explicit charset declaration.
 // GB18030 (the GBK superset) leads for CJK documents, followed by Big5, Shift-JIS,
@@ -161,8 +228,8 @@ const charsetDetectConfidence = 90
 
 func detectedCharset(data []byte) string {
 	sample := data
-	if len(sample) > 1024 {
-		sample = sample[:1024]
+	if len(sample) > charsetSampleSize {
+		sample = sample[:charsetSampleSize]
 	}
 	res, err := chardet.NewTextDetector().DetectBest(sample)
 	if err != nil || res == nil || res.Charset == "" || res.Confidence < charsetDetectConfidence {
@@ -322,6 +389,11 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 
 	// 7. Fallback chain: gb18030 -> big5 -> shift_jis -> euc-kr -> iso-8859-1
 	if decoded, label, ok := decodeFirstCharsetMatch(data, fallbackCharsetLabels); ok {
+		if label == "gb18030" {
+			if korean, ok := decodeAmbiguousKorean(data, decoded); ok {
+				return []byte(korean), "euc-kr"
+			}
+		}
 		return []byte(decoded), label
 	}
 
