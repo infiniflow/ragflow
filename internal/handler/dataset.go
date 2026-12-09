@@ -142,6 +142,12 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		}
 	}
 
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
 	// Mirror pydantic: a present-but-empty id fails UUID validation.
 	if rawID, exists := c.GetQuery("id"); exists {
 		if _, err := dataset.NormalizeDatasetID(strings.TrimSpace(rawID)); err != nil {
@@ -196,6 +202,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		accessUserID,
 		parserID,
 		ids,
+		permissionFilter,
 	)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -394,6 +401,7 @@ var listDatasetsAllowedParams = map[string]bool{
 	"id": true, "ids": true, "name": true, "page": true, "page_size": true,
 	"orderby": true, "desc": true, "sort": true, "include_parsing_status": true,
 	"keywords": true, "owner_ids": true, "access_user_id": true, "parser_id": true, "type": true,
+	"permissions": true,
 }
 
 var createDatasetAllowedFields = map[string]bool{

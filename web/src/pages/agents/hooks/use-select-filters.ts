@@ -1,4 +1,6 @@
 import { FilterCollection } from '@/components/list-filter-bar/interface';
+import { AgentCategory } from '@/constants/agent';
+import { buildPermissionFilterCollection } from '@/ee/utils/permission-filter';
 import {
   useFetchAgentFilters,
   useFetchAgentTags,
@@ -21,21 +23,27 @@ export function useSelectFilters(canvasCategory?: string) {
     [tagCounts],
   );
 
-  const filters: FilterCollection[] = useMemo(
-    () => [
+  const filters: FilterCollection[] = useMemo(() => {
+    const permissionFilters =
+      canvasCategory === AgentCategory.AgentCanvas ||
+      canvasCategory === AgentCategory.DataflowCanvas
+        ? buildPermissionFilterCollection(agentFilters, t)
+        : [];
+
+    return [
       {
         field: 'owner',
         list: agentFilters?.owner,
         label: t('common.owner'),
       },
+      ...permissionFilters,
       {
         field: 'tags',
         list: tagList,
         label: t('flow.tags'),
       },
-    ],
-    [agentFilters, tagList, t],
-  );
+    ];
+  }, [agentFilters, canvasCategory, tagList, t]);
 
   return filters;
 }
