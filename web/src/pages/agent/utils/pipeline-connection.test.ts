@@ -74,6 +74,26 @@ describe('isValidPipelineConnection', () => {
     ).toBe(true);
   });
 
+  it('routes a memory pipeline from the conversation to the extractor', () => {
+    expect(
+      isValidPipelineConnection(Operator.MemoryMessage, Operator.Compiler),
+    ).toBe(true);
+    expect(
+      isValidPipelineConnection(Operator.MemoryMessage, Operator.Parser),
+    ).toBe(false);
+    expect(
+      isValidPipelineConnection(Operator.Parser, Operator.MemoryMessage),
+    ).toBe(false);
+  });
+
+  it('does not feed the memory entry from a document node', () => {
+    // MemoryMessage is the memory pipeline's begin node, so a document entry
+    // cannot precede it — a canvas would otherwise start twice.
+    expect(
+      isValidPipelineConnection(Operator.File, Operator.MemoryMessage),
+    ).toBe(false);
+  });
+
   it('enforces downstream stage order', () => {
     expect(isValidPipelineConnection(Operator.File, Operator.Parser)).toBe(
       true,
@@ -98,7 +118,9 @@ describe('isSingleInstanceOperator', () => {
   });
 
   it('leaves multi-instance operators unchecked', () => {
-    expect(isSingleInstanceOperator(Operator.Extractor)).toBe(false);
+    // The extractor is single-instance (one extraction stage per pipeline);
+    // the expectation below was stale and contradicted SingleOperators.
+    expect(isSingleInstanceOperator(Operator.Extractor)).toBe(true);
     expect(isSingleInstanceOperator(Operator.Agent)).toBe(false);
   });
 });
@@ -106,12 +128,12 @@ describe('isSingleInstanceOperator', () => {
 describe('buildPipelineNextOperators', () => {
   const noOperator = () => false;
 
-  it('offers only the Parser when no source operator is known', () => {
+  it('offers both entry points when no source operator is known', () => {
     const hasExtractor = (operator: Operator) =>
       operator === Operator.Extractor;
     expect(
       buildPipelineNextOperators(undefined, hasExtractor).operators,
-    ).toEqual([Operator.Parser]);
+    ).toEqual([Operator.Parser, Operator.MemoryMessage]);
   });
 
   it('offers Compiler only when none is on the canvas', () => {

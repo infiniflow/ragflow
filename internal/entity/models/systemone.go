@@ -108,4 +108,5 @@ func (m *SystemOneModel) Decide(ctx context.Context, modelName *string, request 
 		return nil, fmt.Errorf("systemone: api key is required")
 	}
 	return m.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, systemOneDefaultSuffix, false, MaxDecisionQuestions)
+
 }

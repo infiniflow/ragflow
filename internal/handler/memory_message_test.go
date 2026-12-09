@@ -112,3 +112,55 @@ func TestSearchMessageRejectsInvalidSimilarity(t *testing.T) {
 		}
 	}
 }
+
+func TestParseListMemoryFactsParamsPreservesZeroQuotas(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts?raw_quota=0&topic_quota=0&entity_quota=0", nil)
+	_, params, ok := parseListMemoryFactsParams(c)
+	if !ok {
+		t.Fatalf("parseListMemoryFactsParams() rejected explicit 0 quotas: %s", w.Body.String())
+	}
+	for _, key := range []string{"raw_quota", "topic_quota", "entity_quota"} {
+		value, exists := params[key]
+		if !exists {
+			t.Fatalf("params[%q] omitted, explicit 0 must survive", key)
+		}
+		if value != 0 {
+			t.Fatalf("params[%q] = %#v, want 0", key, value)
+		}
+	}
+
+	wOmitted := httptest.NewRecorder()
+	cOmitted, _ := gin.CreateTestContext(wOmitted)
+	cOmitted.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts?raw_quota=6", nil)
+	_, paramsOmitted, ok := parseListMemoryFactsParams(cOmitted)
+	if !ok {
+		t.Fatalf("parseListMemoryFactsParams() failed: %s", wOmitted.Body.String())
+	}
+	if paramsOmitted["raw_quota"] != 6 {
+		t.Fatalf("params[raw_quota] = %#v, want 6", paramsOmitted["raw_quota"])
+	}
+	if _, exists := paramsOmitted["topic_quota"]; exists {
+		t.Fatalf("omitted topic_quota unexpectedly populated: %#v", paramsOmitted["topic_quota"])
+	}
+
+	for _, query := range []string{"raw_quota=-1", "topic_quota=bad", "entity_quota=-3"} {
+		t.Run("reject_"+query, func(t *testing.T) {
+			wErr := httptest.NewRecorder()
+			cErr, _ := gin.CreateTestContext(wErr)
+			cErr.Params = gin.Params{{Key: "memory_id", Value: "mem-1"}}
+			cErr.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts?"+query, nil)
+			(&MemoryHandler{}).ListMemoryFacts(cErr)
+			var payload struct{ Code int }
+			if err := json.Unmarshal(wErr.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Code != int(common.CodeArgumentError) {
+				t.Fatalf("code = %d, want %d; body=%s", payload.Code, common.CodeArgumentError, wErr.Body.String())
+			}
+		})
+	}
+}

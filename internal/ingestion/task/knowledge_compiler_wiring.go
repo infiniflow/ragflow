@@ -84,6 +84,7 @@ func init() {
 	kc.SetDepsResolver(newKnowledgeCompilerDepsResolver())
 	kc.SetGroupResolver(newKnowledgeCompilerGroupResolver())
 	kc.SetTemplateResolver(newKnowledgeCompilerTemplateResolver())
+	kc.SetBuiltinCompilerResolver(newKnowledgeCompilerBuiltinResolver())
 	knowledge_compile.SetWikiDirtyCompiler(compileDirtyWikiDocument)
 	// The four version recorders are installed by the build that keeps dataset
 	// history. Without them the compile batches record nothing, and the batch
@@ -298,6 +299,9 @@ func findCompilerParams(value any) map[string]any {
 	case entity.JSONMap:
 		return findCompilerParams(map[string]any(typed))
 	case map[string]any:
+		if _, hasBuiltin := typed["builtin_compiler_id"]; hasBuiltin {
+			return copyStringAnyMap(typed)
+		}
 		if _, hasGroup := typed["compilation_template_group_id"]; hasGroup {
 			return copyStringAnyMap(typed)
 		}
@@ -322,7 +326,35 @@ func findCompilerParams(value any) map[string]any {
 	return nil
 }
 
+// isWikiCompilerKind reports whether a resolved template kind selects the wiki
+// compiler. wiki_page is the legacy spelling kept in older template rows.
+func isWikiCompilerKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "wiki", "wiki_page":
+		return true
+	}
+	return false
+}
+
 func resolveWikiTemplateIDs(ctx context.Context, tenantID string, params map[string]any) ([]string, error) {
+	// builtin_compiler_id wins over the template selectors, exactly as the
+	// component resolves it. It must be answered here too: otherwise an
+	// incremental wiki recompile would see "no wiki template" and clear the
+	// document's wiki rows.
+	if builtinID, ok := params["builtin_compiler_id"].(string); ok && strings.TrimSpace(builtinID) != "" {
+		builtin, err := service.BuiltinTemplateByID(strings.TrimSpace(builtinID))
+		if err != nil {
+			return nil, err
+		}
+		kind := builtin.Kind
+		if configured, ok := builtin.Config["kind"].(string); ok && strings.TrimSpace(configured) != "" {
+			kind = configured
+		}
+		if !isWikiCompilerKind(kind) {
+			return nil, nil
+		}
+		return []string{builtin.ID}, nil
+	}
 	ids := make([]string, 0)
 	if templateID, ok := params["compilation_template_id"].(string); ok && strings.TrimSpace(templateID) != "" {
 		ids = append(ids, strings.TrimSpace(templateID))
@@ -351,7 +383,7 @@ func resolveWikiTemplateIDs(ctx context.Context, tenantID string, params map[str
 		if configured, ok := template.Config["kind"].(string); ok && strings.TrimSpace(configured) != "" {
 			kind = configured
 		}
-		if strings.EqualFold(strings.TrimSpace(kind), "wiki") || strings.EqualFold(strings.TrimSpace(kind), "wiki_page") {
+		if isWikiCompilerKind(kind) {
 			wikiIDs = append(wikiIDs, template.ID)
 		}
 	}
@@ -808,12 +840,44 @@ func newKnowledgeCompilerTemplateResolver() kc.TemplateResolver {
 	return func(ctx context.Context, db *gorm.DB, tenantID, templateID string) (kc.TemplateInfo, error) {
 		t, err := tmplDAO.GetTemplate(ctx, db, tenantID, templateID)
 		if err != nil {
+			// Built-in templates live on disk, not in the table. A canvas node
+			// that references one by id (the memory pipeline selects
+			// memory_notes / memory_facts this way) resolves here instead of
+			// failing because the row was never materialized.
+			if builtin, berr := service.BuiltinTemplateByID(templateID); berr == nil {
+				return kc.TemplateInfo{
+					ID:     builtin.ID,
+					Kind:   builtin.Kind,
+					Config: map[string]any(builtin.Config),
+				}, nil
+			}
 			return kc.TemplateInfo{}, err
 		}
 		return kc.TemplateInfo{
 			ID:     t.ID,
 			Kind:   t.Kind,
 			Config: map[string]any(t.Config),
+		}, nil
+	}
+}
+
+// newKnowledgeCompilerBuiltinResolver builds the production
+// BuiltinCompilerResolver. A builtin_compiler_id names a compiler definition
+// shipped with the product (the YAML templates under
+// internal/ingestion/knowledge_compile/templates), so it resolves from disk and
+// never from the tenant's compilation_template table: the same saved canvas must
+// compile the same way for every tenant, and a user template that happens to
+// share the id must not shadow it.
+func newKnowledgeCompilerBuiltinResolver() kc.BuiltinCompilerResolver {
+	return func(_ context.Context, id string) (kc.TemplateInfo, error) {
+		builtin, err := service.BuiltinTemplateByID(id)
+		if err != nil {
+			return kc.TemplateInfo{}, fmt.Errorf("knowledge_compiler: unknown builtin_compiler_id %q: %w", id, err)
+		}
+		return kc.TemplateInfo{
+			ID:     builtin.ID,
+			Kind:   builtin.Kind,
+			Config: map[string]any(builtin.Config),
 		}, nil
 	}
 }

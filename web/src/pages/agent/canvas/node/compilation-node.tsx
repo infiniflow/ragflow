@@ -7,6 +7,8 @@ import { RagNode } from './index';
 export function CompilationNode({ ...props }: NodeProps<IRagNode>) {
   const { data } = props;
   const groupId = get(data, 'form.compilation_template_group_id');
+  const builtinCompilerId = get(data, 'form.builtin_compiler_id');
+  const templateId = get(data, 'form.compilation_template_id');
   const llmId = get(data, 'form.llm_id');
 
   return (
@@ -15,6 +17,8 @@ export function CompilationNode({ ...props }: NodeProps<IRagNode>) {
         <LLMLabelCard llmId={llmId}></LLMLabelCard>
         <CompilationTemplateLabelCard
           groupId={groupId}
+          templateId={templateId}
+          builtinCompilerId={builtinCompilerId}
         ></CompilationTemplateLabelCard>
       </section>
     </RagNode>

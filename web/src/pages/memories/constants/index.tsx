@@ -2,18 +2,26 @@ import { FormFieldConfig, FormFieldType } from '@/components/dynamic-form';
 import { EmbeddingSelect } from '@/pages/dataset/setting/embedding-select';
 import { LLMSelect } from '@/pages/dataset/setting/common-item';
 import { TFunction } from 'i18next';
+// Memory types are the extraction pipelines: raw stores the conversation as it
+// arrived, memory_facts compiles it into the hindsight-style fact graph. The
+// former semantic/episodic/procedural shapes merged into memory_facts.
 export enum MemoryType {
   Raw = 'raw',
-  Semantic = 'semantic',
-  Episodic = 'episodic',
-  Procedural = 'procedural',
+  Facts = 'memory_facts',
 }
 export const MemoryOptions = (t: TFunction) => [
   { label: t('memories.raw'), value: MemoryType.Raw, locked: true },
-  { label: t('memories.semantic'), value: MemoryType.Semantic },
-  { label: t('memories.episodic'), value: MemoryType.Episodic },
-  { label: t('memories.procedural'), value: MemoryType.Procedural },
+  { label: t('memories.memoryFacts'), value: MemoryType.Facts },
 ];
+// memory_facts is what a memory runs unless the user narrows the selection;
+// matches DefaultMemoryTypes() on the server.
+export const defaultMemoryTypes = [MemoryType.Facts];
+// raw is always stored by the API, so the pipeline selector offers only the
+// extraction pipeline a user can opt into.
+export const memoryPipelineOptions = (t: TFunction) =>
+  MemoryOptions(t).filter((option) => option.value !== MemoryType.Raw);
+// The selection is what the compiler is asked to produce, so it belongs in the
+// create form rather than being fixed.
 export const createMemoryFields = (t: TFunction) =>
   [
     {
@@ -21,21 +29,6 @@ export const createMemoryFields = (t: TFunction) =>
       label: t('memories.name'),
       placeholder: t('memories.memoryNamePlaceholder'),
       required: true,
-    },
-    {
-      name: 'memory_type',
-      label: t('memories.memoryType'),
-      type: FormFieldType.MultiSelect,
-      placeholder: t('memories.descriptionPlaceholder'),
-      tooltip: t('memories.memoryTypeTooltip'),
-      options: MemoryOptions(t),
-      required: true,
-      customValidate: (value) => {
-        if (!value.includes(MemoryType.Raw) || !value.length) {
-          return t('memories.embeddingModelError');
-        }
-        return true;
-      },
     },
     {
       name: 'embd_id',
@@ -56,11 +49,19 @@ export const createMemoryFields = (t: TFunction) =>
       tooltip: t('memories.llmTooltip'),
       render: (field) => <LLMSelect field={field} isEdit={false} />,
     },
+    {
+      name: 'memory_type',
+      label: t('memories.memoryPipeline'),
+      tooltip: t('memories.memoryPipelineTip'),
+      type: FormFieldType.MultiSelect,
+      options: memoryPipelineOptions(t),
+      defaultValue: defaultMemoryTypes,
+    },
   ] as FormFieldConfig[];
 
 export const defaultMemoryFields = {
   name: '',
-  memory_type: [MemoryType.Raw],
   embd_id: '',
   llm_id: '',
+  memory_type: defaultMemoryTypes,
 };

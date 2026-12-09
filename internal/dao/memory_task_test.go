@@ -340,3 +340,51 @@ func TestMemoryTaskDAOListDueExcludesFutureLeasedAndTerminalTasks(t *testing.T) 
 		t.Fatalf("ListDue = %+v, want only due task", tasks)
 	}
 }
+
+// TestCountOutstandingTreatsEveryUnfinishedStateAsOutstanding pins the "is this
+// memory compiled yet" signal: a queued task has produced no facts, and a stored
+// one still awaits consolidation, so both must count as outstanding.
+func TestCountOutstandingTreatsEveryUnfinishedStateAsOutstanding(t *testing.T) {
+	db := setupMemoryTaskTestDB(t)
+	dao := &MemoryTaskDAO{}
+	now := time.Now()
+
+	seed := func(id, kind string, state entity.MemoryTaskState) {
+		row := &entity.MemoryTask{
+			TaskID:   id,
+			MemoryID: "mem-1",
+			Kind:     kind,
+			SourceID: 1,
+			Input:    entity.JSONMap{},
+			State:    state,
+		}
+		created := now.UnixMilli()
+		row.CreateTime = &created
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %s: %v", id, err)
+		}
+	}
+	seed("t-pending", entity.MemoryTaskKindExtract, entity.MemoryTaskStatePending)
+	seed("t-extracted", entity.MemoryTaskKindExtract, entity.MemoryTaskStateExtracted)
+	seed("t-stored", entity.MemoryTaskKindExtract, entity.MemoryTaskStateStored)
+	seed("t-done", entity.MemoryTaskKindExtract, entity.MemoryTaskStateCompleted)
+	seed("t-failed", entity.MemoryTaskKindExtract, entity.MemoryTaskStateFailed)
+	// A pending consolidation pass is unfinished work too: it still rewrites
+	// rows, and a watcher that ignored it settled while the merge was running.
+	seed("t-consolidate", entity.MemoryTaskKindConsolidate, entity.MemoryTaskStatePending)
+
+	count, err := dao.CountOutstanding(t.Context(), db, "mem-1")
+	if err != nil {
+		t.Fatalf("count outstanding: %v", err)
+	}
+	if count != 4 {
+		t.Fatalf("outstanding = %d, want 4 (pending, extracted, stored, consolidate)", count)
+	}
+
+	if _, err := dao.CountOutstanding(t.Context(), db, ""); err == nil {
+		t.Fatal("an empty memory id must be rejected")
+	}
+	if count, err := dao.CountOutstanding(t.Context(), db, "mem-2"); err != nil || count != 0 {
+		t.Fatalf("another memory = %d, %v; want 0, nil", count, err)
+	}
+}

@@ -155,7 +155,7 @@ func TestEmbedChunks_ReportsBatchFractions(t *testing.T) {
 		chunkWithID("c4", "delta"),
 	}
 
-	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", "", chunks, newMemCacheStore()); err != nil {
+	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", false, "", chunks, newMemCacheStore()); err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
 	if stub.calls.Load() != 2 {
@@ -182,7 +182,7 @@ func TestEmbedChunks_CountsCacheHitsAsDone(t *testing.T) {
 
 	warm := []schema.ChunkDoc{chunkWithID("c1", "alpha"), chunkWithID("c2", "beta")}
 	store := newMemCacheStore()
-	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", "", warm, store); err != nil {
+	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "", warm, store); err != nil {
 		t.Fatalf("warm embedChunks: %v", err)
 	}
 
@@ -191,7 +191,7 @@ func TestEmbedChunks_CountsCacheHitsAsDone(t *testing.T) {
 	chunks := append(append([]schema.ChunkDoc(nil), warm...),
 		chunkWithID("c3", "gamma"), chunkWithID("c4", "delta"))
 
-	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", "", chunks, store); err != nil {
+	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", false, "", chunks, store); err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
 
@@ -220,13 +220,13 @@ func TestEmbedChunks_AllCacheHitsReportsCompletion(t *testing.T) {
 
 	store := newMemCacheStore()
 	chunks := []schema.ChunkDoc{chunkWithID("c1", "alpha"), chunkWithID("c2", "beta")}
-	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", "", chunks, store); err != nil {
+	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "", chunks, store); err != nil {
 		t.Fatalf("warm embedChunks: %v", err)
 	}
 
 	rec := &fractionRecorder{}
 	ctx := rec.context(t, "Tokenizer:abc")
-	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", "", chunks, store); err != nil {
+	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", false, "", chunks, store); err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
 

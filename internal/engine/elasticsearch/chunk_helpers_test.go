@@ -2,6 +2,7 @@ package elasticsearch
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -1303,5 +1304,98 @@ func TestChunkIDPrefixClausesLowercasesAndSkipsEmpty(t *testing.T) {
 	}
 	if none := idPrefixClauses([]string{}); none != nil {
 		t.Fatalf("idPrefixClauses(empty) = %#v, want nil", none)
+	}
+}
+
+// newMemoryMappingServer answers GET _mapping with the supplied properties and
+// records every PUT _mapping body, so a top-up can be inspected without a real
+// cluster.
+func newMemoryMappingServer(t *testing.T, indexName string, properties map[string]interface{}, puts *[]string) *Engine {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				indexName: map[string]interface{}{
+					"mappings": map[string]interface{}{"properties": properties},
+				},
+			})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/_mapping"):
+			body, _ := io.ReadAll(r.Body)
+			*puts = append(*puts, string(body))
+			_, _ = w.Write([]byte(`{"acknowledged":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"reason":"unexpected request"}}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+	if err != nil {
+		t.Fatalf("elasticsearch.NewClient: %v", err)
+	}
+	return &Engine{client: client}
+}
+
+// TestMemoryMappingTopUpSendsOnlyMissingColumns pins the existing-index path: a
+// declared column the index already stores is never re-sent (a type difference
+// would make Elasticsearch reject the whole update and fail the write), while a
+// column the index does not have yet is added.
+func TestMemoryMappingTopUpSendsOnlyMissingColumns(t *testing.T) {
+	indexName := "memory_t"
+	vectorSize := 1024
+	vectorField := esoscommon.MemoryMessageVectorField(vectorSize)
+
+	stored := map[string]interface{}{}
+	for name, property := range esoscommon.MemoryMessageBaseProperties() {
+		stored[name] = property
+	}
+	for name, property := range esoscommon.MemoryMessageExtraProperties() {
+		stored[name] = property
+	}
+	// The drifted shape a real index has: mentioned_at was written before the
+	// mapping declared it, so it is a text field with a keyword sub-field.
+	stored["mentioned_at"] = map[string]interface{}{
+		"type":   "text",
+		"fields": map[string]interface{}{"keyword": map[string]interface{}{"type": "keyword", "ignore_above": 256}},
+	}
+	stored[vectorField] = esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.ESVectorField)
+
+	var puts []string
+	engine := newMemoryMappingServer(t, indexName, stored, &puts)
+	if err := engine.ensureMemoryMessageVectorMapping(t.Context(), indexName, vectorSize); err != nil {
+		t.Fatalf("ensureMemoryMessageVectorMapping: %v", err)
+	}
+	if len(puts) != 0 {
+		t.Fatalf("a complete index must not be amended, sent %d mapping update(s): %s", len(puts), puts[0])
+	}
+
+	// Now model an index that predates one extra column and the vector field.
+	delete(stored, "consolidation_failed_at")
+	delete(stored, vectorField)
+	puts = nil
+	if err := engine.ensureMemoryMessageVectorMapping(t.Context(), indexName, vectorSize); err != nil {
+		t.Fatalf("ensureMemoryMessageVectorMapping: %v", err)
+	}
+	if len(puts) != 1 {
+		t.Fatalf("mapping updates = %d, want 1", len(puts))
+	}
+	var body struct {
+		Properties map[string]interface{} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(puts[0]), &body); err != nil {
+		t.Fatalf("decode mapping update: %v", err)
+	}
+	if _, ok := body.Properties["consolidation_failed_at"]; !ok {
+		t.Fatalf("missing column not added: %s", puts[0])
+	}
+	if _, ok := body.Properties[vectorField]; !ok {
+		t.Fatalf("missing vector field not added: %s", puts[0])
+	}
+	if _, ok := body.Properties["mentioned_at"]; ok {
+		t.Fatalf("an existing column was re-sent: %s", puts[0])
 	}
 }

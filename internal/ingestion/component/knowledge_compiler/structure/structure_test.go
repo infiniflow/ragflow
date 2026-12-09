@@ -366,7 +366,7 @@ func TestHypergraphPromptsSetUniquenessAndNoRelations(t *testing.T) {
 			t.Errorf("InferType(kind=%q) = %q, want hypergraph", alias, got)
 		}
 	}
-	// Template kinds (page_index, session_graph) are returned verbatim — Python
+	// Template kinds (page_index, memory_facts) are returned verbatim — Python
 	// stamps them as the autotype/compile_kwd.
 	if got := InferType(map[string]any{"kind": "page_index"}); got != Type("page_index") {
 		t.Errorf("InferType(kind=page_index) = %q, want verbatim page_index", got)
@@ -691,6 +691,28 @@ func TestLLMMergeDeciderDecideBatch(t *testing.T) {
 	}
 	if results[0].Index != 0 || results[1].Index != 1 {
 		t.Errorf("results must preserve input index order")
+	}
+}
+
+// TestMergePromptKeepsSpecificsAndClaimsApart locks the two rules a merge can
+// silently lose information by breaking: dropping a number or a date while
+// shortening a field, and folding two different claims that share a subject into
+// one item. A merged row is the only copy the reader ever sees, so a loss here is
+// unrecoverable.
+func TestMergePromptKeepsSpecificsAndClaimsApart(t *testing.T) {
+	for _, want := range []string{
+		"never lose a specific",
+		"keep both values in the merged field",
+		"Only merge items that state the same claim or describe the same entity",
+	} {
+		if !strings.Contains(mergeSystemPrompt, want) {
+			t.Fatalf("merge prompt is missing %q", want)
+		}
+	}
+	// The batched judge renders the same strategy section, so the single-pair
+	// path and the batched path cannot drift apart.
+	if !strings.Contains(batchMergeDecisionInstruction, "pairs") {
+		t.Fatal("batched judge instruction lost its pairs contract")
 	}
 }
 
@@ -1058,5 +1080,48 @@ func TestStructureBatchCap(t *testing.T) {
 				t.Fatalf("structureBatchCap() = %d, want %d (env=%q)", got, c.want, c.set)
 			}
 		})
+	}
+}
+
+// TestStructureChunksPerBatchWinsOverTheWindow locks the per-run cap a caller
+// sets on the Param: memory facts feeds one window per chunk and needs one
+// extraction call per chunk, because a window-packed batch makes the model
+// summarise the conversation instead of extracting each claim. A zero value
+// keeps the historic window packing.
+func TestStructureChunksPerBatchWinsOverTheWindow(t *testing.T) {
+	chunks := []common.Chunk{
+		{ID: "c1", Text: "Alpha is a Beta."},
+		{ID: "c2", Text: "Beta related to Gamma."},
+		{ID: "c3", Text: "Alpha also links Gamma."},
+	}
+	nodeCalls := func(perBatch int) int {
+		chat := &graphChat{}
+		deps := common.Deps{Chat: chat, Embed: hashEmbedder{dim: 16}, TenantID: "t1", DatasetID: "d1"}
+		param := testParam()
+		param.ChunksPerBatch = perBatch
+		inputs := common.Inputs{
+			DocID:           "doc1",
+			Chunks:          chunks,
+			VariantSpecific: map[string]any{"parser_config": graphParserConfig()},
+		}
+		if _, err := Run(context.Background(), deps, param, inputs); err != nil {
+			t.Fatalf("Run(ChunksPerBatch=%d): %v", perBatch, err)
+		}
+		return chat.nodeCalls
+	}
+
+	orig, had := os.LookupEnv("STRUCT_MAX_CHUNKS_PER_BATCH")
+	os.Unsetenv("STRUCT_MAX_CHUNKS_PER_BATCH")
+	t.Cleanup(func() {
+		if had {
+			os.Setenv("STRUCT_MAX_CHUNKS_PER_BATCH", orig)
+		}
+	})
+
+	if got := nodeCalls(0); got != 1 {
+		t.Fatalf("node extraction calls with ChunksPerBatch=0 = %d, want 1 (window packing)", got)
+	}
+	if got := nodeCalls(1); got != len(chunks) {
+		t.Fatalf("node extraction calls with ChunksPerBatch=1 = %d, want %d (one call per chunk)", got, len(chunks))
 	}
 }

@@ -142,6 +142,11 @@ type Ingestor struct {
 	// may replace it to verify lifecycle behavior without a database or broker.
 	reconcileMemoryTasks func(ctx context.Context) error
 
+	// lastConsolidationReconcile is the last time the loop also looked for
+	// consolidation states without a durable task. The loop is single-goroutine,
+	// so the field needs no lock.
+	lastConsolidationReconcile time.Time
+
 	// cancelCheck is polled periodically (pollCancelInterval) during task
 	// execution. When it returns true the task's context is cancelled, which
 	// causes the pipeline to stop at the next ctx.Err() check. Defaults to a
@@ -257,6 +262,11 @@ const consumeErrorBackoff = 1 * time.Second
 const (
 	defaultMemoryTaskReconcileInterval  = 10 * time.Second
 	defaultMemoryTaskReconcileBatchSize = 100
+	// consolidationReconcileEvery is how often the memory reconcile loop also
+	// looks for consolidation states that never got a durable task. A lost
+	// wake-up is rare, so the cadence is slow enough to stay a rounding error on
+	// the task reconcile it rides along with.
+	consolidationReconcileEvery = 5 * time.Minute
 )
 
 func (e *Ingestor) Start() error {
@@ -346,13 +356,27 @@ func (e *Ingestor) memoryTaskReconcileLoop() {
 	}
 }
 
-// defaultReconcileMemoryTasks publishes one bounded batch of due wake-ups.
+// defaultReconcileMemoryTasks publishes one bounded batch of due wake-ups. On a
+// slower cadence it also recovers consolidation states that never got a task:
+// ReconcileMemoryTasks only republishes tasks that already exist, so a memory
+// whose state row says pending but which has no task would otherwise wait for the
+// next extraction to notice it.
 func (e *Ingestor) defaultReconcileMemoryTasks(ctx context.Context) error {
 	batchSize := e.memoryReconcileBatchSize
 	if batchSize <= 0 {
 		batchSize = defaultMemoryTaskReconcileBatchSize
 	}
-	return e.memorySvc.ReconcileMemoryTasks(ctx, batchSize)
+	err := e.memorySvc.ReconcileMemoryTasks(ctx, batchSize)
+
+	now := time.Now()
+	if !e.lastConsolidationReconcile.IsZero() && now.Sub(e.lastConsolidationReconcile) < consolidationReconcileEvery {
+		return err
+	}
+	e.lastConsolidationReconcile = now
+	if consolidateErr := e.memorySvc.ReconcileMemoryConsolidations(ctx, batchSize); consolidateErr != nil {
+		err = errors.Join(err, consolidateErr)
+	}
+	return err
 }
 
 // tierPuller is implemented by message-queue engines that can drain only the

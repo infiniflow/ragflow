@@ -28,21 +28,21 @@ import (
 	"gorm.io/gorm"
 )
 
-// Memory type bit flag constants, consistent with Python MemoryType enum
+// Memory type bit flags.
+//
+// Two types, and one pipeline: raw stores the conversation as it arrived, and
+// memory_facts compiles it into the hindsight-style fact graph. The former
+// semantic/episodic/procedural shapes were one pipeline with three prompt
+// sections and no reader that separated them, so they are gone.
 const (
-	MemoryTypeRaw        = 0b0001 // Raw memory (binary: 0001)
-	MemoryTypeSemantic   = 0b0010 // Semantic memory (binary: 0010)
-	MemoryTypeEpisodic   = 0b0100 // Episodic memory (binary: 0100)
-	MemoryTypeProcedural = 0b1000 // Procedural memory (binary: 1000)
+	MemoryTypeRaw   = 0b00001 // raw conversation, always stored
+	MemoryTypeFacts = 0b10000 // hindsight-style fact graph
 )
 
-// MemoryTypeMap maps memory type names to bit flags
-// Exported for use by service package
+// MemoryTypeMap maps memory type names to bit flags.
 var MemoryTypeMap = map[string]int{
-	"raw":        MemoryTypeRaw,
-	"semantic":   MemoryTypeSemantic,
-	"episodic":   MemoryTypeEpisodic,
-	"procedural": MemoryTypeProcedural,
+	"raw":          MemoryTypeRaw,
+	"memory_facts": MemoryTypeFacts,
 }
 
 // CalculateMemoryType converts memory type names array to bit flags integer
@@ -55,7 +55,7 @@ var MemoryTypeMap = map[string]int{
 //
 // Example:
 //
-//	CalculateMemoryType([]string{"raw", "semantic"}) returns 3 (0b0011)
+//	CalculateMemoryType([]string{"raw", "memory_facts"}) returns 17 (0b10001)
 func CalculateMemoryType(memoryTypeNames []string) int64 {
 	memoryType := 0
 	for _, name := range memoryTypeNames {
@@ -77,27 +77,21 @@ func CalculateMemoryType(memoryTypeNames []string) int64 {
 //
 // Example:
 //
-//	GetMemoryTypeHuman(3) returns ["raw", "semantic"]
+//	GetMemoryTypeHuman(17) returns ["raw", "memory_facts"]
 func GetMemoryTypeHuman(memoryType int64) []string {
 	var result []string
 	if memoryType&int64(MemoryTypeRaw) != 0 {
 		result = append(result, "raw")
 	}
-	if memoryType&int64(MemoryTypeSemantic) != 0 {
-		result = append(result, "semantic")
-	}
-	if memoryType&int64(MemoryTypeEpisodic) != 0 {
-		result = append(result, "episodic")
-	}
-	if memoryType&int64(MemoryTypeProcedural) != 0 {
-		result = append(result, "procedural")
+	if memoryType&int64(MemoryTypeFacts) != 0 {
+		result = append(result, "memory_facts")
 	}
 	return result
 }
 
 // MemoryTypeNames returns every memory type name in canonical bit-flag order.
 func MemoryTypeNames() []string {
-	return GetMemoryTypeHuman(MemoryTypeRaw | MemoryTypeSemantic | MemoryTypeEpisodic | MemoryTypeProcedural)
+	return GetMemoryTypeHuman(MemoryTypeRaw | MemoryTypeFacts)
 }
 
 // MemoryDAO handles all Memory-related database operations
@@ -264,6 +258,7 @@ func (dao *MemoryDAO) GetWithOwnerNameByID(ctx context.Context, db *gorm.DB, id 
 	querySQL := `
 		SELECT m.id, m.name, m.avatar, m.user_id, m.tenant_id, m.memory_type,
 			m.storage_type, m.embd_id, m.tenant_embd_id, m.llm_id, m.tenant_llm_id,
+			m.decision_id, m.tenant_decision_id, m.rerank_id, m.tenant_rerank_id,
 			m.permissions, m.description, m.memory_size, m.forgetting_policy,
 			m.temperature, m.system_prompt, m.user_prompt, m.create_time, m.create_date,
 			m.update_time, m.update_date,
@@ -313,6 +308,7 @@ func (dao *MemoryDAO) ListByQuery(query *gorm.DB, ownerIDs, memoryTypes []string
 	}
 	query = query.Select(`memory.id, memory.name, memory.avatar, memory.user_id, memory.tenant_id, memory.memory_type,
 			memory.storage_type, memory.embd_id, memory.tenant_embd_id, memory.llm_id, memory.tenant_llm_id,
+			memory.decision_id, memory.tenant_decision_id, memory.rerank_id, memory.tenant_rerank_id,
 			memory.permissions, memory.description, memory.memory_size, memory.forgetting_policy,
 			memory.temperature, memory.system_prompt, memory.user_prompt, memory.create_time, memory.create_date,
 			memory.update_time, memory.update_date, owner.nickname AS owner_name`).

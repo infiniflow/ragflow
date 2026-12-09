@@ -20,13 +20,13 @@ import memoryService from '@/services/memory-service';
 import { useQuery } from '@tanstack/react-query';
 import { useContext } from 'react';
 
-export const enum MemoryApiAction {
+export const enum MemoryListApiAction {
   FetchMemoryList = 'fetchMemoryList',
 }
 
 export const MemoryKeys = {
   list: (accessUserId?: string) =>
-    [MemoryApiAction.FetchMemoryList, accessUserId] as const,
+    [MemoryListApiAction.FetchMemoryList, accessUserId] as const,
 };
 
 export const useFetchAllMemoryList = (accessUserId?: string | null) => {

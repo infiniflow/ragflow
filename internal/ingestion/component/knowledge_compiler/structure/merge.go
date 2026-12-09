@@ -36,7 +36,9 @@ Merge strategy:
 3. If one item has a null/missing value and the other has data, keep the data.
 4. For list fields, combine unique elements from both.
 5. Do not invent new information not present in the inputs.
-6. Return the result in the exact JSON format of the input items.`
+6. A merge must never lose a specific: keep every number, count, date, duration, name, title and unit that either item states. When the two items assert different values for the same field, keep both values in the merged field instead of discarding one.
+7. Only merge items that state the same claim or describe the same entity. Two different claims that happen to share a subject stay separate items.
+8. Return the result in the exact JSON format of the input items.`
 
 const mergeUserPrompt = "Item A (existing):\n%s\n\nItem B (incoming):\n%s"
 

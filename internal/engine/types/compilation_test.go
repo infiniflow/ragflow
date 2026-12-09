@@ -119,3 +119,46 @@ func matchesCompilationFilter(row, filter map[string]any) bool {
 	}
 	return true
 }
+
+// TestFilterExclusionsKeepsListElementsIndependent pins the two must_not
+// shapes: a single map is one exclusion (negated as a whole), a list is one
+// exclusion per element. Merging the list into one map would turn
+// "not forgotten and not scaffolding" into "not (scaffolding and forgotten)"
+// and let every ordinary forgotten row through.
+func TestFilterExclusionsKeepsListElementsIndependent(t *testing.T) {
+	forget := map[string]any{"exists": "forget_at"}
+	graph := map[string]any{"message_type": []string{"entity", "link"}}
+
+	if got := FilterExclusions(forget); len(got) != 1 || got[0]["exists"] != "forget_at" {
+		t.Fatalf("map form = %#v, want the map as one exclusion", got)
+	}
+	list := []any{forget, graph}
+	if got := FilterExclusions(list); len(got) != 2 || got[0]["exists"] != "forget_at" {
+		t.Fatalf("list form = %#v, want one exclusion per element", got)
+	}
+	if got := FilterExclusions([]map[string]any{forget, graph}); len(got) != 2 {
+		t.Fatalf("typed list form = %#v, want one exclusion per element", got)
+	}
+	for _, value := range []any{nil, "forget_at", 1, []any{"forget_at"}} {
+		if got := FilterExclusions(value); len(got) != 0 {
+			t.Fatalf("FilterExclusions(%#v) = %#v, want none", value, got)
+		}
+	}
+}
+
+func TestLoneExistsField(t *testing.T) {
+	if field, ok := LoneExistsField(map[string]any{"exists": "forget_at"}); !ok || field != "forget_at" {
+		t.Fatalf("LoneExistsField = (%q, %v), want (forget_at, true)", field, ok)
+	}
+	for _, condition := range []map[string]any{
+		nil,
+		{},
+		{"exists": ""},
+		{"exists": "forget_at", "message_type": []string{"entity"}},
+		{"message_type": "entity"},
+	} {
+		if field, ok := LoneExistsField(condition); ok {
+			t.Fatalf("LoneExistsField(%#v) = (%q, true), want false", condition, field)
+		}
+	}
+}

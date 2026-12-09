@@ -1,5 +1,6 @@
 import {
   buildOperatorNode,
+  buildPipelineOperatorNodes,
   getOperatorType,
   mergePipelineOperatorForm,
   transformApiConfigToForm,
@@ -398,6 +399,117 @@ describe('mergePipelineOperatorForm', () => {
     );
 
     expect(merged.vision?.llm_id).toBe('');
+  });
+});
+
+describe('memory pipeline graph', () => {
+  const memoryDsl = {
+    components: {
+      'MemoryMessage:memory_notes': {
+        obj: { component_name: 'MemoryMessage', params: {} },
+        upstream: [],
+        downstream: ['Compiler:memory_notes'],
+      },
+      'Compiler:memory_notes': {
+        obj: {
+          component_name: 'Compiler',
+          params: { builtin_compiler_id: 'memory_notes' },
+        },
+        upstream: ['MemoryMessage:memory_notes'],
+        downstream: [],
+      },
+    },
+    graph: {
+      nodes: [
+        {
+          id: 'MemoryMessage:memory_notes',
+          data: {
+            label: 'MemoryMessage',
+            name: 'MemoryMessage:memory_notes',
+          },
+          position: { x: 0, y: 0 },
+          type: 'ragNode',
+        },
+        {
+          id: 'Compiler:memory_notes',
+          data: { label: 'Compiler', name: 'Compiler:memory_notes' },
+          position: { x: 200, y: 0 },
+          type: 'compilationNode',
+        },
+      ],
+      edges: [
+        {
+          id: 'e1',
+          source: 'MemoryMessage:memory_notes',
+          sourceHandle: 'start',
+          target: 'Compiler:memory_notes',
+          targetHandle: 'end',
+        },
+      ],
+    },
+  } as any;
+
+  it('starts from the memory entry instead of File and keeps the compiler selection', () => {
+    const nodes = buildPipelineOperatorNodes(memoryDsl);
+
+    // The entry node carries no operator form, so only the Compiler is a tab.
+    expect(nodes.map((node) => node.data.operatorId)).toEqual([
+      'Compiler:memory_notes',
+    ]);
+    // The params live in dsl.components and must reach the operator form, or the
+    // compiler field opens empty.
+    expect(nodes[0].data.form.builtin_compiler_id).toBe('memory_notes');
+  });
+
+  it('keeps the File-pipeline behaviour when the root is File', () => {
+    const fileDsl = {
+      components: {
+        File: {
+          obj: { component_name: 'File', params: {} },
+          upstream: [],
+          downstream: ['Compiler:general'],
+        },
+        'Compiler:general': {
+          obj: {
+            component_name: 'Compiler',
+            params: { builtin_compiler_id: 'memory_facts' },
+          },
+          upstream: ['File'],
+          downstream: [],
+        },
+      },
+      graph: {
+        nodes: [
+          {
+            id: 'File',
+            data: { label: 'File', name: 'File' },
+            position: { x: 0, y: 0 },
+            type: 'beginNode',
+          },
+          {
+            id: 'Compiler:general',
+            data: { label: 'Compiler', name: 'Compiler:general' },
+            position: { x: 200, y: 0 },
+            type: 'compilationNode',
+          },
+        ],
+        edges: [
+          {
+            id: 'e1',
+            source: 'File',
+            sourceHandle: 'start',
+            target: 'Compiler:general',
+            targetHandle: 'end',
+          },
+        ],
+      },
+    } as any;
+
+    const nodes = buildPipelineOperatorNodes(fileDsl);
+    expect(nodes.map((node) => node.data.operatorId)).toEqual([
+      'Compiler:general',
+    ]);
+    expect(nodes[0].data.form.builtin_compiler_id).toBe('memory_facts');
   });
 });
 

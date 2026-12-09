@@ -227,6 +227,9 @@ type NoulCriteria struct {
 	False any `json:"false,omitzero"`
 }
 
+// Choice asks one question whose answers are a fixed set of labels. Criteria
+// maps each label to the criteria that label must meet; the endpoint returns the
+// label it picks plus a probability per label.
 type Choice struct {
 	Instructions any `json:"instructions"`
 	Criteria     any `json:"criteria"`
@@ -257,11 +260,21 @@ func (q Score) MarshalJSON() ([]byte, error) {
 	}{Type: "score", question: question(q)})
 }
 
+// Box asks the endpoint to locate something in the state it is given.
+
 type Box struct {
-	Instructions any
+	Instructions any `json:"instructions"`
 }
 
 func (Box) isQuestion() {}
+
+func (q Box) MarshalJSON() ([]byte, error) {
+	type question Box
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "box", question: question(q)})
+}
 
 type DecideRequest struct {
 	State     any                 `json:"state"`
@@ -272,13 +285,30 @@ type DecideRequest struct {
 const MaxDecisionQuestions = 16
 
 type DecisionAnswer struct {
-	Type          string             `json:"type"`
-	Noul          *float64           `json:"noul,omitempty"`
-	Choice        *string            `json:"choice,omitempty"`
-	Score         *float64           `json:"score,omitempty"`
+	Type string `json:"type"`
+	// Noul is the probability the question's statement holds, for a noul answer.
+	Noul *float64 `json:"noul,omitempty"`
+	// Choice is the label the endpoint picked, for a choice answer.
+	Choice *string `json:"choice,omitempty"`
+	// Score is the numeric answer, for a score answer.
+	Score *float64 `json:"score,omitempty"`
+	// Probabilities is the per-label distribution that ranks the labels. It is
+	// what a caller reads instead of guessing from Confidence: the winning label
+	// stays the same, but the margin between labels lives here.
 	Probabilities map[string]float64 `json:"probabilities,omitempty"`
-	Confidence    *float64           `json:"confidence,omitempty"`
-	Legend        map[string]string  `json:"legend,omitempty"`
+	// Confidence is the endpoint's own confidence in its answer. It is not the
+	// winning probability, so the two are reported separately.
+	Confidence *float64 `json:"confidence,omitempty"`
+	// Legend labels the scores of a score answer.
+	Legend map[string]string `json:"legend,omitempty"`
+}
+
+// ChosenLabel returns the choice label of one answer, if the answer is a choice.
+func (a DecisionAnswer) ChosenLabel() (string, bool) {
+	if a.Choice == nil || strings.TrimSpace(*a.Choice) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(*a.Choice), true
 }
 
 type DecideResponse struct {

@@ -189,6 +189,33 @@ func TestSearchByRegexpRejectsEmptyIndexNames(t *testing.T) {
 	}
 }
 
+// TestFilterRendersNumericMessageIDs unquoted pins the graph arm's id list.
+// message_id is an integer column (conf/message_infinity_mapping.json), so a
+// quoted IN would compare a number to text and silently match nothing. The
+// graph arm therefore sends int64 values, which must render as bare numbers.
+func TestFilterRendersNumericMessageIDs(t *testing.T) {
+	condition := equivalentConditionToStr(map[string]interface{}{
+		"memory_id":  []string{"mem-1"},
+		"message_id": []interface{}{int64(1699999999999999999), int64(42)},
+		"status":     1,
+	}, nil)
+
+	for _, want := range []string{
+		"message_id IN (1699999999999999999, 42)",
+		"memory_id='mem-1'",
+	} {
+		if !strings.Contains(condition, want) {
+			t.Errorf("condition %q is missing %q", condition, want)
+		}
+	}
+	if strings.Contains(condition, "'1699999999999999999'") {
+		t.Errorf("condition %q quoted an integer message id", condition)
+	}
+	if strings.Contains(condition, "message_id_kwd") {
+		t.Errorf("condition %q renamed the integer message_id column", condition)
+	}
+}
+
 // A prefix must reach Infinity as an anchored regex; the doc scope must survive.
 func TestChunkIDPrefixFilterUsesRegex(t *testing.T) {
 	const docID = "d7c44b97f2544a3e99a8ca698e25ab0f"

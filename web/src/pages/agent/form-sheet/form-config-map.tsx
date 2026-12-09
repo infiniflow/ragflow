@@ -21,6 +21,7 @@ import InvokeForm from '../form/invoke-form';
 import IterationForm from '../form/iteration-form';
 import IterationStartForm from '../form/iteration-start-from';
 import KeenableForm from '../form/keenable-form';
+import MemoryMessageForm from '../form/memory-message-form';
 import SofyaForm from '../form/sofya-form';
 import DatacircleForm from '../form/datacircle-form';
 import Search1APICrawlForm from '../form/search1api-crawl-form';
@@ -248,6 +249,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.Compiler]: {
     component: CompilationForm,
+  },
+  [Operator.MemoryMessage]: {
+    component: MemoryMessageForm,
   },
   [Operator.DataOperations]: {
     component: DataOperationsForm,

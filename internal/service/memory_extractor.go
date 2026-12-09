@@ -45,7 +45,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
-	"ragflow/internal/entity/models"
+	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
@@ -55,6 +55,29 @@ import (
 // memoryTimeLayout is the storage format for valid_at / invalid_at: a
 // server-local wall-clock string ("YYYY-MM-DD HH:MM:SS"), never UTC-shifted.
 const memoryTimeLayout = "2006-01-02 15:04:05"
+
+// NormalizeConversationAt accepts the wire formats a client may use for the
+// moment a turn happened and returns it in memoryTimeLayout. Imported history
+// is the reason this exists: extraction resolves relative dates against the
+// turn time, and without it the model anchors "March 29" to its own clock.
+func NormalizeConversationAt(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", nil
+	}
+	for _, layout := range []string{
+		memoryTimeLayout,
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	} {
+		if parsed, err := time.ParseInLocation(layout, value, time.Local); err == nil && isValidMemoryTime(parsed) {
+			return parsed.Format(memoryTimeLayout), nil
+		}
+	}
+	return "", fmt.Errorf("conversation_at %q is not a valid timestamp", value)
+}
 
 const (
 	memoryTaskLeaseTTL            = 2 * time.Minute
@@ -72,11 +95,11 @@ var (
 var errPermanentMemoryTask = errors.New("memory: permanent task failure")
 
 // errMemoryChatCall marks a failed chat model call, for example an exhausted
-// quota. Python's chat models answer such failures in band ("**ERROR**: ..."),
-// which leaves the extraction empty and completes the task with
-// "No memory extracted from raw message." instead of failing it, so Go reports
-// the same outcome instead of retrying or failing the task. Embedding failures
-// are not marked: Python raises there and fails the task.
+// quota. It is transient: the task is retried with backoff instead of being
+// completed with no rows. Completing it would punch a permanent hole in the
+// bank (the window is never extracted again, so its facts cannot be recalled by
+// any later query), and a quota or gateway failure says nothing about the
+// conversation. Embedding failures are not marked: they fail the task directly.
 var errMemoryChatCall = errors.New("memory: chat model call failed")
 
 // memoryNoExtractionProgress is the task progress message Python reports when
@@ -110,20 +133,93 @@ const (
 )
 
 // extractedMemory is one LLM-extracted memory item ready for persistence.
+//
+// The row carries no grouping value: consolidation derives the merge partition
+// from MessageType plus Meta.FactType when it reads the row, so a new pipeline
+// adds no column and no vocabulary.
 type extractedMemory struct {
 	MessageID   int64  `json:"message_id"`
 	MessageType string `json:"message_type"`
-	Content     string `json:"content"`
-	ValidAt     string `json:"valid_at"`
-	InvalidAt   string `json:"invalid_at,omitempty"` // empty means still valid
+	// Meta is the rest of what the pipeline extracted (classification, entities,
+	// evidence). It is stored in the row's generic `meta` column.
+	Meta    memoryRowMeta `json:"meta,omitempty"`
+	Content string        `json:"content"`
+	// ValidAt is the row's as-of anchor: when the statement became true. It
+	// mirrors OccurredStart and falls back to the moment the conversation said
+	// the statement (mentioned_at) for a fact with no occurrence window.
+	ValidAt string `json:"valid_at"`
+	// InvalidAt is only ever written by the consolidation pass, when a newer
+	// statement supersedes this one. Extraction leaves it empty: an event that
+	// has ended is still a true statement about the past, and closing the row
+	// would hide it from every as-of read.
+	InvalidAt string `json:"invalid_at,omitempty"`
+	// OccurredStart/OccurredEnd are the event's own window, kept apart from the
+	// validity columns. "When did X happen" is answered from these, while
+	// valid_at/invalid_at answer "is this still the current state". An ongoing
+	// event omits OccurredEnd.
+	OccurredStart string `json:"occurred_start,omitempty"`
+	OccurredEnd   string `json:"occurred_end,omitempty"`
+}
+
+// A window can span multiple turns. Turn numbers are one-based within the raw
+// message and identify candidates in the input window, not exact attribution.
+type memoryFactSource struct {
+	RawMessageID        string `json:"raw_message_id,omitempty"`
+	WindowID            string `json:"window_id"`
+	StartByte           int    `json:"start_byte"`
+	EndByte             int    `json:"end_byte"`
+	TurnNumbers         []int  `json:"turn_numbers,omitempty"`
+	Evidence            string `json:"evidence,omitempty"`
+	EvidenceTurnNumbers []int  `json:"evidence_turn_numbers,omitempty"`
+	windowText          string
+	turnSpans           []memoryTurnSpan
+}
+
+type memoryTurnSpan struct{ start, end, number int }
+
+func memoryWindowSources(taskID, conversation string, turns []MemoryTurn) map[string]memoryFactSource {
+	spans := make([]memoryTurnSpan, 0, len(turns))
+	pos := 0
+	for i, turn := range turns {
+		text := renderTranscript([]MemoryTurn{turn})
+		spans = append(spans, memoryTurnSpan{pos, pos + len(text), i + 1})
+		pos += len(text) + 1
+	}
+	sources := make(map[string]memoryFactSource)
+	cursor := 0
+	for i, window := range splitMemoryWindows(conversation, memoryWindowCharBudget) {
+		if cursor > len(conversation) {
+			break
+		}
+		offset := strings.Index(conversation[cursor:], window)
+		if offset < 0 {
+			continue
+		}
+		start := cursor + offset
+		end := start + len(window)
+		id := fmt.Sprintf("%s#%d", taskID, i)
+		source := memoryFactSource{WindowID: id, StartByte: start, EndByte: end, windowText: window}
+		for _, turn := range spans {
+			if turn.start < end && start < turn.end {
+				source.TurnNumbers = append(source.TurnNumbers, turn.number)
+				source.turnSpans = append(source.turnSpans, turn)
+			}
+		}
+		sources[id] = source
+		cursor = end
+	}
+	return sources
 }
 
 type memoryExtractionCheckpoint struct {
-	MessageID   string `json:"message_id"`
-	MessageType string `json:"message_type"`
-	Content     string `json:"content"`
-	ValidAt     string `json:"valid_at"`
-	InvalidAt   string `json:"invalid_at,omitempty"`
+	MessageID     string        `json:"message_id"`
+	MessageType   string        `json:"message_type"`
+	Meta          memoryRowMeta `json:"meta,omitempty"`
+	Content       string        `json:"content"`
+	ValidAt       string        `json:"valid_at"`
+	InvalidAt     string        `json:"invalid_at,omitempty"`
+	OccurredStart string        `json:"occurred_start,omitempty"`
+	OccurredEnd   string        `json:"occurred_end,omitempty"`
 }
 
 // HandleSaveToMemoryTask claims and resumes one durable memory task. The NATS
@@ -182,6 +278,9 @@ func (s *MemoryMessageService) runClaimedMemoryTask(ctx context.Context, task *e
 	resumeTask := s.resumeMemoryTask
 	if s.resumeTask != nil {
 		resumeTask = s.resumeTask
+	}
+	if memoryTaskKind(task) == entity.MemoryTaskKindConsolidate {
+		resumeTask = s.resumeConsolidationTask
 	}
 	err := func() (err error) {
 		defer func() {
@@ -267,6 +366,15 @@ func (s *MemoryMessageService) failTaskMissingDurableState(ctx context.Context, 
 	}
 	common.Warn(failure.Error())
 	return MemoryTaskAcknowledge, failure
+}
+
+// memoryTaskKind reads the task's state machine. Rows written before the kind
+// column existed are extraction tasks.
+func memoryTaskKind(task *entity.MemoryTask) string {
+	if task == nil || strings.TrimSpace(task.Kind) == "" {
+		return entity.MemoryTaskKindExtract
+	}
+	return task.Kind
 }
 
 // memoryTaskRetryDelay applies bounded exponential backoff using the attempt
@@ -384,6 +492,24 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 				return fmt.Errorf("memory: task %s lost its lease before storage checkpoint", task.TaskID)
 			}
 			task.State = entity.MemoryTaskStateStored
+			mem, cfgErr := s.memories.getMemoryConfig(ctx, task.MemoryID)
+			if cfgErr == nil {
+				// The session's own order is a property no fact row carries: one
+				// statement is one claim, and a question about the order the user
+				// raised things cannot be answered from claims alone. Derive it
+				// here, where the transcript is in hand and the order is known.
+				s.storeSessionTopics(ctx, mem, msg, task)
+			}
+			if len(task.Extraction) > 0 {
+				// Extraction stored rows; merge them into observations. The pass
+				// runs on its own durable task, so a failure here only delays
+				// consolidation and never fails the extraction that just stored.
+				if cfgErr == nil {
+					s.requestMemoryConsolidation(ctx, mem)
+				} else {
+					common.Warn(fmt.Sprintf("memory: skip consolidation request for %s: %v", task.MemoryID, cfgErr))
+				}
+			}
 
 		case entity.MemoryTaskStateStored:
 			progressMsg := "Message saved successfully."
@@ -425,24 +551,27 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 	if len(memoryTypes) == 0 {
 		memoryTypes = dao.GetMemoryTypeHuman(mem.Memory.MemoryType)
 	}
-	extractTypes := getTypesToExtract(memoryTypes)
-	if len(extractTypes) == 0 {
+	kinds := resolveMemoryCompileKinds(memoryTypes)
+	if len(kinds) == 0 {
 		return []extractedMemory{}, nil
 	}
 
-	extracted, err := s.extractByLLM(ctx, mem, extractTypes, msg, task.TaskID)
+	extracted, err := s.extractByLLM(ctx, mem, kinds, msg, task.TaskID)
 	if err != nil {
-		if !errors.Is(err, errMemoryChatCall) {
-			return nil, err
+		if errors.Is(err, errMemoryChatCall) {
+			// A failed model call says nothing about the conversation, and the
+			// window it covered is never revisited once the task completes: the
+			// rows it would have produced become permanently unreachable. Retry
+			// the task with backoff instead of completing it with no rows; the
+			// attempt cap turns a lasting failure into a visible task failure.
+			common.Warn(fmt.Sprintf("memory: chat model call failed while extracting task %s: %v", task.TaskID, err))
 		}
-		// A failed chat model call leaves nothing to extract, and Python
-		// reports it as "No memory extracted from raw message." instead of a
-		// task failure.
-		common.Warn(fmt.Sprintf("memory: chat model call failed while extracting task %s: %v", task.TaskID, err))
-		return []extractedMemory{}, nil
+		return nil, err
 	}
-	materialized := materializeMemoryExtraction(ctx, extracted, memoryNow(), s.kvrocksClient)
-	return materialized, nil
+	materialized := materializeMemoryExtraction(ctx, extracted, memoryReferenceTime(msg), s.kvrocksClient)
+	// Dedupe repeats before the checkpoint is persisted: one message often yields
+	// the same statement twice, and a resumed task must not store it twice.
+	return dedupeExtractedFacts(materialized), nil
 }
 
 // storeMemoryTaskExtraction embeds and stores a previously checkpointed result.
@@ -457,6 +586,10 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 	if s.memories == nil {
 		return errors.New("memory: memory service is not initialized")
 	}
+	extracted = dedupeExtractedFacts(extracted)
+	if len(extracted) == 0 {
+		return nil
+	}
 	mem, err := s.memories.getMemoryConfig(ctx, task.MemoryID)
 	if err != nil {
 		return classifyMemoryTaskDependencyError(err)
@@ -468,127 +601,175 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 	for _, item := range extracted {
 		messages = append(messages, buildExtractedMessage(task.SourceID, task.MemoryID, msg, item))
 	}
-	if err = s.embedAndSaveMessages(ctx, mem, messages); err != nil {
+	vectors, err := s.embedAndSaveMessagesWithVectors(ctx, mem, messages)
+	if err != nil {
 		return classifyMemoryTaskDependencyError(err)
 	}
+	// The networks are written after the facts they describe: the links have to
+	// point at message ids that now exist. A failure here degrades recall, never
+	// the extraction itself, so it is logged and not retried.
+	//
+	// The entity pass resolves spellings against what the memory already knows,
+	// so it reads the candidate rows once for the whole batch (see
+	// memory_entity_resolver.go). A resolver that cannot read them degrades to
+	// the plain canonical key instead of failing the extraction.
+	// Entity and link rows are stamped with the same clock as the facts they
+	// describe, so an imported turn does not scatter 2024 facts across a 2026
+	// graph.
+	now := memoryReferenceTime(msg).Format(memoryTimeLayout)
+	recent := s.loadRecentMemoryRows(ctx, mem, factTypesOf(extracted), memoryRecentRowWindow)
+	resolver := s.resolveMemoryEntities(ctx, mem, entityNamesOf(extracted), now)
+	s.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(extracted, resolver), now)
+	s.writeMemoryLinks(ctx, mem, msg, extracted, vectors, recent, now)
 	return nil
 }
 
-// extractByLLM mirrors Python extract_by_llm: build the system/user
-// prompts from the memory config, chat with the configured model, and
-// parse the JSON result into per-type extracted items.
-func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, extractTypes []string, msg MemoryMessage, taskID string) ([]extractedMemory, error) {
-	systemPrompt := ""
-	if mem.SystemPrompt != nil {
-		systemPrompt = *mem.SystemPrompt
-	}
-	if strings.TrimSpace(systemPrompt) == "" {
-		systemPrompt = PromptAssembler{}.AssembleSystemPrompt(extractTypes)
-	}
-
-	conversation := fmt.Sprintf("User Input: %s\nAgent Response: %s", msg.UserInput, msg.AgentResponse)
-	now := memoryNow().Format(memoryTimeLayout)
-	messages := []models.Message{{Role: "system", Content: systemPrompt}}
-	if mem.UserPrompt != nil && strings.TrimSpace(*mem.UserPrompt) != "" {
-		messages = append(messages,
-			models.Message{Role: "user", Content: *mem.UserPrompt},
-			models.Message{Role: "user", Content: fmt.Sprintf("Conversation: %s\nConversation Time: %s\nCurrent Time: %s", conversation, now, now)},
-		)
-	} else {
-		messages = append(messages, models.Message{Role: "user", Content: PromptAssembler{}.AssembleUserPrompt(conversation, now, now)})
-	}
+// extractByLLM runs the built-in memory pipelines selected by the memory's
+// configured types.
+//
+// Each pipeline is a knowledge-compilation template (memory_facts) executed by
+// the compiler: this worker only supplies the
+// conversation, the memory's model settings and the memory-level prompt
+// customization. Adding or retuning a memory type is a template change, not a
+// change here.
+func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds []string, msg MemoryMessage, taskID string) ([]extractedMemory, error) {
+	// Every turn carries its own time: that is the reference for relative dates.
+	// Without it the template would have to guess "yesterday" from the model's
+	// clock. A batched session renders as one multi-turn transcript, so a later
+	// turn can refine or contradict an earlier one inside a single extraction.
+	conversation := renderTranscript(msg.turns())
+	// The compiler stamps provenance with the chunk id; the task id identifies
+	// the conversation, and each window adds its own index.
+	sourceID := taskID
 
 	// Python prefers tenant_llm_id and falls back to llm_id.
 	llmRef := mem.LLMID
 	if mem.TenantLLMID != nil && *mem.TenantLLMID != "" {
 		llmRef = *mem.TenantLLMID
 	}
-	// The classification pre-resolve also seeds the failover orchestration:
-	// its model becomes the first attempt, so a successful classification
-	// probe is never thrown away and re-resolved against a possibly different
-	// member (which could fail transiently and degrade the extraction to an
-	// empty result).
-	var seed *models.ChatModel
-	resolveChatModel := func(ctx context.Context) (*models.ChatModel, error) {
-		if seed != nil {
-			model := seed
-			seed = nil // one-shot: later attempts re-resolve from llmRef
-			return model, nil
+	runCtx := permission.WithTenantID(ctx, mem.TenantID)
+	_ = s.updateTaskProgress(ctx, taskID, 0.15, "Prepared conversation and models.")
+
+	// The conversation is handed over as windows and each window gets its own
+	// extraction call (the compile stage is told ChunksPerBatch=1). Extraction
+	// volume is what decides whether a specific number, date or name survives:
+	// packing eighty windows into one call makes the model summarise the
+	// conversation instead of extracting it. Duplicates that per-window calls
+	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
+	// across conversations, by consolidation.
+	chunks := memoryConversationChunks(sourceID, conversation, s.memorySessionContext(ctx, mem, msg), memoryScopeContext(mem))
+	windowSources := memoryWindowSources(sourceID, conversation, msg.turns())
+	collected := make([]extractedMemory, 0, len(kinds))
+	for _, kind := range kinds {
+		items, err := s.compileMemoryKind(runCtx, mem, kind, chunks, llmRef, sourceID, taskID, memoryReferenceTime(msg), windowSources)
+		if err != nil {
+			// A model that cannot be resolved (deleted, no access, malformed
+			// provider config) will never resolve on retry: keep it permanent.
+			if errors.Is(err, errModelConfigUnavailable) {
+				return nil, err
+			}
+			return nil, err
 		}
-		return NewModelFactory().NewChatModel(permission.WithTenantID(ctx, mem.TenantID), llmRef)
+		collected = append(collected, items...)
 	}
-	// Keep the original classification for a resolution failure: confirmed
-	// missing dependencies stay permanent, transient lookups stay retriable.
-	if _, err := resolveChatModel(permission.WithTenantID(ctx, mem.TenantID)); err != nil {
-		return nil, fmt.Errorf("resolve chat model: %w", classifyMemoryTaskDependencyError(err))
-	}
-
-	_ = s.updateTaskProgress(ctx, taskID, 0.15, "Prepared prompts and LLM.")
-	temperature := mem.Temperature
-	// Group failover: a gp- reference whose member fails the extraction call
-	// flips inactive and retries on the next member. Exhaustion still lands
-	// in the empty-extraction outcome below, the same as one failed call.
-	var resp *models.ChatResponse
-	err := dao.InvokeWithGroupFailover(ctx, s.db, mem.TenantID, entity.ModelTypeChat, llmRef,
-		resolveChatModel, resolveChatModel,
-		func(ctx context.Context, chatModel *models.ChatModel) error {
-			r, callErr := chatModel.ChatWithMessages(ctx, messages, &models.ChatConfig{Temperature: &temperature}, nil)
-			resp = r
-			return callErr
-		}, func(m *models.ChatModel) string { return m.ModelID },
-		AuxChatFailoverCanRetry)
-	if err != nil {
-		return nil, fmt.Errorf("%w: chat model: %w", errMemoryChatCall, err)
-	}
-	if resp == nil || resp.Answer == nil {
-		return nil, fmt.Errorf("%w: empty response from chat model", errMemoryChatCall)
-	}
-	if llmErr := memoryLLMError(*resp.Answer); llmErr != "" {
-		// The driver reports the failure as answer text, so the extraction is
-		// unusable: log it and report an empty extraction, the same outcome
-		// Python produces for the same payload.
-		common.Warn(fmt.Sprintf("memory: chat model failed for task %s: %s", taskID, llmErr))
-		return nil, nil
-	}
-
-	return parseMemoryExtraction(*resp.Answer, extractTypes), nil
+	return collected, nil
 }
 
-// memoryLLMError returns the failure a chat driver reports as answer text
-// instead of a Go error. Drivers mirror the Python convention of answering
-// with a "**ERROR**: <detail>" payload, which leaves no JSON to parse, so the
-// caller reports an empty extraction. An empty return means the answer carries
-// no error marker.
-func memoryLLMError(answer string) string {
-	const marker = "**ERROR**"
-	idx := strings.Index(answer, marker)
-	if idx < 0 {
-		return ""
+// memoryEarlierContextPrelude marks text the compiler must read but not extract
+// from: the earlier turns of the same session, which are how a later turn's
+// "the same one" or "that approach" becomes a statement with a referent.
+const memoryEarlierContextPrelude = "Earlier conversation (context only — do not extract from it):\n"
+
+// memoryWindowHeader labels one window among several, so a batch the compiler
+// packs from two windows still shows which text is contiguous.
+const memoryWindowHeader = "Conversation window %d/%d:\n"
+
+// memoryScopeHeader labels the memory's own scope. hindsight's retain request
+// carries the same line ahead of the chunk ("Context: ..."), and it is what lets
+// the extractor read "the app" as the bank's subject instead of leaving the
+// reference in the statement for a reader who no longer has the conversation.
+const memoryScopeHeader = "Context: "
+
+// memoryConversationChunks cuts a conversation into the chunks the compiler
+// batches over: one per window, each cut at a turn or sentence boundary, with
+// the session's earlier turns attached to the first as read-only context and the
+// memory's scope carried on every window (hindsight's per-request `Context:`
+// line).
+//
+// The budget is hindsight's retain chunker (3000 characters): that is the size
+// its extraction prompt was tuned for, and the compiler's own PackBatches then
+// groups several windows into one model call when the window allows it.
+func memoryConversationChunks(sourceID, conversation, earlier, scope string) []kccommon.Chunk {
+	windows := splitMemoryWindows(conversation, memoryWindowCharBudget)
+	if len(windows) == 0 {
+		windows = []string{conversation}
 	}
-	detail := strings.TrimPrefix(strings.TrimSpace(answer[idx+len(marker):]), ":")
-	if strings.TrimSpace(detail) == "" {
-		return "chat model returned an error without detail"
+	if earlier = strings.TrimSpace(earlier); earlier != "" {
+		windows[0] = memoryEarlierContextPrelude + earlier + "\n\n" + windows[0]
 	}
-	return strings.TrimSpace(detail)
+	chunks := make([]kccommon.Chunk, 0, len(windows))
+	for i, window := range windows {
+		if len(windows) > 1 {
+			window = fmt.Sprintf(memoryWindowHeader, i+1, len(windows)) + window
+		}
+		if scope != "" {
+			window = memoryScopeHeader + scope + "\n\n" + window
+		}
+		chunks = append(chunks, kccommon.Chunk{
+			ID:   fmt.Sprintf("%s#%d", sourceID, i),
+			Text: window,
+		})
+	}
+	return chunks
 }
 
-// materializeMemoryExtraction assigns stable message ids and timestamp
-// fallbacks before the extraction checkpoint is persisted. kv is the kvrocks
-// client used to mint raw-message ids; a nil client falls back to wall-clock
-// ids.
-func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemory, now time.Time, kv *kvrocks.Client) []extractedMemory {
+func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemory, reference time.Time, kv *kvrocks.Client) []extractedMemory {
+	anchor := reference.Format(memoryTimeLayout)
 	materialized := make([]extractedMemory, len(extracted))
 	for i, item := range extracted {
 		item.MessageID = generateRawMessageID(ctx, kv)
-		item.ValidAt = formatMemoryTime(item.ValidAt, now)
+		item.ValidAt = formatMemoryTime(item.ValidAt, reference)
+		// A fact cannot start being true after the turn that states it, but the
+		// extractor resolves bare dates ("March 29") against its own calendar and
+		// answers with the current year. Clamping to the turn keeps the stored
+		// timeline ordered by conversation instead of by extraction day, which is
+		// what the reading side compares when it has to pick the latest version.
+		if parsed, err := time.ParseInLocation(memoryTimeLayout, item.ValidAt, time.Local); err == nil && parsed.After(reference) {
+			item.ValidAt = anchor
+		}
+		// Invalid or year-0000 occurred_start clears to "" rather than fabricating the
+		// conversation timestamp; a valid future occurrence still clamps to the turn.
+		if normalized, ok := normalizeMemoryTime(item.OccurredStart); ok {
+			item.OccurredStart = normalized
+			if parsed, err := time.ParseInLocation(memoryTimeLayout, item.OccurredStart, time.Local); err == nil && parsed.After(reference) {
+				item.OccurredStart = anchor
+			}
+		} else {
+			item.OccurredStart = ""
+		}
+		// An ended event keeps its end; a missing one stays missing (the event is
+		// still going on) and is not replaced by the extraction clock.
+		item.OccurredEnd, _ = normalizeMemoryTime(item.OccurredEnd)
 		// An invalid_at the model made up normalizes to "", which persists as
 		// nil and leaves the memory valid (Python stores nothing via
-		// fallback=""). Falling back to now here would instead expire the
-		// memory at extraction time. valid_at keeps its now fallback above.
+		// fallback=""). Falling back to reference here would instead expire the
+		// memory at extraction time. valid_at keeps its reference fallback above.
 		item.InvalidAt, _ = normalizeMemoryTime(item.InvalidAt)
 		materialized[i] = item
 	}
 	return materialized
+}
+
+// memoryReferenceTime is the clock a turn's facts are anchored to: the turn's
+// own time when the client supplied one (imported history), otherwise the
+// moment extraction runs (a live turn).
+func memoryReferenceTime(msg MemoryMessage) time.Time {
+	if msg.CreatedAt != "" {
+		if parsed, err := time.ParseInLocation(memoryTimeLayout, msg.CreatedAt, time.Local); err == nil && isValidMemoryTime(parsed) {
+			return parsed
+		}
+	}
+	return memoryNow()
 }
 
 // encodeMemoryExtraction converts typed extraction output to the JSON column type.
@@ -596,11 +777,14 @@ func encodeMemoryExtraction(extracted []extractedMemory) (entity.JSONSlice, erro
 	checkpoint := make([]memoryExtractionCheckpoint, len(extracted))
 	for i, item := range extracted {
 		checkpoint[i] = memoryExtractionCheckpoint{
-			MessageID:   strconv.FormatInt(item.MessageID, 10),
-			MessageType: item.MessageType,
-			Content:     item.Content,
-			ValidAt:     item.ValidAt,
-			InvalidAt:   item.InvalidAt,
+			MessageID:     strconv.FormatInt(item.MessageID, 10),
+			MessageType:   item.MessageType,
+			Meta:          item.Meta,
+			Content:       item.Content,
+			ValidAt:       item.ValidAt,
+			InvalidAt:     item.InvalidAt,
+			OccurredStart: item.OccurredStart,
+			OccurredEnd:   item.OccurredEnd,
 		}
 	}
 	data, err := json.Marshal(checkpoint)
@@ -631,11 +815,14 @@ func decodeMemoryExtraction(encoded entity.JSONSlice) ([]extractedMemory, error)
 			return nil, fmt.Errorf("parse message id %q: %w", item.MessageID, parseErr)
 		}
 		extracted[i] = extractedMemory{
-			MessageID:   messageID,
-			MessageType: item.MessageType,
-			Content:     item.Content,
-			ValidAt:     item.ValidAt,
-			InvalidAt:   item.InvalidAt,
+			MessageID:     messageID,
+			MessageType:   item.MessageType,
+			Meta:          item.Meta,
+			Content:       item.Content,
+			ValidAt:       item.ValidAt,
+			InvalidAt:     item.InvalidAt,
+			OccurredStart: item.OccurredStart,
+			OccurredEnd:   item.OccurredEnd,
 		}
 	}
 	return extracted, nil
@@ -649,11 +836,47 @@ func memoryMessageFromTaskInput(input entity.JSONMap) (MemoryMessage, error) {
 		SessionID:     stringFromJSONMap(input, "session_id"),
 		UserInput:     stringFromJSONMap(input, "user_input"),
 		AgentResponse: stringFromJSONMap(input, "agent_response"),
+		CreatedAt:     stringFromJSONMap(input, "conversation_at"),
+		Turns:         turnsFromTaskInput(input["turns"]),
 	}
 	if msg.AgentID == "" {
 		return MemoryMessage{}, errors.New("agent_id is required")
 	}
+	if anchor := msg.lastTurnAt(); anchor > msg.CreatedAt {
+		msg.CreatedAt = anchor
+	}
 	return msg, nil
+}
+
+// turnsFromTaskInput decodes the optional session batch carried by a task. The
+// value arrives either as the decoded JSON form ([]any of map[string]any) or as
+// the typed form a test builds, so both are accepted.
+func turnsFromTaskInput(value any) []MemoryTurn {
+	var raw []map[string]any
+	switch typed := value.(type) {
+	case nil:
+		return nil
+	case []map[string]any:
+		raw = typed
+	case []any:
+		raw = make([]map[string]any, 0, len(typed))
+		for _, item := range typed {
+			if turn, ok := item.(map[string]any); ok {
+				raw = append(raw, turn)
+			}
+		}
+	default:
+		return nil
+	}
+	turns := make([]MemoryTurn, 0, len(raw))
+	for _, turn := range raw {
+		turns = append(turns, MemoryTurn{
+			UserInput:     stringFromJSONMap(turn, "user_input"),
+			AgentResponse: stringFromJSONMap(turn, "agent_response"),
+			CreatedAt:     stringFromJSONMap(turn, "conversation_at"),
+		})
+	}
+	return turns
 }
 
 // stringFromJSONMap returns the named string value or an empty string.
@@ -666,67 +889,88 @@ func stringFromJSONMap(values entity.JSONMap, key string) string {
 // memory item. Field set matches buildRawMessage except message_type and
 // source_id, which listMemoryMessages uses to aggregate extracts.
 func buildExtractedMessage(sourceID int64, memoryID string, msg MemoryMessage, item extractedMemory) map[string]any {
+	for i := range item.Meta.Sources {
+		item.Meta.Sources[i].RawMessageID = strconv.FormatInt(sourceID, 10)
+	}
 	var storedInvalidAt any
 	if item.InvalidAt != "" {
 		storedInvalidAt = item.InvalidAt
 	}
-	return map[string]any{
+	mentionedAt := memoryReferenceTime(msg).Format(memoryTimeLayout)
+	// valid_at is when the statement happened (occurred_start for a fact),
+	// mentioned_at is when the conversation said it. A statement with no
+	// occurrence window (a conversation fact, a note) is valid from the moment it
+	// was said: falling back to mentioned_at keeps the time arm and the as-of
+	// filter from skipping every such row, because a row with no valid_at at all
+	// matches neither a range nor a recency comparison.
+	validAt := strings.TrimSpace(item.ValidAt)
+	if validAt == "" {
+		// A fact with no separate validity anchor takes the event's own start: the
+		// row became true when it happened, not when the conversation said it.
+		validAt = strings.TrimSpace(item.OccurredStart)
+	}
+	if validAt == "" {
+		validAt = mentionedAt
+	}
+	message := map[string]any{
 		"id":           fmt.Sprintf("%s_%d", memoryID, item.MessageID),
 		"message_id":   item.MessageID,
 		"message_type": item.MessageType,
+		// fact_type is the classification half of the consolidation merge
+		// partition. It is written once here instead of being re-derived from
+		// meta on every pass, so a pass can select one partition server-side.
+		"fact_type":    memoryFactTypeOf(item),
 		"source_id":    sourceID,
 		"memory_id":    memoryID,
 		"user_id":      msg.UserID,
 		"agent_id":     msg.AgentID,
 		"session_id":   msg.SessionID,
 		"content":      item.Content,
-		"valid_at":     item.ValidAt,
+		"valid_at":     validAt,
+		"mentioned_at": mentionedAt,
 		"invalid_at":   storedInvalidAt,
 		"forget_at":    nil,
 		"status":       true,
 	}
+	// The numeric companions are what the engines range-filter on: an as-of or
+	// window query is a comparison on these two, not a parse of the display
+	// strings. A row without an end is open-ended, so its end is the far-future
+	// sentinel and a half-open query stays a plain range.
+	if seconds, ok := memoryEpochSeconds(validAt); ok {
+		message["valid_at_flt"] = seconds
+	}
+	if item.InvalidAt != "" {
+		if seconds, ok := memoryEpochSeconds(item.InvalidAt); ok {
+			message["invalid_at_flt"] = seconds
+		}
+	} else {
+		message["invalid_at_flt"] = float64(memoryOpenEndEpochSeconds)
+	}
+	// The occurrence window is stored apart from the validity columns: it answers
+	// "when did this happen" (and an ended event is still a true statement about
+	// the past), while valid_at/invalid_at answer "is this still the current
+	// state". Both keep a numeric companion so a window question is a range.
+	if item.OccurredStart != "" {
+		message["occurred_start"] = item.OccurredStart
+		if seconds, ok := memoryEpochSeconds(item.OccurredStart); ok {
+			message["occurred_start_flt"] = seconds
+		}
+	}
+	if item.OccurredEnd != "" {
+		message["occurred_end"] = item.OccurredEnd
+		if seconds, ok := memoryEpochSeconds(item.OccurredEnd); ok {
+			message["occurred_end_flt"] = seconds
+		}
+	}
+	if !item.Meta.empty() {
+		message["meta"] = encodeMemoryRowMeta(item.Meta)
+	}
+	return message
 }
 
 // parseMemoryExtraction ports memory.utils.msg_util.get_json_result_from_llm_response
 // plus the per-type flattening in extract_by_llm. Only the configured
 // extract types are collected; unparseable responses yield an empty list.
-func parseMemoryExtraction(answer string, extractTypes []string) []extractedMemory {
-	clean := strings.TrimSpace(answer)
-	clean = strings.TrimPrefix(clean, "```json")
-	clean = strings.TrimPrefix(clean, "```")
-	clean = strings.TrimSuffix(clean, "```")
-	if start := strings.Index(clean, "{"); start >= 0 {
-		if end := strings.LastIndex(clean, "}"); end > start {
-			clean = clean[start : end+1]
-		}
-	}
-
-	var parsed map[string][]struct {
-		Content   string `json:"content"`
-		ValidAt   string `json:"valid_at"`
-		InvalidAt string `json:"invalid_at"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(clean)), &parsed); err != nil {
-		common.Warn("memory: failed to parse LLM extraction result", zap.Error(err))
-		return nil
-	}
-
-	var out []extractedMemory
-	for _, memoryType := range extractTypes {
-		for _, item := range parsed[memoryType] {
-			if strings.TrimSpace(item.Content) == "" {
-				continue
-			}
-			out = append(out, extractedMemory{
-				MessageType: memoryType,
-				Content:     item.Content,
-				ValidAt:     item.ValidAt,
-				InvalidAt:   item.InvalidAt,
-			})
-		}
-	}
-	return out
-}
 
 // formatMemoryTime normalizes an LLM-supplied timestamp (ISO 8601 or
 // already-formatted) into memoryTimeLayout. The parsed timestamp keeps its
@@ -740,6 +984,12 @@ func formatMemoryTime(value string, fallback time.Time) string {
 	return fallback.Format(memoryTimeLayout)
 }
 
+// isValidMemoryTime rejects years outside [1, 9999] that ES's yyyy format rejects.
+func isValidMemoryTime(t time.Time) bool {
+	y := t.Year()
+	return y >= 1 && y <= 9999
+}
+
 // normalizeMemoryTime parses an explicit LLM-supplied timestamp without a
 // runtime fallback. Its result is suitable for a stable document fingerprint.
 func normalizeMemoryTime(value string) (string, bool) {
@@ -749,6 +999,9 @@ func normalizeMemoryTime(value string) (string, bool) {
 	}
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
 		if t, err := time.Parse(layout, v); err == nil {
+			if !isValidMemoryTime(t) {
+				return "", false
+			}
 			return t.Format(memoryTimeLayout), true
 		}
 	}

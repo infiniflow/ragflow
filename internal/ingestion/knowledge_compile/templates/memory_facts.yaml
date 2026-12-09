@@ -1,0 +1,133 @@
+kind: memory_facts
+display_name: Memory Facts — What the world is like and what the agent went through
+config:
+  kind: knowledge_graph
+  entity:
+    description: >-
+      You extract what a conversation is worth remembering by, one statement at a time, written so
+      it can be recalled months later without the conversation around it. Be selective: greetings,
+      acknowledgements and process chatter are not memory. Each row is either a fact about the
+      world (including what the user states about themselves) or an experience of the agent itself.
+    # Extra output keys rendered into the Response Format skeleton. A key described only inside a
+    # type's `rule` is never emitted by the model — it must appear in the skeleton here.
+    output_fields:
+      - name: when
+        type: str
+        required: false
+        description: >-
+          When it happened, with the day name when it is known. Relative expressions must already be
+          resolved to an absolute date in the statement itself; "N/A" when the statement carries no
+          time.
+      - name: where
+        type: str
+        required: false
+        description: Location when it matters to the statement. "N/A" otherwise.
+      - name: who
+        type: str
+        required: false
+        description: >-
+          The people involved, with the relationship when the conversation states one
+          ("Emily (user's roommate)"). "N/A" for general information.
+      - name: why
+        type: str
+        required: false
+        description: Why it matters, only when the source says so. "N/A" when obvious.
+      - name: fact_kind
+        type: str
+        description: >-
+          "event" for a datable occurrence (went to, attended, shipped, decided on a date);
+          "conversation" for an ongoing state, preference, trait, plan or relationship.
+      - name: fact_type
+        type: str
+        description: >-
+          "world" for objective or external truth — including the user's preferences, rules,
+          corrections, constraints, plans and traits, even when stated during a conversation;
+          "assistant" for what the agent itself did, tried, discovered, decided or recommended.
+      - name: occurred_start
+        type: str
+        required: false
+        description: >-
+          ISO 8601 start of the event. A coarse date spans its whole period ("in 2015" →
+          2015-01-01, "in March 2026" → 2026-03-01); never collapse it to the first day the source
+          did not state. Omit for conversation facts or when the year is unknown (never 0000).
+      - name: occurred_end
+        type: str
+        required: false
+        description: >-
+          ISO 8601 end of the event; equal to occurred_start for a point event, the end of the
+          period for a coarse date, and omitted while ongoing or when the year is unknown (never
+          0000).
+      - name: entities
+        type: list
+        required: false
+        description: >-
+          Plain strings naming what the statement is about: people, organizations, places, key
+          objects and concepts ("Alice", "Kubernetes", "CKA"). Include "user" when the statement is
+          about the user. Empty only when the statement names nothing.
+      - name: caused_by
+        type: list
+        required: false
+        description: >-
+          The statements in this same response that caused or enabled this one, quoted verbatim
+          from their `name`. Empty when nothing in this response caused it.
+    fields:
+      - type: fact
+        description: One durable statement the conversation supports.
+        rule: |
+          - `name` is the statement itself, one or two sentences that read on their own. Resolve
+            every relative time to an absolute date inside it ("yesterday" → "on November 12, 2024").
+          - `description` is a short verbatim quote from the current window supporting the statement;
+            leave empty if none directly supports it.
+          - `fact_type` decides the fold: "world" for objective truth and for the user's
+            preferences, rules, corrections, constraints, plans and traits, even when stated in a
+            conversation; "assistant" for what the agent itself did, tried, found or decided (or
+            unadopted illustrative examples).
+          - `fact_kind` "event" sets occurred_start/occurred_end when dated; "conversation" omits both.
+          - Resolve generic references to names when both appear ("my roommate" + "Emily" →
+            "Emily (user's roommate)"), preserving identifying qualifiers.
+          - One row is one claim: never fold two items, events or values; duplicates stay one row.
+          - Keep numbers, dates, names and titles given; drop filler only. No speculation.
+  # The compiler renders {observation_time} with the moment the conversation
+  # happened, not with the extraction clock. An imported conversation from 2024
+  # must not resolve "March 29" to the year the job ran.
+  guideline:
+    rules_for_time: >-
+      The conversation happened on {observation_time}. Resolve relative or year-less
+      dates against that day when possible; if no year is known, keep the month/day
+      in text and omit occurred_start/occurred_end. Never emit year 0000,
+      unsupported dates, or today's date.
+  global_rules: |
+    What to keep:
+    - Every specific inside a kept claim: numbers, counts, ratios, dates, times, durations,
+      versions, file and endpoint names, titles. Shorten a statement by dropping filler, never
+      by dropping a specific.
+    - One row per claim. A turn usually states several claims, and a session covers many
+      topics: extract each claim that passes the test below as its own row instead of one
+      summary row for the turn. A later count, order or single-item question depends on that
+      granularity.
+    - Personal information: names, relationships, roles, background.
+    - Preferences and habits. An instruction for the current task is a decision, not a preference:
+      keep what it was for ("For the billing service, the user chose Postgres").
+    - Significant events: milestones, decisions, achievements, changes.
+    - Plans, goals, deadlines, commitments.
+    - Expertise: skills, knowledge, certifications.
+    - Context that explains later work: projects, problems, constraints.
+    - What the agent itself did, found, changed, or failed at.
+    - Quote `description` contiguously from the current window with original wording and
+      punctuation; do not quote earlier context or paraphrase.
+    - For an illustrative example, sample config, or hypothetical field shown by the assistant
+      ("for example", "e.g.", "sample", "such as") without explicit user adoption, never set
+      `fact_type` to "world" or state it as the user's requirement/project rule; set `fact_type`
+      to "assistant" and mark it in `name` as an illustrative example (keep real assistant
+      recommendations, methods, and worked steps).
+
+    What to drop:
+    - Greetings, thanks, "ok", "sounds good".
+    - Process chatter: "let me check", "one moment".
+    - Anything the conversation already stated earlier in the same conversation, unless the new
+      statement changes it.
+    - Trivia nobody would need again in six months. This test decides WHETHER a claim is
+      stored, never how much of it: once a claim is worth keeping, its numbers, names and
+      dates are part of it.
+
+    Every statement stays in the language of its source; never translate.

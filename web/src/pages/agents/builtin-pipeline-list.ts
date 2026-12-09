@@ -46,13 +46,14 @@ export function toBuiltinListItem(
 
 // Shared hook that resolves the filtered, rendered built-in pipeline items for
 // the given category view and search keyword. Both the section and the
-// agents-list empty-state probe call this with the same arguments; React Query
-// dedupes the underlying catalog request by key, so the request fires once.
+// agents-list empty-state decision call this with the same arguments; React
+// Query dedupes the underlying catalog request by key, so the request fires
+// once.
 export function useBuiltinItems(
   canvasCategory: string,
   searchString?: string,
-): { items: IBuiltinPipelineListItem[]; loading: boolean } {
-  const { data: builtinData, loading } = useFetchBuiltinPipelines();
+): { items: IBuiltinPipelineListItem[]; loading: boolean; isError: boolean } {
+  const { data: builtinData, loading, isError } = useFetchBuiltinPipelines();
   const items = useMemo(() => {
     if (!shouldShowBuiltinForCategory(canvasCategory)) {
       return [];
@@ -61,7 +62,7 @@ export function useBuiltinItems(
       toBuiltinListItem,
     );
   }, [canvasCategory, builtinData, searchString]);
-  return { items, loading };
+  return { items, loading, isError };
 }
 
 export type AgentsEmptyState = 'content' | 'search-empty' | 'loading' | 'empty';

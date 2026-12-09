@@ -573,16 +573,26 @@ export function mergePipelineOperatorForm(
 export function buildOperatorNode(
   dslNode: RAGFlowNodeType,
   pipelineParserConfig: Record<string, any> = {},
-  components?: DSLComponents,
+  components: DSLComponents = {},
 ): RAGFlowNodeType {
   const operatorId = dslNode.id;
   const operatorType = getOperatorType(operatorId, components);
 
-  // Form-format config from DSL graph
-  const configFromDsl = dslNode.data?.form;
+  // Template parameters live in dsl.components[id].obj.params; the older canvas
+  // snapshots also mirror them onto the node at data.form. Both are read so a
+  // builtin template's node selection (e.g. the Compiler's
+  // builtin_compiler_id) is not lost when only the components carry it.
+  const componentParams =
+    components?.[operatorId]?.obj?.params ??
+    (
+      components?.[operatorId] as
+        | { params?: Record<string, unknown> }
+        | undefined
+    )?.params;
 
   const rawForm = {
-    ...configFromDsl, // template defaults from DSL (form format)
+    ...transformApiConfigToForm(operatorType, componentParams),
+    ...dslNode.data?.form, // node-local defaults (form format)
   };
 
   if (!isEmpty(pipelineParserConfig)) {
@@ -641,10 +651,21 @@ export function buildPipelineOperatorNodes(
     sourceToTarget.set(edge.source, edge.target);
   }
 
-  // Follow the chain starting from File, collecting node IDs in order
+  // Follow the chain from its root, collecting node IDs in order. Dataset
+  // pipelines start at File; other families (memory pipelines) start at their
+  // own entry node, so the root is "the node no edge points at", with File
+  // preferred when present.
+  const incoming = new Set(dsl.graph.edges.map((edge) => edge.target));
+  const roots = dsl.graph.nodes
+    .map((node) => node.id)
+    .filter((id) => !incoming.has(id));
   const orderedIds: string[] = [];
-  let currentId: string | undefined = FileNodeId;
-  while (currentId) {
+  const visited = new Set<string>();
+  let currentId: string | undefined = roots.includes(FileNodeId)
+    ? FileNodeId
+    : roots[0];
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId);
     orderedIds.push(currentId);
     currentId = sourceToTarget.get(currentId);
   }
@@ -655,9 +676,13 @@ export function buildPipelineOperatorNodes(
     nodeById.set(node.id, node);
   }
 
-  // Map ordered IDs to nodes, excluding File
+  // Map ordered IDs to nodes, excluding the entry nodes: they carry no operator
+  // form. File starts a document pipeline, MemoryMessage a memory pipeline.
   return orderedIds
-    .filter((id) => id !== FileNodeId)
+    .filter(
+      (id) =>
+        id !== FileNodeId && getOperatorType(id) !== Operator.MemoryMessage,
+    )
     .map((id) => nodeById.get(id))
     .filter((node): node is RAGFlowNodeType => node !== undefined)
     .map((node) =>

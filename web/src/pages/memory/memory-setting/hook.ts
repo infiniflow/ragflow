@@ -8,20 +8,15 @@ export const useUpdateMemoryConfig = () => {
   const [loading, setLoading] = useState(false);
   const onMemoryRenameOk = useCallback(
     async (data: IMemory) => {
-      let res;
       setLoading(true);
       if (data?.id) {
-        // console.log('memory-->', memory, data);
         try {
-          const params = omit(data, [
-            'id',
-            // 'memory_type',
-            // 'embd_id',
-            // 'storage_type',
-          ]);
-          res = await updateMemory({
-            // ...memoryDataTemp,
-            // data: data,
+          // memory_type is part of the payload: it selects which built-in
+          // pipeline extracts this memory, and the backend re-renders the
+          // stored system prompt when the selection changes. raw is added by
+          // the backend, so the form sends only the extraction pipelines.
+          const params = omit(data, ['id']);
+          await updateMemory({
             id: data.id,
             ...params,
           } as unknown as IMemoryAppDetailProps);

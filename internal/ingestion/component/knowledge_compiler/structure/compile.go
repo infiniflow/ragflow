@@ -25,6 +25,10 @@ type CompileConfig struct {
 	// compile kind don't collide on identical payloads (mirrors
 	// row_seed_extras in _struct_to_doc_storage_doc).
 	TemplateID string
+	// ChunksPerBatch caps how many chunks one extraction batch carries. 0 keeps
+	// the window-packed default; 1 gives every chunk its own call, which is how
+	// hindsight extracts a 3000-character chunk at a time.
+	ChunksPerBatch int
 }
 
 // extractionTemperature mirrors gen_conf for structure extraction

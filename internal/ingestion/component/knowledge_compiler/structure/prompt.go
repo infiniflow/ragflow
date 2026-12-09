@@ -2,6 +2,8 @@ package structure
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +44,7 @@ func normalizeKind(raw any) string {
 
 // InferType mirrors _struct_infer_type: explicit compile_type restricted to
 // the known compile kinds; then kind returned VERBATIM (aliases resolved) —
-// stamps template kinds ("page_index", "session_graph") as the autotype
+// stamps template kinds ("page_index", "memory_facts") as the autotype
 // then the legacy output.entities+output.relations shape; default "list".
 func InferType(parserConfig map[string]any) Type {
 	if t, ok := resolveTypeAlias(normalizeKind(common.Get(parserConfig, "compile_type"))); ok {
@@ -124,9 +126,17 @@ func renderFields(fields []any, lang string) (string, string) {
 // what actually fixes the model's output shape — a key described only inside a
 // type's "rule" text but absent from the skeleton is silently dropped by the
 // model — so these keys must be rendered into the skeleton here.
+//
+// A field may also declare its own `output` keys. They belong to that type:
+// the bullet lists them under it, and the skeleton still carries the union of
+// the enabled types (one item is one type, so only its own keys are filled).
+// That is what lets one template describe several extraction shapes — a fact
+// with a validity window and a procedure with steps — without splitting the
+// template in two.
 func renderTypeFields(fields []any, lang, kind string, extraFields []any) (string, string) {
 	var lines []string
 	var typeValues []string
+	var typedOutputs []any
 	for _, raw := range fields {
 		f, ok := raw.(map[string]any)
 		if !ok {
@@ -144,6 +154,13 @@ func renderTypeFields(fields []any, lang, kind string, extraFields []any) (strin
 		if rule := common.Localize(f["rule"], lang); rule != "" {
 			lines = append(lines, "  rule: "+rule)
 		}
+		if outs := fieldOutputFields(f); len(outs) > 0 {
+			lines = append(lines, "  output:")
+			for _, rawOut := range outs {
+				lines = append(lines, "    "+describeOutputField(rawOut, lang))
+			}
+			typedOutputs = append(typedOutputs, outs...)
+		}
 	}
 	if len(typeValues) == 0 {
 		typeValues = append(typeValues, "other")
@@ -154,6 +171,7 @@ func renderTypeFields(fields []any, lang, kind string, extraFields []any) (strin
 	// Extra output keys the template declared. Rendered into the skeleton so the
 	// model actually emits them, and described so it knows their shape.
 	var extraSkel []string
+	extraFields = append(append([]any(nil), extraFields...), typedOutputs...)
 	for _, raw := range extraFields {
 		ef, ok := raw.(map[string]any)
 		if !ok {
@@ -503,4 +521,150 @@ func firstStringOf(v any) string {
 		return s
 	}
 	return ""
+}
+
+// fieldOutputFields extracts one field type's own output keys (field["output"]).
+// A template declares them here when different types need different keys.
+func fieldOutputFields(field map[string]any) []any {
+	if field == nil {
+		return nil
+	}
+	switch v := field["output"].(type) {
+	case []any:
+		return v
+	case []map[string]any:
+		out := make([]any, 0, len(v))
+		for _, f := range v {
+			out = append(out, f)
+		}
+		return out
+	}
+	return nil
+}
+
+// describeOutputField renders one declared output key as a bullet, the same
+// wording the section-level output_fields use.
+func describeOutputField(raw any, lang string) string {
+	ef, ok := raw.(map[string]any)
+	if !ok {
+		return ""
+	}
+	name := strings.TrimSpace(firstStringOf(ef["name"]))
+	if name == "" {
+		return ""
+	}
+	ftype, _ := ef["type"].(string)
+	if ftype == "" {
+		ftype = "str"
+	}
+	optional := "required"
+	if req, exists := ef["required"].(bool); exists && !req {
+		optional = "optional, omit when not applicable"
+	}
+	header := fmt.Sprintf("- %s (%s, %s)", name, ftype, optional)
+	if desc := common.Localize(common.Get(ef, "description"), lang); desc != "" {
+		return header + ": " + desc
+	}
+	return header
+}
+
+// entitySectionKeys / relationSectionKeys mirror the alias list configSection
+// accepts, so a narrowing request finds the section whichever spelling the
+// template uses.
+var (
+	entitySectionKeys = []string{
+		"entity", "EntitySpecification", "entity_specification", "entitySpecification", "entities",
+	}
+	relationSectionKeys = []string{
+		"relation", "RelationSpecification", "relation_specification", "relationSpecification", "relations",
+	}
+)
+
+// FilterConfigFields returns a copy of a template config with the entity and
+// relation field types narrowed to the given lists. nil leaves that section
+// untouched; a non-nil empty list removes it. Requesting a type the template
+// does not declare — or narrowing a section the template does not have — is an
+// error: compiling an empty section is exactly what this narrowing exists to
+// prevent. Callers use it to run one template with a subset of its extraction
+// shapes, which is how a builtin compiler names the fields it compiles.
+func FilterConfigFields(cfg map[string]any, entityTypes, relationTypes []string) (map[string]any, error) {
+	if entityTypes == nil && relationTypes == nil {
+		return cfg, nil
+	}
+	if cfg == nil {
+		return nil, fmt.Errorf("structure: template config is empty, cannot narrow fields to %v / relations to %v", entityTypes, relationTypes)
+	}
+	out := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		out[k] = v
+	}
+	for _, section := range []struct {
+		label string
+		keys  []string
+		allow []string
+	}{
+		{"entity", entitySectionKeys, entityTypes},
+		{"relation", relationSectionKeys, relationTypes},
+	} {
+		if section.allow == nil {
+			continue
+		}
+		key, current := findConfigSection(out, section.keys)
+		if current == nil {
+			if len(section.allow) == 0 {
+				continue // removing an absent section is a no-op
+			}
+			return nil, fmt.Errorf("structure: template declares no %s section, cannot narrow it to %v", section.label, section.allow)
+		}
+		allowed := make(map[string]struct{}, len(section.allow))
+		for _, typ := range section.allow {
+			allowed[strings.ToLower(strings.TrimSpace(typ))] = struct{}{}
+		}
+		kept := make([]any, 0, len(allowed))
+		declared := make(map[string]struct{})
+		for _, raw := range configFields(current) {
+			f, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			typ := strings.ToLower(strings.TrimSpace(firstStringOf(f["type"])))
+			declared[typ] = struct{}{}
+			if _, ok := allowed[typ]; ok {
+				kept = append(kept, f)
+			}
+		}
+		var missing []string
+		for typ := range allowed {
+			if _, ok := declared[typ]; !ok {
+				missing = append(missing, typ)
+			}
+		}
+		if len(missing) > 0 {
+			return nil, fmt.Errorf("structure: template %s section declares no field type(s) %v (declared: %v)", section.label, slices.Sorted(slices.Values(missing)), slices.Sorted(maps.Keys(declared)))
+		}
+		if len(kept) == 0 {
+			// An empty section must disappear: a present-but-empty relation
+			// section would still render an edge prompt with no field types.
+			delete(out, key)
+			continue
+		}
+		sectionCopy := make(map[string]any, len(current))
+		for k, v := range current {
+			sectionCopy[k] = v
+		}
+		sectionCopy["fields"] = kept
+		out[key] = sectionCopy
+	}
+	return out, nil
+}
+
+// findConfigSection returns the key and value of the first section alias
+// present in cfg.
+func findConfigSection(cfg map[string]any, keys []string) (string, map[string]any) {
+	for _, key := range keys {
+		if section, ok := cfg[key].(map[string]any); ok && section != nil {
+			return key, section
+		}
+	}
+	return "", nil
 }

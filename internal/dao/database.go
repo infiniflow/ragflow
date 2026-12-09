@@ -599,6 +599,7 @@ func autoMigrateModels() []interface{} {
 		&entity.MCPServer{},
 		&entity.Memory{},
 		&entity.MemoryTask{},
+		&entity.MemoryConsolidation{},
 		&entity.Search{},
 		&entity.PipelineOperationLog{},
 		&entity.TimeRecord{},
@@ -741,6 +742,13 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		}
 		if err = migrateUserTenantDuplicates(ctx, db); err != nil {
 			return fmt.Errorf("failed to deduplicate user_tenant memberships: %w", err)
+		}
+		// The memory table's decision model columns were named after a chat model
+		// they never were. Rename them before AutoMigrate, which would otherwise
+		// add the correctly named columns empty and leave the configuration in the
+		// old ones.
+		if err = migrateMemoryDecisionColumns(ctx, DB); err != nil {
+			return fmt.Errorf("failed to rename the memory decision model columns: %w", err)
 		}
 
 		common.Info("Migrating database schema...")

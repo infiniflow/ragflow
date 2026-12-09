@@ -74,7 +74,7 @@ func canonicalDatasetParserID(parserID string) (string, error) {
 	if err != nil || registry == nil {
 		return "", errors.New("parser_id validation unavailable: builtin pipeline registry not loaded")
 	}
-	template, ok := registry.Get(parserID)
+	template, ok := registry.DatasetTemplate(parserID)
 	if ok {
 		return template.ParserID, nil
 	}

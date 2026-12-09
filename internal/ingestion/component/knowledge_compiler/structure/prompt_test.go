@@ -89,3 +89,96 @@ func TestRenderTypeFieldsRelationUnaffected(t *testing.T) {
 		t.Fatalf("relation skeleton should not carry an evidence key: %s", skel)
 	}
 }
+
+// TestFilterConfigFieldsNarrowsSections covers the per-run narrowing a builtin
+// compiler uses to compile one extraction shape out of a multi-shape template.
+func TestFilterConfigFieldsNarrowsSections(t *testing.T) {
+	cfg := map[string]any{
+		"kind": "knowledge_graph",
+		"entity": map[string]any{
+			"description": "entities",
+			"fields": []any{
+				map[string]any{"type": "title"},
+				map[string]any{"type": "claim"},
+			},
+		},
+		"relation": map[string]any{
+			"fields": []any{map[string]any{"type": "include"}},
+		},
+	}
+
+	t.Run("nil keeps every section", func(t *testing.T) {
+		got, err := FilterConfigFields(cfg, nil, nil)
+		if err != nil {
+			t.Fatalf("FilterConfigFields: %v", err)
+		}
+		if len(configFields(got["entity"].(map[string]any))) != 2 {
+			t.Fatalf("entity fields = %v, want both kept", got["entity"])
+		}
+		if _, ok := got["relation"]; !ok {
+			t.Fatal("relation section must survive a nil relation list")
+		}
+	})
+
+	t.Run("list keeps only the requested types and leaves the rest of the section", func(t *testing.T) {
+		got, err := FilterConfigFields(cfg, []string{"CLAIM"}, nil)
+		if err != nil {
+			t.Fatalf("FilterConfigFields: %v", err)
+		}
+		entity := got["entity"].(map[string]any)
+		fields := configFields(entity)
+		if len(fields) != 1 || firstStringOf(fields[0].(map[string]any)["type"]) != "claim" {
+			t.Fatalf("entity fields = %v, want only claim", fields)
+		}
+		if entity["description"] != "entities" {
+			t.Fatalf("entity description lost: %v", entity)
+		}
+		if len(configFields(got["relation"].(map[string]any))) != 1 {
+			t.Fatal("relation section must be untouched when only entity types are narrowed")
+		}
+		// The source config must not be mutated: specs resolve from a shared map.
+		if len(configFields(cfg["entity"].(map[string]any))) != 2 {
+			t.Fatal("FilterConfigFields mutated the input config")
+		}
+	})
+
+	t.Run("empty list removes the section", func(t *testing.T) {
+		got, err := FilterConfigFields(cfg, nil, []string{})
+		if err != nil {
+			t.Fatalf("FilterConfigFields: %v", err)
+		}
+		if _, ok := got["relation"]; ok {
+			t.Fatalf("relation section = %v, want removed", got["relation"])
+		}
+	})
+
+	t.Run("unknown type is an error", func(t *testing.T) {
+		if _, err := FilterConfigFields(cfg, []string{"claim", "nope"}, nil); err == nil {
+			t.Fatal("narrowing to a type the template does not declare must fail loudly")
+		}
+	})
+
+	t.Run("missing section is an error unless it is being removed", func(t *testing.T) {
+		entityOnly := map[string]any{"entity": cfg["entity"]}
+		if _, err := FilterConfigFields(entityOnly, nil, []string{"include"}); err == nil {
+			t.Fatal("narrowing an absent relation section must fail loudly")
+		}
+		if _, err := FilterConfigFields(entityOnly, nil, []string{}); err != nil {
+			t.Fatalf("removing an absent section must be a no-op, got %v", err)
+		}
+	})
+
+	t.Run("section aliases are found", func(t *testing.T) {
+		aliased := map[string]any{
+			"EntitySpecification":   cfg["entity"],
+			"RelationSpecification": cfg["relation"],
+		}
+		got, err := FilterConfigFields(aliased, []string{"title"}, []string{"include"})
+		if err != nil {
+			t.Fatalf("FilterConfigFields: %v", err)
+		}
+		if _, ok := got["EntitySpecification"]; !ok {
+			t.Fatal("narrowed section lost its original key")
+		}
+	})
+}

@@ -1,0 +1,136 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package service
+
+import (
+	"strings"
+	"testing"
+
+	"ragflow/internal/entity"
+)
+
+// TestTaskInputCarriesASessionBatch pins the batched write path: every turn keeps
+// its own clock, the batch is anchored to its newest turn, and the transcript the
+// extractor reads carries the same per-turn timestamps.
+func TestTaskInputCarriesASessionBatch(t *testing.T) {
+	input := entity.JSONMap{
+		"agent_id":        "agent-1",
+		"session_id":      "conv-1-s1",
+		"user_input":      "where should I go?",
+		"agent_response":  "Lisbon.",
+		"conversation_at": "2026-03-01 10:00:00",
+		"turns": []any{
+			map[string]any{
+				"user_input":      "where should I go?",
+				"agent_response":  "Lisbon.",
+				"conversation_at": "2026-03-01 10:00:00",
+			},
+			map[string]any{
+				"user_input":      "and in April?",
+				"agent_response":  "Porto, for the festival.",
+				"conversation_at": "2026-03-02 11:30:00",
+			},
+		},
+	}
+	msg, err := memoryMessageFromTaskInput(input)
+	if err != nil {
+		t.Fatalf("memoryMessageFromTaskInput: %v", err)
+	}
+	if len(msg.Turns) != 2 {
+		t.Fatalf("turns = %d, want 2", len(msg.Turns))
+	}
+	if msg.Turns[1].UserInput != "and in April?" {
+		t.Fatalf("second turn = %+v", msg.Turns[1])
+	}
+	// Relative dates in the last exchange resolve against the batch's own clock.
+	if msg.CreatedAt != "2026-03-02 11:30:00" {
+		t.Fatalf("batch anchor = %q, want the newest turn", msg.CreatedAt)
+	}
+
+	want := "Conversation time: 2026-03-01 10:00:00\n" +
+		"User Input: where should I go?\n" +
+		"Agent Response: Lisbon.\n" +
+		"Conversation time: 2026-03-02 11:30:00\n" +
+		"User Input: and in April?\n" +
+		"Agent Response: Porto, for the festival."
+	if got := renderTranscript(msg.turns()); got != want {
+		t.Fatalf("transcript =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestSingleTurnMessageRendersLikeABatchOfOne keeps the pre-existing writer path
+// byte-identical: a message without Turns is a one-turn transcript with the same
+// header the extractor already expected.
+func TestSingleTurnMessageRendersLikeABatchOfOne(t *testing.T) {
+	msg := MemoryMessage{
+		UserInput:     "hello",
+		AgentResponse: "hi",
+		CreatedAt:     "2026-03-01 10:00:00",
+	}
+	want := "Conversation time: 2026-03-01 10:00:00\nUser Input: hello\nAgent Response: hi"
+	if got := renderTranscript(msg.turns()); got != want {
+		t.Fatalf("transcript = %q, want %q", got, want)
+	}
+	if msg.lastTurnAt() != "2026-03-01 10:00:00" {
+		t.Fatalf("lastTurnAt = %q", msg.lastTurnAt())
+	}
+}
+
+// TestConsolidationProbeTextUsesTheNewestRows pins the probe: the recall that
+// finds an older observation for a subject must be driven by this batch's newest
+// rows, and must not grow with the batch.
+func TestConsolidationProbeTextUsesTheNewestRows(t *testing.T) {
+	rows := make([]consolidationSourceRow, 0, memoryConsolidationProbeRows+3)
+	for index := 0; index < memoryConsolidationProbeRows+3; index++ {
+		rows = append(rows, consolidationSourceRow{
+			MessageID: int64(index + 1),
+			Content:   string(rune('a' + index)),
+		})
+	}
+	probe := consolidationProbeText(rows)
+	if probe == "" {
+		t.Fatal("probe is empty")
+	}
+	// The newest rows (the tail of the batch) are the ones that describe what the
+	// batch is about, so the oldest ones are the ones dropped.
+	if got := len(splitProbe(probe)); got != memoryConsolidationProbeRows {
+		t.Fatalf("probe rows = %d, want %d (%q)", got, memoryConsolidationProbeRows, probe)
+	}
+	if last := rows[len(rows)-1].Content; !containsProbePart(probe, last) {
+		t.Fatalf("probe %q does not contain the newest row %q", probe, last)
+	}
+	if first := rows[0].Content; containsProbePart(probe, first) {
+		t.Fatalf("probe %q kept the oldest row %q", probe, first)
+	}
+}
+
+func splitProbe(probe string) []string {
+	parts := strings.Split(probe, "|")
+	for index := range parts {
+		parts[index] = strings.TrimSpace(parts[index])
+	}
+	return parts
+}
+
+func containsProbePart(probe, part string) bool {
+	for _, candidate := range splitProbe(probe) {
+		if candidate == part {
+			return true
+		}
+	}
+	return false
+}
