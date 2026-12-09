@@ -19,6 +19,30 @@ import {
 } from './utils';
 import { graphToDsl, initialEmptyDsl } from './utils/dsl-bridge';
 
+describe('transformParserParams instance selector', () => {
+  it('preserves layout_recognizer for a MinerU instance through save', () => {
+    const config = {
+      'Parser:primary': {
+        pdf: {
+          parse_method: 'mineru',
+          layout_recognizer: '286b073823dc4984b213e1382e6961ee',
+        },
+      },
+    };
+    const form = transformSavedParserConfigToForm(config)!;
+    const saved = Object.fromEntries(
+      Object.entries(form).map(([id, values]) => [
+        id,
+        transformParserParams(FormSchema.parse(values)),
+      ]),
+    );
+    expect(saved['Parser:primary'].pdf).toMatchObject({
+      parse_method: 'mineru',
+      layout_recognizer: '286b073823dc4984b213e1382e6961ee',
+    });
+  });
+});
+
 describe('transformParserParams MinerU settings', () => {
   it('round-trips component-scoped choices through validation, save and reload', () => {
     const config = {
@@ -665,5 +689,30 @@ describe('transformParserParams file-type switches', () => {
     );
 
     expect(saved.pdf.enable_multi_column).toBe(true);
+  });
+});
+
+describe('transformParserParams DeepDoc instance selection', () => {
+  it('round-trips the instance reference through validation, save and reload', () => {
+    const config = {
+      'Parser:primary': {
+        pdf: {
+          parse_method: 'deepdoc',
+          deepdoc_instance_id: 'tenant-model-id',
+        },
+        image: {
+          ocr_enabled: true,
+          deepdoc_instance_id: 'deepdoc@default@infiniflow',
+        },
+      },
+    };
+    const form = transformSavedParserConfigToForm(config)!;
+    const saved = {
+      'Parser:primary': transformParserParams(
+        FormSchema.parse(form['Parser:primary']),
+      ),
+    };
+    const stored = JSON.parse(JSON.stringify(normalizeParserConfig(saved)));
+    expect(stored).toMatchObject(config);
   });
 });

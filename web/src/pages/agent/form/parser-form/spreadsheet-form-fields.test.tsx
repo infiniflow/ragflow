@@ -31,6 +31,10 @@ jest.mock('@/hooks/common-hooks', () => ({
 
 jest.mock('../../context', () => ({ useResourceTenantId: () => 'tenant-1' }));
 
+jest.mock('@/ee/components/spreadsheet-extension-fields', () => ({
+  SpreadsheetExtensionFields: () => null,
+}));
+
 jest.mock('react-i18next', () => ({
   ...jest.requireActual('react-i18next'),
   useTranslation: () => ({ t: (key: string) => key }),

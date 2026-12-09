@@ -339,7 +339,8 @@ func TestUpdateDatasetRejectsIncompatibleEmbeddingSwitch(t *testing.T) {
 // The probe compared the vectors of the binding it read. When another update
 // moves that binding before the row lock is taken, the stored vectors were
 // rebuilt or replaced in between: the recorded validation no longer describes
-// them, so the switch has to be retried against the current row.
+// them, so the switch is rejected and the caller reopens the settings against
+// the current row.
 func TestUpdateDatasetRejectsSwitchWhenBindingMovesBeforeTheRowLock(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
@@ -362,11 +363,11 @@ func TestUpdateDatasetRejectsSwitchWhenBindingMovesBeforeTheRowLock(t *testing.T
 	embeddingModel := "big-384@Builtin"
 	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 	_, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &embeddingModel})
-	if err == nil || code != common.CodeServerError {
+	if err == nil || code != common.CodeConflict {
 		t.Fatalf("UpdateDataset = (%d, %v), want the switch rejected until the row is re-validated", code, err)
 	}
-	if !strings.Contains(err.Error(), "retry the request") {
-		t.Fatalf("error %q does not ask for a retry", err)
+	if !strings.Contains(err.Error(), "embedding model changed") {
+		t.Fatalf("error %q does not report the moved binding", err)
 	}
 
 	var persisted entity.Knowledgebase

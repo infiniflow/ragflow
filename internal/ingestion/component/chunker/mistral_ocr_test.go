@@ -104,9 +104,9 @@ func TestMistralOCRPageNumbersThroughPipeline(t *testing.T) {
 	for _, tc := range []struct {
 		name, field, selector string
 	}{
-		{"tenant model ID", "layout_recognizer", "model-Mistral"},
+		{"tenant model ID", "parse_method", "model-Mistral"},
 		{"Mistral composite", "parse_method", "mistral-ocr-latest@default@Mistral"},
-		{"stored Mistral OCR composite", "layout_recognizer", "mistral-ocr-latest@default@Mistral OCR"},
+		{"stored Mistral OCR composite", "parse_method", "mistral-ocr-latest@default@Mistral OCR"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, err := component.NewParserComponent(map[string]any{

@@ -95,8 +95,8 @@ func resolveTenantInviteRole(tx *gorm.DB, tenantID string) (tenantInviteRole, er
 	return tenantInviteRole{value: TenantRoleNormal}, nil
 }
 
-func (s *TenantService) checkTenantInviteEnabled(ctx context.Context, tenantID string) (common.ErrorCode, error) {
-	code, handled, err := s.checkTenantInviteEnabledEE(ctx, tenantID)
+func (s *TenantService) checkTenantInviteEnabled(ctx context.Context, db *gorm.DB, tenantID string) (common.ErrorCode, error) {
+	code, handled, err := s.checkTenantInviteEnabledEE(ctx, db.WithContext(ctx), tenantID)
 	if err != nil || handled {
 		return code, err
 	}
@@ -356,7 +356,7 @@ func (s *TenantService) AddMember(ctx context.Context, tenantID string, req *Add
 	if strings.TrimSpace(req.Email) == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("email is required")
 	}
-	if code, err := s.checkTenantInviteEnabled(ctx, tenantID); err != nil {
+	if code, err := s.checkTenantInviteEnabled(ctx, dao.DB.WithContext(ctx), tenantID); err != nil {
 		return nil, code, err
 	}
 
@@ -518,6 +518,9 @@ func (s *TenantService) AcceptInvite(ctx context.Context, tenantID string) (comm
 		}
 		if tenantMembershipStatus(membership.Status) != entity.TenantMembershipStatusInvited {
 			return common.NewCodedError(common.CodeArgumentError, "no pending invitation to accept")
+		}
+		if code, err := s.checkTenantInviteEnabled(ctx, tx, tenantID); err != nil {
+			return common.NewCodedError(code, err.Error())
 		}
 		role, err := resolveTenantInviteRole(tx, tenantID)
 		if err != nil {

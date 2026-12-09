@@ -49,6 +49,10 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 	if datasetID == "" {
 		return nil, common.CodeDataError, errors.New(`lack of "Dataset ID"`)
 	}
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
 	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationUse); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
@@ -96,6 +100,8 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 		results            []service.EmbeddingCheckResult
 		sims               []float64
 		sawTitleAndContent bool
+		currentDimension   int
+		candidateDimension int
 	}
 	runCheck := func(ctx context.Context, embeddingModel *modelModule.EmbeddingModel) (embeddingCheckRun, common.ErrorCode, error) {
 		run := embeddingCheckRun{
@@ -148,6 +154,8 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 			}
 
 			if len(vectors[0]) != len(sample.Vector) {
+				run.currentDimension = len(sample.Vector)
+				run.candidateDimension = len(vectors[0])
 				return run, common.CodeDataError, fmt.Errorf("Embedding failure. The dimension (%d) of given embedding model is different from the original (%d)", len(vectors[0]), len(sample.Vector))
 			}
 
@@ -190,11 +198,11 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 		}, nil,
 		func(ctx context.Context, embeddingModel *modelModule.EmbeddingModel) error {
 			r, code, invErr := runCheck(ctx, embeddingModel)
+			run = r
 			lastCode = code
 			if invErr != nil {
 				return invErr
 			}
-			run = r
 			return nil
 		},
 		func(m *modelModule.EmbeddingModel) string { return m.ModelID },
@@ -205,6 +213,12 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 			return lastCode == common.CodeServerError && !errors.Is(err, errEmbeddingCheckEngineSide)
 		})
 	if err != nil {
+		if run.currentDimension > 0 {
+			return &service.EmbeddingCheckResponse{
+				Summary:          datasetEmbeddingCheckSummary(datasetID, embeddingID, len(samples), nil, ""),
+				CurrentDimension: run.currentDimension, CandidateDimension: run.candidateDimension,
+			}, lastCode, err
+		}
 		if lastCode == 0 {
 			// Resolution failed — same mapping as before failover existed.
 			return nil, common.CodeDataError, err
@@ -221,12 +235,12 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 	summary := datasetEmbeddingCheckSummary(datasetID, embeddingID, len(samples), run.sims, matchMode)
 	response := &service.EmbeddingCheckResponse{Summary: summary, Results: run.results}
 	if len(run.sims) == 0 {
-		return nil, common.CodeDataError, errors.New("No embedded chunks are available to compare.")
+		return response, common.CodeDataError, errors.New("No embedded chunks are available to compare.")
 	}
 	if summary.AvgCosSim >= 0.9 {
 		return response, common.CodeSuccess, nil
 	}
-	return response, common.CodeNotEffective, errors.New("Embedding model switch failed: the average similarity between old and new vectors is below 0.9, indicating incompatible vector spaces.")
+	return response, common.CodeNotEffective, errors.New("Embedding model switch failed: the average similarity between old and new vectors must be above 0.9.")
 }
 
 // embeddingSwitchProbeText is the input the switch check encodes to learn the

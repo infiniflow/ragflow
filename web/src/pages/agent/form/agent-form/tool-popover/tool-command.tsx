@@ -35,6 +35,7 @@ const Menus = [
       Operator.SofyaSearch,
       Operator.Search1APISearch,
       Operator.Search1APICrawl,
+      Operator.SearchApiSearch,
       Operator.SpecStreamSearch,
       Operator.SpecStreamExtract,
       Operator.AnySearchSearch,
