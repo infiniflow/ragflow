@@ -79,3 +79,18 @@ func TestHandleStreamingResponseTruncatedStream(t *testing.T) {
 		t.Fatalf("expected truncation error, got %v", err)
 	}
 }
+
+func TestHandleNonStreamingReasoningWithoutAnswer(t *testing.T) {
+	body := []byte(`{"choices":[{"finish_reason":"length","message":{"reasoning":"partial"}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`)
+	cfg := &ChatConfig{}
+	resp, err := HandleNonStreamingResponse(t.Context(), body, nil, cfg, OpenAIParserConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Answer == nil || *resp.Answer != "" || resp.ReasonContent == nil || *resp.ReasonContent != "partial" {
+		t.Fatalf("unexpected reasoning-only completion: %+v", resp)
+	}
+	if resp.Usage == nil || resp.Usage.TotalTokens != 5 || cfg.UsageResult != resp.Usage {
+		t.Fatal("missing usage for reasoning-only completion")
+	}
+}

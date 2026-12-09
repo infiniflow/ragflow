@@ -29,6 +29,7 @@ func TestGnaniLiveEvon(t *testing.T) {
 	if resp.Answer == nil || strings.TrimSpace(*resp.Answer) == "" || resp.Usage == nil || resp.Usage.TotalTokens == 0 {
 		t.Fatalf("empty answer or missing usage")
 	}
+	cfg.UsageResult = nil
 	var answer strings.Builder
 	err = m.ChatStreamlyWithSender(t.Context(), "evon-v3.5", msg, c, cfg, nil, func(s, _ *string) error {
 		if s != nil && *s != "[DONE]" {
