@@ -202,8 +202,9 @@ export const useCreateChat = () => {
           queryKey: [ChatApiAction.FetchChatList],
         });
         message.success(t('message.created'));
+        return data.data as IDialog;
       }
-      return data?.code;
+      return undefined;
     },
   });
 

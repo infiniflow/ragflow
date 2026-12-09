@@ -19,7 +19,7 @@ The configuration page is used to maintain the core configuration of a dataset. 
 - **Avatar**: The dataset avatar. Image uploads are supported, and the maximum image size is 4 MB.
 - **Description**: The dataset description, used to describe the material scope, business purpose, or maintenance notes.
 - **Permissions**: Choose **Only me** for personal access or **Team** to share the dataset with workspace members.
-- **Embedding model**: The model used to vectorize chunks. Before the dataset contains chunks, you can change the model directly. Once chunks exist, selecting a different model on the configuration page triggers a compatibility check against sampled existing vectors. The vector dimensions must match, and the average cosine similarity must be at least 0.9. If the check fails, the previous selection is restored. Saving a model change does not automatically re-embed existing chunks.
+- **Embedding model**: The model used to vectorize chunks. Before the dataset contains chunks, you can change the model directly. Once chunks exist, selecting a different model runs a compatibility check against sampled vectors. You can save a direct switch when the dimensions match and the average cosine similarity exceeds 0.9. A direct switch keeps the existing vectors.
 - **PageRank**: Sets the dataset's PageRank score. During retrieval, this score is added to the hybrid similarity score of matched chunks in the dataset, increasing their ranking weight. This is suitable when content from a specific dataset needs higher priority during retrieval across multiple datasets.
 
 ## Parsing Method

@@ -7,7 +7,7 @@ import { Card } from '@/components/ui/card';
 import { useTranslate } from '@/hooks/common-hooks';
 import { useTestRetrieval } from '@/hooks/use-knowledge-request';
 import { ITestingChunk } from '@/interfaces/database/dataset';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { t } from 'i18next';
 import classNames from 'classnames';
 import camelCase from 'lodash/camelCase';
@@ -95,9 +95,7 @@ export function TestingResult({
                         '[&_td]:border [&_td]:border-border-button [&_td]:px-2 [&_td]:py-1 [&_td]:whitespace-nowrap',
                       )}
                       dangerouslySetInnerHTML={{
-                        __html: sanitizeHtmlWithImagesAsText(
-                          x.highlight || x.content,
-                        ),
+                        __html: sanitizeChunkText(x.highlight || x.content),
                       }}
                     />
                     <div className="mt-2.5 text-right text-xs text-text-sub-title-invert">

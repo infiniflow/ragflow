@@ -116,8 +116,9 @@ type OrderByExpr struct {
 
 // OrderByField represents a single field ordering.
 type OrderByField struct {
-	Field string
-	Type  OrderByType
+	Field  string
+	Type   OrderByType
+	Stored bool
 }
 
 // OrderByType represents ascending or descending order.
@@ -133,6 +134,12 @@ const (
 // Asc adds an ascending order field.
 func (o *OrderByExpr) Asc(field string) *OrderByExpr {
 	o.Fields = append(o.Fields, OrderByField{Field: field, Type: SortAsc})
+	return o
+}
+
+// AscStored adds a sort on a field the caller knows is mapped in the index.
+func (o *OrderByExpr) AscStored(field string) *OrderByExpr {
+	o.Fields = append(o.Fields, OrderByField{Field: field, Type: SortAsc, Stored: true})
 	return o
 }
 

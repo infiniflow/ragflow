@@ -21,6 +21,7 @@ import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import CompilationForm from '@/pages/agent/form/compilation-form';
 import ExtractorForm from '@/pages/agent/form/extractor-form';
 import ParserForm from '@/pages/agent/form/parser-form';
+import TableChunkerForm from '@/pages/agent/form/table-chunker-form';
 import TitleChunkerForm from '@/pages/agent/form/title-chunker-form';
 import TokenChunkerForm from '@/pages/agent/form/token-chunker-form';
 import TokenizerForm from '@/pages/agent/form/tokenizer-form';
@@ -142,6 +143,14 @@ const PipelineOperatorForm = ({
         />
       );
     case Operator.TableChunker:
+      return (
+        <TableChunkerForm
+          node={node}
+          onValuesChange={handleValuesChange}
+          hideOutputs
+          externalErrors={externalErrors}
+        />
+      );
     case Operator.QAChunker:
     case Operator.OneChunker:
     case Operator.PageChunker:

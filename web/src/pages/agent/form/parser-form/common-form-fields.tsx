@@ -21,9 +21,11 @@ export function ParserMethodFormField({
   prefix,
   optionsWithoutLLM,
   showMineruOptions = false,
+  deepDocInstanceField,
 }: CommonProps & {
   optionsWithoutLLM?: { value: string; label: string }[];
   showMineruOptions?: boolean;
+  deepDocInstanceField?: string;
 }) {
   const { t } = useTranslation();
   const resourceTenantId = useResourceTenantId();
@@ -35,6 +37,7 @@ export function ParserMethodFormField({
       label={t('flow.parserMethod')}
       resourceTenantId={resourceTenantId}
       showMineruOptions={showMineruOptions}
+      deepDocInstanceField={deepDocInstanceField}
     ></LayoutRecognizeFormField>
   );
 }

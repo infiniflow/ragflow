@@ -170,7 +170,31 @@ func (*ModelProviderService) setModelOwnerInfoEE(context.Context, []map[string]i
 	return nil
 }
 
-func (*ModelProviderService) appendRoleDefaultModelsEE(context.Context, string, string, *int32, string, string, map[string]int, *[]map[string]interface{}, map[string]*entity.TenantModelProvider) error {
+func (*ModelProviderService) appendRoleDefaultModelsEE(_ context.Context, _, _ string, _ *int32, _, modelTypeFilter string, _ map[string]int, models *[]map[string]interface{}, _ map[string]*entity.TenantModelProvider) error {
+	if modelTypeFilter != "" &&
+		entity.ModelTypeFromString(modelTypeFilter)&entity.ModelTypeFromString("ocr") == 0 {
+		return nil
+	}
+	for _, row := range *models {
+		if id, ok := row["model_id"].(string); ok && id == "deepdoc" {
+			return nil
+		}
+	}
+	// The in-process backend is the only DeepDoc option here; its value must
+	// equal the stored parse_method so an empty instance reference has a node.
+	*models = append(*models, map[string]interface{}{
+		"model_id":      "deepdoc",
+		"status":        "active",
+		"tenant_id":     "",
+		"tenant_name":   "",
+		"model_type":    []string{"ocr"},
+		"name":          "deepdoc",
+		"provider_id":   "builtin-deepdoc-provider",
+		"provider_name": "DeepDoc",
+		"instance_id":   "builtin-inmemory",
+		"instance_name": "Local in-process",
+		"rank":          500,
+	})
 	return nil
 }
 
@@ -312,7 +336,7 @@ func resolveTenantInviteRoleEE(*gorm.DB, string) (tenantInviteRole, bool, error)
 
 // checkTenantInviteEnabledEE leaves tenant invitation permission unrestricted
 // in Community Edition, which does not configure Tenant system-role gates.
-func (*TenantService) checkTenantInviteEnabledEE(context.Context, string) (common.ErrorCode, bool, error) {
+func (*TenantService) checkTenantInviteEnabledEE(context.Context, *gorm.DB, string) (common.ErrorCode, bool, error) {
 	return common.CodeSuccess, false, nil
 }
 
@@ -502,3 +526,17 @@ func deleteEvaluationsEE(context.Context, *gorm.DB, string, string, *DeleteUserR
 func deleteFileCommitsEE(context.Context, *gorm.DB, string, []string, []string, *DeleteUserResult) error {
 	return nil
 }
+
+func ingestionMessageType(*entity.IngestionTask) string { return common.TaskTypeIngestionTask }
+
+func (s *IngestionTaskService) hasDatasetRunIdentity(context.Context, *entity.IngestionTask) (bool, error) {
+	return false, nil
+}
+
+func (s *IngestionTaskService) createDocumentIngestionTask(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {
+	return s.ingestionTaskDAO.Create(ctx, dao.DB, task)
+}
+
+func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { return nil }
+
+func CheckDatasetReembedding(context.Context, *gorm.DB, string) error { return nil }

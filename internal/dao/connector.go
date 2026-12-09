@@ -231,6 +231,25 @@ func (dao *ConnectorDAO) DeleteByID(ctx context.Context, db *gorm.DB, id string)
 	return db.WithContext(ctx).Where("id = ?", id).Delete(&entity.Connector{}).Error
 }
 
+// LockFailedSyncLogs holds the connector's failed sync logs without changing
+// them. CancelRunningOrScheduledLogs only touches SCHEDULE and RUNNING rows, so
+// without this lock a resume could move a FAIL row to SCHEDULE after that scan
+// passed it and leave the task scheduled on a disabled connector. SQLite has no
+// row locks, so the clause is skipped there.
+func (dao *ConnectorDAO) LockFailedSyncLogs(ctx context.Context, db *gorm.DB, connectorID string) error {
+	if db.Dialector.Name() == "sqlite" {
+		return nil
+	}
+	query := db.WithContext(ctx).Select("id")
+	if db.Dialector.Name() != "sqlite" {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var logs []entity.SyncLogs
+	return query.
+		Where("connector_id = ? AND status = ?", connectorID, string(entity.TaskStatusFail)).
+		Find(&logs).Error
+}
+
 // CancelRunningOrScheduledLogs marks active sync logs as canceled for a connector.
 func (dao *ConnectorDAO) CancelRunningOrScheduledLogs(ctx context.Context, db *gorm.DB, connectorID string) error {
 	return db.WithContext(ctx).Model(&entity.SyncLogs{}).
@@ -403,9 +422,25 @@ func (dao *ConnectorDAO) RebuildConnector(ctx context.Context, db *gorm.DB, conn
 	return taskIDs, oldSyncTaskIDs, err
 }
 
+// ErrConnectorDisabled is returned when a task command targets a connector
+// the user has disabled (status CANCEL).
+var ErrConnectorDisabled = errors.New("connector is disabled")
+
 // ResumeFailedSyncTask schedules one failed sync task for checkpoint resume.
+// A disabled connector is refused: resuming one task must not silently
+// re-enable the connector and reopen the scheduler discovery gate.
 func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, connectorID, kbID, taskID string) error {
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Fast-path enablement check; the connector is re-read under its row
+		// lock below.
+		var connector entity.Connector
+		if err := tx.WithContext(ctx).Select("id", "status").Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			return err
+		}
+		if connector.Status == string(entity.TaskStatusCancel) {
+			return ErrConnectorDisabled
+		}
+
 		var task entity.SyncLogs
 		query := tx.WithContext(ctx)
 		if tx.Dialector.Name() != "sqlite" {
@@ -415,6 +450,21 @@ func (dao *ConnectorDAO) ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, 
 			Where("id = ? AND connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", taskID, connectorID, kbID, connectorTaskTypeSync, string(entity.TaskStatusFail)).
 			First(&task).Error; err != nil {
 			return err
+		}
+
+		// Lock the connector after the task row, the same order as
+		// cancelConnectorTasks and the worker's settlement. Re-check the
+		// enablement flag now that the lock is held, so a disable that
+		// committed while this transaction waited cannot be overwritten.
+		connQuery := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			connQuery = connQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := connQuery.Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			return err
+		}
+		if connector.Status == string(entity.TaskStatusCancel) {
+			return ErrConnectorDisabled
 		}
 
 		now := time.Now().Local()

@@ -19,6 +19,8 @@ package chunker
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -26,12 +28,18 @@ import (
 	"ragflow/internal/parser/tableutil"
 )
 
-// tableChunksOf drives TableChunker.Invoke and returns the emitted maps.
+// tableChunksOf drives TableChunker.Invoke with default params and returns the emitted maps.
 func tableChunksOf(t *testing.T, inputs map[string]any) []map[string]any {
 	t.Helper()
-	comp, err := NewTableChunker(nil)
+	return tableChunksWithParams(t, nil, inputs)
+}
+
+// tableChunksWithParams drives TableChunker.Invoke with explicit params and returns the emitted maps.
+func tableChunksWithParams(t *testing.T, params, inputs map[string]any) []map[string]any {
+	t.Helper()
+	comp, err := NewTableChunker(params)
 	if err != nil {
-		t.Fatalf("NewTableChunker: %v", err)
+		t.Fatalf("NewTableChunker(%v): %v", params, err)
 	}
 	out, err := comp.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -339,5 +347,295 @@ func TestTableChunker_PrefersChunksOverJSON(t *testing.T) {
 	}
 	if text, _ := chunks[0]["text"].(string); text != "CURRENT" {
 		t.Fatalf("chunk text = %q, want CURRENT (chunks must win over json)", text)
+	}
+}
+
+func TestNewTableChunker_RowsPerChunkValidation(t *testing.T) {
+	validCases := []map[string]any{
+		nil,
+		{},
+		{"rows_per_chunk": nil},
+		{"rows_per_chunk": 1},
+		{"rows_per_chunk": float64(5)},
+		{"rows_per_chunk": int64(10)},
+		{"rows_per_chunk": schema.MaxTableChunkerRowsPerChunk},
+	}
+	for _, params := range validCases {
+		if _, err := NewTableChunker(params); err != nil {
+			t.Errorf("NewTableChunker(%v) unexpected error: %v", params, err)
+		}
+	}
+
+	invalidCases := []map[string]any{
+		{"rows_per_chunk": 0},
+		{"rows_per_chunk": -2},
+		{"rows_per_chunk": schema.MaxTableChunkerRowsPerChunk + 1},
+		{"rows_per_chunk": float64(0)},
+		{"rows_per_chunk": 1.5},
+		{"rows_per_chunk": math.NaN()},
+		{"rows_per_chunk": math.Inf(1)},
+		{"rows_per_chunk": "3"},
+		{"rows_per_chunk": true},
+	}
+	for _, params := range invalidCases {
+		if _, err := NewTableChunker(params); err == nil {
+			t.Errorf("NewTableChunker(%v): expected error, got nil", params)
+		}
+	}
+}
+
+func TestTableChunker_RowsPerChunkBatchingAndHeaderReplication(t *testing.T) {
+	table := "<table><caption>orders</caption>\n" +
+		"<tr><th>ID</th><th>Status</th></tr>\n" +
+		"<tr><td>A-1</td><td>paid</td></tr>\n" +
+		"<tr><td>A-2</td><td>open</td></tr>\n" +
+		"<tr><td>A-3</td><td>hold</td></tr>\n" +
+		"<tr><td>A-4</td><td>done</td></tr>\n" +
+		"<tr><td>A-5</td><td>void</td></tr>\n" +
+		"</table>\n"
+
+	positions := [][]float64{
+		{1, 1, 1, 1, 2},
+		{1, 2, 2, 1, 2},
+		{1, 3, 3, 1, 2},
+		{1, 4, 4, 1, 2},
+		{1, 5, 5, 1, 2},
+		{1, 6, 6, 1, 2},
+	}
+
+	chunks := tableChunksWithParams(t, map[string]any{"rows_per_chunk": 2}, map[string]any{
+		"name":          "orders.xlsx",
+		"output_format": "json",
+		"json": []map[string]any{
+			tableItem(t, table, map[string]any{
+				"sheet_index": 1,
+				"positions":   positions,
+			}),
+		},
+	})
+
+	if len(chunks) != 3 {
+		t.Fatalf("got %d chunks, want 3 (2+2+1 rows)", len(chunks))
+	}
+
+	wantIDs := [][]string{
+		{"A-1", "A-2"},
+		{"A-3", "A-4"},
+		{"A-5"},
+	}
+	wantPos := [][][]float64{
+		{{1, 2, 2, 1, 2}, {1, 3, 3, 1, 2}},
+		{{1, 4, 4, 1, 2}, {1, 5, 5, 1, 2}},
+		{{1, 6, 6, 1, 2}},
+	}
+
+	for i, c := range chunks {
+		txt, _ := c["text"].(string)
+		if !strings.Contains(txt, "<caption>orders</caption>") ||
+			!strings.Contains(txt, "<th>ID</th>") ||
+			!strings.Contains(txt, "<th>Status</th>") {
+			t.Errorf("chunk %d missing caption/header: %s", i, txt)
+		}
+		for _, id := range wantIDs[i] {
+			if !strings.Contains(txt, "<td>"+id+"</td>") {
+				t.Errorf("chunk %d missing expected row %q: %s", i, id, txt)
+			}
+		}
+		if got := strings.Count(txt, "<tr>"); got != 1+len(wantIDs[i]) {
+			t.Errorf("chunk %d <tr> count = %d, want %d: %s", i, got, 1+len(wantIDs[i]), txt)
+		}
+		if c["table"] != nil {
+			t.Errorf("chunk %d must clear TableData, got %#v", i, c["table"])
+		}
+		rawPos, err := json.Marshal(c["positions"])
+		if err != nil {
+			t.Fatalf("chunk %d marshal positions: %v", i, err)
+		}
+		var gotPos [][]float64
+		if err := json.Unmarshal(rawPos, &gotPos); err != nil {
+			t.Fatalf("chunk %d unmarshal positions (%s): %v", i, string(rawPos), err)
+		}
+		if !reflect.DeepEqual(gotPos, wantPos[i]) {
+			t.Errorf("chunk %d positions = %v, want %v", i, gotPos, wantPos[i])
+		}
+	}
+}
+
+func TestTableChunker_RowsPerChunkSkipsEmptyRowsBeforeBatching(t *testing.T) {
+	table := "<table>\n" +
+		"<tr><th>ID</th><th>Val</th></tr>\n" +
+		"<tr><td>R1</td><td>v1</td></tr>\n" +
+		"<tr><td>   </td><td></td></tr>\n" +
+		"<tr><td>R2</td><td>v2</td></tr>\n" +
+		"<tr><td></td><td></td></tr>\n" +
+		"<tr><td>R3</td><td>v3</td></tr>\n" +
+		"</table>\n"
+
+	positions := [][]float64{
+		{1, 1, 1, 1, 2},
+		{1, 2, 2, 1, 2},
+		{1, 3, 3, 1, 2},
+		{1, 4, 4, 1, 2},
+		{1, 5, 5, 1, 2},
+		{1, 6, 6, 1, 2},
+	}
+
+	chunks := tableChunksWithParams(t, map[string]any{"rows_per_chunk": 2}, map[string]any{
+		"name":          "sparse.xlsx",
+		"output_format": "json",
+		"json": []map[string]any{
+			tableItem(t, table, map[string]any{
+				"sheet_index": 1,
+				"positions":   positions,
+			}),
+		},
+	})
+
+	if len(chunks) != 2 {
+		t.Fatalf("got %d chunks, want 2 (R1+R2, then R3)", len(chunks))
+	}
+	c0, _ := chunks[0]["text"].(string)
+	if !strings.Contains(c0, "<td>R1</td>") || !strings.Contains(c0, "<td>R2</td>") || strings.Contains(c0, "<td>R3</td>") {
+		t.Errorf("chunk0 = %s", c0)
+	}
+	c1, _ := chunks[1]["text"].(string)
+	if !strings.Contains(c1, "<td>R3</td>") || strings.Contains(c1, "<td>R1</td>") || strings.Contains(c1, "<td>R2</td>") {
+		t.Errorf("chunk1 = %s", c1)
+	}
+
+	wantPos := [][][]float64{
+		{{1, 2, 2, 1, 2}, {1, 4, 4, 1, 2}},
+		{{1, 6, 6, 1, 2}},
+	}
+	for i, c := range chunks {
+		rawPos, _ := json.Marshal(c["positions"])
+		var gotPos [][]float64
+		if err := json.Unmarshal(rawPos, &gotPos); err != nil {
+			t.Fatalf("chunk %d unmarshal positions: %v", i, err)
+		}
+		if !reflect.DeepEqual(gotPos, wantPos[i]) {
+			t.Errorf("chunk %d positions = %v, want %v", i, gotPos, wantPos[i])
+		}
+	}
+}
+
+func TestTableChunker_RowsPerChunkFlattensMergedCellsAcrossBatches(t *testing.T) {
+	table := `<table>` +
+		`<tr><th>Group</th><th>Item</th></tr>` +
+		`<tr><td rowspan="3">G1</td><td>I1</td></tr>` +
+		`<tr><td>I2</td></tr>` +
+		`<tr><td>I3</td></tr>` +
+		`</table>`
+
+	chunks := tableChunksWithParams(t, map[string]any{"rows_per_chunk": 2}, map[string]any{
+		"name":          "merged.xlsx",
+		"output_format": "json",
+		"json":          []map[string]any{tableItem(t, table)},
+	})
+	if len(chunks) != 2 {
+		t.Fatalf("got %d chunks, want 2", len(chunks))
+	}
+	c0, _ := chunks[0]["text"].(string)
+	if strings.Count(c0, "<td>G1</td>") != 2 || !strings.Contains(c0, "<td>I1</td>") || !strings.Contains(c0, "<td>I2</td>") {
+		t.Errorf("chunk0 = %s", c0)
+	}
+	c1, _ := chunks[1]["text"].(string)
+	if strings.Count(c1, "<td>G1</td>") != 1 || !strings.Contains(c1, "<td>I3</td>") || !strings.Contains(c1, "<th>Group</th>") {
+		t.Errorf("chunk1 = %s", c1)
+	}
+}
+
+func TestTableChunker_RowsPerChunkLargerThanTableEmitsSingleChunk(t *testing.T) {
+	table := "<table><tr><th>A</th></tr><tr><td>1</td></tr><tr><td>2</td></tr></table>"
+	chunks := tableChunksWithParams(t, map[string]any{"rows_per_chunk": 10}, map[string]any{
+		"name":          "small.xlsx",
+		"output_format": "json",
+		"json":          []map[string]any{tableItem(t, table)},
+	})
+	if len(chunks) != 1 {
+		t.Fatalf("got %d chunks, want 1", len(chunks))
+	}
+	txt, _ := chunks[0]["text"].(string)
+	if !strings.Contains(txt, "<th>A</th>") || !strings.Contains(txt, "<td>1</td>") || !strings.Contains(txt, "<td>2</td>") {
+		t.Errorf("chunk0 = %s", txt)
+	}
+}
+
+func TestTableChunker_RowsPerChunkPreservesHeaderOnlyTable(t *testing.T) {
+	table := "<table><tr><th>A</th><th>B</th></tr></table>"
+	chunks := tableChunksWithParams(t, map[string]any{"rows_per_chunk": 5}, map[string]any{
+		"name":          "header.xlsx",
+		"output_format": "json",
+		"json":          []map[string]any{tableItem(t, table)},
+	})
+	if len(chunks) != 1 {
+		t.Fatalf("got %d chunks, want 1", len(chunks))
+	}
+	txt, _ := chunks[0]["text"].(string)
+	if !strings.Contains(txt, "<th>A</th>") || !strings.Contains(txt, "<th>B</th>") {
+		t.Errorf("chunk0 = %s", txt)
+	}
+}
+
+func TestTableChunker_SkipsSpacerRowsInsideVerticalMerge(t *testing.T) {
+	table := `<table>` +
+		`<tr><th>Phase</th><th>Doc</th></tr>` +
+		`<tr><td rowspan="3">Design</td><td>Spec</td></tr>` +
+		`<tr><td></td></tr>` +
+		`<tr><td>Report</td></tr>` +
+		`</table>`
+	positions := [][]float64{
+		{1, 1, 1, 1, 2},
+		{1, 2, 2, 1, 2},
+		{1, 3, 3, 1, 1},
+		{1, 4, 4, 1, 2},
+	}
+
+	single := tableChunksWithParams(t, map[string]any{"rows_per_chunk": 1}, map[string]any{
+		"name":          "flow.xls",
+		"output_format": "json",
+		"json": []map[string]any{
+			tableItem(t, table, map[string]any{
+				"sheet_index": 1,
+				"positions":   positions,
+			}),
+		},
+	})
+	if len(single) != 2 {
+		t.Fatalf("rows_per_chunk=1 got %d chunks, want 2 (spacer row skipped)", len(single))
+	}
+	c0, _ := single[0]["text"].(string)
+	c1, _ := single[1]["text"].(string)
+	if !strings.Contains(c0, "<td>Design</td><td>Spec</td>") {
+		t.Errorf("chunk0 = %s", c0)
+	}
+	if !strings.Contains(c1, "<td>Design</td><td>Report</td>") {
+		t.Errorf("chunk1 = %s", c1)
+	}
+	rawPos1, _ := json.Marshal(single[1]["positions"])
+	var gotPos1 [][]float64
+	if err := json.Unmarshal(rawPos1, &gotPos1); err != nil {
+		t.Fatalf("unmarshal chunk1 positions: %v", err)
+	}
+	if want := [][]float64{{1, 4, 4, 1, 2}}; !reflect.DeepEqual(gotPos1, want) {
+		t.Errorf("chunk1 positions = %v, want %v", gotPos1, want)
+	}
+
+	batched := tableChunksWithParams(t, map[string]any{"rows_per_chunk": 2}, map[string]any{
+		"name":          "flow.xls",
+		"output_format": "json",
+		"json": []map[string]any{
+			tableItem(t, table, map[string]any{
+				"sheet_index": 1,
+				"positions":   positions,
+			}),
+		},
+	})
+	if len(batched) != 1 {
+		t.Fatalf("rows_per_chunk=2 got %d chunks, want 1", len(batched))
+	}
+	b0, _ := batched[0]["text"].(string)
+	if strings.Count(b0, "<tr>") != 3 || !strings.Contains(b0, "<td>Design</td><td>Spec</td>") || !strings.Contains(b0, "<td>Design</td><td>Report</td>") {
+		t.Errorf("batched chunk0 = %s", b0)
 	}
 }

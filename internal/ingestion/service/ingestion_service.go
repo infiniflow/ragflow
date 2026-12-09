@@ -584,6 +584,9 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	if e.handleEvaluationTask(handle, hb) {
 		return
 	}
+	if e.handleReembeddingTask(taskRootCtx, handle, hb) {
+		return
+	}
 
 	if taskMessage.TaskType != common.TaskTypeIngestionTask {
 		common.Info(fmt.Sprintf("task %s is not an ingestion task", taskMessage.TaskID))

@@ -142,6 +142,9 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 	if err := RequireDocumentParserFeature(ctx, doc); err != nil {
 		return err
 	}
+	if err := service.CheckDatasetReembedding(ctx, dao.DB, kb.ID); err != nil {
+		return err
+	}
 	// Validate storage first so we don't clear prior results and then fail
 	// because the document can't be read, leaving the document with neither
 	// old nor new parse results.

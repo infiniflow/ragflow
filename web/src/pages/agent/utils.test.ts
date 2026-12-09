@@ -667,3 +667,28 @@ describe('transformParserParams file-type switches', () => {
     expect(saved.pdf.enable_multi_column).toBe(true);
   });
 });
+
+describe('transformParserParams DeepDoc instance selection', () => {
+  it('round-trips the instance reference through validation, save and reload', () => {
+    const config = {
+      'Parser:primary': {
+        pdf: {
+          parse_method: 'deepdoc',
+          deepdoc_instance_id: 'tenant-model-id',
+        },
+        image: {
+          ocr_enabled: true,
+          deepdoc_instance_id: 'deepdoc@default@infiniflow',
+        },
+      },
+    };
+    const form = transformSavedParserConfigToForm(config)!;
+    const saved = {
+      'Parser:primary': transformParserParams(
+        FormSchema.parse(form['Parser:primary']),
+      ),
+    };
+    const stored = JSON.parse(JSON.stringify(normalizeParserConfig(saved)));
+    expect(stored).toMatchObject(config);
+  });
+});
