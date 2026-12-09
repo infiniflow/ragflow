@@ -40,7 +40,7 @@ import (
 // With no resolvable citations both come back unchanged: an empty reference
 // keeps the SSE shape the UI expects, and the untouched text is the honest state
 // of an answer whose sources could not be loaded.
-func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, datasetIDs []string, final string, registry *agentic_rag.EvidenceRegistry) (map[string]interface{}, string) {
+func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, datasetIDs, docIDs []string, final string, registry *agentic_rag.EvidenceRegistry) (map[string]interface{}, string) {
 	// Normalize the answer's markers BEFORE anything reads them. A reasoning
 	// model parks the whole answer inside <think>, so the normalization covers
 	// the entire text rather than a post-`</think>` tail: a handle sitting in
@@ -112,7 +112,8 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 			corpusIDs = append(corpusIDs, id)
 		}
 	}
-	rows := fetchChunksByIDs(ctx, datasetIDs, corpusIDs)
+	citationCtx := agentic_rag.WithDocumentScope(ctx, docIDs)
+	rows := fetchChunksByIDs(citationCtx, datasetIDs, corpusIDs)
 	for _, r := range rows {
 		if id, ok := r["id"].(string); ok {
 			byID[id] = r
@@ -215,6 +216,8 @@ func filterAuthorizedDatasetIDs(ctx context.Context, check datasetAccessCheck, u
 	return out
 }
 
+var citationDocEngine = engine.Get
+
 // fetchChunksByIDs loads the cited chunks from the indexes holding the given
 // datasets, keeping the engine row shape (chunk_id / content_with_weight /
 // docnm_kwd / doc_id / kb_id / img_id / position_int) so chunksFormat can
@@ -228,8 +231,14 @@ func filterAuthorizedDatasetIDs(ctx context.Context, check datasetAccessCheck, u
 // chunk from any dataset in the tenant — the one outcome a citation must never
 // produce.
 func fetchChunksByIDs(ctx context.Context, datasetIDs, ids []string) []map[string]interface{} {
-	de := engine.Get()
+	de := citationDocEngine()
+	// An empty dataset scope must resolve nothing: without a kb_id term the
+	// engine query would answer from any dataset in the tenant.
 	if de == nil || len(ids) == 0 || len(datasetIDs) == 0 {
+		return nil
+	}
+	docIDs := agentic_rag.DocumentScope(ctx)
+	if docIDs != nil && len(docIDs) == 0 {
 		return nil
 	}
 	req := &enginetypes.SearchRequest{
@@ -238,6 +247,9 @@ func fetchChunksByIDs(ctx context.Context, datasetIDs, ids []string) []map[strin
 		Filter:       map[string]interface{}{"id": ids},
 		SelectFields: []string{"content_with_weight", "docnm_kwd", "doc_id", "kb_id", "img_id", "position_int"},
 		Limit:        len(ids),
+	}
+	if docIDs != nil {
+		req.Filter["doc_id"] = docIDs
 	}
 	res, err := de.Search(ctx, req)
 	if err != nil {

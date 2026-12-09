@@ -719,7 +719,7 @@ func Run(ctx context.Context, in Input) (RunOutput, error) {
 		return RunOutput{}, errNilModel
 	}
 	if in.DocIDs != nil {
-		ctx = withDocumentScope(ctx, in.DocIDs)
+		ctx = WithDocumentScope(ctx, in.DocIDs)
 	}
 	// Resolve the corpus scope ONCE per turn: every corpus tool of this run must
 	// read the indexes that actually hold the bound datasets, which is decided by

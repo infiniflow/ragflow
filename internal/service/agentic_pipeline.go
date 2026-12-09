@@ -374,7 +374,10 @@ func (s *ChatPipelineService) agenticRag(
 		}
 		reference := map[string]interface{}{}
 		if quote {
-			reference, answer = s.buildAgenticReference(ctx, referenceDatasets, answer, registry)
+			// The dataset scope is the authorized one resolved above (the
+			// conversation's own datasets, or the binding's knowledge datasets
+			// when the turn has none); upstream's docIDs narrow it further.
+			reference, answer = s.buildAgenticReference(ctx, referenceDatasets, docIDs, answer, registry)
 		} else {
 			if len(agentic_rag.CitedIDsFromMarkers(answer, registry)) > 0 || len(agentic_rag.ExtractCitedChunkIDs(answer)) > 0 {
 				common.InfoCtx(ctx, "agentic citations suppressed by quote=false")
