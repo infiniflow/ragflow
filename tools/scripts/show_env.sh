@@ -41,7 +41,13 @@ fi
 cpu_model=$(uname -m)
 
 # get memory size
-memory_size=$(free -h | grep Mem | awk '{print $2}')
+memory_size=""
+if [ "$(uname -s)" = "Darwin" ]; then
+    memory_size=$(sysctl -n hw.memsize 2>/dev/null | awk '/^[0-9]+$/ {printf "%.1f GiB", $1 / 1073741824}')
+elif command -v free >/dev/null 2>&1; then
+    memory_size=$(free -h 2>/dev/null | awk '$1 == "Mem:" {print $2}')
+fi
+memory_size=${memory_size:-Unavailable}
 
 # get docker version
 docker_version=''

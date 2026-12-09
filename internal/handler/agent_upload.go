@@ -40,6 +40,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/permission"
 )
 
 // uploadMaxBytes caps the multipart form body at 64 MB. Set it explicitly
@@ -59,6 +60,9 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 	canvasID := c.Param("canvas_id")
 	if canvasID == "" {
 		common.RespondError(c, common.CodeArgumentError, "`canvas_id` is required.")
+		return
+	}
+	if !requireRoleAction(c, "agent", permission.ActionWrite) {
 		return
 	}
 

@@ -1046,14 +1046,14 @@ func (c *CLI) CommonShowCurrentCommand(commandCount int, cmd *Command) (Response
 	return result, nil
 }
 
-func (c *CLI) CommonShowAdminServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowAdmin(commandCount int, cmd *Command) (ResponseIf, error) {
 	return c.GetAdminServerInfo()
 }
 
-func (c *CLI) CommonShowAPIServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["api_server_name"].(string)
+func (c *CLI) CommonShowAPI(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["api_client_name"].(string)
 	if !ok {
-		return nil, fmt.Errorf("api_server_name not provided")
+		return nil, fmt.Errorf("api_client_name not provided")
 	}
 	result, err := c.GetAPIServerInfo(apiServerName)
 	if err != nil {
@@ -1063,9 +1063,9 @@ func (c *CLI) CommonShowAPIServerCommand(commandCount int, cmd *Command) (Respon
 }
 
 func (c *CLI) CommonShowIngestorServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["ingestor_server_name"].(string)
+	apiServerName, ok := cmd.Params["ingestor_client_name"].(string)
 	if !ok {
-		return nil, fmt.Errorf("ingestor_server_name not provided")
+		return nil, fmt.Errorf("ingestor_client_name not provided")
 	}
 	result, err := c.GetIngestorServerInfo(apiServerName)
 	if err != nil {
@@ -1075,9 +1075,9 @@ func (c *CLI) CommonShowIngestorServerCommand(commandCount int, cmd *Command) (R
 }
 
 func (c *CLI) CommonShowSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["syncer_server_name"].(string)
+	apiServerName, ok := cmd.Params["syncer_client_name"].(string)
 	if !ok {
-		return nil, fmt.Errorf("syncer_server_name not provided")
+		return nil, fmt.Errorf("syncer_client_name not provided")
 	}
 	result, err := c.GetFileSyncerServerInfo(apiServerName)
 	if err != nil {
@@ -1087,9 +1087,9 @@ func (c *CLI) CommonShowSyncerServerCommand(commandCount int, cmd *Command) (Res
 }
 
 func (c *CLI) CommonShowFileSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["syncer_server_name"].(string)
+	apiServerName, ok := cmd.Params["syncer_client_name"].(string)
 	if !ok {
-		return nil, fmt.Errorf("syncer_server_name not provided")
+		return nil, fmt.Errorf("syncer_client_name not provided")
 	}
 	result, err := c.GetFileSyncerServerInfo(apiServerName)
 	if err != nil {
@@ -1172,7 +1172,7 @@ func (c *CLI) CommonShowDeployCommand(commandCount int, cmd *Command) (ResponseI
 	return &result, nil
 }
 
-func (c *CLI) CommonListAPIServersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonListAPIClients(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
@@ -1207,7 +1207,7 @@ func (c *CLI) CommonListAPIServersCommand(commandCount int, cmd *Command) (Respo
 	return &result, nil
 }
 
-func (c *CLI) CommonListIngestorServersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonListIngestorClients(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
@@ -1243,7 +1243,7 @@ func (c *CLI) CommonListIngestorServersCommand(commandCount int, cmd *Command) (
 	return &result, nil
 }
 
-func (c *CLI) CommonListFileSyncerServersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonListSyncerClients(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
@@ -1488,7 +1488,8 @@ func (c *CLI) GetAPIServerInfo(serverName string) (ResponseIf, error) {
 	var result CommonDataResponse
 	result.Data = make(map[string]interface{})
 
-	if c.Config.APIClientConfig.APIServerMap == nil || c.Config.APIClientConfig.APIServerMap[serverName] == nil {
+	// Ingestor and syncer modes start without an API client config.
+	if c.Config.APIClientConfig == nil || c.Config.APIClientConfig.APIServerMap[serverName] == nil {
 		result.Data["api_server"] = "N/A"
 	} else {
 		result.Data["api_server"] = serverName

@@ -1,7 +1,7 @@
 import {
   buildOperatorNode,
   getOperatorType,
-  mergeOperatorFormWithPrefilledVisionModel,
+  mergePipelineOperatorForm,
   transformApiConfigToForm,
   transformFormConfigToApi,
 } from '@/utils/pipeline-operator';
@@ -365,7 +365,7 @@ describe('TitleChunker per-method config round trip', () => {
   });
 });
 
-describe('mergeOperatorFormWithPrefilledVisionModel', () => {
+describe('mergePipelineOperatorForm', () => {
   const nodeForm = {
     enable_vision_enhancement: true,
     vlm: { llm_id: 'default-vlm' },
@@ -373,32 +373,50 @@ describe('mergeOperatorFormWithPrefilledVisionModel', () => {
   };
 
   it('keeps the resolved model when the saved model is empty', () => {
-    const merged = mergeOperatorFormWithPrefilledVisionModel(
-      'Parser:parse',
-      nodeForm,
-      { enable_vision_enhancement: true, vlm: { llm_id: '' } },
-    );
+    const merged = mergePipelineOperatorForm('Parser:parse', nodeForm, {
+      enable_vision_enhancement: true,
+      vlm: { llm_id: '' },
+    });
 
     expect(merged.vlm?.llm_id).toBe('default-vlm');
   });
 
   it('lets a saved model win', () => {
-    const merged = mergeOperatorFormWithPrefilledVisionModel(
-      'Parser:parse',
-      nodeForm,
-      { enable_vision_enhancement: true, vlm: { llm_id: 'model-B' } },
-    );
+    const merged = mergePipelineOperatorForm('Parser:parse', nodeForm, {
+      enable_vision_enhancement: true,
+      vlm: { llm_id: 'model-B' },
+    });
 
     expect(merged.vlm?.llm_id).toBe('model-B');
   });
 
   it('leaves non-parser operators unchanged', () => {
-    const merged = mergeOperatorFormWithPrefilledVisionModel(
+    const merged = mergePipelineOperatorForm(
       'TitleChunker',
       { vision: { llm_id: 'default-vlm' } },
       { vision: { enabled: true, llm_id: '' } },
     );
 
     expect(merged.vision?.llm_id).toBe('');
+  });
+});
+
+describe('TableChunker operator bridge', () => {
+  it('defaults rows_per_chunk to 1 and round-trips custom values', () => {
+    expect(getOperatorType('TableChunker:FastFoxesJump')).toBe('TableChunker');
+
+    const defaulted = mergePipelineOperatorForm('TableChunker', undefined, {});
+    expect(defaulted.rows_per_chunk).toBe(1);
+
+    const form = transformApiConfigToForm('TableChunker', {
+      rows_per_chunk: 5,
+    });
+    expect(form.rows_per_chunk).toBe(5);
+
+    const api = transformFormConfigToApi('TableChunker', {
+      outputs: { chunks: { type: 'Array<Object>', value: [] } },
+      ...form,
+    });
+    expect(api).toEqual({ rows_per_chunk: 5 });
   });
 });

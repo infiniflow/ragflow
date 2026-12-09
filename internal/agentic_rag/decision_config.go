@@ -263,6 +263,8 @@ func buildDecisionBackendFromModel(ctx context.Context, scope decisionScope, mod
 
 	backend := newDecisionBackend(baseURL, key, model.ModelName)
 	backend.driver = driver
+	backend.providerName = provider.ProviderName
+	backend.instanceID = instance.ID
 	backend.apiConfig.Region = new(extra["region"])
 	backend.apiConfig.BaseURL = new(baseURL)
 	common.InfoCtx(ctx, "agentic_rag: decision model resolved from configuration",

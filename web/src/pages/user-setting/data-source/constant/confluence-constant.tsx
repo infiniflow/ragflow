@@ -23,31 +23,36 @@ export const confluenceConstant = (t: TFunction) => [
     name: 'config.credentials.confluence_username',
     type: FormFieldType.Text,
     required: true,
+    placeholder: 'Email or username',
   },
   {
     label: t('setting.dataSourceFieldConfluenceAccessToken'),
     name: 'config.credentials.confluence_access_token',
     type: FormFieldType.Password,
     required: true,
+    placeholder: 'Confluence API token',
   },
   {
     label: t('setting.dataSourceFieldWikiBaseUrl'),
     name: 'config.wiki_base',
     type: FormFieldType.Text,
     required: false,
+    placeholder: 'https://your-domain.atlassian.net/wiki',
     tooltip: t('setting.confluenceWikiBaseUrlTip'),
   },
   {
     label: t('setting.dataSourceFieldIsCloud'),
     name: 'config.is_cloud',
-    type: FormFieldType.Checkbox,
+    type: FormFieldType.Switch,
     required: false,
+    horizontal: true,
+    valueClassName: 'items-end',
     tooltip: t('setting.confluenceIsCloudTip'),
   },
   {
     label: t('setting.dataSourceFieldIndexMode'),
     name: 'config.index_mode',
-    type: FormFieldType.Segmented,
+    type: FormFieldType.RadioGroup,
     options: [
       { label: t('setting.dataSourceOptionEverything'), value: 'everything' },
       { label: t('setting.dataSourceOptionSpace'), value: 'space' },
@@ -58,6 +63,7 @@ export const confluenceConstant = (t: TFunction) => [
     name: 'config.page_id',
     label: t('setting.dataSourceFieldPageId'),
     type: FormFieldType.Text,
+    placeholder: '123456789',
     customValidate: (val: string, formValues: any) => {
       const index_mode = formValues?.config?.index_mode;
       if (!val && index_mode === 'page') {
@@ -76,6 +82,7 @@ export const confluenceConstant = (t: TFunction) => [
     name: 'config.space',
     label: t('setting.dataSourceFieldSpaceKey'),
     type: FormFieldType.Text,
+    placeholder: 'ENG',
     customValidate: (val: string, formValues: any) => {
       const index_mode = formValues?.config?.index_mode;
       if (!val && index_mode === 'space') {
@@ -93,7 +100,9 @@ export const confluenceConstant = (t: TFunction) => [
   {
     name: 'config.index_recursively',
     label: t('setting.dataSourceFieldIndexRecursively'),
-    type: FormFieldType.Checkbox,
+    type: FormFieldType.Switch,
+    horizontal: true,
+    valueClassName: 'items-end',
     shouldRender: (formValues: any) => {
       const index_mode = formValues?.config?.index_mode;
       return index_mode === 'page';

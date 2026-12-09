@@ -562,12 +562,18 @@ type AgentCategoryFilter struct {
 	Count int64  `json:"count"`
 }
 
+type AgentPermissionFilter struct {
+	ID    string `json:"id"`
+	Count int64  `json:"count"`
+}
+
 // AgentFiltersResponse is the response body for
 // GET /api/v1/agents?type=filter.
 type AgentFiltersResponse struct {
 	Filter struct {
-		Owner          []AgentOwnerFilter    `json:"owner"`
-		CanvasCategory []AgentCategoryFilter `json:"canvas_category"`
+		Owner          []AgentOwnerFilter      `json:"owner"`
+		CanvasCategory []AgentCategoryFilter   `json:"canvas_category"`
+		Permission     []AgentPermissionFilter `json:"permission,omitempty"`
 	} `json:"filter"`
 	Total int64 `json:"total"`
 }
@@ -584,7 +590,9 @@ func (s *AgentService) ListAgentFilters(ctx context.Context, canvasCategory stri
 		return s.listCompilationGroupFilters(ctx)
 	}
 
-	canvasScope, err := permission.NewDatabaseChecker(dao.DB).QueryScope(ctx, permission.ScopeQuery{
+	cachedCtx := permission.WithRequestCache(ctx)
+	checker := permission.NewDatabaseChecker(dao.DB)
+	canvasScope, err := checker.QueryScope(cachedCtx, permission.ScopeQuery{
 		Kind:      permission.ResourceKindCanvas,
 		Operation: permission.OperationRead,
 	})
@@ -654,9 +662,41 @@ func (s *AgentService) ListAgentFilters(ctx context.Context, canvasCategory stri
 		total += o.Count
 	}
 
+	permissionFilters := make([]AgentPermissionFilter, 0)
+	if (canvasCategory == "agent_canvas" || canvasCategory == "dataflow_canvas") && permission.ResourcePermissionFilterEnabled() {
+		for _, option := range []struct {
+			id         string
+			permission int32
+		}{
+			{"read", permission.ResourcePermissionRead},
+			{"write", permission.ResourcePermissionWrite},
+			{"manage", permission.ResourcePermissionManage},
+			{"owner", permission.ResourcePermissionOwner},
+		} {
+			filterScope, err := checker.QueryScope(cachedCtx, permission.ScopeQuery{
+				Kind:             permission.ResourceKindCanvas,
+				Operation:        permission.OperationRead,
+				PermissionFilter: option.permission,
+			})
+			if err != nil {
+				return nil, common.CodeServerError, fmt.Errorf("failed to scope agent permissions: %w", err)
+			}
+			filterQuery := filterScope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.UserCanvas{})).
+				Where("user_canvas.canvas_category = ?", canvasCategory)
+			var count int64
+			if err := filterQuery.Count(&count).Error; err != nil {
+				return nil, common.CodeServerError, fmt.Errorf("failed to count agent permissions: %w", err)
+			}
+			if count > 0 {
+				permissionFilters = append(permissionFilters, AgentPermissionFilter{ID: option.id, Count: count})
+			}
+		}
+	}
+
 	resp := &AgentFiltersResponse{Total: total}
 	resp.Filter.Owner = ownerFilters
 	resp.Filter.CanvasCategory = categoryFilters
+	resp.Filter.Permission = permissionFilters
 	return resp, common.CodeSuccess, nil
 }
 
@@ -676,6 +716,7 @@ func (s *AgentService) listCompilationGroupFilters(ctx context.Context) (*AgentF
 	resp := &AgentFiltersResponse{Total: groupCount}
 	resp.Filter.Owner = []AgentOwnerFilter{}
 	resp.Filter.CanvasCategory = []AgentCategoryFilter{}
+	resp.Filter.Permission = []AgentPermissionFilter{}
 	if groupCount > 0 {
 		nickname, nerr := s.userDAO.GetNicknameByID(ctx, dao.DB, userID)
 		if nerr != nil {
@@ -718,12 +759,16 @@ func toAgentItem(c *dao.UserCanvasListItem) *AgentItem {
 
 // ListAgents returns agent canvases visible to the authenticated caller.
 // Mirrors Python agent_api.list_agents, then delegates to the DAO.
-func (s *AgentService) ListAgents(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string, canvasCategory, canvasType string, tags []string) (*ListAgentsResponse, common.ErrorCode, error) {
+func (s *AgentService) ListAgents(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string, canvasCategory, canvasType string, tags []string, permissionFilter int32) (*ListAgentsResponse, common.ErrorCode, error) {
 	userID := permission.UserIDFromContext(ctx)
+	if canvasCategory != "agent_canvas" && canvasCategory != "dataflow_canvas" {
+		permissionFilter = 0
+	}
 	checker := permission.NewDatabaseChecker(dao.DB)
 	canvasScope, err := checker.QueryScope(ctx, permission.ScopeQuery{
-		Kind:      permission.ResourceKindCanvas,
-		Operation: permission.OperationRead,
+		Kind:             permission.ResourceKindCanvas,
+		Operation:        permission.OperationRead,
+		PermissionFilter: permissionFilter,
 	})
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to scope accessible canvases: %w", err)
@@ -2271,16 +2316,20 @@ func checkAgentSessionRunPermission(ctx context.Context, session *entity.API4Con
 		session.Source != nil && *session.Source == string(entity.AgentSessionSourceChatChannel) {
 		return nil
 	}
-	err := permission.NewDatabaseChecker(dao.DB).CheckResource(
+	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(
 		ctx,
 		permission.ResourceRef{Kind: permission.ResourceKindAgentSession, ID: session.ID},
-		permission.OperationRun,
 	)
 	if errors.Is(err, permission.ErrPermissionDenied) || errors.Is(err, permission.ErrResourceNotFound) {
 		return dao.ErrUserCanvasNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("check agent session run permission: %w: %w", err, ErrAgentStorageError)
+	}
+	creator := session.UserID != "" && session.UserID == permission.UserIDFromContext(ctx)
+	if !access.Allows(permission.OperationRun) ||
+		(!creator && access.PermissionMask&(permission.ResourcePermissionManage|permission.ResourcePermissionOwner) == 0) {
+		return dao.ErrUserCanvasNotFound
 	}
 	return nil
 }
@@ -2912,13 +2961,12 @@ func (s *AgentService) persistAgentRunQuestion(ctx context.Context, agentID, ses
 	if sessionID == "" || s == nil || s.api4ConversationDAO == nil || dao.DB == nil {
 		return nil
 	}
-	userID := agentSessionHistoryUserID(ctx, agentID, sessionID)
 	text := stringifyAgentUserInput(agentRunQuery(userInput))
 	if text == "" {
 		return nil
 	}
 	message := map[string]interface{}{"role": "user", "content": text, "id": messageID, "created_at": receivedAt}
-	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, agentID, userID, nil, dao.ConversationHistoryUpdate{Message: message})
+	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, agentID, nil, dao.ConversationHistoryUpdate{Message: message})
 }
 
 func (s *AgentService) persistAgentRunSession(
@@ -2937,7 +2985,6 @@ func (s *AgentService) persistAgentRunSession(
 		return nil
 	}
 	answer, thinking, reference = filterAgentOutput(ctx, answer, thinking, reference)
-	userID := agentSessionHistoryUserID(ctx, agentID, sessionID)
 	history := dao.ConversationHistoryUpdate{}
 	if stringifyAgentUserInput(agentRunQuery(userInput)) != "" {
 		history.QuestionID = messageID
@@ -2952,7 +2999,7 @@ func (s *AgentService) persistAgentRunSession(
 	if state != nil {
 		updates["runtime_state"] = buildAgentSessionState(runDSL, state)
 	}
-	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, agentID, userID, updates, history)
+	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, agentID, updates, history)
 }
 
 func buildAgentSessionState(runDSL map[string]any, state *canvas.CanvasState) entity.JSONMap {
@@ -3350,8 +3397,7 @@ func (s *AgentService) markAgentSessionFailed(ctx context.Context, canvasID, ses
 	if s == nil || s.api4ConversationDAO == nil || dao.DB == nil || sessionID == "" {
 		return
 	}
-	userID := agentSessionHistoryUserID(ctx, canvasID, sessionID)
-	if err := s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, canvasID, userID,
+	if err := s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, canvasID,
 		map[string]interface{}{"errors": reason}, dao.ConversationHistoryUpdate{}); err != nil {
 		common.Warn("agent run: persist failed session status failed",
 			zap.String("session_id", sessionID), zap.Error(err))

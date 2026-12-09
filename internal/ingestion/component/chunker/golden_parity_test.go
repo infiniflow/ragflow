@@ -16,10 +16,11 @@
 
 package chunker
 
-// Cross-language golden parity: Python is the reference implementation, and
-// every case under testdata/parity/cases is run through both sides.
-// testdata/parity/golden holds what Python produced; this test asserts the Go
-// port reproduces it.
+// Golden parity against frozen Python fixtures: testdata/parity/golden holds
+// the output the former Python implementation produced for every case under
+// testdata/parity/cases, and this test asserts the Go port reproduces it. The
+// Python reference implementation has been removed, so the fixtures are
+// frozen and there is no longer a generator to regenerate them.
 //
 // Unit tier (no build tag) on purpose. The chunker package builds and passes
 // under CGO_ENABLED=0: the only native-backed file is pdfcrop_cgo.go, and its
@@ -27,10 +28,6 @@ package chunker
 // exactly what happens here, since the harness passes no *gorm.DB and so no
 // engine is ever resolved. Running without CGO therefore costs no coverage;
 // the single field it cannot populate is ChunkDoc.Image (a base64 preview).
-//
-// Regenerate the golden files with:
-//
-//	python internal/ingestion/component/chunker/tool-py/capture_golden.py --all
 
 import (
 	"context"
@@ -56,7 +53,6 @@ const (
 	parityGoldenDir = "testdata/parity/golden"
 	goSnapshotDir   = "testdata/parity/go_snapshot"
 	knownDiffsPath  = "testdata/parity/known_diffs.json"
-	captureCmd      = "python internal/ingestion/component/chunker/tool-py/capture_golden.py --all"
 	kindExtraFields = "extra_fields"
 	kindChunkCount  = "chunk_count"
 	kindChunkText   = "chunk_text"
@@ -82,7 +78,7 @@ type parityCase struct {
 	Input     map[string]any `json:"input"`
 }
 
-// goldenResult is what capture_golden.py recorded for a case.
+// goldenResult is what the former Python implementation recorded for a case.
 type goldenResult struct {
 	CaseID string           `json:"case_id"`
 	Chunks []map[string]any `json:"chunks"`
@@ -198,7 +194,7 @@ func loadGolden(t *testing.T, caseID string) goldenResult {
 	if err != nil {
 		// Never skip on a missing baseline: an absent golden file means the
 		// case is unverified, which is a failure, not a pass.
-		t.Fatalf("missing golden file %s — capture it with:\n\t%s\n(%v)", path, captureCmd, err)
+		t.Fatalf("missing golden file %s — parity fixtures are frozen from the removed Python implementation. New behavior belongs in a regular Go test; for a committed case, restore the golden from git history (%v)", path, err)
 	}
 	var g goldenResult
 	if err := json.Unmarshal(raw, &g); err != nil {

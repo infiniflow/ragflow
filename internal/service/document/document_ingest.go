@@ -25,11 +25,15 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/license"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 )
 
 func (s *DocumentService) ListIngestionTasks(ctx context.Context, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error) {
+	if err := service.CheckDatasetRole(ctx, permission.ActionRead); err != nil {
+		return nil, err
+	}
 	return s.ingestionTaskSvc.List(ctx, datasetID, page, pageSize)
 }
 
@@ -54,12 +58,12 @@ func (s *DocumentService) IngestDocuments(ctx context.Context, datasetID string,
 		if doc == nil {
 			continue
 		}
-		if err := requireDocumentParserFeature(ctx, doc); err != nil {
-			return nil, err
-		}
 		if err := service.CheckDocumentWrite(ctx, docID, datasetID, permission.OperationRun, ""); err != nil {
 			_, permissionErr := permissionresponse.Normalize(err)
 			return nil, permissionErr
+		}
+		if err := RequireDocumentParserFeature(ctx, doc); err != nil {
+			return nil, err
 		}
 	}
 	responses, err := s.ingestionTaskSvc.CreateForDocuments(ctx, datasetID, docIDs)
@@ -75,6 +79,10 @@ func (s *DocumentService) StopIngestionTasks(ctx context.Context, tasks []string
 }
 
 func (s *DocumentService) RemoveIngestionTasks(ctx context.Context, tasks []string) ([]map[string]string, error) {
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		_, permissionErr := permissionresponse.Normalize(err)
+		return nil, permissionErr
+	}
 	userID := permission.UserIDFromContext(ctx)
 	return s.ingestionTaskSvc.RemoveMany(ctx, tasks, &userID)
 }
@@ -132,7 +140,12 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 	}
 	validated := make([]validatedDoc, 0, len(req.DocIDs))
 	validatedIDs := make([]string, 0, len(req.DocIDs))
+	seenDocs := make(map[string]struct{}, len(req.DocIDs))
 	for _, docID := range req.DocIDs {
+		if _, seen := seenDocs[docID]; seen {
+			continue
+		}
+		seenDocs[docID] = struct{}{}
 		doc := docsByID[docID]
 		if doc == nil {
 			return common.CodeDataError, fmt.Errorf("document not found")
@@ -144,6 +157,14 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 		if err := service.CheckDocumentWrite(ctx, docID, doc.KbID, permission.OperationRun, ""); err != nil {
 			code, permissionErr := permissionresponse.Normalize(err)
 			return code, permissionErr
+		}
+		if run == string(entity.TaskStatusRunning) {
+			if err := RequireDocumentParserFeature(ctx, doc); err != nil {
+				if errors.Is(err, license.ErrFeatureDisabled) {
+					return common.CodeForbidden, err
+				}
+				return common.CodeExceptionError, err
+			}
 		}
 		validated = append(validated, validatedDoc{doc, kb})
 		validatedIDs = append(validatedIDs, docID)
@@ -192,6 +213,9 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 				RerunWithDelete: req.Delete,
 			}); err != nil {
 				common.Error(fmt.Sprintf("go side, doc %s, start parse", doc.ID), err)
+				if errors.Is(err, license.ErrFeatureDisabled) {
+					return common.CodeForbidden, err
+				}
 				return common.CodeExceptionError, err
 			}
 		}

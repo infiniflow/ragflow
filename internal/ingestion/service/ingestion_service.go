@@ -584,6 +584,9 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	if e.handleEvaluationTask(handle, hb) {
 		return
 	}
+	if e.handleReembeddingTask(taskRootCtx, handle, hb) {
+		return
+	}
 
 	if taskMessage.TaskType != common.TaskTypeIngestionTask {
 		common.Info(fmt.Sprintf("task %s is not an ingestion task", taskMessage.TaskID))
@@ -990,10 +993,10 @@ func (e *Ingestor) markStopped(ctx context.Context, taskID, runID string) stopOu
 // The caller's context is detached before touching the DB (see markStopped):
 // failure paths usually carry an already-cancelled context, and losing the
 // FAILED write would turn a settled task into a redelivery loop.
-func (e *Ingestor) markFailed(ctx context.Context, taskID, runID, reason string) (written, changed bool) {
+func (e *Ingestor) markFailed(ctx context.Context, taskID, runID, reason string, causes ...error) (written, changed bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	transitioned, uErr := e.ingestionTaskSvc.MarkFailed(ctx, taskID, runID, reason)
+	transitioned, uErr := e.ingestionTaskSvc.MarkFailed(ctx, taskID, runID, reason, causes...)
 	if uErr != nil {
 		var bindingErr *servicepkg.RunBindingChangedError
 		if errors.As(uErr, &bindingErr) {
@@ -1251,7 +1254,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 		if errors.Is(err, context.DeadlineExceeded) {
 			common.Info(fmt.Sprintf("Task %s timed out during pipeline", task.ID))
 			e.markTerminalProgress(task, claimAt)
-			written, changed := e.markFailed(ctx, task.ID, task.RunID(), "Task timed out.")
+			written, changed := e.markFailed(ctx, task.ID, task.RunID(), "Task timed out.", err)
 			if changed {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), "Task timed out.")
 				e.markProgressTerminal(ctx, task, string(entity.TaskStatusFail))
@@ -1268,7 +1271,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 		}
 		common.Error(fmt.Sprintf("Task %s failed", task.ID), err)
 		reason := fmt.Sprintf("Task failed: %v", err)
-		written, changed := e.markFailed(ctx, task.ID, task.RunID(), reason)
+		written, changed := e.markFailed(ctx, task.ID, task.RunID(), reason, err)
 		if changed {
 			e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), reason, err)
 			e.markProgressTerminal(ctx, task, string(entity.TaskStatusFail))
@@ -1560,10 +1563,14 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 					}
 				}()
 				common.Error(fmt.Sprintf("task %s panicked: %v", taskID, r), fmt.Errorf("%v", r))
-				if _, changed := e.markFailed(ctx, taskID, runID, fmt.Sprintf("Task panicked: %v", r)); changed {
+				cause := fmt.Errorf("%v", r)
+				if panicErr, ok := r.(error); ok {
+					cause = panicErr
+				}
+				if _, changed := e.markFailed(ctx, taskID, runID, fmt.Sprintf("Task panicked: %v", r), cause); changed {
 					// A concurrent settle already logged its own terminal
 					// outcome; do not overwrite it with a FAILED entry.
-					e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r))
+					e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r), cause)
 				}
 			}()
 			terminal = false

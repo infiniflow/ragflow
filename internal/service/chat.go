@@ -108,11 +108,25 @@ type ListChatsResponse struct {
 	Chats []*ChatWithKBNames `json:"chats"`
 }
 
+type ChatPermissionFilter struct {
+	ID    string `json:"id"`
+	Count int64  `json:"count"`
+}
+
+type ChatFiltersResponse struct {
+	Filter struct {
+		Owner      []*entity.ChatOwnerFilter `json:"owner"`
+		Permission []ChatPermissionFilter    `json:"permission,omitempty"`
+	} `json:"filter"`
+	Total int64 `json:"total"`
+}
+
 // ListChats list chats for a user
-func (s *ChatService) ListChats(ctx context.Context, status, keywords, id, name string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string) (*ListChatsResponse, error) {
+func (s *ChatService) ListChats(ctx context.Context, status, keywords, id, name string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string, permissionFilter int32) (*ListChatsResponse, error) {
 	chatScope, err := s.permissionChecker.QueryScope(ctx, permission.ScopeQuery{
-		Kind:      permission.ResourceKindChat,
-		Operation: permission.OperationRead,
+		Kind:             permission.ResourceKindChat,
+		Operation:        permission.OperationRead,
+		PermissionFilter: permissionFilter,
 	})
 	if err != nil {
 		return nil, err
@@ -187,6 +201,56 @@ func (s *ChatService) ListChats(ctx context.Context, status, keywords, id, name 
 		Total: total,
 		Chats: chatsWithKBNames,
 	}, nil
+}
+
+func (s *ChatService) ListChatFilters(ctx context.Context) (*ChatFiltersResponse, error) {
+	cachedCtx := permission.WithRequestCache(ctx)
+	checker := permission.NewDatabaseChecker(dao.DB)
+	scopeQuery := permission.ScopeQuery{
+		Kind:      permission.ResourceKindChat,
+		Operation: permission.OperationRead,
+	}
+	scope, err := checker.QueryScope(cachedCtx, scopeQuery)
+	if err != nil {
+		return nil, err
+	}
+	owners, err := s.chatDAO.GetOwnerFilterByQuery(cachedCtx, scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Chat{})))
+	if err != nil {
+		return nil, err
+	}
+	resp := &ChatFiltersResponse{}
+	resp.Filter.Owner = owners
+	resp.Filter.Permission = make([]ChatPermissionFilter, 0)
+	for _, owner := range owners {
+		resp.Total += owner.Count
+	}
+	if !permission.ResourcePermissionFilterEnabled() {
+		return resp, nil
+	}
+	for _, option := range []struct {
+		id         string
+		permission int32
+	}{
+		{"read", permission.ResourcePermissionRead},
+		{"write", permission.ResourcePermissionWrite},
+		{"manage", permission.ResourcePermissionManage},
+		{"owner", permission.ResourcePermissionOwner},
+	} {
+		filterQuery := scopeQuery
+		filterQuery.PermissionFilter = option.permission
+		filterScope, err := checker.QueryScope(cachedCtx, filterQuery)
+		if err != nil {
+			return nil, err
+		}
+		var count int64
+		if err := filterScope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Chat{})).Count(&count).Error; err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			resp.Filter.Permission = append(resp.Filter.Permission, ChatPermissionFilter{ID: option.id, Count: count})
+		}
+	}
+	return resp, nil
 }
 
 type CreateChatRequest struct {
@@ -870,10 +934,36 @@ const (
 )
 
 func (s *ChatService) getChatForOperation(ctx context.Context, chatID string, operation permission.Operation) (*entity.Chat, error) {
-	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, operation); err != nil {
+	var err error
+	switch operation {
+	case permission.OperationUpdate:
+		chat, getErr := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+		if dao.IsNotFoundErr(getErr) {
+			return nil, permission.ErrResourceNotFound
+		}
+		if getErr != nil {
+			return nil, getErr
+		}
+		if err = authorizeChatManagement(ctx, chatID, chat.TenantID, s.permissionChecker); err != nil {
+			return nil, err
+		}
+		return chat, nil
+	case permission.OperationDelete:
+		err = s.permissionChecker.CheckFeature(ctx, "chat", permission.ActionWrite)
+		if err == nil {
+			err = authorizeChatOwner(ctx, chatID, s.permissionChecker)
+		}
+	default:
+		err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, operation)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+	chat, err := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
+	if dao.IsNotFoundErr(err) {
+		return nil, permission.ErrResourceNotFound
+	}
+	return chat, err
 }
 
 var chatPersistedFields = map[string]struct{}{
@@ -1421,16 +1511,9 @@ func checkDuplicateChatIDs(ids []string) ([]string, []string) {
 func (s *ChatService) BulkDeleteChats(ctx context.Context, req *BulkDeleteChatsRequest) (map[string]interface{}, error) {
 	ids := req.IDs
 	if len(ids) == 0 && req.DeleteAll {
-		chatScope, err := s.permissionChecker.Scope(ctx, permission.ScopeQuery{
-			Kind:      permission.ResourceKindChat,
-			Operation: permission.OperationDelete,
-		})
+		chatIDs, err := chatIDsForBulkDelete(ctx, s.permissionChecker)
 		if err != nil {
 			return nil, err
-		}
-		chatIDs := chatScope.ResourceIDs
-		if chatScope.Mode == permission.ScopeNone {
-			chatIDs = []string{}
 		}
 		ids = append(ids, chatIDs...)
 		if len(ids) == 0 {

@@ -23,11 +23,13 @@ export function PdfFormFields({ prefix }: CommonProps) {
   });
 
   const languageShown = useMemo(() => {
+    const method =
+      typeof parseMethod === 'string' ? parseMethod.toLowerCase() : '';
     return (
       !isEmpty(parseMethod) &&
-      parseMethod !== ParseDocumentType.DeepDOC &&
-      parseMethod !== ParseDocumentType.PlainText &&
-      parseMethod !== ParseDocumentType.TCADPParser
+      method !== ParseDocumentType.DeepDOC.toLowerCase() &&
+      method !== ParseDocumentType.PlainText.toLowerCase() &&
+      method !== ParseDocumentType.TCADPParser.toLowerCase()
     );
   }, [parseMethod]);
 
@@ -38,7 +40,14 @@ export function PdfFormFields({ prefix }: CommonProps) {
       <TwoColumnCheckFormField prefix={prefix} />
       <RmdirFormField prefix={prefix} />
       <RemoveHeaderFooterFormField prefix={prefix} />
-      <ParserMethodFormField prefix={prefix} showMineruOptions />
+      <ParserMethodFormField
+        prefix={prefix}
+        showMineruOptions
+        deepDocInstanceField={buildFieldNameWithPrefix(
+          'deepdoc_instance_id',
+          prefix,
+        )}
+      />
       <DynamicPageRange prefix={prefix} />
 
       {languageShown && <LanguageFormField prefix={prefix}></LanguageFormField>}

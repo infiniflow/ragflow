@@ -16,12 +16,19 @@
 
 package config
 
-import "github.com/spf13/viper"
+import (
+	"strings"
+
+	"github.com/spf13/viper"
+)
 
 type DeepDocConfig struct {
 	Name string `mapstructure:"name"`
 	Host string `mapstructure:"host"`
 	Port int    `mapstructure:"port"`
+	// DefaultInferenceURL is the startup-configured DeepDoc inference service
+	// URL used when a parse request does not name a specific instance.
+	DefaultInferenceURL string `mapstructure:"default_inference_url"`
 }
 
 func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
@@ -41,6 +48,10 @@ func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
 		c.deepdoc.Port = v.GetInt("deepdoc.port")
 	}
 
+	// TrimSpace so a whitespace-only value is treated as unconfigured; the
+	// instance resolver relies on this being authoritative.
+	c.deepdoc.DefaultInferenceURL = strings.TrimSpace(v.GetString("deepdoc.default_inference_url"))
+
 	return nil
 }
 
@@ -50,4 +61,10 @@ func (c *Config) GetDeepDocServerConfig() DeepDocConfig {
 
 func (c *Config) SetDeepDocServerPort(port int) {
 	c.deepdoc.Port = port
+}
+
+// GetDeepDocDefaultInferenceURL returns the startup-configured default
+// inference URL (trimmed; empty means unconfigured).
+func (c *Config) GetDeepDocDefaultInferenceURL() string {
+	return c.deepdoc.DefaultInferenceURL
 }

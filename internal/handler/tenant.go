@@ -78,6 +78,9 @@ func (h *TenantHandler) setDefaultModels(c *gin.Context, wrapModels bool) {
 	}
 
 	common.SetOperationResource(c, "model_id", req.ModelID)
+	common.SetOperationResource(c, "model_provider", req.ModelProvider)
+	common.SetOperationResource(c, "model_instance", req.ModelInstance)
+	common.SetOperationResource(c, "model_name", req.ModelName)
 	common.SetOperationResource(c, "model_type", req.ModelType)
 	ctx := c.Request.Context()
 	code, err := h.userTenantService.SetModelSettings(ctx, &service.SetModelSettingsRequest{

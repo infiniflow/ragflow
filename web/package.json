@@ -5,6 +5,8 @@
   "author": "bill",
   "type": "module",
   "scripts": {
+    "prebuild": "node scripts/prepare-xls-viewer.mjs",
+    "predev": "node scripts/prepare-xls-viewer.mjs",
     "build": "vite build --mode production",
     "build-storybook": "storybook build",
     "dev": "vite --host",
