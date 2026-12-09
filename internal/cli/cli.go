@@ -67,27 +67,29 @@ const (
 type CommandLineMode string
 
 const (
-	CommandMode           CommandLineMode = "command"
-	APIMode               CommandLineMode = "api"
-	AdminMode             CommandLineMode = "admin"
-	IngestorMode          CommandLineMode = "ingestor" // If we want to access ingestor
-	SyncerMode            CommandLineMode = "syncer"   // If we want to access syncer
-	ChatterMode           CommandLineMode = "chatter"  // If we want to access chatter
-	DefaultAPIServer                      = "default"
-	DefaultIngestorServer                 = "default"
+	CommandMode             CommandLineMode = "command"
+	APIMode                 CommandLineMode = "api"
+	AdminMode               CommandLineMode = "admin"
+	IngestorMode            CommandLineMode = "ingestor" // If we want to access ingestor
+	SyncerMode              CommandLineMode = "syncer"   // If we want to access syncer
+	ChatterMode             CommandLineMode = "chatter"  // If we want to access chatter
+	DefaultAPIServer                        = "default"
+	DefaultIngestorServer                   = "default"
+	DefaultFileSyncerServer                 = "default"
 )
 
 type CommandLineConfig struct {
-	CLIMode              CommandLineMode
-	AdminClientConfig    *AdminModeConfig
-	APIClientConfig      *APIModeConfig
-	IngestorClientConfig *IngestorModeConfig
-	ShowHelp             bool
-	Verbose              bool
-	Interactive          bool
-	OutputFormat         OutputFormat
-	ShowVersion          bool
-	Command              *string
+	CLIMode                CommandLineMode
+	AdminClientConfig      *AdminModeConfig
+	APIClientConfig        *APIModeConfig
+	IngestorClientConfig   *IngestorModeConfig
+	FileSyncerClientConfig *FileSyncerModeConfig
+	ShowHelp               bool
+	Verbose                bool
+	Interactive            bool
+	OutputFormat           OutputFormat
+	ShowVersion            bool
+	Command                *string
 }
 
 type AdminModeConfig struct {
@@ -114,6 +116,18 @@ type IngestorServerConfig struct {
 type IngestorModeConfig struct {
 	CurrentIngestorServer string
 	IngestorServerMap     map[string]*IngestorServerConfig
+}
+
+type FileSyncerServerConfig struct {
+	SyncerHost    string
+	SyncerPort    int
+	AdminName     *string
+	AdminPassword *string
+}
+
+type FileSyncerModeConfig struct {
+	CurrentFileSyncerServer string
+	SyncerServerMap         map[string]*FileSyncerServerConfig
 }
 
 func (c *CommandLineConfig) Print() {
@@ -297,8 +311,8 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 				continue
 			case "-v", "--verbose", "--help", "-help", "--version", "-V":
 				continue
-			case "--admin", "--ingestor":
-				return nil, fmt.Errorf("unexpected parameter: --admin")
+			case "--admin", "--ingestor", "--syncer", "--chatter":
+				return nil, fmt.Errorf("unexpected parameter: %s", arg)
 			}
 
 			// If we've found the command, collect remaining args
@@ -456,8 +470,8 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 				return nil, fmt.Errorf("token is invalid in ingestor mode")
 			case "-f", "--config":
 				return nil, fmt.Errorf("config is invalid in ingestor mode")
-			case "--admin", "--api":
-				return nil, fmt.Errorf("config is invalid in ingestor mode")
+			case "--admin", "--api", "--syncer", "--chatter":
+				return nil, fmt.Errorf("unexpected parameter: %s", arg)
 			}
 
 			switch arg {
@@ -494,6 +508,67 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 			CurrentIngestorServer: DefaultIngestorServer,
 			IngestorServerMap:     map[string]*IngestorServerConfig{DefaultIngestorServer: IngestorConfig},
 		}
+	case SyncerMode:
+		SyncerConfig := &FileSyncerServerConfig{
+			SyncerHost: "127.0.0.1",
+			SyncerPort: 9384,
+		}
+
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+
+			// Handle known global flags regardless of position
+			switch arg {
+			case "-o", "--output":
+				if i+1 < len(args) {
+					i++
+				}
+				continue
+			case "-v", "--verbose", "--ingestor", "--help", "-help", "--version", "-V":
+				continue
+			case "-t", "--token":
+				return nil, fmt.Errorf("token is invalid in ingestor mode")
+			case "-f", "--config":
+				return nil, fmt.Errorf("config is invalid in ingestor mode")
+			case "--admin", "--api", "--chatter":
+				return nil, fmt.Errorf("unexpected parameter: %s", arg)
+			}
+
+			switch arg {
+			case "-h", "--host":
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					hostVal := args[i+1]
+					h, port, err := parseHostPort(hostVal)
+					if err != nil {
+						return nil, fmt.Errorf("invalid host format: %w", err)
+					}
+					SyncerConfig.SyncerHost = h
+					SyncerConfig.SyncerPort = port
+					i++
+				}
+			case "-u", "--user":
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					SyncerConfig.AdminName = &args[i+1]
+					i++
+				}
+			case "-p", "--password":
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					SyncerConfig.AdminPassword = &args[i+1]
+					i++
+				}
+			default:
+				// Non-flag argument (command)
+				if !strings.HasPrefix(arg, "-") {
+					commandArgs = append(commandArgs, arg)
+					foundCommand = true
+				}
+			}
+		}
+		commandLineConfig.FileSyncerClientConfig = &FileSyncerModeConfig{
+			CurrentFileSyncerServer: DefaultFileSyncerServer,
+			SyncerServerMap:         map[string]*FileSyncerServerConfig{DefaultFileSyncerServer: SyncerConfig},
+		}
+
 	default:
 		return nil, fmt.Errorf("invalid mode: %s", commandLineConfig.CLIMode)
 	}
@@ -592,13 +667,14 @@ type CLI struct {
 	running bool
 	line    *liner.State
 
-	APIServerClientMap      map[string]*HTTPClient
-	IngestorServerClientMap map[string]*HTTPClient
-	AdminServerClient       *HTTPClient
-	PasswordPrompt          PasswordPromptFunc // Function for password input
-	ContextEngine           *filesystem.Engine // Context Engine for virtual filesystem
-	CurrentModel            *CurrentModel      // Current model configuration
-	Config                  *CommandLineConfig
+	APIServerClientMap        map[string]*HTTPClient
+	IngestorServerClientMap   map[string]*HTTPClient
+	FileSyncerServerClientMap map[string]*HTTPClient
+	AdminServerClient         *HTTPClient
+	PasswordPrompt            PasswordPromptFunc // Function for password input
+	ContextEngine             *filesystem.Engine // Context Engine for virtual filesystem
+	CurrentModel              *CurrentModel      // Current model configuration
+	Config                    *CommandLineConfig
 }
 
 func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
@@ -649,7 +725,23 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 			}
 		}
 
-		cli.setFilesystemClient(httpClient)
+	case SyncerMode:
+		fileSyncerServerConfig := commandLineConfig.FileSyncerClientConfig.SyncerServerMap[commandLineConfig.FileSyncerClientConfig.CurrentFileSyncerServer]
+		httpClient := NewHTTPClient()
+		httpClient.Host = fileSyncerServerConfig.SyncerHost
+		httpClient.Port = fileSyncerServerConfig.SyncerPort
+
+		cli.FileSyncerServerClientMap = map[string]*HTTPClient{
+			cli.Config.FileSyncerClientConfig.CurrentFileSyncerServer: httpClient,
+		}
+		// Auto-login if user and password are provided (from config file)
+		if fileSyncerServerConfig.AdminName != nil && fileSyncerServerConfig.AdminPassword != nil {
+			if err := cli.LoginUserInteractive(*fileSyncerServerConfig.AdminName, *fileSyncerServerConfig.AdminPassword); err != nil {
+				line.Close()
+				return nil, fmt.Errorf("auto-login failed: %w", err)
+			}
+		}
+
 	case AdminMode:
 		httpClient := NewHTTPClient()
 		httpClient.Host = commandLineConfig.AdminClientConfig.AdminHost
@@ -827,6 +919,37 @@ func (c *CLI) Run() error {
 				break
 			}
 		}
+	case SyncerMode:
+		fileSyncerConfig := c.Config.FileSyncerClientConfig.SyncerServerMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+		if fileSyncerConfig.AdminName != nil && fileSyncerConfig.AdminPassword == nil {
+			// provider username but no password or api token
+			maxAttempts := 3
+			for attempt := 1; attempt <= maxAttempts; attempt++ {
+				fmt.Printf("Please input your password: ")
+
+				password, err := ReadPassword()
+
+				if password == "" {
+					if attempt < maxAttempts {
+						fmt.Println("Password cannot be empty, please try again")
+						continue
+					}
+					return errors.New("no password provided after 3 attempts")
+				}
+
+				fileSyncerConfig.AdminPassword = &password
+
+				if err = c.VerifyAuth(*fileSyncerConfig.AdminName, *fileSyncerConfig.AdminPassword); err != nil {
+					if attempt < maxAttempts {
+						fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
+						continue
+					}
+					return fmt.Errorf("authentication failed after %d attempts", maxAttempts)
+				}
+
+				break
+			}
+		}
 
 	default:
 		return fmt.Errorf("unexpected CLI mode: %s", cliConfig.CLIMode)
@@ -863,6 +986,8 @@ func (c *CLI) Run() error {
 			prompt = "RAGFlow(admin)> "
 		case IngestorMode:
 			prompt = fmt.Sprintf("RAGFlow(ingestor/%s)> ", c.Config.IngestorClientConfig.CurrentIngestorServer)
+		case SyncerMode:
+			prompt = fmt.Sprintf("RAGFlow(syncer/%s)> ", c.Config.FileSyncerClientConfig.CurrentFileSyncerServer)
 		default:
 			return fmt.Errorf("unexpected CLI mode: %s", cliConfig.CLIMode)
 		}
@@ -954,7 +1079,6 @@ Meta Commands:
 
 Commands (User Mode):
   LOGIN USER 'email';                                    - Login as user
-  LOGIN USER 'email' PASSWORD 'pwd';                     - Login as user with password
   REGISTER USER 'name' AS 'nickname' PASSWORD 'pwd';     - Register new user
   SHOW VERSION;                                          - Show version info
   PING;                                                  - Ping server
@@ -986,6 +1110,7 @@ Commands (User Mode):
                                                            (run chat completions -h for detailed options)
 
 Commands (Admin Mode):
+  LOGIN ADMIN 'email';                                   - Login as admin
   LIST USERS;                                            - List the first page of users
   LIST USERS WITH keyword 'alice' status 'active' order 'create_time' sort 'asc' page 1 page_size 10;
                                                          - Search, filter, sort, and paginate users

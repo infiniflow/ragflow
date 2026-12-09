@@ -18,8 +18,10 @@ import { IconFontFill } from '@/components/icon-font';
 import SvgIcon from '@/components/svg-icon';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
+import searchapiLogo from '@/assets/searchapi.png';
 import specstreamLogo from '@/assets/svg/specstream.svg';
 import anySearchLogo from '@/assets/anysearch.webp';
+import { EnterpriseOperatorIconMap } from '@/ee/components/operator-icon';
 import { cn } from '@/lib/utils';
 import {
   Columns3Cog,
@@ -83,6 +85,7 @@ export const SVGIconMap = {
   [Operator.QueritSearch]: 'querit',
   [Operator.Search1APISearch]: 'search1api',
   [Operator.Search1APICrawl]: 'search1api',
+  [Operator.SearchApiSearch]: 'searchapi',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
   [Operator.AnySearchSearch]: 'anysearch',
@@ -155,7 +158,9 @@ class SvgErrorBoundary extends Component<{
 const OperatorIcon = ({ name, className }: IProps) => {
   const Icon = OperatorIconMap[name as keyof typeof OperatorIconMap];
   const svgIcon = SVGIconMap[name as keyof typeof SVGIconMap];
-  const LucideIcon = LucideIconMap[name as keyof typeof LucideIconMap];
+  const LucideIcon =
+    LucideIconMap[name as keyof typeof LucideIconMap] ??
+    EnterpriseOperatorIconMap[name];
 
   if (name === Operator.QueritContents || name === Operator.QueritSearch) {
     return (
@@ -171,6 +176,16 @@ const OperatorIcon = ({ name, className }: IProps) => {
     return (
       <img
         src={search1apiLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.SearchApiSearch) {
+    return (
+      <img
+        src={searchapiLogo}
         alt=""
         className={cn('size-5 object-contain', className)}
       />

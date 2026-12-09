@@ -262,8 +262,7 @@ type TurnUsage struct {
 	LLMTurns []tokenizer.CallUsage `json:"llm_turns,omitempty"`
 }
 
-// AsyncChat is the Go equivalent of Python's async_chat() in
-// api/db/services/dialog_service.py:541.
+// AsyncChat is the chat entry point.
 //
 // Full pipeline:
 //
@@ -329,6 +328,7 @@ func (s *ChatPipelineService) AsyncChat(
 ) (results <-chan AsyncChatResult, runErr error) {
 	defer func() {
 		if runErr == nil && results != nil {
+			results = s.filterChatOutput(ctx, chat, stream, results)
 			results = logChatCompletion(ctx, chat, messages, stream, results)
 		}
 	}()
@@ -353,6 +353,15 @@ func (s *ChatPipelineService) AsyncChat(
 	}
 	question, err := NormalizeOpenAIMessageContent(lastMsg["content"])
 	if err != nil {
+		return nil, err
+	}
+	ctx, err = compliance.WithOutputFilter(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			out := make(chan AsyncChatResult)
+			close(out)
+			return out, nil
+		}
 		return nil, err
 	}
 	if err := compliance.ValidateQuestion(ctx, question); err != nil {
@@ -578,7 +587,7 @@ func (s *ChatPipelineService) AsyncChat(
 
 		// Parse file attachments from the last message.
 		// Split text-file URLs (joined with "\n\n") and image URLs.
-		// Only vision-capable (image2text-typed) models receive image
+		// Only vision-capable (vlm-typed) models receive image
 		// content blocks; text-only chat providers reject them (e.g.
 		// Zhipu GLM error 1210: messages.content.type only allows
 		// 'text'), so their images are dropped here — mirroring
@@ -601,7 +610,7 @@ func (s *ChatPipelineService) AsyncChat(
 				}
 			}
 			var images []string
-			textAttachmentsList, images, err = splitFileAttachments(ctx, files, modelType == "image2text")
+			textAttachmentsList, images, err = splitFileAttachments(ctx, files, modelType == entity.ModelTypeImage2Text.String())
 			if err != nil {
 				sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
 				return
@@ -960,20 +969,20 @@ func (s *ChatPipelineService) AsyncChat(
 						}
 					}
 
-					// Group failover: when exactly one of the embedding/rerank
-					// references is a gp- group, an invocation failure flips
-					// that group's current member inactive and the retrieval
-					// retries on the next member. With both behind groups the
-					// failing side cannot be attributed to one group, so
-					// failover covers the single-group case — the same
-					// contract as DatasetService.SearchDatasets.
+					// Each gp- group gets its own failover layer: an embedding
+					// failure flips and cascades the embedding group, a rerank
+					// failure flips and cascades the rerank group.
 					embdRef := ""
 					if len(kbs) > 0 {
 						embdRef = kbs[0].EmbdID
 					}
-					failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, chat.RerankID)
+					embdTenantID := chat.TenantID
+					if len(kbs) > 0 && kbs[0].TenantID != "" {
+						embdTenantID = kbs[0].TenantID
+					}
+					targets := nlp.RetrievalFailoverTargets(embdRef, chat.RerankID, embdTenantID, chat.TenantID)
 
-					if failoverType == 0 {
+					if len(targets) == 0 {
 						result, retErr := runRetrieval(ctx, embModel, rerankModel)
 						if retErr != nil {
 							resetResult()
@@ -982,13 +991,9 @@ func (s *ChatPipelineService) AsyncChat(
 							applyResult(result)
 						}
 					} else {
-						type retrievalModels struct {
-							embedding *modelModule.EmbeddingModel
-							rerank    *modelModule.RerankModel
-						}
-						resolveModels := func(ctx context.Context) (*retrievalModels, error) {
+						resolveModels := func(ctx context.Context) (*nlp.RetrievalModels, error) {
 							var embeddingModel *modelModule.EmbeddingModel
-							if embdRef != "" {
+							if embdRef != "" && len(kbs) > 0 {
 								m, rerr := s.ModelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, kbs[0].TenantID), embdRef)
 								if rerr != nil {
 									return nil, fmt.Errorf("failed to get embedding model: %w", rerr)
@@ -1003,29 +1008,18 @@ func (s *ChatPipelineService) AsyncChat(
 								}
 								rerankModel = m
 							}
-							return &retrievalModels{embedding: embeddingModel, rerank: rerankModel}, nil
+							return &nlp.RetrievalModels{Embedding: embeddingModel, Rerank: rerankModel}, nil
 						}
-						// Only flip when the failing side is the model behind
-						// the group: document engine outages and request
-						// errors say nothing about the member's health, so
-						// they must not deactivate a healthy member.
-						failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
 						var result *nlp.RetrievalResult
-						retErr := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, failoverType, failoverRef,
-							resolveModels, nil,
-							func(ctx context.Context, resolved *retrievalModels) error {
-								r, invErr := runRetrieval(ctx, resolved.embedding, resolved.rerank)
+						retErr := nlp.InvokeRetrievalWithFailover(ctx, dao.DB, targets, resolveModels,
+							func(ctx context.Context, resolved *nlp.RetrievalModels) error {
+								r, invErr := runRetrieval(ctx, resolved.Embedding, resolved.Rerank)
 								if invErr != nil {
 									return invErr
 								}
 								result = r
 								return nil
-							}, func(m *retrievalModels) string {
-								if failoverType == entity.ModelTypeEmbedding {
-									return m.embedding.ModelID
-								}
-								return m.rerank.ModelID
-							}, failoverCanRetry)
+							})
 						if retErr != nil {
 							resetResult()
 							err = retErr
@@ -1270,7 +1264,7 @@ func (s *ChatPipelineService) AsyncChat(
 			zap.Int("msg_count", len(llmMessages)))
 
 		// Multimodal conversion. imageFiles only survives the vision gate
-		// above, so only vision-capable (image2text) models reach this
+		// above, so only vision-capable (vlm) models reach this
 		// with images.
 		if len(llmMessages) >= 2 && len(imageFiles) > 0 {
 			lastIdx := len(llmMessages) - 1
@@ -1800,7 +1794,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			factoryName = factoryFromLLMID(chat.LLMID)
 		}
 
-		// 2. Process file attachments. Only vision-capable (image2text)
+		// 2. Process file attachments. Only vision-capable (vlm)
 		// models receive image content; text-only chat models reject
 		// image blocks at the provider (e.g. Zhipu GLM error 1210:
 		// messages.content.type only allows 'text'), so their image
@@ -1813,7 +1807,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				modelType = mt
 			}
 		}
-		isImage2Text := modelType == "image2text"
+		isImage2Text := modelType == entity.ModelTypeImage2Text.String()
 		if len(messages) > 0 {
 			if files, hasFiles := messages[len(messages)-1]["files"]; hasFiles {
 				var images []string
@@ -2383,7 +2377,7 @@ func tokenizeText(text string) string {
 //	    (IMAGE2TEXT when the default model is vision-capable, else CHAT)
 //
 // The returned `cfg` map's "model_type" field carries the chosen type.
-// Downstream code gates image attachments on it: only image2text
+// Downstream code gates image attachments on it: only vlm
 // (vision-capable) models receive image content blocks; text-only chat
 // models reject them at the provider (e.g. Zhipu GLM error 1210:
 // messages.content.type only allows 'text').
@@ -2403,9 +2397,9 @@ func (s *ChatPipelineService) getLLMModelConfig(ctx context.Context, chat *entit
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	cfg["model_type"] = "chat"
+	cfg["model_type"] = entity.ModelTypeChat.String()
 	if entity.ModelTypeFromStrings(info.ModelTypes).Has(entity.ModelTypeImage2Text) {
-		cfg["model_type"] = "image2text"
+		cfg["model_type"] = entity.ModelTypeImage2Text.String()
 	}
 	cfg["is_tools"] = info.SupportsTools
 	return cfg, modelName, factoryName, baseURL, nil
@@ -2666,7 +2660,7 @@ func lastUserQuestion(messages []map[string]interface{}) string {
 }
 
 // gateImageAttachments applies the vision-capability policy to split
-// attachments: images survive only for vision-capable (image2text-typed)
+// attachments: images survive only for vision-capable (vlm-typed)
 // models — text-only chat providers reject image content blocks (e.g.
 // Zhipu GLM error 1210: messages.content.type only allows 'text'), so
 // their images are dropped with a warning instead of failing the whole
@@ -2676,7 +2670,7 @@ func lastUserQuestion(messages []map[string]interface{}) string {
 // dialog_model_vision_capable gate in dialog_service.py.
 func gateImageAttachments(llmID, modelType string, images []string) (kept []string, attached bool) {
 	attached = len(images) > 0
-	if attached && modelType != "image2text" {
+	if attached && !entity.ModelTypeFromString(modelType).Has(entity.ModelTypeImage2Text) {
 		common.Warn("dropping image attachments for text-only chat model",
 			zap.String("llm_id", llmID),
 			zap.Int("dropped_images", len(images)))
@@ -2896,6 +2890,11 @@ func stripTTSTags(text string) string {
 
 // synthesizeTTS calls the TTS model to convert text to audio.
 func (s *ChatPipelineService) synthesizeTTS(ctx context.Context, ttsModel *modelModule.TTSModel, text string) interface{} {
+	// Filtered turns synthesize the sanitized final answer in filterChatOutput;
+	// per-delta synthesis could speak a word before its remaining chunks arrive.
+	if compliance.OutputFilterEnabled(ctx) {
+		return nil
+	}
 	if ttsModel == nil || text == "" {
 		return nil
 	}
@@ -3889,10 +3888,8 @@ The SQL error you provided last time is as follows:
 
 Please correct the error and write SQL again using the exact field names above, only SQL, without any other explanations or text.`
 
-// useSQL is the Go port of dialog_service.use_sql
-// (api/db/services/dialog_service.py:914-1226). It branches on the
-// active document engine, asks the chat model to produce SQL,
-// optionally repairs it once, and executes the query.
+// useSQL branches on the active document engine, asks the chat model to
+// produce SQL, optionally repairs it once, and executes the query.
 //
 // The caller is responsible for resolving fieldMap (typically via
 // s.KbService.GetFieldMap in AsyncChat before invoking this) so the
@@ -3901,7 +3898,7 @@ Please correct the error and write SQL again using the exact field names above, 
 //
 // Returns:
 //
-//   - ans: a map mirroring the Python use_sql return shape:
+//   - ans: a map with the use_sql return shape:
 //
 //     {"answer": <string>, "reference": {"chunks": [], "doc_aggs": [], "total": <int>}}
 //
@@ -5278,9 +5275,8 @@ func jsonMarshal(v interface{}) ([]byte, error) {
 	return json.Marshal(v)
 }
 
-// kbIDStrings extracts the string KB IDs from a slice of Knowledgebase.
-// Returns nil if no KB has a non-empty ID. Mirrors Python's `kb_ids`
-// iteration in dialog_service.py:651-660.
+// kbTenantIDStrings returns the deduplicated tenant IDs of kbs. Returns nil
+// if no KB carries a non-empty tenant ID.
 func kbTenantIDStrings(kbs []*entity.Knowledgebase) []string {
 	if len(kbs) == 0 {
 		return nil
@@ -5500,6 +5496,8 @@ func chatConfigFloat(value interface{}) (float64, bool) {
 	return 0, false
 }
 
+// kbIDStrings extracts the string KB IDs from a slice of Knowledgebase.
+// Returns nil if no KB has a non-empty ID.
 func kbIDStrings(kbs []*entity.Knowledgebase) []string {
 	if len(kbs) == 0 {
 		return nil

@@ -649,6 +649,7 @@ func toEinoMessages(msgs []schema.Message) []*schema.Message {
 			Role:                  role,
 			Content:               m.Content,
 			UserInputMultiContent: cloned,
+			ReasoningContent:      m.ReasoningContent,
 			ToolCalls:             m.ToolCalls,
 			ToolCallID:            m.ToolCallID,
 		})

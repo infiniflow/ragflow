@@ -52,6 +52,17 @@ export const MetadataDeleteMap = (
   };
 };
 
+// A document metadata value cannot be blank: the API reads "" or [] as "drop
+// this key", so clearing is the delete action. Zero is a value, not a blank.
+export const isBlankMetadataValue = (value: unknown): boolean => {
+  if (Array.isArray(value)) {
+    return (
+      value.length === 0 || value.every((item) => !String(item ?? '').trim())
+    );
+  }
+  return !String(value ?? '').trim();
+};
+
 export const DEFAULT_VALUE_TYPE: MetadataValueType = 'string';
 // const VALUE_TYPES_WITH_ENUM = new Set<MetadataValueType>(['enum']);
 export const VALUE_TYPE_LABELS: Record<MetadataValueType, string> = {

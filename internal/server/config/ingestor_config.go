@@ -143,7 +143,11 @@ func (c *Config) ParseIngestorConfig(v *viper.Viper) error {
 		c.ingestor.Host = sub.GetString("host")
 	}
 	if sub.IsSet("port") {
-		c.ingestor.Port = sub.GetInt("port")
+		port, err := cast.ToIntE(sub.Get("port"))
+		if err != nil {
+			return fmt.Errorf("ingestor.port: %w", err)
+		}
+		c.ingestor.Port = port
 	}
 	// Read the DeepDoc inference keys from FILE-ONLY data. sub inherits
 	// AutomaticEnv (viper's Sub copies the parent's env settings), so a plain
@@ -361,5 +365,10 @@ func (c *Config) GetIngestorHostConfig() (string, int, error) {
 		return "", 0, fmt.Errorf("ingestor.port %d out of range [0, %d] (0 disables the endpoint)",
 			port, MaxPort)
 	}
+
+	if port == 0 {
+		return "", 0, fmt.Errorf("ingestor port is disabled (0)")
+	}
+
 	return host, port, nil
 }

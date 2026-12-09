@@ -297,8 +297,7 @@ func toString(v any) string {
 // emptyOutputs returns the canonical no-chunks payload.
 func emptyOutputs() map[string]any {
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        []map[string]any{},
+		"chunks": []map[string]any{},
 	}
 }
 
@@ -306,13 +305,11 @@ func emptyOutputs() map[string]any {
 // payload, shared by every chunker variant's decode step.
 func inputErrorOutput(err error) map[string]any {
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        []map[string]any{},
-		"_ERROR":        fmt.Sprintf("Input error: %v", err),
+		"chunks": []map[string]any{},
+		"_ERROR": fmt.Sprintf("Input error: %v", err),
 	}
 }
 
-// chunkOutputs builds the canonical chunker output (output_format="chunks" +
 // chunks). The Go runtime passes only this explicit output to the next node,
 // so the run-level metadata that downstream components still need (e.g.
 // `name` for Tokenizer title embedding, or tenant_id/kb_id for embedding
@@ -336,8 +333,7 @@ func chunkOutputs(chunks []schema.ChunkDoc) map[string]any {
 		delete(wire[i], entity.DOCXCellContextKey)
 	}
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        wire,
+		"chunks": wire,
 	}
 }
 

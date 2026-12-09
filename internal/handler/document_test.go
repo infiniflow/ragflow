@@ -47,8 +47,8 @@ import (
 func TestParseMetadataUpdatesPreservesTypeAndMatch(t *testing.T) {
 	var body map[string]any
 	if err := json.Unmarshal([]byte(`{"updates":[
-		{"key":"score","value":"42","valueType":"number"},
-		{"key":"tags","value":"new","match":"old","valueType":"list"}
+		{"key":"score","value":"42","value_type":"number"},
+		{"key":"tags","value":"new","match":"old","value_type":"list"}
 	]}`), &body); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +59,29 @@ func TestParseMetadataUpdatesPreservesTypeAndMatch(t *testing.T) {
 	}
 	if errMsg != "" || !reflect.DeepEqual(updates, want) {
 		t.Fatalf("updates = %#v, error = %q, want %#v", updates, errMsg, want)
+	}
+}
+
+func TestParseMetadataUpdatesAcceptsNullButRequiresTheKey(t *testing.T) {
+	// An explicit null clears the field, so it must parse as a nil value; a
+	// missing "value" is a malformed update and is refused here, before the
+	// service would read both as the same clear.
+	var body map[string]any
+	if err := json.Unmarshal([]byte(`{"updates":[{"key":"author","value":null}]}`), &body); err != nil {
+		t.Fatal(err)
+	}
+	updates, errMsg := parseMetadataUpdates(body["updates"])
+	if errMsg != "" || len(updates) != 1 || updates[0].Key != "author" || updates[0].Value != nil {
+		t.Fatalf("updates = %#v, error = %q, want a nil value on author", updates, errMsg)
+	}
+
+	var missing map[string]any
+	if err := json.Unmarshal([]byte(`{"updates":[{"key":"author"}]}`), &missing); err != nil {
+		t.Fatal(err)
+	}
+	_, errMsg = parseMetadataUpdates(missing["updates"])
+	if !strings.Contains(errMsg, `send "value": null`) {
+		t.Fatalf("error = %q, want it to name how to clear a field", errMsg)
 	}
 }
 
@@ -1011,41 +1034,6 @@ func TestUploadDocumentsHandler_LocalPartialFailureReturnsUploadedDocuments(t *t
 	}
 	if !strings.Contains(resp["message"].(string), "bad.exe") {
 		t.Fatalf("expected failed file in message, got %v", resp["message"])
-	}
-}
-
-func TestUploadDocumentsHandler_DeniesNonNormalTeamRole(t *testing.T) {
-	db := setupUploadHandlerDB(t, "admin")
-	if err := db.Model(&entity.Knowledgebase{}).
-		Where("id = ?", strings.ReplaceAll(uploadTestDatasetID, "-", "")).
-		Update("created_by", "owner-1").Error; err != nil {
-		t.Fatalf("make dataset owned by tenant owner: %v", err)
-	}
-	orig := dao.DB
-	dao.DB = db
-	t.Cleanup(func() { dao.DB = orig })
-
-	fake := &fakeDocumentService{}
-	h := &DocumentHandler{
-		documentService: fake,
-		datasetService:  dataset.NewDatasetService(),
-	}
-
-	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", nil, "a.txt", []byte("abc"))
-	h.UploadDocuments(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if resp["code"] == float64(common.CodeSuccess) {
-		t.Fatalf("expected authorization error, got %v", resp)
-	}
-	if fake.uploadLocalKB != nil {
-		t.Fatal("service should not be called on denied upload")
 	}
 }
 

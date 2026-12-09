@@ -689,9 +689,7 @@ func (s *FileService) checkSourcesDisjoint(ctx context.Context, files []*entity.
 
 // renameLinkedDocuments renames every knowledgebase document linked to the
 // given file so the new name is reflected in all linked datasets. Only the
-// document name is synced: the Python reference (_rename_linked_documents in
-// api/apps/services/file_api_service.py) updates no other denormalized field
-// on rename.
+// document name is synced; no other denormalized field is updated on rename.
 func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName string) error {
 	informs, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
 	if err != nil {

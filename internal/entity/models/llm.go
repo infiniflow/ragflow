@@ -222,7 +222,7 @@ func toInternalMessages(msgs []*schema.Message) []Message {
 		if role == "" {
 			role = "user"
 		}
-		msg := Message{Role: role, Content: mm.Content}
+		msg := Message{Role: role, Content: mm.Content, ReasoningContent: mm.ReasoningContent}
 		if len(mm.UserInputMultiContent) > 0 {
 			if blocks := openAIContentBlocksFromEino(mm.UserInputMultiContent); len(blocks) > 0 {
 				msg.Content = blocks
@@ -1131,4 +1131,10 @@ func (m *EinoChatModel) Inner() *ChatModel {
 // Name returns the wrapped model name (used by tools / debugging).
 func (m *EinoChatModel) Name() string {
 	return m.name()
+}
+
+// StreamingDisabled reports whether ChatConfig explicitly disables streaming
+// (stream=false), in which case provider drivers reject ChatStreamlyWithSender.
+func (m *EinoChatModel) StreamingDisabled() bool {
+	return m != nil && m.chatCfg != nil && m.chatCfg.Stream != nil && !*m.chatCfg.Stream
 }

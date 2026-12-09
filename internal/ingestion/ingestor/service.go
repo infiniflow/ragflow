@@ -16,9 +16,19 @@
 
 package ingestor
 
+import (
+	"ragflow/internal/dao"
+	ingestorservice "ragflow/internal/ingestion/service"
+)
+
 type Service struct {
+	ingestorService *ingestorservice.Ingestor
+	userDAO         *dao.UserDAO
 }
 
-func NewService() *Service {
-	return &Service{}
+func NewService(ingestorService *ingestorservice.Ingestor) *Service {
+	return &Service{
+		ingestorService: ingestorService,
+		userDAO:         dao.NewUserDAO(),
+	}
 }

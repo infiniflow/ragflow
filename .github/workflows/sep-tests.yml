@@ -73,6 +73,21 @@ jobs:
           fetch-tags: true
           allow-unsafe-pr-checkout: true
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check database migration
+        env:
+          BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
+            go run ./tools/migrationcheck "$BASE_COMMIT"
+          else
+            go run ./tools/migrationcheck
+          fi
+
       - name: Check workflow duplication
         if: ${{ !cancelled() && !failure() }}
         run: |
@@ -747,7 +762,7 @@ jobs:
           # because .env's COMPOSE_PROFILES lacks "tei-", causing
           # PATCH /models/default to fail for the Builtin/Local embedding
           # model and datasets to be created with an empty embedding_model.
-               sed -i '/^COMPOSE_PROFILES=/d;/^RAGFLOW_DEV_MODE=/d;/^TEI_MODEL=/d' .env
+               sed -i '/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d' .env
                {
                  echo ""
                  echo "ES_PORT=${ES_PORT}"
@@ -781,16 +796,10 @@ jobs:
           # config as the Python container. Only these two affect the
           # in-process checkModelAvailable logic; other .env keys are
           # either yml-interpolation-only or already correct in .env.
-          # RAGFLOW_DEV_MODE rides along for the same reason.
                {
                  echo ""
                  echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
-                 # The image stamps its git-describe output into /ragflow/VERSION,
-                 # so this checkout reports v0.27.x while --migrate records the
-                 # v1.0.0-rc1.dev1 database marker. Without the override the Go
-                 # server refuses to boot against the marker it just wrote.
-                 echo "RAGFLOW_DEV_MODE=true"
                } >> .env
                RAGFLOW_HTTP_PORT=${SVR_WEB_HTTP_PORT}
                echo "RAGFLOW_HTTP_PORT=${RAGFLOW_HTTP_PORT}" >> ${GITHUB_ENV}
@@ -1285,7 +1294,7 @@ jobs:
           # because .env's COMPOSE_PROFILES lacks "tei-", causing
           # PATCH /models/default to fail for the Builtin/Local embedding
           # model and datasets to be created with an empty embedding_model.
-               sed -i '/^COMPOSE_PROFILES=/d;/^RAGFLOW_DEV_MODE=/d;/^TEI_MODEL=/d' .env
+               sed -i '/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d' .env
                {
                  echo ""
                  echo "ES_PORT=${ES_PORT}"
@@ -1319,16 +1328,10 @@ jobs:
           # config as the Python container. Only these two affect the
           # in-process checkModelAvailable logic; other .env keys are
           # either yml-interpolation-only or already correct in .env.
-          # RAGFLOW_DEV_MODE rides along for the same reason.
                {
                  echo ""
                  echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
-                 # The image stamps its git-describe output into /ragflow/VERSION,
-                 # so this checkout reports v0.27.x while --migrate records the
-                 # v1.0.0-rc1.dev1 database marker. Without the override the Go
-                 # server refuses to boot against the marker it just wrote.
-                 echo "RAGFLOW_DEV_MODE=true"
                } >> .env
                RAGFLOW_HTTP_PORT=${SVR_WEB_HTTP_PORT}
                echo "RAGFLOW_HTTP_PORT=${RAGFLOW_HTTP_PORT}" >> ${GITHUB_ENV}

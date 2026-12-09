@@ -25,7 +25,7 @@ import (
 // Variants with different semantics (e.g. compactStrings that trims but does
 // not dedupe) are deliberately out of scope.
 var helperConvergenceCPatterns = map[string]string{
-	"../service/dataset_structure_graph.go":                        "out := make(map[string]interface{}, len(in))\n\tfor k, v := range in {",
+	"../service/datasetartifact/structure_graph.go":                "out := make(map[string]interface{}, len(in))\n\tfor k, v := range in {",
 	"../service/memory_message_service.go":                         "out := make(map[string]interface{}, len(in))\n\tfor k, v := range in {",
 	"../agent/workflowx/loop.go":                                   "buf := make([]byte, len(v))\n\t\tcopy(buf, v)",
 	"../dao/model_migration.go":                                    "sort.Strings(names)\n\treturn names",
@@ -45,7 +45,7 @@ var helperConvergenceCPatterns = map[string]string{
 
 // extraCPatterns are additional legacy forms in files already covered above.
 var helperConvergenceCExtraPatterns = map[string][]string{
-	"../service/dataset_structure_graph.go": {
+	"../service/datasetartifact/structure_graph.go": {
 		"dedup := out[:0]",
 	},
 	"../harness/graph/types/scratchpad.go": {

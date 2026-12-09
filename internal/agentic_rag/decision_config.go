@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/entity/models"
 )
 
 // The judge used to be a process-wide singleton built from the environment.
@@ -120,10 +121,9 @@ func resolveDecisionBackend(ctx context.Context) *decisionBackend {
 
 	backend := buildDecisionBackendFromModel(ctx, scope, modelID)
 	if backend == nil {
-		// Resolution failed. Nothing is cached: a transient database error must
-		// not be sticky for the whole TTL, and the caller falls back to the env
-		// backend, which is a better judge than none.
-		return decisionBackendFromEnv()
+		// An explicit selection must not send evidence to another provider.
+		// Leave failures uncached so a repaired configuration takes effect.
+		return nil
 	}
 
 	decisionConfigMu.Lock()
@@ -172,12 +172,12 @@ func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 // warnDecisionGroupRef surfaces a configuration gap: the decision backend
 // does not participate in model groups — it looks the id up as a single
 // tenant_model row and has no group failover — so a gp- reference can never
-// resolve to a member and the judge falls back to the environment decision
-// model. The warning makes that visible instead of silently swallowing the
+// resolve to a member and the judge uses its local fallback.
+// The warning makes that visible instead of silently swallowing the
 // misconfiguration.
 func warnDecisionGroupRef(ctx context.Context, id string) {
 	if _, isGroup := common.ParseGroupModelRef(id); isGroup {
-		common.WarnCtx(ctx, "decision: a gp- model-group reference is configured, but the decision backend does not support model groups or their failover; it will fall back to the environment decision model",
+		common.WarnCtx(ctx, "decision: a gp- model-group reference is configured, but the decision backend does not support model groups or their failover; it will use the local fallback",
 			zap.String("decision_ref", id))
 	}
 }
@@ -216,19 +216,19 @@ func buildDecisionBackendFromModel(ctx context.Context, scope decisionScope, mod
 
 	var model entity.TenantModel
 	if err := dao.DB.Where("id = ? AND status = ?", modelID, "active").First(&model).Error; err != nil {
-		common.WarnCtx(ctx, "agentic_rag: configured decision model not found, falling back to the env backend",
+		common.WarnCtx(ctx, "agentic_rag: configured decision model not found",
 			zap.String("model_id", modelID), zap.Error(err))
 		return nil
 	}
 	if entity.ModelType(model.ModelType).Has(entity.ModelTypeDecision) == false {
-		common.WarnCtx(ctx, "agentic_rag: configured model is not a decision model, falling back to the env backend",
+		common.WarnCtx(ctx, "agentic_rag: configured model is not a decision model",
 			zap.String("model_id", modelID), zap.Int("model_type", model.ModelType))
 		return nil
 	}
 
 	var instance entity.TenantModelInstance
-	if err := dao.DB.Where("id = ?", model.InstanceID).First(&instance).Error; err != nil {
-		common.WarnCtx(ctx, "agentic_rag: decision model instance not found, falling back to the env backend",
+	if err := dao.DB.Where("id = ? AND status = ?", model.InstanceID, "active").First(&instance).Error; err != nil {
+		common.WarnCtx(ctx, "agentic_rag: active decision model instance not found",
 			zap.String("instance_id", model.InstanceID), zap.Error(err))
 		return nil
 	}
@@ -236,39 +236,37 @@ func buildDecisionBackendFromModel(ctx context.Context, scope decisionScope, mod
 	// The model row carries no tenant column, so ownership is checked through
 	// its provider. Skipping the check when the run has no tenant is deliberate:
 	// a CLI or test run has no tenant to match and must not lose its judge.
-	if scope.tenantID != "" {
-		var provider entity.TenantModelProvider
-		if err := dao.DB.Where("id = ?", instance.ProviderID).First(&provider).Error; err != nil || provider.TenantID != scope.tenantID {
-			common.WarnCtx(ctx, "agentic_rag: decision model belongs to another tenant, falling back to the env backend",
-				zap.String("model_id", modelID), zap.String("tenant_id", scope.tenantID))
-			return nil
-		}
+	var provider entity.TenantModelProvider
+	if err := dao.DB.Where("id = ?", instance.ProviderID).First(&provider).Error; err != nil ||
+		(scope.tenantID != "" && provider.TenantID != scope.tenantID) {
+		common.WarnCtx(ctx, "agentic_rag: decision model provider is missing or belongs to another tenant",
+			zap.String("model_id", modelID), zap.String("tenant_id", scope.tenantID))
+		return nil
 	}
 
 	var extra map[string]string
 	if instance.Extra != "" {
 		if err := json.Unmarshal([]byte(instance.Extra), &extra); err != nil {
-			common.WarnCtx(ctx, "agentic_rag: decision model instance has unreadable extra, falling back to the env backend",
+			common.WarnCtx(ctx, "agentic_rag: decision model instance has unreadable extra",
 				zap.String("instance_id", instance.ID), zap.Error(err))
 			return nil
 		}
 	}
 	baseURL := strings.TrimSpace(extra["base_url"])
-	if baseURL == "" {
-		common.WarnCtx(ctx, "agentic_rag: decision model instance has no base_url, falling back to the env backend",
-			zap.String("instance_id", instance.ID))
-		return nil
-	}
 	key := strings.TrimSpace(instance.APIKey)
-	if key == "" {
-		// Without a key every judgement would 401, so this instance cannot judge
-		// at all. Falling back beats spending a request per passage to learn it.
-		common.WarnCtx(ctx, "agentic_rag: decision model instance has no api_key, falling back to the env backend",
-			zap.String("instance_id", instance.ID))
+	driver, err := models.GetPreconfiguredDriver(provider.ProviderName, baseURL)
+	if err != nil {
+		common.WarnCtx(ctx, "agentic_rag: decision provider cannot be resolved",
+			zap.String("provider", provider.ProviderName), zap.Error(err))
 		return nil
 	}
 
-	backend := newDecisionBackend(joinDecisionURL(baseURL, defaultDecisionURL), key, model.ModelName)
+	backend := newDecisionBackend(baseURL, key, model.ModelName)
+	backend.driver = driver
+	backend.providerName = provider.ProviderName
+	backend.instanceID = instance.ID
+	backend.apiConfig.Region = new(extra["region"])
+	backend.apiConfig.BaseURL = new(baseURL)
 	common.InfoCtx(ctx, "agentic_rag: decision model resolved from configuration",
 		zap.String("model_id", modelID),
 		zap.String("model_name", model.ModelName),
@@ -277,20 +275,4 @@ func buildDecisionBackendFromModel(ctx context.Context, scope decisionScope, mod
 		zap.String("chat_id", scope.chatID),
 		zap.String("tenant_id", scope.tenantID))
 	return backend
-}
-
-// joinDecisionURL appends the System One path to the instance's base URL,
-// tolerating a base URL that already carries it.
-func joinDecisionURL(baseURL, fallbackURL string) string {
-	base := strings.TrimSuffix(strings.TrimSpace(baseURL), "/")
-	if base == "" {
-		return fallbackURL
-	}
-	path := "systemone"
-	if idx := strings.LastIndex(base, "/"); idx >= 0 {
-		if strings.EqualFold(base[idx+1:], path) {
-			return base
-		}
-	}
-	return base + "/" + path
 }

@@ -47,7 +47,12 @@ func (m *mockChunkService) RetrievalTest(ctx context.Context, req *service.Retri
 		return m.retrievalTestFn(req)
 	}
 	return &service.RetrievalTestResponse{
-		Chunks: []map[string]interface{}{{"docnm_kwd": "test", "content_with_weight": "content"}},
+		Chunks: []map[string]interface{}{{
+			"docnm_kwd":           "test",
+			"content_with_weight": "content",
+			"vector":              []float64{0.1, 0.2},
+			"vector_similarity":   0.5,
+		}},
 	}, nil
 }
 
@@ -77,15 +82,29 @@ func TestSearchBotsRetrieval_Basic(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-	var resp map[string]interface{}
+	var resp struct {
+		Code    common.ErrorCode              `json:"code"`
+		Message string                        `json:"message"`
+		Data    service.RetrievalTestResponse `json:"data"`
+	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp["code"] != float64(common.CodeSuccess) {
-		t.Errorf("expected code 0, got %v", resp["code"])
+	if resp.Code != common.CodeSuccess {
+		t.Errorf("expected code 0, got %v", resp.Code)
 	}
-	if msg, _ := resp["message"].(string); msg != "success" {
-		t.Errorf("expected message 'success', got %q", msg)
+	if resp.Message != "success" {
+		t.Errorf("expected message 'success', got %q", resp.Message)
+	}
+	if len(resp.Data.Chunks) != 1 {
+		t.Fatalf("got %d chunks, want 1", len(resp.Data.Chunks))
+	}
+	chunk := resp.Data.Chunks[0]
+	if _, ok := chunk["vector"]; ok {
+		t.Error("response chunk contains a vector")
+	}
+	if score := chunk["vector_similarity"]; score != 0.5 {
+		t.Errorf("vector_similarity = %v, want 0.5", score)
 	}
 	// Verify field mapping: handler → service request
 	if mockSvc.LastReq == nil {
@@ -288,8 +307,8 @@ func TestSearchBotsRetrieval_WhitespaceOnlyKbID(t *testing.T) {
 }
 
 func TestSearchBotsRetrieval_DefaultsApplied(t *testing.T) {
-	// Verify that when optional fields are omitted, the handler applies
-	// defaults matching Python bot_api.py retrieval_test endpoint.
+	// Verify that when optional fields are omitted, the handler leaves the
+	// retrieval defaults to the saved search config.
 	// similarity_threshold / vector_similarity_weight / top_k must reach the
 	// service as nil: it resolves them against the saved search_config.
 	_, mockSvc, r := setupSearchbotsTest("user1")

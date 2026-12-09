@@ -788,8 +788,8 @@ func TestListBuildsMatchTextExprForKeywords(t *testing.T) {
 			t.Fatalf("SelectFields = %#v, missing %q", engine.searchReq.SelectFields, field)
 		}
 	}
-	if got := resp.Chunks[0]["content_with_weight"]; got != "weighted invoice terms body" {
-		t.Fatalf("formatted content_with_weight = %#v, want %q", got, "weighted invoice terms body")
+	if got := resp.Chunks[0]["content"]; got != "weighted invoice terms body" {
+		t.Fatalf("formatted content = %#v, want %q", got, "weighted invoice terms body")
 	}
 	if len(engine.searchReq.MatchExprs) != 1 {
 		t.Fatalf("MatchExprs length = %d, want 1", len(engine.searchReq.MatchExprs))
@@ -1182,7 +1182,9 @@ func TestUpdateChunkRemoveModeStillMarksWikiDirty(t *testing.T) {
 		kbDAO:                  dao.NewKnowledgebaseDAO(),
 		// The analyzer pool is not started in unit tests, and the edit path now
 		// refuses to store text without its tokens, so the seams answer instead.
-		markWikiDirtyFunc: func(tenantID, datasetID, documentID string, chunkIDs []string) {
+		tokenizeFunc:            func(text, _ string) (string, error) { return text, nil },
+		fineGrainedTokenizeFunc: func(text, _ string) (string, error) { return text, nil },
+		markWikiDirtyFunc: func(tenantID, datasetID, documentID string, chunkIDs []string, _ int64) {
 			wikiCalls++
 		},
 	}
@@ -1429,11 +1431,10 @@ func TestAddChunkSuccess(t *testing.T) {
 	}
 }
 
-// TestAddChunkPersistsTagKwdOnlyWhenProvided pins the Go/Python parity
-// contract that mirrors api/apps/restful_apis/chunk_api.py: the `tag_kwd`
+// TestAddChunkPersistsTagKwdOnlyWhenProvided pins the contract: the `tag_kwd`
 // field is only persisted on the inserted chunk when the caller actually
-// supplied it, and is echoed back in the response when present. Issue
-// #20138 documented that the Go path was silently dropping the field.
+// supplied it, and is echoed back in the response when present. Issue #20138
+// documented that the Go path was silently dropping the field.
 func TestAddChunkPersistsTagKwdOnlyWhenProvided(t *testing.T) {
 	db := setupChunkTestDB(t)
 	pushChunkTestDB(t, db)
@@ -1910,7 +1911,7 @@ func TestRemoveChunksRejectsInvalidDatasetBeforeMutation(t *testing.T) {
 						t.Fatal("rejected deletion must not change statistics")
 						return nil
 					},
-					markWikiDirtyFunc: func(string, string, string, []string) {
+					markWikiDirtyFunc: func(string, string, string, []string, int64) {
 						t.Fatal("rejected deletion must not schedule wiki updates")
 					},
 				}
@@ -2500,6 +2501,10 @@ type updateChunkTestEngine struct {
 	existingChunk interface{}
 	getErr        error
 	updateCalls   []updateChunksCall
+	// failUpdateOn is the 1-based call number that fails; 0 never fails. The
+	// failing call is still recorded, so a test can see what was attempted.
+	failUpdateOn  int
+	failUpdateErr error
 }
 
 func (e *updateChunkTestEngine) GetChunk(context.Context, string, string, []string) (interface{}, error) {
@@ -2516,6 +2521,12 @@ func (e *updateChunkTestEngine) UpdateChunks(_ context.Context, condition, newVa
 		indexName: indexName,
 		datasetID: datasetID,
 	})
+	if e.failUpdateOn > 0 && len(e.updateCalls) == e.failUpdateOn {
+		if e.failUpdateErr != nil {
+			return e.failUpdateErr
+		}
+		return errors.New("update chunks: stubbed failure")
+	}
 	return nil
 }
 
@@ -3041,6 +3052,51 @@ func TestUpdateChunkRefreshesKeywordTokens(t *testing.T) {
 		}
 		if value == "stale" {
 			t.Fatalf("%s was not refreshed", field)
+		}
+	}
+}
+
+// TestUpdateChunkTreatsBlankTermsAsClear pins that blank-only keyword and
+// question lists reach post-processing as empty lists, which deriveFieldsFromDSL
+// treats as an explicit clear of the stored token columns.
+func TestUpdateChunkTreatsBlankTermsAsClear(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-a", "kb-1")
+
+	var seen map[string]interface{}
+	svc := &ChunkService{
+		docEngine: &updateChunkTestEngine{existingChunk: map[string]interface{}{
+			"doc_id":              "doc-a",
+			"content_with_weight": "body",
+		}},
+		kbDAO:       dao.NewKnowledgebaseDAO(),
+		documentDAO: dao.NewDocumentDAO(),
+		postProcessDerivedFunc: func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, _ string, d, _ map[string]interface{}) error {
+			seen = d
+			return nil
+		},
+	}
+
+	if err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
+		DatasetID:    "kb-1",
+		DocumentID:   "doc-a",
+		ChunkID:      "chunk-1",
+		ImportantKwd: []string{" ", ""},
+		Questions:    []string{"\t"},
+	}); err != nil {
+		t.Fatalf("UpdateChunk() error = %v", err)
+	}
+	for _, field := range []string{"important_kwd", "question_kwd"} {
+		raw, ok := seen[field]
+		if !ok {
+			t.Fatalf("%s missing from the update", field)
+		}
+		if got := stringListValue(raw); len(got) != 0 {
+			t.Fatalf("%s = %q, want empty", field, got)
 		}
 	}
 }

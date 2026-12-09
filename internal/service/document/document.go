@@ -37,6 +37,7 @@ type DocumentService struct {
 	ingestionTaskSvc    *service.IngestionTaskService
 	docEngine           engine.DocEngine
 	metadataSvc         *service.MetadataService
+	metadataFieldDAO    *dao.DatasetMetadataFieldDAO
 	taskDAO             *dao.TaskDAO
 	file2DocumentDAO    *dao.File2DocumentDAO
 	fileDAO             *dao.FileDAO
@@ -61,6 +62,7 @@ func NewDocumentService() *DocumentService {
 		kbDAO:               dao.NewKnowledgebaseDAO(),
 		docEngine:           engine.Get(),
 		metadataSvc:         service.NewMetadataService(),
+		metadataFieldDAO:    dao.NewDatasetMetadataFieldDAO(),
 		taskDAO:             dao.NewTaskDAO(),
 		file2DocumentDAO:    dao.NewFile2DocumentDAO(),
 		fileDAO:             dao.NewFileDAO(),
@@ -283,7 +285,7 @@ type MetadataUpdate struct {
 	Key       string      `json:"key"`
 	Value     interface{} `json:"value"`
 	Match     interface{} `json:"match,omitempty"`
-	ValueType string      `json:"valueType,omitempty"`
+	ValueType string      `json:"value_type,omitempty"`
 }
 
 // MetadataDelete removes a whole key, or a specific value from a list field.

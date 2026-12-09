@@ -24,7 +24,7 @@ export function MemorySidebar({
   const { id } = useParams();
   const { data } = useFetchMemoryBaseConfiguration();
   const { t } = useTranslation();
-  const { locationState, onBack } = useDetailSidebarNavigation();
+  const { locationState, onBack } = useDetailSidebarNavigation(Routes.Memories);
 
   const items = useMemo(
     () =>

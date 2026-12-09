@@ -18,6 +18,7 @@ package dao
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -25,6 +26,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	modelModule "ragflow/internal/entity/models"
 )
 
 const failoverUnitGroupID = "88b17c7a88b17c7a88b17c7a88b17c7a"
@@ -193,5 +195,57 @@ func TestInvokeWithGroupFailoverStopsOnRepeatedMemberID(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "member-a is down") {
 		t.Fatalf("exhaustion error %v does not wrap the member failure", err)
+	}
+}
+
+// TestInvokeWithGroupFailoverFlipsMemberHealthStatuses pins the flip criterion
+// on typed provider failures: 401/402/403 speak about the member (bad key,
+// quota, forbidden) so another member may serve — they must flip and cascade;
+// a 400 payload rejection would fail identically on any member and must not
+// flip. The predicate mirrors the call sites' groupModelFailoverCanRetry.
+func TestInvokeWithGroupFailoverFlipsMemberHealthStatuses(t *testing.T) {
+	for _, tc := range []struct {
+		status    int
+		wantFlip  bool
+		wantCalls string
+	}{
+		{http.StatusUnauthorized, true, "member-a,member-b"},
+		{http.StatusPaymentRequired, true, "member-a,member-b"},
+		{http.StatusForbidden, true, "member-a,member-b"},
+		{http.StatusBadRequest, false, "member-a"},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			db := setupFailoverUnitTestDB(t)
+			setupFailoverUnitMembers(t, db, "member-a", "member-b")
+			ctx := context.Background()
+
+			var calls []string
+			resolve := func(context.Context) (string, error) { return "member-a", nil }
+			reresolve := func(context.Context) (string, error) { return "member-b", nil }
+			invoke := func(_ context.Context, modelID string) error {
+				calls = append(calls, modelID)
+				if modelID == "member-a" {
+					return &modelModule.APIStatusError{Status: tc.status, Body: "provider says no"}
+				}
+				return nil
+			}
+			canRetry := func(err error) bool {
+				return err != nil && !modelModule.IsRequestRejected(err)
+			}
+
+			err := InvokeWithGroupFailover(ctx, db, "tenant-1", entity.ModelTypeChat,
+				"gp-"+failoverUnitGroupID, resolve, reresolve, invoke,
+				func(s string) string { return s }, canRetry)
+			if tc.wantFlip {
+				if err != nil {
+					t.Fatalf("failover error = %v, want nil (member-b serves after the %d flip)", err, tc.status)
+				}
+			} else if err == nil {
+				t.Fatalf("error = nil, want the %d rejection surfaced as-is", tc.status)
+			}
+			if strings.Join(calls, ",") != tc.wantCalls {
+				t.Fatalf("calls = %v, want [%s]", calls, tc.wantCalls)
+			}
+		})
 	}
 }

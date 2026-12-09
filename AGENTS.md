@@ -11,28 +11,29 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - Keep refactors centered on the owning abstraction, not on adjacent compatibility layers.
 
 ## Current stack
-- Backend: The OSS entrypoint `cmd/ragflow_server.go` runs Admin, API, Ingestor, Syncer, and Chatter in one Go process, with automatic database migration and superuser initialization; the CLI runs from `cmd/ragflow-cli.go`. The Docker entrypoint starts this same single-process server, and the frontend development server uses fixed Go backend proxy routes. The Python API, admin, and workers are still present pending removal.
+- Backend: The OSS entrypoint `cmd/ragflow_server.go` runs Admin, API, Ingestor, Syncer, and Chatter in one Go process, with automatic standalone database migrations and superuser initialization; the CLI runs from `cmd/ragflow-cli.go`. The Docker entrypoint starts this same single-process server, and the frontend development server uses fixed Go backend proxy routes. The Python API, admin, and workers have been removed; the backend is Go-only.
 - Frontend: React + TypeScript + Vite in `web/`. When working under `web/`, read and follow `web/AGENTS.md` for frontend conventions.
 - The Go module contains the server, ingestion, parsing, agent runtime, CLI, and supporting services.
 - Runtime services commonly include MySQL/PostgreSQL, Kvrocks, NATS JetStream, MinIO, ClickHouse, and Elasticsearch/Infinity/OpenSearch depending on configuration.
-## Go-only target
-- Remove all Python code and Python-specific dependencies, scripts, containers, CI jobs, documentation, SDKs, and tests from the repository. Do not add new Python code while this removal is in progress. Replace Python-based preparation of Go native libraries, DeepDoc models, and the BPE table before removing the existing download scripts.
-- Move any still-required behavior and test coverage into the Go backend or the frontend before deleting the old implementation. Do not preserve a Python server, compatibility layer, fallback, or dual-backend path.
-- Before deleting `rag/`, move the Go DeepDoc `.ort` models and `ocr.res` out of `internal/rag/res/deepdoc/`, then update model discovery, dependency preparation, Docker packaging, and tests together.
-- Remove the frontend's Go/Python backend variants and update `web/CLAUDE.md` when the frontend no longer needs them. Until then, treat its dual-backend instructions as migration-only guidance; new frontend work should target the Go API.
-- Update Docker's default entrypoint, dependency image, and CI workflows when removing their remaining Python paths. Keep the frontend development proxy routes aligned with the Go API and Admin ports in `web/vite.config.ts`.
-- Keep this guide aligned with the checked-in tree. Once the Python directories are deleted, remove their migration inventory below.
+
+## Go-only backend
+- The Python server (`api/`, `rag/`, `deepdoc/`, `agent/`) has been removed. Do not reintroduce a Python server, compatibility layer, fallback, or dual-backend path.
+- `sdk/python/` is still a shipped product: `release-python.yml` publishes it and `sep-tests.yml` runs its tests against the Go API. Treat it as a supported client, not migration leftovers.
+- `test/` holds the Python SDK/API test suite run in CI against the Go backend. Move coverage to Go tests when a test exercises Go internals; keep only tests for supported code.
+- `tools/scripts/download_dev_deps.py` and `deps/download_deps.py` are still the dependency preparation path for the Go build. Replace them with non-Python preparation before removing them.
+- The frontend targets the Go backend only (there is no Python backend variant); `web/AGENTS.md` documents its conventions.
+- Keep this guide aligned with the checked-in tree.
 
 ## Code Layout to Expect
 - `cmd/ragflow_server.go`: single-process OSS Go server entrypoint; accepts configuration, version, log-level, profiling, and help options. DeepDoc runs in-process.
-- `cmd/ragflow-cli/`: Go CLI entrypoint.
-- `api/`, `rag/`, `deepdoc/`, and `agent/`: legacy Python implementation pending deletion. Do not add features or extend dependencies there.
+- `cmd/ragflow-cli.go`: Go CLI entrypoint.
 - `internal/`: main Go application code. Important subtrees:
 - `internal/agent/`: Go agent runtime, canvas execution, components, tool bindings, workflow helpers.
 - `internal/admin/`: Go admin routes, handlers, and services.
 - `internal/binding/cpp/`: C++ tokenizer binding built by `build.sh` for the Go server.
 - `internal/cli/`: CLI parsing, HTTP transport, command execution, response formatting.
 - `internal/dao/`: Go data-access layer and persistence-facing helpers.
+- `internal/migration/`: explicit metadata migrations and the entry point for the historical baseline. Use `ragflow_server --migrate` for schema changes and upgrade backfills.
 - `internal/deepdoc/`: Go DeepDOC integrations, especially native-backed PDF/DOCX parsing.
 - `internal/engine/`: search/index backends such as Elasticsearch and Infinity.
 - `internal/entity/`: shared Go entities and model definitions.
@@ -49,12 +50,12 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - `internal/server/`: server bootstrap/config wiring.
 - `internal/syncer/`: Go file synchronization service and connectors.
 - `internal/rag/`: Go retrieval and RAG logic.
-- `internal/harness/`: Go runtime harness and supporting execution code.
+- `internal/harness/`: graph-based agent framework (Pregel-style execution, Agent Development Kit); not yet wired into the OSS server entrypoint.
 - `web/`: frontend application.
 - `docker/`: local and production compose files.
-- `sdk/python/`: legacy Python client SDK pending deletion.
+- `sdk/python/`: Python client SDK, published by `release-python.yml` and tested in CI against the Go API.
 - `tools/scripts/download_dev_deps.py` and `deps/download_deps.py`: Python downloaders for the Go build's dependencies. `download_dev_deps.py` pulls the native static libraries (pdfium, pdf_oxide, office_oxide, onnxruntime) that `build.sh` links; `download_deps.py` pulls the runtime resources (cl100k BPE table, DeepDoc models, embedding tokenizer assets). Versions and URLs are defined inline in each downloader (`tools/scripts/download_dev_deps.py` for native static libraries, `deps/download_deps.py` for runtime resources); the tokenizer assets are inlined as `TOKENIZER_ASSETS` in each downloader. Replace these with non-Python preparation before removing Python dependencies.
-- `test/`: contains Python tests, including tests that import the legacy Python implementation directly. Migrate needed coverage to Go tests or frontend tests, then remove the Python tests; keep only tests for supported code.
+- `test/`: Python SDK/API test suite run in CI against the Go backend. Move coverage to Go tests when a test exercises Go internals; keep only tests for supported code.
 
 ## Go-Specific Rules
 - Treat `internal/ingestion`, `internal/parser`, and `internal/deepdoc` as actively refactored code. Prefer collapsing duplicate paths over preserving transitional wrappers.
@@ -84,24 +85,16 @@ The `desktop` build tag selects the single-process desktop product, not an editi
 - Keep both sides compiling: `go vet ./cmd ./internal/server/bootstrap` plus the same with `-tags desktop`.
 
 ## GORM query traps
-## GORM query traps
 - **Never pass a bare string ID as the second argument to `Take`/`First`** (e.g. `Take(&x, id)`). Under GORM v1.25.7 a non-numeric string is treated as a raw SQL condition and concatenated into the `WHERE` clause: `Take(&x, "88b17c7a...")` emits `WHERE 88b17c7a... LIMIT 1`, which MySQL rejects with `Error 1054 (42S22): Unknown column '...' in 'where clause'`. Only strings that parse via `strconv.Atoi` are treated as primary-key values, so this bug is invisible for integer IDs and catastrophic for UUID primary keys. Always bind explicitly: `Take(&x, "id = ?", id)` or `Where("id = ?", id).Take(&x)`.
 - When you change a query form across many files, verify the generated SQL with a `Session(&gorm.Session{DryRun: true})` probe before relying on it. A passing unit test with no rows and a broken `WHERE` clause look identical unless the SQL is inspected.
 
-## Shared database schema (Go + Python)
-The Go services and the Python API write to the same MySQL/PostgreSQL schema, and both own parts of it. Neither is authoritative over the whole.
+## Database schema and indexes
+The Go services own the MySQL/PostgreSQL schema. GORM derives `idx_<table>_<column>` for indexes and `uni_<table>_<column>` for unique constraints; tags in this repo name unique indexes explicitly, e.g. `uniqueIndex:idx_commit_file`.
 
-Each ORM derives index names differently:
-- Go (`internal/entity/`): GORM derives `idx_<table>_<column>` for indexes and `uni_<table>_<column>` for unique constraints. Tags in this repo name unique indexes explicitly, e.g. `uniqueIndex:idx_commit_file`.
-- Python (`api/db/db_models.py`): Peewee derives `<db_table>_<col1>_<col2>` (truncated with an md5 suffix past 64 chars, see `playhouse.migrate.make_index_name`). There is no `idx_` prefix.
+`hasUniqueIndex` (`internal/dao/migration.go`) accepts an existing index only when its full column set equals the requested one, so a pre-existing index with a different name over the same columns is not a defect. Do not "fix" it by renaming inside a migration; that rewrites live databases for no functional gain. Do not add a second index over a column set an existing one already covers.
 
-Both sides reconcile by **column set, not by name**: Go's `hasUniqueIndex` (`internal/dao/migration.go`) accepts an existing index only when its full column set equals the requested one, and Python's `ensure_model_indexes` (`api/db/db_models.py`) keys `DB.get_indexes()` on the column tuple. Consequences:
-
-- Divergent names covering the same columns are expected, not a defect. Whichever runtime reaches the database first decides the name. Do not "fix" this by renaming inside a migration; it rewrites live databases for no functional gain.
-- Add a shared unique index to **both** sides (Go tag + Peewee `Meta.indexes` or `unique=True`), so each runtime recreates it when absent. Do not add a second index over a column set an existing one already covers.
 - In Go, declare single-column uniqueness with a named `uniqueIndex:`, not a bare `unique` tag. A bare `unique` becomes a table-level constraint in DDL, which SQLite materializes as an implicit index that cannot be dropped by name, and which GORM's `MigrateColumnUnique` then tries to drop under its own `uni_<table>_<column>` name — MySQL answers 1091 every startup. `namedIndexMigrator` (`internal/dao/database.go`) suppresses exactly that phantom drop; see `TestNamedIndexMigratorSkipsPhantomUniqueDrop`.
-- A Python model existing does not mean Python owns that table's constraints. `pipeline_operation_log` has no `run_count` column and no unique index in `db_models.py`; both are added only by `internal/dao/migration.go`.
-- When you add or change a migration — especially a version-gated step with a new target-version constant — update `docs/administrator/upgrade_and_migration/database_change_log.md` in the same change: the startup-order list in `InitDB` and the "Version overview" table must reflect what the code actually runs, including the new constant and gate.
+- When you add or change a migration — especially a version-gated step with a new target-version constant — update `docs/administrator/upgrade_and_migration/database_change_log.md` in the same change: the baseline execution order and the "Version overview" table must reflect what the code actually runs, including the new constant and gate.
 
 ## Go Test Tiers
 Go tests are classified by build tag. Tag a test file with `//go:build <tier>` placed before the `package` clause. Run them through `build.sh` so the required CGO configuration and native libraries are available.
@@ -131,7 +124,7 @@ Rules:
 - When reviewing documentation or code, inspect the full affected path and report all verifiable findings in one review; do not return after only a few findings and expose further issues in later rounds.
 - When handling review comments, independently verify each substantive claim against the current code or tests before accepting, rejecting, or acting on it.
 - Before editing, inspect the nearest code path that actually owns the behavior.
-- For server changes, work in the Go implementation. If a Python behavior is still needed, port it to Go and test the Go path before removing the Python code.
+- For server changes, work in the Go implementation. If behavior from the removed Python implementation is still needed, port it to Go and test the Go path.
 - Keep changes small and local unless the task is explicitly a broader refactor.
 - Prefer one implementation path instead of preserving old and new versions side by side.
 - Preserve behavior with focused tests when the behavior is still valid; do not keep tests that protect obsolete behavior.

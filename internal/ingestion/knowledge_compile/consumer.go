@@ -439,12 +439,7 @@ func (c *Consumer) RebuildDataset(ctx context.Context, tenant, kb, mode string) 
 	if err != nil {
 		return fmt.Errorf("knowledge_compile: rebuild list docs: %w", err)
 	}
-	// Recover each document's compile variants from its compiled products. The
-	// read is batched (LoadDocProductsByDocs) and processed in bounded chunks so
-	// the in-flight product set never exceeds one batch (docProductsBatchSize)
-	// instead of the entire KB — the previous loop loaded one document at a time
-	// and released it; a single full-KB batch read would have retained every
-	// document's products (including vectors) until recovery finished.
+	// Recover each document's compile variants in bounded batches.
 	variantsByDoc, err := c.recoverDocVariantsBatch(ctx, tenant, kb, docs)
 	if err != nil {
 		return fmt.Errorf("knowledge_compile: rebuild recover variants: %w", err)
@@ -537,20 +532,20 @@ type docVariantResult struct {
 	taskTypes []string
 }
 
-// recoverDocVariantsBatch loads the compiled products for the given documents and
-// maps each to its variant/task-type sets. Documents are walked in
-// docProductsBatchSize chunks so the products held in memory at any moment are
-// limited to a single batch instead of the whole KB (the previous loop loaded one
-// document at a time and released it; a single full-KB batch read would retain
-// every document's products — including vectors — until recovery finished).
+// recoverDocVariantsBatch maps each document to its variant and task-type sets.
+// The engine-backed reader groups the type fields for each batch of documents.
 func (c *Consumer) recoverDocVariantsBatch(ctx context.Context, tenant, kb string, docs []string) (map[string]docVariantResult, error) {
 	out := make(map[string]docVariantResult, len(docs))
+	load := c.reader.LoadDocProductsByDocs
+	if reader, ok := c.reader.(engineReader); ok {
+		load = reader.loadDocProductTypes
+	}
 	for start := 0; start < len(docs); start += docProductsBatchSize {
 		end := start + docProductsBatchSize
 		if end > len(docs) {
 			end = len(docs)
 		}
-		productsByDoc, err := c.reader.LoadDocProductsByDocs(ctx, tenant, kb, docs[start:end])
+		productsByDoc, err := load(ctx, tenant, kb, docs[start:end])
 		if err != nil {
 			return nil, err
 		}
@@ -595,6 +590,12 @@ func filterWikiPageCandidates(candidates []kccommon.Product) []kccommon.Product 
 // returns an error if any reader/dedup/writer step fails so the caller can
 // leave the batch for reclamation instead of acking dropped work.
 func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, entries []BacklogEntry, taskTypes []string) error {
+	// Every page this batch writes or retracts belongs to one regeneration, and a
+	// reader restoring the version it leaves must get all of them together: the
+	// accumulator collects them across the writer calls below and the deferred
+	// flush records a single dataset version once the batch is done.
+	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb)
+	defer flushArtifactVersion()
 	if len(taskTypes) == 0 {
 		taskTypes = taskTypesForEntries(entries)
 	}
@@ -1373,7 +1374,7 @@ func rewriteMergedWikiPages(ctx context.Context, tenant string, pages []kccommon
 			if response == nil {
 				return fmt.Errorf("rewrite Wiki page %q returned no response", kccommon.MetaString(page.Meta, "slug"))
 			}
-			content := strings.TrimSpace(response.Content)
+			content := kccommon.DeduplicateMarkdownBlocks(response.Content)
 			if content == "" {
 				return fmt.Errorf("rewrite Wiki page %q returned empty content", kccommon.MetaString(page.Meta, "slug"))
 			}
@@ -1399,6 +1400,10 @@ type mergedWikiPageDeleter interface {
 	DeleteMergedWikiPages(ctx context.Context, tenant, kb string, ids []string) error
 }
 
+type mergedWikiPageLinkUpdater interface {
+	removeMergedWikiLinksToPages(ctx context.Context, tenant, kb string, pages []kccommon.Product) error
+}
+
 // deleteMissingScopedWikiPages removes the merged wiki pages whose contribution
 // was dropped by this batch (present in affectedKeys but no longer in current).
 // It takes the already-loaded merged pages (existingPages) so the merge step can
@@ -1417,6 +1422,7 @@ func (c *Consumer) deleteMissingScopedWikiPages(ctx context.Context, tenant, kb,
 		}
 	}
 	ids := make([]string, 0)
+	deletedPagesByKey := make(map[string]kccommon.Product)
 	for _, page := range existingPages {
 		key := wikiPageMergeKey(page)
 		if _, scoped := affected[key]; !scoped {
@@ -1424,13 +1430,43 @@ func (c *Consumer) deleteMissingScopedWikiPages(ctx context.Context, tenant, kb,
 		}
 		if _, remains := present[key]; !remains && page.ID != "" {
 			ids = append(ids, page.ID)
+			deletedPagesByKey[key] = page
 		}
 	}
-	if len(ids) == 0 {
+	// Keep link cleanup retryable if the page deletion succeeded but updating
+	// backlinks failed. The previous contribution snapshot still supplies each
+	// affected page identity on retry, even though the merged row is already gone.
+	for key := range affected {
+		if _, remains := present[key]; remains {
+			continue
+		}
+		if _, known := deletedPagesByKey[key]; known {
+			continue
+		}
+		pageType, slug, ok := strings.Cut(key, "\x00")
+		if !ok || pageType == "id" || slug == "" {
+			continue
+		}
+		deletedPagesByKey[key] = kccommon.Product{Meta: map[string]any{"page_type": pageType, "slug": slug}}
+	}
+	if len(deletedPagesByKey) == 0 {
 		return nil, nil
 	}
+	deletedPages := make([]kccommon.Product, 0, len(deletedPagesByKey))
+	for _, page := range deletedPagesByKey {
+		deletedPages = append(deletedPages, page)
+	}
 	if err := c.withWriteLock(ctx, kb, token, func() error {
-		return deleter.DeleteMergedWikiPages(ctx, tenant, kb, ids)
+		if len(ids) > 0 {
+			if err := deleter.DeleteMergedWikiPages(ctx, tenant, kb, ids); err != nil {
+				return err
+			}
+		}
+		updater, ok := c.writer.(mergedWikiPageLinkUpdater)
+		if !ok {
+			return fmt.Errorf("knowledge_compile: Wiki page link cleanup is unsupported")
+		}
+		return updater.removeMergedWikiLinksToPages(ctx, tenant, kb, deletedPages)
 	}); err != nil {
 		return nil, err
 	}

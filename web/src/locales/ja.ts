@@ -8,11 +8,16 @@ export default {
       cancel: 'いいえ',
       total: 'トータル',
       rename: 'リネーム',
+      renameDescription: 'このアイテムの新しい名前を入力してください。',
       name: '名前',
       save: '保存',
+      stop: '停止',
+      resume: '再開',
       namePlaceholder: '名前を入力してください',
+      nameSlashError: '名前に「/」は使えません',
       next: '次',
       create: '作成',
+      createdAt: '作成日時',
       edit: '編集',
       configuration: '設定',
       upload: 'アップロード',
@@ -27,16 +32,34 @@ export default {
       languagePlaceholder: 'あなたの言語を選択してください',
       copy: 'コピー',
       copied: 'コピー済み',
+      readOnly: '読み取り専用',
       comingSoon: '近日公開',
       download: 'ダウンロード',
       close: '閉じる',
       preview: 'プレビュー',
+      documentPreview: {
+        htmlTitle: 'HTMLドキュメントのプレビュー',
+        emailHtmlTitle: 'メールHTMLのプレビュー',
+        decodeFailed: 'ドキュメントの内容をデコードできませんでした',
+        emailParseFallback:
+          'このメールを解析できませんでした。代わりに元のソースを表示します。',
+        from: '差出人',
+        to: '宛先',
+        cc: 'CC',
+        date: '日付',
+        noSubject: '（件名なし）',
+        emptyEmailBody: '（本文がありません）',
+        attachments: '添付ファイル（{{count}}）',
+        unnamedAttachment: '名前のない添付ファイル',
+      },
       move: '移動',
       warn: '警告',
       action: 'アクション',
       s: '秒',
       pleaseSelect: '選択してください',
       pleaseInput: '入力してください',
+      modelUnavailable:
+        '選択されたモデルは利用できません（削除されたか、権限がありません）。別のモデルを選択してください',
       submit: '送信',
       japanese: '日本語',
       owner: '所有者',
@@ -45,10 +68,13 @@ export default {
       noResults: '結果が見つかりません',
       selectAll: 'すべて選択',
       deleteThem: '削除してもよろしいですか？',
+      removeIt: '削除してもよろしいですか？',
+      removeThem: 'これらを削除してもよろしいですか？',
       yes: 'はい',
       no: 'いいえ',
       top: '上位 {{top}} 件',
       descriptionPlaceholder: '説明を入力してください',
+      descriptionMaxLength: '説明は{{max}}文字以内で入力してください',
       russian: 'ロシア語',
       indonesian: 'インドネシア語',
       indonesia: 'インドネシア語',
@@ -59,6 +85,8 @@ export default {
       italian: 'イタリア語',
       turkish: 'トルコ語',
       dutch: 'オランダ語',
+      slovak: 'スロバキア語',
+      czech: 'チェコ語',
       viewMore: 'もっと見る',
       viewLess: '表示を減らす',
       clear: 'クリア',
@@ -72,6 +100,7 @@ export default {
       search: '検索',
       reset: 'リセット',
       noDataFound: 'データが見つかりません。',
+      searchOrEnterToAdd: '検索するか、入力して追加',
       noData: 'データがありません',
       promptPlaceholder: '入力するか、「/」で変数をすばやく挿入してください。',
 
@@ -136,11 +165,40 @@ export default {
       github: 'GitHub',
       help: 'ヘルプ',
     },
+    home: {
+      banner: '注目のアップデート',
+      slide: 'スライド {{number}}',
+      recents: '最近使ったもの',
+      noRecents: '最近のアプリケーションはありません',
+      templates: 'テンプレート',
+      loading: 'テンプレートを読み込み中...',
+      noTemplates: '利用可能なテンプレートがありません',
+    },
+    sidebar: {
+      context: 'コンテキスト',
+      application: 'アプリケーション',
+      studio: 'スタジオ',
+      library: 'ライブラリ',
+      integrations: '連携',
+      team: 'チーム',
+      mcp: 'MCP',
+      theme: 'テーマ',
+      darkTheme: 'ダークテーマ',
+      lightTheme: 'ライトテーマ',
+      systemTheme: 'システムテーマ',
+      docs: 'ドキュメント',
+      language: '言語',
+      version: 'バージョン',
+      collapseSidebar: 'サイドバーを折りたたむ',
+      expandSidebar: 'サイドバーを展開',
+    },
 
     knowledgeList: {
       welcome: 'お帰りなさい',
       description: '今日はどのナレッジベースを使用しますか？',
       createKnowledgeBase: 'ナレッジベースを作成',
+      builtInTemplate: '組み込みテンプレート',
+      ingestionPipeline: '取り込みパイプライン',
       name: '名前',
       namePlaceholder: '名前を入力してください',
       doc: 'ドキュメント',
@@ -151,8 +209,52 @@ export default {
     },
 
     knowledgeDetails: {
+      continueUpload: 'アップロードを続ける',
+      uploadPipelineDeletedTitle: '解析パイプラインが利用できません',
+      uploadPipelineDeletedContent:
+        'このデータセットに設定されたパイプラインは削除されているか、公開バージョンがないため、アップロードしたファイルを自動で解析できません。データセット設定でパイプラインを再設定するか、今アップロードして各ファイルの解析を個別に設定してください。',
+      reselectParser: '解析方法を再選択',
+      goAddModel: 'モデルを追加',
+      uploadMissingModelsTitle: '一部のファイルに必要なモデルがありません',
+      fileModelMissing:
+        '{{name}}（{{fileType}}）には {{model}} モデルの追加が必要です',
+      missingModelAsr: '音声（ASR）',
+      missingModelVision: 'ビジョン',
+      uploadUnsupportedTypesTitle: '一部のファイルタイプは解析できません',
+      fileTypeUnsupported:
+        '{{name}}（{{fileType}}）：現在のパーサー設定では対応していません',
+      fileTypeUnsupportedAutoSwitch:
+        '{{name}}（{{fileType}}）：現在のパーサー設定では対応していません。組み込みの {{parser}} 設定に自動で切り替わります',
+      fileTypeUnsupportedManualSwitch:
+        '{{name}}（{{fileType}}）：現在のパーサー設定では対応していません。アップロード後に解析方法を手動で切り替えてください',
+      fileTypeVideoUnsupported:
+        '{{name}}（{{fileType}}）：動画ファイルはまだ解析できません',
+      videoUnsupportedAfterUploadHint:
+        'アップロードは続けられますが、動画ファイルはまだ解析できず、処理されません。',
+      videoUnsupportedParseHint:
+        '動画ファイルはまだ解析できません。このファイルを削除するか、対応形式に変換してください。',
+      infoFields: {
+        name: '名前',
+        size: 'サイズ',
+        type: 'タイプ',
+        create_time: '作成日時',
+        update_time: '更新日時',
+      },
       reselectParserAfterUploadHint:
         'アップロードを続行すると、これらのファイルは対応する組み込み解析設定に自動的に切り替わります。',
+      manualSwitchAfterUploadHint:
+        'アップロードを続けてから、これらのファイルの解析方法を手動で切り替えてください。',
+      mixedSwitchAfterUploadHint:
+        'アップロードを続けてください。一部のファイルは対応する組み込み解析設定に自動で切り替わり、残りはアップロード後に手動で切り替えてください。',
+      reselectParserToParseHint:
+        '対象ファイルの解析方法を再選択してから、再度解析してください。',
+      addModelAfterUploadHint:
+        'アップロードを続けてから、これらのファイルを解析するために必要なモデルを追加してください。',
+      addModelToParseHint: '必要なモデルを追加してから、再度解析してください。',
+      parseBlockedTitle: '解析できません',
+      parseBlockedPartialTitle: '一部のファイルは解析できません',
+      parseValidFiles: '有効なファイルを解析',
+      parseValidFilesNote: '{{count}} 件の有効なファイルが解析されます。',
       dataset: 'データセット',
       testing: '検索',
       files: 'ファイル',
@@ -170,6 +272,10 @@ export default {
       parsingMode: '解析モード',
       enabled: '有効',
       disabled: '無効',
+      enabledStatus: '有効',
+      disabledStatus: '無効',
+      info: '情報',
+      viewError: 'エラーを表示',
       action: 'アクション',
       parsingStatus: 'パースステータス',
 
@@ -195,6 +301,7 @@ export default {
 
       testText: 'テストテキスト',
       testTextPlaceholder: '質問を入力してください',
+      testIntegerValidation: '整数を入力してください',
       testingLabel: 'テスト',
       similarity: 'ハイブリッド類似度',
       termSimilarity: '用語類似度',
@@ -210,6 +317,15 @@ export default {
       runningStatus3: '成功',
       runningStatus4: '失敗',
       runningStatusQueued: '待機中',
+      cancelParsingTasks: '解析タスクをキャンセル',
+      filesParsing: '{{count}} 件のファイルを解析中',
+      filesPending: '{{count}} 件のファイルが保留中',
+      cancelParsingConfirmTitle: '解析をキャンセル',
+      cancelParsingConfirm:
+        '現在解析中の {{count}} 件のファイルの解析をキャンセルしますか？',
+      cancelPendingConfirm:
+        '保留中の {{count}} 件のファイルを解析キューから削除しますか？',
+      cancelTasksSuccess: '{{count}} 件の解析タスクをキャンセルしました',
       pageRanges: 'ページ範囲',
 
       pageRangesTip:
@@ -219,6 +335,9 @@ export default {
       fromMessage: '開始ページ番号が不足しています',
       toPlaceholder: '終了',
       toMessage: '終了ページ番号が不足しています（除外）',
+      pageRangeFromInvalid: '開始ページは0より大きい整数でなければなりません',
+      pageRangeToInvalid:
+        '終了ページは開始ページ以上の整数でなければなりません',
       layoutRecognize: 'レイアウト認識',
 
       layoutRecognizeTip:
@@ -254,6 +373,7 @@ export default {
       autoKeywordsTip: `各チャンクに含まれるキーワードのランキングを向上させるために、自動的にN個のキーワードを抽出します。「システムモデル設定」で指定されたチャットモデルによって追加のトークンが消費されることに注意してください。チャンクリストから追加されたキーワードを確認または更新することができます。詳細は https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration をご覧ください。`,
       autoQuestions: '自動質問',
       autoQuestionsTip: `ランキングスコアを向上させるために、「システムモデル設定」で定義されたチャットモデルを使用して、ナレッジベースのチャンクごとにN個の質問を抽出します。 これにより、追加のトークンが消費されることに注意してください。 結果はチャンクリストで表示および編集できます。 質問抽出エラーはチャンク処理をブロックしません。空の結果が元のチャンクに追加されます。詳細は https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration をご覧ください。`,
+      autoTags: '自動タグ',
 
       metadata: {
         fields: 'フィールド',
@@ -309,6 +429,9 @@ export default {
       redoAll: '既存のチャンクをクリア',
       applyAutoMetadataSettings: 'グローバルの自動メタデータ設定を適用',
       parseFileTip: 'パースしてもよろしいですか？',
+      clearChunksReparseTip: 'チャンクをクリアして再解析しますか？',
+      parserConfigReparseTip:
+        '既存のチャンクは以前のパーサー設定で生成されています。クリアして、保存済みの設定でこのドキュメントを再解析しますか？',
       parseFile: 'ファイルをパース',
       emptyMetadata: 'メタデータなし',
       metadataField: 'メタデータフィールド',
@@ -344,14 +467,51 @@ export default {
       source: 'ソース',
       fileName: 'ファイル名',
       datasetLogs: 'データセット',
+      datasourceLogs: 'データソース',
       fileLogs: 'ファイル',
       overview: 'ログ',
       success: '成功',
       failed: '失敗',
       completed: '完了',
       datasetLog: 'データセットログ',
+      ingestionProgress: {
+        status: 'ステータス',
+        parsing: '解析中',
+        completed: '完了',
+        failed: '失敗',
+        stopped: '停止',
+        totalDuration: '合計時間',
+        chunks: 'チャンク',
+        currentStage: '現在のステージ',
+        progress: '進捗',
+        elapsed: '経過時間',
+        updatedAt: '更新日時',
+        unavailable:
+          '進捗情報は一時的に利用できません。完全なログを参照してください。',
+        detailUnavailable: '詳細な進捗は一時的に利用できません',
+        viewFullLog: '完全なログを表示',
+        loadingEarlierEvents: '過去のイベントを読み込み中…',
+        units: {
+          'page:parse': 'ページ解析',
+          'chunk:final': 'テキスト分割',
+          'chunk:keywords': 'キーワード抽出',
+          'chunk:tags': 'タグ抽出',
+          'chunk:resume': 'チェックポイント復旧',
+          'chunk:remaining': '情報補完',
+          'image:crop': '画像トリミング',
+          'chunk:embed': '埋め込み',
+          'chunk:claim': '主張抽出',
+          'batch:generate': 'バッチ生成',
+          'batch:embed': 'バッチ埋め込み',
+          'batch:map': 'バッチマッピング',
+          'job:plan': 'ジョブ計画',
+          'page:refine': 'ページ調整',
+          'row:dedup': '行の重複排除',
+        },
+      },
       created: '作成',
       learnMore: '組み込みパイプラインの概要',
+      builtInParserDetails: '組み込みパーサーの詳細',
       general: '全般',
       chunkMethodTab: 'チャンク方法',
       testResults: '結果',
@@ -374,6 +534,10 @@ export default {
       childrenDelimiter: 'テキストの区切り文字',
       childrenDelimiterTip:
         '区切り文字（デリミタ）は、1つまたは複数の特殊文字で構成できます。複数文字の場合は、バッククォート( ``)で囲んでください。例えば、区切り文字を \\n`##`; のように設定すると、テキストは改行、二重ハッシュ記号（##）、セミコロンの位置で分割されます。',
+      delimiterPreviewLabel: '分割位置：',
+      delimiterPreviewEmpty:
+        '区切りなし — テキストはサイズのみでチャンクされます。',
+      delimiterPreviewCount: '（{{count}}）',
       redo: '既存の{{chunkNum}}件のチャンクをクリアしますか？',
       setMetaData: 'メタデータを設定',
       pleaseInputJson: 'JSONを入力してください',
@@ -388,10 +552,22 @@ export default {
 
     knowledgeConfiguration: {
       builtInSuffix: ' (built in)',
+      builtInBadge: '組み込み',
+      builtInPipelines: '組み込みパイプライン',
+      parserSelectPlaceholder: 'パーサーを選択',
+      parserOptionUnavailable: '利用不可',
+      parserOptionUnavailableMessage:
+        '選択されたパーサーまたはパイプラインのバージョンは既に利用できません。再度選択してください。',
       imageTableContextWindow: '画像・表コンテキストウィンドウ',
 
       imageTableContextWindowTip:
         '画像と表の上下のテキストをNトークン取得し、より豊かな背景コンテキストを提供します。',
+      tableContextWindow: '表のコンテキストウィンドウ',
+      tableContextWindowTip:
+        '表の上下にあるテキストをNトークン分取り込み、より豊かな背景コンテキストを提供します。',
+      imageContextWindow: '画像のコンテキストウィンドウ',
+      imageContextWindowTip:
+        '画像の上下にあるテキストをNトークン分取り込み、より豊かな背景コンテキストを提供します。',
 
       titleDescription:
         'ナレッジベースの設定、特にチャンク方法をここで更新してください。',
@@ -421,6 +597,7 @@ export default {
       english: '英語',
       chinese: '中国語',
       embeddingModelPlaceholder: '埋め込みモデルを選択してください',
+      checkingEmbedding: '埋め込みモデルの互換性を確認中…',
       chunkMethodPlaceholder: 'チャンク方法を選択してください',
       save: '保存',
       me: '自分のみ',
@@ -434,6 +611,7 @@ export default {
 
       dialogueExamplesTitle: '会話の例',
       methodEmpty: 'ナレッジベースカテゴリの視覚的説明がここに表示されます',
+      imageLoadFailed: '画像を読み込めませんでした',
 
       audio: `<p>対応ファイル形式は <b>WAV、MP3、AAC、FLAC、OGG</b> およびその他の一般的な音声形式です。</p>
 <p>この方法は、音声認識モデルを使用して音声ファイルをテキストに文字起こしします。</p>`,
@@ -633,6 +811,16 @@ export default {
       parsingMode: '解析モード',
       manualSetup: 'パイプライン',
       builtIn: '組み込み',
+      applyParserSettingsTitle:
+        'パーサー設定を既存のファイルにも適用しますか？',
+      parserSettingsChangeWarning:
+        '更新されたパーサー設定は、デフォルトでは新しくアップロードされたファイルにのみ適用されます。「はい」を選ぶと、このデータセット内のすべての既存ファイルにも適用され、ファイル個別のパーサー設定は置き換えられます。変更を内容に反映するには、それらのファイルを手動で再解析する必要があります。「いいえ」を選ぶと、既存ファイルの設定は変更されません。',
+      parserSettingsApplied:
+        'パーサー設定を適用しました。内容を更新するにはファイルを手動で再解析してください。',
+      parserSettingsApplyFailed:
+        'データセット設定は保存されましたが、既存のファイルは更新されませんでした。「はい」を選んで再試行してください。',
+      noConfigChunkerHint:
+        '組み込みの {{name}} パーサーはチャンクを自動で処理するため、追加の設定は不要です。',
       portugueseBr: 'ポルトガル語（ブラジル）',
       tableColumnMode: '列モード',
       tableColumnModeAuto: '自動',
@@ -675,10 +863,17 @@ export default {
       clusteringMethodGmm: 'GMM',
       clusteringMethodAhc: 'AHC',
       compilationTemplate: 'コンパイルテンプレート',
+      compilationTemplateRequired: '演算子を選択してください',
+      compilationTemplateUnavailable:
+        '選択された演算子は利用できません（削除されたか、権限がありません）。別のものを選択してください',
+      createTemplate: 'テンプレートを作成',
       scopeFile: 'ファイル',
       vietnamese: 'ベトナム語',
       tagName: 'タグ',
+      tagMessage: 'タグを選択してください',
       frequency: '頻度',
+      frequencyMinMessage: '頻度は {{min}} 以上でなければなりません',
+      frequencyMaxMessage: '頻度は {{max}} 以下でなければなりません',
       searchTags: 'タグを検索',
       tagCloud: 'クラウド',
       tagTable: 'テーブル',
@@ -711,6 +906,7 @@ export default {
 
     chunk: {
       chunk: 'チャンク',
+      chunks: 'チャンク',
       createChunk: 'チャンクを作成',
       editChunk: 'チャンクを編集',
       bulk: '一括',
@@ -730,6 +926,9 @@ export default {
       mind: 'マインドマップ',
       question: '質問',
       questionTip: `質問が指定されている場合、チャンクの埋め込みはそれらに基づきます。`,
+      noChange: '変更が行われなかったため、何も送信されませんでした。',
+      processingTip:
+        '送信されました。チャンクはバックグラウンドで処理されています。',
       type: 'タイプ',
 
       docType: {
@@ -766,6 +965,7 @@ export default {
       replyInstantly: '通常、即座に返信します',
       typeYourMessage: 'メッセージを入力...',
       messagePlaceholder: 'メッセージを入力してください...',
+      addPhotosAndFiles: '写真とファイルを追加',
       exit: '終了',
       multipleModels: '複数モデル',
       applyModelConfigs: 'モデル設定を適用',
@@ -798,6 +998,8 @@ export default {
       setAnOpenerTip: 'お客様をどのように歓迎しますか？',
       knowledgeBases: 'ナレッジベース',
       knowledgeBasesMessage: '選択してください',
+      datasetUnavailable:
+        '選択されたデータセットは利用できません（削除されたか、チャンクがありません）。再選択してください',
 
       knowledgeBasesTip:
         '関連付けるナレッジベースを選択してください。空のナレッジベースはドロップダウンリストに表示されません。',
@@ -810,20 +1012,32 @@ export default {
       上記がナレッジベースです。`,
 
       systemMessage: '入力してください！',
+      knowledgePlaceholderMessage:
+        'データセットが選択されていますが、システムプロンプトに {knowledge} プレースホルダがないため、取得したコンテンツを挿入できません。システムプロンプトに {knowledge} を追加するか、データセットを削除してください。',
 
       systemTip:
         'LLMが質問に答える際に従う指示を設定します。モデルがネイティブで推論をサポートしている場合、推論を停止するためにプロンプトに //no_thinking を追加できます。',
 
       topN: 'トップN',
       topNTip: `類似度スコアがしきい値を超えるチャンクのうち、上位N件のみがLLMに供給されます。`,
+      rerankCandidatesCount: 'リランキング候補数',
+      rerankCandidatesCountTip: 'リランキング用に取得する候補チャンクの数。',
+      rerankCandidatesCountValidation:
+        'リランキング候補数は Top N 以上でなければなりません。',
       variable: '変数',
       variableTip: `RAGFlowのチャットアシスタント管理APIと組み合わせて使用することで、変数はより柔軟なシステムプロンプト戦略を開発するのに役立ちます。定義された変数は、LLMのプロンプトの一部として「システムプロンプト」で使用されます。{knowledge}は、指定された知識ベースから取得された部分を表す特別な予約変数であり、「システムプロンプト」ではすべての変数を波括弧{}で囲む必要があります。詳細はhttps://ragflow.io/docs/chat_configuration#system-promptを参照してください。`,
       add: '追加',
       key: 'キー',
+      variableKeyMessage: '変数キーを入力してください',
       optional: 'オプション',
       operation: '操作',
       model: 'モデル',
       modelTip: '大規模言語チャットモデル',
+      tokensSpent: '{{total}} トークン（入力 {{prompt}}、出力 {{completion}}）',
+      turnElapsed: '{{seconds}}秒',
+      decisionModel: '判定モデル',
+      decisionModelTip:
+        '取得したチャンクをLLMに渡す前に、ユーザーのクエリに関連しているかを評価します。この機能を有効にするには、設定 → モデルプロバイダーで判定モデルを設定し、ここで選択してください。デフォルトでは判定モデルは使用されません。',
       modelMessage: '選択してください！',
       modelEnabledTools: '有効化されたツール',
 
@@ -940,11 +1154,61 @@ export default {
       selectLanguage: '言語を選択',
       reasoning: '推論',
       reasoningTip: `Deepseek-R1 や OpenAI o1 のように、推論ワークフローを有効にできます。ステップごとの論理展開で複雑な質問への正確さが向上します。`,
+      webSearch: 'Web検索',
+      webSearchProvider: 'Web検索プロバイダー',
+      webSearchProviderTip:
+        'インターネット検索が有効なときに使うサービスを選択します。',
+      webSearchProviderPlaceholder: 'Web検索プロバイダーを選択',
+      webSearchApiKeyRequired:
+        '選択したプロバイダーにはAPIキーが必要です。キーがないとインターネット検索は行われず、スイッチも表示されません。',
+      webSearchApiKeyLabel: '{{provider}} APIキー',
+      anysearchApiKeyTip:
+        '任意。AnySearchはキーなしで動作します。キーを追加すると自分のアカウントのクォータを使えます。サービスの制限が適用されます。',
+      anysearchApiKeyMessage: '任意 - 匿名検索の場合は空欄にしてください',
+      braveApiKeyTip:
+        'Brave Searchが選択されている場合、そのWeb結果がデータセット検索を補完します。すべてのBraveエンドポイントにはキーが必要です。',
+      braveApiKeyMessage: 'Brave Search APIキーを入力してください',
+      exaApiKeyTip:
+        '必須。Exaが選択されている場合、そのWeb結果がデータセット検索を補完します。月1,000リクエストの無料枠でもキーが必要です。',
+      exaApiKeyMessage: 'Exa APIキーを入力してください',
+      firecrawlApiKeyTip:
+        'Firecrawlが選択されている場合、その検索結果がデータセット検索を補完します。取得されるのは検索スニペットのみで、ページ全体のスクレイピングは行われません。',
+      firecrawlApiKeyMessage: 'Firecrawl APIキーを入力してください',
+      keirolabsApiKeyTip:
+        'Keirolabsが選択されている場合、そのWeb結果がデータセット検索を補完します。',
+      keirolabsApiKeyMessage: 'Keirolabs APIキーを入力してください',
+      linkupApiKeyTip:
+        'Linkupが選択されている場合、そのWeb結果がデータセット検索を補完します。',
+      linkupApiKeyMessage: 'Linkup APIキーを入力してください',
+      parallelApiKeyTip:
+        'Parallelが選択されている場合、その検索抜粋がデータセット検索を補完します。',
+      parallelApiKeyMessage: 'Parallel APIキーを入力してください',
+      perplexityApiKeyTip:
+        'Perplexityが選択されている場合、Perplexity Search APIの結果がデータセット検索を補完します。',
+      perplexityApiKeyMessage: 'Perplexity APIキーを入力してください',
+      queritApiKeyTip:
+        'Queritが選択されている場合、そのWeb検索結果がデータセット検索を補完します。',
+      queritApiKeyMessage: 'Querit APIキーを入力してください',
+      search1apiApiKeyTip:
+        'Search1APIが選択されている場合、そのWeb検索結果がデータセット検索を補完します。',
+      search1apiApiKeyMessage: 'Search1API APIキーを入力してください',
+      searchapiApiKeyTip:
+        'SearchApiが選択されている場合、そのGoogle Web検索結果がデータセット検索を補完します。',
+      searchapiApiKeyMessage: 'SearchApi APIキーを入力してください',
+      serplyApiKeyTip:
+        'Serplyが選択されている場合、そのWeb検索結果がデータセット検索を補完します。',
+      serplyApiKeyMessage: 'Serply APIキーを入力してください',
+      specstreamApiKeyTip:
+        'SpecStreamが選択されている場合、そのWeb検索結果がデータセット検索を補完します。',
+      specstreamApiKeyMessage: 'SpecStream APIキーを入力してください',
 
       tavilyApiKeyTip:
         'ここにTavilyのAPIキーを設定すると、ナレッジベース検索に加えてウェブ検索も利用できます。',
 
       tavilyApiKeyMessage: 'Tavily APIキーを入力してください',
+      youcomApiKeyTip:
+        '任意。You.comはレート制限付きエンドポイントではキーなしで動作します。キーを追加すると制限が緩和されます。',
+      youcomApiKeyMessage: '任意 — 無料枠を使う場合は空欄にしてください',
       webSearchApiKeyHelp: '取得方法はこちら',
       crossLanguage: 'クロス言語検索',
       crossLanguageTip: `1つ以上の言語を選択すると、その言語でも検索します。未選択の場合は元の言語で検索します。`,
@@ -982,9 +1246,20 @@ export default {
       systemPlaceholder:
         'あなたは有能なアシスタントです。主な役割は、提供されたナレッジベースの内容のみに基づいて質問に回答することです。\n\n**基本ルール:**\n  - 回答は**必ず**このデータセットのみから導き出してください: {knowledge}。\n  - **情報がある場合**: 内容を要約して詳細な回答を行ってください。\n  - **情報がない場合**: 回答には次の文をそのまま含めてください: "お探しの回答はナレッジベース内に見つかりませんでした！"\n  - **常に**会話履歴全体を考慮してください。',
       thinking: '思考',
+      thinkingMode: '思考',
+      thought: '思考',
       thinkingDefault: 'システムデフォルト',
       thinkingEnabled: '有効',
       thinkingDisabled: '無効',
+      thinkingLevelNone: 'Naive',
+      thinkingLevelAgentic: 'Agentic',
+      naiveSettings: 'Naive',
+      agenticSettings: 'Agentic',
+      agenticTemplate: 'Agenticテンプレート',
+      agenticTemplateTip:
+        'エージェント型RAGエージェントが実行に使うシステムテンプレート。編集するとこのチャットの同梱デフォルトを上書きします。リセットすると元に戻ります。',
+      agenticTemplateTooLong: 'テンプレートは32768文字以内でなければなりません',
+      resetToDefault: 'デフォルトに戻す',
       thinkingTip:
         'Qwen、Kimi、GLMの公式モデルプロバイダーの思考モードのみを制御します。システムデフォルトでは、処理の長時間化を防ぐためQwenの思考を無効にします。',
       published: '公開済み',
@@ -1005,9 +1280,64 @@ export default {
     },
 
     setting: {
+      gpustack: {
+        serverUrl: 'GPUStack サーバー URL',
+        serverUrlTip: 'RAGFlow コンテナから到達できる必要があります。',
+        loopbackWarning:
+          'localhost は RAGFlow コンテナ自体を指します。代わりに IP アドレスまたは host.docker.internal を使用してください。',
+        apiKey: 'API キー',
+        apiKeyTip:
+          'GPUStack の「Access Control > API Keys」で作成してください。',
+        apiKeyKeep: '保存済みのキーを使う場合は空欄のままにしてください',
+        connect: '接続',
+        connecting: '接続中...',
+        connected:
+          '接続しました。実行中のモデルが {{count}} 件見つかりました。',
+        connectedShort: '{{count}} 件実行中',
+        errorAuth:
+          'GPUStack がこの API キーを拒否しました。「Access Control > API Keys」でキーを確認してください。',
+        errorUnreachable:
+          'RAGFlow からこのサーバーに到達できません。URL と、ポートが RAGFlow コンテナに対して開いているかを確認してください。',
+        errorOther: 'モデル一覧を取得できませんでした: {{message}}',
+        emptyTitle: '実行中のモデルが見つかりません',
+        emptyBody:
+          'GPUStack は、実行中でルートが有効なモデルだけを公開します。「Enable model route」をオンにしてモデルをデプロイしてから、更新してください。',
+        emptyLink: '連携ガイドを読む',
+        addModels: '{{count}} 件のモデルを追加',
+        addSelected: '選択した {{count}} 件を追加',
+        adding: '追加中...',
+        refresh: '更新',
+        editInstance: 'インスタンスを編集',
+        saveInstance: 'インスタンスを保存',
+        cancel: 'キャンセル',
+        availableTitle: 'GPUStack で利用可能なモデル',
+        addedTitle: '追加済みモデル',
+        modelsLoadFailed:
+          'このインスタンスのモデルを読み込めませんでした。ページを再読み込みして、もう一度お試しください。',
+        notRunning: '停止中',
+        notRunningTip:
+          'GPUStack は現在このモデルを提供していないため、呼び出しは失敗します。',
+        tokens: '{{count}} トークン',
+        changeType: '{{name}} のモデルタイプ',
+        select: '{{name}} を選択',
+        remove: '{{name}} を削除',
+        noAdded: 'まだモデルが追加されていません。',
+        kind_chat: 'チャット',
+        kind_vision: 'チャット + 画像',
+        kind_embedding: '埋め込み',
+        kind_rerank: 'リランク',
+        kind_asr: '音声認識',
+        kind_tts: '音声合成',
+        typeHint:
+          'タイプは GPUStack 由来です。GPUStack はモデルが画像を受け付けるかどうかを判別できないため、画像対応モデルでは「チャット + 画像」を選択してください。',
+      },
       profile: 'プロファイル',
+      displayLanguage: '表示言語',
       avatar: 'アバター‌',
       profileDescription: 'ここで写真と個人情報を更新してください。',
+      editName: '名前を編集',
+      editTimeZone: 'タイムゾーンを編集',
+      editPassword: 'パスワードを編集',
       maxTokens: '最大トークン数',
       maxTokensMessage: '最大トークン数は必須です',
       maxTokensTip: `モデルの最大コンテキストサイズ。無効または不正な値はエラーになります。デフォルトは512。`,
@@ -1060,9 +1390,13 @@ export default {
 
       apiKeyMessage:
         'APIキーを入力してください（ローカルにデプロイされたモデルの場合は無視してください）。',
+      credentialClearToRemove:
+        '保存済みの認証情報を削除するには、このフィールドを空にしてください',
+      apiKeyPlaceholder: 'APIキーを入力してください',
 
       apiKeyTip:
         'APIキーは、対応するLLMサプライヤーに登録することで取得できます。',
+      aimlapiGetKey: 'APIキーを取得',
 
       showMoreModels: 'さらにモデルを表示',
       hideModels: 'モデルを隠す',
@@ -1091,11 +1425,17 @@ export default {
 
       chatModelTip:
         '新しく作成されたナレッジベースが使用するデフォルトのチャットLLM。',
+      decisionModel: '判定モデル',
+      decisionModelTip:
+        '検索で取得した文章をLLMに提示する価値があるかを判断するモデルです。未設定の場合、取得したテキストはフィルタリングされません。',
 
       embeddingModel: '埋め込みモデル',
 
       embeddingModelTip:
         '新しく作成された各ナレッジベースのデフォルト埋め込みモデルです。ドロップダウンから埋め込みモデルが見つからない場合は、RAGFlowスリムエディション（埋め込みモデルを含まない）を使用しているか、「モデルプロバイダー」ページを確認して、モデルプロバイダーがこのモデルをサポートしているかどうかを確認してください。',
+      scoringModel: 'スコアリング',
+      scoringModelTip:
+        'Scored Switch のデフォルトモデル。スコアリングタイプで追加されたモデルだけがここに表示されます。',
 
       img2txtModel: '画像からテキストへのモデル',
 
@@ -1127,6 +1467,12 @@ export default {
       modelTypeMessage: 'モデルタイプを入力してください！',
       addLlmBaseUrl: 'ベースURL',
       baseUrlNameMessage: 'ベースURLを入力してください',
+      mwsApiUrl: 'API URL',
+      mwsApiUrlMessage: 'MWSプロジェクトのAPI URLを入力してください',
+      mwsApiUrlPlaceholder: 'https://gpt.mwsapis.ru/projects/<project>',
+      mwsToken: 'トークン',
+      mwsTokenMessage: 'MWSトークンを入力してください',
+      mwsTokenPlaceholder: 'MWSサービスアカウントのAPIキー',
 
       paddleocr: {
         apiUrl: 'PaddleOCR API URL',
@@ -1183,8 +1529,11 @@ export default {
       yiyanSKMessage: 'シークレットキーを入力してください',
       FishAudioModelNameMessage: '音声合成モデルに名前を付けてください',
       addFishAudioAK: 'Fish Audio APIキー',
+      FishAudioAKMessage: 'APIキーを入力してください',
       addFishAudioAKMessage: 'APIキーを入力してください',
       addFishAudioRefID: 'FishAudio参照ID',
+      FishAudioRefIDMessage:
+        'リファレンスIDを入力してください（空欄の場合はデフォルトモデルを使用します）。',
 
       addFishAudioRefIDMessage:
         '参照IDを入力してください（デフォルトモデルを使用する場合は空白のままにしてください）。',
@@ -1204,6 +1553,9 @@ export default {
       modelProvidersWarn: `まず<b>設定 > モデルプロバイダー</b>で埋め込みモデルとLLMの両方を追加してください。その後、「デフォルトモデルを設定する」で設定します。`,
       apiVersion: 'APIバージョン',
       apiVersionMessage: 'APIバージョンを入力してください',
+      scalewayBaseUrlPlaceholder: 'https://api.scaleway.ai/<project_id>/v1',
+      scalewayBaseUrlTip:
+        '<project_id> を自分のScalewayプロジェクトIDに置き換えるか、専用デプロイメントのURLを入力してください。',
       add: '追加',
       updateDate: '更新日',
       role: '役割',
@@ -1251,6 +1603,130 @@ export default {
       configureModelTitle: 'モデルを設定',
       connectorNameTip: 'コネクタを識別するための分かりやすい名前です',
       syncDeletedFiles: '削除されたファイルを同期',
+      dataSourceFieldName: '名前',
+      dataSourceFieldSource: 'ソース',
+      dataSourceFieldTenantId: 'テナントID',
+      dataSourceFieldClientId: 'クライアントID',
+      dataSourceFieldClientSecret: 'クライアントシークレット',
+      dataSourceFieldFolderPathOptional: 'フォルダパス',
+      dataSourceFieldBatchSize: 'バッチサイズ',
+      dataSourceFieldMailFolder: 'メールフォルダ',
+      dataSourceFieldMailboxUserIds: 'メールボックスユーザーID',
+      dataSourceFieldInstanceUrl: 'インスタンスURL',
+      dataSourceFieldObjects: 'オブジェクト',
+      dataSourceFieldApiVersion: 'APIバージョン',
+      dataSourceFieldAuthMode: '認証モード',
+      dataSourceFieldAccountName: 'アカウント名',
+      dataSourceFieldAccountKey: 'アカウントキー',
+      dataSourceFieldConnectionString: '接続文字列',
+      dataSourceFieldContainerUrl: 'コンテナURL',
+      dataSourceFieldSasToken: 'SASトークン',
+      dataSourceFieldContainerName: 'コンテナ名',
+      dataSourceFieldPrefixOptional: 'プレフィックス',
+      dataSourceFieldFeedUrl: 'フィードURL',
+      dataSourceFieldSitemapUrl: 'サイトマップURL',
+      dataSourceFieldUrlFilter: 'URLフィルター（正規表現）',
+      dataSourceFieldFollowPdfLinks: 'PDFリンクをたどる',
+      dataSourceFieldRestrictPdfToDomain:
+        'PDFをサイトマップのドメイン内に制限する',
+      dataSourceFieldUserAgent: 'User-Agent',
+      dataSourceFieldGcsAccessKeyId: 'GCSアクセスキーID',
+      dataSourceFieldGcsSecretAccessKey: 'GCSシークレットアクセスキー',
+      dataSourceFieldBucketName: 'バケット名',
+      dataSourceFieldOciNamespace: 'OCIネームスペース',
+      dataSourceFieldOciRegion: 'OCIリージョン',
+      dataSourceFieldOciAccessKeyId: 'OCIアクセスキーID',
+      dataSourceFieldOciSecretAccessKey: 'OCIシークレットアクセスキー',
+      dataSourceFieldR2AccountId: 'R2アカウントID',
+      dataSourceFieldR2AccessKeyId: 'R2アクセスキーID',
+      dataSourceFieldR2SecretAccessKey: 'R2シークレットアクセスキー',
+      dataSourceFieldNotionIntegrationToken: 'Notionインテグレーショントークン',
+      dataSourceFieldRootPageId: 'ルートページID',
+      dataSourceFieldDiscordBotToken: 'Discord Botトークン',
+      dataSourceFieldServerIds: 'サーバーID',
+      dataSourceFieldChannels: 'チャンネル',
+      dataSourceFieldXquikApiKey: 'Xquik APIキー',
+      dataSourceFieldXquikQuery: 'X検索クエリ',
+      dataSourceFieldXquikQueryType: '結果の並び順',
+      dataSourceFieldXquikPageSize: '1ページあたりの投稿数',
+      dataSourceFieldPrimaryAdminEmail: 'プライマリ管理者メールアドレス',
+      dataSourceFieldOauthTokenJson: 'OAuthトークンJSON',
+      dataSourceFieldMyDriveEmails: 'マイドライブのメールアドレス',
+      dataSourceFieldSharedFolderUrls: '共有フォルダURL',
+      dataSourceFieldMoodleUrl: 'Moodle URL',
+      dataSourceFieldApiToken: 'APIトークン',
+      dataSourceFieldSlackBotToken: 'Slack Botトークン',
+      dataSourceFieldSiteUrl: 'サイトURL',
+      dataSourceFieldWebdavServerUrl: 'WebDAVサーバーURL',
+      dataSourceFieldUsername: 'ユーザー名',
+      dataSourceFieldPassword: 'パスワード',
+      dataSourceFieldRemotePath: 'リモートパス',
+      dataSourceFieldAccessToken: 'アクセストークン',
+      dataSourceFieldBoxOauthConfiguration: 'Box OAuth設定',
+      dataSourceFieldFolderId: 'フォルダID',
+      dataSourceFieldBaseId: 'ベースID',
+      dataSourceFieldTableNameOrId: 'テーブル名またはID',
+      dataSourceFieldOperatorId: 'オペレーターID',
+      dataSourceFieldProjectOwner: 'プロジェクトオーナー',
+      dataSourceFieldProjectName: 'プロジェクト名',
+      dataSourceFieldGitlabPersonalAccessToken:
+        'GitLabパーソナルアクセストークン',
+      dataSourceFieldGitlabUrl: 'GitLab URL',
+      dataSourceFieldIncludeIssues: 'Issueを含める',
+      dataSourceFieldWorkspaceId: 'ワークスペースID',
+      dataSourceFieldProjectIds: 'プロジェクトID',
+      dataSourceFieldTeamId: 'チームID',
+      dataSourceFieldRepositoryOwner: 'リポジトリオーナー',
+      dataSourceFieldRepositoryName: 'リポジトリ名',
+      dataSourceFieldGithubAccessToken: 'GitHubアクセストークン',
+      dataSourceFieldHost: 'ホスト',
+      dataSourceFieldPort: 'ポート',
+      dataSourceFieldMailboxes: 'メールボックス',
+      dataSourceFieldPollRange: 'ポーリング範囲',
+      dataSourceFieldZendeskDomain: 'Zendeskドメイン',
+      dataSourceFieldZendeskEmail: 'Zendeskメールアドレス',
+      dataSourceFieldZendeskToken: 'Zendeskトークン',
+      dataSourceFieldMaydayClientId: 'クライアントID',
+      dataSourceFieldMaydayClientSecret: 'クライアントシークレット',
+      dataSourceFieldMaydayBaseUrl: 'APIベースURL',
+      dataSourceFieldMaydayTokenUrl: 'OAuthトークンURL',
+      dataSourceFieldMaydayCollections: 'コレクション',
+      dataSourceFieldMaydayCollectionsTip:
+        '任意。コレクションIDまたは名前をカンマ区切りで指定します。サブコレクションも含まれます。空欄の場合はすべてのコレクションを同期します。',
+      dataSourceFieldMaydayLanguages: '言語',
+      dataSourceFieldMaydayLanguagesTip:
+        '任意。fr-fr や en-gb のような Mayday のロケールをカンマ区切りで指定します。空欄の場合は、公開済み記事があるすべての言語を同期します。',
+      dataSourceFieldContent: 'コンテンツ',
+      dataSourceFieldDatabase: 'データベース',
+      dataSourceFieldSqlQuery: 'SQLクエリ',
+      dataSourceFieldContentColumns: 'コンテンツ列',
+      dataSourceFieldMetadataColumns: 'メタデータ列',
+      dataSourceFieldIdColumn: 'ID列',
+      dataSourceFieldTimestampColumn: 'タイムスタンプ列',
+      dataSourceFieldProjectId: 'プロジェクトID',
+      dataSourceFieldLocation: 'ロケーション',
+      dataSourceFieldServiceAccountJson: 'サービスアカウントJSON',
+      dataSourceFieldDatasetId: 'データセットID',
+      dataSourceFieldTableId: 'テーブルID',
+      dataSourceFieldMaxBytesBilled: '最大課金バイト数',
+      dataSourceFieldJobTimeout: 'ジョブタイムアウト（ms）',
+      dataSourceFieldPageSize: 'ページサイズ',
+      dataSourceFieldUseQueryCache: 'クエリキャッシュを使う',
+      dataSourceFieldBaseUrl: 'ベースURL',
+      dataSourceFieldHttpMethod: 'HTTPメソッド',
+      dataSourceFieldQueryParameters: 'クエリパラメータ',
+      dataSourceFieldItemsPath: 'アイテムパス',
+      dataSourceFieldIdField: 'IDフィールド',
+      dataSourceFieldAuthType: '認証タイプ',
+      dataSourceFieldApiKeyHeaderName: 'APIキーヘッダー名',
+      dataSourceFieldApiKeyValue: 'APIキーの値',
+      dataSourceFieldBearerToken: 'Bearerトークン',
+      dataSourceFieldTokenUrl: 'トークンURL',
+      dataSourceFieldScope: 'スコープ',
+      dataSourceFieldClientAuthMethod: 'クライアント認証',
+      dataSourceFieldTokenParams: '追加のトークンパラメータ',
+      dataSourceFieldContentFields: 'コンテンツフィールド',
+      dataSourceFieldMetadataFields: 'メタデータフィールド',
       confluenceIsCloudTip:
         'Confluence Cloudインスタンスの場合はチェックし、Confluence Server/Data Centerの場合はチェックを外してください',
       confluenceWikiBaseUrlTip:
@@ -1294,12 +1770,43 @@ export default {
       webdavDescription: 'WebDAVサーバーに接続してファイルを同期します。',
       webdavRemotePathTip:
         '任意項目: WebDAVサーバー上のフォルダパスを指定してください（例: /Documents）。空欄にするとルートから同期します。',
+      webdavCaCertPathTip:
+        '任意：RAGFlowコンテナ内にマウントされたCA証明書バンドルのパス。',
       google_driveTokenTip:
         'OAuthヘルパーまたはGoogle Cloud Consoleで生成したOAuthトークンのJSONをアップロードしてください。「installed」または「web」アプリケーションのclient_secret JSONをアップロードすることもできます。初回同期時は、OAuthの同意を完了するためブラウザウィンドウが開きます。JSONにリフレッシュトークンが既に含まれている場合は、自動的に再利用されます。',
       google_drivePrimaryAdminTip:
         '同期対象のDriveコンテンツにアクセス権を持つメールアドレスです',
       zendeskDescription:
         'Zendeskに接続し、チケットや記事などのコンテンツを同期します。',
+      maydayDescription:
+        'Maydayナレッジベースを接続して、カスタマーサービス記事とコレクションを同期します。',
+      zoteroDescription:
+        'Zoteroライブラリを接続して、論文や参考文献のPDF添付ファイルを同期します。',
+      dataSourceFieldZoteroUserId: 'ZoteroユーザーID',
+      dataSourceFieldZoteroApiKey: 'Zotero APIキー',
+      dataSourceFieldZoteroStorageMode: '添付ファイルの保存先',
+      dataSourceOptionZoteroCloudStorage: 'Zoteroクラウド',
+      dataSourceOptionZoteroWebdav: 'WebDAV',
+      dataSourceFieldZoteroWebdavPassword: 'WebDAVパスワード',
+      zoteroUserIdTip:
+        'https://www.zotero.org/settings/keys に表示される数値のZoteroユーザーID。',
+      zoteroApiKeyTip:
+        'https://www.zotero.org/settings/keys でライブラリへのアクセス権を持つ個人用APIキーを作成してください。',
+      zoteroStorageModeTip:
+        'Web API経由でファイルをダウンロードする場合はZoteroクラウドを、添付ファイルが自分のWebDAVサーバーにある場合はWebDAVを選択してください。',
+      zoteroWebdavUrlTip:
+        'WebDAVサーバーのHTTPS URL。Zoteroクラウドストレージにはホスト型のWebDAVエンドポイントはありません。',
+      zoteroWebdavUrlRequired:
+        '添付ファイルの保存先がWebDAVの場合、WebDAVサーバーURLは必須です。',
+      dataSourceFieldZoteroWebdavUsername: 'WebDAVユーザー名',
+      zoteroWebdavUsernameTip:
+        'WebDAV Basic認証のユーザー名。ZoteroユーザーIDとは異なる場合が多いです。',
+      zoteroWebdavUsernameRequired:
+        '添付ファイルの保存先がWebDAVの場合、WebDAVユーザー名は必須です。',
+      zoteroWebdavPasswordTip:
+        'Zoteroのストレージ設定で発行したWebDAVパスワード（Zoteroアカウントのパスワードではありません）。',
+      zoteroWebdavPasswordRequired:
+        '添付ファイルの保存先がWebDAVの場合、WebDAVパスワードは必須です。',
       google_driveMyDriveEmailsTip:
         '「マイドライブ」の内容をインデックス対象にするメールアドレスをカンマ区切りで指定してください（プライマリ管理者を含めてください）。',
       google_driveSharedFoldersTip:
@@ -1324,8 +1831,33 @@ export default {
         'Microsoft Graph経由でSharePointサイトに接続し、ドキュメントライブラリを同期します。',
       sharepointSiteUrlTip:
         'インデックス対象のSharePointサイトの完全なURLです（例: https://contoso.sharepoint.com/sites/MySite）。Sites.Read.AllおよびFiles.Read.Allのアプリケーション権限（管理者の同意）を持つAzure ADアプリが必要です。',
+      azureDevOpsPatTip:
+        'Code（読み取り）スコープを持つパーソナルアクセストークン。',
+      azureDevOpsBaseUrlTip:
+        'Azure DevOpsインスタンスのベースURL（例：https://dev.azure.com、Azure DevOps Server／閉域網の場合は http://tfs.corp.local:8080/tfs）。省略すると https://dev.azure.com が使われます。',
+      azureDevOpsOrganizationTip:
+        '組織名（例：「contoso」）、プロジェクトコレクション名（例：「DefaultCollection」）、またはセルフホスト型Azure DevOps ServerのコレクションURL全体を指定します。',
+      azureDevOpsProjectsTip:
+        'チームプロジェクト名をカンマ区切りで指定します。例：Project1,Project2',
+      azureDevOpsRepositoriesTip:
+        'リポジトリをカンマ区切りで指定します。同名のリポジトリを区別するには project/repo の形式で指定してください。',
+      azureDevOpsOrganizationScopeTip:
+        'この組織内でトークンから参照できるすべてのリポジトリがインデックスされます。',
+      azureDevOpsContentTypesTip:
+        'インデックス対象を選択します：ソースファイル、プルリクエスト、または両方。',
       sitemapDescription:
         '公開されている sitemap.xml を接続し、記載されたウェブページと PDF ドキュメントをナレッジベースに同期します。',
+      sitemapUrlTip:
+        'クロール対象の sitemap.xml またはサイトマップインデックスのURL。例：https://example.com/sitemap.xml。サイトマップインデックスは最大5階層まで再帰的にたどります。',
+      sitemapUrlFilterTip:
+        '任意の正規表現。マッチしたURLのみがインデックスされます。例：^https://example\\.com/docs/ とするとサイトの特定セクションに同期を制限できます。',
+      sitemapFollowPdfLinksTip:
+        'クロールしたHTMLページからリンクされたPDFファイルもインデックスします。',
+      sitemapRestrictPdfToDomainTip:
+        'サイトマップと同じドメインでホストされたPDFリンクのみをたどります。',
+      sitemapUserAgentTip:
+        'すべてのリクエストに付けるUser-Agentヘッダー。空欄の場合は RAGFlow-SitemapConnector/1.0 を使用します。',
+      sitemapBatchSizeTip: 'バッチごとに取得してRAGFlowへ送るページ数。',
       azure_devopsDescription:
         'Azure DevOps に接続し、リポジトリのファイルとプルリクエストを同期します。',
       bitbucketDescription: 'Bitbucketに接続し、PRの内容を同期します。',
@@ -1425,6 +1957,8 @@ export default {
         'ドキュメントの一意なIDとして使用するカラムです。指定しない場合は、内容のハッシュ値が使用されます。',
       mysqlTimestampColumnTip:
         '差分同期に使用する日時/タイムスタンプのカラムです。前回の同期以降に変更された行のみが取得されます。',
+      mysqlFileExtensionTip:
+        'このソースから同期されるドキュメントに使う拡張子（デフォルト：.txt）。各行は1ファイルとして保存されるため、.html や .md に設定する場合は、純粋なHTMLまたはMarkdownのコンテンツ列のみを選択してください。',
       postgresqlDescription:
         'PostgreSQLデータベースに接続し、SQLクエリでテーブルからデータを同期します。',
       postgresqlQueryTip:
@@ -1437,6 +1971,8 @@ export default {
         'ドキュメントの一意なIDとして使用するカラムです。指定しない場合は、内容のハッシュ値が使用されます。',
       postgresqlTimestampColumnTip:
         '差分同期に使用する日時/タイムスタンプのカラムです。前回の同期以降に変更された行のみが取得されます。',
+      postgresqlFileExtensionTip:
+        'このソースから同期されるドキュメントに使う拡張子（デフォルト：.txt）。各行は1ファイルとして保存されるため、.html や .md に設定する場合は、純粋なHTMLまたはMarkdownのコンテンツ列のみを選択してください。',
       bigqueryDescription:
         'Google BigQueryに接続し、テーブルまたはカスタムのGoogleSQLクエリから行を同期します。',
       bigqueryProjectIdTip:
@@ -1465,6 +2001,20 @@ export default {
         'クエリジョブごとの任意のタイムアウト時間です（ミリ秒単位）。',
       rest_apiDescription:
         '柔軟な設定ベースのコネクタを使用して、任意のREST APIエンドポイントをデータソースとして接続します。',
+      xquikDescription:
+        'XquikでXの投稿を検索し、一致した投稿をナレッジベースに同期します。',
+      xquikApiKeyTip:
+        'Xquik APIキーを作成し、このパスワード欄にのみ保存してください。',
+      xquikQueryTip:
+        'キーワード、ハッシュタグ、または from:username のようなX検索演算子が使えます。',
+      xquikPageSizeTip:
+        'APIの1ページあたりにリクエストする投稿の最大数。返された投稿1件につき1 Xquikクレジットを消費します。',
+      xquikMaxPagesTip:
+        'API使用量を抑えるため、各同期はこのページ数で停止します。',
+      xquikPageSizeValidation:
+        '1ページあたりの投稿数は1から10000の範囲で指定してください。',
+      xquikMaxPagesValidation:
+        '最大ページ数は1から1000の範囲で指定してください。',
       onedriveDescription:
         'OneDriveまたはOneDrive for Businessに接続し、Microsoft Graphの差分クエリでファイルとフォルダをインデックスします。',
       onedriveTenantIdTip:
@@ -1547,10 +2097,37 @@ export default {
         'Auth TypeがBasic Authの場合、ユーザー名は必須です。',
       restApiValidationBasicPasswordRequired:
         'Auth TypeがBasic Authの場合、パスワードは必須です。',
+      restApiValidationTokenUrlRequired:
+        '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、トークンURLは必須です。',
+      restApiValidationClientIdRequired:
+        '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、クライアントIDは必須です。',
+      restApiValidationClientSecretRequired:
+        '認証タイプがOAuth 2.0クライアントクレデンシャルの場合、クライアントシークレットは必須です。',
+      restApiTokenUrlTip:
+        'OAuth 2.0のトークンエンドポイント。RAGFlowはここでクライアントIDとシークレットをアクセストークンと交換し、有効期限が切れる前に新しいトークンをリクエストします。トークンURLとベースURLはHTTPSである必要があります。',
+      restApiScopeTip:
+        'アクセストークンと一緒にリクエストする任意のスコープ（スペース区切り）。',
+      restApiTokenParamsTip:
+        'audience のような追加のトークンリクエストパラメータを key=value 形式で1行に1つずつ指定します（任意）。',
       restApiTestConnection: '接続テスト',
       restApiTestSuccess: 'REST APIコネクタの検証に成功しました。',
       restApiTestFailed:
         'REST APIコネクタの検証に失敗しました。設定とログを確認してください。',
+      dataSourceCategories: {
+        knowledgeAndLearning: '知識と学習',
+        fileStorage: 'ファイルストレージ',
+        objectStorage: 'オブジェクトストレージ',
+        messagingAndEmail: 'メッセージとメール',
+        developmentAndProjectManagement: '開発とプロジェクト管理',
+        businessApplications: 'ビジネスアプリケーション',
+        databasesAndApis: 'データベースとAPI',
+        webAndSocial: 'Webとソーシャル',
+        other: 'その他',
+      },
+      dataSourceTestConnection: '接続テスト',
+      dataSourceTestSuccess: 'データソースの接続確認に成功しました。',
+      dataSourceTestFailed:
+        'データソースの接続確認に失敗しました。設定とログを確認してください。',
       availableSourcesDescription: '追加するデータソースを選択してください',
       availableSources: '利用可能なソース',
       datasourceDescription: 'データソースと接続を管理します',
@@ -1572,6 +2149,8 @@ export default {
       connectDialogTip:
         'このチャンネルで受信したメッセージには、接続されたアシスタントが応答します。選択を解除すると接続が解除されます。',
       notConnected: 'アシスタントが接続されていません',
+      chatChannelAssistant: 'チャットアシスタント',
+      chatChannelAgent: 'エージェント',
 
       chatChannelDesc: {
         clickclack: 'ClickClackボットを接続',
@@ -1602,6 +2181,9 @@ export default {
       save: '保存',
       search: '検索',
       availableModels: '利用可能なモデル',
+      modelTypeFilter: 'モデルタイプで絞り込む',
+      recommended: 'おすすめ',
+      settings: '設定',
       avatarTip: 'これはプロフィールに表示されます。',
       systemModelDescription: '開始する前にこれらの設定を完了してください',
       dataSources: 'データソース',
@@ -1623,9 +2205,18 @@ export default {
       paddleocrAccessTokenPlaceholder: 'AI Studioのトークン',
       paddleocrAlgorithm: 'PaddleOCRアルゴリズム',
       paddleocrAlgorithmMessage: 'PaddleOCRアルゴリズムを選択してください',
+      paddleocrSelectAlgorithm: 'アルゴリズムを選択',
       mineruApiserver: 'MinerU APIサーバー',
       mineruApiserverMessage: 'MinerU APIサーバーのURLを入力してください!',
       mineruApiserverPlaceholder: '例: http://host.docker.internal:9987',
+      unlimitedOcrServerUrl: 'Unlimited-OCR-2 サーバーURL',
+      unlimitedOcrServerUrlMessage:
+        'Unlimited-OCR-2 サーバーURLを入力してください！',
+      unlimitedOcrServerUrlPlaceholder: '例: http://127.0.0.1:18000',
+      mineruApiToken: 'MinerU APIトークン',
+      mineruApiTokenPlaceholder: 'mineru.net のAPI管理で発行したトークン',
+      mineruApiTokenTip:
+        '設定すると、RAGFlowは公式の高精度API（/api/v4、vlmを含む）を使用します。空欄の場合はログイン不要のエージェントAPIを使用します。セルフホストのMinerUサーバーでは不要です。',
       mineruOutputDir: 'MinerU出力ディレクトリ',
       mineruOutputDirMessage: 'MinerUの出力ディレクトリを入力してください!',
       mineruOutputDirPlaceholder: '/tmp/mineru',
@@ -1656,6 +2247,8 @@ export default {
       instanceNameTip:
         '同一プロバイダー内でこのインスタンスを識別するための一意な名前です。',
       instanceNamePlaceholder: 'インスタンス名を入力してください',
+      instanceNameExists: 'インスタンス名は既に存在します',
+      noChangesToSave: '保存する変更はありません',
       deleteInstance: 'インスタンスを削除',
       'us-east-2': '米国東部 (オハイオ)',
       'us-west-1': '米国西部 (北カリフォルニア)',
@@ -1740,6 +2333,17 @@ export default {
         formulaFormat: '数式フォーマット',
         tableFormat: 'テーブルフォーマット',
         csFormat: '化学構造式フォーマット',
+        formatOptions: {
+          url: 'URL',
+          base64: 'Base64',
+          none: 'なし',
+          latex: 'LaTeX',
+          mathml: 'MathML',
+          ascii: 'ASCII',
+          html: 'HTML',
+          markdown: 'Markdown',
+          image: '画像',
+        },
         sectionFeatureConfig: '機能設定',
         enableInlineImage: 'インライン画像を有効化',
         enableTableImage: 'テーブル画像を有効化',
@@ -1760,6 +2364,7 @@ export default {
         ocr: 'OCR',
         speech2text: 'ASR',
         decision: 'Decision',
+        scoring: 'スコアリング',
       },
 
       showToc: 'コンテンツを表示',
@@ -1777,10 +2382,47 @@ export default {
       addCustomModelTitle: 'カスタムモデルを追加',
       batchAddModels: '表示中のモデルをすべて追加',
       batchRemoveModels: '表示中のモデルをすべて削除',
+      batchVerifyModels: 'すべてのモデルを検証',
+      moreActions: 'その他の操作',
       editCustomModelTitle: 'モデルを編集',
       modelMaxTokens: '最大トークン数',
       modelFeatures: 'モデル機能',
       modelFeatureToolCall: 'ツールコール',
+      modelFeatureImageSupport: '画像サポート',
+      modelFeatureImageSupportTip:
+        'これがオンの場合のみ、Scored Switchは画像を受け付けます。',
+      modelFeatureBoxSupport: '画像内検索',
+      modelFeatureBoxSupportTip:
+        'これがオンの場合のみ、Scored Switchは画像内の位置を質問できます。',
+      modelFeatureYesNo: 'はい／いいえの質問',
+      modelFeatureYesNoTip:
+        'これがオンの場合のみ、Scored Switchははい／いいえの質問をして確率を読み取れます。',
+      modelFeatureLevels: '順序付きレベル',
+      modelFeatureLevelsTip:
+        'これがオンの場合のみ、Scored Switchは順序付きレベルでケースを評価できます。',
+      modelFeatureFields: 'フィールド抽出',
+      modelFeatureFieldsTip:
+        'オンにすると、Scored Switchはブランチを選ぶ代わりに型付きフィールドを送ります。',
+      modelFeatureFieldText: 'テキストフィールド',
+      modelFeatureFieldTextTip:
+        'テキストの範囲を抽出します。値は null になる場合があります。',
+      modelFeatureFieldDate: '日付フィールド',
+      modelFeatureFieldDateTip: '日付を抽出または計算します。',
+      modelFeatureFieldTime: '時刻フィールド',
+      modelFeatureFieldTimeTip: '時刻を抽出します。',
+      modelFeatureFieldDateTime: '日時フィールド',
+      modelFeatureFieldDateTimeTip: '時刻付きの日付を抽出します。',
+      modelFeatureFieldDuration: '期間フィールド',
+      modelFeatureFieldDurationTip: '時間の長さを抽出します。',
+      modelFeatureFieldNumber: '数値フィールド',
+      modelFeatureFieldNumberTip: '数値を抽出または計算します。',
+      modelFeatureFieldList: 'リストフィールド',
+      modelFeatureFieldListTip: 'テキスト、数値、日付のリストを抽出します。',
+      modelFeatureFieldEstimate: '推定フィールド',
+      modelFeatureFieldEstimateTip: '中央値と低〜高の区間を持つ値を返します。',
+      modelFeatureFieldForecast: '予測フィールド',
+      modelFeatureFieldForecastTip:
+        '将来の各ステップについて推定値を1つ返します。',
       modelFeatureFunctionCall: 'ファンクションコール',
       modelNameRequired: 'モデル名は必須です',
       modelNameDuplicate: 'モデル名はすでに存在します',
@@ -1797,8 +2439,15 @@ export default {
       modified: '変更されました',
       created: '作成されました',
       deleted: '削除されました',
+      deleteIncomplete:
+        '完全に削除できたことを確認できませんでした。再試行する前に残りのドキュメントを確認してください。',
+      noLangfuseConfigToDelete: '削除するLangfuse設定がありません',
       renamed: '名前が変更されました',
       operated: '操作が完了しました',
+      compileAutoGenerated:
+        'コンパイルはドキュメントの解析時に自動で実行されます。手動でトリガーする必要はありません。',
+      compileNotSupported:
+        'ここでは手動コンパイルはサポートされていません。ドキュメントの解析時に自動で実行されます。',
       updated: '更新されました',
       uploaded: 'アップロードされました',
       200: 'サーバーはリクエストされたデータを正常に返しました。',
@@ -1857,6 +2506,7 @@ export default {
       uploadFolderTitle: 'フォルダをアップロード',
       folder: 'フォルダ',
       files: 'ファイル',
+      allFiles: 'すべてのファイル',
       pleaseUploadAtLeastOneFile:
         '少なくとも1つのファイルをアップロードしてください',
     },
@@ -1872,6 +2522,13 @@ export default {
       msg: 'メッセージ',
       messagePlaceholder: 'メッセージを入力',
       messageMsg: 'メッセージを入力するか、このフィールドを削除してください。',
+      aggregationIncomplete: 'すべての集約グループと変数を入力してください',
+      inputOptionsIncomplete:
+        'ドロップダウンの選択肢に空の項目は含められません',
+      dataOperationsEntriesIncomplete:
+        '実行前にすべてのデータ操作エントリを入力してください',
+      invokeVariablesIncomplete:
+        '実行前にすべての変数マッピングを入力してください',
       addField: 'フィールドを追加',
       addMessage: 'メッセージを追加',
       loop: 'ループ',
@@ -1887,12 +2544,41 @@ export default {
       operation: '操作',
       run: '実行',
       save: '保存',
+      saveDraft: '下書きを保存',
       title: 'ID:',
       beginDescription: 'ここからフローが始まります。',
       answerDescription: `人間とボットの間のインターフェースとして機能し、ユーザーの入力を受け取り、エージェントの応答を表示するコンポーネント。`,
       retrievalDescription: `指定されたナレッジベースから情報を取得し、情報が見つからない場合は「空の応答」を返すコンポーネント。正しいナレッジベースが選択されていることを確認してください。`,
       generateDescription: `LLMに応答を生成させるコンポーネント。プロンプトが正しく設定されていることを確認してください。`,
       categorizeDescription: `LLMを使用してユーザーの入力を事前定義されたカテゴリに分類するコンポーネント。各カテゴリの名前、説明、例、および対応する次のコンポーネントを指定してください。`,
+      scoredSwitchDescription:
+        'モデルによるスイッチ。選択したスコアリングモデルがすべての選択肢をスコアリングし、最も高いスコアが勝ちます。任意のエスカレーションでは、スコアが接近しすぎている場合や低すぎる場合に、下流のLLMノードへケースを引き渡します。',
+      scoredSwitchModel: 'スコアリングモデル',
+      scoredSwitchModelTip:
+        'スコアリングタイプで追加されたモデルだけが表示されます。チャットモデルは選択できません。',
+      scoredSwitchEscalateToLlm: 'LLMへエスカレーション',
+      scoredSwitchEscalateToLlmTip:
+        'オンの場合、差が小さい、トップスコアが低い、または完全に同点のときにエスカレーションハンドルが使われます。そのハンドルをLLMノードに接続してください。オフの場合は常に最も高いスコアが勝ち、同点では最も早い選択肢が残り、エスカレーションハンドルは非表示になります。',
+      scoredSwitchMarginThreshold: 'スコア差',
+      scoredSwitchMarginThresholdTip:
+        'トップスコアから2番目のスコアを引いた値がこれより小さい場合にエスカレーションします。0.15 は差が0.15未満だと接近しすぎという意味です。デフォルトは0.15。エスカレーションがオンの場合、完全な同点は常にエスカレーションします。',
+      scoredSwitchMinTopScore: '勝者の最小スコア',
+      scoredSwitchMinTopScoreTip:
+        'トップスコアがこれを下回る場合にエスカレーションします。0でこのチェックはオフになります。デフォルトは0。',
+      scoredSwitchRequestFormat: '画像の送信方法',
+      scoredSwitchRequestFormatTip:
+        '「メッセージ内」ではケースのテキストと一緒に各画像を送ります。「別ファイル」では画像を個別に送ります。スコアリングモデルによっては後者が必要な場合があります。',
+      scoredSwitchContentParts: 'メッセージ内',
+      scoredSwitchAssets: '別ファイルとして',
+      scoredSwitchOutputChosenId:
+        '勝った選択肢のID。ケースがエスカレーションした場合は空です。',
+      scoredSwitchOutputChosenLabel:
+        '勝った選択肢のラベル。ケースがエスカレーションした場合は空です。',
+      scoredSwitchOutputScores:
+        'キーが選択肢のラベル、値が0から1の確率であるオブジェクト。例：{"Approve": 0.82, "Reject": 0.18}',
+      scoredSwitchOutputMargin: 'トップスコアから2番目のスコアを引いた値。',
+      scoredSwitchOutputEscalated:
+        'ケースがエスカレーションハンドル経由で送られた場合に true。',
       scoredSwitchQuestionRequired: '追加の質問には説明が必要です',
       scoredSwitchLevelMinimum: '少なくとも2つのレベルを追加してください',
       scoredSwitchFieldMinimum: 'フィールドを1つ以上追加してください',
@@ -1966,6 +2652,12 @@ export default {
       addPageNumbers: 'ページ番号を追加',
       addTimestamp: 'タイムスタンプを追加',
       watermarkText: '透かしテキスト',
+      headerText: 'ヘッダーテキスト',
+      footerText: 'フッターテキスト',
+      contentPlaceholder: 'Markdownコンテンツを入力...',
+      filenamePlaceholder: 'document.ext（空欄の場合は自動生成）',
+      contentRequired: 'コンテンツは必須です',
+      fontSizeMin: 'フォントサイズは12以上でなければなりません',
 
       messageHistoryWindowSizeTip:
         'LLMに表示される会話履歴のウィンドウサイズ。大きいほど良いですが、LLMの最大トークン制限に注意してください。',
@@ -2351,6 +3043,15 @@ export default {
       optional: 'オプション',
       pasteFileLink: 'ファイルリンクを貼り付け',
       testRun: 'テスト実行',
+      captureModelInputs: 'モデルの入力をキャプチャ',
+      captureModelInputsHint:
+        'テスト実行ではエージェントとそのツールが実行されます。キャプチャされた入力を展開したりコピーしたりしても、再実行はされません。',
+      modelInputs: 'モデルの入力',
+      modelInputSummary:
+        '記録されたエントリ：{{count}}件 · 省略された呼び出し：{{omittedCount}}件',
+      noModelInputs: 'この実行ではモデル呼び出しはキャプチャされませんでした。',
+      modelInputsUnavailable: 'この実行ではモデルの入力を利用できません。',
+      testRunError: 'テスト実行に失敗しました（{{code}}）：{{message}}',
       template: 'テンプレート',
 
       templateDescription:
@@ -2386,6 +3087,9 @@ export default {
       contentTip: 'content: メールの内容',
       jsonUploadTypeErrorMessage: 'jsonファイルをアップロードしてください',
       jsonUploadContentErrorMessage: 'jsonファイルエラー',
+      jsonUploadCategoryMismatch:
+        'JSONファイルの種類が現在のタブと一致しません。対応するタブに切り替えてから再度インポートしてください。',
+      nameExists: '名前は既に存在します',
       prompt: 'プロンプト',
 
       promptTip:
@@ -2393,11 +3097,15 @@ export default {
 
       promptMessage: 'プロンプトは必須です',
       runningHintText: '動作中です...🕞 ',
+      exportCurrentPage: '現在のページをエクスポート',
       tags: 'タグ',
       agentCategory: 'キャンバスカテゴリ',
       created: '作成日',
       id: 'ID',
       logTitle: 'タイトル',
+      conversationDetail: '会話の詳細',
+      user: 'ユーザー',
+      assistant: 'アシスタント',
 
       editTags: 'タグを編集',
       editTagsDescription:
@@ -2408,6 +3116,9 @@ export default {
       includeHeadingContent: '親見出しの内容を分離',
       includeHeadingContentTip:
         '有効にすると、チャンクには見出しパスとその内容のみが含まれます。親見出しの直後にある内容は、別のチャンクとして保持されます。',
+      chunkTokenCap: 'チャンクのトークン上限',
+      chunkTokenCapTip:
+        'テキストチャンクあたりの最大トークン数。上限を超えたチャンクは文の境界で再分割され、境界のない箇所は強制的に分割されます。表と画像は分割されません。',
       rootAsHeading: '最初のチャンクをグローバルコンテキストとして設定',
       rootAsHeadingTip:
         '最初の分割をグローバルな見出しとして扱い、文書階層全体で一貫したコンテキストを維持します。最初のセクションで対象者を特定する履歴書などに最適です。',
@@ -2463,24 +3174,86 @@ export default {
       includeImageDescriptions: '画像の説明を含める',
       includeDomains: '含めるドメイン',
       ExcludeDomains: '除外するドメイン',
+      queritCount: '結果数',
+      queritCountTip: '返す検索結果の最大数を設定します。',
+      queritChunksPerDoc: 'ドキュメントあたりのチャンク数',
+      queritChunksPerDocTip:
+        '結果ごとに返す関連テキストチャンクの数を1から3で設定します。',
+      queritSiteInclude: '対象サイト',
+      queritSiteIncludeTip:
+        '指定したドメインまたはWebサイトからの結果のみを返します。',
+      queritSiteExclude: '除外サイト',
+      queritSiteExcludeTip:
+        '指定したドメインまたはWebサイトからの結果を除外します。',
+      queritTimeRange: '期間',
+      queritTimeRangeTip:
+        'd7、w2、m1、y1 のような相対指定、または 2026-01-01to2026-01-31 のような絶対範囲で指定します。',
+      queritCountryInclude: '対象の国',
+      queritCountryIncludeTip: '指定した国に関連する結果を返します。',
+      queritLanguageInclude: '対象の言語',
+      queritLanguageIncludeTip: '指定した言語の結果を返します。',
+      queritListPlaceholder: '値を入力',
+      queritContentsUrls: 'URL',
+      queritContentsUrlsTip:
+        '絶対URL（HTTPまたはHTTPS）をカンマ区切りで1〜10件入力してください。',
+      queritContentsTimeout: 'クロールタイムアウト',
+      queritContentsTimeoutTip:
+        'ページごとのクロールタイムアウトを1〜60秒で設定します。',
+      queritContentsMetadata: 'ページのメタデータを含める',
+      queritContentsMetadataTip:
+        '可能な場合はページタイトル、公開日時、サイト名、サイトアイコンを返します。',
       Days: '日',
       comma: 'カンマ',
       semicolon: 'セミコロン',
       period: 'ピリオド',
+      linebreak: '改行',
       lineBreak: '改行',
       tab: 'タブ',
       space: 'スペース',
       delimiters: '区切り文字',
+      delimitersTip:
+        '1行に1つの区切り文字。複数文字の区切りもそのまま入力できます（例：##）。バッククォート付き（例：`##`）の場合はハード分割となり、各区切りが新しいチャンクの開始点になり、トークンサイズによるマージは行われません。バッククォートなしの場合はソフト分割となり、区切りは分割点になるだけで、チャンクのトークンサイズまではマージされるため、短いドキュメントでは見た目の変化がないことがあります。',
+      childrenDelimitersTip:
+        '子分割：各親チャンクはこれらの区切りでさらに子チャンクに分割され、検索に使われます。チャンクのトークンサイズは適用されません。',
       one: '単一',
       oneChunkTitle: '注記',
       oneChunkDescription:
         '解析されたすべてのセクションが順番に1つのチャンクにマージされます。',
+      enableVisionEnhancement: 'ビジョン拡張を有効にする',
+      enableVisionEnhancementTip:
+        '画像と表のブロックの解析にビジョンモデルを使います。オフの場合はプレーンテキストとして扱われます。',
+      descriptionLanguage: '説明の言語',
+      descriptionLanguageTip:
+        'モデルが生成する画像と表の説明に使う言語。空欄の場合はナレッジベースの言語に従います。トークン化と検索には引き続きナレッジベースの言語が使われます。',
+      followKnowledgeBaseLanguage: 'ナレッジベースに従う',
+      imageOcr: 'OCR',
+      imageOcrTip:
+        '画像からテキストを抽出します。DeepDocは画像を1ページのドキュメントとして解析するため、レイアウト解析と表構造の認識が含まれます。外部OCRモデルはテキストのみを返します。ビジョン拡張はこのスイッチとは独立して説明を追加します。',
+      imageOcrParsingMethod: '解析方法',
+      imageOcrParsingMethodTip:
+        'DeepDocはローカルで動作し、OCR、レイアウト解析、表構造認識を行います。外部OCRモデルは追加されたPaddleOCRモデルを使い、テキストのみを返します。OCRをオフにするとこの選択は保持されますがOCRはスキップされます。SVGのテキストは直接読み取られます。',
+      imageOcrDeepDoc: 'DeepDoc',
+      imageOcrDeepDocDescription: 'OCR＋レイアウト解析＋表構造',
+      imageOcrExternal: '外部OCRモデル',
+      imageOcrExternalDescription: 'テキストのみ（表構造なし）',
+      imageOcrModelPlaceholder: 'OCRモデルを選択',
+      imageOcrModelsError:
+        'OCRモデルを読み込めませんでした。選択は変更されていません。しばらくしてから再試行するか、ローカルOCRにはDeepDocを選択してください。',
+      imageOcrNoModels:
+        'PaddleOCRモデルが追加されていません。ローカルOCRにはDeepDocを使うか、モデル設定でPaddleOCRモデルを追加してください。',
+      imageTextSourceRequired:
+        '画像にはテキストソースが必要です。OCRまたはビジョン拡張をオンのままにしてください。',
+      visionEnhancementPromptTip:
+        'ビジョンモデルへのカスタム指示。空欄の場合は組み込みプロンプトを使用します。',
       enableChildrenDelimiters: '子チャンクを検索に使用する',
       merge: 'マージ',
       split: '分割',
       script: 'スクリプト',
       iterationItemDescription:
         '反復処理における現在の要素を表し、後続のステップで参照・操作できます。',
+      maxConcurrency: '最大同時実行数',
+      maxConcurrencyTip:
+        '0または1の場合はアイテムを1つずつ実行します。2以上の場合はその数だけ同時に実行します。',
       guidingQuestion: '誘導質問',
       onFailure: '失敗時',
       userPromptDefaultValue:
@@ -2495,6 +3268,9 @@ export default {
       maxRounds: '最大リフレクション回数',
       delayAfterError: 'エラー後の遅延',
       maxRetries: '最大リトライ回数',
+      toolTimeout: 'ツールタイムアウト',
+      toolTimeoutTip:
+        '1回のツール呼び出しのタイムアウト（秒）。MCPツールも含みます。長時間かかるツールでは値を大きくしてください。',
       advancedSettings: '詳細設定',
       addTools: 'ツールを追加',
       sysPromptDefaultValue:
@@ -2507,6 +3283,7 @@ export default {
       stringTransformDescription:
         'テキストの内容を変更します。現在サポートしている機能: テキストの分割または結合。',
       foundation: '基盤',
+      tool: 'ツール',
       tools: 'ツール',
       dataManipulation: 'データ操作',
       flow: 'フロー',
@@ -2530,6 +3307,108 @@ export default {
       keenableSite: 'サイト',
       keenableApiKeyTip:
         '任意項目です。キー不要の無料プランを使用する場合は空欄のままにしてください。',
+      datacircleSortScore: 'Score',
+      datacircleSortPrice: 'Price',
+      datacircleSortProvider: 'Provider',
+      youComFreshnessWeek: '過去1週間',
+      youComFreshnessMonth: '過去1か月',
+      youComFreshnessYear: '過去1年',
+      youComApiKeyTip: '任意。空欄の場合はキーレスの無料枠を使用します。',
+      perplexitySearch: 'Perplexity',
+      perplexitySearchDescription:
+        'Perplexity Search APIを使うWeb検索コンポーネント。各結果にはタイトル、URL、スニペットと、分かる場合は公開日が含まれます。APIキーが必要です。',
+      perplexitySearchType: '検索タイプ',
+      perplexitySearchTypeTip:
+        'Webがデフォルトの検索タイプです。Fastは低レイテンシを優先します。',
+      perplexitySearchTypeWeb: 'Web',
+      perplexitySearchTypeFast: 'Fast',
+      perplexityRecency: '新しさ',
+      perplexityRecencyTip: '公開時期で結果を絞り込みます。',
+      perplexityRecencyAny: '期間指定なし',
+      perplexityRecencyHour: '過去1時間',
+      perplexityRecencyDay: '過去1日',
+      perplexityRecencyWeek: '過去1週間',
+      perplexityRecencyMonth: '過去1か月',
+      perplexityRecencyYear: '過去1年',
+      perplexityDomainFilter: 'ドメインフィルター',
+      perplexityDomainFilterTip:
+        'ドメインをカンマ区切りで最大20件まで指定します。1回のリクエストではどちらか1つのモードだけを使います。検索対象のドメインだけを列挙するか（例："ragflow.io, docs.example.com"）、除外するドメインに "-" プレフィックスを付けて列挙します（例："-pinterest.com, -reddit.com"）。両方の混在は拒否されます。空欄の場合はWeb全体を検索します。',
+      perplexityCountry: '国',
+      perplexityCountryTip:
+        'その国の結果を優先するために使う任意のISO 3166-1 alpha-2国コード（例：US）。',
+      perplexityApiKeyTip:
+        '必須。perplexity.ai/account/api/keys でAPIキーを作成してください。',
+      sofyaSearch: 'Sofya',
+      sofyaSearchDescription:
+        'Sofyaを使うWeb検索コンポーネント。検索の深さに応じて、各結果ページのコンテンツ、または検索スニペットのみが返ります。APIキーが必要です。',
+      sofyaSearchDepth: '検索の深さ',
+      sofyaSearchDepthTip:
+        'Basicは各結果ページのコンテンツを返します。Snippetsは検索スニペットのみを返すため、高速でコストも低くなります。',
+      sofyaSearchDepthBasic: 'ページコンテンツ',
+      sofyaSearchDepthSnippets: 'スニペットのみ',
+      sofyaApiKeyTip: '必須。sofya.co でAPIキーを作成してください。',
+      search1APISearch: 'Search1API',
+      search1APISearchDescription:
+        'Search1APIを使うWeb・ニュース検索コンポーネント。Google、Bing、Baidu、GitHub、arXiv、Reddit、YouTube、Hacker News、Reutersなどの検索サービスをカバーします。エージェントツールとしては、エージェントが呼び出しごとにチャンネルと検索サービスを選べます。APIキーが必要です。',
+      search1APIChannelTip:
+        'Webは一般のWebを、Newsはニュースソースを検索します。エージェントツールとしては、エージェントが呼び出しごとにチャンネルを切り替えられます。',
+      search1APIChannelGeneral: 'Web',
+      search1APIChannelNews: 'ニュース',
+      search1APIService: '検索サービス',
+      search1APIServiceTip:
+        '選択したチャンネルのデフォルト検索サービス。エージェントツールとしては、エージェントが呼び出しごとにチャンネルが対応する別のサービスを選べます。',
+      search1APIApiKeyTip: '必須。app.s1.dev でAPIキーを作成してください。',
+      search1APICrawl: 'Search1APIクロール',
+      search1APICrawlDescription:
+        'Search1APIでWebページを読み取り、タイトルと全文を返します。APIキーが必要です。',
+      search1APICrawlUrl: 'URL',
+      search1APICrawlUrlTip:
+        '読み取るページの絶対URL（HTTPまたはHTTPS）。エージェントツールとしては、エージェントがURLを指定します。',
+      specStreamSearch: 'SpecStream',
+      specStreamSearchDescription:
+        'SpecStream Search APIでライブWebを検索し、タイトル、URL、スニペット付きのランク付けされた結果を返します。APIキーが必要です。',
+      specStreamApiKeyTip: '必須。specstream.ai でAPIキーを作成してください。',
+      specStreamPassages: 'パッセージ',
+      specStreamPassagesTip:
+        '上位の一致ページから抽出したテキストパッセージも返すため、別途取得する必要がありません。',
+      specStreamExtract: 'SpecStream抽出',
+      specStreamExtractDescription:
+        'SpecStream Extract APIでWebページやドキュメント（PDF、Word、Excel）を読み取り、タイトルと本文を返します。APIキーが必要です。',
+      specStreamExtractUrl: 'URL',
+      specStreamExtractUrlTip:
+        '読み取るページまたはドキュメントの絶対URL（HTTPまたはHTTPS）。エージェントツールとしては、エージェントがURLを指定します。',
+      anySearchSearch: 'AnySearch',
+      anySearchSearchDescription:
+        'AnySearchによるWeb検索とバーティカル検索。一般のWeb結果のほか、金融、学術、コード、法律などの分野別検索ができます。APIキーなしで動作します。',
+      anySearchDiscover: 'AnySearch Discover',
+      anySearchDiscoverDescription:
+        'AnySearchの現在のドメインと、各ドメインが受け付けるバーティカルタグとパラメータを一覧表示します。エージェントは有効なタグを選べます。',
+      anySearchExtract: 'AnySearch Extract',
+      anySearchExtractDescription:
+        'AnySearch経由でWebページを1つ読み取り、そのテキストを返します。HTML、テキスト、JSON、Markdownに対応します（PDFやOfficeファイルは不可）。APIキーなしで動作します。',
+      anySearchExtractUrl: 'URL',
+      anySearchExtractUrlTip:
+        '読み取るページの絶対URL（HTTPまたはHTTPS）。エージェントツールとしては、エージェントがURLを指定します。',
+      anySearchApiKeyTip:
+        '任意。AnySearchはキーなしで動作します。キーを追加すると自分のアカウントのクォータを使えます。サービスの制限が適用されます。',
+      anySearchZone: 'ゾーン',
+      anySearchZoneTip:
+        '検索する地域。未設定の場合はAnySearchのデフォルトを使用します。エージェントツールとしては、エージェントが呼び出しごとにゾーンを選べます。',
+      anySearchZoneUnset: '未設定',
+      anySearchZoneIntl: '国際',
+      anySearchZoneCn: '中国',
+      anySearchLanguage: '言語',
+      anySearchLanguageTip:
+        '優先する結果の言語（en や zh-CN など）。空欄の場合はAnySearchのデフォルトを使用します。エージェントツールとしては、エージェントが呼び出しごとに言語を選べます。',
+      datacircle: 'Datacircle',
+      datacircleDescription:
+        'Datacircleで最適なGTM APIを探します。すべてのAPIを一覧表示し、それぞれに最適なプロバイダーを確認し、すべてのプランを検索できます。APIキーは不要です。',
+      datacircleApi: 'API',
+      datacircleApiTip:
+        'プランを一覧表示するAPI（Employee email や email-finder など）。これとクエリを空欄にすると、すべてのAPIとそのベストプランが一覧表示されます。エージェントツールとしては、エージェントが呼び出しごとにAPIを選びます。',
+      datacircleSort: '並び替え',
+      datacircleSortTip:
+        'Scoreは最適なプランを先に表示します。Priceは1,000件あたりの価格が最も低いものを先に表示します。Providerは名前順です。エージェントツールとしては、エージェントが呼び出しごとに順序を変更できます。',
       channel: 'チャンネル',
       channelTip:
         'コンポーネントの入力に対してテキスト検索またはニュース検索を実行します',
@@ -2567,6 +3446,9 @@ export default {
       variableSettings: '変数設定',
       systemPrompt: 'システムプロンプト',
       userPrompt: 'ユーザープロンプト',
+      tagFile: 'タグファイル',
+      tagFileTip:
+        'チャンクごとに最大N個の関連タグを自動抽出し、検索精度を向上させます。XLSX、XLS、CSV、TXTファイルに対応し、テキストとタグの2列構成です。複数のタグはカンマで区切ってください。ヘッダーは不要です。タグ抽出には追加のトークンを消費する場合があります。抽出に失敗した場合、元のチャンクが保持されます。詳細は https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration を参照してください。',
       tocDataSource: 'データソース',
       addCategory: 'カテゴリを追加',
       categoryName: 'カテゴリ名',
@@ -2589,9 +3471,34 @@ export default {
         details: 'バージョン詳細',
         dsl: 'DSL',
         download: 'ダウンロード',
+        loadFailed:
+          'バージョンを読み込めませんでした。削除されている可能性があります',
         version: 'バージョン',
         select: 'バージョンが選択されていません',
+        label: 'パイプラインのバージョン',
+        latest: '最新バージョン',
+        noPublished: '公開されたバージョンはありません',
+        filterByAlias: 'エイリアスで絞り込む',
+        alias: 'エイリアス',
+        addAlias: 'エイリアスを追加',
+        editAlias: 'エイリアスを編集',
+        editAliasDescription:
+          '後で素早く見つけられるよう、このバージョンに覚えやすいエイリアスを付けてください。',
+        outdated:
+          '設定されているパイプラインのバージョンは最新ではなく、自動では更新されません。',
+        delete: 'バージョンを削除',
+        deleteConfirmTitle: 'このバージョンを削除しますか？',
+        deleteConfirmContent:
+          'データセットやファイルが紐付けられているバージョンを削除すると、そのファイルは解析できなくなります。この操作は取り消せません。',
+        deleteAgentConfirmContent:
+          'このエージェントがWebサイトに埋め込まれている場合や外部トラフィックを処理している場合、最新の公開バージョンを削除するとライブサービスがロールバックまたは中断されます。現在のキャンバスには影響しません。この操作は取り消せません。',
+        restore: '現在の下書きとして復元',
+        restoreConfirmTitle:
+          'このバージョンを現在のエージェントとして復元しますか？',
+        restoreConfirmContent:
+          '現在のエージェントのDSLはこのバージョンに置き換えられます。再度保存すると新しいバージョンが作成されます。',
       },
+      canvas: 'キャンバス',
 
       setting: '設定',
 
@@ -2652,6 +3559,9 @@ export default {
       switchPromptMessage:
         'プロンプトの内容が変更されます。既存のプロンプトを破棄してよろしいですか?',
       queryRequired: 'クエリは必須です',
+      highlight: 'ハイライト',
+      highlightTip:
+        '取得したチャンク内で一致した単語をマークします。ハイライトテキストは各チャンクと一緒に返されます。',
       queryTip: '使用する変数を選択してください',
       agent: 'エージェント',
       addAgent: 'エージェントを追加',
@@ -2666,6 +3576,12 @@ export default {
       codeExec: 'コード',
       tavilySearch: 'Tavily検索',
       tavilySearchDescription: 'Tavilyサービスによる検索結果です。',
+      queritSearch: 'Querit検索',
+      queritSearchDescription:
+        'QueritでWebを検索し、エージェント向けにソース付きの結果を返します。',
+      queritContents: 'Queritコンテンツ',
+      queritContentsDescription:
+        'QueritでWebページをクロールし、そのコンテンツを返します。',
       tavilyExtract: 'Tavily抽出',
       tavilyExtractDescription: 'Tavily Extract',
       log: 'ログ',
@@ -2698,6 +3614,11 @@ export default {
         code: 'スクリプトを実行中です',
         textProcessing: 'テキストを整形中です',
         tavilySearch: 'Web検索中です',
+        queritSearch: 'QueritでWebを検索中',
+        queritContents: 'QueritでWebページを読み取り中',
+        anySearchSearch: 'AnySearchで検索中',
+        anySearchDiscover: 'AnySearchのバーティカルを検索中',
+        anySearchExtract: 'AnySearchでページを読み取り中',
         tavilyExtract: 'ページを読み込み中です',
         exeSQL: 'データベースに問い合わせ中です',
         google: 'Web検索中です',
@@ -2732,6 +3653,10 @@ export default {
       copyOfAgentName: '{{name}} (コピー)',
       ceateAgent: 'ワークフロー',
       createPipeline: '取り込みパイプライン',
+      createIngestionPipeline: '取り込みパイプラインを作成',
+      createWorkflow: 'ワークフローを作成',
+      createDialogDescription: '続けるにはフォームを入力してください。',
+      createCompilationOperator: 'コンパイル演算子を作成',
       tabList: {
         ingestionPipeline: '取り込みパイプライン',
         compilationOperator: 'コンパイルオペレーター',
@@ -2742,14 +3667,56 @@ export default {
       parserDescription:
         '後続処理のために、ファイルから生のテキストと構造を抽出します。',
       tokenizer: 'インデクサー',
+      nodeFormInvalid: '設定が無効です。先に修正してください',
+      apiKeyRequired: 'APIキーを入力してください',
+      apiKeyMissing: 'APIキーが設定されていません。先に入力してください',
+      agentToolsMissing: 'エージェントツールに空のエントリが含まれています',
+      agentModelMissing: 'モデルが選択されていません。先に選択してください',
+      extractorModelMissing: 'モデルが選択されていません。先に選択してください',
+      extractorKeywordsTopNMissing:
+        '自動キーワードが有効です。抽出するキーワードの数を設定してください（1以上）',
+      extractorQuestionsTopNMissing:
+        '自動質問が有効です。生成する質問の数を設定してください（1以上）',
+      extractorTagsTopNMissing:
+        '自動タグが有効です。タグの数を設定してください（1以上）',
+      extractorTagFileMissing:
+        '自動タグが有効です。先にタグファイルを選択してください',
+      retrievalDatasetMissing:
+        'データセットが選択されていません。先に選択してください',
+      retrievalMemoryMissing:
+        'メモリが選択されていません。先に選択してください',
+      checklist: 'チェックリスト',
+      checklistEmpty: '問題は見つかりませんでした',
+      checklistTitle: '以下の問題が実行または公開に影響する可能性があります',
+      loopRowsIncomplete: 'ループ変数と終了条件を入力してください',
+      iterationOutputsIncomplete:
+        'イテレーションの出力名と参照を入力してください',
+      issueNotConnected: 'このステップはどこにも接続されていません',
+      issueVariableInvalid: '無効な変数：{{variable}}',
+      memoryUnavailable:
+        '選択されたメモリは利用できません（削除されています）。再選択してください',
+      retrievalTemplateDatasetHint:
+        'このテンプレートには、データセットが紐付けられていない検索ステップが {{num}} 件含まれています。下で1つ選ぶとすべてに適用されます。作成後、エージェント上で各検索を個別に調整することもできます。',
+      retrievalTemplateMemoryHint:
+        'このテンプレートには、メモリが紐付けられていない検索ステップが {{num}} 件含まれています。下でメモリを選ぶとすべてに適用されます。作成後、エージェント上で各検索を個別に調整することもできます。',
+      retrievalDatasetRequired: '先にナレッジベースを選択してください',
+      retrievalMemoryRequired: '先にメモリを選択してください',
       tokenizerDescription:
         '選択した検索方法に応じて、テキストを必要なデータ構造(埋め込み検索の場合はベクトル埋め込みなど)に変換します。',
+      generalChunkerDescription:
+        'ほとんどのドキュメントタイプに対応する汎用的なチャンク方法。チャンクサイズ、オーバーラップ、コンテキストを柔軟に制御できます。',
       tokenChunker: 'トークンチャンカー',
       tokenChunkerDescription:
         'トークン長に基づいてテキストをチャンクに分割します。区切り文字やオーバーラップをオプションで指定できます。',
       titleChunkerDescription:
         '見出しの階層構造に基づいてドキュメントをセクションに分割します。正規表現ルールで見出しレベルを定義し、階層モードまたはグループモードを選択してチャンクの構成方法を制御します。',
       titleChunker: 'タイトルチャンカー',
+      manualChunkerDescription:
+        '製品マニュアルやユーザーガイドのようなマニュアル形式のドキュメント向けのチャンク方法。関連するコンテキストを保持しながら構造を意識して分割します。',
+      oneChunkerDescription: 'このチャンカーには追加の設定は不要です。',
+      qAChunkerDescription: 'このチャンカーには追加の設定は不要です。',
+      tableChunkerDescription: 'このチャンカーには追加の設定は不要です。',
+      pageChunkerDescription: 'このチャンカーには追加の設定は不要です。',
       extractor: '抽出器',
       extractorDescription:
         'LLMを使用して、ドキュメントチャンクから要約や分類などの構造化された知見を抽出します。',
@@ -2773,6 +3740,8 @@ export default {
         audio: '音声',
         video: '動画',
       },
+      addFileType: 'ファイルタイプを追加',
+      atLeastOneFileType: 'ファイルタイプが少なくとも1つ必要です',
 
       fields: 'フィールド',
       addParser: 'パーサーを追加',
@@ -2798,6 +3767,8 @@ export default {
       metadata: 'メタデータ',
       toc: 'PageIndex',
       fieldName: '出力先フィールド',
+      enableSummary: '要約を有効にする',
+      useBuiltInTemplate: '組み込みテンプレートを使う',
 
       prompts: {
         system: {
@@ -2892,9 +3863,26 @@ export default {
         removeFirst: '先頭を削除',
         removeLast: '末尾を削除',
       },
+      variableAssignerVariableMissing: '変数は必須です',
+      variableAssignerOperatorMissing: '演算子は必須です',
+      variableAssignerParameterMissing: 'パラメータは必須です',
 
       webhook: {
         name: 'Webhook',
+        endpoint: 'エンドポイント',
+        testEndpoint: 'エンドポイントをテスト',
+        personalUrl: '個人用Webhook URL',
+        credentialDescription:
+          'このURLを知っている人は誰でも、あなたとしてエージェントを実行できます。秘密にしてください。新しいURLを作成すると古いURLは無効になります。',
+        createCredential: 'URLを作成または更新',
+        revokeCredential: '自分のURLを無効化',
+        credentialCreated:
+          'Webhook URLを作成しました。今すぐコピーして保存してください。このページを離れると再表示されません。',
+        credentialRevoked: 'Webhook URLを無効化しました。',
+        credentialRequestFailed: 'Webhook URLを更新できませんでした。',
+        revokeCredentialTitle: 'Webhook URLを無効化しますか？',
+        revokeCredentialDescription:
+          'このURLを使ったリクエストは動作しなくなります。新しいURLはいつでも作成できます。',
         methods: 'メソッド',
         contentTypes: 'コンテンツタイプ',
         security: 'セキュリティ',
@@ -2973,6 +3961,8 @@ export default {
       japanese: '日本語',
       vietnamese: 'ベトナム語',
       dutch: 'オランダ語',
+      slovak: 'スロバキア語',
+      czech: 'チェコ語',
     },
 
     admin: {
@@ -3054,6 +4044,7 @@ export default {
       email: 'メールアドレス',
       name: '名前',
       nickname: 'ニックネーム',
+      nicknameMaxLength: '名前は100文字以内で入力してください',
       status: 'ステータス',
       id: 'ID',
       serviceType: 'サービスタイプ',
@@ -3141,12 +4132,19 @@ export default {
         'スキルスペースがまだありません。最初のスペースを作成しましょう。',
       enterSpace: '開く',
       spaceCreated: 'スキルスペースを作成しました',
+      spaceUpdated: 'スキルスペースの名前を変更しました',
       spaceDeleted: 'スキルスペースを削除しました',
       fetchError: 'スキルの取得に失敗しました',
       deleteSpaceTitle: 'スキルスペースを削除',
       deleteSpaceDescription:
         'このスキルスペースを削除してもよろしいですか？この操作は取り消せず、このスペース内のすべてのスキルが完全に削除されます。',
       deleteSpaceName: 'スペース名',
+      deleteSelectedTitle: '選択したスペースを削除',
+      deleteSelectedDescription:
+        '選択した {{count}} 件のスペースを削除してもよろしいですか？この操作は取り消せません。',
+      renameSpaceTitle: 'スキルスペースの名前を変更',
+      renameSpaceDescription:
+        'このスキルスペースの新しい名前を入力してください。',
       uploadSuccess: 'スキルをアップロードしました',
       uploadError: 'スキルのアップロードに失敗しました',
       deleteSuccess: 'スキルを削除しました',
@@ -3162,11 +4160,16 @@ export default {
       foldersCount: '{{count}} 件のフォルダ',
       pageInfo: '{{total}} ページ中 {{current}} ページ目',
       totalSkills: '合計 {{total}} 件のスキル',
+      space: 'スペース',
+      sortAsc: '昇順に並び替え',
+      sortDesc: '降順に並び替え',
       backToSkills: 'スキル一覧に戻る',
       selectFileToView: '表示するファイルを選択してください',
       skillName: 'スキル名',
       skillNamePlaceholder: '例: my-awesome-skill',
       skillNameHelp: '使用できるのは英数字、ハイフン、アンダースコアのみです',
+      name: '名前',
+      description: '説明',
       source: 'ソース',
       version: 'バージョン',
       skillVersion: 'バージョン',
@@ -3174,6 +4177,7 @@ export default {
       versionFormatHelp:
         'バージョンはsemver形式で指定してください（例: 1.0.0）',
       versionRequired: 'バージョンは必須です',
+      versionExists: 'このバージョンは既に存在します',
       selectFilesOrFolder: 'ファイルまたはフォルダを選択',
       uploadDescription:
         'スキルファイルをアップロードします。ファイルをドラッグ＆ドロップするか、フォルダを選択してください。',
@@ -3298,6 +4302,8 @@ export default {
       },
 
       config: {
+        titleDescription:
+          'メモリの設定はここで更新できます。LLMとプロンプトの設定もこちらで行います。',
         descriptionPlaceholder: 'メモリーの説明を入力してください',
         memorySizeTooltip:
           '各メッセージのコンテンツ＋埋め込みベクトルを対象とします（≈ コンテンツ + 次元数 × 8バイト）。\n例: 1024次元の埋め込みを持つ1KBのメッセージは約9KBを使用します。デフォルトの5MB上限では、約500件のメッセージを保持できます。',
@@ -3342,6 +4348,7 @@ export default {
       fieldContent: 'コンテンツ',
       fieldContentDesc: 'スキルのコンテンツ（README等）',
       weight: '重み',
+      pureKeyword: 'キーワードのみ',
       pureVector: 'ベクトルのみ',
       hybrid: 'ハイブリッド',
       keyword: 'キーワード',
@@ -3352,6 +4359,7 @@ export default {
       reindex: 'すべて再インデックス',
       reindexing: '再インデックス中...',
       reindexSuccess: '再インデックスしました',
+      reindexError: 'スキルの再インデックスに失敗しました',
       pleaseSelectEmbeddingModel: '埋め込みモデルを選択してください',
       saveSuccess: '保存しました',
       saveError: '保存に失敗しました',
@@ -3372,11 +4380,17 @@ export default {
       welcomeBack: 'おかえりなさい',
       searchSettings: '検索設定',
       name: '名前',
+      nameRequired: '名前は必須です',
       avatar: 'アバター',
       description: '説明',
       datasets: 'データセット',
+      datasetRequired: 'データセットが少なくとも1つ必要です',
       rerankModel: '再ランクモデル',
+      rerankModelRequired:
+        'リランキングが有効な場合、リランキングモデルは必須です',
       AISummary: 'AI要約',
+      modelRequired:
+        'AI要約、関連検索、クエリマインドマップが有効な場合、モデルは必須です',
       enableWebSearch: 'Web検索を有効にする',
       enableRelatedSearch: '関連検索を有効にする',
       showQueryMindmap: 'クエリのマインドマップを表示',
@@ -3519,6 +4533,8 @@ export default {
 
     knowledgeCompilation: {
       addTemplateGroup: 'テンプレートグループを追加',
+      addTemplateGroupDescription:
+        'テンプレートを設定して保存すると、コンパイルテンプレートグループが作成されます。',
       editTemplateGroup: 'テンプレートグループを編集',
       deleteTemplateGroupTitle: 'テンプレートグループを削除',
       deleteTemplateGroupDescription:
@@ -3538,36 +4554,92 @@ export default {
       addField: 'フィールドを追加',
       editField: 'フィールドを編集',
       selectFieldType: 'フィールドタイプを選択',
+      fieldTypeExists: 'このフィールドタイプは既に存在します',
       example: '例',
       instruction: '指示',
       custom: 'カスタム',
       blueprints: 'ブループリント',
       globalRules: 'グローバルルール',
       globalRulesPlaceholder: 'グローバルなコンパイルルールを入力してください',
+      wikiMode: 'Wikiモード',
+      entityMode: 'エンティティモード',
+      topicMode: 'トピックモード',
+      wikiModeRequired: 'Wikiモードを選択してください',
+      wikiModeTip:
+        'エンティティモード：エンティティまたは概念ごとにWikiページを1つ作成します。トピックモード：関連するエンティティや概念をLLMがトピックごとに同じWikiページへまとめます。',
       raptorTreeSettings: 'RAPTORツリー設定',
       summarizationPrompt: '要約プロンプト',
+      claimExtractionPrompt: '主張抽出プロンプト',
+      claimExtractionPromptTip:
+        'クラスタリングの前に、リーフチャンクから逐語的な証拠付きの原子的な主張を収集するためのシステムプロンプト。空欄の場合は組み込みの仕様を使用します。',
       maxToken: '最大トークン数',
       maxTokenRequired: '最大トークン数を入力してください',
+      clusteringThreshold: 'クラスタリング閾値',
+      clusteringThresholdTip:
+        '隣接チャンクの類似度でクラスタを分割する際のパーセンタイルを設定します。値が大きいほどクラスタの境界が増えます。',
+      clusteringRatio: 'クラスタリング比率',
+      clusteringRatioTip:
+        '入力チャンクに対するクラスタ数の上限を割合で設定します。値が小さいほどクラスタ数は少なくなります。',
       rechunkByTreeLeaves: 'ツリーの葉ノードで再チャンク化',
       rechunkByTreeLeavesTip:
         '各葉クラスターの元チャンクを1つの置換用チャンクに統合します。元のチャンクは保持されますが、検索には使用できないマークが付けられます。この設定を有効にできるツリーテンプレートは、グループごとに1つのみです。',
+      rechunkInput: 'パーサー出力を再チャンク',
+      rechunkInputTip:
+        '知識コンパイルタスクに基づいて、LLMにチャンク境界を決めさせます。',
+      rechunkRules: '再チャンクのルール',
+      rechunkRulesPlaceholder:
+        'このコンパイルタスクで、LLMがソースチャンクをどのようにグループ化すべきかを記述してください。',
+      configuration: '設定',
       jsonPreview: 'JSONプレビュー',
       processFlow: '処理フロー',
       processFlowComingSoon: '処理フローのプレビューは近日公開予定です',
       compilationTitleSuffix: 'のデータセット',
+      artifacts: '成果物',
       llmWiki: 'LLM Wiki',
       skills: 'スキル',
+      navTree: 'ツリー／PageIndex',
       graph: 'グラフ',
+      structureMindmap: 'マインドマップ',
       noWikiPages: 'wikiページはまだありません',
       noSkills: 'スキルはまだありません',
+      noStructureGraph: 'グラフはまだありません',
+      noStructureMindmap: 'マインドマップはまだありません',
       contents: 'ナビゲーション',
       topics: 'トピック',
+      searchEntity: 'エンティティを検索',
+      graphEntityCount: '{{returned}} / {{total}} エンティティ',
+      expandGraph: 'グラフを展開',
+      minimizeGraph: 'グラフを最小化',
+      graphLegend: 'グラフの凡例',
+      graphNodeCount: '{{count}} {{type}}',
+      graphLinkCount_one: '{{count}} リンク',
+      graphLinkCount_other: '{{count}} リンク',
+      graphNodeTypes: {
+        entity_one: 'エンティティ',
+        entity_other: 'エンティティ',
+        concept_one: 'コンセプト',
+        concept_other: 'コンセプト',
+        topic_one: 'トピック',
+        topic_other: 'トピック',
+        other_one: 'その他',
+        other_other: 'その他',
+      },
       selectArtifact: 'ナビゲーションから項目を選択すると詳細が表示されます',
       sourceDocuments: 'ソースドキュメント',
       clearWikiTitle: 'wikiをクリア',
       clearWikiDescription:
         'このデータセット内のすべてのwikiページをクリアしてもよろしいですか？この操作は元に戻せません。',
+      update: '更新',
+      updateTooltip:
+        '{{newlyUploaded}} 件の新規、{{removed}} 件の削除、{{changed}} 件の変更ドキュメントが見つかりました。クリックするとコンパイルして現在のWikiにマージします。',
+      updateSheetTitle: 'Wikiを更新',
+      updateStructureSheetTitle: '{{name}} を更新',
+      updateStructureTooltip:
+        '{{newlyUploaded}} 件の新規、{{removed}} 件の削除ドキュメントが見つかりました。クリックすると {{name}} を更新します。',
       generate: '生成',
+      compiling: 'コンパイル中…',
+      compilingCounts: '{{inflight}} 件を処理中 / {{backlog}} 件がキュー待ち',
+      autoCompiled: 'ドキュメントの解析時に自動でコンパイルされます。',
       export: 'エクスポート',
       version: 'バージョン',
       versionHistory: 'バージョン履歴',
@@ -3578,10 +4650,36 @@ export default {
       versionContent: 'バージョン内容',
       versionContentPlaceholder: 'バージョン内容を入力してください',
       versionContentRequired: 'バージョン内容を入力してください',
+      viewUpdateLogs: '更新ログを表示',
+      log: 'ログ',
       createDirectoryFolder: 'ディレクトリを作成',
       directoryRule: 'ルール',
+      deleteStructureConfirm: '{{name}} を削除してもよろしいですか？',
       skillFolders: 'スキル',
       skillEmpty: '利用可能なスキルがありません',
+      skillDeleteAllTitle: 'すべてのスキルを削除',
+      skillDeleteAllDescription:
+        'すべてのスキルを削除してもよろしいですか？この操作は取り消せません。',
+      skillDeleteTitle: 'スキルを削除',
+      skillDeleteDescription: 'このスキルを削除してもよろしいですか？',
+      navTitle: 'ナビゲーションツリー',
+      navLogTitle: 'ナビゲーションツリーのログ',
+      navEmpty: 'ナビゲーションノードがありません',
+      navLoadFailed: 'ナビゲーションツリーを読み込めませんでした',
+      navChildLoadFailed: '子ノードを読み込めませんでした',
+      navLoading: '読み込み中...',
+      navSelectNode: '詳細を表示するには子ノードを選択してください',
+      navNoDescription: '説明がありません',
+      navKeywords: 'キーワード',
+      navEntities: 'エンティティ',
+      navGraphContent: 'グラフ全体のコンテンツ',
+      navDocCount: '{{count}} 件のドキュメント',
+      navDeleteAllTitle: 'ナビゲーションツリーを削除',
+      navDeleteAllDescription:
+        'ナビゲーションツリー全体を削除してもよろしいですか？この操作は取り消せません。',
+      navDeleteNodeTitle: 'ノードを削除',
+      navDeleteNodeDescription:
+        'このノードとその子ノードを削除してもよろしいですか？',
       representationEmpty:
         'パイプラインのコンパイラが設定されていないか、アーティファクトが抽出されていません。',
       representationUnsupported: 'この表現形式にはまだ対応していません。',

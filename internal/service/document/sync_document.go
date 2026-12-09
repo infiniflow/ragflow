@@ -33,6 +33,7 @@ import (
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -164,7 +165,6 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 	doc := s.newDatasetDocument(kb, tenantID, filename, "", filetype, selection, parserConfig, input.SourceType, int64(len(input.SourceDocument.Blob)), input.SourceDocument.Blob)
 	if ownerID := strings.TrimSpace(kb.CreatedBy); ownerID != "" {
 		doc.CreatedBy = ownerID
-		doc.UserID = ownerID
 	}
 	doc.ID = input.DocumentID
 	// A fingerprint is acknowledged only after all dependent work succeeds.
@@ -251,11 +251,35 @@ func (s *DocumentService) publishSyncDocument(ctx context.Context, doc *entity.D
 	return nil
 }
 
+// storeSyncedDocumentMetadata writes the metadata a connector supplied and
+// records the types it introduced. A source cannot be asked to match the
+// dataset's field types, so a value they cannot hold is dropped rather than
+// failing the sync (see coerceSyncedDocumentMetadata).
+func (s *DocumentService) storeSyncedDocumentMetadata(ctx context.Context, doc *entity.Document, meta map[string]any, tenantID string) error {
+	coerced := s.coerceSyncedDocumentMetadata(ctx, doc.KbID, meta)
+	if len(coerced) == 0 {
+		return nil
+	}
+	if err := s.SetDocumentMetadata(ctx, doc.ID, coerced); err != nil {
+		return err
+	}
+	// The fields this sync introduced are recorded like any other write's, so the
+	// next write of the field is held to the same contract.
+	if strings.TrimSpace(tenantID) == "" {
+		return nil
+	}
+	if err := s.RecordMetadataFieldTypes(ctx, doc.KbID, tenantID, coerced); err != nil {
+		common.Warn("synced metadata: record the field types failed",
+			zap.String("docID", doc.ID), zap.Error(err))
+	}
+	return nil
+}
+
 // afterSyncDocumentUpsert writes metadata and optionally enqueues parsing.
 func (s *DocumentService) afterSyncDocumentUpsert(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, rerun bool, contentHash string) error {
 	// write metadata
 	if len(input.SourceDocument.Metadata) > 0 && s.docEngine != nil {
-		if err := s.SetDocumentMetadata(ctx, doc.ID, input.SourceDocument.Metadata); err != nil {
+		if err := s.storeSyncedDocumentMetadata(ctx, doc, input.SourceDocument.Metadata, input.TaskContext.Connector.TenantID); err != nil {
 			return err
 		}
 	}
@@ -292,7 +316,7 @@ func (s *DocumentService) ensureSyncDocumentPostWrite(ctx context.Context, input
 		return err
 	}
 	if len(input.SourceDocument.Metadata) > 0 && s.docEngine != nil {
-		if err := s.SetDocumentMetadata(ctx, doc.ID, input.SourceDocument.Metadata); err != nil {
+		if err := s.storeSyncedDocumentMetadata(ctx, doc, input.SourceDocument.Metadata, input.TaskContext.Connector.TenantID); err != nil {
 			return err
 		}
 	}

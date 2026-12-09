@@ -20,15 +20,12 @@ import {
   useFetchAddedProviders,
   useFetchAvailableProviders,
 } from '@/hooks/use-llm-request';
-import {
-  useShowModelGroupsEntry,
-  useShowModelTypeFilter,
-} from '@/ee/hooks/use-show-model-groups-entry';
+import { useShowModelGroupsEntry } from '@/ee/hooks/use-show-model-groups-entry';
+import { useVisibleRoleIntegrationItems } from '@/ee/hooks/use-visible-role-integration-items';
 import {
   MODEL_TYPE_ALL,
   ModelTypeFilter,
-} from '@/ee/pages/user-setting/setting-model/model-type-filter';
-import { useVisibleRoleIntegrationItems } from '@/ee/hooks/use-visible-role-integration-items';
+} from '@/pages/user-setting/setting-model/model-type-filter';
 import { cn } from '@/lib/utils';
 import { ChevronRight } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -63,8 +60,7 @@ interface SidebarProps {
 export function Sidebar({ selection, onSelect }: SidebarProps) {
   const { t } = useTranslation();
   const showModelGroups = useShowModelGroupsEntry();
-  const showModelTypeFilter = useShowModelTypeFilter();
-  const [modelType, setModelType] = useState<string>('chat');
+  const [modelType, setModelType] = useState<string>(MODEL_TYPE_ALL);
   const { data: availableProviders } = useFetchAvailableProviders();
   const providers = useVisibleRoleIntegrationItems(
     'model_provider',
@@ -89,21 +85,21 @@ export function Sidebar({ selection, onSelect }: SidebarProps) {
     let list = q
       ? providers.filter((p) => p.name.toLowerCase().includes(q))
       : providers;
-    if (showModelTypeFilter && modelType !== MODEL_TYPE_ALL) {
+    if (modelType !== MODEL_TYPE_ALL) {
       list = list.filter((p) => p.model_types?.includes(modelType));
     }
     // Stable partition: added providers first, then unadded.
     const added = list.filter((p) => addedSet.has(p.name));
     const others = list.filter((p) => !addedSet.has(p.name));
     return [...added, ...others];
-  }, [providers, search, addedSet, showModelTypeFilter, modelType]);
+  }, [providers, search, addedSet, modelType]);
 
   return (
     <div className="flex flex-col gap-3 py-4 text-text-primary">
       <button
         type="button"
         className={cn(
-          'flex items-center justify-between px-3 py-2 rounded-md text-sm transition-colors border border-border-button',
+          'flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors border border-border-button',
           selection === 'default'
             ? 'bg-bg-input text-text-primary'
             : 'text-text-secondary hover:bg-bg-input hover:text-text-primary',
@@ -119,7 +115,7 @@ export function Sidebar({ selection, onSelect }: SidebarProps) {
         <button
           type="button"
           className={cn(
-            'flex items-center justify-between px-3 py-2 rounded-md text-sm transition-colors border border-border-button',
+            'flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors border border-border-button',
             selection === 'model-groups'
               ? 'bg-bg-input text-text-primary'
               : 'text-text-secondary hover:bg-bg-input hover:text-text-primary',
@@ -138,13 +134,11 @@ export function Sidebar({ selection, onSelect }: SidebarProps) {
         <span className="truncate whitespace-nowrap text-base font-medium text-text-primary">
           {t('setting.availableModels')}
         </span>
-        {showModelTypeFilter && (
-          <ModelTypeFilter
-            providers={providers}
-            value={modelType}
-            onChange={setModelType}
-          />
-        )}
+        <ModelTypeFilter
+          providers={providers}
+          value={modelType}
+          onChange={setModelType}
+        />
       </div>
 
       <SearchInput
@@ -166,7 +160,7 @@ export function Sidebar({ selection, onSelect }: SidebarProps) {
               onClick={() => onSelect(provider.name)}
               data-testid={`sidebar-provider-${provider.name}`}
               className={cn(
-                'flex items-center gap-3 px-3 py-2 rounded-md text-left transition-colors',
+                'flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-colors',
                 isActive
                   ? 'bg-bg-input text-text-primary'
                   : 'text-text-secondary hover:bg-bg-input hover:text-text-primary',
@@ -207,8 +201,4 @@ export default Sidebar;
  * - A "Model Group" entry (gated by `useShowModelGroupsEntry`, a stub that
  *   returns false in open source) is rendered between "Default models" and
  *   "Available models" per the model-group design.
- * - A single-select model-type filter dropdown (gated by
- *   `useShowModelTypeFilter`, stub returns false) filters the provider list
- *   by `model_types`; the filter state and rendering are both inert in open
- *   source, so the upstream list behavior is unchanged.
  */

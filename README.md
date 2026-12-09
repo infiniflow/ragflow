@@ -189,10 +189,10 @@ Local deployment supports both Docker deployment and launching from source. Dock
    cd ragflow/docker
    ```
 
-   Check out the `v1.0.0` release tag.
+   Check out the `v1.1.0` release tag.
 
    ```bash
-   git checkout v1.0.0
+   git checkout v1.1.0
    ```
 
    Start the RAGFlow services and their dependencies.
@@ -278,7 +278,7 @@ For document-engine changes, configuration updates, restarting services, and ret
    ./bin/ragflow_server
    ```
 
-   The OSS server runs all services in one Go process. It migrates the database, starts Admin and initializes the
+   The OSS server applies pending database migrations and runs all services in one Go process. It starts Admin and initializes the
    superuser, then starts API, Ingestor, Syncer, and Chatter. Admin listens on
    `9381` and API on `9380` by default. Stop the process to stop all services.
    Configure service settings in `conf/service_conf.yaml` or environment variables.

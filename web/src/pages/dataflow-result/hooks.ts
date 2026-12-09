@@ -136,13 +136,13 @@ export const useUpdateChunk = () => {
 
   const onChunkUpdatingOk = useCallback(
     async (params: IChunk) => {
-      const code = await createChunk({
+      const result = await createChunk({
         ...params,
         doc_id: documentId,
         chunk_id: chunkId,
       });
 
-      if (code === 0) {
+      if (result.action === 'submitted') {
         hideChunkUpdatingModal();
       }
     },

@@ -55,7 +55,7 @@ function ConversationListRow<Item extends ConversationListItemData>({
 
   return (
     <li
-      className="group flex min-w-0 items-center gap-1 rounded-lg pr-3 data-[selected=true]:bg-bg-card has-[>button:focus-visible]:bg-bg-card"
+      className="group flex min-w-0 items-center gap-1 rounded-xl pr-3 data-[selected=true]:bg-bg-card has-[>button:focus-visible]:bg-bg-card"
       data-selected={selected}
     >
       <button

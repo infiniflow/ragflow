@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -36,6 +37,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	imageparser "ragflow/internal/deepdoc/parser/image"
+	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/progress"
@@ -75,7 +77,6 @@ func maybeDispatchVideo(
 	// be provider-specific (OpenAI-compatible: frame extraction -> image_url;
 	// Gemini: raw-bytes inline_data; Qwen: file://).
 	// When video analysis is implemented, it emits standard Text JSON items:
-	// [{"text": transcript, "doc_type_kwd": "text"}] with output_format "json".
 	return parser.ParseResult{}, true,
 		fmt.Errorf("Parser: video parsing is not yet supported; underlying video analysis capability is pending")
 }
@@ -164,7 +165,7 @@ func maybeDispatchImage(
 				img, ocrErr = decodeDispatchImage(rasterizedData, true)
 			}
 			if ocrErr == nil {
-				text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, inputs, img, rasterizedData, release)
+				text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, getStringOr(setup, "deepdoc_instance_id", ""), inputs, img, rasterizedData, release)
 			}
 		}
 	} else {
@@ -173,7 +174,7 @@ func maybeDispatchImage(
 			return parser.ParseResult{}, true, err
 		}
 		if useOCR {
-			text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, inputs, img, binary, release)
+			text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, getStringOr(setup, "deepdoc_instance_id", ""), inputs, img, binary, release)
 		}
 	}
 	release()
@@ -204,6 +205,9 @@ func maybeDispatchImage(
 		parsed.Warnings = append(parsed.Warnings, fmt.Sprintf("image SVG rasterization unavailable: %v", svgTranscodeErr))
 	}
 	if ocrErr != nil {
+		if errors.Is(ocrErr, errImageInstanceResolution) {
+			return parsed, true, ocrErr
+		}
 		parsed.Warnings = append(parsed.Warnings, fmt.Sprintf("image OCR unavailable: %v", ocrErr))
 	} else if isSVG && strings.TrimSpace(text) == "" && !hasTables {
 		parsed.Warnings = append(parsed.Warnings, "image SVG contains no text")
@@ -263,18 +267,44 @@ func maybeDispatchImage(
 // runImageOCR runs local DeepDoc OCR/layout parsing or a selected remote OCR
 // model against one image. When a remote OCR model is selected, release is
 // called early so media admission does not span database lookup or network I/O.
+// errImageInstanceResolution marks a failure to resolve the selected DeepDoc
+// instance. Unlike an OCR execution failure it is a configuration error and
+// must fail the parse instead of being downgraded to a warning.
+var errImageInstanceResolution = errors.New("deepdoc instance resolution failed")
+
+// resolveImageDeepDocAnalyzerHook resolves the analyzer for the image DeepDoc
+// path from an instance reference. The default keeps the historical in-process
+// backend; a deployment may install a tenant-scoped resolver that honors
+// deepdoc_instance_id (startup URL / in-memory / tenant instance).
+var resolveImageDeepDocAnalyzerHook = func(_ context.Context, _ *gorm.DB, _ string, _ string) (deepdoctype.DocAnalyzer, error) {
+	return parser.GetDocAnalyzer()
+}
+
 func runImageOCR(
 	ctx context.Context,
 	db *gorm.DB,
 	ocrModelID string,
+	instanceID string,
 	inputs map[string]any,
 	img image.Image,
 	rawBytes []byte,
 	release func(),
 ) (string, []imageparser.Block, error) {
 	if ocrModelID == "" {
-		analyzer, err := parser.GetDocAnalyzer()
+		// The image family can select a DeepDoc inference instance just like
+		// PDF does. Empty reference is delegated to the resolver (startup URL
+		// when a startup URL is configured, in-process backend otherwise).
+		ref := strings.TrimSpace(instanceID)
+		analyzer, err := resolveImageDeepDocAnalyzerHook(
+			ctx, db, getStringOr(inputs, "tenant_id", ""), ref,
+		)
 		if err != nil {
+			// Only an explicit reference makes this a configuration error. An
+			// empty reference with no local backend remains a recoverable OCR
+			// failure and keeps the existing warning path.
+			if ref != "" {
+				return "", nil, fmt.Errorf("%w: %v", errImageInstanceResolution, err)
+			}
 			return "", nil, err
 		}
 		finish := agentruntime.TrackIO(ctx, "DeepDOC", "image OCR", "media=image")

@@ -93,6 +93,19 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 		return
 	}
 
+	if c.Query("type") == "filter" {
+		result, err := h.searchService.ListSearchFilters(c.Request.Context())
+		if err != nil {
+			if respondPermissionErrorIf(c, err, false) {
+				return
+			}
+			common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
+			return
+		}
+		common.RespondSuccess(c, result, "success")
+		return
+	}
+
 	orderby := c.DefaultQuery("orderby", "create_time")
 
 	desc := true
@@ -114,9 +127,15 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 		ownerIDs = req.OwnerIDs
 	}
 
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
 	// List search apps with filtering
 	ctx := c.Request.Context()
-	result, err := h.searchService.ListSearches(ctx, keywords, page, pageSize, terms, ownerIDs)
+	result, err := h.searchService.ListSearches(ctx, keywords, page, pageSize, terms, ownerIDs, permissionFilter)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, false) {
 			return

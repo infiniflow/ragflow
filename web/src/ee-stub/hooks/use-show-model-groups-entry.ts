@@ -5,8 +5,3 @@
 export function useShowModelGroupsEntry(): boolean {
   return false;
 }
-
-/** Open source does not show the model-type filter. */
-export function useShowModelTypeFilter(): boolean {
-  return false;
-}

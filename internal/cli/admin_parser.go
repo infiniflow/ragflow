@@ -37,19 +37,7 @@ func (p *Parser) parseAdminLoginUser() (*Command, error) {
 		return nil, err
 	}
 	cmd.Params["email"] = email
-
 	p.nextToken()
-	// Optional: PASSWORD 'password'
-	if p.curToken.Type == TokenPassword {
-		p.nextToken()
-		var password string
-		password, err = p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		cmd.Params["password"] = password
-		p.nextToken()
-	}
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -140,12 +128,14 @@ func (p *Parser) parseAdminListCommands() (*Command, error) {
 		return p.parseAdminListModels()
 	case TokenUser:
 		return p.parseAdminListUserCommand()
-	case TokenIngestors:
+	case TokenIngestor:
 		return p.parseAdminListIngestors()
+	case TokenSyncer:
+		return p.parseAdminListSyncers()
 	case TokenIngestion:
 		return p.parseAdminListIngestionTasks()
 	case TokenAPI:
-		return p.parseAdminListAPIServers()
+		return p.parseAdminListAPIClients()
 	case TokenFeatures:
 		return p.parseAdminListFeatures()
 	default:
@@ -250,13 +240,6 @@ func (p *Parser) parseAdminListFiles() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminListIngestors() (*Command, error) {
-	p.nextToken() // consume TASKS
-	cmd := NewCommand("admin_list_ingestors")
-
-	return cmd, nil
-}
-
 // LIST PROVIDER 'provider_name' MODELS;
 func (p *Parser) parseAdminListProviderCommands() (*Command, error) {
 	p.nextToken() // consume PROVIDER
@@ -350,23 +333,54 @@ func (p *Parser) parseAdminListModels() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAdminListAPIServers() (*Command, error) {
+func (p *Parser) parseAdminListAPIClients() (*Command, error) {
 	p.nextToken() // consume API
 
-	var cmd *Command
-	switch p.curToken.Type {
-	case TokenServer:
-		p.nextToken()
-		cmd = NewCommand("admin_list_api_servers")
-	default:
-		return nil, fmt.Errorf("expected SERVER after API")
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
 	}
+	p.nextToken()
+
+	cmd := NewCommand("admin_list_api_clients")
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
+	return cmd, nil
+}
 
+func (p *Parser) parseAdminListIngestors() (*Command, error) {
+	p.nextToken() // consume INGESTOR
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
+
+	cmd := NewCommand("admin_list_ingestor_clients")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminListSyncers() (*Command, error) {
+	p.nextToken() // consume SYNCER
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
+
+	cmd := NewCommand("admin_list_syncer_clients")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
 	return cmd, nil
 }
 
@@ -413,9 +427,13 @@ func (p *Parser) parseAdminShowCommands() (*Command, error) {
 	case TokenModel:
 		return p.parseAdminShowModel()
 	case TokenAdmin:
-		return p.parseAdminShowAdminServer()
+		return p.parseAdminShowAdminClient()
 	case TokenAPI:
 		return p.parseAdminShowAPI()
+	case TokenIngestor:
+		return p.parseAdminShowIngestor()
+	case TokenSyncer:
+		return p.parseAdminShowSyncer()
 	case TokenUsers:
 		return p.parseAdminShowUsersCommands()
 	case TokenData:
@@ -875,16 +893,16 @@ func (p *Parser) parseAdminShowModel() (*Command, error) {
 }
 
 // SHOW ADMIN SERVER;
-func (p *Parser) parseAdminShowAdminServer() (*Command, error) {
+func (p *Parser) parseAdminShowAdminClient() (*Command, error) {
 	p.nextToken() // consume ADMIN
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("admin_show_admin_server")
+		cmd = NewCommand("admin_show_admin")
 	default:
-		return nil, fmt.Errorf("expected SERVER after ADMIN")
+		return nil, fmt.Errorf("expected CLIENT after ADMIN")
 	}
 
 	// Semicolon is optional
@@ -894,25 +912,83 @@ func (p *Parser) parseAdminShowAdminServer() (*Command, error) {
 	return cmd, nil
 }
 
-// SHOW API SERVER <server_name>
+// SHOW API CLIENT <client_name>
 func (p *Parser) parseAdminShowAPI() (*Command, error) {
 	p.nextToken() // consume API
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("admin_show_api_server")
+		cmd = NewCommand("admin_show_api")
 
 		serverName, err := p.parseQuotedString()
 		if err != nil {
 			return nil, fmt.Errorf("expected API server name: %w", err)
 		}
-		cmd.Params["api_server_name"] = serverName
+		cmd.Params["api_client_name"] = serverName
 		p.nextToken()
 
 	default:
 		return nil, fmt.Errorf("expected SERVER after API")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// SHOW INGESTOR CLIENT <client_name>
+func (p *Parser) parseAdminShowIngestor() (*Command, error) {
+	p.nextToken() // consume INGESTOR
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenClient:
+		p.nextToken()
+		cmd = NewCommand("admin_show_ingestor")
+
+		clientName, err := p.parseQuotedString()
+		if err != nil {
+			return nil, fmt.Errorf("expected INGESTOR client name: %w", err)
+		}
+		cmd.Params["ingestor_client_name"] = clientName
+		p.nextToken()
+
+	default:
+		return nil, fmt.Errorf("expected CLIENT after INGESTOR")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// SHOW SYNCER CLIENT <client_name>
+func (p *Parser) parseAdminShowSyncer() (*Command, error) {
+	p.nextToken() // consume SYNCER
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenClient:
+		p.nextToken()
+		cmd = NewCommand("admin_show_syncer")
+
+		clientName, err := p.parseQuotedString()
+		if err != nil {
+			return nil, fmt.Errorf("expected SYNCER client name: %w", err)
+		}
+		cmd.Params["syncer_client_name"] = clientName
+		p.nextToken()
+
+	default:
+		return nil, fmt.Errorf("expected CLIENT after SYNCER")
 	}
 
 	// Semicolon is optional
@@ -1942,7 +2018,7 @@ func (p *Parser) parseAdminSetRoleDefaultModel() (*Command, error) {
 	case TokenChat:
 		modelType = "chat"
 	case TokenVision:
-		modelType = "vision"
+		modelType = "vlm"
 	case TokenEmbedding:
 		modelType = "embedding"
 	case TokenRerank:
@@ -2045,7 +2121,7 @@ func (p *Parser) parseAdminResetCommand() (*Command, error) {
 	case TokenChat:
 		modelType = "chat"
 	case TokenVision:
-		modelType = "vision"
+		modelType = "vlm"
 	case TokenEmbedding:
 		modelType = "embedding"
 	case TokenRerank:

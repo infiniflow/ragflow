@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/agentic_rag"
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
@@ -103,10 +104,15 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 	legacyModelRef := modelName + "@default@OpenAI"
 	dataset := entity.Knowledgebase{
 		ID: "team-dataset", TenantID: owner, CreatedBy: owner, Name: "Team knowledge",
-		Permission: string(entity.TenantPermissionTeam), Status: &valid, TenantEmbdID: &modelID,
+		Permission: string(entity.TenantPermissionMe), Status: &valid, TenantEmbdID: &modelID,
 		EmbdID: legacyModelRef,
 	}
-	canvas := entity.UserCanvas{ID: "workflow", UserID: member, TenantID: &member, Permission: string(entity.TenantPermissionMe)}
+	canvasTenant := member
+	if common.GetRAGFlowType() == common.EnterpriseEdition {
+		// Enterprise dataset grants are scoped to the workflow's active tenant.
+		canvasTenant = owner
+	}
+	canvas := entity.UserCanvas{ID: "workflow", UserID: member, TenantID: &canvasTenant, Permission: string(entity.TenantPermissionMe)}
 	teamCanvas := entity.UserCanvas{ID: "team-workflow", UserID: owner, TenantID: &owner, Permission: string(entity.TenantPermissionMe)}
 	for _, row := range []any{
 		&canvas, &teamCanvas, &dataset,
@@ -126,8 +132,11 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 			t.Fatalf("seed %T: %v", row, err)
 		}
 	}
-	for _, tenant := range []string{member, owner, modelTenant} {
-		if err := testsupport.PrepareEnterprisePermissionFixture(db, tenant, member, owner, modelOwner); err != nil {
+	for tenant, members := range map[string][]string{
+		owner:       {owner, member},
+		modelTenant: {modelOwner, member},
+	} {
+		if err := testsupport.PrepareEnterprisePermissionFixture(db, tenant, members...); err != nil {
 			t.Fatalf("prepare permissions for %s: %v", tenant, err)
 		}
 	}
@@ -190,6 +199,15 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 		})
 	}
 
+	t.Run("denied_dataset_but_authorized_model", func(t *testing.T) {
+		checkRetrieval(t, canvas, permission.ErrPermissionDenied, false)
+	})
+	if err := db.Model(&dataset).Update("permission", entity.TenantPermissionTeam).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testsupport.GrantTestResourcePermission(db, owner, "kb", dataset.ID, member, "read"); err != nil {
+		t.Fatal(err)
+	}
 	t.Run("authorized_dataset_and_model", func(t *testing.T) {
 		checkRetrieval(t, canvas, nil, false)
 	})
@@ -218,13 +236,6 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 	t.Run("default_when_dataset_has_no_embedding", func(t *testing.T) {
 		setDatasetEmbedding(t, nil, "")
 		checkRetrieval(t, teamCanvas, nil, false)
-	})
-	t.Run("denied_dataset_but_authorized_model", func(t *testing.T) {
-		setDatasetEmbedding(t, &modelID, legacyModelRef)
-		if err := db.Model(&dataset).Update("permission", entity.TenantPermissionMe).Error; err != nil {
-			t.Fatal(err)
-		}
-		checkRetrieval(t, canvas, permission.ErrPermissionDenied, false)
 	})
 }
 

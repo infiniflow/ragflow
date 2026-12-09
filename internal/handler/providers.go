@@ -82,6 +82,9 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 	// convert keywords to small case
 	keywords = strings.ToLower(keywords)
 	if keywords == "true" {
+		if !h.requireModelProviderFeature(c) {
+			return
+		}
 		// list pool providers
 		providers, err := dao.GetModelProviderManager().ListProviders()
 		if err != nil {
@@ -168,6 +171,9 @@ func (h *ProviderHandler) ShowProvider(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
 		return
 	}
+	if !h.requireModelProviderFeature(c) {
+		return
+	}
 
 	provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
 	if err != nil {
@@ -181,6 +187,9 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
+		return
+	}
+	if !h.requireModelProviderFeature(c) {
 		return
 	}
 
@@ -504,6 +513,9 @@ func (h *ProviderHandler) ShowModel(c *gin.Context) {
 	modelName := c.Param("model_name")
 	if modelName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Model name is required")
+		return
+	}
+	if !h.requireModelProviderFeature(c) {
 		return
 	}
 	model, err := dao.GetModelProviderManager().GetModelByName(providerName, modelName)
@@ -1112,22 +1124,24 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		modelRef = fmt.Sprintf("%s@%s@%s", *req.ModelName, *req.InstanceName, *req.ProviderName)
 	}
 
+	requireThinkingOff := !req.Thinking && req.Effort != nil && *req.Effort == "none"
 	if !req.Thinking {
 		req.Effort = nil
 		req.Verbosity = nil
 	}
 
 	chatConfig := models.ChatConfig{
-		Thinking:    &req.Thinking,
-		Stream:      &req.Stream,
-		Vision:      nil,
-		Stop:        &[]string{},
-		DoSample:    nil,
-		MaxTokens:   nil,
-		Temperature: nil,
-		TopP:        nil,
-		Effort:      req.Effort,
-		Verbosity:   req.Verbosity,
+		Thinking:           &req.Thinking,
+		RequireThinkingOff: requireThinkingOff,
+		Stream:             &req.Stream,
+		Vision:             nil,
+		Stop:               &[]string{},
+		DoSample:           nil,
+		MaxTokens:          nil,
+		Temperature:        nil,
+		TopP:               nil,
+		Effort:             req.Effort,
+		Verbosity:          req.Verbosity,
 	}
 
 	email := c.GetString("email")

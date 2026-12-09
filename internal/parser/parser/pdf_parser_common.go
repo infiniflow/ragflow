@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -156,6 +155,17 @@ type PDFParser struct {
 	RemoveHeaderFooter bool
 	EnableMultiColumn  bool
 	ParseMethod        string
+	// DeepDocInstanceID is the parser_config reference selecting which DeepDoc
+	// inference backend to use: empty (deployment default), the in-memory
+	// composite key, or a tenant instance ID. It is read from the per-file
+	// family setup like ocr_model_id; the OSS build carries it but keeps its
+	// in-memory-only behavior, while a routing build sends it to the
+	// selected inference instance.
+	DeepDocInstanceID string
+	// InstanceResolver, when set by the ingestion component, resolves a
+	// deepdoc_instance_id to a tenant-scoped analyzer. Runtime-only; never
+	// persisted. Takes priority over the package-level resolver hook.
+	InstanceResolver func(instanceID string) (deepdoctype.DocAnalyzer, error)
 	// UseTenantModelConfig disables global endpoint/credential/option fallback
 	// for explicitly resolved SoMark/OpenDataLoader instances. Runtime-only;
 	// ConfigureFromSetup does not accept this flag from persisted settings.
@@ -249,6 +259,9 @@ func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
 	}
 	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
+	}
+	if v, ok := setup["deepdoc_instance_id"].(string); ok && v != "" {
+		p.DeepDocInstanceID = v
 	}
 	if v, ok := setup["mineru_apiserver"].(string); ok && v != "" {
 		p.MinerUAPIServer = v
@@ -397,23 +410,9 @@ var pdfParseMethodSpellings = map[string]string{
 // IsPDFParseMethod reports whether raw names a PDF parse method rather than
 // a VLM model selector. "@"-suffixed spellings such as "foo@mineru" are
 // layout_recognizer selectors resolved separately, so they report false.
-//
-// A method backed by a registered external analyzer factory (see
-// RegisterAnalyzerFactory — e.g. "deepdoc_ee" in the EE build) is a real PDF
-// parse method even though it is absent from the built-in whitelist: it is
-// routed to the DeepDoc dispatch path. Recognizing it here keeps
-// IsPDFParseMethod consistent with validateParseMethod and stops the routing
-// code (pdf_vision_dispatch.go and the ingestion config migration) from
-// misclassifying a registered method as a VLM model selector.
 func IsPDFParseMethod(raw string) bool {
 	key := strings.ToLower(strings.TrimSpace(raw))
 	if _, ok := pdfParseMethodSpellings[key]; ok {
-		return true
-	}
-	// Registered external methods are keyed by their normalized token (see
-	// RegisterAnalyzerFactory / resolveDocAnalyzerForMethod), so look them up
-	// via normalizePDFParseMethod rather than the raw key.
-	if _, ok := analyzerFactories[normalizePDFParseMethod(raw)]; ok {
 		return true
 	}
 	return HasParseMethod(utility.FileTypePDF, raw)
@@ -441,18 +440,10 @@ func normalizePDFParseMethod(raw string) string {
 
 func (p *PDFParser) validateParseMethod() error {
 	method := normalizePDFParseMethod(p.ParseMethod)
-	// A method backed by a registered external analyzer factory (see
-	// RegisterAnalyzerFactory) is a supported method even though it is not in
-	// the built-in whitelist — it is routed to the DeepDoc dispatch path, which
-	// selects the external factory. Without this, a registered method would be
-	// rejected here before dispatch ever ran.
-	if _, ok := analyzerFactories[method]; ok {
-		return nil
-	}
 	if _, ok := supportedPDFParseMethods[method]; ok {
 		return nil
 	}
-	return fmt.Errorf("parser: unsupported PDF parse_method %q (standalone PDFParser supports: deepdoc, plain_text, mineru, docling, opendataloader, somark, tcadp; methods backed by a registered external analyzer factory are supported; tenant-resolved custom IMAGE2TEXT/VLM model names are not supported in the parser layer)", p.ParseMethod)
+	return fmt.Errorf("parser: unsupported PDF parse_method %q (standalone PDFParser supports: deepdoc, plain_text, mineru, docling, opendataloader, somark, tcadp; tenant-resolved custom IMAGE2TEXT/VLM model names are not supported in the parser layer)", p.ParseMethod)
 }
 
 // ParseWithResult parses a PDF into a ParseResult, dispatching on the
@@ -505,6 +496,8 @@ func (p *PDFParser) parseWithResult(ctx context.Context, filename string, data [
 		zoom:              cfg.Zoom,
 		enableMultiColumn: p.EnableMultiColumn,
 		parseMethod:       p.ParseMethod,
+		deepDocInstanceID: p.DeepDocInstanceID,
+		instanceResolver:  p.InstanceResolver,
 	}, deepdocpdf.NewParser(cfg).Parse)
 	if res.Err != nil {
 		if errors.Is(res.Err, deepdocpdf.ErrNoPDFData) ||
@@ -559,101 +552,48 @@ func resolveDocAnalyzer(factory func() (deepdoctype.DocAnalyzer, bool)) (deepdoc
 	return nil, fmt.Errorf("deepdoc: no in-process DeepDoc backend available: build with -tags cgo and provide ORT + models")
 }
 
-// analyzerFactories maps a canonical PDF parse method to a factory that builds
-// an out-of-process DocAnalyzer from a base URL. It is empty by default, so the
-// OSS build stays in-process only (see resolveDocAnalyzer). A deployment that
-// serves a parse method over an external inference service registers a factory
-// for it via RegisterAnalyzerFactory; resolveDocAnalyzerForMethod then routes
-// that method to the factory, reading the endpoint from the <METHOD>_URL
-// environment variable — a generic convention, so no per-service name is baked
-// into this package.
-//
-// Registration is expected at process start-up (init), before parsing begins;
-// the map is only read while parsing, so concurrent resolution is safe.
-var analyzerFactories = map[string]func(baseURL string) (deepdoctype.DocAnalyzer, error){}
-
-// RegisterAnalyzerFactory registers an external DocAnalyzer backend for a
-// canonical parse method. The method is normalized (aliases collapse to the
-// canonical token) so registration and resolution agree; registering the same
-// method again replaces the previous factory. It mirrors
-// deepdoctype.SetNativeDocAnalyzerFactory, but for out-of-process backends
-// selected per parse method.
-//
-// Reserved registrations are rejected (panic):
-//   - a built-in method that ParseWithResult dispatches to an internal engine
-//     (every switch case other than the fall-through to DeepDoc) — the switch
-//     intercepts it before resolution runs, so the factory would never be used;
-//   - "paddleocr" — this method requires tenant model dispatch;
-//   - the empty (default) method — routing it externally would hijack every
-//     caller that omits parse_method and divert the default in-process path.
-//
-// The only built-in that may be overridden externally is "deepdoc", which falls
-// through to the DeepDoc path and is the DEEPDOC_URL convention. Any
-// non-built-in custom method name is also accepted. Registration is expected at
-// process start-up (init); the map is only read while parsing.
-func RegisterAnalyzerFactory(method string, factory func(baseURL string) (deepdoctype.DocAnalyzer, error)) {
-	m := normalizePDFParseMethod(method)
-	if m == "" {
-		panic("parser: RegisterAnalyzerFactory: cannot register an external analyzer for the empty (default) parse method; use an explicit method name")
-	}
-	if m != "deepdoc" {
-		if _, builtin := supportedPDFParseMethods[m]; builtin || m == "paddleocr" {
-			panic(fmt.Sprintf("parser: RegisterAnalyzerFactory: cannot register an external analyzer for reserved method %q; it requires a built-in parser or tenant model dispatch", m))
-		}
-	}
-	analyzerFactories[m] = factory
-}
-
 // ReportsPageProgress reports whether a PDF parse method drives the per-page
 // completion callback (ParserConfig.OnPageDone). The in-process "deepdoc" path
-// and the default method do; so does every method backed by a registered
-// external analyzer -- those backends run the same runPageWorkers loop and fire
-// the callback per page. Whole-document engines and unknown methods do not.
-// This is the single source of truth for the ingest progress bridge, so callers
-// never hard-code method names.
+// and the default method do; whole-document engines do not. This is the single
+// source of truth for the ingest progress bridge, so callers never hard-code
+// method names.
 func ReportsPageProgress(method string) bool {
 	m := normalizePDFParseMethod(method)
-	if m == "" || m == "deepdoc" {
-		return true
-	}
-	_, registered := analyzerFactories[m]
-	return registered
+	return m == "" || m == "deepdoc"
 }
 
-// externalAnalyzerURL derives the endpoint for a registered external method
-// from the generic <METHOD>_URL environment convention (upper-cased canonical
-// token). The value is trimmed and otherwise handed to the factory verbatim —
-// the dispatcher never interprets it as a path.
-func externalAnalyzerURL(method string) string {
-	return strings.TrimSpace(os.Getenv(strings.ToUpper(method) + "_URL"))
-}
+// deepDocInstanceResolver, when installed by a routing build, resolves a
+// parser_config deepdoc_instance_id reference to the selected DocAnalyzer.
+// It is nil by default (any build without instance routing), so the
+// normal method-based path is preserved with zero behavior change.
+var deepDocInstanceResolver func(instanceID string) (deepdoctype.DocAnalyzer, error)
 
-// resolveDocAnalyzerForMethod selects the DeepDoc backend for a parse method:
-//   - a method with a registered external factory (RegisterAnalyzerFactory)
-//     routes to that factory with the <METHOD>_URL endpoint, failing loudly
-//     when the URL is unset rather than silently producing empty results;
-//   - every other method (including "") uses the in-process native factory,
-//     preserving the historical in-process-only production path.
-//
-// It takes the in-process factory explicitly (like resolveDocAnalyzer) so the
-// policy is unit-testable without ONNX Runtime, and it never returns a mock.
-func resolveDocAnalyzerForMethod(method string, nativeFactory func() (deepdoctype.DocAnalyzer, bool)) (deepdoctype.DocAnalyzer, error) {
-	m := normalizePDFParseMethod(method)
-	if factory, ok := analyzerFactories[m]; ok {
-		url := externalAnalyzerURL(m)
-		if url == "" {
-			return nil, fmt.Errorf("parser: parse method %q is backed by an external analyzer but %s_URL is not set", m, strings.ToUpper(m))
-		}
-		return factory(url)
+// resolveAnalyzerForInstanceWithField is the single selection policy. A
+// resolver (per-parser field first, then package-level hook) owns every
+// reference value — including the empty reference, which it interprets as
+// "use the startup default URL". Only when no resolver is installed at all
+// does it use the in-process backend, which keeps legacy deployments working.
+// Hosted deployments rely on the startup URL; when none is configured the
+// caller skips resolver installation and local inference is used or, where
+// local inference is disabled, fails loud.
+func resolveAnalyzerForInstanceWithField(instanceID, method string, nativeFactory func() (deepdoctype.DocAnalyzer, bool), fieldResolver func(string) (deepdoctype.DocAnalyzer, error)) (deepdoctype.DocAnalyzer, error) {
+	ref := strings.TrimSpace(instanceID)
+	if fieldResolver != nil {
+		return fieldResolver(ref)
 	}
-	return resolveDocAnalyzer(nativeFactory)
+	if deepDocInstanceResolver != nil {
+		return deepDocInstanceResolver(ref)
+	}
+	if ref == "" {
+		return resolveDocAnalyzer(nativeFactory)
+	}
+	// A reference was supplied but no resolver is installed: fail loud rather
+	// than silently falling back to the in-process path (no silent degradation).
+	return nil, fmt.Errorf("parser: deepdoc instance %q specified but no instance resolver is installed", instanceID)
 }
 
 // GetDocAnalyzer returns the configured in-process DeepDoc analyzer. It is the
 // in-process entry point used by PDF (deepdoc method) and non-PDF image parsers.
-// External, out-of-process backends are now available too, but only per parse
-// method via RegisterAnalyzerFactory (resolved in resolveDocAnalyzerForMethod);
-// GetDocAnalyzer itself stays in-process only and is never the external path.
 func GetDocAnalyzer() (deepdoctype.DocAnalyzer, error) {
 	return deepDocAnalyzerFromEnv()
 }
@@ -842,7 +782,7 @@ func parsePDFWithDeepDocOptions(ctx context.Context, filename string, data []byt
 	if len(data) == 0 {
 		return emptyPDFResult(filename)
 	}
-	analyzer, aerr := resolveDocAnalyzerForMethod(opts.parseMethod, deepdoctype.NativeDocAnalyzerFactory)
+	analyzer, aerr := resolveAnalyzerForInstanceWithField(opts.deepDocInstanceID, opts.parseMethod, deepdoctype.NativeDocAnalyzerFactory, opts.instanceResolver)
 	if aerr != nil {
 		return ParseResult{Err: aerr}
 	}

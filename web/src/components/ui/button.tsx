@@ -108,13 +108,13 @@ const buttonVariants = cva(
 
         xl: 'h-12 rounded-xl px-5 gap-3',
         lg: 'h-10 rounded-lg px-4',
-        default: 'h-8 rounded px-3',
+        default: 'h-8 rounded-xl px-3',
         sm: 'h-7 rounded-sm px-2 gap-1',
         xs: 'h-6 rounded-xs px-1 gap-0.5',
 
         'icon-xl': 'size-12 rounded-xl',
         'icon-lg': 'size-10 rounded-lg',
-        icon: 'size-8 rounded',
+        icon: 'size-8 rounded-xl',
         'icon-sm': 'size-7 rounded-sm',
         'icon-xs': 'size-6 rounded-xs',
       },

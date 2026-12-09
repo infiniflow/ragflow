@@ -36,20 +36,20 @@ function BannerSlide({ image, title, description }: BannerSlideProps) {
   return (
     <div
       className={cn(
-        'grid h-[200px] min-w-0 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-xl border border-border-default bg-bg-input sm:grid-rows-1',
+        'grid h-full min-h-[200px] min-w-0 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-xl border border-border-default bg-bg-input sm:grid-rows-1',
         showImage && 'sm:grid-cols-[minmax(0,7fr)_minmax(0,3fr)]',
       )}
     >
-      <div className="order-2 flex min-w-0 flex-col justify-center gap-2 p-5 sm:order-1 sm:gap-3 sm:p-8 lg:p-10">
-        <p className="line-clamp-2 break-words text-sm leading-relaxed text-text-secondary sm:text-base">
-          {description}
-        </p>
-        <h2 className="line-clamp-2 break-words text-xl font-semibold leading-snug text-accent-primary sm:text-2xl lg:text-3xl">
+      <div className="order-2 flex min-w-0 flex-col justify-center gap-2 p-5 sm:order-1 sm:gap-3 sm:px-8 lg:px-10">
+        <h2 className="line-clamp-2 break-words bg-accent-gradient bg-clip-text text-5xl font-bold leading-tight text-transparent">
           {title}
         </h2>
+        <p className="line-clamp-2 break-words text-base font-normal leading-normal text-text-disabled">
+          {description}
+        </p>
       </div>
       {showImage && (
-        <div className="order-1 min-h-0 overflow-hidden sm:order-2">
+        <div className="order-1 min-h-0 overflow-hidden py-2.5 pr-10 sm:order-2">
           <img
             src={imageUrl!}
             alt={title}
