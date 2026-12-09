@@ -17,8 +17,11 @@
 package syncer
 
 import (
+	"errors"
 	"testing"
 	"time"
+
+	"ragflow/internal/common"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -31,7 +34,11 @@ import (
 
 func settleTaskRunning(t *testing.T, db *gorm.DB, taskID, connectorID string) {
 	t.Helper()
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", taskID).Update("status", dao.SyncStatusRunning).Error; err != nil {
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", taskID).Updates(map[string]any{
+		"status":           dao.SyncStatusRunning,
+		"claim_token":      "settle-test-" + taskID,
+		"claim_expires_at": time.Now().Add(time.Hour),
+	}).Error; err != nil {
 		t.Fatalf("mark task running: %v", err)
 	}
 	if err := db.Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", dao.SyncStatusRunning).Error; err != nil {
@@ -110,7 +117,7 @@ func TestHandleTransientFailureExhaustionKeepsSiblingDiscoverable(t *testing.T) 
 	settleTaskRunning(t, db, "task-1", "conn-1")
 
 	taskDAO := dao.NewSyncTaskDAO(db)
-	_, failed, err := taskDAO.HandleTransientFailure(t.Context(), "task-1", "conn-1", "boom", "transient", 1)
+	_, failed, err := taskDAO.HandleTransientFailure(t.Context(), "task-1", "conn-1", "settle-test-task-1", "boom", "transient", 1)
 	if err != nil {
 		t.Fatalf("handle transient failure: %v", err)
 	}
@@ -163,15 +170,28 @@ func TestCompletePruneTaskWithoutChainingKeepsSiblingDiscoverable(t *testing.T) 
 func TestContextLoadFailureSettlesConnectorFromTaskRow(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	settleTaskRunning(t, db, "task-1", "conn-1")
-	if err := db.Where("connector_id = ? AND kb_id = ?", "conn-1", "kb-1").Delete(&entity.Connector2Kb{}).Error; err != nil {
-		t.Fatalf("remove connector mapping: %v", err)
-	}
-
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService, nil, nil)
-	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1"})
+
+	// Let the claim load the mapping, then fail only the worker's own reload.
+	// The claim commits and the worker settles the task with that token.
+	const cbName = "test:fail_worker_context_load_settle"
+	mappingQueries := 0
+	if err := db.Callback().Query().Before("gorm:query").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement.Table != "connector2kb" {
+			return
+		}
+		mappingQueries++
+		if mappingQueries == 3 {
+			tx.AddError(errors.New("simulated connector2kb load failure"))
+		}
+	}); err != nil {
+		t.Fatalf("register query callback: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(cbName) })
+
+	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1", Handle: &fakeTaskHandle{msg: common.TaskMessage{TaskID: "task-1", TaskType: common.TaskTypeSyncer}}})
 
 	var task entity.SyncLogs
 	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {

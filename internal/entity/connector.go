@@ -202,6 +202,8 @@ type SyncLogs struct {
 	// reschedule can restore it. TEXT has no DDL default (MySQL 8 rejects a
 	// literal default on TEXT, Error 1101); the writer always sets it.
 	FetchRetrySet      string        `gorm:"column:fetch_retry_set;type:longtext;not null" json:"-"`
+	ClaimToken         string        `gorm:"column:claim_token;size:64;not null;default:''" json:"claim_token"`
+	ClaimExpiresAt     *time.Time    `gorm:"column:claim_expires_at;default:null" json:"claim_expires_at"`
 	FullExceptionTrace *string       `gorm:"column:full_exception_trace;type:longtext" json:"full_exception_trace,omitempty"`
 	TimeStarted        *time.Time    `gorm:"column:time_started;index" json:"time_started,omitempty"`
 	PollRangeStart     *FlexibleTime `gorm:"column:poll_range_start;type:varchar(255);index" json:"poll_range_start,omitempty"`
