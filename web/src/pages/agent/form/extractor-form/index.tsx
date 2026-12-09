@@ -20,12 +20,12 @@ import {
 } from '@/components/auto-keywords-form-field';
 import { Collapse } from '@/components/collapse';
 import { LargeModelFormField } from '@/components/large-model-form-field';
+import { ModelTypeMap } from '@/components/model-tree-select';
 import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/use-sync-external-form-errors';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { SliderInputFormField } from '@/components/slider-input-form-field';
 import { AsyncTreeSelect } from '@/components/ui/async-tree-select';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { Form } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
@@ -35,6 +35,10 @@ import {
   useExtractorResumeExclusive,
 } from '@/ee/pages/agent/form/extractor-resume-field';
 import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
+import {
+  useRevalidateUnavailableValue,
+  useUnavailableModelFormSchema,
+} from '@/hooks/use-unavailable-value-validation';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { MetadataType } from '@/pages/dataset/components/metedata/constant';
 import {
@@ -163,9 +167,17 @@ const ExtractorForm = ({
   const defaultValues = useNormalizedExtractorFormValues(node);
   const { t } = useTranslation();
 
+  // Flag a persisted llm_id that resolves to no usable model (deleted, or an
+  // inaccessible model group) once the model list has loaded. Mirrors the
+  // agent/compilation forms.
+  const { formSchema, modelsFetched } = useUnavailableModelFormSchema(
+    FormSchema,
+    { modelTypes: ModelTypeMap.llm_id },
+  );
+
   const form = useForm<ExtractorFormSchemaType>({
     defaultValues,
-    resolver: zodResolver(FormSchema),
+    resolver: zodResolver(formSchema),
     mode: 'onChange',
   });
 
@@ -177,6 +189,10 @@ const ExtractorForm = ({
 
   useWatchFormChange(node?.id, form);
   useFormChangeCallback(form, onValuesChange);
+
+  // A persisted value never fires onChange validation, so revalidate once the
+  // model list is ready to surface the error before submit.
+  useRevalidateUnavailableValue(form, modelsFetched, 'llm_id');
 
   const accessUserId = useContext(ModelResourceAccessUserIdContext);
 
@@ -282,118 +298,48 @@ const ExtractorForm = ({
 
           {!resumeExclusive && (
             <>
-              <Card as="section" className="bg-bg-card px-5 py-2.5 border-none">
-                <Collapse
-                  title={t('flow.keywords')}
-                  defaultOpen
-                  rightContent={
-                    <Switch
-                      checked={keywordsEnabled}
-                      onCheckedChange={handleKeywordsSwitch}
-                      data-testid="extractor-keywords-switch"
-                    />
-                  }
-                >
-                  <div className="space-y-4">
-                    <AutoKeywordsFormField name="keywords.top_n" />
-                    <RAGFlowFormItem
-                      label={t('flow.systemPrompt')}
-                      name="keywords.system_prompt"
-                    >
-                      <Textarea
-                        placeholder={t('flow.messagePlaceholder')}
-                        rows={18}
-                        resize="vertical"
-                      />
-                    </RAGFlowFormItem>
-                  </div>
-                </Collapse>
-              </Card>
-
-              <Card as="section" className="bg-bg-card px-5 py-2.5 border-none">
-                <Collapse
-                  title={t('flow.questions')}
-                  defaultOpen
-                  rightContent={
-                    <Switch
-                      checked={questionsEnabled}
-                      onCheckedChange={handleQuestionsSwitch}
-                      data-testid="extractor-questions-switch"
-                    />
-                  }
-                >
-                  <div className="space-y-4">
-                    <AutoQuestionsFormField name="questions.top_n" />
-                    <RAGFlowFormItem
-                      label={t('flow.systemPrompt')}
-                      name="questions.system_prompt"
-                    >
-                      <Textarea
-                        placeholder={t('flow.messagePlaceholder')}
-                        resize="vertical"
-                        rows={18}
-                      />
-                    </RAGFlowFormItem>
-                  </div>
-                </Collapse>
-              </Card>
-
-              <Card as="section" className="bg-bg-card px-5 py-2.5 border-none">
-                <Collapse
-                  title={t('flow.tags') || t('knowledgeDetails.autoTags')}
-                  defaultOpen
-                  rightContent={
-                    <Switch
-                      checked={tagsEnabled}
-                      onCheckedChange={handleTagsSwitch}
-                      data-testid="extractor-tags-switch"
-                    />
-                  }
-                >
-                  <div className="space-y-4">
-                    <SliderInputFormField
-                      name="tags.top_n"
-                      label={t('knowledgeDetails.autoTags')}
-                      min={0}
-                      max={10}
-                      defaultValue={0}
-                      layout={FormLayout.Vertical}
-                      integer
-                    />
-                    <RAGFlowFormItem
-                      label={t('flow.tagFile')}
-                      tooltip={t('flow.tagFileTip')}
-                      name="tags.tag_file_id"
-                    >
-                      {(field) => (
-                        <AsyncTreeSelect
-                          treeData={treeData}
-                          value={field.value}
-                          onChange={field.onChange}
-                          loadData={loadData}
-                          canSelect={canSelectTagFile}
-                        />
-                      )}
-                    </RAGFlowFormItem>
-                  </div>
-                </Collapse>
-              </Card>
-
-              <Card as="section" className="bg-bg-card px-5 py-2.5 border-none">
-                <Collapse
-                  title={t('flow.summary')}
-                  defaultOpen
-                  rightContent={
-                    <Switch
-                      checked={summaryEnabled}
-                      onCheckedChange={handleSummarySwitch}
-                      data-testid="extractor-summary-switch"
-                    />
-                  }
-                >
+              <Collapse
+                title={t('flow.keywords')}
+                defaultOpen
+                rightContent={
+                  <Switch
+                    checked={keywordsEnabled}
+                    onCheckedChange={handleKeywordsSwitch}
+                    data-testid="extractor-keywords-switch"
+                  />
+                }
+              >
+                <div className="space-y-4">
+                  <AutoKeywordsFormField name="keywords.top_n" />
                   <RAGFlowFormItem
                     label={t('flow.systemPrompt')}
-                    name="summary.system_prompt"
+                    name="keywords.system_prompt"
+                  >
+                    <Textarea
+                      placeholder={t('flow.messagePlaceholder')}
+                      rows={18}
+                      resize="vertical"
+                    />
+                  </RAGFlowFormItem>
+                </div>
+              </Collapse>
+
+              <Collapse
+                title={t('flow.questions')}
+                defaultOpen
+                rightContent={
+                  <Switch
+                    checked={questionsEnabled}
+                    onCheckedChange={handleQuestionsSwitch}
+                    data-testid="extractor-questions-switch"
+                  />
+                }
+              >
+                <div className="space-y-4">
+                  <AutoQuestionsFormField name="questions.top_n" />
+                  <RAGFlowFormItem
+                    label={t('flow.systemPrompt')}
+                    name="questions.system_prompt"
                   >
                     <Textarea
                       placeholder={t('flow.messagePlaceholder')}
@@ -401,24 +347,84 @@ const ExtractorForm = ({
                       rows={18}
                     />
                   </RAGFlowFormItem>
-                </Collapse>
-              </Card>
+                </div>
+              </Collapse>
 
-              <Card as="section" className="bg-bg-card px-5 py-2.5 border-none">
-                <Collapse
-                  title={t('flow.metadata')}
-                  defaultOpen
-                  rightContent={
-                    <Switch
-                      checked={metadataEnabled}
-                      onCheckedChange={handleMetadataSwitch}
-                      data-testid="extractor-metadata-switch"
-                    />
-                  }
+              <Collapse
+                title={t('flow.tags') || t('knowledgeDetails.autoTags')}
+                defaultOpen
+                rightContent={
+                  <Switch
+                    checked={tagsEnabled}
+                    onCheckedChange={handleTagsSwitch}
+                    data-testid="extractor-tags-switch"
+                  />
+                }
+              >
+                <div className="space-y-4">
+                  <SliderInputFormField
+                    name="tags.top_n"
+                    label={t('knowledgeDetails.autoTags')}
+                    min={0}
+                    max={10}
+                    defaultValue={0}
+                    layout={FormLayout.Vertical}
+                    integer
+                  />
+                  <RAGFlowFormItem
+                    label={t('flow.tagFile')}
+                    tooltip={t('flow.tagFileTip')}
+                    name="tags.tag_file_id"
+                  >
+                    {(field) => (
+                      <AsyncTreeSelect
+                        treeData={treeData}
+                        value={field.value}
+                        onChange={field.onChange}
+                        loadData={loadData}
+                        canSelect={canSelectTagFile}
+                      />
+                    )}
+                  </RAGFlowFormItem>
+                </div>
+              </Collapse>
+
+              <Collapse
+                title={t('flow.summary')}
+                defaultOpen
+                rightContent={
+                  <Switch
+                    checked={summaryEnabled}
+                    onCheckedChange={handleSummarySwitch}
+                    data-testid="extractor-summary-switch"
+                  />
+                }
+              >
+                <RAGFlowFormItem
+                  label={t('flow.systemPrompt')}
+                  name="summary.system_prompt"
                 >
-                  <ExtractorMetadataContent />
-                </Collapse>
-              </Card>
+                  <Textarea
+                    placeholder={t('flow.messagePlaceholder')}
+                    resize="vertical"
+                    rows={18}
+                  />
+                </RAGFlowFormItem>
+              </Collapse>
+
+              <Collapse
+                title={t('flow.metadata')}
+                defaultOpen
+                rightContent={
+                  <Switch
+                    checked={metadataEnabled}
+                    onCheckedChange={handleMetadataSwitch}
+                    data-testid="extractor-metadata-switch"
+                  />
+                }
+              >
+                <ExtractorMetadataContent />
+              </Collapse>
             </>
           )}
         </div>
@@ -433,3 +439,10 @@ export default memo(ExtractorForm);
 
 export { FormSchema } from './schema';
 export type { ExtractorFormSchemaType } from './schema';
+
+// Enterprise-sync note: the `useUnavailableModelFormSchema` /
+// `useRevalidateUnavailableValue` wiring above is an addition on top of the
+// upstream OSS file, needed so an unavailable model-group reference surfaces
+// the red hint below this field (the field renders `NextLLMSelect`, which the
+// shared `ModelGroupTreeSelect` hint cannot reach). Keep this in mind when
+// syncing from upstream.

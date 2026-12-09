@@ -195,6 +195,7 @@ export const initialTableChunkerValues = {
     chunks: { type: 'Array<Object>', value: [] },
   },
   rows_per_chunk: 1,
+  include_header: true,
 };
 
 export enum Hierarchy {

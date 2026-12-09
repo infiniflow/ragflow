@@ -969,20 +969,20 @@ func (s *ChatPipelineService) AsyncChat(
 						}
 					}
 
-					// Group failover: when exactly one of the embedding/rerank
-					// references is a gp- group, an invocation failure flips
-					// that group's current member inactive and the retrieval
-					// retries on the next member. With both behind groups the
-					// failing side cannot be attributed to one group, so
-					// failover covers the single-group case — the same
-					// contract as DatasetService.SearchDatasets.
+					// Each gp- group gets its own failover layer: an embedding
+					// failure flips and cascades the embedding group, a rerank
+					// failure flips and cascades the rerank group.
 					embdRef := ""
 					if len(kbs) > 0 {
 						embdRef = kbs[0].EmbdID
 					}
-					failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, chat.RerankID)
+					embdTenantID := chat.TenantID
+					if len(kbs) > 0 && kbs[0].TenantID != "" {
+						embdTenantID = kbs[0].TenantID
+					}
+					targets := nlp.RetrievalFailoverTargets(embdRef, chat.RerankID, embdTenantID, chat.TenantID)
 
-					if failoverType == 0 {
+					if len(targets) == 0 {
 						result, retErr := runRetrieval(ctx, embModel, rerankModel)
 						if retErr != nil {
 							resetResult()
@@ -991,13 +991,9 @@ func (s *ChatPipelineService) AsyncChat(
 							applyResult(result)
 						}
 					} else {
-						type retrievalModels struct {
-							embedding *modelModule.EmbeddingModel
-							rerank    *modelModule.RerankModel
-						}
-						resolveModels := func(ctx context.Context) (*retrievalModels, error) {
+						resolveModels := func(ctx context.Context) (*nlp.RetrievalModels, error) {
 							var embeddingModel *modelModule.EmbeddingModel
-							if embdRef != "" {
+							if embdRef != "" && len(kbs) > 0 {
 								m, rerr := s.ModelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, kbs[0].TenantID), embdRef)
 								if rerr != nil {
 									return nil, fmt.Errorf("failed to get embedding model: %w", rerr)
@@ -1012,29 +1008,18 @@ func (s *ChatPipelineService) AsyncChat(
 								}
 								rerankModel = m
 							}
-							return &retrievalModels{embedding: embeddingModel, rerank: rerankModel}, nil
+							return &nlp.RetrievalModels{Embedding: embeddingModel, Rerank: rerankModel}, nil
 						}
-						// Only flip when the failing side is the model behind
-						// the group: document engine outages and request
-						// errors say nothing about the member's health, so
-						// they must not deactivate a healthy member.
-						failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
 						var result *nlp.RetrievalResult
-						retErr := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, failoverType, failoverRef,
-							resolveModels, nil,
-							func(ctx context.Context, resolved *retrievalModels) error {
-								r, invErr := runRetrieval(ctx, resolved.embedding, resolved.rerank)
+						retErr := nlp.InvokeRetrievalWithFailover(ctx, dao.DB, targets, resolveModels,
+							func(ctx context.Context, resolved *nlp.RetrievalModels) error {
+								r, invErr := runRetrieval(ctx, resolved.Embedding, resolved.Rerank)
 								if invErr != nil {
 									return invErr
 								}
 								result = r
 								return nil
-							}, func(m *retrievalModels) string {
-								if failoverType == entity.ModelTypeEmbedding {
-									return m.embedding.ModelID
-								}
-								return m.rerank.ModelID
-							}, failoverCanRetry)
+							})
 						if retErr != nil {
 							resetResult()
 							err = retErr

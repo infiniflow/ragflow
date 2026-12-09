@@ -34,6 +34,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/license"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
@@ -386,13 +387,10 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		}
 	}
 
-	// Resolve retrieval models under group failover: when exactly one of the
-	// two model references is a gp- group, an invocation failure flips that
-	// group's current member inactive and the whole retrieval retries once on
-	// the next member. With both behind groups the failing side cannot be
-	// told apart from the error alone, so failover only covers the
-	// single-group case.
-	failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, rerankRef)
+	// Each gp- group gets its own failover layer: an embedding failure flips
+	// and cascades the embedding group, a rerank failure flips and cascades the
+	// rerank group. The pipeline is read-only, so replay is safe.
+	targets := nlp.RetrievalFailoverTargets(embdRef, rerankRef, tenantIDs[0], rerankTenantID)
 
 	resolveEmbedding := func(ctx context.Context) (*models.EmbeddingModel, error) {
 		var embeddingModel *models.EmbeddingModel
@@ -499,7 +497,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		}, nil
 	}
 
-	if failoverType == 0 {
+	if len(targets) == 0 {
 		embeddingModel, resolveErr := resolveEmbedding(ctx)
 		if resolveErr != nil {
 			return nil, resolveErr
@@ -511,14 +509,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		return runRetrieval(ctx, embeddingModel, rerankModel)
 	}
 
-	// The retrieval is a read-only pipeline (question embedding, engine
-	// query, optional rerank), so an invocation failure can safely replay it
-	// on the next group member.
-	type retrievalModels struct {
-		embedding *models.EmbeddingModel
-		rerank    *models.RerankModel
-	}
-	resolveModels := func(ctx context.Context) (*retrievalModels, error) {
+	resolveModels := func(ctx context.Context) (*nlp.RetrievalModels, error) {
 		embeddingModel, resolveErr := resolveEmbedding(ctx)
 		if resolveErr != nil {
 			return nil, resolveErr
@@ -527,32 +518,18 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
-		return &retrievalModels{embedding: embeddingModel, rerank: rerankModel}, nil
+		return &nlp.RetrievalModels{Embedding: embeddingModel, Rerank: rerankModel}, nil
 	}
-	// Only flip when the failing side is the model behind the group: document
-	// engine outages and request errors say nothing about the member's health,
-	// so they must not deactivate a healthy member.
-	failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
 	var result *service.RetrievalTestResponse
-	failoverTenantID := tenantIDs[0]
-	if failoverType == entity.ModelTypeRerank {
-		failoverTenantID = rerankTenantID
-	}
-	ferr := dao.InvokeWithGroupFailover(ctx, dao.DB, failoverTenantID, failoverType, failoverRef,
-		resolveModels, nil,
-		func(ctx context.Context, resolved *retrievalModels) error {
-			resp, invErr := runRetrieval(ctx, resolved.embedding, resolved.rerank)
+	ferr := nlp.InvokeRetrievalWithFailover(ctx, dao.DB, targets, resolveModels,
+		func(ctx context.Context, resolved *nlp.RetrievalModels) error {
+			resp, invErr := runRetrieval(ctx, resolved.Embedding, resolved.Rerank)
 			if invErr != nil {
 				return invErr
 			}
 			result = resp
 			return nil
-		}, func(m *retrievalModels) string {
-			if failoverType == entity.ModelTypeEmbedding {
-				return m.embedding.ModelID
-			}
-			return m.rerank.ModelID
-		}, failoverCanRetry)
+		})
 	if ferr != nil {
 		return nil, ferr
 	}
@@ -896,6 +873,14 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 	if len(notFound) > 0 {
 		return nil, common.CodeDataError, fmt.Errorf("documents not found: %v", notFound)
 	}
+	for _, docID := range docIDs {
+		if err := document.RequireDocumentParserFeature(ctx, docByID[docID]); err != nil {
+			if errors.Is(err, license.ErrFeatureDisabled) {
+				return nil, common.CodeForbidden, err
+			}
+			return nil, common.CodeServerError, err
+		}
+	}
 
 	// Batch pre-check: refuse the whole request if any document's ingestion
 	// task is non-terminal (RUNNING/STOPPING), so we never partially clean.
@@ -914,6 +899,9 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 	for _, docID := range docIDs {
 		doc := docByID[docID]
 		if err = startParse(ctx, doc, kb, document.StartParseOptions{RerunWithDelete: true}); err != nil {
+			if errors.Is(err, license.ErrFeatureDisabled) {
+				return nil, common.CodeForbidden, err
+			}
 			return nil, common.CodeServerError, err
 		}
 		successCount++

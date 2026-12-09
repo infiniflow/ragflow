@@ -175,7 +175,7 @@ func RestoreDocumentStatusAtEE(_ context.Context, _ *gorm.DB, _ string, _ int64)
 	return nil, nil
 }
 
-func requireDocumentParserFeature(context.Context, *entity.Document) error { return nil }
+func RequireDocumentParserFeature(context.Context, *entity.Document) error { return nil }
 
 // recordDeleteVersion records nothing: the community edition keeps no dataset
 // history, so there is no row to pin the reserved number to. The delete paths

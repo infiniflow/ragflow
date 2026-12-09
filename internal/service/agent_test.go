@@ -959,7 +959,7 @@ func TestMergedAgentsRespectRequestedTimestamp(t *testing.T) {
 		{"default", nil, "new"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 1, tc.terms, nil, "", "", nil)
+			resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 1, tc.terms, nil, "", "", nil, 0)
 			if err != nil || code != common.CodeSuccess || resp.Total != 2 || len(resp.Canvas) != 1 {
 				t.Fatalf("merge: response=%+v code=%v err=%v", resp, code, err)
 			}
@@ -2497,7 +2497,7 @@ func TestListAgentsIncludesReleaseTime(t *testing.T) {
 		t.Fatalf("failed to seed released version: %v", err)
 	}
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "", "", nil)
+	resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListAgents failed: code=%v err=%v", code, err)
 	}
@@ -2547,7 +2547,7 @@ func TestListAgents_MultiCategoryFilter(t *testing.T) {
 	}
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "dataflow_canvas,agent_canvas", "", nil)
+	resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "dataflow_canvas,agent_canvas", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListAgents failed: code=%v err=%v", code, err)
 	}
@@ -2555,7 +2555,7 @@ func TestListAgents_MultiCategoryFilter(t *testing.T) {
 		t.Fatalf("multi-category filter returned total=%d rows=%d, want 3/3", resp.Total, len(resp.Canvas))
 	}
 
-	single, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "agent_canvas", "", nil)
+	single, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "agent_canvas", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListAgents (single category) failed: code=%v err=%v", code, err)
 	}
@@ -2609,7 +2609,7 @@ func TestListAgents_MergesCompilationTemplateGroups(t *testing.T) {
 		t.Fatalf("failed to seed builtin group: %v", err)
 	}
 
-	resp, code, err := NewAgentService().ListAgents(serviceTestContext(t, "user-1", "tenant-1"), "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "", "", nil)
+	resp, code, err := NewAgentService().ListAgents(serviceTestContext(t, "user-1", "tenant-1"), "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListAgents failed: code=%v err=%v", code, err)
 	}
@@ -2716,7 +2716,7 @@ func TestListAgents_MergedPagesKeepTimestampTiesAndTotal(t *testing.T) {
 		{[]dao.OrderTerm{{Column: "create_time"}, {Column: "id", Desc: true}}, []string{"canvas-c", "canvas-b", "canvas-a", "group-a", "group-b", "group-c"}},
 	} {
 		for page := 1; page <= 4; page++ {
-			resp, code, err := NewAgentService().ListAgents(ctx, "", page, 2, tc.terms, nil, "", "", nil)
+			resp, code, err := NewAgentService().ListAgents(ctx, "", page, 2, tc.terms, nil, "", "", nil, 0)
 			if err != nil || code != common.CodeSuccess {
 				t.Fatalf("page %d with %v: code=%v, err=%v", page, tc.terms, code, err)
 			}
@@ -2745,7 +2745,7 @@ func TestMergedAgentsPaginationRejectsOverflow(t *testing.T) {
 	createAgentSessionTestCanvas(t, "canvas", "user-1")
 	createAgentSessionTestCompilationGroup(t, "group", "user-1", "user-1", 10)
 	for _, category := range []string{"", CompilationTemplateGroupCategory} {
-		resp, code, err := NewAgentService().ListAgents(ctx, "", 1<<40, 1<<40, nil, nil, category, "", nil)
+		resp, code, err := NewAgentService().ListAgents(ctx, "", 1<<40, 1<<40, nil, nil, category, "", nil, 0)
 		if err != nil || code != common.CodeSuccess || len(resp.Canvas) != 0 || resp.Total == 0 {
 			t.Fatalf("overflow page for category %q: response=%+v code=%v err=%v", category, resp, code, err)
 		}

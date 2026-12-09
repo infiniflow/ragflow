@@ -34,21 +34,32 @@ import (
 	"strings"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/tableutil"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
 type tableChunkerParam struct {
 	schema.TableChunkerParam
-	invalidRowsPerChunk any
+	invalidRowsPerChunk  any
+	invalidIncludeHeader any
 }
 
 func (p *tableChunkerParam) Update(conf map[string]any) {
 	if conf == nil {
 		return
+	}
+	if raw, ok := conf["include_header"]; ok && raw != nil {
+		if b, ok := raw.(bool); ok {
+			p.invalidIncludeHeader = nil
+			p.TableChunkerParam.IncludeHeader = b
+		} else {
+			p.invalidIncludeHeader = raw
+		}
 	}
 	raw, ok := conf["rows_per_chunk"]
 	if !ok || raw == nil {
@@ -73,6 +84,9 @@ func (tableChunkerParam) Defaults() tableChunkerParam {
 func (p *tableChunkerParam) Validate() error {
 	if p.invalidRowsPerChunk != nil {
 		return fmt.Errorf("rows_per_chunk must be an integer in [1, %d], got %v", schema.MaxTableChunkerRowsPerChunk, p.invalidRowsPerChunk)
+	}
+	if p.invalidIncludeHeader != nil {
+		return fmt.Errorf("include_header must be a boolean, got %v", p.invalidIncludeHeader)
 	}
 	return p.TableChunkerParam.Validate()
 }
@@ -112,7 +126,7 @@ func (c *TableChunkerComponent) invoke(_ context.Context, inputs map[string]any)
 	}
 
 	// Row-structured payload: batch non-empty table rows according to rows_per_chunk.
-	items := tableItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), c.param.RowsPerChunk)
+	items := tableItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), c.param.RowsPerChunk, c.param.IncludeHeader)
 	if len(items) == 0 {
 		return emptyOutputs(), nil
 	}
@@ -122,28 +136,28 @@ func (c *TableChunkerComponent) invoke(_ context.Context, inputs map[string]any)
 // tableItems expands each table record into row-grouped chunks of at most
 // rowsPerChunk non-empty data rows; every non-table record passes through as
 // one chunk.
-func tableItems(items []schema.ChunkDoc, rowsPerChunk int) []schema.ChunkDoc {
+func tableItems(items []schema.ChunkDoc, rowsPerChunk int, includeHeader bool) []schema.ChunkDoc {
 	if len(items) == 0 {
 		return nil
 	}
 	filtered := make([]schema.ChunkDoc, 0, len(items))
 	for _, item := range items {
-		filtered = append(filtered, expandHTMLTableRows(item, rowsPerChunk)...)
+		filtered = append(filtered, expandHTMLTableRows(item, rowsPerChunk, includeHeader)...)
 	}
 	return filtered
 }
 
 // expandHTMLTableRows turns one table payload into chunks of at most
-// rowsPerChunk non-empty data rows, each repeating the full header block.
-// It reads the table's canonical merge geometry through tableutil.RowsTable:
-// data-origin spans are repeated across their covered slots so each projected
-// row keeps the same column count as the header, while a header-origin span
-// stays inside the header block and is not stamped into a data row.
+// rowsPerChunk non-empty data rows. When includeHeader is true each chunk
+// carries the cloned header block (preserving header-internal colspan/rowspan)
+// and caption; when false, all chunks emit data rows only with no header and no
+// caption.
 //
-// Items without TableData pass through unchanged as a single chunk. A
-// header-only or fallback chunk keeps the whole table's canonical HTML; each
-// emitted chunk carries a flat header+rows sub-table (see cellGrid).
-func expandHTMLTableRows(item schema.ChunkDoc, rowsPerChunk int) []schema.ChunkDoc {
+// It reads data-row merge geometry through tableutil.RowsTable so data-origin
+// spans are repeated across their covered slots and each projected row keeps
+// the same column count as the header, while a header-origin span stays inside
+// the header block and is not stamped into a data row.
+func expandHTMLTableRows(item schema.ChunkDoc, rowsPerChunk int, includeHeader bool) []schema.ChunkDoc {
 	td := item.TableData
 	if td == nil {
 		return []schema.ChunkDoc{item}
@@ -156,6 +170,13 @@ func expandHTMLTableRows(item schema.ChunkDoc, rowsPerChunk int) []schema.ChunkD
 		headerCount = 0
 	}
 	if len(rows) <= headerCount {
+		if !includeHeader {
+			common.Warn("TableChunker: dropping table with no data rows because include_header is false",
+				zap.String("sheet", item.Sheet),
+				zap.Int("total_rows", len(rows)),
+				zap.Int("header_rows", headerCount))
+			return nil
+		}
 		out := item
 		out.Text = tableutil.RenderTableHTML(td)
 		out.TableData = nil
@@ -204,28 +225,45 @@ func expandHTMLTableRows(item schema.ChunkDoc, rowsPerChunk int) []schema.ChunkD
 		dataRows = append(dataRows, indexedRow{cells: row, rowIdx: rowIdx})
 	}
 	if len(dataRows) == 0 {
+		if !includeHeader {
+			common.Warn("TableChunker: dropping table with no non-empty data rows because include_header is false",
+				zap.String("sheet", item.Sheet),
+				zap.Int("total_rows", len(rows)),
+				zap.Int("header_rows", headerCount))
+			return nil
+		}
 		single := item
 		single.Text = tableutil.RenderTableHTML(td)
 		single.TableData = nil
 		return []schema.ChunkDoc{single}
 	}
 
+	var headerGrid [][]entity.TableCell
+	chunkHeaderRows := 0
+	chunkCaption := ""
+	if includeHeader {
+		headerGrid = tableutil.CloneHeaderBlock(td.Grid, headerCount)
+		chunkHeaderRows = len(headerGrid)
+		chunkCaption = td.Caption
+	}
+
 	out := make([]schema.ChunkDoc, 0, (len(dataRows)+rowsPerChunk-1)/rowsPerChunk)
 	for start := 0; start < len(dataRows); {
 		end := start + min(rowsPerChunk, len(dataRows)-start)
 		batch := dataRows[start:end]
-		batchRows := make([][]string, 0, headerCount+len(batch))
-		batchRows = append(batchRows, rows[:headerCount]...)
-		for _, r := range batch {
-			batchRows = append(batchRows, r.cells)
+		batchData := make([][]string, len(batch))
+		for i, r := range batch {
+			batchData[i] = r.cells
 		}
+		chunkGrid := make([][]entity.TableCell, 0, len(headerGrid)+len(batchData))
+		chunkGrid = append(chunkGrid, headerGrid...)
+		chunkGrid = append(chunkGrid, cellGrid(batchData)...)
+
 		doc := item
-		// Render this batch as its own HTML table: every projected header row
-		// plus this chunk's data rows, so the displayed table keeps the full header.
 		doc.Text = tableutil.RenderTableHTML(&entity.TableData{
-			Grid:       cellGrid(batchRows),
-			HeaderRows: headerCount,
-			Caption:    td.Caption,
+			Grid:       chunkGrid,
+			HeaderRows: chunkHeaderRows,
+			Caption:    chunkCaption,
 		})
 		doc.TKNums = nil
 		doc.Positions = nil

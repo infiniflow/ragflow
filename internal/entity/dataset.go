@@ -303,3 +303,9 @@ type DatasetOwnerFilter struct {
 	Label string `json:"label"`
 	Count int64  `json:"count"`
 }
+
+// DatasetPermissionFilter represents a permission option in dataset filter responses.
+type DatasetPermissionFilter struct {
+	ID    string `json:"id"`
+	Count int64  `json:"count"`
+}

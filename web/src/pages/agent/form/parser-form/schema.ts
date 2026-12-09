@@ -1,5 +1,6 @@
 import { FileType } from '@/constants/file';
 import { additionalParserGlobalOptions } from '@/ee/utils/parser-global-options';
+import { additionalParserSetupOptions } from '@/ee/utils/parser-setup-params';
 import i18n from '@/locales/config';
 import { z } from 'zod';
 
@@ -55,6 +56,7 @@ export const SetupSchema = z
           }),
       )
       .optional(),
+    ...additionalParserSetupOptions.shape,
   })
   .superRefine((values, ctx) => {
     if (values.fileFormat === FileType.Email && !values.fields?.length) {
