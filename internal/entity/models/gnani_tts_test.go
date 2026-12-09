@@ -39,6 +39,8 @@ func TestGnaniTimbreStream(t *testing.T) {
 		wantErr    bool
 	}{
 		{"complete", "data: {\"audio\":\"/wA=\"}\n\ndata: {\"is_final\":true}\n", false},
+		{"audio in final event", "data: {\"audio\":\"/wA=\",\"is_final\":true}\n\ndata: invalid after completion\n", false},
+		{"final without audio", "data: {\"is_final\":true}\n", true},
 		{"truncated", "data: {\"audio\":\"/wA=\"}\n", true},
 		{"error", "data: {\"error\":\"synthesis failed\"}\n", true},
 		{"invalid audio", "data: {\"audio\":\"!\"}\n", true},

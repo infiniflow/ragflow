@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"unicode/utf8"
@@ -92,7 +93,8 @@ func (m *gnaniModel) AudioSpeechWithSender(ctx context.Context, name, text *stri
 			Final bool   `json:"is_final"`
 			Error any    `json:"error"`
 		}
-		var final, received bool
+		final := errors.New("Timbre stream complete")
+		var received bool
 		_, err := ParseSSEStream(r, func(event chunk) error {
 			if event.Error != nil {
 				return fmt.Errorf("Timbre synthesis failed: %v", event.Error)
@@ -104,13 +106,15 @@ func (m *gnaniModel) AudioSpeechWithSender(ctx context.Context, name, text *stri
 					return err
 				}
 			}
-			final = final || event.Final
+			if event.Final {
+				return final
+			}
 			return nil
 		})
-		if err != nil {
+		if err != nil && err != final {
 			return err
 		}
-		if !final || !received {
+		if err != final || !received {
 			return fmt.Errorf("incomplete Timbre audio stream")
 		}
 		done := "[DONE]"
