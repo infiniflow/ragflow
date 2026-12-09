@@ -857,6 +857,51 @@ func TestBatchUpdateDocumentMetadatasRefusesAValueItsOwnDeclarationCannotHold(t 
 	}
 }
 
+func TestBatchUpdateDocumentMetadatasRefusesANonFiniteNumber(t *testing.T) {
+	// "NaN" and "Inf" parse as numbers, but no JSON store can render them: on
+	// Elasticsearch the write fails and on Infinity the encoder empties the
+	// column, so the value is refused as data before it is recorded or stored.
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+
+	engine := newMetadataDocEngine(
+		map[string]map[string]interface{}{},
+		map[string]string{"doc-1": "kb-1"},
+	)
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+
+	ctx := documentTestContext(t.Context())
+	for _, value := range []any{"NaN", "Inf", "-Inf"} {
+		_, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
+			DocumentIDs: []string{"doc-1"},
+		}, []MetadataUpdate{{
+			Key:       "score",
+			Value:     value,
+			ValueType: common.MetadataTypeNumber,
+		}}, nil)
+		if err == nil || code != common.CodeDataError {
+			t.Fatalf("%v in a number field must be refused as data, got code=%v err=%v", value, code, err)
+		}
+		if !strings.Contains(err.Error(), `"score"`) {
+			t.Fatalf("error = %v, want it to name the field", err)
+		}
+	}
+	registered, err := dao.NewDatasetMetadataFieldDAO().GetTypesByKB(ctx, dao.DB, "kb-1", []string{"score"})
+	if err != nil {
+		t.Fatalf("GetTypesByKB: %v", err)
+	}
+	if _, ok := registered["score"]; ok {
+		t.Fatalf("registered = %#v, want the refused writes to declare nothing", registered)
+	}
+	if meta := engine.records["doc-1"]; len(meta) != 0 {
+		t.Fatalf("doc-1 metadata = %#v, want the refused writes to store nothing", meta)
+	}
+}
+
 func TestBatchUpdateDocumentMetadatasCoercesTheValueItDeclares(t *testing.T) {
 	// A first write that names its type and sends a value the type can hold is
 	// stored in that type's shape, not as the string the client typed.

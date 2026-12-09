@@ -51,6 +51,22 @@ describe('mergeMetadataFieldTypes', () => {
     ).toEqual({ year: 'number' });
   });
 
+  it('records a field named after an inherited member', () => {
+    // The merged map is keyed by field name, and a field may be called
+    // "constructor" or "__proto__". An ordinary object answers those from
+    // Object.prototype, so the key would never be recorded - and the lookup
+    // would hand an inherited member to the filter instead of a type.
+    const summary = JSON.parse(
+      '{"constructor":{"type":"string"},"__proto__":{"type":"list"}}',
+    );
+
+    const fieldTypes = mergeMetadataFieldTypes([summary]);
+
+    expect(fieldTypes['constructor']).toBe('string');
+    expect(fieldTypes['__proto__']).toBe('list');
+    expect(Object.getPrototypeOf(fieldTypes)).toBeNull();
+  });
+
   it('ignores empty, missing and untyped summaries', () => {
     expect(
       mergeMetadataFieldTypes([

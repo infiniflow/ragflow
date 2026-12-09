@@ -18,6 +18,7 @@ package common
 
 import (
 	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -206,10 +207,10 @@ func NormalizeMetadataTimeValue(text string) (string, bool) {
 // name always stores the same shape across a dataset's documents.
 //
 // It reports ok=false when the value cannot be represented as declared without
-// losing its meaning (a non-numeric string for a number field, a list for a
-// scalar field, a map for a list field, an empty value, ...). Callers decide
-// what a failure means: the extraction pipeline drops or collapses the value, a
-// manual edit is rejected.
+// losing its meaning (a non-numeric string for a number field, a NaN or infinite
+// number, a list for a scalar field, a map for a list field, an empty value,
+// ...). Callers decide what a failure means: the extraction pipeline drops or
+// collapses the value, a manual edit is rejected.
 func CoerceMetadataValue(value any, declared string) (any, bool) {
 	declared = strings.ToLower(strings.TrimSpace(declared))
 	if declared == "" {
@@ -228,7 +229,10 @@ func CoerceMetadataValue(value any, declared string) (any, bool) {
 		if !ok {
 			return nil, false
 		}
-		return []any{scalar}, true
+		// The wrapped scalar goes through the same filter as a list element, so
+		// an empty scalar is refused like [""] is instead of becoming a
+		// one-element list that holds no value.
+		return coerceMetadataList([]any{scalar})
 
 	case MetadataTypeNumber:
 		if _, isList := metadataValueList(value); isList {
@@ -239,13 +243,26 @@ func CoerceMetadataValue(value any, declared string) (any, bool) {
 			return nil, false
 		}
 		switch v := scalar.(type) {
-		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+			return v, true
+		case float32:
+			if !isFiniteMetadataNumber(float64(v)) {
+				return nil, false
+			}
+			return v, true
+		case float64:
+			if !isFiniteMetadataNumber(v) {
+				return nil, false
+			}
 			return v, true
 		case json.Number:
 			if i, err := v.Int64(); err == nil {
 				return i, true
 			}
 			if f, err := v.Float64(); err == nil {
+				if !isFiniteMetadataNumber(f) {
+					return nil, false
+				}
 				return f, true
 			}
 			return nil, false
@@ -258,6 +275,9 @@ func CoerceMetadataValue(value any, declared string) (any, bool) {
 				return i, true
 			}
 			if f, err := strconv.ParseFloat(trimmed, 64); err == nil {
+				if !isFiniteMetadataNumber(f) {
+					return nil, false
+				}
 				return f, true
 			}
 			return nil, false
@@ -337,6 +357,17 @@ func CollapseMetadataListToScalar(value any, declared string) (any, bool) {
 	}
 }
 
+// isFiniteMetadataNumber reports whether f is a number a store can render.
+// strconv.ParseFloat accepts "NaN", "Inf" and "Infinity", but the JSON encoders
+// behind the metadata stores cannot: on Elasticsearch the write fails, and on
+// Infinity the encoder is called with the error discarded, so the document's
+// whole meta_fields column is emptied. Refusing the value here keeps it out of
+// the store instead of failing or erasing a write that already passed the type
+// check.
+func isFiniteMetadataNumber(f float64) bool {
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
 // coerceMetadataList normalizes every element of a list field to a scalar and
 // drops the ones that cannot be represented.
 func coerceMetadataList(list []any) (any, bool) {
@@ -349,12 +380,31 @@ func coerceMetadataList(list []any) (any, bool) {
 		if text, isString := scalar.(string); isString && strings.TrimSpace(text) == "" {
 			continue
 		}
+		if !isRenderableMetadataScalar(scalar) {
+			continue
+		}
 		out = append(out, scalar)
 	}
 	if len(out) == 0 {
 		return nil, false
 	}
 	return out, true
+}
+
+// isRenderableMetadataScalar reports whether a scalar can be stored. A
+// non-finite number is the one scalar the stores cannot hold: it parses as a
+// number but no JSON encoder behind them can render it.
+func isRenderableMetadataScalar(scalar any) bool {
+	switch v := scalar.(type) {
+	case float32:
+		return isFiniteMetadataNumber(float64(v))
+	case float64:
+		return isFiniteMetadataNumber(v)
+	case json.Number:
+		f, err := v.Float64()
+		return err == nil && isFiniteMetadataNumber(f)
+	}
+	return true
 }
 
 // metadataScalar accepts the scalar JSON shapes a metadata value may arrive in.

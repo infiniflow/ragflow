@@ -30,10 +30,11 @@ import {
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
-import { SwitchLogicOperator } from '@/constants/agent';
+import { ComparisonOperator, SwitchLogicOperator } from '@/constants/agent';
 import {
   getEquivalentListOperator,
   getMetadataTypeOperators,
+  isKnownComparisonOperator,
   isMultiValueOperator,
   reshapeOperatorValue,
 } from '@/constants/metadata';
@@ -84,7 +85,19 @@ function ConditionCards({
     () => getMetadataTypeOperators(fieldType),
     [fieldType],
   );
-  const switchOperatorOptions = useBuildSwitchOperatorOptions(allowedOperators);
+  // A saved condition keeps its operator in the picker even when the field's
+  // type does not list it: it is still what the condition means, and filtering
+  // it out would render the picker blank.
+  const offeredOperators = useMemo(() => {
+    if (!op || allowedOperators.includes(op as ComparisonOperator)) {
+      return allowedOperators;
+    }
+    return isKnownComparisonOperator(op)
+      ? [...allowedOperators, op as ComparisonOperator]
+      : allowedOperators;
+  }, [allowedOperators, op]);
+  const switchOperatorOptions =
+    useBuildSwitchOperatorOptions(offeredOperators);
 
   // A key typed or retyped after its operator was chosen keeps the operator that
   // means the same thing ("=" on a collection is membership) and the value shape
@@ -93,14 +106,24 @@ function ConditionCards({
     if (!fieldType) {
       return;
     }
-    if (op && allowedOperators.includes(op)) {
+    if (op && allowedOperators.includes(op as ComparisonOperator)) {
       return;
     }
     const equivalent = getEquivalentListOperator(op);
-    const nextOp =
-      equivalent && allowedOperators.includes(equivalent)
-        ? equivalent
-        : allowedOperators[0];
+    const equivalentOffered =
+      !!equivalent && allowedOperators.includes(equivalent);
+    // An operator the type does not offer but the picker can show is left as it
+    // is instead of being replaced by the first one offered: "start with" and
+    // "contains" are different queries, and swapping one for the other silently
+    // changes what the filter matches.
+    if (!equivalentOffered && op && isKnownComparisonOperator(op)) {
+      return;
+    }
+    // A condition with no operator, or one the picker cannot show at all, takes
+    // the type's first operator and that operator's value shape.
+    const nextOp = equivalentOffered
+      ? (equivalent as ComparisonOperator)
+      : allowedOperators[0];
     const current = form.getValues(`${name}.${index}.value`);
     form.setValue(`${name}.${index}.op`, nextOp);
     form.setValue(

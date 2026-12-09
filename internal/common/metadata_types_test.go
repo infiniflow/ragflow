@@ -18,6 +18,7 @@ package common
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
 	"testing"
 )
@@ -116,6 +117,15 @@ func TestCoerceMetadataValue(t *testing.T) {
 		{"number keeps a json number", 7.0, MetadataTypeNumber, 7.0, true},
 		{"number rejects text", "many", MetadataTypeNumber, nil, false},
 		{"number rejects a list", []any{1.0}, MetadataTypeNumber, nil, false},
+		// strconv.ParseFloat accepts these spellings, but a JSON store cannot
+		// render them: the write would fail (or empty the metadata) after the
+		// type check has already passed them.
+		{"number rejects NaN text", "NaN", MetadataTypeNumber, nil, false},
+		{"number rejects an infinite text", "Inf", MetadataTypeNumber, nil, false},
+		{"number rejects negative infinity", "-Inf", MetadataTypeNumber, nil, false},
+		{"number rejects a NaN float", math.NaN(), MetadataTypeNumber, nil, false},
+		{"number rejects an infinite float", math.Inf(1), MetadataTypeNumber, nil, false},
+		{"number rejects a NaN json number", json.Number("NaN"), MetadataTypeNumber, nil, false},
 		{"time trims a timestamp", " 2026-01-02T03:04:05 ", MetadataTypeTime, "2026-01-02T03:04:05", true},
 		{"time rejects a number", 7.0, MetadataTypeTime, nil, false},
 		{"time normalizes a space-separated timestamp", "2026-01-02 03:04:05", MetadataTypeTime, "2026-01-02T03:04:05", true},
@@ -128,6 +138,15 @@ func TestCoerceMetadataValue(t *testing.T) {
 		{"list converts a string list", []string{"a"}, MetadataTypeList, []any{"a"}, true},
 		{"list drops empty items", []any{"a", ""}, MetadataTypeList, []any{"a"}, true},
 		{"list rejects an empty list", []any{}, MetadataTypeList, nil, false},
+		// A blank scalar is wrapped like a list element, so it is refused the
+		// same way [""] is instead of storing a list that holds no value.
+		{"list rejects an empty scalar", "", MetadataTypeList, nil, false},
+		{"list rejects a blank scalar", "  ", MetadataTypeList, nil, false},
+		{"list rejects an empty string list", []any{""}, MetadataTypeList, nil, false},
+		{"list drops a NaN item", []any{"a", math.NaN()}, MetadataTypeList, []any{"a"}, true},
+		{"list rejects a NaN item alone", []any{math.NaN()}, MetadataTypeList, nil, false},
+		{"list rejects an infinite scalar", math.Inf(1), MetadataTypeList, nil, false},
+		{"list rejects a NaN json number", []any{json.Number("NaN")}, MetadataTypeList, nil, false},
 		{"unknown type passes through", "a", "", "a", true},
 	}
 	for _, tc := range cases {
@@ -225,6 +244,12 @@ func TestCollapseMetadataListToScalar(t *testing.T) {
 			name:   "nothing usable is dropped",
 			value:  []any{"  ", ""},
 			field:  MetadataTypeString,
+			wantOK: false,
+		},
+		{
+			name:   "a blank scalar is not a list holding no value",
+			value:  "  ",
+			field:  MetadataTypeList,
 			wantOK: false,
 		},
 	}

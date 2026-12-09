@@ -18,12 +18,13 @@ import { ComparisonOperator } from '../agent';
 import {
   getEquivalentListOperator,
   getMetadataTypeOperators,
+  isKnownComparisonOperator,
   isMultiValueOperator,
   reshapeOperatorValue,
 } from '../metadata';
 
 describe('getMetadataTypeOperators', () => {
-  it('offers membership through contains, in and their negations for a list, never equality', () => {
+  it('offers membership through contains and in for a list, never equality', () => {
     const operators = getMetadataTypeOperators('list');
 
     expect(operators).not.toContain(ComparisonOperator.Equal);
@@ -100,13 +101,30 @@ describe('isMultiValueOperator', () => {
   });
 });
 
+describe('isKnownComparisonOperator', () => {
+  it('recognizes the operators the picker can label', () => {
+    expect(isKnownComparisonOperator(ComparisonOperator.StartWith)).toBe(true);
+    expect(isKnownComparisonOperator(ComparisonOperator.Contains)).toBe(true);
+  });
+
+  it('rejects a spelling the picker has no label for', () => {
+    // An API client may write a legacy spelling; it cannot be rendered as an
+    // option, so the condition is normalized instead of kept.
+    expect(isKnownComparisonOperator('is')).toBe(false);
+    expect(isKnownComparisonOperator('')).toBe(false);
+    expect(isKnownComparisonOperator(undefined)).toBe(false);
+  });
+});
+
 describe('getEquivalentListOperator', () => {
   it('turns equality into membership and its negation into absence', () => {
+    // Membership is exact, not the substring match "contains" performs: "red"
+    // must not start matching a list that holds "redwood".
     expect(getEquivalentListOperator(ComparisonOperator.Equal)).toBe(
-      ComparisonOperator.Contains,
+      ComparisonOperator.In,
     );
     expect(getEquivalentListOperator(ComparisonOperator.NotEqual)).toBe(
-      ComparisonOperator.NotContains,
+      ComparisonOperator.NotIn,
     );
   });
 

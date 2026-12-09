@@ -837,7 +837,11 @@ const normalizeMetadataValueType = (
 export function mergeMetadataFieldTypes(
   summaries: Array<Record<string, MetadataFieldTypeEntry> | undefined>,
 ): Record<string, MetadataValueType> {
-  const merged: Record<string, MetadataValueType> = {};
+  // A null prototype, not {}: a field may be named "constructor" or
+  // "__proto__", and an ordinary object answers those from Object.prototype -
+  // the key would never be recorded and the lookup would hand an inherited
+  // member to the filter instead of a type.
+  const merged = Object.create(null) as Record<string, MetadataValueType>;
   summaries.forEach((summary) => {
     Object.entries(summary ?? {}).forEach(([key, entry]) => {
       if (!entry) {

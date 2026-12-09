@@ -36,9 +36,11 @@ const {
 
 /**
  * Operators each metadata field type supports. A list is a collection, so it
- * gets membership (contains / in) instead of equality, and a negative operator
- * excludes a document whole. A time value is a timestamp string: ordering and
- * set membership, no text operators.
+ * gets membership ("in") and a substring search ("contains") instead of
+ * equality; "=" on a collection means membership, which is why a saved equality
+ * is moved to "in" (see getEquivalentListOperator) and not to "contains". A
+ * negative operator excludes a document whole. A time value is a timestamp
+ * string: ordering and set membership, no text operators.
  */
 export const MetadataTypeOperators: Record<
   MetadataValueType,
@@ -109,19 +111,30 @@ export function isMultiValueOperator(op?: string): boolean {
 }
 
 /**
+ * Whether the operator picker can show the operator. A condition saved with an
+ * operator outside this set (an API client writing a legacy spelling) has no
+ * label to render, so it is normalized instead of being kept.
+ */
+export function isKnownComparisonOperator(op?: string): boolean {
+  return !!op && SwitchOperatorOptions.some((x) => x.value === op);
+}
+
+/**
  * The operator that says the same thing on a collection: "=" asks whether the
- * value is present, which a list expresses as membership ("contains"), and "≠"
- * asks whether it is absent ("not contains"). Undefined when the operator has no
- * such counterpart.
+ * value is present, which a list answers exactly as set membership ("in"), and
+ * "≠" asks whether it is absent ("not in"). Membership, not "contains": the
+ * backend's "contains" tests part of a stored value, so "red" would match a
+ * document whose list holds "redwood". Undefined when the operator has no such
+ * counterpart.
  */
 export function getEquivalentListOperator(
   op?: string,
 ): ComparisonOperator | undefined {
   if (op === Equal) {
-    return Contains;
+    return In;
   }
   if (op === NotEqual) {
-    return NotContains;
+    return NotIn;
   }
   return undefined;
 }

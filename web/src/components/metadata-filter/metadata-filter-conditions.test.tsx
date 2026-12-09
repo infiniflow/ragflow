@@ -30,20 +30,25 @@ const mockUseFetchKnowledgeMetadataFieldTypes =
 function Harness({
   withCondition = false,
   fieldKey = 'title',
+  op = 'equals',
+  formRef,
 }: {
   withCondition?: boolean;
   fieldKey?: string;
+  op?: string;
+  formRef?: (form: { getValues: (name: string) => any }) => void;
 }) {
   const form = useForm({
     defaultValues: {
       meta_data_filter: {
         manual: withCondition
-          ? [{ key: fieldKey, value: 'example', op: 'equals' }]
+          ? [{ key: fieldKey, value: 'example', op }]
           : [],
         logic: 'and',
       },
     },
   });
+  formRef?.(form);
 
   return (
     <Form {...form}>
@@ -94,6 +99,100 @@ describe('MetadataFilterConditions', () => {
     expect(listOperators).toContain('contains');
     expect(listOperators).not.toContain('=');
     expect(listOperators).not.toContain('≠');
+  });
+
+  it('keeps a saved operator the field type cannot express', () => {
+    // "start with" and "contains" are different queries: a field typed as a
+    // list after the condition was saved must keep the prefix match, not have
+    // it silently rewritten into a substring match.
+    mockUseFetchKnowledgeMetadataFieldTypes.mockReturnValue({
+      data: { tags: 'list' },
+    });
+    render(<Harness withCondition fieldKey="tags" op="start with" />);
+
+    const subsets = mockUseBuildSwitchOperatorOptions.mock.calls.map(
+      ([subset]) => subset,
+    );
+    expect(subsets.at(-1)).toContain('start with');
+  });
+
+  it('rewrites a saved equality on a list field into exact membership', () => {
+    // "=" on a collection means membership; "contains" is the substring match,
+    // which would let "red" hit a list that holds "redwood".
+    mockUseFetchKnowledgeMetadataFieldTypes.mockReturnValue({
+      data: { tags: 'list' },
+    });
+    let form: any;
+    render(
+      <Harness
+        withCondition
+        fieldKey="tags"
+        op="="
+        formRef={(instance) => {
+          form = instance;
+        }}
+      />,
+    );
+
+    expect(form.getValues('meta_data_filter.manual.0.op')).toBe('in');
+    expect(form.getValues('meta_data_filter.manual.0.value')).toEqual([
+      'example',
+    ]);
+  });
+
+  it('leaves a saved operator with no equivalent alone', () => {
+    mockUseFetchKnowledgeMetadataFieldTypes.mockReturnValue({
+      data: { tags: 'list' },
+    });
+    let form: any;
+    render(
+      <Harness
+        withCondition
+        fieldKey="tags"
+        op="start with"
+        formRef={(instance) => {
+          form = instance;
+        }}
+      />,
+    );
+
+    expect(form.getValues('meta_data_filter.manual.0.op')).toBe('start with');
+    expect(form.getValues('meta_data_filter.manual.0.value')).toBe('example');
+  });
+
+  it('normalizes an operator the picker cannot label', () => {
+    // An API client may write a legacy spelling: it has no option to render, so
+    // the condition falls back to the type's first operator.
+    mockUseFetchKnowledgeMetadataFieldTypes.mockReturnValue({
+      data: { tags: 'list' },
+    });
+    let form: any;
+    render(
+      <Harness
+        withCondition
+        fieldKey="tags"
+        op="is"
+        formRef={(instance) => {
+          form = instance;
+        }}
+      />,
+    );
+
+    expect(form.getValues('meta_data_filter.manual.0.op')).toBe('contains');
+  });
+
+  it('does not offer an operator the picker cannot label', () => {
+    // A legacy spelling written by an API client has no option to render, so it
+    // is not added to the list; the condition is normalized to an offered one.
+    mockUseFetchKnowledgeMetadataFieldTypes.mockReturnValue({
+      data: { tags: 'list' },
+    });
+    render(<Harness withCondition fieldKey="tags" op="is" />);
+
+    const subsets = mockUseBuildSwitchOperatorOptions.mock.calls.map(
+      ([subset]) => subset,
+    );
+    expect(subsets.at(-1)).not.toContain('is');
   });
 
   it('keeps every operator for a field without a known type', () => {
