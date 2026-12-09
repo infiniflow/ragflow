@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1536,22 +1537,32 @@ func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask 
 		return nil
 	}
 	ctx = context.WithoutCancel(ctx)
-	if ingestionTask.PipelineLogID == nil || *ingestionTask.PipelineLogID == "" {
-		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: missing run identity", ingestionTask.ID))
-		return fmt.Errorf("%w: missing run identity for task %s", errInvalidTerminalRunBinding, ingestionTask.ID)
-	}
-	run, err := dao.NewPipelineOperationLogDAO().GetByID(ctx, e.deps.DB, *ingestionTask.PipelineLogID)
+	run, err := e.loadTerminalPipelineRun(ctx, ingestionTask)
 	if err != nil {
-		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: load run %s: %v", ingestionTask.ID, *ingestionTask.PipelineLogID, err))
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return fmt.Errorf("%w: run %s does not exist", errInvalidTerminalRunBinding, *ingestionTask.PipelineLogID)
-		}
+		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: %v", ingestionTask.ID, err))
 		return err
 	}
-	if run.DocumentID != ingestionTask.DocumentID || run.KbID != ingestionTask.DatasetID {
-		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: run %s belongs to document %s/dataset %s, expected %s/%s", ingestionTask.ID, run.ID, run.DocumentID, run.KbID, ingestionTask.DocumentID, ingestionTask.DatasetID))
-		return fmt.Errorf("%w: run %s belongs to document %s/dataset %s, expected %s/%s", errInvalidTerminalRunBinding, run.ID, run.DocumentID, run.KbID, ingestionTask.DocumentID, ingestionTask.DatasetID)
+	return e.writeTerminalPipelineLog(ctx, ingestionTask, run, status, message, causes...)
+}
+
+func (e *Ingestor) loadTerminalPipelineRun(ctx context.Context, task *entity.IngestionTask) (*entity.PipelineOperationLog, error) {
+	if task.PipelineLogID == nil || *task.PipelineLogID == "" {
+		return nil, fmt.Errorf("%w: missing run identity for task %s", errInvalidTerminalRunBinding, task.ID)
 	}
+	run, err := dao.NewPipelineOperationLogDAO().GetByID(ctx, e.deps.DB, *task.PipelineLogID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("%w: run %s does not exist", errInvalidTerminalRunBinding, *task.PipelineLogID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load run %s: %w", *task.PipelineLogID, err)
+	}
+	if run.DocumentID != task.DocumentID || run.KbID != task.DatasetID {
+		return nil, fmt.Errorf("%w: run %s belongs to document %s/dataset %s, expected %s/%s", errInvalidTerminalRunBinding, run.ID, run.DocumentID, run.KbID, task.DocumentID, task.DatasetID)
+	}
+	return run, nil
+}
+
+func (e *Ingestor) writeTerminalPipelineLog(ctx context.Context, ingestionTask *entity.IngestionTask, run *entity.PipelineOperationLog, status, message string, causes ...error) error {
 	// Keep the run's own binding: the document may have been re-bound since.
 	pipelineID := ""
 	if run.PipelineID != nil {
@@ -1735,18 +1746,24 @@ func (e *Ingestor) reapStaleRunningTasks(ctx context.Context) error {
 			continue
 		}
 		reason := fmt.Sprintf("Task timed out: no update for over %s (stale RUNNING reaper)", timeout)
-		// The terminal log snapshots the document's progress and duration.
-		// Leave the task RUNNING if either write fails so a sweep can retry it.
-		if err := e.markTerminalProgress(current); err != nil {
-			errs = append(errs, fmt.Errorf("reap stale task %s: terminal progress: %w", task.ID, err))
+		run, err := e.loadTerminalPipelineRun(ctx, current)
+		if err != nil && !errors.Is(err, errInvalidTerminalRunBinding) {
+			errs = append(errs, fmt.Errorf("reap stale task %s: %w", task.ID, err))
 			continue
 		}
-		if err := e.recordTerminalPipelineLog(ctx, current, string(entity.TaskStatusFail), reason); err != nil {
-			if !errors.Is(err, errInvalidTerminalRunBinding) {
-				errs = append(errs, fmt.Errorf("reap stale task %s: terminal log: %w", task.ID, err))
+		// The terminal log snapshots document progress and duration. Once the
+		// log closes, retries must keep the same snapshot in both rows.
+		if run == nil || slices.Contains(dao.OpenPipelineOperationStatuses(), run.OperationStatus) {
+			if err := e.markTerminalProgress(current); err != nil {
+				errs = append(errs, fmt.Errorf("reap stale task %s: terminal progress: %w", task.ID, err))
 				continue
 			}
+		}
+		if run == nil {
 			common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s without a matching run: %v", task.ID, err))
+		} else if err := e.writeTerminalPipelineLog(context.WithoutCancel(ctx), current, run, string(entity.TaskStatusFail), reason); err != nil {
+			errs = append(errs, fmt.Errorf("reap stale task %s: terminal log: %w", task.ID, err))
+			continue
 		}
 		if err := e.ingestionTaskSvc.MarkFailed(ctx, task.ID, reason); err != nil {
 			errs = append(errs, fmt.Errorf("reap stale task %s: %w", task.ID, err))

@@ -75,6 +75,70 @@ func TestReapStaleRunningTasks_ReapsCrashedTask(t *testing.T) {
 	}
 }
 
+func TestReapStaleRunningTasksPreservesTerminalDurationOnRetry(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	defer testutil.ReplaceDBForTest(t, db)()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithTenantID("tenant-1"))
+	started := time.Now().Add(-2 * time.Hour)
+	if err := db.Model(&entity.Document{}).Where("id = ?", docID).Update("process_begin_at", started).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Updates(map[string]any{"status": common.RUNNING, "update_time": started.UnixMilli()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TRIGGER reject_task_status_update BEFORE UPDATE OF status ON ingestion_task
+		BEGIN SELECT RAISE(ABORT, 'reject task status update'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	ingestor.staleTaskTimeout = time.Minute
+	if err := ingestor.reapStaleRunningTasks(t.Context()); err == nil {
+		t.Fatal("first sweep succeeded despite the task status update failing")
+	}
+	taskDAO := dao.NewIngestionTaskDAO()
+	running, err := taskDAO.GetByID(t.Context(), db, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if running.Status != common.RUNNING || running.PipelineLogID == nil {
+		t.Fatalf("task after failed settlement = %+v", running)
+	}
+	runDAO := dao.NewPipelineOperationLogDAO()
+	finalized, err := runDAO.GetByID(t.Context(), db, *running.PipelineLogID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finalized.OperationStatus != string(entity.TaskStatusFail) || finalized.ProcessDuration <= 0 {
+		t.Fatalf("run after failed settlement = %s, duration %v", finalized.OperationStatus, finalized.ProcessDuration)
+	}
+	if err := db.Exec("DROP TRIGGER reject_task_status_update").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := ingestor.reapStaleRunningTasks(t.Context()); err != nil {
+		t.Fatalf("retry settlement: %v", err)
+	}
+	settled, err := taskDAO.GetByID(t.Context(), db, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled.Status != common.FAILED {
+		t.Fatalf("task status after retry = %s, want FAILED", settled.Status)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := runDAO.GetByID(t.Context(), db, *running.PipelineLogID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.ProcessDuration != finalized.ProcessDuration || run.ProcessDuration != finalized.ProcessDuration {
+		t.Fatalf("duration after retry: document %v, run %v, want original %v", doc.ProcessDuration, run.ProcessDuration, finalized.ProcessDuration)
+	}
+}
+
 // TestReapStaleRunningTasks_SkipsFreshTask ensures that a RUNNING task with a
 // recent update_time is not reaped.
 func TestReapStaleRunningTasks_SkipsFreshTask(t *testing.T) {
