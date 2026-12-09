@@ -5,7 +5,8 @@
   },
   "url_suffix": {
     "chat": "v1/chat/completions",
-    "asr": "stt/v3"
+    "asr": "stt/v3",
+    "tts": "api/v1/tts/inference"
   },
   "class": "gnani",
   "models": [
@@ -33,6 +34,18 @@
       "name": "prisma-v2.5",
       "model_types": [
         "asr"
+      ]
+    },
+    {
+      "name": "timbre-v3.0",
+      "model_types": [
+        "tts"
+      ]
+    },
+    {
+      "name": "timbre-v2.5",
+      "model_types": [
+        "tts"
       ]
     }
   ]

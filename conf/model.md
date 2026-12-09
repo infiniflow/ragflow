@@ -186,6 +186,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **EmpirioLabs AI** | AI inference provider |
 | **FuturMix** | Multi-provider aggregator |
 | **GiteeAI** | Chinese aggregator |
+| **Gnani AI** | Evon chat, Prisma transcription and Timbre speech synthesis. See [Gnani AI configuration](#gnani-ai-configuration). |
 | **GreenNode** | VNG Cloud model-as-a-service: OpenAI-compatible chat, embedding and rerank for self-hosted (GLM, Qwen, Gemma) and third-party (DeepSeek, MiniMax, Kimi, Claude, GPT, etc.) models, with a 10 requests/minute default account limit |
 | **GreenPT** | GLM-based models |
 | **HopBase** | Enterprise AI gateway: one OpenAI-compatible key for Claude, GPT, Gemini, DeepSeek, Qwen, GLM, Kimi and more, with high-concurrency routing and automatic failover |
@@ -207,7 +208,6 @@ The following providers are **aggregators** — they host models from multiple u
 | **Replicate** | Open-source model hosting |
 | **RuAPI** | OpenAI-compatible API gateway |
 | **Runcrate** | GPU cloud with an OpenAI-compatible inference API for open models |
-| **Gnani AI** | [Evon v3.5](https://docs.gnani.ai/api/LLM/overview.md) chat, streaming and function calling. Get an API key from the [Gnani dashboard](https://app.gnani.ai/voice). [Prisma](https://docs.gnani.ai/api/STT/speech-to-text.md) transcribes recordings. Set `asr_config.params.language_code` to override the v3.0 auto-detection or v2.5 English default. Recordings over the 30-second REST limit use batch transcription (10 MiB maximum direct upload). |
 | **Sarvam** | India-first OpenAI-compatible API: Sarvam 105B plus open-weight GLM, Gemma, DeepSeek and Qwen models on `/v2` |
 | **Scaleway** | European cloud provider: serverless, OpenAI-compatible inference for open-weight models (Llama, Mistral, Qwen, DeepSeek, etc.), optionally scoped to a Scaleway Project |
 | **SiliconFlow** | Chinese aggregator |
@@ -227,6 +227,18 @@ The following providers are **aggregators** — they host models from multiple u
 | **Volcengine (Doubao)** | ByteDance's cloud (hosts Doubao + third-party) |
 
 ---
+
+### Gnani AI configuration
+
+In model providers, select **Gnani AI**, enter a [Gnani dashboard API key](https://app.gnani.ai/voice), and select the models to enable.
+
+| Model | Behavior |
+| --- | --- |
+| [Evon v3.5](https://docs.gnani.ai/api/LLM/overview.md) | Chat, streaming, function calling and token usage. |
+| [Prisma v3.0 and v2.5](https://docs.gnani.ai/api/STT/speech-to-text.md) | v3.0 detects the language. v2.5 defaults to English. Set `asr_config.params.language_code` to override. Recordings that exceed the 30-second REST limit use batch transcription. The direct upload limit is 10 MiB. |
+| [Timbre v3.0 and v2.5](https://docs.gnani.ai/api/TTS/tts-inference.md) | The default is MP3 with automatic language selection. Set `tts_config.format` for the audio container and `tts_config.params` for `voice`, `language`, `speed`, `sample_rate` or MP3 `bitrate`. Choose a voice supported by the selected model. |
+
+On the provider speech endpoint, each streaming `[MESSAGE]` event contains one base64-encoded audio chunk. Decode each chunk before concatenating the bytes.
 
 ## How to Add a New Model
 

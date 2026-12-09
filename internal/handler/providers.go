@@ -18,6 +18,7 @@ package handler
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1556,7 +1557,8 @@ func (h *ProviderHandler) AudioSpeech(c *gin.Context) {
 					c.SSEvent("done", "[DONE]")
 					return nil
 				}
-				message := fmt.Sprintf("[MESSAGE]%s", *content)
+				// SSE is UTF-8 text. Encode each binary audio chunk independently.
+				message := "[MESSAGE]" + base64.StdEncoding.EncodeToString([]byte(*content))
 				c.SSEvent("message", message)
 				c.Writer.Flush()
 			}
