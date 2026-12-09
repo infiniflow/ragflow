@@ -695,29 +695,48 @@ func TestResetRunGaugeKeepsRetryingUntilTheWorkerStops(t *testing.T) {
 		t.Fatalf("close the test database: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan struct{})
+	start := time.Now()
 	go func() {
 		defer close(done)
 		ingestor.resetRunGauge(ctx, handle, &entity.IngestionTask{ID: taskID, DocumentID: docID}, nil)
 	}()
-	// The reset must block while the worker owns the delivery, not give up
-	// after its delay schedule runs out.
 	select {
 	case <-done:
 		t.Fatal("resetRunGauge returned while the worker still owned the delivery")
 	case <-time.After(200 * time.Millisecond):
 	}
+	// Wait out the whole fixed schedule (250ms + 1s) the reset used to stop
+	// after. A reset that gave up once that schedule ran out would have
+	// returned by now; only one that repeats the last delay is still blocked.
+	remaining := gaugeResetScheduleWindow - time.Since(start)
+	if remaining <= 0 {
+		t.Fatalf("the first checkpoint already outlasted the %s retry schedule", gaugeResetScheduleWindow)
+	}
+	select {
+	case <-done:
+		t.Fatal("resetRunGauge gave up once its delay schedule ran out while the worker still owned the delivery")
+	case <-time.After(remaining):
+	}
+	cancel()
 	select {
 	case <-done:
 	case <-time.After(20 * time.Second):
 		t.Fatal("resetRunGauge never returned after the worker stopped")
 	}
-	if got := handle.inProgress.Load(); got == 0 {
-		t.Fatal("expected the delivery to be renewed while the reset kept failing")
+	// Two retries fall inside that window, so the delivery must have been
+	// renewed at least twice before the worker stopped.
+	if got := handle.inProgress.Load(); got < 2 {
+		t.Fatalf("in-flight renewals while the reset kept failing = %d, want the delivery renewed across the whole window", got)
 	}
 }
+
+// gaugeResetScheduleWindow is the length of the retry schedule the gauge reset
+// used to stop after. It is a lower bound for the blocking window the test
+// above asserts, so a fixed-schedule implementation cannot pass it.
+const gaugeResetScheduleWindow = 1500 * time.Millisecond
 
 // The settlement bookkeeping - the run ledger, the snapshot and the gauge reset
 // - reaches the database, and any of those writes can block long enough for the
