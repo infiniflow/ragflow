@@ -3594,7 +3594,7 @@
         {
             "name": "Gnani AI",
             "logo": "",
-            "tags": "LLM",
+            "tags": "LLM,SPEECH2TEXT",
             "status": "1",
             "llm": [],
             "url": "https://api.vachana.ai"

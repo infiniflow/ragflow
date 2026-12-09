@@ -4,7 +4,8 @@
     "default": "https://api.vachana.ai"
   },
   "url_suffix": {
-    "chat": "v1/chat/completions"
+    "chat": "v1/chat/completions",
+    "asr": "stt/v3"
   },
   "class": "gnani",
   "models": [
@@ -21,6 +22,18 @@
       "thinking": {
         "default_value": true
       }
+    },
+    {
+      "name": "prisma-v3.0",
+      "model_types": [
+        "asr"
+      ]
+    },
+    {
+      "name": "prisma-v2.5",
+      "model_types": [
+        "asr"
+      ]
     }
   ]
 }
