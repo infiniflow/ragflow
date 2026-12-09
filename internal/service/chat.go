@@ -1133,6 +1133,11 @@ func validatePromptConfigParameters(promptConfig map[string]interface{}) error {
 }
 
 func validateChatLLMSetting(setting map[string]interface{}) error {
+	if value, exists := setting["repetition_penalty"]; exists {
+		if _, ok := chatConfigRepetitionPenalty(value); !ok {
+			return errors.New("`llm_setting.repetition_penalty` must be a finite number greater than 0")
+		}
+	}
 	for _, field := range []string{"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens"} {
 		value, exists := setting[field]
 		if !exists {
