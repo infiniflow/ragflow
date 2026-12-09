@@ -51,10 +51,12 @@ func hasTableBoundary(boxes []pdf.TextBox, a, b pdf.Position) bool {
 	return false
 }
 
-var continuationMarker = regexp.MustCompile(`(?i)\bcontinued\b|续表|接上页|(?:^|[\s(（\p{Pd}])续(?:$|[\s)）\p{Pd}])`)
+// A standalone marker or a delimited suffix can describe a continuation.
+var continuationMarker = regexp.MustCompile(`(?i)(?:^` + continuationPhrase +
+	`|` + parenthesizedContinuation + `|\p{Pd}\s*` + continuationPhrase + `)$`)
 
 func isContinuationCaption(text string) bool {
-	return continuationMarker.MatchString(text) || reCaptionContinuation.MatchString(strings.TrimSpace(text))
+	return continuationMarker.MatchString(strings.TrimSpace(text))
 }
 
 func pageColumnsMatch(a, b pdf.TableItem, ar, br pdf.Position) bool {

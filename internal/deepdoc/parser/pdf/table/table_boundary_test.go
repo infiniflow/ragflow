@@ -32,16 +32,36 @@ func TestPageEdgeMatchesWholeTableAndKeepsRows(t *testing.T) {
 	if rows := RowsToStrings(got[0].Grid); !slices.EqualFunc(rows, wantRows, slices.Equal) {
 		t.Fatalf("want one header and the original rows, got %v", rows)
 	}
+}
 
-	newTitle.Top, newTitle.Bottom = 55, 70
-	got = MergeTablesAcrossPages([]pdf.TableItem{a, b}, nil, heights, []pdf.TextBox{newTitle})
-	if len(got) != 2 {
-		t.Fatalf("an unlabeled new table caption must block the link, got %d tables", len(got))
-	}
-	newTitle.Text = "Table 2, we present the results."
-	got = MergeTablesAcrossPages([]pdf.TableItem{a, b}, nil, heights, []pdf.TextBox{newTitle})
-	if len(got) != 1 {
-		t.Fatalf("a body reference must not block the link, got %d tables", len(got))
+func TestPageEdgeContinuationMarkersAndNewHeadings(t *testing.T) {
+	header := []string{"ID", "Name"}
+	a := previewTable(header, []string{"1", "Alice"})
+	b := previewTable(header, []string{"2", "Bob"})
+	a.HeaderRows, b.HeaderRows = 1, 1
+	a.Positions[0] = pdf.Position{PageNumbers: []int{0}, Left: 80, Right: 500, Top: 510, Bottom: 780}
+	b.Positions[0] = pdf.Position{PageNumbers: []int{1}, Left: 81, Right: 501, Top: 75, Bottom: 330}
+	heights := map[int]float64{0: 842, 1: 842}
+	for _, tc := range []struct {
+		text, layout string
+		want         int
+	}{
+		{"3.2 Continued education", pdf.LayoutTypeTitle, 2},
+		{"Table 2: Continued fractions", "", 2},
+		{"Table 2: Results", "", 2},
+		{"Table 1 (cont.)", "", 1},
+		{"Table 1 (cont’d)", "", 1},
+		{"Detailed results — continued", pdf.LayoutTypeTitle, 1},
+		{"Table 2, we present the results.", "", 1},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			box := pdf.TextBox{PageNumber: 1, HasPageNumber: true, Text: tc.text, LayoutType: tc.layout,
+				X0: 110, X1: 260, Top: 55, Bottom: 70}
+			got := MergeTablesAcrossPages([]pdf.TableItem{a, b}, nil, heights, []pdf.TextBox{box})
+			if len(got) != tc.want {
+				t.Fatalf("got %d tables, want %d", len(got), tc.want)
+			}
+		})
 	}
 }
 
@@ -100,7 +120,7 @@ func TestPageEdgeContinuationCaptionKeepsUnclassifiedLeadingRow(t *testing.T) {
 }
 
 func TestContinuationMarkersDoNotRequireATableNumber(t *testing.T) {
-	for _, title := range []string{"Detailed results — continued", "Table 2 Revenue (continued)", "明细（续）", "接上页", "续表"} {
+	for _, title := range []string{"Table 2 Revenue (continued)", "明细（续）", "（cont’d）", "(cont.)", " continued ", "接上页", "续表"} {
 		if !isContinuationCaption(title) {
 			t.Errorf("continuation marker missed in %q", title)
 		}

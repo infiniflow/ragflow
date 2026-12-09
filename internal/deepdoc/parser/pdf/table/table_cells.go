@@ -458,9 +458,11 @@ var (
 	reEnglishFigureCaptionPrefix = regexp.MustCompile(`(?i)^(?:Fig\.?\s*|Figure\s+)\d+`)
 )
 
-// reCaptionContinuation matches the parenthesised continuations that extend a
-// caption rather than cite it.
-var reCaptionContinuation = regexp.MustCompile(`(?i)^\(\s*(?:continued(?:\s+on\s+next\s+page)?|cont(?:['’]?d|\.)?|续表|续)\s*\)`)
+const continuationPhrase = `(?:continued(?:\s+on\s+next\s+page)?|cont(?:['’]?d|\.)?|续表|续|接上页)`
+const parenthesizedContinuation = `[(（]\s*` + continuationPhrase + `\s*[)）]`
+
+// reCaptionContinuation matches a parenthesized marker after a table number.
+var reCaptionContinuation = regexp.MustCompile(`(?i)^` + parenthesizedContinuation)
 
 // rePanelCaption matches a panel label that introduces the panel's title
 // ("Table 2 (a) Confusion matrix", "Table 1 (iv) Confusion matrix",
