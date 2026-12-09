@@ -287,10 +287,19 @@ func TestQueryBuilder_Question(t *testing.T) {
 			tbl:      "test",
 			minMatch: 0.5,
 			checkExpr: func(expr *types.MatchTextExpr) bool {
-				return expr != nil && strings.Contains(expr.MatchingText, "bug-1234")
+				return expr != nil && strings.Contains(expr.MatchingText, "bug") && strings.Contains(expr.MatchingText, "1234")
 			},
 			checkKeywords: func(keywords []string) bool {
-				return len(keywords) > 0
+				hasBug, hasNum := false, false
+				for _, kw := range keywords {
+					if kw == "bug" {
+						hasBug = true
+					}
+					if kw == "1234" {
+						hasNum = true
+					}
+				}
+				return hasBug && hasNum
 			},
 		},
 		{
@@ -299,10 +308,20 @@ func TestQueryBuilder_Question(t *testing.T) {
 			tbl:      "test",
 			minMatch: 0.5,
 			checkExpr: func(expr *types.MatchTextExpr) bool {
-				return expr != nil && strings.Contains(expr.MatchingText, "key-1")
+				return expr != nil && strings.Contains(expr.MatchingText, "key") &&
+					(strings.Contains(expr.MatchingText, "(1^") || strings.Contains(expr.MatchingText, "key-1"))
 			},
 			checkKeywords: func(keywords []string) bool {
-				return len(keywords) > 0
+				hasKey, hasOne := false, false
+				for _, kw := range keywords {
+					if kw == "key" {
+						hasKey = true
+					}
+					if kw == "1" {
+						hasOne = true
+					}
+				}
+				return hasKey && hasOne
 			},
 		},
 		{
