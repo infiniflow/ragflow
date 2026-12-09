@@ -175,6 +175,62 @@ func ListReadableDocumentIDs(ctx context.Context, db *gorm.DB, datasetIDs, candi
 	return documentIDs, nil
 }
 
+// DocumentScopeCoverageThreshold is the readable-document count at which the
+// coverage check starts running. Below it a caller keeps sending the explicit
+// id list: a list that small cannot exceed a stock terms-query limit, so the
+// extra COUNT on every search is not worth paying.
+const DocumentScopeCoverageThreshold = 65536
+
+// DocumentScopeCoversAllDocuments reports whether readableIDs provably equals
+// every document row in datasetIDs.
+//
+// readableIDs comes from ListReadableDocumentIDs, so every id is a valid
+// document belonging to one of datasetIDs: the list is a subset of those rows.
+// Comparing its length with the unfiltered row count therefore proves set
+// equality, and equality is what lets a caller drop the doc_id filter and scope
+// by kb_id alone without widening what the user can see.
+//
+// The count deliberately omits the status predicate the read scope applies. A
+// dataset holding any non-valid document can never reach the total, so coverage
+// is refused and the caller keeps the explicit id list. That is the
+// conservative outcome: a non-valid document's chunks may still be available in
+// the doc engine, so kb_id alone would surface them.
+func DocumentScopeCoversAllDocuments(ctx context.Context, db *gorm.DB, datasetIDs, readableIDs []string) (bool, error) {
+	return documentScopeCoversAllDocuments(ctx, db, datasetIDs, readableIDs, DocumentScopeCoverageThreshold)
+}
+
+func documentScopeCoversAllDocuments(ctx context.Context, db *gorm.DB, datasetIDs, readableIDs []string, minCount int) (bool, error) {
+	if len(readableIDs) < minCount {
+		return false, nil
+	}
+
+	ids := make([]string, 0, len(datasetIDs))
+	for _, id := range datasetIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			ids = append(ids, trimmed)
+		}
+	}
+	ids = uniqueStringValues(ids)
+	if len(ids) == 0 {
+		return false, nil
+	}
+
+	seen := make(map[string]struct{}, len(readableIDs))
+	for _, id := range readableIDs {
+		if id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+
+	var total int64
+	if err := db.WithContext(ctx).Table("document").
+		Where("document.kb_id IN ?", ids).
+		Count(&total).Error; err != nil {
+		return false, err
+	}
+	return int64(len(seen)) == total, nil
+}
+
 func queryScopeForIDs(kind ResourceKind, ids []string) QueryScope {
 	table, ok := resourceTable(kind)
 	if !ok {

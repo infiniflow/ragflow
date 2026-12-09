@@ -1126,6 +1126,54 @@ func (s *IngestionTaskService) ScheduleCreatedTasks(ctx context.Context) error {
 	return recoveryErr
 }
 
+// RepublishStaleScheduledTasks republishes SCHEDULED tasks whose last status
+// write predates beforeMillis.
+//
+// A SCHEDULED row can outlive its broker message: JetStream stops redelivering
+// after MaxDeliver, or the row was routed to a lane no ingestor drains. The row
+// is then stranded — no consumer will ever see it again, and the document
+// cannot be re-parsed because the ingest path treats SCHEDULED as in-flight.
+//
+// The caller must only invoke this while the broker holds no pending or
+// unacknowledged messages. A SCHEDULED row that is merely waiting in a backlog
+// is legitimate, and claimTask deduplicates only within one process, so
+// republishing it would let a second ingestor execute the same document.
+//
+// ClaimStaleStatus makes the republish exclusive across ingestor replicas.
+func (s *IngestionTaskService) RepublishStaleScheduledTasks(ctx context.Context, beforeMillis int64, batchSize int, kbCache map[string]*entity.Knowledgebase) (int, error) {
+	tasks, err := s.ingestionTaskDAO.ListByStatusUpdatedBefore(ctx, dao.DB, common.SCHEDULED, beforeMillis, batchSize)
+	if err != nil {
+		return 0, err
+	}
+	if kbCache == nil {
+		kbCache = make(map[string]*entity.Knowledgebase)
+	}
+
+	nowMillis := time.Now().UnixMilli()
+	republished := 0
+	for _, task := range tasks {
+		won, err := s.ingestionTaskDAO.ClaimStaleStatus(ctx, dao.DB, task.ID, common.SCHEDULED, beforeMillis, nowMillis)
+		if err != nil {
+			common.Warn(fmt.Sprintf("claim stranded SCHEDULED task %s: %v", task.ID, err))
+			continue
+		}
+		if !won {
+			continue
+		}
+		subject, err := s.enqueueTask(ctx, task, kbCache)
+		if err != nil {
+			// Keep the row SCHEDULED. The claim already pushed update_time
+			// forward, which spaces retries out, and a transient broker outage
+			// must not mark queued work FAILED.
+			common.Warn(fmt.Sprintf("republish stranded SCHEDULED task %s: %v", task.ID, err))
+			continue
+		}
+		republished++
+		common.Warn(fmt.Sprintf("republished stranded SCHEDULED task %s for document %s on subject %s", task.ID, task.DocumentID, subject))
+	}
+	return republished, nil
+}
+
 // settlePublishFailure closes the already-numbered run after a broker publish
 // failure. The number is an immutable document ledger entry, so rolling the
 // task back or deleting the log would allow a future request to reuse it.

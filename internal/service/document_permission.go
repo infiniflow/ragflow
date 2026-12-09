@@ -50,6 +50,13 @@ func CheckDatasetWriteAccess(ctx context.Context, datasetID string, operation pe
 	}, datasetOperation)
 }
 
+// DocumentScopeCoversAllDocuments reports whether readableIDs provably equals
+// every document row of datasetIDs, so a search can scope by kb_id instead of
+// materializing the whole id list.
+func DocumentScopeCoversAllDocuments(ctx context.Context, datasetIDs, readableIDs []string) (bool, error) {
+	return permission.DocumentScopeCoversAllDocuments(ctx, dao.DB, datasetIDs, readableIDs)
+}
+
 // PrepareDocumentWriteCheck batches authorization for documents in one dataset.
 // The returned checker preserves individual errors for denied or missing rows.
 func PrepareDocumentWriteCheck(ctx context.Context, datasetID string, documentIDs []string, datasetOperation, documentOperation permission.Operation) func(string) error {
