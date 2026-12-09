@@ -1407,11 +1407,20 @@ func (e *Ingestor) completeTask(ctx context.Context, task *entity.IngestionTask)
 // it; it returns an empty status and a non-terminal (transient) error only for
 // retry-worthy DB failures.
 func (e *Ingestor) completeOrSettle(ctx context.Context, task *entity.IngestionTask) (entity.TaskStatus, bool, error) {
-	if err := e.ingestionTaskSvc.MarkCompleted(ctx, task.ID); err != nil {
+	performed, err := e.ingestionTaskSvc.MarkCompleted(ctx, task.ID)
+	if err != nil {
 		if isTerminalTransitionError(err) {
 			return e.settleToTerminal(ctx, task)
 		}
 		return "", false, err
+	}
+	if !performed {
+		// The task was already terminal when this call read it, so another
+		// worker (or a concurrent stop) recorded that run's outcome. A nil error
+		// alone does not make it ours: settle to the state that exists and let
+		// owned stay false, or the run would get a second terminal entry for an
+		// outcome this delivery never wrote.
+		return e.settleToTerminal(ctx, task)
 	}
 	return entity.TaskStatusDone, true, nil
 }

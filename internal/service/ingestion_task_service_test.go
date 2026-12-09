@@ -607,7 +607,7 @@ func TestIngestionTaskServiceMarkCompletedRejectsNonRunningTask(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(ctx, "task-1"); err == nil {
+	if _, err := svc.MarkCompleted(ctx, "task-1"); err == nil {
 		t.Fatal("expected MarkCompleted to reject non-running task")
 	}
 	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
@@ -629,7 +629,7 @@ func TestIngestionTaskServiceMarkCompletedUpdatesTaskStatus(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(ctx, "task-1"); err != nil {
+	if _, err := svc.MarkCompleted(ctx, "task-1"); err != nil {
 		t.Fatalf("MarkCompleted failed: %v", err)
 	}
 	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
@@ -694,7 +694,7 @@ func TestIngestionTaskServiceMarkCompletedReturnsTaskIDInTransitionError(t *test
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	err := svc.MarkCompleted(ctx, "task-1")
+	_, err := svc.MarkCompleted(ctx, "task-1")
 	var transitionErr *InvalidTaskTransitionError
 	if !errors.As(err, &transitionErr) {
 		t.Fatalf("expected InvalidTaskTransitionError, got %T", err)
@@ -1920,8 +1920,10 @@ func TestIngestionTaskServiceMarkCompletedIdempotentOnAlreadyTerminal(t *testing
 
 	ctx := t.Context()
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(ctx, "task-1"); err != nil {
+	if performed, err := svc.MarkCompleted(ctx, "task-1"); err != nil {
 		t.Fatalf("MarkCompleted on already FAILED task should be idempotent, got: %v", err)
+	} else if performed {
+		t.Fatal("MarkCompleted on an already FAILED task reported a transition it did not make")
 	}
 }
 

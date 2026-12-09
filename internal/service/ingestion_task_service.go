@@ -708,20 +708,26 @@ func (s *IngestionTaskService) PrepareDocumentTaskForCleanup(ctx context.Context
 	}
 }
 
-func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID string) error {
+// MarkCompleted transitions a task to COMPLETED and emits a lifecycle event. It
+// reports whether this call performed the transition: a task another worker (or
+// a concurrent stop) already settled returns (false, nil). The distinction is
+// the same one MarkFailed draws and callers need it for the same reason — a nil
+// error says the task is terminal, not that this delivery is the one that made
+// it terminal, and only the latter earns the run ledger and progress entries.
+func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID string) (bool, error) {
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if task.Status == common.COMPLETED || task.Status == common.STOPPED || task.Status == common.FAILED {
-		return nil // already terminal, idempotent — mirrors MarkStopped
+		return false, nil // already terminal, idempotent — mirrors MarkStopped
 	}
 	updated, err := s.transition(ctx, taskID, common.COMPLETED)
 	if err != nil {
-		return err
+		return false, err
 	}
 	s.emitLifecycleEvent(ctx, updated, common.COMPLETED, "")
-	return nil
+	return true, nil
 }
 
 // MarkFailed transitions a task to FAILED and emits a lifecycle event carrying
