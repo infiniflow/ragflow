@@ -1630,6 +1630,15 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceFieldZendeskDomain: 'Zendesk 域名',
       dataSourceFieldZendeskEmail: 'Zendesk 邮箱',
       dataSourceFieldZendeskToken: 'Zendesk 令牌',
+      dataSourceFieldTaskadeToken: '个人访问令牌',
+      dataSourceFieldTaskadeTokenTip:
+        '在 Taskade 的 Settings > API 中创建个人访问令牌。RAGFlow 仅使用它读取数据。',
+      dataSourceFieldTaskadeWorkspaceIds: '工作区 ID',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        '可选。以逗号分隔的 Taskade 工作区 ID。留空则同步该令牌可读取的所有工作区。',
+      dataSourceFieldTaskadeIncludeNotes: '包含任务备注',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        '读取每个任务的备注。每个任务需要一次 API 请求，因此大型工作区同步较慢。',
       dataSourceFieldMaydayClientId: '客户端 ID',
       dataSourceFieldMaydayClientSecret: '客户端密钥',
       dataSourceFieldMaydayBaseUrl: 'API 基础 URL',
@@ -1819,6 +1828,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       gitlabDescription:
         '连接 GitLab，同步仓库、Issue、合并请求（MR）及相关文档内容。',
       asanaDescription: '连接 Asana，同步工作区中的文件。',
+      taskadeDescription:
+        '连接 Taskade，将项目及其任务和任务备注同步为 Markdown 文档。',
       imapDescription:
         '连接你的 IMAP 邮箱，同步指定mailboxes中的邮件，用于知识检索与分析',
       r2Description: '连接你的 Cloudflare R2 存储桶以导入和同步文件。',

@@ -450,6 +450,24 @@ Click **Test connection** to check the completed settings, then **Confirm** to c
 
 ![Asana](https://raw.githubusercontent.com/infiniflow/ragflow-docs/2ee87008723d56cb6ebf0e9c92f6ef2ad1a45254/images/Asana.jpg)
 
+## Taskade
+
+The Taskade data source connects to the [Taskade REST API](https://www.taskade.com/api/documentation/v1) and synchronizes projects to a RAGFlow Dataset. Each project is stored as one Markdown document: the project title, its tasks as a nested list with completed tasks marked `[x]`, and the note of each task under that task. Each document carries the metadata `project_id`, `workspace_id`, `workspace_name`, `folder_id`, `folder_name`, `completed` (`"true"` or `"false"`), and `url`.
+
+The Taskade API has no filter for recently changed projects, so every sync reads every project in the selected workspaces. RAGFlow skips the projects whose content did not change. The connector reads only, waits 2 seconds between API requests to stay within the Taskade rate limit, and retries a rate-limited request after the time in `Retry-After`.
+
+**Requirements**: A Taskade personal access token. Create it in Taskade under **Settings > API**. The token reads what its owner can read.
+
+**Configuration parameters**:
+
+- **Name**: Enter a name for the connection.
+- **Personal access token**: Enter the Taskade token. It starts with `tskdp_`.
+- **Workspace IDs**: Optional. Comma-separated Taskade workspace IDs. Leave blank to sync every workspace the token can read.
+- **Include task notes**: On by default. Reads the note of every task. This needs one API request for each task, so a large workspace syncs more slowly. Turn it off to sync task text only.
+- **Sync deleted files**: Enable to remove projects that were deleted in Taskade, or that the token can no longer read, from the Dataset. The cleanup is skipped when the selected workspaces list no project.
+
+Click **Test connection** to check the completed settings, then **Confirm** to create the connection.
+
 ## Gmail
 
 The Gmail data source is used to synchronize Gmail email content to a RAGFlow Dataset. After configuration, customer service emails, business correspondence, and historical communication records can be queried and reused.

@@ -1636,6 +1636,15 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldZendeskDomain: 'Zendesk Domain',
       dataSourceFieldZendeskEmail: 'Zendesk Email',
       dataSourceFieldZendeskToken: 'Zendesk Token',
+      dataSourceFieldTaskadeToken: 'Personal access token',
+      dataSourceFieldTaskadeTokenTip:
+        'Create a personal access token in Taskade under Settings > API. RAGFlow only reads with it.',
+      dataSourceFieldTaskadeWorkspaceIds: 'Workspace IDs',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        'Optional. Comma-separated Taskade workspace IDs. Leave blank to sync every workspace the token can read.',
+      dataSourceFieldTaskadeIncludeNotes: 'Include task notes',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        'Reads the note of every task. This needs one API request for each task, so a large workspace syncs more slowly.',
       dataSourceFieldMaydayClientId: 'Client ID',
       dataSourceFieldMaydayClientSecret: 'Client secret',
       dataSourceFieldMaydayBaseUrl: 'API base URL',
@@ -1965,6 +1974,8 @@ Example: Virtual Hosted Style`,
         'Connect GitLab to sync repositories, issues, merge requests, and related documentation.',
       asanaDescription:
         'Connect to Asana and synchronize files from a specified workspace.',
+      taskadeDescription:
+        'Connect Taskade to sync projects, with their tasks and task notes, as Markdown documents.',
       imapDescription:
         'Connect to your IMAP mailbox to sync emails for knowledge retrieval.',
       dropboxAccessTokenTip:
