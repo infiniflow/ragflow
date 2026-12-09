@@ -32,6 +32,7 @@ from quart import (
     has_app_context,
 )
 from werkzeug.exceptions import BadRequest as WerkzeugBadRequest
+from werkzeug.exceptions import Unauthorized as WerkzeugUnauthorized
 
 try:
     from quart.exceptions import BadRequest as QuartBadRequest
@@ -136,14 +137,11 @@ def get_data_error_result(code=RetCode.DATA_ERROR, message="Sorry! Data missing!
 def server_error_response(e):
     # Quart invokes this handler outside the original except block, so we must pass exc_info manually.
     logging.error("Unhandled exception during request", exc_info=(type(e), e, e.__traceback__))
-    try:
-        msg = repr(e).lower()
-        if getattr(e, "code", None) == 401 or ("unauthorized" in msg) or ("401" in msg):
-            resp = get_json_result(code=RetCode.UNAUTHORIZED, message="Unauthorized")
-            resp.status_code = RetCode.UNAUTHORIZED
-            return resp
-    except Exception as ex:
-        logging.warning(f"error checking authorization: {ex}")
+    # Upstream model authentication failures are application errors, not request authentication failures.
+    if isinstance(e, WerkzeugUnauthorized):
+        resp = get_json_result(code=RetCode.UNAUTHORIZED, message="Unauthorized")
+        resp.status_code = RetCode.UNAUTHORIZED
+        return resp
 
     if repr(e).find("index_not_found_exception") >= 0:
         return get_json_result(code=RetCode.EXCEPTION_ERROR, message="No chunk found, please upload file and parse it.")
@@ -411,12 +409,27 @@ def get_parser_config(chunk_method, parser_config):
         merged_config = deep_merge(base_defaults, default_config)
         merged_config = deep_merge(merged_config, parser_config)
 
-    # Flatten parent_child config into children_delimiter for the execution layer
+    # Flatten parent_child config into children_delimiter for the execution
+    # layer. children_delimiter must stay unconditional: the SDK contract
+    # tests expect the default naive config to carry children_delimiter "".
+    # enable_children is a flattened convenience flag and is only emitted for
+    # payloads that explicitly carry a parent_child block, so pure defaults
+    # keep the historical key set.
+    # An explicitly supplied but empty parent_child mapping still means
+    # "parent-child chunking disabled", so it has to take the disabled branch
+    # as well: the truthiness check alone skipped the flattening entirely and
+    # dropped both flattened keys for chunk methods without a parent_child
+    # default (qa, tag, ...).
     pc = merged_config.get("parent_child", {})
+    explicit_parent_child = bool(parser_config) and "parent_child" in parser_config
     if pc.get("use_parent_child"):
         merged_config["children_delimiter"] = pc.get("children_delimiter", "\n")
-    elif pc:
+        if explicit_parent_child:
+            merged_config["enable_children"] = True
+    elif pc or explicit_parent_child:
         merged_config["children_delimiter"] = ""
+        if explicit_parent_child:
+            merged_config["enable_children"] = False
 
     return merged_config
 

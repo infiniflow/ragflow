@@ -173,3 +173,23 @@ def test_the_knowledgebase_argument_is_authoritative(os_conn):
     conn, seen = os_conn
     conn.update({"exists": "pagerank_fea", "kb_id": "kb-B"}, {"remove": "pagerank_fea"}, "ragflow_tenant1", "kb-A")
     assert _kb_filters(seen) == [{"term": {"kb_id": "kb-A"}}]
+
+
+def _must_not(seen: dict) -> list[dict]:
+    return seen["query"].to_dict()["bool"].get("must_not", [])
+
+
+def test_update_with_must_not_exists_excludes_those_documents(os_conn):
+    # update_document_status_only passes {"doc_id": ..., "must_not": {"exists": "compile_kwd"}}.
+    conn, seen = os_conn
+    result = conn.update({"doc_id": "doc-1", "must_not": {"exists": "compile_kwd"}}, {"available_int": 0}, "ragflow_tenant1", "kb-A")
+    assert result is True
+    assert _must_not(seen) == [{"exists": {"field": "compile_kwd"}}]
+    assert {"term": {"doc_id": "doc-1"}} in _filters(seen)
+    assert {"term": {"kb_id": "kb-A"}} in _filters(seen)
+
+
+def test_update_without_must_not_builds_no_must_not_clause(os_conn):
+    conn, seen = os_conn
+    conn.update({"doc_id": "doc-1"}, {"available_int": 0}, "ragflow_tenant1", "kb-A")
+    assert _must_not(seen) == []

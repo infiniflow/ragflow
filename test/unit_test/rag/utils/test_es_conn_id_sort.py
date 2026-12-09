@@ -88,6 +88,9 @@ def _make_es_connection():
     cls = _resolve_es_connection_class()
     conn = cls.__new__(cls)
     conn.logger = MagicMock()
+    # ``id`` is a keyword field, so ``_id_sort_field`` resolves it to ``id``.
+    conn.es = MagicMock()
+    conn.es.indices.get_field_mapping.return_value = {"idx": {"mappings": {"id": {"mapping": {"id": {"type": "keyword"}}}}}}
     return conn
 
 
