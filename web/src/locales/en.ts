@@ -1591,7 +1591,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldR2AccessKeyId: 'R2 Access Key ID',
       dataSourceFieldR2SecretAccessKey: 'R2 Secret Access Key',
       dataSourceFieldNotionIntegrationToken: 'Notion Integration Token',
-      dataSourceFieldRootPageId: 'Root Page Id',
+      dataSourceFieldRootPageId: 'Root Page ID',
       dataSourceFieldDiscordBotToken: 'Discord Bot Token',
       dataSourceFieldServerIds: 'Server IDs',
       dataSourceFieldChannels: 'Channels',
@@ -2217,7 +2217,7 @@ Example: Virtual Hosted Style`,
       restApiTestSuccess: 'REST API connector validated successfully.',
       restApiTestFailed:
         'REST API connector validation failed. Please check your configuration and logs.',
-      dataSourceTestConnection: 'Test connection',
+      dataSourceTestConnection: 'Verify',
       dataSourceTestSuccess: 'Data source connection validated successfully.',
       dataSourceTestFailed:
         'Data source connection validation failed. Please check your configuration and logs.',
