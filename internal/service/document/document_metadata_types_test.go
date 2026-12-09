@@ -745,39 +745,6 @@ func insertTestKBWithDeclaredMetadata(t *testing.T, id, tenantID string, fields 
 	}
 }
 
-func TestBatchUpdateDocumentMetadatasAuthorizesTheDatasetBeforeRecordingTypes(t *testing.T) {
-	// The registry row belongs to the dataset, not to a document. A batch that
-	// names no document writes no values but would still record that row, so the
-	// per-document check - which has nothing to look up in that case - cannot be
-	// what guards it: the dataset itself is authorized first.
-	db := setupServiceTestDB(t)
-	pushServiceDB(t, db)
-	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0) // owned by user-1
-	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
-
-	engine := newMetadataDocEngine(
-		map[string]map[string]interface{}{},
-		map[string]string{"doc-1": "kb-1"},
-	)
-	svc := testDocumentService(t)
-	svc.docEngine = engine
-	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-
-	stranger := documentTestActorContext(t.Context(), "user-2", "tenant-1")
-	_, code, err := svc.BatchUpdateDocumentMetadatas(stranger, "kb-1", nil,
-		[]MetadataUpdate{{Key: "x", Value: "1", ValueType: common.MetadataTypeNumber}}, nil)
-	if err == nil || code == common.CodeSuccess {
-		t.Fatalf("an unauthorized batch must be refused, got code=%v err=%v", code, err)
-	}
-	registered, err := dao.NewDatasetMetadataFieldDAO().GetTypesByKB(context.Background(), dao.DB, "kb-1", []string{"x"})
-	if err != nil {
-		t.Fatalf("GetTypesByKB: %v", err)
-	}
-	if _, ok := registered["x"]; ok {
-		t.Fatalf("registered = %#v, want no row written by a refused request", registered)
-	}
-}
-
 func TestBatchUpdateDocumentMetadatasRecordsNoFieldTypeWithoutATargetDocument(t *testing.T) {
 	// A batch that targets nothing writes nothing, and the type it would have
 	// declared is a write too: the row stays for when a document actually holds

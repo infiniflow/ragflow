@@ -538,13 +538,22 @@ func setupConcurrentServiceTestDB(t *testing.T) *gorm.DB {
 	return setupServiceTestDBWithDSN(t, dsn)
 }
 
+type testDBLogger struct {
+	logger.Interface
+}
+
+func (l testDBLogger) LogMode(level logger.LogLevel) logger.Interface {
+	return testDBLogger{l.Interface.LogMode(level)}
+}
+
+func (l testDBLogger) Trace(ctx context.Context, _ time.Time, _ func() (string, int64), err error) {
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		l.Error(ctx, "%v", err)
+	}
+}
+
 func newTestDBLogger() logger.Interface {
-	return logger.New(log.New(os.Stdout, "\r\n", log.LstdFlags), logger.Config{
-		SlowThreshold:             200 * time.Millisecond,
-		LogLevel:                  logger.Warn,
-		IgnoreRecordNotFoundError: true,
-		Colorful:                  true,
-	})
+	return testDBLogger{logger.New(log.New(os.Stdout, "", log.LstdFlags), logger.Config{LogLevel: logger.Error})}
 }
 
 func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
