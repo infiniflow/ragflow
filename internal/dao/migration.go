@@ -156,9 +156,12 @@ func dropAbandonedModelGroupTables(ctx context.Context, db *gorm.DB) error {
 // current width and only issues DDL when the column is narrower than the
 // target.
 //
-// On MySQL, widening a VARCHAR column changes its length prefix and can
-// rebuild the table. Run it through the standalone --migrate action during a
-// maintenance window.
+// On MySQL with utf8mb4, widening pipeline_title from varchar(32) to
+// varchar(255) crosses the 1-byte/2-byte length-prefix boundary and requires
+// ALGORITHM=COPY. tenant.name stays inside the 2-byte-prefix range (varchar(100)
+// to varchar(128)) and uses ALGORITHM=INPLACE, which may still rebuild the
+// table in place. Both are full-table-copy level, so run them through the
+// standalone --migrate action during a maintenance window.
 func migrateColumnWidths(ctx context.Context, db *gorm.DB) error {
 	specs := []struct {
 		model  any

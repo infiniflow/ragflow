@@ -234,6 +234,10 @@ func migrateAPITokenUserID(ctx context.Context, db *gorm.DB) error {
 }
 
 // migrateInvitedByNullable allows tenant membership requests without an inviter.
+// On MySQL the NOT NULL -> NULL change uses ALGORITHM=INPLACE and is intentionally
+// kept because a nullable invited_by is part of the membership schema contract.
+// Treat it as full-table-copy level: it is a one-time, table-wide DDL and is
+// applied through the --migrate action in a maintenance window.
 func migrateInvitedByNullable(ctx context.Context, db *gorm.DB) error {
 	migrator := db.WithContext(ctx).Migrator()
 	columns, err := migrator.ColumnTypes(&entity.UserTenant{})

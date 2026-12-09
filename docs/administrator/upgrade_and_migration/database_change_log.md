@@ -49,7 +49,7 @@ remove whole sync logs keep their behavior.
 
 The baseline runs from [the legacy migration wrapper](https://github.com/infiniflow/ragflow/blob/main/internal/migration/legacy.go).
 
-1. `RunMigrations` — manual, idempotent steps plus the two versioned tenant model steps. This includes `migrateColumnWidths`, which widens `pipeline_operation_log.pipeline_title`, `tenant.name`, and the `tenant_*id` model-reference columns only when the existing column is narrower. Runs *before* `AutoMigrate` because it has to observe the legacy schema.
+1. `RunMigrations` — manual, idempotent steps plus the two versioned tenant model steps. This includes `migrateColumnWidths`, which widens `pipeline_operation_log.pipeline_title` (`ALGORITHM=COPY`), `tenant.name` (`ALGORITHM=INPLACE`), and the `tenant_*id` model-reference columns only when the existing column is narrower. Runs *before* `AutoMigrate` because it has to observe the legacy schema.
 2. `migrateIngestionLogRunIdentity` — ingestion log columns and indexes.
 3. `migrateUserTenantDuplicates` — deduplicates memberships before `AutoMigrate` creates their unique index.
 4. `AutoMigrate` — converges every ORM model, including the compilation queue tables. Existing MySQL `datetime` columns retain their stored fractional-second precision.
@@ -216,7 +216,7 @@ The initial permission migration introduced these changes, now retained in the c
 
 | Table | Schema and data change |
 |-------|------------------------|
-| `user_tenant` | Makes `invited_by` nullable, widens `status` to `varchar(16)`, and adds unique index `idx_user_tenant_user_tenant (user_id, tenant_id)`. |
+| `user_tenant` | Makes `invited_by` nullable (MySQL `ALGORITHM=INPLACE`, one-time, full-table-copy level), preserves the stored `status varchar(1)` with no DB default on upgraded databases instead of widening it, and adds unique index `idx_user_tenant_user_tenant (user_id, tenant_id)`. New installs still use the declared `varchar(16) DEFAULT '1'`. |
 | `tenant_model_provider` | Adds `user_id varchar(32)` and fills missing or empty owners from `tenant_id`. |
 | `api_token` | Adds nullable `user_id varchar(32)` and fills missing or empty owners from `tenant_id`. |
 | `user_canvas` | Adds nullable `tenant_id varchar(32)` and fills missing or empty tenant IDs from `user_id`. |
@@ -590,11 +590,16 @@ tests that seed the historical table use a minimal local schema.
 
 `migrateColumnWidths` performs the width changes above. It reads
 `ColumnTypes().Length()` and only issues `ALTER COLUMN` when the current width is
-below the target. On MySQL with `utf8mb4`, widening a VARCHAR column changes its
-length prefix and can rebuild the table (for example `pipeline_title` from
-`varchar(32)` to `varchar(255)` rebuilding `pipeline_operation_log`); run
-`ragflow_server --migrate` in a maintenance window and confirm free disk space.
-The existing `pipeline_title` index is preserved.
+below the target. On MySQL with `utf8mb4`, each widening is a one-time,
+full-table-copy level DDL, but the algorithm differs:
+
+| Column | Change | MySQL algorithm |
+|--------|--------|-----------------|
+| `pipeline_operation_log.pipeline_title` | `varchar(32)` → `varchar(255)` | `COPY` — crosses the 1-byte/2-byte length-prefix boundary |
+| `tenant.name` | `varchar(100)` → `varchar(128)` | `INPLACE` — stays in the 2-byte-prefix range |
+
+Run `ragflow_server --migrate` in a maintenance window and confirm free disk
+space. The existing `pipeline_title` index is preserved.
 
 ### Data changes
 

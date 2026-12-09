@@ -244,6 +244,11 @@ var mysqlStoredColumnTypes = map[string]*regexp.Regexp{
 	"real":         regexp.MustCompile(`(?i)^(?:double|float)$`),
 	"short_status": regexp.MustCompile(`(?i)^varchar\(16\)$`),
 	"char1":        regexp.MustCompile(`(?i)^varchar\(1\)$`),
+	// The Python release stored user_tenant.status as varchar(1) while the Go
+	// model declares varchar(16). Both widths use the same utf8mb4 length
+	// prefix, so widening is INPLACE; keeping the stored width avoids that
+	// rebuild entirely.
+	"membership_status": regexp.MustCompile(`(?i)^varchar\((?:1|16)\)$`),
 	// The Python release's custom JSONField subclassed LongTextField, so the
 	// parser_config columns it created are longtext; the Go model declares
 	// type:json for them (a type change MySQL can only apply by copying the
@@ -281,11 +286,11 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 		return "integer", "6"
 	case "dialog.rerank_candidates_count":
 		return "integer", "64"
-	// api_4_conversation.duration and the dialog float columns: the Python
-	// release created them as double NOT NULL with defaults (0, 0.2, 0.3)
-	// while the Go model declares float64 without a default — gorm would
-	// MODIFY the column to drop the stored default on every first start.
-	// Adopt the stored default; new tables keep the plain double rendering.
+	// api_4_conversation.duration and the dialog float columns: existing
+	// installations may store float or double, NOT NULL, with or without a
+	// DB-level default, while the Go model declares float64 without a default.
+	// Preserve the stored width/default so no whole-table ALTER is issued;
+	// new tables keep the plain double rendering.
 	case "api_4_conversation.duration":
 		return "real", "0"
 	// api_4_conversation.errors: the stored column may be longtext while the
@@ -520,11 +525,13 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	// MODIFY each on the first Go start. Adopt the stored default state; new
 	// tables keep the declared rendering. user_tenant.status keeps the
 	// declared varchar(16) rendering for new tables while the stored
-	// varchar(1) stays untouched.
+	// varchar(1) stays untouched (INPLACE widening is avoided entirely).
 	case "user.color_schema":
 		return "category", "Bright"
 	case "user.status":
 		return "char1", ""
+	case "user_tenant.status":
+		return "membership_status", ""
 	// user is_authenticated / is_active / is_anonymous: same default
 	// reconciliation for the single-char flag columns.
 	case "user.is_authenticated":
