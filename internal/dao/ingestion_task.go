@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 
@@ -71,6 +73,23 @@ func (dao *IngestionTaskDAO) UpdateStatusIfCurrent(ctx context.Context, db *gorm
 		return false, result.Error
 	}
 	return result.RowsAffected == 1, nil
+}
+
+// RefreshRunning records a redelivery's claim before it can start executing.
+// Its write serializes with the stale reaper's conditional transition.
+func (dao *IngestionTaskDAO) RefreshRunning(ctx context.Context, db *gorm.DB, taskID string) error {
+	return db.WithContext(ctx).Model(&entity.IngestionTask{}).
+		Where("id = ? AND status = ?", taskID, common.RUNNING).
+		Update("update_time", time.Now().UnixMilli()).Error
+}
+
+// FailIfStaleRunning claims a stale task for terminal settlement. The caller
+// must hold the transaction open until it has written the run's terminal state.
+func (dao *IngestionTaskDAO) FailIfStaleRunning(ctx context.Context, db *gorm.DB, taskID string, cutoff int64) (bool, error) {
+	result := db.WithContext(ctx).Model(&entity.IngestionTask{}).
+		Where("id = ? AND status = ? AND (update_time IS NULL OR update_time < ?)", taskID, common.RUNNING, cutoff).
+		Update("status", common.FAILED)
+	return result.RowsAffected == 1, result.Error
 }
 
 // UpdateComponentTotal records the number of components in the task's DSL
@@ -206,6 +225,19 @@ func (dao *IngestionTaskDAO) ListByUserIDAndDatasetID(ctx context.Context, db *g
 func (dao *IngestionTaskDAO) ListByStatus(ctx context.Context, db *gorm.DB, status string) ([]*entity.IngestionTask, error) {
 	var tasks []*entity.IngestionTask
 	err := db.WithContext(ctx).Where("status = ?", status).Order("create_time ASC").Find(&tasks).Error
+	return tasks, err
+}
+
+// ListStaleByStatus returns tasks whose status matches and whose update_time
+// is older than the given threshold (Unix milliseconds). A nil update_time is
+// treated as stale so a row that never received an update (e.g. a crash before
+// the first BeforeUpdate) is also caught.
+func (dao *IngestionTaskDAO) ListStaleByStatus(ctx context.Context, db *gorm.DB, status string, olderThanMillis int64) ([]*entity.IngestionTask, error) {
+	var tasks []*entity.IngestionTask
+	err := db.WithContext(ctx).
+		Where("status = ? AND (update_time IS NULL OR update_time < ?)", status, olderThanMillis).
+		Order("create_time ASC").
+		Find(&tasks).Error
 	return tasks, err
 }
 
