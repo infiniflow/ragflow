@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/tableutil"
 )
@@ -637,5 +638,129 @@ func TestTableChunker_SkipsSpacerRowsInsideVerticalMerge(t *testing.T) {
 	b0, _ := batched[0]["text"].(string)
 	if strings.Count(b0, "<tr>") != 3 || !strings.Contains(b0, "<td>Design</td><td>Spec</td>") || !strings.Contains(b0, "<td>Design</td><td>Report</td>") {
 		t.Errorf("batched chunk0 = %s", b0)
+	}
+}
+
+func TestTableChunker_PreservesMultiLevelHeaderSpansAndZeroHeaderRows(t *testing.T) {
+	multiLevel := `<table><caption>Sales</caption>` +
+		`<tr><th rowspan="2">Dept</th><th colspan="2">East</th></tr>` +
+		`<tr><th>Q1</th><th>Q2</th></tr>` +
+		`<tr><td rowspan="2">Eng</td><td>10</td><td>20</td></tr>` +
+		`<tr><td>30</td><td>40</td></tr>` +
+		`</table>`
+	chunks := tableChunksOf(t, map[string]any{
+		"name": "sales.xlsx",
+		"json": []map[string]any{tableItem(t, multiLevel)},
+	})
+	if len(chunks) != 2 {
+		t.Fatalf("got %d chunks, want 2", len(chunks))
+	}
+	for i, ck := range chunks {
+		txt, _ := ck["text"].(string)
+		if !strings.Contains(txt, "<caption>Sales</caption>") {
+			t.Errorf("chunk %d missing caption: %s", i, txt)
+		}
+		if !strings.Contains(txt, `<tr><th rowspan="2">Dept</th><th colspan="2">East</th></tr>`) {
+			t.Errorf("chunk %d flattened multi-level header row 0: %s", i, txt)
+		}
+		if !strings.Contains(txt, `<tr><th>Q1</th><th>Q2</th></tr>`) {
+			t.Errorf("chunk %d lost multi-level header row 1: %s", i, txt)
+		}
+	}
+	if txt, _ := chunks[1]["text"].(string); !strings.Contains(txt, `<tr><td>Eng</td><td>30</td><td>40</td></tr>`) {
+		t.Errorf("chunk 1 lost projected data rowspan: %s", txt)
+	}
+
+	// HeaderRows == 0: emits no <th> rows while preserving caption and all rows as data.
+	headerless := &entity.TableData{
+		Caption:    "KV Form",
+		HeaderRows: 0,
+		Grid: [][]entity.TableCell{
+			{{Text: "Project"}, {Text: "Alpha"}},
+			{{Text: "Owner"}, {Text: "Alice"}},
+		},
+	}
+	kvChunks := tableChunksOf(t, map[string]any{
+		"name": "form.xlsx",
+		"json": []map[string]any{{"doc_type_kwd": "table", "table": headerless}},
+	})
+	if len(kvChunks) != 2 {
+		t.Fatalf("headerless got %d chunks, want 2", len(kvChunks))
+	}
+	for i, ck := range kvChunks {
+		txt, _ := ck["text"].(string)
+		if strings.Contains(txt, "<th") {
+			t.Errorf("headerless chunk %d unexpectedly emitted <th>: %s", i, txt)
+		}
+		if !strings.Contains(txt, "<caption>KV Form</caption>") {
+			t.Errorf("headerless chunk %d missing caption: %s", i, txt)
+		}
+	}
+}
+
+func TestTableChunker_IncludeHeaderOption(t *testing.T) {
+	if _, err := NewTableChunker(map[string]any{"include_header": "false"}); err == nil {
+		t.Fatal("expected error for non-boolean include_header")
+	}
+
+	td := &entity.TableData{
+		Caption:    "Sales | Q1",
+		HeaderRows: 2,
+		Grid: [][]entity.TableCell{
+			{{Text: "Dept", ColSpan: 1, RowSpan: 2}, {Text: "East", ColSpan: 2, RowSpan: 1}, {Covered: true, OriginRow: 0, OriginCol: 1}},
+			{{Covered: true, OriginRow: 0, OriginCol: 0}, {Text: "Q1"}, {Text: "Q2"}},
+			{{Text: "Eng", ColSpan: 1, RowSpan: 2}, {Text: "100"}, {Text: "120"}},
+			{{Covered: true, OriginRow: 2, OriginCol: 0}, {Text: "80"}, {Text: "95"}},
+		},
+	}
+	pos := [][]float64{
+		{1, 1, 1, 1, 3},
+		{1, 2, 2, 1, 3},
+		{1, 3, 3, 1, 3},
+		{1, 4, 4, 1, 3},
+	}
+
+	chunksOff := tableChunksWithParams(t, map[string]any{
+		"rows_per_chunk": 1,
+		"include_header": false,
+	}, map[string]any{
+		"name": "sales.xlsx",
+		"json": []map[string]any{{
+			"doc_type_kwd": "table",
+			"table":        td,
+			"sheet":        "Sales",
+			"sheet_index":  1,
+			"positions":    pos,
+		}},
+	})
+	if len(chunksOff) != 2 {
+		t.Fatalf("got %d chunks, want 2", len(chunksOff))
+	}
+	for i, ck := range chunksOff {
+		txt, _ := ck["text"].(string)
+		if strings.Contains(txt, "<th") || strings.Contains(txt, "<caption>") {
+			t.Errorf("chunk %d must not include header or caption when include_header=false: %s", i, txt)
+		}
+	}
+	if txt, _ := chunksOff[1]["text"].(string); !strings.Contains(txt, "<td>Eng</td><td>80</td><td>95</td>") {
+		t.Errorf("chunk 1 lost projected data rowspan: %s", txt)
+	}
+	rawPos1, err := json.Marshal(chunksOff[1]["positions"])
+	if err != nil || !strings.Contains(string(rawPos1), "[1,4,4,1,3]") {
+		t.Errorf("chunk 1 positions = %s, want row 4 tuple", rawPos1)
+	}
+
+	// Header-only table with include_header=false emits no chunks.
+	headerOnly := &entity.TableData{
+		Caption:    "OnlyHeader",
+		HeaderRows: 1,
+		Grid:       [][]entity.TableCell{{{Text: "ColA"}, {Text: "ColB"}}},
+	}
+	emptyChunks := tableChunksWithParams(t, map[string]any{"include_header": false}, map[string]any{
+		"name": "empty.xlsx",
+		"json": []map[string]any{{"doc_type_kwd": "table", "table": headerOnly}},
+	})
+	if len(emptyChunks) != 0 {
+		t.Fatalf("expected 0 chunks for header-only table when include_header=false, got %d", len(emptyChunks))
 	}
 }
