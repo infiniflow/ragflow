@@ -26,6 +26,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 
 	"ragflow/internal/common"
@@ -45,6 +46,29 @@ import (
 // errModelConfigUnavailable marks model configuration failures that cannot be
 // repaired by retrying the same task.
 var errModelConfigUnavailable = errors.New("model configuration unavailable")
+
+// builtinProviderViews is the single seam for read-only, startup-configured
+// backends that have no tenant DB row. Each handler is a no-op by default so
+// builds without such backends keep their existing behavior unchanged.
+type builtinProviderViews struct {
+	decorateProviders func([]map[string]interface{}) []map[string]interface{}
+	decorateInstances func(providerID, providerName string, result []map[string]interface{}) []map[string]interface{}
+	resolveInstance   func(providerName, instanceID string) (map[string]interface{}, bool)
+	instanceModels    func(providerName, instanceID string) ([]map[string]interface{}, bool)
+	ensureProvider    func(ctx context.Context, providerName string) error
+}
+
+func noopBuiltinProviderViews() builtinProviderViews {
+	return builtinProviderViews{
+		decorateProviders: func(result []map[string]interface{}) []map[string]interface{} { return result },
+		decorateInstances: func(_, _ string, result []map[string]interface{}) []map[string]interface{} { return result },
+		resolveInstance:   func(string, string) (map[string]interface{}, bool) { return nil, false },
+		instanceModels:    func(string, string) ([]map[string]interface{}, bool) { return nil, false },
+		ensureProvider:    func(context.Context, string) error { return nil },
+	}
+}
+
+var builtinProviderHook = noopBuiltinProviderViews
 
 func newModelDriverForBaseURL(driver modelModule.ModelDriver, providerName, region, baseURL string) (modelModule.ModelDriver, error) {
 	if driver == nil {
@@ -92,6 +116,10 @@ type ModelProviderService struct {
 	modelGroupMapDAO *dao.TenantModelGroupMapDAO
 }
 
+var resolveModelListTenantForAccessUser = func(_ context.Context, requestedTenantID, _ string) (string, error) {
+	return requestedTenantID, nil
+}
+
 // CheckConnectionModelInfo describes a model whose provider connectivity is
 // being verified.
 type CheckConnectionModelInfo struct {
@@ -118,6 +146,10 @@ func (m *ModelProviderService) AddModelProvider(ctx context.Context, providerNam
 	providerName = strings.TrimSpace(providerName)
 	userID := permission.UserIDFromContext(ctx)
 	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "model_provider", permission.ActionEnable); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return code, normalizedErr
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, permission.Feature("model_provider::"+providerName), permission.ActionEnable); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return code, normalizedErr
 	}
@@ -190,10 +222,10 @@ func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context) ([]map
 	hasInstanceByName := make(map[string]bool, len(providerRows))
 	for _, providerRow := range providerRows {
 		providerName := providerRow.ProviderName
-		// Mirror Python's list_providers tenant branch: silently skip system-excluded
+		// list_providers tenant branch: silently skip system-excluded
 		// factory names (e.g. "Builtin", "Youdao", "FastEmbed", "BAAI",
 		// "siliconflow_intl") and any stale entries whose factory is no longer in
-		// the system pool. See api/apps/services/provider_api_service.py:108.
+		// the system pool.
 		if isExcludedTenantProvider(providerName) {
 			continue
 		}
@@ -205,17 +237,17 @@ func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context) ([]map
 		provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
 		if err != nil {
 			// Treat "provider not found in system pool" as a stale tenant entry
-			// rather than a 500. Mirrors Python's factory_info_mapping.get(name)
-			// truthy gate in api/apps/services/provider_api_service.py:108.
+			// rather than a 500, matching the factory_info_mapping.get(name)
+			// truthy gate.
 			if strings.Contains(err.Error(), "not found") {
 				continue
 			}
 			return nil, common.CodeServerError, err
 		}
 		// provider["name"] is the catalog name from GetProviderByName (e.g.,
-		// "SILICONFLOW"), which matches Python's factory_info["name"]. Do NOT
-		// override it with providerName (the DB value), which may differ in
-		// case from historical ToLower writes.
+		// "SILICONFLOW"), matching factory_info["name"]. Do NOT override it
+		// with providerName (the DB value), which may differ in case from
+		// historical ToLower writes.
 
 		listed = append(listed, listedProvider{nameKey: providerKey, info: provider})
 		seenProviderNames[providerKey] = struct{}{}
@@ -226,12 +258,14 @@ func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context) ([]map
 		result = append(result, provider.info)
 	}
 
+	// A build may advertise built-in providers (e.g. the startup-
+	// configured default DeepDoc backend) that have no DB row. Default no-op.
+	result = builtinProviderHook().decorateProviders(result)
 	return result, common.CodeSuccess, nil
 }
 
-// isExcludedTenantProvider returns true for system-pool names that the Python
-// implementation (api/apps/services/provider_api_service.py:108) intentionally
-// filters out when listing a tenant's providers.
+// isExcludedTenantProvider returns true for system-pool names that are
+// intentionally filtered out when listing a tenant's providers.
 func isExcludedTenantProvider(name string) bool {
 	switch name {
 	case "Youdao", "FastEmbed", "BAAI", "Builtin", "siliconflow_intl":
@@ -306,6 +340,8 @@ func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, provider
 // SavedProviderModelOptions contains owner-only overrides for a saved
 // provider instance's endpoint and non-secret configuration.
 type SavedProviderModelOptions struct {
+	ProviderID   string
+	InstanceID   string
 	APIKeyConfig json.RawMessage
 	BaseURL      *string
 	Region       *string
@@ -314,17 +350,22 @@ type SavedProviderModelOptions struct {
 // SavedProviderModelConfig contains the credentials and endpoint to use when
 // discovering models through a saved provider instance.
 type SavedProviderModelConfig struct {
-	APIKey  string
-	BaseURL string
-	Region  string
+	ProviderName string
+	APIKey       string
+	BaseURL      string
+	Region       string
 }
 
 // ResolveSavedProviderModelConfig validates access to a saved provider
 // instance and returns the credentials and endpoint for model discovery.
 func (m *ModelProviderService) ResolveSavedProviderModelConfig(ctx context.Context, providerName, instanceName string, options SavedProviderModelOptions) (SavedProviderModelConfig, error) {
 	providerName = strings.TrimSpace(providerName)
+	providerIdentifier := strings.TrimSpace(options.ProviderID)
+	if providerIdentifier == "" {
+		providerIdentifier = providerName
+	}
 
-	provider, err := m.resolveProviderInTenant(ctx, providerName, permission.OperationRead)
+	provider, err := m.resolveProviderInTenant(ctx, providerIdentifier, permission.OperationRead)
 	if err != nil {
 		if permissionresponse.IsPermissionError(err) {
 			_, normalizedErr := permissionresponse.NormalizeHidden(err)
@@ -333,10 +374,14 @@ func (m *ModelProviderService) ResolveSavedProviderModelConfig(ctx context.Conte
 		return SavedProviderModelConfig{}, err
 	}
 
-	instance, err := m.resolveInstance(ctx, provider, instanceName)
+	instanceIdentifier := strings.TrimSpace(options.InstanceID)
+	if instanceIdentifier == "" {
+		instanceIdentifier = instanceName
+	}
+	instance, err := m.resolveInstance(ctx, provider, instanceIdentifier)
 	if err != nil {
 		if errors.Is(err, errInstanceProviderMismatch) {
-			return SavedProviderModelConfig{}, instanceLookupError(provider, instanceName, err)
+			return SavedProviderModelConfig{}, instanceLookupError(provider, instanceIdentifier, err)
 		}
 		return SavedProviderModelConfig{}, err
 	}
@@ -385,9 +430,10 @@ func (m *ModelProviderService) ResolveSavedProviderModelConfig(ctx context.Conte
 	}
 
 	return SavedProviderModelConfig{
-		APIKey:  apiKey,
-		BaseURL: baseURL,
-		Region:  region,
+		ProviderName: provider.ProviderName,
+		APIKey:       apiKey,
+		BaseURL:      baseURL,
+		Region:       region,
 	}, nil
 }
 
@@ -717,17 +763,8 @@ func (m *ModelProviderService) findProviderByIDOrNameInCurrentTenant(ctx context
 		if provider.TenantID != tenantID {
 			return nil, gorm.ErrRecordNotFound
 		}
-		if provider.UserID != userID {
-			if !includeTenantOwner {
-				return nil, gorm.ErrRecordNotFound
-			}
-			owner, ownerErr := m.userTenantDAO.GetOwnerByTenantID(ctx, dao.DB, tenantID)
-			if ownerErr != nil {
-				return nil, ownerErr
-			}
-			if provider.UserID != owner.UserID {
-				return nil, gorm.ErrRecordNotFound
-			}
+		if provider.UserID != userID && !includeTenantOwner {
+			return nil, gorm.ErrRecordNotFound
 		}
 		return provider, nil
 	}
@@ -823,6 +860,11 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 	apiKey = strings.TrimSpace(apiKey)
 	baseURL = strings.TrimSpace(baseURL)
 	region = strings.TrimSpace(region)
+
+	// Built-in-advertised providers have no DB row until first instance creation.
+	if err := builtinProviderHook().ensureProvider(ctx, providerIDOrName); err != nil {
+		return common.CodeServerError, err
+	}
 
 	provider, err := m.resolveProviderInTenant(ctx, providerIDOrName, permission.OperationCreate)
 	if err != nil {
@@ -1007,7 +1049,7 @@ func (m *ModelProviderService) createModelRecord(ctx context.Context, db *gorm.D
 func (m *ModelProviderService) ListProviderInstances(ctx context.Context, providerIDOrName string) ([]map[string]interface{}, common.ErrorCode, error) {
 	providerIDOrName = strings.TrimSpace(providerIDOrName)
 
-	provider, err := m.resolveProviderInTenant(ctx, providerIDOrName, permission.OperationRead)
+	providers, err := m.providersForInstanceList(ctx, providerIDOrName)
 	if err != nil {
 		if errors.Is(err, permission.ErrMembershipNotFound) {
 			return []map[string]interface{}{}, common.CodeSuccess, nil
@@ -1021,9 +1063,23 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 		}
 		return nil, common.CodeServerError, err
 	}
-	instances, err := m.modelInstanceDAO.GetAllInstancesByProviderID(ctx, dao.DB, provider.ID)
-	if err != nil {
-		return nil, common.CodeServerError, err
+	providerByID := make(map[string]*entity.TenantModelProvider, len(providers))
+	ownerIDs := make([]string, 0, len(providers))
+	seenOwnerIDs := make(map[string]struct{}, len(providers))
+	instances := make([]*entity.TenantModelInstance, 0)
+	for _, provider := range providers {
+		providerByID[provider.ID] = provider
+		if provider.UserID != "" {
+			if _, exists := seenOwnerIDs[provider.UserID]; !exists {
+				seenOwnerIDs[provider.UserID] = struct{}{}
+				ownerIDs = append(ownerIDs, provider.UserID)
+			}
+		}
+		providerInstances, listErr := m.modelInstanceDAO.GetAllInstancesByProviderID(ctx, dao.DB, provider.ID)
+		if listErr != nil {
+			return nil, common.CodeServerError, listErr
+		}
+		instances = append(instances, providerInstances...)
 	}
 	instanceRefs := make([]permission.ResourceRef, 0, len(instances))
 	for _, instance := range instances {
@@ -1035,6 +1091,10 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
+	ownerNicknames, err := dao.NewUserDAO().GetNicknamesByIDs(ctx, dao.DB, ownerIDs)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("resolve model instance owner nickname: %w", err)
+	}
 
 	// Always emit a non-nil slice so the JSON encoder serializes [] rather
 	// than null when the tenant has no instances on this provider. The
@@ -1043,6 +1103,10 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 	// crash on a freshly created tenant.
 	result := make([]map[string]interface{}, 0, len(instances))
 	for _, instance := range instances {
+		provider := providerByID[instance.ProviderID]
+		if provider == nil {
+			continue
+		}
 		access, ok := instanceAccesses[permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID}]
 		if !ok || !access.Allows(permission.OperationRead) {
 			continue
@@ -1063,6 +1127,8 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 		// (provider_api_service.py:563).
 		result = append(result, map[string]interface{}{
 			"id":                  instance.ID,
+			"user_id":             provider.UserID,
+			"nickname":            ownerNicknames[provider.UserID],
 			"instance_name":       instance.InstanceName,
 			"provider_id":         instance.ProviderID,
 			"region":              extraFields["region"],
@@ -1072,11 +1138,23 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 		})
 	}
 
+	// A build may synthesize a read-only built-in instance representing
+	// the startup-configured default DeepDoc inference URL. Default no-op keeps
+	// other builds unchanged.
+	if len(providers) > 0 {
+		result = builtinProviderHook().decorateInstances(providers[0].ID, providers[0].ProviderName, result)
+	}
 	return result, common.CodeSuccess, nil
 }
 
 func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, providerName, instanceIDOrName string) (map[string]interface{}, common.ErrorCode, error) {
 	providerName = strings.TrimSpace(providerName)
+
+	// Built-in instances have no DB row; resolve them via the shared view
+	// before the normal DB-backed lookup, which would otherwise 404.
+	if view, handled := builtinProviderHook().resolveInstance(providerName, strings.TrimSpace(instanceIDOrName)); handled {
+		return view, common.CodeSuccess, nil
+	}
 
 	provider, err := m.resolveProviderInTenant(ctx, providerName, permission.OperationRead)
 	if err != nil {
@@ -1131,13 +1209,11 @@ func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, provide
 		"status":        instance.Status,
 		"is_owner":      access.Source == permission.AccessSourceOwner,
 	}
-	if access.Source == permission.AccessSourceOwner || access.Allows(permission.OperationUpdate) {
-		configured, config, credentialStatus, credentialMasks := providerInstanceCredentialMetadata(instance.APIKey)
-		result["api_key_configured"] = configured
-		result["api_key_config"] = config
-		result["credential_status"] = credentialStatus
-		result["credential_masks"] = credentialMasks
-	}
+	configured, config, credentialStatus, credentialMasks := providerInstanceCredentialMetadata(instance.APIKey)
+	result["api_key_configured"] = configured
+	result["api_key_config"] = config
+	result["credential_status"] = credentialStatus
+	result["credential_masks"] = credentialMasks
 
 	return result, common.CodeSuccess, nil
 }
@@ -1519,7 +1595,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 			var err error
 
 			switch mtLower {
-			case "chat", "vision":
+			case "chat", "vlm", "vision", "image2text":
 				msg := []modelModule.Message{{Role: "user", Content: "Hi"}}
 				chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
 				_, err = chatModel.ChatWithMessages(ctx, msg, nil, nil)
@@ -1750,8 +1826,16 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 			decisionProbeQuestionID: modelModule.Noul{Instructions: "Is this passage relevant to the query?"},
 		},
 	}
-	if _, err := driver.Decide(ctx, &modelName, request, apiConfig, nil); err != nil {
+	response, err := driver.Decide(ctx, &modelName, request, apiConfig, nil)
+	if err != nil {
 		return err
+	}
+	if response == nil {
+		return fmt.Errorf("decision model returned no response")
+	}
+	answer, ok := response.Answers[decisionProbeQuestionID]
+	if !ok || answer.Type != "noul" || answer.Noul == nil || math.IsNaN(*answer.Noul) || math.IsInf(*answer.Noul, 0) || *answer.Noul < 0 || *answer.Noul > 1 {
+		return fmt.Errorf("decision model returned no valid verification probability")
 	}
 	return nil
 }
@@ -1839,6 +1923,12 @@ func (m *ModelProviderService) ShowTask(ctx context.Context, providerName, insta
 // requested tenant context. ownerIDs filters by resource owner, while
 // accessUserID intersects visibility with another user's permissions.
 func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, requestedTenantID string, ownerIDs []string, accessUserID, modelTypeFilter string) ([]map[string]interface{}, common.ErrorCode, error) {
+	var err error
+	requestedTenantID, err = resolveModelListTenantForAccessUser(ctx, requestedTenantID, accessUserID)
+	if err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalizedErr
+	}
 	tenant, code, err := m.resolveModelListTenant(ctx, requestedTenantID)
 	if err != nil {
 		return nil, code, err
@@ -1890,10 +1980,6 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
-	if len(providers) == 0 {
-		return []map[string]interface{}{}, common.CodeSuccess, nil
-	}
-
 	providerIDs := make([]string, 0, len(providers))
 	providerInfoByID := make(map[string]*entity.TenantModelProvider, len(providers))
 	for _, p := range providers {
@@ -1904,9 +1990,6 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	instances, err := m.modelInstanceDAO.ListSummariesByProviderIDs(ctx, dao.DB, providerIDs)
 	if err != nil {
 		return nil, common.CodeServerError, err
-	}
-	if len(instances) == 0 {
-		return []map[string]interface{}{}, common.CodeSuccess, nil
 	}
 
 	instanceInfoByID := make(map[string]*dao.TenantModelInstanceSummary, len(instances))
@@ -1926,11 +2009,14 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
-	modelRecords, err := m.modelDAO.ListByTenantIDAndModelType(ctx, dao.DB, tenantID, int(modelTypeFilterBin), func(query *gorm.DB) *gorm.DB {
-		return modelScope.Apply(query).Where("tenant_model.provider_id IN ?", providerIDs)
-	})
-	if err != nil {
-		return nil, common.CodeServerError, err
+	var modelRecords []*entity.TenantModel
+	if len(providerIDs) > 0 && len(instances) > 0 {
+		modelRecords, err = m.modelDAO.ListByTenantIDAndModelType(ctx, dao.DB, tenantID, int(modelTypeFilterBin), func(query *gorm.DB) *gorm.DB {
+			return modelScope.Apply(query).Where("tenant_model.provider_id IN ?", providerIDs)
+		})
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
 	}
 
 	// Derive model types for legacy zero-type rows in this response. Before the
@@ -2045,6 +2131,9 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 				})
 			}
 		}
+	}
+	if err := m.appendRoleDefaultModelsEE(ctx, tenantID, tenantName, tenant.RoleID, accessUserID, modelTypeFilter, modelRankMap, &added, providerInfoByID); err != nil {
+		return nil, common.CodeServerError, err
 	}
 	if err := m.setModelOwnerInfoEE(ctx, added, providerInfoByID); err != nil {
 		return nil, common.CodeServerError, err
@@ -2468,8 +2557,9 @@ func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, provid
 		return common.CodeServerError, fmt.Errorf("fail to update instance: %w", err)
 	}
 
-	// Upsert models: add new ones, update existing ones, remove ones no longer selected.
-	// Delete models that are no longer in the submitted model_info.
+	// Upsert models: add new ones, update existing ones, inactivate ones no longer selected.
+	// Models no longer in the submitted model_info are soft deleted, like the
+	// dedicated drop-models endpoint, so their rows and references survive.
 	var idsToRemove []string
 	for name, mdl := range existingModelMap {
 		if !submittedModelNames[name] {
@@ -2477,7 +2567,7 @@ func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, provid
 		}
 	}
 	if len(idsToRemove) > 0 {
-		if _, err = m.modelDAO.DeleteByIDs(ctx, dao.DB, idsToRemove); err != nil {
+		if _, err = m.modelDAO.UpdateStatusByIDsAndScope(ctx, dao.DB, idsToRemove, provider.ID, instance.ID, "inactive"); err != nil {
 			return common.CodeServerError, err
 		}
 	}
@@ -2515,6 +2605,9 @@ func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, provid
 				}
 				extraBytes, _ = json.Marshal(mergedExtra)
 				updates["extra"] = string(extraBytes)
+				if !strings.EqualFold(existingMdl.Status, "active") {
+					updates["status"] = "active"
+				}
 				if len(updates) > 0 {
 					if err = m.modelDAO.UpdateByID(ctx, dao.DB, existingMdl.ID, updates); err != nil {
 						return common.CodeServerError, err
@@ -2685,7 +2778,7 @@ func (m *ModelProviderService) DropInstanceModels(ctx context.Context, providerI
 		}
 	}
 
-	if _, err = m.modelDAO.DeleteByIDs(ctx, dao.DB, idsToDelete); err != nil {
+	if _, err = m.modelDAO.UpdateStatusByIDsAndScope(ctx, dao.DB, idsToDelete, provider.ID, instance.ID, "inactive"); err != nil {
 		return common.CodeServerError, err
 	}
 
@@ -2693,6 +2786,11 @@ func (m *ModelProviderService) DropInstanceModels(ctx context.Context, providerI
 }
 
 func (m *ModelProviderService) ListInstanceModels(ctx context.Context, providerName, instanceName string) ([]map[string]interface{}, error) {
+	// Built-in instances have no DB row; answer via the shared hook so the
+	// front-end sees an empty model list instead of a 404 error toast.
+	if models, handled := builtinProviderHook().instanceModels(providerName, instanceName); handled {
+		return models, nil
+	}
 	provider, err := m.resolveProviderInTenant(ctx, providerName, permission.OperationRead)
 	if err != nil {
 		if permissionresponse.IsPermissionError(err) {
@@ -2737,6 +2835,9 @@ func (m *ModelProviderService) ListInstanceModels(ctx context.Context, providerN
 	for _, model := range modelObjs {
 		access, ok := resourceAccesses[permission.ResourceRef{Kind: permission.ResourceKindModel, ID: model.ID}]
 		if !ok || !access.Allows(permission.OperationRead) {
+			continue
+		}
+		if model.Status == "inactive" {
 			continue
 		}
 		modelExtra := make(map[string]interface{})
@@ -3097,13 +3198,18 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		return code, normalizedErr
 	}
 
-	// Check for duplicate model.
-	_, err = m.modelDAO.GetModelByProviderIDAndInstanceIDAndModelName(ctx, dao.DB, provider.ID, instance.ID, modelName)
-	if err == nil {
-		return common.CodeConflict, fmt.Errorf("model '%s' already exists for provider '%s' and instance '%s'", modelName, request.ProviderName, request.InstanceName)
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	// Check for duplicate model. An inactive row is reactivated below with the
+	// fields this request computes, instead of rejecting it as a duplicate.
+	var existing *entity.TenantModel
+	obj, err := m.modelDAO.GetModelByProviderIDAndInstanceIDAndModelName(ctx, dao.DB, provider.ID, instance.ID, modelName)
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+	case err != nil:
 		return common.CodeServerError, err
+	case obj.Status == "active":
+		return common.CodeConflict, fmt.Errorf("model '%s' already exists for provider '%s' and instance '%s'", modelName, request.ProviderName, request.InstanceName)
+	default:
+		existing = obj
 	}
 
 	// Compute model type bitmask. Matches Python's calculate_model_type:
@@ -3150,6 +3256,17 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 	extraBytes, err := json.Marshal(extraFields)
 	if err != nil {
 		return common.CodeServerError, fmt.Errorf("fail to marshal extra: %w", err)
+	}
+
+	if existing != nil {
+		if err = m.modelDAO.UpdateByID(ctx, dao.DB, existing.ID, map[string]interface{}{
+			"model_type": int(combinedType),
+			"extra":      string(extraBytes),
+			"status":     "active",
+		}); err != nil {
+			return common.CodeServerError, fmt.Errorf("fail to reactivate model '%s': %w", modelName, err)
+		}
+		return common.CodeSuccess, nil
 	}
 
 	modelID := common.GenerateToken()

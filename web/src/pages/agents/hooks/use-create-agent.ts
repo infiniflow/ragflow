@@ -1,12 +1,11 @@
-import { AgentCategory } from '@/constants/agent';
+import { AgentCategory, FlowType } from '@/constants/agent';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { useCreateAgent } from '@/hooks/use-agent-request';
 
 import { initialEmptyDsl } from '@/pages/agent/utils/dsl-bridge';
 import { useCallback } from 'react';
-import { FlowType } from '../constant';
-import { FormSchemaType } from '../create-agent-form';
+import { FormSchemaType } from '@/components/agent-creation/create-agent-form';
 
 export function useCreateAgentOrPipeline() {
   const { loading, createAgent } = useCreateAgent();

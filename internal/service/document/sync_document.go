@@ -29,9 +29,11 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/service/datasetversion"
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -91,6 +93,14 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 		return service.DocumentUpsertResult{}, err
 	}
 	if existing != nil && existing.ContentHash != nil && *existing.ContentHash == contentHash {
+		// Content is unchanged but the source may have renamed the document
+		// (a moved node, or a name that only now resolves), so re-align the name.
+		if existing.Name == nil || *existing.Name != filename {
+			if err := s.documentDAO.UpdateByID(ctx, dao.DB, existing.ID, map[string]any{"name": filename}); err != nil {
+				return service.DocumentUpsertResult{}, err
+			}
+			existing.Name = &filename
+		}
 		if err := s.ensureSyncDocumentPostWrite(ctx, input, existing); err != nil {
 			return service.DocumentUpsertResult{}, err
 		}
@@ -139,6 +149,10 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 
 // insertSyncDocument inserts a new synced document and file-manager link.
 func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.DocumentUpsertInput, filename, location, filetype, contentHash, tenantID string) (service.DocumentUpsertResult, error) {
+	// The settings and values the document is created with are recorded under the
+	// upload version this request allocates at the end (see InsertDocument and
+	// afterSyncDocumentUpsert): the sink holds them until the number exists.
+	ctx = datasetversion.WithStateSink(ctx)
 	// base info
 	kb := &input.TaskContext.Knowledgebase
 	kbFolder, err := s.ensureKBFolder(ctx, kb, tenantID)
@@ -151,7 +165,6 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 	doc := s.newDatasetDocument(kb, tenantID, filename, "", filetype, selection, parserConfig, input.SourceType, int64(len(input.SourceDocument.Blob)), input.SourceDocument.Blob)
 	if ownerID := strings.TrimSpace(kb.CreatedBy); ownerID != "" {
 		doc.CreatedBy = ownerID
-		doc.UserID = ownerID
 	}
 	doc.ID = input.DocumentID
 	// A fingerprint is acknowledged only after all dependent work succeeds.
@@ -165,12 +178,22 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 		return service.DocumentUpsertResult{}, s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
 	}
 	// link 'file' 2 'file_system'
-	if err = s.addFileFromKB(ctx, doc, kbFolder.ID, kb.TenantID); err != nil {
+	if err = s.addFileFromKB(ctx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
 		return service.DocumentUpsertResult{}, s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
 	}
 	// write metadata and do `auto_parse` (or not)
 	if err = s.afterSyncDocumentUpsert(ctx, input, doc, false, contentHash); err != nil {
 		return service.DocumentUpsertResult{}, err
+	}
+	// A synced document is an added document: the dataset's history should show
+	// that its content grew even when nobody uploaded it by hand.
+	version, verr := datasetversion.RecordContentVersionChangesOwnTx(ctx, kb.ID, entity.DatasetVersionKindUpload,
+		[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)})
+	if verr != nil {
+		return service.DocumentUpsertResult{}, verr
+	}
+	if verr := datasetversion.FlushStates(ctx, dao.DB, kb.ID, version); verr != nil {
+		return service.DocumentUpsertResult{}, verr
 	}
 
 	return service.DocumentUpsertResult{DocID: doc.ID, Action: service.DocumentActionAdded}, nil
@@ -178,6 +201,7 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 
 // updateSyncDocument updates an existing synced document and file-manager row.
 func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, filename, location, filetype, contentHash string) (service.DocumentUpsertResult, error) {
+	previousSource := *doc
 	suffix := strings.TrimPrefix(strings.ToLower(filepath.Ext(filename)), ".")
 	updates := map[string]any{
 		"name":        filename,
@@ -199,6 +223,7 @@ func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.
 	if err := s.publishSyncDocument(ctx, doc, location); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
+	cleanupPreviewArtifacts(ctx, &previousSource)
 	// update new updated file
 	if err := s.updateSyncDocumentFile(ctx, input, doc); err != nil {
 		return service.DocumentUpsertResult{}, err
@@ -226,11 +251,35 @@ func (s *DocumentService) publishSyncDocument(ctx context.Context, doc *entity.D
 	return nil
 }
 
+// storeSyncedDocumentMetadata writes the metadata a connector supplied and
+// records the types it introduced. A source cannot be asked to match the
+// dataset's field types, so a value they cannot hold is dropped rather than
+// failing the sync (see coerceSyncedDocumentMetadata).
+func (s *DocumentService) storeSyncedDocumentMetadata(ctx context.Context, doc *entity.Document, meta map[string]any, tenantID string) error {
+	coerced := s.coerceSyncedDocumentMetadata(ctx, doc.KbID, meta)
+	if len(coerced) == 0 {
+		return nil
+	}
+	if err := s.SetDocumentMetadata(ctx, doc.ID, coerced); err != nil {
+		return err
+	}
+	// The fields this sync introduced are recorded like any other write's, so the
+	// next write of the field is held to the same contract.
+	if strings.TrimSpace(tenantID) == "" {
+		return nil
+	}
+	if err := s.RecordMetadataFieldTypes(ctx, doc.KbID, tenantID, coerced); err != nil {
+		common.Warn("synced metadata: record the field types failed",
+			zap.String("docID", doc.ID), zap.Error(err))
+	}
+	return nil
+}
+
 // afterSyncDocumentUpsert writes metadata and optionally enqueues parsing.
 func (s *DocumentService) afterSyncDocumentUpsert(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, rerun bool, contentHash string) error {
 	// write metadata
 	if len(input.SourceDocument.Metadata) > 0 && s.docEngine != nil {
-		if err := s.SetDocumentMetadata(ctx, doc.ID, input.SourceDocument.Metadata); err != nil {
+		if err := s.storeSyncedDocumentMetadata(ctx, doc, input.SourceDocument.Metadata, input.TaskContext.Connector.TenantID); err != nil {
 			return err
 		}
 	}
@@ -267,7 +316,7 @@ func (s *DocumentService) ensureSyncDocumentPostWrite(ctx context.Context, input
 		return err
 	}
 	if len(input.SourceDocument.Metadata) > 0 && s.docEngine != nil {
-		if err := s.SetDocumentMetadata(ctx, doc.ID, input.SourceDocument.Metadata); err != nil {
+		if err := s.storeSyncedDocumentMetadata(ctx, doc, input.SourceDocument.Metadata, input.TaskContext.Connector.TenantID); err != nil {
 			return err
 		}
 	}
@@ -301,7 +350,7 @@ func (s *DocumentService) updateSyncDocumentFile(ctx context.Context, input serv
 		if folderErr != nil {
 			return folderErr
 		}
-		return s.addFileFromKB(ctx, doc, kbFolder.ID, input.TaskContext.Knowledgebase.TenantID)
+		return s.addFileFromKB(ctx, doc, kbFolder.ID, input.TaskContext.Knowledgebase.TenantID, kbFolder.UserID)
 	}
 
 	name := ""
@@ -344,17 +393,7 @@ func syncDocumentFilename(name, extension, fallback string) string {
 		name += extension
 	}
 
-	if len(name) <= 255 {
-		return name
-	}
-
-	ext := filepath.Ext(name)
-	baseLimit := 255 - len(ext)
-	if baseLimit < 1 {
-		return name[:255]
-	}
-
-	return name[:baseLimit] + ext
+	return utility.TruncateFilename(name, 255)
 }
 
 // syncDocumentStagedLocation returns a unique object-storage key for unpublished synced content.

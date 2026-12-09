@@ -10,6 +10,7 @@ import {
   JsonSchemaDataType,
   Operator,
   ProgrammingLanguage,
+  RetrievalFrom,
   SwitchLogicOperator,
   SwitchOperatorOptions,
   initialLlmBaseValues,
@@ -84,11 +85,6 @@ export const DataOperationsOperatorOptions = [
 ];
 
 export const SwitchElseTo = 'end_cpn_ids';
-
-export enum RetrievalFrom {
-  Dataset = 'dataset',
-  Memory = 'memory',
-}
 
 export const initialRetrievalValues = {
   query: AgentGlobalsSysQueryWithBrace,
@@ -261,6 +257,40 @@ export const initialYouComValues = {
   },
 };
 
+export enum PerplexitySearchType {
+  Web = 'web',
+  Fast = 'fast',
+}
+
+export enum PerplexityRecency {
+  Any = 'any',
+  Hour = 'hour',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Year = 'year',
+}
+
+export const initialPerplexityValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  search_type: PerplexitySearchType.Web,
+  search_recency_filter: PerplexityRecency.Any,
+  search_domain_filter: '',
+  country: '',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
 export enum SofyaSearchDepth {
   Basic = 'basic',
   Snippets = 'snippets',
@@ -346,6 +376,125 @@ export const initialSearch1APICrawlValues = {
     json: {
       value: {},
       type: 'object',
+    },
+  },
+};
+
+export enum SearchApiTimePeriod {
+  Any = 'any',
+  LastHour = 'last_hour',
+  LastDay = 'last_day',
+  LastWeek = 'last_week',
+  LastMonth = 'last_month',
+  LastYear = 'last_year',
+}
+
+export const initialSearchApiValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  time_period: SearchApiTimePeriod.Any,
+  country: 'us',
+  language: 'en',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export const initialSpecStreamSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  passages: false,
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export const initialSpecStreamExtractValues = {
+  api_key: '',
+  url: '',
+  outputs: {
+    json: {
+      value: {},
+      type: 'object',
+    },
+  },
+};
+
+export enum AnySearchZone {
+  Intl = 'intl',
+  Cn = 'cn',
+}
+
+export const initialAnySearchSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  top_n: 10,
+  zone: '',
+  language: '',
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export const initialAnySearchExtractValues = {
+  api_key: '',
+  url: '',
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: {},
+      type: 'object',
+    },
+  },
+};
+
+export enum DatacircleSort {
+  Score = 'score',
+  Price = 'price',
+  Provider = 'provider',
+}
+
+// Datacircle's API is open and takes no key. With no API and no query the node
+// lists every API with its best plan; the query matches provider and plan names.
+export const initialDatacircleValues = {
+  query: AgentGlobals.SysQuery,
+  api: '',
+  sort: DatacircleSort.Score,
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
     },
   },
 };
@@ -734,8 +883,8 @@ export const initialTavilyValues = {
 export const initialQueritValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
-  count: 10,
-  chunks_per_doc: 3,
+  count: undefined,
+  chunks_per_doc: undefined,
   site_include: [],
   site_exclude: [],
   time_range: '',
@@ -900,9 +1049,16 @@ export const RestrictedUpstreamMap = {
   [Operator.SearXNG]: [Operator.Begin, Operator.Retrieval],
   [Operator.KeenableSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.YouComSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.PerplexitySearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SofyaSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APISearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APICrawl]: [Operator.Begin],
+  [Operator.SearchApiSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.SpecStreamExtract]: [Operator.Begin],
+  [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.AnySearchExtract]: [Operator.Begin],
+  [Operator.Datacircle]: [Operator.Begin, Operator.Retrieval],
   [Operator.ExeSQL]: [Operator.Begin],
   [Operator.Switch]: [Operator.Begin],
   [Operator.WenCai]: [Operator.Begin],
@@ -960,9 +1116,16 @@ export const NodeMap = {
   [Operator.SearXNG]: 'ragNode',
   [Operator.KeenableSearch]: 'ragNode',
   [Operator.YouComSearch]: 'ragNode',
+  [Operator.PerplexitySearch]: 'ragNode',
   [Operator.SofyaSearch]: 'ragNode',
   [Operator.Search1APISearch]: 'ragNode',
   [Operator.Search1APICrawl]: 'ragNode',
+  [Operator.SearchApiSearch]: 'ragNode',
+  [Operator.SpecStreamSearch]: 'ragNode',
+  [Operator.SpecStreamExtract]: 'ragNode',
+  [Operator.AnySearchSearch]: 'ragNode',
+  [Operator.AnySearchExtract]: 'ragNode',
+  [Operator.Datacircle]: 'ragNode',
   [Operator.ExeSQL]: 'ragNode',
   [Operator.Switch]: 'switchNode',
   [Operator.WenCai]: 'ragNode',

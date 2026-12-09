@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -19,6 +22,7 @@ import (
 
 func TestChatChannelAgentBindingRoundTrip(t *testing.T) {
 	db := setupChatChannelServiceTestDB(t)
+	createChatChannelTestAPIKey(t, db, "owner")
 	ctx := serviceTestContext(t, "owner", "owner")
 	if err := db.Create(&entity.UserCanvas{ID: "agent", UserID: "owner", Title: new("Workflow")}).Error; err != nil {
 		t.Fatal(err)
@@ -62,6 +66,7 @@ func TestChatChannelAgentBindingRoundTrip(t *testing.T) {
 
 func TestChatChannelRejectsCrossTenantBindingAndExecution(t *testing.T) {
 	db := setupChatChannelServiceTestDB(t)
+	createChatChannelTestAPIKey(t, db, "other")
 	createServiceTestDialog(t, db, "private", "actor", "Private")
 	ctx := serviceTestContext(t, "actor", "other", "other")
 	svc := NewChatChannelService()
@@ -71,13 +76,15 @@ func TestChatChannelRejectsCrossTenantBindingAndExecution(t *testing.T) {
 	createServiceTestChannel(t, db, &entity.ChatChannel{
 		ID: "historical", TenantID: "other", Channel: "telegram", Config: entity.JSONMap{}, ChatID: new("private"), Status: 1,
 	})
-	if _, err := svc.HandleIncomingMessage(t.Context(), ChatChannelIncomingMessage{AccountID: "historical", ChatID: "external", Text: "hello"}, nil); !isAccessDeniedOrHidden(err) {
+	keyCtx := serviceTestContext(t, "other", "other")
+	if _, _, err := PrepareChatChannelCompletion(keyCtx, ChatChannelExecutionContext{ChannelID: "historical", ChatID: "external"}, "private", "hello", false); !isAccessDeniedOrHidden(err) {
 		t.Fatalf("historical unauthorized binding: %v", err)
 	}
 }
 
 func TestChatChannelAgentRevokedAccess(t *testing.T) {
 	db := setupChatChannelServiceTestDB(t)
+	createChatChannelTestAPIKey(t, db, "owner")
 	ctx := serviceTestContext(t, "owner", "owner")
 	agent := &entity.UserCanvas{ID: "shared", UserID: "creator", TenantID: new("owner"), Permission: string(entity.TenantPermissionTeam)}
 	if err := db.Create(agent).Error; err != nil {
@@ -93,11 +100,8 @@ func TestChatChannelAgentRevokedAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	revokeServiceTestResource(t, "owner", "canvas", "shared", "owner")
-	svc.agentRunner = channelAgentRunnerFunc(func(context.Context, string, string, string, any, []map[string]any) (<-chan canvas.RunEvent, error) {
-		t.Fatal("revoked workflow must not execute")
-		return nil, nil
-	})
-	if _, err := svc.HandleIncomingMessage(t.Context(), ChatChannelIncomingMessage{AccountID: channel.ID, ChatID: "external", Text: "hello"}, nil); !errors.Is(err, permission.ErrPermissionDenied) {
+
+	if _, _, err := PrepareChatChannelCompletion(ctx, ChatChannelExecutionContext{ChannelID: channel.ID, ChatID: "external"}, "shared", "hello", true); !errors.Is(err, permission.ErrPermissionDenied) {
 		t.Fatalf("revoked workflow binding: %v", err)
 	}
 }
@@ -111,6 +115,7 @@ func TestChatChannelAgentRealEngineContinuationAndResume(t *testing.T) {
 func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
+	createChatChannelTestAPIKey(t, db, "owner")
 	if err := db.AutoMigrate(&entity.ChatChannel{}, &entity.Chat{}, &entity.APIToken{},
 		&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
@@ -138,23 +143,19 @@ func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 		tracker = nil
 	}
 	runner := NewAgentServiceWithOptions(canvas.NewKvrocksCheckPointStoreWithClient(client, time.Hour), nil, tracker)
-	svc := NewChatChannelServiceWithAgentService(runner)
+	svc := NewChatChannelService()
 	channel, err := svc.CreateChatChannel(ctx, "channel", "telegram", entity.JSONMap{}, nil, new("workflow"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	msg := ChatChannelIncomingMessage{AccountID: channel.ID, ChatID: "external-one", Text: "start"}
-	answer, err := svc.HandleIncomingMessage(t.Context(), msg, nil)
+	answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg)
 	if err != nil || !strings.Contains(answer, "Your answer?") {
 		t.Fatalf("waiting: %q %v", answer, err)
 	}
-	updated := channelMessageDSL("updated")
-	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(updated)).Error; err != nil {
-		t.Fatal(err)
-	}
 	if mode == "different-process" {
 		// Recover the persisted interrupt without the first process's Runner.
-		svc.agentRunner = NewAgentServiceWithOptions(canvas.NewKvrocksCheckPointStoreWithClient(client, time.Hour), nil, tracker)
+		runner = NewAgentServiceWithOptions(canvas.NewKvrocksCheckPointStoreWithClient(client, time.Hour), nil, tracker)
 	}
 	var session entity.API4Conversation
 	if err := db.First(&session, "id = ?", channelSessionID("workflow", channel.ID, "external-one")).Error; err != nil {
@@ -166,17 +167,34 @@ func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 	if session.Source == nil || *session.Source != string(entity.AgentSessionSourceChatChannel) {
 		t.Fatalf("session source = %v, want %q", session.Source, entity.AgentSessionSourceChatChannel)
 	}
+	if session.AgentVersionID != nil || session.RuntimeState["draft_fingerprint"] != nil {
+		t.Fatal("paused draft session should use the live draft without a fingerprint")
+	}
 	msg.Text = "hello"
-	answer, err = svc.HandleIncomingMessage(t.Context(), msg, nil)
+	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
 	if err != nil || answer != "got: hello" {
 		t.Fatalf("resume: %q %v", answer, err)
 	}
-	answer, err = svc.HandleIncomingMessage(t.Context(), msg, nil)
-	if err != nil || answer != "updated" {
+	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
+	if err != nil || !strings.Contains(answer, "Your answer?") {
 		t.Fatalf("fresh turn after resume: %q %v", answer, err)
 	}
+	components := dsl["components"].(map[string]any)
+	message := components["message"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+	message["text"] = "updated: {{fill@user_input}}"
+	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(dsl)).Error; err != nil {
+		t.Fatal(err)
+	}
+	msg.Text = "again"
+	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
+	if err != nil || answer != "updated: again" {
+		t.Fatalf("resume against edited draft: %q %v", answer, err)
+	}
+	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(channelMessageDSL("updated"))).Error; err != nil {
+		t.Fatal(err)
+	}
 	msg.ChatID = "external-two"
-	answer, err = svc.HandleIncomingMessage(t.Context(), msg, nil)
+	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
 	if err != nil || answer != "updated" {
 		t.Fatalf("isolated conversation: %q %v", answer, err)
 	}
@@ -188,7 +206,7 @@ func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 	if err := db.Model(&entity.ChatChannel{}).Where("id = ?", channel.ID).Update("status", 0).Error; err != nil {
 		t.Fatalf("disable: %v", err)
 	}
-	if answer, err := svc.HandleIncomingMessage(t.Context(), msg, nil); answer != "" || err != nil {
+	if answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg); answer != "" || err == nil {
 		t.Fatalf("disabled channel: %q %v", answer, err)
 	}
 }
@@ -205,48 +223,10 @@ func channelMessageDSL(text string) map[string]any {
 	}
 }
 
-func TestRefreshChannelAgentDSLRetainsOnlyCompatibleConversationState(t *testing.T) {
-	draft := channelMessageDSL("updated")
-	draft["globals"] = map[string]any{"env.keep": "default", "env.changed": "new", "env.retyped": 1.0, "env.added": true}
-	draft["variables"] = map[string]any{"changed": map[string]any{"type": "string", "value": "new"}}
-	old := map[string]any{
-		"history": []any{[]any{"user", "previous"}},
-		"memory":  []any{[]any{"remembered"}},
-		"path":    []any{"removed"},
-		"globals": map[string]any{
-			"env.keep": "remembered", "env.changed": "old", "env.retyped": "string", "env.removed": "old",
-			"sys.history": []any{"user: previous"}, "sys.conversation_turns": 3.0, "removed@output": "stale",
-		},
-		"variables": map[string]any{"changed": map[string]any{"type": "string", "value": "old"}},
-	}
-	got := refreshChannelAgentDSL(draft, old)
-	for _, key := range []string{"history", "memory"} {
-		if !reflect.DeepEqual(got[key], old[key]) {
-			t.Fatalf("%s = %#v, want %#v", key, got[key], old[key])
-		}
-	}
-	globals := got["globals"].(map[string]any)
-	for key, want := range map[string]any{
-		"env.keep": "remembered", "env.changed": "new", "env.retyped": 1.0, "env.added": true,
-		"sys.history": []any{"user: previous"}, "sys.conversation_turns": 3.0,
-	} {
-		if !reflect.DeepEqual(globals[key], want) {
-			t.Fatalf("%s = %#v, want %#v", key, globals[key], want)
-		}
-	}
-	for _, key := range []string{"env.removed", "removed@output"} {
-		if _, ok := globals[key]; ok {
-			t.Fatalf("retained obsolete state %s", key)
-		}
-	}
-	if len(got["path"].([]any)) != 0 || draft["globals"].(map[string]any)["env.keep"] != "default" {
-		t.Fatal("retained old execution path or mutated draft")
-	}
-}
-
-func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
+func TestChatChannelAgentDraftEditsPreserveConversation(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
+	createChatChannelTestAPIKey(t, db, "owner")
 	if err := db.AutoMigrate(&entity.ChatChannel{}, &entity.Chat{}, &entity.APIToken{},
 		&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
@@ -258,22 +238,22 @@ func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
 	runner := NewAgentServiceWithOptions(canvas.NewKvrocksCheckPointStoreWithClient(client, time.Hour), nil, tracker)
-	svc := NewChatChannelServiceWithAgentService(runner)
+	svc := NewChatChannelService()
 	channel, err := svc.CreateChatChannel(ctx, "channel", "telegram", entity.JSONMap{}, nil, new("workflow"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	msg := ChatChannelIncomingMessage{AccountID: channel.ID, ChatID: "external", Text: "first"}
-	if answer, err := svc.HandleIncomingMessage(t.Context(), msg, nil); err != nil || answer != "v1" {
+	if answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg); err != nil || answer != "v1" {
 		t.Fatalf("first turn: %q %v", answer, err)
 	}
 	sessionID := channelSessionID("workflow", channel.ID, msg.ChatID)
 	session := getAPIConversationForTest(t, db, sessionID)
-	beforeHistory := session.DSL["history"].([]any)
+	beforeHistory := session.RuntimeState["history"].([]any)
 	if len(beforeHistory) != 2 {
 		t.Fatalf("first turn history = %#v", beforeHistory)
 	}
-	// Ordinary and explicit-version sessions retain their established snapshots.
+	// Explicit versions stay pinned across draft edits.
 	run := func(id, version, want string) {
 		t.Helper()
 		events, err := runner.RunAgent(WithAgentSessionID(ctx, id), "workflow", id, version, "probe", nil)
@@ -291,26 +271,24 @@ func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg.Text = "second"
-	if answer, err := svc.HandleIncomingMessage(t.Context(), msg, nil); err != nil || answer != "v2" {
-		t.Fatalf("updated same conversation: %q %v", answer, err)
+	if answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg); err != nil || answer != "v2" {
+		t.Fatalf("updated draft conversation: %q %v", answer, err)
 	}
 	session = getAPIConversationForTest(t, db, sessionID)
-	history := session.DSL["history"].([]any)
+	history := session.RuntimeState["history"].([]any)
 	if len(history) != 4 || !reflect.DeepEqual(history[0], beforeHistory[0]) {
 		t.Fatalf("conversation history = %#v", history)
 	}
-	message := session.DSL["components"].(map[string]any)["message"].(map[string]any)
-	if text := message["params"].(map[string]any)["text"]; text != "v2" {
-		t.Fatalf("persisted graph text = %v", text)
+	if session.RuntimeState["checkpoint_workflow_id"] != nil {
+		t.Fatalf("completed turn kept a checkpoint workflow reference: %#v", session.RuntimeState)
 	}
-	run("ordinary", "", "v1")
+	run("ordinary", "", "v2")
 	run("explicit-version", "released", "v1")
+	run("explicit-version", "", "v1")
 	run("new-ordinary", "", "v2")
-	for _, chatID := range []string{"new-external", "external"} {
-		msg.ChatID = chatID
-		if answer, err := svc.HandleIncomingMessage(t.Context(), msg, nil); err != nil || answer != "v2" {
-			t.Fatalf("conversation %s: %q %v", chatID, answer, err)
-		}
+	msg.ChatID = "new-external"
+	if answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg); err != nil || answer != "v2" {
+		t.Fatalf("new conversation: %q %v", answer, err)
 	}
 	mr.Server().SetPreHook(func(peer *server.Peer, command string, args ...string) bool {
 		if strings.EqualFold(command, "HGET") && len(args) == 2 && args[1] == "interrupt_id" {
@@ -319,26 +297,46 @@ func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
 		}
 		return false
 	})
-	if _, err := svc.HandleIncomingMessage(t.Context(), msg, nil); !errors.Is(err, ErrAgentStorageError) {
+	if _, err := runChannelAgentForTest(t, ctx, runner, channel, msg); !errors.Is(err, ErrAgentStorageError) {
 		t.Fatalf("unavailable interrupt state must prevent execution: %v", err)
 	}
 	mr.Server().SetPreHook(nil)
-	if _, _, err := svc.UpdateChatChannel(ctx, channel.ID, map[string]any{"agent_id": "other"}); err != nil {
+	channel, _, err = svc.UpdateChatChannel(ctx, channel.ID, map[string]any{"agent_id": "other"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if answer, err := svc.HandleIncomingMessage(t.Context(), msg, nil); err != nil || answer != "other" {
+	if answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg); err != nil || answer != "other" {
 		t.Fatalf("switched target: %q %v", answer, err)
 	}
 	otherSession := getAPIConversationForTest(t, db, channelSessionID("other", channel.ID, msg.ChatID))
-	if otherSession.DialogID != "other" || len(otherSession.DSL["history"].([]any)) != 2 {
+	if otherSession.DialogID != "other" || len(otherSession.RuntimeState["history"].([]any)) != 2 {
 		t.Fatalf("switched target session = %+v", otherSession)
 	}
 }
 
-type channelAgentRunnerFunc func(context.Context, string, string, string, any, []map[string]any) (<-chan canvas.RunEvent, error)
-
-func (f channelAgentRunnerFunc) RunAgent(ctx context.Context, agent, session, version string, input any, files []map[string]any) (<-chan canvas.RunEvent, error) {
-	return f(ctx, agent, session, version, input, files)
+// Exercise channel authorization and session preparation before the real engine.
+func runChannelAgentForTest(t *testing.T, ctx context.Context, runner *AgentService, channel *entity.ChatChannel, msg ChatChannelIncomingMessage) (string, error) {
+	t.Helper()
+	executionCtx, sessionID, err := PrepareChatChannelCompletion(ctx, ChatChannelExecutionContext{ChannelID: channel.ID, ChatID: msg.ChatID}, *channel.AgentID, msg.Text, true)
+	if err != nil {
+		return "", err
+	}
+	events, err := runner.RunAgent(executionCtx, *channel.AgentID, sessionID, "", msg.Text, nil)
+	if err != nil {
+		return "", err
+	}
+	messages, waiting, errs, _, _ := drainAgentEvents(t, events)
+	if len(errs) > 0 {
+		return "", errors.New("channel workflow execution failed")
+	}
+	var answer strings.Builder
+	for _, message := range messages {
+		answer.WriteString(message.Content)
+	}
+	for _, request := range waiting {
+		answer.WriteString(request.Tips)
+	}
+	return answer.String(), nil
 }
 
 func TestChatChannelAgentErrorAndThinking(t *testing.T) {
@@ -354,15 +352,23 @@ func TestChatChannelAgentErrorAndThinking(t *testing.T) {
 		{"form", []canvas.RunEvent{{Type: "waiting_for_user", Data: `{"inputs":{"a":{},"b":{}}}`}}, "This workflow requires structured input. Please continue in RAGFlow.", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := &ChatChannelService{agentRunner: channelAgentRunnerFunc(func(ctx context.Context, agent, session, version string, input any, files []map[string]any) (<-chan canvas.RunEvent, error) {
-				events := make(chan canvas.RunEvent, len(tc.events))
-				for _, ev := range tc.events {
-					events <- ev
+			var stream strings.Builder
+			for _, event := range tc.events {
+				data := jsontext.Value(event.Data)
+				if len(data) == 0 {
+					data = jsontext.Value(`{}`)
 				}
-				close(events)
-				return events, nil
-			})}
-			answer, err := svc.handleChannelAgentMessage(t.Context(), &entity.ChatChannel{ID: "channel", AgentID: new("agent")}, ChatChannelIncomingMessage{ChatID: "chat", Text: "hello"}, nil)
+				payload, err := json.Marshal(struct {
+					Event string         `json:"event"`
+					Data  jsontext.Value `json:"data"`
+				}{event.Type, data})
+				if err != nil {
+					t.Fatal(err)
+				}
+				fmt.Fprintf(&stream, "data:%s\n\n", payload)
+			}
+			stream.WriteString("data:[DONE]\n\n")
+			answer, err := consumeChatChannelRESTStream(strings.NewReader(stream.String()), true, nil)
 			if answer != tc.want || (err != nil) != tc.failed {
 				t.Fatalf("answer=%q err=%v", answer, err)
 			}

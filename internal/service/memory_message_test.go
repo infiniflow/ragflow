@@ -45,10 +45,10 @@ func TestMemoryIndexNameMatchesPythonPrefix(t *testing.T) {
 }
 
 // The FusionExpr weight slots are [text, vector], and keywords_similarity_weight is the
-// text weight, so it belongs in slot 0. Both this and Python's
-// api/db/joint_services/memory_message_service.py emitted the pair reversed, which handed
-// every memory search the inverse of the requested hybrid balance. The weights below are
-// asymmetric on purpose: an even split cannot tell the two orders apart.
+// text weight, so it belongs in slot 0. The earlier implementation emitted the pair
+// reversed, which handed every memory search the inverse of the requested hybrid
+// balance. The weights below are asymmetric on purpose: an even split cannot tell the
+// two orders apart.
 func TestMemoryFusionWeightsPutTheKeywordWeightInTheTextSlot(t *testing.T) {
 	for _, keywordsSimilarityWeight := range []float64{0.7, 0.9, 0.2} {
 		weights := memoryFusionWeights(keywordsSimilarityWeight)
@@ -79,8 +79,7 @@ func TestMemoryFusionWeightsPutTheKeywordWeightInTheTextSlot(t *testing.T) {
 
 // The slot test above deliberately accepts any numeric rendering, so nothing there
 // would notice a quiet return to %g. This pins the other half: the strings below are
-// what Python's :g emits for the same inputs in
-// api/db/joint_services/memory_message_service.py, so a regression that reintroduces
+// the :g-formatted values for the same inputs, so a regression that reintroduces
 // 0.30000000000000004 on the Go side turns this red. 0.1234567 is here because it is
 // the case that actually exercises the six-digit rounding.
 func TestMemoryFusionWeightsMatchesPythonFormatting(t *testing.T) {
@@ -209,9 +208,9 @@ func TestListMemoryFiltersUsesAccessibleMemoryAggregates(t *testing.T) {
 		t.Fatalf("seed user tenant: %v", err)
 	}
 	for _, memory := range []*entity.Memory{
-		{ID: "mem-1", Name: "one", UserID: "user-1", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeSemantic | dao.MemoryTypeEpisodic | dao.MemoryTypeProcedural, StorageType: "table", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO)},
-		{ID: "mem-2", Name: "two", UserID: "user-1", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw, StorageType: "graph", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO)},
-		{ID: "mem-3", Name: "three", UserID: "user-1", TenantID: "user-1", MemoryType: dao.MemoryTypeSemantic, StorageType: "table", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionTeam), ForgettingPolicy: string(ForgettingPolicyFIFO)},
+		{ID: "mem-1", Name: "one", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeSemantic | dao.MemoryTypeEpisodic | dao.MemoryTypeProcedural, StorageType: "table", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO)},
+		{ID: "mem-2", Name: "two", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw, StorageType: "graph", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO)},
+		{ID: "mem-3", Name: "three", TenantID: "user-1", MemoryType: dao.MemoryTypeSemantic, StorageType: "table", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionTeam), ForgettingPolicy: string(ForgettingPolicyFIFO)},
 	} {
 		if err := dao.DB.Create(memory).Error; err != nil {
 			t.Fatalf("seed memory: %v", err)
@@ -271,10 +270,10 @@ func TestListMemoryFiltersKeepsCanonicalFacetOrder(t *testing.T) {
 	}
 	oldest, middle, newest := int64(100), int64(200), int64(300)
 	for _, memory := range []*entity.Memory{
-		{ID: "mem-episodic", Name: "episodic oldest", UserID: "user-1", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeEpisodic, StorageType: "graph", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &oldest}},
-		{ID: "mem-procedural", Name: "procedural middle", UserID: "user-1", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeProcedural, StorageType: "alpha", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &middle}},
-		{ID: "mem-semantic", Name: "semantic newest", UserID: "user-1", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeSemantic, StorageType: "table", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &newest}},
-		{ID: "mem-shared", Name: "shared noncanonical storage", UserID: "user-1", TenantID: "user-1", MemoryType: dao.MemoryTypeSemantic, StorageType: "zeta", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionTeam), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &newest}},
+		{ID: "mem-episodic", Name: "episodic oldest", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeEpisodic, StorageType: "graph", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &oldest}},
+		{ID: "mem-procedural", Name: "procedural middle", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeProcedural, StorageType: "alpha", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &middle}},
+		{ID: "mem-semantic", Name: "semantic newest", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeSemantic, StorageType: "table", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &newest}},
+		{ID: "mem-shared", Name: "shared noncanonical storage", TenantID: "user-1", MemoryType: dao.MemoryTypeSemantic, StorageType: "zeta", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionTeam), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &newest}},
 	} {
 		if err := dao.DB.Create(memory).Error; err != nil {
 			t.Fatalf("seed memory: %v", err)
@@ -388,7 +387,7 @@ func TestForgetMessageKeepsCompanionFieldForNonOceanBaseEngines(t *testing.T) {
 	}
 }
 
-func TestUpdateMemoryTeamMemberCannotChangePermissions(t *testing.T) {
+func TestUpdateMemoryManagerRequiresShareToChangePermissions(t *testing.T) {
 	setupMemoryMessageTestDB(t)
 
 	status := "1"
@@ -416,7 +415,7 @@ func TestUpdateMemoryTeamMemberCannotChangePermissions(t *testing.T) {
 		t.Fatalf("seed user tenant: %v", err)
 	}
 	ctx := serviceTestContext(t, "member-1", "owner-1", "owner-1")
-	grantServiceTestResource(t, "owner-1", "memory", "mem-team", "member-1", testResourcePermissionRead|testResourcePermissionWrite)
+	grantServiceTestResource(t, "owner-1", "memory", "mem-team", "member-1", testResourcePermissionRead|testResourcePermissionWrite|permission.ResourcePermissionManage)
 
 	svc := NewMemoryService(dao.DB, engine.Get())
 	samePermission := " TEAM "
@@ -428,9 +427,13 @@ func TestUpdateMemoryTeamMemberCannotChangePermissions(t *testing.T) {
 	}
 
 	nextPermission := "me"
-	if _, err := svc.UpdateMemory(ctx, "mem-team", &UpdateMemoryRequest{
+	_, err := svc.UpdateMemory(ctx, "mem-team", &UpdateMemoryRequest{
 		Permissions: &nextPermission,
-	}); err == nil {
+	})
+	if serviceTestShareEnabled() && err != nil {
+		t.Fatalf("UpdateMemory permission change error = %v", err)
+	}
+	if !serviceTestShareEnabled() && err == nil {
 		t.Fatal("UpdateMemory permission change error = nil, want error")
 	}
 }
@@ -482,7 +485,6 @@ func TestListMemoriesUsesTenantModelIDForDisplayName(t *testing.T) {
 	if err := dao.DB.Create(&entity.Memory{
 		ID:               "mem-with-tenant-models",
 		Name:             "With tenant models",
-		UserID:           "user-1",
 		TenantID:         "user-1",
 		MemoryType:       dao.MemoryTypeRaw,
 		StorageType:      "table",
@@ -497,7 +499,7 @@ func TestListMemoriesUsesTenantModelIDForDisplayName(t *testing.T) {
 	}
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"user-1"}, nil, "", "", 1, 10, "")
+	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"user-1"}, nil, "", "", 1, 10, "", 0)
 	if err != nil {
 		t.Fatalf("ListMemories: %v", err)
 	}
@@ -522,7 +524,6 @@ func TestListMemoriesFallsBackToRawModelIDWithoutTenantModelID(t *testing.T) {
 	if err := dao.DB.Create(&entity.Memory{
 		ID:               "mem-without-tenant-models",
 		Name:             "Without tenant models",
-		UserID:           "user-1",
 		TenantID:         "user-1",
 		MemoryType:       dao.MemoryTypeRaw,
 		StorageType:      "table",
@@ -535,7 +536,7 @@ func TestListMemoriesFallsBackToRawModelIDWithoutTenantModelID(t *testing.T) {
 	}
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"user-1"}, nil, "", "", 1, 10, "")
+	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"user-1"}, nil, "", "", 1, 10, "", 0)
 	if err != nil {
 		t.Fatalf("ListMemories: %v", err)
 	}
@@ -578,7 +579,7 @@ func TestListMemoriesOwnerFilterDoesNotBypassPermissions(t *testing.T) {
 		t.Fatalf("seed memory: %v", err)
 	}
 
-	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(serviceTestContext(t, "user-1", "user-1"), []string{"owner-2"}, nil, "", "", 1, 10, "")
+	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(serviceTestContext(t, "user-1", "user-1"), []string{"owner-2"}, nil, "", "", 1, 10, "", 0)
 	if err != nil {
 		t.Fatalf("ListMemories: %v", err)
 	}
@@ -644,7 +645,7 @@ func TestListMemoriesFiltersByResourceOwnerUserID(t *testing.T) {
 	ctx := serviceTestContext(t, "user-1", "tenant-2", "tenant-2")
 	grantServiceTestResource(t, "tenant-2", "memory", "mem-joined-team", "user-1", testResourcePermissionRead)
 
-	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"owner-2"}, nil, "", "", 1, 10, "")
+	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"owner-2"}, nil, "", "", 1, 10, "", 0)
 	if err != nil {
 		t.Fatalf("ListMemories: %v", err)
 	}
@@ -652,7 +653,7 @@ func TestListMemoriesFiltersByResourceOwnerUserID(t *testing.T) {
 		t.Fatalf("owner_ids must return only the matching owner, got total=%d list=%v", resp.TotalCount, resp.MemoryList)
 	}
 
-	resp, err = NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"owner-2", "owner-3"}, nil, "", "", 1, 10, "")
+	resp, err = NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"owner-2", "owner-3"}, nil, "", "", 1, 10, "", 0)
 	if err != nil {
 		t.Fatalf("ListMemories: %v", err)
 	}

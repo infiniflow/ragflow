@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
@@ -139,6 +140,15 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		"parser_config":              kb.ParserConfig,
 		"pagerank":                   kb.Pagerank,
 		"create_time":                kb.CreateTime,
+		// The dataset header shows "Updated <date> · v<version>"; the version is
+		// the dataset's own sequence, advanced by every recorded change.
+		"version": kb.Version,
+	}
+	if kb.UpdateTime != nil {
+		item["update_time"] = *kb.UpdateTime
+	}
+	if kb.UpdateDate != nil {
+		item["update_date"] = kb.UpdateDate.Format("2006-01-02 15:04:05")
 	}
 	if kb.Avatar != nil {
 		item["avatar"] = *kb.Avatar
@@ -248,8 +258,8 @@ func datasetStringSlice(value interface{}) []string {
 }
 
 func datasetGuessVecField(src map[string]interface{}) string {
-	for k := range src {
-		if strings.HasSuffix(k, "_vec") {
+	for k, value := range src {
+		if value != nil && common.IsVectorColumn(k) {
 			return k
 		}
 	}
@@ -326,9 +336,10 @@ func datasetCosSim(a, b []float64) float64 {
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }
 
+var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
+
 func datasetCleanEmbeddingText(s string) string {
-	re := regexp.MustCompile(`<[^>]*>`)
-	return re.ReplaceAllString(s, "")
+	return htmlTagRe.ReplaceAllString(s, "")
 }
 
 func datasetEncodeEmbedding(ctx context.Context, embeddingModel *modelModule.EmbeddingModel, texts []string) ([][]float64, error) {

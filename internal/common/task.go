@@ -89,6 +89,9 @@ type TaskMessage struct {
 // TaskHandle controls settlement and heartbeat for a received task message.
 type TaskHandle interface {
 	GetMessage() TaskMessage
+	// Subject returns the broker subject the message actually arrived on.
+	// Routing identity belongs to the message, not to the consumer's config.
+	Subject() string
 	Ack() error
 	Nack() error
 

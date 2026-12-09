@@ -718,6 +718,8 @@ func NewNatsMessageHandle(message jetstream.Msg) *NatsMessageHandle {
 	}
 }
 
+func (m *NatsMessageHandle) Subject() string { return m.message.Subject() }
+
 func (m *NatsMessageHandle) GetMessage() common.TaskMessage {
 	// convert to task message
 	var taskMessage common.TaskMessage

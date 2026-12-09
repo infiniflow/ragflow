@@ -29,7 +29,8 @@ type fakeSessionStore struct {
 	mu            sync.Mutex
 	sessions      map[string]*entity.ChatSession
 	dialogs       map[string]*entity.Chat
-	dialogExists  map[string]bool // key: tenantID|chatID
+	dialogExists  map[string]bool  // key: tenantID|chatID
+	chatACLs      map[string]int32 // key: userID|chatID
 	getByIDErr    error
 	createErr     error
 	updateByIDErr error
@@ -49,6 +50,7 @@ func newFakeSessionStore() *fakeSessionStore {
 		sessions:     make(map[string]*entity.ChatSession),
 		dialogs:      make(map[string]*entity.Chat),
 		dialogExists: make(map[string]bool),
+		chatACLs:     make(map[string]int32),
 	}
 }
 
@@ -258,6 +260,53 @@ func (f *fakeSessionStore) CheckResource(ctx context.Context, ref permission.Res
 	return permission.ErrPermissionDenied
 }
 
+func (f *fakeSessionStore) CheckFeature(context.Context, permission.Feature, permission.Action) error {
+	return nil
+}
+
+func (f *fakeSessionStore) CheckTenant(ctx context.Context, tenantID string, requirement permission.TenantRequirement) error {
+	if requirement == permission.TenantOwner && permission.UserIDFromContext(ctx) == tenantID {
+		return nil
+	}
+	return permission.ErrPermissionDenied
+}
+
+func (f *fakeSessionStore) CheckResourcePermission(ctx context.Context, ref permission.ResourceRef, required int32) error {
+	if ref.Kind == permission.ResourceKindChat {
+		if granted, ok := f.chatACLs[permission.UserIDFromContext(ctx)+"|"+ref.ID]; ok {
+			var implies int32
+			switch required {
+			case permission.ResourcePermissionRead:
+				implies = permission.ResourcePermissionRead | permission.ResourcePermissionWrite | permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionWrite:
+				implies = permission.ResourcePermissionWrite | permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionManage:
+				implies = permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionOwner:
+				implies = permission.ResourcePermissionOwner
+			default:
+				return permission.ErrInvalidPermission
+			}
+			if granted&implies != 0 {
+				return nil
+			}
+			return permission.ErrPermissionDenied
+		}
+	}
+	operation := permission.OperationRead
+	switch required {
+	case permission.ResourcePermissionRead:
+		operation = permission.OperationRead
+	case permission.ResourcePermissionWrite:
+		operation = permission.OperationUpdate
+	case permission.ResourcePermissionManage:
+		operation = permission.OperationDelete
+	default:
+		return permission.ErrInvalidPermission
+	}
+	return f.CheckResource(ctx, ref, operation)
+}
+
 func (f *fakeSessionStore) Scope(ctx context.Context, query permission.ScopeQuery) (permission.Scope, error) {
 	f.scopeCalls++
 	if query.Kind != permission.ResourceKindChatSession || query.Parent.Kind != permission.ResourceKindChat {
@@ -360,7 +409,7 @@ func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 					final.AnswerIsAuthoritative = true
 				}
 				if withCost {
-					final.Usage = &ChatTurnUsage{PromptTokens: 896, CompletionTokens: 71, TotalTokens: 967}
+					final.Usage = &TurnUsage{PromptTokens: 896, CompletionTokens: 71, TotalTokens: 967}
 					final.ElapsedMs = 4168.774506
 				}
 				pipeline := &fakePipeline{resultChan: makeResultChan(
@@ -587,7 +636,7 @@ func TestListChatSessions_Success(t *testing.T) {
 		pipeline:          &fakePipeline{},
 	}
 
-	ctx := t.Context()
+	ctx := permission.WithIdentity(t.Context(), "tenant-1", "tenant-1")
 	terms := []dao.OrderTerm{{Column: "create_time", Desc: true}}
 	resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 30, dao.ConversationHistoryOptions{NoHistory: true})
 	if err != nil {
@@ -854,6 +903,7 @@ func TestDeleteSessionMessage_RemovesMessagePairAndReference(t *testing.T) {
 		Message:  json.RawMessage(`[{"role":"assistant","content":"Welcome!"},{"role":"user","content":"first","id":"msg-1"},{"role":"assistant","content":"answer 1","id":"msg-1","reference":{"chunks":[{"id":"chunk-1","kb_id":"kb-1"}]}},{"role":"user","content":"second","id":"msg-2"},{"role":"assistant","content":"answer 2","id":"msg-2","reference":{"chunks":[{"id":"chunk-2","kb_id":"kb-2"}]}}]`),
 	}
 	store.dialogExists["tenant-1|chat-1"] = true
+	store.chatACLs["user-1|chat-1"] = permission.ResourcePermissionWrite
 
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
@@ -1876,6 +1926,7 @@ func TestUpdateSession_SessionCreatorCanRenameInSharedChat(t *testing.T) {
 	// Re-attribute the session to the requester: a team member may still
 	// rename sessions they created themselves on the shared chat.
 	store.sessions["session-1"].UserID = strPtr("user-1")
+	store.chatACLs["user-1|chat-1"] = permission.ResourcePermissionWrite
 
 	resp, code, err := svc.UpdateSession(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", map[string]interface{}{"name": "renamed"})
 	if err != nil {
@@ -1948,39 +1999,6 @@ func TestUpdateMessageFeedback_SharedSessionReadonlyForTeammate(t *testing.T) {
 	}
 }
 
-func TestChatCompletions_SharedSessionReadonlyForTeammate(t *testing.T) {
-	svc, store := newSharedChatReadonlyService()
-	store.dialogs["chat-1"] = &entity.Chat{
-		ID:           "chat-1",
-		TenantID:     "tenant-owner",
-		LLMID:        "chat@factory",
-		LLMSetting:   entity.JSONMap{},
-		PromptConfig: entity.JSONMap{"parameters": []interface{}{}},
-	}
-
-	pipeline := &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Answer: "ok", Final: true})}
-	svc.pipeline = pipeline
-
-	_, err := svc.ChatCompletions(permission.WithIdentity(t.Context(),
-		"user-1", permission.TenantIDFromContext(t.Context())),
-		"chat-1",
-		"session-1",
-		[]map[string]interface{}{{"role": "user", "content": "hi"}},
-		"", nil, "", nil, nil,
-		false, false, nil,
-	)
-	if err == nil {
-		t.Fatalf("expected readonly rejection")
-	}
-	coded := common.NewCodedError(0, "")
-	if !errors.As(err, &coded) || coded.Code != common.CodeNotFound {
-		t.Fatalf("err=%v", err)
-	}
-	if len(store.updateCalled) != 0 {
-		t.Fatalf("update calls=%d, want 0", len(store.updateCalled))
-	}
-}
-
 func TestChatCompletions_CancelledNonStreamDoesNotPersistBlankTurn(t *testing.T) {
 	store := newFakeSessionStore()
 	store.sessions["session-1"] = &entity.ChatSession{
@@ -2032,6 +2050,95 @@ func TestChatCompletions_CancelledNonStreamDoesNotPersistBlankTurn(t *testing.T)
 			if hu.Message["role"] == "assistant" {
 				t.Fatalf("assistant message should not be persisted on cancelled context: %v", hu.Message)
 			}
+		}
+	}
+}
+
+func TestDisplayTextKeepsStreamedReasoning(t *testing.T) {
+	raw := "<think>hmm</think>\n\n答案"
+	if got, want := displayText(raw, "答案 [ID:0]"), "<think>hmm</think>\n\n答案 [ID:0]"; got != want {
+		t.Fatalf("displayText = %q, want %q", got, want)
+	}
+	// A final answer that already carries think tags is used verbatim.
+	if got := displayText(raw, "<think>x</think>y"); got != "<think>x</think>y" {
+		t.Fatalf("displayText = %q", got)
+	}
+	// An empty final answer leaves the streamed text.
+	if got := displayText(raw, ""); got != raw {
+		t.Fatalf("displayText = %q, want the raw text", got)
+	}
+}
+
+func TestMessagesForDisplayPrefersPresentationCopy(t *testing.T) {
+	msgs := []map[string]interface{}{
+		{"role": "user", "content": "q"},
+		{"role": "assistant", "content": "raw chunk_id: c1", "content_display": "答案 [ID:0]"},
+	}
+	got := messagesForDisplay(msgs)
+	if got[1]["content"] != "答案 [ID:0]" {
+		t.Fatalf("content = %v, want the presentation copy", got[1]["content"])
+	}
+	if _, ok := got[1]["content_display"]; ok {
+		t.Fatal("content_display must not leak to the client")
+	}
+	if got[0]["content"] != "q" {
+		t.Fatalf("a message without a copy must be unchanged: %v", got[0]["content"])
+	}
+}
+
+// TestSSEMarshalChunkCarriesTurnAccounting pins that the STREAM serializer copies the
+// turn's accounting. It builds a fixed struct, so a field the producer sets and this
+// forgets never reaches the live client — token usage reached a non-streamed benchmark
+// while the UI (which streams) never saw it.
+func TestSSEMarshalChunkCarriesTurnAccounting(t *testing.T) {
+	ans := map[string]interface{}{
+		"answer":           "hi",
+		"final":            true,
+		"usage":            &TurnUsage{PromptTokens: 10, CompletionTokens: 2, TotalTokens: 12, LLMCalls: 3},
+		"elapsed_seconds":  float64(4.5),
+		"tool_call_counts": map[string]int{"search_bm25_chunks": 2},
+		"retrieved_docids": []string{"d1"},
+		"deep_read_chunks": 7,
+		"compactions":      1,
+	}
+	var wrapper struct {
+		Data map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(sseMarshalChunk(ans, "chat-1")), &wrapper); err != nil {
+		t.Fatalf("chunk is not JSON: %v", err)
+	}
+	d := wrapper.Data
+	if d["usage"] == nil {
+		t.Error("stream chunk lost usage")
+	}
+	if got, _ := d["elapsed_seconds"].(float64); got != 4.5 {
+		t.Errorf("elapsed_seconds = %v, want 4.5", d["elapsed_seconds"])
+	}
+	if d["tool_call_counts"] == nil || d["retrieved_docids"] == nil {
+		t.Errorf("stream chunk lost retrieval accounting: %v", d)
+	}
+	if got, _ := d["deep_read_chunks"].(float64); got != 7 {
+		t.Errorf("deep_read_chunks = %v, want 7", d["deep_read_chunks"])
+	}
+	// Mode 8's context-compaction count rides the final chunk too; the fixed struct
+	// drops any field not copied here.
+	if got, _ := d["compactions"].(float64); got != 1 {
+		t.Errorf("compactions = %v, want 1", d["compactions"])
+	}
+	if got, _ := d["final"].(bool); !got {
+		t.Error("final flag lost")
+	}
+
+	// A plain delta must not grow an empty accounting block.
+	var plain struct {
+		Data map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(sseMarshalChunk(map[string]interface{}{"answer": "x"}, "")), &plain); err != nil {
+		t.Fatalf("chunk is not JSON: %v", err)
+	}
+	for _, k := range []string{"usage", "elapsed_seconds", "tool_call_counts", "rounds"} {
+		if _, present := plain.Data[k]; present {
+			t.Errorf("a plain delta grew %q: %v", k, plain.Data)
 		}
 	}
 }

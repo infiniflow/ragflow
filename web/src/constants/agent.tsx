@@ -73,15 +73,27 @@ export const initialLlmBaseValues = {
   thinking: 'disabled' as const,
 };
 
+export enum FlowType {
+  Agent = 'agent',
+  Compiler = 'compiler',
+  Flow = 'flow',
+}
+
 export enum AgentCategory {
   AgentCanvas = 'agent_canvas',
   DataflowCanvas = 'dataflow_canvas',
+}
+
+export enum RetrievalFrom {
+  Dataset = 'dataset',
+  Memory = 'memory',
 }
 
 export enum AgentSessionSource {
   Agent = 'agent',
   Workflow = 'workflow',
   ChatChannel = 'chat_channel',
+  EmbedWeb = 'embed_web',
 }
 
 export enum AgentQuery {
@@ -127,9 +139,17 @@ export enum Operator {
   BGPT = 'BGPT',
   KeenableSearch = 'KeenableSearch',
   YouComSearch = 'YouComSearch',
+  PerplexitySearch = 'PerplexitySearch',
   SofyaSearch = 'SofyaSearch',
   Search1APISearch = 'Search1APISearch',
   Search1APICrawl = 'Search1APICrawl',
+  SearchApiSearch = 'SearchApiSearch',
+  SpecStreamSearch = 'SpecStreamSearch',
+  SpecStreamExtract = 'SpecStreamExtract',
+  AnySearchSearch = 'AnySearchSearch',
+  AnySearchDiscover = 'AnySearchDiscover',
+  AnySearchExtract = 'AnySearchExtract',
+  Datacircle = 'Datacircle',
   DocGenerator = 'DocGenerator',
   Placeholder = 'Placeholder',
   DataOperations = 'DataOperations',

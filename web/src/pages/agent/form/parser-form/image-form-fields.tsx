@@ -11,6 +11,7 @@ import { useCallback, useId, useMemo, useState } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useResourceTenantId } from '../../context';
+import { DeepDocInstanceFormField } from '@/ee/pages/agent/form/deepdoc-instance-field';
 import { CommonProps } from './interface';
 import { ParserFormSchemaType } from './schema';
 import { buildFieldNameWithPrefix } from './utils';
@@ -222,6 +223,9 @@ function ImageOcrEngineFields({ prefix }: CommonProps) {
                 defaultExpandAll
                 testId="image-ocr-model"
               />
+            )}
+            {engine === ImageOcrEngine.DeepDoc && (
+              <DeepDocInstanceFormField prefix={prefix} />
             )}
           </div>
         );

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -6,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"ragflow/internal/license"
 	"strings"
 
 	"ragflow/internal/common"
@@ -87,6 +104,10 @@ func (s *DocumentService) GetDocumentImageForDocument(ctx context.Context, docID
 	if len(data) == 0 {
 		return nil, ErrDocumentImageNotFound
 	}
+	data, _, err = convertTIFFToPNG(data)
+	if err != nil {
+		return nil, fmt.Errorf("convert document image for preview: %w", err)
+	}
 	return data, nil
 }
 
@@ -119,6 +140,10 @@ func (s *DocumentService) GetDocumentThumbnail(ctx context.Context, docID string
 	}
 	if len(data) == 0 {
 		return nil, ErrDocumentImageNotFound
+	}
+	data, _, err = convertTIFFToPNG(data)
+	if err != nil {
+		return nil, fmt.Errorf("convert document thumbnail for preview: %w", err)
 	}
 	return data, nil
 }
@@ -344,7 +369,18 @@ func (s *DocumentService) GetDocumentPreview(ctx context.Context, docID string) 
 		if text, cerr := extractDOCPreviewText(ctx, fileName, data); cerr == nil {
 			data = []byte(text)
 			contentType = "text/plain; charset=utf-8"
+		} else if errors.Is(cerr, license.ErrFeatureDisabled) {
+			return nil, cerr
 		}
+	}
+
+	data, converted, err := convertTIFFToPNG(data)
+	if err != nil {
+		return nil, fmt.Errorf("convert document preview image: %w", err)
+	}
+	if converted {
+		contentType = "image/png"
+		fileName = previewFileNameWithExtension(fileName, ".png")
 	}
 
 	return &DocumentPreview{
@@ -406,15 +442,18 @@ func cleanupPreviewArtifacts(ctx context.Context, doc *entity.Document) {
 	cleanupPreviewArtifactsEE(ctx, doc)
 }
 
-// previewFileName keeps the original stem but advertises the generated PDF
-// extension so Content-Disposition stays consistent with the payload.
+// previewFileName keeps the source stem and matches the generated PDF payload.
 func previewFileName(fileName string) string {
+	return previewFileNameWithExtension(fileName, ".pdf")
+}
+
+func previewFileNameWithExtension(fileName, extension string) string {
 	if strings.TrimSpace(fileName) == "" {
-		return "preview.pdf"
+		return "preview" + extension
 	}
 	ext := filepath.Ext(fileName)
 	if ext == "" {
-		return fileName + ".pdf"
+		return fileName + extension
 	}
-	return strings.TrimSuffix(fileName, ext) + ".pdf"
+	return strings.TrimSuffix(fileName, ext) + extension
 }

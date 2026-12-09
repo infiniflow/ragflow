@@ -48,7 +48,7 @@ func TestMySQLSchedulerQueues_Integration(t *testing.T) {
 		}
 	})
 	s := newScheduler(db, nil, "worker1", time.Minute)
-	if err := s.Provision(t.Context()); err != nil {
+	if err := db.AutoMigrate(models...); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Publish(t.Context(), "tenant", "kb", "first", "doc_completed", []string{"wiki"}, []string{"Wiki"}); err != nil {

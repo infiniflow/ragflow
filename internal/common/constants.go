@@ -130,3 +130,11 @@ type DialogStatus string
 // across engines (Infinity integer, OceanBase INTEGER, Elasticsearch long), and
 // leaves room for a billion parent rows per document.
 const ParentChunkOrderBase = 1 << 30
+
+// MinIngestorWorkers / MaxIngestorWorkers are the inclusive bounds for the
+// ingestor task-worker count, shared by the startup config resolver and the
+// runtime resize path.
+const (
+	MinIngestorWorkers = 1
+	MaxIngestorWorkers = 256
+)

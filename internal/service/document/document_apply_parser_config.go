@@ -29,13 +29,26 @@ type ApplyDatasetParserConfigResponse struct {
 
 // ApplyDatasetParserConfig resets document parser settings without changing
 // parsed content or scheduling ingestion. Dataset grants cover its documents.
-func (s *DocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetID string) (*ApplyDatasetParserConfigResponse, common.ErrorCode, error) {
+//
+// parserConfigDefaults is what the settings form started from, in the shape the
+// configuration is stored in. The version diff is computed on write and never
+// stored, so the values have to travel with the request: without them the state's
+// diff has to be guessed from the new source alone, and a switch the form fills
+// in as "off" reads as a change the user made.
+func (s *DocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetID string, parserConfigDefaults entity.JSONMap) (*ApplyDatasetParserConfigResponse, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
 	if datasetID == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("dataset_id is required")
 	}
 	result := &ApplyDatasetParserConfigResponse{DatasetID: datasetID}
 	code := common.CodeServerError
+	// Every document the transaction rewrites, so the change lands on the
+	// dataset timeline as one version instead of an untraceable row update, and
+	// its settings land in the document's own history. The rows are built from
+	// the settings the transaction already resolved, which saves reading the
+	// documents back (parser_config is the largest column they carry).
+	changedIDs := make([]string, 0)
+	changedDocs := make([]*entity.Document, 0)
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var kb entity.Knowledgebase
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -55,8 +68,8 @@ func (s *DocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetI
 			return normalized
 		}
 		if kb.PipelineID != nil && strings.TrimSpace(*kb.PipelineID) != "" {
-			if err := checker.CheckDependency(ctx, ref,
-				permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: *kb.PipelineID},
+			if err := checker.CheckDependencies(ctx, ref,
+				[]permission.ResourceRef{{Kind: permission.ResourceKindCanvas, ID: *kb.PipelineID}},
 				permission.OperationUpdate, permission.OperationUse); err != nil {
 				var normalized error
 				code, normalized = permissionresponse.Normalize(err)
@@ -158,8 +171,34 @@ func (s *DocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetI
 					return err
 				}
 				result.UpdatedDocuments += int64(len(ids))
+				changedIDs = append(changedIDs, ids...)
+				for _, id := range ids {
+					changedDocs = append(changedDocs, &entity.Document{
+						ID: id, KbID: datasetID,
+						ParserID:          settings.parserID,
+						PipelineID:        settings.pipelineID,
+						PipelineVersionID: settings.versionID,
+						ParserConfig:      settings.config,
+					})
+				}
 			}
 			lastID = docs[len(docs)-1].ID
+		}
+		// The history is an enterprise capability: with no recorder behind it the
+		// change set would be built, name every document through a lookup, and be
+		// dropped, so the open-source build skips both.
+		if documentHistoryEnabled && len(changedIDs) > 0 {
+			// The version and the documents it names commit together: a history
+			// that could not take them rolls the settings back, instead of leaving
+			// documents that moved with no state a replay can read - and no second
+			// chance to write it, since a retry finds them already equal.
+			changes := documentVersionChanges(entity.DatasetVersionChangeActionUpdate,
+				documentNamesByID(ctx, tx, changedIDs))
+			if err := recordDocumentVersionSettingsTx(ctx, tx, datasetID, changes,
+				changedDocs, parserConfigDefaults); err != nil {
+				code = common.CodeServerError
+				return fmt.Errorf("failed to record the settings history: %w", err)
+			}
 		}
 		return nil
 	})

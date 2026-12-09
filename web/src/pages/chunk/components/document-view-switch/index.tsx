@@ -69,8 +69,15 @@ export default function DocumentViewSwitch({
     }
   }, [onChunkIdsChange, viewMode]);
 
-  // The template dropdown doubles as the representations tab: picking a
-  // template switches the left column to that representation.
+  // From the preview, the select first acts as a pill that opens the current
+  // representation. Once that view is active, clicking it opens the dropdown.
+  const handleRepresentationClick = useCallback(() => {
+    if (viewMode === ViewMode.Preview && selectedTemplateId) {
+      setViewMode(ViewMode.Representations);
+      return false;
+    }
+  }, [selectedTemplateId, viewMode]);
+
   const handleTemplatePillChange = useCallback(
     (templateId: string) => {
       handleTemplateChange(templateId);
@@ -98,6 +105,7 @@ export default function DocumentViewSwitch({
             templates={templates}
             value={selectedTemplateId}
             onChange={handleTemplatePillChange}
+            onTriggerClick={handleRepresentationClick}
             triggerClassName={cn(
               viewMode === ViewMode.Representations && ActivePillClass,
             )}

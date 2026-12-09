@@ -71,7 +71,7 @@ import useImportExcelForm, {
 } from './forms/import-excel-form';
 
 import NotFound from '@/ee/pages/admin/404';
-import useAdminVariables from '@/ee/pages/admin/hooks/useAdminVariables';
+import useAdminVariables from '@/ee/pages/admin/hooks/use-admin-variables';
 
 const columnHelper = createColumnHelper<AdminService.ListWhitelistItem>();
 const globalFilterFn = createFuzzySearchFn<AdminService.ListWhitelistItem>([

@@ -15,6 +15,7 @@
  */
 
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import message from '@/components/ui/message';
 import { isDatasetId } from '@/utils/dataset-util';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
@@ -33,9 +34,6 @@ import {
   INextTestingResult,
   IRenameTag,
   ITestingResult,
-  IWikiCommit,
-  IWikiCommitDetail,
-  IWikiCommitListResponse,
 } from '@/interfaces/database/dataset';
 import { type IStructureGraphResponse } from '@/interfaces/database/document-structure';
 import {
@@ -53,14 +51,12 @@ import kbService, {
   getArtifactsStructure,
   getKbDetail,
   getKnowledgeGraph,
-  getWikiCommit,
   listArtifactTopics,
   listArtifacts,
   datasetFilter,
   listDataset,
   listDatasetByIds,
   listTag,
-  listWikiCommits,
   removeTag,
   renameTag,
   updateArtifactPage,
@@ -77,7 +73,8 @@ import {
 } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import { omit } from 'lodash';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useContext, useMemo, useState } from 'react';
+import { ModelResourceAccessUserIdContext } from './use-llm-request';
 import { useParams, useSearchParams } from 'react-router';
 import {
   useGetPaginationWithRouter,
@@ -103,9 +100,8 @@ export const enum KnowledgeApiAction {
   FetchArtifactPage = 'fetchArtifactPage',
   FetchArtifactGraph = 'fetchArtifactGraph',
   UpdateArtifactPage = 'updateArtifactPage',
-  FetchWikiCommits = 'fetchWikiCommits',
-  FetchWikiCommit = 'fetchWikiCommit',
   FetchMetadata = 'fetchMetadata',
+  FetchMetadataFieldTypes = 'fetchMetadataFieldTypes',
   FetchKnowledgeList = 'fetchKnowledgeList',
   RemoveKnowledgeGraph = 'removeKnowledgeGraph',
   ClearWiki = 'clearWiki',
@@ -212,6 +208,7 @@ export const useFetchNextKnowledgeListByPage = () => {
   const debouncedSearchString = useDebounce(searchString, { wait: 500 });
   const { filterValue, setFilterValue, handleFilterSubmit } =
     useHandleFilterSubmit();
+  const extraListParams = getPermissionListParams(filterValue);
 
   const { data, isFetching: loading } = useQuery<IDatasetListResult>({
     queryKey: [
@@ -222,18 +219,19 @@ export const useFetchNextKnowledgeListByPage = () => {
         filterValue,
       },
     ],
-    placeholderData: (previousData) =>
-      previousData ?? { kbs: [], total_datasets: 0 },
+    placeholderData: (previousData) => previousData ?? { kbs: [], total: 0 },
     gcTime: 0,
     queryFn: async () => {
-      const { data } = await listDataset({
+      const params = {
         page_size: pagination.pageSize,
         page: pagination.current,
         keywords: debouncedSearchString,
         owner_ids: filterValue.owner as string[],
-      });
+        ...extraListParams,
+      };
+      const { data } = await listDataset(params);
 
-      return { kbs: data?.data, total_datasets: data?.total_datasets };
+      return { kbs: data?.data, total: data?.total };
     },
   });
 
@@ -250,7 +248,7 @@ export const useFetchNextKnowledgeListByPage = () => {
     searchString,
     setSearchString,
     handleInputChange: onInputChange,
-    pagination: { ...pagination, total: data?.total_datasets },
+    pagination: { ...pagination, total: data?.total },
     setPagination,
     loading,
     filterValue,
@@ -487,66 +485,6 @@ export const ArtifactTopicKeys = {
   listByDataset: (datasetId: string) =>
     [KnowledgeApiAction.FetchArtifactTopicList, datasetId] as const,
 };
-
-const wikiCommitKeys = {
-  list: (datasetId: string, pageType: string, slug: string) =>
-    [KnowledgeApiAction.FetchWikiCommits, datasetId, pageType, slug] as const,
-  detail: (datasetId: string, commitId: string) =>
-    [KnowledgeApiAction.FetchWikiCommit, datasetId, commitId] as const,
-};
-
-export const useFetchWikiCommits = (
-  artifact: IArtifact | null,
-  enabled = true,
-) => {
-  const knowledgeBaseId = useKnowledgeBaseId();
-  const pageType = artifact?.page_type ?? '';
-  const slug = artifact?.slug ?? '';
-
-  const { data, isFetching: loading } =
-    useQuery<IWikiCommitListResponse | null>({
-      queryKey: wikiCommitKeys.list(knowledgeBaseId, pageType, slug),
-      enabled:
-        !!knowledgeBaseId && !!artifact && !!pageType && !!slug && enabled,
-      gcTime: 0,
-      queryFn: async () => {
-        const { data } = await listWikiCommits(knowledgeBaseId, pageType, slug);
-        // The merged file-commit endpoint returns {total, page, page_size, commits},
-        // while the existing components expect {total, items}. Normalize here.
-        const raw = (data?.data ?? {}) as {
-          total?: number;
-          items?: IWikiCommit[];
-          commits?: IWikiCommit[];
-        };
-        return {
-          total: raw.total ?? 0,
-          items: raw.items ?? raw.commits ?? [],
-        };
-      },
-    });
-
-  return {
-    commits: data?.items ?? [],
-    total: data?.total ?? 0,
-    loading,
-  };
-};
-
-export function useFetchWikiCommit(commitId: string | null) {
-  const knowledgeBaseId = useKnowledgeBaseId();
-
-  const { data, isFetching: loading } = useQuery<IWikiCommitDetail | null>({
-    queryKey: wikiCommitKeys.detail(knowledgeBaseId, commitId ?? ''),
-    enabled: !!knowledgeBaseId && !!commitId,
-    gcTime: 0,
-    queryFn: async () => {
-      const { data } = await getWikiCommit(knowledgeBaseId, commitId!);
-      return data?.data ?? null;
-    },
-  });
-
-  return { data, loading };
-}
 
 type UseFetchArtifactListOptions = {
   keywords?: string;
@@ -873,6 +811,89 @@ export function useFetchKnowledgeMetadata(kbIds: string[] = []) {
   return { data, loading };
 }
 
+export type MetadataValueType = 'string' | 'number' | 'time' | 'list';
+
+export type MetadataFieldTypeEntry = {
+  /**
+   * The field's effective type. A field that holds a list anywhere is reported
+   * as `list`, so this alone decides the operators.
+   */
+  type?: string;
+};
+
+const metadataValueTypes: MetadataValueType[] = [
+  'string',
+  'number',
+  'time',
+  'list',
+];
+
+const normalizeMetadataValueType = (
+  type?: string,
+): MetadataValueType | undefined =>
+  metadataValueTypes.find((x) => x === type?.toLowerCase());
+
+/**
+ * Merges per-dataset field type summaries into one field -> type map. `type` is
+ * already the effective type, so across datasets a list wins and the first
+ * scalar is kept, which keeps the answer stable across request order.
+ */
+export function mergeMetadataFieldTypes(
+  summaries: Array<Record<string, MetadataFieldTypeEntry> | undefined>,
+): Record<string, MetadataValueType> {
+  // A null prototype, not {}: a field may be named "constructor" or
+  // "__proto__", and an ordinary object answers those from Object.prototype -
+  // the key would never be recorded and the lookup would hand an inherited
+  // member to the filter instead of a type.
+  const merged = Object.create(null) as Record<string, MetadataValueType>;
+  summaries.forEach((summary) => {
+    Object.entries(summary ?? {}).forEach(([key, entry]) => {
+      if (!entry) {
+        return;
+      }
+      const type = normalizeMetadataValueType(entry.type);
+      if (!type) {
+        return;
+      }
+      if (type === 'list') {
+        merged[key] = 'list';
+        return;
+      }
+      if (merged[key] === undefined) {
+        merged[key] = type;
+      }
+    });
+  });
+  return merged;
+}
+
+/**
+ * Fetches the value type of every metadata field the selected datasets declare
+ * or already recorded. The retrieval filter uses it to offer only the operators
+ * the field's type supports; an unlisted field is unknown and gets every one.
+ */
+export function useFetchKnowledgeMetadataFieldTypes(kbIds: string[] = []) {
+  const sortedKbIds = useMemo(() => [...kbIds].sort(), [kbIds]);
+  const { data, isFetching: loading } = useQuery<
+    Record<string, MetadataFieldTypeEntry>
+  >({
+    queryKey: [KnowledgeApiAction.FetchMetadataFieldTypes, sortedKbIds],
+    initialData: {},
+    enabled: sortedKbIds.length > 0,
+    gcTime: 0,
+    queryFn: async () => {
+      const { data } = await kbService.getMetaFieldTypes({
+        dataset_ids: sortedKbIds.join(','),
+      });
+      return data?.data ?? {};
+    },
+  });
+
+  const fieldTypes = useMemo(() => mergeMetadataFieldTypes([data]), [data]);
+
+  return { data: fieldTypes, loading };
+}
+
 export function useFetchKnowledgeMetadataKeys(kbIds: string[] = []) {
   const sortedKbIds = useMemo(() => [...kbIds].sort(), [kbIds]);
   const { data: metadata, loading } = useFetchKnowledgeMetadata(sortedKbIds);
@@ -963,7 +984,6 @@ export const KnowledgeListKeys = {
     shouldFilterListWithoutDocument: boolean,
     keywords: string,
     pageSize: number,
-    canvasID?: string,
     ownerIDs?: string[],
     accessUserID?: string,
   ) =>
@@ -972,16 +992,14 @@ export const KnowledgeListKeys = {
       shouldFilterListWithoutDocument,
       keywords,
       pageSize,
-      canvasID,
       ownerIDs,
       accessUserID,
     ] as const,
-  byIds: (ids: string[], canvasID?: string, accessUserID?: string) =>
+  byIds: (ids: string[], accessUserID?: string) =>
     [
       KnowledgeApiAction.FetchKnowledgeList,
       'byIds',
       ids,
-      canvasID,
       accessUserID,
     ] as const,
 };
@@ -990,9 +1008,8 @@ export const useFetchKnowledgeList = (
   shouldFilterListWithoutDocument: boolean = false,
   keywords = '',
   pageSize: number = KNOWLEDGE_LIST_PAGE_SIZE,
-  canvasID?: string,
   ownerIDs?: string[],
-  accessUserID?: string,
+  accessUserID?: string | null,
 ): {
   list: IDataset[];
   loading: boolean;
@@ -1001,16 +1018,24 @@ export const useFetchKnowledgeList = (
   isFetchingNextPage: boolean;
   handleScroll: (e: React.UIEvent<HTMLDivElement>) => void;
 } => {
+  const contextAccessUserID = useContext(ModelResourceAccessUserIdContext);
+  const waitingForAccessUser =
+    accessUserID === null ||
+    (accessUserID === undefined && contextAccessUserID === null);
+  const resourceAccessUserID =
+    accessUserID === undefined
+      ? (contextAccessUserID ?? undefined)
+      : (accessUserID ?? undefined);
   const { data, fetchNextPage, hasNextPage, isFetching, isFetchingNextPage } =
     useInfiniteQuery<{ items: IDataset[]; total: number }>({
       queryKey: KnowledgeListKeys.list(
         shouldFilterListWithoutDocument,
         keywords,
         pageSize,
-        canvasID,
         ownerIDs,
-        accessUserID,
+        resourceAccessUserID,
       ),
+      enabled: !waitingForAccessUser,
       gcTime: 0,
       initialPageParam: 1,
       queryFn: async ({ pageParam }) => {
@@ -1019,13 +1044,14 @@ export const useFetchKnowledgeList = (
           page,
           page_size: pageSize,
           ...(keywords ? { keywords } : {}),
-          ...(canvasID ? { canvas_id: canvasID } : {}),
           ...(ownerIDs?.length ? { owner_ids: ownerIDs } : {}),
-          ...(accessUserID ? { access_user_id: accessUserID } : {}),
+          ...(resourceAccessUserID
+            ? { access_user_id: resourceAccessUserID }
+            : {}),
         });
         return {
           items: (data?.data ?? []) as IDataset[],
-          total: data?.total_datasets ?? 0,
+          total: data?.total ?? 0,
         };
       },
       getNextPageParam: (lastPage, allPages) => {
@@ -1080,31 +1106,30 @@ export const useFetchKnowledgeList = (
  */
 export const useFetchDatasetsByIds = (
   ids: string[],
-  canvasID?: string,
-  accessUserID?: string,
+  accessUserID?: string | null,
 ) => {
+  const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
+  const waitingForAccessUser =
+    accessUserID === null ||
+    (accessUserID === undefined && contextAccessUserId === null);
+  const resourceAccessUserID =
+    accessUserID === undefined
+      ? (contextAccessUserId ?? undefined)
+      : (accessUserID ?? undefined);
   const sortedIds = useMemo(
     () => Array.from(new Set(ids.filter(isDatasetId))).sort(),
     [ids],
   );
   const { data, isFetching: loading } = useQuery<IDataset[]>({
-    queryKey: KnowledgeListKeys.byIds(sortedIds, canvasID, accessUserID),
-    enabled: sortedIds.length > 0,
+    queryKey: KnowledgeListKeys.byIds(sortedIds, resourceAccessUserID),
+    enabled: sortedIds.length > 0 && !waitingForAccessUser,
     gcTime: 0,
-    // Keep the previous result across id-list changes in the same canvas, but
-    // never show resources from a different canvas while its lookup is in
-    // flight.
     placeholderData: (previousData, previousQuery) =>
-      previousQuery?.queryKey[3] === canvasID &&
-      previousQuery?.queryKey[4] === accessUserID
+      previousQuery?.queryKey[3] === resourceAccessUserID
         ? previousData
         : undefined,
     queryFn: async () => {
-      const { data } = await listDatasetByIds(
-        sortedIds,
-        canvasID,
-        accessUserID,
-      );
+      const { data } = await listDatasetByIds(sortedIds, resourceAccessUserID);
       return (data?.data ?? []) as IDataset[];
     },
   });
@@ -1120,8 +1145,7 @@ export const useFetchDatasetsByIds = (
  */
 export const useStaleDatasetIds = (
   datasetIds?: string[],
-  canvasID?: string,
-  accessUserID?: string,
+  accessUserID?: string | null,
 ) => {
   // Variable references (e.g. `sys.query`) never resolve to datasets, so
   // exclude them up front instead of letting them fall out of the lookup
@@ -1132,7 +1156,6 @@ export const useStaleDatasetIds = (
   );
   const { data: datasets, loading } = useFetchDatasetsByIds(
     persistedIds,
-    canvasID,
     accessUserID,
   );
 

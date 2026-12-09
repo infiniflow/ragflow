@@ -19,6 +19,7 @@ package admin
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -30,18 +31,16 @@ import (
 	"path/filepath"
 	"ragflow/internal/agent/sandbox"
 	"ragflow/internal/common"
+	"ragflow/internal/compliance"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/clickhouse"
-	"ragflow/internal/engine/elasticsearch"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/server"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/storage"
-	"ragflow/internal/utility"
-	"regexp"
 	"strings"
 	"time"
 
@@ -149,13 +148,13 @@ func generateRandomHex(n int) string {
 //   - username: email address of the user
 //   - password: encrypted password (base64 encoded RSA encrypted)
 //   - role: user role ("user" or "admin")
+//   - nickname: display name of the user (optional)
 //
 // Returns:
 //   - map[string]interface{}: user information without password
 //   - error: error message
-func (s *Service) CreateUser(ctx context.Context, username, password, role string) (map[string]interface{}, error) {
-	emailRegex := regexp.MustCompile(`^[\w\._-]+@([\w_-]+\.)+[\w-]{2,}$`)
-	if !emailRegex.MatchString(username) {
+func (s *Service) CreateUser(ctx context.Context, username, password, role, nickname string) (map[string]interface{}, error) {
+	if !common.IsValidEmail(username) {
 		return nil, fmt.Errorf("invalid email address: %s", username)
 	}
 
@@ -184,7 +183,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 		ID:              userID,
 		AccessToken:     &accessToken,
 		Email:           username,
-		Nickname:        "",
+		Nickname:        nickname,
 		Password:        &hashedPassword,
 		Status:          &status,
 		IsActive:        "1",
@@ -214,8 +213,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 	}
 
 	// 2. Create tenant (tenant_id = user_id)
-	// tenant name = nickname + "'s Kingdom" (same as Python)
-	tenantName := utility.TruncateRunes(user.Nickname+"'s Kingdom", common.TenantNameLimit)
+	tenantName := user.Nickname
 
 	// Get default model IDs from config
 	cfg := server.GetConfig()
@@ -368,17 +366,41 @@ func (s *Service) DeleteUser(ctx context.Context, username string) (*servicepkg.
 		return nil, fmt.Errorf("user '%s' is admin account and cannot be deleted", username)
 	}
 
-	return (servicepkg.UserDeletionService{}).Delete(ctx, user)
+	deletion := servicepkg.UserDeletionService{}
+	snapshot, result, err := deletion.DeleteTx(ctx, dao.DB, user)
+	if err != nil {
+		return nil, err
+	}
+	// dao.DB is a standalone handle: DeleteTx committed on return, so it is safe
+	// to clean up the external resources captured in the snapshot now.
+	warnings := deletion.CleanupUserExternal(ctx, snapshot)
+	if len(warnings) > 0 {
+		details := result.DeletedDetails
+		doneIndex := len(details)
+		for i, detail := range details {
+			if detail == "Delete done!" {
+				doneIndex = i
+				break
+			}
+		}
+		merged := make([]string, 0, len(details)+len(warnings))
+		merged = append(merged, details[:doneIndex]...)
+		merged = append(merged, warnings...)
+		merged = append(merged, details[doneIndex:]...)
+		result.DeletedDetails = merged
+	}
+	return result, nil
 }
 
 // ChangePassword change user password
 // Parameters:
+//   - actorID: ID of the administrator making the change
 //   - username: email address of the user
 //   - newPassword: new encrypted password (base64 encoded RSA encrypted)
 //
 // Returns:
 //   - error: error message
-func (s *Service) ChangePassword(ctx context.Context, username, newPassword string) error {
+func (s *Service) ChangePassword(ctx context.Context, actorID, username, newPassword string) error {
 	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
 	if err != nil || len(userList) == 0 {
 		return fmt.Errorf("user '%s' not found", username)
@@ -389,6 +411,10 @@ func (s *Service) ChangePassword(ctx context.Context, username, newPassword stri
 	}
 
 	user := userList[0]
+
+	if err := checkAdminPasswordChangeTarget(actorID, user.ID); err != nil {
+		return err
+	}
 
 	decryptedPassword, err := common.DecryptPassword(newPassword)
 	if err != nil {
@@ -780,8 +806,9 @@ func (s *Service) getMySQLStatus(ctx context.Context) ServiceStatus {
 		return newServiceStatus(serviceType, name, mysqlConfig.Host, mysqlConfig.Port, "not connected", startTime, err.Error())
 	}
 
-	// Execute SELECT 1 to check connectivity
-	err = sqlDB.PingContext(ctx)
+	// Execute SELECT 1 to check connectivity, with the same 3s cap as the
+	// non-MySQL database probe so an unreachable host cannot hold ListServices.
+	err = pingWithTimeout(ctx, sqlDB)
 	if err != nil {
 		mysqlConfig := server.GetConfig().GetMySQLConfig()
 		return newServiceStatus(serviceType, name, mysqlConfig.Host, mysqlConfig.Port, "timeout", startTime, err.Error())
@@ -789,6 +816,15 @@ func (s *Service) getMySQLStatus(ctx context.Context) ServiceStatus {
 
 	mysqlConfig := server.GetConfig().GetMySQLConfig()
 	return newServiceStatus(serviceType, name, mysqlConfig.Host, mysqlConfig.Port, "alive", startTime, "")
+}
+
+// pingWithTimeout caps a connectivity probe at 3s. The DSN allows a 30s
+// connect_timeout, so an unreachable host would otherwise stall the request.
+// A caller deadline shorter than 3s is preserved by context.WithTimeout.
+func pingWithTimeout(ctx context.Context, sqlDB *sql.DB) error {
+	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return sqlDB.PingContext(pingCtx)
 }
 
 // pingDatabaseStatus reports the SQL metadata database status for the
@@ -805,9 +841,7 @@ func (s *Service) pingDatabaseStatus(ctx context.Context, name, host string, por
 
 	// The DSN allows a 30s connect_timeout, so an unreachable host would
 	// otherwise hold ListServices for the full dial timeout.
-	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if err = sqlDB.PingContext(pingCtx); err != nil {
+	if err = pingWithTimeout(ctx, sqlDB); err != nil {
 		return newServiceStatus(serviceType, name, host, port, "timeout", startTime, err.Error())
 	}
 
@@ -836,31 +870,11 @@ func (s *Service) getESClusterStats(ctx context.Context, serviceType string) map
 	name := "elasticsearch"
 	startTime := time.Now()
 
-	cfg := server.GetConfig()
-	if cfg == nil || !cfg.IsElasticConfigured() {
-		return map[string]interface{}{
-			"type":    serviceType,
-			"name":    name,
-			"status":  "timeout",
-			"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-			"message": "error: Elasticsearch configuration not found",
-		}
-	}
-
-	// Create ES engine and get cluster stats
-	esEngine, err := elasticsearch.NewEngine(ctx, cfg.GetElasticsearchConfig())
-	if err != nil {
-		return map[string]interface{}{
-			"type":    serviceType,
-			"name":    name,
-			"status":  "timeout",
-			"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-			"message": fmt.Sprintf("error: %s", err.Error()),
-		}
-	}
-	defer esEngine.Close()
-
-	clusterStats, err := esEngine.GetClusterStats(ctx)
+	// The backend registers its own probe; this package never imports one. A
+	// build that does not link Elasticsearch — the desktop edition — has no
+	// probe for it and reports the backend as absent, which is the truth: the
+	// process has nowhere to dial.
+	clusterStats, err := engine.ProbeService(ctx, name, server.GetConfig())
 	if err != nil {
 		return map[string]interface{}{
 			"type":    serviceType,
@@ -877,20 +891,6 @@ func (s *Service) getESClusterStats(ctx context.Context, serviceType string) map
 		"status":  "alive",
 		"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
 		"message": clusterStats,
-	}
-}
-
-// getInfinityStatus gets Infinity service status
-func (s *Service) getInfinityStatus(serviceType string) map[string]interface{} {
-	name := "infinity"
-	startTime := time.Now()
-	// TODO: Implement actual Infinity health check
-	return map[string]interface{}{
-		"type":    serviceType,
-		"name":    name,
-		"status":  "unknown",
-		"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-		"message": "Infinity health check not implemented",
 	}
 }
 
@@ -1045,6 +1045,9 @@ func (s *Service) SetVariable(ctx context.Context, varName, varValue string) err
 }
 
 func (s *Service) setVariable(ctx context.Context, db *gorm.DB, varName, varValue string) error {
+	if err := compliance.ValidateSetting(varName, varValue); err != nil {
+		return err
+	}
 	if strings.EqualFold(varName, "api_key.max_count") {
 		if _, err := entity.ParseAPITokenLimit(varValue); err != nil {
 			return err
@@ -1505,7 +1508,7 @@ func (s *Service) InitDefaultAdmin() error {
 func (s *Service) addTenantForAdmin(userID, nickname string) error {
 	status := "1"
 	role := "owner"
-	tenantName := utility.TruncateRunes(nickname+"'s Kingdom", common.TenantNameLimit)
+	tenantName := nickname
 
 	tenant := &entity.Tenant{
 		ID:   userID,

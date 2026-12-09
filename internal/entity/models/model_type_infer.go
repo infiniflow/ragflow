@@ -21,6 +21,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"ragflow/internal/entity"
 )
 
 const (
@@ -28,7 +30,7 @@ const (
 	modelTypeEmbedding = "embedding"
 	modelTypeRerank    = "rerank"
 	modelTypeASR       = "asr"
-	modelTypeVision    = "vision"
+	modelTypeVision    = "vlm"
 	modelTypeTTS       = "tts"
 	modelTypeOCR       = "ocr"
 	modelTypeDecision  = "decision"
@@ -47,7 +49,7 @@ var (
 
 // InferModelTypes derives RAGFlow LLM model types from the model name using
 // keyword heuristics, covering all seven supported types: chat, embedding,
-// rerank, asr, tts, ocr, and vision (always combined with chat).
+// rerank, asr, tts, ocr, and vlm (always combined with chat).
 func InferModelTypes(modelName string) []string {
 	modelName = strings.TrimSpace(modelName)
 	if modelName == "" {
@@ -333,7 +335,7 @@ func normalizeModelTypes(modelTypes []string) []string {
 	seen := map[string]struct{}{}
 	unique := make([]string, 0, len(modelTypes))
 	for _, modelType := range modelTypes {
-		modelType = strings.TrimSpace(modelType)
+		modelType = entity.CanonicalModelTypeName(modelType)
 		if modelType == "" {
 			continue
 		}
@@ -354,6 +356,12 @@ func normalizeModelTypes(modelTypes []string) []string {
 		hasChat = hasChat || modelType == modelTypeChat
 		hasVision = hasVision || modelType == modelTypeVision
 		hasOCR = hasOCR || modelType == modelTypeOCR
+	}
+	if _, hasDecision := seen[modelTypeDecision]; hasDecision && (hasChat || hasVision) {
+		if hasVision || hasOCR {
+			return []string{modelTypeChat, modelTypeVision, modelTypeDecision}
+		}
+		return []string{modelTypeChat, modelTypeDecision}
 	}
 	if hasChat && hasOCR {
 		return []string{modelTypeChat, modelTypeVision}
@@ -384,4 +392,19 @@ func sameModelTypes(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// canonicalModelTypeNames rewrites the legacy aliases of each model type name
+// to the spelling this build emits, preserving order and membership. Catalog
+// data still spells vision as "vision"; a driver may still report
+// "image2text". Both collapse to "vlm" here so nothing downstream has to know
+// the historical names.
+func canonicalModelTypeNames(modelTypes []string) []string {
+	canonical := make([]string, 0, len(modelTypes))
+	for _, modelType := range modelTypes {
+		if modelType = entity.CanonicalModelTypeName(modelType); modelType != "" {
+			canonical = append(canonical, modelType)
+		}
+	}
+	return canonical
 }

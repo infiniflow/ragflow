@@ -24,7 +24,7 @@ func newSQLTestScheduler(t *testing.T) *mysqlScheduler {
 	}
 	t.Cleanup(func() { pool.Close() })
 	scheduler := newScheduler(db, nil, "worker", time.Minute)
-	if err := scheduler.Provision(t.Context()); err != nil {
+	if err := db.AutoMigrate(&entity.KnowledgeCompileDataset{}, &entity.KnowledgeCompileBacklog{}, &entity.KnowledgeCompileInflight{}); err != nil {
 		t.Fatal(err)
 	}
 	return scheduler
@@ -157,4 +157,38 @@ func TestSQLSchedulerClaimRollsBackQueueMoveOnFailure(t *testing.T) {
 	if err != nil || row.ClaimToken != "" || row.State != DatasetStatePending {
 		t.Fatalf("failed claim changed lease: row=%+v err=%v", row, err)
 	}
+}
+
+// A worker whose lease expired may still be running. CancelInflight must clear
+// the token even then, otherwise that worker passes the write-lock token check
+// and repopulates the store after the rebuild clears it.
+func TestSQLSchedulerCancelInflightClearsExpiredClaim(t *testing.T) {
+	s := newSQLTestScheduler(t)
+	if err := s.Publish(t.Context(), "tenant", "kb", "doc", "doc_completed", []string{"structure"}, []string{"Graph"}); err != nil {
+		t.Fatal(err)
+	}
+	claim, ok, err := s.TryClaim(t.Context())
+	if err != nil || !ok {
+		t.Fatalf("claim ok=%v err=%v", ok, err)
+	}
+	if err := s.db.Model(&entity.KnowledgeCompileDataset{}).Where("dataset_id = ?", "kb").
+		Update("claim_expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.CancelInflight(t.Context(), "kb", claim.Token); err != nil {
+		t.Fatalf("CancelInflight: %v", err)
+	}
+
+	row, err := s.loadRow(t.Context(), "kb")
+	if err != nil {
+		t.Fatalf("load row: %v", err)
+	}
+	if row.ClaimToken != "" || row.ClaimOwner != "" || row.ClaimExpiresAt != nil {
+		t.Fatalf("expired claim not revoked: token=%q owner=%q expires=%v", row.ClaimToken, row.ClaimOwner, row.ClaimExpiresAt)
+	}
+	if row.State != DatasetStatePending {
+		t.Fatalf("state = %s, want pending", row.State)
+	}
+	assertSQLQueueCounts(t, s, "kb", 1, 0)
 }
