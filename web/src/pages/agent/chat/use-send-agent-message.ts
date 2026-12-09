@@ -474,7 +474,10 @@ export const useSendAgentMessage = ({
   // Resolves to false when nothing was sent, e.g. while a stream is in
   // flight, so the caller can tell whether its question reached the list.
   const handlePressEnter = useCallback(
-    ({ exploreSessionId }: { exploreSessionId?: string } = {}) => {
+    ({
+      exploreSessionId,
+      beginInputs,
+    }: { exploreSessionId?: string; beginInputs?: BeginQuery[] } = {}) => {
       if (trim(value) === '' || !done) return false;
       const msgBody = buildRequestBody(value);
       if (done) {
@@ -482,6 +485,7 @@ export const useSendAgentMessage = ({
         sendMessage({
           message: msgBody,
           exploreSessionId,
+          beginInputs,
         });
       }
       addNewestOneQuestion({ ...msgBody, files: fileList });

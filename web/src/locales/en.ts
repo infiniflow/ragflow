@@ -4750,6 +4750,10 @@ Important structured information may include: names, dates, locations, events, k
       deleteSelectedConfirm:
         'Are you sure you want to delete {{count}} session(s)?',
       batchDeleteSessions: 'Delete Sessions',
+      beginParametersRequired:
+        'This agent needs {{count}} parameters before it can run.',
+      fillBeginParameters: 'Fill in',
+      beginParameters: 'Parameters',
     },
   },
 };

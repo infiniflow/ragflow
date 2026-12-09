@@ -20,6 +20,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useExploreUrlParams } from '../hooks/use-explore-url-params';
 import { useSendSessionMessage } from '../hooks/use-send-session-message';
+import { SessionParameterBar } from './session-parameter-bar';
 
 interface SessionChatProps {
   session?: IAgentLogResponse;
@@ -52,9 +53,6 @@ export function SessionChat({ session }: SessionChatProps) {
   const { t } = useTranslation();
   const { data: userInfo } = useFetchUserInfo();
   const { sessionId, isNew } = useExploreUrlParams();
-  const isEmbedSession =
-    session?.id === sessionId &&
-    session?.source === AgentSessionSource.EmbedWeb;
   // The list holds a question typed in this view rather than messages loaded
   // from the session detail.
   const hasLocalQuestionRef = useRef(false);
@@ -79,9 +77,13 @@ export function SessionChat({ session }: SessionChatProps) {
     appendUploadResponseList,
     removeFile,
     parameterDialogVisible,
+    hideParameterDialog,
     handleParametersOk,
+    openParameterDialog,
     beginInputs,
-    shouldShowParameterDialog,
+    beginParams,
+    isBeginParamsMissing,
+    isEmbedSession,
     setDerivedMessages,
     streamSessionId,
     requestedSessionId,
@@ -126,10 +128,6 @@ export function SessionChat({ session }: SessionChatProps) {
       },
       [appendUploadResponseList, uploadAgentFile],
     );
-
-  useEffect(() => {
-    shouldShowParameterDialog();
-  }, [shouldShowParameterDialog]);
 
   // Selecting another session replaces the list with that session's detail.
   useEffect(() => {
@@ -280,6 +278,14 @@ export function SessionChat({ session }: SessionChatProps) {
               session of this canvas, so the input stays disabled while any
               session is streaming: a second concurrent stream would
               interleave its frames into the same answer list. */}
+          {!isEmbedSession && beginInputs.length > 0 && (
+            <SessionParameterBar
+              beginInputs={beginInputs}
+              params={beginParams}
+              missing={isBeginParamsMissing}
+              onFill={openParameterDialog}
+            />
+          )}
           <NextMessageInput
             value={value}
             sendLoading={sendLoading}
@@ -299,6 +305,8 @@ export function SessionChat({ session }: SessionChatProps) {
       {!isEmbedSession && parameterDialogVisible && beginInputs.length > 0 && (
         <ParameterDialog
           ok={handleParametersOk}
+          hideModal={hideParameterDialog}
+          closable
           data={beginInputs.reduce(
             (acc, item) => {
               const { key, ...rest } = item;

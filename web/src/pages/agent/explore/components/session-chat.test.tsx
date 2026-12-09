@@ -1,4 +1,5 @@
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { AgentSessionSource } from '@/constants/agent';
 import { SessionChat } from './session-chat';
 
@@ -7,9 +8,9 @@ const mockNextMessageInput = jest.fn<null, [props: Record<string, unknown>]>(
   () => null,
 );
 const mockUseExploreUrlParams = jest.fn();
-const mockShouldShowParameterDialog = jest.fn();
 const mockHandlePressEnter = jest.fn();
 const mockSetDerivedMessages = jest.fn();
+const mockOpenParameterDialog = jest.fn();
 const mockUseSendSessionMessage = jest.fn();
 
 jest.mock('react-i18next', () => ({
@@ -74,8 +75,11 @@ jest.mock('../hooks/use-send-session-message', () => ({
     removeFile: jest.fn(),
     parameterDialogVisible: false,
     handleParametersOk: jest.fn(),
+    openParameterDialog: mockOpenParameterDialog,
     beginInputs: [],
-    shouldShowParameterDialog: mockShouldShowParameterDialog,
+    beginParams: [],
+    isBeginParamsMissing: false,
+    isEmbedSession: false,
     setDerivedMessages: mockSetDerivedMessages,
     streamSessionId: undefined,
     requestedSessionId: undefined,
@@ -111,7 +115,9 @@ function renderSessionChat(options: {
   } = options;
   mockUseExploreUrlParams.mockReturnValue({ sessionId, isNew });
 
-  const view = render(<SessionChat session={session as never} />);
+  const view = render(<SessionChat session={session as never} />, {
+    wrapper: TooltipProvider,
+  });
 
   return {
     inputProps: mockNextMessageInput.mock.calls.at(-1)?.[0] as InputProps,
@@ -123,7 +129,6 @@ describe('SessionChat message input source', () => {
   beforeEach(() => {
     mockNextMessageInput.mockClear();
     mockUseExploreUrlParams.mockReset();
-    mockShouldShowParameterDialog.mockClear();
     mockUseSendSessionMessage.mockReset();
   });
 
@@ -209,10 +214,10 @@ describe('SessionChat message hydration', () => {
   beforeEach(() => {
     mockNextMessageInput.mockClear();
     mockUseExploreUrlParams.mockReset();
-    mockShouldShowParameterDialog.mockClear();
     mockUseSendSessionMessage.mockReset();
     mockHandlePressEnter.mockReset();
     mockSetDerivedMessages.mockReset();
+    mockOpenParameterDialog.mockReset();
   });
 
   it.each([
@@ -285,5 +290,71 @@ describe('SessionChat message hydration', () => {
     selectSession(view, sessionDetail('session-1', persistedQuestion));
 
     expect(mockSetDerivedMessages).toHaveBeenLastCalledWith(persistedQuestion);
+  });
+});
+
+describe('SessionChat Begin parameters', () => {
+  const beginInputs = [{ key: 'city', name: 'City', type: 'line' }];
+  const missingText = 'explore.beginParametersRequired';
+
+  beforeEach(() => {
+    mockNextMessageInput.mockClear();
+    mockUseExploreUrlParams.mockReset();
+    mockUseSendSessionMessage.mockReset();
+    mockOpenParameterDialog.mockReset();
+  });
+
+  it('shows no parameter bar when the Begin operator has no inputs', () => {
+    const { view } = renderSessionChat({});
+
+    expect(view.queryByTestId('agent-explore-begin-parameters')).toBeNull();
+    expect(
+      view.queryByTestId('agent-explore-begin-parameters-missing'),
+    ).toBeNull();
+  });
+
+  it('asks for the inputs before the first message and opens the dialog on request', () => {
+    mockUseSendSessionMessage.mockReturnValue({
+      beginInputs,
+      isBeginParamsMissing: true,
+    });
+    const { view } = renderSessionChat({});
+
+    expect(view.getByText(missingText)).toBeInTheDocument();
+    expect(view.queryByTestId('agent-explore-begin-parameters')).toBeNull();
+
+    fireEvent.click(
+      view.getByRole('button', { name: 'explore.fillBeginParameters' }),
+    );
+
+    expect(mockOpenParameterDialog).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists the submitted inputs and offers no way to change them', () => {
+    mockUseSendSessionMessage.mockReturnValue({
+      beginInputs,
+      beginParams: [{ ...beginInputs[0], value: 'Paris' }],
+      isBeginParamsMissing: false,
+    });
+    const { view } = renderSessionChat({});
+
+    expect(view.getByText('City: Paris')).toBeInTheDocument();
+    expect(
+      view.queryByTestId('agent-explore-begin-parameters-missing'),
+    ).toBeNull();
+    expect(
+      view.queryByRole('button', { name: 'explore.fillBeginParameters' }),
+    ).toBeNull();
+  });
+
+  it('shows no parameter bar in an embedded session', () => {
+    mockUseSendSessionMessage.mockReturnValue({
+      beginInputs,
+      isBeginParamsMissing: true,
+      isEmbedSession: true,
+    });
+    const { view } = renderSessionChat({});
+
+    expect(view.queryByText(missingText)).toBeNull();
   });
 });
