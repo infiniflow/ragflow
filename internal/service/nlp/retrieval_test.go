@@ -1775,3 +1775,48 @@ func (e *unscoredDocScopeEngine) Search(_ context.Context, req *types.SearchRequ
 	}
 	return &types.SearchResult{Chunks: rows, Total: int64(len(rows))}, nil
 }
+
+// TestRetrievalDocAggsBreaksCountTiesByRelevance pins the doc_aggs order for
+// documents with the same hit count: the one whose best chunk ranked higher
+// comes first, and the order is the same on every call instead of following
+// Go map iteration.
+func TestRetrievalDocAggsBreaksCountTiesByRelevance(t *testing.T) {
+	newRetrievalTestDB(t, "doc-a", "doc-b", "doc-c", "doc-d")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	// doc-b has two hits, the other three have one each. Relevance order of
+	// the single-hit documents is doc-c, doc-a, doc-d.
+	docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
+		{"id": "c1", "doc_id": "doc-c", "docnm_kwd": "c.pdf", "kb_id": "kb-1", "content_ltks": "alpha", "_score": 0.9},
+		{"id": "b1", "doc_id": "doc-b", "docnm_kwd": "b.pdf", "kb_id": "kb-1", "content_ltks": "alpha", "_score": 0.8},
+		{"id": "a1", "doc_id": "doc-a", "docnm_kwd": "a.pdf", "kb_id": "kb-1", "content_ltks": "alpha", "_score": 0.7},
+		{"id": "b2", "doc_id": "doc-b", "docnm_kwd": "b.pdf", "kb_id": "kb-1", "content_ltks": "alpha", "_score": 0.6},
+		{"id": "d1", "doc_id": "doc-d", "docnm_kwd": "d.pdf", "kb_id": "kb-1", "content_ltks": "alpha", "_score": 0.5},
+	}}
+	want := []string{"b.pdf", "c.pdf", "a.pdf", "d.pdf"}
+
+	for run := 0; run < 50; run++ {
+		result, err := NewRetrievalService(docEngine, &dao.DocumentDAO{}).Retrieval(t.Context(), &RetrievalRequest{
+			Question:               "alpha",
+			TenantIDs:              []string{"tenant-1"},
+			KbIDs:                  []string{"kb-1"},
+			Page:                   1,
+			PageSize:               10,
+			SimilarityThreshold:    new(0.0),
+			VectorSimilarityWeight: new(1.0),
+			Aggs:                   new(true),
+		})
+		if err != nil {
+			t.Fatalf("Retrieval failed: %v", err)
+		}
+		got := make([]string, 0, len(result.DocAggs))
+		for _, agg := range result.DocAggs {
+			got = append(got, agg["doc_name"].(string))
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("run %d: doc_aggs order = %v, want %v (count desc, ties by best-ranked chunk)", run, got, want)
+		}
+	}
+}

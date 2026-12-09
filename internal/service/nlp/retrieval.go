@@ -498,6 +498,9 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 			docID string
 			count int
 		})
+		// First-seen order over the relevance-sorted hits, so a count tie
+		// keeps the better-ranked document first.
+		var docNames []string
 		for _, i := range validIdx {
 			if i < 0 || i >= len(searchResult.IDs) {
 				continue
@@ -522,6 +525,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 				entry.count++
 				docAggsMap[docName] = entry
 			} else {
+				docNames = append(docNames, docName)
 				docAggsMap[docName] = struct {
 					docID string
 					count int
@@ -536,10 +540,11 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 			count   int
 		}
 		docAggsList := make([]docAggEntry, 0, len(docAggsMap))
-		for docName, entry := range docAggsMap {
+		for _, docName := range docNames {
+			entry := docAggsMap[docName]
 			docAggsList = append(docAggsList, docAggEntry{docName: docName, docID: entry.docID, count: entry.count})
 		}
-		sort.Slice(docAggsList, func(i, j int) bool {
+		sort.SliceStable(docAggsList, func(i, j int) bool {
 			return docAggsList[i].count > docAggsList[j].count
 		})
 
