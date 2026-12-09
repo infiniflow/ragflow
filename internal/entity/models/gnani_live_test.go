@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func gnaniLive(t *testing.T) (ModelDriver, *APIConfig) {
@@ -29,6 +30,8 @@ func TestGnaniLiveEvon(t *testing.T) {
 	if resp.Answer == nil || strings.TrimSpace(*resp.Answer) == "" || resp.Usage == nil || resp.Usage.TotalTokens == 0 {
 		t.Fatalf("empty answer or missing usage")
 	}
+	// Leave a second between live calls on rate-limited accounts.
+	time.Sleep(time.Second)
 	cfg.UsageResult = nil
 	var answer strings.Builder
 	err = m.ChatStreamlyWithSender(t.Context(), "evon-v3.5", msg, c, cfg, nil, func(s, _ *string) error {
@@ -43,6 +46,7 @@ func TestGnaniLiveEvon(t *testing.T) {
 	if answer.Len() == 0 || cfg.UsageResult == nil || cfg.UsageResult.TotalTokens == 0 {
 		t.Fatal("missing streamed answer or usage")
 	}
+	time.Sleep(time.Second)
 	cfg.Tools = []map[string]any{{"type": "function", "function": map[string]any{"name": "get_weather", "description": "Get the weather for a city", "parameters": map[string]any{"type": "object", "properties": map[string]any{"city": map[string]any{"type": "string"}}, "required": []string{"city"}}}}}
 	cfg.ToolChoiceValue = map[string]any{"type": "function", "function": map[string]string{"name": "get_weather"}}
 	resp, err = m.ChatWithMessages(t.Context(), "evon-v3.5", []Message{{Role: "user", Content: "Use get_weather for Delhi."}}, c, cfg, nil)
