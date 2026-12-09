@@ -34,6 +34,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/license"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
@@ -872,6 +873,14 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 	if len(notFound) > 0 {
 		return nil, common.CodeDataError, fmt.Errorf("documents not found: %v", notFound)
 	}
+	for _, docID := range docIDs {
+		if err := document.RequireDocumentParserFeature(ctx, docByID[docID]); err != nil {
+			if errors.Is(err, license.ErrFeatureDisabled) {
+				return nil, common.CodeForbidden, err
+			}
+			return nil, common.CodeServerError, err
+		}
+	}
 
 	// Batch pre-check: refuse the whole request if any document's ingestion
 	// task is non-terminal (RUNNING/STOPPING), so we never partially clean.
@@ -890,6 +899,9 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 	for _, docID := range docIDs {
 		doc := docByID[docID]
 		if err = startParse(ctx, doc, kb, document.StartParseOptions{RerunWithDelete: true}); err != nil {
+			if errors.Is(err, license.ErrFeatureDisabled) {
+				return nil, common.CodeForbidden, err
+			}
 			return nil, common.CodeServerError, err
 		}
 		successCount++
