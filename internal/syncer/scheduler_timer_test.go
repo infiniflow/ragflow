@@ -7,6 +7,32 @@ import (
 	"time"
 )
 
+// TestSchedulerKeepsEarlierTimer verifies discovery cannot postpone a retry
+// that is already armed for an earlier deadline.
+func TestSchedulerKeepsEarlierTimer(t *testing.T) {
+	scheduler := NewNATSScheduler(make(chan TaskEnvelope, 1), nil, &fakeSyncTaskBroker{})
+	defer scheduler.stopTimers()
+
+	if err := scheduler.ScheduleTaskAfter(t.Context(), "task-1", 3*time.Second); err != nil {
+		t.Fatalf("schedule retry: %v", err)
+	}
+	scheduler.timerMu.Lock()
+	original := scheduler.timers["task-1"]
+	scheduler.timerMu.Unlock()
+	if original == nil {
+		t.Fatal("retry timer not registered")
+	}
+	if err := scheduler.ScheduleTaskAfter(t.Context(), "task-1", time.Hour); err != nil {
+		t.Fatalf("schedule later discovery timer: %v", err)
+	}
+	scheduler.timerMu.Lock()
+	got := scheduler.timers["task-1"]
+	scheduler.timerMu.Unlock()
+	if got != original {
+		t.Fatalf("later discovery replaced the retry timer: got %p, want %p", got, original)
+	}
+}
+
 // TestSchedulerExpiredCallbackKeepsReplacementTimer verifies the stale
 // callback cleanup cannot remove a newer timer for the same task.
 func TestSchedulerExpiredCallbackKeepsReplacementTimer(t *testing.T) {
@@ -23,7 +49,7 @@ func TestSchedulerExpiredCallbackKeepsReplacementTimer(t *testing.T) {
 		t.Fatal("original timer not registered")
 	}
 
-	if err := scheduler.ScheduleTaskAfter(t.Context(), "task-1", 2*time.Hour); err != nil {
+	if err := scheduler.ScheduleTaskAfter(t.Context(), "task-1", 30*time.Minute); err != nil {
 		t.Fatalf("schedule replacement timer: %v", err)
 	}
 	scheduler.timerMu.Lock()
@@ -70,7 +96,7 @@ func TestSchedulerStaleFailureKeepsReplacementTimer(t *testing.T) {
 	original := scheduler.timers["task-1"]
 	scheduler.timerMu.Unlock()
 
-	if err := scheduler.ScheduleTaskAfter(t.Context(), "task-1", 2*time.Hour); err != nil {
+	if err := scheduler.ScheduleTaskAfter(t.Context(), "task-1", 30*time.Minute); err != nil {
 		t.Fatalf("schedule replacement timer: %v", err)
 	}
 	scheduler.timerMu.Lock()
@@ -108,7 +134,7 @@ func TestSchedulerCallbackPreservesReplacement(t *testing.T) {
 	var scheduler *Scheduler
 	broker := &fakeSyncTaskBroker{}
 	broker.onPublish = func(taskID string) {
-		if err := scheduler.ScheduleTaskAfter(ctx, taskID, 2*time.Hour); err != nil {
+		if err := scheduler.ScheduleTaskAfter(ctx, taskID, 30*time.Minute); err != nil {
 			t.Errorf("schedule replacement: %v", err)
 		}
 	}
@@ -153,7 +179,7 @@ func TestSchedulerCallbackFailurePreservesReplacement(t *testing.T) {
 	var scheduler *Scheduler
 	broker := &failingTimerWakeupBroker{fakeSyncTaskBroker: &fakeSyncTaskBroker{}}
 	broker.onWakeup = func(taskID string) {
-		if err := scheduler.ScheduleTaskAfter(ctx, taskID, 2*time.Hour); err != nil {
+		if err := scheduler.ScheduleTaskAfter(ctx, taskID, 30*time.Minute); err != nil {
 			t.Errorf("schedule replacement: %v", err)
 		}
 	}
