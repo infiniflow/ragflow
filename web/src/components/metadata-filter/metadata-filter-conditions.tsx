@@ -96,8 +96,7 @@ function ConditionCards({
       ? [...allowedOperators, op as ComparisonOperator]
       : allowedOperators;
   }, [allowedOperators, op]);
-  const switchOperatorOptions =
-    useBuildSwitchOperatorOptions(offeredOperators);
+  const switchOperatorOptions = useBuildSwitchOperatorOptions(offeredOperators);
 
   // A key typed or retyped after its operator was chosen keeps the operator that
   // means the same thing ("=" on a collection is membership) and the value shape

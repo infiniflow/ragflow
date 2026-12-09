@@ -41,9 +41,7 @@ function Harness({
   const form = useForm({
     defaultValues: {
       meta_data_filter: {
-        manual: withCondition
-          ? [{ key: fieldKey, value: 'example', op }]
-          : [],
+        manual: withCondition ? [{ key: fieldKey, value: 'example', op }] : [],
         logic: 'and',
       },
     },
