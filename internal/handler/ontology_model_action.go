@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"ragflow/internal/service/datasetartifact"
 	"strconv"
 
 	"ragflow/internal/common"
@@ -66,7 +67,7 @@ func (h *OntologyModelHandler) UpdateAction(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
-	result, err := h.governance.EditActionContract(c.Request.Context(), dao.DB, service.ActionContractEditInput{
+	result, err := h.governance.EditActionContract(c.Request.Context(), dao.DB, datasetartifact.ActionContractEditInput{
 		TenantID:    tenantID,
 		TemplateID:  c.Param("template_id"),
 		ActionID:    c.Param("action_id"),
@@ -378,7 +379,7 @@ func (h *OntologyModelHandler) ListContractEdits(c *gin.Context) {
 // reported with the verdict so the caller can render the reason instead of
 // guessing from a generic message.
 func respondActionError(c *gin.Context, err error) {
-	var rejected *service.ActionEditRejectedError
+	var rejected *datasetartifact.ActionEditRejectedError
 	if errors.As(err, &rejected) {
 		// The application code travels in the body, not as the HTTP status: a
 		// rejection is a normal answer the UI renders, and using the code as the

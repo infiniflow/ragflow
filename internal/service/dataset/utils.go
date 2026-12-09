@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
@@ -257,8 +258,8 @@ func datasetStringSlice(value interface{}) []string {
 }
 
 func datasetGuessVecField(src map[string]interface{}) string {
-	for k := range src {
-		if strings.HasSuffix(k, "_vec") {
+	for k, value := range src {
+		if value != nil && common.IsVectorColumn(k) {
 			return k
 		}
 	}

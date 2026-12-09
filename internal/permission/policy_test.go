@@ -54,7 +54,7 @@ func TestCommunityPolicyResolvesResourceTenant(t *testing.T) {
 		},
 	}
 
-	access, err := NewChecker(source).ResolveAccess(WithIdentity(context.Background(), "user-1", ""), resourceRef)
+	access, err := newChecker(source).ResolveAccess(WithIdentity(context.Background(), "user-1", ""), resourceRef)
 	if err != nil {
 		t.Fatalf("ResolveAccess() error = %v", err)
 	}
@@ -85,7 +85,7 @@ func TestCommunityPolicyUsesResourceTenantInsteadOfActiveTenant(t *testing.T) {
 		},
 	}
 
-	access, err := NewChecker(source).ResolveAccess(WithIdentity(context.Background(), "user-1", "another-tenant"), resourceRef)
+	access, err := newChecker(source).ResolveAccess(WithIdentity(context.Background(), "user-1", "another-tenant"), resourceRef)
 	if err != nil {
 		t.Fatalf("ResolveAccess() error = %v", err)
 	}
@@ -93,7 +93,7 @@ func TestCommunityPolicyUsesResourceTenantInsteadOfActiveTenant(t *testing.T) {
 		t.Fatalf("ResolveAccess() tenant = %q, want resource tenant", access.TenantID)
 	}
 
-	_, err = NewChecker(source).ResolveAccess(WithIdentity(context.Background(), "unrelated-user", "tenant-resource"), resourceRef)
+	_, err = newChecker(source).ResolveAccess(WithIdentity(context.Background(), "unrelated-user", "tenant-resource"), resourceRef)
 	if !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("ResolveAccess() error = %v, want %v for a non-member", err, ErrPermissionDenied)
 	}
@@ -116,14 +116,14 @@ func TestCommunityPolicySharedResourceNeedsNoActiveTenant(t *testing.T) {
 		},
 	}
 
-	access, err := NewChecker(source).ResolveAccess(WithIdentity(context.Background(), "user-1", ""), resourceRef)
+	access, err := newChecker(source).ResolveAccess(WithIdentity(context.Background(), "user-1", ""), resourceRef)
 	if err != nil {
 		t.Fatalf("ResolveAccess() error = %v", err)
 	}
 	if access.Source != AccessSourceShared || !access.Allows(OperationRun) {
 		t.Fatalf("ResolveAccess() = %#v, want shared run access", access)
 	}
-	if err := NewChecker(source).CheckResource(WithIdentity(context.Background(), "user-1", ""), resourceRef, OperationShare); !errors.Is(err, ErrPermissionDenied) {
+	if err := newChecker(source).CheckResource(WithIdentity(context.Background(), "user-1", ""), resourceRef, OperationShare); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("CheckResource(share) error = %v, want %v for a shared resource", err, ErrPermissionDenied)
 	}
 }
@@ -146,22 +146,22 @@ func TestCommunityPolicyChecksDependencyForBothUserAndEntryOwner(t *testing.T) {
 		},
 	}
 
-	err := NewChecker(source).CheckDependency(WithIdentity(context.Background(), "caller", ""), entryRef, dependencyRef, OperationRun, OperationRead)
+	err := newChecker(source).CheckDependencies(WithIdentity(context.Background(), "caller", ""), entryRef, []ResourceRef{dependencyRef}, OperationRun, OperationRead)
 	if !errors.Is(err, ErrPermissionDenied) {
-		t.Fatalf("CheckDependency() error = %v, want %v", err, ErrPermissionDenied)
+		t.Fatalf("CheckDependencies() error = %v, want %v", err, ErrPermissionDenied)
 	}
 
 	dependency := source.resources[dependencyRef]
 	dependency.SharedWithUserIDs = []string{"caller", "entry-owner"}
 	source.resources[dependencyRef] = dependency
-	err = NewChecker(source).CheckDependency(WithIdentity(context.Background(), "caller", ""), entryRef, dependencyRef, OperationRun, OperationRead)
+	err = newChecker(source).CheckDependencies(WithIdentity(context.Background(), "caller", ""), entryRef, []ResourceRef{dependencyRef}, OperationRun, OperationRead)
 	if err != nil {
-		t.Fatalf("CheckDependency() error = %v, want nil when both caller and entry owner can read dependency", err)
+		t.Fatalf("CheckDependencies() error = %v, want nil when both caller and entry owner can read dependency", err)
 	}
 }
 
 func TestCommunityPolicyFeatureDoesNotRequireTenantContext(t *testing.T) {
-	checker := NewChecker(&permissionTestSource{})
+	checker := newChecker(&permissionTestSource{})
 	if err := checker.CheckFeature(WithIdentity(context.Background(), "user-1", ""), "dataset", ActionRead); err != nil {
 		t.Fatalf("CheckFeature() error = %v", err)
 	}
@@ -189,7 +189,7 @@ func TestCommunityPolicyScopeUsesParentResourceTenant(t *testing.T) {
 		candidates: []ResourceRef{childRef},
 	}
 
-	scope, err := NewChecker(source).Scope(WithIdentity(context.Background(), "user-1", ""), ScopeQuery{
+	scope, err := newChecker(source).Scope(WithIdentity(context.Background(), "user-1", ""), ScopeQuery{
 		Kind: "document", Parent: parentRef, Operation: OperationRead,
 	})
 	if err != nil {
@@ -205,7 +205,7 @@ func TestCommunityPolicyScopeUsesParentResourceTenant(t *testing.T) {
 
 func TestCommunityPolicyRequiresUserIdentity(t *testing.T) {
 	resourceRef := ResourceRef{Kind: "dataset", ID: "dataset-1"}
-	_, err := NewChecker(&permissionTestSource{}).ResolveAccess(context.Background(), resourceRef)
+	_, err := newChecker(&permissionTestSource{}).ResolveAccess(context.Background(), resourceRef)
 	if !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("ResolveAccess() error = %v, want %v", err, ErrUnauthenticated)
 	}

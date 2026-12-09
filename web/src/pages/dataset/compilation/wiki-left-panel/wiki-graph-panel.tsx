@@ -1,4 +1,5 @@
 import ArtifactForceGraph from '@/components/artifact-force-graph';
+import { GraphEntityCount } from '@/components/artifact-force-graph/graph-entity-count';
 import {
   SelectWithSearch,
   SelectWithSearchFlagOptionType,
@@ -79,24 +80,34 @@ export function WikiGraphPanel({
 
   return (
     <div className="flex h-full flex-col gap-3">
-      <SelectWithSearch
-        options={entityOptions}
-        value={selectedEntitySlug || graphKeywords}
-        onChange={handleSelectEntity}
-        placeholder={t('knowledgeCompilation.searchEntity')}
-        allowClear
-        triggerClassName="w-96 max-w-full"
-        onNoMatchEnter={handleNoMatchEnter}
-        disableAutoSelectOnEnter
-      />
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0 max-w-60 flex-1">
+          <SelectWithSearch
+            options={entityOptions}
+            value={selectedEntitySlug || graphKeywords}
+            onChange={handleSelectEntity}
+            placeholder={t('knowledgeCompilation.searchEntity')}
+            allowClear
+            triggerClassName="w-full"
+            onNoMatchEnter={handleNoMatchEnter}
+            disableAutoSelectOnEnter
+          />
+        </div>
+        {data.total_entities !== undefined &&
+          data.returned_entities !== undefined && (
+            <GraphEntityCount
+              totalEntities={data.total_entities}
+              returnedEntities={data.returned_entities}
+              className="shrink-0 whitespace-nowrap"
+            />
+          )}
+      </div>
       <ArtifactForceGraph
         data={data}
         show
         mapNodeToValue={mapNodeToValue}
         onNodeClick={onSelectArtifact}
         highlightNodeId={selectedArtifact?.slug}
-        totalEntities={data.total_entities}
-        returnedEntities={data.returned_entities}
       />
     </div>
   );

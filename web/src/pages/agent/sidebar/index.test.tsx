@@ -1,6 +1,17 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes as RouterRoutes } from 'react-router';
+import {
+  MemoryRouter,
+  Route,
+  Routes as RouterRoutes,
+  useLocation,
+} from 'react-router';
 import { AgentSidebar } from './index';
+
+function LocationSearch() {
+  const location = useLocation();
+
+  return <output data-testid="location-search">{location.search}</output>;
+}
 
 function MockTruncatedText({ children }: { children: React.ReactNode }) {
   return children;
@@ -18,9 +29,20 @@ function renderSidebar(
   entry: string,
   onMenuSelect: jest.Mock = jest.fn(),
   onCollapse: jest.Mock = jest.fn(),
+  returnTo?: string,
 ) {
+  const [pathname, search] = entry.split('?');
+
   render(
-    <MemoryRouter initialEntries={[entry]}>
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname,
+          search: search ? `?${search}` : '',
+          state: returnTo ? { listReturnTo: returnTo } : null,
+        },
+      ]}
+    >
       <RouterRoutes>
         <Route
           path="/agent/:id/*"
@@ -32,7 +54,9 @@ function renderSidebar(
             />
           }
         />
+        <Route path="/agents" element={<div>Agent list</div>} />
       </RouterRoutes>
+      <LocationSearch />
     </MemoryRouter>,
   );
 
@@ -107,6 +131,40 @@ describe('AgentSidebar', () => {
     expect(screen.getByRole('link', { name: 'flow.setting' })).toHaveAttribute(
       'aria-current',
       'page',
+    );
+  });
+
+  it('keeps the list back button after switching detail sections', () => {
+    renderSidebar(
+      '/agent/agent-1',
+      jest.fn(),
+      jest.fn(),
+      '/agents?canvas_category=agent',
+    );
+
+    fireEvent.click(screen.getByRole('link', { name: 'flow.setting' }));
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Agent list')).toBeInTheDocument();
+  });
+
+  it('returns to the agent list when opened without a list return location', () => {
+    renderSidebar('/agent/agent-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Agent list')).toBeInTheDocument();
+    expect(screen.getByTestId('location-search')).toHaveTextContent('');
+  });
+
+  it('returns to the pipeline tab when a pipeline is opened without a list return location', () => {
+    renderSidebar('/agent/pipeline-1?category=dataflow_canvas');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Agent list')).toBeInTheDocument();
+    expect(screen.getByTestId('location-search')).toHaveTextContent(
+      '?canvas_category=dataflow_canvas',
     );
   });
 

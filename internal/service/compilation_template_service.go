@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"ragflow/internal/service/datasetartifact"
 	"slices"
 	"sort"
 	"strings"
@@ -51,11 +52,11 @@ func fillConfigDefaultLLM(ctx context.Context, config entity.JSONMap, tenantID s
 	if _, ok := config["llm_id"]; ok {
 		return config
 	}
-	info, err := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat)
+	info, err := NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat)
 	if err != nil {
 		return config
 	}
-	modelID := ModelReference(info)
+	modelID := info
 	if modelID == "" {
 		return config
 	}
@@ -202,7 +203,7 @@ const (
 // A dangling reference is not a cosmetic problem: the projection flips edges
 // whose endpoints do not match the declaration, so a typo in `range` silently
 // kills every edge of that property (see ontology.md §8).
-func validateOntologyTemplate(configMap map[string]interface{}) error {
+func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 	fieldsOf := func(section string) []map[string]interface{} {
 		sec, _ := configMap[section].(map[string]interface{})
 		raw, _ := sec["fields"].([]interface{})
@@ -232,7 +233,7 @@ func validateOntologyTemplate(configMap map[string]interface{}) error {
 			name:    name,
 			aliases: splitTemplateValues(f["aliases"]),
 		})
-		if parents := splitTypeList(yamlStr(f["parent"])); len(parents) > 0 {
+		if parents := datasetartifact.SplitTypeList(yamlStr(f["parent"])); len(parents) > 0 {
 			parentOf[name] = parents
 		}
 	}
@@ -289,7 +290,7 @@ func validateOntologyTemplate(configMap map[string]interface{}) error {
 			// Infer from the declaration: a range naming a declared entity is an
 			// object property, anything else a datatype property.
 			kind = "datatype"
-			for _, r := range splitTypeList(rangeRaw) {
+			for _, r := range datasetartifact.SplitTypeList(rangeRaw) {
 				if entities[r] {
 					kind = "object"
 					break
@@ -299,18 +300,18 @@ func validateOntologyTemplate(configMap map[string]interface{}) error {
 
 		switch kind {
 		case "object":
-			if len(splitTypeList(domain)) == 0 {
+			if len(datasetartifact.SplitTypeList(domain)) == 0 {
 				return fmt.Errorf("object property %q declares no domain", name)
 			}
-			if len(splitTypeList(rangeRaw)) == 0 {
+			if len(datasetartifact.SplitTypeList(rangeRaw)) == 0 {
 				return fmt.Errorf("object property %q declares no range", name)
 			}
-			for _, d := range splitTypeList(domain) {
+			for _, d := range datasetartifact.SplitTypeList(domain) {
 				if !entities[d] {
 					return fmt.Errorf("property %q declares unknown domain entity %q", name, d)
 				}
 			}
-			for _, r := range splitTypeList(rangeRaw) {
+			for _, r := range datasetartifact.SplitTypeList(rangeRaw) {
 				if !entities[r] {
 					return fmt.Errorf("property %q declares unknown range entity %q", name, r)
 				}
@@ -327,10 +328,10 @@ func validateOntologyTemplate(configMap map[string]interface{}) error {
 				return fmt.Errorf("object property %q declares required, which only applies to datatype properties", name)
 			}
 		case "datatype":
-			if len(splitTypeList(domain)) == 0 {
+			if len(datasetartifact.SplitTypeList(domain)) == 0 {
 				return fmt.Errorf("datatype property %q declares no domain", name)
 			}
-			for _, d := range splitTypeList(domain) {
+			for _, d := range datasetartifact.SplitTypeList(domain) {
 				if !entities[d] {
 					return fmt.Errorf("property %q declares unknown domain entity %q", name, d)
 				}
@@ -571,7 +572,7 @@ func ValidateTemplatePayload(req map[string]interface{}, requireAll bool) error 
 		// (entity parent, property domain / range / datatype), which the per-field
 		// loop above cannot see.
 		if kccommon.IsOntologyKind(yamlStr(configMap["kind"])) || kccommon.IsOntologyKind(yamlStr(req["kind"])) {
-			if err := validateOntologyTemplate(configMap); err != nil {
+			if err := ValidateOntologyTemplate(configMap); err != nil {
 				return err
 			}
 		}

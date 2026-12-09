@@ -15,9 +15,11 @@
  */
 
 import { PageFrame } from '@/components/page-frame';
+import { SettingsFormLayout } from '@/components/settings-form-layout';
 import { Button } from '@/components/ui/button';
 import { Form } from '@/components/ui/form';
 import { CompilationTemplateKind } from '@/constants/compilation';
+import { ICompilationTemplateBuiltin } from '@/interfaces/database/compilation-template';
 import {
   FormEvent,
   ReactNode,
@@ -31,7 +33,7 @@ import { useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { BlueprintSection } from './components/blueprint-section';
-import { CompilationTemplateEditorSidebar } from './components/editor-sidebar';
+import { CompilationTemplateEditorSidebar } from './sidebar';
 import { JsonPreview } from './components/json-preview';
 import { TemplateConfiguration } from './components/template-configuration';
 import { CompilationTemplateEditorView } from './constant';
@@ -68,6 +70,7 @@ export type CompilationTemplateGroupEditorState = {
 
 type CompilationTemplateGroupEditorProps = {
   id?: string;
+  lockedTemplate?: ICompilationTemplateBuiltin;
   onSuccess: (result: CompilationTemplateGroupSaveResult) => void;
   onCancel: () => void;
   cancelText: string;
@@ -81,6 +84,7 @@ type CompilationTemplateGroupEditorProps = {
 // parent must give it a bounded-height flex column to fill.
 export function CompilationTemplateGroupEditor({
   id,
+  lockedTemplate,
   onSuccess,
   onCancel,
   cancelText,
@@ -90,7 +94,11 @@ export function CompilationTemplateGroupEditor({
 }: CompilationTemplateGroupEditorProps) {
   const { t } = useTranslation();
   const { form, kindOptions, builtins, onSubmit, isLoading } =
-    useEditNextCompilationTemplateGroup({ id, onSuccess });
+    useEditNextCompilationTemplateGroup({
+      id,
+      lockedTemplate,
+      onSuccess,
+    });
   const [activeView, setActiveView] = useState(
     CompilationTemplateEditorView.Configuration,
   );
@@ -259,7 +267,46 @@ export function CompilationTemplateGroupEditor({
 
             <section className="min-h-0 min-w-0 flex-1 pt-3">
               <PageFrame>
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <SettingsFormLayout
+                  actions={
+                    <>
+                      {ontologyIssues.length > 0 && (
+                        <span className="mr-auto text-xs text-[#F0A020]">
+                          {t('knowledgeCompilation.ontologySaveBlocked', {
+                            count: ontologyIssues.length,
+                            defaultValue:
+                              '{{count}} ontology problem(s) must be fixed first — the canvas lists them.',
+                          })}
+                        </span>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={onCancel}
+                      >
+                        {cancelText}
+                      </Button>
+                      {/* The save button carries the unsaved-changes dot: a button
+                        with no state is indistinguishable from one already saved. */}
+                      <Button
+                        type="submit"
+                        loading={isLoading}
+                        disabled={ontologyIssues.length > 0}
+                        className="relative"
+                      >
+                        {t('common.save')}
+                        {isDirty && (
+                          <span
+                            className="absolute -top-1 -right-1 size-2 rounded-full bg-state-warning"
+                            title={t('knowledgeCompilation.unsavedChanges', {
+                              defaultValue: 'Unsaved changes',
+                            })}
+                          />
+                        )}
+                      </Button>
+                    </>
+                  }
+                >
                   {activeView === CompilationTemplateEditorView.Json ? (
                     <JsonPreview value={allFormValues} />
                   ) : (
@@ -268,6 +315,7 @@ export function CompilationTemplateGroupEditor({
                       builtins={builtins}
                       kindOptions={kindOptions}
                       selectedTemplateIndex={SelectedTemplateIndex}
+                      templateSelectionDisabled={Boolean(lockedTemplate)}
                     >
                       {isArtifacts && (
                         <BlueprintSection
@@ -278,40 +326,7 @@ export function CompilationTemplateGroupEditor({
                       )}
                     </TemplateConfiguration>
                   )}
-                </div>
-
-                <footer className="shrink-0 px-5 py-4 flex items-center justify-end gap-5">
-                  {ontologyIssues.length > 0 && (
-                    <span className="mr-auto text-xs text-[#F0A020]">
-                      {t('knowledgeCompilation.ontologySaveBlocked', {
-                        count: ontologyIssues.length,
-                        defaultValue:
-                          '{{count}} ontology problem(s) must be fixed first — the canvas lists them.',
-                      })}
-                    </span>
-                  )}
-                  <Button type="button" variant="outline" onClick={onCancel}>
-                    {cancelText}
-                  </Button>
-                  <Button
-                    type="submit"
-                    loading={isLoading}
-                    disabled={ontologyIssues.length > 0}
-                    className="relative"
-                  >
-                    {t('common.save')}
-                    {/* A save button with no state is indistinguishable from one
-                        that is already done — the badge is the difference. */}
-                    {isDirty && (
-                      <span
-                        className="absolute -top-1 -right-1 size-2 rounded-full bg-state-warning"
-                        title={t('knowledgeCompilation.unsavedChanges', {
-                          defaultValue: 'Unsaved changes',
-                        })}
-                      />
-                    )}
-                  </Button>
-                </footer>
+                </SettingsFormLayout>
               </PageFrame>
             </section>
           </div>

@@ -17,6 +17,7 @@
 package service
 
 import (
+	"ragflow/internal/service/datasetartifact"
 	"sort"
 	"strings"
 	"unicode"
@@ -37,19 +38,19 @@ import (
 // The output is a CANDIDATE set, never a verdict. An empty result means the
 // question named nothing the model declares, which is a reason to search
 // without narrowing rather than a reason to search for nothing.
-func OntologyQueryCandidates(question string, declared declaredOntology, maxClasses, maxProperties int) OntologyStructureConstraints {
+func OntologyQueryCandidates(question string, declared datasetartifact.DeclaredOntology, maxClasses, maxProperties int) OntologyStructureConstraints {
 	var out OntologyStructureConstraints
 	if strings.TrimSpace(question) == "" {
 		return out
 	}
 	haystack := newOntologyTermHaystack(question)
-	out.EntityTypes = ontologyMatchedTerms(haystack, declared.classOrder, maxClasses, func(name string) []string {
-		c := declared.classes[name]
-		return append([]string{name, c.label}, c.aliases...)
+	out.EntityTypes = ontologyMatchedTerms(haystack, declared.ClassOrder, maxClasses, func(name string) []string {
+		c := declared.Classes[name]
+		return append([]string{name, c.Label}, c.Aliases...)
 	})
-	out.Properties = ontologyMatchedTerms(haystack, declared.propOrder, maxProperties, func(name string) []string {
-		p := declared.props[name]
-		return append([]string{name, p.label}, p.aliases...)
+	out.Properties = ontologyMatchedTerms(haystack, declared.PropOrder, maxProperties, func(name string) []string {
+		p := declared.Props[name]
+		return append([]string{name, p.Label}, p.Aliases...)
 	})
 	return out
 }

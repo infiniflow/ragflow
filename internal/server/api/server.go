@@ -18,7 +18,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -30,6 +29,7 @@ import (
 	"ragflow/internal/service"
 	"ragflow/internal/service/chunk"
 	"ragflow/internal/service/dataset"
+	"ragflow/internal/service/datasetartifact"
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/file"
 	"ragflow/internal/service/nlp"
@@ -157,7 +157,6 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	searchHandler.SetCompletionDependencies(modelFactory, askService)
 	pluginHandler := handler.NewPluginHandler(service.NewPluginService())
 	modelHandler := handler.NewModelHandler(service.NewModelProviderService())
-	fileCommitHandler := handler.NewFileCommitHandler(file.NewFileCommitService())
 
 	// Dify retrieval handler
 	retrievalService := nlp.NewRetrievalService(docEngine, documentDAO)
@@ -174,8 +173,8 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	pipelineHandler := handler.NewPipelineHandler()
 	compilationTemplateHandler := handler.NewCompilationTemplateHandler(service.NewCompilationTemplateService())
 	compilationTemplateGroupHandler := handler.NewCompilationTemplateGroupHandler(service.NewCompilationTemplateGroupService())
-	ontologyModelHandler := handler.NewOntologyModelHandler(service.NewCompilationTemplateGovernanceService())
-	datasetArtifactHandler := handler.NewDatasetArtifactHandler(service.NewDatasetArtifactService(), datasetsService, file.NewFileCommitService())
+	ontologyModelHandler := handler.NewOntologyModelHandler(datasetartifact.NewCompilationTemplateGovernanceService(service.ValidateOntologyTemplate))
+	datasetArtifactHandler := handler.NewDatasetArtifactHandler(datasetartifact.NewDatasetArtifactService(), datasetsService)
 
 	// Initialize router
 	r := router.NewRouter(authHandler,
@@ -203,7 +202,6 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		difyRetrievalHandler,
 		pluginHandler,
 		modelHandler,
-		fileCommitHandler,
 		openaiChatHandler,
 		botHandler,
 		componentsHandler,
@@ -277,12 +275,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	}
 	defer apiListener.Close()
 
-	serveErr := make(chan error, 2)
-	serve := func(name string, srv *http.Server, listener net.Listener) {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErr <- fmt.Errorf("%s server failed: %w", name, err)
-		}
-	}
+	errorChannel := make(chan error, 2)
 
 	var mcpSrv *http.Server
 	var mcpCloser interface{ Close() error }
@@ -312,7 +305,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 			IdleTimeout:       120 * time.Second,
 		}
 		common.Info(fmt.Sprintf("MCP server starting on %s", mcpSrv.Addr))
-		go serve("MCP", mcpSrv, mcpListener)
+		go bootstrap.Serve("MCP", mcpSrv, mcpListener, errorChannel)
 	}
 
 	common.Info(
@@ -326,9 +319,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	common.Info(fmt.Sprintf("Server starting on port: %d", apiServerConfig.HTTPPort))
 
 	// Start server in a goroutine
-	go func() {
-		serve(serverName, srv, apiListener)
-	}()
+	go bootstrap.Serve(serverName, srv, apiListener, errorChannel)
 	// Start heartbeat reporter to admin server
 	if hb := bootstrap.StartHeartbeat(
 		common.ServerTypeAPI,
@@ -354,7 +345,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	select {
 	case <-ctx.Done():
 		common.Info("Received shutdown signal")
-	case err = <-serveErr:
+	case err = <-errorChannel:
 		runErr = err
 		common.Error("Server failed; shutting down", err)
 	}

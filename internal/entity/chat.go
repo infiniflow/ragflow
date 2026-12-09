@@ -78,11 +78,18 @@ type ChatListItem struct {
 	TenantAvatar *string `gorm:"column:tenant_avatar" json:"tenant_avatar,omitempty"`
 }
 
+type ChatOwnerFilter struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Count int64  `json:"count"`
+}
+
 type ChatSessionSource string
 
 const (
 	ChatSessionSourceNormal      ChatSessionSource = "normal"
 	ChatSessionSourceChatChannel ChatSessionSource = "chat_channel"
+	ChatSessionSourceEmbedWeb    ChatSessionSource = "embed_web"
 )
 
 // ChatSession chat session model. Messages are hydrated from

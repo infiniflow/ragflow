@@ -16,6 +16,7 @@ import (
 	"ragflow/internal/service"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // keepDatasetOrderTerms narrows the requested terms to the columns the dataset
@@ -565,6 +566,119 @@ func normalizeMetadataConfigFields(fields []service.MetadataConfigField, fieldNa
 		})
 	}
 	return normalizedFields, nil
+}
+
+// validateMetadataConfigTypes rejects a metadata config that declares the same
+// key with two different types. The metadata and built_in_metadata lists share
+// one namespace, so a key declared as "string" in one and "list" in the other
+// would leave every stored value's type ambiguous.
+func validateMetadataConfigTypes(lists ...[]map[string]interface{}) error {
+	seen := make(map[string]string)
+	for _, fields := range lists {
+		for _, field := range fields {
+			key, _ := field["key"].(string)
+			key = strings.TrimSpace(key)
+			if key == "" {
+				continue
+			}
+			fieldType, ok := normalizedDeclaredMetadataType(field["type"])
+			if !ok {
+				// A type no metadata field supports is rejected by the config
+				// validation itself; comparing it here would only report the
+				// spelling of one declaration against the spelling of another.
+				continue
+			}
+			if existing, seenBefore := seen[key]; seenBefore && existing != fieldType {
+				return fmt.Errorf("metadata key %q is declared as both %q and %q; a metadata field can have only one type", key, existing, fieldType)
+			}
+			seen[key] = fieldType
+		}
+	}
+	return nil
+}
+
+// normalizedDeclaredMetadataType normalizes one declaration's type so the
+// duplicate check compares meanings rather than spellings: "String" and "string"
+// are one declaration, not a conflict. A field declared without a type is a
+// string field - that is the default every reader applies - so it compares as
+// one instead of as a type of its own. A type the metadata vocabulary does not
+// know is not comparable at all.
+func normalizedDeclaredMetadataType(raw any) (string, bool) {
+	fieldType, _ := raw.(string)
+	fieldType = strings.ToLower(strings.TrimSpace(fieldType))
+	if fieldType == "" {
+		return common.MetadataTypeString, true
+	}
+	if !common.IsMetadataValueType(fieldType) {
+		return "", false
+	}
+	return fieldType, true
+}
+
+// validateBuiltInMetadataTypes refuses a built-in field declared as anything but
+// string or time. The ingestion pipeline writes file_name as text and
+// update_time as either text or the metadata index's time shape
+// (applyBuiltInMetadata honours the declared type), so any other type would
+// disagree with every value it writes and would be recorded as a contract the
+// data does not meet.
+func validateBuiltInMetadataTypes(parserConfig map[string]any) error {
+	metaObj, ok := common.DatasetMetadataConfig(parserConfig)
+	if !ok {
+		metaObj, ok = common.ExtractorMetadataConfig(parserConfig)
+	}
+	if !ok {
+		return nil
+	}
+	for _, field := range common.MetadataFieldDefsFromRaw(metaObj["built_in_metadata"]) {
+		fieldType := strings.ToLower(strings.TrimSpace(field.Type))
+		switch fieldType {
+		case "", common.MetadataTypeString, common.MetadataTypeTime:
+			continue
+		}
+		return fmt.Errorf(
+			"built-in metadata field %q is written as text by the ingestion pipeline, so its type cannot be %q; use \"string\" or \"time\"",
+			field.Key, fieldType)
+	}
+	return nil
+}
+
+// validateDeclaredMetadataTypeChanges refuses a declaration that changes the
+// type of a field the dataset already holds values for.
+//
+// A recorded type (dataset_metadata_field) is the contract every write is
+// checked against, and a row is never rewritten: letting the declaration drift
+// would leave the stored values and the declaration disagreeing, and every
+// later write of the field would fail the type check. Adding a field, or
+// removing a declaration, stay allowed - neither changes the type a stored
+// value already has.
+func validateDeclaredMetadataTypeChanges(ctx context.Context, db *gorm.DB, datasetID string, declared map[string]string) error {
+	if db == nil || len(declared) == 0 {
+		return nil
+	}
+	datasetID = strings.TrimSpace(datasetID)
+	if datasetID == "" {
+		return nil
+	}
+	recorded, err := dao.NewDatasetMetadataFieldDAO().GetTypesByKB(ctx, db, datasetID, nil)
+	if err != nil {
+		return fmt.Errorf("failed to read the dataset's metadata field types: %w", err)
+	}
+	if len(recorded) == 0 {
+		return nil
+	}
+	for key, fieldType := range declared {
+		held, ok := recorded[key]
+		if !ok || held == "" {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(fieldType)) == held {
+			continue
+		}
+		return fmt.Errorf(
+			"metadata field %q is %s in this dataset; its type cannot be changed to %s while documents hold it. Delete the field's values first",
+			key, held, fieldType)
+	}
+	return nil
 }
 
 // datasetJSONEqual reports whether two configuration values encode to the same

@@ -97,19 +97,19 @@ func TestValidateOntologyTemplateMultiParent(t *testing.T) {
 	}
 
 	// A diamond: both parents descend from `agent`, which is not a cycle.
-	if err := validateOntologyTemplate(config("person | organization", "agent")); err != nil {
+	if err := ValidateOntologyTemplate(config("person | organization", "agent")); err != nil {
 		t.Fatalf("multi-parent template rejected: %v", err)
 	}
 
 	// The unknown parent is the second one, so stopping at the first would pass.
-	err := validateOntologyTemplate(config("person | nope", "agent"))
+	err := ValidateOntologyTemplate(config("person | nope", "agent"))
 	if err == nil || !strings.Contains(err.Error(), `"nope"`) {
 		t.Fatalf("second parent unchecked: err = %v", err)
 	}
 
 	// organization -> employee closes the cycle through employee's second
 	// parent; the first parent (`person`) is acyclic.
-	err = validateOntologyTemplate(config("person | organization", "employee"))
+	err = ValidateOntologyTemplate(config("person | organization", "employee"))
 	if err == nil || !strings.Contains(err.Error(), "cyclic parent chain") {
 		t.Fatalf("cycle through a non-first parent not detected: err = %v", err)
 	}
@@ -149,13 +149,13 @@ func TestValidateOntologyTemplateAliasesAndAcceptanceRules(t *testing.T) {
 		return []interface{}{field}
 	}
 
-	if err := validateOntologyTemplate(build(
+	if err := ValidateOntologyTemplate(build(
 		entities(map[string]interface{}{"aliases": []interface{}{"company", "firm"}}),
 		property("object", map[string]interface{}{"aliases": []interface{}{"employed_by"}}),
 	)); err != nil {
 		t.Fatalf("declared aliases rejected: %v", err)
 	}
-	if err := validateOntologyTemplate(build(
+	if err := ValidateOntologyTemplate(build(
 		entities(nil),
 		property("datatype", map[string]interface{}{"enum": "novel|poem", "required": true}),
 	)); err != nil {
@@ -163,7 +163,7 @@ func TestValidateOntologyTemplateAliasesAndAcceptanceRules(t *testing.T) {
 	}
 
 	// An alias that names another entity would resolve that name to two terms.
-	err := validateOntologyTemplate(build(
+	err := ValidateOntologyTemplate(build(
 		entities(map[string]interface{}{"aliases": []interface{}{"person"}}),
 		property("object", nil),
 	))
@@ -172,7 +172,7 @@ func TestValidateOntologyTemplateAliasesAndAcceptanceRules(t *testing.T) {
 	}
 
 	// A term aliasing itself reads as a pasted duplicate and maps to a no-op.
-	err = validateOntologyTemplate(build(
+	err = ValidateOntologyTemplate(build(
 		entities(map[string]interface{}{"aliases": []interface{}{"ORGANIZATION"}}),
 		property("object", nil),
 	))
@@ -181,7 +181,7 @@ func TestValidateOntologyTemplateAliasesAndAcceptanceRules(t *testing.T) {
 	}
 
 	// Property aliases are checked in the property namespace.
-	err = validateOntologyTemplate(build(
+	err = ValidateOntologyTemplate(build(
 		entities(nil),
 		append(property("object", map[string]interface{}{"aliases": []interface{}{"works_for"}}),
 			map[string]interface{}{"type": "genre", "kind": "datatype", "domain": "person", "datatype": "string"}),
@@ -193,11 +193,11 @@ func TestValidateOntologyTemplateAliasesAndAcceptanceRules(t *testing.T) {
 	// A closed value set and a mandatory value are both datatype-property ideas.
 	// On an object property the compiler would ignore them silently, which is
 	// worse than refusing them.
-	err = validateOntologyTemplate(build(entities(nil), property("object", map[string]interface{}{"enum": []interface{}{"a"}})))
+	err = ValidateOntologyTemplate(build(entities(nil), property("object", map[string]interface{}{"enum": []interface{}{"a"}})))
 	if err == nil || !strings.Contains(err.Error(), "only applies to datatype") {
 		t.Fatalf("enum on an object property not rejected: err = %v", err)
 	}
-	err = validateOntologyTemplate(build(entities(nil), property("object", map[string]interface{}{"required": true})))
+	err = ValidateOntologyTemplate(build(entities(nil), property("object", map[string]interface{}{"required": true})))
 	if err == nil || !strings.Contains(err.Error(), "only applies to datatype") {
 		t.Fatalf("required on an object property not rejected: err = %v", err)
 	}
@@ -207,7 +207,7 @@ func TestValidateOntologyTemplateAliasesAndAcceptanceRules(t *testing.T) {
 	for i := 0; i <= maxOntologyEnumValues; i++ {
 		many = append(many, fmt.Sprintf("value-%d", i))
 	}
-	err = validateOntologyTemplate(build(entities(nil), property("datatype", map[string]interface{}{"enum": many})))
+	err = ValidateOntologyTemplate(build(entities(nil), property("datatype", map[string]interface{}{"enum": many})))
 	if err == nil || !strings.Contains(err.Error(), "at most") {
 		t.Fatalf("oversized enum not rejected: err = %v", err)
 	}
@@ -236,7 +236,7 @@ func TestValidateOntologyTemplateContractDeclaration(t *testing.T) {
 		"authorization|authorization", // duplicate collapses to one declaration
 		"",                            // nothing declared reads as all six
 	} {
-		if err := validateOntologyTemplate(build(map[string]interface{}{
+		if err := ValidateOntologyTemplate(build(map[string]interface{}{
 			"type": "action", "contract": declared,
 		})); err != nil {
 			t.Fatalf("declaration %#v rejected: %v", declared, err)
@@ -244,13 +244,13 @@ func TestValidateOntologyTemplateContractDeclaration(t *testing.T) {
 	}
 
 	// `type` matching is case-insensitive everywhere else, so it is here too.
-	if err := validateOntologyTemplate(build(map[string]interface{}{
+	if err := ValidateOntologyTemplate(build(map[string]interface{}{
 		"type": " Action ", "contract": "authorization",
 	})); err != nil {
 		t.Fatalf("padded/cased action entity rejected: %v", err)
 	}
 
-	err := validateOntologyTemplate(build(map[string]interface{}{
+	err := ValidateOntologyTemplate(build(map[string]interface{}{
 		"type": "action", "contract": "authorization|authorisation",
 	}))
 	if err == nil || !strings.Contains(err.Error(), `"authorisation"`) {
@@ -263,7 +263,7 @@ func TestValidateOntologyTemplateContractDeclaration(t *testing.T) {
 	// Authorization is not narrowable: without it the action can never be allowed,
 	// so a declaration that drops it is refused rather than silently widened. The
 	// canvas keeps the box ticked, so this only reaches hand-written templates.
-	err = validateOntologyTemplate(build(map[string]interface{}{
+	err = ValidateOntologyTemplate(build(map[string]interface{}{
 		"type": "action", "contract": "audit_required|follow_ups",
 	}))
 	if err == nil || !strings.Contains(err.Error(), "which is always asked") {
@@ -272,7 +272,7 @@ func TestValidateOntologyTemplateContractDeclaration(t *testing.T) {
 
 	// The contract is read off the action entity alone; declaring it elsewhere
 	// would be silently ignored at compile time.
-	err = validateOntologyTemplate(map[string]interface{}{
+	err = ValidateOntologyTemplate(map[string]interface{}{
 		"kind": "ontology",
 		"entity": map[string]interface{}{"fields": []interface{}{
 			map[string]interface{}{"type": "person", "contract": "authorization"},

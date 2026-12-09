@@ -14,17 +14,12 @@
  *  limitations under the License.
  */
 
+import { Operator, RetrievalFrom } from '@/constants/agent';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { filterAllUpstreamNodeIds, getNodeOutputs } from '@/utils/canvas-util';
 import { Edge } from '@xyflow/react';
 import { isEmpty, isPlainObject } from 'lodash';
-import {
-  BeginId,
-  NodeHandleId,
-  Operator,
-  RetrievalFrom,
-  VariableRegex,
-} from '../constant';
+import { BeginId, NodeHandleId, VariableRegex } from '../constant';
 import { FormSchema as ExeSQLFormSchema } from '../form/exesql-form/use-submit-form';
 import { FormSchema as ParserFormSchema } from '../form/parser-form/schema';
 import { FormSchema as VariableAssignerFormSchema } from '../form/variable-assigner-form/schema';
@@ -106,6 +101,9 @@ const ApiKeyRequiredOperators: string[] = [
   Operator.PerplexitySearch,
   Operator.SofyaSearch,
   Operator.Search1APISearch,
+  Operator.SearchApiSearch,
+  Operator.SpecStreamSearch,
+  Operator.SpecStreamExtract,
 ];
 
 function isApiKeyRequiredOperator(value: unknown): boolean {

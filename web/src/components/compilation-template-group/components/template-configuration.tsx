@@ -49,6 +49,7 @@ type TemplateConfigurationProps = {
   builtins: ICompilationTemplateBuiltin[];
   kindOptions: { label: string; value: string }[];
   selectedTemplateIndex: number;
+  templateSelectionDisabled?: boolean;
   children?: ReactNode;
 };
 
@@ -57,6 +58,7 @@ export function TemplateConfiguration({
   builtins,
   kindOptions,
   selectedTemplateIndex,
+  templateSelectionDisabled = false,
   children,
 }: TemplateConfigurationProps) {
   const { t } = useTranslation();
@@ -178,7 +180,9 @@ export function TemplateConfiguration({
         <SelectWithSearch
           value={field.value}
           onChange={(value) => handleKindChange(field, value)}
-          disabled={field.disabled}
+          // A locked builtin template owns its kind: switching it would edit a
+          // snapshot the user is meant to apply, not modify.
+          disabled={field.disabled || templateSelectionDisabled}
           options={availableKindOptions}
           placeholder={t('common.selectPlaceholder')}
         />

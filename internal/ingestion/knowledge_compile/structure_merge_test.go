@@ -42,6 +42,9 @@ func (f *fakeWriter) ProjectWikiGraph(context.Context, string, string) error {
 	return nil
 }
 func (f *fakeWriter) DropWikiGraph(context.Context, string, string) error { return nil }
+func (f *fakeWriter) removeMergedWikiLinksToPages(context.Context, string, string, []kccommon.Product) error {
+	return nil
+}
 
 // TestMergeStructureDataset_GroupsByName covers G1: structure products are
 // bucketed by name, descriptions folded, source ids unioned, and only

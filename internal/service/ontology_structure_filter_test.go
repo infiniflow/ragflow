@@ -1,12 +1,16 @@
 package service
 
-import "testing"
+import (
+	"testing"
+
+	"ragflow/internal/service/datasetartifact"
+)
 
 // A request for an abstract class must reach the instances typed with its
 // descendants: this expansion is the whole point of the declared hierarchy, and
 // without it `agent` matches nothing while `person` holds the data.
 func TestOntologyStructureFilterExpandsDeclaredDescendants(t *testing.T) {
-	declared := parseDeclaredOntology(ontologyTestConfig(
+	declared := datasetartifact.ParseDeclaredOntology(ontologyTestConfig(
 		[]map[string]interface{}{
 			{"type": "agent"},
 			{"type": "person", "parent": "agent"},
@@ -39,7 +43,7 @@ func TestOntologyStructureFilterExpandsDeclaredDescendants(t *testing.T) {
 // rows, so a single AND-ed map matched nothing at all (measured: `no_match` plus
 // a second, unnarrowed search). Each branch carries its own kind pin.
 func TestOntologyStructureFilterPinsRowKinds(t *testing.T) {
-	declared := parseDeclaredOntology(ontologyTestConfig(
+	declared := datasetartifact.ParseDeclaredOntology(ontologyTestConfig(
 		[]map[string]interface{}{{"type": "person"}, {"type": "organization"}},
 		[]map[string]interface{}{{"type": "member_of", "kind": "object", "domain": "person", "range": "organization"}},
 	))
@@ -116,7 +120,7 @@ func TestOntologyConstraintLadderRelaxesOneClauseAtATime(t *testing.T) {
 // Endpoint constraints expand the same way the subject side does, and they are
 // assertion constraints, not entity ones.
 func TestOntologyStructureFilterExpandsEndpointSides(t *testing.T) {
-	declared := parseDeclaredOntology(ontologyTestConfig(
+	declared := datasetartifact.ParseDeclaredOntology(ontologyTestConfig(
 		[]map[string]interface{}{
 			{"type": "agent"},
 			{"type": "person", "parent": "agent"},
@@ -140,7 +144,7 @@ func TestOntologyStructureFilterExpandsEndpointSides(t *testing.T) {
 // filter that matches nothing is more honest than one that silently searches for
 // something else.
 func TestOntologyStructureFilterKeepsUnknownClass(t *testing.T) {
-	declared := parseDeclaredOntology(ontologyTestConfig(
+	declared := datasetartifact.ParseDeclaredOntology(ontologyTestConfig(
 		[]map[string]interface{}{{"type": "person"}},
 		nil,
 	))
@@ -155,7 +159,7 @@ func TestOntologyStructureFilterKeepsUnknownClass(t *testing.T) {
 // A cyclic parent chain is a template defect the declaration validator rejects,
 // but this walk must not hang on a config edited outside the service.
 func TestExpandDeclaredClassesTerminatesOnCycle(t *testing.T) {
-	declared := parseDeclaredOntology(ontologyTestConfig(
+	declared := datasetartifact.ParseDeclaredOntology(ontologyTestConfig(
 		[]map[string]interface{}{
 			{"type": "a", "parent": "b"},
 			{"type": "b", "parent": "a"},
@@ -169,7 +173,7 @@ func TestExpandDeclaredClassesTerminatesOnCycle(t *testing.T) {
 
 // No constraints must leave retrieval exactly as it was.
 func TestOntologyStructureFilterIgnoresNothing(t *testing.T) {
-	declared := parseDeclaredOntology(ontologyTestConfig(
+	declared := datasetartifact.ParseDeclaredOntology(ontologyTestConfig(
 		[]map[string]interface{}{{"type": "person"}},
 		nil,
 	))

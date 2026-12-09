@@ -51,6 +51,7 @@ export enum Routes {
   Skills = '/files/skills',
   ProfileSetting = '/profile-setting',
   Profile = '/profile',
+  Preferences = '/preferences',
   Api = '/api',
   Mcp = '/mcp',
   Team = '/team',
@@ -194,6 +195,10 @@ const routeConfigOptions = [
         Component: () => import('@/pages/user-setting/profile'),
       },
       {
+        path: `${Routes.UserSetting}${Routes.Preferences}`,
+        Component: () => import('@/pages/user-setting/preferences'),
+      },
+      {
         path: `${Routes.UserSetting}${Routes.Model}`,
         element: (
           <QueryPreservingNavigate
@@ -335,7 +340,13 @@ const routeConfigOptions = [
       },
       {
         path: Routes.Files,
-        Component: () => import('@/pages/files'),
+        Component: () => import('@/pages/files/layout'),
+        children: [
+          {
+            index: true,
+            Component: () => import('@/pages/files'),
+          },
+        ],
       },
       {
         path: Routes.Skills,

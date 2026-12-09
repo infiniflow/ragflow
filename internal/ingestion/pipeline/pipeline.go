@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -170,6 +171,41 @@ func (p *Pipeline) WithComponentFactory(factory runtime.ComponentFactory) *Pipel
 	return p
 }
 
+// componentOverrides prepares run-level overrides against the selected canvas.
+func (p *Pipeline) componentOverrides(overrides map[string]any) map[string]any {
+	result := cloneMapOrEmpty(overrides)
+	for id, node := range p.canvas.Components {
+		if params, ok := overrides[id].(map[string]any); ok && common.IsExtractorComponent(id, node.Obj.ComponentName) {
+			result[id] = normalizeExtractorOverrides(params)
+		}
+
+		// Give a shared parser the smallest image window its consumers request.
+		if !strings.EqualFold(node.Obj.ComponentName, schema.ComponentNameParser) || len(node.Downstream) == 0 {
+			continue
+		}
+		budget := math.MaxInt
+		for _, target := range node.Downstream {
+			child := p.canvas.Components[target]
+			if !strings.EqualFold(child.Obj.ComponentName, schema.ComponentNameGeneralChunker) {
+				budget = 0
+				break
+			}
+			v := child.Obj.Params["image_context_size"]
+			childOverride, _ := overrides[target].(map[string]any)
+			if n, ok := childOverride["image_context_size"]; ok {
+				v = n
+			}
+			n, _ := schema.NumericFromAny(v)
+			budget = min(budget, max(0, int(n)))
+		}
+		orig, _ := result[id].(map[string]any)
+		params := cloneMapOrEmpty(orig)
+		params[schema.DOCXImageContextSize] = budget
+		result[id] = params
+	}
+	return result
+}
+
 func mergeInto(dst, src map[string]any) map[string]any {
 	if src == nil {
 		return dst
@@ -232,8 +268,8 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	var compileOpts []canvas.CompileOption
 	// Run-level setups (keyed by cpnID) override the DSL-baked component
 	// setups at compile time (higher priority; see canvas.WithOverrideParams).
-	if overrideParams != nil {
-		compileOpts = append(compileOpts, canvas.WithOverrideParams(overrideParams))
+	if effective := p.componentOverrides(overrideParams); len(effective) > 0 {
+		compileOpts = append(compileOpts, canvas.WithOverrideParams(effective))
 	}
 	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)
 	if err != nil {

@@ -40,6 +40,13 @@ export interface IStructureGraphEntity {
   review_by?: string;
   review_note?: string;
   review_at?: number;
+  /**
+   * Set by the structure graph's keyword mode on the entities the keywords
+   * actually matched. The response also carries the neighbours/ancestors that
+   * make the subgraph readable, and only this flag separates a hit from that
+   * context.
+   */
+  matched?: boolean;
 }
 
 export interface IClaimEvidence {

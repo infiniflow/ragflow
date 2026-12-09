@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/license"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 
@@ -20,12 +21,16 @@ import (
 // mockChunkSvc implements chunkSvcIface for testing ChunkHandler.
 // Only the methods actually called by the test are set; others panic.
 type mockChunkSvc struct {
-	addChunkFn     func(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error)
-	listFn         func(ctx context.Context, req *service.ListChunksRequest) (*service.ListChunksResponse, error)
-	switchChunksFn func(ctx context.Context, datasetID, documentID string, availableInt int, chunkIDs []string) error
-	updateChunkFn  func(ctx context.Context, req *service.UpdateChunkRequest) error
-	stopParsingFn  func(ctx context.Context, datasetID string, req service.StopParsingRequest) (*service.StopParsingResponse, common.ErrorCode, error)
-	removeChunksFn func(context.Context, *service.RemoveChunksRequest) (int64, error)
+	getFn            func(ctx context.Context, req *service.GetChunkRequest) (*service.GetChunkResponse, error)
+	addChunkFn       func(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error)
+	listFn           func(ctx context.Context, req *service.ListChunksRequest) (*service.ListChunksResponse, error)
+	switchChunksFn   func(ctx context.Context, datasetID, documentID string, availableInt int, chunkIDs []string) error
+	updateChunkFn    func(ctx context.Context, req *service.UpdateChunkRequest) error
+	precheckAddFn    func(ctx context.Context, req *service.AddChunkRequest) error
+	precheckUpdateFn func(ctx context.Context, req *service.UpdateChunkRequest) error
+	stopParsingFn    func(ctx context.Context, datasetID string, req service.StopParsingRequest) (*service.StopParsingResponse, common.ErrorCode, error)
+	removeChunksFn   func(context.Context, *service.RemoveChunksRequest) (int64, error)
+	parseFn          func(context.Context, string, *service.ParseFileRequest) (map[string]interface{}, common.ErrorCode, error)
 }
 
 type codedTestError struct {
@@ -41,7 +46,10 @@ func (e codedTestError) Code() common.ErrorCode {
 	return e.code
 }
 
-func (m *mockChunkSvc) Get(context.Context, *service.GetChunkRequest) (*service.GetChunkResponse, error) {
+func (m *mockChunkSvc) Get(ctx context.Context, req *service.GetChunkRequest) (*service.GetChunkResponse, error) {
+	if m.getFn != nil {
+		return m.getFn(ctx, req)
+	}
 	panic("not implemented")
 }
 func (m *mockChunkSvc) List(ctx context.Context, req *service.ListChunksRequest) (*service.ListChunksResponse, error) {
@@ -67,6 +75,18 @@ func (m *mockChunkSvc) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		return m.removeChunksFn(ctx, req)
 	}
 	panic("not implemented")
+}
+func (m *mockChunkSvc) PrecheckAddChunk(ctx context.Context, req *service.AddChunkRequest) error {
+	if m.precheckAddFn != nil {
+		return m.precheckAddFn(ctx, req)
+	}
+	return nil
+}
+func (m *mockChunkSvc) PrecheckUpdateChunk(ctx context.Context, req *service.UpdateChunkRequest) error {
+	if m.precheckUpdateFn != nil {
+		return m.precheckUpdateFn(ctx, req)
+	}
+	return nil
 }
 
 func TestChunkRemoveUsesRouteIDs(t *testing.T) {
@@ -127,8 +147,35 @@ func (m *mockChunkSvc) StopParsing(ctx context.Context, datasetID string, req se
 	}
 	panic("not implemented")
 }
-func (m *mockChunkSvc) Parse(context.Context, string, *service.ParseFileRequest) (map[string]interface{}, common.ErrorCode, error) {
+func (m *mockChunkSvc) Parse(ctx context.Context, datasetID string, req *service.ParseFileRequest) (map[string]interface{}, common.ErrorCode, error) {
+	if m.parseFn != nil {
+		return m.parseFn(ctx, datasetID, req)
+	}
 	panic("not implemented")
+}
+
+func TestChunkHandlerParseFeatureDenied(t *testing.T) {
+	mock := &mockChunkSvc{parseFn: func(_ context.Context, datasetID string, req *service.ParseFileRequest) (map[string]interface{}, common.ErrorCode, error) {
+		if datasetID != "kb-1" || !reflect.DeepEqual(req.DocumentIDs, []string{"doc-1", "doc-2"}) {
+			t.Fatalf("unexpected parse request: %s, %#v", datasetID, req)
+		}
+		return nil, common.CodeForbidden, license.ErrFeatureDisabled
+	}}
+	r, h := setupChunkHandlerWithUser("user-1", mock)
+	r.POST("/api/v1/datasets/:dataset_id/chunks", h.Parse)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/datasets/kb-1/chunks",
+		strings.NewReader(`{"document_ids":["doc-1","doc-2"]}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	r.ServeHTTP(response, request)
+	var payload map[string]interface{}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusForbidden || payload["code"] != float64(common.CodeForbidden) ||
+		payload["message"] != license.ErrFeatureDisabled.Error() || payload["data"] != nil {
+		t.Fatalf("unexpected forbidden response: HTTP %d, %s", response.Code, response.Body.String())
+	}
 }
 func (m *mockChunkSvc) AddChunk(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
 	if m.addChunkFn != nil {
@@ -139,7 +186,7 @@ func (m *mockChunkSvc) AddChunk(ctx context.Context, req *service.AddChunkReques
 
 func setupChunkStopParsingTest(userID string) (*gin.Engine, *mockChunkSvc) {
 	mock := &mockChunkSvc{}
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
@@ -149,8 +196,12 @@ func setupChunkStopParsingTest(userID string) (*gin.Engine, *mockChunkSvc) {
 	return r, mock
 }
 
+// inlineChunkDispatch is a test-only dispatcher: it runs the work on the
+// calling goroutine so tests can assert service effects synchronously.
+func inlineChunkDispatch(ctx context.Context, work func(context.Context)) { work(ctx) }
+
 func setupChunkHandlerWithUser(userID string, mock *mockChunkSvc) (*gin.Engine, *ChunkHandler) {
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
@@ -390,12 +441,14 @@ func TestChunkHandlerUpdateChunkUsesPathIDs(t *testing.T) {
 	}
 }
 
-func TestChunkHandlerUpdateChunkValidationErrorIsBadRequest(t *testing.T) {
+func TestChunkHandlerUpdateChunkServiceErrorStillReturnsProcessing(t *testing.T) {
 	mock := &mockChunkSvc{}
 	r, h := setupChunkHandlerWithUser("user-1", mock)
 	r.PATCH("/api/v1/datasets/:dataset_id/documents/:document_id/chunks/:chunk_id", h.UpdateChunk)
 
+	called := false
 	mock.updateChunkFn = func(ctx context.Context, req *service.UpdateChunkRequest) error {
+		called = true
 		return codedTestError{code: common.CodeArgumentError, msg: "`tag_feas` values must be finite numbers greater than 0"}
 	}
 
@@ -404,8 +457,20 @@ func TestChunkHandlerUpdateChunkValidationErrorIsBadRequest(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusBadRequest {
+	// Service errors are logged in the background and no longer propagated to
+	// the caller; the request is acknowledged as "processing".
+	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if !called {
+		t.Fatal("service was not dispatched")
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if msg, _ := resp["message"].(string); msg != "Processing, please check the chunk content later" {
+		t.Fatalf("message = %q, want neutral processing message", msg)
 	}
 }
 
@@ -712,7 +777,7 @@ func TestChunkHandlerAddChunkSuccess(t *testing.T) {
 	r.Use(func(c *gin.Context) {
 		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 	})
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 	w := httptest.NewRecorder()
@@ -750,7 +815,7 @@ func TestChunkHandlerAddChunkPathIDsOverrideBody(t *testing.T) {
 	r.Use(func(c *gin.Context) {
 		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 	})
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 	w := httptest.NewRecorder()
@@ -763,9 +828,11 @@ func TestChunkHandlerAddChunkPathIDsOverrideBody(t *testing.T) {
 	}
 }
 
-func TestChunkHandlerAddChunkCodedError(t *testing.T) {
+func TestChunkHandlerAddChunkCodedErrorStillReturnsProcessing(t *testing.T) {
+	called := false
 	mock := &mockChunkSvc{
 		addChunkFn: func(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+			called = true
 			return nil, addChunkTestError{code: common.CodeDataError, msg: "`content` is required"}
 		},
 	}
@@ -775,7 +842,7 @@ func TestChunkHandlerAddChunkCodedError(t *testing.T) {
 	r.Use(func(c *gin.Context) {
 		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 	})
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 	w := httptest.NewRecorder()
@@ -786,12 +853,15 @@ func TestChunkHandlerAddChunkCodedError(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
+	if !called {
+		t.Fatal("service was not dispatched")
+	}
 	var resp map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp["code"] != float64(common.CodeDataError) {
-		t.Fatalf("expected data error code, got %v", resp["code"])
+	if msg, _ := resp["message"].(string); msg != "Processing, please check the chunk content later" {
+		t.Fatalf("message = %q, want neutral processing message", msg)
 	}
 }
 
@@ -836,7 +906,7 @@ func TestChunkHandlerAddChunkValidatesListFields(t *testing.T) {
 			r.Use(func(c *gin.Context) {
 				c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 			})
-			h := &ChunkHandler{chunkService: mock}
+			h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 			r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 			w := httptest.NewRecorder()
@@ -897,7 +967,7 @@ func TestChunkHandlerAddChunkForwardsTagKwd(t *testing.T) {
 			r.Use(func(c *gin.Context) {
 				c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 			})
-			h := &ChunkHandler{chunkService: mock}
+			h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 			r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 			w := httptest.NewRecorder()
@@ -924,9 +994,11 @@ func TestChunkHandlerAddChunkForwardsTagKwd(t *testing.T) {
 	}
 }
 
-func TestChunkHandlerAddChunkReturnsServerErrorDetails(t *testing.T) {
+func TestChunkHandlerAddChunkServerErrorStillReturnsProcessing(t *testing.T) {
+	called := false
 	mock := &mockChunkSvc{
 		addChunkFn: func(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+			called = true
 			return nil, addChunkTestError{code: common.CodeServerError, msg: "encode chunk embedding: connection refused"}
 		},
 	}
@@ -936,7 +1008,7 @@ func TestChunkHandlerAddChunkReturnsServerErrorDetails(t *testing.T) {
 	r.Use(func(c *gin.Context) {
 		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user1", ""))
 	})
-	h := &ChunkHandler{chunkService: mock}
+	h := &ChunkHandler{chunkService: mock, dispatchAsync: inlineChunkDispatch}
 	r.POST("/api/v1/datasets/:dataset_id/documents/:document_id/chunks", h.AddChunk)
 
 	w := httptest.NewRecorder()
@@ -944,12 +1016,15 @@ func TestChunkHandlerAddChunkReturnsServerErrorDetails(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 
+	if !called {
+		t.Fatal("service was not dispatched")
+	}
 	var resp map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp["message"] != "encode chunk embedding: connection refused" {
-		t.Fatalf("message = %v, want original error", resp["message"])
+	if msg, _ := resp["message"].(string); msg != "Processing, please check the chunk content later" {
+		t.Fatalf("message = %v, want neutral processing message", msg)
 	}
 }
 
@@ -996,12 +1071,14 @@ func TestChunkHandlerUpdateChunkRejectsMalformedExpectedVersion(t *testing.T) {
 	}
 }
 
-func TestChunkHandlerUpdateChunkConflictAnswers409(t *testing.T) {
+func TestChunkHandlerUpdateChunkConflictStillReturnsProcessing(t *testing.T) {
 	mock := &mockChunkSvc{}
 	r, h := setupChunkHandlerWithUser("user-1", mock)
 	r.PATCH("/api/v1/datasets/:dataset_id/documents/:document_id/chunks/:chunk_id", h.UpdateChunk)
 
+	called := false
 	mock.updateChunkFn = func(ctx context.Context, req *service.UpdateChunkRequest) error {
+		called = true
 		return codedTestError{code: common.CodeConflict, msg: "Chunk was edited by someone else; reload the chunk and retry"}
 	}
 
@@ -1010,7 +1087,16 @@ func TestChunkHandlerUpdateChunkConflictAnswers409(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409 (%s)", w.Code, w.Body.String())
+	// A version conflict is detected in the background service call; the HTTP
+	// response is already acknowledged as "processing".
+	if !called {
+		t.Fatal("service was not dispatched")
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if msg, _ := resp["message"].(string); msg != "Processing, please check the chunk content later" {
+		t.Fatalf("message = %q, want neutral processing message", msg)
 	}
 }

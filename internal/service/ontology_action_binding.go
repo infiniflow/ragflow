@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"ragflow/internal/service/datasetartifact"
 	"sort"
 	"strings"
 	"sync"
@@ -286,16 +287,16 @@ func (s *ActionBindingService) fetchServerTools(ctx context.Context, db *gorm.DB
 // endpoint may be perfectly healthy and the fix is a deployment setting (or a
 // publicly reachable endpoint). Folding both into "unavailable" sent readers
 // looking for a server that was running the whole time.
-func MCPFetchRejection(err error) *ActionEditRejectedError {
+func MCPFetchRejection(err error) *datasetartifact.ActionEditRejectedError {
 	var blocked *common.NonPublicAddressError
 	if errors.As(err, &blocked) {
-		return &ActionEditRejectedError{
+		return &datasetartifact.ActionEditRejectedError{
 			Code:    "MCP_PRIVATE_HOST_BLOCKED",
 			Message: err.Error(),
 			Fields:  []string{"mcp_server"},
 		}
 	}
-	return &ActionEditRejectedError{Code: "MCP_SERVER_UNAVAILABLE", Message: err.Error()}
+	return &datasetartifact.ActionEditRejectedError{Code: "MCP_SERVER_UNAVAILABLE", Message: err.Error()}
 }
 
 // mcpTarget is everything needed to reach an MCP server.
@@ -429,7 +430,7 @@ func bindingVerdict(enabled, toolAvailable bool) (string, []string) {
 
 // missingRequiredArgs compares a tool's required parameters against the mapping.
 func missingRequiredArgs(tool mcpclient.Tool, mapped []string) []string {
-	required := stringSliceValue(tool.InputSchema["required"])
+	required := datasetartifact.StringSliceValue(tool.InputSchema["required"])
 	if len(required) == 0 {
 		return nil
 	}
@@ -466,10 +467,10 @@ func mappingKeys(mapping *entity.JSONMap) []string {
 func (s *ActionBindingService) SaveBinding(ctx context.Context, db *gorm.DB, in ActionBindingInput) (*ActionBindingView, error) {
 	actionName := strings.TrimSpace(in.ActionName)
 	if actionName == "" {
-		return nil, &ActionEditRejectedError{Code: ActionEditCodeActionNotFound, Message: "action name is required"}
+		return nil, &datasetartifact.ActionEditRejectedError{Code: datasetartifact.ActionEditCodeActionNotFound, Message: "action name is required"}
 	}
 	if strings.TrimSpace(in.MCPTool) == "" {
-		return nil, &ActionEditRejectedError{Code: ActionEditCodeFieldNotEditable, Message: "mcp_tool is required"}
+		return nil, &datasetartifact.ActionEditRejectedError{Code: datasetartifact.ActionEditCodeFieldNotEditable, Message: "mcp_tool is required"}
 	}
 	// The address may be left to the model, which then contributes its first
 	// entry: the model lists the systems its actions reach, and a binding that
@@ -483,8 +484,8 @@ func (s *ActionBindingService) SaveBinding(ctx context.Context, db *gorm.DB, in 
 		serverRef = modelEndpoint
 	}
 	if serverRef == "" {
-		return nil, &ActionEditRejectedError{
-			Code:    ActionEditCodeFieldNotEditable,
+		return nil, &datasetartifact.ActionEditRejectedError{
+			Code:    datasetartifact.ActionEditCodeFieldNotEditable,
 			Message: "no MCP address: set the model's address on the actions page, or enter one for this action",
 			Fields:  []string{"mcp_server"},
 		}
@@ -493,7 +494,7 @@ func (s *ActionBindingService) SaveBinding(ctx context.Context, db *gorm.DB, in 
 	// declared writable), so reaching either of the two risky states is a decision
 	// someone has to make explicitly rather than a checkbox they scrolled past.
 	if (in.QACallable || !in.ReadOnly) && !in.RiskAck {
-		return nil, &ActionEditRejectedError{
+		return nil, &datasetartifact.ActionEditRejectedError{
 			Code:    "RISK_NOT_ACKNOWLEDGED",
 			Message: "allowing an agent to call this action, or declaring it writable, requires an explicit acknowledgement",
 			Fields:  []string{"qa_callable", "read_only"},
@@ -505,7 +506,7 @@ func (s *ActionBindingService) SaveBinding(ctx context.Context, db *gorm.DB, in 
 	}
 	tool, ok := tools[strings.TrimSpace(in.MCPTool)]
 	if !ok {
-		return nil, &ActionEditRejectedError{
+		return nil, &datasetartifact.ActionEditRejectedError{
 			Code:    "MCP_TOOL_NOT_FOUND",
 			Message: fmt.Sprintf("server %q does not expose tool %q", serverRef, in.MCPTool),
 		}
@@ -515,7 +516,7 @@ func (s *ActionBindingService) SaveBinding(ctx context.Context, db *gorm.DB, in 
 		mapped = append(mapped, key)
 	}
 	if missing := missingRequiredArgs(tool, mapped); len(missing) > 0 {
-		return nil, &ActionEditRejectedError{
+		return nil, &datasetartifact.ActionEditRejectedError{
 			Code:    "MCP_ARGS_UNMAPPED",
 			Message: "every required tool parameter must be mapped; an unmapped one fails at call time",
 			Fields:  missing,
@@ -523,8 +524,8 @@ func (s *ActionBindingService) SaveBinding(ctx context.Context, db *gorm.DB, in 
 	}
 	for arg, expression := range in.ArgMapping {
 		if err := validateArgExpression(expression); err != nil {
-			return nil, &ActionEditRejectedError{
-				Code:    ActionEditCodeFieldNotEditable,
+			return nil, &datasetartifact.ActionEditRejectedError{
+				Code:    datasetartifact.ActionEditCodeFieldNotEditable,
 				Message: fmt.Sprintf("argument %q: %s", arg, err.Error()),
 				Fields:  []string{arg},
 			}
@@ -560,7 +561,7 @@ func (s *ActionBindingService) SaveBinding(ctx context.Context, db *gorm.DB, in 
 		if existing != nil {
 			row.ID = existing.ID
 		} else {
-			row.ID = newOntologyUUID()
+			row.ID = datasetartifact.NewOntologyUUID()
 		}
 	}
 	if err := s.bindingDAO.Save(ctx, db, row); err != nil {
@@ -606,7 +607,7 @@ func validateArgExpression(expression string) error {
 // DeleteBinding removes one binding.
 func (s *ActionBindingService) DeleteBinding(ctx context.Context, db *gorm.DB, tenantID, bindingID string) error {
 	if strings.TrimSpace(bindingID) == "" {
-		return &ActionEditRejectedError{Code: "BINDING_NOT_FOUND", Message: "empty binding id"}
+		return &datasetartifact.ActionEditRejectedError{Code: "BINDING_NOT_FOUND", Message: "empty binding id"}
 	}
 	return s.bindingDAO.Delete(ctx, db, tenantID, bindingID)
 }

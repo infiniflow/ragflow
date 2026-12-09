@@ -607,7 +607,7 @@ func TestApplyMetaDataFilter_SeparatesNoNarrowingFromNoMatch(t *testing.T) {
 				filter["semi_auto"] = []interface{}{"author"}
 			}
 
-			got := ApplyMetaDataFilter(t.Context(), filter, metas, "who wrote it?", chatModel, base, nil)
+			got := ApplyMetaDataFilter(t.Context(), filter, metas, "who wrote it?", &ChatModelRef{Model: chatModel}, base, nil)
 
 			if driver.calls != 1 {
 				t.Fatalf("model calls: got %d, want 1", driver.calls)
@@ -644,7 +644,7 @@ func TestApplyMetaDataFilter_SeparatesNoNarrowingFromNoMatch(t *testing.T) {
 			chatModel, driver := newCapturingFilterModel(t)
 			driver.answer = tc.answer
 
-			got := ApplyMetaDataFilter(t.Context(), map[string]interface{}{"method": "auto"}, metas, "who wrote it?", chatModel, base, nil)
+			got := ApplyMetaDataFilter(t.Context(), map[string]interface{}{"method": "auto"}, metas, "who wrote it?", &ChatModelRef{Model: chatModel}, base, nil)
 
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %v, want %v", got, tc.want)

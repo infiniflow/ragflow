@@ -313,7 +313,9 @@ func (r *Runner) Run(
 		// invoking the workflow. The sentinel keys are deleted from
 		// root inside the RunFunc — see service/agent.go's
 		// buildRunFunc.
-		if userInput != nil {
+		if forceNewRun, _ := root["__force_new_run__"].(bool); forceNewRun {
+			r.getInterruptID(canvasID, sessionID)
+		} else if userInput != nil {
 			id := r.getInterruptID(canvasID, sessionID)
 			if _, hasPersistedID := root["__resume_interrupt_id__"]; !hasPersistedID && id != "" {
 				root["__resume_interrupt_id__"] = id
@@ -450,6 +452,9 @@ func PushEvent(ctx context.Context, ch chan<- RunEvent, ev RunEvent) {
 		return
 	}
 	defer func() { _ = recover() }()
+	if pushFilteredEvent(ctx, ch, ev) {
+		return
+	}
 	eventCtx := getEventContext(ctx)
 	if eventCtx.Err() != nil {
 		return

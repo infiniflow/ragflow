@@ -26,6 +26,7 @@ import (
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/service/datasetartifact"
 
 	"github.com/gin-gonic/gin"
 )
@@ -39,7 +40,7 @@ import (
 // /ontology-models/* serves "what is in force and who put it there", which is
 // the half that has to survive an edit.
 type OntologyModelHandler struct {
-	governance *service.CompilationTemplateGovernanceService
+	governance *datasetartifact.CompilationTemplateGovernanceService
 	// actions serves the action half of the same model: its contract, its tool
 	// binding and its audit trail. It lives on this handler because everything it
 	// answers is scoped to one model's :template_id, and splitting it would mean
@@ -49,7 +50,7 @@ type OntologyModelHandler struct {
 	// against this model's declaration, and what that lets it answer. It is the
 	// same service the ABox browser reads through, because a measurement is a
 	// fold of exactly the rows that browser pages.
-	insights *service.DatasetArtifactService
+	insights *datasetartifact.DatasetArtifactService
 	// dismissals records the findings an operator decided not to act on. It is
 	// scoped like the measurement (model × dataset × class) because the same
 	// class can be a real gap in one corpus and an artefact of another.
@@ -57,11 +58,11 @@ type OntologyModelHandler struct {
 }
 
 // NewOntologyModelHandler creates a OntologyModelHandler.
-func NewOntologyModelHandler(svc *service.CompilationTemplateGovernanceService) *OntologyModelHandler {
+func NewOntologyModelHandler(svc *datasetartifact.CompilationTemplateGovernanceService) *OntologyModelHandler {
 	return &OntologyModelHandler{
 		governance: svc,
 		actions:    service.NewActionBindingService(),
-		insights:   service.NewDatasetArtifactService(),
+		insights:   datasetartifact.NewDatasetArtifactService(),
 		dismissals: service.NewOntologyDriftDismissalService(),
 	}
 }
@@ -427,10 +428,10 @@ func (h *OntologyModelHandler) AssertionReviewQueue(c *gin.Context) {
 	if !ok {
 		return
 	}
-	queue, err := h.governance.ReviewAssertionQueue(c.Request.Context(), dao.DB, service.ModelAssertionReviewInput{
+	queue, err := h.governance.ReviewAssertionQueue(c.Request.Context(), dao.DB, datasetartifact.ModelAssertionReviewInput{
 		TenantID:   tenantID,
 		TemplateID: c.Param("template_id"),
-		Status:     service.NormalizeAssertionReviewStatus(c.Query("status")),
+		Status:     datasetartifact.NormalizeAssertionReviewStatus(c.Query("status")),
 		Class:      c.Query("class"),
 		Property:   c.Query("property"),
 		SourceType: c.Query("source_type"),
@@ -470,16 +471,16 @@ func (h *OntologyModelHandler) DecideAssertions(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "invalid review payload")
 		return
 	}
-	items := make([]service.ModelAssertionReviewDecision, 0, len(req.Items))
+	items := make([]datasetartifact.ModelAssertionReviewDecision, 0, len(req.Items))
 	for _, item := range req.Items {
-		items = append(items, service.ModelAssertionReviewDecision{
+		items = append(items, datasetartifact.ModelAssertionReviewDecision{
 			ID:        item.ID,
 			DatasetID: item.DatasetID,
 			Action:    item.Action,
 			Note:      item.Note,
 		})
 	}
-	result, err := h.governance.DecideAssertions(c.Request.Context(), dao.DB, service.ModelAssertionReviewActionInput{
+	result, err := h.governance.DecideAssertions(c.Request.Context(), dao.DB, datasetartifact.ModelAssertionReviewActionInput{
 		TenantID:   tenantID,
 		TemplateID: c.Param("template_id"),
 		ActorID:    user.ID,

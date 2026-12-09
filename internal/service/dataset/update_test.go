@@ -551,7 +551,7 @@ func TestDatasetServiceUpdateDatasetRejectsNonOwner(t *testing.T) {
 	}
 }
 
-func TestDatasetServiceUpdateDatasetRejectsTeamMemberPermissionChange(t *testing.T) {
+func TestDatasetServiceUpdateDatasetTeamMemberPermissionChange(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 	insertDatasetUpdateKB(t, "kb-1", "owner-1", "Original")
@@ -567,19 +567,30 @@ func TestDatasetServiceUpdateDatasetRejectsTeamMemberPermissionChange(t *testing
 	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{
 		Permission: &permission,
 	})
-	if err == nil {
-		t.Fatal("expected shared tenant member to be denied changing dataset permission")
+	wantDenied := datasetTestResourcePermissionsAvailable()
+	if wantDenied && err == nil {
+		t.Fatal("expected a tenant member without resource permission to be denied changing dataset permission")
 	}
-	if code == common.CodeSuccess {
+	if !wantDenied && err != nil {
+		t.Fatalf("expected a team dataset member to change dataset permission, got: %v", err)
+	}
+	if wantDenied && code == common.CodeSuccess {
 		t.Fatalf("expected a permission error code, got success (%d)", code)
+	}
+	if !wantDenied && code != common.CodeSuccess {
+		t.Fatalf("expected success code, got %d", code)
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
 	if err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
-	if persisted.Permission != string(entity.TenantPermissionTeam) {
-		t.Fatalf("expected permission to remain %q, got %q", entity.TenantPermissionTeam, persisted.Permission)
+	wantPermission := string(entity.TenantPermissionMe)
+	if wantDenied {
+		wantPermission = string(entity.TenantPermissionTeam)
+	}
+	if persisted.Permission != wantPermission {
+		t.Fatalf("expected permission %q, got %q", wantPermission, persisted.Permission)
 	}
 }
 

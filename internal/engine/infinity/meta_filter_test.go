@@ -170,6 +170,61 @@ func TestTranslateContainsNumericZeroStaysGuarded(t *testing.T) {
 	}
 }
 
+// TestTranslateEmptyMatchesMissingKey is the contract the other engines already
+// have: a field with no value is a key that is absent or holds a blank. The old
+// clause compared JSON_EXTRACT_STRING to '""', which Infinity never returns - it
+// returns the unquoted value, so an empty stored string is ” - and it could not
+// see a missing key at all, which made `empty` match nothing and `not empty`
+// match everything.
+func TestTranslateEmptyMatchesMissingKey(t *testing.T) {
+	tr := NewMetaFilterTranslator()
+	cases := []struct {
+		name string
+		flt  map[string]interface{}
+		want string
+	}{
+		{
+			name: "empty",
+			flt:  map[string]interface{}{"op": "empty", "key": "author"},
+			want: "(NOT JSON_EXISTS_PATH(meta_fields, '$.author') OR JSON_EXTRACT_STRING(meta_fields, '$.author') = '' OR JSON_EXTRACT_STRING(meta_fields, '$.author') = '[]')",
+		},
+		{
+			name: "not empty",
+			flt:  map[string]interface{}{"op": "not empty", "key": "author"},
+			want: "(JSON_EXISTS_PATH(meta_fields, '$.author') AND JSON_EXTRACT_STRING(meta_fields, '$.author') != '' AND JSON_EXTRACT_STRING(meta_fields, '$.author') != '[]')",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tr.Translate(tc.flt)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestBuildInfinityFilterAcceptsEmptyOperator pins the composition: the clause
+// the translator emits must survive BuildInfinityFilter unchanged, since the
+// exists/blank pair is a parenthesised OR that the AND with the KB scope must
+// not re-group.
+func TestBuildInfinityFilterAcceptsEmptyOperator(t *testing.T) {
+	got, err := BuildInfinityFilter([]map[string]interface{}{
+		{"op": "empty", "key": "author"},
+		{"op": "=", "key": "year", "value": 2026},
+	}, "and")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := "((NOT JSON_EXISTS_PATH(meta_fields, '$.author') OR JSON_EXTRACT_STRING(meta_fields, '$.author') = '' OR JSON_EXTRACT_STRING(meta_fields, '$.author') = '[]') AND JSON_CONTAINS(meta_fields, '$.year', 2026))"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // TestBuildInfinityFilterRejectsEmptyContains guards the downstream
 // effect: an empty-value contains must propagate as an error out of
 // BuildInfinityFilter, not silently produce "( AND ...)" SQL.

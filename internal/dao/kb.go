@@ -359,17 +359,14 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 	return kbs, total, nil
 }
 
-// GetOwnerFilterByResourceIDs groups permission-filtered datasets by resource owner.
-func (dao *KnowledgebaseDAO) GetOwnerFilterByResourceIDs(ctx context.Context, db *gorm.DB, resourceIDs []string) ([]*entity.DatasetOwnerFilter, error) {
+// GetOwnerFilterByQuery groups the datasets matched by query by resource owner.
+func (dao *KnowledgebaseDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.DatasetOwnerFilter, error) {
 	owners := make([]*entity.DatasetOwnerFilter, 0)
-	if len(resourceIDs) == 0 {
-		return owners, nil
-	}
 
-	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
+	err := query.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Select("knowledgebase.user_id as id, owner.nickname as label, COUNT(knowledgebase.id) as count").
 		Joins("LEFT JOIN user AS owner ON knowledgebase.user_id = owner.id").
-		Where("knowledgebase.id IN ? AND knowledgebase.status = ?", resourceIDs, string(entity.StatusValid)).
+		Where("knowledgebase.status = ?", string(entity.StatusValid)).
 		Group("knowledgebase.user_id, owner.nickname").
 		Scan(&owners).Error
 

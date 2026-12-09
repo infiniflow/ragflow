@@ -121,9 +121,17 @@ func (dao *CompilationTemplateDAO) GetTemplate(ctx context.Context, db *gorm.DB,
 // ordered by create_time asc, mirroring Python
 // CompilationTemplateGroupService child loading.
 func (dao *CompilationTemplateDAO) ListByGroup(ctx context.Context, db *gorm.DB, groupID string) ([]*entity.CompilationTemplate, error) {
+	return dao.ListByGroupIDs(ctx, db, []string{groupID})
+}
+
+// ListByGroupIDs loads valid templates for the supplied groups in creation order.
+func (dao *CompilationTemplateDAO) ListByGroupIDs(ctx context.Context, db *gorm.DB, groupIDs []string) ([]*entity.CompilationTemplate, error) {
+	if len(groupIDs) == 0 {
+		return nil, nil
+	}
 	var templates []*entity.CompilationTemplate
 	if err := db.WithContext(ctx).
-		Where("group_id = ? AND status = ?", groupID, string(entity.StatusValid)).
+		Where("group_id IN ? AND status = ?", groupIDs, string(entity.StatusValid)).
 		Order("create_time asc").
 		Find(&templates).Error; err != nil {
 		return nil, err

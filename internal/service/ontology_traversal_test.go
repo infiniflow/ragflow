@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"ragflow/internal/service/datasetartifact"
 	"testing"
 
 	"ragflow/internal/common"
@@ -70,8 +71,8 @@ func stringSliceOf(raw interface{}) []string {
 
 // traversalOntology declares the two-hop chain the tests walk: a paper uses a
 // model, and a model has a variable.
-func traversalOntology() declaredOntology {
-	return parseDeclaredOntology(ontologyTestConfig(
+func traversalOntology() datasetartifact.DeclaredOntology {
+	return datasetartifact.ParseDeclaredOntology(ontologyTestConfig(
 		[]map[string]interface{}{
 			{"type": "paper"},
 			{"type": "model"},
@@ -84,11 +85,11 @@ func traversalOntology() declaredOntology {
 	))
 }
 
-func newTraversalService(declared declaredOntology, reader ontologyTraversalRowReader) (*OntologyTraversalService, *fakeTraversalScope) {
+func newTraversalService(declared datasetartifact.DeclaredOntology, reader ontologyTraversalRowReader) (*OntologyTraversalService, *fakeTraversalScope) {
 	scope := &fakeTraversalScope{tenants: []string{"tenant-1"}}
 	return &OntologyTraversalService{
 		scopeResolver: scope,
-		structureLoader: func(context.Context, string, string, int) (declaredOntology, OntologyModelRef, error) {
+		structureLoader: func(context.Context, string, string, int) (datasetartifact.DeclaredOntology, OntologyModelRef, error) {
 			return declared, OntologyModelRef{ID: "tpl-1", Name: "Papers", Version: 2}, nil
 		},
 		rowReader: reader,
@@ -185,7 +186,7 @@ func TestOntologyTraversalRefusesContradictedEndpoints(t *testing.T) {
 // A subclass satisfies a rule written against its parent, which is what makes the
 // declared hierarchy worth writing down.
 func TestOntologyTraversalAcceptsDeclaredSubclasses(t *testing.T) {
-	declared := parseDeclaredOntology(ontologyTestConfig(
+	declared := datasetartifact.ParseDeclaredOntology(ontologyTestConfig(
 		[]map[string]interface{}{
 			{"type": "paper"},
 			{"type": "model"},
@@ -265,7 +266,7 @@ func TestOntologyTraversalTerminatesOnCycles(t *testing.T) {
 	// A symmetric declared property, so the loop is refused by the visited set
 	// rather than by the endpoint check: this is the case that would otherwise
 	// expand the same two entities until the hop budget ran out.
-	declared := parseDeclaredOntology(ontologyTestConfig(
+	declared := datasetartifact.ParseDeclaredOntology(ontologyTestConfig(
 		[]map[string]interface{}{{"type": "paper"}},
 		[]map[string]interface{}{
 			{"type": "related", "kind": "object", "domain": "paper", "range": "paper"},
@@ -308,8 +309,8 @@ func TestOntologyTraversalDegradesWithoutAModel(t *testing.T) {
 	}}
 	svc := &OntologyTraversalService{
 		scopeResolver: &fakeTraversalScope{tenants: []string{"tenant-1"}},
-		structureLoader: func(context.Context, string, string, int) (declaredOntology, OntologyModelRef, error) {
-			return declaredOntology{}, OntologyModelRef{}, errors.New("model not found")
+		structureLoader: func(context.Context, string, string, int) (datasetartifact.DeclaredOntology, OntologyModelRef, error) {
+			return datasetartifact.DeclaredOntology{}, OntologyModelRef{}, errors.New("model not found")
 		},
 		rowReader: rows.read,
 	}

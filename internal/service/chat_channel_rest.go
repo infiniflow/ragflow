@@ -46,6 +46,9 @@ func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg C
 		return "", nil
 	}
 	key, err := chatChannelExecutionKey(ctx, channel)
+	if errors.Is(err, errChatChannelNoAPIKey) {
+		return "This channel cannot respond because no RAGFlow API key is configured. Ask your workspace administrator to create one.", nil
+	}
 	if err != nil {
 		return "", err
 	}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"ragflow/internal/service/datasetartifact"
 	"strings"
 
 	"ragflow/internal/agentic_rag"
@@ -163,7 +164,7 @@ type ontologyABoxSearcher interface {
 }
 
 // ontologyStructureLoader reads a published model's declared structure.
-type ontologyStructureLoader func(ctx context.Context, tenantID, templateID string, version int) (declaredOntology, OntologyModelRef, error)
+type ontologyStructureLoader func(ctx context.Context, tenantID, templateID string, version int) (datasetartifact.DeclaredOntology, OntologyModelRef, error)
 
 // ontologyCoverageScanner samples the knowledge scope's compiled rows to find
 // which declared classes and properties it exercises. It is injectable because
@@ -457,7 +458,7 @@ func ontologyFilterWithSkip(filter map[string]interface{}, skip bool) map[string
 		return filter
 	}
 	return withOntologyFilter(filter, "must", map[string]interface{}{
-		"review_status_kwd": []string{string(AssertionReviewAccepted)},
+		"review_status_kwd": []string{string(datasetartifact.AssertionReviewAccepted)},
 	})
 }
 
@@ -474,7 +475,7 @@ func (s *OntologyABoxRetrievalService) searchOntologyRelaxing(
 	scope ontologyABoxScope,
 	req *OntologyABoxRetrievalRequest,
 	base map[string]interface{},
-	declared declaredOntology,
+	declared datasetartifact.DeclaredOntology,
 	constraints OntologyStructureConstraints,
 	topK int,
 	similarity float64,
@@ -510,7 +511,7 @@ func (s *OntologyABoxRetrievalService) searchOntologyEntityRows(
 	ctx context.Context,
 	scope ontologyABoxScope,
 	req *OntologyABoxRetrievalRequest,
-	declared declaredOntology,
+	declared datasetartifact.DeclaredOntology,
 	applied OntologyStructureConstraints,
 	topK int,
 	similarity float64,
@@ -637,7 +638,7 @@ func describeOntologyConstraints(c OntologyStructureConstraints) string {
 // scanCoverage samples the knowledge scope and turns the sample into the
 // declared-structure coverage the digest reports, together with the rows the
 // scope holds that belong to other models.
-func (s *OntologyABoxRetrievalService) scanCoverage(ctx context.Context, tenantID string, datasetIDs []string, declared declaredOntology, templateID string) (agentic_rag.OntologyCoverage, map[string]int, int, error) {
+func (s *OntologyABoxRetrievalService) scanCoverage(ctx context.Context, tenantID string, datasetIDs []string, declared datasetartifact.DeclaredOntology, templateID string) (agentic_rag.OntologyCoverage, map[string]int, int, error) {
 	if s.coverageScanner == nil {
 		return agentic_rag.OntologyCoverage{}, nil, 0, fmt.Errorf("coverage scan is not wired")
 	}
@@ -685,7 +686,7 @@ func scanOntologyCoverage(ctx context.Context, tenantID string, datasetIDs []str
 	}
 	want := strings.TrimSpace(templateID)
 	for _, datasetID := range datasetIDs {
-		rows, total, err := graphRowSearch(ctx, tenantID, datasetID, ontologyCoverageRowFields,
+		rows, total, err := datasetartifact.GraphRowSearch(ctx, tenantID, datasetID, ontologyCoverageRowFields,
 			OntologyAssertionKindFilter(), nil, 0, limit, nil)
 		if err != nil {
 			return sample, err

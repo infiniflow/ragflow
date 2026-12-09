@@ -19,6 +19,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"ragflow/internal/service/datasetartifact"
 	"strconv"
 	"strings"
 
@@ -35,9 +36,9 @@ import (
 // purpose — the search is one request, and a column that was not requested reads
 // empty with nothing to say it was never fetched.
 var ontologyAssertionRowFields = ontologyFieldUnion(
-	graphEntityFields,
-	graphRelationFields,
-	graphAllFields,
+	datasetartifact.GraphEntityFields,
+	datasetartifact.GraphRelationFields,
+	datasetartifact.GraphAllFields,
 )
 
 // ontologyFieldUnion joins projections in order, dropping repeats: the engines
@@ -83,7 +84,7 @@ func buildOntologyAssertion(row map[string]interface{}) (agentic_rag.OntologyAss
 		out.To = common.FirstEngineString(row["to_entity_kwd"])
 		out.ToType = common.FirstEngineString(row["to_type_kwd"])
 	}
-	out.ChunkIDs = stringSliceValue(row["source_chunk_ids"])
+	out.ChunkIDs = datasetartifact.StringSliceValue(row["source_chunk_ids"])
 	out.DocIDs = ontologyRowDocIDs(row)
 	// The quotations live inside the row's JSON payload, not in a column of their
 	// own: the writer stores the compiled payload verbatim and the graph readers
@@ -154,7 +155,7 @@ func ontologyRowAttributes(raw interface{}) map[string]string {
 // ontologyRowDocIDs reads the documents a row came from: the single doc_id for
 // per-document rows, and the aggregated source document list for merged ones.
 func ontologyRowDocIDs(row map[string]interface{}) []string {
-	out := stringSliceValue(row["doc_id"], row["doc_ids_kwd"], row["source_doc_ids"])
+	out := datasetartifact.StringSliceValue(row["doc_id"], row["doc_ids_kwd"], row["source_doc_ids"])
 	return dedupeStrings(out)
 }
 
@@ -163,10 +164,10 @@ func ontologyRowDocIDs(row map[string]interface{}) []string {
 //
 // Only entries that survived the evidence gate are readable: the writer stores a
 // quote together with the span it was located at, so an entry without one never
-// made it past validation (see keptEvidence). A payload that cannot be parsed
+// made it past validation (see datasetartifact.KeptEvidence). A payload that cannot be parsed
 // yields no quotation rather than an error — the row is still an assertion.
 func ontologyPayloadEvidence(row map[string]interface{}) (string, string) {
-	for _, entry := range keptEvidence(graphLoadPayload(row)["evidence"]) {
+	for _, entry := range datasetartifact.KeptEvidence(datasetartifact.GraphLoadPayload(row)["evidence"]) {
 		if quote := strings.TrimSpace(toStringValue(entry["quote"])); quote != "" {
 			return quote, strings.TrimSpace(toStringValue(entry["chunk_id"]))
 		}
@@ -180,7 +181,7 @@ func ontologyPayloadEvidence(row map[string]interface{}) (string, string) {
 func ontologyRowReviewStatus(row map[string]interface{}) string {
 	status := strings.ToLower(strings.TrimSpace(common.FirstEngineString(row["review_status_kwd"])))
 	if status == "" {
-		return string(AssertionReviewUnreviewed)
+		return string(datasetartifact.AssertionReviewUnreviewed)
 	}
 	return status
 }
@@ -195,7 +196,7 @@ func ontologyRowReviewStatus(row map[string]interface{}) string {
 func buildOntologyDigest(
 	rows []map[string]interface{},
 	total int64,
-	declared declaredOntology,
+	declared datasetartifact.DeclaredOntology,
 	ref OntologyModelRef,
 	filter map[string]interface{},
 	structureApplied bool,
@@ -223,7 +224,7 @@ func buildOntologyDigest(
 			continue
 		}
 		out.Assertions = append(out.Assertions, assertion)
-		if assertion.ReviewStatus == string(AssertionReviewUnreviewed) {
+		if assertion.ReviewStatus == string(datasetartifact.AssertionReviewUnreviewed) {
 			out.UnreviewedCount++
 		}
 		for _, term := range []string{assertion.Type, assertion.Name, assertion.From, assertion.To} {
@@ -269,10 +270,10 @@ func ontologyEvidenceLevel(total int64, structureApplied bool) string {
 }
 
 // declaredNames lists every declared class and property, in declaration order.
-func declaredNames(declared declaredOntology) []string {
-	out := make([]string, 0, len(declared.classOrder)+len(declared.propOrder))
-	out = append(out, declared.classOrder...)
-	out = append(out, declared.propOrder...)
+func declaredNames(declared datasetartifact.DeclaredOntology) []string {
+	out := make([]string, 0, len(declared.ClassOrder)+len(declared.PropOrder))
+	out = append(out, declared.ClassOrder...)
+	out = append(out, declared.PropOrder...)
 	return out
 }
 
@@ -325,27 +326,27 @@ func countOntologyCitations(resolvable, unresolvable int, a agentic_rag.Ontology
 // gap, and a scan that hit its cap is a limit of this report rather than a
 // statement about the corpus.
 func ontologyCoverage(
-	declared declaredOntology,
+	declared datasetartifact.DeclaredOntology,
 	matchedClasses map[string]bool,
 	matchedProperties map[string]bool,
 	sampled, sampleLimit int,
 	truncated bool,
 ) agentic_rag.OntologyCoverage {
 	out := agentic_rag.OntologyCoverage{
-		DeclaredClasses:    append([]string{}, declared.classOrder...),
-		DeclaredProperties: append([]string{}, declared.propOrder...),
+		DeclaredClasses:    append([]string{}, declared.ClassOrder...),
+		DeclaredProperties: append([]string{}, declared.PropOrder...),
 		SampleLimit:        sampleLimit,
 		Sampled:            sampled,
 		Truncated:          truncated,
 	}
-	for _, name := range declared.classOrder {
+	for _, name := range declared.ClassOrder {
 		if matchedClasses[name] {
 			out.MatchedClasses = append(out.MatchedClasses, name)
 			continue
 		}
 		out.MissingClasses = append(out.MissingClasses, name)
 	}
-	for _, name := range declared.propOrder {
+	for _, name := range declared.PropOrder {
 		if matchedProperties[name] {
 			out.MatchedProperties = append(out.MatchedProperties, name)
 			continue
@@ -386,7 +387,7 @@ func applyOntologyHypergraph(digest *agentic_rag.OntologyDigest, hg *agentic_rag
 			continue
 		}
 		kept = append(kept, assertion)
-		if assertion.ReviewStatus == string(AssertionReviewUnreviewed) {
+		if assertion.ReviewStatus == string(datasetartifact.AssertionReviewUnreviewed) {
 			digest.UnreviewedCount++
 		}
 		digest.Citations.Resolvable, digest.Citations.Unresolvable = countOntologyCitations(

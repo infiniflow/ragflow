@@ -1,10 +1,14 @@
 package service
 
-import "testing"
+import (
+	"testing"
+
+	"ragflow/internal/service/datasetartifact"
+)
 
 // ontologyConfigForTerms builds a declared model from plain names, which is all
 // the candidate matcher reads.
-func ontologyConfigForTerms(classes, properties []string) declaredOntology {
+func ontologyConfigForTerms(classes, properties []string) datasetartifact.DeclaredOntology {
 	entityFields := make([]map[string]interface{}, 0, len(classes))
 	for _, name := range classes {
 		entityFields = append(entityFields, map[string]interface{}{"type": name})
@@ -13,7 +17,7 @@ func ontologyConfigForTerms(classes, properties []string) declaredOntology {
 	for _, name := range properties {
 		relationFields = append(relationFields, map[string]interface{}{"type": name, "kind": "object"})
 	}
-	return parseDeclaredOntology(ontologyTestConfig(entityFields, relationFields))
+	return datasetartifact.ParseDeclaredOntology(ontologyTestConfig(entityFields, relationFields))
 }
 
 // Questions are plural far more often than declarations are: "which works…" has
@@ -58,7 +62,7 @@ func TestOntologyQueryCandidatesMatchesNameSpellings(t *testing.T) {
 // side and silently did nothing on the read side. Both ends read one declaration,
 // so both have to see the same surface forms.
 func TestOntologyQueryCandidatesMatchesDeclaredAliases(t *testing.T) {
-	declared := parseDeclaredOntology(ontologyTestConfig(
+	declared := datasetartifact.ParseDeclaredOntology(ontologyTestConfig(
 		[]map[string]interface{}{
 			{"type": "ingredient", "label": "食材", "aliases": []interface{}{"原料", "配料"}},
 			// The "|"-separated string form a hand-edited config carries.

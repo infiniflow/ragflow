@@ -784,8 +784,13 @@ func (o *OllamaModel) Decide(ctx context.Context, modelName *string, request *De
 		}
 
 		response.Answers[id] = DecisionAnswer{
-			Type: answer.Type,
-			Noul: answer.Noul,
+			Type:          answer.Type,
+			Noul:          answer.Noul,
+			Choice:        answer.Choice,
+			Score:         answer.Score,
+			Probabilities: answer.Probabilities,
+			Confidence:    answer.Confidence,
+			Legend:        answer.Legend,
 		}
 	}
 

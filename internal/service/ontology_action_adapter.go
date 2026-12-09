@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"ragflow/internal/service/datasetartifact"
 
 	"ragflow/internal/agentic_rag"
 	"ragflow/internal/dao"
@@ -49,7 +50,7 @@ func (a *OntologyActionAdapter) ActionContract(ctx context.Context, req agentic_
 	}
 	datasets := req.DatasetIDs
 	if len(datasets) == 0 {
-		if _, _, scope, err := reviewScopeDatasets(ctx, dao.DB, tenantID, template, nil); err == nil {
+		if _, _, scope, err := datasetartifact.ReviewScopeDatasets(ctx, dao.DB, tenantID, template, nil); err == nil {
 			datasets = scope
 		}
 	}

@@ -45,7 +45,6 @@ function DatasetLabel({ text }: { text: string }) {
 
 export function useDisableDifferenceEmbeddingDataset(
   name: string,
-  canvasID?: string,
   allowEmptyDatasets = false,
   accessUserId?: string,
 ) {
@@ -62,7 +61,6 @@ export function useDisableDifferenceEmbeddingDataset(
     false,
     debouncedSearchString,
     undefined,
-    canvasID,
     undefined,
     accessUserId,
   );
@@ -77,7 +75,6 @@ export function useDisableDifferenceEmbeddingDataset(
   // comes back missing and its badge falls back to the raw id.
   const { data: selectedDatasets } = useFetchDatasetsByIds(
     selectedDatasetIds,
-    canvasID,
     accessUserId,
   );
 
@@ -157,7 +154,6 @@ export function KnowledgeBaseFormField({
   label,
   tooltip,
   required = false,
-  canvasID,
   allowEmptyDatasets = false,
   accessUserId,
 }: {
@@ -167,7 +163,6 @@ export function KnowledgeBaseFormField({
   /** Defaults to the conversation-datasets explanation; the knowledge scope explains itself. */
   tooltip?: ReactNode;
   required?: boolean;
-  canvasID?: string;
   /**
    * Whether a dataset whose original-chunk count is zero may be selected.
    *
@@ -191,7 +186,6 @@ export function KnowledgeBaseFormField({
     hasNextPage,
   } = useDisableDifferenceEmbeddingDataset(
     name,
-    canvasID,
     allowEmptyDatasets,
     accessUserId,
   );

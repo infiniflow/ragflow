@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"ragflow/internal/service/datasetartifact"
 	"sort"
 	"strings"
 
@@ -116,7 +117,7 @@ type ontologyRowReader func(ctx context.Context, tenantID string, datasetIDs []s
 type ontologyChunkReader func(ctx context.Context, datasetIDs, ids []string) []map[string]interface{}
 
 // readOntologyRows is the production reader: one filtered search per dataset,
-// merged. It goes through graphRowSearch so it scopes by dataset the same way
+// merged. It goes through datasetartifact.GraphRowSearch so it scopes by dataset the same way
 // every other compiled-row reader does.
 func readOntologyRows(ctx context.Context, tenantID string, datasetIDs []string, filter map[string]interface{}, fields []string, limit int) ([]map[string]interface{}, error) {
 	if limit <= 0 {
@@ -124,7 +125,7 @@ func readOntologyRows(ctx context.Context, tenantID string, datasetIDs []string,
 	}
 	out := make([]map[string]interface{}, 0, limit)
 	for _, datasetID := range datasetIDs {
-		rows, _, err := graphRowSearch(ctx, tenantID, datasetID, fields, filter, nil, 0, limit, nil)
+		rows, _, err := datasetartifact.GraphRowSearch(ctx, tenantID, datasetID, fields, filter, nil, 0, limit, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -357,8 +358,8 @@ func ontologyHypernodeHitFromRow(row map[string]interface{}, role string) (ontol
 		role:     role,
 		score:    ontologyFloatValue(row["similarity"]),
 		depth:    ontologyIntValue(row["depth_int"]),
-		edgeIDs:  stringSliceValue(row["hyperedge_ids"]),
-		chunkIDs: stringSliceValue(row["source_chunk_ids"]),
+		edgeIDs:  datasetartifact.StringSliceValue(row["hyperedge_ids"]),
+		chunkIDs: datasetartifact.StringSliceValue(row["source_chunk_ids"]),
 		docID:    strings.TrimSpace(common.FirstEngineString(row["doc_id"])),
 		rowID:    rowID,
 	}, true
@@ -366,7 +367,7 @@ func ontologyHypernodeHitFromRow(row map[string]interface{}, role string) (ontol
 
 // ontologyHypernodePayloadHalf reads the half a hypernode row carries.
 func ontologyHypernodePayloadHalf(row map[string]interface{}, role string) string {
-	payload := graphLoadPayload(row)
+	payload := datasetartifact.GraphLoadPayload(row)
 	if payload == nil {
 		return ""
 	}
@@ -530,8 +531,8 @@ func (s *OntologyABoxRetrievalService) promoteOntologyEntityNames(
 			value:    value,
 			role:     "name",
 			depth:    ontologyIntValue(row["depth_int"]),
-			edgeIDs:  stringSliceValue(row["hyperedge_ids"]),
-			chunkIDs: stringSliceValue(row["source_chunk_ids"]),
+			edgeIDs:  datasetartifact.StringSliceValue(row["hyperedge_ids"]),
+			chunkIDs: datasetartifact.StringSliceValue(row["source_chunk_ids"]),
 			docID:    strings.TrimSpace(common.FirstEngineString(row["doc_id"])),
 			rowID:    rowID,
 			promoted: true,
@@ -678,7 +679,7 @@ func (s *OntologyABoxRetrievalService) loadOntologyHyperedgeBlocks(
 // ontologyHyperedgeFromRow renders one block: its root, its depth, its facts in
 // path order, and the chunks it came from.
 func ontologyHyperedgeFromRow(edgeID string, row map[string]interface{}, covered int) agentic_rag.OntologyHyperedge {
-	payload := graphLoadPayload(row)
+	payload := datasetartifact.GraphLoadPayload(row)
 	facts := make([]agentic_rag.OntologyHypergraphFact, 0, len(payload))
 	keys := make([]string, 0, len(payload))
 	for key := range payload {
@@ -702,7 +703,7 @@ func ontologyHyperedgeFromRow(edgeID string, row map[string]interface{}, covered
 		Depth:        ontologyIntValue(row["depth_int"]),
 		Facts:        facts,
 		CoveredNodes: covered,
-		ChunkIDs:     stringSliceValue(row["source_chunk_ids"]),
+		ChunkIDs:     datasetartifact.StringSliceValue(row["source_chunk_ids"]),
 		DocIDs:       ontologyRowDocIDs(row),
 	}
 }

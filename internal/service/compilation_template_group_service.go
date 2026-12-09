@@ -20,23 +20,15 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/datasetartifact"
 
 	"gorm.io/gorm"
 )
-
-// timeStr formats a Unix-millisecond timestamp for the read-side JSON payloads.
-func timeStr(ms *int64) string {
-	if ms == nil {
-		return ""
-	}
-	return time.UnixMilli(*ms).UTC().Format("2006-01-02 15:04:05")
-}
 
 const (
 	groupScopeFile    = "file"
@@ -88,22 +80,9 @@ type GroupListItem struct {
 	Templates   []*TemplateListItem `json:"templates"`
 }
 
-// ListSaved returns the selected user's groups in the current tenant with
-// nested templates. total is derived from the full (unpaginated) result set.
+// ListSaved returns the selected groups with nested templates.
 func (s *CompilationTemplateGroupService) ListSaved(ctx context.Context, accessUserID, keywords, scope string, terms []dao.OrderTerm) ([]*GroupListItem, error) {
-	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
-	if userID == "" {
-		return nil, permission.ErrUnauthenticated
-	}
-	tenantID, err := requireCurrentTenantID(ctx)
-	if err != nil {
-		return nil, err
-	}
-	accessUserID = strings.TrimSpace(accessUserID)
-	if accessUserID == "" {
-		accessUserID = userID
-	}
-	groups, err := s.groupDAO.ListSaved(ctx, dao.DB, tenantID, accessUserID, keywords, scope, terms)
+	tenantID, groups, err := s.listSavedGroupsForAccessUser(ctx, accessUserID, keywords, scope, terms)
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +175,9 @@ func (s *CompilationTemplateGroupService) UpdateGroup(ctx context.Context, group
 	if existing == nil {
 		return nil, nil
 	}
+	if err := authorizeCompilationTemplateGroupOwner(userID, existing); err != nil {
+		return nil, err
+	}
 
 	if err = validateGroupPayload(req, false); err != nil {
 		return nil, err
@@ -248,6 +230,9 @@ func (s *CompilationTemplateGroupService) DeleteGroup(ctx context.Context, group
 	}
 	if existing == nil {
 		return false, nil
+	}
+	if err := authorizeCompilationTemplateGroupOwner(userID, existing); err != nil {
+		return false, err
 	}
 	if err = s.templateDAO.UpdateStatusByGroup(ctx, dao.DB, groupID, string(entity.StatusInvalid)); err != nil {
 		return false, err
@@ -320,8 +305,8 @@ func (s *CompilationTemplateGroupService) buildGroupItem(ctx context.Context, te
 			Description: derefString(c.Description),
 			Kind:        c.Kind,
 			Config:      fillConfigDefaultLLM(ctx, c.Config, tenantID),
-			CreateTime:  timeStr(c.CreateTime),
-			UpdateTime:  timeStr(c.UpdateTime),
+			CreateTime:  datasetartifact.TimeStr(c.CreateTime),
+			UpdateTime:  datasetartifact.TimeStr(c.UpdateTime),
 		})
 	}
 	return &GroupListItem{
@@ -329,8 +314,8 @@ func (s *CompilationTemplateGroupService) buildGroupItem(ctx context.Context, te
 		Name:        group.Name,
 		Description: derefString(group.Description),
 		Scope:       group.Scope,
-		CreateTime:  timeStr(group.CreateTime),
-		UpdateTime:  timeStr(group.UpdateTime),
+		CreateTime:  datasetartifact.TimeStr(group.CreateTime),
+		UpdateTime:  datasetartifact.TimeStr(group.UpdateTime),
 		Templates:   items,
 	}, nil
 }

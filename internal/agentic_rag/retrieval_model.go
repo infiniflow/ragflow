@@ -27,52 +27,45 @@ import (
 	"ragflow/internal/entity/models"
 )
 
-// retrievalModel requires results from each configured source before allowing
-// an answer. It derives progress from this turn's real tool call/result pairs,
-// so prior conversation turns and incomplete calls cannot satisfy retrieval.
+// retrievalModel forces the knowledge-layer tool when the caller says the answer
+// must not be prepared without it. It derives progress from this turn's real tool
+// call/result pairs, so prior conversation turns and incomplete calls cannot
+// satisfy the requirement.
+//
+// It no longer forces the corpus or web tools: the model selects those itself
+// (see TestRunDispatchesModelSelectedRetrievalTools), and a corpus run without a
+// corpus search tool is rejected before the loop starts. The one case that still
+// needs forcing is the knowledge layer in the direct-answer mode, where there is
+// no corpus to read and a model could answer from its own weights instead of the
+// prefetched assertions.
 type retrievalModel struct {
 	model.ToolCallingChatModel
 	requiredTools []string
 }
 
-// modelForTools wraps the chat model so each configured source is used at least
-// once before an answer is allowed.
+// modelForTools wraps the chat model so each name in extraRequired is called at
+// least once before the answer is allowed.
 //
-// extraRequired names tools the caller needs called before the answer for a
-// reason the corpus rule cannot express — the knowledge layer in the direct-
-// answer mode, where there is no corpus to require. A name that is not in the
-// tool set is ignored rather than forced: forcing a tool the model cannot call
-// would hang the loop on an impossible choice.
-func modelForTools(ctx context.Context, chatModel *models.EinoChatModel, tools []tool.BaseTool, datasetIDs []string, extraRequired ...string) (model.ToolCallingChatModel, error) {
+// extraRequired names tools the caller needs called for a reason the corpus rule
+// cannot express — the knowledge layer in the direct-answer mode. A name that is
+// not in the tool set is ignored rather than forced: forcing a tool the model
+// cannot call would hang the loop on an impossible choice.
+func modelForTools(ctx context.Context, chatModel *models.EinoChatModel, tools []tool.BaseTool, extraRequired ...string) (model.ToolCallingChatModel, error) {
 	names := make(map[string]bool, len(tools))
 	for _, t := range tools {
 		info, err := t.Info(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("agentic_rag: retrieval tool info: %w", err)
+			return nil, fmt.Errorf("agentic_rag: ontology tool info: %w", err)
 		}
 		if info != nil {
 			names[info.Name] = true
 		}
 	}
 	var required []string
-	if len(datasetIDs) > 0 {
-		for _, name := range []string{"search_bm25_chunks", "search_chunks", "grep_chunks", "search_semantic_chunks"} {
-			if names[name] {
-				required = append(required, name)
-				break
-			}
-		}
-		if len(required) == 0 {
-			return nil, fmt.Errorf("agentic_rag: datasets configured but no corpus search tool is enabled")
-		}
-	}
 	for _, name := range extraRequired {
 		if names[name] {
 			required = append(required, name)
 		}
-	}
-	if names[webSearchToolName] {
-		required = append(required, webSearchToolName)
 	}
 	if len(required) == 0 {
 		return chatModel, nil

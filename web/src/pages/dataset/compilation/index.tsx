@@ -1,6 +1,7 @@
 import BackButton from '@/components/back-button';
 import { OntologyModelsSheet } from '@/components/ontology-models-sheet';
 import { RAGFlowAvatar } from '@/components/ragflow-avatar';
+import { SidebarPageFrame } from '@/components/sidebar-page-frame';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { useFetchKnowledgeBaseConfiguration } from '@/hooks/use-knowledge-request';
 import { useCallback, useState } from 'react';
@@ -34,7 +35,11 @@ export default function Compilation() {
   };
 
   return (
-    <section className="flex flex-col p-4 gap-4 h-full min-h-0">
+    <SidebarPageFrame
+      className="pl-0"
+      containerClassName="max-w-none"
+      contentPanelClassName="pb-0 !pr-0 pt-0"
+    >
       <header className="flex shrink-0 items-center justify-between">
         <div className="flex items-center gap-3">
           <BackButton onClick={navigateToDataFile(id!)}>
@@ -64,6 +69,6 @@ export default function Compilation() {
       {structureKind && (
         <DatasetStructureView kind={structureKind} {...viewProps} />
       )}
-    </section>
+    </SidebarPageFrame>
   );
 }

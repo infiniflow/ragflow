@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"ragflow/internal/service/datasetartifact"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestSaveActionBindingRequiresRiskAck(t *testing.T) {
 		QACallable: false,
 		RiskAck:    false,
 	})
-	var rejected *ActionEditRejectedError
+	var rejected *datasetartifact.ActionEditRejectedError
 	if !errors.As(err, &rejected) {
 		t.Fatalf("expected a rejection, got %v", err)
 	}
@@ -108,7 +109,7 @@ func TestSaveActionBindingSafeCombinationSkipsRiskAck(t *testing.T) {
 		QACallable: false,
 		RiskAck:    false,
 	})
-	var rejected *ActionEditRejectedError
+	var rejected *datasetartifact.ActionEditRejectedError
 	if !errors.As(err, &rejected) {
 		t.Fatalf("expected a rejection, got %v", err)
 	}

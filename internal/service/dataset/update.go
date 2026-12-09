@@ -144,27 +144,6 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		return nil, common.CodeDataError, err
 	}
 
-	// A switch to a model with a different dimension leaves every stored vector
-	// in a column retrieval no longer queries. The console refuses it before
-	// submitting; repeat the dimension half of that check here so an API client
-	// cannot skip it. Authorize first: a caller who may not update the dataset
-	// must neither trigger engine and provider work nor learn the dataset's
-	// vector dimension from the rejection. The update is authorized again under
-	// the row lock, which stays the authority.
-	if embdIDProvided && embeddingSwitchNeedsCheck(kb, embdID) {
-		if accessErr := permission.NewDatabaseChecker(dao.DB).CheckResource(
-			ctx,
-			permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
-			permission.OperationShare,
-		); accessErr != nil {
-			code, permissionErr := permissionresponse.NormalizeHidden(accessErr)
-			return nil, code, permissionErr
-		}
-		if code, switchErr := d.validateEmbeddingSwitch(ctx, kb, embdID); switchErr != nil {
-			return nil, code, switchErr
-		}
-	}
-
 	if req.ParserConfig != nil {
 		dropped, err := ValidateParserConfig(req.ParserConfig)
 		if len(dropped) > 0 {
@@ -202,6 +181,29 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	if !requestedAnyUpdate {
 		return nil, common.CodeDataError, errors.New("no properties were modified")
 	}
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
+
+	// A switch to a model with a different dimension leaves every stored vector
+	// in a column retrieval no longer queries. The console refuses it before
+	// submitting; repeat the dimension half of that check here so an API client
+	// cannot skip it. Authorize before engine and provider work; the update is
+	// authorized again under the row lock, which stays the authority.
+	if embdIDProvided && embeddingSwitchNeedsCheck(kb, embdID) {
+		if accessErr := permission.NewDatabaseChecker(dao.DB).CheckResource(
+			ctx,
+			permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
+			permission.OperationShare,
+		); accessErr != nil {
+			code, permissionErr := permissionresponse.NormalizeHidden(accessErr)
+			return nil, code, permissionErr
+		}
+		if code, switchErr := d.validateEmbeddingSwitch(ctx, kb, embdID); switchErr != nil {
+			return nil, code, switchErr
+		}
+	}
 
 	txCode := common.CodeSuccess
 	var updatedKB *entity.Knowledgebase
@@ -223,10 +225,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			}
 			isPipeline, _, effectivePipelineID := effective.Effective()
 			if isPipeline && effectivePipelineID != nil && strings.TrimSpace(*effectivePipelineID) != "" {
-				accessErr := permission.NewLockingDatabaseChecker(tx).CheckDependency(
+				accessErr := permission.NewDatabaseChecker(tx).CheckDependencies(
 					ctx,
 					permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: lockedKB.ID},
-					permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: strings.TrimSpace(*effectivePipelineID)},
+					[]permission.ResourceRef{{Kind: permission.ResourceKindCanvas, ID: strings.TrimSpace(*effectivePipelineID)}},
 					permission.OperationUpdate,
 					permission.OperationUse,
 				)
@@ -243,7 +245,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		}
 		if permissionValue, ok := updates["permission"].(string); ok {
 			if permissionValue != lockedKB.Permission {
-				accessErr := permission.NewLockingDatabaseChecker(tx).CheckResource(
+				accessErr := permission.NewDatabaseChecker(tx).CheckResource(
 					ctx,
 					permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
 					permission.OperationShare,
@@ -299,6 +301,16 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			updates["parser_id"] = parserID
 		}
 		if embdIDProvided {
+			if embdID != "" && embdID != lockedKB.EmbdID {
+				if guardErr := service.CheckDatasetReembedding(ctx, tx, datasetID); guardErr != nil {
+					txCode = common.CodeConflict
+					return guardErr
+				}
+				if kb.EmbdID != lockedKB.EmbdID {
+					txCode = common.CodeConflict
+					return errors.New("the dataset's embedding model changed. Reopen settings and try again")
+				}
+			}
 			effectiveEmbdID := embdID
 			tenantEmbdID := ptrStringValue(lockedKB.TenantEmbdID)
 			if effectiveEmbdID == "" {
@@ -433,6 +445,14 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			if _, ok := updates["pipeline_id"]; !ok {
 				updates["pipeline_id"] = nil
 			}
+			// The pin belongs to the canvas it was made on: leaving the pipeline
+			// drops it with the pipeline. A row that kept the id would name a
+			// version of a canvas it no longer binds, and the history would read
+			// the switch as "tracking the latest version" instead of naming the
+			// version it stopped using.
+			if _, ok := updates["pipeline_version_id"]; !ok && lockedKB.PipelineVersionID != nil {
+				updates["pipeline_version_id"] = nil
+			}
 		}
 
 		// pipelineChanged and versionChanged were computed with the parser_config
@@ -526,6 +546,23 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			}
 		}
 
+		// The settings form submits the whole parser_config, so this path can
+		// redeclare a field too: a declaration that disagrees with the type the
+		// dataset already recorded for it is refused here as well, not only on
+		// the metadata config endpoint.
+		if declaredConfig := parserConfigJSONMap(updates["parser_config"]); declaredConfig != nil {
+			if err = validateDeclaredMetadataTypeChanges(
+				ctx, tx, lockedKB.ID, common.DeclaredMetadataTypes(map[string]interface{}(declaredConfig)),
+			); err != nil {
+				txCode = common.CodeDataError
+				return err
+			}
+			if err = validateBuiltInMetadataTypes(map[string]interface{}(declaredConfig)); err != nil {
+				txCode = common.CodeDataError
+				return err
+			}
+		}
+
 		if len(updates) > 0 {
 			if err = tx.Model(&entity.Knowledgebase{}).Where("id = ?", lockedKB.ID).Updates(updates).Error; err != nil {
 				if dao.IsDuplicateKeyErr(err) {
@@ -587,7 +624,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		// whole update, because a committed configuration change without a version
 		// would be invisible to the history.
 		if len(updates) > 0 || connectorsProvided {
-			if _, versionErr := d.recordDatasetConfigVersionTxEE(ctx, tx, lockedKB, updatedKB, previousBindings, entity.DatasetVersionKindDatasetConfig, userID, 0); versionErr != nil {
+			// The version computes its own diff from the two states this
+			// transaction holds, and stores it, so the history reads it back
+			// instead of diffing again.
+			if _, versionErr := d.recordDatasetConfigVersionTxEE(ctx, tx, lockedKB, updatedKB, previousBindings, entity.DatasetVersionKindDatasetConfig, userID, 0, entity.JSONMap(req.ParserConfigDefaults)); versionErr != nil {
 				txCode = common.CodeServerError
 				return versionErr
 			}
@@ -734,7 +774,7 @@ func (d *DatasetService) lockAccessibleDatasetForUpdate(ctx context.Context, tx 
 		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
 	}
 
-	err = permission.NewLockingDatabaseChecker(tx).CheckResource(
+	err = permission.NewDatabaseChecker(tx).CheckResource(
 		ctx,
 		permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
 		permission.OperationShare,

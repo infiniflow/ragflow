@@ -31,17 +31,16 @@ import (
 	"path/filepath"
 	"ragflow/internal/agent/sandbox"
 	"ragflow/internal/common"
+	"ragflow/internal/compliance"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/clickhouse"
-	"ragflow/internal/engine/elasticsearch"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/server"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/storage"
-	"ragflow/internal/utility"
 	"strings"
 	"time"
 
@@ -214,8 +213,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role, nick
 	}
 
 	// 2. Create tenant (tenant_id = user_id)
-	// tenant name = nickname + "'s Kingdom" (same as Python)
-	tenantName := utility.TruncateRunes(user.Nickname+"'s Kingdom", common.TenantNameLimit)
+	tenantName := user.Nickname
 
 	// Get default model IDs from config
 	cfg := server.GetConfig()
@@ -872,31 +870,11 @@ func (s *Service) getESClusterStats(ctx context.Context, serviceType string) map
 	name := "elasticsearch"
 	startTime := time.Now()
 
-	cfg := server.GetConfig()
-	if cfg == nil || !cfg.IsElasticConfigured() {
-		return map[string]interface{}{
-			"type":    serviceType,
-			"name":    name,
-			"status":  "timeout",
-			"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-			"message": "error: Elasticsearch configuration not found",
-		}
-	}
-
-	// Create ES engine and get cluster stats
-	esEngine, err := elasticsearch.NewEngine(ctx, cfg.GetElasticsearchConfig())
-	if err != nil {
-		return map[string]interface{}{
-			"type":    serviceType,
-			"name":    name,
-			"status":  "timeout",
-			"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-			"message": fmt.Sprintf("error: %s", err.Error()),
-		}
-	}
-	defer esEngine.Close()
-
-	clusterStats, err := esEngine.GetClusterStats(ctx)
+	// The backend registers its own probe; this package never imports one. A
+	// build that does not link Elasticsearch — the desktop edition — has no
+	// probe for it and reports the backend as absent, which is the truth: the
+	// process has nowhere to dial.
+	clusterStats, err := engine.ProbeService(ctx, name, server.GetConfig())
 	if err != nil {
 		return map[string]interface{}{
 			"type":    serviceType,
@@ -913,20 +891,6 @@ func (s *Service) getESClusterStats(ctx context.Context, serviceType string) map
 		"status":  "alive",
 		"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
 		"message": clusterStats,
-	}
-}
-
-// getInfinityStatus gets Infinity service status
-func (s *Service) getInfinityStatus(serviceType string) map[string]interface{} {
-	name := "infinity"
-	startTime := time.Now()
-	// TODO: Implement actual Infinity health check
-	return map[string]interface{}{
-		"type":    serviceType,
-		"name":    name,
-		"status":  "unknown",
-		"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-		"message": "Infinity health check not implemented",
 	}
 }
 
@@ -1081,6 +1045,9 @@ func (s *Service) SetVariable(ctx context.Context, varName, varValue string) err
 }
 
 func (s *Service) setVariable(ctx context.Context, db *gorm.DB, varName, varValue string) error {
+	if err := compliance.ValidateSetting(varName, varValue); err != nil {
+		return err
+	}
 	if strings.EqualFold(varName, "api_key.max_count") {
 		if _, err := entity.ParseAPITokenLimit(varValue); err != nil {
 			return err
@@ -1541,7 +1508,7 @@ func (s *Service) InitDefaultAdmin() error {
 func (s *Service) addTenantForAdmin(userID, nickname string) error {
 	status := "1"
 	role := "owner"
-	tenantName := utility.TruncateRunes(nickname+"'s Kingdom", common.TenantNameLimit)
+	tenantName := nickname
 
 	tenant := &entity.Tenant{
 		ID:   userID,

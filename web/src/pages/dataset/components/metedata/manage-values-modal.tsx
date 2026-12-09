@@ -89,8 +89,34 @@ const ValueInputItem = memo(
             <Input
               value={value as string}
               type={type === 'number' ? 'number' : 'text'}
-              onChange={(e) => onValueChange(index, e.target.value)}
-              onBlur={() => onBlur(index)}
+              onChange={(e) => onValueChange(index, String(e.target.value))}
+              onKeyDown={(e) => {
+                if (
+                  type === 'number' &&
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  !e.altKey &&
+                  e.key.length === 1 &&
+                  !/[\d.-]/.test(e.key)
+                ) {
+                  e.preventDefault();
+                }
+              }}
+              onPaste={(e) => {
+                if (type !== 'number') return;
+                const text = e.clipboardData.getData('text').trim();
+                if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) {
+                  e.preventDefault();
+                }
+              }}
+              onBlur={() => {
+                const trimmedValue = String(value).trim();
+                if (trimmedValue !== item) {
+                  onValueChange(index, trimmedValue, true);
+                } else {
+                  onBlur(index);
+                }
+              }}
             />
           )}
         </div>
@@ -130,6 +156,7 @@ export const ManageValuesModal = (props: IManageValuesProps) => {
     metaData,
     tempValues,
     valueError,
+    saveError,
     deleteDialogContent,
     handleClearValues,
     handleChange,
@@ -336,6 +363,17 @@ export const ManageValuesModal = (props: IManageValuesProps) => {
             <div className="text-state-error text-sm">{valueError.values}</div>
           </div>
         )}
+        {/* Last line before the footer: a refused save is explained next to
+            Confirm instead of in a toast that disappears. */}
+        {saveError && (
+          <div
+            role="alert"
+            data-testid="metadata-values-error"
+            className="sticky bottom-0 bg-bg-base text-state-error text-sm"
+          >
+            {saveError}
+          </div>
+        )}
         {deleteDialogContent.visible && (
           <ConfirmDeleteDialog
             open={deleteDialogContent.visible}
@@ -356,3 +394,9 @@ export const ManageValuesModal = (props: IManageValuesProps) => {
     </Modal>
   );
 };
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - Restrict numeric value input across browsers and trim surrounding whitespace;
+ *   ValueInputItem has no enterprise overlay for its input event handling.
+ */

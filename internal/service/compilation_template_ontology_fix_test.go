@@ -121,7 +121,7 @@ func TestApplyOntologyFixDeclaresAnObservedProperty(t *testing.T) {
 	}
 }
 
-// A datatype declaration carries kind: datatype instead of a class range.
+// A datatype declaration carries Kind: datatype instead of a class range.
 func TestApplyOntologyFixDeclaresDatatypeProperty(t *testing.T) {
 	patched, err := ApplyOntologyFixToConfig(ontologyFixConfig(), OntologyFixRequest{
 		Op: ontologyFixDeclare, Property: "release_year", Domain: "work", Datatype: "int",

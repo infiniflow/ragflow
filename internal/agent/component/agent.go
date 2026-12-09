@@ -55,7 +55,7 @@ import (
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
+	"ragflow/internal/utility/modelcontext"
 
 	"go.uber.org/zap"
 )
@@ -68,18 +68,17 @@ const defaultAgentDeferredTimeout = 10 * time.Minute
 // when no `@<provider>` suffix exists. The bare model name is
 // always `parts[0]` (the FIRST `@`-delimited segment); the
 // provider is `parts[1]` for the 2-part shape and `parts[2]` for
-// the 3+ shape. Any middle `@<seg>` segments (the "instance" in
-// Python's split_model_name) are intentionally dropped — the Go
-// drivers key on the bare model name, not on the instance.
+// the 3+ shape. Any middle `@<seg>` segments (the "instance") are
+// intentionally dropped — the Go drivers key on the bare model name,
+// not on the instance.
 //
-// Mirrors Python's split_model_name at
-// api/db/joint_services/tenant_model_service.py:163-178:
+// split_model_name maps:
 //   - "model"                     → ("model", "",       false)
 //   - "model@provider"            → ("model", "provider", true)
 //   - "model@instance@provider"   → ("model", "provider", true)
 //   - 4+ parts                    → ("parts[0]", "parts[2]", true) —
 //     the trailing segment wins, anything between instance and
-//     provider is dropped (Python uses parts[2] unconditionally).
+//     provider is dropped (parts[2] is used unconditionally).
 func agentProviderLastSegmentSplit(s string) (modelName, providerName string, hasProvider bool) {
 	return splitCompositeLLMID(s)
 }
@@ -141,7 +140,14 @@ type AgentParam struct {
 	// so downstream Message templates like {Agent:X@structured} resolve.
 	OutputStructure map[string]any
 	visualFiles     []string // image URIs resolved from VisualFilesVar for this invocation
-	contextLength   int
+	// modelGroup carries gp- failover wiring for this invocation: the
+	// original reference, the tenant, and the pre-resolution credentials.
+	// nil when the model is not a gp- group reference.
+	modelGroup *agentModelGroup
+	// memberModelID is the tenant-model ID resolution picked for this
+	// invocation; the failover flip retires exactly it.
+	memberModelID string
+	contextLength int
 }
 
 // SubAgentTool is a child Agent exposed to a parent Agent as an Eino tool.
@@ -224,16 +230,30 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 		maxSteps += 2
 	}
 
+	var toolCallingModel model.ToolCallingChatModel = &roundLimitedChatModel{
+		ToolCallingChatModel: chatModel,
+		modelName:            p.ModelID,
+		remaining:            maxSteps / 2,
+		maxRetries:           p.MaxRetries,
+		initialDelay:         p.DelayAfterError,
+		contextLength:        contextLength,
+		outputTokens:         outputTokens,
+	}
+	if p.modelGroup != nil {
+		// gp- group reference: wrap the round limiter with failover so a
+		// retryably failing member is flipped inactive and the next active
+		// member is retried with a freshly resolved chat model. The wrapper
+		// sits outside the limiter so the per-member retry budget (and the
+		// round budget) stays intact per member.
+		toolCallingModel = newGroupFailoverChatModel(toolCallingModel, p.memberModelID, *p.modelGroup, func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error) {
+			member := p
+			member.ModelID, member.Driver, member.APIKey, member.BaseURL = modelName, driver, apiKey, baseURL
+			return buildAgentChatModel(ctx, member)
+		})
+	}
+
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
-		ToolCallingModel: &roundLimitedChatModel{
-			ToolCallingChatModel: chatModel,
-			modelName:            p.ModelID,
-			remaining:            maxSteps / 2,
-			maxRetries:           p.MaxRetries,
-			initialDelay:         p.DelayAfterError,
-			contextLength:        contextLength,
-			outputTokens:         outputTokens,
-		},
+		ToolCallingModel: toolCallingModel,
 		ToolsConfig: compose.ToolsNodeConfig{
 			Tools: tools,
 		},
@@ -343,6 +363,23 @@ func (m *roundLimitedChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolC
 		outputTokens:         m.outputTokens,
 		toolSchemaTokens:     schemaTokens,
 	}, nil
+}
+
+// withSwappedModel returns a copy carrying a new underlying member model
+// while preserving round accounting and retry configuration. Group failover
+// uses it to rebind a freshly resolved member without resetting the
+// tool-call budget the limiter has already spent.
+func (m *roundLimitedChatModel) withSwappedModel(inner model.ToolCallingChatModel, modelName string) *roundLimitedChatModel {
+	return &roundLimitedChatModel{
+		ToolCallingChatModel: inner,
+		modelName:            modelName,
+		remaining:            m.remaining,
+		maxRetries:           m.maxRetries,
+		initialDelay:         m.initialDelay,
+		contextLength:        m.contextLength,
+		outputTokens:         m.outputTokens,
+		toolSchemaTokens:     m.toolSchemaTokens,
+	}
 }
 
 func (m *roundLimitedChatModel) roundOptions(opts []model.Option) []model.Option {
@@ -1290,7 +1327,8 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 	}
 
 	var err error
-	p.ModelID, p.Driver, p.APIKey, p.BaseURL, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
+	preDriver, preKey, preURL := p.Driver, p.APIKey, p.BaseURL
+	p.ModelID, p.Driver, p.APIKey, p.BaseURL, p.memberModelID, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1315,6 +1353,16 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 	tenantID := ""
 	if state != nil {
 		tenantID, _ = state.GetSysString("tenant_id")
+	}
+	if _, isGroup := common.ParseGroupModelRef(originalModelID); isGroup {
+		p.modelGroup = &agentModelGroup{
+			modelRef: originalModelID,
+			tenantID: tenantID,
+			db:       db,
+			driver:   preDriver,
+			apiKey:   preKey,
+			baseURL:  preURL,
+		}
 	}
 	p.contextLength = modelcontext.ResolveModelContentLength(ctx, db, tenantID, originalModelID, p.Driver, p.ModelID)
 	p.visualFiles, err = resolveAgentVisualFiles(state, p.VisualFilesVar)
@@ -1551,10 +1599,8 @@ func buildAgentChatModel(ctx context.Context, p AgentParam) (*models.EinoChatMod
 
 	// When the Agent DSL omits `driver`, derive it from the composite
 	// llm_id format. The RAGFlow DSL stores the model identifier as
-	// "<model>@<instance>@<provider>" (mirrors Python's
-	// split_model_name at
-	// api/db/joint_services/tenant_model_service.py:163-178. Two-part
-	// "<model>@<provider>" and bare "<model>" are also accepted —
+	// "<model>@<instance>@<provider>", as split_model_name parses it.
+	// Two-part "<model>@<provider>" and bare "<model>" are also accepted —
 	// bare means no driver known, which falls through to the dummy
 	// driver below. The trailing "@<provider>" suffix must also be
 	// stripped from the model id before passing to the driver — the

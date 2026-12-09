@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"ragflow/internal/service/datasetartifact"
 	"sort"
 	"strings"
 
@@ -179,7 +180,7 @@ func readOntologyTraversalRows(
 		"prop_kwd", "from_entity_kwd", "to_entity_kwd",
 		"from_type_kwd", "to_type_kwd", "source_chunk_ids", "doc_id",
 	}
-	rows, _, err := graphRowSearch(ctx, tenantID, datasetID, fields, filter, nil, 0, limit, nil)
+	rows, _, err := datasetartifact.GraphRowSearch(ctx, tenantID, datasetID, fields, filter, nil, 0, limit, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +244,7 @@ func (s *OntologyTraversalService) Traverse(ctx context.Context, req *OntologyTr
 		// hide the corpus. What is lost is the pruning, and the degrade says so.
 		out.DegradeCode = OntologyABoxDegradeNoModel
 		out.DegradeReason = modelErr.Error()
-		declared = declaredOntology{classes: map[string]declaredClass{}, props: map[string]declaredProperty{}}
+		declared = datasetartifact.DeclaredOntology{Classes: map[string]datasetartifact.DeclaredClass{}, Props: map[string]datasetartifact.DeclaredProperty{}}
 	}
 
 	allowProps := dedupeStrings(req.AllowProperties)
@@ -389,12 +390,12 @@ func traversalStepFromRow(row map[string]interface{}) (OntologyTraversalStep, bo
 // traversalUsesDeclaredProperty reports whether the model declares the property
 // as an object property. A datatype property is not an edge, so a walk cannot
 // follow it.
-func traversalUsesDeclaredProperty(declared declaredOntology, property string) bool {
-	prop, ok := declared.props[property]
+func traversalUsesDeclaredProperty(declared datasetartifact.DeclaredOntology, property string) bool {
+	prop, ok := declared.Props[property]
 	if !ok {
 		return false
 	}
-	return prop.isObject()
+	return prop.IsObject()
 }
 
 // traversalSatisfiesDeclaredEnds checks the assertion's endpoint classes against
@@ -404,17 +405,17 @@ func traversalUsesDeclaredProperty(declared declaredOntology, property string) b
 // batch and leaving it out would lose real data. A stamped endpoint whose class
 // does not satisfy the declaration is refused, because following it would build
 // a path the model says cannot exist.
-func traversalSatisfiesDeclaredEnds(declared declaredOntology, step OntologyTraversalStep) bool {
-	prop, ok := declared.props[step.Property]
+func traversalSatisfiesDeclaredEnds(declared datasetartifact.DeclaredOntology, step OntologyTraversalStep) bool {
+	prop, ok := declared.Props[step.Property]
 	if !ok {
 		return false
 	}
-	if step.FromType != "" && len(prop.domains) > 0 &&
-		!ontologyTypeSatisfies(declared, step.FromType, prop.domains) {
+	if step.FromType != "" && len(prop.Domains) > 0 &&
+		!ontologyTypeSatisfies(declared, step.FromType, prop.Domains) {
 		return false
 	}
-	if step.ToType != "" && len(prop.ranges) > 0 &&
-		!ontologyTypeSatisfies(declared, step.ToType, prop.ranges) {
+	if step.ToType != "" && len(prop.Ranges) > 0 &&
+		!ontologyTypeSatisfies(declared, step.ToType, prop.Ranges) {
 		return false
 	}
 	return true
@@ -423,7 +424,7 @@ func traversalSatisfiesDeclaredEnds(declared declaredOntology, step OntologyTrav
 // ontologyTypeSatisfies reports whether an observed class is one of the declared
 // classes or a declared descendant of one. The hierarchy is what makes an
 // assertion typed with a subclass satisfy a rule written against its parent.
-func ontologyTypeSatisfies(declared declaredOntology, observed string, declaredClasses []string) bool {
+func ontologyTypeSatisfies(declared datasetartifact.DeclaredOntology, observed string, declaredClasses []string) bool {
 	observed = strings.TrimSpace(observed)
 	if observed == "" {
 		return false
@@ -436,7 +437,7 @@ func ontologyTypeSatisfies(declared declaredOntology, observed string, declaredC
 		if strings.EqualFold(observed, want) {
 			return true
 		}
-		for _, ancestor := range declared.ancestorChain(observed) {
+		for _, ancestor := range declared.AncestorChain(observed) {
 			if strings.EqualFold(ancestor, want) {
 				return true
 			}

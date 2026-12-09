@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"ragflow/internal/service/datasetartifact"
 	"strings"
 	"testing"
 
@@ -29,7 +30,7 @@ func (f *fakeOntologyScope) Resolve(_ context.Context, userID string, datasetIDs
 // asked for the declared structure, because the version pin and the tenant are
 // part of the contract the search depends on.
 type fakeOntologyModel struct {
-	declared declaredOntology
+	declared datasetartifact.DeclaredOntology
 	ref      OntologyModelRef
 	err      error
 
@@ -38,10 +39,10 @@ type fakeOntologyModel struct {
 	version    int
 }
 
-func (f *fakeOntologyModel) load(_ context.Context, tenantID, templateID string, version int) (declaredOntology, OntologyModelRef, error) {
+func (f *fakeOntologyModel) load(_ context.Context, tenantID, templateID string, version int) (datasetartifact.DeclaredOntology, OntologyModelRef, error) {
 	f.tenantID, f.templateID, f.version = tenantID, templateID, version
 	if f.err != nil {
-		return declaredOntology{}, f.ref, f.err
+		return datasetartifact.DeclaredOntology{}, f.ref, f.err
 	}
 	return f.declared, f.ref, nil
 }
@@ -133,17 +134,17 @@ func newOntologyTestService(
 // guildOntology is a published model with one abstract class, two declared
 // subclasses and one object property. The hierarchy is what makes the expansion
 // observable, and `leads` is a term the question below names.
-func guildOntology() declaredOntology {
-	return declaredOntology{
-		classOrder: []string{"agent", "person", "organization"},
-		classes: map[string]declaredClass{
-			"agent":        {label: "agent"},
-			"person":       {label: "person", parents: []string{"agent"}},
-			"organization": {label: "organization", parents: []string{"agent"}},
+func guildOntology() datasetartifact.DeclaredOntology {
+	return datasetartifact.DeclaredOntology{
+		ClassOrder: []string{"agent", "person", "organization"},
+		Classes: map[string]datasetartifact.DeclaredClass{
+			"agent":        {Label: "agent"},
+			"person":       {Label: "person", Parents: []string{"agent"}},
+			"organization": {Label: "organization", Parents: []string{"agent"}},
 		},
-		propOrder: []string{"leads"},
-		props: map[string]declaredProperty{
-			"leads": {label: "leads", kind: "object", domains: []string{"person"}, ranges: []string{"organization"}},
+		PropOrder: []string{"leads"},
+		Props: map[string]datasetartifact.DeclaredProperty{
+			"leads": {Label: "leads", Kind: "object", Domains: []string{"person"}, Ranges: []string{"organization"}},
 		},
 	}
 }
@@ -544,7 +545,7 @@ func TestOntologyABoxRetrievalProjectsRowsIntoTheDigest(t *testing.T) {
 	if entity.Attributes["alias"] != "A" || entity.Attributes["birth_date"] != "1815" {
 		t.Fatalf("attributes = %#v, want the attr column decoded", entity.Attributes)
 	}
-	if entity.ReviewStatus != string(AssertionReviewUnreviewed) {
+	if entity.ReviewStatus != string(datasetartifact.AssertionReviewUnreviewed) {
 		t.Fatalf("review status = %q, want the row's governance state", entity.ReviewStatus)
 	}
 	relation := digest.Assertions[1]
@@ -554,7 +555,7 @@ func TestOntologyABoxRetrievalProjectsRowsIntoTheDigest(t *testing.T) {
 	// Both rows count as unreviewed: the relation carries no review column at
 	// all, and an absent status is the same state as an unset one — the rule the
 	// review queue counts by.
-	if relation.ReviewStatus != string(AssertionReviewUnreviewed) {
+	if relation.ReviewStatus != string(datasetartifact.AssertionReviewUnreviewed) {
 		t.Fatalf("relation review status = %q, want an absent column read as unreviewed", relation.ReviewStatus)
 	}
 	if digest.UnreviewedCount != 2 {
@@ -677,7 +678,7 @@ func TestOntologyABoxRetrievalExcludesUnreviewedWhenAsked(t *testing.T) {
 		t.Fatalf("filter = %#v, want the accepted rows required in the request", svc.searcher.calls[0].Filter)
 	}
 	statuses, _ := must["review_status_kwd"].([]string)
-	if len(statuses) != 1 || statuses[0] != string(AssertionReviewAccepted) {
+	if len(statuses) != 1 || statuses[0] != string(datasetartifact.AssertionReviewAccepted) {
 		t.Fatalf("must = %#v, want only the accepted status selectable", must)
 	}
 	if _, excluded := svc.searcher.calls[0].Filter["must_not"]; excluded {

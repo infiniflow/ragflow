@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"ragflow/internal/service/datasetartifact"
 	"sort"
 	"strings"
 
@@ -130,8 +131,8 @@ func (c OntologyStructureConstraints) IsZero() bool {
 // an unreadable snapshot are all errors rather than nils: the caller asked for
 // a structure, and the caller has to say that it could not be had instead of
 // quietly searching without it.
-func loadOntologyTemplate(ctx context.Context, tenantID, templateID string, version int) (declaredOntology, OntologyModelRef, error) {
-	var declared declaredOntology
+func loadOntologyTemplate(ctx context.Context, tenantID, templateID string, version int) (datasetartifact.DeclaredOntology, OntologyModelRef, error) {
+	var declared datasetartifact.DeclaredOntology
 	ref := OntologyModelRef{}
 	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(templateID) == "" {
 		return declared, ref, fmt.Errorf("ontology model %q could not be read: a tenant and a model id are both required", strings.TrimSpace(templateID))
@@ -168,15 +169,15 @@ func loadOntologyTemplate(ctx context.Context, tenantID, templateID string, vers
 			ref.Name = snapshot.Name
 		}
 	}
-	return parseDeclaredOntology(cfg), ref, nil
+	return datasetartifact.ParseDeclaredOntology(cfg), ref, nil
 }
 
 // declaredChildren inverts the declared parent links into a child list per
 // class, in declaration order so the expansion is reproducible run to run.
-func declaredChildren(declared declaredOntology) map[string][]string {
-	children := make(map[string][]string, len(declared.classes))
-	for _, name := range declared.classOrder {
-		for _, parent := range declared.classes[name].parents {
+func declaredChildren(declared datasetartifact.DeclaredOntology) map[string][]string {
+	children := make(map[string][]string, len(declared.Classes))
+	for _, name := range declared.ClassOrder {
+		for _, parent := range declared.Classes[name].Parents {
 			parent = strings.TrimSpace(parent)
 			if parent == "" {
 				continue
@@ -268,7 +269,7 @@ func dedupeStrings(values []string) []string {
 // assertions — without that, `prop_kwd` would also match hypernode rows (a
 // hypernode carries its leaf attribute in the same column) and the reader would
 // get retrieval units that are not the thing they asked for.
-func OntologyStructureFilter(declared declaredOntology, c OntologyStructureConstraints) map[string]interface{} {
+func OntologyStructureFilter(declared datasetartifact.DeclaredOntology, c OntologyStructureConstraints) map[string]interface{} {
 	if c.IsZero() {
 		return nil
 	}

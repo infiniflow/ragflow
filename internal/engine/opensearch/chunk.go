@@ -147,9 +147,8 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 // visibility - against a measured ~0.5s median (1.0s p90, 5.0s max) of pure
 // latency per write when waiting.
 //
-// This is the ingestion path's contract, and it matches Python's: the Python
-// ingestion inserts chunks with refresh=False (rag/svr/task_executor_refactor/
-// chunk_service.py:386 and :423), while its API default stays "wait_for".
+// This is the ingestion path's contract: ingestion inserts chunks with
+// refresh=False, while the API default stays "wait_for".
 func (e *Engine) InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
 	return e.insertChunks(ctx, chunks, baseName, datasetID, language, "")
 }
@@ -960,6 +959,48 @@ func parseHybridWeights(weights string) [2]jsonDouble {
 	return [2]jsonDouble{jsonDouble(bm25W), jsonDouble(1.0 - bm25W)}
 }
 
+// denseSimilarityThreshold extracts the requested cosine similarity floor from
+// a MatchDenseExpr. Callers pass the threshold under "similarity" (retrieval,
+// memory, skill, kg), "threshold" (Infinity convention), or "min_score"
+// (knowledge_compile reader).
+func denseSimilarityThreshold(matchDense *types.MatchDenseExpr) (float64, bool) {
+	if matchDense == nil || matchDense.ExtraOptions == nil {
+		return 0, false
+	}
+	for _, key := range []string{"similarity", "threshold", "min_score"} {
+		raw, exists := matchDense.ExtraOptions[key]
+		if !exists || raw == nil {
+			continue
+		}
+		if s, ok := raw.(string); ok {
+			if v, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+				return v, true
+			}
+			continue
+		}
+		if v, ok := esoscommon.ToFloat64(raw); ok && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+// cosineThresholdToOpenSearchScore converts a cosine similarity threshold in
+// [-1, 1] into OpenSearch's cosinesimil score space: score = (1 + cos) / 2.
+// Values above 1.0 are preserved above 1.0 so top-level min_score cleanly
+// filters out every hit without raising an OpenSearch validation error.
+func cosineThresholdToOpenSearchScore(sim float64) float64 {
+	return (1.0 + sim) / 2.0
+}
+
+// maxOpenSearchKNNClauseMinScore is the highest float32 value strictly below
+// 1.0. OpenSearch's knn clause `min_score` rejects values > 1.0 with 400 and
+// evaluates radial score comparisons with float32 strictness that excludes
+// exact-identical vectors (score == 1.0) at min_score=1.0. Clamping a
+// cosine=1.0 threshold to this boundary keeps identical vectors eligible while
+// still excluding non-identical vectors.
+const maxOpenSearchKNNClauseMinScore = 0.99999994
+
 // Search executes a unified search across the requested indices. Ordinary
 // searches fail when any index request fails, without returning partial results.
 func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
@@ -1135,12 +1176,38 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// Two legs (text + knn) decide the result set; when the window comes back
 	// short the body is logged below, to tell "the index has less" from "the
 	// request asked for less".
-	hybrid := hasVectorMatch && matchText != nil && e.hybridSearchEnabled
+	hybrid := hasVectorMatch && matchText != nil
+	denseSim, hasDenseSim := denseSimilarityThreshold(matchDense)
+	hasPositiveDenseThreshold := hasVectorMatch && hasDenseSim && denseSim > 0
+
+	// Memory searches consume docEngine.Search() directly with no second-pass
+	// rerank/postThreshold. In OpenSearch hybrid queries the text and knn legs
+	// are unioned, so an unfiltered knn leg leaks low-similarity messages even
+	// when the text leg matched nothing. Scoped memory indices always filter by
+	// memory_id/status, so switching the knn leg to `min_score` (supported
+	// natively on the >= 2.19 default Faiss engine) keeps the text leg
+	// untouched while enforcing the cosine floor on the vector leg.
+	memoryVectorImpossible := false
+	if isMemoryIndex && hybrid && hasPositiveDenseThreshold {
+		if denseSim > 1.0 {
+			// No cosine similarity can exceed 1.0; drop the vector leg rather
+			// than sending an out-of-range knn.min_score (> 1.0 returns 400).
+			memoryVectorImpossible = true
+			hybrid = false
+		} else if knnClause, ok := knnQuery[matchDense.VectorColumnName].(map[string]interface{}); ok {
+			clauseMinScore := cosineThresholdToOpenSearchScore(denseSim)
+			if clauseMinScore >= 1.0 {
+				clauseMinScore = maxOpenSearchKNNClauseMinScore
+			}
+			delete(knnClause, "k")
+			knnClause["min_score"] = clauseMinScore
+		}
+	}
 
 	switch {
 	case hybrid:
-		// Both legs + pipeline available: send a real hybrid query with an inline
-		// temporary search pipeline so keyword (BM25) and vector (knn) legs are scored
+		// Both legs present: send a real hybrid query with an inline temporary
+		// search pipeline so keyword (BM25) and vector (knn) legs are scored
 		// separately and merged by the normalization-processor with dynamic weights.
 		queryBody["query"] = map[string]interface{}{
 			"hybrid": map[string]interface{}{
@@ -1162,9 +1229,18 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 				},
 			},
 		}
-	case hasVectorMatch:
-		// Vector-only, or no pipeline available: fall back to a plain knn query.
+	case hasVectorMatch && !memoryVectorImpossible:
+		// Vector-only search: send a plain knn query.
 		queryBody["query"] = map[string]interface{}{"knn": knnQuery}
+		// Apply the cosine similarity floor as a top-level min_score on top of
+		// the top-k kNN query. Placing min_score inside the knn clause is
+		// mutually exclusive with `k` and triggers a radial search, whereas
+		// top-level min_score post-filters the k nearest neighbours in the
+		// cosinesimil score space (score = (1 + cos) / 2), matching ES's
+		// knn.similarity semantics without radius-search overhead.
+		if hasPositiveDenseThreshold {
+			queryBody["min_score"] = cosineThresholdToOpenSearchScore(denseSim)
+		}
 	default:
 		if keywordQuery != nil {
 			queryBody["query"] = keywordQuery
@@ -1178,6 +1254,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		sort := parseOrderByExpr(req.OrderBy)
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
+			// OpenSearch omits _score (returns null) when explicit sort is
+			// combined with top-level min_score unless track_scores is enabled.
+			if _, hasTopMinScore := queryBody["min_score"]; hasTopMinScore {
+				queryBody["track_scores"] = true
+			}
 		}
 	}
 

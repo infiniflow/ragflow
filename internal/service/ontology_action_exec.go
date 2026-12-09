@@ -7,10 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"ragflow/internal/service/datasetartifact"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
@@ -51,7 +50,7 @@ func LoadCompiledAction(ctx context.Context, db *gorm.DB, tenantID, templateID s
 	if actionName == "" {
 		return nil, nil
 	}
-	rows, _, err := reviewSearch(ctx, tenantID, datasetIDs,
+	rows, _, err := datasetartifact.ReviewSearch(ctx, tenantID, datasetIDs,
 		[]string{"id", "kb_id", "name_kwd", "entity_type_kwd", "contract", "attr", "content_with_weight", "source_chunk_ids"},
 		map[string]interface{}{
 			"name_kwd":                 []string{actionName},
@@ -66,7 +65,7 @@ func LoadCompiledAction(ctx context.Context, db *gorm.DB, tenantID, templateID s
 		return nil, nil
 	}
 	row := rows[0]
-	payload := graphLoadPayload(row)
+	payload := datasetartifact.GraphLoadPayload(row)
 	action := &compiledAction{
 		ID:             common.FirstEngineString(row["id"]),
 		Name:           common.FirstEngineString(row["name_kwd"]),
@@ -74,7 +73,7 @@ func LoadCompiledAction(ctx context.Context, db *gorm.DB, tenantID, templateID s
 		DatasetID:      common.FirstEngineString(row["kb_id"]),
 		Contract:       contract.ParseActionContract(row["contract"]),
 		Attributes:     ontologyAttributesOf(row["attr"]),
-		SourceChunkIDs: stringSliceValue(row["source_chunk_ids"]),
+		SourceChunkIDs: datasetartifact.StringSliceValue(row["source_chunk_ids"]),
 	}
 	if payload != nil {
 		action.Description = strings.TrimSpace(common.FirstEngineString(payload["description"]))
@@ -130,11 +129,11 @@ func (s *ActionBindingService) ListModelActions(ctx context.Context, db *gorm.DB
 	if err != nil {
 		return nil, err
 	}
-	_, _, datasetIDs, err := reviewScopeDatasets(ctx, db, tenantID, template, nil)
+	_, _, datasetIDs, err := datasetartifact.ReviewScopeDatasets(ctx, db, tenantID, template, nil)
 	if err != nil {
 		return nil, err
 	}
-	rows, _, err := reviewSearch(ctx, tenantID, datasetIDs,
+	rows, _, err := datasetartifact.ReviewSearch(ctx, tenantID, datasetIDs,
 		[]string{"id", "kb_id", "name_kwd", "contract", "content_with_weight", "review_status_kwd", "scope_kwd", "attr"},
 		map[string]interface{}{
 			"compilation_template_ids": []string{templateID},
@@ -152,7 +151,7 @@ func (s *ActionBindingService) ListModelActions(ctx context.Context, db *gorm.DB
 			DatasetID: common.FirstEngineString(row["kb_id"]),
 			Contract:  contract.ParseActionContract(row["contract"]),
 		}
-		if payload := graphLoadPayload(row); payload != nil {
+		if payload := datasetartifact.GraphLoadPayload(row); payload != nil {
 			action.Description = strings.TrimSpace(common.FirstEngineString(payload["description"]))
 		}
 		view := ModelActionView{
@@ -263,7 +262,7 @@ func (s *ActionBindingService) RunAction(ctx context.Context, db *gorm.DB, in Ac
 
 	result := &ActionCallResult{ActionName: in.ActionName, Verdict: string(contract.ContractVerdictRefuse)}
 	audit := &entity.OntologyActionExecution{
-		ID:          newOntologyUUID(),
+		ID:          datasetartifact.NewOntologyUUID(),
 		TenantID:    in.TenantID,
 		TemplateID:  in.TemplateID,
 		ActionName:  in.ActionName,
@@ -287,7 +286,7 @@ func (s *ActionBindingService) RunAction(ctx context.Context, db *gorm.DB, in Ac
 		finish(entity.ActionExecutionStatusFailed, err.Error())
 		return nil, err
 	}
-	_, _, datasetIDs, err := reviewScopeDatasets(ctx, db, in.TenantID, template, nil)
+	_, _, datasetIDs, err := datasetartifact.ReviewScopeDatasets(ctx, db, in.TenantID, template, nil)
 	if err != nil {
 		finish(entity.ActionExecutionStatusFailed, err.Error())
 		return nil, err
@@ -511,12 +510,6 @@ func resolveArgExpression(expression string, action *compiledAction) (any, error
 	return nil, fmt.Errorf("unsupported expression %q", expression)
 }
 
-// newOntologyUUID returns a 32-character id, matching the size of every primary
-// key in this schema (the dashes of a canonical UUID do not fit).
-func newOntologyUUID() string {
-	return strings.ReplaceAll(uuid.NewString(), "-", "")
-}
-
 // argumentDigest fingerprints the arguments a call actually sent.
 //
 // The audit stores argument names only, on purpose (see RunAction). That leaves
@@ -580,11 +573,11 @@ func (s *ActionBindingService) BackfillActionContracts(ctx context.Context, db *
 	if err != nil {
 		return 0, err
 	}
-	_, _, datasetIDs, err := reviewScopeDatasets(ctx, db, tenantID, template, nil)
+	_, _, datasetIDs, err := datasetartifact.ReviewScopeDatasets(ctx, db, tenantID, template, nil)
 	if err != nil {
 		return 0, err
 	}
-	rows, _, err := reviewSearch(ctx, tenantID, datasetIDs,
+	rows, _, err := datasetartifact.ReviewSearch(ctx, tenantID, datasetIDs,
 		[]string{"id", "kb_id", "contract", "contract_missing_kwd"},
 		map[string]interface{}{
 			"compilation_template_ids": []string{templateID},
@@ -600,7 +593,7 @@ func (s *ActionBindingService) BackfillActionContracts(ctx context.Context, db *
 	}
 	updated := 0
 	for _, row := range rows {
-		if len(stringSliceValue(row["contract_missing_kwd"])) > 0 {
+		if len(datasetartifact.StringSliceValue(row["contract_missing_kwd"])) > 0 {
 			// Already stamped: an empty contract with a missing list is the honest
 			// "nobody has filled this in", and re-writing it would be a no-op that
 			// still costs a write per row.
@@ -619,7 +612,7 @@ func (s *ActionBindingService) BackfillActionContracts(ctx context.Context, db *
 		if err := docEngine.UpdateChunks(ctx,
 			map[string]interface{}{"id": common.FirstEngineString(row["id"]), "kb_id": datasetID},
 			map[string]interface{}{"contract_missing_kwd": missing},
-			wikiIndexName(tenantID), datasetID); err != nil {
+			datasetartifact.WikiIndexName(tenantID), datasetID); err != nil {
 			return updated, err
 		}
 		updated++

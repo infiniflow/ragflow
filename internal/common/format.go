@@ -69,9 +69,9 @@ func IsUUID(uuid string) bool {
 
 // BaseModelName returns the bare model name of a (possibly composite) model
 // reference by stripping the trailing "@instance@provider" (or "@provider")
-// segments. The split is right-anchored so model names that legitimately
-// contain '@' (e.g. LM Studio quant suffixes) are preserved. Mirrors Python's
-// api/db/services/knowledgebase_service.py _base_model_name (rsplit("@", 2)[0]).
+// segments. The split is right-anchored (rsplit("@", 2)[0] semantics) so
+// model names that legitimately contain '@' (e.g. LM Studio quant suffixes)
+// are preserved.
 func BaseModelName(modelName string) string {
 	if idx := strings.LastIndex(modelName, "@"); idx > 0 {
 		base := modelName[:idx]
