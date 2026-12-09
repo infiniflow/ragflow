@@ -584,6 +584,7 @@ export const getDataSourceFormBaseFields = (t: TFunction) => [
     name: 'name',
     type: FormFieldType.Text,
     required: true,
+    placeholder: 'Name this data source',
     tooltip: t('setting.connectorNameTip'),
   },
   {
@@ -603,9 +604,11 @@ export const getCommonExtraFields = (t: TFunction, source?: DataSourceKey) => [
   {
     label: t('setting.syncDeletedFiles'),
     name: 'config.sync_deleted_files',
-    type: FormFieldType.Checkbox,
+    type: FormFieldType.Switch,
     required: false,
     defaultValue: false,
+    horizontal: true,
+    valueClassName: 'items-end',
     shouldRender: () => isDataSourceFeatureVisible(source, 'syncDeletedFiles'),
   },
 ];
@@ -929,18 +932,21 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.access_key_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'GOOG1EXAMPLE',
     },
     {
       label: t('setting.dataSourceFieldGcsSecretAccessKey'),
       name: 'config.credentials.secret_access_key',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'HMAC secret access key',
     },
     {
       label: t('setting.dataSourceFieldBucketName'),
       name: 'config.bucket_name',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'my-bucket',
     },
   ],
   [DataSourceKey.OCI_STORAGE]: [
@@ -949,30 +955,35 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.namespace',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'mytenancy',
     },
     {
       label: t('setting.dataSourceFieldOciRegion'),
       name: 'config.credentials.region',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'us-ashburn-1',
     },
     {
       label: t('setting.dataSourceFieldOciAccessKeyId'),
       name: 'config.credentials.access_key_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'Access key ID',
     },
     {
       label: t('setting.dataSourceFieldOciSecretAccessKey'),
       name: 'config.credentials.secret_access_key',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Secret access key',
     },
     {
       label: t('setting.dataSourceFieldBucketName'),
       name: 'config.bucket_name',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'my-bucket',
     },
   ],
   [DataSourceKey.R2]: [
@@ -981,24 +992,28 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.account_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: '32-character account ID',
     },
     {
       label: t('setting.dataSourceFieldR2AccessKeyId'),
       name: 'config.credentials.r2_access_key_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'R2 access key ID',
     },
     {
       label: t('setting.dataSourceFieldR2SecretAccessKey'),
       name: 'config.credentials.r2_secret_access_key',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'R2 secret access key',
     },
     {
       label: t('setting.dataSourceFieldBucketName'),
       name: 'config.bucket_name',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'my-bucket',
     },
   ],
   [DataSourceKey.S3]: S3Constant(t),
@@ -1008,12 +1023,14 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.notion_integration_token',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Notion integration token',
     },
     {
       label: t('setting.dataSourceFieldRootPageId'),
       name: 'config.root_page_id',
       type: FormFieldType.Text,
       required: false,
+      placeholder: '32-character page ID',
     },
   ],
   [DataSourceKey.DISCORD]: [
@@ -1022,18 +1039,21 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.discord_bot_token',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Discord bot token',
     },
     {
       label: t('setting.dataSourceFieldServerIds'),
       name: 'config.server_ids',
       type: FormFieldType.Tag,
       required: false,
+      placeholder: '123456789012345678',
     },
     {
       label: t('setting.dataSourceFieldChannels'),
       name: 'config.channels',
       type: FormFieldType.Tag,
       required: false,
+      placeholder: 'general',
     },
   ],
   [DataSourceKey.XQUIK]: [
@@ -1243,6 +1263,7 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.moodle_token',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Moodle web service token',
     },
   ],
   [DataSourceKey.TEAMS]: [
@@ -1258,12 +1279,14 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.client_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
     },
     {
       label: t('setting.dataSourceFieldClientSecret'),
       name: 'config.credentials.client_secret',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Client secret from your app registration',
     },
   ],
   [DataSourceKey.SLACK]: [
@@ -1279,6 +1302,7 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.channels',
       type: FormFieldType.Tag,
       required: false,
+      placeholder: 'general',
       tooltip: t('setting.slackChannelsTip'),
     },
   ],
@@ -1296,18 +1320,21 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.tenant_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
     },
     {
       label: t('setting.dataSourceFieldClientId'),
       name: 'config.credentials.client_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
     },
     {
       label: t('setting.dataSourceFieldClientSecret'),
       name: 'config.credentials.client_secret',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Client secret from your app registration',
     },
   ],
   [DataSourceKey.JIRA]: jiraConstant(t),
@@ -1324,12 +1351,14 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.username',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'account username',
     },
     {
       label: t('setting.dataSourceFieldPassword'),
       name: 'config.credentials.password',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'account password',
     },
     {
       label: t('setting.dataSourceFieldRemotePath'),
@@ -1392,18 +1421,21 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.airtable_access_token',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Airtable personal access token',
     },
     {
       label: t('setting.dataSourceFieldBaseId'),
       name: 'config.base_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'appXXXXXXXXXXXXXX',
     },
     {
       label: t('setting.dataSourceFieldTableNameOrId'),
       name: 'config.table_name_or_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'Tasks',
     },
   ],
   [DataSourceKey.GITLAB]: [
@@ -1412,18 +1444,21 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.project_owner',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'group-or-username',
     },
     {
       label: t('setting.dataSourceFieldProjectName'),
       name: 'config.project_name',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'project-name',
     },
     {
       label: t('setting.dataSourceFieldGitlabPersonalAccessToken'),
       name: 'config.credentials.gitlab_access_token',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'glpat-...',
     },
     {
       label: t('setting.dataSourceFieldGitlabUrl'),
@@ -1435,23 +1470,29 @@ const generateDataSourceFormFields = (t: TFunction) => ({
     {
       label: t('setting.dataSourceIncludeMergeRequests'),
       name: 'config.include_mrs',
-      type: FormFieldType.Checkbox,
+      type: FormFieldType.Switch,
       required: false,
       defaultValue: true,
+      horizontal: true,
+      valueClassName: 'items-end',
     },
     {
       label: t('setting.dataSourceIncludeIssues'),
       name: 'config.include_issues',
-      type: FormFieldType.Checkbox,
+      type: FormFieldType.Switch,
       required: false,
       defaultValue: true,
+      horizontal: true,
+      valueClassName: 'items-end',
     },
     {
       label: t('setting.dataSourceIncludeCodeFiles'),
       name: 'config.include_code_files',
-      type: FormFieldType.Checkbox,
+      type: FormFieldType.Switch,
       required: false,
       defaultValue: true,
+      horizontal: true,
+      valueClassName: 'items-end',
     },
   ],
   [DataSourceKey.ASANA]: [
@@ -1460,24 +1501,28 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.asana_api_token_secret',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Asana personal access token',
     },
     {
       label: t('setting.dataSourceFieldWorkspaceId'),
       name: 'config.asana_workspace_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: '1234567890123456',
     },
     {
       label: t('setting.dataSourceFieldProjectIds'),
       name: 'config.asana_project_ids',
       type: FormFieldType.Text,
       required: false,
+      placeholder: '1234567890123456, 9876543210987654',
     },
     {
       label: t('setting.dataSourceFieldTeamId'),
       name: 'config.asana_team_id',
       type: FormFieldType.Text,
       required: false,
+      placeholder: '1234567890123456',
     },
   ],
   [DataSourceKey.GITHUB]: [
@@ -1486,32 +1531,39 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.repository_owner',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'octocat',
     },
     {
       label: t('setting.dataSourceFieldRepositoryName'),
       name: 'config.repository_name',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'hello-world',
     },
     {
       label: t('setting.dataSourceFieldGithubAccessToken'),
       name: 'config.credentials.github_access_token',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'GitHub personal access token',
     },
     {
       label: t('setting.dataSourceIncludePullRequests'),
       name: 'config.include_pull_requests',
-      type: FormFieldType.Checkbox,
+      type: FormFieldType.Switch,
       required: false,
       defaultValue: true,
+      horizontal: true,
+      valueClassName: 'items-end',
     },
     {
       label: t('setting.dataSourceFieldIncludeIssues'),
       name: 'config.include_issues',
-      type: FormFieldType.Checkbox,
+      type: FormFieldType.Switch,
       required: false,
       defaultValue: true,
+      horizontal: true,
+      valueClassName: 'items-end',
     },
   ],
   [DataSourceKey.IMAP]: [
@@ -1520,30 +1572,35 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.imap_username',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'you@example.com',
     },
     {
       label: t('setting.dataSourceFieldPassword'),
       name: 'config.credentials.imap_password',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Mailbox app password',
     },
     {
       label: t('setting.dataSourceFieldHost'),
       name: 'config.imap_host',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'imap.example.com',
     },
     {
       label: t('setting.dataSourceFieldPort'),
       name: 'config.imap_port',
       type: FormFieldType.Number,
       required: true,
+      placeholder: '993',
     },
     {
       label: t('setting.dataSourceFieldMailboxes'),
       name: 'config.imap_mailbox',
       type: FormFieldType.Tag,
       required: false,
+      placeholder: 'INBOX',
     },
     {
       label: t('setting.dataSourceFieldPollRange'),
@@ -1560,23 +1617,26 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.zendesk_subdomain',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'your-subdomain',
     },
     {
       label: t('setting.dataSourceFieldZendeskEmail'),
       name: 'config.credentials.zendesk_email',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'agent@example.com',
     },
     {
       label: t('setting.dataSourceFieldZendeskToken'),
       name: 'config.credentials.zendesk_token',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Zendesk API token',
     },
     {
       label: t('setting.dataSourceFieldContent'),
       name: 'config.zendesk_content_type',
-      type: FormFieldType.Segmented,
+      type: FormFieldType.RadioGroup,
       required: true,
       options: [
         { label: t('setting.dataSourceOptionArticles'), value: 'articles' },
@@ -1590,12 +1650,14 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.client_id',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'OAuth client ID',
     },
     {
       label: t('setting.dataSourceFieldMaydayClientSecret'),
       name: 'config.credentials.client_secret',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'OAuth client secret',
     },
     {
       label: t('setting.dataSourceFieldMaydayBaseUrl'),
@@ -1647,7 +1709,7 @@ const generateDataSourceFormFields = (t: TFunction) => ({
     {
       label: t('setting.dataSourceFieldZoteroStorageMode'),
       name: 'config.storage_mode',
-      type: FormFieldType.Segmented,
+      type: FormFieldType.RadioGroup,
       required: true,
       options: [
         {
@@ -1736,18 +1798,21 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.database',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'my_database',
     },
     {
       label: t('setting.dataSourceFieldUsername'),
       name: 'config.credentials.username',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'db_user',
     },
     {
       label: t('setting.dataSourceFieldPassword'),
       name: 'config.credentials.password',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Database password',
     },
     {
       label: t('setting.dataSourceFieldSqlQuery'),
@@ -1831,18 +1896,21 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.database',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'my_database',
     },
     {
       label: t('setting.dataSourceFieldUsername'),
       name: 'config.credentials.username',
       type: FormFieldType.Text,
       required: true,
+      placeholder: 'db_user',
     },
     {
       label: t('setting.dataSourceFieldPassword'),
       name: 'config.credentials.password',
       type: FormFieldType.Password,
       required: true,
+      placeholder: 'Database password',
     },
     {
       label: t('setting.dataSourceFieldSqlQuery'),
@@ -2069,9 +2137,11 @@ const generateDataSourceFormFields = (t: TFunction) => ({
     {
       label: t('setting.dataSourceFieldUseQueryCache'),
       name: 'config.use_query_cache',
-      type: FormFieldType.Checkbox,
+      type: FormFieldType.Switch,
       required: false,
       defaultValue: true,
+      horizontal: true,
+      valueClassName: 'items-end',
     },
   ],
   [DataSourceKey.REST_API]: [
@@ -2170,6 +2240,7 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.api_key',
       type: FormFieldType.Password,
       required: false,
+      placeholder: 'API key',
       shouldRender: (values: any) =>
         values?.config?.auth_type === RestApiAuthType.ApiKeyHeader,
       customValidate: (val: string, values: any) => {
@@ -2187,6 +2258,7 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.token',
       type: FormFieldType.Password,
       required: false,
+      placeholder: 'Bearer token',
       shouldRender: (values: any) =>
         values?.config?.auth_type === RestApiAuthType.Bearer,
       customValidate: (val: string, values: any) => {
@@ -2201,6 +2273,7 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.username',
       type: FormFieldType.Text,
       required: false,
+      placeholder: 'api-user',
       shouldRender: (values: any) =>
         values?.config?.auth_type === RestApiAuthType.Basic,
       customValidate: (val: string, values: any) => {
@@ -2218,6 +2291,7 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.password',
       type: FormFieldType.Password,
       required: false,
+      placeholder: 'API password',
       shouldRender: (values: any) =>
         values?.config?.auth_type === RestApiAuthType.Basic,
       customValidate: (val: string, values: any) => {
@@ -2252,6 +2326,7 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.client_id',
       type: FormFieldType.Text,
       required: false,
+      placeholder: 'OAuth client ID',
       shouldRender: (values: any) =>
         values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
       customValidate: (val: string, values: any) => {
@@ -2270,6 +2345,7 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       name: 'config.credentials.client_secret',
       type: FormFieldType.Password,
       required: false,
+      placeholder: 'OAuth client secret',
       shouldRender: (values: any) =>
         values?.config?.auth_type === RestApiAuthType.OAuth2ClientCredentials,
       customValidate: (val: string, values: any) => {
@@ -2403,6 +2479,8 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       type: FormFieldType.Switch,
       required: false,
       defaultValue: false,
+      horizontal: true,
+      valueClassName: 'items-end',
     },
     // ── Advanced fields (hidden until toggled) ────────────────────────
     {
@@ -3065,18 +3143,5 @@ export const getDataSourceFieldsWithExtras = (
   const sharedFields = sourceFields.slice(0, modeFieldIndex);
   const modeFields = sourceFields.slice(modeFieldIndex);
 
-  const sharedCheckboxFieldIndex = sharedFields.findIndex(
-    (field) => field.type === FormFieldType.Checkbox,
-  );
-
-  if (sharedCheckboxFieldIndex < 0) {
-    return [...sharedFields, ...extraFields, ...modeFields];
-  }
-
-  return [
-    ...sharedFields.slice(0, sharedCheckboxFieldIndex),
-    ...sharedFields.slice(sharedCheckboxFieldIndex),
-    ...extraFields,
-    ...modeFields,
-  ];
+  return [...sharedFields, ...extraFields, ...modeFields];
 };

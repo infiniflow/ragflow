@@ -29,8 +29,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2441,26 +2443,28 @@ func TestIngestDocumentsRejectsMissingUserIdentity(t *testing.T) {
 }
 
 func TestStartParseDocumentsSerializesConcurrentReruns(t *testing.T) {
+	const docID = "doc-1"
 	db := setupConcurrentServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 0, 10, 5)
-	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
-	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "loc-1").Error; err != nil {
+	insertTestDoc(t, docID, "kb-1", 10, 5)
+	if err := db.Model(&entity.Document{}).Where("id = ?", docID).Update("location", "loc-1").Error; err != nil {
 		t.Fatalf("set document location: %v", err)
 	}
 
 	firstTaskLookup := make(chan struct{})
 	releaseFirstTaskLookup := make(chan struct{})
-	var blockFirstLookup sync.Once
+	var firstLookupBlocked atomic.Bool
 	const callbackName = "test:block-first-ingestion-task-lookup"
 	if err := db.Callback().Query().After("gorm:query").Register(callbackName, func(tx *gorm.DB) {
-		if tx.Statement.Table != (&entity.IngestionTask{}).TableName() {
+		// The enterprise re-embedding check queries the same table before taking the document lock.
+		if tx.Statement.Table != (&entity.IngestionTask{}).TableName() || !slices.Contains(tx.Statement.Vars, any(docID)) {
 			return
 		}
-		blockFirstLookup.Do(func() {
+		if firstLookupBlocked.CompareAndSwap(false, true) {
 			close(firstTaskLookup)
 			<-releaseFirstTaskLookup
-		})
+		}
 	}); err != nil {
 		t.Fatalf("register query callback: %v", err)
 	}
@@ -2475,7 +2479,7 @@ func TestStartParseDocumentsSerializesConcurrentReruns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load knowledgebase: %v", err)
 	}
-	doc, err := firstService.documentDAO.GetByID(ctx, db, "doc-1")
+	doc, err := firstService.documentDAO.GetByID(ctx, db, docID)
 	if err != nil {
 		t.Fatalf("load document: %v", err)
 	}
@@ -2484,7 +2488,11 @@ func TestStartParseDocumentsSerializesConcurrentReruns(t *testing.T) {
 	go func() {
 		firstDone <- firstService.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
 	}()
-	<-firstTaskLookup
+	select {
+	case <-firstTaskLookup:
+	case err := <-firstDone:
+		t.Fatalf("first concurrent reparse returned before the cleanup lookup: %v", err)
+	}
 
 	secondDone := make(chan error, 1)
 	go func() {
@@ -2499,11 +2507,12 @@ func TestStartParseDocumentsSerializesConcurrentReruns(t *testing.T) {
 	}
 
 	close(releaseFirstTaskLookup)
-	if err := <-firstDone; err != nil {
-		t.Fatalf("first concurrent reparse: %v", err)
+	firstErr, secondErr := <-firstDone, <-secondDone
+	if firstErr != nil {
+		t.Fatalf("first concurrent reparse: %v", firstErr)
 	}
-	if err := <-secondDone; err != nil {
-		t.Fatalf("second concurrent reparse: %v", err)
+	if secondErr != nil {
+		t.Fatalf("second concurrent reparse: %v", secondErr)
 	}
 	if secondPublishedBeforeFirstCompletes {
 		t.Fatal("second reparse published a task before the first reparse completed cleanup")
