@@ -159,6 +159,7 @@ const svgIcons = [
   LLMFactory.RuAPI,
   LLMFactory.Infer,
   LLMFactory.InferenceNet,
+  LLMFactory.AtmoRouter,
 ];
 
 export const LlmIcon = ({

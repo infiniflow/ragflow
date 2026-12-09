@@ -189,6 +189,11 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 			}
 		}
 	}
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
 	ctx := c.Request.Context()
 
 	result, code, err := h.agentService.ListAgents(
@@ -201,6 +206,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		canvasCategory,
 		canvasType,
 		tags,
+		permissionFilter,
 	)
 	if err != nil {
 		common.RespondError(c, code, err.Error())

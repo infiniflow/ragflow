@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -40,6 +41,9 @@ type docStateSvc interface {
 	GetDocumentMetadataByID(ctx context.Context, docID string) (map[string]any, error)
 	SetDocumentMetadata(ctx context.Context, docID string, meta map[string]any) error
 	ApplyDocCounts(ctx context.Context, docID, kbID string, chunkNum, tokenNum int, duration float64) error
+	// RecordMetadataFieldTypes records the metadata fields a run leaves in the
+	// dataset: a declared key gets its declared type, an undeclared one its value's.
+	RecordMetadataFieldTypes(ctx context.Context, kbID, tenantID string, meta map[string]any) error
 }
 
 // docStateUpdater applies a pipeline run's results to document state: it
@@ -88,6 +92,12 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	if len(r.Metadata) > 0 || len(r.ManagedMetadataKeys) > 0 {
 		if err := mergeDocMetadata(ctx, u.docSvc, r.DocID, r.Metadata, r.ManagedMetadataKeys); err != nil {
 			common.Warn(fmt.Sprintf("failed to update document metadata: %v", err))
+		} else if len(r.Metadata) > 0 {
+			// Only what the run actually produced is recorded, so a declared field
+			// no document holds yet stays out of the registry.
+			if err := u.docSvc.RecordMetadataFieldTypes(ctx, r.KbID, r.TenantID, r.Metadata); err != nil {
+				common.Warn(fmt.Sprintf("failed to record metadata field types: %v", err))
+			}
 		}
 	}
 	// Built-in metadata (update_time / file_name) is applied on top of the
@@ -97,6 +107,10 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	if r.AutoMetadataEnabled && len(r.BuiltInMetadataConfig) > 0 {
 		if err := applyBuiltInMetadata(ctx, u.docSvc, r.DocID, r.DocName, r.BuiltInMetadataConfig); err != nil {
 			common.Warn(fmt.Sprintf("failed to apply built-in metadata: %v", err))
+		} else if builtIn := builtInMetadataKeys(r.BuiltInMetadataConfig); len(builtIn) > 0 {
+			if err := u.docSvc.RecordMetadataFieldTypes(ctx, r.KbID, r.TenantID, builtIn); err != nil {
+				common.Warn(fmt.Sprintf("failed to record built-in metadata field types: %v", err))
+			}
 		}
 	}
 	if err := u.docSvc.ApplyDocCounts(ctx, r.DocID, r.KbID, r.ChunkCount, r.TokenConsumption, r.Duration); err != nil {
@@ -112,6 +126,21 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	}
 	u.removeDroppedChunks(ctx, r, dropped)
 	return nil
+}
+
+// builtInMetadataKeys names the built-in fields a run writes, so their declared
+// types are recorded once the values are in place. The values stay nil: the type
+// comes from the dataset's declaration, which is where built-in metadata is
+// configured.
+func builtInMetadataKeys(config []any) map[string]any {
+	defs := common.MetadataFieldDefsFromRaw(config)
+	keys := make(map[string]any, len(defs))
+	for _, def := range defs {
+		if key := strings.TrimSpace(def.Key); key != "" {
+			keys[key] = nil
+		}
+	}
+	return keys
 }
 
 // removeDroppedChunks deletes the engine rows of the chunks a re-parse did not
@@ -319,7 +348,7 @@ func applyBuiltInMetadata(ctx context.Context, svc docStateSvc, docID, docName s
 		key, _ := item["key"].(string)
 		switch key {
 		case "update_time":
-			builtIn["update_time"] = time.Now().Format("2006-01-02 15:04:05")
+			builtIn["update_time"] = builtInUpdateTime(item)
 		case "file_name":
 			if docName != "" {
 				builtIn["file_name"] = docName
@@ -330,4 +359,27 @@ func applyBuiltInMetadata(ctx context.Context, svc docStateSvc, docID, docName s
 		return nil
 	}
 	return mergeDocMetadata(ctx, svc, docID, builtIn, nil)
+}
+
+// builtInUpdateTime renders the timestamp a run stamps on the document.
+//
+// A built-in field the dataset declares as time gets the shape the rest of the
+// system stores for a time value - 2006-01-02T15:04:05 - not because it reads
+// better but because one field cannot hold two spellings: the metadata index
+// maps it by the first value it sees, its dynamic date detection accepts the "T"
+// spelling and not the space one, and a manual edit of the field is normalized
+// to it. Storing the space spelling would leave a field declared time mapped as
+// text, where the range operators an editor offers would compare values as
+// strings.
+//
+// A field the dataset does not declare keeps the historical space-separated
+// shape: nothing describes it as time, so the run must not be the one to change
+// what the store already holds.
+func builtInUpdateTime(item map[string]any) string {
+	now := time.Now()
+	fieldType, _ := item["type"].(string)
+	if strings.EqualFold(strings.TrimSpace(fieldType), common.MetadataTypeTime) {
+		return now.Format("2006-01-02T15:04:05")
+	}
+	return now.Format("2006-01-02 15:04:05")
 }

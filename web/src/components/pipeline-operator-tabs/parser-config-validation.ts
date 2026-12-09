@@ -23,6 +23,7 @@ import {
   initialCompilationValues,
   initialGeneralChunkerValues,
   initialParserValues,
+  initialTableChunkerValues,
   initialTitleChunkerValues,
   initialTokenChunkerValues,
   initialTokenizerValues,
@@ -30,6 +31,7 @@ import {
 import { buildCompilationFormSchema } from '@/pages/agent/form/compilation-form';
 import { FormSchema as ExtractorFormSchema } from '@/pages/agent/form/extractor-form';
 import { FormSchema as ParserFormSchema } from '@/pages/agent/form/parser-form';
+import { buildTableChunkerFormSchema } from '@/pages/agent/form/table-chunker-form';
 import { FormSchema as TitleChunkerFormSchema } from '@/pages/agent/form/title-chunker-form';
 import { FormSchema as TokenChunkerFormSchema } from '@/pages/agent/form/token-chunker-form';
 import { FormSchema as TokenizerFormSchema } from '@/pages/agent/form/tokenizer-form';
@@ -48,6 +50,8 @@ function getOperatorFormSchema(operatorType: Operator, t: TFunction) {
     case Operator.TitleChunker:
     case Operator.ManualChunker:
       return TitleChunkerFormSchema;
+    case Operator.TableChunker:
+      return buildTableChunkerFormSchema(t);
     case Operator.Extractor:
       return ExtractorFormSchema;
     case Operator.Compiler:
@@ -70,6 +74,8 @@ function getOperatorInitialValues(operatorType: Operator) {
     case Operator.TitleChunker:
     case Operator.ManualChunker:
       return initialTitleChunkerValues;
+    case Operator.TableChunker:
+      return initialTableChunkerValues;
     case Operator.Compiler:
       return initialCompilationValues;
     case Operator.Tokenizer:

@@ -29,6 +29,7 @@ import (
 	"ragflow/internal/agentic_rag/decisionhead"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 	"ragflow/internal/utility"
 )
 
@@ -102,6 +103,11 @@ type decisionBackend struct {
 	maxChars  int
 	driver    models.ModelDriver
 	apiConfig *models.APIConfig
+	// Model attribution, filled when the backend is resolved from a configured
+	// model. The env backend has no provider/instance record and leaves these
+	// empty; call identity is resolved per request in usageForCall instead.
+	providerName string
+	instanceID   string
 	// breaker switches the gate off when the endpoint stops answering: past a
 	// few consecutive failures the verdicts are all "keep" anyway, so the only
 	// thing still being paid for is the timeout, per passage.
@@ -170,6 +176,33 @@ func newDecisionBackend(url, key, model string) *decisionBackend {
 		driver:    models.NewSystemOneModel(map[string]string{"default": url}, models.URLSuffix{Decision: "/"}),
 		apiConfig: &models.APIConfig{ApiKey: new(key)},
 		breaker:   newDecisionBreaker(),
+	}
+}
+
+// usageForCall builds the attribution for one judge call. Identity is per-call:
+// the env backend is shared by every tenant, so it must come from the request
+// context rather than from the backend instance. The decision scope published by
+// the agent is authoritative; the permission identity is the fallback for runs
+// that never published a scope.
+func (b *decisionBackend) usageForCall(ctx context.Context) *common.ModelUsage {
+	scope := decisionScopeFrom(ctx)
+	userID := scope.userID
+	if userID == "" {
+		userID = permission.UserIDFromContext(ctx)
+	}
+	tenantID := scope.tenantID
+	if tenantID == "" {
+		tenantID = permission.TenantIDFromContext(ctx)
+	}
+	return &common.ModelUsage{
+		UserID:       userID,
+		TenantID:     tenantID,
+		ProviderName: b.providerName,
+		InstanceID:   b.instanceID,
+		APIKey:       b.key,
+		ModelName:    b.model,
+		Type:         "decision",
+		StartAt:      time.Now(),
 	}
 }
 
@@ -391,7 +424,7 @@ func (b *decisionBackend) askBatch(ctx context.Context, question, intent string,
 	defer cancel()
 	parsed, err := b.driver.Decide(ctx, &b.model, &models.DecideRequest{
 		State: map[string]string{"passage": ""}, Questions: questions,
-	}, b.apiConfig, nil)
+	}, b.apiConfig, b.usageForCall(ctx))
 	if err != nil {
 		return res, err
 	}

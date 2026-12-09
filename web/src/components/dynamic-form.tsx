@@ -37,6 +37,10 @@ import { ZodSchema, z } from 'zod';
 import EditTag from '@/components/edit-tag';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
+import {
+  SingleChoiceRadioGroup,
+  type RadioGroupOption,
+} from '@/components/single-choice-radio-group';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Form } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
@@ -45,7 +49,7 @@ import { cn } from '@/lib/utils';
 import { t } from 'i18next';
 import { Loader } from 'lucide-react';
 import { MultiSelect, MultiSelectOptionType } from './ui/multi-select';
-import { Segmented } from './ui/segmented';
+import { Segmented, type SegmentedProps } from './ui/segmented';
 import { Switch } from './ui/switch';
 
 const getNestedValue = (obj: any, path: string) => {
@@ -68,6 +72,7 @@ export enum FormFieldType {
   Textarea = 'textarea',
   Select = 'select',
   MultiSelect = 'multi-select',
+  RadioGroup = 'radio-group',
   Checkbox = 'checkbox',
   Switch = 'switch',
   Tag = 'tag',
@@ -84,7 +89,7 @@ export interface FormFieldConfig {
   hidden?: boolean;
   required?: boolean;
   placeholder?: string;
-  options?: { label: string; value: string }[];
+  options?: RadioGroupOption[];
   allowCustomValue?: boolean;
   defaultValue?: any;
   validation?: {
@@ -107,6 +112,7 @@ export interface FormFieldConfig {
   schema?: ZodSchema;
   shouldRender?: (formValues: any) => boolean;
   labelClassName?: string;
+  valueClassName?: string;
   className?: string;
   disabled?: boolean;
   /**
@@ -200,6 +206,21 @@ export const generateSchema = (fields: FormFieldConfig[]): ZodSchema<any> => {
             ? z.string()
             : z.union([z.string(), z.boolean(), z.number()]);
           break;
+        case FormFieldType.RadioGroup:
+          if (
+            field.options?.length &&
+            field.options.every((option) => typeof option.value === 'boolean')
+          ) {
+            fieldSchema = z.boolean();
+          } else if (
+            field.options?.length &&
+            field.options.every((option) => typeof option.value === 'number')
+          ) {
+            fieldSchema = z.number();
+          } else {
+            fieldSchema = z.string();
+          }
+          break;
         case FormFieldType.Number:
           fieldSchema = z.coerce.number();
           if (field.validation?.min !== undefined) {
@@ -235,7 +256,15 @@ export const generateSchema = (fields: FormFieldConfig[]): ZodSchema<any> => {
       const requiredMessage =
         field.validation?.message || `${field.label} is required`;
 
-      if (field.type === FormFieldType.Checkbox) {
+      if (field.type === FormFieldType.RadioGroup) {
+        if (
+          field.options?.every((option) => typeof option.value === 'string')
+        ) {
+          fieldSchema = (fieldSchema as z.ZodString).min(1, {
+            message: requiredMessage,
+          });
+        }
+      } else if (field.type === FormFieldType.Checkbox) {
         fieldSchema = (fieldSchema as z.ZodBoolean).refine(
           (val) => val === true,
           {
@@ -263,6 +292,7 @@ export const generateSchema = (fields: FormFieldConfig[]): ZodSchema<any> => {
       field.type !== FormFieldType.Checkbox &&
       field.type !== FormFieldType.Switch &&
       field.type !== FormFieldType.Custom &&
+      field.type !== FormFieldType.RadioGroup &&
       field.type !== FormFieldType.Tag &&
       field.required
     ) {
@@ -364,6 +394,12 @@ const generateDefaultValues = <T extends FieldValues>(
         field.type === FormFieldType.Switch
       ) {
         current[lastKey] = false;
+      } else if (field.type === FormFieldType.RadioGroup) {
+        current[lastKey] = field.options?.every(
+          (option) => typeof option.value === 'string',
+        )
+          ? ''
+          : undefined;
       } else if (field.type === FormFieldType.Tag) {
         current[lastKey] = [];
       } else {
@@ -377,6 +413,12 @@ const generateDefaultValues = <T extends FieldValues>(
         field.type === FormFieldType.Switch
       ) {
         defaultValues[field.name] = false;
+      } else if (field.type === FormFieldType.RadioGroup) {
+        defaultValues[field.name] = field.options?.every(
+          (option) => typeof option.value === 'string',
+        )
+          ? ''
+          : undefined;
       } else if (
         field.type === FormFieldType.Tag ||
         field.type === FormFieldType.MultiSelect
@@ -450,11 +492,36 @@ export const RenderField = ({
               >
                 <Segmented
                   {...finalFieldProps}
-                  options={field.options || []}
+                  options={
+                    field.options as unknown as SegmentedProps['options']
+                  }
                   className="w-full"
                   itemClassName="flex-1 justify-center"
                 />
               </div>
+            );
+          }}
+        </RAGFlowFormItem>
+      );
+
+    case FormFieldType.RadioGroup:
+      return (
+        <RAGFlowFormItem
+          {...field}
+          labelClassName={labelClassName || field.labelClassName}
+        >
+          {(fieldProps) => {
+            const handleValueChange = (value: RadioGroupOption['value']) => {
+              fieldProps.onChange(value);
+              field.onChange?.(value);
+            };
+            return (
+              <SingleChoiceRadioGroup
+                options={field.options || []}
+                value={fieldProps.value}
+                onValueChange={handleValueChange}
+                disabled={field.disabled}
+              />
             );
           }}
         </RAGFlowFormItem>
@@ -511,7 +578,11 @@ export const RenderField = ({
               <SelectWithSearch
                 triggerClassName="!shrink"
                 {...finalFieldProps}
-                options={field.options}
+                options={
+                  field.options as
+                    | { label: string; value: string }[]
+                    | undefined
+                }
                 allowCustomValue={field.allowCustomValue}
                 disabled={field.disabled}
               />
@@ -632,6 +703,7 @@ export const RenderField = ({
               <div className="w-full">
                 <EditTag
                   {...finalFieldProps}
+                  placeholder={field.placeholder}
                   disabled={field.disabled}
                 ></EditTag>
               </div>

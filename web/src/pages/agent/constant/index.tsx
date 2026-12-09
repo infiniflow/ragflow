@@ -883,8 +883,8 @@ export const initialTavilyValues = {
 export const initialQueritValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
-  count: 10,
-  chunks_per_doc: 3,
+  count: undefined,
+  chunks_per_doc: undefined,
   site_include: [],
   site_exclude: [],
   time_range: '',

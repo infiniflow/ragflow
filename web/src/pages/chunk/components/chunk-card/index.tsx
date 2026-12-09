@@ -12,7 +12,7 @@ import { ChunkDetailEntry } from '@/ee/pages/chunk/components/chunk-card/chunk-d
 import { ChunkVersionEntry } from '@/ee/pages/chunk/parsed-result/add-knowledge/components/knowledge-chunk/components/chunk-creating-modal/chunk-version-entry';
 import type { ChunkDocType, IChunk } from '@/interfaces/database/dataset';
 import { cn } from '@/lib/utils';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { CheckedState } from '@radix-ui/react-checkbox';
 import classNames from 'classnames';
 import { PenLine, Trash2 } from 'lucide-react';
@@ -157,7 +157,7 @@ const ChunkCard = ({
         >
           <div
             dangerouslySetInnerHTML={{
-              __html: sanitizeHtmlWithImagesAsText(item.content_with_weight),
+              __html: sanitizeChunkText(item.content_with_weight),
             }}
             className={classNames(
               'whitespace-pre-wrap break-words',

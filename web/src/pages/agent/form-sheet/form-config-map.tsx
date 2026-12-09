@@ -45,6 +45,7 @@ import ScoredSwitchForm from '../form/scored-switch-form';
 import SearXNGForm from '../form/searxng-form';
 import StringTransformForm from '../form/string-transform-form';
 import SwitchForm from '../form/switch-form';
+import TableChunkerForm from '../form/table-chunker-form';
 import TavilyExtractForm from '../form/tavily-extract-form';
 import TavilyForm from '../form/tavily-form';
 import TitleChunkerForm from '../form/title-chunker-form';
@@ -63,8 +64,8 @@ type OperatorFormConfig = {
   component: ComponentType<INextOperatorForm>;
 };
 
-// Not every operator has a config form (e.g. TableChunker/QAChunker/
-// OneChunker/PageChunker); consumers fall back to empty content.
+// Not every operator has a config form (e.g. QAChunker/OneChunker/
+// PageChunker); consumers fall back to empty content.
 export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   [Operator.Begin]: {
     component: BeginForm,
@@ -238,6 +239,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
     component: (props: INextOperatorForm) => (
       <TitleChunkerForm {...props} pinMethodGroup />
     ),
+  },
+  [Operator.TableChunker]: {
+    component: TableChunkerForm,
   },
   [Operator.Extractor]: {
     component: ExtractorForm,

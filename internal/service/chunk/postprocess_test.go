@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -182,11 +183,11 @@ func TestProjectEngineRowToChunk(t *testing.T) {
 	if got["text"] != "the body" {
 		t.Fatalf("text = %v, want 'the body'", got["text"])
 	}
-	if got["keywords"] != "foo,bar" {
-		t.Fatalf("keywords = %v, want 'foo,bar'", got["keywords"])
+	if kws, _ := got["keywords"].([]string); !slices.Equal(kws, []string{"foo", "bar"}) {
+		t.Fatalf("keywords = %v, want [foo bar]", got["keywords"])
 	}
-	if got["questions"] != "q1\nq2" {
-		t.Fatalf("questions = %q, want 'q1\\nq2'", got["questions"])
+	if qs, _ := got["questions"].([]string); !slices.Equal(qs, []string{"q1", "q2"}) {
+		t.Fatalf("questions = %v, want [q1 q2]", got["questions"])
 	}
 	if got["summary"] != "a summary" {
 		t.Fatalf("summary = %v", got["summary"])

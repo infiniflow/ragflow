@@ -32,6 +32,9 @@ func NewModelFactory() *ModelFactory {
 // CreateModelDriver creates a ModelDriver for the given provider and model
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
 	providerLower := strings.ToLower(providerName)
+	if providerLower == "deepdoc" {
+		return NewDeepDocModel(baseURL, urlSuffix), nil
+	}
 	switch providerLower {
 	case "anthropic":
 		return NewAnthropicModel(baseURL, urlSuffix), nil
@@ -260,6 +263,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewInferModel(baseURL, urlSuffix), nil
 	case "inference.net":
 		return NewInferenceNetModel(baseURL, urlSuffix), nil
+	case "atmorouter":
+		return NewAtmoRouterModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}

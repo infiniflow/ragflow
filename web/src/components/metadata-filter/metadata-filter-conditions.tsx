@@ -30,12 +30,23 @@ import {
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
-import { SwitchLogicOperator, SwitchOperatorOptions } from '@/constants/agent';
+import { ComparisonOperator, SwitchLogicOperator } from '@/constants/agent';
+import {
+  getEquivalentListOperator,
+  getMetadataTypeOperators,
+  isKnownComparisonOperator,
+  isMultiValueOperator,
+  reshapeOperatorValue,
+} from '@/constants/metadata';
 import { useBuildSwitchOperatorOptions } from '@/hooks/logic-hooks/use-build-operator-options';
-import { useFetchKnowledgeMetadata } from '@/hooks/use-knowledge-request';
+import {
+  MetadataValueType,
+  useFetchKnowledgeMetadata,
+  useFetchKnowledgeMetadataFieldTypes,
+} from '@/hooks/use-knowledge-request';
 import { cn } from '@/lib/utils';
 import { Plus, X } from 'lucide-react';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { LogicalOperator } from '../logical-operator';
@@ -48,7 +59,7 @@ type ConditionCardsProps = {
   index: number;
   name: string;
   remove: (index: number) => void;
-  switchOperatorOptions: ReturnType<typeof useBuildSwitchOperatorOptions>;
+  fieldTypes: Record<string, MetadataValueType>;
   metadata: ReturnType<typeof useFetchKnowledgeMetadata>;
   variableOptions: InputSelectOption[];
 };
@@ -58,7 +69,7 @@ function ConditionCards({
   index,
   name,
   remove,
-  switchOperatorOptions,
+  fieldTypes,
   metadata,
   variableOptions,
 }: ConditionCardsProps) {
@@ -66,6 +77,60 @@ function ConditionCards({
   const form = useFormContext();
   const op = useWatch({ name: `${name}.${index}.op` });
   const key = useWatch({ name: fieldName });
+
+  // The field's type decides which operators can express a condition on it.
+  // An untyped field keeps every operator.
+  const fieldType = key ? fieldTypes[key] : undefined;
+  const allowedOperators = useMemo(
+    () => getMetadataTypeOperators(fieldType),
+    [fieldType],
+  );
+  // A saved condition keeps its operator in the picker even when the field's
+  // type does not list it: it is still what the condition means, and filtering
+  // it out would render the picker blank.
+  const offeredOperators = useMemo(() => {
+    if (!op || allowedOperators.includes(op as ComparisonOperator)) {
+      return allowedOperators;
+    }
+    return isKnownComparisonOperator(op)
+      ? [...allowedOperators, op as ComparisonOperator]
+      : allowedOperators;
+  }, [allowedOperators, op]);
+  const switchOperatorOptions = useBuildSwitchOperatorOptions(offeredOperators);
+
+  // A key typed or retyped after its operator was chosen keeps the operator that
+  // means the same thing ("=" on a collection is membership) and the value shape
+  // the new operator takes, so retyping never empties a saved condition.
+  useEffect(() => {
+    if (!fieldType) {
+      return;
+    }
+    if (op && allowedOperators.includes(op as ComparisonOperator)) {
+      return;
+    }
+    const equivalent = getEquivalentListOperator(op);
+    const equivalentOffered =
+      !!equivalent && allowedOperators.includes(equivalent);
+    // An operator the type does not offer but the picker can show is left as it
+    // is instead of being replaced by the first one offered: "start with" and
+    // "contains" are different queries, and swapping one for the other silently
+    // changes what the filter matches.
+    if (!equivalentOffered && op && isKnownComparisonOperator(op)) {
+      return;
+    }
+    // A condition with no operator, or one the picker cannot show at all, takes
+    // the type's first operator and that operator's value shape.
+    const nextOp = equivalentOffered
+      ? (equivalent as ComparisonOperator)
+      : allowedOperators[0];
+    const current = form.getValues(`${name}.${index}.value`);
+    form.setValue(`${name}.${index}.op`, nextOp);
+    form.setValue(
+      `${name}.${index}.value`,
+      reshapeOperatorValue(current, nextOp),
+    );
+  }, [allowedOperators, fieldType, form, index, name, op]);
+
   const valueOptions = useMemo(() => {
     const candidateOptions =
       !key ||
@@ -191,13 +256,12 @@ export function MetadataFilterConditions({
   const name = prefix + 'meta_data_filter.manual';
   const logic = prefix + 'meta_data_filter.logic';
   const metadata = useFetchKnowledgeMetadata(kbIds);
+  const fieldTypes = useFetchKnowledgeMetadataFieldTypes(kbIds);
 
   const metadataKeys = useMemo(
     () => Object.keys(metadata.data),
     [metadata.data],
   );
-
-  const switchOperatorOptions = useBuildSwitchOperatorOptions();
 
   const { fields, remove, append } = useFieldArray({
     name,
@@ -209,13 +273,16 @@ export function MetadataFilterConditions({
       if (fields.length === 1) {
         form.setValue(logic, SwitchLogicOperator.And);
       }
+      // Start with an operator the field's type supports, so a list field never
+      // opens on an equality the filter cannot mean.
+      const op = getMetadataTypeOperators(fieldTypes.data[key])[0];
       append({
         key,
-        value: '',
-        op: SwitchOperatorOptions[0].value,
+        value: isMultiValueOperator(op) ? [] : '',
+        op,
       });
     },
-    [append, fields.length, form, logic],
+    [append, fieldTypes.data, fields.length, form, logic],
   );
 
   return (
@@ -265,7 +332,7 @@ export function MetadataFilterConditions({
                 index={index}
                 name={name}
                 remove={remove}
-                switchOperatorOptions={switchOperatorOptions}
+                fieldTypes={fieldTypes.data}
                 metadata={metadata}
                 variableOptions={variableOptions}
               />

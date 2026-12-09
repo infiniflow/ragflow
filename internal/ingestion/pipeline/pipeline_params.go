@@ -100,6 +100,7 @@ var componentParamSchemaKeys = map[string]map[string]struct{}{
 	// operator form omits them for the same reason.
 	strings.ToLower(schema.ComponentNameManualChunker): titleFamilyParamKeys,
 	strings.ToLower(schema.ComponentNameTokenChunker):  extractJSONTags(schema.TokenChunkerParam{}),
+	strings.ToLower(schema.ComponentNameTableChunker):  extractJSONTags(schema.TableChunkerParam{}),
 	strings.ToLower(schema.ComponentNameTokenizer):     extractJSONTags(schema.TokenizerParam{}),
 }
 
