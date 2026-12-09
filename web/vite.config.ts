@@ -1,25 +1,10 @@
 import { inspectorServer } from '@react-dev-inspector/vite-plugin';
 import react from '@vitejs/plugin-react';
-import compression from 'compression';
 import path from 'path';
-import { defineConfig, loadEnv, type ViteDevServer } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import { createHtmlPlugin } from 'vite-plugin-html';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { appName } from './src/conf.json';
-
-function compressXlsViewer({
-  middlewares,
-}: Pick<ViteDevServer, 'middlewares'>) {
-  middlewares.use(
-    '/xls-viewer',
-    compression({
-      filter: (req, res) =>
-        res.statusCode === 200 &&
-        // The spreadsheet engine requests fonts by number, with no MIME type.
-        (/\/fonts\/\d+(?:\?|$)/.test(req.url) || compression.filter(req, res)),
-    }),
-  );
-}
 
 // Inject code location data attributes for react-dev-inspector
 const inspectorBabelPlugin = (): import('vite').Plugin => ({
@@ -78,11 +63,6 @@ export default defineConfig(({ command, mode }) => {
 
   return {
     plugins: [
-      {
-        name: 'compress-xls-viewer',
-        configureServer: compressXlsViewer,
-        configurePreviewServer: compressXlsViewer,
-      },
       inspectorBabelPlugin(),
       react(),
       viteStaticCopy({
