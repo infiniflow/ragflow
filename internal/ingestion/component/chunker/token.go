@@ -45,8 +45,8 @@
 //	    optional overlap (mergeByTokenSizeFromJSON). The JSON and text
 //	    payload paths share the same merge after splitting.
 //
-//	  - JSON-STRUCTURED INPUT (output_format == "json", or the default
-//	    parser-style branch when output_format is unset) is normalized
+//	  - JSON-STRUCTURED INPUT (the parser-produced `json` payload, used when
+//	    no `chunks` payload is present) is normalized
 //	    into the same internal chunk shape via a parallel fan-out.
 //	    Media-context attachment is per-item sequential; merge is
 //	    index-deterministic.
@@ -198,50 +198,23 @@ func (c *TokenChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs 
 	delimPattern := compileDelimPattern(c.param.Delimiters)
 	childrenPattern := compileDelimPattern(c.param.ChildrenDelimiters)
 
-	switch upstream.OutputFormat {
-	case schema.PayloadFormatMarkdown:
-		if upstream.MarkdownResult == nil {
-			return emptyOutputs(), nil
-		}
-		return c.invokeTextPayload(ctx, *upstream.MarkdownResult, delimPattern, childrenPattern), nil
-	case schema.PayloadFormatText:
-		if upstream.TextResult == nil {
-			return emptyOutputs(), nil
-		}
-		return c.invokeTextPayload(ctx, *upstream.TextResult, delimPattern, childrenPattern), nil
-	case schema.PayloadFormatHTML:
-		if upstream.HTMLResult == nil {
-			return emptyOutputs(), nil
-		}
-		return c.invokeTextPayload(ctx, *upstream.HTMLResult, delimPattern, childrenPattern), nil
-	default:
-		// Port of — when the upstream emitted
-		// chunks (output_format == "chunks", e.g. a TitleChunker
-		// feeding into this TokenChunker), consume those chunks rather
-		// than the raw parser json_result. Otherwise fall back to the
-		// structured json_result. This fixes #16812 where a
-		// TitleChunker → TokenChunker chain silently discarded the
-		// chapter-level chunks and re-chunked the raw parser output.
-		var items []schema.ChunkDoc
-		if upstream.OutputFormat == schema.PayloadFormatChunks {
-			items = upstream.Chunks
-		} else {
-			items = upstream.JSONResult
-		}
+	// Select the active payload by data shape: the upstream chunker's
+	// `chunks` win over the parser's raw `json`. This mirrors the historical
+	// #16812 fix without relying on a format discriminator.
+	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 
-		// Re-acquire the source PDF (if the Parser forwarded storage
-		// refs) so image/table sections are cropped on demand rather
-		// than carried through the wire. Best-effort: a nil engine
-		// simply skips cropping.
-		engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
-		if engErr != nil {
-			common.Warn("TokenChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
-		}
-		if engine != nil {
-			defer engine.Close()
-		}
-		return c.invokeJSONPayload(ctx, items, delimPattern, childrenPattern, engine, upstream.FileType), nil
+	// Re-acquire the source PDF (if the Parser forwarded storage
+	// refs) so image/table sections are cropped on demand rather
+	// than carried through the wire. Best-effort: a nil engine
+	// simply skips cropping.
+	engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
+	if engErr != nil {
+		common.Warn("TokenChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
 	}
+	if engine != nil {
+		defer engine.Close()
+	}
+	return c.invokeJSONPayload(ctx, items, delimPattern, childrenPattern, engine, upstream.FileType), nil
 }
 
 func decodeChunkerFromUpstream(inputs map[string]any) (schema.ChunkerFromUpstream, error) {
@@ -354,7 +327,6 @@ func normalizeTitleChunkMaps(chunks []map[string]any) {
 	}
 }
 
-// invokeTextPayload handles plain-text input (output_format in
 // {Markdown,text,html} on the side)
 func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string, delimPattern, childrenPattern *regexp.Regexp) map[string]any {
 	if text == "" {
@@ -625,9 +597,8 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return map[string]any{
-			"output_format": "chunks",
-			"chunks":        []map[string]any{},
-			"_ERROR":        fmt.Sprintf("TokenChunker: %v", err),
+			"chunks": []map[string]any{},
+			"_ERROR": fmt.Sprintf("TokenChunker: %v", err),
 		}
 	}
 	if !customDelim {
@@ -640,7 +611,19 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 	// around it across item boundaries. Attaching per upstream item instead
 	// leaves every media chunk without neighbours, because one item rarely
 	// yields more than one chunk.
-	flat := flatten(perItem)
+	var flat []schema.ChunkDoc
+	if customDelim && hasActiveDelimiter(delimPattern) {
+		maxDelimiterBytes := 0
+		for _, delimiter := range c.param.Delimiters {
+			if len(delimiter) >= 2 && strings.HasPrefix(delimiter, "`") && strings.HasSuffix(delimiter, "`") {
+				delimiter = delimiter[1 : len(delimiter)-1]
+			}
+			maxDelimiterBytes = max(maxDelimiterBytes, len(delimiter))
+		}
+		flat = mergeCustomDelimiterItems(items, perItem, delimPattern, maxDelimiterBytes)
+	} else {
+		flat = flatten(perItem)
+	}
 	// perItem is no longer needed once flattened: drop the [][]ChunkDoc
 	// scaffolding (its sub-slice backing arrays) so it can be collected. The
 	// ChunkDoc values now live solely in flat.
@@ -710,8 +693,7 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 		return emptyOutputs()
 	}
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        schema.ChunkDocsToMaps(materialized),
+		"chunks": schema.ChunkDocsToMaps(materialized),
 	}
 }
 
@@ -733,14 +715,24 @@ func isTextParserSentenceFallback(fileType string, delimiters []string, item sch
 
 func splitTextParserSentences(item schema.ChunkDoc) []schema.ChunkDoc {
 	text := itemTextOrFallback(item)
+	// This path bypasses chunkFromItem, so it needs the same line-ending
+	// normalization the rest of the JSON path applies. Without it the pieces
+	// below — kept verbatim — would carry "\r" into the chunk text of a Windows
+	// document.
+	text = normalizeGeneralNewlines(text)
 	if !sentenceDelimiter.MatchString(text) {
 		return []schema.ChunkDoc{buildChunkDoc(item, "text", text, "", "")}
 	}
 	parts := splitSentencesLossless(text)
 	out := make([]schema.ChunkDoc, 0, len(parts))
 	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" || strings.TrimSpace(sentenceDelimiter.ReplaceAllString(part, "")) == "" {
+		// Keep each sentence piece exactly as split, delimiter included. The
+		// merge that follows joins units with an empty separator because every
+		// unit is expected to carry its own trailing delimiter (the same
+		// contract splitByDelim keeps for bare delimiters); trimming the
+		// delimiter here glued the sentences together — a .txt/.py/.js item with
+		// the default "\n" delimiter lost every newline ("Alpha.Beta.Gamma.").
+		if part == "" {
 			continue
 		}
 		out = append(out, buildChunkDoc(item, "text", part, "", ""))
@@ -754,6 +746,122 @@ func splitTextParserSentences(item schema.ChunkDoc) []schema.ChunkDoc {
 // ---------------------------------------------------------------------------
 // JSON-payload internals
 // ---------------------------------------------------------------------------
+
+// Parser item boundaries separate paragraphs; custom delimiters separate chunks.
+func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.ChunkDoc, pattern *regexp.Regexp, maxDelimiterBytes int) []schema.ChunkDoc {
+	var out []schema.ChunkDoc
+	var pending *schema.ChunkDoc
+	var textBuilder strings.Builder
+	flush := func() {
+		if pending != nil {
+			pending.Text = strings.TrimSpace(textBuilder.String())
+			pending.TKNums = intPtr(tokenizeStr(pending.Text))
+			out = append(out, *pending)
+			pending = nil
+			textBuilder.Reset()
+		}
+	}
+	for i, pieces := range perItem {
+		if itemDocType(items[i]) != "text" {
+			flush()
+			out = append(out, pieces...)
+			continue
+		}
+		text := itemTextOrFallback(items[i])
+		if pending != nil {
+			previous := textBuilder.String()
+			separator := ""
+			if !strings.HasSuffix(previous, "\n") && !strings.HasPrefix(text, "\n") {
+				separator = "\n"
+			}
+			// The window uses configured literal lengths, independent of regex escaping.
+			width := maxDelimiterBytes
+			tailStart := max(0, len(previous)-width)
+			boundary := previous[tailStart:] + separator + text[:min(len(text), width)]
+			oldEnd := len(previous) - tailStart
+			newStart := oldEnd + len(separator)
+			for _, match := range pattern.FindAllStringIndex(boundary, -1) {
+				if match[0] <= oldEnd && match[1] >= newStart && match[1] > oldEnd {
+					textBuilder.Reset()
+					textBuilder.WriteString(previous[:tailStart+min(match[0], oldEnd)])
+					flush()
+					text = text[max(0, match[1]-newStart):]
+					item := items[i]
+					setChunkText(&item, text)
+					pieces = chunkFromItem(item, pattern, false)
+					break
+				}
+			}
+		}
+		matches := pattern.FindAllStringIndex(text, -1)
+		if len(matches) > 0 && strings.TrimSpace(text[:matches[0][0]]) == "" {
+			flush()
+		}
+		for j, piece := range pieces {
+			if j > 0 {
+				flush()
+			}
+			if pending != nil {
+				separator := ""
+				text := textBuilder.String()
+				if !strings.HasSuffix(text, "\n") && !strings.HasPrefix(piece.Text, "\n") {
+					separator = "\n"
+				}
+				if pattern.MatchString(separator) || !mergeChunkMetadata(pending, piece) {
+					flush()
+				} else {
+					textBuilder.WriteString(separator)
+					textBuilder.WriteString(piece.Text)
+					if len(piece.PDFPositions) > 0 {
+						pending.PDFPositions = extendRawJSONArray(pending.PDFPositions, piece.PDFPositions)
+					}
+					if len(piece.Positions) > 0 {
+						pending.Positions = extendRawJSONArray(pending.Positions, piece.Positions)
+					}
+					continue
+				}
+			}
+			pending = &piece
+			textBuilder.WriteString(piece.Text)
+		}
+		if len(matches) > 0 && strings.TrimSpace(text[matches[len(matches)-1][1]:]) == "" {
+			flush()
+		}
+	}
+	flush()
+	return out
+}
+
+func mergeChunkMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) bool {
+	if metadataConflicts(*dst, src) {
+		return false
+	}
+	mergeGeneralMetadata(dst, src)
+	return true
+}
+
+func metadataConflicts(dst, src schema.ChunkDoc) bool {
+	// Conflicting scalar metadata needs separate chunks to remain representable.
+	if (dst.PageNumber != nil && src.PageNumber != nil && *dst.PageNumber != *src.PageNumber) ||
+		(dst.SheetIndex != nil && src.SheetIndex != nil && *dst.SheetIndex != *src.SheetIndex) ||
+		(dst.MediaRef != nil && src.MediaRef != nil && *dst.MediaRef != *src.MediaRef) {
+		return true
+	}
+	for _, pair := range [][2]string{
+		{dst.Layout, src.Layout}, {dst.LayoutType, src.LayoutType}, {dst.LayoutNo, src.LayoutNo},
+		{dst.Sheet, src.Sheet}, {dst.Mom, src.Mom}, {dst.ImgID, src.ImgID}, {dst.Image, src.Image},
+	} {
+		if pair[0] != "" && pair[1] != "" && pair[0] != pair[1] {
+			return true
+		}
+	}
+	for key, value := range src.Extra {
+		if existing, ok := dst.Extra[key]; ok && string(existing) != string(value) {
+			return true
+		}
+	}
+	return false
+}
 
 func separateItemBoundaries(perItem [][]schema.ChunkDoc) {
 	var previous *schema.ChunkDoc
@@ -802,6 +910,9 @@ func chunkFromItem(it schema.ChunkDoc, delimPattern *regexp.Regexp, keepDelim bo
 	}
 	kept := foldWhitespaceSegments(parts)
 	if len(kept) == 0 {
+		if !keepDelim {
+			return nil
+		}
 		return []schema.ChunkDoc{buildChunkDoc(it, "text", txt, "", "")}
 	}
 	// If the item carries PDF positions, slice them proportionally so each

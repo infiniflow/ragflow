@@ -258,6 +258,9 @@ func (c *ZoteroConnector) collectPDFRecords(ctx context.Context, request SyncReq
 		if err != nil {
 			return nil, err
 		}
+		if len(items) == 0 && start < total {
+			return nil, fmt.Errorf("zotero: incomplete attachment listing at offset %d: expected %d total items", start, total)
+		}
 		for _, item := range items {
 			if !zoteroIsPDFAttachment(item) {
 				continue

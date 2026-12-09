@@ -18,9 +18,9 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
-| Data and financial queries | Execute SQL, Yahoo Finance, WenCai | Query databases, market data, or financial screening results. |
+| Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
 
 ## Web Page and Information Retrieval
@@ -113,8 +113,8 @@ Querit Search finds web pages for a query. Configure **API Key** and **Query**, 
 
 | Setting | Description |
 | --- | --- |
-| Result count | Maximum number of documents. Defaults to `10`. |
-| Chunks per document | Number of content chunks requested for each document. |
+| Result count | Maximum number of documents, from 1 to 100. Leave empty to use Querit's default. |
+| Chunks per document | Deprecated option for the number of snippets per document. Leave empty to use Querit's default. Values above `1` require a Querit Enterprise plan. |
 | Sites to include / Sites to exclude | Limit results to selected sites or exclude them. |
 | Time range | Restrict results by date. |
 | Countries to include / Languages to include | Restrict results by country or language. |
@@ -336,6 +336,83 @@ Search1API Crawl reads one web page and returns its title and full content. A co
 #### Output Result
 
 `json` contains the page title, link, content, and any metadata returned by Search1API.
+
+### SearchApi
+
+SearchApi returns Google organic search results through [SearchApi](https://www.searchapi.io) with a title, link, snippet, and, when known, a publication date. When it is added to an Agent as a tool, the node settings are defaults: the Agent can set the time period and the number of results for each call. An API key is required and can be created at [searchapi.io](https://www.searchapi.io). See the [SearchApi Google Search API documentation](https://www.searchapi.io/docs/google) for details.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | Search keywords. |
+| api_key | string | Yes | Empty | SearchApi API key. |
+| time_period | string | No | any | Limit results by publication time: `last_hour`, `last_day`, `last_week`, `last_month`, `last_year`, or `any`. The Agent can override the node value. |
+| country | string | No | us | Google country code, such as `us`, `de`, or `jp`. |
+| language | string | No | en | Google interface language code, such as `en` or `zh-cn`. |
+| top_n | integer | No | 10 | Default number of results, from 1 to 10. The model can override it with max_results, clamped to 1 to 10. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | RAGFlow release |
+| API Key | `<your-searchapi-api-key>` |
+| Time period | last_month |
+| Country | us |
+| Language | en |
+| Top N | 10 |
+
+#### Output Result
+
+`json` contains the returned organic result objects, including `position`, `title`, `link`, `snippet`, `source` and, when known, `date`. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
+
+### SpecStream
+
+SpecStream searches the live web through the [SpecStream Search API](https://specstream.ai/search-api) and returns ranked search sources with titles, URLs, snippets, and optional page text passages. An API key is required and can be created at [specstream.ai](https://specstream.ai).
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | Search question or keywords in everyday words. |
+| passages | boolean | No | false | When true, also return extracted passages from the top matching pages. |
+| api_key | string | Yes | Empty | SpecStream API key. |
+| top_n | integer | No | 10 | Maximum number of results, up to 20. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | RAGFlow Go release |
+| API Key | `<your-specstream-api-key>` |
+| Top N | 10 |
+
+#### Output Result
+
+The output contains titles, URLs, snippets, and optional page text passages returned by SpecStream. `formalized_content` is commonly used as Agent context, while `json` preserves the raw result list.
+
+### SpecStream Extract
+
+SpecStream Extract reads one web page or document (PDF, Word, Excel) through the [SpecStream Extract API](https://specstream.ai/extract-api) and returns its title and main text in Markdown. It uses the same API key as SpecStream.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| url | string | Yes | Empty | The absolute HTTP or HTTPS URL of the page or document to read. As an Agent tool, the Agent supplies the URL. |
+| api_key | string | Yes | Empty | SpecStream API key. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| URL | `https://ragflow.io/docs/dev/` |
+| API Key | `<your-specstream-api-key>` |
+
+#### Output Result
+
+`json` contains the extracted page `url`, `status`, `title`, `text`, `published`, and `read_from` fields returned by SpecStream.
 
 ### Perplexity
 
@@ -762,6 +839,33 @@ The output contains a financial data list that matches the natural-language scre
 Configure the WenCai query service before using this component.
 
 :::
+
+### Datacircle
+
+Datacircle benchmarks GTM APIs, such as email finders, LinkedIn data, phone finders, enrichment, and web search, and lists every plan of each with its price per 1,000 calls and its score out of 100. Use it to find the best or the cheapest provider for a data need. It calls the open [Datacircle API](https://api.datacircle.dev/v1/openapi.json), which needs no API key. See [datacircle.dev](https://datacircle.dev) for every plan.
+
+With no API and no query, it lists every API with its best plan (`GET /apis`). Otherwise it searches the plans (`GET /plans`). When it is added to an Agent as a tool, the node settings are only defaults: the Agent picks the API, the query, and the order for each call.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | No | `{sys.query}` | Words that must all appear in the provider's or the plan's name, such as a provider's name. |
+| api | string | No | Empty | The API whose plans to list, its name or slug, such as `Employee email` or `email-finder`. Leave it and `query` empty to list every API; with a query alone, it searches every API's plans. |
+| sort | string | No | score | `score` puts the best plans first, `price` puts the lowest price per 1,000 first, and `provider` sorts by name. |
+| top_n | integer | No | 10 | Maximum number of plans, up to 50. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| API | email-finder |
+| Sort by | price |
+| Top N | 5 |
+
+#### Output Result
+
+The output lists the plans found, each with its provider, plan, score, price per 1,000, and a link to its page on datacircle.dev, or every API with its best plan. It can be summarized by the Agent or passed to subsequent nodes.
 
 ## Communication and External Systems
 

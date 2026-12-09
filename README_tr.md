@@ -75,7 +75,7 @@
 
 Bulut hizmetimizi [https://cloud.ragflow.io](https://cloud.ragflow.io) adresinden deneyin.
 
-Yerel dağıtım için [Kendi Sunucusunda Barındırma](#-yerel-dağıtım) bölümüne bakın.
+Yerel dağıtım için [Yerel Dağıtım](#-yerel-dağıtım) bölümüne bakın.
 
 <div align="center" style="margin-top:20px;margin-bottom:20px;">
 <img alt="Chunking demonstration" src="https://raw.githubusercontent.com/infiniflow/ragflow-docs/refs/heads/image/image/chunking.gif" width="1200"/>
@@ -86,7 +86,6 @@ Yerel dağıtım için [Kendi Sunucusunda Barındırma](#-yerel-dağıtım) böl
 
 - 2026-11-06 RAGFlow 1.0.0 yayımlandı.
 - 2026-09-29 RAGFlow 1.0.0-rc1 yayımlandı.
-
 - 2026-09-10 Site haritaları üzerinden web içeriği alımı eklendi.
 - 2026-08-19 Belge ve veri kümesi düzeyinde Wiki, Graph, Tree, PageIndex, Mind Map, Timeline ve Skills üretmek için Knowledge Compilation tanıtıldı.
 - 2026-08-19 Low, Medium, High ve Ultra düşünme modlarına sahip Agentic RAG tanıtıldı.
@@ -140,7 +139,7 @@ Diğer güncellemeler için [tam sürüm notlarına](https://ragflow.io/docs/dev
 
 ## 🏠 Yerel Dağıtım
 
-Docker hızlı değerlendirme, entegrasyon testi ve üretim; kaynak kod ise geliştirme ve hata ayıklama için uygundur. Docker Go gerektirmez. Kaynak kod `go.mod` içindeki Go sürümünü, ön yüz ise Node.js ve npm'i gerektirir.
+Docker; hızlı değerlendirme, entegrasyon testi ve üretim ortamları için, kaynak kod ise geliştirme ve hata ayıklama için uygundur. Docker Go gerektirmez. Kaynak kod `go.mod` içindeki Go sürümünü, ön yüz ise Node.js ve npm'i gerektirir.
 
 ### 🐳 Docker Dağıtımı
 
@@ -180,7 +179,7 @@ Docker hızlı değerlendirme, entegrasyon testi ve üretim; kaynak kod ise geli
 
    ```bash
    cd ragflow/docker
-   git checkout v1.0.0
+   git checkout v1.1.0
    docker compose -f docker-compose.yml up -d
    ```
 

@@ -60,6 +60,32 @@ function canvasBackgroundStorageKey(agentId: string): string {
   return `${CanvasBackgroundGlobalKey}:${agentId}`;
 }
 
+const rememberedCanvasBackground = new Map<string, CanvasBackgroundSetting>();
+
+export function rememberCanvasBackground(
+  agentId: string,
+  setting: CanvasBackgroundSetting,
+): void {
+  rememberedCanvasBackground.set(agentId, setting);
+}
+
+export function canvasBackgroundForSave<T>(
+  agentId: string | undefined,
+  dsl: T,
+): T {
+  if (!agentId || !dsl || typeof dsl !== 'object') return dsl;
+  const setting = rememberedCanvasBackground.get(agentId);
+  if (!setting) return dsl;
+  const current = dsl as T & { globals?: Record<string, unknown> };
+  return {
+    ...current,
+    globals: {
+      ...(current.globals ?? {}),
+      [CanvasBackgroundGlobalKey]: setting,
+    },
+  };
+}
+
 export function readStoredCanvasBackground(
   agentId?: string,
 ): CanvasBackgroundSetting | undefined {

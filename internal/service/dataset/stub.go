@@ -20,14 +20,21 @@ package dataset
 
 import (
 	"context"
+	"strings"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
 )
 
-func accessUserContext(ctx context.Context, _ string) (context.Context, bool) {
-	return ctx, false
+func accessUserContext(ctx context.Context, accessUserID string) (context.Context, bool) {
+	accessUserID = strings.TrimSpace(accessUserID)
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if accessUserID == "" || accessUserID == currentUserID || currentUserID == "" {
+		return ctx, false
+	}
+	return permission.WithIdentity(ctx, accessUserID, permission.TenantIDFromContext(ctx)), true
 }
 
 func deleteDatasetChunkRuntimeTxEE(_ context.Context, _ *gorm.DB, _ string) error {
@@ -44,7 +51,7 @@ func (d *DatasetService) seedDatasetBaselineVersionTxEE(_ context.Context, _ *go
 	return nil
 }
 
-func (d *DatasetService) recordDatasetConfigVersionTxEE(_ context.Context, _ *gorm.DB, _, _ *entity.Knowledgebase, _ []entity.JSONMap, _, _ string, _ int64) (int64, error) {
+func (d *DatasetService) recordDatasetConfigVersionTxEE(_ context.Context, _ *gorm.DB, _, _ *entity.Knowledgebase, _ []entity.JSONMap, _, _ string, _ int64, _ entity.JSONMap) (int64, error) {
 	return 0, nil
 }
 

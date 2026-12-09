@@ -63,7 +63,7 @@ import {
   HoverCardTrigger,
 } from '../ui/hover-card';
 import styles from './index.module.less';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { SafeImg } from '@/components/safe-img';
 
 const getChunkIndex = (match: string) => parseCitationIndex(match);
@@ -275,7 +275,7 @@ const MarkdownContent = ({
           <div className={'space-y-2 max-w-[40vw]'}>
             <div
               dangerouslySetInnerHTML={{
-                __html: sanitizeHtmlWithImagesAsText(chunkItem?.content ?? ''),
+                __html: sanitizeChunkText(chunkItem?.content ?? ''),
               }}
               className={classNames(styles.chunkContentText)}
               dir="auto"

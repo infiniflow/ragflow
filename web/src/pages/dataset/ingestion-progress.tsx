@@ -122,6 +122,7 @@ export const IngestionProgressSummary: React.FC<
   }
 
   const terminal = TerminalStatuses.has(data.status);
+  const stageLabel = data.stage?.split(':')[0];
   const percent = Math.max(0, Math.min(100, data.percent || 0));
   const statusLabel = terminal
     ? t(
@@ -167,12 +168,24 @@ export const IngestionProgressSummary: React.FC<
           <IngestionProgressDetailButton datasetId={datasetId} logId={logId} />
         </>
       ) : data.fallback ? (
-        <div className="text-text-secondary text-sm">
-          {t('knowledgeDetails.ingestionProgress.detailUnavailable')}
-          <span className="ml-2">
-            · {t('knowledgeDetails.ingestionProgress.elapsed')}{' '}
-            {formatDuration(data.duration_s)}
-          </span>
+        <div className="flex flex-col gap-1 text-sm">
+          {data.stage ? (
+            <div className="flex items-center justify-between">
+              <span className="text-text-secondary">
+                {t('knowledgeDetails.ingestionProgress.currentStage')}
+              </span>
+              <span className="text-text-primary font-medium min-w-0 break-words">
+                {stageLabel}
+              </span>
+            </div>
+          ) : null}
+          <div className="text-text-secondary">
+            {t('knowledgeDetails.ingestionProgress.detailUnavailable')}
+            <span className="ml-2">
+              · {t('knowledgeDetails.ingestionProgress.elapsed')}{' '}
+              {formatDuration(data.duration_s)}
+            </span>
+          </div>
         </div>
       ) : (
         <>
@@ -181,7 +194,7 @@ export const IngestionProgressSummary: React.FC<
               {t('knowledgeDetails.ingestionProgress.currentStage')}
             </span>
             <span className="text-text-primary text-sm font-medium min-w-0 break-words">
-              {data.stage}
+              {stageLabel}
               {unitLabel ? ` · ${unitLabel}` : ''}
             </span>
           </div>

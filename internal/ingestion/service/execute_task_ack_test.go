@@ -36,6 +36,7 @@ type fakeTaskHandle struct {
 }
 
 func (f *fakeTaskHandle) GetMessage() common.TaskMessage { return f.msg }
+func (f *fakeTaskHandle) Subject() string                { return "" }
 
 func (f *fakeTaskHandle) Ack() error {
 	f.mu.Lock()

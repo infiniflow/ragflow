@@ -66,8 +66,9 @@ const AvailableSourceCard = ({ source, onAdd }: AvailableSourceCardProps) => {
       </TruncatedText>
 
       <Button
+        variant="ghost"
         size="icon-sm"
-        className="ml-auto shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+        className="ml-auto shrink-0 self-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
         aria-label={t('setting.add')}
         onClick={handleButtonClick}
       >

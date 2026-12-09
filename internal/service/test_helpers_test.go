@@ -88,6 +88,8 @@ func setupServiceTestDB(t *testing.T) *gorm.DB {
 		&entity.ChatSession{},
 		&entity.ConversationMessage{},
 		&entity.ConversationReference{},
+		// The metadata field types endpoint reads the recorded per-dataset rows.
+		&entity.DatasetMetadataField{},
 	); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}

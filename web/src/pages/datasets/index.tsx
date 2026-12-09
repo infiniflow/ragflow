@@ -37,7 +37,7 @@ export default function Datasets() {
 
   const {
     kbs,
-    total_datasets,
+    total,
     pagination,
     setPagination,
     handleInputChange,
@@ -115,9 +115,12 @@ export default function Datasets() {
             filters={owners}
             onChange={handleFilterSubmit}
           >
-            <Button onClick={showModal}>
-              <Plus className="size-[1em]" />
-              {t('knowledgeList.createKnowledgeBase')}
+            <Button
+              size="icon"
+              onClick={showModal}
+              aria-label={t('knowledgeList.createKnowledgeBase')}
+            >
+              <Plus />
             </Button>
           </NavGroupListFilterBar>
         </header>
@@ -143,7 +146,7 @@ export default function Datasets() {
             <footer className="mt-4 px-5 pb-5">
               <RAGFlowPagination
                 {...pick(pagination, 'current', 'pageSize')}
-                total={total_datasets}
+                total={total}
                 onChange={handlePageChange}
               />
             </footer>

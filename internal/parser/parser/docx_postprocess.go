@@ -1,12 +1,9 @@
 package parser
 
 import (
-	"archive/zip"
-	"bytes"
 	"encoding/json"
-	"encoding/xml"
-	"io"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -23,6 +20,72 @@ type docxOutline struct {
 // (\.{2,}|…{2,}|·{2,}|[ ]{2,})\s*\d+\s*$.
 var dotPageNumberPattern = regexp.MustCompile(`(\.{2,}|…{2,}|·{2,}|[ ]{2,})\s*\d+\s*$`)
 
+var (
+	docxTOCEntryStylePattern = regexp.MustCompile(`(?i)^toc\s*\d+$`)
+	docxTOCTitleStylePattern = regexp.MustCompile(`(?i)^toc\s*heading$`)
+	docxTOCPageNumberPattern = regexp.MustCompile(`\t *(?:\d+|(?i:[ivxlcdm]+))\s*$`)
+)
+
+func (ir docxIRDocument) hasTOCEntries(fields map[docxTOCEntryKey]int) bool {
+	for _, section := range ir.Sections {
+		for _, el := range section.Elements {
+			if el.isTOCEntry(fields) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (el docxIRElement) isTOCEntry(fields map[docxTOCEntryKey]int) bool {
+	return el.Type == "paragraph" && (docxTOCEntryStylePattern.MatchString(strings.TrimSpace(el.Style)) ||
+		(len(fields) > 0 && fields[el.tocEntryKey()] > 0))
+}
+
+func (el docxIRElement) tocEntryKey() docxTOCEntryKey {
+	runs := el.contentRuns()
+	for _, run := range runs {
+		label, _, _ := strings.Cut(run.Text, "\t")
+		if run.Type == "text" && strings.HasPrefix(run.Hyperlink, "#_Toc") && strings.TrimSpace(label) != "" {
+			text := joinDOCXIRRuns(runs)
+			if docxTOCPageNumberPattern.MatchString(text) {
+				return docxTOCEntryKey{anchor: run.Hyperlink, text: strings.TrimSpace(text)}
+			}
+			break
+		}
+	}
+	return docxTOCEntryKey{}
+}
+
+// Match field results to IR conservatively: if Word also put an identical
+// paragraph outside the field, there is no way to tell which IR copy is which.
+func (ir docxIRDocument) unambiguousTOCFieldEntries(data []byte) map[docxTOCEntryKey]int {
+	if len(data) == 0 {
+		return nil
+	}
+	counts := make(map[docxTOCEntryKey]int)
+	for _, sec := range ir.Sections {
+		for _, el := range sec.Elements {
+			if el.Type == "paragraph" || el.Type == "heading" {
+				key := el.tocEntryKey()
+				if key.anchor != "" {
+					counts[key]++
+				}
+			}
+		}
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	fields := readDOCXTOCFieldEntries(data)
+	for key, count := range fields {
+		if counts[key] != count {
+			delete(fields, key)
+		}
+	}
+	return fields
+}
+
 // extractDOCXOutlines parses the office_oxide IR JSON and returns
 // heading outlines (title + 0-based level). Mirrors Python
 // rag/flow/parser/utils.py:77-89 extract_word_outlines.
@@ -31,6 +94,10 @@ func extractDOCXOutlines(irJSON string) []docxOutline {
 	if err := json.Unmarshal([]byte(irJSON), &ir); err != nil {
 		return nil
 	}
+	return ir.outlines()
+}
+
+func (ir docxIRDocument) outlines() []docxOutline {
 	var outlines []docxOutline
 	for _, sec := range ir.Sections {
 		for _, el := range sec.Elements {
@@ -61,182 +128,40 @@ func extractDOCXOutlines(irJSON string) []docxOutline {
 //     or the "dots + page number" regex.
 //  3. Finally run removeContentsTable as a fallback sweep.
 func removeTOCWord(items []map[string]any, outlines []docxOutline, eng bool) []map[string]any {
-	if len(outlines) == 0 {
-		return removeContentsTable(items, eng)
-	}
-
-	outlineTitles := make([]string, 0, len(outlines))
-	for _, o := range outlines {
-		t := strings.ToLower(strings.TrimSpace(o.Title))
-		if t != "" {
-			outlineTitles = append(outlineTitles, t)
-		}
-	}
-
-	if len(outlineTitles) > 0 {
-		// Logical-deletion view: mark instead of O(n) append-shift, compact once.
-		alive := make([]bool, len(items))
-		for i := range alive {
-			alive[i] = true
-		}
-		next := func(from int) int {
-			for from < len(items) && !alive[from] {
-				from++
-			}
-			return from
-		}
-		i := 0
-		for i < len(items) {
-			i = next(i)
-			if i >= len(items) {
-				break
-			}
-			text := strings.ToLower(strings.TrimSpace(itemText(items[i])))
-			normalized := whitespacePattern.ReplaceAllString(strings.SplitN(text, "@@", 2)[0], "")
-			if !tocHeadingPattern.MatchString(normalized) {
-				i++
-				continue
-			}
-			// Drop the TOC heading.
-			alive[i] = false
-			// Drop following entries matching outline-title prefix
-			// or dot+page-number pattern.
-			for i = next(i); i < len(items); {
-				raw := itemText(items[i])
-				normalized := strings.ToLower(strings.TrimSpace(strings.SplitN(raw, "@@", 2)[0]))
-				if normalized == "" {
-					alive[i] = false
-					i = next(i)
-					continue
-				}
-				matched := false
-				for _, title := range outlineTitles {
-					if strings.HasPrefix(normalized, title) || strings.HasPrefix(title, normalized) {
-						matched = true
-						break
-					}
-				}
-				if matched || dotPageNumberPattern.MatchString(raw) {
-					alive[i] = false
-					i = next(i)
-					continue
-				}
-				break
-			}
-			break
-		}
-		w := 0
-		for i := range items {
-			if alive[i] {
-				items[w] = items[i]
-				w++
-			}
-		}
-		// Clear the vacated tail so removed item maps are not retained by the
-		// backing array beyond the surviving slice length.
-		clear(items[w:])
-		items = items[:w]
-	}
-
+	items, _ = removeTOCWordOutline(items, outlines)
 	return removeContentsTable(items, eng)
 }
 
-// whitespaceCollapsePattern collapses runs of whitespace (spaces,
-// tabs, newlines) into a single space — mirrors Python
-// re.sub(r"\s+", " ", text).strip() used in
-// extract_docx_header_footer_texts (utils.py:210,229).
-var whitespaceCollapsePattern = regexp.MustCompile(`\s+`)
-
-// extractDOCXHeaderFooterTexts opens the docx ZIP, reads every
-// word/header*.xml and word/footer*.xml part, and returns the set
-// of normalized text strings found inside <w:t> elements. Mirrors
-// Python rag/flow/parser/utils.py:38-53
-// extract_docx_header_footer_texts (python-docx sections[].header/
-// footer paragraphs + tables).
-func extractDOCXHeaderFooterTexts(data []byte) map[string]bool {
-	texts := make(map[string]bool)
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return texts
-	}
-	for _, f := range zr.File {
-		name := f.Name
-		if !strings.HasPrefix(name, "word/") {
-			continue
-		}
-		base := name[len("word/"):]
-		if !strings.HasPrefix(base, "header") && !strings.HasPrefix(base, "footer") {
-			continue
-		}
-		if !strings.HasSuffix(base, ".xml") {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			continue
-		}
-		text := extractWtTextFromXML(rc)
-		rc.Close()
-		normalized := strings.TrimSpace(whitespaceCollapsePattern.ReplaceAllString(text, " "))
-		if normalized != "" {
-			texts[normalized] = true
+// removeTOCWordOutline reports whether it consumed the first TOC heading,
+// so DOCX section boundaries do not restart this pass.
+func removeTOCWordOutline(items []map[string]any, outlines []docxOutline) ([]map[string]any, bool) {
+	outlineTitles := make([]string, 0, len(outlines))
+	for _, o := range outlines {
+		if title := strings.ToLower(strings.TrimSpace(o.Title)); title != "" {
+			outlineTitles = append(outlineTitles, title)
 		}
 	}
-	return texts
-}
+	if len(outlineTitles) == 0 {
+		return items, false
+	}
 
-// extractWtTextFromXML decodes the XML stream and concatenates the
-// content of every <w:t> element (the WordprocessingML text node).
-func extractWtTextFromXML(r io.Reader) string {
-	dec := xml.NewDecoder(r)
-	var sb strings.Builder
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			break
-		}
-		start, ok := tok.(xml.StartElement)
-		if !ok {
+	for i, item := range items {
+		text := strings.ToLower(strings.TrimSpace(itemText(item)))
+		normalized := whitespacePattern.ReplaceAllString(strings.SplitN(text, "@@", 2)[0], "")
+		if !tocHeadingPattern.MatchString(normalized) {
 			continue
 		}
-		if start.Name.Local != "t" {
-			continue
-		}
-		// The next token inside <w:t>...</w:t> is CharData.
-		for {
-			inner, err := dec.Token()
-			if err != nil {
-				return sb.String()
-			}
-			switch it := inner.(type) {
-			case xml.CharData:
-				sb.Write(it)
-			case xml.EndElement:
-				if it.Name.Local == "t" {
-					goto nextToken
-				}
+		end := i + 1
+		for ; end < len(items); end++ {
+			raw := itemText(items[end])
+			normalized := strings.ToLower(strings.TrimSpace(strings.SplitN(raw, "@@", 2)[0]))
+			if normalized != "" && !dotPageNumberPattern.MatchString(raw) && !slices.ContainsFunc(outlineTitles, func(title string) bool {
+				return strings.HasPrefix(normalized, title) || strings.HasPrefix(title, normalized)
+			}) {
+				break
 			}
 		}
-	nextToken:
+		return slices.Delete(items, i, end), true
 	}
-	return sb.String()
-}
-
-// removeDOCXHeaderFooterSections drops items whose normalized text
-// exactly matches a header/footer text string. Mirrors Python
-// rag/flow/parser/utils.py:56-67 remove_header_footer_docx_sections.
-func removeDOCXHeaderFooterSections(items []map[string]any, hfTexts map[string]bool) []map[string]any {
-	if len(hfTexts) == 0 {
-		return items
-	}
-	filtered := items[:0]
-	for _, item := range items {
-		text := itemText(item)
-		normalized := strings.TrimSpace(whitespaceCollapsePattern.ReplaceAllString(text, " "))
-		if normalized != "" && hfTexts[normalized] {
-			continue
-		}
-		filtered = append(filtered, item)
-	}
-	return filtered
+	return items, false
 }

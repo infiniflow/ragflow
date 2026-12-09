@@ -18,10 +18,11 @@ package datasetversion
 
 import "ragflow/internal/entity"
 
-// contentKinds are the version kinds a dataset's content produces: documents
-// and chunks. They record that the content changed, not the configuration, so a
-// restore cannot replay them — the configuration snapshot they carry is the one
-// the change was made under, not something to write back.
+// contentKinds are the version kinds a dataset's content produces: documents,
+// chunks, and compiled wiki pages. They record that the content changed, not the
+// configuration, so the configuration snapshot they carry is the one the change
+// was made under rather than something to write back. Whether a restore also
+// moves the content is the separate question RestoresContent answers.
 var contentKinds = map[string]struct{}{
 	entity.DatasetVersionKindUpload:           {},
 	entity.DatasetVersionKindDelete:           {},
@@ -39,11 +40,13 @@ var contentKinds = map[string]struct{}{
 	entity.DatasetVersionKindDocumentEnable:   {},
 	entity.DatasetVersionKindDocumentDisable:  {},
 	entity.DatasetVersionKindArtifactEdit:     {},
+	entity.DatasetVersionKindArtifactRegen:    {},
 }
 
-// IsContentKind reports whether kind describes a content change - documents or
-// chunks. It classifies a version for its label and its change set; whether a
-// restore moves content is a different question, answered by RestoresContent.
+// IsContentKind reports whether kind describes a content change - documents,
+// chunks, or compiled wiki pages. It classifies a version for its label and its
+// change set; whether a restore moves content is a different question, answered
+// by RestoresContent.
 func IsContentKind(kind string) bool {
 	_, ok := contentKinds[kind]
 	return ok
@@ -70,6 +73,7 @@ var recordedVersionKinds = map[string]struct{}{
 	entity.DatasetVersionKindDocumentEnable:   {},
 	entity.DatasetVersionKindDocumentDisable:  {},
 	entity.DatasetVersionKindArtifactEdit:     {},
+	entity.DatasetVersionKindArtifactRegen:    {},
 	entity.DatasetVersionKindRestore:          {},
 	entity.DatasetVersionKindDatasetConfig:    {},
 	entity.DatasetVersionKindDocumentConfig:   {},

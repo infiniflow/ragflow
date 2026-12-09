@@ -7,8 +7,9 @@ import { Card } from '@/components/ui/card';
 import { useTranslate } from '@/hooks/common-hooks';
 import { useTestRetrieval } from '@/hooks/use-knowledge-request';
 import { ITestingChunk } from '@/interfaces/database/dataset';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { t } from 'i18next';
+import classNames from 'classnames';
 import camelCase from 'lodash/camelCase';
 import { useMemo } from 'react';
 
@@ -86,11 +87,15 @@ export function TestingResult({
                   <Card className="px-5 py-2.5 bg-transparent shadow-none">
                     <ChunkTitle item={x}></ChunkTitle>
                     <div
-                      className="!mt-2.5 whitespace-pre-wrap [&_em]:text-accent-primary [&_em]:not-italic"
+                      className={classNames(
+                        '!mt-2.5 overflow-x-auto scrollbar-thin whitespace-pre-wrap text-base',
+                        '[&_em]:text-accent-primary [&_em]:not-italic',
+                        '[&_table]:w-full [&_table]:min-w-max [&_table]:border-collapse [&_table]:text-sm',
+                        '[&_th]:border [&_th]:border-border-button [&_th]:bg-bg-card [&_th]:px-2 [&_th]:py-1 [&_th]:text-left',
+                        '[&_td]:border [&_td]:border-border-button [&_td]:px-2 [&_td]:py-1 [&_td]:whitespace-nowrap',
+                      )}
                       dangerouslySetInnerHTML={{
-                        __html: sanitizeHtmlWithImagesAsText(
-                          x.highlight || x.content,
-                        ),
+                        __html: sanitizeChunkText(x.highlight || x.content),
                       }}
                     />
                     <div className="mt-2.5 text-right text-xs text-text-sub-title-invert">
@@ -121,3 +126,9 @@ export function TestingResult({
     </article>
   );
 }
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - Style retrieval result tables and make wide tables horizontally scrollable;
+ *   this page-specific markup cannot be replaced by an overlay.
+ */

@@ -41,15 +41,16 @@ type APIKeyResponse struct {
 	UpdateDate *time.Time `json:"update_date,omitempty"`
 }
 
-// ListAPIKeys list all API keys for a tenant
+// ListAPIKeys lists the caller’s keys in the current tenant.
 func (s *SystemService) ListAPIKeys(ctx context.Context) ([]*APIKeyResponse, error) {
 	tenantID, err := requireCurrentTenantID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	APITokenDAO := dao.NewAPITokenDAO()
-	keys, err := APITokenDAO.GetByTenantID(ctx, dao.DB, tenantID)
-	if err != nil {
+	userID := permission.UserIDFromContext(ctx)
+	var keys []*entity.APIToken
+	scope := dao.DB.WithContext(ctx).Where("tenant_id = ? AND user_id = ?", tenantID, userID)
+	if err := scope.Find(&keys).Error; err != nil {
 		return nil, err
 	}
 
@@ -59,7 +60,7 @@ func (s *SystemService) ListAPIKeys(ctx context.Context) ([]*APIKeyResponse, err
 		if beta == nil || *beta == "" {
 			generatedBeta := common.GenerateBetaAPIToken()
 			if err = dao.DB.WithContext(ctx).Model(&entity.APIToken{}).
-				Where("tenant_id = ? AND token = ?", tenantID, key.Token).
+				Where("tenant_id = ? AND user_id = ? AND token = ?", tenantID, userID, key.Token).
 				Updates(map[string]interface{}{
 					"beta": generatedBeta,
 				}).Error; err != nil {
@@ -146,12 +147,13 @@ func (s *SystemService) DeleteAPIKey(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	APITokenDAO := dao.NewAPITokenDAO()
-	_, err = APITokenDAO.DeleteByTenantIDAndToken(ctx, dao.DB, tenantID, key)
-	if err == nil {
+	result := dao.DB.WithContext(ctx).
+		Where("tenant_id = ? AND user_id = ? AND token = ?", tenantID, permission.UserIDFromContext(ctx), key).
+		Delete(&entity.APIToken{})
+	if result.Error == nil && result.RowsAffected > 0 {
 		if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
 			billingService.DeleteRateLimitKeys(ctx, key)
 		}
 	}
-	return err
+	return result.Error
 }

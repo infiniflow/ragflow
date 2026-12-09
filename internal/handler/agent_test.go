@@ -363,6 +363,7 @@ func TestCreateAgentSessionSourceAndAgentBinding(t *testing.T) {
 		wantSource  string
 	}{
 		{name: "channel source is server controlled", requestBody: `{"source":"chat_channel"}`, wantSource: string(entity.AgentSessionSourceAgent)},
+		{name: "embed source is server controlled", requestBody: `{"source":"embed_web"}`, wantSource: string(entity.AgentSessionSourceAgent)},
 		{name: "custom source is preserved", requestBody: `{"source":"sdk"}`, wantSource: "sdk"},
 		{name: "missing source defaults to agent", requestBody: `{}`, wantSource: string(entity.AgentSessionSourceAgent)},
 	}
@@ -503,7 +504,7 @@ type fakeAgentService struct {
 
 // agentServiceIface is the minimum interface the handler depends on.
 type agentServiceIface interface {
-	ListAgents(userID, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string, canvasCategory string, tags []string) (*service.ListAgentsResponse, common.ErrorCode, error)
+	ListAgents(userID, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string, canvasCategory string, tags []string, permissionFilter int32) (*service.ListAgentsResponse, common.ErrorCode, error)
 	ListTemplates() ([]*entity.CanvasTemplate, error)
 }
 
@@ -518,7 +519,7 @@ func (h *agentHandlerTestable) listAgents(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
-	result, code, err := h.svc.ListAgents(user.ID, "", 0, 0, "create_time", true, nil, "", nil)
+	result, code, err := h.svc.ListAgents(user.ID, "", 0, 0, "create_time", true, nil, "", nil, 0)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -542,7 +543,7 @@ func (h *agentHandlerTestable) listTemplates(c *gin.Context) {
 	common.RespondSuccessList(c, templates, "success")
 }
 
-func (f *fakeAgentService) ListAgents(userID, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string, canvasCategory string, tags []string) (*service.ListAgentsResponse, common.ErrorCode, error) {
+func (f *fakeAgentService) ListAgents(userID, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string, canvasCategory string, tags []string, permissionFilter int32) (*service.ListAgentsResponse, common.ErrorCode, error) {
 	return f.result, f.code, f.err
 }
 
@@ -615,7 +616,7 @@ type fullFakeAgentService struct {
 	versions []*entity.UserCanvasVersion
 }
 
-func (f *fullFakeAgentService) ListAgents(string, string, int, int, string, bool, []string, string, []string) (*service.ListAgentsResponse, common.ErrorCode, error) {
+func (f *fullFakeAgentService) ListAgents(string, string, int, int, string, bool, []string, string, []string, int32) (*service.ListAgentsResponse, common.ErrorCode, error) {
 	return &service.ListAgentsResponse{}, common.CodeSuccess, nil
 }
 func (f *fullFakeAgentService) CreateAgent(context.Context, string, *service.CreateAgentRequest) (*entity.UserCanvas, common.ErrorCode, error) {
@@ -772,10 +773,8 @@ var _ = func() bool {
 // both surface as CodeOperatingError(103) with the same "Make sure you
 // have permission to access the agent." message, so the front-end
 // cannot use the response code to distinguish a missing canvas from a
-// foreign one. This matches the Python agent API's
-// _require_canvas_access_sync / _require_canvas_owner_sync decorators
-// (api/apps/restful_apis/agent_api.py:74-100). ErrAgentNotOwner is the
-// owner-level sentinel used by DeleteAgent only.
+// foreign one. The access and ownership checks share that same message.
+// ErrAgentNotOwner is the owner-level sentinel used by DeleteAgent only.
 //
 // Storage failures use a generic message even when a wrapped cause contains
 // database diagnostics; errors.Is must still find the classification sentinel.
@@ -1192,8 +1191,7 @@ func TestAgentChatCompletions_EmptyOutputReturnsGeneratedSession(t *testing.T) {
 // TestAgentChatCompletions_DerivesUserInputFromMessages covers the
 // fallback path: the request omits `query` but supplies `messages`
 // with a trailing user message. The handler must use that message's
-// content as the user input — mirrors the Python derivation in
-// api/apps/restful_apis/agent_api.py:1258.
+// content as the user input.
 func TestAgentChatCompletions_DerivesUserInputFromMessages(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

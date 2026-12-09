@@ -34,6 +34,9 @@ type Message struct {
 	FunctionCall interface{}              `json:"function_call,omitempty"`
 	Refusal      interface{}              `json:"refusal,omitempty"`
 	Audio        interface{}              `json:"audio,omitempty"`
+
+	// Providers that support replaying reasoning serialize it alongside the assistant turn.
+	ReasoningContent string `json:"-"`
 }
 
 // ToolCallSession mirrors Python's common.mcp_tool_call_conn.ToolCallSession protocol.
@@ -225,18 +228,34 @@ type NoulCriteria struct {
 }
 
 type Choice struct {
-	Instructions any
-	Criteria     any
+	Instructions any `json:"instructions"`
+	Criteria     any `json:"criteria"`
 }
 
 func (Choice) isQuestion() {}
 
+func (q Choice) MarshalJSON() ([]byte, error) {
+	type question Choice
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "choice", question: question(q)})
+}
+
 type Score struct {
-	Instructions any
-	Criteria     any
+	Instructions any `json:"instructions"`
+	Criteria     any `json:"criteria"`
 }
 
 func (Score) isQuestion() {}
+
+func (q Score) MarshalJSON() ([]byte, error) {
+	type question Score
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "score", question: question(q)})
+}
 
 type Box struct {
 	Instructions any
@@ -253,8 +272,13 @@ type DecideRequest struct {
 const MaxDecisionQuestions = 16
 
 type DecisionAnswer struct {
-	Type string   `json:"type"`
-	Noul *float64 `json:"noul"`
+	Type          string             `json:"type"`
+	Noul          *float64           `json:"noul,omitempty"`
+	Choice        *string            `json:"choice,omitempty"`
+	Score         *float64           `json:"score,omitempty"`
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	Confidence    *float64           `json:"confidence,omitempty"`
+	Legend        map[string]string  `json:"legend,omitempty"`
 }
 
 type DecideResponse struct {
@@ -318,6 +342,9 @@ type ChatConfig struct {
 	ModelClass       *string
 	Effort           *string
 	Verbosity        *string
+	// RequireThinkingOff distinguishes an explicit off request from the default
+	// false Thinking value supplied when no preference was given.
+	RequireThinkingOff bool `json:"-"`
 	// JSONMode asks an OpenAI-compatible provider for a JSON object reply
 	// (`response_format: {"type": "json_object"}`). Knowledge compilation sets
 	// it so a prose reply does not fail JSON parsing. nil leaves the request
@@ -429,9 +456,13 @@ func usageFor(info *ModelInfo, usage *common.ModelUsage) *common.ModelUsage {
 
 // EmbeddingModel wraps a ModelDriver with embedding-specific configuration
 type EmbeddingModel struct {
-	ModelDriver  ModelDriver
-	ModelName    *string
-	APIConfig    *APIConfig
+	ModelDriver ModelDriver
+	ModelName   *string
+	APIConfig   *APIConfig
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID      string
 	MaxTokens    int  // Max input tokens for the embedding model, used for text truncation
 	MaxBatchSize *int // Max texts per driver request; Embed resolves nil from the provider capability
 	info         *ModelInfo
@@ -448,9 +479,12 @@ func NewEmbeddingModel(driver ModelDriver, modelName *string, apiConfig *APIConf
 }
 
 // NewEmbeddingModelWithInfo creates an embedding model with resolved metadata.
-func NewEmbeddingModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, maxTokens int, info *ModelInfo) *EmbeddingModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewEmbeddingModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, maxTokens int, info *ModelInfo, modelID string) *EmbeddingModel {
 	model := NewEmbeddingModel(driver, modelName, apiConfig, maxTokens)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	if info != nil && info.Catalog != nil {
 		model.MaxBatchSize = info.Catalog.MaxBatchSize
 	}
@@ -574,7 +608,11 @@ type RerankModel struct {
 	ModelDriver ModelDriver
 	ModelName   *string
 	APIConfig   *APIConfig
-	MaxTokens   int
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID   string
+	MaxTokens int
 
 	limiter    tokenizer.Limiter
 	limiterErr error
@@ -597,9 +635,12 @@ func NewRerankModel(driver ModelDriver, modelName *string, apiConfig *APIConfig,
 }
 
 // NewRerankModelWithInfo creates a rerank model with resolved metadata.
-func NewRerankModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, maxTokens int, info *ModelInfo) *RerankModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewRerankModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, maxTokens int, info *ModelInfo, modelID string) *RerankModel {
 	model := NewRerankModel(driver, modelName, apiConfig, maxTokens)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	// Rebuild the limiter now that the provider is known: it is part of the
 	// calibration key (see quotaKeyFor), and it was built without it above.
 	model.initLimiter()
@@ -730,7 +771,11 @@ type OCRModel struct {
 	ModelDriver ModelDriver
 	ModelName   *string
 	APIConfig   *APIConfig
-	info        *ModelInfo
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID string
+	info    *ModelInfo
 }
 
 // NewOCRModel creates an OCR model wrapper.
@@ -739,9 +784,12 @@ func NewOCRModel(driver ModelDriver, modelName *string, apiConfig *APIConfig) *O
 }
 
 // NewOCRModelWithInfo creates an OCR model with resolved metadata.
-func NewOCRModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo) *OCRModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewOCRModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo, modelID string) *OCRModel {
 	model := NewOCRModel(driver, modelName, apiConfig)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	return model
 }
 
@@ -766,7 +814,11 @@ type ASRModel struct {
 	ModelDriver ModelDriver
 	ModelName   *string
 	APIConfig   *APIConfig
-	info        *ModelInfo
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID string
+	info    *ModelInfo
 }
 
 // NewASRModel creates a new ASRModel.
@@ -775,9 +827,12 @@ func NewASRModel(driver ModelDriver, modelName *string, apiConfig *APIConfig) *A
 }
 
 // NewASRModelWithInfo creates an ASR model with resolved metadata.
-func NewASRModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo) *ASRModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewASRModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo, modelID string) *ASRModel {
 	model := NewASRModel(driver, modelName, apiConfig)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	return model
 }
 
@@ -804,7 +859,11 @@ type TTSModel struct {
 	ModelDriver ModelDriver
 	ModelName   *string
 	APIConfig   *APIConfig
-	info        *ModelInfo
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID string
+	info    *ModelInfo
 }
 
 // NewTTSModel creates a new TTSModel.
@@ -813,9 +872,12 @@ func NewTTSModel(driver ModelDriver, modelName *string, apiConfig *APIConfig) *T
 }
 
 // NewTTSModelWithInfo creates a TTS model with resolved metadata.
-func NewTTSModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo) *TTSModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewTTSModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo, modelID string) *TTSModel {
 	model := NewTTSModel(driver, modelName, apiConfig)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	return model
 }
 
@@ -857,7 +919,11 @@ type ChatModel struct {
 	ModelName   *string
 	APIConfig   *APIConfig
 	ToolConfig  *ToolConfig
-	info        *ModelInfo
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID string
+	info    *ModelInfo
 }
 
 // NewChatModel creates a new ChatModel
@@ -870,9 +936,12 @@ func NewChatModel(driver ModelDriver, modelName *string, apiConfig *APIConfig) *
 }
 
 // NewChatModelWithInfo creates a chat model with resolved metadata.
-func NewChatModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo) *ChatModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewChatModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo, modelID string) *ChatModel {
 	model := NewChatModel(driver, modelName, apiConfig)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	return model
 }
 

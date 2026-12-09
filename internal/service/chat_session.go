@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"math"
 
-	"ragflow/internal/agentic_rag"
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/permission"
@@ -57,6 +56,9 @@ type chatSessionStore interface {
 
 type chatSessionPermissionChecker interface {
 	resourceScopeChecker
+	CheckFeature(context.Context, permission.Feature, permission.Action) error
+	CheckTenant(context.Context, string, permission.TenantRequirement) error
+	CheckResourcePermission(context.Context, permission.ResourceRef, int32) error
 	FilterResources(context.Context, []permission.ResourceRef, permission.Operation) ([]permission.ResourceRef, error)
 }
 
@@ -71,13 +73,11 @@ type chatModelInfoResolver interface {
 }
 
 // chunkFeedbackApplier is the dispatch seam for chunk-level feedback
-// persistence. Mirrors the Python ChunkFeedbackService.apply_feedback
-// (api/db/services/chunk_feedback_service.py) call site at
-// api/apps/restful_apis/chat_api.py — that handler records the thumb
-// vote against every chunk that produced the assistant message, in
-// addition to the session-level thumbup field. Production uses
-// *ChatSessionService itself via applyChunkFeedback; tests can swap
-// in a fake by setting ChatSessionService.chunkFeedbackApplier.
+// persistence. apply_feedback records the thumb vote against every chunk
+// that produced the assistant message, in addition to the session-level
+// thumbup field. Production uses *ChatSessionService itself via
+// applyChunkFeedback; tests can swap in a fake by setting
+// ChatSessionService.chunkFeedbackApplier.
 type chunkFeedbackApplier interface {
 	applyChunkFeedback(ctx context.Context, tenantID string, reference map[string]interface{}, isPositive bool) (map[string]interface{}, error)
 }
@@ -198,7 +198,7 @@ func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID s
 	if session.DialogID != chatID {
 		return nil, common.CodeDataError, errors.New("session does not belong to this chat")
 	}
-	if err = authorizeChatSessionOwner(ctx, chatID, session, permission.OperationUpdate, s.permissionChecker); err != nil {
+	if err = authorizeChatSessionRead(ctx, chatID, session, s.permissionChecker); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
@@ -221,7 +221,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, chatID string, r
 	if userID == "" {
 		return nil, common.CodeUnauthorized, permission.ErrUnauthenticated
 	}
-	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationUse); err != nil {
+	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
@@ -242,10 +242,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, chatID string, r
 		}
 		name = strings.TrimSpace(nameStr)
 	}
-	nameRunes := []rune(name)
-	if len(nameRunes) > 255 {
-		name = string(nameRunes[:255])
-	}
+	name = utility.TruncateRunes(name, 255)
 
 	prologue := ""
 	if dialog.PromptConfig != nil {
@@ -306,7 +303,9 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, chatID string, 
 			}
 			sessionIDs = sessionIDs[:0]
 			for _, session := range sessions {
-				sessionIDs = append(sessionIDs, session.ID)
+				if session.Source != entity.ChatSessionSourceEmbedWeb {
+					sessionIDs = append(sessionIDs, session.ID)
+				}
 			}
 			if len(sessionIDs) == 0 {
 				return map[string]interface{}{}, "success", common.CodeSuccess, nil
@@ -331,6 +330,10 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, chatID string, 
 		if werr := authorizeChatSessionOwner(ctx, chatID, session, permission.OperationDelete, s.permissionChecker); werr != nil {
 			_, normalizedErr := permissionresponse.NormalizeHidden(werr)
 			errorsList = append(errorsList, fmt.Sprintf("%s: %s", normalizedErr, sid))
+			continue
+		}
+		if session.Source == entity.ChatSessionSourceEmbedWeb {
+			errorsList = append(errorsList, fmt.Sprintf("%s: %s", errEmbedWebSessionReadOnly, sid))
 			continue
 		}
 
@@ -467,9 +470,12 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, chatID, sessionI
 		return nil, common.CodeServerError, err
 	}
 
-	if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: sessionID}, permission.OperationUpdate); err != nil {
+	if err = authorizeChatSessionOwner(ctx, chatID, session, permission.OperationUpdate, s.permissionChecker); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
+	}
+	if session.Source == entity.ChatSessionSourceEmbedWeb {
+		return nil, common.CodeForbidden, errEmbedWebSessionReadOnly
 	}
 
 	if _, ok := req["message"]; ok {
@@ -487,17 +493,13 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, chatID, sessionI
 		if !ok || strings.TrimSpace(nameStr) == "" {
 			return nil, common.CodeDataError, errors.New("`name` can not be empty")
 		}
-		req["name"] = strings.TrimSpace(nameStr)
-		nameRunes := []rune(req["name"].(string))
-		if len(nameRunes) > 255 {
-			req["name"] = string(nameRunes[:255])
-		}
+		req["name"] = utility.TruncateRunes(strings.TrimSpace(nameStr), 255)
 	}
 
 	updateFields := make(map[string]interface{})
 	for k, v := range req {
 		switch k {
-		case "id", "dialog_id", "chat_id", "user_id", "source":
+		case "id", "dialog_id", "chat_id", "user_id", "source", "Source":
 			continue
 		default:
 			updateFields[k] = v
@@ -541,6 +543,9 @@ func (s *ChatSessionService) DeleteSessionMessage(ctx context.Context, chatID, s
 	if werr := authorizeChatSessionOwner(ctx, chatID, session, permission.OperationDelete, s.permissionChecker); werr != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(werr)
 		return nil, code, normalizedErr
+	}
+	if session.Source == entity.ChatSessionSourceEmbedWeb {
+		return nil, common.CodeForbidden, errEmbedWebSessionReadOnly
 	}
 
 	messages := parseMessages(session.Message)
@@ -603,6 +608,9 @@ func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, chatID, 
 	if err = authorizeChatSessionFeedback(ctx, chatID, session, s.permissionChecker); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
+	}
+	if session.Source == entity.ChatSessionSourceEmbedWeb {
+		return nil, common.CodeForbidden, errEmbedWebSessionReadOnly
 	}
 	dialog, err := s.chatSessionDAO.GetDialogByID(ctx, dao.DB, chatID)
 	if err != nil {
@@ -1160,7 +1168,13 @@ func (s *ChatSessionService) ChatCompletions(
 	var dialog *entity.Chat
 	var session *entity.ChatSession
 	if chatID != "" {
-		if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRun); err != nil {
+		authorizedChannelSession, _ := ctx.Value(channelChatSessionContextKey{}).(string)
+		if sessionID == "" || authorizedChannelSession == sessionID {
+			if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRun); err != nil {
+				code, normalizedErr := permissionresponse.NormalizeHidden(err)
+				return fail(common.NewCodedError(code, normalizedErr.Error()))
+			}
+		} else if err = authorizeChatSessionLookup(ctx, chatID, s.permissionChecker); err != nil {
 			code, normalizedErr := permissionresponse.NormalizeHidden(err)
 			return fail(common.NewCodedError(code, normalizedErr.Error()))
 		}
@@ -1179,25 +1193,26 @@ func (s *ChatSessionService) ChatCompletions(
 			authorizedChannelSession, _ := ctx.Value(channelChatSessionContextKey{}).(string)
 			// The validated channel grants use of its conversation across API key rotations.
 			if authorizedChannelSession != sessionID || session.Source != entity.ChatSessionSourceChatChannel {
-				if err = authorizeChatSessionConversation(ctx, chatID, session, s.permissionChecker); err != nil {
-					code, normalizedErr := permissionresponse.NormalizeHidden(err)
-					return fail(common.NewCodedError(code, normalizedErr.Error()))
-				}
-				if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: sessionID}, permission.OperationRun); err != nil {
+				if err = authorizeChatSessionConversation(ctx, chatID, dialog.TenantID, session, s.permissionChecker); err != nil {
 					code, normalizedErr := permissionresponse.NormalizeHidden(err)
 					return fail(common.NewCodedError(code, normalizedErr.Error()))
 				}
 			}
-		} else if storeHistoryMessages {
-			session, err = s.createSessionForCompletion(ctx, chatID, dialog)
-			if err != nil {
-				return fail(err)
+			if session.Source == entity.ChatSessionSourceEmbedWeb {
+				return fail(common.NewCodedError(common.CodeForbidden, errEmbedWebSessionReadOnly.Error()))
 			}
-			sessionID = session.ID
-			// Fresh-session requests (e.g. the benchmark) carry no session_id,
-			// so the correlation tag has to be (re)applied with the id the
-			// server just allocated.
-			ctx = common.WithSessionID(ctx, sessionID)
+		} else {
+			if storeHistoryMessages {
+				session, err = s.createSessionForCompletion(ctx, chatID, dialog)
+				if err != nil {
+					return fail(err)
+				}
+				sessionID = session.ID
+				// Fresh-session requests (e.g. the benchmark) carry no session_id,
+				// so the correlation tag has to be (re)applied with the id the
+				// server just allocated.
+				ctx = common.WithSessionID(ctx, sessionID)
+			}
 		}
 
 		if storeHistoryMessages {
@@ -1236,25 +1251,45 @@ func (s *ChatSessionService) ChatCompletions(
 		dialog.LLMID = llmID
 		dialog.LLMSetting = genConfig
 	} else if dialog.LLMID == "" {
-		modelInfo, err := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, dialog.TenantID), entity.ModelTypeChat)
-		if err != nil {
-			return fail(errors.New("no default chat model for tenant"))
+		modelCtx := permission.WithTenantID(ctx, dialog.TenantID)
+		// A gp- group default must stay un-picked: resolving it to a member
+		// pins the dialog to one model at creation time and strips the chat
+		// pipeline's group failover. The group reference flows into
+		// dialog.LLMID verbatim (TenantLLMID stays nil — there is no single
+		// member behind a group default).
+		if groupRef, gerr := NewModelFactory().DefaultModelReference(modelCtx, entity.ModelTypeChat); gerr == nil {
+			if _, isGroup := common.ParseGroupModelRef(groupRef); isGroup {
+				dialog.LLMID = groupRef
+				dialog.TenantLLMID = nil
+				if dialog.LLMSetting == nil {
+					dialog.LLMSetting = entity.JSONMap{}
+				}
+				for k, v := range genConfig {
+					dialog.LLMSetting[k] = v
+				}
+			}
 		}
-		if modelInfo.InstanceName == "" {
-			dialog.LLMID = fmt.Sprintf("%s@%s", modelInfo.Name, modelInfo.ProviderName)
-		} else {
-			dialog.LLMID = fmt.Sprintf("%s@%s@%s", modelInfo.Name, modelInfo.InstanceName, modelInfo.ProviderName)
-		}
-		dialog.TenantLLMID = nil
-		if modelInfo.ID != "" {
-			modelID := modelInfo.ID
-			dialog.TenantLLMID = &modelID
-		}
-		if dialog.LLMSetting == nil {
-			dialog.LLMSetting = entity.JSONMap{}
-		}
-		for k, v := range genConfig {
-			dialog.LLMSetting[k] = v
+		if dialog.LLMID == "" {
+			modelInfo, err := NewModelFactory().ResolveDefaultInfo(modelCtx, entity.ModelTypeChat)
+			if err != nil {
+				return fail(errors.New("no default chat model for tenant"))
+			}
+			if modelInfo.InstanceName == "" {
+				dialog.LLMID = fmt.Sprintf("%s@%s", modelInfo.Name, modelInfo.ProviderName)
+			} else {
+				dialog.LLMID = fmt.Sprintf("%s@%s@%s", modelInfo.Name, modelInfo.InstanceName, modelInfo.ProviderName)
+			}
+			dialog.TenantLLMID = nil
+			if modelInfo.ID != "" {
+				modelID := modelInfo.ID
+				dialog.TenantLLMID = &modelID
+			}
+			if dialog.LLMSetting == nil {
+				dialog.LLMSetting = entity.JSONMap{}
+			}
+			for k, v := range genConfig {
+				dialog.LLMSetting[k] = v
+			}
 		}
 	}
 
@@ -1422,9 +1457,6 @@ func (s *ChatSessionService) ChatCompletions(
 						if len(result.ServedDocIDs) > 0 {
 							ans["served_docids"] = result.ServedDocIDs
 						}
-						if result.GateAudit != nil {
-							ans["gate_audit"] = result.GateAudit
-						}
 						if result.DeepReadChunks > 0 {
 							ans["deep_read_chunks"] = result.DeepReadChunks
 						}
@@ -1442,9 +1474,6 @@ func (s *ChatSessionService) ChatCompletions(
 						}
 						if result.Usage != nil {
 							ans["usage"] = result.Usage
-						}
-						if len(result.Rounds) > 0 {
-							ans["rounds"] = result.Rounds
 						}
 						if result.ElapsedSeconds > 0 {
 							ans["elapsed_seconds"] = result.ElapsedSeconds
@@ -1576,11 +1605,9 @@ func accumulateNonStreamAnswer(resultChan <-chan AsyncChatResult) map[string]int
 	var toolErrorSamples map[string]string
 	var retrievedDocIDs []string
 	var servedDocIDs []string
-	var gateAudit *agentic_rag.GateAuditRecord
 	var deepReadChunks, shallowReadChunks int
 	var deepReadChunkIDs, shallowReadChunkIDs []string
 	var compactions int
-	var rounds []agentic_rag.IterativeRoundStat
 	for result := range resultChan {
 		if result.Final {
 			// The final event carries the complete (decorated) answer;
@@ -1600,13 +1627,11 @@ func accumulateNonStreamAnswer(resultChan <-chan AsyncChatResult) map[string]int
 			toolErrorSamples = result.ToolErrorSamples
 			retrievedDocIDs = result.RetrievedDocIDs
 			servedDocIDs = result.ServedDocIDs
-			gateAudit = result.GateAudit
 			deepReadChunks = result.DeepReadChunks
 			shallowReadChunks = result.ShallowReadChunks
 			deepReadChunkIDs = result.DeepReadChunkIDs
 			shallowReadChunkIDs = result.ShallowReadChunkIDs
 			compactions = result.Compactions
-			rounds = result.Rounds
 		} else if result.Answer != "" {
 			answer.WriteString(result.Answer)
 		}
@@ -1651,9 +1676,6 @@ func accumulateNonStreamAnswer(resultChan <-chan AsyncChatResult) map[string]int
 	if len(servedDocIDs) > 0 {
 		ans["served_docids"] = servedDocIDs
 	}
-	if gateAudit != nil {
-		ans["gate_audit"] = gateAudit
-	}
 	if deepReadChunks > 0 {
 		ans["deep_read_chunks"] = deepReadChunks
 	}
@@ -1671,11 +1693,6 @@ func accumulateNonStreamAnswer(resultChan <-chan AsyncChatResult) map[string]int
 	}
 	if compactions > 0 {
 		ans["compactions"] = compactions
-	}
-	// The per-round breakdown of an iterative-synthesis run: the totals above say
-	// what the turn cost, this says which round spent it.
-	if len(rounds) > 0 {
-		ans["rounds"] = rounds
 	}
 	if elapsedSeconds > 0 {
 		ans["elapsed_seconds"] = elapsedSeconds
@@ -2076,18 +2093,16 @@ type sseAnswerChunk struct {
 	// which reads as a measurement rather than an absence.
 	Usage     *TurnUsage `json:"usage,omitempty"`
 	ElapsedMs float64    `json:"elapsed_ms,omitempty"`
-	// Agentic turn accounting (modes 5-8). The final DeltaResult carries
+	// Agentic turn accounting (modes 5 and 8). The final DeltaResult carries
 	// these, but this struct is hand-written: a field the producer sets and
 	// this does not copy is silently dropped from the STREAM, even though the
 	// non-stream path returns the map untouched.
 	ElapsedSeconds      float64        `json:"elapsed_seconds,omitempty"`
-	Rounds              interface{}    `json:"rounds,omitempty"`
 	ToolCallCounts      map[string]int `json:"tool_call_counts,omitempty"`
 	ToolCallErrors      map[string]int `json:"tool_call_errors,omitempty"`
 	ToolErrorSamples    interface{}    `json:"tool_error_samples,omitempty"`
 	RetrievedDocIDs     []string       `json:"retrieved_docids,omitempty"`
 	ServedDocIDs        []string       `json:"served_docids,omitempty"`
-	GateAudit           interface{}    `json:"gate_audit,omitempty"`
 	DeepReadChunks      int            `json:"deep_read_chunks,omitempty"`
 	ShallowReadChunks   int            `json:"shallow_read_chunks,omitempty"`
 	DeepReadChunkIDs    []string       `json:"deep_read_chunk_ids,omitempty"`
@@ -2233,13 +2248,11 @@ func sseMarshalChunk(ans map[string]interface{}, chatID string) string {
 	if v, ok := ans["elapsed_seconds"].(float64); ok {
 		chunk.ElapsedSeconds = v
 	}
-	chunk.Rounds = ans["rounds"]
 	chunk.ToolCallCounts, _ = ans["tool_call_counts"].(map[string]int)
 	chunk.ToolCallErrors, _ = ans["tool_call_errors"].(map[string]int)
 	chunk.ToolErrorSamples = ans["tool_error_samples"]
 	chunk.RetrievedDocIDs, _ = ans["retrieved_docids"].([]string)
 	chunk.ServedDocIDs, _ = ans["served_docids"].([]string)
-	chunk.GateAudit = ans["gate_audit"]
 	if v, ok := ans["deep_read_chunks"].(int); ok {
 		chunk.DeepReadChunks = v
 	}

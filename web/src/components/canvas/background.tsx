@@ -14,41 +14,51 @@
  *  limitations under the License.
  */
 
-import { Background, BackgroundVariant } from '@xyflow/react';
 import { CSSProperties } from 'react';
 import { CanvasBackgroundSetting } from './canvas-background';
+
+const CanvasDotsStyle = {
+  backgroundImage:
+    'radial-gradient(circle, rgb(var(--text-secondary)) 1px, transparent 1px)',
+  backgroundSize: '16px 16px',
+  filter: 'blur(1px)',
+};
 
 export function AgentBackground({
   setting,
 }: {
   setting?: CanvasBackgroundSetting | null;
 }) {
+  const mode = setting?.mode ?? 'default';
   const solid =
-    setting?.mode === 'color' && setting.color
+    mode === 'color' && setting?.color
       ? setting.color
       : 'rgb(var(--bg-canvas))';
-  const image = setting?.mode === 'image' ? setting.image : undefined;
-  const imageStyle: CSSProperties | undefined = image
+  const image = mode === 'image' ? setting?.image : undefined;
+  const surfaceStyle: CSSProperties = image
     ? {
+        backgroundColor: setting?.color || 'rgb(var(--bg-canvas))',
         backgroundImage: `url("${image}")`,
         backgroundPosition: 'center',
         backgroundRepeat: 'no-repeat',
         backgroundSize: 'cover',
       }
-    : undefined;
+    : { backgroundColor: solid };
 
   return (
-    <Background
-      id="canvas-background"
-      variant={BackgroundVariant.Dots}
-      color={
-        !setting || setting.mode === 'default'
-          ? 'var(--text-primary)'
-          : 'transparent'
-      }
-      bgColor={image ? setting?.color || 'rgb(var(--bg-canvas))' : solid}
-      style={imageStyle}
-      className="rounded-lg"
-    />
+    <>
+      <div
+        aria-hidden
+        className="react-flow__background absolute inset-0 rounded-lg"
+        style={surfaceStyle}
+      />
+      {mode === 'default' ? (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 z-0 rounded-lg"
+          style={CanvasDotsStyle}
+        />
+      ) : null}
+    </>
   );
 }

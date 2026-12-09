@@ -1,10 +1,4 @@
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { Panel } from '@xyflow/react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -37,23 +31,20 @@ export function CanvasLayoutPanel({ onArrange }: { onArrange: () => void }) {
     >
       <label className="block space-y-1">
         <span className="text-text-secondary">{t('flow.layoutAlgorithm')}</span>
-        <Select
+        <SelectWithSearch
+          options={[
+            { label: 'ELK', value: 'elk' },
+            { label: 'Dagre', value: 'dagre' },
+          ]}
           value={settings.algorithm}
-          onValueChange={(value) => {
+          onChange={(value) => {
             if (value === 'elk' || value === 'dagre') {
               setSettings({ algorithm: value as CanvasLayoutAlgorithm });
               onArrange();
             }
           }}
-        >
-          <SelectTrigger className="h-8 text-xs">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="elk">ELK</SelectItem>
-            <SelectItem value="dagre">Dagre</SelectItem>
-          </SelectContent>
-        </Select>
+          triggerClassName="h-8 rounded-md text-xs"
+        />
       </label>
 
       <div className="space-y-1">
@@ -126,25 +117,20 @@ export function CanvasLayoutPanel({ onArrange }: { onArrange: () => void }) {
 
       <label className="block space-y-1">
         <span className="text-text-secondary">{t('flow.edgeRoute')}</span>
-        <Select
+        <SelectWithSearch
+          options={[
+            { label: t('flow.edgeRouteBezier'), value: 'bezier' },
+            { label: t('flow.edgeRouteOrthogonal'), value: 'orthogonal' },
+          ]}
           value={settings.route}
-          onValueChange={(value) => {
+          onChange={(value) => {
             if (value === 'bezier' || value === 'orthogonal') {
               setSettings({ route: value });
               onArrange();
             }
           }}
-        >
-          <SelectTrigger className="h-8 text-xs">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="bezier">{t('flow.edgeRouteBezier')}</SelectItem>
-            <SelectItem value="orthogonal">
-              {t('flow.edgeRouteOrthogonal')}
-            </SelectItem>
-          </SelectContent>
-        </Select>
+          triggerClassName="h-8 rounded-md text-xs"
+        />
       </label>
 
       <button

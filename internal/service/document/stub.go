@@ -28,6 +28,10 @@ import (
 	"ragflow/internal/utility"
 )
 
+// documentHistoryEnabled is false here: this tree records no version history, so
+// the shared paths skip the change set they would only hand to a no-op recorder.
+const documentHistoryEnabled = false
+
 func (s *DocumentService) stopIngestionTasks(ctx context.Context, taskIDs []string) ([]*entity.IngestionTask, error) {
 	userID := permission.UserIDFromContext(ctx)
 	return s.ingestionTaskSvc.RequestStopMany(ctx, taskIDs, &userID)
@@ -124,7 +128,12 @@ func recordDocumentVersionSettings(_ context.Context, _ *gorm.DB, _ int64, _ []*
 }
 
 // recordDocumentVersionSettingsTx records nothing either, for the same reason.
-func recordDocumentVersionSettingsTx(_ context.Context, _ string, _ []entity.DatasetVersionChange, _ []*entity.Document) error {
+func recordDocumentVersionSettingsTx(_ context.Context, _ *gorm.DB, _ string, _ []entity.DatasetVersionChange, _ []*entity.Document, _ entity.JSONMap) error {
+	return nil
+}
+
+// recordDocumentVersionSettingsOwnTx records nothing either, for the same reason.
+func recordDocumentVersionSettingsOwnTx(_ context.Context, _ string, _ []entity.DatasetVersionChange, _ []*entity.Document, _ entity.JSONMap) error {
 	return nil
 }
 
@@ -164,4 +173,14 @@ func RecordReplayedDocumentStatusAtVersionEE(_ context.Context, _ *gorm.DB, _ in
 // document status history.
 func RestoreDocumentStatusAtEE(_ context.Context, _ *gorm.DB, _ string, _ int64) ([]DocumentStatusChange, error) {
 	return nil, nil
+}
+
+func RequireDocumentParserFeature(context.Context, *entity.Document) error { return nil }
+
+// recordDeleteVersion records nothing: the community edition keeps no dataset
+// history, so there is no row to pin the reserved number to. The delete paths
+// still reserve (the edition answers zero) and call this, which keeps them free
+// of a build tag of their own.
+func recordDeleteVersion(context.Context, string, int64, []entity.DatasetVersionChange) error {
+	return nil
 }

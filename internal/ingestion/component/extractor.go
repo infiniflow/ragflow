@@ -54,15 +54,16 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/modelcontext"
 	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
+	"ragflow/internal/utility/modelcontext"
 )
 
 // componentNameExtractor is the canonical Extractor component name; the value
@@ -202,12 +203,8 @@ type ExtractorComponent struct {
 	resume resumeHook
 }
 
-// resumeHook is an extraction mode: the enabled gate feeding the progress
-// split and the phase run itself. attachResumeHook attaches it at
-// construction; a nil hook means no mode runs. The hook stays unexported:
-// it is this package's internal phase wiring, not a public extension point.
+// A non-nil hook owns extraction for this component.
 type resumeHook interface {
-	Enabled() bool
 	Run(ctx context.Context, db *gorm.DB, in extractorInputs, w progress.Window) error
 }
 
@@ -233,11 +230,17 @@ type resumeHook interface {
 // errors here surface as canvas compile failures so a malformed
 // param is caught at build time rather than mid-run.
 func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
-	p := schema.ExtractorParam{}.Defaults()
+	c := &ExtractorComponent{Param: schema.ExtractorParam{}.Defaults()}
+	p := &c.Param
 	if params != nil {
 		if v, ok := params["llm_id"].(string); ok {
 			p.LLMID = v
 		}
+
+		attachResumeHook(c, params)
+	}
+
+	if params != nil && c.resume == nil {
 
 		// 1. Keywords
 		if kwRaw, ok := params["keywords"].(map[string]any); ok {
@@ -317,9 +320,6 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("extractor: param check: %w", err)
 	}
-	c := &ExtractorComponent{Param: p}
-	// Attaches the extraction mode when its params are configured.
-	attachResumeHook(c, params)
 	return c, nil
 }
 
@@ -368,9 +368,8 @@ func (c *ExtractorComponent) Inputs() map[string]string {
 // consumers can wire into. Mirrors schema.ExtractorOutputs.
 //
 //	chunks         []map[string]any — input chunks, each augmented with
-//	                                 extracted modular fields (important_kwd,
-//	                                 question_kwd, tag_feas, summary, metadata).
-//	output_format  string          — always "chunks". Parity with
+//	                                 extracted modular fields (keywords,
+//	                                 questions, tag_feas, summary, metadata).
 //
 // set_output contract
 //
@@ -381,9 +380,8 @@ func (c *ExtractorComponent) Inputs() map[string]string {
 //	set_output("_ERROR", ...)).
 func (c *ExtractorComponent) Outputs() map[string]string {
 	return map[string]string{
-		"chunks":        "Extraction results — input chunks, each enriched with modular extraction fields (important_kwd, question_kwd, tag_feas, summary, metadata).",
-		"output_format": "Always \"chunks\". Parity marker for downstream consumers.",
-		"_ERROR":        "Optional short-circuit error message (reserved for the future TOC branch and other error paths).",
+		"chunks": "Extraction results — input chunks, each enriched with modular extraction fields (keywords, questions, tag_feas, summary, metadata).",
+		"_ERROR": "Optional short-circuit error message (reserved for the future TOC branch and other error paths).",
 	}
 }
 
@@ -409,8 +407,11 @@ type extractorChatInvoker interface {
 // "model@provider". APIKey / BaseURL are passed through so the
 // driver can authenticate without re-reading the tenant config.
 type extractorChatRequest struct {
-	Driver      string
-	ModelName   string
+	Driver    string
+	ModelName string
+	// ModelID: the tenant-model ID of the resolved target (a gp- member when
+	// llm_id is a gp- group); the failover flip retires exactly it.
+	ModelID     string
 	APIKey      string
 	BaseURL     string
 	Messages    []eschema.Message
@@ -470,25 +471,32 @@ func getExtractorChatTargetResolverOverride() func(llmID string) (driver, modelN
 // resolution. Only successful resolutions are cached (see target), so the
 // stored entry never carries an error.
 type extractorResolvedTarget struct {
-	driver, modelName, apiKey, baseURL string
+	driver, modelName string
+	// modelID: the tenant-model ID (a gp- member when llmID is a gp- group)
+	// the target resolved from; the failover flip retires exactly it.
+	modelID string
+	// apiKey, baseURL string
+	apiKey, baseURL string
 }
 
-// extractorModelCache memoizes per-run chat-model resolution. Within a single
-// ExtractorComponent.Invoke the llm_id is constant, so the chat target
-// (driver/model/apiKey/baseURL) and the context length are resolved once and
-// reused across every chunk / LLM call, avoiding thousands of redundant DAO
-// reads per document. It is scoped to one run via context (never package
-// global) so concurrent documents cannot leak state across tenants, and it is
-// concurrency-safe because the extractor pool runs chunk jobs in parallel.
+// extractorModelCache memoizes per-run chat-model resolution (and the metadata
+// warnings already reported). Within one ExtractorComponent.Invoke the llm_id is
+// constant, so the chat target and the context length are resolved once instead
+// of once per chunk / LLM call. It lives in the run's context (never a package
+// global), so concurrent documents cannot leak state across tenants.
 type extractorModelCache struct {
 	mu      sync.Mutex
 	targets map[string]extractorResolvedTarget
 	ctxLens map[string]int
 
+	// warned de-duplicates the metadata defects this run reported, keyed by
+	// model, key and reason, so a document logs each defect once.
+	warned map[string]struct{}
+
 	// resolveTarget / resolveCtxLen are the underlying resolvers, wired to the
 	// uncached implementations by newExtractorModelCache. Tests may replace
 	// them to avoid a database.
-	resolveTarget func(ctx context.Context, db *gorm.DB, llmID string) (string, string, string, string, error)
+	resolveTarget func(ctx context.Context, db *gorm.DB, llmID string) (string, string, string, string, string, error)
 	resolveCtxLen func(ctx context.Context, db *gorm.DB, llmID string) int
 }
 
@@ -496,30 +504,50 @@ func newExtractorModelCache() *extractorModelCache {
 	return &extractorModelCache{
 		targets:       make(map[string]extractorResolvedTarget),
 		ctxLens:       make(map[string]int),
+		warned:        make(map[string]struct{}),
 		resolveTarget: resolveExtractorChatTargetUncached,
 		resolveCtxLen: extractorContextLengthUncached,
 	}
+}
+
+// firstWarn reports whether topic has not been reported yet in this run, and
+// marks it reported. A nil cache always reports, so a caller without one never
+// loses the log.
+func (m *extractorModelCache) firstWarn(topic string) bool {
+	if m == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, seen := m.warned[topic]; seen {
+		return false
+	}
+	if m.warned == nil {
+		m.warned = make(map[string]struct{})
+	}
+	m.warned[topic] = struct{}{}
+	return true
 }
 
 // target returns the resolved chat target for llmID, computing and caching it
 // on first use. Only successful resolutions are cached; a failed resolution is
 // not memoized so a transient error is re-attempted and the run still fails
 // fast on the first chunk instead of reusing a stale error.
-func (m *extractorModelCache) target(ctx context.Context, db *gorm.DB, llmID string) (driver, modelName, apiKey, baseURL string, err error) {
+func (m *extractorModelCache) target(ctx context.Context, db *gorm.DB, llmID string) (driver, modelName, memberID, apiKey, baseURL string, err error) {
 	m.mu.Lock()
 	if r, ok := m.targets[llmID]; ok {
 		m.mu.Unlock()
-		return r.driver, r.modelName, r.apiKey, r.baseURL, nil
+		return r.driver, r.modelName, r.modelID, r.apiKey, r.baseURL, nil
 	}
 	m.mu.Unlock()
 
-	driver, modelName, apiKey, baseURL, err = m.resolveTarget(ctx, db, llmID)
+	driver, modelName, memberID, apiKey, baseURL, err = m.resolveTarget(ctx, db, llmID)
 	if err == nil {
 		m.mu.Lock()
-		m.targets[llmID] = extractorResolvedTarget{driver, modelName, apiKey, baseURL}
+		m.targets[llmID] = extractorResolvedTarget{driver, modelName, memberID, apiKey, baseURL}
 		m.mu.Unlock()
 	}
-	return driver, modelName, apiKey, baseURL, err
+	return driver, modelName, memberID, apiKey, baseURL, err
 }
 
 // ctxLen returns the resolved context length for llmID, computing and caching
@@ -772,7 +800,6 @@ func extractorChunkList(v any) ([]map[string]any, bool) {
 // Outputs:
 //
 //	chunks        ([]map[string]any) — input chunks augmented with extraction results.
-//	output_format (string)          — always "chunks".
 //	_ERROR        (string, reserved) — populated when the component
 //	                                  short-circuits with an error.
 //	_created_time, _elapsed_time    — stamped by the canvas framework
@@ -807,18 +834,17 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	)
 	if len(in.chunks) == 0 {
 		return map[string]any{
-			"chunks":        []map[string]any{},
-			"output_format": "chunks",
+			"chunks": []map[string]any{},
 		}, nil
 	}
 
-	resumeOn := c.resume != nil && c.resume.Enabled()
+	resumeOn := c.resume != nil
 	keywordsOn := c.Param.Keywords.Enabled
 	tagsOn := c.Param.Tags.Enabled
 	remainingOn := c.Param.Questions.Enabled || c.Param.Summary.Enabled || c.Param.Metadata.Enabled
 	phaseWindows := progress.NewSplit(resumeOn, keywordsOn, tagsOn, remainingOn)
 
-	// The attached mode runs first so its important_kwd and metadata are
+	// The attached mode runs first so its keywords and metadata are
 	// available to downstream stages without triggering generic summary
 	// shadowing.
 	if resumeOn {
@@ -858,8 +884,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		zap.Int("output_chunks", len(in.chunks)),
 	)
 	return map[string]any{
-		"chunks":        in.chunks,
-		"output_format": "chunks",
+		"chunks": in.chunks,
 	}, nil
 }
 
@@ -890,7 +915,7 @@ func extractorCacheModelID(ctx context.Context, db *gorm.DB, llmID string) strin
 	if llmID != "" {
 		return llmID
 	}
-	driver, modelName, _, _, err := resolveExtractorChatTarget(ctx, db, "")
+	driver, modelName, _, _, _, err := resolveExtractorChatTarget(ctx, db, "")
 	if err != nil || (driver == "" && modelName == "") {
 		return ""
 	}
@@ -921,13 +946,13 @@ func (c *ExtractorComponent) callTextCached(ctx context.Context, db *gorm.DB, in
 }
 
 // runAutoKeywords extracts keywords for the current chunk and stores
-// them on ck["important_kwd"]. Keyword extraction pins
-// temperature to extractorTemperature (0.2) to mirror
+// them on ck["keywords"]; the Tokenizer derives the index fields from it.
+// Keyword extraction pins temperature to extractorTemperature (0.2).
 func (c *ExtractorComponent) runAutoKeywords(ctx context.Context, db *gorm.DB, in extractorInputs, ck map[string]any, chunkText string) error {
 	if strings.TrimSpace(chunkText) == "" {
 		return nil
 	}
-	if _, exists := ck["important_kwd"]; exists {
+	if _, exists := ck["keywords"]; exists {
 		return nil
 	}
 	if !c.Param.Keywords.Enabled {
@@ -957,22 +982,17 @@ func (c *ExtractorComponent) runAutoKeywords(ctx context.Context, db *gorm.DB, i
 	if len(kwds) == 0 {
 		return nil
 	}
-	tok := tokenizer.New(in.lang)
-	tks, tkErr := tok.Tokenize(strings.Join(kwds, " "))
-	ck["important_kwd"] = kwds
-	if tkErr == nil {
-		ck["important_tks"] = tks
-	}
+	ck["keywords"] = kwds
 	return nil
 }
 
 // runAutoQuestions extracts questions for the current chunk and stores
-// them on ck["question_kwd"]. See runAutoKeywords for the temperature pin.
+// them on ck["questions"]. See runAutoKeywords for the temperature pin.
 func (c *ExtractorComponent) runAutoQuestions(ctx context.Context, db *gorm.DB, in extractorInputs, ck map[string]any, chunkText string) error {
 	if strings.TrimSpace(chunkText) == "" {
 		return nil
 	}
-	if _, exists := ck["question_kwd"]; exists {
+	if _, exists := ck["questions"]; exists {
 		return nil
 	}
 	if !c.Param.Questions.Enabled {
@@ -1010,12 +1030,7 @@ func (c *ExtractorComponent) runAutoQuestions(ctx context.Context, db *gorm.DB, 
 	if len(filtered) == 0 {
 		return nil
 	}
-	tok := tokenizer.New(in.lang)
-	tks, tkErr := tok.Tokenize(strings.Join(filtered, "\n"))
-	ck["question_kwd"] = filtered
-	if tkErr == nil {
-		ck["question_tks"] = tks
-	}
+	ck["questions"] = filtered
 	return nil
 }
 
@@ -1285,12 +1300,19 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 			// Non-JSON or empty response — nothing to extract, not an error.
 			return nil
 		}
-		parsed = filterMetadataToDeclaredKeys(parsed, c.Param.Metadata.Metadata)
+		parsed = filterMetadataToDeclaredKeys(ctx, modelID, parsed, c.Param.Metadata.Metadata)
 		if len(parsed) == 0 {
 			// Every key fell outside the declared field set — nothing to keep.
 			return nil
 		}
 		setMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, parsed)
+	}
+	// The declared type is part of the field contract, so what the model returned
+	// is brought to it before the merge: one field name must not store a string
+	// in one document and a list in the next.
+	parsed = coerceMetadataToDeclaredTypes(ctx, modelID, parsed, c.Param.Metadata.Metadata)
+	if len(parsed) == 0 {
+		return nil
 	}
 	// Merge into the chunk metadata map, preserving existing keys.
 	var meta map[string]any
@@ -1312,15 +1334,11 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 	return nil
 }
 
-// filterMetadataToDeclaredKeys drops every key that is not part of the
-// declared metadata field set.
-//
-// The rendered schema carries additionalProperties:false, but that is only a
-// hint to the model: a model that renames, pluralizes or invents a field still
-// returns a parseable object, and such a key would otherwise widen the
-// dataset's metadata schema through mergeChunkMetadata. The declared set is
-// therefore enforced here, in code.
-func filterMetadataToDeclaredKeys(parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
+// filterMetadataToDeclaredKeys drops every key outside the declared field set.
+// additionalProperties:false in the schema is only a hint to the model, and a
+// key it invents would otherwise widen the dataset's metadata schema, so the set
+// is enforced here.
+func filterMetadataToDeclaredKeys(ctx context.Context, modelID string, parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
 	allowed := make(map[string]struct{}, len(fields))
 	for _, f := range fields {
 		allowed[f.Key] = struct{}{}
@@ -1328,15 +1346,80 @@ func filterMetadataToDeclaredKeys(parsed map[string]any, fields []common.Metadat
 	kept := make(map[string]any, len(parsed))
 	for k, v := range parsed {
 		if _, ok := allowed[k]; !ok {
-			common.Debug("extractor stage",
-				zap.String("component", componentNameExtractor),
-				zap.String("dropped_metadata_key", k),
-			)
+			warnDroppedMetadataKey(ctx, modelID, metadataDropUndeclaredKey, k, "")
 			continue
 		}
 		kept[k] = v
 	}
 	return kept
+}
+
+// coerceMetadataToDeclaredTypes normalizes the values a model returned to the
+// declared types: a list handed to a scalar field is folded rather than dropped,
+// and a value the type cannot represent is dropped, since keeping it would give
+// the field a second shape across documents. Keys without a supported declared
+// type pass through.
+func coerceMetadataToDeclaredTypes(ctx context.Context, modelID string, parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
+	if len(parsed) == 0 || len(fields) == 0 {
+		return parsed
+	}
+	declared := make(map[string]string, len(fields))
+	for _, field := range fields {
+		fieldType := strings.ToLower(strings.TrimSpace(field.Type))
+		if common.IsMetadataValueType(fieldType) {
+			declared[field.Key] = fieldType
+		}
+	}
+	if len(declared) == 0 {
+		return parsed
+	}
+
+	out := make(map[string]any, len(parsed))
+	for key, value := range parsed {
+		fieldType, ok := declared[key]
+		if !ok {
+			out[key] = value
+			continue
+		}
+		coerced, ok := common.CollapseMetadataListToScalar(value, fieldType)
+		if !ok {
+			warnDroppedMetadataKey(ctx, modelID, metadataDropUnrepresentable, key, fieldType)
+			continue
+		}
+		out[key] = coerced
+	}
+	return out
+}
+
+// Reasons a metadata key the model returned is not stored.
+const (
+	// metadataDropUndeclaredKey: the key is not part of the declared field set.
+	metadataDropUndeclaredKey = "undeclared_key"
+	// metadataDropUnrepresentable: the value cannot be represented as the
+	// declared type.
+	metadataDropUnrepresentable = "unrepresentable_value"
+)
+
+// warnDroppedMetadataKey reports a metadata key the extraction did not keep. The
+// report is de-duplicated per run, so a document logs each defect once instead
+// of once per chunk.
+func warnDroppedMetadataKey(ctx context.Context, modelID, reason, key, declaredType string) {
+	topic := modelID + "\x00" + key + "\x00" + reason
+	if !extractorModelCacheFromCtx(ctx).firstWarn(topic) {
+		return
+	}
+	fields := []zap.Field{
+		zap.String("component", componentNameExtractor),
+		zap.String("dropped_metadata_key", key),
+		zap.String("reason", reason),
+	}
+	if modelID != "" {
+		fields = append(fields, zap.String("model_id", modelID))
+	}
+	if declaredType != "" {
+		fields = append(fields, zap.String("declared_type", declaredType))
+	}
+	common.Warn("extractor stage", fields...)
 }
 
 // extractorChunkText resolves the body an extraction is run against.
@@ -1401,23 +1484,37 @@ func setMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, s
 	chunkcache.Set(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID), string(data))
 }
 
+// extractorChatTarget is one resolved chat endpoint: the driver, the invoked
+// model name, and the tenant-model ID the failover flip retires.
+type extractorChatTarget struct {
+	driver    string
+	modelName string
+	memberID  string
+	apiKey    string
+	baseURL   string
+}
+
 // callRaw runs one chat call against the LLM (per chunk in the normal path)
-// and returns the raw response. It holds the shared plumbing — driver/target
-// resolution, message assembly, temperature override, retry — but deliberately
-// does NOT clean or parse the response. Callers pick the view they need:
+// and returns the raw response. It holds the shared plumbing — target
+// resolution through the group-failover orchestrator, message assembly,
+// temperature override, retry — but deliberately does NOT clean or parse the
+// response. Callers pick the view they need:
 //
 //   - callText wraps callRaw with the LLM-layer two-step cleanup (think +
 //     tool_call) and returns a plain string.
 //   - callStructured wraps callRaw with cleanup + explicit JSON parsing and
 //
 // returns a map — the metadata path, matching gen_metadata
+//
+// Target resolution runs through dao.InvokeWithGroupFailover: a gp- llm_id
+// resolves to the group's current member, and a member whose invocation fails
+// retryably (member-health errors only; a rejected request fails identically
+// on any member) is retired inactive and the call replays on the next member
+// with a fresh per-call budget. Non-group references collapse to a single
+// resolve+invoke attempt.
 func (c *ExtractorComponent) callRaw(ctx context.Context, db *gorm.DB, in extractorInputs, systemPrompt, chunkText string) (*extractorChatResponse, error) {
 	if strings.TrimSpace(chunkText) == "" {
 		return nil, fmt.Errorf("extractor: chunk text is empty")
-	}
-	driver, modelName, apiKey, baseURL, err := resolveExtractorChatTarget(ctx, db, in.llmID)
-	if err != nil {
-		return nil, err
 	}
 	msgs := buildExtractorMessages(systemPrompt, chunkText)
 	fitted, fitErr := fitExtractorMessages(ctx, db, in.llmID, msgs)
@@ -1427,42 +1524,82 @@ func (c *ExtractorComponent) callRaw(ctx context.Context, db *gorm.DB, in extrac
 	msgs = fitted
 	userTrimmed := userTurnTrimmed(chunkText, fitted)
 	inv := getExtractorChatInvoker()
-	req := extractorChatRequest{
-		Driver:    driver,
-		ModelName: modelName,
-		APIKey:    apiKey,
-		BaseURL:   baseURL,
-		Messages:  msgs,
-	}
-	// Only override the temperature when the caller set one. A nil
-	// Temperature lets the model / chat-model default decide, matching
-	// generic Extractor path; keyword/question helpers set
-	// extractorTemperature (0.2) to mirror
-	if in.temperature != nil {
-		temp := *in.temperature
-		req.Temperature = &temp
-	}
+
 	var resp *extractorChatResponse
-	// One hung-call ceiling per LLM request (see extractorChatTimeout).
-	// RetryWithBackoff treats a budget expiry as terminal (no retry), so a
-	// hung call burns at most one attempt. The pool jobs map the expiry to
-	// a per-chunk skip; anything else keeps fail-fast semantics.
-	budget := extractorChatTimeout()
-	callCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	if err := common.RetryWithBackoff(callCtx, extractorRetryMax, extractorRetryDelay, func() error {
-		r, e := inv.Chat(callCtx, req)
-		resp = r
-		return e
-	}, isRetryableLLMError); err != nil {
-		// The resolved chat target failed after retries: flip the gp-
-		// reference's current member inactive (best-effort) and evict the
-		// cached target, so a retry that re-resolves picks the next member.
-		noteGroupMemberFailure(ctx, db, extractorTenantIDFromCtx(ctx), entity.ModelTypeChat, in.llmID)
+	var attemptedIDs []string
+	// resolveThroughCache is the first-attempt resolver: it may serve the
+	// per-run cached target. The RE-resolver must not touch the cache at all:
+	// after a flip it still holds the retired member (serving it makes the
+	// orchestrator see nextID == lastID and stop the cascade right after the
+	// first failure), and invalidate alone is not enough — a concurrent pool
+	// job that started resolving BEFORE the flip publishes the retired member
+	// back into the cache AFTER the invalidation. Going through
+	// resolveExtractorChatTargetUncached turns the flip into the next member
+	// regardless of what the other jobs are doing.
+	resolveThroughCache := func(ctx context.Context) (extractorChatTarget, error) {
+		driver, modelName, memberID, apiKey, baseURL, rerr := resolveExtractorChatTarget(ctx, db, in.llmID)
+		return extractorChatTarget{driver: driver, modelName: modelName, memberID: memberID, apiKey: apiKey, baseURL: baseURL}, rerr
+	}
+	resolveAfterFlip := func(ctx context.Context) (extractorChatTarget, error) {
+		if cache := extractorModelCacheFromCtx(ctx); cache != nil {
+			cache.invalidate(in.llmID)
+		}
+		driver, modelName, memberID, apiKey, baseURL, rerr := resolveExtractorChatTargetUncached(ctx, db, in.llmID)
+		return extractorChatTarget{driver: driver, modelName: modelName, memberID: memberID, apiKey: apiKey, baseURL: baseURL}, rerr
+	}
+	err := dao.InvokeWithGroupFailover(ctx, db, extractorTenantIDFromCtx(ctx), entity.ModelTypeChat, in.llmID,
+		resolveThroughCache, resolveAfterFlip,
+		func(ctx context.Context, t extractorChatTarget) error {
+			attemptedIDs = append(attemptedIDs, t.memberID)
+			req := extractorChatRequest{
+				Driver:    t.driver,
+				ModelName: t.modelName,
+				ModelID:   t.memberID,
+				APIKey:    t.apiKey,
+				BaseURL:   t.baseURL,
+				Messages:  msgs,
+			}
+			// Only override the temperature when the caller set one. A nil
+			// Temperature lets the model / chat-model default decide, matching
+			// generic Extractor path; keyword/question helpers set
+			// extractorTemperature (0.2) to mirror
+			if in.temperature != nil {
+				temp := *in.temperature
+				req.Temperature = &temp
+			}
+			// One hung-call ceiling per LLM request (see
+			// extractorChatTimeout), applied per member: RetryWithBackoff
+			// treats a budget expiry as terminal (no retry), so a hung call
+			// burns at most one attempt on this member, and the failover
+			// cascade moves on to the next member with a fresh budget. The
+			// pool jobs map the expiry to a per-chunk skip; anything else
+			// keeps fail-fast semantics.
+			budget := extractorChatTimeout()
+			callCtx, cancel := context.WithTimeout(ctx, budget)
+			defer cancel()
+			return common.RetryWithBackoff(callCtx, extractorRetryMax, extractorRetryDelay, func() error {
+				r, e := inv.Chat(callCtx, req)
+				resp = r
+				return e
+			}, isRetryableLLMError)
+		},
+		func(t extractorChatTarget) string { return t.memberID },
+		groupModelFailoverCanRetry)
+	if err != nil {
+		// The invocation failed (after the cascade, if any): evict the cached
+		// target so the next chunk re-resolves — the flip, if any, already
+		// retired the member in the database.
 		if cache := extractorModelCacheFromCtx(ctx); cache != nil {
 			cache.invalidate(in.llmID)
 		}
 		return nil, err
+	}
+	if len(attemptedIDs) > 1 {
+		// The cascade succeeded on a later member: evict too, or the cache
+		// keeps serving the retired member the flip just retired.
+		if cache := extractorModelCacheFromCtx(ctx); cache != nil {
+			cache.invalidate(in.llmID)
+		}
 	}
 	if resp == nil {
 		// Defensive: a provider adapter returning (nil, nil) would otherwise
@@ -1613,7 +1750,7 @@ func (c *ExtractorComponent) callStructured(ctx context.Context, db *gorm.DB, in
 // per-run cache attached to ctx when present. Without the cache it behaves
 // exactly as resolveExtractorChatTargetUncached (the historical per-call path),
 // so callers and tests that do not inject a cache are unchanged.
-func resolveExtractorChatTarget(ctx context.Context, db *gorm.DB, llmID string) (driver, modelName, apiKey, baseURL string, err error) {
+func resolveExtractorChatTarget(ctx context.Context, db *gorm.DB, llmID string) (driver, modelName, memberID, apiKey, baseURL string, err error) {
 	if c := extractorModelCacheFromCtx(ctx); c != nil {
 		return c.target(ctx, db, llmID)
 	}
@@ -1621,13 +1758,15 @@ func resolveExtractorChatTarget(ctx context.Context, db *gorm.DB, llmID string) 
 }
 
 // resolveExtractorChatTargetUncached resolves the llm_id into driver / model /
-// api_key / base_url without any per-run cache. The llm_id may be a bare
-// tenant_model UUID or a composite "model@provider" string. Errors from DAO
-// resolution are propagated so the caller sees the real failure reason.
-func resolveExtractorChatTargetUncached(ctx context.Context, db *gorm.DB, llmID string) (driver, modelName, apiKey, baseURL string, err error) {
+// member id / api_key / base_url without any per-run cache. The llm_id may be
+// a bare tenant_model UUID or a composite "model@provider" string. Errors from
+// DAO resolution are propagated so the caller sees the real failure reason.
+func resolveExtractorChatTargetUncached(ctx context.Context, db *gorm.DB, llmID string) (driver, modelName, memberID, apiKey, baseURL string, err error) {
 	if override := getExtractorChatTargetResolverOverride(); override != nil {
+		// The test override cannot resolve a member identity; a gp- member
+		// flip needs the real resolver anyway.
 		if driver, modelName, apiKey, baseURL, ok := override(llmID); ok {
-			return driver, modelName, apiKey, baseURL, nil
+			return driver, modelName, "", apiKey, baseURL, nil
 		}
 	}
 
@@ -1635,35 +1774,38 @@ func resolveExtractorChatTargetUncached(ctx context.Context, db *gorm.DB, llmID 
 	// (mirrors fallback)
 	if llmID == "" {
 		if cfg := resolveExtractorChatDefaultConfig(ctx, db); cfg.driver != "" {
-			return cfg.driver, cfg.modelName, cfg.apiKey, cfg.baseURL, nil
+			return cfg.driver, cfg.modelName, cfg.modelID, cfg.apiKey, cfg.baseURL, nil
 		}
 	}
 
 	cfg, cfgErr := resolveExtractorChatConfig(ctx, db, llmID)
 	if cfgErr != nil {
-		return "", "", "", "", cfgErr
+		return "", "", "", "", "", cfgErr
 	}
 	if cfg.driver != "" {
-		return cfg.driver, cfg.modelName, cfg.apiKey, cfg.baseURL, nil
+		return cfg.driver, cfg.modelName, cfg.modelID, cfg.apiKey, cfg.baseURL, nil
 	}
 
 	// Fallback: when tenant credentials are not available
 	// (no canvas state / no DB), fall back to the basic @ split
 	// so callers can still use model@provider format in tests.
 	if bare, provider, ok := splitExtractorLLIDPair(llmID); ok {
-		return strings.ToLower(provider), bare, "", "", nil
+		return strings.ToLower(provider), bare, "", "", "", nil
 	}
 	// Nothing left to try — let Chat() surface a clear error when
 	// the driver ends up empty.
-	return "", llmID, "", "", nil
+	return "", llmID, "", "", "", nil
 }
 
 // extractorChatConfig holds the resolved chat model configuration.
 type extractorChatConfig struct {
 	driver    string // llm_factory
 	modelName string // llm_name
-	apiKey    string
-	baseURL   string // api_base
+	// modelID: the tenant-model ID (a gp- member when the llm_id is a gp-
+	// group) the config resolved from; the failover flip retires exactly it.
+	modelID string
+	apiKey  string
+	baseURL string // api_base
 }
 
 // extractorTenantIDFromCtx reads the tenant_id global from the canvas state.
@@ -1695,6 +1837,7 @@ func resolveExtractorChatConfig(ctx context.Context, db *gorm.DB, compositeLLMID
 	var driver models.ModelDriver
 	var modelName string
 	var apiConfig *models.APIConfig
+	var modelID string
 	if _, isGroupRef := common.ParseGroupModelRef(compositeLLMID); isGroupRef || isBareTenantModelID(compositeLLMID) {
 		// Resolve the exact tenant model (or the model group's current
 		// member) without a separate existence check.
@@ -1702,24 +1845,26 @@ func resolveExtractorChatConfig(ctx context.Context, db *gorm.DB, compositeLLMID
 		if err != nil {
 			return extractorChatConfig{}, fmt.Errorf("extractor: tenant model %q not found or not usable: %w", compositeLLMID, err)
 		}
-		driver, modelName, apiConfig = resolved.driver, resolved.model.ModelName, resolved.apiConfig
+		driver, modelName, modelID, apiConfig = resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig
 	} else {
 		// Composite "model@provider" path: delegate to the shared dispatcher.
+		// Composite references never resolve through a group, so there is no
+		// member identity to carry.
 		var err error
-		driver, modelName, apiConfig, _, err = resolveModelConfig(ctx, db, tid, entity.ModelTypeChat, compositeLLMID)
+		driver, modelName, modelID, apiConfig, _, err = resolveModelConfig(ctx, db, tid, entity.ModelTypeChat, compositeLLMID)
 		if err != nil {
 			return extractorChatConfig{}, fmt.Errorf("extractor: resolve model %q: %w", compositeLLMID, err)
 		}
 	}
 
-	return newExtractorChatConfig(driver, modelName, apiConfig), nil
+	return newExtractorChatConfig(driver, modelName, modelID, apiConfig), nil
 }
 
 // newExtractorChatConfig builds the chat config from a resolved driver and its
 // API settings: the driver name lowercased as the llm_factory, with the
 // credentials dereferenced defensively (a nil apiConfig or nil fields mean
 // "not configured", not a panic).
-func newExtractorChatConfig(driver models.ModelDriver, modelName string, apiConfig *models.APIConfig) extractorChatConfig {
+func newExtractorChatConfig(driver models.ModelDriver, modelName, modelID string, apiConfig *models.APIConfig) extractorChatConfig {
 	apiKey := ""
 	baseURL := ""
 	if apiConfig != nil {
@@ -1733,6 +1878,7 @@ func newExtractorChatConfig(driver models.ModelDriver, modelName string, apiConf
 	return extractorChatConfig{
 		driver:    strings.ToLower(driver.Name()),
 		modelName: modelName,
+		modelID:   modelID,
 		apiKey:    apiKey,
 		baseURL:   baseURL,
 	}
@@ -1752,12 +1898,12 @@ func resolveExtractorChatDefaultConfig(ctx context.Context, db *gorm.DB) extract
 		return extractorChatConfig{}
 	}
 
-	driver, modelName, apiConfig, _, err := resolveTenantModelByType(ctx, db, tid, entity.ModelTypeChat)
+	driver, modelName, modelID, apiConfig, _, err := resolveTenantModelByType(ctx, db, tid, entity.ModelTypeChat)
 	if err != nil || driver == nil {
 		return extractorChatConfig{}
 	}
 
-	return newExtractorChatConfig(driver, modelName, apiConfig)
+	return newExtractorChatConfig(driver, modelName, modelID, apiConfig)
 }
 
 // isBareTenantModelID reports whether s is a 32-character hex string

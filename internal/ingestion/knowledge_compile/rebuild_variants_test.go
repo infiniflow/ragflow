@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"testing"
 
+	"ragflow/internal/engine"
+	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -53,5 +55,41 @@ func TestRecoverDocTypesFromFallbackVariant(t *testing.T) {
 	}
 	if !reflect.DeepEqual(taskTypes, []string{kccommon.TaskTypeWiki}) {
 		t.Fatalf("recoverDocTypesFrom fallback task types = %v, want [Wiki]", taskTypes)
+	}
+}
+
+type rebuildGroupEngine struct {
+	engine.DocEngine
+	request types.ChunkGroupRequest
+}
+
+func (e *rebuildGroupEngine) GroupChunks(_ context.Context, req types.ChunkGroupRequest, visit types.ChunkGroupVisitor) error {
+	e.request = req
+	for _, row := range []map[string]any{
+		{"doc_id": "d1", "compile_kwd": "wiki", "type_kwd": "wiki_page"},
+		{"doc_id": "d1", "compile_kwd": []any{"wiki"}, "type_kwd": "wiki_section"},
+		{"doc_id": "d2", "compile_kwd": "tree", "type_kwd": "nav_doc"},
+	} {
+		if err := visit(types.ChunkGroup{Fields: row, Count: 2000}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestRecoverDocVariantsBatchUsesGroupedTypes(t *testing.T) {
+	eng := &rebuildGroupEngine{}
+	c := &Consumer{reader: engineReader{eng: eng}}
+	result, err := c.recoverDocVariantsBatch(t.Context(), "tenant", "kb", []string{"d1", "d2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eng.request.RequireNonEmptyContent ||
+		!reflect.DeepEqual(eng.request.Fields, []string{"doc_id", "compile_kwd", "compilation_template_kind_kwd", "type_kwd"}) {
+		t.Fatalf("group request = %#v", eng.request)
+	}
+	if !reflect.DeepEqual(result["d1"].variants, []string{string(kccommon.VariantWiki)}) ||
+		!reflect.DeepEqual(result["d1"].taskTypes, []string{kccommon.TaskTypeWiki}) || len(result["d2"].variants) != 0 {
+		t.Fatalf("recovered variants = %#v", result)
 	}
 }
