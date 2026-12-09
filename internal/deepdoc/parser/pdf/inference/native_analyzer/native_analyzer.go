@@ -84,14 +84,43 @@ func Register(modelDir string, dropScore float64) error {
 	if err := native.RegisterExecutionProvider(); err != nil {
 		return fmt.Errorf("deepdoc native: register execution provider: %w", err)
 	}
-	deepdoctype.SetNativeDocAnalyzerFactory(func() (deepdoctype.DocAnalyzer, bool) {
-		a, err := NewAnalyzer(modelDir, dropScore)
+	deepdoctype.SetNativeDocAnalyzerFactory(nativeAnalyzerFactory(modelDir, dropScore))
+	return nil
+}
+
+// nativeInferenceAllowed is the deployment-policy gate for in-process
+// inference. It is evaluated on every factory call (before any model session
+// is created) so a runtime license change is honored immediately. The default
+// allows inference; a deployment policy may override it at init time.
+// to refuse when the deployment disables in-memory inference.
+var nativeInferenceAllowed = func() bool { return true }
+
+// nativeNewAnalyzer constructs the in-process analyzer. It is a variable so
+// the gate policy can be unit-tested with a stub constructor — without calling
+// native.InitORT, which is process-global and irreversible and would break
+// integration tests that verify behavior before ORT initialization.
+var nativeNewAnalyzer = func(modelDir string, dropScore float64) (deepdoctype.DocAnalyzer, error) {
+	a, err := NewAnalyzer(modelDir, dropScore)
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// nativeAnalyzerFactory builds the in-process DocAnalyzer factory closure. It
+// is split out from Register so the deployment gate can be unit-tested without
+// ONNX Runtime or a real server startup.
+func nativeAnalyzerFactory(modelDir string, dropScore float64) func() (deepdoctype.DocAnalyzer, bool) {
+	return func() (deepdoctype.DocAnalyzer, bool) {
+		if !nativeInferenceAllowed() {
+			return nil, false
+		}
+		a, err := nativeNewAnalyzer(modelDir, dropScore)
 		if err != nil {
 			return nil, false
 		}
 		return a, true
-	})
-	return nil
+	}
 }
 
 // canServe reports whether the backend can serve from modelDir: ONNX Runtime

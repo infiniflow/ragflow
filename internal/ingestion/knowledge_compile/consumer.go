@@ -1406,27 +1406,33 @@ type mergedWikiPageDeleter interface {
 	DeleteMergedWikiPages(ctx context.Context, tenant, kb string, ids []string) error
 }
 
+type mergedWikiPageLinkUpdater interface {
+	removeMergedWikiLinksToPages(ctx context.Context, tenant, kb string, pages []kccommon.Product) error
+}
+
 // deleteMissingScopedWikiPages removes the merged wiki pages the current batch
-// supersedes. Rows whose contribution disappeared are deleted now; rows whose
-// stored id predates slug normalization are returned to the caller and deleted
-// only after WriteMerged stores their replacement, so a failed write never
-// leaves a page without a row. It takes the already-loaded merged pages
-// (existingPages) so the merge step can reuse a single LoadMergedWikiPages
-// snapshot; the caller passes the same slice it uses to seed the topic-key map,
-// excluding both returned ID sets.
-func (c *Consumer) deleteMissingScopedWikiPages(ctx context.Context, tenant, kb, token string, affected map[string]struct{}, current, existingPages []kccommon.Product) ([]string, []string, error) {
-	missing, superseded := wikiPageRowIDsToDelete(tenant, kb, affected, current, existingPages)
-	// The reader capability is required by the batch's scope, not by the rows
-	// the snapshot happened to carry: a partial reader yields an empty snapshot,
-	// so an affected page would otherwise look up to date and the stale row
-	// would survive silently. The writer capability is only needed when a
-	// deletion actually has to run.
+// supersedes. Rows whose contribution disappeared are deleted now, together with
+// the links that pointed at them; rows whose stored id predates slug
+// normalization are returned to the caller and deleted only after WriteMerged
+// stores their replacement, so a failed write never leaves a page without a row.
+// It takes the already-loaded merged pages (existingPages) so the merge step can
+// reuse a single LoadMergedWikiPages snapshot; the caller passes the same slice
+// it uses to seed the topic-key map, excluding both returned ID sets.
+func (c *Consumer) deleteMissingScopedWikiPages(ctx context.Context, tenant, kb, token string, affected map[string]struct{}, current, existingPages []kccommon.Product) (missing, superseded []string, err error) {
+	missing, superseded, gone := wikiPageRowIDsToDelete(tenant, kb, affected, current, existingPages)
+	// The reader capability is required by the batch's scope, not by the rows the
+	// snapshot happened to carry: a partial reader yields an empty snapshot, so an
+	// affected page would otherwise look up to date and the stale row would
+	// survive silently. The writer capabilities are only needed when a deletion or
+	// a link rewrite actually has to run.
 	if len(affected) > 0 {
 		if _, ok := c.reader.(mergedWikiPageReader); !ok {
 			return nil, nil, fmt.Errorf("knowledge_compile: scoped Wiki cleanup is unsupported")
 		}
 	}
-	if len(missing) == 0 && len(superseded) == 0 {
+	// gone counts as work of its own: a retry after the rows were deleted still
+	// has links to strip, and the affected keys alone supply those identities.
+	if len(missing) == 0 && len(superseded) == 0 && len(gone) == 0 {
 		return nil, nil, nil
 	}
 	// Deletion support is required for either list: a superseded row is deleted
@@ -1436,24 +1442,28 @@ func (c *Consumer) deleteMissingScopedWikiPages(ctx context.Context, tenant, kb,
 	if !ok {
 		return nil, nil, fmt.Errorf("knowledge_compile: scoped Wiki cleanup is unsupported")
 	}
-	if len(missing) == 0 {
+	// Superseded rows are removed after WriteMerged, so this pass has nothing
+	// left to do when only those remain.
+	if len(gone) == 0 {
 		return nil, superseded, nil
 	}
+	updater, ok := c.writer.(mergedWikiPageLinkUpdater)
+	if !ok {
+		return nil, nil, fmt.Errorf("knowledge_compile: Wiki page link cleanup is unsupported")
+	}
 	if err := c.withWriteLock(ctx, kb, token, func() error {
-		return deleter.DeleteMergedWikiPages(ctx, tenant, kb, missing)
+		if len(missing) > 0 {
+			if err := deleter.DeleteMergedWikiPages(ctx, tenant, kb, missing); err != nil {
+				return err
+			}
+		}
+		return updater.removeMergedWikiLinksToPages(ctx, tenant, kb, gone)
 	}); err != nil {
 		return nil, nil, err
 	}
 	return missing, superseded, nil
 }
 
-// wikiPageRowIDsToDelete returns the existing merged wiki-page rows the current
-// merged set supersedes. missing lists rows whose contribution disappeared;
-// superseded lists rows whose stored id predates slug normalization, because
-// the bare-slug build keyed the dataset-level id on the raw slug while already
-// storing "<page_type>/<slug>" in slug_kwd. A superseded row must be removed
-// only after its replacement is written. Leaving either kind in place would put
-// two rows under one slug_kwd, and a slug-filtered read could return either.
 // cleanupPageIDs returns the page ids the post-write cleanup may delete: the
 // batch's stale and superseded ids, minus every id the batch itself wrote.
 // DeleteMergedWikiPages filters by id alone, and normalizing a page's storage
@@ -1476,7 +1486,21 @@ func cleanupPageIDs(tenant, kb string, stale, superseded []string, written []kcc
 	return ids
 }
 
-func wikiPageRowIDsToDelete(tenant, kb string, affected map[string]struct{}, current, existingPages []kccommon.Product) (missing, superseded []string) {
+// wikiPageRowIDsToDelete returns the existing merged wiki-page rows the current
+// merged set supersedes. missing lists rows whose contribution disappeared;
+// superseded lists rows whose stored id predates slug normalization, because the
+// bare-slug build keyed the dataset-level id on the raw slug while already
+// storing "<page_type>/<slug>" in slug_kwd. A superseded row must be removed only
+// after its replacement is written. Leaving either kind in place would put two
+// rows under one slug_kwd, and a slug-filtered read could return either.
+// gone carries the identity of every vanished page so the caller can strip the
+// links that pointed at it. It is derived from the affected keys, not from the
+// rows, for two reasons: a retry after the row was deleted still has to name the
+// page, and the storage slug is the form the writer widens to the bare last
+// segment that pre-normalization links carry. Superseded rows are left out on
+// purpose: the replacement keeps the same page identity and slug, so the links
+// pointing at that page stay valid.
+func wikiPageRowIDsToDelete(tenant, kb string, affected map[string]struct{}, current, existingPages []kccommon.Product) (missing, superseded []string, gone []kccommon.Product) {
 	expectedID := make(map[string]string, len(current))
 	for _, page := range current {
 		if key := wikiPageMergeKey(page); key != "" {
@@ -1506,7 +1530,22 @@ func wikiPageRowIDsToDelete(tenant, kb string, affected map[string]struct{}, cur
 			add(&missing, page.ID)
 		}
 	}
-	return missing, superseded
+	keys := make([]string, 0, len(affected))
+	for key := range affected {
+		if _, remains := expectedID[key]; remains {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		pageType, slug, ok := strings.Cut(key, "\x00")
+		if !ok || slug == "" {
+			continue
+		}
+		gone = append(gone, kccommon.Product{Meta: map[string]any{"page_type": pageType, "slug": slug}})
+	}
+	return missing, superseded, gone
 }
 
 // buildTopicPagesByKey indexes the topic-mode merged pages by their topic key,

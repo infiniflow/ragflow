@@ -251,12 +251,13 @@ type ScopeQuery struct {
 	TenantID string
 	// OwnerUserID optionally intersects visibility with the resource owner's
 	// permissions. Policies may ignore it when owner-aware sharing is unsupported.
-	OwnerUserID string
-	Kind        ResourceKind
-	Parent      ResourceRef
-	Operation   Operation
-	Entry       *ResourceRef
-	EntryOp     Operation
+	OwnerUserID      string
+	Kind             ResourceKind
+	Parent           ResourceRef
+	Operation        Operation
+	Entry            *ResourceRef
+	EntryOp          Operation
+	PermissionFilter int32
 }
 
 // Source loads normalized permission facts. GetResources must return the

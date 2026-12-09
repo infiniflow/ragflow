@@ -25,6 +25,15 @@ describe('buildModelTypeOptions', () => {
     expect(options).toEqual([{ value: 'chat', label: 'LLM', count: 1 }]);
   });
 
+  it('hides document parsing from the filter and counts OCR separately', () => {
+    const options = buildModelTypeOptions([
+      provider('parser', ['doc_parse']),
+      provider('ocr', ['ocr', 'doc_parse']),
+    ]);
+
+    expect(options).toEqual([{ value: 'ocr', label: 'OCR', count: 1 }]);
+  });
+
   it('returns an empty list when providers carry no types', () => {
     expect(buildModelTypeOptions([provider('a', [])])).toEqual([]);
   });

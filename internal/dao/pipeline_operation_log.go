@@ -76,7 +76,7 @@ func NewPipelineOperationLogDAO() *PipelineOperationLogDAO {
 
 // GetDatasetLogsByKBID lists dataset-level (graph/raptor/mindmap) ingestion
 // logs for a knowledge base. Pagination is only applied when both page and
-// pageSize are positive, matching peewee's paginate behavior.
+// pageSize are positive.
 // Dataset-level writers leave run_count NULL; positive run counts identify
 // run-scoped ingestion rows and must not be returned from this list.
 //

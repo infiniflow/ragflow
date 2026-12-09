@@ -1,6 +1,7 @@
 package knowledge_compile
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -95,7 +96,7 @@ func TestWikiPageCleanupSupersedesLegacyForeignPrefixRow(t *testing.T) {
 			"kind": "page", "page_type": "topic", "slug": "entity/alpha", "title": "Alpha",
 		},
 	}
-	missing, superseded := wikiPageRowIDsToDelete("tenant-1", "kb-1", nil, []kccommon.Product{current}, []kccommon.Product{legacy})
+	missing, superseded, _ := wikiPageRowIDsToDelete("tenant-1", "kb-1", nil, []kccommon.Product{current}, []kccommon.Product{legacy})
 	if len(missing) != 0 {
 		t.Fatalf("missing = %v, want none", missing)
 	}
@@ -190,14 +191,14 @@ func TestWikiPageRowIDsToDeleteRemovesPreNormalizationRow(t *testing.T) {
 	}}
 	affected := map[string]struct{}{wikiPageMergeKey(bare): {}}
 
-	missing, superseded := wikiPageRowIDsToDelete("tenant-1", "kb-1", affected, []kccommon.Product{bare}, []kccommon.Product{legacyRow, currentRow})
+	missing, superseded, _ := wikiPageRowIDsToDelete("tenant-1", "kb-1", affected, []kccommon.Product{bare}, []kccommon.Product{legacyRow, currentRow})
 	if len(missing) != 0 {
 		t.Fatalf("missing ids = %v, want none", missing)
 	}
 	if len(superseded) != 1 || superseded[0] != legacyID {
 		t.Fatalf("superseded ids = %v, want [%s]", superseded, legacyID)
 	}
-	missing, superseded = wikiPageRowIDsToDelete("tenant-1", "kb-1", affected, []kccommon.Product{bare}, []kccommon.Product{currentRow})
+	missing, superseded, _ = wikiPageRowIDsToDelete("tenant-1", "kb-1", affected, []kccommon.Product{bare}, []kccommon.Product{currentRow})
 	if len(missing) != 0 || len(superseded) != 0 {
 		t.Fatalf("up-to-date row reported stale: missing=%v superseded=%v", missing, superseded)
 	}
@@ -207,7 +208,7 @@ func TestWikiPageRowIDsToDeleteRemovesPreNormalizationRow(t *testing.T) {
 	other := kccommon.Product{ID: "other-row", Variant: kccommon.VariantWiki, Meta: map[string]any{
 		"kind": "page", "page_type": "entity", "slug": "entity/beta",
 	}}
-	missing, superseded = wikiPageRowIDsToDelete("tenant-1", "kb-1", affected, []kccommon.Product{bare}, []kccommon.Product{other})
+	missing, superseded, _ = wikiPageRowIDsToDelete("tenant-1", "kb-1", affected, []kccommon.Product{bare}, []kccommon.Product{other})
 	if len(missing) != 0 || len(superseded) != 0 {
 		t.Fatalf("out-of-batch page reported stale: missing=%v superseded=%v", missing, superseded)
 	}
@@ -215,10 +216,100 @@ func TestWikiPageRowIDsToDeleteRemovesPreNormalizationRow(t *testing.T) {
 	// A page whose contribution was dropped still reports its row for immediate
 	// deletion.
 	dropped := map[string]struct{}{wikiPageMergeKey(other): {}}
-	missing, superseded = wikiPageRowIDsToDelete("tenant-1", "kb-1", dropped, nil, []kccommon.Product{other})
+	missing, superseded, _ = wikiPageRowIDsToDelete("tenant-1", "kb-1", dropped, nil, []kccommon.Product{other})
 	if len(missing) != 1 || missing[0] != "other-row" || len(superseded) != 0 {
 		t.Fatalf("dropped page ids: missing=%v superseded=%v, want [other-row] and none", missing, superseded)
 	}
+}
+
+// A superseded row keeps the page's identity and slug, so its replacement owns
+// that slug and the links pointing at the page stay valid. Only rows that really
+// vanish may feed the link cleanup; unlinking a superseded slug would strip live
+// references to the page that is still there.
+func TestWikiPageRowIDsToDeleteKeepsLinksOfSupersededPages(t *testing.T) {
+	current := kccommon.Product{Variant: kccommon.VariantWiki, Meta: map[string]any{
+		"kind": "page", "page_type": "entity", "slug": "alpha",
+	}}
+	legacy := current
+	legacy.ID = "legacy-bare-slug-row"
+	affected := map[string]struct{}{wikiPageMergeKey(current): {}}
+
+	missing, superseded, gone := wikiPageRowIDsToDelete("tenant-1", "kb-1", affected,
+		[]kccommon.Product{current}, []kccommon.Product{legacy})
+	if len(missing) != 0 || len(gone) != 0 {
+		t.Fatalf("superseded row fed the link cleanup: missing=%v gone=%v", missing, gone)
+	}
+	if len(superseded) != 1 || superseded[0] != "legacy-bare-slug-row" {
+		t.Fatalf("superseded = %v, want [legacy-bare-slug-row]", superseded)
+	}
+}
+
+// The locked pass deletes the vanished row and strips the links that pointed at
+// it. On a retry the row is already gone, so the affected key alone has to supply
+// the identity: skipping the pass there would leave the dangling links behind
+// forever, because the next compile no longer lists the page as affected.
+func TestDeleteMissingScopedWikiPagesUnlinksTheVanishedPage(t *testing.T) {
+	page := kccommon.Product{Variant: kccommon.VariantWiki, Meta: map[string]any{
+		"kind": "page", "page_type": "entity", "slug": "alpha",
+	}}
+	row := page
+	row.ID = "row-id"
+	affected := map[string]struct{}{wikiPageMergeKey(page): {}}
+
+	w := &recordingWikiWriter{fakeWriter: &fakeWriter{}}
+	c := &Consumer{scheduler: NewFakeScheduler(), reader: wikiPageReaderStub{&fakeReader{}}, writer: w}
+	if _, _, err := c.deleteMissingScopedWikiPages(t.Context(), "tenant-1", "kb-1", "", affected, nil,
+		[]kccommon.Product{row}); err != nil {
+		t.Fatalf("delete the vanished page: %v", err)
+	}
+	if len(w.deletedIDs) != 1 || w.deletedIDs[0] != "row-id" {
+		t.Fatalf("deleted ids = %v, want [row-id]", w.deletedIDs)
+	}
+	if len(w.unlinkedSlugs) != 1 || w.unlinkedSlugs[0] != "entity/alpha" {
+		t.Fatalf("unlinked slugs = %v, want [entity/alpha]", w.unlinkedSlugs)
+	}
+
+	w = &recordingWikiWriter{fakeWriter: &fakeWriter{}}
+	c = &Consumer{scheduler: NewFakeScheduler(), reader: wikiPageReaderStub{&fakeReader{}}, writer: w}
+	if _, _, err := c.deleteMissingScopedWikiPages(t.Context(), "tenant-1", "kb-1", "", affected, nil, nil); err != nil {
+		t.Fatalf("retry the vanished page cleanup: %v", err)
+	}
+	if len(w.deletedIDs) != 0 {
+		t.Fatalf("retry deleted ids = %v, want none", w.deletedIDs)
+	}
+	if len(w.unlinkedSlugs) != 1 || w.unlinkedSlugs[0] != "entity/alpha" {
+		t.Fatalf("retry unlinked slugs = %v, want [entity/alpha]", w.unlinkedSlugs)
+	}
+}
+
+// recordingWikiWriter adds the two Wiki cleanup capabilities fakeWriter omits and
+// records what the merge step asked for.
+type recordingWikiWriter struct {
+	*fakeWriter
+	deletedIDs    []string
+	unlinkedSlugs []string
+}
+
+// wikiPageReaderStub adds the reader capability the scoped cleanup requires; the
+// snapshot it would load is passed to the merge step directly by each test.
+type wikiPageReaderStub struct {
+	*fakeReader
+}
+
+func (wikiPageReaderStub) LoadMergedWikiPages(context.Context, string, string) ([]kccommon.Product, error) {
+	return nil, nil
+}
+
+func (w *recordingWikiWriter) DeleteMergedWikiPages(_ context.Context, _, _ string, ids []string) error {
+	w.deletedIDs = append(w.deletedIDs, ids...)
+	return nil
+}
+
+func (w *recordingWikiWriter) removeMergedWikiLinksToPages(_ context.Context, _, _ string, pages []kccommon.Product) error {
+	for _, page := range pages {
+		w.unlinkedSlugs = append(w.unlinkedSlugs, kccommon.MetaString(page.Meta, "slug"))
+	}
+	return nil
 }
 
 func TestSelectMergedWikiTopicPathUsesSourceSupport(t *testing.T) {

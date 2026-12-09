@@ -173,10 +173,9 @@ stage_deps
 # (C++ analyzer: rag/, wordnet/, opencc/) and the embedded Infinity engine's `rag`
 # analyzer, which reads rag/. Infinity's optional `chinese`, `ik`, `japanese` and
 # `korean` analyzers want jieba/, ik/ and mecab/ instead, and nothing in this
-# build selects them — 145 MB of a 248 MB tree. spacy/ likewise only serves the
-# cgo_thincner NER extractor, which the desktop tags (cgo,static,sonic,desktop) do
-# not compile. Both stay out; RAGFLOW_RESOURCE_INCLUDE adds them back for a build
-# that needs those analyzers.
+# build selects them — 145 MB of a 248 MB tree. spacy/ is not read by any Go
+# code. All stay out; RAGFLOW_RESOURCE_INCLUDE adds them back for a build that
+# needs those analyzers.
 resource_include="${RAGFLOW_RESOURCE_INCLUDE:-rag wordnet opencc}"
 
 # The marker's mtime is enough to notice an updated bundle: the tree is replaced

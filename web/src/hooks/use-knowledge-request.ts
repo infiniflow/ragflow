@@ -15,6 +15,7 @@
  */
 
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import message from '@/components/ui/message';
 import { isDatasetId } from '@/utils/dataset-util';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
@@ -100,6 +101,7 @@ export const enum KnowledgeApiAction {
   FetchArtifactGraph = 'fetchArtifactGraph',
   UpdateArtifactPage = 'updateArtifactPage',
   FetchMetadata = 'fetchMetadata',
+  FetchMetadataFieldTypes = 'fetchMetadataFieldTypes',
   FetchKnowledgeList = 'fetchKnowledgeList',
   RemoveKnowledgeGraph = 'removeKnowledgeGraph',
   ClearWiki = 'clearWiki',
@@ -206,6 +208,7 @@ export const useFetchNextKnowledgeListByPage = () => {
   const debouncedSearchString = useDebounce(searchString, { wait: 500 });
   const { filterValue, setFilterValue, handleFilterSubmit } =
     useHandleFilterSubmit();
+  const extraListParams = getPermissionListParams(filterValue);
 
   const { data, isFetching: loading } = useQuery<IDatasetListResult>({
     queryKey: [
@@ -219,12 +222,14 @@ export const useFetchNextKnowledgeListByPage = () => {
     placeholderData: (previousData) => previousData ?? { kbs: [], total: 0 },
     gcTime: 0,
     queryFn: async () => {
-      const { data } = await listDataset({
+      const params = {
         page_size: pagination.pageSize,
         page: pagination.current,
         keywords: debouncedSearchString,
         owner_ids: filterValue.owner as string[],
-      });
+        ...extraListParams,
+      };
+      const { data } = await listDataset(params);
 
       return { kbs: data?.data, total: data?.total };
     },
@@ -804,6 +809,89 @@ export function useFetchKnowledgeMetadata(kbIds: string[] = []) {
   });
 
   return { data, loading };
+}
+
+export type MetadataValueType = 'string' | 'number' | 'time' | 'list';
+
+export type MetadataFieldTypeEntry = {
+  /**
+   * The field's effective type. A field that holds a list anywhere is reported
+   * as `list`, so this alone decides the operators.
+   */
+  type?: string;
+};
+
+const metadataValueTypes: MetadataValueType[] = [
+  'string',
+  'number',
+  'time',
+  'list',
+];
+
+const normalizeMetadataValueType = (
+  type?: string,
+): MetadataValueType | undefined =>
+  metadataValueTypes.find((x) => x === type?.toLowerCase());
+
+/**
+ * Merges per-dataset field type summaries into one field -> type map. `type` is
+ * already the effective type, so across datasets a list wins and the first
+ * scalar is kept, which keeps the answer stable across request order.
+ */
+export function mergeMetadataFieldTypes(
+  summaries: Array<Record<string, MetadataFieldTypeEntry> | undefined>,
+): Record<string, MetadataValueType> {
+  // A null prototype, not {}: a field may be named "constructor" or
+  // "__proto__", and an ordinary object answers those from Object.prototype -
+  // the key would never be recorded and the lookup would hand an inherited
+  // member to the filter instead of a type.
+  const merged = Object.create(null) as Record<string, MetadataValueType>;
+  summaries.forEach((summary) => {
+    Object.entries(summary ?? {}).forEach(([key, entry]) => {
+      if (!entry) {
+        return;
+      }
+      const type = normalizeMetadataValueType(entry.type);
+      if (!type) {
+        return;
+      }
+      if (type === 'list') {
+        merged[key] = 'list';
+        return;
+      }
+      if (merged[key] === undefined) {
+        merged[key] = type;
+      }
+    });
+  });
+  return merged;
+}
+
+/**
+ * Fetches the value type of every metadata field the selected datasets declare
+ * or already recorded. The retrieval filter uses it to offer only the operators
+ * the field's type supports; an unlisted field is unknown and gets every one.
+ */
+export function useFetchKnowledgeMetadataFieldTypes(kbIds: string[] = []) {
+  const sortedKbIds = useMemo(() => [...kbIds].sort(), [kbIds]);
+  const { data, isFetching: loading } = useQuery<
+    Record<string, MetadataFieldTypeEntry>
+  >({
+    queryKey: [KnowledgeApiAction.FetchMetadataFieldTypes, sortedKbIds],
+    initialData: {},
+    enabled: sortedKbIds.length > 0,
+    gcTime: 0,
+    queryFn: async () => {
+      const { data } = await kbService.getMetaFieldTypes({
+        dataset_ids: sortedKbIds.join(','),
+      });
+      return data?.data ?? {};
+    },
+  });
+
+  const fieldTypes = useMemo(() => mergeMetadataFieldTypes([data]), [data]);
+
+  return { data: fieldTypes, loading };
 }
 
 export function useFetchKnowledgeMetadataKeys(kbIds: string[] = []) {

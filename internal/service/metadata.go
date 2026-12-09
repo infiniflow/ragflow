@@ -41,13 +41,17 @@ type DocMetaMap map[string]map[string]interface{}
 type MetadataService struct {
 	kbDAO     *dao.KnowledgebaseDAO
 	docEngine engine.DocEngine
+	// metadataFieldDAO reads the recorded field types of hand-added keys, so a
+	// field's type does not have to be re-inferred from its values.
+	metadataFieldDAO *dao.DatasetMetadataFieldDAO
 }
 
 // NewMetadataService creates a new metadata service
 func NewMetadataService() *MetadataService {
 	return &MetadataService{
-		kbDAO:     dao.NewKnowledgebaseDAO(),
-		docEngine: engine.Get(),
+		kbDAO:            dao.NewKnowledgebaseDAO(),
+		docEngine:        engine.Get(),
+		metadataFieldDAO: dao.NewDatasetMetadataFieldDAO(),
 	}
 }
 

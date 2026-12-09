@@ -18,6 +18,11 @@
 
 package service
 
+import (
+	"context"
+	"ragflow/internal/common"
+)
+
 // shouldRetireWorker and retireIdleWorker are no-ops in the community build:
 // the worker pool keeps its fixed startup size and the dispatcher never
 // retires an idle worker.
@@ -29,3 +34,7 @@ func (e *Ingestor) startWorkerScaling()             {}
 // StopScalingReconciler is a no-op in the community build: there is no
 // self-heal loop to join.
 func StopScalingReconciler(*Ingestor) {}
+
+func (e *Ingestor) handleReembeddingTask(_ context.Context, _ common.TaskHandle, _ *Heartbeat) bool {
+	return false
+}

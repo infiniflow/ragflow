@@ -75,7 +75,7 @@ export function ChatSidebar({
   const {
     canAccessChatSettings,
     canCreateSession,
-    canManageAll: canManageAllSessions,
+    canManageAllSessions,
     canDeleteOwnSession,
   } = useChatSessionAccess(data, userInfo.id);
   const { collapsed, setCollapsed } = useChatSidebarCollapse();

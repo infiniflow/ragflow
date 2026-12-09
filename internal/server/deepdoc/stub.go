@@ -18,9 +18,10 @@ package deepdoc
 
 import (
 	"context"
+	"ragflow/internal/common"
 	"ragflow/internal/server/bootstrap"
 )
 
-func StartServer(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs) error {
+func StartServer(ctx context.Context, serverName string, serverType common.ServerType, arguments *bootstrap.ServerArgs) error {
 	return nil
 }

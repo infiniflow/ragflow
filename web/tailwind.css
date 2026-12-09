@@ -27,22 +27,12 @@
 
     --radius: 0.5rem;
 
-    --background-inverse-standard: rgba(230, 227, 246, 0.15);
-    --background-inverse-standard-foreground: rgb(92, 81, 81);
-    --colors-background-neutral-standard: white;
-
-    --button-blue-text: rgb(22, 119, 255);
-
-    --colors-text-neutral-strong: rgba(17, 16, 23, 1);
-
     --sidebar-background: 0 0% 98%;
     --sidebar-foreground: 240 5.3% 26.1%;
     --sidebar-accent: 240 4.8% 95.9%;
     --sidebar-accent-foreground: 240 5.9% 10%;
     --sidebar-border: 220 13% 91%;
     --sidebar-ring: 217.2 91.2% 59.8%;
-
-    --background-inverse-strong: rgba(255, 255, 255, 0.15);
 
     --text-badge: rgba(151, 154, 171, 1);
 
@@ -115,7 +105,7 @@
   }
 
   .dark {
-    --background: rgba(11, 10, 18, 1);
+    --background: 247.5 28.57% 5.49%;
 
     --muted: 223 47% 11%;
     --muted-foreground: 215.4 16.3% 56.9%;
@@ -138,17 +128,7 @@
 
     --radius: 0.5rem;
 
-    --background-inverse-standard: rgba(230, 227, 246, 0.15);
-    --background-inverse-standard-foreground: rgba(255, 255, 255, 1);
-
-    --background-inverse-strong: rgba(255, 255, 255, 0.15);
-    --background-inverse-strong-foreground: rgba(255, 255, 255, 1);
-
     --text-badge: rgba(151, 154, 171, 1);
-
-    --colors-background-neutral-standard: rgba(11, 10, 18, 1);
-
-    --colors-text-neutral-strong: rgba(255, 255, 255, 1);
 
     --sidebar-background: 240 5.9% 10%;
     --sidebar-foreground: 240 4.8% 95.9%;
@@ -207,8 +187,8 @@
       'calt' 1;
   }
 
-  tbody tr {
-    /* Table rows ignore border-radius with collapsed borders. */
+  tbody:not(:has(> tr > [rowspan])) > tr {
+    /* Clipping a row would hide cell content that spans into later rows. */
     clip-path: inset(0 round 12px);
   }
 

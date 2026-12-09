@@ -536,6 +536,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         metadata: 'Metadata',
         values: 'Values',
         value: 'Value',
+        valueRequired: 'Metadata values cannot be empty',
         action: 'Action',
         field: 'Field',
         type: 'Type',
@@ -1141,9 +1142,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       noChange: 'No changes were made; nothing was submitted.',
       processingTip:
         'Submitted. The chunk is being processed in the background.',
-      updated: 'Chunk content updated. Please review the latest content.',
-      processingLater:
-        'Still processing in the background. Please check again later.',
       type: 'Type',
       docType: {
         image: 'Image',
@@ -1594,7 +1592,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldR2AccessKeyId: 'R2 Access Key ID',
       dataSourceFieldR2SecretAccessKey: 'R2 Secret Access Key',
       dataSourceFieldNotionIntegrationToken: 'Notion Integration Token',
-      dataSourceFieldRootPageId: 'Root Page Id',
+      dataSourceFieldRootPageId: 'Root Page ID',
       dataSourceFieldDiscordBotToken: 'Discord Bot Token',
       dataSourceFieldServerIds: 'Server IDs',
       dataSourceFieldChannels: 'Channels',
@@ -2220,7 +2218,7 @@ Example: Virtual Hosted Style`,
       restApiTestSuccess: 'REST API connector validated successfully.',
       restApiTestFailed:
         'REST API connector validation failed. Please check your configuration and logs.',
-      dataSourceTestConnection: 'Test connection',
+      dataSourceTestConnection: 'Verify',
       dataSourceTestSuccess: 'Data source connection validated successfully.',
       dataSourceTestFailed:
         'Data source connection validation failed. Please check your configuration and logs.',
@@ -2286,7 +2284,10 @@ Example: Virtual Hosted Style`,
       modelTypeFilter: 'Filter by model type',
       recommended: 'Recommended',
       settings: 'Settings',
+      account: 'Account',
       profile: 'Account',
+      profilePage: 'Profile',
+      preferences: 'Preferences',
       displayLanguage: 'Display language',
       avatar: 'Avatar',
       avatarTip: 'This will be displayed on your profile.',
@@ -3088,6 +3089,11 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'DeepDoc runs locally and performs OCR, layout analysis, and table structure recognition. An external OCR model uses an added PaddleOCR model and returns text only. Turning OCR off keeps this choice but skips OCR; SVG text is read directly.',
       imageOcrDeepDoc: 'DeepDoc',
       imageOcrDeepDocDescription: 'OCR + layout analysis + table structure',
+      deepdocInstance: 'Inference instance',
+      deepdocInstanceTip:
+        'Choose which DeepDoc inference backend parses this file. Use the startup default, the built-in local backend, or a configured instance.',
+      builtInInstance: 'Built In Instance',
+      localInProcess: 'Local in-process',
       imageOcrExternal: 'External OCR model',
       imageOcrExternalDescription: 'Text only; no table structure',
       imageOcrModelPlaceholder: 'Select an OCR model',
@@ -3417,6 +3423,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       search1APICrawlUrl: 'URL',
       search1APICrawlUrlTip:
         'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
+      searchApiSearch: 'SearchApi',
+      searchApiSearchDescription:
+        'A Google web search component powered by SearchApi. Each result carries a title, URL, snippet and, when known, a publication date. Requires an API Key.',
+      searchApiTimePeriod: 'Time period',
+      searchApiTimePeriodTip:
+        'Restrict results by how recently they were published.',
+      searchApiTimePeriodAny: 'Any time',
+      searchApiTimePeriodHour: 'Past hour',
+      searchApiTimePeriodDay: 'Past day',
+      searchApiTimePeriodWeek: 'Past week',
+      searchApiTimePeriodMonth: 'Past month',
+      searchApiTimePeriodYear: 'Past year',
+      searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',
@@ -4176,6 +4195,15 @@ This process aggregates variables from multiple branches into a single variable 
       addRegularExpressions: 'Add regular expressions',
       regularExpressions: 'Regular Expressions',
       overlappedPercent: 'Overlapped percent (%)',
+      tableRowsPerChunk: 'Rows per chunk',
+      tableRowsPerChunkUnit: 'rows',
+      tableRowsPerChunkRangeMessage:
+        'Enter an integer between {{min}} and {{max}}',
+      tableRowsPerChunkTip:
+        'Number of non-empty data rows grouped into each chunk.',
+      tableChunkerIncludeHeader: 'Include header and caption in each chunk',
+      tableChunkerIncludeHeaderDescription:
+        'Repeat the table header rows (preserving merged multi-level headers) and caption in every chunk. When off, chunks contain data rows only.',
       searchMethod: 'Search method',
       searchMethodTip: `Defines how the content can be searched — by full-text, embedding, or both.
 The Indexer will store the content in the corresponding data structures for the selected methods.`,
@@ -4726,6 +4754,10 @@ Important structured information may include: names, dates, locations, events, k
       deleteSelectedConfirm:
         'Are you sure you want to delete {{count}} session(s)?',
       batchDeleteSessions: 'Delete Sessions',
+      beginParametersRequired:
+        'This agent needs {{count}} parameters before it can run.',
+      fillBeginParameters: 'Fill in',
+      beginParameters: 'Parameters',
     },
   },
 };

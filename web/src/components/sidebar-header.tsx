@@ -62,6 +62,7 @@ export function SecondarySidebarHeader({
           aria-label={t('sidebar.collapseSidebar')}
           title={t('sidebar.collapseSidebar')}
           onClick={onCollapse}
+          className="translate-x-1"
         >
           <LucidePanelLeftClose className="size-4" />
         </Button>

@@ -172,6 +172,15 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 	layout := getStringOr(setup, "layout_recognizer", "")
 	layoutLower := strings.ToLower(strings.TrimSpace(layout))
 
+	// A unified parse_method owns the engine choice end to end. In particular
+	// deepdoc is the native parser: its layout_recognizer is a DeepDoc instance
+	// reference, not a model selector. Without this guard the VLM fallback below
+	// would reinterpret a bare instance UUID as an image2text model and describe
+	// the page instead of parsing it. Hand deepdoc back to the native parser.
+	if strings.EqualFold(strings.TrimSpace(method), "deepdoc") {
+		return parser.ParseResult{}, false, nil
+	}
+
 	monkeySelector := layout
 	if strings.TrimSpace(monkeySelector) == "" {
 		monkeySelector = method

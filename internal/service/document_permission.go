@@ -29,6 +29,27 @@ func ListReadableDocumentIDs(ctx context.Context, datasetIDs, candidateIDs []str
 	return permission.ListReadableDocumentIDs(ctx, dao.DB, datasetIDs, candidateIDs)
 }
 
+// CheckDatasetWriteAccess authorizes a write to the dataset itself, whether or
+// not the request names a document.
+//
+// PrepareDocumentWriteCheck only checks the dataset when there is a document to
+// check - a batch that targets none has nothing to look up - so a request that
+// writes dataset-scoped rows (the metadata field types) while naming no document
+// would otherwise reach the store with nothing authorized. This check is the one
+// the empty case is missing. The operation pair goes through the same seam as
+// the per-document check, so an edition that authorizes writes on the documents
+// alone still answers with no dataset-level check.
+func CheckDatasetWriteAccess(ctx context.Context, datasetID string, operation permission.Operation) error {
+	datasetOperation, _ := documentWriteOperations(operation, "")
+	if datasetOperation == "" {
+		return nil
+	}
+	return permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
+		Kind: permission.ResourceKindDataset,
+		ID:   datasetID,
+	}, datasetOperation)
+}
+
 // PrepareDocumentWriteCheck batches authorization for documents in one dataset.
 // The returned checker preserves individual errors for denied or missing rows.
 func PrepareDocumentWriteCheck(ctx context.Context, datasetID string, documentIDs []string, datasetOperation, documentOperation permission.Operation) func(string) error {

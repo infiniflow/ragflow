@@ -56,6 +56,9 @@ type chatSessionStore interface {
 
 type chatSessionPermissionChecker interface {
 	resourceScopeChecker
+	CheckFeature(context.Context, permission.Feature, permission.Action) error
+	CheckTenant(context.Context, string, permission.TenantRequirement) error
+	CheckResourcePermission(context.Context, permission.ResourceRef, int32) error
 	FilterResources(context.Context, []permission.ResourceRef, permission.Operation) ([]permission.ResourceRef, error)
 }
 
@@ -70,13 +73,11 @@ type chatModelInfoResolver interface {
 }
 
 // chunkFeedbackApplier is the dispatch seam for chunk-level feedback
-// persistence. Mirrors the Python ChunkFeedbackService.apply_feedback
-// (api/db/services/chunk_feedback_service.py) call site at
-// api/apps/restful_apis/chat_api.py — that handler records the thumb
-// vote against every chunk that produced the assistant message, in
-// addition to the session-level thumbup field. Production uses
-// *ChatSessionService itself via applyChunkFeedback; tests can swap
-// in a fake by setting ChatSessionService.chunkFeedbackApplier.
+// persistence. apply_feedback records the thumb vote against every chunk
+// that produced the assistant message, in addition to the session-level
+// thumbup field. Production uses *ChatSessionService itself via
+// applyChunkFeedback; tests can swap in a fake by setting
+// ChatSessionService.chunkFeedbackApplier.
 type chunkFeedbackApplier interface {
 	applyChunkFeedback(ctx context.Context, tenantID string, reference map[string]interface{}, isPositive bool) (map[string]interface{}, error)
 }
@@ -197,11 +198,7 @@ func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID s
 	if session.DialogID != chatID {
 		return nil, common.CodeDataError, errors.New("session does not belong to this chat")
 	}
-	ownerOperation := permission.OperationUpdate
-	if session.Source == entity.ChatSessionSourceEmbedWeb {
-		ownerOperation = permission.OperationRead
-	}
-	if err = authorizeChatSessionOwner(ctx, chatID, session, ownerOperation, s.permissionChecker); err != nil {
+	if err = authorizeChatSessionRead(ctx, chatID, session, s.permissionChecker); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
@@ -224,7 +221,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, chatID string, r
 	if userID == "" {
 		return nil, common.CodeUnauthorized, permission.ErrUnauthenticated
 	}
-	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationUse); err != nil {
+	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
@@ -473,7 +470,7 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, chatID, sessionI
 		return nil, common.CodeServerError, err
 	}
 
-	if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: sessionID}, permission.OperationUpdate); err != nil {
+	if err = authorizeChatSessionOwner(ctx, chatID, session, permission.OperationUpdate, s.permissionChecker); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
@@ -1171,7 +1168,13 @@ func (s *ChatSessionService) ChatCompletions(
 	var dialog *entity.Chat
 	var session *entity.ChatSession
 	if chatID != "" {
-		if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRun); err != nil {
+		authorizedChannelSession, _ := ctx.Value(channelChatSessionContextKey{}).(string)
+		if sessionID == "" || authorizedChannelSession == sessionID {
+			if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRun); err != nil {
+				code, normalizedErr := permissionresponse.NormalizeHidden(err)
+				return fail(common.NewCodedError(code, normalizedErr.Error()))
+			}
+		} else if err = authorizeChatSessionLookup(ctx, chatID, s.permissionChecker); err != nil {
 			code, normalizedErr := permissionresponse.NormalizeHidden(err)
 			return fail(common.NewCodedError(code, normalizedErr.Error()))
 		}
@@ -1190,11 +1193,7 @@ func (s *ChatSessionService) ChatCompletions(
 			authorizedChannelSession, _ := ctx.Value(channelChatSessionContextKey{}).(string)
 			// The validated channel grants use of its conversation across API key rotations.
 			if authorizedChannelSession != sessionID || session.Source != entity.ChatSessionSourceChatChannel {
-				if err = authorizeChatSessionConversation(ctx, chatID, session, s.permissionChecker); err != nil {
-					code, normalizedErr := permissionresponse.NormalizeHidden(err)
-					return fail(common.NewCodedError(code, normalizedErr.Error()))
-				}
-				if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: sessionID}, permission.OperationRun); err != nil {
+				if err = authorizeChatSessionConversation(ctx, chatID, dialog.TenantID, session, s.permissionChecker); err != nil {
 					code, normalizedErr := permissionresponse.NormalizeHidden(err)
 					return fail(common.NewCodedError(code, normalizedErr.Error()))
 				}
@@ -1202,16 +1201,18 @@ func (s *ChatSessionService) ChatCompletions(
 			if session.Source == entity.ChatSessionSourceEmbedWeb {
 				return fail(common.NewCodedError(common.CodeForbidden, errEmbedWebSessionReadOnly.Error()))
 			}
-		} else if storeHistoryMessages {
-			session, err = s.createSessionForCompletion(ctx, chatID, dialog)
-			if err != nil {
-				return fail(err)
+		} else {
+			if storeHistoryMessages {
+				session, err = s.createSessionForCompletion(ctx, chatID, dialog)
+				if err != nil {
+					return fail(err)
+				}
+				sessionID = session.ID
+				// Fresh-session requests (e.g. the benchmark) carry no session_id,
+				// so the correlation tag has to be (re)applied with the id the
+				// server just allocated.
+				ctx = common.WithSessionID(ctx, sessionID)
 			}
-			sessionID = session.ID
-			// Fresh-session requests (e.g. the benchmark) carry no session_id,
-			// so the correlation tag has to be (re)applied with the id the
-			// server just allocated.
-			ctx = common.WithSessionID(ctx, sessionID)
 		}
 
 		if storeHistoryMessages {

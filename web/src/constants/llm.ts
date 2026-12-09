@@ -86,6 +86,7 @@ export enum LLMFactory {
   MinerUNet = 'MinerU.Net',
   PaddleOCR = 'PaddleOCR',
   PaddleOCRLocal = 'PaddleOCR.local',
+  DeepDoc = 'DeepDoc',
   MiniCPMOCR = 'MiniCPM-OCR',
   OpenDataLoader = 'OpenDataLoader',
   UnlimitedOCR = 'Unlimited-OCR-2',
@@ -139,7 +140,11 @@ export enum LLMFactory {
   TeamoRouter = 'TeamoRouter',
   Straitly = 'Straitly',
   Sarvam = 'Sarvam',
+  AtmoRouter = 'AtmoRouter',
   UncensoredLabs = 'UncensoredLabs',
+  Lunomi = 'Lunomi',
+  RuAPI = 'RuAPI',
+  Infer = 'Infer',
 }
 
 // Please lowercase the file name
@@ -260,7 +265,11 @@ export const IconMap = {
   [LLMFactory.TeamoRouter]: 'teamorouter',
   [LLMFactory.Straitly]: 'straitly',
   [LLMFactory.Sarvam]: 'sarvam',
+  [LLMFactory.AtmoRouter]: 'atmorouter',
   [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
+  [LLMFactory.Lunomi]: 'lunomi',
+  [LLMFactory.RuAPI]: 'ruapi',
+  [LLMFactory.Infer]: 'infer',
 };
 
 /**
@@ -329,7 +338,11 @@ export const APIMapUrl = {
   [LLMFactory.TeamoRouter]: 'https://teamorouter.com/dashboard?tab=api-keys',
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
   [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
+  [LLMFactory.AtmoRouter]: 'https://atmorouter.dev/dashboard',
   [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
+  [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
+  [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
+  [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

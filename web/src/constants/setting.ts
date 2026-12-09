@@ -72,5 +72,5 @@ export const TimezoneList = Object.freeze(
 
 const navigatorTz = new Intl.DateTimeFormat().resolvedOptions().timeZone;
 export const DEFAULT_TIMEZONE = TimezoneList.find(
-  (tz) => tz.name === navigatorTz,
+  (tz) => tz.id === navigatorTz,
 )!;
