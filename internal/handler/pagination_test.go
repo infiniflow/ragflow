@@ -10,8 +10,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	dataset "ragflow/internal/service/dataset"
 )
 
@@ -42,6 +44,16 @@ func TestListHandlersRejectInvalidPagination(t *testing.T) {
 				c, _ := gin.CreateTestContext(rec)
 				c.Request = httptest.NewRequest(http.MethodGet, "/?"+query, nil)
 				c.Set("user", &entity.User{ID: "user-1"})
+				if name == "compilation groups" {
+					db := setupHandlerAgentsTestDB(t)
+					previousDB := dao.DB
+					dao.DB = db
+					t.Cleanup(func() { dao.DB = previousDB })
+					if err := testsupport.PrepareEnterprisePermissionFixture(db, "user-1", "user-1"); err != nil {
+						t.Fatalf("prepare compilation group permission fixture: %v", err)
+					}
+					c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
+				}
 				c.Params = gin.Params{{Key: "chat_id", Value: "chat-1"}, {Key: "dataset_id", Value: "ds-1"}, {Key: "document_id", Value: "doc-1"}, {Key: "memory_id", Value: "mem-1"}}
 				handle(c)
 				var response struct {
