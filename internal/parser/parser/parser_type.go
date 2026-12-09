@@ -18,25 +18,107 @@ package parser
 
 import (
 	"fmt"
+	"strings"
 
 	"ragflow/internal/utility"
 )
 
-// GetTextOnlyParser returns a parser for readable-text extraction: previews,
-// attachments, agent uploads and CLI parsing. Embedded media is skipped even
-// when the extraction is nested inside an ingestion run (email attachments).
-// These paths also work without an injected run media cache.
-func GetTextOnlyParser(fileType utility.FileType) (ParseResultProducer, error) {
-	return newParser(fileType, true)
+// TryParser optionally identifies a format before full parsing by inspecting
+// recognition structures. FileTypeOTHER means unknown: keep the requested type.
+type TryParser interface {
+	TryParse(data []byte) utility.FileType
 }
 
-// GetParser returns the ingestion parser for the given file type.
-func GetParser(fileType utility.FileType) (ParseResultProducer, error) {
-	return newParser(fileType, false)
+// GetTextOnlyParser selects a parser and effective file type for readable-text
+// extraction: previews, attachments, agent uploads and CLI parsing.
+// Embedded media is skipped even when extraction is nested inside an ingestion
+// run (email attachments).
+// These paths also work without an injected run media cache.
+func GetTextOnlyParser(fileType utility.FileType, data []byte) (ParseResultProducer, utility.FileType, error) {
+	return selectParser(fileType, data, true)
+}
+
+// GetParser selects the ingestion parser and effective file type from the
+// requested type and contents. Unrecognized contents keep the requested type.
+func GetParser(fileType utility.FileType, data []byte) (ParseResultProducer, utility.FileType, error) {
+	return selectParser(fileType, data, false)
+}
+
+func selectParser(fileType utility.FileType, data []byte, textOnly bool) (ParseResultProducer, utility.FileType, error) {
+	p, err := newParser(fileType, textOnly)
+	if err != nil {
+		return nil, fileType, err
+	}
+	if probe, ok := p.(TryParser); ok {
+		if actual := probe.TryParse(data); actual != "" && actual != utility.FileTypeOTHER && actual != fileType {
+			p, err = newParser(actual, textOnly)
+			return p, actual, err
+		}
+	}
+	return p, fileType, nil
+}
+
+// newParser checks parserFactories before its built-in file type switch.
+var parserFactories = map[utility.FileType]func(textOnly bool) (ParseResultProducer, error){}
+
+// parseMethodFactories holds parser overrides keyed by file type and method.
+var parseMethodFactories = map[utility.FileType]map[string]func(textOnly bool) (ParseResultProducer, error){}
+
+// RegisterParseMethodFactory registers a parser factory for a specific
+// file type and method pair. Register factories during package initialization.
+// Methods are matched case-insensitively.
+func RegisterParseMethodFactory(ft utility.FileType, method string, factory func(textOnly bool) (ParseResultProducer, error)) {
+	method = strings.ToLower(strings.TrimSpace(method))
+	if ft == "" || method == "" || factory == nil {
+		return
+	}
+	byMethod := parseMethodFactories[ft]
+	if byMethod == nil {
+		byMethod = map[string]func(textOnly bool) (ParseResultProducer, error){}
+		parseMethodFactories[ft] = byMethod
+	}
+	byMethod[method] = factory
+}
+
+// HasParseMethod reports whether a FileType + parse_method override exists.
+func HasParseMethod(ft utility.FileType, method string) bool {
+	method = strings.ToLower(strings.TrimSpace(method))
+	if method == "" {
+		return false
+	}
+	_, ok := parseMethodFactories[ft][method]
+	return ok
+}
+
+// GetParserWithMethod selects a registered method-specific parser. When the
+// method is not registered it falls back to the ordinary FileType route, which
+// owns validation/fallback for that family.
+func GetParserWithMethod(ft utility.FileType, method string, data []byte, textOnly bool) (ParseResultProducer, utility.FileType, error) {
+	method = strings.ToLower(strings.TrimSpace(method))
+	if factory, ok := parseMethodFactories[ft][method]; ok {
+		p, err := factory(textOnly)
+		if err != nil {
+			return nil, ft, err
+		}
+		return p, ft, nil
+	}
+	return selectParser(ft, data, textOnly)
+}
+
+// RegisterParserFactory registers a factory for a file type during package initialization.
+// The registered factory takes precedence over the built-in parser for that file type.
+func RegisterParserFactory(ft utility.FileType, factory func(textOnly bool) (ParseResultProducer, error)) {
+	if ft == "" {
+		return
+	}
+	parserFactories[ft] = factory
 }
 
 // newParser owns the format routes for both ingestion and text extraction.
 func newParser(fileType utility.FileType, textOnly bool) (ParseResultProducer, error) {
+	if factory, ok := parserFactories[fileType]; ok {
+		return factory(textOnly)
+	}
 	switch fileType {
 	case utility.FileTypePPTX:
 		p := NewPPTXParser()
@@ -54,12 +136,7 @@ func newParser(fileType utility.FileType, textOnly bool) (ParseResultProducer, e
 		p.textOnly = textOnly
 		return p, nil
 	case utility.FileTypeXLS:
-		p, err := NewXLSParser("")
-		if err != nil {
-			return nil, err
-		}
-		p.textOnly = textOnly
-		return p, nil
+		return NewXLSParser("")
 	case utility.FileTypeCSV:
 		return NewCSVParser(), nil
 	case utility.FileTypeDOCX:

@@ -18,8 +18,9 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pytest
-from test.testcases.test_sdk_api.test_chunk_management_within_dataset.conftest import raw_chunks, wait_until
 from ragflow_sdk.modules.chunk import ChunkUpdateError
+
+from test.testcases.test_sdk_api.test_chunk_management_within_dataset.conftest import raw_chunks, wait_until
 
 pytestmark = pytest.mark.integration
 
@@ -126,7 +127,9 @@ class TestUpdatedChunk:
         dataset.delete_documents(ids=[document.id])
         with pytest.raises(ChunkUpdateError, match="document not found") as error:
             chunks[0].update({})
-        assert error.value.code == 500
+        # The edit is validated synchronously before dispatch, so a missing
+        # document is a coded validation error (102), not a server error (500).
+        assert error.value.code == 102
 
     def test_unsupported_field(self, add_chunks):
         _, _, chunks = add_chunks

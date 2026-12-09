@@ -29,7 +29,7 @@ import { ParseType } from '@/constants/knowledge';
 import { IModalProps } from '@/interfaces/common';
 import { IChangeParserRequestBody } from '@/interfaces/request/document';
 import { useCallback } from 'react';
-import { FieldErrors, useFormState, useWatch } from 'react-hook-form';
+import { FieldErrors, useFormState } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useParserSelectHandler } from '@/hooks/use-parser-select-handler';
 import {
@@ -42,6 +42,8 @@ const FormId = 'DocumentPipelineDialogForm';
 interface IProps
   extends IModalProps<IChangeParserRequestBody>, IDocumentPipelineDialogProps {
   loading: boolean;
+  saveDisabled?: boolean;
+  readOnly?: boolean;
 }
 
 export function DocumentPipelineDialog({
@@ -52,6 +54,8 @@ export function DocumentPipelineDialog({
   pipelineVersionId,
   parserConfig,
   loading,
+  saveDisabled = false,
+  readOnly = false,
 }: IProps) {
   const { t } = useTranslation();
 
@@ -67,7 +71,7 @@ export function DocumentPipelineDialog({
     operatorValues,
     showOperatorTabs,
     buildSubmitData,
-    latestVersionId,
+    versionOutdated,
     parserOptionMissing,
   } = useDocumentPipelineForm({
     parserId,
@@ -78,28 +82,14 @@ export function DocumentPipelineDialog({
 
   const handleParserSelect = useParserSelectHandler(form);
 
-  const selectedVersionId = useWatch({
-    control: form.control,
-    name: 'pipeline_version_id',
-  });
-
-  // Outdated = pinned to a non-latest version. A pinned version that was
-  // deleted entirely is covered by the select's missing display plus the
-  // parserOptionMissing guard below, so no separate Missing banner lives here.
-  const versionOutdated =
-    !!selectedVersionId && selectedVersionId !== latestVersionId;
-
   const onSubmit = useCallback(
     async (data: Parameters<typeof buildSubmitData>[0]) => {
-      // A deleted pinned version/parser never reaches the backend; the
-      // missing message beside the select is already visible.
-      if (parserOptionMissing) return;
       const ret = await onOk?.(buildSubmitData(data));
       if (ret) {
         hideModal?.();
       }
     },
-    [buildSubmitData, hideModal, onOk, parserOptionMissing],
+    [buildSubmitData, hideModal, onOk],
   );
 
   const onInvalid = useCallback(
@@ -142,8 +132,9 @@ export function DocumentPipelineDialog({
                     onChange={handleParserSelect}
                     outdated={versionOutdated}
                     invalid={fieldState.invalid || parserOptionMissing}
+                    disabled={readOnly}
                   />
-                  <FormMessage />
+                  {!parserOptionMissing && <FormMessage />}
                   {parserOptionMissing && (
                     <p className="text-sm font-medium text-state-error">
                       {t(
@@ -156,6 +147,7 @@ export function DocumentPipelineDialog({
             />
             {showOperatorTabs && (
               <PipelineOperatorTabs
+                key={parserSelectValue}
                 nodes={operatorNodes}
                 activeTab={activeTab}
                 onTabChange={setActiveTab}
@@ -167,6 +159,7 @@ export function DocumentPipelineDialog({
                     | undefined
                 }
                 fixedFileFormats
+                readOnly={readOnly}
               />
             )}
           </form>
@@ -175,9 +168,9 @@ export function DocumentPipelineDialog({
           <ButtonLoading
             type="submit"
             form={FormId}
-            loading={
-              loading || (operatorNodesLoading && operatorNodes.length === 0)
-            }
+            disabled={readOnly || saveDisabled || parserOptionMissing}
+            className={readOnly ? 'hidden' : undefined}
+            loading={loading || operatorNodesLoading}
           >
             {t('common.save')}
           </ButtonLoading>

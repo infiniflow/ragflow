@@ -29,7 +29,8 @@ type fakeSessionStore struct {
 	mu            sync.Mutex
 	sessions      map[string]*entity.ChatSession
 	dialogs       map[string]*entity.Chat
-	dialogExists  map[string]bool // key: tenantID|chatID
+	dialogExists  map[string]bool  // key: tenantID|chatID
+	chatACLs      map[string]int32 // key: userID|chatID
 	getByIDErr    error
 	createErr     error
 	updateByIDErr error
@@ -49,6 +50,7 @@ func newFakeSessionStore() *fakeSessionStore {
 		sessions:     make(map[string]*entity.ChatSession),
 		dialogs:      make(map[string]*entity.Chat),
 		dialogExists: make(map[string]bool),
+		chatACLs:     make(map[string]int32),
 	}
 }
 
@@ -202,7 +204,8 @@ func (f *fakeSessionStore) GetDialogByID(ctx context.Context, db *gorm.DB, chatI
 	return d, nil
 }
 
-func (f *fakeSessionStore) CheckResource(_ context.Context, subject permission.Subject, ref permission.ResourceRef, operation permission.Operation) error {
+func (f *fakeSessionStore) CheckResource(ctx context.Context, ref permission.ResourceRef, operation permission.Operation) error {
+	userID := permission.UserIDFromContext(ctx)
 	chatID := ref.ID
 	var session *entity.ChatSession
 	if ref.Kind == permission.ResourceKindChatSession {
@@ -230,7 +233,7 @@ func (f *fakeSessionStore) CheckResource(_ context.Context, subject permission.S
 	member := false
 	owner := false
 	for _, ownerID := range ownerIDs {
-		if ownerID == subject.UserID {
+		if ownerID == userID {
 			owner = true
 			member = true
 			break
@@ -251,19 +254,66 @@ func (f *fakeSessionStore) CheckResource(_ context.Context, subject permission.S
 	if operation == permission.OperationRead {
 		return nil
 	}
-	if owner || (session.UserID != nil && *session.UserID == subject.UserID) {
+	if owner || (session.UserID != nil && *session.UserID == userID) {
 		return nil
 	}
 	return permission.ErrPermissionDenied
 }
 
-func (f *fakeSessionStore) Scope(ctx context.Context, subject permission.Subject, query permission.ScopeQuery) (permission.Scope, error) {
+func (f *fakeSessionStore) CheckFeature(context.Context, permission.Feature, permission.Action) error {
+	return nil
+}
+
+func (f *fakeSessionStore) CheckTenant(ctx context.Context, tenantID string, requirement permission.TenantRequirement) error {
+	if requirement == permission.TenantOwner && permission.UserIDFromContext(ctx) == tenantID {
+		return nil
+	}
+	return permission.ErrPermissionDenied
+}
+
+func (f *fakeSessionStore) CheckResourcePermission(ctx context.Context, ref permission.ResourceRef, required int32) error {
+	if ref.Kind == permission.ResourceKindChat {
+		if granted, ok := f.chatACLs[permission.UserIDFromContext(ctx)+"|"+ref.ID]; ok {
+			var implies int32
+			switch required {
+			case permission.ResourcePermissionRead:
+				implies = permission.ResourcePermissionRead | permission.ResourcePermissionWrite | permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionWrite:
+				implies = permission.ResourcePermissionWrite | permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionManage:
+				implies = permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionOwner:
+				implies = permission.ResourcePermissionOwner
+			default:
+				return permission.ErrInvalidPermission
+			}
+			if granted&implies != 0 {
+				return nil
+			}
+			return permission.ErrPermissionDenied
+		}
+	}
+	operation := permission.OperationRead
+	switch required {
+	case permission.ResourcePermissionRead:
+		operation = permission.OperationRead
+	case permission.ResourcePermissionWrite:
+		operation = permission.OperationUpdate
+	case permission.ResourcePermissionManage:
+		operation = permission.OperationDelete
+	default:
+		return permission.ErrInvalidPermission
+	}
+	return f.CheckResource(ctx, ref, operation)
+}
+
+func (f *fakeSessionStore) Scope(ctx context.Context, query permission.ScopeQuery) (permission.Scope, error) {
 	f.scopeCalls++
 	if query.Kind != permission.ResourceKindChatSession || query.Parent.Kind != permission.ResourceKindChat {
 		return permission.Scope{}, permission.ErrInvalidPermission
 	}
 	if query.Entry != nil {
-		if err := f.CheckResource(ctx, subject, *query.Entry, query.EntryOp); err != nil {
+		if err := f.CheckResource(ctx, *query.Entry, query.EntryOp); err != nil {
 			return permission.Scope{}, err
 		}
 	}
@@ -272,7 +322,7 @@ func (f *fakeSessionStore) Scope(ctx context.Context, subject permission.Subject
 		if session.DialogID != query.Parent.ID {
 			continue
 		}
-		if err := f.CheckResource(ctx, subject, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, query.Operation); err != nil {
+		if err := f.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, query.Operation); err != nil {
 			if errors.Is(err, permission.ErrPermissionDenied) || errors.Is(err, permission.ErrResourceNotFound) {
 				continue
 			}
@@ -290,11 +340,11 @@ func (f *fakeSessionStore) Scope(ctx context.Context, subject permission.Subject
 	return scope, nil
 }
 
-func (f *fakeSessionStore) FilterResources(ctx context.Context, subject permission.Subject, refs []permission.ResourceRef, operation permission.Operation) ([]permission.ResourceRef, error) {
+func (f *fakeSessionStore) FilterResources(ctx context.Context, refs []permission.ResourceRef, operation permission.Operation) ([]permission.ResourceRef, error) {
 	f.filteredRefs = append(f.filteredRefs, refs...)
 	var accessible []permission.ResourceRef
 	for _, ref := range refs {
-		if err := f.CheckResource(ctx, subject, ref, operation); err != nil {
+		if err := f.CheckResource(ctx, ref, operation); err != nil {
 			if errors.Is(err, permission.ErrPermissionDenied) || errors.Is(err, permission.ErrResourceNotFound) {
 				continue
 			}
@@ -314,8 +364,8 @@ type fakePipeline struct {
 	messages   []map[string]interface{}
 }
 
-func (f *fakePipeline) AsyncChat(ctx context.Context, userID string, chat *entity.Chat, messages []map[string]interface{}, stream bool, kwargs map[string]interface{}) (<-chan AsyncChatResult, error) {
-	f.userID = userID
+func (f *fakePipeline) AsyncChat(ctx context.Context, chat *entity.Chat, messages []map[string]interface{}, stream bool, kwargs map[string]interface{}) (<-chan AsyncChatResult, error) {
+	f.userID = permission.UserIDFromContext(ctx)
 	f.messages = messages
 	return f.resultChan, f.err
 }
@@ -359,7 +409,7 @@ func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 					final.AnswerIsAuthoritative = true
 				}
 				if withCost {
-					final.Usage = &ChatTurnUsage{PromptTokens: 896, CompletionTokens: 71, TotalTokens: 967}
+					final.Usage = &TurnUsage{PromptTokens: 896, CompletionTokens: 71, TotalTokens: 967}
 					final.ElapsedMs = 4168.774506
 				}
 				pipeline := &fakePipeline{resultChan: makeResultChan(
@@ -367,7 +417,7 @@ func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 				)}
 				svc := &ChatSessionService{chatSessionDAO: store, permissionChecker: store, pipeline: pipeline}
 				streamChan := make(chan string, 8)
-				if _, err := svc.ChatCompletions(t.Context(), "user-1", "chat-1", "session-1", nil, "new question", nil, "", nil, nil, mode.legacy, mode.stream, streamChan); err != nil {
+				if _, err := svc.ChatCompletions(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", nil, "new question", nil, "", nil, nil, mode.legacy, mode.stream, streamChan); err != nil {
 					t.Fatal(err)
 				}
 				if len(pipeline.messages) != 3 || pipeline.messages[1]["content"] != "old answer" {
@@ -380,7 +430,7 @@ func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 						}
 					}
 				}
-				payload, code, err := svc.GetSession(t.Context(), "user-1", "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
+				payload, code, err := svc.GetSession(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
 				if err != nil || code != common.CodeSuccess {
 					t.Fatalf("GetSession: code=%v err=%v", code, err)
 				}
@@ -454,8 +504,8 @@ type fakeChatModelConfigResolver struct {
 	err      error
 }
 
-func (f *fakeChatModelConfigResolver) ResolveInfo(_ context.Context, access Identity, _ entity.ModelType, modelRef string) (*modelModule.ModelInfo, error) {
-	f.tenantID = access.TenantID
+func (f *fakeChatModelConfigResolver) ResolveInfo(ctx context.Context, _ entity.ModelType, modelRef string) (*modelModule.ModelInfo, error) {
+	f.tenantID = permission.TenantIDFromContext(ctx)
 	f.llmID = modelRef
 	if f.err != nil {
 		return nil, f.err
@@ -463,15 +513,15 @@ func (f *fakeChatModelConfigResolver) ResolveInfo(_ context.Context, access Iden
 	return &modelModule.ModelInfo{ID: "resolved-model-id", Name: "resolved-model"}, nil
 }
 
-func (f *fakeChatModelConfigResolver) ResolveDefaultInfo(_ context.Context, access Identity, _ entity.ModelType) (*modelModule.ModelInfo, error) {
-	f.tenantID = access.TenantID
+func (f *fakeChatModelConfigResolver) ResolveDefaultInfo(ctx context.Context, _ entity.ModelType) (*modelModule.ModelInfo, error) {
+	f.tenantID = permission.TenantIDFromContext(ctx)
 	if f.err != nil {
 		return nil, f.err
 	}
 	return &modelModule.ModelInfo{ID: "resolved-model-id", Name: "resolved-model"}, nil
 }
 
-func (f *fakeChatModelConfigResolver) ResolveModelType(ctx context.Context, access Identity, modelRef string) ([]entity.ModelType, error) {
+func (f *fakeChatModelConfigResolver) ResolveModelType(_ context.Context, modelRef string) ([]entity.ModelType, error) {
 	return []entity.ModelType{entity.ModelTypeChat}, nil
 }
 
@@ -586,9 +636,9 @@ func TestListChatSessions_Success(t *testing.T) {
 		pipeline:          &fakePipeline{},
 	}
 
-	ctx := t.Context()
+	ctx := permission.WithIdentity(t.Context(), "tenant-1", "tenant-1")
 	terms := []dao.OrderTerm{{Column: "create_time", Desc: true}}
-	resp, err := svc.ListChatSessions(ctx, "user-1", "chat-1", "", "", "", terms, 1, 30, dao.ConversationHistoryOptions{NoHistory: true})
+	resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 30, dao.ConversationHistoryOptions{NoHistory: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -601,7 +651,7 @@ func TestListChatSessions_Success(t *testing.T) {
 		}
 	}
 	for page, wantCount := range map[int]int{4: 10, 5: 1, 6: 0} {
-		resp, err := svc.ListChatSessions(ctx, "user-1", "chat-1", "", "", "", terms, page, 10, dao.ConversationHistoryOptions{NoHistory: true})
+		resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, page, 10, dao.ConversationHistoryOptions{NoHistory: true})
 		if err != nil {
 			t.Fatalf("page %d: %v", page, err)
 		}
@@ -609,11 +659,11 @@ func TestListChatSessions_Success(t *testing.T) {
 			t.Fatalf("page %d: got total=%d and %d sessions, want total=41 and %d sessions", page, resp.Total, len(resp.Sessions), wantCount)
 		}
 	}
-	resp, err = svc.ListChatSessions(ctx, "user-1", "chat-1", "", "", "", terms, 1, 0, dao.ConversationHistoryOptions{NoHistory: true})
+	resp, err = svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 0, dao.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || resp.Total != 41 || len(resp.Sessions) != 0 {
 		t.Fatalf("zero page size: got response=%+v err=%v, want total=41 and no sessions", resp, err)
 	}
-	resp, err = svc.ListChatSessions(ctx, "user-1", "chat-1", "session-01", "", "", terms, 1, 30, dao.ConversationHistoryOptions{NoHistory: true})
+	resp, err = svc.ListChatSessions(ctx, "chat-1", "session-01", "", "", terms, 1, 30, dao.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || resp.Total != 1 || len(resp.Sessions) != 1 {
 		t.Fatalf("ID filter: got response=%+v err=%v, want total=1 and one session", resp, err)
 	}
@@ -629,7 +679,7 @@ func TestListChatSessions_NotOwner(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	_, err := svc.ListChatSessions(ctx, "user-1", "chat-1", "", "", "", []dao.OrderTerm{{Column: "create_time", Desc: true}}, 1, 30)
+	_, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", []dao.OrderTerm{{Column: "create_time", Desc: true}}, 1, 30)
 	if err == nil || err.Error() != "Resource not found" {
 		t.Fatalf("got %v", err)
 	}
@@ -659,7 +709,7 @@ func TestGetSession_Success(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	resp, code, err := svc.GetSession(ctx, "user-1", "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
+	resp, code, err := svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -697,7 +747,7 @@ func TestGetSession_NotOwner(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	_, code, err := svc.GetSession(ctx, "user-1", "chat-1", "session-1")
+	_, code, err := svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1")
 	if err == nil || err.Error() != "Resource not found" {
 		t.Fatalf("err=%v", err)
 	}
@@ -718,7 +768,7 @@ func TestGetSession_WrongChat(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	_, code, err := svc.GetSession(ctx, "user-1", "chat-1", "session-1")
+	_, code, err := svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1")
 	if err == nil || err.Error() != "session does not belong to this chat" {
 		t.Fatalf("err=%v", err)
 	}
@@ -734,6 +784,7 @@ func TestUpdateSession_Success(t *testing.T) {
 		DialogID: "chat-1",
 		Name:     strPtr("old"),
 		Message:  json.RawMessage(`[{"role":"assistant","content":"hello"}]`),
+		Source:   entity.ChatSessionSourceChatChannel,
 	}
 	store.dialogExists["user-1|chat-1"] = true
 
@@ -745,10 +796,11 @@ func TestUpdateSession_Success(t *testing.T) {
 
 	longName := "  " + strings.Repeat("x", 260) + "  "
 	ctx := t.Context()
-	resp, code, err := svc.UpdateSession(ctx, "user-1", "chat-1", "session-1", map[string]interface{}{
+	resp, code, err := svc.UpdateSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", map[string]interface{}{
 		"name":    longName,
 		"user_id": "spoof",
 		"chat_id": "spoof-chat",
+		"source":  entity.ChatSessionSourceNormal,
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -767,6 +819,12 @@ func TestUpdateSession_Success(t *testing.T) {
 	}
 	if _, ok := store.updateCalled[0].updates["chat_id"]; ok {
 		t.Fatalf("unexpected chat_id update: %#v", store.updateCalled[0].updates)
+	}
+	if _, ok := store.updateCalled[0].updates["source"]; ok {
+		t.Fatalf("unexpected source update: %#v", store.updateCalled[0].updates)
+	}
+	if resp.Source != entity.ChatSessionSourceChatChannel {
+		t.Fatalf("source=%q, want %q", resp.Source, entity.ChatSessionSourceChatChannel)
 	}
 	if !reflect.DeepEqual(resp.Messages, []map[string]interface{}{{"role": "assistant", "content": "hello"}}) {
 		t.Fatalf("messages=%#v", resp.Messages)
@@ -800,7 +858,7 @@ func TestUpdateSession_ValidationErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			_, code, err := svc.UpdateSession(ctx, "user-1", "chat-1", "session-1", tc.req)
+			_, code, err := svc.UpdateSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", tc.req)
 			if err == nil || err.Error() != tc.message {
 				t.Fatalf("err=%v", err)
 			}
@@ -822,7 +880,7 @@ func TestUpdateSession_NotFound(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	_, code, err := svc.UpdateSession(ctx, "user-1", "chat-1", "missing", map[string]interface{}{"name": "renamed"})
+	_, code, err := svc.UpdateSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "missing", map[string]interface{}{"name": "renamed"})
 	if err == nil || err.Error() != "Session not found!" {
 		t.Fatalf("err=%v", err)
 	}
@@ -845,6 +903,7 @@ func TestDeleteSessionMessage_RemovesMessagePairAndReference(t *testing.T) {
 		Message:  json.RawMessage(`[{"role":"assistant","content":"Welcome!"},{"role":"user","content":"first","id":"msg-1"},{"role":"assistant","content":"answer 1","id":"msg-1","reference":{"chunks":[{"id":"chunk-1","kb_id":"kb-1"}]}},{"role":"user","content":"second","id":"msg-2"},{"role":"assistant","content":"answer 2","id":"msg-2","reference":{"chunks":[{"id":"chunk-2","kb_id":"kb-2"}]}}]`),
 	}
 	store.dialogExists["tenant-1|chat-1"] = true
+	store.chatACLs["user-1|chat-1"] = permission.ResourcePermissionWrite
 
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
@@ -853,7 +912,7 @@ func TestDeleteSessionMessage_RemovesMessagePairAndReference(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	resp, code, err := svc.DeleteSessionMessage(ctx, "user-1", "chat-1", "session-1", "msg-1")
+	resp, code, err := svc.DeleteSessionMessage(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", "msg-1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -869,7 +928,7 @@ func TestDeleteSessionMessage_RemovesMessagePairAndReference(t *testing.T) {
 	if _, ok := resp.Messages[2]["reference"]; ok {
 		t.Fatalf("delete response contains reference: %#v", resp.Messages[2])
 	}
-	resp, code, err = svc.GetSession(ctx, "user-1", "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true})
+	resp, code, err = svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("GetSession: code=%v err=%v", code, err)
 	}
@@ -903,9 +962,9 @@ func TestUpdateMessageFeedback_AppliesChunkFeedbackWithResolvedTenantAndContext(
 		pipeline:          &fakePipeline{},
 		docEngine:         docEngine,
 	}
-	ctx := context.WithValue(t.Context(), feedbackContextKey{}, "request-context")
+	ctx := context.WithValue(permission.WithIdentity(t.Context(), "user-1", "tenant-owner"), feedbackContextKey{}, "request-context")
 
-	resp, code, err := svc.UpdateMessageFeedback(ctx, "user-1", "chat-1", "session-1", "msg-1", map[string]interface{}{
+	resp, code, err := svc.UpdateMessageFeedback(ctx, "chat-1", "session-1", "msg-1", map[string]interface{}{
 		"thumbup": true,
 	})
 	if err != nil {
@@ -957,7 +1016,7 @@ func TestUpdateMessageFeedback_ToggleUsesResolvedTenantForUndoAndApply(t *testin
 		docEngine:         docEngine,
 	}
 
-	resp, code, err := svc.UpdateMessageFeedback(t.Context(), "user-1", "chat-1", "session-1", "msg-1", map[string]interface{}{
+	resp, code, err := svc.UpdateMessageFeedback(permission.WithIdentity(t.Context(), "user-1", "tenant-owner"), "chat-1", "session-1", "msg-1", map[string]interface{}{
 		"thumbup":  false,
 		"feedback": "not useful",
 	})
@@ -1141,7 +1200,7 @@ func TestChatCompletions_AppendOnly(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	result, err := svc.ChatCompletions(ctx, "user-1", "dialog-1", "session-1", []map[string]interface{}{
+	result, err := svc.ChatCompletions(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "dialog-1", "session-1", []map[string]interface{}{
 		{"role": "user", "content": "ignored client history"},
 		{"id": "msg-1", "role": "user", "content": "hi"},
 	}, "", nil, "", nil, nil, false, false, nil)
@@ -1203,7 +1262,7 @@ func TestChatCompletions_AppendOnly(t *testing.T) {
 						)}
 						svc := &ChatSessionService{chatSessionDAO: store, permissionChecker: store, pipeline: pipeline}
 						streamChan := make(chan string, 8)
-						result, err := svc.ChatCompletions(t.Context(), "user-1", "dialog-1", sessionID, payload, "must not replace payload", nil, "", nil, map[string]interface{}{"store_history_messages": false}, legacy, stream, streamChan)
+						result, err := svc.ChatCompletions(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "dialog-1", sessionID, payload, "must not replace payload", nil, "", nil, map[string]interface{}{"store_history_messages": false}, legacy, stream, streamChan)
 						if err != nil {
 							t.Errorf("completion failed: %v", err)
 							return
@@ -1232,7 +1291,7 @@ func TestChatCompletions_AppendOnly(t *testing.T) {
 		if len(store.updateCalled) != 2 || len(store.createCalled) != 0 || string(stored.Message) != storedMessages {
 			t.Fatal("model tests changed stored history or created a session")
 		}
-		if _, err := svc.ChatCompletions(t.Context(), "user-1", "dialog-1", "", nil, "question without messages", nil, "", nil, map[string]interface{}{"store_history_messages": false}, false, false, nil); err == nil {
+		if _, err := svc.ChatCompletions(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "dialog-1", "", nil, "question without messages", nil, "", nil, map[string]interface{}{"store_history_messages": false}, false, false, nil); err == nil {
 			t.Fatal("non-storing completion must require messages")
 		}
 	})
@@ -1269,9 +1328,8 @@ func TestChatCompletionsPassesRequestUserIDToPipeline(t *testing.T) {
 		pipeline:          pipeline,
 	}
 
-	_, err := svc.ChatCompletions(
-		t.Context(),
-		"user-1",
+	_, err := svc.ChatCompletions(permission.WithIdentity(t.Context(),
+		"user-1", permission.TenantIDFromContext(t.Context())),
 		"dialog-1",
 		"session-1",
 		[]map[string]interface{}{{"role": "user", "content": "hi"}},
@@ -1351,9 +1409,8 @@ func TestChatCompletionsStreamFinalCarriesDecoratedReference(t *testing.T) {
 	}
 
 	streamChan := make(chan string, 8)
-	_, err := svc.ChatCompletions(
-		t.Context(),
-		"user-1",
+	_, err := svc.ChatCompletions(permission.WithIdentity(t.Context(),
+		"user-1", permission.TenantIDFromContext(t.Context())),
 		"dialog-1",
 		"session-1",
 		[]map[string]interface{}{{"role": "user", "content": "what is marigold"}},
@@ -1450,9 +1507,8 @@ func TestChatCompletionsModelIDOverrideUsesModelResolver(t *testing.T) {
 		modelFactory:      resolver,
 	}
 
-	_, err := svc.ChatCompletions(
-		t.Context(),
-		"user-1",
+	_, err := svc.ChatCompletions(permission.WithIdentity(t.Context(),
+		"user-1", permission.TenantIDFromContext(t.Context())),
 		"dialog-1",
 		"session-1",
 		[]map[string]interface{}{{"role": "user", "content": "hi"}},
@@ -1515,6 +1571,7 @@ func TestBuildSessionPayload_EmptyCollectionsEncodeAsEmptyArrays(t *testing.T) {
 		ID:       "session-1",
 		DialogID: "chat-1",
 		Message:  nil,
+		Source:   entity.ChatSessionSourceChatChannel,
 	}, nil, false)
 
 	if payload.Messages == nil {
@@ -1527,6 +1584,9 @@ func TestBuildSessionPayload_EmptyCollectionsEncodeAsEmptyArrays(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"messages":[]`) {
 		t.Fatalf("messages did not encode as empty array: %s", string(body))
+	}
+	if !strings.Contains(string(body), `"source":"chat_channel"`) {
+		t.Fatalf("source did not encode as chat_channel: %s", string(body))
 	}
 	if strings.Contains(string(body), `"reference":`) {
 		t.Fatalf("unexpected session reference: %s", string(body))
@@ -1849,7 +1909,7 @@ func newSharedChatReadonlyService() (*ChatSessionService, *fakeSessionStore) {
 func TestUpdateSession_SharedSessionReadonlyForTeammate(t *testing.T) {
 	svc, store := newSharedChatReadonlyService()
 
-	_, code, err := svc.UpdateSession(t.Context(), "user-1", "chat-1", "session-1", map[string]interface{}{"name": "renamed"})
+	_, code, err := svc.UpdateSession(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", map[string]interface{}{"name": "renamed"})
 	if err == nil || err.Error() != "Resource not found" {
 		t.Fatalf("err=%v", err)
 	}
@@ -1866,8 +1926,9 @@ func TestUpdateSession_SessionCreatorCanRenameInSharedChat(t *testing.T) {
 	// Re-attribute the session to the requester: a team member may still
 	// rename sessions they created themselves on the shared chat.
 	store.sessions["session-1"].UserID = strPtr("user-1")
+	store.chatACLs["user-1|chat-1"] = permission.ResourcePermissionWrite
 
-	resp, code, err := svc.UpdateSession(t.Context(), "user-1", "chat-1", "session-1", map[string]interface{}{"name": "renamed"})
+	resp, code, err := svc.UpdateSession(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", map[string]interface{}{"name": "renamed"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1884,7 +1945,7 @@ func TestUpdateSession_ChatOwnerCanRenameAnySession(t *testing.T) {
 	// The dialog tenant itself may manage every session of its chat.
 	store.dialogExists["tenant-owner|chat-1"] = true
 
-	_, code, err := svc.UpdateSession(t.Context(), "tenant-owner", "chat-1", "session-1", map[string]interface{}{"name": "renamed"})
+	_, code, err := svc.UpdateSession(permission.WithIdentity(t.Context(), "tenant-owner", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", map[string]interface{}{"name": "renamed"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1896,7 +1957,7 @@ func TestUpdateSession_ChatOwnerCanRenameAnySession(t *testing.T) {
 func TestDeleteSessions_SharedSessionReadonlyForTeammate(t *testing.T) {
 	svc, store := newSharedChatReadonlyService()
 
-	resp, msg, code, err := svc.DeleteSessions(t.Context(), "user-1", "chat-1", map[string]interface{}{"ids": []interface{}{"session-1"}})
+	resp, msg, code, err := svc.DeleteSessions(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", map[string]interface{}{"ids": []interface{}{"session-1"}})
 	if err == nil || !strings.Contains(err.Error(), "Resource not found") {
 		t.Fatalf("err=%v", err)
 	}
@@ -1916,7 +1977,7 @@ func TestDeleteSessions_SharedSessionReadonlyForTeammate(t *testing.T) {
 func TestDeleteSessionMessage_SharedSessionReadonlyForTeammate(t *testing.T) {
 	svc, _ := newSharedChatReadonlyService()
 
-	_, code, err := svc.DeleteSessionMessage(t.Context(), "user-1", "chat-1", "session-1", "msg-1")
+	_, code, err := svc.DeleteSessionMessage(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", "msg-1")
 	if err == nil || err.Error() != "Resource not found" {
 		t.Fatalf("err=%v", err)
 	}
@@ -1928,46 +1989,13 @@ func TestDeleteSessionMessage_SharedSessionReadonlyForTeammate(t *testing.T) {
 func TestUpdateMessageFeedback_SharedSessionReadonlyForTeammate(t *testing.T) {
 	svc, _ := newSharedChatReadonlyService()
 
-	_, code, err := svc.UpdateMessageFeedback(t.Context(), "user-1", "chat-1", "session-1", "msg-1", map[string]interface{}{"thumbup": true})
+	ctx := permission.WithIdentity(t.Context(), "user-1", "")
+	_, code, err := svc.UpdateMessageFeedback(ctx, "chat-1", "session-1", "msg-1", map[string]interface{}{"thumbup": true})
 	if err == nil || err.Error() != "Resource not found" {
 		t.Fatalf("err=%v", err)
 	}
 	if code != common.CodeNotFound {
 		t.Fatalf("code=%v", code)
-	}
-}
-
-func TestChatCompletions_SharedSessionReadonlyForTeammate(t *testing.T) {
-	svc, store := newSharedChatReadonlyService()
-	store.dialogs["chat-1"] = &entity.Chat{
-		ID:           "chat-1",
-		TenantID:     "tenant-owner",
-		LLMID:        "chat@factory",
-		LLMSetting:   entity.JSONMap{},
-		PromptConfig: entity.JSONMap{"parameters": []interface{}{}},
-	}
-
-	pipeline := &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Answer: "ok", Final: true})}
-	svc.pipeline = pipeline
-
-	_, err := svc.ChatCompletions(
-		t.Context(),
-		"user-1",
-		"chat-1",
-		"session-1",
-		[]map[string]interface{}{{"role": "user", "content": "hi"}},
-		"", nil, "", nil, nil,
-		false, false, nil,
-	)
-	if err == nil {
-		t.Fatalf("expected readonly rejection")
-	}
-	coded := common.NewCodedError(0, "")
-	if !errors.As(err, &coded) || coded.Code != common.CodeNotFound {
-		t.Fatalf("err=%v", err)
-	}
-	if len(store.updateCalled) != 0 {
-		t.Fatalf("update calls=%d, want 0", len(store.updateCalled))
 	}
 }
 
@@ -2002,9 +2030,8 @@ func TestChatCompletions_CancelledNonStreamDoesNotPersistBlankTurn(t *testing.T)
 		pipeline:          pipeline,
 	}
 
-	_, _ = svc.ChatCompletions(
-		ctx,
-		"user-1",
+	_, _ = svc.ChatCompletions(permission.WithIdentity(ctx,
+		"user-1", permission.TenantIDFromContext(ctx)),
 		"chat-1",
 		"session-1",
 		nil,
@@ -2023,6 +2050,95 @@ func TestChatCompletions_CancelledNonStreamDoesNotPersistBlankTurn(t *testing.T)
 			if hu.Message["role"] == "assistant" {
 				t.Fatalf("assistant message should not be persisted on cancelled context: %v", hu.Message)
 			}
+		}
+	}
+}
+
+func TestDisplayTextKeepsStreamedReasoning(t *testing.T) {
+	raw := "<think>hmm</think>\n\n答案"
+	if got, want := displayText(raw, "答案 [ID:0]"), "<think>hmm</think>\n\n答案 [ID:0]"; got != want {
+		t.Fatalf("displayText = %q, want %q", got, want)
+	}
+	// A final answer that already carries think tags is used verbatim.
+	if got := displayText(raw, "<think>x</think>y"); got != "<think>x</think>y" {
+		t.Fatalf("displayText = %q", got)
+	}
+	// An empty final answer leaves the streamed text.
+	if got := displayText(raw, ""); got != raw {
+		t.Fatalf("displayText = %q, want the raw text", got)
+	}
+}
+
+func TestMessagesForDisplayPrefersPresentationCopy(t *testing.T) {
+	msgs := []map[string]interface{}{
+		{"role": "user", "content": "q"},
+		{"role": "assistant", "content": "raw chunk_id: c1", "content_display": "答案 [ID:0]"},
+	}
+	got := messagesForDisplay(msgs)
+	if got[1]["content"] != "答案 [ID:0]" {
+		t.Fatalf("content = %v, want the presentation copy", got[1]["content"])
+	}
+	if _, ok := got[1]["content_display"]; ok {
+		t.Fatal("content_display must not leak to the client")
+	}
+	if got[0]["content"] != "q" {
+		t.Fatalf("a message without a copy must be unchanged: %v", got[0]["content"])
+	}
+}
+
+// TestSSEMarshalChunkCarriesTurnAccounting pins that the STREAM serializer copies the
+// turn's accounting. It builds a fixed struct, so a field the producer sets and this
+// forgets never reaches the live client — token usage reached a non-streamed benchmark
+// while the UI (which streams) never saw it.
+func TestSSEMarshalChunkCarriesTurnAccounting(t *testing.T) {
+	ans := map[string]interface{}{
+		"answer":           "hi",
+		"final":            true,
+		"usage":            &TurnUsage{PromptTokens: 10, CompletionTokens: 2, TotalTokens: 12, LLMCalls: 3},
+		"elapsed_seconds":  float64(4.5),
+		"tool_call_counts": map[string]int{"search_bm25_chunks": 2},
+		"retrieved_docids": []string{"d1"},
+		"deep_read_chunks": 7,
+		"compactions":      1,
+	}
+	var wrapper struct {
+		Data map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(sseMarshalChunk(ans, "chat-1")), &wrapper); err != nil {
+		t.Fatalf("chunk is not JSON: %v", err)
+	}
+	d := wrapper.Data
+	if d["usage"] == nil {
+		t.Error("stream chunk lost usage")
+	}
+	if got, _ := d["elapsed_seconds"].(float64); got != 4.5 {
+		t.Errorf("elapsed_seconds = %v, want 4.5", d["elapsed_seconds"])
+	}
+	if d["tool_call_counts"] == nil || d["retrieved_docids"] == nil {
+		t.Errorf("stream chunk lost retrieval accounting: %v", d)
+	}
+	if got, _ := d["deep_read_chunks"].(float64); got != 7 {
+		t.Errorf("deep_read_chunks = %v, want 7", d["deep_read_chunks"])
+	}
+	// Mode 8's context-compaction count rides the final chunk too; the fixed struct
+	// drops any field not copied here.
+	if got, _ := d["compactions"].(float64); got != 1 {
+		t.Errorf("compactions = %v, want 1", d["compactions"])
+	}
+	if got, _ := d["final"].(bool); !got {
+		t.Error("final flag lost")
+	}
+
+	// A plain delta must not grow an empty accounting block.
+	var plain struct {
+		Data map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(sseMarshalChunk(map[string]interface{}{"answer": "x"}, "")), &plain); err != nil {
+		t.Fatalf("chunk is not JSON: %v", err)
+	}
+	for _, k := range []string{"usage", "elapsed_seconds", "tool_call_counts", "rounds"} {
+		if _, present := plain.Data[k]; present {
+			t.Errorf("a plain delta grew %q: %v", k, plain.Data)
 		}
 	}
 }

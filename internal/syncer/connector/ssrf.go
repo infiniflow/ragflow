@@ -199,9 +199,7 @@ func assertConnectorSchemeHTTPS(parsed *url.URL) error {
 // validateConnectorURL is the config-time SSRF check used by connector
 // Validate/New paths.
 func validateConnectorURL(rawURL string) error {
-	// localhost is never a legitimate connector base URL, even under the test
-	// hook (which only relaxes loopback IPs such as httptest's 127.0.0.1).
-	if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+	if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && !common.AllowConfiguredPrivateHost() {
 		host := strings.ToLower(parsed.Hostname())
 		if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 			return &ConnectorValidationError{Message: fmt.Sprintf("URL hostname %q is not allowed (localhost is blocked).", parsed.Hostname())}
@@ -283,6 +281,10 @@ type connectorUnsafeURLError struct{ Err error }
 
 func (e *connectorUnsafeURLError) Error() string { return e.Err.Error() }
 func (e *connectorUnsafeURLError) Unwrap() error { return e.Err }
+
+// errConnectorCrossOriginBodyRedirect is returned when a 307/308 redirect would
+// forward a request body to a different origin.
+var errConnectorCrossOriginBodyRedirect = errors.New("redirect to a different origin is not allowed for a request with a body")
 
 // connectorRequest is the single HTTP send path shared by every connector. It
 // follows redirects manually so that each hop is SSRF-validated and DNS-pinned
@@ -380,6 +382,15 @@ func connectorRequest(ctx context.Context, opts connectorRequestOptions) (*http.
 						return nil, ctx.Err()
 					case <-time.After(wait):
 					}
+					// Do consumed the body even when the response asks for a retry.
+					if req.GetBody != nil {
+						req.Body, err = req.GetBody()
+						if err != nil {
+							req.URL = &originalURL
+							transport.CloseIdleConnections()
+							return nil, err
+						}
+					}
 					continue
 				}
 			}
@@ -413,7 +424,7 @@ func connectorRequest(ctx context.Context, opts connectorRequestOptions) (*http.
 			// request body (which may carry credentials, e.g. a Seafile or
 			// Moodle token exchange) to a different origin.
 			if len(hop.Body) > 0 && (resp.StatusCode == http.StatusTemporaryRedirect || resp.StatusCode == http.StatusPermanentRedirect) {
-				return nil, fmt.Errorf("redirect to a different origin is not allowed for a request with a body")
+				return nil, errConnectorCrossOriginBodyRedirect
 			}
 		}
 		previousOrigin = nextOrigin

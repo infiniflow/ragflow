@@ -44,8 +44,6 @@ const apiEndpoints = {
   listAllAddedModels: `${restAPIv1}/models`,
   defaultModel: `${restAPIv1}/models/default`,
   // AIMLAPI agent-authorization (OAuth device grant) — obtain a key from the provider dialog
-  aimlapiAuthorizeStart: `${restAPIv1}/llm/aimlapi/authorize/start`,
-  aimlapiAuthorizePoll: `${restAPIv1}/llm/aimlapi/authorize/poll`,
   listProviders: `${restAPIv1}/providers`,
   addProvider: `${restAPIv1}/providers`,
   addProviderInstance: ({ llm_factory }: { llm_factory: string }) =>
@@ -59,71 +57,106 @@ const apiEndpoints = {
   listInstanceModels: ({
     provider_name,
     instance_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models`,
   showProviderInstance: ({
     provider_name,
     id,
+    provider_id,
   }: {
     provider_name: string;
     id: string;
-  }) => `${restAPIv1}/providers/${provider_name}/instances/${id}`,
+    provider_id?: string;
+  }) =>
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${id}`,
   addInstanceModel: ({
     provider_name,
     instance_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models`,
   editInstanceModel: ({
     provider_name,
     instance_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models`,
-  deleteProviderInstance: ({ provider_name }: { provider_name: string }) =>
-    `${restAPIv1}/providers/${provider_name}/instances`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models`,
+  deleteProviderInstance: ({
+    provider_name,
+    provider_id,
+  }: {
+    provider_name: string;
+    provider_id?: string;
+  }) => `${restAPIv1}/providers/${provider_id || provider_name}/instances`,
   updateProviderInstance: ({
     provider_name,
     id,
+    provider_id,
   }: {
     provider_name: string;
     id: string;
-  }) => `${restAPIv1}/providers/${provider_name}/instances/${id}`,
+    provider_id?: string;
+  }) =>
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${id}`,
   updateModelStatus: ({
     provider_name,
     instance_name,
     model_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
     model_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models/${model_name}`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models/${model_name}`,
   patchInstanceModel: ({
     provider_name,
     instance_name,
     model_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
     model_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models/${model_name}`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models/${model_name}`,
   deleteInstanceModels: ({
     provider_name,
     instance_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models`,
 
   // data source
   dataSourceUpdate: (id: string) => `${restAPIv1}/connectors/${id}`,
@@ -155,6 +188,8 @@ const apiEndpoints = {
 
   chatsTranscriptions: `${restAPIv1}/chat/audio/transcription`,
 
+  recentApps: `${restAPIv1}/recent-apps`,
+
   // knowledge base
 
   checkEmbedding: (datasetId: string) =>
@@ -172,6 +207,7 @@ const apiEndpoints = {
   deleteKnowledgeGraph: (knowledgeId: string) =>
     `${restAPIv1}/datasets/${knowledgeId}/graph`,
   getMeta: `${restAPIv1}/datasets/metadata/flattened`,
+  getMetaFieldTypes: `${restAPIv1}/datasets/metadata/field-types`,
   getKnowledgeBasicInfo: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/ingestions/summary`,
   artifactsList: (datasetId: string) =>
@@ -182,10 +218,6 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/artifacts/topics`,
   getArtifactPage: (datasetId: string, pageType: string, slug: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/${pageType}/${slug}`,
-  listWikiCommits: (datasetId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits`,
-  getWikiCommit: (datasetId: string, commitId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits/${commitId}`,
   getArtifactGraph: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/graph`,
   artifactsStructure: (datasetId: string) =>
@@ -225,6 +257,8 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/ingestions`,
   getPipelineDetail: (datasetId: string, logId: string) =>
     `${restAPIv1}/datasets/${datasetId}/ingestions/${logId}`,
+  getIngestionProgress: (datasetId: string, logId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/ingestions/${logId}/progress`,
   listIngestionMessages: (datasetId: string, logId: string) =>
     `${restAPIv1}/datasets/${datasetId}/ingestions/${logId}/messages`,
   fetchPipelineDatasetLogs: (datasetId: string) =>
@@ -277,6 +311,8 @@ const apiEndpoints = {
   documentRename: (datasetId: string, documentId: string) =>
     `${restAPIv1}/datasets/${datasetId}/documents/${documentId}`,
   documentIngest: `${restAPIv1}/documents/ingest`,
+  stopAllDocuments: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/documents/stop`,
   documentCreate: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/documents?type=empty`,
   documentChangeParser: (datasetId: string, documentId: string) =>
@@ -345,6 +381,7 @@ const apiEndpoints = {
   // flow
   listAgentTemplate: `${restAPIv1}/agents/templates`,
   listAgents: `${restAPIv1}/agents`,
+  listAgentVersions: `${restAPIv1}/agents/versions`,
   listAgentTags: `${restAPIv1}/agents/tags`,
   updateAgentTags: (agentId: string) => `${restAPIv1}/agents/${agentId}/tags`,
   createAgent: `${restAPIv1}/agents`,
@@ -385,7 +422,6 @@ const apiEndpoints = {
   fetchExternalAgentInputs: (canvasId: string) =>
     `${restAPIv1}/agentbots/${canvasId}/inputs`,
   prompt: `${restAPIv1}/agents/prompts`,
-  cancelDataflow: (id: string) => `${restAPIv1}/tasks/${id}/cancel`,
   getAttachmentFileDownload: (docId: string) =>
     `${restAPIv1}/agents/attachments/${docId}/download`,
   getAttachmentFilePreview: ({
@@ -466,11 +502,6 @@ const apiEndpoints = {
     `${restAPIv1}/messages/${data.memory_id}:${data.message_id}`,
 
   // data pipeline
-  fetchDataflow: (id: string) => `${webAPI}/dataflow/get/${id}`,
-  setDataflow: `${webAPI}/dataflow/set`,
-  removeDataflow: `${webAPI}/dataflow/rm`,
-  listDataflow: `${webAPI}/dataflow/list`,
-  runDataflow: `${webAPI}/dataflow/run`,
   listBuiltinPipelines: `${restAPIv1}/pipelines`,
   getBuiltinPipeline: (id: string) => `${restAPIv1}/pipelines/${id}`,
 
@@ -500,7 +531,7 @@ const apiEndpoints = {
   adminListRoles: `${restAPIv1}/admin/roles`,
   adminListRolesWithPermission: `${restAPIv1}/admin/roles_with_permission`,
   adminGetRolePermissions: (roleName: string) =>
-    `${restAPIv1}/admin/roles/${roleName}/permissions`,
+    `${restAPIv1}/admin/roles/${roleName}/permission`,
   adminAssignRolePermissions: (roleName: string) =>
     `${restAPIv1}/admin/roles/${roleName}/permission`,
   adminRevokeRolePermissions: (roleName: string) =>
@@ -510,12 +541,10 @@ const apiEndpoints = {
   adminUpdateRoleDescription: (roleName: string) =>
     `${restAPIv1}/admin/roles/${roleName}`,
 
-  adminUpdateUserRole: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/role`,
   adminGetUserPermissions: (username: string) =>
     `${restAPIv1}/admin/users/${username}/permissions`,
 
-  adminListResources: `${restAPIv1}/admin/roles/resource`,
+  adminListResources: `${restAPIv1}/admin/roles/resources`,
 
   adminListWhitelist: `${restAPIv1}/admin/whitelist`,
   adminCreateWhitelistEntry: `${restAPIv1}/admin/whitelist/add`,
@@ -545,9 +574,9 @@ const apiEndpoints = {
   skillReindex: `${restAPIv1}/skills/reindex`,
 };
 
-// Enterprise customization overlays: the enterprise repository carries a real
-// implementation of the same-path file `web/src/ee/utils/api-private.ts`;
-// upstream ships it as an empty object so this import resolves in both trees.
-// Enterprise endpoints must live only in the ee/ file, never here. Keys in
+// Enterprise customization overlays: the enterprise repository carries real
+// implementations under `web/src/ee/utils/`; upstream ships no-op stubs under
+// `web/src/ee-stub/utils/` so this import resolves in both trees. Enterprise
+// endpoints must live only in the enterprise ee/ file, never here. Keys in
 // the overlay override or extend `apiEndpoints`.
 export default merge(apiEndpoints, apiPrivate);

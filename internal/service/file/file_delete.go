@@ -16,7 +16,7 @@ import (
 
 // DeleteFiles deletes files and folders by ID after authorizing every entry in
 // each selected folder tree.
-func (s *FileService) DeleteFiles(ctx context.Context, userID string, fileIDs []string) error {
+func (s *FileService) DeleteFiles(ctx context.Context, fileIDs []string) error {
 	files, err := s.fileDAO.GetByIDs(ctx, dao.DB, fileIDs)
 	if err != nil {
 		return err
@@ -37,7 +37,7 @@ func (s *FileService) DeleteFiles(ctx context.Context, userID string, fileIDs []
 		if file.ParentID == file.ID {
 			return errors.New("root folder cannot be deleted")
 		}
-		if err = s.checkFileTreeAccess(ctx, userID, file, permission.OperationDelete); err != nil {
+		if err = s.checkFileTreeAccess(ctx, file, permission.OperationDelete); err != nil {
 			return err
 		}
 	}
@@ -72,14 +72,6 @@ func removeFileObject(ctx context.Context, storageImpl storage.Storage, file *en
 	if file.Location != nil && *file.Location != "" {
 		if storageImpl == nil {
 			return fmt.Errorf("storage is not configured for file %s", file.ID)
-		}
-		exists, err := storageImpl.ObjectExists(ctx, file.ParentID, *file.Location)
-		if err != nil {
-			return fmt.Errorf("check file %s: %w", file.ID, err)
-		}
-		if !exists {
-			common.Warn("File object already missing", zap.String("file", fileNameAndID(file)), zap.String("file_id", file.ID), zap.String("bucket", file.ParentID))
-			return nil
 		}
 		if err := storageImpl.Remove(ctx, file.ParentID, *file.Location); err != nil {
 			return fmt.Errorf("remove file %s: %w", file.ID, err)

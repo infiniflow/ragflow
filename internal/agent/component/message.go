@@ -39,6 +39,7 @@ import (
 	"ragflow/internal/agent/audio"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/compliance"
 
 	"gorm.io/gorm"
 )
@@ -253,6 +254,8 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 		"content":   rendered,
 		"downloads": downloads,
 	}
+	safeResolved := compliance.FilterText(ctx, resolved)
+	safeRendered := compliance.FilterText(ctx, rendered)
 
 	// File export (the "Download file type" selector). Python's
 	// _convert_content receives the resolved, un-rendered content and
@@ -262,7 +265,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 	// text as literal content). Failures are logged, never fatal —
 	// mirroring Python's try/except around the conversion.
 	if exportFmt := messageExportFormat(string(format)); exportFmt != "" && resolved != "" {
-		attachment, exportErr := exportMessageAttachment(ctx, exportFmt, resolved)
+		attachment, exportErr := exportMessageAttachment(ctx, exportFmt, safeResolved)
 		if exportErr != nil {
 			common.Error("Message: export attachment failed", exportErr)
 		} else if attachment != nil {
@@ -296,7 +299,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 		synth := audio.GetSynthesizer()
 		resp, ttsErr := synth.Synthesize(ctx, audio.SynthesizeRequest{
 			Engine: engine,
-			Text:   rendered,
+			Text:   safeRendered,
 			Voice:  voice,
 			Lang:   lang,
 		})
@@ -329,15 +332,15 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 		memIDs = m.memoryIDs
 	}
 	if len(memIDs) > 0 {
-		userID := stringFromStateSys(state, "user_id")
-		if userID == "" {
-			userID = m.userID
-		}
+		userID := m.userID
 		// If userID is a canvas variable reference (e.g. "{cpn@user_id}"),
 		// resolve it against the current state. Mirrors Python's
 		// agent/component/message.py:569-571.
 		if userID != "" && runtime.VarRefPattern.MatchString(userID) {
 			userID = runtime.ResolveTemplateForDisplay(userID, state)
+		}
+		if userID == "" {
+			userID = stringFromStateSys(state, "user_id")
 		}
 		saver := GetMemorySaver()
 		saveErr := saver.Save(ctx, MemorySaveRequest{
@@ -346,7 +349,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 			AgentID:       memoryAgentID(state),
 			SessionID:     memorySessionID(state),
 			UserInput:     stringFromStateSys(state, "query"),
-			AgentResponse: rendered,
+			AgentResponse: safeRendered,
 		})
 		if saveErr != nil {
 			out["memory_error"] = saveErr.Error()
@@ -481,6 +484,7 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 		}
 		if err != nil {
 			if targetNodeID != "" {
+				state.SetVar(targetNodeID, "content", "**ERROR**: "+runtime.MarkdownSafeErrorText(err))
 				runtime.CompleteDeferredNode(ctx, targetNodeID, err)
 			}
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -492,6 +496,7 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 		}
 		if resultErr, _ := result["_ERROR"].(string); strings.TrimSpace(resultErr) != "" {
 			if targetNodeID != "" {
+				state.SetVar(targetNodeID, "content", resultErr)
 				runtime.CompleteDeferredNode(ctx, targetNodeID, errors.New(resultErr))
 			}
 			return "", true, &runtime.DeferredStreamError{Text: resultErr}
@@ -575,7 +580,6 @@ func formalizedContentFallback(inputs map[string]any) string {
 	if text, _ := inputs["formalized_content"].(string); strings.TrimSpace(text) != "" {
 		return text
 	}
-
 	return ""
 }
 

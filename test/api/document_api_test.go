@@ -151,8 +151,8 @@ func TestRESTDocumentUploadValidation(t *testing.T) {
 	}{
 		{"missing_file", nil, 101, "No file part!"},
 		{"empty_filename", []documentUpload{{Name: "", Content: []byte("x")}}, 101, "No file part!"},
-		{"overlong_filename", []documentUpload{{Name: strings.Repeat("a", 252) + ".txt"}}, 101, "255 bytes"},
-		{"multibyte_overlong_filename", []documentUpload{{Name: strings.Repeat("界", 84) + ".txt"}}, 101, "255 bytes"},
+		{"overlong_filename", []documentUpload{{Name: strings.Repeat("a", 252) + ".txt"}}, 101, "255 characters"},
+		{"multibyte_overlong_filename", []documentUpload{{Name: strings.Repeat("界", 252) + ".txt"}}, 101, "255 characters"},
 		{"unsupported_format", []documentUpload{{Name: "executable.exe", Content: []byte("not executable")}}, 500, "not been supported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,15 +172,21 @@ func TestRESTDocumentUploadValidation(t *testing.T) {
 	// Mixed uploads explicitly report the rejected file while retaining the valid file.
 	partial := multipartRESTDocuments(t, TestConfig, id, []documentUpload{{Name: "valid.txt", Content: []byte("valid content")}, {Name: "invalid.exe"}})
 	restCode(t, partial, 200, 500)
-	accepted := array(t, partial.JSON["data"])
-	if len(accepted) != 1 || object(t, accepted[0])["name"] != "valid.txt" || !strings.Contains(fmt.Sprint(partial.JSON["message"]), "invalid.exe") {
+	uploaded := array(t, partial.JSON["data"])
+	if len(uploaded) != 1 {
+		t.Fatalf("expected one document in partial upload response, got %v", uploaded)
+	}
+	doc := object(t, uploaded[0])
+	if doc["name"] != "valid.txt" || doc["dataset_id"] != id {
+		t.Fatalf("unexpected document in partial upload response: %v", doc)
+	}
+	if !strings.Contains(fmt.Sprint(partial.JSON["message"]), "invalid.exe") {
 		t.Fatalf("partial upload=%v", partial.JSON)
 	}
 	data, docs := listRESTDocuments(t, id, nil)
-	if data["total"] != float64(1) {
+	if data["total"] != float64(1) || len(docs) != 1 || docs[0]["name"] != "valid.txt" || docs[0]["id"] != doc["id"] {
 		t.Fatalf("partial upload total=%v", data)
 	}
-	requireRESTDocumentIDs(t, docs, []string{object(t, accepted[0])["id"].(string)})
 }
 
 func TestRESTDocumentListingFiltersPaginationAndReads(t *testing.T) {
@@ -204,7 +210,6 @@ func TestRESTDocumentListingFiltersPaginationAndReads(t *testing.T) {
 		{"unstarted", apiObject{"run": "UNSTART"}, ids, 3},
 		{"future_creation", apiObject{"create_time_from": "9999999999000"}, nil, 3},
 		{"past_creation", apiObject{"create_time_to": "1"}, nil, 3},
-		{"invalid_page_defaults", apiObject{"page": "invalid", "page_size": -1}, ids, 3},
 		{"unknown_query_ignored", apiObject{"unexpected": "ignored"}, ids, 3},
 	}
 	for _, tc := range cases {
@@ -237,6 +242,7 @@ func TestRESTDocumentListingFiltersPaginationAndReads(t *testing.T) {
 		query apiObject
 		code  int
 	}{
+		{apiObject{"page": "invalid", "page_size": -1}, 101},
 		{apiObject{"orderby": "name; DROP TABLE document"}, 101},
 		{apiObject{"metadata_condition": "{bad"}, 102},
 		{apiObject{"metadata_condition": "[]"}, 102},
@@ -317,7 +323,7 @@ func TestRESTDocumentUpdatesPersistAndRejectAtomically(t *testing.T) {
 	for _, method := range methods {
 		// This document is text: registry membership alone does not mean a
 		// template supports its file family.
-		if !slices.Contains([]string{"naive", "general", "book", "laws", "one", "qa", "table"}, method) {
+		if !slices.Contains([]string{"naive", "general", "book", "laws", "one", "qa", "table", "resume", "outline", "summary", "enriched"}, method) {
 			before := getRESTDocument(t, id, docID)
 			restCode(t, restCall(t, TestConfig, http.MethodPatch, path, apiObject{"chunk_method": method, "name": "must_not_persist.txt"}, nil), 200, 102)
 			after := getRESTDocument(t, id, docID)
@@ -664,7 +670,7 @@ func TestRESTDocumentParsingValidationCompletionAndRepeatedStart(t *testing.T) {
 		var content strings.Builder
 		for _, item := range items {
 			chunk := object(t, item)
-			text, ok := chunk["content_with_weight"].(string)
+			text, ok := chunk["content"].(string)
 			if !ok || text == "" {
 				t.Fatalf("parsed chunk has no source text: %v", chunk)
 			}

@@ -1,6 +1,7 @@
 package channels
 
 import (
+	"maps"
 	"reflect"
 
 	"ragflow/internal/harness/graph/types"
@@ -70,7 +71,20 @@ func CreateReducerChannel(fieldName string, fieldType reflect.Type, reducer type
 	var channel Channel
 
 	switch fieldType.Kind() {
-	case reflect.Slice, reflect.Array:
+	case reflect.Slice:
+		operator := BinaryOperator(func(a, b interface{}) interface{} {
+			return reflect.AppendSlice(reflect.ValueOf(a), reflect.ValueOf(b)).Interface()
+		})
+		if fieldType == reflect.TypeFor[[]any]() {
+			operator = ListAppend
+		}
+		if reducer != nil {
+			operator = BinaryOperator(reducer)
+		}
+		channel = NewBinaryOperatorAggregate(reflect.Zero(fieldType).Interface(), operator)
+		channel.SetKey(fieldName)
+		return channel, nil
+	case reflect.Array:
 		// For slices, use BinaryOperatorAggregate with append operator
 		channel = NewBinaryOperatorAggregate(fieldType, ListAppend)
 	case reflect.Map:
@@ -79,12 +93,8 @@ func CreateReducerChannel(fieldName string, fieldType reflect.Type, reducer type
 			if aMap, ok := a.(map[string]interface{}); ok {
 				if bMap, ok := b.(map[string]interface{}); ok {
 					result := make(map[string]interface{}, len(aMap)+len(bMap))
-					for k, v := range aMap {
-						result[k] = v
-					}
-					for k, v := range bMap {
-						result[k] = v
-					}
+					maps.Copy(result, aMap)
+					maps.Copy(result, bMap)
 					return result
 				}
 			}
@@ -157,12 +167,8 @@ var (
 		if currentMap, ok := current.(map[string]interface{}); ok {
 			if updateMap, ok := update.(map[string]interface{}); ok {
 				result := make(map[string]interface{}, len(currentMap)+len(updateMap))
-				for k, v := range currentMap {
-					result[k] = v
-				}
-				for k, v := range updateMap {
-					result[k] = v
-				}
+				maps.Copy(result, currentMap)
+				maps.Copy(result, updateMap)
 				return result
 			}
 		}

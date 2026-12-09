@@ -9,6 +9,32 @@ sidebar_custom_props: {
 
 Key features, improvements and bug fixes in the latest releases.
 
+## v1.1.0
+
+Released on Dec 7, 2026
+
+### Highlights
+1. UI redesign: The redesigned interface is easier to use.
+2. Model support: Added support for MiniMax M3.1-Flash, MiniMax M4, Unlimited-OCR-2, and PaddleOCR-VL-1.8.
+3. Integrations: Added 12 model providers and 3 web search providers.
+4. Deployment: Added a standalone single process mode that simplifies deployment and uses fewer resources.
+5. Bug fixes: Fixed several bugs.
+
+## v1.0.0
+
+Released on Nov 6, 2026.
+
+After three release candidates, we’re thrilled to announce that RAGFlow 1.0 is now generally available and ready for production. We encourage all users to upgrade to RAGFlow 1.0 GA for improved stability and performance.
+
+Update
+- Fixed several critical bugs reported by the community.
+- Added and updated support for several models and model providers.
+
+Upgrading
+- From v1.0.0-rc3: Existing data is fully compatible. You can upgrade directly.
+- From v0.27.2: Data migration runs automatically when the RAGFlow Docker container starts.
+- From versions earlier than v0.27.2: Please follow the documentation to migrate your data.
+
 ## v1.0.0-rc3
 
 Released on Oct 30, 2026.
@@ -88,7 +114,7 @@ Released on Sep 10, 2026.
 
 ### Improvements
 - New RERANK_TOKEN_LIMIT_MODE configuration ([#19404](https://github.com/infiniflow/ragflow/pull/19404))
-- Highlight in retrieval testing and search ([#18981](https://github.com/infiniflow/ragflow/pull/18981))
+- Highlight in retrieval and search ([#18981](https://github.com/infiniflow/ragflow/pull/18981))
 - Similarity threshold displayed as a percentage ([#18974](https://github.com/infiniflow/ragflow/pull/18974))
 
 ### UI/UX
@@ -117,7 +143,7 @@ Released on Aug 28, 2026.
 - Retrieval API exposes rerank_candidates_count, knn top_k, and num_candidates ([#18768](https://github.com/infiniflow/ragflow/pull/18768), [#18737](https://github.com/infiniflow/ragflow/pull/18737))
 - Metadata filters pushed down to the metadata index for faster retrieval ([#18219](https://github.com/infiniflow/ragflow/pull/18219))
 - Chat settings form auto-scrolls to the error location on save ([#18811](https://github.com/infiniflow/ragflow/pull/18811))
-- Search page validates deleted knowledge bases ([#18522](https://github.com/infiniflow/ragflow/pull/18522))
+- Search page validates deleted Datasets ([#18522](https://github.com/infiniflow/ragflow/pull/18522))
 
 ### Bug fixes
 - Fixed PDF parsing failure in chat ([#18860](https://github.com/infiniflow/ragflow/pull/18860))
@@ -642,7 +668,7 @@ Released on December 27, 2025.
   - Supports voice input/output.
   - Supports configuring multiple **Retrieval** components per **Agent** component.
 - Ingestion pipeline
-  - Supports extracting table of contents in the **Transformer** component to improve long-context RAG performance.
+  - Supports extracting table of contents in the **Extractor** component to improve long-context RAG performance.
 - Dataset
   - Supports configuring context window for images and tables.
   - Introduces parent-child chunking strategy.
@@ -909,8 +935,8 @@ Released on August 8, 2025.
 ### New agent templates (both workflow and agentic)
 
 - Text-to-SQL data expert Workflow: Empowers non-technical teams (e.g., operations, product) to independently query business data.
-- Choose Your Knowledge Base Workflow: Lets users select a dataset to query during conversations. [#9325](https://github.com/infiniflow/ragflow/pull/9325)
-- Choose Your Knowledge Base Agent: Delivers higher-quality responses with extended reasoning time, suited for complex queries. [#9325](https://github.com/infiniflow/ragflow/pull/9325)
+- Choose Your Dataset Workflow: Lets users select a dataset to query during conversations. [#9325](https://github.com/infiniflow/ragflow/pull/9325)
+- Choose Your Dataset Agent: Delivers higher-quality responses with extended reasoning time, suited for complex queries. [#9325](https://github.com/infiniflow/ragflow/pull/9325)
 
 ### Fixed Issues
 
@@ -978,7 +1004,7 @@ Released on May 26, 2025.
 
 - Cross-language search is supported in the Knowledge and Chat modules, enhancing search accuracy and user experience in multilingual environments, such as in Chinese-English datasets.
 - Agent component: A new Code component supports Python and JavaScript scripts, enabling developers to handle more complex tasks like dynamic data processing.
-- Enhanced image display: Images in Chat and Search now render directly within responses, rather than as external references. Knowledge retrieval testing can retrieve images directly, instead of texts extracted from images.
+- Enhanced image display: Images in Chat and Search now render directly within responses, rather than as external references. Knowledge retrieval can retrieve images directly, instead of texts extracted from images.
 - Claude 4 and ChatGPT o3: Developers can now use the newly released, most advanced Claude model and OpenAI’s latest ChatGPT o3 inference model.
 
 > The following features have been contributed by our community:
@@ -1127,7 +1153,7 @@ Adds a key option `"meta_fields"` to the [Update document](./references/python_a
 
 #### Added documents
 
-- [Run retrieval test](./guides/dataset/retrieval_testing.md)
+- [Run retrieval](./guides/dataset/retrieval_testing.md)
 
 ## v0.16.0
 
@@ -1137,7 +1163,7 @@ Released on February 6, 2025.
 
 - Supports DeepSeek R1 and DeepSeek V3.
 - GraphRAG refactor: Knowledge graph is dynamically built on an entire dataset rather than on an individual file, and automatically updated when a newly uploaded file starts parsing.
-- Adds an **Iteration** agent component and a **Research report generator** agent template. See [here](./guides/agent/agent_workflow/flow_components.md#iteration).
+- Adds an **Iteration** agent component and a **Research report generator** agent template. See [here](./guides/agent/agent_workflow/flow_components.md#iteration-component).
 - New UI language: Portuguese.
 - Allows setting metadata for a specific file in a dataset to enhance AI-powered chats. See [here](./guides/dataset/metadata_management.md).
 - Upgrades RAGFlow's document engine [Infinity](https://github.com/infiniflow/infinity) to v0.6.0.dev3.
@@ -1160,12 +1186,12 @@ The **Tag dataset** feature is *unavailable* on the [Infinity](https://github.co
 - [Retrieval component](./guides/agent/agent_workflow/basic_component.md#retrieval-component)
 - [Categorize component](./guides/agent/agent_workflow/flow_components.md#categorize-component)
 - [Keyword component]
-- [Message component](./guides/agent/agent_workflow/dialogue_component.md#reply-message-component)
+- [Message component](./guides/agent/agent_workflow/dialogue_component.md#message-component)
 - [Rewrite component]
 - [Switch component](./guides/agent/agent_workflow/flow_components.md#switch-component)
 - [Concentrator component]
 - [Template component]
-- [Iteration component](./guides/agent/agent_workflow/flow_components.md#iteration)
+- [Iteration component](./guides/agent/agent_workflow/flow_components.md#iteration-component)
 - [Note component]
 
 ## v0.15.1
@@ -1298,7 +1324,7 @@ Ensure that you [upgrade **both** your code **and** Docker image to this release
 #### Added documents
 
 - [Configurations](https://ragflow.io/docs/dev/configurations)
-- [Manage team members](./guides/team/team_management/index.md)
+- [Manage team members](guides/team/team_management/manage_team_members.md)
 - Run health check on RAGFlow's dependencies
 
 ## v0.13.0

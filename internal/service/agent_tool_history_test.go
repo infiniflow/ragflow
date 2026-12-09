@@ -59,9 +59,7 @@ func TestRunAgent_ToolHistoryPersists(t *testing.T) {
 			previousInvoker := component.GetDefaultChatInvokerForTest()
 			component.SetDefaultChatInvoker(nil)
 			t.Cleanup(func() { component.SetDefaultChatInvoker(previousInvoker) })
-			previousAllow := common.AllowAnyHostForTest
-			common.AllowAnyHostForTest = true
-			t.Cleanup(func() { common.AllowAnyHostForTest = previousAllow })
+			t.Setenv(common.EnvAllowAnyHost, "true")
 			if err := models.InitProviderManager("../../conf/models"); err != nil {
 				t.Fatal(err)
 			}
@@ -70,7 +68,7 @@ func TestRunAgent_ToolHistoryPersists(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			// The auth middleware attaches the permission subject in production;
 			// the enterprise policy resolves the canvas through its tenant.
-			ctx = permission.WithSubject(ctx, permission.Subject{UserID: "user-1", TenantID: "tenant-1"})
+			ctx = permission.WithIdentity(ctx, "user-1", "tenant-1")
 			defer cancel()
 			mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodDelete {
@@ -254,7 +252,7 @@ func TestRunAgent_ToolHistoryPersists(t *testing.T) {
 			}
 			tracker, _ := newAgentCancelTracker(t)
 			svc := NewAgentServiceWithOptions(nil, nil, tracker)
-			events, err := svc.RunAgent(WithAgentSessionID(ctx, sessionID), "user-1", canvasID, sessionID, "", "Find the manual", nil)
+			events, err := svc.RunAgent(WithAgentSessionID(ctx, sessionID), canvasID, sessionID, "", "Find the manual", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -301,7 +299,7 @@ func TestRunAgent_ToolHistoryPersists(t *testing.T) {
 				if toolCalls.Load() != 1 || summaryCalls.Load() != 0 || (tc.fail && runErrors == 0) {
 					t.Fatalf("failed/canceled run: attempted=%d summaries=%d errors=%d", toolCalls.Load(), summaryCalls.Load(), runErrors)
 				}
-				if memory := getAPIConversationForTest(t, db, sessionID).DSL["memory"]; memory != nil {
+				if memory := getAPIConversationForTest(t, db, sessionID).RuntimeState["memory"]; memory != nil {
 					if raw, _ := json.Marshal(memory); string(raw) != "[]" && string(raw) != "null" {
 						t.Errorf("failed run persisted memory: %s", raw)
 					}
@@ -336,20 +334,20 @@ func TestRunAgent_ToolHistoryPersists(t *testing.T) {
 				}
 			}
 			session := getAPIConversationForTest(t, db, sessionID)
-			memory, _ := session.DSL["memory"].([]any)
+			memory, _ := session.RuntimeState["memory"].([]any)
 			wantMemory := 1
 			if tc.direct {
 				wantMemory = 0
 			}
 			if summaryCalls.Load() != int32(wantMemory) || len(memory) != wantMemory {
-				t.Fatalf("executed tool lost from persisted memory: summary calls=%d memory=%#v", summaryCalls.Load(), session.DSL["memory"])
+				t.Fatalf("executed tool lost from persisted memory: summary calls=%d memory=%#v", summaryCalls.Load(), session.RuntimeState["memory"])
 			}
 			raw, _ := json.Marshal(memory)
 			if wantMemory > 0 && !strings.Contains(string(raw), summary) {
 				t.Errorf("persisted memory missing summary: %s", raw)
 			}
 			// A fresh direct-answer turn reuses persisted DSL but must not re-summarize old calls.
-			events, err = svc.RunAgent(WithAgentSessionID(ctx, sessionID), "user-1", canvasID, sessionID, "", "direct on next turn", nil)
+			events, err = svc.RunAgent(WithAgentSessionID(ctx, sessionID), canvasID, sessionID, "", "direct on next turn", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -357,7 +355,7 @@ func TestRunAgent_ToolHistoryPersists(t *testing.T) {
 			if len(errs) != 0 || (deferred && len(messages) == 0) {
 				t.Fatalf("next turn failed: %+v", errs)
 			}
-			nextMemory, _ := json.Marshal(getAPIConversationForTest(t, db, sessionID).DSL["memory"])
+			nextMemory, _ := json.Marshal(getAPIConversationForTest(t, db, sessionID).RuntimeState["memory"])
 			if string(nextMemory) != string(raw) || summaryCalls.Load() != int32(wantMemory) || toolCalls.Load() != wantCalls {
 				t.Fatalf("next direct turn reused old calls: memory=%s summaries=%d tools=%d", nextMemory, summaryCalls.Load(), toolCalls.Load())
 			}

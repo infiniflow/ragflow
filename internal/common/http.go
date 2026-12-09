@@ -88,8 +88,11 @@ func getMaxConfiguredBytes(envName, fallbackEnvName string, defaultBytes int64) 
 	return limit
 }
 
-var ssrfHttpClient *http.Client
-var schemeSafeHttpClient *http.Client
+var (
+	ssrfHTTPClient               = sync.OnceValue(newSSRFHTTPClient)
+	schemeSafeHTTPClient         = sync.OnceValue(newSchemeSafeHTTPClient)
+	schemeSafeLongCallHTTPClient = sync.OnceValue(newSchemeSafeLongCallHTTPClient)
+)
 
 // llmHTTPResponseHeaderTimeout lets a deployment shorten the wait for response
 // headers, which is what a hung provider endpoint spends on every retry. Each
@@ -99,49 +102,67 @@ func llmHTTPResponseHeaderTimeout(def time.Duration) time.Duration {
 }
 
 func GetSSRFHTTPClient() *http.Client {
-	if ssrfHttpClient == nil {
-		var t *http.Transport
-		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-			t = dt.Clone()
-		} else {
-			t = &http.Transport{Proxy: http.ProxyFromEnvironment}
-		}
-		t.MaxIdleConns = 100
-		t.MaxIdleConnsPerHost = 10
-		t.IdleConnTimeout = 90 * time.Second
-		t.DisableCompression = false
-		t.ResponseHeaderTimeout = llmHTTPResponseHeaderTimeout(ssrfResponseHeaderTimeoutDefault)
-		t.TLSHandshakeTimeout = 30 * time.Second
+	return ssrfHTTPClient()
+}
 
-		var rt http.RoundTripper = t
-		rt = &strictSSRFTransport{base: rt}
-		rt = NewProviderLoggingTransport(rt)
-		ssrfHttpClient = &http.Client{Transport: rt}
+func newSSRFHTTPClient() *http.Client {
+	var t *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		t = dt.Clone()
+	} else {
+		t = &http.Transport{Proxy: http.ProxyFromEnvironment}
 	}
-	return ssrfHttpClient
+	t.MaxIdleConns = 100
+	t.MaxIdleConnsPerHost = 10
+	t.IdleConnTimeout = 90 * time.Second
+	t.DisableCompression = false
+	t.ResponseHeaderTimeout = llmHTTPResponseHeaderTimeout(ssrfResponseHeaderTimeoutDefault)
+	t.TLSHandshakeTimeout = 30 * time.Second
+
+	var rt http.RoundTripper = t
+	rt = &strictSSRFTransport{base: rt}
+	rt = NewProviderLoggingTransport(rt)
+	return &http.Client{Transport: rt}
 }
 
 func GetSchemeSafeHTTPClient() *http.Client {
-	if schemeSafeHttpClient == nil {
-		var t *http.Transport
-		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-			t = dt.Clone()
-		} else {
-			t = &http.Transport{Proxy: http.ProxyFromEnvironment}
-		}
-		t.MaxIdleConns = 5000
-		t.MaxIdleConnsPerHost = 500
-		t.IdleConnTimeout = 90 * time.Second
-		t.DisableCompression = false
-		t.ResponseHeaderTimeout = llmHTTPResponseHeaderTimeout(schemeSafeResponseHeaderTimeoutDefault)
-		t.TLSHandshakeTimeout = 30 * time.Second
+	return schemeSafeHTTPClient()
+}
 
-		var rt http.RoundTripper = t
-		rt = &schemeSafeTransport{base: rt}
-		rt = NewProviderLoggingTransport(rt)
-		schemeSafeHttpClient = &http.Client{Transport: rt}
+func newSchemeSafeHTTPClient() *http.Client {
+	return buildSchemeSafeHTTPClient(llmHTTPResponseHeaderTimeout(schemeSafeResponseHeaderTimeoutDefault))
+}
+
+// GetSchemeSafeLongCallHTTPClient returns the scheme-safe client for endpoints
+// that answer only when the work is done, such as a synchronous OCR parse. It
+// sets no response-header timeout and ignores LLM_HTTP_RESPONSE_HEADER_TIMEOUT,
+// so every request must carry a context deadline.
+func GetSchemeSafeLongCallHTTPClient() *http.Client {
+	return schemeSafeLongCallHTTPClient()
+}
+
+func newSchemeSafeLongCallHTTPClient() *http.Client {
+	return buildSchemeSafeHTTPClient(0)
+}
+
+func buildSchemeSafeHTTPClient(responseHeaderTimeout time.Duration) *http.Client {
+	var t *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		t = dt.Clone()
+	} else {
+		t = &http.Transport{Proxy: http.ProxyFromEnvironment}
 	}
-	return schemeSafeHttpClient
+	t.MaxIdleConns = 5000
+	t.MaxIdleConnsPerHost = 500
+	t.IdleConnTimeout = 90 * time.Second
+	t.DisableCompression = false
+	t.ResponseHeaderTimeout = responseHeaderTimeout
+	t.TLSHandshakeTimeout = 30 * time.Second
+
+	var rt http.RoundTripper = t
+	rt = &schemeSafeTransport{base: rt}
+	rt = NewProviderLoggingTransport(rt)
+	return &http.Client{Transport: rt}
 }
 
 // providerStreamLogThreshold / providerCallLogThreshold are the durations past
@@ -451,10 +472,10 @@ func (t *schemeSafeTransport) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 // strictSSRFTransport wraps an http.RoundTripper so every outgoing request is
-// validated by the strict SSRF guard (scheme + host + globally routable IP).
-// This is the default for cloud-hosted model drivers and closes the
-// go/request-forgery data flow: the user-controllable BaseURL cannot be made to
-// point at private hosts, loopback, link-local, or cloud metadata endpoints.
+// validated by the SSRF guard (scheme + host + globally routable IP unless
+// ALLOW_ANY_HOST is enabled).
+// This is the default for cloud-hosted model drivers and blocks private hosts,
+// loopback, link-local, and cloud metadata endpoints unless explicitly enabled.
 type strictSSRFTransport struct{ base http.RoundTripper }
 
 func (t *strictSSRFTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -469,25 +490,10 @@ var AllowedURLSchemes = []string{"http", "https"}
 // LookupHost is the indirection used to resolve hostnames. Tests override it.
 var LookupHost = net.LookupHost
 
-// AllowAnyHostForTest is a test-only override that skips the
-// public-IP routability check in AssertURLSafe and AssertHostSafe.
-// Scheme, host, and DNS resolution checks are unchanged: hostnames
-// still resolve, unresolvable hostnames still fail, and callers
-// still pin connections to the returned resolved address. Production
-// code MUST leave this at its zero value (false). Tests that need to
-// talk to a local httptest server flip it on and reset it in
-// t.Cleanup.
-//
-// Host-based database and connector dials, configured MCP servers, and Invoke
-// URLs have a separate ALLOW_ANY_HOST opt-in via AllowConfiguredPrivateHost.
-// AssertURLSafe and AssertHostSafe stay limited to the in-memory test hook.
-var AllowAnyHostForTest = false
-
-// allowAnyHost reads the test-only override. Kept as a private
-// helper so the call sites don't all have to know about the
-// exported variable name.
+// allowAnyHost reads the shared environment opt-in. Scheme, host, and DNS
+// validation still apply when private addresses are permitted.
 func allowAnyHost() bool {
-	return AllowAnyHostForTest
+	return AllowConfiguredPrivateHost()
 }
 
 // AssertURLSchemeSafe is a lenient SSRF guard for drivers that may legitimately
@@ -559,7 +565,7 @@ func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostna
 		if ip == nil {
 			return "", "", fmt.Errorf("could not parse resolved address '%s' for hostname '%s'", addr, hostname)
 		}
-		if !allowAny && !isGlobalIP(effectiveIP(ip)) {
+		if !allowAny && !IsGlobalIP(effectiveIP(ip)) {
 			return "", "", fmt.Errorf("URL resolves to a non-public address (%s), which is not allowed", ip.String())
 		}
 		if resolvedIP == "" {
@@ -570,12 +576,12 @@ func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostna
 }
 
 // AssertHostSafe validates a bare host (a hostname or a literal IP, with no
-// scheme or port) and returns the first resolved public IP. It is the
+// scheme or port) and returns the first validated IP. It is the
 // host-type counterpart of AssertURLSafe: every resolved address must be
-// globally routable (private, loopback, link-local, metadata, multicast and
-// reserved ranges are rejected). Callers dial the returned IP directly so DNS
-// cannot rebind the connection to an internal address between validation and
-// the TCP connect.
+// globally routable unless ALLOW_ANY_HOST is enabled (private, loopback,
+// link-local, metadata, multicast and reserved ranges are otherwise rejected).
+// Callers dial the returned IP directly so DNS cannot rebind the connection
+// to an internal address between validation and the TCP connect.
 //
 // Used by host-based data sources (IMAP/MySQL/PostgreSQL) and by the ExeSQL /
 // test_db_connection host guards, mirroring common/ssrf_guard.py:
@@ -588,7 +594,7 @@ var AssertHostSafe = func(host string) (resolvedIP string, err error) {
 
 	allowAny := allowAnyHost()
 	if ip := net.ParseIP(host); ip != nil {
-		if !allowAny && !isGlobalIP(effectiveIP(ip)) {
+		if !allowAny && !IsGlobalIP(effectiveIP(ip)) {
 			return "", fmt.Errorf("host is not a public address (%s), which is not allowed", ip.String())
 		}
 		return ip.String(), nil
@@ -607,7 +613,7 @@ var AssertHostSafe = func(host string) (resolvedIP string, err error) {
 		if ip == nil {
 			return "", fmt.Errorf("could not parse resolved address '%s' for hostname '%s'", addr, host)
 		}
-		if !allowAny && !isGlobalIP(effectiveIP(ip)) {
+		if !allowAny && !IsGlobalIP(effectiveIP(ip)) {
 			return "", fmt.Errorf("hostname '%s' resolves to a non-public address (%s), which is not allowed", host, ip.String())
 		}
 		if resolvedIP == "" {
@@ -627,11 +633,11 @@ func effectiveIP(ip net.IP) net.IP {
 	return ip
 }
 
-// isGlobalIP mirrors Python's ipaddress.IPv*Address.is_global: an address is
-// global if it is none of {unspecified, loopback, multicast, link-local,
+// IsGlobalIP reports address routability without consulting ALLOW_ANY_HOST.
+// An address is global if it is none of {unspecified, loopback, multicast, link-local,
 // private (including CGNAT and IPv6 ULA), benchmarking, documentation,
 // reserved}.
-func isGlobalIP(ip net.IP) bool {
+func IsGlobalIP(ip net.IP) bool {
 	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsPrivate() {
 		return false
 	}
@@ -679,7 +685,7 @@ func isGlobalIP(ip net.IP) bool {
 		// an arbitrary IPv4 address that none of the checks above look at. Unwrap
 		// and re-check it so 2002:7f00:1::1 is treated as 127.0.0.1.
 		for _, inner := range embeddedIPv4(v6) {
-			if !isGlobalIP(inner) {
+			if !IsGlobalIP(inner) {
 				return false
 			}
 		}
@@ -729,89 +735,6 @@ func allZero(b []byte) bool {
 	return true
 }
 
-type response struct {
-	Code    ErrorCode   `json:"code"`
-	Data    interface{} `json:"data"`
-	Message string      `json:"message"`
-	Total   interface{} `json:"total,omitempty"`
-}
-
-// errorResponse error response
-type errorResponse struct {
-	Code    ErrorCode `json:"code"`
-	Message string    `json:"message"`
-}
-
-func responseMessage(code ErrorCode, message string) string {
-	if message != "" {
-		return message
-	}
-	if code == CodeSuccess {
-		return "success"
-	}
-	return code.Message()
-}
-
-// SuccessWithData returns success response with data
-func SuccessWithData(c *gin.Context, data interface{}, message string) {
-	c.JSON(http.StatusOK, response{
-		Code:    CodeSuccess,
-		Data:    data,
-		Message: responseMessage(CodeSuccess, message),
-	})
-}
-
-// SuccessWithDataAndTotal returns success response with data and total number
-func SuccessWithDataAndTotal(c *gin.Context, data, total interface{}, message string) {
-	c.JSON(http.StatusOK, response{
-		Code:    CodeSuccess,
-		Data:    data,
-		Total:   total,
-		Message: responseMessage(CodeSuccess, message),
-	})
-}
-
-// SuccessNoData returns success response without data
-func SuccessNoData(c *gin.Context, message string) {
-	c.JSON(http.StatusOK, response{
-		Code:    CodeSuccess,
-		Data:    nil,
-		Message: responseMessage(CodeSuccess, message),
-	})
-}
-
-// SuccessWithMessage returns success response with message only
-func SuccessWithMessage(c *gin.Context, message string) {
-	c.JSON(http.StatusOK, response{
-		Code:    CodeSuccess,
-		Message: responseMessage(CodeSuccess, message),
-	})
-}
-
-// ErrorWithCode returns error response with code and message
-func ErrorWithCode(c *gin.Context, code ErrorCode, message string) {
-	c.JSON(http.StatusOK, errorResponse{
-		Code:    code,
-		Message: responseMessage(code, message),
-	})
-}
-
-func ResponseWithCodeData(c *gin.Context, code ErrorCode, data interface{}, message string) {
-	c.JSON(http.StatusOK, response{
-		Code:    code,
-		Data:    data,
-		Message: responseMessage(code, message),
-	})
-}
-
-func ResponseWithHttpCodeData(c *gin.Context, httpCode int, code ErrorCode, data interface{}, message string) {
-	c.JSON(httpCode, response{
-		Code:    code,
-		Data:    data,
-		Message: responseMessage(code, message),
-	})
-}
-
 func ParseRequestIntPositive(c *gin.Context, parameter, parameterName string, defaultValue int) (int, error) {
 	var parameterInt int
 	var err error
@@ -828,15 +751,4 @@ func ParseRequestIntPositive(c *gin.Context, parameter, parameterName string, de
 		return defaultValue, fmt.Errorf("%w: %s must be a positive integer or zero", err, parameterName)
 	}
 	return parameterInt, nil
-}
-
-// ResponseWithDetail returns an error envelope with a structured detail
-// payload. Billing resource failures expose detail.current / detail.limit so
-// the web upgrade modal can render the shortage.
-func ResponseWithDetail(c *gin.Context, code ErrorCode, message string, detail interface{}) {
-	c.JSON(http.StatusOK, struct {
-		Code    ErrorCode   `json:"code"`
-		Message interface{} `json:"message"`
-		Detail  interface{} `json:"detail,omitempty"`
-	}{Code: code, Message: message, Detail: detail})
 }

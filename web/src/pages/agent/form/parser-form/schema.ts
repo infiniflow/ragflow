@@ -1,16 +1,22 @@
 import { FileType } from '@/constants/file';
+import { additionalParserGlobalOptions } from '@/ee/utils/parser-global-options';
+import { additionalParserSetupOptions } from '@/ee/utils/parser-setup-params';
 import i18n from '@/locales/config';
 import { z } from 'zod';
 
 export const SetupSchema = z
   .object({
     fileFormat: z.string().nullish(),
-    // preprocess: z.array(z.string()).optional(),
     parse_method: z.string().optional(),
+    layout_recognizer: z.string().optional(),
+    deepdoc_instance_id: z.string().optional(),
     mineru_parse_method: z.string().optional(),
     mineru_lang: z.string().optional(),
     mineru_formula_enable: z.boolean().optional(),
     mineru_table_enable: z.boolean().optional(),
+    unlimited_ocr_crop_mode: z.string().optional(),
+    unlimited_ocr_no_repeat_ngram_size: z.number().int().positive().optional(),
+    unlimited_ocr_page_guard: z.boolean().optional(),
     // Image OCR runs independently of the global vision-enhancement switch.
     // The dropdown used to encode this choice in parse_method; ocr_enabled is
     // the new boolean contract. Legacy setups may still carry a parse_method
@@ -51,6 +57,7 @@ export const SetupSchema = z
           }),
       )
       .optional(),
+    ...additionalParserSetupOptions.shape,
   })
   .superRefine((values, ctx) => {
     if (values.fileFormat === FileType.Email && !values.fields?.length) {
@@ -74,9 +81,13 @@ export const FormSchema = z
       .object({
         llm_id: z.string().optional(),
         system_prompt: z.string().optional(),
+        // Optional caption-language override. Empty follows the knowledge base
+        // language, which still drives tokenization.
+        lang: z.string().optional(),
       })
       .optional(),
     enable_vision_enhancement: z.boolean().optional(),
+    ...additionalParserGlobalOptions.shape,
   })
   .superRefine((values, ctx) => {
     // An image needs at least one text source: local OCR or the global vision

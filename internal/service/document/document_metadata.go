@@ -6,7 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
+	"ragflow/internal/service/datasetversion"
 	"reflect"
 	"regexp"
 	"sort"
@@ -30,8 +34,50 @@ func (s *DocumentService) GetMetadataSummary(ctx context.Context, kbID string, d
 		return nil, err
 	}
 
-	// Aggregate metadata from results
-	return aggregateMetadata(searchResult.MetadataRecords), nil
+	// Aggregate metadata from results. The dataset's declared field types win
+	// over what the values happen to look like, so a field the dataset declares
+	// as a list is shown (and edited) as one everywhere.
+	return aggregateMetadataWithTypes(searchResult.MetadataRecords, s.metadataFieldSummaryTypes(ctx, kbID)), nil
+}
+
+// metadataFieldSummaryTypes is the type of every field the dataset knows: the
+// recorded types of the fields it holds, overlaid by its declarations, which win
+// because they are the contract a write must meet. The recorded types answer for
+// a field whose current values no longer show the type - a list holding a single
+// string would otherwise be summarised as a scalar.
+func (s *DocumentService) metadataFieldSummaryTypes(ctx context.Context, kbID string) map[string]string {
+	declared := s.declaredMetadataTypes(ctx, kbID)
+	registered, err := s.registeredMetadataFieldTypes(ctx, kbID, nil)
+	if err != nil {
+		common.Warn("metadata summary: read the recorded field types failed",
+			zap.String("datasetID", kbID), zap.Error(err))
+		return declared
+	}
+	if len(registered) == 0 {
+		return declared
+	}
+	types := make(map[string]string, len(declared)+len(registered))
+	for key, fieldType := range registered {
+		types[key] = fieldType
+	}
+	for key, fieldType := range declared {
+		types[key] = fieldType
+	}
+	return types
+}
+
+// declaredMetadataTypes returns the metadata types the dataset declares in its
+// parser_config, keyed by field name. A dataset that cannot be read declares
+// nothing: the summary then falls back to the observed value types.
+func (s *DocumentService) declaredMetadataTypes(ctx context.Context, kbID string) map[string]string {
+	if s.kbDAO == nil || strings.TrimSpace(kbID) == "" {
+		return nil
+	}
+	kb, err := s.kbDAO.GetByID(ctx, dao.DB, kbID)
+	if err != nil || kb == nil {
+		return nil
+	}
+	return common.DeclaredMetadataTypes(kb.ParserConfig)
 }
 
 // SetDocumentMetadata sets metadata for a document in the document engine
@@ -58,6 +104,12 @@ func (s *DocumentService) SetDocumentMetadata(ctx context.Context, docID string,
 	if err = s.docEngine.UpdateMetadata(ctx, docID, doc.KbID, meta, tenantID); err != nil {
 		return fmt.Errorf("failed to update metadata: %w", err)
 	}
+	// The store keeps only the current values, so the history is the only place a
+	// restore can read them back from. A history that cannot be recorded fails the
+	// call: a row naming values nobody stored would replay an empty map.
+	if err := recordDocumentMetadataState(ctx, dao.DB, docID, doc.KbID, meta); err != nil {
+		return fmt.Errorf("failed to record the metadata history: %w", err)
+	}
 
 	return nil
 }
@@ -80,6 +132,19 @@ func (s *DocumentService) DeleteDocumentMetadata(ctx context.Context, docID stri
 	err = s.docEngine.DeleteMetadataKeys(ctx, docID, doc.KbID, keys, tenantID)
 	if err != nil {
 		return fmt.Errorf("failed to delete metadata: %w", err)
+	}
+	// The delete left a smaller map behind; that map is the state a restore to a
+	// later version has to put back, so it is recorded as the document's newest
+	// one. A read failure keeps the delete successful and leaves the history
+	// without the row rather than guessing at what remained.
+	remaining, readErr := s.GetDocumentMetadataByID(ctx, docID)
+	if readErr != nil {
+		common.Warn("Document: failed to read the metadata left after a delete",
+			zap.String("document_id", docID), zap.Error(readErr))
+		return nil
+	}
+	if err := recordDocumentMetadataState(ctx, dao.DB, docID, doc.KbID, remaining); err != nil {
+		return fmt.Errorf("failed to record the metadata history: %w", err)
 	}
 
 	return nil
@@ -110,7 +175,10 @@ func (s *DocumentService) DeleteDocumentAllMetadata(ctx context.Context, docID s
 	if err != nil {
 		return fmt.Errorf("failed to delete document metadata: %w", err)
 	}
-
+	// Nothing is recorded: this is only called while the document itself is being
+	// removed, and the delete version already says the document is gone. A state
+	// row here would name a document that no longer exists - and, once its id is
+	// reused, describe the next document with the previous one's values.
 	return nil
 }
 
@@ -139,6 +207,46 @@ func (s *DocumentService) GetDocumentMetadataByID(ctx context.Context, docID str
 	}
 
 	return make(map[string]interface{}), nil
+}
+
+// GetDocumentMetadataByIDs returns metadata for a batch of documents in one
+// dataset, sharing the tenant and index lookups across all of them.
+func (s *DocumentService) GetDocumentMetadataByIDs(ctx context.Context, kbID string, docIDs []string) (map[string]map[string]interface{}, error) {
+	out := make(map[string]map[string]interface{}, len(docIDs))
+	if len(docIDs) == 0 {
+		return out, nil
+	}
+	// Retry the whole tenant-lookup + index-search unit once: a transient
+	// failure in either step would otherwise clear metadata for every doc in
+	// the batch.
+	search := func() (*service.SearchMetadataResponse, error) {
+		tenantID, err := s.metadataSvc.GetTenantIDByKBID(ctx, kbID)
+		if err != nil {
+			return nil, err
+		}
+		return s.metadataSvc.SearchMetadata(ctx, kbID, tenantID, docIDs, len(docIDs))
+	}
+	result, err := search()
+	if err != nil {
+		result, err = search()
+		if err != nil {
+			return out, err
+		}
+	}
+	seen := make(map[string]bool, len(result.MetadataRecords))
+	for _, record := range result.MetadataRecords {
+		docID, ok := service.ExtractDocumentID(record)
+		if !ok || docID == "" || seen[docID] {
+			continue
+		}
+		seen[docID] = true
+		fields, err := service.ExtractMetaFields(record)
+		if err != nil {
+			fields = map[string]interface{}{}
+		}
+		out[docID] = fields
+	}
+	return out, nil
 }
 
 // GetMetadataByKBs get metadata for knowledge bases
@@ -242,11 +350,19 @@ func (s *DocumentService) GetMetadataByKBs(ctx context.Context, kbIDs []string) 
 	return metaResult, nil
 }
 
-// aggregateMetadata aggregates metadata from search results
-func aggregateMetadata(chunks []map[string]interface{}) map[string]interface{} {
+// aggregateMetadataWithTypes aggregates metadata from search results. A field
+// the dataset declares in declaredTypes keeps that declared type - it is the
+// contract a write must meet - and only an undeclared field takes the dominant
+// type of its stored values. A mixed key therefore keeps reporting its declared
+// scalar here while its list values are still listed, so the edit dialog never
+// offers a shape the write path would refuse.
+func aggregateMetadataWithTypes(chunks []map[string]interface{}, declaredTypes map[string]string) map[string]interface{} {
 	// summary: map[fieldName]map[value]valueInfo
 	summary := make(map[string]map[string]valueInfo)
 	typeCounter := make(map[string]map[string]int)
+	// A single list value makes the dataset's write rule resolve the field as a
+	// list (MetadataFieldTypesFromRecords), whatever the scalar counts say.
+	hasListValue := make(map[string]bool)
 	orderCounter := 0
 
 	for _, chunk := range chunks {
@@ -379,6 +495,9 @@ func aggregateMetadata(chunks []map[string]interface{}) map[string]interface{} {
 				}
 				typeCounter[k][valueType] = typeCounter[k][valueType] + 1
 			}
+			if valueType == common.MetadataTypeList {
+				hasListValue[k] = true
+			}
 
 			// Aggregate value counts. Flatten nested arrays so malformed values do
 			// not surface in the UI as the literal string "[]".
@@ -426,13 +545,30 @@ func aggregateMetadata(chunks []map[string]interface{}) map[string]interface{} {
 			return values[i][2].(int) < values[j][2].(int)
 		})
 
-		// Determine dominant type
-		valueType := "string"
-		if typeCounts, ok := typeCounter[k]; ok {
+		// The field's type is the write contract: a declared type wins even when
+		// historical values still hold a list (they are still listed below), and
+		// an undeclared key reports the type the write path resolves - one list
+		// value makes it a list, not a scalar writes would then be refused for.
+		typeCounts := typeCounter[k]
+		valueType := ""
+		if declared, ok := declaredTypes[k]; ok {
+			valueType = declared
+		} else if hasListValue[k] {
+			valueType = common.MetadataTypeList
+		} else {
+			// Deterministic tie-break: walk the type names in order, so a count
+			// tie keeps the alphabetically first type instead of flickering
+			// between requests.
+			valueType = "string"
 			maxCount := 0
-			for t, c := range typeCounts {
-				if c > maxCount {
-					maxCount = c
+			types := make([]string, 0, len(typeCounts))
+			for t := range typeCounts {
+				types = append(types, t)
+			}
+			sort.Strings(types)
+			for _, t := range types {
+				if typeCounts[t] > maxCount {
+					maxCount = typeCounts[t]
 					valueType = t
 				}
 			}
@@ -453,31 +589,11 @@ func aggregateMetadata(chunks []map[string]interface{}) map[string]interface{} {
 	return result
 }
 
-// getMetaValueType determines the type of a metadata value
+// getMetaValueType determines the type of a metadata value. The type vocabulary
+// lives in the common package because the ingestion pipeline and the dataset
+// metadata config use the same one.
 func getMetaValueType(value interface{}) string {
-	if value == nil {
-		return ""
-	}
-
-	switch v := value.(type) {
-	case []interface{}:
-		if len(v) > 0 {
-			return "list"
-		}
-		return ""
-	case bool:
-		return "string"
-	case int, int8, int16, int32, int64:
-		return "number"
-	case float32, float64:
-		return "number"
-	case string:
-		if isTimeString(v) {
-			return "time"
-		}
-		return "string"
-	}
-	return "string"
+	return common.MetadataValueType(value)
 }
 
 func flattenMetadataSummaryValues(value interface{}) []interface{} {
@@ -501,36 +617,109 @@ func flattenMetadataSummaryValues(value interface{}) []interface{} {
 	}
 }
 
-// isTimeString checks if a string is an ISO 8601 datetime
+// isTimeString checks if a string is an ISO 8601 datetime.
 func isTimeString(s string) bool {
-	matched, _ := regexp.MatchString(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$`, s)
-	return matched
+	return common.IsMetadataTimeString(s)
+}
+
+// documentMetadataScope resolves the document and the tenant whose metadata
+// store holds its values.
+func (s *DocumentService) documentMetadataScope(ctx context.Context, docID string) (*entity.Document, string, error) {
+	doc, err := s.documentDAO.GetByID(ctx, dao.DB, docID)
+	if err != nil {
+		return nil, "", fmt.Errorf("document not found: %w", err)
+	}
+	tenantID, err := s.metadataSvc.GetTenantIDByKBID(ctx, doc.KbID)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to get tenant ID: %w", err)
+	}
+	return doc, tenantID, nil
+}
+
+// clearDocumentMetadataStore drops every value a document holds.
+func (s *DocumentService) clearDocumentMetadataStore(ctx context.Context, doc *entity.Document, tenantID string) error {
+	if _, err := s.docEngine.DeleteMetadata(ctx,
+		map[string]interface{}{"id": doc.ID, "kb_id": doc.KbID}, tenantID); err != nil {
+		return fmt.Errorf("failed to delete document metadata: %w", err)
+	}
+	return nil
+}
+
+// writeDocumentMetadataStore writes the values a document is left with. An
+// empty map writes nothing: the callers clear the row first when they mean to
+// remove every key, so a write of nothing has nothing to do.
+func (s *DocumentService) writeDocumentMetadataStore(ctx context.Context, doc *entity.Document, tenantID string, meta map[string]interface{}) error {
+	if len(meta) == 0 {
+		return nil
+	}
+	if err := s.docEngine.UpdateMetadata(ctx, doc.ID, doc.KbID,
+		splitCombinedDocumentMetadataValues(meta), tenantID); err != nil {
+		return fmt.Errorf("failed to update metadata: %w", err)
+	}
+	return nil
+}
+
+// writeDocumentMetadataSnapshot replaces a document's stored metadata with the
+// given values and reports the dataset the document belongs to.
+//
+// It is the store half of a metadata write: no history row is appended, so a
+// caller whose write has several steps records the state once, when it is
+// final. The values are replaced as a whole - a snapshot says what the document
+// holds, so a key it does not mention is a key the document does not have. A
+// service without a document engine answers with no dataset and writes nothing,
+// which is what the unit tests of the callers run against.
+func (s *DocumentService) writeDocumentMetadataSnapshot(ctx context.Context, docID string, meta map[string]interface{}) (string, error) {
+	if s.docEngine == nil || s.metadataSvc == nil {
+		return "", nil
+	}
+	doc, tenantID, err := s.documentMetadataScope(ctx, docID)
+	if err != nil {
+		return "", err
+	}
+	// An empty snapshot is the one case the write cannot express on its own:
+	// UpdateMetadata replaces the stored map, but writeDocumentMetadataStore
+	// skips an empty one, so removing the last key is the delete's job.
+	//
+	// A snapshot that still holds values skips the delete: the engine's replace
+	// already drops the keys the snapshot does not mention, while clearing first
+	// would leave the document with no metadata at all whenever the write that
+	// follows fails.
+	if len(meta) == 0 {
+		if err := s.clearDocumentMetadataStore(ctx, doc, tenantID); err != nil {
+			return "", err
+		}
+		return doc.KbID, nil
+	}
+	if err := s.metadataSvc.EnsureMetadataStore(ctx, tenantID); err != nil {
+		return "", fmt.Errorf("failed to ensure metadata store: %w", err)
+	}
+	if err := s.writeDocumentMetadataStore(ctx, doc, tenantID, meta); err != nil {
+		return "", err
+	}
+	return doc.KbID, nil
 }
 
 func (s *DocumentService) replaceDocumentMetadata(ctx context.Context, docID string, meta map[string]any) error {
-	if s.docEngine == nil || s.metadataSvc == nil {
-		return nil
-	}
-	if err := s.DeleteDocumentAllMetadata(ctx, docID); err != nil {
-		return err
-	}
-	return s.SetDocumentMetadata(ctx, docID, meta)
+	// The state itself is recorded by the caller under the version that records
+	// the change (see UpdateDatasetDocument): one record, keyed by that number.
+	_, err := s.writeDocumentMetadataSnapshot(ctx, docID, meta)
+	return err
 }
 
-func (s *DocumentService) patchDocumentMetadata(ctx context.Context, docID string, before, after map[string]interface{}) error {
+// patchDocumentMetadata writes the new values and reports the document's display
+// name, which the caller puts in the dataset timeline's change set. The name
+// comes from the read the write already needs, so reporting it costs no extra
+// lookup; a document that is not found answers with no name rather than failing
+// a write that the caller has already decided to make.
+func (s *DocumentService) patchDocumentMetadata(ctx context.Context, docID string, before, after map[string]interface{}) (string, error) {
 	if s.docEngine == nil || s.metadataSvc == nil {
-		return nil
+		return "", nil
 	}
 
 	deleteKeys := make([]string, 0)
 	for key := range before {
 		if _, ok := after[key]; !ok {
 			deleteKeys = append(deleteKeys, key)
-		}
-	}
-	if len(deleteKeys) > 0 {
-		if err := s.DeleteDocumentMetadata(ctx, docID, deleteKeys); err != nil {
-			return err
 		}
 	}
 
@@ -543,18 +732,34 @@ func (s *DocumentService) patchDocumentMetadata(ctx context.Context, docID strin
 		}
 	}
 	if !changed && len(deleteKeys) == 0 {
-		return nil
+		return "", nil
 	}
 
-	// If 'after' is empty, all keys were deleted — the record has already
-	// been cleaned up by DeleteDocumentMetadata above; skip the write.
-	if len(after) == 0 {
-		return nil
+	doc, tenantID, err := s.documentMetadataScope(ctx, docID)
+	if err != nil {
+		return "", err
 	}
-
-	// Send the complete 'after' map — UpdateMetadata does a full replace,
-	// not a merge, so a partial delta would wipe unchanged keys.
-	return s.SetDocumentMetadata(ctx, docID, after)
+	if len(after) == 0 && len(deleteKeys) > 0 {
+		if err := s.docEngine.DeleteMetadataKeys(ctx, docID, doc.KbID, deleteKeys, tenantID); err != nil {
+			return "", fmt.Errorf("failed to delete metadata: %w", err)
+		}
+	}
+	if len(after) > 0 {
+		if err := s.metadataSvc.EnsureMetadataStore(ctx, tenantID); err != nil {
+			return "", fmt.Errorf("failed to ensure metadata store: %w", err)
+		}
+	}
+	// Send the complete 'after' map — UpdateMetadata replaces the stored
+	// meta_fields wholesale on every engine, so a write carrying only the
+	// delta would drop untouched keys. The delete above stays a separate step
+	// for the empty-'after' case: writeDocumentMetadataStore skips empty maps,
+	// so removing the last keys is the delete's job.
+	if err := s.writeDocumentMetadataStore(ctx, doc, tenantID, after); err != nil {
+		return "", err
+	}
+	// The values are recorded by the caller under the version that records the
+	// change (see BatchUpdateDocumentMetadatas): one record, keyed by its number.
+	return documentNameOf(doc), nil
 }
 
 // BatchUpdateDocumentMetadatas implements the shared logic for
@@ -570,8 +775,27 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 	if selector == nil {
 		selector = &MetadataSelector{}
 	}
+	// Clearing a field is a deletion, not a write of "" or []: a blank carries no
+	// value and no type, and storing it would pin a text mapping on a number or
+	// time field and hide the key from the "is empty" filter. The split runs
+	// before the validation and the type checks, so a cleared field is never a
+	// missing value or a type error.
+	updates, blankDeletes := splitBlankMetadataUpdates(updates)
+	if len(blankDeletes) > 0 {
+		deletes = append(append([]MetadataDelete{}, deletes...), blankDeletes...)
+	}
 	if code, err := validateBatchUpdateDocumentMetadatasRequest(selector, updates, deletes); err != nil {
 		return nil, code, err
+	}
+
+	// The dataset is authorized before anything is written for it. The type rows
+	// below belong to the dataset rather than to a document, so a request that
+	// names no document - no selector, or a filter that matched none - would
+	// otherwise write them with nothing checked: the per-document check after the
+	// target lookup has no document to look up in that case.
+	if err := service.CheckDatasetWriteAccess(ctx, datasetID, permission.OperationUpdate); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
 	}
 
 	// Resolve which document IDs to target.
@@ -643,15 +867,86 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 	for id := range targetDocIDs {
 		ids = append(ids, id)
 	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, ids, permission.OperationUpdate, "")
+	for _, docID := range ids {
+		if err := checkWrite(docID); err != nil {
+			code, permissionErr := permissionresponse.Normalize(err)
+			return nil, code, permissionErr
+		}
+	}
+
+	// A metadata field has one type per dataset, so the requested types are
+	// checked against it before any document is touched: a batch must not write a
+	// different type to some of the documents and fail on the others. This runs
+	// after the authorization on purpose - recording a type is a write of its own,
+	// and a batch that targeted no document writes none, exactly like the values.
+	if len(ids) > 0 {
+		updatedKeys := make([]string, 0, len(updates))
+		for _, update := range updates {
+			updatedKeys = append(updatedKeys, update.Key)
+		}
+		fieldTypes, tenantID, err := s.resolveMetadataFieldTypes(ctx, datasetID, updatedKeys)
+		if err != nil {
+			// A lost first-write race is a conflict with the dataset's contract,
+			// not a server failure: the request is what cannot land, the same way
+			// the register and validate steps report it.
+			if errors.Is(err, ErrMetadataFieldTypeConflict) {
+				return nil, common.CodeDataError, err
+			}
+			return nil, common.CodeServerError, err
+		}
+		// A key none of the sources knows is typed by this write, and the value it
+		// carries is held to that type: the declaration and the value are one
+		// act, so a first write cannot register "number" and store "many".
+		declaredTypes := metadataUpdateFieldTypes(updates, fieldTypes)
+		updates, err = validateMetadataUpdates(updates, metadataWriteTypes(fieldTypes, declaredTypes))
+		if err != nil {
+			return nil, common.CodeDataError, err
+		}
+		// Every field this batch writes is recorded before the values land: the
+		// type of a known key is the contract a later write is held to even if the
+		// metadata index has not refreshed yet, and an unknown key is declared by
+		// this write.
+		if len(declaredTypes) > 0 {
+			if err := s.registerMetadataFieldTypes(ctx, datasetID, tenantID, declaredTypes); err != nil {
+				// A lost type race is the request's data; a registry that cannot
+				// be written is the service's problem.
+				err = fmt.Errorf("failed to record the metadata field types: %w", err)
+				if isMetadataDataError(err) {
+					return nil, common.CodeDataError, err
+				}
+				return nil, common.CodeServerError, err
+			}
+		}
+	}
 
 	// Apply updates and deletes per document using Python's batch_update_metadata
 	// semantics instead of a simple merge-then-delete.
 	updated := 0
+	failed := 0
+	// The documents whose values moved, gathered for the dataset timeline and
+	// recorded once at the end: one batch update is one moment, so it appends one
+	// version rather than a row per document it touched.
+	metadataChanges := make([]entity.DatasetVersionChange, 0, len(ids))
+	// The values each document came to hold, kept beside the change set: the
+	// version row says who moved, and this is what a replay of that version puts
+	// back when a later edit lands in the same millisecond.
+	metaByDocument := make(map[string]map[string]interface{}, len(ids))
+	// The delete keys this batch asks for, and the ones none of the targeted
+	// documents holds any more once the batch has been applied. A key that drops
+	// out here is only a candidate for its type row to be dropped: another
+	// document outside the target set may still hold it (see
+	// dropClearedMetadataFieldTypes).
+	clearedKeys := make(map[string]struct{}, len(deletes))
+	for _, key := range metadataDeleteKeys(deletes) {
+		clearedKeys[key] = struct{}{}
+	}
 	for _, docID := range ids {
 		currentMeta, err := s.GetDocumentMetadataByID(ctx, docID)
 		if err != nil {
 			common.Warn("BatchUpdateDocumentMetadata: get metadata failed",
 				zap.String("docID", docID), zap.Error(err))
+			failed++
 			continue
 		}
 
@@ -663,19 +958,89 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 			changed = true
 		}
 
+		// A document that still holds one of the keys is proof the field exists;
+		// it keeps the key out of the drop set regardless of what the others did.
+		for key := range clearedKeys {
+			if value, ok := meta[key]; ok && !blankValue(value) {
+				delete(clearedKeys, key)
+			}
+		}
+
 		if !changed || reflect.DeepEqual(originalMeta, meta) {
 			continue
 		}
 
-		if err = s.patchDocumentMetadata(ctx, docID, originalMeta, meta); err != nil {
+		docName, patchErr := s.patchDocumentMetadata(ctx, docID, originalMeta, meta)
+		if patchErr != nil {
 			common.Warn("BatchUpdateDocumentMetadata: patch metadata failed",
-				zap.String("docID", docID), zap.Error(err))
+				zap.String("docID", docID), zap.Error(patchErr))
+			failed++
 			continue
 		}
 		updated++
+		metaByDocument[docID] = meta
+		metadataChanges = append(metadataChanges, entity.DatasetVersionChange{
+			DocID:       docID,
+			Entity:      entity.DatasetVersionChangeEntityDocument,
+			Action:      entity.DatasetVersionChangeActionUpdate,
+			Name:        docName,
+			MetaChanges: metadataFieldChanges(originalMeta, meta),
+		})
+	}
+
+	// An edit of the values is a version of its own: the metadata store is not
+	// rebuilt by a restore, so the timeline is what says whose metadata moved and
+	// when - the same reason the single-document path records one. A batch that
+	// moved nothing records nothing: a version marks a moment, and a save that
+	// repeated the previous values is not one.
+	if err := recordMetadataVersionChanges(ctx, datasetID, metadataChanges, metaByDocument); err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to record the metadata history: %w", err)
+	}
+	if failed > 0 {
+		return nil, common.CodeServerError, fmt.Errorf("failed to save metadata for %d of %d documents", failed, len(ids))
+	}
+
+	// The fields this batch emptied are gone from the dataset, so their recorded
+	// types go with them. A failed document leaves its values unknown, which is
+	// why this runs only after every targeted document saved.
+	if updated > 0 && len(clearedKeys) > 0 {
+		cleared := make([]string, 0, len(clearedKeys))
+		for key := range clearedKeys {
+			cleared = append(cleared, key)
+		}
+		s.dropClearedMetadataFieldTypes(ctx, datasetID, cleared)
 	}
 
 	return &BatchUpdateMetadatasResponse{Updated: updated, MatchedDocs: len(ids)}, common.CodeSuccess, nil
+}
+
+// recordMetadataVersionChanges appends the dataset timeline row that names the
+// documents a batch metadata update moved.
+//
+// It is its own function so the writer can be exercised without a metadata
+// store: the row is the observable half of a change whose values live in a store
+// the unit tests do not carry. An empty set is not a moment at all, but a state
+// that cannot be stored is an error: a row naming values nobody holds would
+// replay an empty map over the document.
+func recordMetadataVersionChanges(ctx context.Context, datasetID string, changes []entity.DatasetVersionChange, metaByDocument map[string]map[string]interface{}) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	version, err := datasetversion.RecordContentVersionChangesOwnTx(
+		ctx, datasetID, entity.DatasetVersionKindDocumentMetadata, changes)
+	if err != nil {
+		return err
+	}
+	// The values a replay of this version puts back, recorded by number so a
+	// later edit in the same millisecond cannot displace them.
+	for _, change := range changes {
+		if meta, ok := metaByDocument[change.DocID]; ok {
+			if err := recordDocumentVersionMetadata(ctx, dao.DB, version, change.DocID, datasetID, meta); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func validateBatchUpdateDocumentMetadatasRequest(
@@ -684,13 +1049,26 @@ func validateBatchUpdateDocumentMetadatasRequest(
 	deletes []MetadataDelete,
 ) (common.ErrorCode, error) {
 	for _, upd := range updates {
-		if strings.TrimSpace(upd.Key) == "" || upd.Value == nil {
+		// A null value is a clear, and splitBlankMetadataUpdates has already
+		// turned it into a delete: what reaches here carries a value of its own.
+		if strings.TrimSpace(upd.Key) == "" {
 			return common.CodeDataError, errors.New("each update requires key and value")
+		}
+		// The value has to be a shape a field can hold. An object is not one, and
+		// nothing downstream would catch it: it has no type to check against, so it
+		// would be stored as-is and no later write could be held to it.
+		if !common.IsMetadataValueShape(upd.Value) {
+			return common.CodeDataError, metadataValueShapeError(upd.Key)
 		}
 	}
 	for _, del := range deletes {
 		if strings.TrimSpace(del.Key) == "" {
 			return common.CodeDataError, errors.New("each delete requires key")
+		}
+		// A delete with no value removes the whole key; one that names a value
+		// removes that value, so it has to be a value.
+		if del.Value != nil && !common.IsMetadataValueShape(del.Value) {
+			return common.CodeDataError, metadataValueShapeError(del.Key)
 		}
 	}
 	if selector != nil && selector.MetadataCondition != nil {
@@ -802,6 +1180,14 @@ func applyDocumentMetadataUpdates(meta map[string]interface{}, updates []Metadat
 		}
 
 		if curList, ok := toMetadataInterfaceSlice(current); ok {
+			if !matchProvided {
+				switch strings.ToLower(strings.TrimSpace(upd.ValueType)) {
+				case "string", "number", "time":
+					meta[key] = normalizedValue
+					changed = true
+					continue
+				}
+			}
 			if !matchProvided {
 				newList := append([]interface{}{}, curList...)
 				if appendList, ok := toMetadataInterfaceSlice(normalizedValue); ok {
@@ -935,7 +1321,7 @@ func normalizeDocumentMetadataUpdateValue(value interface{}, valueType string) i
 		if list, ok := normalizeMetadataListValue(value); ok {
 			return list
 		}
-		return []interface{}{}
+		return []interface{}{value}
 	case "number":
 		scalar, ok := firstScalarMetadataValue(value)
 		if !ok {

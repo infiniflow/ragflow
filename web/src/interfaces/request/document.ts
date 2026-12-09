@@ -2,25 +2,12 @@ export interface IChangeParserConfigRequestBody {
   pages?: number[][];
   chunk_token_num?: number;
   layout_recognize?: string;
-  task_page_size?: number;
   delimiter?: string;
   auto_keywords?: number;
   auto_questions?: number;
-  html4excel?: boolean;
   image_table_context_window?: number;
   image_context_size?: number;
   table_context_size?: number;
-  raptor?: {
-    use_raptor?: boolean;
-    prompt?: string;
-    max_token?: number;
-    threshold?: number;
-    max_cluster?: number;
-    random_seed?: number;
-    scope?: string;
-    clustering_method?: 'gmm' | 'ahc';
-    tree_builder?: 'raptor' | 'psi';
-  };
   compilation_template_group_id?: string[];
   // Metadata fields
   metadata?: Array<{
@@ -46,4 +33,7 @@ export interface IChangeParserRequestBody {
   parse_type?: number;
   doc_id?: string;
   parser_config: IChangeParserConfigRequestBody;
+  // What the operator tabs started from, in the same shape. The server reads it
+  // while it computes the state's diff on write; it is not stored.
+  parser_config_defaults?: IChangeParserConfigRequestBody;
 }

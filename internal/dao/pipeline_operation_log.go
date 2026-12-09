@@ -76,7 +76,7 @@ func NewPipelineOperationLogDAO() *PipelineOperationLogDAO {
 
 // GetDatasetLogsByKBID lists dataset-level (graph/raptor/mindmap) ingestion
 // logs for a knowledge base. Pagination is only applied when both page and
-// pageSize are positive, matching peewee's paginate behavior.
+// pageSize are positive.
 // Dataset-level writers leave run_count NULL; positive run counts identify
 // run-scoped ingestion rows and must not be returned from this list.
 //
@@ -131,7 +131,7 @@ func (dao *PipelineOperationLogDAO) GetDatasetLogsByKBID(ctx context.Context, db
 // resolve a queued document's early row: matching by document_name is a fuzzy
 // LIKE search that can push the row out of the first page when several
 // documents share a name.
-func (dao *PipelineOperationLogDAO) GetFileLogsByKBID(ctx context.Context, db *gorm.DB, kbID string, page, pageSize int, terms []OrderTerm, keywords, documentID string, operationStatus []string, createDateFrom, createDateTo string) ([]*entity.PipelineOperationLog, int64, error) {
+func (dao *PipelineOperationLogDAO) GetFileLogsByKBID(ctx context.Context, db *gorm.DB, kbID string, page, pageSize int, terms []OrderTerm, keywords, documentID string, operationStatus []string, createDateFrom, createDateTo string, readableDocuments *gorm.DB) ([]*entity.PipelineOperationLog, int64, error) {
 	query := db.WithContext(ctx).Model(&entity.PipelineOperationLog{}).
 		Where("kb_id = ? AND (run_count > 0 OR run_count IS NULL)", kbID)
 
@@ -142,6 +142,9 @@ func (dao *PipelineOperationLogDAO) GetFileLogsByKBID(ctx context.Context, db *g
 		query = query.Where("document_id = ?", documentID)
 	}
 	query = query.Where("document_id <> ?", entity.DatasetLogDocumentID)
+	if readableDocuments != nil {
+		query = query.Where("document_id IN (?)", readableDocuments)
+	}
 
 	if len(operationStatus) > 0 {
 		query = query.Where("operation_status IN ?", expandPipelineOperationStatuses(operationStatus))
@@ -193,19 +196,20 @@ func OpenPipelineOperationStatuses() []string {
 // columns that are known before the pipeline finishes; the DSL and the final
 // progress/counters stay empty until the terminal writer fills them in.
 type OpenLogInput struct {
-	DocumentID      string
-	KbID            string
-	TenantID        string
-	PipelineID      string
-	PipelineTitle   string
-	ParserID        string
-	DocumentName    string
-	DocumentSuffix  string
-	DocumentType    string
-	SourceFrom      string
-	Avatar          *string
-	OperationStatus string
-	RunCount        int
+	DocumentID        string
+	KbID              string
+	TenantID          string
+	PipelineID        string
+	PipelineTitle     string
+	PipelineVersionID string
+	ParserID          string
+	DocumentName      string
+	DocumentSuffix    string
+	DocumentType      string
+	SourceFrom        string
+	Avatar            *string
+	OperationStatus   string
+	RunCount          int
 }
 
 // CreateOpenLog opens the pre-terminal row for a queued, numbered run. Its
@@ -245,6 +249,10 @@ func (dao *PipelineOperationLogDAO) CreateOpenLog(ctx context.Context, db *gorm.
 	if input.PipelineTitle != "" {
 		title := input.PipelineTitle
 		log.PipelineTitle = &title
+	}
+	if input.PipelineVersionID != "" {
+		versionID := input.PipelineVersionID
+		log.PipelineVersionID = &versionID
 	}
 	if err := db.WithContext(ctx).Create(log).Error; err != nil {
 		return nil, err
@@ -286,6 +294,26 @@ func (dao *PipelineOperationLogDAO) AdvanceOpenLog(ctx context.Context, db *gorm
 		return false, result.Error
 	}
 	return result.RowsAffected == 1, nil
+}
+
+// SetResolvedPipeline records the pipeline and version a run resolved.
+func (dao *PipelineOperationLogDAO) SetResolvedPipeline(ctx context.Context, db *gorm.DB, logID, pipelineID, versionID string) error {
+	if logID == "" {
+		return nil
+	}
+	var pipelineValue, versionValue interface{}
+	if pipelineID != "" {
+		pipelineValue = pipelineID
+	}
+	if versionID != "" {
+		versionValue = versionID
+	}
+	return db.WithContext(ctx).Model(&entity.PipelineOperationLog{}).
+		Where("id = ? AND operation_status IN ?", logID, OpenPipelineOperationStatuses()).
+		Updates(map[string]interface{}{
+			"pipeline_id":         pipelineValue,
+			"pipeline_version_id": versionValue,
+		}).Error
 }
 
 // GetByIDAndKBID fetches a single ingestion log scoped to its knowledge base.

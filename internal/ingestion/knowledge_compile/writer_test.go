@@ -2,60 +2,96 @@ package knowledge_compile
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"ragflow/internal/entity"
+	"ragflow/internal/engine"
+	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/file"
 )
 
-type recordingPageCommitter struct {
-	inputs []file.PageEditCommitInput
+type wikiLinkUpdateEngine struct {
+	engine.DocEngine
+	rows    []map[string]any
+	updates map[string]map[string]interface{}
 }
 
-func (c *recordingPageCommitter) RecordPageEdit(_ context.Context, input file.PageEditCommitInput) (*entity.FileCommit, error) {
-	c.inputs = append(c.inputs, input)
-	return &entity.FileCommit{ID: "commit-1"}, nil
+func (e *wikiLinkUpdateEngine) GetType() string { return "elasticsearch" }
+func (e *wikiLinkUpdateEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	field, terms := "", map[string]struct{}{}
+	for _, candidate := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
+		if raw, ok := req.Filter[candidate].([]string); ok {
+			field = candidate
+			for _, term := range raw {
+				terms[term] = struct{}{}
+			}
+			break
+		}
+	}
+	rows := make([]map[string]any, 0)
+	for _, source := range e.rows {
+		matched := false
+		for _, link := range kccommon.MetaStringSlice(source, field) {
+			if _, ok := terms[link]; ok {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		row := make(map[string]any, len(req.SelectFields))
+		for _, field := range req.SelectFields {
+			if value, ok := source[field]; ok {
+				row[field] = value
+			}
+		}
+		rows = append(rows, row)
+		if len(rows) == req.Limit {
+			break
+		}
+	}
+	return &types.SearchResult{Chunks: rows, Total: int64(len(rows))}, nil
+}
+func (e *wikiLinkUpdateEngine) UpdateChunks(_ context.Context, condition, values map[string]interface{}, _, _ string) error {
+	id := condition["id"].(string)
+	e.updates[id] = values
+	for _, row := range e.rows {
+		if row["id"] != id {
+			continue
+		}
+		for key, value := range values {
+			row[key] = value
+		}
+	}
+	return nil
 }
 
-func TestWriteMergedRecordsGeneratedPageCommitOnly(t *testing.T) {
-	committer := &recordingPageCommitter{}
-	w := engineWriter{eng: &fakeEngine{}, commitService: committer}
-	products := []kccommon.Product{
-		{
-			Variant: kccommon.VariantWiki,
-			Content: "# Alpha\n\nBody",
-			Meta: map[string]any{
-				"kind":      "page",
-				"slug":      "entity/alpha",
-				"page_type": "entity",
-			},
-		},
-		{
-			Variant: kccommon.VariantWiki,
-			Content: "Body",
-			Meta: map[string]any{
-				"kind":      "section",
-				"slug":      "body",
-				"page_type": "entity",
-			},
-		},
+func TestRemoveMergedWikiLinksToDeletedPages(t *testing.T) {
+	engine := &wikiLinkUpdateEngine{
+		rows: []map[string]any{{
+			"id":                   "page-alpha",
+			"content_with_weight":  "[Beta](artifact/kb/entity/beta) and [Gamma](artifact/kb/entity/gamma)",
+			"outlinks_kwd":         []string{"entity/beta", "entity/gamma"},
+			"related_kb_pages_kwd": []string{"entity/beta", "entity/gamma"},
+		}},
+		updates: make(map[string]map[string]interface{}),
 	}
-
-	if err := w.WriteMerged(t.Context(), "tenant-1", "kb-1", products); err != nil {
-		t.Fatalf("WriteMerged: %v", err)
+	w := engineWriter{eng: engine}
+	deleted := []kccommon.Product{{Meta: map[string]any{"slug": "entity/beta"}}}
+	if err := w.removeMergedWikiLinksToPages(context.Background(), "tenant", "kb", deleted); err != nil {
+		t.Fatalf("removeMergedWikiLinksToPages: %v", err)
 	}
-	if len(committer.inputs) != 1 {
-		t.Fatalf("generated page commits = %d, want 1", len(committer.inputs))
+	update := engine.updates["page-alpha"]
+	if got := update["content_with_weight"]; got != "Beta and [Gamma](artifact/kb/entity/gamma)" {
+		t.Errorf("content_with_weight = %v, want deleted link rendered as plain text", got)
 	}
-	input := committer.inputs[0]
-	if input.DatasetID != "kb-1" || input.PageType != "entity" || input.Slug != "alpha" {
-		t.Fatalf("unexpected generated page identity: %+v", input)
-	}
-	if input.OldContent != "" || input.NewContent != "# Alpha\n\nBody" {
-		t.Fatalf("unexpected generated page content: %+v", input)
+	for _, field := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
+		if got, want := update[field], []string{"entity/gamma"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %#v, want %#v", field, got, want)
+		}
 	}
 }
 

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package tool
 
 import (
@@ -45,14 +61,22 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		name         string
 		wantToolName string
 	}{
+		{name: "AnySearchDiscover", wantToolName: "anysearch_discover"},
+		{name: "AnySearchExtract", wantToolName: "anysearch_extract"},
+		{name: "AnySearchSearch", wantToolName: "anysearch_search"},
 		{name: "CodeExec", wantToolName: "execute_code"},
+		{name: "Datacircle", wantToolName: "datacircle"},
 		{name: "GoogleScholar", wantToolName: "google_scholar_search"},
 		{name: "KeenableSearch", wantToolName: "keenable_search"},
+		{name: "PerplexitySearch", wantToolName: "perplexity_search"},
 		{name: "QueritContents", wantToolName: "querit_contents"},
 		{name: "QueritSearch", wantToolName: "querit_search"},
 		{name: "Search1APICrawl", wantToolName: "search1api_crawl"},
 		{name: "Search1APISearch", wantToolName: "search1api_search"},
+		{name: "SearchApiSearch", wantToolName: "searchapi_search"},
 		{name: "SofyaSearch", wantToolName: "sofya_search"},
+		{name: "SpecStreamExtract", wantToolName: "specstream_extract"},
+		{name: "SpecStreamSearch", wantToolName: "specstream_search"},
 		{name: "TavilyExtract", wantToolName: "tavily_extract"},
 		{name: "TavilySearch", wantToolName: "tavily_search"},
 		{name: "YahooFinance", wantToolName: "yahoo_finance"},
@@ -109,6 +133,27 @@ func TestBuildAll_CanvasComponentNameUsesCanonicalParams(t *testing.T) {
 	}
 }
 
+// TestBuildByName_FunctionNameCollisionPrefersComponentName asserts that a
+// Retrieval node whose DSL function_name happens to match a registered tool
+// (e.g., "wikipedia") still builds the retrieval tool, not the registered one.
+// The retrieval tool advertises the DSL function_name as its agent-visible name.
+func TestBuildByName_FunctionNameCollisionPrefersComponentName(t *testing.T) {
+	built, err := BuildByName("wikipedia", map[string]any{
+		"component_name": "Retrieval",
+		"function_name":  "wikipedia",
+	})
+	if err != nil {
+		t.Fatalf("BuildByName: %v", err)
+	}
+	info, err := built.Info(t.Context())
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	if info.Name != "wikipedia" {
+		t.Errorf("tool name = %q, want retrieval advertised as the DSL function_name (collision must not build Wikipedia)", info.Name)
+	}
+}
+
 func TestBuildByName_QueritAliases(t *testing.T) {
 	for _, name := range []string{"querit", "querit_search", "queritsearch", "QueritSearch"} {
 		built, err := BuildByName(name, map[string]any{
@@ -129,7 +174,7 @@ func TestBuildByName_QueritAliases(t *testing.T) {
 		if !ok {
 			t.Fatalf("BuildByName(%q) returned %T, want *QueritTool", name, built)
 		}
-		if querit.defaults.Count != 8 || querit.defaults.ChunksPerDoc == nil || *querit.defaults.ChunksPerDoc != 2 || len(querit.defaults.SiteInclude) != 1 {
+		if querit.defaults.Count == nil || *querit.defaults.Count != 8 || querit.defaults.ChunksPerDoc == nil || *querit.defaults.ChunksPerDoc != 2 || len(querit.defaults.SiteInclude) != 1 {
 			t.Fatalf("BuildByName(%q) defaults = %#v", name, querit.defaults)
 		}
 		info, infoErr := built.Info(t.Context())
@@ -156,6 +201,24 @@ func TestBuildByName_QueritContentsAliases(t *testing.T) {
 		}
 		if contents.defaults.Format != "html" || contents.defaults.CrawlTimeout != 20 || !contents.defaults.ExtrasMeta {
 			t.Fatalf("BuildByName(%q) defaults = %#v", name, contents.defaults)
+		}
+	}
+}
+
+func TestBuildByName_QueritContentsEmptyTimeoutUsesDefault(t *testing.T) {
+	for _, value := range []string{"", "  "} {
+		built, err := BuildByName("querit_contents", map[string]any{
+			"crawl_timeout": value,
+		})
+		if err != nil {
+			t.Fatalf("BuildByName with empty crawl_timeout %q: %v", value, err)
+		}
+		contents, ok := built.(*QueritContentsTool)
+		if !ok {
+			t.Fatalf("BuildByName returned %T, want *QueritContentsTool", built)
+		}
+		if contents.defaults.CrawlTimeout != 10 {
+			t.Fatalf("crawl timeout = %d, want default 10", contents.defaults.CrawlTimeout)
 		}
 	}
 }
@@ -190,14 +253,51 @@ func TestBuildByName_YouComReadsCanvasParams(t *testing.T) {
 	}
 }
 
+func TestBuildByName_SearchAPIReadsCanvasParams(t *testing.T) {
+	tools, err := BuildAll([]string{"SearchApiSearch"}, map[string]map[string]any{
+		"searchapisearch": {
+			"api_key":     "stored-key",
+			"time_period": "Last_Week",
+			"country":     " de ",
+			"language":    "de",
+			"top_n":       float64(4),
+			"outputs":     map[string]any{"json": map[string]any{}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildAll: %v", err)
+	}
+	searchAPITool, ok := tools[0].(*SearchAPITool)
+	if !ok {
+		t.Fatalf("tools[0] = %T, want *SearchAPITool", tools[0])
+	}
+	want := searchAPIDefaults{TimePeriod: "last_week", Country: "de", Language: "de", TopN: 4}
+	if searchAPITool.apiKey != "stored-key" || searchAPITool.defaults != want {
+		t.Fatalf("defaults = %#v, apiKey = %q", searchAPITool.defaults, searchAPITool.apiKey)
+	}
+
+	for _, params := range []map[string]any{
+		{"api_key": 1},
+		{"time_period": "last_decade"},
+		{"country": 1},
+		{"language": 1},
+		{"top_n": float64(0)},
+		{"top_n": float64(11)},
+	} {
+		if _, err := BuildByName("searchapi", params); err == nil {
+			t.Errorf("BuildByName(searchapi, %v) succeeded, want an error", params)
+		}
+	}
+}
+
 func TestBuildAll_AllRegisteredTools(t *testing.T) {
 	// Every key in registry.
 	names := []string{
-		"akshare", "arxiv", "bgpt", "code_exec", "crawler", "deepl",
+		"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
 		"duckduckgo", "email", "exesql", "execute_sql", "github", "google",
-		"google_scholar", "google_scholar_search", "jin10", "keenable", "pubmed", "qweather",
+		"google_scholar", "google_scholar_search", "jin10", "keenable", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searxng", "sofya",
+		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 		"yahoo_finance", "youcom",
 	}
@@ -286,11 +386,11 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 
 	// Every entry the registry advertises.
 	names := []string{
-		"akshare", "arxiv", "bgpt", "code_exec", "crawler", "deepl",
+		"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
 		"duckduckgo", "email", "execute_sql", "exesql", "github", "google",
-		"google_scholar", "google_scholar_search", "jin10", "keenable", "pubmed", "qweather",
+		"google_scholar", "google_scholar_search", "jin10", "keenable", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searxng", "sofya",
+		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 		"yahoo_finance", "youcom",
 	}

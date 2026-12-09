@@ -7,7 +7,9 @@ import (
 	"maps"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/mcp"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/document"
 )
@@ -24,10 +26,10 @@ const mcpRerankCandidatesCount = 512
 // multiplying so a hostile page value cannot overflow page * pageSize.
 func validateRetrievalWindow(page, pageSize int) error {
 	if page <= 0 {
-		page = 1
+		page = common.DefaultPage
 	}
 	if pageSize <= 0 {
-		pageSize = 30
+		pageSize = common.DefaultPageSize
 	}
 	if page > mcpRerankCandidatesCount/pageSize {
 		return fmt.Errorf("page (%d) * page_size (%d) exceeds the fixed rerank candidate window (%d); narrow page or page_size", page, pageSize, mcpRerankCandidatesCount)
@@ -39,15 +41,30 @@ func validateRetrievalWindow(page, pageSize int) error {
 // the MCP retrieval entry point can be tested against a recording fake without
 // standing up the full DatasetService.
 type mcpDatasetService interface {
-	ListDatasets(ctx context.Context, id, name string, page, pageSize int, terms []dao.OrderTerm, keywords string, ownerIDs []string, parserID, userID string, ids []string, canvasID string) ([]map[string]interface{}, int64, common.ErrorCode, error)
-	SearchDatasets(ctx context.Context, req *service.SearchDatasetsRequest, userID string) (*service.SearchDatasetsResponse, error)
-	GetDataset(ctx context.Context, datasetID, userID string) (map[string]interface{}, common.ErrorCode, error)
+	ListDatasets(ctx context.Context, id, name string, page, pageSize int, terms []dao.OrderTerm, keywords string, ownerIDs []string, accessUserID, parserID string, ids []string, permissionFilter int32) ([]map[string]interface{}, int64, common.ErrorCode, error)
+	SearchDatasets(ctx context.Context, req *service.SearchDatasetsRequest) (*service.SearchDatasetsResponse, error)
+	GetDataset(ctx context.Context, datasetID string) (map[string]interface{}, common.ErrorCode, error)
+}
+
+// mcpDocumentService is the document surface mcpRetrieval depends on. It is
+// injectable so the per-request lookup count is observable in tests.
+type mcpDocumentService interface {
+	ListDocumentsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions, page, pageSize int) ([]*entity.DocumentListItem, int64, error)
+	GetDocumentMetadataByIDs(ctx context.Context, kbID string, docIDs []string) (map[string]map[string]interface{}, error)
 }
 
 // mcpRetrieval executes a retrieval request on behalf of the MCP tool handler.
 // It translates the mcp.RetrievalRequest into a service.SearchDatasetsRequest
 // and calls DatasetService.SearchDatasets. The result is serialized as JSON.
-func mcpRetrieval(ctx context.Context, ds mcpDatasetService, userID string, req mcp.RetrievalRequest) (string, error) {
+func mcpRetrieval(ctx context.Context, ds mcpDatasetService, req mcp.RetrievalRequest) (string, error) {
+	return mcpRetrievalWithDocs(ctx, ds, document.NewDocumentService(), req)
+}
+
+func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDocumentService, req mcp.RetrievalRequest) (string, error) {
+	if permission.UserIDFromContext(ctx) == "" {
+		return "", permission.ErrUnauthenticated
+	}
+
 	if err := validateRetrievalWindow(req.Page, req.PageSize); err != nil {
 		return "", err
 	}
@@ -55,14 +72,13 @@ func mcpRetrieval(ctx context.Context, ds mcpDatasetService, userID string, req 
 	// across all pages (matching Python _fetch_all_datasets behaviour).
 	datasetIDs := req.DatasetIDs
 	if len(datasetIDs) == 0 {
-		const maxPageSize = 100
 		ids, err := fetchAllDatasetIDs(func(page, pageSize int) ([]map[string]interface{}, int64, error) {
 			data, total, _, err := ds.ListDatasets(ctx,
 				"", "", page, pageSize, []dao.OrderTerm{{Column: "create_time", Desc: true}},
-				"", nil, "", userID, nil, "",
+				"", nil, "", "", nil, 0,
 			)
 			return data, total, err
-		}, maxPageSize)
+		}, common.MaxPageSize)
 		if err != nil {
 			return "", fmt.Errorf("cannot resolve accessible datasets: %w", err)
 		}
@@ -111,45 +127,87 @@ func mcpRetrieval(ctx context.Context, ds mcpDatasetService, userID string, req 
 		searchReq.Keyword = &v
 	}
 
-	resp, err := ds.SearchDatasets(ctx, searchReq, userID)
+	resp, err := ds.SearchDatasets(ctx, searchReq)
 	if err != nil {
 		return "", err
 	}
 
 	// Metadata reads use the same authorized service paths as the REST API.
-	documents := document.NewDocumentService()
 	datasetNames := make(map[string]string)
 	documentMetadata := make(map[string]map[string]any)
+
+	// Collect the unique document IDs per dataset first, so each dataset needs
+	// only one document-list and one metadata query. The first dataset that
+	// references a document wins, matching the previous per-chunk dedup order.
+	docIDsByDataset := make(map[string][]string, len(datasetIDs))
+	seenDocIDs := make(map[string]bool)
+	seenDatasetIDs := make(map[string]bool, len(datasetIDs))
+	uniqueDatasetIDs := make([]string, 0, len(datasetIDs))
 	for _, id := range datasetIDs {
-		info, code, err := ds.GetDataset(ctx, id, userID)
+		if seenDatasetIDs[id] {
+			continue
+		}
+		seenDatasetIDs[id] = true
+		uniqueDatasetIDs = append(uniqueDatasetIDs, id)
+	}
+	for _, id := range uniqueDatasetIDs {
+		info, code, err := ds.GetDataset(ctx, id)
 		if err != nil || code != common.CodeSuccess {
 			continue
 		}
 		name, _ := info["name"].(string)
 		datasetNames[id] = name
-		// Read only documents returned by retrieval, through the existing listing
-		// and metadata services. This avoids loading entire document collections.
 		for _, chunk := range resp.Chunks {
 			chunkDataset, _ := chunk["dataset_id"].(string)
 			docID, _ := chunk["document_id"].(string)
-			if chunkDataset != id || docID == "" {
+			if chunkDataset != id || docID == "" || seenDocIDs[docID] {
 				continue
 			}
-			if _, ok := documentMetadata[docID]; ok {
+			seenDocIDs[docID] = true
+			docIDsByDataset[id] = append(docIDsByDataset[id], docID)
+		}
+	}
+
+	for _, id := range uniqueDatasetIDs {
+		docIDs := docIDsByDataset[id]
+		if len(docIDs) == 0 {
+			continue
+		}
+		listOpts := dao.DocumentListOptions{KbID: id, DocIDs: docIDs, DocIDFilterApplied: true}
+		listedDocs, _, err := docs.ListDocumentsByDatasetIDWithOptions(ctx, listOpts, 1, len(docIDs))
+		if err != nil {
+			// One bounded retry keeps a transient list failure from dropping
+			// enrichment for every document in the dataset.
+			listedDocs, _, err = docs.ListDocumentsByDatasetIDWithOptions(ctx, listOpts, 1, len(docIDs))
+		}
+		if err != nil || len(listedDocs) == 0 {
+			continue
+		}
+		docByID := make(map[string]*entity.DocumentListItem, len(listedDocs))
+		listedIDs := make([]string, 0, len(listedDocs))
+		for _, listed := range listedDocs {
+			if listed != nil {
+				docByID[listed.ID] = listed
+				listedIDs = append(listedIDs, listed.ID)
+			}
+		}
+		metaByID, metaErr := docs.GetDocumentMetadataByIDs(ctx, id, listedIDs)
+		if metaErr != nil {
+			metaByID = nil
+		}
+		for _, docID := range docIDs {
+			doc := docByID[docID]
+			if doc == nil {
 				continue
 			}
-			docs, _, err := documents.ListDocumentsByDatasetIDWithOptions(ctx, dao.DocumentListOptions{KbID: id, DocIDs: []string{docID}, DocIDFilterApplied: true}, 1, 1)
-			if err != nil || len(docs) == 0 {
-				continue
-			}
-			fields, err := documents.GetDocumentMetadataByID(ctx, docID)
-			if err != nil {
+			fields := metaByID[docID]
+			if fields == nil {
 				fields = map[string]any{}
 			}
-			doc := mapDocumentListItem(docs[0], fields, nil)
+			item := mapDocumentListItem(doc, fields, nil)
 			metadata := map[string]any{"document_id": docID}
 			for _, key := range []string{"name", "location", "type", "size", "chunk_count", "create_date", "update_date", "token_count", "thumbnail", "dataset_id", "meta_fields"} {
-				metadata[key] = doc[key]
+				metadata[key] = item[key]
 			}
 			documentMetadata[docID] = metadata
 		}
@@ -229,10 +287,10 @@ func mcpRetrievalResult(req mcp.RetrievalRequest, datasetIDs []string, resp *ser
 	}
 	page, size := req.Page, req.PageSize
 	if page <= 0 {
-		page = 1
+		page = common.DefaultPage
 	}
 	if size <= 0 {
-		size = 30
+		size = common.DefaultPageSize
 	}
 	return map[string]any{
 		"chunks":     chunks,

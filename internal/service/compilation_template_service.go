@@ -20,15 +20,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/permission"
 	"ragflow/internal/utility"
 
 	"gopkg.in/yaml.v3"
@@ -38,18 +43,18 @@ import (
 // fill_config_default_llm: when the config has no explicit llm_id it lazily
 // fills the current member's default chat model id (read-side only; the DB row is left
 // untouched).
-func fillConfigDefaultLLM(ctx context.Context, config entity.JSONMap, access Identity) entity.JSONMap {
-	if len(config) == 0 || access.TenantID == "" {
+func fillConfigDefaultLLM(ctx context.Context, config entity.JSONMap, tenantID string) entity.JSONMap {
+	if len(config) == 0 || tenantID == "" {
 		return config
 	}
 	if _, ok := config["llm_id"]; ok {
 		return config
 	}
-	info, err := NewModelFactory().ResolveDefaultInfo(ctx, access, entity.ModelTypeChat)
+	info, err := NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat)
 	if err != nil {
 		return config
 	}
-	modelID := ModelReference(info)
+	modelID := info
 	if modelID == "" {
 		return config
 	}
@@ -119,7 +124,7 @@ func NewCompilationTemplateService() *CompilationTemplateService {
 // ListBuiltins returns the read-only template palette loaded from the YAML
 // definitions. Built-in templates are never persisted in the database.
 func (s *CompilationTemplateService) ListBuiltins(ctx context.Context) ([]*BuiltinTemplate, error) {
-	access, err := ResolveIdentity(ctx)
+	tenantID, err := requireCurrentTenantID(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +133,7 @@ func (s *CompilationTemplateService) ListBuiltins(ctx context.Context) ([]*Built
 		return nil, err
 	}
 	for _, template := range templates {
-		template.Config = fillConfigDefaultLLM(ctx, template.Config, access)
+		template.Config = fillConfigDefaultLLM(ctx, template.Config, tenantID)
 	}
 	return s.sortBuiltins(templates), nil
 }
@@ -180,7 +185,7 @@ func ValidateTemplatePayload(req map[string]interface{}, requireAll bool) error 
 	}
 	if name, ok := req["name"]; ok {
 		nameStr, ok2 := name.(string)
-		if !ok2 || strings.TrimSpace(nameStr) == "" || len([]byte(nameStr)) > 128 {
+		if !ok2 || common.ValidateNameRunes(nameStr, common.NameLimit128) != nil {
 			return errors.New("invalid template name")
 		}
 	}
@@ -294,9 +299,24 @@ func (s *CompilationTemplateService) sortBuiltins(templates []*BuiltinTemplate) 
 
 func loadBuiltinTemplates() ([]*BuiltinTemplate, error) {
 	dir := filepath.Join(utility.GetProjectBaseDirectory(), "internal", "ingestion", "knowledge_compile", "templates")
-	entries, err := os.ReadDir(dir)
+	templates, err := loadBuiltinTemplatesFromFS(os.DirFS(dir))
 	if err != nil {
-		if os.IsNotExist(err) {
+		return nil, err
+	}
+	extra, err := additionalBuiltinTemplates()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(append(templates, extra...), func(template *BuiltinTemplate) bool {
+		_, err := kccommon.KindToVariant(template.Kind)
+		return err != nil
+	}), nil
+}
+
+func loadBuiltinTemplatesFromFS(files fs.FS) ([]*BuiltinTemplate, error) {
+	entries, err := fs.ReadDir(files, ".")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			return []*BuiltinTemplate{}, nil
 		}
 		return nil, err
@@ -306,7 +326,7 @@ func loadBuiltinTemplates() ([]*BuiltinTemplate, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") && !strings.HasSuffix(entry.Name(), ".yml") {
 			continue
 		}
-		data, rerr := os.ReadFile(filepath.Join(dir, entry.Name()))
+		data, rerr := fs.ReadFile(files, entry.Name())
 		if rerr != nil {
 			continue
 		}

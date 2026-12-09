@@ -25,6 +25,69 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <string_view>
+
+inline std::string FullWidthToHalfWidth(const std::string& input)
+{
+    std::string output;
+    size_t i = 0;
+
+    while (i < input.size())
+    {
+        const unsigned char first = static_cast<unsigned char>(input[i]);
+        if (first < 0x80)
+        {
+            output += static_cast<char>(first);
+            ++i;
+            continue;
+        }
+
+        size_t length = 0;
+        uint32_t codepoint = 0;
+        if ((first & 0xE0) == 0xC0 && first >= 0xC2 && i + 1 < input.size())
+        {
+            const unsigned char second = static_cast<unsigned char>(input[i + 1]);
+            if ((second & 0xC0) == 0x80)
+            {
+                codepoint = ((first & 0x1F) << 6) | (second & 0x3F);
+                length = 2;
+            }
+        }
+        else if ((first & 0xF0) == 0xE0 && i + 2 < input.size())
+        {
+            const unsigned char second = static_cast<unsigned char>(input[i + 1]);
+            const unsigned char third = static_cast<unsigned char>(input[i + 2]);
+            if ((second & 0xC0) == 0x80 && (third & 0xC0) == 0x80 &&
+                !(first == 0xE0 && second < 0xA0) && !(first == 0xED && second >= 0xA0))
+            {
+                codepoint = ((first & 0x0F) << 12) | ((second & 0x3F) << 6) | (third & 0x3F);
+                length = 3;
+            }
+        }
+
+        if (length == 0)
+        {
+            output += input[i++];
+            continue;
+        }
+
+        if (codepoint >= 0xFF01 && codepoint <= 0xFF5E)
+        {
+            output += static_cast<char>(codepoint - 0xFEE0);
+        }
+        else if (codepoint == 0x3000)
+        {
+            output += ' ';
+        }
+        else
+        {
+            output.append(input, i, length);
+        }
+        i += length;
+    }
+
+    return output;
+}
 
 [[nodiscard]] constexpr uint8_t ToUpper(uint8_t ch) noexcept { return ch >= 'a' && ch <= 'z' ? ch - 32 : ch; }
 
@@ -139,12 +202,51 @@ inline std::string ToLowerString(std::string_view s)
     return cp;
 }
 
-// ToLowerUTF8 folds ASCII A-Z and upper-case Cyrillic U+0400-U+04FF to lower
-// case in place. Byte length is preserved so callers that map token offsets
-// back to the source string keep their indices valid. The Snowball Russian
-// stemmer only accepts lower-case input, so index-side tokens must be folded
-// before stemming; ToLower above is deliberately ASCII-only and leaves
-// Cyrillic untouched.
+// LATIN_UPPER[i] lowercases to LATIN_LOWER[i]: every letter of U+00C0-U+024F and
+// U+1E00-U+1EFF whose lower case is one letter of those ranges with the same
+// UTF-8 length. Skipped: U+0130 and U+1E9E (their lower case has another
+// length), U+023A and U+023E (lower case at U+2C65/U+2C66), and the 21 capitals
+// whose lower case is in IPA Extensions (U+0181 ... U+0245). Same table as
+// Infinity's analyzer, generated with Python 3.13:
+//   R = [(0xC0, 0xD6), (0xD8, 0xF6), (0xF8, 0x24F), (0x1E00, 0x1EFF)]
+//   ok = lambda c: any(lo <= ord(c) <= hi for lo, hi in R)
+//   pairs = [(c, c.lower()) for lo, hi in R for c in map(chr, range(lo, hi + 1))
+//            if c.lower() != c and len(c.lower()) == 1 and ok(c.lower())
+//            and len(c.lower().encode()) == len(c.encode())]
+//   upper, lower = ("".join(p[i] for p in pairs) for i in (0, 1))
+inline constexpr std::u16string_view LATIN_UPPER =
+    u"ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞĀĂĄĆĈĊČĎĐĒ"
+    u"ĔĖĘĚĜĞĠĢĤĦĨĪĬĮĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦ"
+    u"ŨŪŬŮŰŲŴŶŸŹŻŽƂƄƇƋƎƑƘƠƢƤƧƬƯƳƵƸƼǄǅǇǈǊǋǍǏǑǓǕ"
+    u"ǗǙǛǞǠǢǤǦǨǪǬǮǱǲǴǶǷǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤ"
+    u"ȦȨȪȬȮȰȲȻȽɁɃɆɈɊɌɎḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮ"
+    u"ḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾ"
+    u"ẀẂẄẆẈẊẌẎẐẒẔẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘ"
+    u"ỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸỺỼỾ";
+inline constexpr std::u16string_view LATIN_LOWER =
+    u"àáâãäåæçèéêëìíîïðñòóôõöøùúûüýþāăąćĉċčďđē"
+    u"ĕėęěĝğġģĥħĩīĭįĳĵķĺļľŀłńņňŋōŏőœŕŗřśŝşšţťŧ"
+    u"ũūŭůűųŵŷÿźżžƃƅƈƌǝƒƙơƣƥƨƭưƴƶƹƽǆǆǉǉǌǌǎǐǒǔǖ"
+    u"ǘǚǜǟǡǣǥǧǩǫǭǯǳǳǵƕƿǹǻǽǿȁȃȅȇȉȋȍȏȑȓȕȗșțȝȟƞȣȥ"
+    u"ȧȩȫȭȯȱȳȼƚɂƀɇɉɋɍɏḁḃḅḇḉḋḍḏḑḓḕḗḙḛḝḟḡḣḥḧḩḫḭḯ"
+    u"ḱḳḵḷḹḻḽḿṁṃṅṇṉṋṍṏṑṓṕṗṙṛṝṟṡṣṥṧṩṫṭṯṱṳṵṷṹṻṽṿ"
+    u"ẁẃẅẇẉẋẍẏẑẓẕạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộ"
+    u"ớờởỡợụủứừửữựỳỵỷỹỻỽỿ";
+static_assert(LATIN_UPPER.size() == LATIN_LOWER.size());
+static_assert(std::is_sorted(LATIN_UPPER.begin(), LATIN_UPPER.end()));
+
+[[nodiscard]] constexpr uint32_t ToLowerLatin(uint32_t cp) noexcept
+{
+    const auto it = std::lower_bound(LATIN_UPPER.begin(), LATIN_UPPER.end(), cp);
+    return it != LATIN_UPPER.end() && *it == cp ? LATIN_LOWER[it - LATIN_UPPER.begin()] : cp;
+}
+
+// ToLowerUTF8 folds ASCII A-Z, the accented Latin letters of LATIN_UPPER and
+// upper-case Cyrillic U+0400-U+04FF to lower case in place. Byte length is
+// preserved so callers that map token offsets back to the source string keep
+// their indices valid. The Snowball stemmers only accept lower-case input, so
+// index-side tokens must be folded before stemming; ToLower above is
+// deliberately ASCII-only and leaves the other letters untouched.
 inline void ToLowerUTF8(char* data, size_t len)
 {
     for (size_t i = 0; i < len;)
@@ -156,6 +258,34 @@ inline void ToLowerUTF8(char* data, size_t len)
                 data[i] += 32;
             i += 1;
             continue;
+        }
+        // Accented Latin occupies the two-byte leads C3-C9 and, for
+        // U+1E00-U+1EFF, the three-byte lead E1. LATIN_UPPER only holds letters
+        // whose lower case has the same encoded length.
+        if (c >= 0xC3 && c <= 0xC9 && i + 1 < len)
+        {
+            const unsigned char t = static_cast<unsigned char>(data[i + 1]);
+            if (t >= 0x80 && t <= 0xBF)
+            {
+                const uint32_t folded = ToLowerLatin(((c & 0x1Fu) << 6) | (t & 0x3Fu));
+                data[i] = static_cast<char>(0xC0u | (folded >> 6));
+                data[i + 1] = static_cast<char>(0x80u | (folded & 0x3Fu));
+                i += 2;
+                continue;
+            }
+        }
+        if (c == 0xE1 && i + 2 < len)
+        {
+            const unsigned char t = static_cast<unsigned char>(data[i + 1]);
+            const unsigned char u = static_cast<unsigned char>(data[i + 2]);
+            if (t >= 0x80 && t <= 0xBF && u >= 0x80 && u <= 0xBF)
+            {
+                const uint32_t folded = ToLowerLatin(0x1000u | ((t & 0x3Fu) << 6) | (u & 0x3Fu));
+                data[i + 1] = static_cast<char>(0x80u | ((folded >> 6) & 0x3Fu));
+                data[i + 2] = static_cast<char>(0x80u | (folded & 0x3Fu));
+                i += 3;
+                continue;
+            }
         }
         // Cyrillic occupies the two-byte leads D0-D3. All foldings stay inside
         // the same block, so the encoded length never changes.

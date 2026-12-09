@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,6 +30,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
 
 // ---------------------------------------------------------------------------
@@ -36,8 +38,7 @@ import (
 // ---------------------------------------------------------------------------
 
 // skillSearchEngine is a minimal engine.DocEngine stub for skill search tests.
-// It embeds engine.DocEngine (all methods nil) and overrides only Search and
-// ChunkStoreExists, the two methods SkillSearchService touches.
+// It supplies the Elasticsearch identity and records requests for assertions.
 type skillSearchEngine struct {
 	engine.DocEngine
 
@@ -48,6 +49,8 @@ type skillSearchEngine struct {
 	// searchCalls records every SearchRequest seen by Search.
 	searchCalls []*types.SearchRequest
 }
+
+func (e *skillSearchEngine) GetType() string { return string(engine.EngineElasticsearch) }
 
 // ChunkStoreExists reports whether the skill index exists.
 func (e *skillSearchEngine) ChunkStoreExists(_ context.Context, _ string, _ string) (bool, error) {
@@ -89,6 +92,11 @@ func setupSkillSearchTenant(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("create membership: %v", err)
 	}
+}
+
+func skillSearchTestContext(t *testing.T) context.Context {
+	t.Helper()
+	return permission.WithIdentity(t.Context(), "owner", "")
 }
 
 // saveSkillSearchConfig inserts an active config row for owner/default.
@@ -264,7 +272,7 @@ func TestSearchReturnsEmptyWhenIndexMissing(t *testing.T) {
 	service := NewSkillSearchService()
 	eng := &skillSearchEngine{indexExists: false}
 
-	resp, code, err := service.Search(t.Context(), "owner", &SearchRequest{Query: "anything"}, eng)
+	resp, code, err := service.Search(skillSearchTestContext(t), &SearchRequest{Query: "anything"}, eng)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("Search: code=%d err=%v", code, err)
 	}
@@ -288,7 +296,7 @@ func TestSearchKeywordWhenNoEmbeddingConfigured(t *testing.T) {
 		searchResults: []map[string]interface{}{esStyleChunk("kw-skill", 1.0)},
 	}
 
-	resp, code, err := service.Search(t.Context(), "owner", &SearchRequest{Query: "find"}, eng)
+	resp, code, err := service.Search(skillSearchTestContext(t), &SearchRequest{Query: "find"}, eng)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("Search: code=%d err=%v", code, err)
 	}
@@ -330,7 +338,7 @@ func TestSearchKeywordOnZeroVectorWeight(t *testing.T) {
 		searchResults: []map[string]interface{}{esStyleChunk("zero-weight", 0.5)},
 	}
 
-	resp, code, err := service.Search(t.Context(), "owner", &SearchRequest{Query: "find"}, eng)
+	resp, code, err := service.Search(skillSearchTestContext(t), &SearchRequest{Query: "find"}, eng)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("Search: code=%d err=%v", code, err)
 	}
@@ -360,7 +368,7 @@ func TestSearchEmptyQueryListsAllWithoutThreshold(t *testing.T) {
 		},
 	}
 
-	resp, code, err := service.Search(t.Context(), "owner", &SearchRequest{Query: ""}, eng)
+	resp, code, err := service.Search(skillSearchTestContext(t), &SearchRequest{Query: ""}, eng)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("Search: code=%d err=%v", code, err)
 	}
@@ -398,7 +406,7 @@ func TestSearchHybridFallsBackToKeywordWhenEmbeddingUnavailable(t *testing.T) {
 		searchResults: []map[string]interface{}{esStyleChunk("fallback-skill", 0.7)},
 	}
 
-	resp, code, err := service.Search(t.Context(), "owner", &SearchRequest{Query: "find", SortBy: "name", SortOrder: "asc"}, eng)
+	resp, code, err := service.Search(skillSearchTestContext(t), &SearchRequest{Query: "find", SortBy: "name", SortOrder: "asc"}, eng)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("Search: code=%d err=%v", code, err)
 	}
@@ -437,7 +445,7 @@ func TestSearchHybridFallsBackToKeywordOnEngineError(t *testing.T) {
 
 	// Embedding resolution fails first (no model rows); Search then retries
 	// with keyword search, whose engine error must surface to the caller.
-	_, _, err := service.Search(t.Context(), "owner", &SearchRequest{Query: "find"}, eng)
+	_, _, err := service.Search(skillSearchTestContext(t), &SearchRequest{Query: "find"}, eng)
 	if err == nil || !strings.Contains(err.Error(), "engine down") {
 		t.Fatalf("err = %v, want engine error propagated from keyword fallback", err)
 	}
@@ -459,7 +467,7 @@ func TestSearchVectorFallsBackToKeywordWhenEmbeddingUnavailable(t *testing.T) {
 		searchResults: []map[string]interface{}{esStyleChunk("vector-fallback", 0.55)},
 	}
 
-	resp, code, err := service.Search(t.Context(), "owner", &SearchRequest{Query: "find"}, eng)
+	resp, code, err := service.Search(skillSearchTestContext(t), &SearchRequest{Query: "find"}, eng)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("Search: code=%d err=%v", code, err)
 	}
@@ -478,7 +486,7 @@ func TestSearchPropagatesKeywordSearchError(t *testing.T) {
 	service := NewSkillSearchService()
 	eng := &skillSearchEngine{indexExists: true, searchErr: errors.New("boom")}
 
-	resp, code, err := service.Search(t.Context(), "owner", &SearchRequest{Query: "find"}, eng)
+	resp, code, err := service.Search(skillSearchTestContext(t), &SearchRequest{Query: "find"}, eng)
 	if err == nil || code == common.CodeSuccess {
 		t.Fatalf("code=%d err=%v, want error propagated from keyword search", code, err)
 	}
@@ -498,7 +506,7 @@ func TestSearchPaginationWindow(t *testing.T) {
 	}
 	eng := &skillSearchEngine{indexExists: true, searchResults: results}
 
-	resp, code, err := service.Search(t.Context(), "owner", &SearchRequest{Query: "", Page: 2, PageSize: 10}, eng)
+	resp, code, err := service.Search(skillSearchTestContext(t), &SearchRequest{Query: "", Page: 2, PageSize: 10}, eng)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("Search: code=%d err=%v", code, err)
 	}
@@ -515,7 +523,7 @@ func TestSearchPaginationWindow(t *testing.T) {
 	}
 
 	// Page beyond the result set must return an empty slice, not panic.
-	resp, _, err = service.Search(t.Context(), "owner", &SearchRequest{Query: "", Page: 9, PageSize: 10}, eng)
+	resp, _, err = service.Search(skillSearchTestContext(t), &SearchRequest{Query: "", Page: 9, PageSize: 10}, eng)
 	if err != nil {
 		t.Fatalf("out-of-range page: %v", err)
 	}
@@ -525,22 +533,23 @@ func TestSearchPaginationWindow(t *testing.T) {
 }
 
 // TestSearchDefaultsPageAndPageSize verifies that non-positive page and page
-// size default to 1 and 10 respectively.
+// size default to 1 and 30 respectively.
 func TestSearchDefaultsPageAndPageSize(t *testing.T) {
 	setupSkillSearchTenant(t)
 	service := NewSkillSearchService()
-	eng := &skillSearchEngine{
-		indexExists:   true,
-		searchResults: []map[string]interface{}{esStyleChunk("only", 1.0)},
+	results := make([]map[string]interface{}, 35)
+	for i := range results {
+		results[i] = esStyleChunk(fmt.Sprintf("skill-%02d", i), float64(i))
 	}
+	eng := &skillSearchEngine{indexExists: true, searchResults: results}
 
-	// Page/page_size default to 1/10 when non-positive.
-	resp, code, err := service.Search(t.Context(), "owner", &SearchRequest{Query: "", Page: -1, PageSize: -1}, eng)
+	// Page/page_size default to 1/30 when non-positive.
+	resp, code, err := service.Search(skillSearchTestContext(t), &SearchRequest{Query: "", Page: -1, PageSize: -1}, eng)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("Search: code=%d err=%v", code, err)
 	}
-	if len(resp.Skills) != 1 {
-		t.Fatalf("skills = %d, want 1", len(resp.Skills))
+	if len(resp.Skills) != 30 {
+		t.Fatalf("skills = %d, want 30", len(resp.Skills))
 	}
 }
 
@@ -575,7 +584,7 @@ func TestUpdateConfigRejectsInvalidParameters(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := base()
 			tc.mut(req)
-			resp, code, err := service.UpdateConfig(t.Context(), "owner", req)
+			resp, code, err := service.UpdateConfig(skillSearchTestContext(t), req)
 			if err == nil || code != common.CodeDataError {
 				t.Fatalf("code=%d err=%v, want CodeDataError", code, err)
 			}
@@ -592,7 +601,7 @@ func TestUpdateConfigCreatesThenUpdatesSingleActiveConfig(t *testing.T) {
 	setupSkillSearchTenant(t)
 	service := NewSkillSearchService()
 
-	created, code, err := service.UpdateConfig(t.Context(), "owner", &UpdateConfigRequest{
+	created, code, err := service.UpdateConfig(skillSearchTestContext(t), &UpdateConfigRequest{
 		SpaceID: "default", EmbdID: "embd-1",
 		VectorSimilarityWeight: 0.5, SimilarityThreshold: 0.2, TopK: 10,
 		FieldConfig: entity.DefaultFieldConfig(),
@@ -604,7 +613,7 @@ func TestUpdateConfigCreatesThenUpdatesSingleActiveConfig(t *testing.T) {
 		t.Fatalf("embd_id = %v, want embd-1", created["embd_id"])
 	}
 
-	updated, code, err := service.UpdateConfig(t.Context(), "owner", &UpdateConfigRequest{
+	updated, code, err := service.UpdateConfig(skillSearchTestContext(t), &UpdateConfigRequest{
 		SpaceID: "default", EmbdID: "embd-2",
 		VectorSimilarityWeight: 0.7, SimilarityThreshold: 0.3, TopK: 20,
 		FieldConfig: entity.DefaultFieldConfig(),
@@ -633,7 +642,7 @@ func TestGetConfigReturnsDefaultsWhenNoConfigExists(t *testing.T) {
 	setupSkillSearchTenant(t)
 	service := NewSkillSearchService()
 
-	config, code, err := service.GetConfig(t.Context(), "owner", "default", "")
+	config, code, err := service.GetConfig(skillSearchTestContext(t), "default", "")
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("GetConfig: code=%d err=%v", code, err)
 	}
@@ -654,7 +663,7 @@ func TestGetConfigWithEmbdIDCreatesMissingConfig(t *testing.T) {
 	setupSkillSearchTenant(t)
 	service := NewSkillSearchService()
 
-	config, code, err := service.GetConfig(t.Context(), "owner", "default", "embd-1")
+	config, code, err := service.GetConfig(skillSearchTestContext(t), "default", "embd-1")
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("GetConfig: code=%d err=%v", code, err)
 	}
@@ -830,5 +839,22 @@ func TestKeywordSearchBuildsWeightedMatchExprAndOrderBy(t *testing.T) {
 	if req.OrderBy == nil || len(req.OrderBy.Fields) != 1 ||
 		req.OrderBy.Fields[0].Field != "name" || req.OrderBy.Fields[0].Type != types.SortAsc {
 		t.Fatalf("OrderBy = %+v, want name asc", req.OrderBy)
+	}
+}
+
+func TestSkillVectorMatchExprs(t *testing.T) {
+	dense := &types.MatchDenseExpr{TopN: 7}
+	for _, kind := range []engine.EngineType{engine.EngineElasticsearch, engine.EngineOpenSearch, engine.EngineOceanBase, engine.EngineSeekDB, engine.EngineInfinity, engine.EngineVastbase, engine.EngineSereneDB} {
+		exprs := skillVectorMatchExprs(string(kind), "orbital", dense)
+		if len(exprs) != 2 || exprs[1] != dense {
+			t.Fatalf("%s: expected text followed by dense search", kind)
+		}
+		text, ok := exprs[0].(*types.MatchTextExpr)
+		if !ok || text.MatchingText != "orbital" || text.TopN != 7 || !slices.Equal(text.Fields, []string{"name^10", "tags^5", "description^3", "content^1"}) {
+			t.Fatalf("%s: text expression = %#v", kind, exprs[0])
+		}
+	}
+	if exprs := skillVectorMatchExprs(string(engine.EngineOpenGauss), "orbital", dense); len(exprs) != 1 || exprs[0] != dense {
+		t.Fatalf("openGauss vector search expressions = %#v", exprs)
 	}
 }

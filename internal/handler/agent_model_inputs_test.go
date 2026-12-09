@@ -17,7 +17,9 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/service"
 )
 
 type modelInputDebugEnvelope struct {
@@ -37,9 +39,7 @@ func setupModelInputDebug(t *testing.T, endpoint string) (*AgentHandler, *entity
 	if err := testsupport.PrepareEnterprisePermissionFixture(db, "u-1", "u-1"); err != nil {
 		t.Fatalf("prepare agent model input permission fixture: %v", err)
 	}
-	previousHostSetting := common.AllowAnyHostForTest
-	common.AllowAnyHostForTest = true
-	t.Cleanup(func() { common.AllowAnyHostForTest = previousHostSetting })
+	t.Setenv(common.EnvAllowAnyHost, "true")
 	if err := models.InitProviderManager("../../conf/models"); err != nil {
 		t.Fatalf("InitProviderManager: %v", err)
 	}
@@ -66,6 +66,10 @@ func setupModelInputDebug(t *testing.T, endpoint string) (*AgentHandler, *entity
 // runModelInputDebug invokes Agent debug with the supplied raw JSON flag and
 // decodes the response envelope; an empty flag omits the option.
 func runModelInputDebug(t *testing.T, handler *AgentHandler, flag string) modelInputDebugEnvelope {
+	return runModelInputDebugAs(t, handler, flag, "u-1")
+}
+
+func runModelInputDebugAs(t *testing.T, handler *AgentHandler, flag, userID string) modelInputDebugEnvelope {
 	t.Helper()
 	extra := ""
 	if flag != "" {
@@ -73,6 +77,9 @@ func runModelInputDebug(t *testing.T, handler *AgentHandler, flag string) modelI
 	}
 	body := `{"params":{"source@content":{"value":"resolved"}}` + extra + `}`
 	c, w := componentCtx(t, http.MethodPost, "/api/v1/agents/c1/components/agent/debug", body)
+	c.Set("user", &entity.User{ID: userID})
+	c.Set("user_id", userID)
+	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), userID, "u-1"))
 	c.Params = gin.Params{{Key: "canvas_id", Value: "c1"}, {Key: "component_id", Value: "agent"}}
 	handler.DebugComponent(c)
 	var envelope modelInputDebugEnvelope
@@ -137,8 +144,8 @@ func TestDebugAgentModelInputsMatchProviderMessages(t *testing.T) {
 	}
 }
 
-// TestDebugAgentModelInputsDefaultAndErrorContracts checks unchanged default
-// outputs and error codes, with opt-in diagnostics retained on provider failure.
+// TestDebugAgentModelInputsDefaultAndErrorContracts checks default outputs and
+// that provider failures omit data with or without opt-in diagnostics.
 func TestDebugAgentModelInputsDefaultAndErrorContracts(t *testing.T) {
 	var fail atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,23 +172,13 @@ func TestDebugAgentModelInputsDefaultAndErrorContracts(t *testing.T) {
 	fail.Store(true)
 	without := runModelInputDebug(t, handler, "false")
 	with := runModelInputDebug(t, handler, "true")
-	if without.Code == 0 || without.Code != with.Code || without.Message != with.Message || string(without.Data) != "null" {
+	if without.Code == 0 || without.Code != with.Code || without.Message != with.Message || without.Data != nil || with.Data != nil {
 		t.Fatalf("error contract changed: without=%+v with=%+v", without, with)
-	}
-	var data struct {
-		Outputs     map[string]any     `json:"outputs"`
-		ModelInputs models.ModelInputs `json:"model_inputs"`
-	}
-	if err := json.Unmarshal(with.Data, &data); err != nil {
-		t.Fatal(err)
-	}
-	if data.Outputs != nil || len(data.ModelInputs.Calls) != 1 || data.ModelInputs.Calls[0].Status != "captured" {
-		t.Fatalf("failed provider input was lost: %s", with.Data)
 	}
 }
 
 // TestDebugAgentModelInputsRejectsInvalidFlagAndUnauthorizedExecution checks
-// strict boolean validation and update authorization before provider execution.
+// strict boolean validation and read authorization before provider execution.
 func TestDebugAgentModelInputsRejectsInvalidFlagAndUnauthorizedExecution(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -191,17 +188,18 @@ func TestDebugAgentModelInputsRejectsInvalidFlagAndUnauthorizedExecution(t *test
 	defer server.Close()
 	handler, _ := setupModelInputDebug(t, server.URL)
 	for _, flag := range []string{`null`, `"true"`, `1`, `{}`, `[]`} {
-		if response := runModelInputDebug(t, handler, flag); response.Code != int(common.CodeArgumentError) || string(response.Data) != "null" {
+		if response := runModelInputDebug(t, handler, flag); response.Code != int(common.CodeArgumentError) || response.Data != nil {
 			t.Fatalf("flag %s accepted: %+v", flag, response)
 		}
 	}
-	// The read-side loader deliberately succeeds. The debug endpoint must still
-	// check Update against the stored canvas before any Agent/model execution.
-	if err := dao.DB.Model(&entity.UserCanvas{}).Where("id = ?", "c1").Update("user_id", "another-owner").Error; err != nil {
+	if err := testsupport.PrepareEnterprisePermissionFixture(dao.DB, "u-1", "u-2"); err != nil {
 		t.Fatal(err)
 	}
-	response := runModelInputDebug(t, handler, "true")
-	if response.Code != int(common.CodeOperatingError) || response.Message != canvasNoAccessMessage || string(response.Data) != "null" {
+	// Exercise the production loader so a non-owner without a canvas read grant
+	// is rejected before the Agent component can invoke its provider.
+	handler.loader = service.NewAgentService()
+	response := runModelInputDebugAs(t, handler, "true", "u-2")
+	if response.Code != int(common.CodeOperatingError) || response.Message != canvasNoAccessMessage || response.Data != nil {
 		t.Fatalf("unauthorized result: %+v", response)
 	}
 	if calls.Load() != 0 {
@@ -220,7 +218,7 @@ func TestDebugModelInputsRejectsNonAgent(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != int(common.CodeArgumentError) || string(response.Data) != "null" {
+	if response.Code != int(common.CodeArgumentError) || response.Data != nil {
 		t.Fatalf("non-Agent capture accepted: %+v", response)
 	}
 }

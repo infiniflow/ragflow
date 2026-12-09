@@ -3,16 +3,79 @@ package dataset
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 
+	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/nlp"
 )
+
+func TestSearchDatasetsResolvesSavedRerankerInSearchTenant(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Search{}); err != nil {
+		t.Fatal(err)
+	}
+	insertCreateDatasetTenant(t, "team")
+	insertCreateDatasetTenant(t, "member")
+	ensureDatasetTestMembership(t, "member", "team", "normal")
+	ensureDatasetTestMembership(t, "other-member", "team", "normal")
+
+	valid := string(entity.StatusValid)
+	app := &entity.Search{ID: "app", TenantID: "team", CreatedBy: "member", Status: &valid,
+		SearchConfig: entity.JSONMap{"rerank_id": "team-model"}}
+	for _, row := range []any{
+		&entity.Knowledgebase{ID: "kb", TenantID: "team", CreatedBy: "team", Permission: "team", Status: &valid},
+		app,
+		&entity.TenantModelProvider{ID: "team-provider", UserID: "team", TenantID: "team", ProviderName: "Xinference"},
+		&entity.TenantModelInstance{ID: "team-instance", ProviderID: "team-provider", InstanceName: "local", Status: "active", Extra: "{}"},
+		&entity.TenantModel{ID: "team-model", ProviderID: "team-provider", InstanceID: "team-instance", ModelName: "test-reranker", ModelType: int(entity.ModelTypeRerank), Status: "active"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %T: %v", row, err)
+		}
+	}
+	grantDatasetTestResource(t, "team", "kb", "kb", "other-member", "read")
+
+	svc := &DatasetService{kbDAO: dao.NewKnowledgebaseDAO(), searchService: service.NewSearchService()}
+	// Reranking rejects page 2 after resolving the model and before querying the index.
+	req := &service.SearchDatasetsRequest{
+		Question: "example", DatasetIDs: []string{"kb"}, SearchID: &app.ID, Page: iptr(2),
+	}
+	otherCtx := withDatasetTestContext(t.Context(), "other-member", "team")
+	if _, err := svc.SearchDatasets(otherCtx, req); !errors.Is(err, permission.ErrPermissionDenied) {
+		t.Errorf("search without app access returned %v, want permission denied", err)
+	}
+
+	ctx := withDatasetTestContext(t.Context(), "member", "member")
+	_, err := svc.SearchDatasets(ctx, req)
+	if common.GetRAGFlowType() == common.EnterpriseEdition {
+		if !errors.Is(err, permission.ErrResourceNotFound) {
+			t.Errorf("search with a dataset outside the active tenant returned %v, want resource not found", err)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), "Pagination is not supported when rerank_mdl is specified") {
+		t.Errorf("search with saved team model returned %v, want rerank pagination error", err)
+	}
+
+	if err := db.Model(app).Update("search_config", entity.JSONMap{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	req.RerankID = sptr("team-model")
+	if _, err := svc.SearchDatasets(ctx, req); err == nil || !strings.Contains(err.Error(), "can use only its owner's model configuration") {
+		t.Errorf("search with request-supplied team model returned %v, want active tenant ownership error", err)
+	}
+}
 
 func TestSearchDatasetRequestToSearchDatasetsRequest(t *testing.T) {
 	page := 2
@@ -174,6 +237,7 @@ func matchesKnowledgeCompilationFilter(filter, row map[string]interface{}) bool 
 	return true
 }
 
+// TestFormatDatasetSearchChunksCompilationVisibility verifies visibility of compilation metadata including source_doc_ids.
 func TestFormatDatasetSearchChunksCompilationVisibility(t *testing.T) {
 	enabled, disabled := true, false
 	for _, tt := range []struct {
@@ -187,7 +251,7 @@ func TestFormatDatasetSearchChunksCompilationVisibility(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			chunks := []map[string]interface{}{
-				{"chunk_id": "compiled-1", "content_with_weight": "compiled content", "compile_kwd": "page_index", "vector": []float64{1}},
+				{"chunk_id": "compiled-1", "content_with_weight": "compiled content", "compile_kwd": "page_index", "source_doc_ids": []string{"doc-1"}, "vector": []float64{1}},
 				{"chunk_id": "ordinary-1", "content_with_weight": "ordinary content"},
 			}
 			formatDatasetSearchChunks(chunks, tt.include)
@@ -198,8 +262,18 @@ func TestFormatDatasetSearchChunksCompilationVisibility(t *testing.T) {
 			if present != tt.present || (present && kind != "page_index") {
 				t.Fatalf("compile_kwd = %v, present = %v; want present = %v", kind, present, tt.present)
 			}
+			sourceDocs, hasSourceDocs := chunks[0]["source_doc_ids"]
+			if hasSourceDocs != tt.present {
+				t.Fatalf("source_doc_ids present = %v, want present = %v", hasSourceDocs, tt.present)
+			}
+			if tt.present && !reflect.DeepEqual(sourceDocs, []string{"doc-1"}) {
+				t.Fatalf("source_doc_ids = %v, want [doc-1]", sourceDocs)
+			}
 			if _, present := chunks[1]["compile_kwd"]; present {
 				t.Fatalf("ordinary chunk has compilation marker: %#v", chunks[1])
+			}
+			if _, present := chunks[1]["source_doc_ids"]; present {
+				t.Fatalf("ordinary chunk has source_doc_ids: %#v", chunks[1])
 			}
 			if _, present := chunks[0]["vector"]; present {
 				t.Fatalf("API chunk still has vector: %#v", chunks[0])

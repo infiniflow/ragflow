@@ -16,7 +16,7 @@
 
 import { Collapse } from '@/components/collapse';
 import { Button, ButtonLoading } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
+import { useMcpReadOnly } from '@/ee/pages/user-setting/mcp/use-mcp-read-only';
 import { DialogFooter } from '@/components/ui/dialog';
 import { Modal } from '@/components/ui/modal/modal';
 import { useGetMcpServer, useTestMcpServer } from '@/hooks/use-mcp-request';
@@ -64,7 +64,8 @@ export function EditMcpDialog({
   loading,
   onOk,
   id,
-}: IModalProps<any> & { id: string }) {
+  operatorPermission,
+}: IModalProps<any> & { id: string; operatorPermission?: number }) {
   const { t } = useTranslation();
   const {
     testMcpServer,
@@ -127,10 +128,19 @@ export function EditMcpDialog({
   }, [data, form]);
 
   const disabled = !tools?.length || testLoading || fieldChanged;
+  const isReadOnly = useMcpReadOnly(
+    operatorPermission ?? data.operator_permission,
+  );
 
   return (
     <Modal
-      title={id ? t('mcp.editMCP') : t('mcp.addMCP')}
+      title={
+        id
+          ? isReadOnly
+            ? t('common.view')
+            : t('mcp.editMCP')
+          : t('mcp.addMCP')
+      }
       open={true}
       onCancel={hideModal}
       cancelText={t('common.cancel')}
@@ -157,18 +167,19 @@ export function EditMcpDialog({
         onOk={handleOk}
         form={form}
         setFieldChanged={setFieldChanged}
+        readOnly={isReadOnly}
       ></EditMcpForm>
-      <Card className="bg-transparent mt-4">
-        <CardContent className="p-3">
-          <Collapse
-            title={
-              <div>
-                {tools?.length || 0} {t('mcp.toolsAvailable')}
-              </div>
-            }
-            open={collapseOpen}
-            onOpenChange={setCollapseOpen}
-            rightContent={
+      <div className="mt-4">
+        <Collapse
+          title={
+            <div>
+              {tools?.length || 0} {t('mcp.toolsAvailable')}
+            </div>
+          }
+          open={collapseOpen}
+          onOpenChange={setCollapseOpen}
+          rightContent={
+            isReadOnly ? undefined : (
               <Button
                 variant={'transparent'}
                 form={FormId}
@@ -182,16 +193,16 @@ export function EditMcpDialog({
                   })}
                 />
               </Button>
-            }
-          >
-            <div className="overflow-auto max-h-80 divide-y-[0.5px] divide-border-button bg-bg-card rounded-md px-2.5 scrollbar-auto">
-              {tools?.map((x) => (
-                <McpToolCard key={x.name} data={x}></McpToolCard>
-              ))}
-            </div>
-          </Collapse>
-        </CardContent>
-      </Card>
+            )
+          }
+        >
+          <div className="overflow-auto max-h-80 divide-y-[0.5px] divide-border-button bg-bg-card rounded-md px-2.5 scrollbar-auto">
+            {tools?.map((x) => (
+              <McpToolCard key={x.name} data={x}></McpToolCard>
+            ))}
+          </div>
+        </Collapse>
+      </div>
     </Modal>
   );
 }

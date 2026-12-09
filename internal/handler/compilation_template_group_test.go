@@ -30,6 +30,8 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 )
 
@@ -52,6 +54,9 @@ func setupGroupHandlerDB(t *testing.T) *gorm.DB {
 	); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
+	if err = testsupport.PrepareEnterprisePermissionFixture(db, "user-1", "user-1"); err != nil {
+		t.Fatalf("prepare compilation template group permission fixture: %v", err)
+	}
 	origDB := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = origDB })
@@ -63,11 +68,11 @@ func newCompilationTemplateGroupHandlerRouter() *gin.Engine {
 	h := NewCompilationTemplateGroupHandler(service.NewCompilationTemplateGroupService())
 	r := gin.New()
 	r.POST("/api/v1/compilation-template-groups", func(c *gin.Context) {
-		c.Set("user", &entity.User{ID: "user-1"})
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
 		h.Save(c)
 	})
 	r.PUT("/api/v1/compilation-template-groups/:group_id", func(c *gin.Context) {
-		c.Set("user", &entity.User{ID: "user-1"})
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
 		h.Update(c)
 	})
 	return r

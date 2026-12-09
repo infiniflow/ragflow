@@ -1,7 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useForm } from 'react-hook-form';
-import { useFetchAllAddedModels } from '@/hooks/use-llm-request';
 import { LayoutRecognizeFormField } from './layout-recognize-form-field';
+import { useModelTree } from './model-tree-select';
 import { Form } from './ui/form';
 import { TooltipProvider } from './ui/tooltip';
 
@@ -15,9 +15,22 @@ jest.mock('react-i18next', () => ({
   }),
 }));
 
+// The real hook module transitively boots the app shell (router), so the
+// models query stays stubbed even though the component only sees useModelTree.
 jest.mock('@/hooks/use-llm-request', () => ({
   useFetchAllAddedModels: jest.fn(() => ({
-    data: [
+    data: [],
+    isFetched: true,
+    isError: false,
+  })),
+}));
+
+jest.mock('./model-tree-select', () => ({
+  buildModelTree: () => [],
+  useModelTree: jest.fn(() => ({
+    treeData: [],
+    models: [],
+    allAddedModels: [
       { model_id: 'mineru-uuid', provider_name: 'MinerU' },
       { model_id: 'minerunet-uuid', provider_name: 'MinerU.Net' },
       { model_id: 'other-uuid', provider_name: 'Other' },
@@ -26,17 +39,33 @@ jest.mock('@/hooks/use-llm-request', () => ({
     isError: false,
   })),
 }));
+const mockTreeProps: {
+  current: {
+    data?: unknown[];
+    value?: unknown;
+    onChange?: (value: string) => void;
+  };
+} = { current: {} };
 
-jest.mock('./model-tree-select', () => ({ buildModelTree: () => [] }));
 jest.mock('./tree-select', () => {
   const React = jest.requireActual('react');
   return {
     TreeSelect: React.forwardRef(
-      (_: unknown, ref: import('react').ForwardedRef<HTMLButtonElement>) => (
-        <button type="button" ref={ref}>
-          Parser selector
-        </button>
-      ),
+      (
+        props: {
+          data?: unknown[];
+          value?: unknown;
+          onChange?: (value: string) => void;
+        },
+        ref: import('react').ForwardedRef<HTMLButtonElement>,
+      ) => {
+        mockTreeProps.current = props;
+        return (
+          <button type="button" ref={ref}>
+            Parser selector
+          </button>
+        );
+      },
     ),
   };
 });
@@ -44,17 +73,31 @@ jest.mock('./paddleocr-options-form-field', () => ({
   PaddleOCROptionsFormField: () => null,
 }));
 
+// The opt-in prop is still being introduced; cast keeps the RED test compiling
+// while the implementation catches up.
+const AnyLayoutRecognizeFormField: any = LayoutRecognizeFormField;
+
 /** Hosts real options in either the PDF setup or default parser form path. */
 function Fixture({
   method,
   showOptions = true,
   defaultSelector = false,
   explicit = false,
+  optionsWithoutLLM,
+  deepDocInstanceField,
+  layoutRecognizerField,
+  instanceId = '',
+  layoutRecognizer = '',
 }: {
   method: string;
   showOptions?: boolean;
   defaultSelector?: boolean;
   explicit?: boolean;
+  optionsWithoutLLM?: { value: string; label: string }[];
+  deepDocInstanceField?: string;
+  layoutRecognizerField?: string;
+  instanceId?: string;
+  layoutRecognizer?: string;
 }) {
   const options = explicit
     ? { mineru_formula_enable: false, mineru_table_enable: true }
@@ -62,22 +105,34 @@ function Fixture({
   const form = useForm({
     defaultValues: defaultSelector
       ? { parser_config: { layout_recognize: method, ...options } }
-      : { setups: [{ parse_method: method, ...options }] },
+      : {
+          setups: [
+            {
+              parse_method: method,
+              deepdoc_instance_id: instanceId,
+              layout_recognizer: layoutRecognizer,
+              ...options,
+            },
+          ],
+        },
   });
   const values = form.watch();
 
   return (
     <TooltipProvider>
       <Form {...form}>
-        <LayoutRecognizeFormField
+        <AnyLayoutRecognizeFormField
           name={
             defaultSelector
               ? 'parser_config.layout_recognize'
               : 'setups.0.parse_method'
           }
-          ownerTenantId="owner-tenant"
+          resourceTenantId="owner-tenant"
           showMineruOptions={showOptions}
           showPaddleocrOptions={false}
+          optionsWithoutLLM={optionsWithoutLLM}
+          deepDocInstanceField={deepDocInstanceField}
+          layoutRecognizerField={layoutRecognizerField}
         />
         <output data-testid="form-values">{JSON.stringify(values)}</output>
       </Form>
@@ -101,9 +156,8 @@ describe('MinerU PDF options', () => {
     expect(
       screen.getByRole('switch', { name: /Table Recognition/ }),
     ).toBeChecked();
-    expect(useFetchAllAddedModels).toHaveBeenCalledWith(
-      undefined,
-      'owner-tenant',
+    expect(useModelTree).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceTenantId: 'owner-tenant' }),
     );
   });
 
@@ -144,5 +198,415 @@ describe('MinerU PDF options', () => {
   it('can suppress MinerU options on non-PDF forms', () => {
     render(<Fixture method="mineru-uuid" showOptions={false} />);
     expect(screen.queryByText('MinerU Options')).not.toBeInTheDocument();
+  });
+});
+
+describe('backend-contributed parser options', () => {
+  const staticParserIds = [
+    'DeepDOC',
+    'Plain Text',
+    'Docling',
+    'OpenDataLoader',
+    'TCADP Parser',
+    'MonkeyOCRv2',
+  ];
+
+  it('keeps the static parser list when the extension is empty', () => {
+    render(<Fixture method="DeepDOC" defaultSelector />);
+    const ids = (mockTreeProps.current.data as Array<{ id: string }>).map(
+      (node) => node.id,
+    );
+    expect(ids).toEqual(staticParserIds);
+  });
+
+  it('never renders hardware-suffixed parser options after the static list', () => {
+    render(<Fixture method="DeepDOC" defaultSelector />);
+    const ids = (mockTreeProps.current.data as Array<{ id: string }>).map(
+      (node) => node.id,
+    );
+    expect(ids).toEqual(staticParserIds);
+  });
+
+  it('never renders hardware-suffixed options in an explicit option list', () => {
+    render(
+      <Fixture
+        method="DeepDOC"
+        optionsWithoutLLM={[{ value: 'DeepDOC', label: 'DeepDOC' }]}
+      />,
+    );
+    const ids = (mockTreeProps.current.data as Array<{ id: string }>).map(
+      (node) => node.id,
+    );
+    expect(ids).toEqual(['DeepDOC']);
+  });
+});
+
+/** The DeepDoc tree the backend synthesizes, plus one unrelated provider. */
+const deepDocModels = [
+  {
+    model_id: 'deepdoc',
+    name: 'deepdoc',
+    provider_name: 'DeepDoc',
+    provider_id: 'virtual-provider',
+    instance_id: 'builtin-default-deepdoc',
+    instance_name: 'Built In Instance',
+    model_type: ['ocr'],
+  },
+  {
+    model_id: 'deepdoc@default@infiniflow',
+    name: 'deepdoc',
+    provider_name: 'DeepDoc',
+    provider_id: 'virtual-provider',
+    instance_id: 'inmemory',
+    instance_name: 'Local in-process',
+    model_type: ['ocr'],
+  },
+  {
+    model_id: 'tenant-model-id',
+    name: 'deepdoc',
+    provider_name: 'DeepDoc',
+    provider_id: 'provider-id',
+    instance_id: 'instance-id',
+    instance_name: 'deepdoc-gpu',
+    model_type: ['ocr'],
+  },
+  {
+    model_id: 'mineru-uuid',
+    name: 'mineru',
+    provider_name: 'MinerU',
+    provider_id: 'p',
+    instance_id: 'i',
+    instance_name: 'mineru-instance',
+    model_type: ['ocr'],
+  },
+];
+
+const deepDocTree = [
+  {
+    id: 'DeepDoc',
+    title: 'DeepDoc',
+    children: [
+      {
+        id: 'DeepDoc||virtual-provider||builtin-default-deepdoc',
+        title: 'Built In Instance',
+        children: [{ id: 'deepdoc', title: 'deepdoc' }],
+      },
+      {
+        id: 'DeepDoc||virtual-provider||inmemory',
+        title: 'Local in-process',
+        children: [{ id: 'deepdoc@default@infiniflow', title: 'deepdoc' }],
+      },
+      {
+        id: 'DeepDoc||provider-id||instance-id',
+        title: 'deepdoc-gpu',
+        children: [{ id: 'tenant-model-id', title: 'deepdoc' }],
+      },
+    ],
+  },
+  {
+    id: 'MinerU',
+    title: 'MinerU',
+    children: [
+      {
+        id: 'MinerU||p||i',
+        title: 'mineru-instance',
+        children: [{ id: 'mineru-uuid', title: 'mineru' }],
+      },
+    ],
+  },
+];
+
+function mockDeepDocModels() {
+  (useModelTree as jest.Mock).mockReturnValue({
+    treeData: deepDocTree,
+    models: deepDocModels,
+    allAddedModels: deepDocModels,
+    isFetched: true,
+    isError: false,
+  });
+}
+
+function mockDeepDocModelsWithoutBuiltin() {
+  const models = deepDocModels.filter((m) => m.model_id !== 'deepdoc');
+  const tree = [
+    {
+      ...deepDocTree[0],
+      children: deepDocTree[0].children.filter(
+        (instance) => instance.title !== 'Built In Instance',
+      ),
+    },
+    deepDocTree[1],
+  ];
+  (useModelTree as jest.Mock).mockReturnValue({
+    treeData: tree,
+    models,
+    allAddedModels: models,
+    isFetched: true,
+    isError: false,
+  });
+}
+
+function values() {
+  return JSON.parse(screen.getByTestId('form-values').textContent!);
+}
+
+describe('Unified parse_method / layout_recognizer contract', () => {
+  it('writes a MinerU model node as engine token plus instance selector', async () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('mineru-uuid');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'mineru',
+      layout_recognizer: 'mineru-uuid',
+    });
+  });
+});
+
+describe('DeepDoc instance selection scoped to the PDF parser', () => {
+  beforeEach(() => {
+    mockDeepDocModels();
+  });
+
+  it('removes the DeepDOC static option only when opted in', () => {
+    render(
+      <Fixture
+        method="DeepDOC"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+      />,
+    );
+    const ids = (mockTreeProps.current.data as Array<{ id: string }>).map(
+      (node) => node.id,
+    );
+    expect(ids).not.toContain('DeepDOC');
+    expect(ids).toContain('Plain Text');
+  });
+
+  it('normalizes a stored DeepDOC value to lowercase', () => {
+    render(
+      <Fixture
+        method="DeepDOC"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('deepdoc');
+  });
+
+  it.each([
+    ['deepdoc@default@infiniflow', 'deepdoc@default@infiniflow'],
+    ['instance-id', 'tenant-model-id'],
+  ])(
+    'restores the selected DeepDoc node for stored instance %s',
+    (instanceId, nodeId) => {
+      render(
+        <Fixture
+          method="deepdoc"
+          deepDocInstanceField="setups.0.deepdoc_instance_id"
+          instanceId={instanceId}
+        />,
+      );
+      expect(mockTreeProps.current.value).toBe(nodeId);
+    },
+  );
+
+  it('clears layout_recognizer when a DeepDoc instance node is selected', async () => {
+    render(
+      <Fixture
+        method="mineru"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="stale-mineru-model"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('tenant-model-id');
+    });
+    expect(values().setups[0].layout_recognizer).toBe('');
+  });
+
+  it('does not treat a stored model_id as a valid instance selection', () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        instanceId="tenant-model-id"
+      />,
+    );
+    expect(mockTreeProps.current.value).not.toBe('tenant-model-id');
+  });
+
+  it('ignores a stale instance field when the parser method is not DeepDoc', () => {
+    render(
+      <Fixture
+        method="mineru-uuid"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        instanceId="tenant-model-id"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('mineru-uuid');
+  });
+
+  it('falls back to Local in-process when no Built In node is synthesized', () => {
+    mockDeepDocModelsWithoutBuiltin();
+    render(
+      <Fixture
+        method="deepdoc"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('deepdoc@default@infiniflow');
+  });
+
+  it('leaves composite model values untouched', () => {
+    render(
+      <Fixture
+        method="model@instance@MinerU"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('model@instance@MinerU');
+  });
+
+  it('turns DeepDoc and MinerU instance nodes into leaves carrying model_id', () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+      />,
+    );
+    const provider = (mockTreeProps.current.data as Array<any>).find(
+      (node) => node.id === 'DeepDoc',
+    );
+    expect(provider.children.map((node: any) => node.id)).toEqual([
+      'deepdoc',
+      'deepdoc@default@infiniflow',
+      'tenant-model-id',
+    ]);
+    expect(provider.children.every((node: any) => !node.children)).toBe(true);
+
+    const other = (mockTreeProps.current.data as Array<any>).find(
+      (node) => node.id === 'MinerU',
+    );
+    // MinerU is collapsed too: leaves carry model_id, show the instance name.
+    expect(other.children.every((node: any) => !node.children)).toBe(true);
+    expect(other.children[0]).toMatchObject({ id: 'mineru-uuid' });
+  });
+
+  it.each([
+    ['deepdoc', ''],
+    ['deepdoc@default@infiniflow', 'deepdoc@default@infiniflow'],
+    ['tenant-model-id', 'instance-id'],
+  ])(
+    'writes both fields when a DeepDoc instance %s is selected',
+    async (nodeId, instanceID) => {
+      render(
+        <Fixture
+          method="deepdoc"
+          layoutRecognizerField="setups.0.layout_recognizer"
+        />,
+      );
+      await act(async () => {
+        await mockTreeProps.current.onChange!(nodeId);
+      });
+      expect(values().setups[0]).toMatchObject({
+        parse_method: 'deepdoc',
+        layout_recognizer: instanceID,
+      });
+    },
+  );
+
+  it('collapses MinerU instance nodes into leaves showing the instance name', () => {
+    render(
+      <Fixture
+        method="mineru"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    const provider = (mockTreeProps.current.data as Array<any>).find(
+      (node) => node.id === 'MinerU',
+    );
+    // Model layer collapsed: leaves carry model_id but display the instance name.
+    expect(provider.children.every((node: any) => !node.children)).toBe(true);
+    expect(provider.children[0]).toMatchObject({
+      id: 'mineru-uuid',
+      title: 'mineru-instance',
+    });
+  });
+
+  it('derives the selected MinerU node from a stored instance_id', () => {
+    // Saving a MinerU instance stores its instance_id in layout_recognizer.
+    // Reopening must map that back to the model_id TreeNode id so the tree
+    // shows the instance name instead of a bare uuid.
+    render(
+      <Fixture
+        method="mineru"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="i"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('mineru-uuid');
+  });
+
+  it('puts the DeepDoc tree before other parser options', () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+      />,
+    );
+    const nodes = mockTreeProps.current.data as Array<{ id: string }>;
+    expect(nodes[0].id).toBe('DeepDoc');
+  });
+
+  it('clears the instance field when switching to another parser', async () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        instanceId="tenant-model-id"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('mineru');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'mineru',
+      deepdoc_instance_id: '',
+    });
+  });
+
+  it('does not touch the instance field when a non-DeepDoc node is selected', async () => {
+    render(
+      <Fixture
+        method="DeepDOC"
+        deepDocInstanceField="setups.0.deepdoc_instance_id"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('mineru-uuid');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'mineru-uuid',
+      deepdoc_instance_id: '',
+    });
+  });
+
+  it('leaves the tree and single-field writes untouched without the opt-in prop', async () => {
+    render(<Fixture method="DeepDOC" />);
+    const provider = (mockTreeProps.current.data as Array<any>).find(
+      (node) => node.id === 'DeepDoc',
+    );
+    expect(provider.children[0].children).toHaveLength(1);
+    expect(mockTreeProps.current.value).toBe('DeepDOC');
+    await act(async () => {
+      await mockTreeProps.current.onChange!('deepdoc');
+    });
+    expect(values().setups[0].parse_method).toBe('deepdoc');
+    expect(values().setups[0].deepdoc_instance_id).toBe('');
   });
 });

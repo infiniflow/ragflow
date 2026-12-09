@@ -15,6 +15,8 @@
  */
 
 import Spotlight from '@/components/spotlight';
+import { ModelGroupsView } from '@/ee/pages/user-setting/setting-model-group/model-groups-view';
+import { ProviderInstanceCardWithPrivilege } from '@/ee/pages/user-setting/setting-model/provider-instance-card-with-privilege';
 import { useTranslate } from '@/hooks/common-hooks';
 import {
   useFetchAddedProviders,
@@ -53,7 +55,8 @@ import SystemSetting from './layout/system-setting';
  */
 const SettingModelV2: FC = () => {
   const { t: tSetting } = useTranslate('setting');
-  const [selection, setSelection] = useState<SidebarSelection>('default');
+  const [activeSelection, setActiveSelection] =
+    useState<SidebarSelection>('default');
   // Stack of draft-instance identifiers, rendered as `ProviderInstanceCard`
   // entries below the persisted instances. Each draft is saved or
   // cancelled from its own card.
@@ -75,11 +78,15 @@ const SettingModelV2: FC = () => {
 
   const { data: addedProviders } = useFetchAddedProviders();
   const providerQueryName = useMemo(() => {
-    if (selection === 'default') return '';
-    return addedProviders.some((p) => p.name === selection && p.has_instance)
-      ? selection
+    if (activeSelection === 'default' || activeSelection === 'model-groups') {
+      return '';
+    }
+    return addedProviders.some(
+      (p) => p.name === activeSelection && p.has_instance,
+    )
+      ? activeSelection
       : '';
-  }, [selection, addedProviders]);
+  }, [activeSelection, addedProviders]);
   const { data: instances, loading: instancesLoading } =
     useFetchProviderInstances(providerQueryName);
 
@@ -101,7 +108,7 @@ const SettingModelV2: FC = () => {
     cancelledRef.current = false;
     setDraftIds([]);
     setNewlySavedInstanceName(null);
-  }, [selection]);
+  }, [activeSelection]);
 
   // If the user switches to a provider with no existing instances and
   // no drafts already on screen, auto-show a "new instance" draft so
@@ -116,12 +123,18 @@ const SettingModelV2: FC = () => {
   // resolves. Gating on `!instancesLoading` skips that flicker and
   // keeps the UI clean for providers that do have instances.
   useEffect(() => {
-    if (selection === 'default' || cancelledRef.current) return;
+    if (
+      activeSelection === 'default' ||
+      activeSelection === 'model-groups' ||
+      cancelledRef.current
+    ) {
+      return;
+    }
     if (instancesLoading) return;
     if (instances.length === 0 && draftIds.length === 0) {
       addDraft();
     }
-  }, [selection, instances, instancesLoading, draftIds, addDraft]);
+  }, [activeSelection, instances, instancesLoading, draftIds, addDraft]);
 
   // User clicked Cancel on a specific draft - remove it from the list
   // and stop the auto-show effect from re-opening it for the current
@@ -157,18 +170,22 @@ const SettingModelV2: FC = () => {
     <div className="flex w-full h-full border-[0.5px] border-border-button rounded-lg relative overflow-hidden">
       <Spotlight />
       <section className="flex flex-col gap-4 w-[320px] shrink-0 px-5 border-r-[0.5px] border-border-button overflow-auto scrollbar-auto">
-        <Sidebar selection={selection} onSelect={setSelection} />
+        <Sidebar selection={activeSelection} onSelect={setActiveSelection} />
       </section>
       <section className="flex-1 flex flex-col overflow-hidden">
-        {selection === 'default' ? (
+        {activeSelection === 'default' ? (
           <div className="flex-1 overflow-auto scrollbar-auto">
             <SystemSetting />
+          </div>
+        ) : activeSelection === 'model-groups' ? (
+          <div className="flex-1 overflow-auto scrollbar-auto">
+            <ModelGroupsView />
           </div>
         ) : (
           <>
             {/* Sticky top: provider name + doc-link arrow. Saving lives
                 in each instance card's header. */}
-            <ProviderHeaderBar providerName={selection as string} />
+            <ProviderHeaderBar providerName={activeSelection as string} />
 
             {/* Scrollable middle: instance cards + optional draft cards */}
             <div className="flex-1 overflow-auto scrollbar-auto p-4 flex flex-col gap-4">
@@ -178,20 +195,21 @@ const SettingModelV2: FC = () => {
                 </div>
               )}
               {instances.map((instance, index) => (
-                <ProviderInstanceCard
-                  key={instance.instance_name}
-                  providerName={selection as string}
+                <ProviderInstanceCardWithPrivilege
+                  key={instance.id}
+                  providerName={activeSelection as string}
                   instance={instance}
                   defaultOpen={
                     index === 0 ||
-                    instance.instance_name === newlySavedInstanceName
+                    (instance.is_owner !== false &&
+                      instance.instance_name === newlySavedInstanceName)
                   }
                 />
               ))}
               {draftIds.map((id) => (
                 <ProviderInstanceCard
                   key={id}
-                  providerName={selection as string}
+                  providerName={activeSelection as string}
                   instance={draftInstance}
                   isDraft
                   onDelete={() => handleDraftCancel(id)}
@@ -218,3 +236,11 @@ const SettingModelV2: FC = () => {
 };
 
 export default SettingModelV2;
+
+/*
+ * ENTERPRISE OVERLAY (kept upstream-merge friendly):
+ * - Imports `ModelGroupsView` from `@/ee` (open source resolves it to an
+ *   inert ee-stub implementation).
+ * - The page opens on default models; Model groups remains a sidebar choice
+ *   for tenants that have the feature enabled.
+ */

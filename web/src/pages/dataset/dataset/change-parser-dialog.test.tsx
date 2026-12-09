@@ -1,3 +1,4 @@
+import { IngestionTaskStatus } from '@/constants/knowledge';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
@@ -9,6 +10,12 @@ import { useChangeDocumentParser } from './use-change-document-parser';
 const mockSave = jest.fn().mockResolvedValue(0);
 const mockRun = jest.fn().mockResolvedValue(0);
 const mockDsl = {
+  components: Object.fromEntries(
+    ['File', 'Parser:parse', 'Compiler:compile'].map((id) => [
+      id,
+      { obj: { component_name: id.split(':')[0], params: {} } },
+    ]),
+  ),
   graph: {
     nodes: [
       { id: 'File', data: { form: {} } },
@@ -57,31 +64,23 @@ jest.mock('@/hooks/use-agent-request', () => ({
       : (mockCustomDslByVersion[versionId ?? ''] ?? mockCustomDsl),
     loading: false,
   }),
-  // The mocked ParserTreeSelect below emits version-1 on every pipeline
-  // pick, so the canvas version list must contain it — otherwise the dialog
-  // treats the selection as missing and form validation rejects the save.
-  // An undefined canvas id models the hook's enabled gate (no fetch outside
-  // pipeline mode).
-  useFetchCanvasVersionList: (canvasId?: string) => ({
-    data: canvasId ? mockVersions : [],
-    loading: false,
-    isError: false,
-  }),
-  // The three hooks below back useParserTreeData, which the form hook now
-  // consults for the missing-option validation.
   useFetchBuiltinPipelines: () => ({
     options: [{ label: 'General', value: 'general' }],
     loading: false,
   }),
-  useFetchAgentList: () => ({
-    data: {
-      canvas: [{ id: 'pipeline', title: 'Pipeline', type: 'pipeline' }],
-      total: 1,
-    },
+}));
+jest.mock('@/hooks/use-pipeline-version-request', () => ({
+  useFetchPipelineVersionList: () => ({ data: mockVersions, loading: false }),
+  useFetchPipelineVersionCatalog: () => ({
+    data: [
+      {
+        id: 'pipeline',
+        name: 'Pipeline',
+        versions: mockVersions.map((v) => ({ ...v, name: v.title })),
+      },
+    ],
     loading: false,
   }),
-  useFetchCanvasVersions: (canvasIds: string[]) =>
-    canvasIds.map(() => ({ isSuccess: true, data: mockVersions })),
 }));
 jest.mock('@/hooks/use-document-request', () => ({
   DocumentKeys: { all: () => ['documents'] },
@@ -119,15 +118,7 @@ jest.mock('@/components/parser-tree-select', () => ({
   },
 }));
 jest.mock('@/routes', () => ({ Routes: {} }));
-// The real module drags the compilation-template graph (markdown editor →
-// mermaid/lexical ESM) into jsdom; these tests never exercise parser_config
-// validation.
-jest.mock(
-  '@/components/pipeline-operator-tabs/parser-config-validation',
-  () => ({
-    addParserConfigIssues: () => {},
-  }),
-);
+jest.mock('@/components/compilation-template-form-field', () => ({}));
 jest.mock('@/components/pipeline-operator-tabs/pipeline-operator-form', () => {
   const { useForm } = require('react-hook-form');
   const {
@@ -159,10 +150,12 @@ function Harness({
   builtin = false,
   chunkCount = 0,
   versionId = '',
+  ingestionStatus,
 }: {
   builtin?: boolean;
   chunkCount?: number;
   versionId?: string;
+  ingestionStatus?: string;
 }) {
   const state = useChangeDocumentParser();
   const openDialog = () => {
@@ -173,6 +166,7 @@ function Harness({
       chunk_method: builtin ? 'general' : '',
       pipeline_id: builtin ? '' : 'pipeline',
       pipeline_version_id: versionId,
+      ingestion_status: ingestionStatus,
       parser_config: builtin
         ? {}
         : {
@@ -220,6 +214,7 @@ function renderHarness(props: {
   builtin?: boolean;
   chunkCount?: number;
   versionId?: string;
+  ingestionStatus?: string;
 }) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -230,6 +225,31 @@ function renderHarness(props: {
     </QueryClientProvider>,
   );
 }
+
+it.each([
+  IngestionTaskStatus.CREATED,
+  IngestionTaskStatus.SCHEDULED,
+  IngestionTaskStatus.RUNNING,
+  IngestionTaskStatus.STOPPING,
+])('disables saving while the document is %s', (ingestionStatus) => {
+  renderHarness({ builtin: true, ingestionStatus });
+  fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+
+  const saveButton = screen.getByRole('button', { name: 'common.save' });
+  expect(saveButton).toBeDisabled();
+  fireEvent.click(saveButton);
+  expect(mockSave).not.toHaveBeenCalled();
+});
+
+it('keeps saving enabled after parsing has completed', () => {
+  renderHarness({
+    builtin: true,
+    ingestionStatus: IngestionTaskStatus.COMPLETED,
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+
+  expect(screen.getByRole('button', { name: 'common.save' })).toBeEnabled();
+});
 
 it('keeps existing chunks when re-parsing is declined after saving', async () => {
   renderHarness({ builtin: true, chunkCount: 5 });
@@ -314,9 +334,9 @@ it('saves after switching from a built-in parser to a pipeline', async () => {
   );
 });
 
-it('saves the repository advanced ingestion pipeline template', async () => {
+it('saves a copy of the repository enriched built-in pipeline', async () => {
   mockCustomDsl =
-    require('../../../../../internal/agent/templates/advanced_ingestion_pipeline.json').dsl;
+    require('../../../../../internal/ingestion/pipeline/template/ingestion_pipeline_enriched.json').dsl;
   renderHarness({ builtin: true });
   fireEvent.click(screen.getByRole('button', { name: 'Open' }));
   fireEvent.click(screen.getByRole('button', { name: 'Choose pipeline' }));
@@ -359,6 +379,10 @@ it('resets parser_config to the new version defaults after a version switch', as
   mockCustomDslByVersion = {
     'version-1': mockDsl,
     'version-2': {
+      components: {
+        File: mockDsl.components.File,
+        'Compiler:compile': mockDsl.components['Compiler:compile'],
+      },
       graph: {
         nodes: [
           { id: 'File', data: { form: {} } },

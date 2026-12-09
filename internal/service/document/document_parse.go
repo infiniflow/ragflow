@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -5,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"ragflow/internal/service"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +32,8 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/knowledge_compile"
 	ingestionpipeline "ragflow/internal/ingestion/pipeline"
+	"ragflow/internal/permission"
+	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/storage"
 
 	"gorm.io/gorm"
@@ -112,7 +129,22 @@ func (s *DocumentService) deletePreparedDocumentTask(ctx context.Context, docID 
 // KB config (ApplyKB), validates storage, and enqueues an ingestion task.
 // Extracted from Ingest so other entry points (e.g. ChunkService.Parse)
 // can reuse the same start-parse flow.
-func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, userID string, opts StartParseOptions) error {
+func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, opts StartParseOptions) error {
+	if permission.UserIDFromContext(ctx) == "" {
+		return permission.ErrUnauthenticated
+	}
+	if doc != nil {
+		if err := service.CheckDocumentWrite(ctx, doc.ID, doc.KbID, permission.OperationRun, ""); err != nil {
+			_, permissionErr := permissionresponse.Normalize(err)
+			return permissionErr
+		}
+	}
+	if err := RequireDocumentParserFeature(ctx, doc); err != nil {
+		return err
+	}
+	if err := service.CheckDatasetReembedding(ctx, dao.DB, kb.ID); err != nil {
+		return err
+	}
 	// Validate storage first so we don't clear prior results and then fail
 	// because the document can't be read, leaving the document with neither
 	// old nor new parse results.
@@ -134,7 +166,7 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 		}
 	}
 
-	responses, err := s.IngestDocuments(ctx, doc.KbID, userID, []string{doc.ID})
+	responses, err := s.IngestDocuments(ctx, doc.KbID, []string{doc.ID})
 	if err != nil {
 		return err
 	}
@@ -194,7 +226,7 @@ func (s *DocumentService) applyKnowledgebaseParserConfig(ctx context.Context, do
 	if metaOK {
 		merged["metadata"] = deepCopyValue(meta)
 	} else {
-		for _, cpnID := range sortedExtractorKeys(merged) {
+		for _, cpnID := range common.SortedExtractorKeys(map[string]any(merged)) {
 			params, ok := nodeParams(merged[cpnID])
 			if !ok {
 				continue
@@ -220,22 +252,12 @@ func (s *DocumentService) applyKnowledgebaseParserConfig(ctx context.Context, do
 		return fmt.Errorf("apply dataset parser config for document %s: %w", doc.ID, err)
 	}
 	doc.ParserConfig = merged
+	// This rewrote the document's own settings, so it is a change to their
+	// history like any other. Without the state row, a restore to a version after
+	// this parse would put back the settings from before it and drop the
+	// dataset's metadata binding from the timeline.
+	recordDocumentParserSettingStates(ctx, dao.DB, []*entity.Document{doc})
 	return nil
-}
-
-// sortedExtractorKeys returns the component IDs in parserConfig that name
-// Extractor nodes, in sorted order so multi-Extractor configs resolve
-// deterministically instead of depending on Go map iteration order.
-func sortedExtractorKeys(parserConfig entity.JSONMap) []string {
-	var keys []string
-	for k := range parserConfig {
-		lower := strings.ToLower(k)
-		if strings.HasPrefix(lower, "extractor:") || strings.HasPrefix(lower, "extractor_") {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // nodeParams returns a writable view of a component node's params, accepting
@@ -277,7 +299,7 @@ func resolveDatasetModularMetadata(parserConfig entity.JSONMap) (map[string]any,
 	if mm, ok := parserConfig["metadata"].(entity.JSONMap); ok {
 		return map[string]any(mm), true, true
 	}
-	for _, cpnID := range sortedExtractorKeys(parserConfig) {
+	for _, cpnID := range common.SortedExtractorKeys(map[string]any(parserConfig)) {
 		params, ok := nodeParams(parserConfig[cpnID])
 		if !ok {
 			continue
@@ -297,7 +319,7 @@ func resolveDatasetLLMID(parserConfig entity.JSONMap) string {
 	if s, ok := parserConfig["llm_id"].(string); ok && strings.TrimSpace(s) != "" {
 		return s
 	}
-	for _, cpnID := range sortedExtractorKeys(parserConfig) {
+	for _, cpnID := range common.SortedExtractorKeys(map[string]any(parserConfig)) {
 		params, ok := nodeParams(parserConfig[cpnID])
 		if !ok {
 			continue
@@ -340,6 +362,7 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 	if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
 		return err
 	}
+	cleanupPreviewArtifacts(ctx, doc)
 
 	if s.docEngine == nil {
 		return nil
@@ -431,7 +454,7 @@ func (s *DocumentService) clearKBChunkNumWhenRerun(doc *entity.Document) error {
 	}).Error
 }
 
-func (s *DocumentService) ParseDocuments(ctx context.Context, datasetID, userID string, docIDs []string) ([]*service.ParseDocumentResponse, error) {
+func (s *DocumentService) ParseDocuments(ctx context.Context, datasetID string, docIDs []string) ([]*service.ParseDocumentResponse, error) {
 	// deduplicate the document id
 	uniqueDocIDs := common.Deduplicate(docIDs)
 	if uniqueDocIDs == nil || len(uniqueDocIDs) == 0 {
@@ -440,24 +463,43 @@ func (s *DocumentService) ParseDocuments(ctx context.Context, datasetID, userID 
 
 	var responses []*service.ParseDocumentResponse
 
-	// query database, if the document ids are valid
-	for _, docID := range uniqueDocIDs {
-		doc, err := s.documentDAO.GetByID(ctx, dao.DB, docID)
+	documents := make(map[string]*entity.Document, len(uniqueDocIDs))
+	loadErrors := make(map[string]error)
+	for _, batch := range chunkDocumentIDs(uniqueDocIDs, cancelAllTaskBatchSize) {
+		rows, err := s.documentDAO.GetByIDs(ctx, dao.DB, batch)
 		if err != nil {
-			errorMessage := err.Error()
-			responses = append(responses, &service.ParseDocumentResponse{
-				DocumentID: docID,
-				Result:     errorMessage,
-			})
+			for _, id := range batch {
+				documents[id], loadErrors[id] = s.documentDAO.GetByID(ctx, dao.DB, id)
+			}
 			continue
 		}
+		for _, doc := range rows {
+			documents[doc.ID] = doc
+		}
+	}
+	inDataset := make([]string, 0, len(documents))
+	for _, id := range uniqueDocIDs {
+		if doc := documents[id]; doc != nil && doc.KbID == datasetID {
+			inDataset = append(inDataset, id)
+		}
+	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationRun, "")
+	for _, docID := range uniqueDocIDs {
+		doc := documents[docID]
 		if doc == nil {
-			errorMessage := "no such document"
-			responses = append(responses, &service.ParseDocumentResponse{
-				DocumentID: docID,
-				Result:     errorMessage,
-			})
+			err := loadErrors[docID]
+			if err == nil {
+				err = gorm.ErrRecordNotFound
+			}
+			responses = append(responses, &service.ParseDocumentResponse{DocumentID: docID, Result: err.Error()})
 			continue
+		}
+		if doc.KbID != datasetID {
+			return nil, fmt.Errorf("document %s not found in dataset", docID)
+		}
+		if err := checkWrite(doc.ID); err != nil {
+			_, permissionErr := permissionresponse.Normalize(err)
+			return nil, permissionErr
 		}
 
 		if doc.Status != nil && *doc.Status != "0" {
@@ -483,6 +525,12 @@ func (s *DocumentService) StopParseDocuments(ctx context.Context, datasetID stri
 	if len(deduped) == 0 {
 		return nil, fmt.Errorf("no document IDs provided")
 	}
+	if _, err := s.kbDAO.GetByID(ctx, dao.DB, datasetID); err != nil {
+		if dao.IsNotFoundErr(err) {
+			return nil, permission.ErrResourceNotFound
+		}
+		return nil, fmt.Errorf("failed to fetch dataset: %w", err)
+	}
 
 	docs, err := s.validateDocsInDataset(ctx, deduped, datasetID)
 	if err != nil {
@@ -497,6 +545,13 @@ func (s *DocumentService) StopParseDocuments(ctx context.Context, datasetID stri
 		}
 		return nil, err
 	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, deduped, permission.OperationRun, "")
+	for _, doc := range docs {
+		if err := checkWrite(doc.ID); err != nil {
+			_, permissionErr := permissionresponse.Normalize(err)
+			return nil, permissionErr
+		}
+	}
 
 	var errs []string
 	successCount := 0
@@ -508,6 +563,160 @@ func (s *DocumentService) StopParseDocuments(ctx context.Context, datasetID stri
 			} else {
 				errs = append(errs, cancelErr.Error())
 			}
+			continue
+		}
+		successCount++
+	}
+
+	result := map[string]interface{}{"success_count": successCount}
+	if len(errs) > 0 {
+		result["errors"] = errs
+	}
+	return result, nil
+}
+
+// cancelAllTaskBatchSize bounds the IN-clause size when loading the latest
+// ingestion tasks for a dataset-wide cancel, keeping the query within the
+// database driver's prepared-statement parameter limit even for very large
+// queues.
+var cancelAllTaskBatchSize = 1000
+
+// chunkDocumentIDs splits ids into batches of at most size. A non-positive size
+// is treated as 1. Order and membership are preserved across the batches.
+func chunkDocumentIDs(ids []string, size int) [][]string {
+	if size <= 0 {
+		size = 1
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var batches [][]string
+	for i := 0; i < len(ids); i += size {
+		end := i + size
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batches = append(batches, ids[i:end])
+	}
+	return batches
+}
+
+// cancellableStatuses returns the subset of runStatuses that RequestStopScoped can
+// actually transition (CREATED/SCHEDULED/RUNNING). It scopes the per-task stop so
+// a request naming a terminal or derived status (COMPLETED, UNSTART) selects
+// documents via the list query but is never reported as cancelled. If none of the
+// requested statuses are stoppable the result is empty, which RequestStopScoped
+// treats as "cancel nothing".
+func cancellableStatuses(runStatuses []string) []string {
+	out := make([]string, 0, len(runStatuses))
+	for _, st := range runStatuses {
+		switch st {
+		case common.CREATED, common.SCHEDULED, common.RUNNING:
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// StopParseDocumentsAll stops parsing for every document in a dataset whose
+// latest ingestion task matches one of the supplied run statuses. An empty
+// runStatuses defaults to DefaultCancelRunStatuses. The matching document IDs are
+// resolved server-side with a single unpaginated list query (no client-side
+// pagination), then cancelled in bulk: one batch task lookup followed by a
+// RequestStop per active task. This keeps the work O(1) with respect to the
+// number of documents, avoiding the previous filter-and-paginate cancel loop.
+func (s *DocumentService) StopParseDocumentsAll(ctx context.Context, datasetID string, runStatuses []string) (map[string]interface{}, error) {
+	if len(runStatuses) == 0 {
+		runStatuses = common.DefaultCancelRunStatuses
+	}
+
+	ids, err := s.ListDocumentIDsByDatasetIDWithOptions(ctx, dao.DocumentListOptions{
+		KbID:        datasetID,
+		RunStatuses: runStatuses,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// A document may map to multiple files (file2document), which would produce
+	// duplicate document IDs in the list; collapse them so each document is
+	// cancelled and counted at most once.
+	ids = common.Deduplicate(ids)
+	if len(ids) == 0 {
+		return map[string]interface{}{"success_count": 0}, nil
+	}
+	for _, batch := range chunkDocumentIDs(ids, cancelAllTaskBatchSize) {
+		docs, err := s.documentDAO.GetByIDs(ctx, dao.DB, batch)
+		if err != nil {
+			return nil, err
+		}
+		inDataset := make([]string, 0, len(docs))
+		for _, doc := range docs {
+			if doc == nil || doc.KbID != datasetID {
+				continue
+			}
+			inDataset = append(inDataset, doc.ID)
+		}
+		checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationRun, "")
+		for _, id := range inDataset {
+			if err := checkWrite(id); err != nil {
+				_, permissionErr := permissionresponse.Normalize(err)
+				return nil, permissionErr
+			}
+		}
+	}
+
+	// Load the latest task per document in bounded batches so the IN-clause never
+	// exceeds the driver's prepared-statement parameter limit, even for very
+	// large queues.
+	tasksByDoc := make(map[string]*entity.IngestionTask, len(ids))
+	for _, batch := range chunkDocumentIDs(ids, cancelAllTaskBatchSize) {
+		batchTasks, err := s.ingestionTaskDAO.GetLatestByDocumentIDs(ctx, dao.DB, batch)
+		if err != nil {
+			return nil, err
+		}
+		for docID, task := range batchTasks {
+			tasksByDoc[docID] = task
+		}
+	}
+
+	// The statuses RequestStopScoped is permitted to transition. Only queued or
+	// running states are actually stoppable; STOPPED/STOPPING are counted as
+	// idempotent successes when encountered out of scope, and terminal states
+	// (COMPLETED/FAILED) or any status that drifted out of the requested scope
+	// after the list query are left untouched. Restricting the scope to this set
+	// also neutralizes a request that names a non-cancellable status (e.g.
+	// COMPLETED), which the list query would otherwise select but which must
+	// never be reported as cancelled.
+	allowed := cancellableStatuses(runStatuses)
+
+	var errs []string
+	successCount := 0
+	for _, id := range ids {
+		task := tasksByDoc[id]
+		if task == nil {
+			// Selected by the status filter but has no ingestion task to stop:
+			// report as a failure rather than a misleading success (the sibling
+			// StopParseDocuments endpoint returns ErrParseNotRunning for the same
+			// situation).
+			errs = append(errs, fmt.Sprintf("document %s: can't stop parsing that has not started or already completed", id))
+			continue
+		}
+		// Hand the task to RequestStopScoped, which re-reads the current status
+		// and decides atomically with the transition. This closes the TOCTOU
+		// window between the list/lookup read above and the stop: a status that
+		// drifted out of the requested scope returns ErrTaskNotInScope and is not
+		// reported as cancelled.
+		got, err := s.ingestionTaskSvc.RequestStopScoped(ctx, task.ID, allowed)
+		if err != nil {
+			if errors.Is(err, service.ErrTaskNotInScope) {
+				// Already stopped/stopping (idempotent) or drifted out of scope:
+				// count an already-cancelled task as success, otherwise skip.
+				if got != nil && (got.Status == common.STOPPED || got.Status == common.STOPPING) {
+					successCount++
+				}
+				continue
+			}
+			errs = append(errs, err.Error())
 			continue
 		}
 		successCount++
@@ -680,7 +889,7 @@ func (s *DocumentService) updateDocumentStatusOnly(ctx context.Context, doc *ent
 	}
 
 	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, map[string]interface{}{"status": statusStr}); err != nil {
-		return errors.New("database error (Document update)")
+		return fmt.Errorf("database error (Document update): %w", err)
 	}
 
 	if s.docEngine != nil {

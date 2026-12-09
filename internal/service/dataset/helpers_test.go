@@ -6,9 +6,65 @@ import (
 	"strings"
 	"testing"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
 )
+
+func TestValidateDeclaredMetadataTypeChangesLocksRecordedTypes(t *testing.T) {
+	// A field the dataset already holds values for keeps its recorded type: the
+	// declaration may not drift away from it, or every later write would fail the
+	// type check the registry row enforces.
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ctx := t.Context()
+	if err := dao.NewDatasetMetadataFieldDAO().InsertIfAbsent(ctx, db, []*entity.DatasetMetadataField{
+		{TenantID: "tenant-1", KBID: "kb-1", Key: "author", Type: "string"},
+	}); err != nil {
+		t.Fatalf("insert field type: %v", err)
+	}
+
+	if err := validateDeclaredMetadataTypeChanges(ctx, db, "kb-1", map[string]string{"author": "string"}); err != nil {
+		t.Fatalf("the same type must stay allowed: %v", err)
+	}
+	if err := validateDeclaredMetadataTypeChanges(ctx, db, "kb-1", map[string]string{"author": "string", "new": "number"}); err != nil {
+		t.Fatalf("adding a field must stay allowed: %v", err)
+	}
+	if err := validateDeclaredMetadataTypeChanges(ctx, db, "kb-1", nil); err != nil {
+		t.Fatalf("removing every declaration must stay allowed: %v", err)
+	}
+	err := validateDeclaredMetadataTypeChanges(ctx, db, "kb-1", map[string]string{"author": "list"})
+	if err == nil || !strings.Contains(err.Error(), "cannot be changed") {
+		t.Fatalf("err = %v, want the type change refused", err)
+	}
+	if err := validateDeclaredMetadataTypeChanges(ctx, db, "kb-2", map[string]string{"author": "list"}); err != nil {
+		t.Fatalf("another dataset keeps its own types: %v", err)
+	}
+}
+
+func TestValidateBuiltInMetadataTypesOnlyAllowsText(t *testing.T) {
+	// update_time and file_name are written as text by the ingestion pipeline, so
+	// a list or number declaration would describe every value they write
+	// incorrectly (and be recorded as the field's contract).
+	config := func(fieldType string) map[string]any {
+		return map[string]any{"metadata": map[string]any{
+			"built_in_metadata": []any{map[string]any{"key": "file_name", "type": fieldType}},
+		}}
+	}
+	for _, accepted := range []string{"string", "time", ""} {
+		if err := validateBuiltInMetadataTypes(config(accepted)); err != nil {
+			t.Fatalf("built-in type %q must be accepted: %v", accepted, err)
+		}
+	}
+	for _, refused := range []string{"list", "number"} {
+		if err := validateBuiltInMetadataTypes(config(refused)); err == nil {
+			t.Fatalf("built-in type %q must be refused", refused)
+		}
+	}
+	if err := validateBuiltInMetadataTypes(map[string]any{}); err != nil {
+		t.Fatalf("a config without declarations must pass: %v", err)
+	}
+}
 
 // TestValidateParserID_AcceptsRegistryRefs verifies that every
 // canonical builtin pipeline id passes validation.
@@ -227,6 +283,9 @@ func TestDropUnscopedParserConfigKeys_NilAndEmpty(t *testing.T) {
 func TestDropUnscopedParserConfigKeys_DropsFlatKeys(t *testing.T) {
 	cfg := map[string]any{
 		"File":                         map[string]any{},
+		"Extractor":                    map[string]any{},
+		"extractor_0":                  map[string]any{},
+		"compiler_0":                   map[string]any{},
 		"chunk_token_num":              float64(128),
 		"delimiter":                    "\n",
 		"metadata":                     map[string]any{},
@@ -236,7 +295,7 @@ func TestDropUnscopedParserConfigKeys_DropsFlatKeys(t *testing.T) {
 	}
 	dropped := DropUnscopedParserConfigKeys(cfg)
 	sort.Strings(dropped)
-	want := []string{"File", "chunk_token_num", "delimiter", "metadata", "parent_child"}
+	want := []string{"Extractor", "File", "chunk_token_num", "compiler_0", "delimiter", "extractor_0", "metadata", "parent_child"}
 	if !reflect.DeepEqual(dropped, want) {
 		t.Fatalf("dropped = %#v, want %#v", dropped, want)
 	}
@@ -510,7 +569,9 @@ func TestPreserveDatasetParserConfigState_FallsBackWhenIncomingNotMap(t *testing
 					"metadata": incomingMetadata,
 				},
 			}
-			got := preserveDatasetParserConfigState(entity.JSONMap{}, existing, incoming)
+			got := preserveDatasetParserConfigState(entity.JSONMap{
+				"Extractor:AutoExtractDefault": map[string]any{},
+			}, existing, incoming)
 			meta, ok := got["metadata"].(map[string]any)
 			if !ok {
 				t.Fatalf("expected existing modular metadata preserved, got %#v", got["metadata"])
@@ -520,6 +581,38 @@ func TestPreserveDatasetParserConfigState_FallsBackWhenIncomingNotMap(t *testing
 				t.Fatalf("expected existing_field preserved, got %#v", meta["metadata"])
 			}
 		})
+	}
+}
+
+func TestPreserveDatasetParserConfigState_IgnoresStaleExtractor(t *testing.T) {
+	existing := entity.JSONMap{
+		"Extractor:AutoExtractDefault": map[string]any{
+			"metadata": map[string]any{
+				"enabled":           true,
+				"metadata":          []any{map[string]any{"key": "current_field", "type": "string"}},
+				"built_in_metadata": []any{},
+			},
+		},
+	}
+	incoming := map[string]interface{}{
+		"Extractor:Old": map[string]any{
+			"metadata": map[string]any{
+				"enabled":           true,
+				"metadata":          []any{map[string]any{"key": "stale_field", "type": "string"}},
+				"built_in_metadata": []any{},
+			},
+		},
+	}
+	got := preserveDatasetParserConfigState(entity.JSONMap{
+		"Extractor:AutoExtractDefault": map[string]any{},
+	}, existing, incoming)
+	meta, ok := got["metadata"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected current modular metadata, got %#v", got["metadata"])
+	}
+	fields, ok := meta["metadata"].([]any)
+	if !ok || len(fields) != 1 || fields[0].(map[string]any)["key"] != "current_field" {
+		t.Fatalf("expected current_field to win over stale Extractor, got %#v", meta["metadata"])
 	}
 }
 
@@ -542,7 +635,9 @@ func TestPreserveDatasetParserConfigState_UsesValidIncomingMap(t *testing.T) {
 			},
 		},
 	}
-	got := preserveDatasetParserConfigState(entity.JSONMap{}, existing, incoming)
+	got := preserveDatasetParserConfigState(entity.JSONMap{
+		"Extractor:AutoExtractDefault": map[string]any{},
+	}, existing, incoming)
 	meta, ok := got["metadata"].(map[string]any)
 	if !ok {
 		t.Fatalf("expected modular metadata map, got %#v", got["metadata"])
@@ -550,5 +645,80 @@ func TestPreserveDatasetParserConfigState_UsesValidIncomingMap(t *testing.T) {
 	fields, ok := meta["metadata"].([]any)
 	if !ok || len(fields) != 1 || fields[0].(map[string]any)["key"] != "incoming_field" {
 		t.Fatalf("expected incoming_field to be used, got %#v", meta["metadata"])
+	}
+}
+
+// --- validateMetadataConfigTypes ---
+
+func TestValidateMetadataConfigTypes_AcceptsOneTypePerKey(t *testing.T) {
+	metadata := []map[string]interface{}{
+		{"key": "author", "type": "string"},
+		{"key": "tags", "type": "list"},
+	}
+	builtIn := []map[string]interface{}{
+		{"key": "author", "type": "string"},
+	}
+	if err := validateMetadataConfigTypes(metadata, builtIn); err != nil {
+		t.Fatalf("expected nil, got %v", err)
+	}
+}
+
+func TestValidateMetadataConfigTypes_RejectsConflictingTypes(t *testing.T) {
+	metadata := []map[string]interface{}{
+		{"key": "tags", "type": "list"},
+	}
+	builtIn := []map[string]interface{}{
+		{"key": "tags", "type": "string"},
+	}
+	err := validateMetadataConfigTypes(metadata, builtIn)
+	if err == nil {
+		t.Fatal("expected an error for one key declared as two types")
+	}
+	if !strings.Contains(err.Error(), `"tags"`) {
+		t.Fatalf("error = %v, want it to name the field", err)
+	}
+}
+
+func TestValidateMetadataConfigTypes_ComparesMeaningsNotSpellings(t *testing.T) {
+	// "String" and "string" are one declaration, and a key declared without a type
+	// is a string field (the default every reader applies) - neither is a conflict.
+	metadata := []map[string]interface{}{
+		{"key": "author", "type": "String"},
+		{"key": "note"},
+	}
+	builtIn := []map[string]interface{}{
+		{"key": "author", "type": " string "},
+		{"key": "note", "type": "STRING"},
+	}
+	if err := validateMetadataConfigTypes(metadata, builtIn); err != nil {
+		t.Fatalf("case and an absent type must not be reported as a conflict: %v", err)
+	}
+}
+
+func TestValidateMetadataConfigTypes_RejectsAnUntypedDeclarationAgainstAnotherType(t *testing.T) {
+	// A key declared without a type is a string field, so declaring it as a list in
+	// the other list is still two types for one key.
+	metadata := []map[string]interface{}{
+		{"key": "tags"},
+	}
+	builtIn := []map[string]interface{}{
+		{"key": "tags", "type": "list"},
+	}
+	if err := validateMetadataConfigTypes(metadata, builtIn); err == nil {
+		t.Fatal("expected an error for a string declaration and a list declaration of one key")
+	}
+}
+
+func TestValidateMetadataConfigTypes_IgnoresTypesTheVocabularyRejects(t *testing.T) {
+	// A type no metadata field supports is rejected by the config validation on its
+	// own; the duplicate check must not report it as a conflict between spellings.
+	metadata := []map[string]interface{}{
+		{"key": "score", "type": "bool"},
+	}
+	builtIn := []map[string]interface{}{
+		{"key": "score", "type": "number"},
+	}
+	if err := validateMetadataConfigTypes(metadata, builtIn); err != nil {
+		t.Fatalf("an unsupported type must not be compared here: %v", err)
 	}
 }

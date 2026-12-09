@@ -16,29 +16,47 @@ const mockSave = jest.fn();
 const mockTranslate = (key: string) => key;
 const mockInitialValues = {
   name: 'Dataset',
+  embedding_model: 'embedding',
+  pagerank: 0,
   parse_type: 1,
   parser_id: 'general',
   pipeline_id: '',
   pipeline_version_id: '',
   parser_config: { 'Parser:One': { value: 1 } },
 };
-let mockDataset = { id: 'kb-1', document_count: 2, chunk_count: 0 };
+let mockDataset = {
+  id: 'kb-1',
+  document_count: 2,
+  chunk_count: 0,
+  operator_permission: 4,
+};
 const mockSourceData: unknown[] = [];
+// What the version-diff seam hands the page. The real seam is build-specific
+// (the open-source build ships a stub that yields no defaults), so it is pinned
+// here: the test asserts the page forwards whatever the seam produced.
+const mockParserConfigDefaults = { 'Parser:One': { value: 7 } };
 
 jest.mock('react-i18next', () => ({
+  ...jest.requireActual('react-i18next'),
   useTranslation: () => ({ t: mockTranslate }),
 }));
 jest.mock('@/services/knowledge-service', () => ({
   applyDatasetParserConfig: jest.fn(),
 }));
+jest.mock('@/ee/hooks/use-parser-config-defaults', () => ({
+  useParserConfigDefaults: () => mockParserConfigDefaults,
+}));
 jest.mock('@/components/ui/message', () => ({
   __esModule: true,
   default: { success: jest.fn() },
 }));
-jest.mock('./form-schema', () => {
-  const { z } = require('zod');
-  return { formSchema: z.object({}).passthrough() };
-});
+jest.mock('@/hooks/use-knowledge-request', () => ({
+  useFetchDatasetPipelineConfiguration: () => ({
+    data: mockDataset,
+    loading: false,
+  }),
+}));
+jest.mock('@/components/compilation-template-form-field', () => ({}));
 jest.mock('./hooks', () => ({
   useFetchDatasetSettingOnMount: (form: {
     reset: (values: unknown) => void;
@@ -74,9 +92,11 @@ jest.mock('./general-form', () => ({
     );
   },
 }));
-jest.mock('@/components/parser-select', () => ({ ParserSelect: () => null }));
-jest.mock('@/components/pipeline-version-select', () => ({
-  PipelineVersionSelect: () => null,
+jest.mock('@/components/parser-tree-select', () => ({
+  ParserTreeSelect: () => null,
+}));
+jest.mock('@/components/parser-tree-select/use-parser-tree-data', () => ({
+  useParserTreeData: () => ({ selectedLeafExists: true, loading: false }),
 }));
 jest.mock('@/components/pipeline-operator-tabs', () => ({
   __esModule: true,
@@ -98,17 +118,36 @@ jest.mock('@/hooks/use-parser-options', () => ({
 }));
 jest.mock('@/hooks/use-pipeline-operator', () => ({
   useActiveTab: () => ({ activeTab: '', setActiveTab: jest.fn() }),
-  usePipelineOperatorNodes: () => ({ operatorNodes: [], loading: false }),
+  usePipelineOperatorNodes: jest.requireActual('@/hooks/use-pipeline-operator')
+    .usePipelineOperatorNodes,
   useResetParserConfigOnPipelineChange: jest.fn(),
 }));
+let mockDefinition: {
+  dsl?: { components: object };
+  loading: boolean;
+} = { loading: false };
+let mockVersionList: { data: { id: string }[]; loading: boolean } = {
+  data: [],
+  loading: false,
+};
+jest.mock('@/hooks/use-agent-request', () => ({
+  useFetchPipelineDslByPipelineId: () => mockDefinition,
+}));
+jest.mock('@/ee/hooks/use-pipeline-operator-private', () => ({
+  usePipelineOperatorNodesPrivate: () => ({
+    operatorNodes: [],
+    loading: false,
+  }),
+}));
 jest.mock('@/utils/pipeline-operator', () => ({
+  ...jest.requireActual('@/utils/pipeline-operator'),
   buildParserConfigFromNodes: () => ({}),
 }));
 jest.mock('./parser-config', () => ({
   normalizeParserConfigForComparison: (config: unknown) => config,
 }));
-jest.mock('@/hooks/use-agent-request', () => ({
-  useFetchCanvasVersionList: () => ({ data: [] }),
+jest.mock('@/hooks/use-pipeline-version-request', () => ({
+  useFetchPipelineVersionList: () => mockVersionList,
 }));
 jest.mock('./use-reveal-submit-errors', () => ({
   useRevealSubmitErrors: () => ({}),
@@ -130,11 +169,11 @@ function setup() {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <DatasetSetting />
-    </QueryClientProvider>,
-  );
+  return render(<DatasetSetting />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
 }
 
 function saveParserChanges() {
@@ -147,6 +186,11 @@ function saveParserChanges() {
 }
 
 beforeEach(() => {
+  mockInitialValues.parse_type = 1;
+  mockInitialValues.pipeline_id = '';
+  mockInitialValues.pipeline_version_id = '';
+  mockVersionList = { data: [], loading: false };
+  mockDefinition = { loading: false };
   mockSave.mockReset().mockResolvedValue({ code: 0 });
   mockApply.mockReset().mockResolvedValue(
     response({
@@ -159,7 +203,23 @@ beforeEach(() => {
       },
     }),
   );
-  mockDataset = { id: 'kb-1', document_count: 2, chunk_count: 0 };
+  mockDataset = {
+    id: 'kb-1',
+    document_count: 2,
+    chunk_count: 0,
+    operator_permission: 4,
+  };
+});
+
+it('renders settings without the dataset configuration page header', () => {
+  setup();
+
+  expect(
+    screen.queryByText('knowledgeDetails.nextConfiguration'),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByText('knowledgeConfiguration.titleDescription'),
+  ).not.toBeInTheDocument();
 });
 
 it('saves before prompting, including existing files without chunks, and defaults to No', async () => {
@@ -206,7 +266,11 @@ it('applies the saved settings only after Yes', async () => {
   await screen.findByRole('alertdialog');
   expect(mockApply).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'common.yes' }));
-  await waitFor(() => expect(mockApply).toHaveBeenCalledWith('kb-1'));
+  await waitFor(() =>
+    // The tabs' starting values travel with the apply, so the server can tell a
+    // parameter the form preset from one the user chose.
+    expect(mockApply).toHaveBeenCalledWith('kb-1', mockParserConfigDefaults),
+  );
   await waitFor(() =>
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument(),
   );
@@ -307,4 +371,52 @@ it('disables both choices while applying settings', async () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument(),
   );
   expect(mockApply).toHaveBeenCalledTimes(1);
+});
+
+it('blocks a name-only submit until the latest custom version and definition have loaded', async () => {
+  mockInitialValues.parse_type = 2;
+  mockInitialValues.pipeline_id = 'custom';
+  mockVersionList = { data: [], loading: true };
+  const { rerender } = setup();
+  const refresh = () => rerender(<DatasetSetting />);
+  const save = screen.getByRole('button', {
+    name: 'knowledgeConfiguration.save',
+  });
+  const submitForm = () =>
+    act(async () => {
+      fireEvent.submit(save.closest('form')!);
+    });
+  fireEvent.change(screen.getByLabelText('name'), {
+    target: { value: 'Renamed' },
+  });
+  expect(save).toBeDisabled();
+  await submitForm();
+  expect(mockSave).not.toHaveBeenCalled();
+  mockVersionList = { data: [{ id: 'latest' }], loading: false };
+  mockDefinition = { loading: false };
+  refresh();
+  await submitForm();
+  expect(mockSave).not.toHaveBeenCalled();
+  mockDefinition = {
+    dsl: {
+      components: {
+        'Parser:One': { obj: { component_name: 'Parser', params: {} } },
+      },
+    },
+    loading: false,
+  };
+  refresh();
+  await waitFor(() => expect(save).toBeEnabled());
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(mockSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Renamed',
+        pipeline_version_id: 'latest',
+        parser_config: mockInitialValues.parser_config,
+      }),
+      mockParserConfigDefaults,
+    ),
+  );
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
 });

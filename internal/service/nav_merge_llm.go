@@ -24,6 +24,7 @@ import (
 
 	modelModule "ragflow/internal/entity/models"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/permission"
 )
 
 // navNamingTemperature is the decoding temperature Python pins for both cluster
@@ -42,7 +43,7 @@ const navNamingMaxRetries = 2
 // It sits next to NavEmbedder in the service package, not with the seam it
 // implements, because it needs ModelFactory and no inner package may
 // import service: service already imports nlp (chat_pipeline, deep_researcher,
-// memory) and nav (dataset_artifact_service). The nav package is deliberately a
+// memory) and nav (datasetartifact). The nav package is deliberately a
 // dependency-light leaf — the agent tool layer and the nlp implementation both
 // depend on it — so only the seam lives there and the model-backed adapters stay
 // out here. Moving this type into nav would need the model access reduced to an
@@ -225,15 +226,14 @@ func navChatText(ctx context.Context, modelFactory *ModelFactory, tenantID, mode
 	if modelFactory == nil {
 		return "", fmt.Errorf("datasetnav: model factory not initialized")
 	}
-	access := Identity{TenantID: tenantID}
 	var (
 		chatModel *modelModule.ChatModel
 		err       error
 	)
 	if strings.TrimSpace(modelRef) == "" {
-		chatModel, err = modelFactory.NewDefaultChatModel(ctx, access)
+		chatModel, err = modelFactory.NewDefaultChatModel(permission.WithTenantID(ctx, tenantID))
 	} else {
-		chatModel, err = modelFactory.NewChatModel(ctx, access, modelRef)
+		chatModel, err = modelFactory.NewChatModel(permission.WithTenantID(ctx, tenantID), modelRef)
 	}
 	if err != nil {
 		return "", err

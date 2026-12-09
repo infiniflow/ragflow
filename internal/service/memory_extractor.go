@@ -16,11 +16,10 @@
 
 // memory_extractor.go — async memory extraction worker.
 //
-// Port of the Python task-executor memory path:
+// The worker covers the memory path:
 //
-//	rag/svr/task_executor.py:handle_task (task_type == "memory")
-//	api/db/joint_services/memory_message_service.py:
-//	    handle_save_to_memory_task / save_extracted_to_memory_only / extract_by_llm
+//	handle_task (task_type == "memory")
+//	handle_save_to_memory_task / save_extracted_to_memory_only / extract_by_llm
 //
 // queueSaveToMemoryTask persists the raw message and publishes a
 // task_type="memory" TaskMessage on the NATS tasks.RAGFLOW subject. The
@@ -29,9 +28,8 @@
 // executeMemoryTask), which runs LLM extraction for the non-raw memory types
 // configured on the memory and persists the extracted messages with source_id
 // pointing at the raw message so listMemoryMessages can aggregate them under
-// `extract`. Publishing over NATS (instead of the Python te.*.common Redis
-// stream) keeps Go out of the Python executor's queue and removes the
-// cross-consumer contention that previously stole Python dataflow tasks.
+// `extract`. Publishing over NATS instead of a Redis stream keeps the worker
+// path isolated and removes cross-consumer contention.
 package service
 
 import (
@@ -48,6 +46,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -417,6 +416,11 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 	if err != nil {
 		return nil, classifyMemoryTaskDependencyError(err)
 	}
+	// Attribute the extraction's model usage to the memory owner: the
+	// scheduler context carries no identity, so without this stamp the
+	// usage rows from the LLM and embedding calls below would record an
+	// empty user_id and user_email.
+	ctx = permission.WithIdentity(ctx, mem.Memory.UserID, mem.Memory.TenantID)
 	memoryTypes := mem.MemoryType
 	if len(memoryTypes) == 0 {
 		memoryTypes = dao.GetMemoryTypeHuman(mem.Memory.MemoryType)
@@ -457,6 +461,9 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 	if err != nil {
 		return classifyMemoryTaskDependencyError(err)
 	}
+	// Same identity stamp as extractMemoryTask: the embedding call below
+	// must be attributed to the memory owner.
+	ctx = permission.WithIdentity(ctx, mem.Memory.UserID, mem.Memory.TenantID)
 	messages := make([]map[string]any, 0, len(extracted))
 	for _, item := range extracted {
 		messages = append(messages, buildExtractedMessage(task.SourceID, task.MemoryID, msg, item))
@@ -496,14 +503,40 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	if mem.TenantLLMID != nil && *mem.TenantLLMID != "" {
 		llmRef = *mem.TenantLLMID
 	}
-	chatModel, err := NewModelFactory().NewChatModel(ctx, Identity{TenantID: mem.TenantID}, llmRef)
-	if err != nil {
+	// The classification pre-resolve also seeds the failover orchestration:
+	// its model becomes the first attempt, so a successful classification
+	// probe is never thrown away and re-resolved against a possibly different
+	// member (which could fail transiently and degrade the extraction to an
+	// empty result).
+	var seed *models.ChatModel
+	resolveChatModel := func(ctx context.Context) (*models.ChatModel, error) {
+		if seed != nil {
+			model := seed
+			seed = nil // one-shot: later attempts re-resolve from llmRef
+			return model, nil
+		}
+		return NewModelFactory().NewChatModel(permission.WithTenantID(ctx, mem.TenantID), llmRef)
+	}
+	// Keep the original classification for a resolution failure: confirmed
+	// missing dependencies stay permanent, transient lookups stay retriable.
+	if _, err := resolveChatModel(permission.WithTenantID(ctx, mem.TenantID)); err != nil {
 		return nil, fmt.Errorf("resolve chat model: %w", classifyMemoryTaskDependencyError(err))
 	}
 
 	_ = s.updateTaskProgress(ctx, taskID, 0.15, "Prepared prompts and LLM.")
 	temperature := mem.Temperature
-	resp, err := chatModel.ChatWithMessages(ctx, messages, &models.ChatConfig{Temperature: &temperature}, nil)
+	// Group failover: a gp- reference whose member fails the extraction call
+	// flips inactive and retries on the next member. Exhaustion still lands
+	// in the empty-extraction outcome below, the same as one failed call.
+	var resp *models.ChatResponse
+	err := dao.InvokeWithGroupFailover(ctx, s.db, mem.TenantID, entity.ModelTypeChat, llmRef,
+		resolveChatModel, resolveChatModel,
+		func(ctx context.Context, chatModel *models.ChatModel) error {
+			r, callErr := chatModel.ChatWithMessages(ctx, messages, &models.ChatConfig{Temperature: &temperature}, nil)
+			resp = r
+			return callErr
+		}, func(m *models.ChatModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, fmt.Errorf("%w: chat model: %w", errMemoryChatCall, err)
 	}
