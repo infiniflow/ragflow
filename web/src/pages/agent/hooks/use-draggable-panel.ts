@@ -21,7 +21,7 @@ import {
   useEffect,
   useRef,
   useState,
-} from "react";
+} from 'react';
 
 export type PanelOffset = { x: number; y: number };
 
@@ -163,8 +163,8 @@ export function useDraggablePanel<T extends HTMLElement = HTMLDivElement>(
       }
     };
     onResize();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
   }, [topInset, update]);
 
   const panelStyle: CSSProperties = {

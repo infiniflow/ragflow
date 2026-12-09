@@ -14,19 +14,19 @@
  *  limitations under the License.
  */
 
-import { fireEvent, render, screen } from "@testing-library/react";
-import { clampPanelDelta, useDraggablePanel } from "./use-draggable-panel";
+import { fireEvent, render, screen } from '@testing-library/react';
+import { clampPanelDelta, useDraggablePanel } from './use-draggable-panel';
 
 const bounds = { left: 0, top: 84, right: 1000, bottom: 700 };
 
-describe("clampPanelDelta", () => {
+describe('clampPanelDelta', () => {
   const rect = { left: 700, top: 100, right: 940, bottom: 500 };
 
-  it("passes through moves that stay inside the bounds", () => {
+  it('passes through moves that stay inside the bounds', () => {
     expect(clampPanelDelta(rect, bounds, -200, 50)).toEqual({ x: -200, y: 50 });
   });
 
-  it("stops at the edges and below the header", () => {
+  it('stops at the edges and below the header', () => {
     expect(clampPanelDelta(rect, bounds, 500, 500)).toEqual({ x: 60, y: 200 });
     expect(clampPanelDelta(rect, bounds, -5000, -5000)).toEqual({
       x: -700,
@@ -48,7 +48,7 @@ function Harness() {
   );
 }
 
-describe("useDraggablePanel", () => {
+describe('useDraggablePanel', () => {
   beforeAll(() => {
     // jsdom has no layout nor pointer capture.
     HTMLElement.prototype.setPointerCapture = jest.fn();
@@ -67,16 +67,16 @@ describe("useDraggablePanel", () => {
     }
   });
 
-  it("moves the panel by the pointer delta and does not leak events to the canvas", () => {
+  it('moves the panel by the pointer delta and does not leak events to the canvas', () => {
     const outer = jest.fn();
     render(
       <div onPointerDown={outer} onPointerMove={outer}>
         <Harness />
       </div>,
     );
-    const panel = screen.getByTestId("panel");
-    const container = screen.getByTestId("container");
-    jest.spyOn(container, "getBoundingClientRect").mockReturnValue({
+    const panel = screen.getByTestId('panel');
+    const container = screen.getByTestId('container');
+    jest.spyOn(container, 'getBoundingClientRect').mockReturnValue({
       left: 0,
       top: 0,
       right: 1000,
@@ -87,7 +87,7 @@ describe("useDraggablePanel", () => {
       y: 0,
       toJSON: () => ({}),
     });
-    jest.spyOn(panel, "getBoundingClientRect").mockReturnValue({
+    jest.spyOn(panel, 'getBoundingClientRect').mockReturnValue({
       left: 700,
       top: 100,
       right: 940,
@@ -98,7 +98,7 @@ describe("useDraggablePanel", () => {
       y: 100,
       toJSON: () => ({}),
     });
-    const handle = screen.getByTestId("handle");
+    const handle = screen.getByTestId('handle');
     fireEvent.pointerDown(handle, {
       pointerId: 1,
       button: 0,
@@ -106,19 +106,19 @@ describe("useDraggablePanel", () => {
       clientY: 110,
     });
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 700, clientY: 160 });
-    expect(panel.style.transform).toBe("translate3d(-100px, 50px, 0)");
+    expect(panel.style.transform).toBe('translate3d(-100px, 50px, 0)');
     fireEvent.pointerUp(handle, { pointerId: 1 });
     // Nothing reached the canvas while dragging.
     expect(outer).not.toHaveBeenCalled();
     // After release the panel stays where it is.
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 0, clientY: 0 });
-    expect(panel.style.transform).toBe("translate3d(-100px, 50px, 0)");
+    expect(panel.style.transform).toBe('translate3d(-100px, 50px, 0)');
   });
 
-  it("leaves inputs untouched", () => {
+  it('leaves inputs untouched', () => {
     render(<Harness />);
-    const input = screen.getByTestId("input") as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "abc" } });
-    expect(input.value).toBe("abc");
+    const input = screen.getByTestId('input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'abc' } });
+    expect(input.value).toBe('abc');
   });
 });
