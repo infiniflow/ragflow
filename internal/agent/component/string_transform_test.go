@@ -485,3 +485,67 @@ func TestStringTransform_MergeDoesNotRescanFirstPassValues(t *testing.T) {
 		t.Errorf("first-pass value was rescanned: got %q, want %q", got, want)
 	}
 }
+
+// TestStringTransform_MergeUnsetRefDoesNotBlockOthers: a ref with no value,
+// such as a webhook body field the caller left out, renders as "" and every
+// other ref is still resolved, instead of the raw {{cpn@var}} text reaching
+// the next node.
+func TestStringTransform_MergeUnsetRefDoesNotBlockOthers(t *testing.T) {
+	cases := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{"one of two unset", "Name: {{begin@body.name}}, note: {{begin@body.note}}", "Name: Ada, note: "},
+		{"only ref unset", "Note: {{begin@body.note}}", "Note: "},
+		{"unset sys ref", "{{sys.missing}}-{{begin@body.name}}", "-Ada"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewStringTransformComponent(map[string]any{
+				"method":     "merge",
+				"delimiters": []string{","},
+				"script":     tc.script,
+			})
+			if err != nil {
+				t.Fatalf("NewStringTransformComponent: %v", err)
+			}
+			state := canvas.NewCanvasState("run-unset", "task-unset")
+			state.Outputs["begin"] = map[string]any{"body": map[string]any{"name": "Ada"}}
+			ctx := canvas.WithState(t.Context(), state)
+
+			out, err := c.Invoke(ctx, nil, map[string]any{})
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if got := out["result"]; got != tc.want {
+				t.Errorf("merge %q: got %q, want %q", tc.script, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestStringTransform_MergeKeepsAliasTextOutsideIteration: with no iteration
+// running, {item} and {index} are plain text, and they must not stop the real
+// reference next to them from resolving.
+func TestStringTransform_MergeKeepsAliasTextOutsideIteration(t *testing.T) {
+	c, err := NewStringTransformComponent(map[string]any{
+		"method":     "merge",
+		"delimiters": []string{","},
+		"script":     "{item}/{index} {{Agent:A@content}}",
+	})
+	if err != nil {
+		t.Fatalf("NewStringTransformComponent: %v", err)
+	}
+	state := canvas.NewCanvasState("run-alias", "task-alias")
+	state.Outputs["Agent:A"] = map[string]any{"content": "alpha"}
+	ctx := canvas.WithState(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, map[string]any{})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, want := out["result"], "{item}/{index} alpha"; got != want {
+		t.Errorf("merge outside an iteration: got %q, want %q", got, want)
+	}
+}
