@@ -90,9 +90,34 @@ func TestFormatMemoryTimeKeepsParsedWallClock(t *testing.T) {
 // callers passing time.Now() persist server-local wall clock.
 func TestFormatMemoryTimeFallbackKeepsFallbackLocation(t *testing.T) {
 	fallback := time.Date(2026, 8, 20, 10, 5, 0, 0, time.FixedZone("UTC+8", 8*3600))
-	for _, value := range []string{"", "   ", "not a timestamp"} {
+	for _, value := range []string{"", "   ", "not a timestamp", "0000-07-16", "0000-07-16 00:00:00", "0000-07-16T00:00:00Z"} {
 		if got := formatMemoryTime(value, fallback); got != "2026-08-20 10:05:00" {
 			t.Fatalf("formatMemoryTime(%q) = %q, want fallback wall clock %q", value, got, "2026-08-20 10:05:00")
+		}
+	}
+}
+
+func TestNormalizeMemoryTimeRejectsOutOfRangeYear(t *testing.T) {
+	for _, value := range []string{"0000-07-16", "0000-07-16 00:00:00", "0000-07-16T00:00:00", "0000-07-16T00:00:00Z"} {
+		if got, ok := normalizeMemoryTime(value); ok || got != "" {
+			t.Fatalf("normalizeMemoryTime(%q) = (%q, %t), want (\"\", false)", value, got, ok)
+		}
+		if got, err := NormalizeConversationAt(value); err == nil || got != "" {
+			t.Fatalf("NormalizeConversationAt(%q) = (%q, %v), want error", value, got, err)
+		}
+	}
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{value: "0001-01-01", want: "0001-01-01 00:00:00"},
+		{value: "9999-12-31", want: "9999-12-31 00:00:00"},
+	} {
+		if got, ok := normalizeMemoryTime(tc.value); !ok || got != tc.want {
+			t.Fatalf("normalizeMemoryTime(%q) = (%q, %t), want (%q, true)", tc.value, got, ok, tc.want)
+		}
+		if got, err := NormalizeConversationAt(tc.value); err != nil || got != tc.want {
+			t.Fatalf("NormalizeConversationAt(%q) = (%q, %v), want (%q, nil)", tc.value, got, err, tc.want)
 		}
 	}
 }
@@ -186,6 +211,7 @@ func TestMaterializeMemoryExtractionInvalidAtStaysValidWhenUnparseable(t *testin
 		want      any
 	}{
 		{name: "unparseable", invalidAt: "last summer", want: nil},
+		{name: "year zero", invalidAt: "0000-07-16 00:00:00", want: nil},
 		{name: "empty", invalidAt: "", want: nil},
 		{name: "parseable", invalidAt: "2026-12-31T23:59:59+08:00", want: "2026-12-31 23:59:59"},
 	} {
@@ -200,6 +226,29 @@ func TestMaterializeMemoryExtractionInvalidAtStaysValidWhenUnparseable(t *testin
 				t.Fatalf("invalid_at = %#v, want %#v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestMaterializeMemoryExtractionDropsInvalidOccurredWindow(t *testing.T) {
+	now := time.Date(2026, 8, 20, 10, 5, 0, 0, time.Local)
+	materialized := materializeMemoryExtraction(t.Context(), []extractedMemory{{
+		MessageType:   "memory_facts",
+		Content:       "User's birthday is July 16 | When: July 16",
+		ValidAt:       "0000-07-16",
+		OccurredStart: "0000-07-16",
+		OccurredEnd:   "0000-07-16",
+		InvalidAt:     "0000-07-16",
+	}}, now, nil)
+
+	got := materialized[0]
+	if got.ValidAt != "2026-08-20 10:05:00" {
+		t.Fatalf("ValidAt = %q, want reference fallback", got.ValidAt)
+	}
+	if got.OccurredStart != "" || got.OccurredEnd != "" {
+		t.Fatalf("occurred window = %q..%q, want empty", got.OccurredStart, got.OccurredEnd)
+	}
+	if got.InvalidAt != "" {
+		t.Fatalf("InvalidAt = %q, want empty", got.InvalidAt)
 	}
 }
 

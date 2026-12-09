@@ -72,7 +72,7 @@ func NormalizeConversationAt(value string) (string, error) {
 		"2006-01-02T15:04:05",
 		"2006-01-02",
 	} {
-		if parsed, err := time.ParseInLocation(layout, value, time.Local); err == nil {
+		if parsed, err := time.ParseInLocation(layout, value, time.Local); err == nil && isValidMemoryTime(parsed) {
 			return parsed.Format(memoryTimeLayout), nil
 		}
 	}
@@ -737,16 +737,15 @@ func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemor
 		if parsed, err := time.ParseInLocation(memoryTimeLayout, item.ValidAt, time.Local); err == nil && parsed.After(reference) {
 			item.ValidAt = anchor
 		}
-		// The occurrence window shares valid_at's clamp: an event the model dated
-		// after the turn speaks about is dated at the turn, so the timeline stays
-		// ordered by conversation.
-		if strings.TrimSpace(item.OccurredStart) == "" {
-			item.OccurredStart = ""
-		} else {
-			item.OccurredStart = formatMemoryTime(item.OccurredStart, reference)
+		// Invalid or year-0000 occurred_start clears to "" rather than fabricating the
+		// conversation timestamp; a valid future occurrence still clamps to the turn.
+		if normalized, ok := normalizeMemoryTime(item.OccurredStart); ok {
+			item.OccurredStart = normalized
 			if parsed, err := time.ParseInLocation(memoryTimeLayout, item.OccurredStart, time.Local); err == nil && parsed.After(reference) {
 				item.OccurredStart = anchor
 			}
+		} else {
+			item.OccurredStart = ""
 		}
 		// An ended event keeps its end; a missing one stays missing (the event is
 		// still going on) and is not replaced by the extraction clock.
@@ -766,7 +765,7 @@ func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemor
 // moment extraction runs (a live turn).
 func memoryReferenceTime(msg MemoryMessage) time.Time {
 	if msg.CreatedAt != "" {
-		if parsed, err := time.ParseInLocation(memoryTimeLayout, msg.CreatedAt, time.Local); err == nil {
+		if parsed, err := time.ParseInLocation(memoryTimeLayout, msg.CreatedAt, time.Local); err == nil && isValidMemoryTime(parsed) {
 			return parsed
 		}
 	}
@@ -985,6 +984,12 @@ func formatMemoryTime(value string, fallback time.Time) string {
 	return fallback.Format(memoryTimeLayout)
 }
 
+// isValidMemoryTime rejects years outside [1, 9999] that ES's yyyy format rejects.
+func isValidMemoryTime(t time.Time) bool {
+	y := t.Year()
+	return y >= 1 && y <= 9999
+}
+
 // normalizeMemoryTime parses an explicit LLM-supplied timestamp without a
 // runtime fallback. Its result is suitable for a stable document fingerprint.
 func normalizeMemoryTime(value string) (string, bool) {
@@ -994,6 +999,9 @@ func normalizeMemoryTime(value string) (string, bool) {
 	}
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
 		if t, err := time.Parse(layout, v); err == nil {
+			if !isValidMemoryTime(t) {
+				return "", false
+			}
 			return t.Format(memoryTimeLayout), true
 		}
 	}

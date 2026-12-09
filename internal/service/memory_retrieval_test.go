@@ -1067,3 +1067,188 @@ func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
 		t.Fatalf("explicit raw_quota=6 kept %d transcript rows, want 6", explicitTx)
 	}
 }
+
+func TestSearchFactsWithArmsSummaryAndOrderingCoverUpToEightSessions(t *testing.T) {
+	buildTopicsAndRaw := func(sessionCount int) ([]map[string]interface{}, []map[string]interface{}, []map[string]interface{}) {
+		topics := make([]map[string]interface{}, 0, sessionCount*2)
+		rawRows := make([]map[string]interface{}, 0, sessionCount)
+		facts := make([]map[string]interface{}, 0, sessionCount)
+		for i := 1; i <= sessionCount; i++ {
+			sid := fmt.Sprintf("s%d", i)
+			validAt := fmt.Sprintf("2024-%02d-01 00:00:00", i)
+			topics = append(topics,
+				map[string]interface{}{
+					"id":           fmt.Sprintf("topic-%d-0", i),
+					"message_id":   int64(i*10 + 1),
+					"message_type": memoryTopicsMessageType,
+					"session_id":   sid,
+					"valid_at":     validAt,
+					"content":      "headline " + sid,
+				},
+				map[string]interface{}{
+					"id":           fmt.Sprintf("topic-%d-1", i),
+					"message_id":   int64(i*10 + 2),
+					"message_type": memoryTopicsMessageType,
+					"session_id":   sid,
+					"valid_at":     validAt,
+					"content":      "detail " + sid,
+				},
+			)
+			rawRows = append(rawRows, memoryTestRow("raw-"+sid, "full session "+sid, validAt, nil, map[string]interface{}{
+				"message_type": "raw",
+				"session_id":   sid,
+			}))
+			facts = append(facts, memoryTestRow("fact-"+sid, "fact "+sid, validAt, nil, map[string]interface{}{
+				"session_id": sid,
+			}))
+		}
+		return topics, rawRows, facts
+	}
+
+	newService := func(topics, rawRows, facts []map[string]interface{}) *MemoryService {
+		return memoryFactsTestService(&armsRecordingEngine{
+			answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+				types, _ := req.Filter["message_type"].([]string)
+				switch {
+				case len(types) == 1 && types[0] == memoryTopicsMessageType:
+					return topics, nil
+				case len(types) == 1 && types[0] == "raw":
+					if sid, ok := req.Filter["session_id"].(string); ok && sid != "" {
+						for _, row := range rawRows {
+							if row["session_id"] == sid {
+								return []map[string]interface{}{row}, nil
+							}
+						}
+						return nil, nil
+					}
+					if req.Limit > 0 && req.Limit < len(rawRows) {
+						return rawRows[:req.Limit], nil
+					}
+					return rawRows, nil
+				case len(types) == 1 && types[0] == memoryTranscriptMessageType:
+					return nil, nil
+				default:
+					return facts, nil
+				}
+			},
+		})
+	}
+
+	t.Run("ordering_3_sessions_keeps_3_headlines_only", func(t *testing.T) {
+		topics, rawRows, facts := buildTopicsAndRaw(3)
+		rows, code, err := newService(topics, rawRows, facts).searchFactsWithArms(
+			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
+			memoryValidityFilter{}, "Can you list the order in which I raised each topic?", 60, 0, map[string]interface{}{"arms": "bm25"},
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
+		}
+		var got []string
+		for _, row := range rows {
+			if row["message_type"] == memoryTopicsMessageType {
+				got = append(got, memoryStringParam(row["content"]))
+			}
+		}
+		if strings.Join(got, ",") != "headline s1,headline s2,headline s3" {
+			t.Fatalf("3-session ordering topics = %v, want 1 headline per session", got)
+		}
+	})
+
+	t.Run("ordering_5_sessions_covers_all_5_sessions", func(t *testing.T) {
+		topics, rawRows, facts := buildTopicsAndRaw(5)
+		rows, code, err := newService(topics, rawRows, facts).searchFactsWithArms(
+			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
+			memoryValidityFilter{}, "Can you list the order in which I raised each topic?", 60, 0, map[string]interface{}{"arms": "bm25"},
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
+		}
+		var got []string
+		for _, row := range rows {
+			if row["message_type"] == memoryTopicsMessageType {
+				got = append(got, memoryStringParam(row["content"]))
+			}
+		}
+		if strings.Join(got, ",") != "headline s1,headline s2,headline s3,headline s4,headline s5" {
+			t.Fatalf("5-session ordering topics = %v, want all 5 headlines", got)
+		}
+	})
+
+	t.Run("ordering_10_sessions_strides_to_8_headlines", func(t *testing.T) {
+		topics, rawRows, facts := buildTopicsAndRaw(10)
+		rows, code, err := newService(topics, rawRows, facts).searchFactsWithArms(
+			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
+			memoryValidityFilter{}, "Can you list the order in which I raised each topic?", 60, 0, map[string]interface{}{"arms": "bm25"},
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
+		}
+		var got []string
+		for _, row := range rows {
+			if row["message_type"] == memoryTopicsMessageType {
+				got = append(got, memoryStringParam(row["session_id"]))
+			}
+		}
+		if len(got) != memoryOrderingTopicQuota || got[0] != "s1" || got[len(got)-1] != "s10" {
+			t.Fatalf("10-session strided ordering topics = %v, want len=%d spanning s1..s10", got, memoryOrderingTopicQuota)
+		}
+	})
+
+	t.Run("explicit_topic_quota_still_round_robins", func(t *testing.T) {
+		topics, rawRows, facts := buildTopicsAndRaw(3)
+		rows, code, err := newService(topics, rawRows, facts).searchFactsWithArms(
+			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
+			memoryValidityFilter{}, "Can you list the order in which I raised each topic?", 60, 0, map[string]interface{}{"arms": "bm25", "topic_quota": 4},
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
+		}
+		var got []string
+		for _, row := range rows {
+			if row["message_type"] == memoryTopicsMessageType {
+				got = append(got, memoryStringParam(row["content"]))
+			}
+		}
+		if strings.Join(got, ",") != "headline s1,headline s2,headline s3,detail s1" {
+			t.Fatalf("explicit topic_quota=4 = %v, want round-robin 4 rows", got)
+		}
+	})
+
+	t.Run("summary_5_and_10_sessions_cover_full_timeline", func(t *testing.T) {
+		topics5, raw5, facts5 := buildTopicsAndRaw(5)
+		rows5, code, err := newService(topics5, raw5, facts5).searchFactsWithArms(
+			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
+			memoryValidityFilter{}, "Can you summarize our project?", 60, 0, map[string]interface{}{"arms": "bm25"},
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("5-session summary code=%v err=%v", code, err)
+		}
+		var got5 []string
+		for _, row := range rows5 {
+			if row["message_type"] == "raw" {
+				got5 = append(got5, memoryStringParam(row["session_id"]))
+			}
+		}
+		if strings.Join(got5, ",") != "s1,s2,s3,s4,s5" {
+			t.Fatalf("5-session summary raw = %v, want s1..s5", got5)
+		}
+
+		topics10, raw10, facts10 := buildTopicsAndRaw(10)
+		rows10, code, err := newService(topics10, raw10, facts10).searchFactsWithArms(
+			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
+			memoryValidityFilter{}, "Can you summarize our project?", 60, 0, map[string]interface{}{"arms": "bm25"},
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("10-session summary code=%v err=%v", code, err)
+		}
+		var got10 []string
+		for _, row := range rows10 {
+			if row["message_type"] == "raw" {
+				got10 = append(got10, memoryStringParam(row["session_id"]))
+			}
+		}
+		if len(got10) != memorySummaryRawQuota || got10[0] != "s1" || got10[len(got10)-1] != "s10" {
+			t.Fatalf("10-session summary raw = %v, want len=%d spanning s1..s10", got10, memorySummaryRawQuota)
+		}
+	})
+}

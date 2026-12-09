@@ -49,13 +49,14 @@ config:
         description: >-
           ISO 8601 start of the event. A coarse date spans its whole period ("in 2015" →
           2015-01-01, "in March 2026" → 2026-03-01); never collapse it to the first day the source
-          did not state. Omit for conversation facts.
+          did not state. Omit for conversation facts or when the year is unknown (never 0000).
       - name: occurred_end
         type: str
         required: false
         description: >-
           ISO 8601 end of the event; equal to occurred_start for a point event, the end of the
-          period for a coarse date, and omitted while the event is still going on.
+          period for a coarse date, and omitted while ongoing or when the year is unknown (never
+          0000).
       - name: entities
         type: list
         required: false
@@ -81,7 +82,7 @@ config:
             preferences, rules, corrections, constraints, plans and traits, even when stated in a
             conversation; "assistant" for what the agent itself did, tried, found or decided (or
             unadopted illustrative examples).
-          - `fact_kind` "event" needs occurred_start and occurred_end; "conversation" needs neither.
+          - `fact_kind` "event" sets occurred_start/occurred_end when dated; "conversation" omits both.
           - Resolve generic references to names when both appear ("my roommate" + "Emily" →
             "Emily (user's roommate)"), preserving identifying qualifiers.
           - One row is one claim: never fold two items, events or values; duplicates stay one row.
@@ -91,9 +92,10 @@ config:
   # must not resolve "March 29" to the year the job ran.
   guideline:
     rules_for_time: >-
-      The conversation happened on {observation_time}. Resolve every relative or
-      year-less date in it against that day. Never use a date that the conversation
-      does not support, and never fall back to today's date.
+      The conversation happened on {observation_time}. Resolve relative or year-less
+      dates against that day when possible; if no year is known, keep the month/day
+      in text and omit occurred_start/occurred_end. Never emit year 0000,
+      unsupported dates, or today's date.
   global_rules: |
     What to keep:
     - Every specific inside a kept claim: numbers, counts, ratios, dates, times, durations,

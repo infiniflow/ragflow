@@ -186,6 +186,27 @@ func TestBuildRawMessage_ValidAtServerLocal(t *testing.T) {
 	}
 }
 
+func TestBuildRawAndTranscriptMessagesIgnoreYearZeroAnchor(t *testing.T) {
+	pinMemoryNow(t, time.Date(2026, 8, 20, 10, 5, 0, 0, time.Local))
+	msg := MemoryMessage{
+		UserID:        "u1",
+		AgentID:       "a1",
+		SessionID:     "s1",
+		UserInput:     "hi",
+		AgentResponse: "hello",
+		CreatedAt:     "0000-07-16 00:00:00",
+	}
+
+	raw := buildRawMessage(42, "mem-1", msg)
+	if got := raw["valid_at"]; got != "2026-08-20 10:05:00" {
+		t.Fatalf("raw valid_at = %v, want fallback now", got)
+	}
+	transcripts := buildTranscriptMessages(t.Context(), nil, "mem-1", msg)
+	if len(transcripts) == 0 || transcripts[0]["valid_at"] != "2026-08-20 10:05:00" {
+		t.Fatalf("transcript valid_at = %v, want fallback now", transcripts)
+	}
+}
+
 // TestBuildRawMessage_EnvelopeShape: the row envelope carries
 // every logical field the Python extractor reads. Storage-level
 // fields (message_type_kwd, content_ltks, tokenized_content_ltks,

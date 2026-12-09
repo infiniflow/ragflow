@@ -28,6 +28,9 @@ func TestMemoryEpochSecondsResolvesStoredAndOpenEnd(t *testing.T) {
 	if _, ok := memoryEpochSeconds(""); ok {
 		t.Fatal("empty timestamp resolved")
 	}
+	if _, ok := memoryEpochSeconds("0000-07-16 00:00:00"); ok {
+		t.Fatal("year-zero timestamp resolved")
+	}
 	// A date-only end bound covers the whole named day, or "before 2026-11-30"
 	// would silently exclude everything that happened that day.
 	dayEnd, ok := memoryRangeSeconds("2026-11-30", true)

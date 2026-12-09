@@ -331,10 +331,10 @@ func TestMemoryFactRowKeepsTheEventWindow(t *testing.T) {
 	if !ok {
 		t.Fatal("an event fact was dropped")
 	}
-	if item.ValidAt != "2026-02-01T00:00:00" {
+	if item.ValidAt != "2026-02-01 00:00:00" {
 		t.Fatalf("valid_at = %q, want the occurred_start", item.ValidAt)
 	}
-	if item.OccurredStart != "2026-02-01T00:00:00" || item.OccurredEnd != "2026-02-28T23:59:59" {
+	if item.OccurredStart != "2026-02-01 00:00:00" || item.OccurredEnd != "2026-02-28 23:59:59" {
 		t.Fatalf("occurred window = %q..%q, want the template's window", item.OccurredStart, item.OccurredEnd)
 	}
 	if item.InvalidAt != "" {
@@ -513,6 +513,43 @@ func TestMemoryFactRowKeepsAnExplicitWindowOverInference(t *testing.T) {
 	}
 	if item.OccurredStart != "2024-04-20 09:00:00" {
 		t.Fatalf("occurred_start = %q, want the model's window", item.OccurredStart)
+	}
+}
+
+func TestMemoryFactRowRejectsYearZeroAndFallsBackToInference(t *testing.T) {
+	turn := time.Date(2024, 4, 25, 18, 30, 0, 0, time.UTC)
+
+	withRelative, ok := memoryFactRow(map[string]any{
+		"name":           "The user deployed the billing export yesterday",
+		"fact_kind":      "event",
+		"fact_type":      "world",
+		"occurred_start": "0000-04-24",
+		"occurred_end":   "0000-04-24",
+	}, turn, "")
+	if !ok {
+		t.Fatal("an event fact was dropped")
+	}
+	if withRelative.OccurredStart != "2024-04-24 00:00:00" || withRelative.OccurredEnd != "2024-04-24 00:00:00" {
+		t.Fatalf("occurred window = %q..%q, want inferred yesterday", withRelative.OccurredStart, withRelative.OccurredEnd)
+	}
+	if withRelative.ValidAt != "2024-04-24 00:00:00" {
+		t.Fatalf("valid_at = %q, want inferred yesterday", withRelative.ValidAt)
+	}
+
+	withoutYear, ok := memoryFactRow(map[string]any{
+		"name":           "The user's birthday is on July 16",
+		"when":           "July 16",
+		"fact_kind":      "event",
+		"fact_type":      "world",
+		"occurred_start": "0000-07-16",
+		"occurred_end":   "0000-07-16",
+	}, turn, "")
+	if !ok {
+		t.Fatal("a year-less event fact was dropped")
+	}
+	if withoutYear.OccurredStart != "" || withoutYear.OccurredEnd != "" || withoutYear.ValidAt != "" {
+		t.Fatalf("year-less event kept invalid dates: start=%q end=%q valid_at=%q",
+			withoutYear.OccurredStart, withoutYear.OccurredEnd, withoutYear.ValidAt)
 	}
 }
 

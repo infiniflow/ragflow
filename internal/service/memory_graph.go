@@ -74,7 +74,7 @@ func memoryEpochSeconds(value string) (float64, bool) {
 		return memoryOpenEndEpochSeconds, true
 	}
 	parsed, err := time.ParseInLocation(memoryTimeLayout, value, time.Local)
-	if err != nil {
+	if err != nil || !isValidMemoryTime(parsed) {
 		return 0, false
 	}
 	return float64(parsed.Unix()), true

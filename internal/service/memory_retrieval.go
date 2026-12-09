@@ -482,13 +482,18 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 
 	_, prefix.explicitTopics = params["topic_quota"]
 	if quota := memoryTopicQuotaFor(question, params, offset); quota > 0 {
-		// Cover every session of the memory: rows arrive oldest session first, so
-		// fetching only quota rows would spend the budget on session 1 alone.
-		limit := memorySessionTopicMaxRows * memoryTopicPageSessions
+		scanSessions := memoryTopicScanSessions
+		if prefix.explicitTopics && quota > scanSessions {
+			scanSessions = quota
+		}
+		// Fetch past the headline cap so strided sampling sees late sessions too.
+		limit := memorySessionTopicMaxRows * scanSessions
 		if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, limit); err != nil {
 			common.Warn("memory: ordered topics unavailable: " + err.Error())
-		} else {
+		} else if prefix.explicitTopics {
 			prefix.sequence = memoryTopicPage(topics, quota)
+		} else {
+			prefix.sequence = memoryTopicHeadlines(topics, quota)
 		}
 	}
 	return prefix
@@ -531,10 +536,10 @@ func memorySummaryIntent(question string) bool {
 	return memorySummaryQuestion.MatchString(question)
 }
 
-// memorySummaryRawQuota is how much of a summary page the transcript may take
-// when the caller did not ask for a specific amount: one session row per session
-// is what the measurement used.
-const memorySummaryRawQuota = 3
+// memorySummaryRawQuota bounds how many whole-session transcript rows an
+// auto-selected summary page may take (aligned with memoryTopicPageSessions so
+// multi-session conversations such as 5-session BEAM runs keep every session).
+const memorySummaryRawQuota = memoryTopicPageSessions
 
 // memoryPassageRawQuota is how much of an ordinary page the transcript takes.
 // Six chunks is about eighteen thousand characters, which fits beside the fact
@@ -674,12 +679,11 @@ func (s *MemoryService) memorySessions(ctx context.Context, memories []*entity.M
 // memoryTranscriptSessionCap bounds how many sessions one transcript read covers.
 const memoryTranscriptSessionCap = 6
 
-// interleaveRowsBySession takes at most `limit` rows, one per session per round,
-// so every session the read covered is represented before any session repeats.
-func interleaveRowsBySession(rows []map[string]interface{}, limit int) []map[string]interface{} {
-	if limit <= 0 || len(rows) <= limit {
-		return rows
-	}
+// memorySummarySessionCap bounds how many sessions a summary scan inspects
+// before strided sampling down to limit.
+const memorySummarySessionCap = 32
+
+func groupMemoryRowsBySession(rows []map[string]interface{}) ([]string, map[string][]map[string]interface{}) {
 	bySession := make(map[string][]map[string]interface{}, 4)
 	order := make([]string, 0, 4)
 	for _, row := range rows {
@@ -689,6 +693,44 @@ func interleaveRowsBySession(rows []map[string]interface{}, limit int) []map[str
 		}
 		bySession[session] = append(bySession[session], row)
 	}
+	return order, bySession
+}
+
+func sampleStridedStrings(items []string, limit int) []string {
+	if limit <= 0 || len(items) == 0 {
+		return nil
+	}
+	if len(items) <= limit {
+		return items
+	}
+	if limit == 1 {
+		return items[:1]
+	}
+	sampled := make([]string, 0, limit)
+	last := len(items) - 1
+	for i := 0; i < limit; i++ {
+		idx := i * last / (limit - 1)
+		sampled = append(sampled, items[idx])
+	}
+	return sampled
+}
+
+func scopeWithSession(base map[string]interface{}, session string) map[string]interface{} {
+	narrowed := make(map[string]interface{}, len(base)+1)
+	for key, value := range base {
+		narrowed[key] = value
+	}
+	narrowed["session_id"] = session
+	return narrowed
+}
+
+// interleaveRowsBySession takes at most `limit` rows, one per session per round,
+// so every session the read covered is represented before any session repeats.
+func interleaveRowsBySession(rows []map[string]interface{}, limit int) []map[string]interface{} {
+	if limit <= 0 || len(rows) <= limit {
+		return rows
+	}
+	order, bySession := groupMemoryRowsBySession(rows)
 	if len(order) < 2 {
 		return rows[:limit]
 	}
@@ -713,6 +755,24 @@ func interleaveRowsBySession(rows []map[string]interface{}, limit int) []map[str
 	return page
 }
 
+func (s *MemoryService) searchSummaryRawSessions(ctx context.Context, memories []*entity.Memory, baseScope map[string]interface{}, limit int, orderBy *enginetypes.OrderByExpr) ([]map[string]interface{}, error) {
+	sessions := s.memorySessions(ctx, memories, baseScope, memorySummarySessionCap)
+	if len(sessions) <= limit {
+		return s.searchMemoryArm(ctx, memories, baseScope, nil, limit, orderBy)
+	}
+	sampled := sampleStridedStrings(sessions, limit)
+	rows := make([]map[string]interface{}, 0, len(sampled))
+	for _, session := range sampled {
+		sessionRows, err := s.searchMemoryArm(ctx, memories, scopeWithSession(baseScope, session), nil, 1, orderBy)
+		if err != nil {
+			common.Warn("memory: summary raw read for one session failed: " + err.Error())
+			continue
+		}
+		rows = append(rows, sessionRows...)
+	}
+	return rows, nil
+}
+
 // searchMemoryRaw reads a memory's stored transcript rows, oldest first.
 //
 // A raw row is the conversation itself, which the relevance arms never rank onto
@@ -726,11 +786,10 @@ func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.
 	}
 	orderBy := (&enginetypes.OrderByExpr{}).Asc("valid_at")
 	if !preferChunks {
-		// A summary is the one caller that wants the whole session rather than a
-		// few chunks of it: what was measured winning there (0.666 -> 0.863) was
-		// three session rows, and three chunks of a session say far less.
+		// A summary reads whole-session rows; when a memory exceeds `limit`
+		// sessions, strided sampling preserves coverage from earliest to latest.
 		scope["message_type"] = []string{"raw"}
-		return s.searchMemoryArm(ctx, memories, scope, nil, limit, orderBy)
+		return s.searchSummaryRawSessions(ctx, memories, scope, limit, orderBy)
 	}
 	// Chunks first: they are the retrieval-sized rows. A memory ingested before
 	// they existed only has the whole-session row, which still answers the
@@ -755,11 +814,7 @@ func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.
 	page := make([]map[string]interface{}, 0, limit)
 	scope["message_type"] = []string{memoryTranscriptMessageType}
 	for _, session := range sessions {
-		narrowed := make(map[string]interface{}, len(scope)+1)
-		for key, value := range scope {
-			narrowed[key] = value
-		}
-		narrowed["session_id"] = session
+		narrowed := scopeWithSession(scope, session)
 		// Relevance within the session, not its opening: a chunk read oldest
 		// first spends the session's whole share on the first turns, and a
 		// summary of the session's work is not there.
@@ -798,9 +853,8 @@ func memoryTopicQuotaFor(question string, params map[string]interface{}, offset 
 	return memoryOrderingTopicQuota
 }
 
-// memoryOrderingTopicQuota is one line per session, the shape the measurement
-// used: BEAM's ordering answer names one dominant theme per session.
-const memoryOrderingTopicQuota = 3
+// memoryOrderingTopicQuota caps auto-selected session headlines on an ordering page.
+const memoryOrderingTopicQuota = memoryTopicPageSessions
 
 // memoryOrderingIntent reports whether a question asks for a sequence rather
 // than a fact. Any of the three words is enough: the sequence is supplementary
@@ -849,10 +903,30 @@ func (s *MemoryService) searchMemoryTopics(ctx context.Context, memories []*enti
 	return rows, nil
 }
 
-// memoryTopicPageSessions bounds how many sessions one topic read covers. A
-// memory holds one sequence per session and each sequence is capped at
-// memorySessionTopicMaxRows; eight sessions is past every BEAM conversation.
+// memoryTopicPageSessions bounds how many sessions one auto-selected topic read covers.
 const memoryTopicPageSessions = 8
+
+// memoryTopicScanSessions bounds how many sessions searchMemoryTopics inspects so
+// long histories can still be strided from earliest to latest.
+const memoryTopicScanSessions = 32
+
+// memoryTopicHeadlines picks one TopicSeq=0 headline per session (up to quota
+// sessions, strided across the full timeline when sessions exceed quota).
+func memoryTopicHeadlines(rows []map[string]interface{}, quota int) []*memoryFusionScore {
+	if quota <= 0 || len(rows) == 0 {
+		return nil
+	}
+	order, bySession := groupMemoryRowsBySession(rows)
+	order = sampleStridedStrings(order, quota)
+	page := make([]*memoryFusionScore, 0, len(order))
+	for _, session := range order {
+		sessionRows := bySession[session]
+		if len(sessionRows) > 0 {
+			page = append(page, &memoryFusionScore{Row: sessionRows[0]})
+		}
+	}
+	return page
+}
 
 // memoryTopicPage distributes the sequence across the sessions it holds.
 //
@@ -864,15 +938,7 @@ func memoryTopicPage(rows []map[string]interface{}, quota int) []*memoryFusionSc
 	if quota <= 0 || len(rows) == 0 {
 		return nil
 	}
-	bySession := make(map[string][]map[string]interface{}, 4)
-	order := make([]string, 0, 4)
-	for _, row := range rows {
-		session := strings.TrimSpace(memoryStringParam(row["session_id"]))
-		if _, seen := bySession[session]; !seen {
-			order = append(order, session)
-		}
-		bySession[session] = append(bySession[session], row)
-	}
+	order, bySession := groupMemoryRowsBySession(rows)
 	page := make([]*memoryFusionScore, 0, quota)
 	for round := 0; len(page) < quota; round++ {
 		progressed := false

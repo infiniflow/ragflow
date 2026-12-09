@@ -221,7 +221,7 @@ func buildTranscriptMessages(
 	anchor := msg.lastTurnAt()
 	now := memoryNow()
 	if anchor != "" {
-		if parsed, parseErr := time.ParseInLocation(memoryTimeLayout, anchor, time.Local); parseErr == nil {
+		if parsed, parseErr := time.ParseInLocation(memoryTimeLayout, anchor, time.Local); parseErr == nil && isValidMemoryTime(parsed) {
 			now = parsed
 		}
 	}
@@ -618,7 +618,7 @@ func buildRawMessage(
 	// is anchored to its newest turn.
 	now := memoryNow()
 	if anchor := msg.lastTurnAt(); anchor != "" {
-		if parsed, err := time.ParseInLocation(memoryTimeLayout, anchor, time.Local); err == nil {
+		if parsed, err := time.ParseInLocation(memoryTimeLayout, anchor, time.Local); err == nil && isValidMemoryTime(parsed) {
 			now = parsed
 		}
 	}

@@ -345,8 +345,8 @@ func memoryFactRow(payload map[string]any, conversationAt time.Time, context str
 	}
 	factType := strings.ToLower(strings.TrimSpace(anyStringValue(payload["fact_type"])))
 	factKind := strings.ToLower(strings.TrimSpace(anyStringValue(payload["fact_kind"])))
-	occurredStart := strings.TrimSpace(anyStringValue(payload["occurred_start"]))
-	occurredEnd := strings.TrimSpace(anyStringValue(payload["occurred_end"]))
+	occurredStart, _ := normalizeMemoryTime(anyStringValue(payload["occurred_start"]))
+	occurredEnd, _ := normalizeMemoryTime(anyStringValue(payload["occurred_end"]))
 	entities := anyStringList(payload["entities"])
 	content := memoryFactText(statement, payload, entities)
 	// An event whose window the model left empty is not an event without a
