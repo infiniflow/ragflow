@@ -36,7 +36,9 @@ import (
 )
 
 const (
-	taskadeDefaultBatchSize    = 4
+	// One project per batch: a project with many task notes can take minutes,
+	// and each committed batch is a checkpoint a timed-out run resumes after.
+	taskadeDefaultBatchSize    = 1
 	taskadeAPIBaseURL          = "https://www.taskade.com/api/v1"
 	taskadeProjectURLBase      = "https://www.taskade.com/d/"
 	taskadeRequestTimeout      = 60 * time.Second
@@ -133,11 +135,6 @@ func taskadeSleep(ctx context.Context, delay time.Duration) error {
 		return nil
 	}
 }
-
-// errTaskadeOutOfTime stops a sync run before a project whose note reads need
-// more time than the run has left. It wraps context.DeadlineExceeded, so the
-// task is retried and resumes at that project with a fresh timeout.
-var errTaskadeOutOfTime = fmt.Errorf("Taskade project notes need more time than this sync run has left: %w", context.DeadlineExceeded)
 
 type taskadeAPIError struct {
 	Status  int
@@ -573,11 +570,8 @@ func (c *TaskadeConnector) taskNote(ctx context.Context, projectID, taskID strin
 }
 
 // projectDocument builds the Markdown document of one project. It returns
-// false when the project is gone or no longer readable. When its note reads
-// need more time than the run has left, it returns errTaskadeOutOfTime, unless
-// the project is the first of the run (first): a retry could not do better, so
-// that project is synced without its notes.
-func (c *TaskadeConnector) projectDocument(ctx context.Context, ref taskadeProjectRef, updatedAt time.Time, first bool) (SourceDocument, bool, error) {
+// false when the project is gone or no longer readable.
+func (c *TaskadeConnector) projectDocument(ctx context.Context, ref taskadeProjectRef, updatedAt time.Time) (SourceDocument, bool, error) {
 	tasks, err := c.listTasks(ctx, ref.project.ID)
 	if err != nil {
 		if status := taskadeStatus(err); status == http.StatusForbidden || status == http.StatusNotFound {
@@ -587,18 +581,7 @@ func (c *TaskadeConnector) projectDocument(ctx context.Context, ref taskadeProje
 		return SourceDocument{}, false, err
 	}
 	notes := map[string]string{}
-	readNotes := c.includeNotes
-	if deadline, ok := ctx.Deadline(); ok && readNotes {
-		if cost := time.Duration(len(tasks)) * c.minInterval; cost > time.Until(deadline) {
-			if !first {
-				return SourceDocument{}, false, errTaskadeOutOfTime
-			}
-			common.Warn("taskade: sync a project without its notes, which cannot be read within the task timeout",
-				zap.String("project_id", ref.project.ID), zap.Int("tasks", len(tasks)), zap.Duration("needed", cost))
-			readNotes = false
-		}
-	}
-	if readNotes {
+	if c.includeNotes {
 		for _, task := range tasks {
 			note, err := c.taskNote(ctx, ref.project.ID, task.ID)
 			if err != nil {
@@ -741,7 +724,6 @@ type taskadeSyncSession struct {
 	projectsLoaded bool
 	index          int
 	resumeSourceID string
-	emitted        bool
 }
 
 // NextBatch returns the next batch of project documents. Taskade has no
@@ -775,14 +757,12 @@ func (s *taskadeSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 	}
 	documents := make([]SourceDocument, 0, s.batchSize)
 	for len(documents) < s.batchSize && s.index < len(s.projects) {
-		document, ok, err := s.connector.projectDocument(ctx, s.projects[s.index], updatedAt, !s.emitted && len(documents) == 0)
-		if errors.Is(err, errTaskadeOutOfTime) && len(documents) > 0 {
-			break // commit what is done; the next call stops before this project
-		}
+		ref := s.projects[s.index]
+		s.index++
+		document, ok, err := s.connector.projectDocument(ctx, ref, updatedAt)
 		if err != nil {
 			return SyncBatch{}, err
 		}
-		s.index++
 		if ok {
 			documents = append(documents, document)
 		}
@@ -790,7 +770,6 @@ func (s *taskadeSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 	if len(documents) == 0 {
 		return SyncBatch{}, io.EOF
 	}
-	s.emitted = true
 	last := documents[len(documents)-1].SourceID
 	return SyncBatch{Documents: documents, Checkpoint: &SyncCheckpoint{Cursor: last, SourceID: last, UpdatedAt: &updatedAt}}, nil
 }

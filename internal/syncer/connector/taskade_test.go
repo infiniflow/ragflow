@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -509,68 +508,20 @@ func TestTaskadeConnectorPacesRequestsAcrossConnectors(t *testing.T) {
 		t.Fatalf("3 requests from two connectors took %s, want at least 2 intervals", elapsed)
 	}
 
-	// A caller that already holds a slot is held back by a cooldown that starts while it waits.
+	// A caller waiting for its slot is held back by a cooldown that starts before
+	// the slot comes. Whether the caller reserved the slot before or after the
+	// cooldown started, it must not go out before the cooldown ends.
 	pacer := &taskadePacer{}
-	pacer.next = time.Now().Add(20 * time.Millisecond)
+	pacer.next = time.Now().Add(200 * time.Millisecond)
 	done := make(chan time.Duration, 1)
 	started = time.Now()
 	go func() {
 		_ = pacer.wait(context.Background(), 0)
 		done <- time.Since(started)
 	}()
-	time.Sleep(5 * time.Millisecond)
-	pacer.holdOff(100 * time.Millisecond)
-	if elapsed := <-done; elapsed < 90*time.Millisecond {
+	pacer.holdOff(400 * time.Millisecond)
+	if elapsed := <-done; elapsed < 390*time.Millisecond {
 		t.Fatalf("a waiting caller went out %s after the start, inside the cooldown", elapsed)
-	}
-}
-
-func TestTaskadeConnectorNotesThatCannotFitTheTaskTimeout(t *testing.T) {
-	api := newTaskadeFakeAPI()
-	connector := taskadeTestConnector(t, api, nil)
-	connector.minInterval = time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	ref := taskadeProjectRef{project: taskadeProject{ID: "p1", Name: "Roadmap"}, workspace: taskadeSpace{ID: "ws1"}, folder: taskadeSpace{ID: "ws1"}}
-
-	// Later in a run: stop before the project, so a retry starts there with a fresh timeout.
-	if _, _, err := connector.projectDocument(ctx, ref, time.Now(), false); !errors.Is(err, errTaskadeOutOfTime) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("projectDocument error = %v, want errTaskadeOutOfTime", err)
-	}
-	// First in a run: a retry could not do better, so the project goes without notes.
-	document, ok, err := connector.projectDocument(ctx, ref, time.Now(), true)
-	if err != nil || !ok {
-		t.Fatalf("projectDocument = %v, %v", ok, err)
-	}
-	if strings.Contains(string(document.Blob), "Budget") {
-		t.Fatalf("notes of a 5 task project were read with 3 seconds left: %q", document.Blob)
-	}
-	if calls := api.requestCount(func(path string) bool { return strings.HasSuffix(path, "/note") }); calls != 0 {
-		t.Fatalf("note requests = %d, want none", calls)
-	}
-}
-
-func TestTaskadeConnectorStopsTheBatchBeforeAProjectThatCannotFit(t *testing.T) {
-	api := newTaskadeFakeAPI()
-	many := []taskadeTask{{ID: "r2", Text: "Launch plan"}}
-	for i := range 999 {
-		many = append(many, taskadeTask{ID: fmt.Sprintf("x%d", i), Text: "step", ParentID: "r2"})
-	}
-	api.tasks["p2"] = many
-	connector := taskadeTestConnector(t, api, map[string]any{"batch_size": 4})
-	connector.minInterval = 5 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	session, err := connector.OpenSync(ctx, SyncRequest{FromBeginning: true})
-	if err != nil {
-		t.Fatalf("OpenSync failed: %v", err)
-	}
-	batch, err := session.NextBatch(ctx)
-	if err != nil || len(batch.Documents) != 1 || batch.Checkpoint.SourceID != "taskade:p1" {
-		t.Fatalf("first batch = %d documents, checkpoint %+v, err %v; want p1 alone", len(batch.Documents), batch.Checkpoint, err)
-	}
-	if _, err := session.NextBatch(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("second batch error = %v, want a deadline the runner retries", err)
 	}
 }
 
@@ -578,9 +529,9 @@ func TestTaskadeFingerprintFollowsTheLocation(t *testing.T) {
 	api := newTaskadeFakeAPI()
 	connector := taskadeTestConnector(t, api, map[string]any{"include_notes": false})
 	ref := taskadeProjectRef{project: taskadeProject{ID: "p2", Name: "Launch plan"}, workspace: taskadeSpace{ID: "ws1", Name: "Team"}, folder: taskadeSpace{ID: "f2", Name: "Marketing"}}
-	before, _, _ := connector.projectDocument(context.Background(), ref, time.Now(), true)
+	before, _, _ := connector.projectDocument(context.Background(), ref, time.Now())
 	ref.folder.ID = "f3"
-	after, _, _ := connector.projectDocument(context.Background(), ref, time.Now(), true)
+	after, _, _ := connector.projectDocument(context.Background(), ref, time.Now())
 	if before.Fingerprint == after.Fingerprint {
 		t.Fatal("moving a project to a folder of the same name kept its fingerprint")
 	}
