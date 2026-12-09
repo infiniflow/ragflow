@@ -112,6 +112,9 @@ func (s *CompilationTemplateGroupService) GetSaved(ctx context.Context, groupID 
 	if err != nil || group == nil {
 		return nil, err
 	}
+	if err := authorizeCompilationTemplateGroupOwner(userID, group); err != nil {
+		return nil, err
+	}
 	return s.buildGroupItem(ctx, tenantID, group)
 }
 
