@@ -419,9 +419,8 @@ func matchRowStrip(rowStrips []pdf.TSRCell, y0 float64) (float64, float64, bool)
 // IsCaptionBox checks if a text box is a table/figure caption. Captions should
 // not enter table cells. Start-anchored detection is shared with Python's
 // is_caption. IsCaptionBox stays pattern-only on purpose: its other callers fill
-// table cells, mark cross-page no-merge tables, and strip caption rows, and none
-// of them may start treating a citing sentence as data. The boundary rule that
-// keeps cross-references out of <caption> belongs to CaptionKind.
+// table cells and strip caption rows, and neither may start treating a citing
+// sentence as data. CaptionKind distinguishes standalone captions from prose.
 func IsCaptionBox(text string, layoutType string) bool {
 	if strings.Contains(layoutType, "caption") {
 		return true

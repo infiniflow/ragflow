@@ -74,6 +74,16 @@ func TestDehyphenateNoMergeUppercaseContinuation(t *testing.T) {
 	}
 }
 
+func TestDehyphenateKeepsLowercaseTitle(t *testing.T) {
+	body := mkHyphenBox("re-", 100, 1, 1)
+	title := mkHyphenBox("covery results", 112, 1, 1)
+	title.LayoutType = pdf.LayoutTypeTitle
+	out := Dehyphenate([]pdf.TextBox{body, title})
+	if len(out) != 2 || out[1].Text != title.Text || out[1].LayoutType != pdf.LayoutTypeTitle {
+		t.Fatalf("want a separate title, got %+v", out)
+	}
+}
+
 func TestDehyphenateNoMergeDifferentColumn(t *testing.T) {
 	in := []pdf.TextBox{
 		mkHyphenBox("pre\ufffd", 100, 1, 1),

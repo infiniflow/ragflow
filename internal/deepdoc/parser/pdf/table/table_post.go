@@ -337,59 +337,6 @@ func indexTablePositions(tables []pdf.TableItem) (byPage map[int][]pagePosition,
 	return byPage, noPage, all
 }
 
-// MarkNoMergeTables traverses boxes in page order. When a caption, title, or
-// reference immediately follows a table, the preceding table is marked NoMerge
-// to prevent cross-page merge. Matches Python's nomerge_lout_no.
-func MarkNoMergeTables(boxes []pdf.TextBox, tables []pdf.TableItem) {
-	byPage, noPage, all := indexTablePositions(tables)
-	var lastTableTI int = -1
-	for i := range boxes {
-		lt := boxes[i].LayoutType
-		if lt == pdf.LayoutTypeTable {
-			// Restrict candidates to positions on this box's page, plus the
-			// page-agnostic positions. A box without page metadata (HasPageNumber
-			// false) falls back to the full set (boxOverlapsPositionPage skips
-			// the page check for it). Note we key on HasPageNumber, not on
-			// PageNumber == 0: page numbers are 0-based, so the legitimate first
-			// page carries PageNumber == 0 and must still be scoped to its page.
-			// The original cross-product keeps the highest-indexed table a box
-			// overlaps as lastTableTI. Candidates are not strictly ordered by
-			// table index here (page-specific positions on this page precede the
-			// page-agnostic noPage positions, which are appended last), so we must
-			// not blindly overwrite lastTableTI on every match: a lower-indexed
-			// page-agnostic table sitting at the tail would otherwise win over a
-			// higher-indexed page-specific table. Keep the maximum index instead,
-			// which is order-independent and reproduces the original semantics
-			// exactly. seen avoids re-testing a table whose positions span
-			// several slots on the page.
-			var cands []pagePosition
-			if !boxes[i].HasPageNumber {
-				cands = all
-			} else {
-				cands = append(cands, byPage[boxes[i].PageNumber]...)
-				cands = append(cands, noPage...)
-			}
-			lastTableTI = -1
-			seen := make(map[int]bool)
-			for _, c := range cands {
-				if seen[c.tableIdx] {
-					continue
-				}
-				if boxOverlapsPositionPage(boxes[i], tables[c.tableIdx].Positions[c.posIdx]) {
-					seen[c.tableIdx] = true
-					if c.tableIdx > lastTableTI {
-						lastTableTI = c.tableIdx
-					}
-				}
-			}
-			continue
-		}
-		if lastTableTI >= 0 && (lt == pdf.LayoutTypeTitle || lt == pdf.DLALabelTableCaption || lt == pdf.DLALabelFigureCaption || lt == pdf.LayoutTypeReference || IsCaptionBox(boxes[i].Text, lt)) {
-			tables[lastTableTI].NoMerge = true
-		}
-	}
-}
-
 // boxes must be post-TextMerge + post-VerticalMerge.  pdf.TableItem.Cells are in
 // crop pixel space; boxes are in PDF point space — conversion via Scale/CropOff.
 // replacement pairs a table index with the box index it replaces.
@@ -468,8 +415,6 @@ func ExtractTableAndReplace(boxes []pdf.TextBox, tables []pdf.TableItem) []pdf.T
 	if len(tables) == 0 {
 		return FilterBoxesByRemoveSet(boxes, removeSet)
 	}
-
-	MarkNoMergeTables(boxes, tables)
 
 	// Do NOT re-run MergeTablesAcrossPages here. The caller (Parser.buildLayout,
 	// parser.go:540) already merged tables with page-absolute Y coordinates and
