@@ -46,6 +46,10 @@ const (
 	SyncStatusFail = "4"
 )
 
+// SyncClaimLeaseTTL bounds how long a RUNNING row may go without a heartbeat
+// before another instance may reclaim it.
+const SyncClaimLeaseTTL = 60 * time.Second
+
 // SyncTask is the Python-compatible sync task row.
 type SyncTask struct {
 	entity.SyncLogs `gorm:"embedded"`
@@ -192,8 +196,40 @@ func (d *SyncTaskDAO) GetScheduledTask(ctx context.Context, taskID string) (Sche
 	}, nil
 }
 
-// ClaimTask conditionally marks a scheduled task as running.
-func (d *SyncTaskDAO) ClaimTask(ctx context.Context, taskID string, now time.Time) (bool, error) {
+// ListScheduledTasksByConnector returns the SCHEDULE sync/prune tasks of a
+// connector whose status is SCHEDULE. A worker that just reopened the
+// discovery gate publishes these so siblings stranded while it ran are not
+// left waiting for an external publish.
+func (d *SyncTaskDAO) ListScheduledTasksByConnector(ctx context.Context, connectorID string) ([]ScheduledSyncTask, error) {
+	var rows []dueSyncTaskRow
+	if err := d.db.WithContext(ctx).
+		Model(&entity.SyncLogs{}).
+		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config").
+		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
+		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
+		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
+		Where("sync_logs.connector_id = ? AND sync_logs.status = ? AND connector.status = ? AND sync_logs.task_type IN ?",
+			connectorID, SyncStatusSchedule, SyncStatusSchedule, []string{TaskTypeSync, TaskTypePrune}).
+		Order("COALESCE(sync_logs.update_time, 0) DESC, sync_logs.id DESC").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	tasks := make([]ScheduledSyncTask, 0, len(rows))
+	for _, row := range rows {
+		tasks = append(tasks, ScheduledSyncTask{
+			SyncLogs:             row.SyncLogs,
+			ConnectorRefreshFreq: row.ConnectorRefreshFreq,
+			ConnectorPruneFreq:   row.ConnectorPruneFreq,
+			ConnectorConfig:      row.ConnectorConfig,
+		})
+	}
+	return tasks, nil
+}
+
+// ClaimTask conditionally marks a scheduled task as running and stamps the
+// claim lease that recovery and redelivery use to tell live work from orphans.
+func (d *SyncTaskDAO) ClaimTask(ctx context.Context, taskID string, now time.Time) (string, bool, error) {
+	var token string
 	var claimed bool
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var task entity.SyncLogs
@@ -232,16 +268,85 @@ func (d *SyncTaskDAO) ClaimTask(ctx context.Context, taskID string, now time.Tim
 			return nil
 		}
 
+		token = common.GenerateUUID()
 		result := tx.Model(&entity.SyncLogs{}).
 			Where("id = ? AND status = ?", taskID, SyncStatusSchedule).
-			Updates(map[string]any{"status": SyncStatusRunning, "time_started": now})
+			Updates(map[string]any{
+				"status":           SyncStatusRunning,
+				"time_started":     now,
+				"claim_token":      token,
+				"claim_expires_at": now.Add(SyncClaimLeaseTTL),
+			})
 		if result.Error != nil {
 			return result.Error
 		}
 		claimed = result.RowsAffected == 1
+		if !claimed {
+			token = ""
+		}
 		return nil
 	})
-	return claimed, err
+	return token, claimed, err
+}
+
+// TouchClaim extends the RUNNING claim lease only while token still owns it.
+func (d *SyncTaskDAO) TouchClaim(ctx context.Context, taskID, token string, ttl time.Duration) (bool, error) {
+	if token == "" {
+		return false, nil
+	}
+	result := d.db.WithContext(ctx).Model(&entity.SyncLogs{}).
+		Where("id = ? AND status = ? AND claim_token = ?", taskID, SyncStatusRunning, token).
+		Update("claim_expires_at", time.Now().Add(ttl))
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected > 0, nil
+}
+
+// ReclaimExpired reschedules one RUNNING task whose claim lease has expired
+// (or predates the lease column). A live lease is never disturbed.
+func (d *SyncTaskDAO) ReclaimExpired(ctx context.Context, taskID string, now time.Time) (bool, error) {
+	var reclaimed bool
+	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var task entity.SyncLogs
+		query := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := query.Where("id = ?", taskID).First(&task).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if task.Status != SyncStatusRunning {
+			return nil
+		}
+		if task.ClaimExpiresAt != nil && task.ClaimExpiresAt.After(now) {
+			return nil
+		}
+		dueAt := time.Unix(0, 0).Local()
+		result := tx.Model(&entity.SyncLogs{}).
+			Where("id = ? AND status = ?", taskID, SyncStatusRunning).
+			Updates(map[string]any{
+				"status":           SyncStatusSchedule,
+				"update_time":      dueAt.UnixMilli(),
+				"update_date":      dueAt,
+				"claim_token":      "",
+				"claim_expires_at": nil,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return nil
+		}
+		reclaimed = true
+		return tx.Model(&entity.Connector{}).
+			Where("id = ? AND status = ?", task.ConnectorID, SyncStatusRunning).
+			Update("status", SyncStatusSchedule).Error
+	})
+	return reclaimed, err
 }
 
 // GetTaskContext loads a task with connector, mapping, and knowledgebase rows.
@@ -269,6 +374,18 @@ func (d *SyncTaskDAO) GetTaskContext(ctx context.Context, taskID string) (SyncTa
 	return SyncTaskContext{Task: task, Connector: connector, Connector2Kb: connector2Kb, Knowledgebase: kb}, nil
 }
 
+// GetTaskConnectorID reads only the connector id, including for terminal
+// tasks. GetTaskContext loads connector, mapping, and KB rows, so a setup
+// failure caused by any one of them leaves no connector id for the worker to
+// publish pending siblings; this query still works after the row is failed.
+func (d *SyncTaskDAO) GetTaskConnectorID(ctx context.Context, taskID string) (string, error) {
+	var task entity.SyncLogs
+	if err := d.db.WithContext(ctx).Select("connector_id").Where("id = ?", taskID).Take(&task).Error; err != nil {
+		return "", err
+	}
+	return task.ConnectorID, nil
+}
+
 // IsTaskCanceled reports whether a sync_logs task has been canceled.
 func (d *SyncTaskDAO) IsTaskCanceled(ctx context.Context, taskID string) (bool, error) {
 	var task entity.SyncLogs
@@ -292,38 +409,60 @@ func (d *SyncTaskDAO) GetTaskStatus(ctx context.Context, taskID string) (status 
 	return task.Status, true, nil
 }
 
-// MarkConnectorRunning marks a connector running unless it is disabled. A
-// claim commits before this mirror runs; without the guard a disable that
-// lands in between would be overwritten with RUNNING and the connector would
-// silently re-enable.
-func (d *SyncTaskDAO) MarkConnectorRunning(ctx context.Context, connectorID string) error {
+// ClaimLeaseRemaining returns how long a RUNNING row's claim lease has left
+// before another instance may reclaim it. A missing lease returns zero, so the
+// caller retries immediately; a stale value returns zero as well.
+func (d *SyncTaskDAO) ClaimLeaseRemaining(ctx context.Context, taskID string, now time.Time) (time.Duration, error) {
+	var task entity.SyncLogs
+	if err := d.db.WithContext(ctx).Select("claim_expires_at").Where("id = ?", taskID).Take(&task).Error; err != nil {
+		return 0, err
+	}
+	if task.ClaimExpiresAt == nil {
+		return 0, nil
+	}
+	if remaining := task.ClaimExpiresAt.Sub(now); remaining > 0 {
+		return remaining, nil
+	}
+	return 0, nil
+}
+
+// MarkConnectorRunning marks a connector running for the claim that still owns
+// the task. A redelivery may reclaim the task with a new token while the old
+// worker is paused here; the ownership check keeps that stale worker from
+// overwriting the connector status the new owner settled.
+func (d *SyncTaskDAO) MarkConnectorRunning(ctx context.Context, connectorID, taskID, claimToken string) error {
+	if claimToken == "" {
+		return nil
+	}
 	return d.db.WithContext(ctx).Model(&entity.Connector{}).
-		Where("id = ? AND status <> ?", connectorID, SyncStatusCancel).
+		Where("id = ? AND status <> ? AND EXISTS (SELECT 1 FROM sync_logs WHERE id = ? AND claim_token = ?)",
+			connectorID, SyncStatusCancel, taskID, claimToken).
 		Update("status", SyncStatusRunning).Error
 }
 
-// RescheduleClaimed puts a claimed task back into schedule state. When
-// startedAt is non-nil, only the worker that owns that exact claim may restore
-// it, so a delayed retry cannot overwrite a newer claim.
-func (d *SyncTaskDAO) RescheduleClaimed(ctx context.Context, taskID string, startedAt *time.Time) (bool, error) {
+// RescheduleClaimed puts a claimed task back into schedule state. Only the
+// worker holding the claim token may restore it, so a delayed retry cannot
+// overwrite a newer claim.
+func (d *SyncTaskDAO) RescheduleClaimed(ctx context.Context, taskID, claimToken string) (bool, error) {
+	if claimToken == "" {
+		return false, nil
+	}
 	var restored bool
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var task entity.SyncLogs
-		query := tx.WithContext(ctx).Where("id = ? AND status = ?", taskID, SyncStatusRunning)
-		if startedAt != nil {
-			query = query.Where("time_started = ?", *startedAt)
-		}
+		query := tx.WithContext(ctx).Where("id = ? AND status = ? AND claim_token = ?", taskID, SyncStatusRunning, claimToken)
 		if err := query.First(&task).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
 			return err
 		}
-		update := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ?", taskID, SyncStatusRunning)
-		if startedAt != nil {
-			update = update.Where("time_started = ?", *startedAt)
-		}
-		result := update.Update("status", SyncStatusSchedule)
+		update := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ? AND claim_token = ?", taskID, SyncStatusRunning, claimToken)
+		result := update.Updates(map[string]any{
+			"status":           SyncStatusSchedule,
+			"claim_token":      "",
+			"claim_expires_at": nil,
+		})
 		if result.Error != nil {
 			return result.Error
 		}
@@ -346,7 +485,10 @@ func (d *SyncTaskDAO) RescheduleClaimed(ctx context.Context, taskID string, star
 // The connector is resolved from the task row and its status mirror settles
 // by pending work. Terminal or rescheduled tasks are left untouched: a late
 // failure from an old claim must not rewrite a settled or re-claimed run.
-func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, message string, errorCount int64) error {
+func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, claimToken, message string, errorCount int64) error {
+	if claimToken == "" {
+		return nil
+	}
 	return d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var task entity.SyncLogs
 		query := tx.WithContext(ctx)
@@ -359,14 +501,18 @@ func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, message string, erro
 			}
 			return err
 		}
-		if task.Status != SyncStatusRunning {
+		if task.Status != SyncStatusRunning || task.ClaimToken != claimToken {
 			return nil
 		}
-		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ?", taskID, SyncStatusRunning).Updates(map[string]any{
-			"status":      SyncStatusFail,
-			"error_msg":   message,
-			"error_count": errorCount,
-		})
+		result := tx.Model(&entity.SyncLogs{}).
+			Where("id = ? AND status = ? AND claim_token = ?", taskID, SyncStatusRunning, claimToken).
+			Updates(map[string]any{
+				"status":           SyncStatusFail,
+				"error_msg":        message,
+				"error_count":      errorCount,
+				"claim_token":      "",
+				"claim_expires_at": nil,
+			})
 		if result.Error != nil {
 			return result.Error
 		}
@@ -425,7 +571,10 @@ func settleConnectorStatus(ctx context.Context, tx *gorm.DB, connectorID, termin
 // class-scoped retry counter resets whenever the class changes, so failures of
 // one class never consume another class's retry budget. ErrorCount is kept as
 // the total failure count for diagnostics.
-func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connectorID, message, errorClass string, maxRetries int64) (int64, bool, error) {
+func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connectorID, claimToken, message, errorClass string, maxRetries int64) (int64, bool, error) {
+	if claimToken == "" {
+		return 0, false, nil
+	}
 	var attempts int64
 	var failed bool
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -434,7 +583,7 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 		if tx.Dialector.Name() != "sqlite" {
 			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
-		if err := query.Where("id = ? AND status = ?", taskID, SyncStatusRunning).First(&task).Error; err != nil {
+		if err := query.Where("id = ? AND status = ? AND claim_token = ?", taskID, SyncStatusRunning, claimToken).First(&task).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
@@ -457,13 +606,15 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 		}
 
 		if err := tx.Model(&entity.SyncLogs{}).
-			Where("id = ? AND status = ?", taskID, SyncStatusRunning).
+			Where("id = ? AND status = ? AND claim_token = ?", taskID, SyncStatusRunning, claimToken).
 			Updates(map[string]any{
-				"status":      status,
-				"error_msg":   errorMsg,
-				"error_count": task.ErrorCount + 1,
-				"retry_count": attempts,
-				"error_class": errorClass,
+				"status":           status,
+				"error_msg":        errorMsg,
+				"error_count":      task.ErrorCount + 1,
+				"retry_count":      attempts,
+				"error_class":      errorClass,
+				"claim_token":      "",
+				"claim_expires_at": nil,
 			}).Error; err != nil {
 			return err
 		}
@@ -475,21 +626,28 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 
 // CompleteSyncTask marks SYNC done and creates the next schedule task.
 func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTaskContext, pollRangeEnd time.Time, newDocs, totalDocs, errorCount int64, errorMsg string) (string, error) {
+	if taskContext.Task.ClaimToken == "" {
+		return "", fmt.Errorf("sync task %s completion rejected: claim token is missing", taskContext.Task.ID)
+	}
 	var nextTaskID string
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ?", taskContext.Task.ID, SyncStatusRunning).Updates(map[string]any{
-			"status":             SyncStatusDone,
-			"poll_range_end":     entity.FlexibleTime(pollRangeEnd),
-			"new_docs_indexed":   newDocs,
-			"total_docs_indexed": totalDocs,
-			"error_msg":          errorMsg,
-			"error_count":        errorCount,
-		})
+		result := tx.Model(&entity.SyncLogs{}).
+			Where("id = ? AND status = ? AND claim_token = ?", taskContext.Task.ID, SyncStatusRunning, taskContext.Task.ClaimToken).
+			Updates(map[string]any{
+				"status":             SyncStatusDone,
+				"poll_range_end":     entity.FlexibleTime(pollRangeEnd),
+				"new_docs_indexed":   newDocs,
+				"total_docs_indexed": totalDocs,
+				"error_msg":          errorMsg,
+				"error_count":        errorCount,
+				"claim_token":        "",
+				"claim_expires_at":   nil,
+			})
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
-			return nil
+			return fmt.Errorf("sync task %s completion rejected: claim no longer owns the task", taskContext.Task.ID)
 		}
 		if err := settleConnectorStatus(ctx, tx, taskContext.Connector.ID, SyncStatusDone); err != nil {
 			return err
@@ -504,17 +662,24 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 
 // CompletePruneTask marks PRUNE done and creates the next schedule task.
 func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTaskContext, removed int64) (string, error) {
+	if taskContext.Task.ClaimToken == "" {
+		return "", fmt.Errorf("prune task %s completion rejected: claim token is missing", taskContext.Task.ID)
+	}
 	var nextTaskID string
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ?", taskContext.Task.ID, SyncStatusRunning).Updates(map[string]any{
-			"status":                  SyncStatusDone,
-			"docs_removed_from_index": gorm.Expr("docs_removed_from_index + ?", removed),
-		})
+		result := tx.Model(&entity.SyncLogs{}).
+			Where("id = ? AND status = ? AND claim_token = ?", taskContext.Task.ID, SyncStatusRunning, taskContext.Task.ClaimToken).
+			Updates(map[string]any{
+				"status":                  SyncStatusDone,
+				"docs_removed_from_index": gorm.Expr("docs_removed_from_index + ?", removed),
+				"claim_token":             "",
+				"claim_expires_at":        nil,
+			})
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
-			return nil
+			return fmt.Errorf("prune task %s completion rejected: claim no longer owns the task", taskContext.Task.ID)
 		}
 		if err := settleConnectorStatus(ctx, tx, taskContext.Connector.ID, SyncStatusDone); err != nil {
 			return err
@@ -529,18 +694,22 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 	return nextTaskID, err
 }
 
-// RecoverRunning restores running sync tasks during syncer startup.
+// RecoverRunning restores orphaned running sync tasks during syncer startup.
+// Only rows whose claim lease has expired (or predate the lease column) are
+// rescheduled; a live lease means another instance is still executing the task.
 func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 	type runningTaskRow struct {
 		ID          string `gorm:"column:id"`
 		ConnectorID string `gorm:"column:connector_id"`
 	}
 
+	now := time.Now()
 	var rows []runningTaskRow
 	if err := d.db.WithContext(ctx).
 		Model(&entity.SyncLogs{}).
 		Select("id, connector_id").
-		Where("status = ? AND task_type IN ?", SyncStatusRunning, []string{TaskTypeSync, TaskTypePrune}).
+		Where("status = ? AND task_type IN ? AND (claim_expires_at IS NULL OR claim_expires_at <= ?)",
+			SyncStatusRunning, []string{TaskTypeSync, TaskTypePrune}, now).
 		Scan(&rows).Error; err != nil {
 		return 0, err
 	}
@@ -555,18 +724,20 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 		dueAt := time.Unix(0, 0).Local()
 		for _, row := range rows {
 			result := tx.Model(&entity.SyncLogs{}).
-				Where("id = ? AND status = ?", row.ID, SyncStatusRunning).
+				Where("id = ? AND status = ? AND (claim_expires_at IS NULL OR claim_expires_at <= ?)",
+					row.ID, SyncStatusRunning, now).
 				Updates(map[string]any{
-					"status":      SyncStatusSchedule,
-					"update_time": dueAt.UnixMilli(),
-					"update_date": dueAt,
+					"status":           SyncStatusSchedule,
+					"update_time":      dueAt.UnixMilli(),
+					"update_date":      dueAt,
+					"claim_token":      "",
+					"claim_expires_at": nil,
 				})
 			if result.Error != nil {
 				return result.Error
 			}
-			// A worker may have settled the row after the scan; only rows this
-			// transaction actually rescheduled count as recovered and may
-			// mirror the connector.
+			// A worker may have renewed its lease after the scan; only rows
+			// this transaction actually rescheduled count as recovered.
 			if result.RowsAffected == 0 {
 				continue
 			}

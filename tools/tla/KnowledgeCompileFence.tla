@@ -28,6 +28,11 @@
 (*            FALSE (pre-fix): an expired lease left the token in place, so *)
 (*            a still-running worker could write after the clear.           *)
 (*                                                                          *)
+(* A completed dataset is not terminal: publishing new work returns it to  *)
+(* pending, and RebuildDataset has no completed-state precondition. Both are *)
+(* modelled (Publish, RebuildCancel); the property checked is that a        *)
+(* completed dataset is never reopened directly into running.              *)
+(*                                                                          *)
 (* Known gap, surfaced by the split RebuildCancel/RebuildClear actions: the *)
 (* cancel and the store clear are separate transactions. A claim taken      *)
 (* between them gets a fresh token, passes the write-lock check, and can    *)
@@ -105,16 +110,20 @@ Reclaim ==
     /\ lease' = FALSE
     /\ UNCHANGED <<next, live, data, landed, clearGen, rebuilding>>
 
-(* RebuildDataset step 1: CancelInflight. The token is cleared while the
-   claim still owns it; the store is cleared in a later transaction. A claim
-   from another process can land between these two steps. *)
+(* RebuildDataset step 1: CancelInflight. Rebuild has no completed-state
+   precondition, so it also reopens a completed dataset. The token is cleared
+   while the claim still owns it; the store is cleared in a later
+   transaction. A claim from another process can land between these two
+   steps. *)
 RebuildCancel ==
-    /\ state = "running"
+    /\ state \in {"running", "completed"}
+    /\ ~rebuilding
     /\ state' = "pending"
     /\ tok' = IF (RevokeExpiredClaim \/ lease) THEN 0 ELSE tok
     /\ lease' = FALSE
     /\ rebuilding' = TRUE
-    /\ UNCHANGED <<next, live, data, landed, clearGen>>
+    /\ landed' = 0
+    /\ UNCHANGED <<next, live, data, clearGen>>
 
 (* RebuildDataset step 2: the store clear, under the dataset row lock. It
    removes whatever was written so far; it cannot fence a claim that started
@@ -133,6 +142,17 @@ Write(w, t) ==
     /\ IF Fenced THEN tok = t ELSE TRUE
     /\ data' = t
     /\ UNCHANGED <<state, tok, next, lease, live, landed, clearGen, rebuilding>>
+
+(* New work is published: completed -> pending (scheduler.go). Publishing
+   while running leaves the claim alone, so only the completed state is
+   modelled. The publish takes the dataset row lock, which the rebuild also
+   holds. *)
+Publish ==
+    /\ state = "completed"
+    /\ ~rebuilding
+    /\ state' = "pending"
+    /\ landed' = 0
+    /\ UNCHANGED <<tok, next, lease, live, data, clearGen, rebuilding>>
 
 Ack(w, t) ==
     /\ <<w, t>> \in live
@@ -155,6 +175,7 @@ Next ==
     \/ \E w \in Workers, t \in Toks : Ack(w, t)
     \/ Expire
     \/ Reclaim
+    \/ Publish
     \/ RebuildCancel
     \/ RebuildClear
 
@@ -162,10 +183,17 @@ Next ==
    clear: a stale worker never repopulates cleared state. *)
 DataGeneration == data = 0 \/ data >= clearGen
 
-(* A landed ack is never older than a still-live newer claim. *)
+(* A landed ack is never older than a still-live newer claim, within one
+   dataset lifecycle: publishing new work or starting a rebuild resets the
+   ack generation, so the property compares claims of the same lifecycle. *)
 NoStaleAck == landed = 0 \/ \A e \in live : e[2] <= landed
 
-CompletedAbsorption == [][state = "completed" => state' = "completed"]_vars
+(* Completed is not absorbing at the dataset level: publishing new work and
+   rebuilding both reopen it. The guarantee is that it is never reopened
+   directly into running -- every reopen goes through pending, so a new claim
+   is issued and the write fence applies. *)
+CompletedReopensThroughPending ==
+    [][(state = "completed" /\ state' # "completed") => state' = "pending"]_vars
 
 Spec == Init /\ [][Next]_vars
 

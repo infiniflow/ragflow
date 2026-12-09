@@ -47,6 +47,11 @@ func seedSyncSettleFixture(t *testing.T, db *gorm.DB, taskID, taskType, taskStat
 		TaskType:    taskType,
 		Status:      taskStatus,
 	}
+	if taskStatus == SyncStatusRunning {
+		// A RUNNING row carries the claim it was started under; the lease
+		// deadline is left NULL so recovery fixtures can model a legacy row.
+		task.ClaimToken = "claim-1"
+	}
 	if err := db.Create(&task).Error; err != nil {
 		t.Fatalf("seed task: %v", err)
 	}
@@ -88,7 +93,7 @@ func TestFailTaskLeavesNonRunningTasksUntouched(t *testing.T) {
 			db := setupSyncSettleTestDB(t)
 			seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, status, false)
 			dao := NewSyncTaskDAO(db)
-			if err := dao.FailTask(context.Background(), "task-1", "late failure", 1); err != nil {
+			if err := dao.FailTask(context.Background(), "task-1", "claim-1", "late failure", 1); err != nil {
 				t.Fatalf("FailTask: %v", err)
 			}
 			taskStatus, _ := syncSettleStatuses(t, db, "task-1")
@@ -103,7 +108,7 @@ func TestFailTaskSettlesConnectorFromTaskRow(t *testing.T) {
 	db := setupSyncSettleTestDB(t)
 	seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, false)
 	dao := NewSyncTaskDAO(db)
-	if err := dao.FailTask(context.Background(), "task-1", "context load failed", 1); err != nil {
+	if err := dao.FailTask(context.Background(), "task-1", "claim-1", "context load failed", 1); err != nil {
 		t.Fatalf("FailTask: %v", err)
 	}
 	taskStatus, connectorStatus := syncSettleStatuses(t, db, "task-1")
@@ -119,7 +124,7 @@ func TestFailTaskKeepsConnectorDiscoverableWithPendingTask(t *testing.T) {
 	db := setupSyncSettleTestDB(t)
 	seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, true)
 	dao := NewSyncTaskDAO(db)
-	if err := dao.FailTask(context.Background(), "task-1", "context load failed", 1); err != nil {
+	if err := dao.FailTask(context.Background(), "task-1", "claim-1", "context load failed", 1); err != nil {
 		t.Fatalf("FailTask: %v", err)
 	}
 	taskStatus, connectorStatus := syncSettleStatuses(t, db, "task-1")
@@ -175,7 +180,7 @@ func TestHandleTransientFailureExhaustionKeepsPendingDiscoverable(t *testing.T) 
 	db := setupSyncSettleTestDB(t)
 	seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, true)
 	dao := NewSyncTaskDAO(db)
-	_, failed, err := dao.HandleTransientFailure(context.Background(), "task-1", "conn-1", "boom", "transient", 1)
+	_, failed, err := dao.HandleTransientFailure(context.Background(), "task-1", "conn-1", "claim-1", "boom", "transient", 1)
 	if err != nil {
 		t.Fatalf("HandleTransientFailure: %v", err)
 	}

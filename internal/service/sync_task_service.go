@@ -72,19 +72,20 @@ func NewSyncTaskService(taskDAO *dao.SyncTaskDAO) *SyncTaskService {
 	return &SyncTaskService{taskDAO: taskDAO}
 }
 
-// Claim marks a scheduled task running if no other scanner claimed it first.
-func (s *SyncTaskService) Claim(ctx context.Context, taskID string) (bool, error) {
-	claimed, err := s.taskDAO.ClaimTask(ctx, taskID, time.Now().Local())
+// Claim marks a scheduled task running if no other scanner claimed it first
+// and returns the claim lease token for heartbeats.
+func (s *SyncTaskService) Claim(ctx context.Context, taskID string) (string, bool, error) {
+	token, claimed, err := s.taskDAO.ClaimTask(ctx, taskID, time.Now().Local())
 	if err != nil || !claimed {
-		return claimed, err
+		return token, claimed, err
 	}
 
 	taskContext, err := s.taskDAO.GetTaskContext(ctx, taskID)
 	if err != nil {
-		return true, err
+		return token, true, err
 	}
 
-	return true, s.taskDAO.MarkConnectorRunning(ctx, taskContext.Connector.ID)
+	return token, true, s.taskDAO.MarkConnectorRunning(ctx, taskContext.Connector.ID, taskID, token)
 }
 
 // CompleteSync commits a successful SYNC task and schedules the next one.

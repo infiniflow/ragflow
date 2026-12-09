@@ -475,6 +475,7 @@ column definitions.
 | `knowledgebase` | Adds `pipeline_version_id varchar(32) NULL` (dataflow canvas version binding; design section 5/B4). |
 | `document` | Adds `pipeline_version_id varchar(32) NULL` (inherits the dataset pinned version at upload; design section 5). |
 | `user_canvas_version` | Adds `alias varchar(255) NULL` (free-text version alias for the version list filter; design A2/F1). |
+| `sync_logs` | Adds `claim_token varchar(64) NOT NULL DEFAULT ''` and `claim_expires_at datetime NULL` via `AutoMigrate`: the claim lease a running sync task heartbeats. Startup recovery and message redelivery reschedule a RUNNING row whose lease is NULL or expired; a delayed heartbeat can let the lease expire while its worker is still executing, so reclaim is a lease predicate, not proof that the previous worker stopped. A worker whose lease was reclaimed detects the loss on its next heartbeat and abandons the row without settling it. Existing RUNNING rows keep a NULL lease and are reclaimed by the next startup recovery. |
 
 `migrateColumnWidths` performs the width changes above. It reads
 `ColumnTypes().Length()` and only issues `ALTER COLUMN` when the current width is

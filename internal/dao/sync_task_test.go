@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -117,6 +116,7 @@ func insertRunningSyncTask(t *testing.T, db *gorm.DB, taskID string, errorCount,
 		ErrorCount:  errorCount,
 		RetryCount:  retryCount,
 		ErrorClass:  errorClass,
+		ClaimToken:  "claim-1",
 	}).Error; err != nil {
 		t.Fatalf("insert task: %v", err)
 	}
@@ -128,20 +128,18 @@ func TestRescheduleClaimedPreservesNewerClaim(t *testing.T) {
 		t.Fatalf("migrate connector: %v", err)
 	}
 	dao := NewSyncTaskDAO(db)
-	staleStartedAt := time.Now().Truncate(time.Millisecond)
-	currentStartedAt := staleStartedAt.Add(time.Second)
 	if err := db.Create(&entity.SyncLogs{
 		ID:          "task-1",
 		ConnectorID: "conn-1",
 		KbID:        "kb-1",
 		TaskType:    TaskTypeSync,
 		Status:      SyncStatusRunning,
-		TimeStarted: &currentStartedAt,
+		ClaimToken:  "current-token",
 	}).Error; err != nil {
 		t.Fatalf("insert task: %v", err)
 	}
 
-	restored, err := dao.RescheduleClaimed(t.Context(), "task-1", &staleStartedAt)
+	restored, err := dao.RescheduleClaimed(t.Context(), "task-1", "stale-token")
 	if err != nil {
 		t.Fatalf("reschedule stale claim: %v", err)
 	}
@@ -157,7 +155,7 @@ func TestRescheduleClaimedPreservesNewerClaim(t *testing.T) {
 		t.Fatalf("status = %s, want running", task.Status)
 	}
 
-	restored, err = dao.RescheduleClaimed(t.Context(), "task-1", &currentStartedAt)
+	restored, err = dao.RescheduleClaimed(t.Context(), "task-1", "current-token")
 	if err != nil {
 		t.Fatalf("reschedule current claim: %v", err)
 	}
@@ -178,7 +176,7 @@ func TestHandleTransientFailureUsesClassScopedRetryBudget(t *testing.T) {
 	// The task already exhausted the non-transient budget (3 failures), then
 	// hits a transient error whose budget (4) must start fresh.
 	insertRunningSyncTask(t, db, "task-1", 3, 3, "non_transient")
-	attempts, failed, err := dao.HandleTransientFailure(ctx, "task-1", "", "boom", "transient", 4)
+	attempts, failed, err := dao.HandleTransientFailure(ctx, "task-1", "", "claim-1", "boom", "transient", 4)
 	if err != nil {
 		t.Fatalf("HandleTransientFailure: %v", err)
 	}
@@ -208,10 +206,13 @@ func TestHandleTransientFailureUsesClassScopedRetryBudget(t *testing.T) {
 	// Same class keeps accumulating and fails once the class budget is spent.
 	for i := 2; i <= 4; i++ {
 		// The worker re-claims the scheduled task before the next attempt.
-		if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", SyncStatusRunning).Error; err != nil {
+		if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
+			"status":      SyncStatusRunning,
+			"claim_token": "claim-1",
+		}).Error; err != nil {
 			t.Fatalf("mark running: %v", err)
 		}
-		attempts, failed, err = dao.HandleTransientFailure(ctx, "task-1", "", "timeout", "transient", 4)
+		attempts, failed, err = dao.HandleTransientFailure(ctx, "task-1", "", "claim-1", "timeout", "transient", 4)
 		if err != nil {
 			t.Fatalf("HandleTransientFailure: %v", err)
 		}
@@ -270,7 +271,7 @@ func TestGetTaskContextKeepsCredentialsEncrypted(t *testing.T) {
 // connector the user disabled; disable latches CANCEL until an explicit enable.
 func TestMarkConnectorRunningSkipsDisabledConnector(t *testing.T) {
 	db := setupSyncTaskTestDB(t)
-	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+	if err := db.AutoMigrate(&entity.Connector{}, &entity.SyncLogs{}); err != nil {
 		t.Fatalf("migrate connector: %v", err)
 	}
 	for _, tc := range []struct {
@@ -283,10 +284,14 @@ func TestMarkConnectorRunningSkipsDisabledConnector(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "conn-" + tc.name
+			taskID := "task-" + tc.name
 			if err := db.Create(&entity.Connector{ID: id, TenantID: "tenant-1", Name: id, Source: "s3", Config: entity.ConnectorConfig{}, Status: tc.from}).Error; err != nil {
 				t.Fatalf("seed connector: %v", err)
 			}
-			if err := NewSyncTaskDAO(db).MarkConnectorRunning(context.Background(), id); err != nil {
+			if err := db.Create(&entity.SyncLogs{ID: taskID, ConnectorID: id, KbID: "kb-1", TaskType: TaskTypeSync, Status: SyncStatusRunning, ClaimToken: "tok"}).Error; err != nil {
+				t.Fatalf("seed task: %v", err)
+			}
+			if err := NewSyncTaskDAO(db).MarkConnectorRunning(context.Background(), id, taskID, "tok"); err != nil {
 				t.Fatalf("MarkConnectorRunning: %v", err)
 			}
 			var connector entity.Connector
@@ -321,10 +326,10 @@ func TestRescheduleClaimedRepairsConnectorMirror(t *testing.T) {
 			if err := db.Create(&entity.Connector{ID: "conn-1", TenantID: "tenant-1", Name: "connector", Source: "s3", Config: entity.ConnectorConfig{}, Status: tc.from}).Error; err != nil {
 				t.Fatalf("seed connector: %v", err)
 			}
-			if err := db.Create(&entity.SyncLogs{ID: "task-1", ConnectorID: "conn-1", KbID: "kb-1", TaskType: TaskTypeSync, Status: SyncStatusRunning}).Error; err != nil {
+			if err := db.Create(&entity.SyncLogs{ID: "task-1", ConnectorID: "conn-1", KbID: "kb-1", TaskType: TaskTypeSync, Status: SyncStatusRunning, ClaimToken: "claim-1"}).Error; err != nil {
 				t.Fatalf("seed task: %v", err)
 			}
-			restored, err := NewSyncTaskDAO(db).RescheduleClaimed(t.Context(), "task-1", nil)
+			restored, err := NewSyncTaskDAO(db).RescheduleClaimed(t.Context(), "task-1", "claim-1")
 			if err != nil {
 				t.Fatalf("RescheduleClaimed: %v", err)
 			}
