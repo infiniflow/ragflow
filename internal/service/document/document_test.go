@@ -513,6 +513,12 @@ func (f *failingDeleteMetadataEngine) UpdateMetadata(ctx context.Context, docID 
 	return nil
 }
 
+// SearchMetadata answers an empty store: the write this fake serves is about the
+// delete it refuses, not about the values already recorded.
+func (f *failingDeleteMetadataEngine) SearchMetadata(context.Context, *types.SearchMetadataRequest) (*types.SearchMetadataResult, error) {
+	return &types.SearchMetadataResult{}, nil
+}
+
 // setupServiceTestDB initializes an in-memory SQLite database for service tests.
 func setupServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
@@ -570,6 +576,9 @@ func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 		&entity.TenantModel{},
 		&entity.UserCanvas{},
 		&entity.API4Conversation{},
+		// The metadata write paths record a hand-added field's type here; a test
+		// service without the table would be reading its own inability to type.
+		&entity.DatasetMetadataField{},
 	}
 	if err = db.AutoMigrate(models...); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
@@ -627,6 +636,7 @@ func testDocumentService(t *testing.T) *DocumentService {
 		ingestionTaskSvc: service.NewIngestionTaskService(),
 		docEngine:        nil,
 		metadataSvc:      nil, // nil engine → metadata ops skipped
+		metadataFieldDAO: dao.NewDatasetMetadataFieldDAO(),
 	}
 }
 
@@ -4232,7 +4242,10 @@ func TestIngest_FailedAndStoppedTasks_Restarted(t *testing.T) {
 	}
 }
 
-func TestUpdateDatasetDocumentPropagatesMetadataDeleteFailure(t *testing.T) {
+func TestUpdateDatasetDocumentWritesNonEmptyMetadataWithoutClearing(t *testing.T) {
+	// A snapshot that still holds values relies on the engine's replace: it must
+	// not clear first, because a write that then failed would leave the document
+	// with no metadata at all - a state no caller asked for and no retry restores.
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
@@ -4241,22 +4254,45 @@ func TestUpdateDatasetDocumentPropagatesMetadataDeleteFailure(t *testing.T) {
 	engine := &failingDeleteMetadataEngine{deleteErr: errors.New("delete failed")}
 	svc := testDocumentService(t)
 	svc.docEngine = engine
-	svc.metadataSvc = service.NewMetadataServiceForTest(nil, nil)
+	svc.metadataSvc = service.NewMetadataServiceForTest(nil, engine)
 	ctx := documentTestContext(t.Context())
 	_, code, err := svc.UpdateDatasetDocument(ctx, "kb-1", "doc-1", &UpdateDatasetDocumentRequest{
 		MetaFields: map[string]any{"new": "value"},
 	}, map[string]bool{"meta_fields": true})
+	if err != nil {
+		t.Fatalf("update: code=%v err=%v", code, err)
+	}
+	if code != common.CodeSuccess {
+		t.Fatalf("code = %v, want %v", code, common.CodeSuccess)
+	}
+	if !engine.updateCalled {
+		t.Fatal("metadata update should run for a non-empty snapshot")
+	}
+}
+
+func TestWriteDocumentMetadataSnapshotPropagatesDeleteFailureWhenEmpty(t *testing.T) {
+	// Emptying every key is the one snapshot a replace cannot express: the store
+	// skips an empty write, so the delete is the write and its failure must fail
+	// the call instead of reporting a save that removed nothing.
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc.txt", 0, 0)
+
+	engine := &failingDeleteMetadataEngine{deleteErr: errors.New("delete failed")}
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(nil, engine)
+	ctx := documentTestContext(t.Context())
+	_, err := svc.writeDocumentMetadataSnapshot(ctx, "doc-1", map[string]interface{}{})
 	if err == nil {
 		t.Fatal("expected metadata delete error")
-	}
-	if code != common.CodeDataError {
-		t.Fatalf("code = %v, want %v", code, common.CodeDataError)
 	}
 	if err.Error() != "failed to delete document metadata: delete failed" {
 		t.Fatalf("err = %q", err.Error())
 	}
 	if engine.updateCalled {
-		t.Fatal("metadata update should not run after delete failure")
+		t.Fatal("metadata update should not run when the snapshot is empty")
 	}
 }
 
@@ -4504,28 +4540,108 @@ func TestBatchUpdateDocumentMetadatasNormalizesNumberValues(t *testing.T) {
 	}
 }
 
-func TestBatchUpdateDocumentMetadatasRejectsMissingValue(t *testing.T) {
+func TestBatchUpdateDocumentMetadatasRejectsListForStringField(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+	insertNamedTestDoc(t, "doc-2", "kb-1", "doc2.txt", 0, 0)
+
+	// doc-1 holds 'character' as a single string, so the field is a string for
+	// the dataset; doc-2 cannot turn it into a list.
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"doc-1": {"character": "solo"},
+	}, map[string]string{"doc-1": "kb-1", "doc-2": "kb-1"})
+
 	svc := testDocumentService(t)
-	ctx := t.Context()
-	resp, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{}, []MetadataUpdate{
-		{Key: "status"},
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	ctx := documentTestContext(t.Context())
+	_, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
+		DocumentIDs: []string{"doc-2"},
+	}, []MetadataUpdate{
+		{Key: "character", Value: []interface{}{"a", "b"}, ValueType: "list"},
 	}, nil)
 	if err == nil {
-		t.Fatal("expected validation error for missing value")
-	}
-	if resp != nil {
-		t.Fatalf("resp = %#v, want nil", resp)
+		t.Fatal("expected the list write to be rejected")
 	}
 	if code != common.CodeDataError {
-		t.Fatalf("code = %v, want data error", code)
+		t.Fatalf("code = %v, want CodeDataError", code)
 	}
-	if !strings.Contains(err.Error(), "each update requires key and value") {
-		t.Fatalf("err = %v", err)
+	if !strings.Contains(err.Error(), `"character"`) || !strings.Contains(err.Error(), "string in this dataset") {
+		t.Fatalf("error = %v, want it to name the field and its type", err)
+	}
+	if _, written := engine.records["doc-2"]["character"]; written {
+		t.Fatalf("doc-2 metadata was written despite the rejection: %#v", engine.records["doc-2"])
+	}
+}
+
+func TestBatchUpdateDocumentMetadatasRejectsStringForListField(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+	insertNamedTestDoc(t, "doc-2", "kb-1", "doc2.txt", 0, 0)
+
+	// doc-1 holds 'character' as a list, so the field is a list for the dataset;
+	// doc-2 must not write a string, and nothing may be converted for it.
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"doc-1": {"character": []interface{}{"A", "B"}},
+	}, map[string]string{"doc-1": "kb-1", "doc-2": "kb-1"})
+
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	ctx := documentTestContext(t.Context())
+	_, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
+		DocumentIDs: []string{"doc-2"},
+	}, []MetadataUpdate{
+		{Key: "character", Value: "C", ValueType: "string"},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected the string write to be rejected")
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("code = %v, want CodeDataError", code)
+	}
+	if !strings.Contains(err.Error(), `"character"`) || !strings.Contains(err.Error(), common.MetadataTypeList) {
+		t.Fatalf("error = %v, want it to name the field and its type", err)
+	}
+	if _, written := engine.records["doc-2"]["character"]; written {
+		t.Fatalf("doc-2 metadata was written despite the rejection: %#v", engine.records["doc-2"])
+	}
+}
+
+func TestBatchUpdateDocumentMetadatasKeepsTheRequestedTypeWhenItMatches(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"doc-1": {"character": []interface{}{"A"}},
+	}, map[string]string{"doc-1": "kb-1"})
+
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	ctx := documentTestContext(t.Context())
+	_, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
+		DocumentIDs: []string{"doc-1"},
+	}, []MetadataUpdate{
+		{Key: "character", Value: []interface{}{"C"}, ValueType: "list"},
+	}, nil)
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("list batch failed: code=%v err=%v", code, err)
+	}
+	// The value is appended to the list the document already held.
+	if got := fmt.Sprintf("%v", engine.records["doc-1"]["character"]); got != "[A C]" {
+		t.Fatalf("character = %s, want [A C]", got)
 	}
 }
 
 func TestAggregateMetadataIgnoresNestedEmptyLists(t *testing.T) {
-	summary := aggregateMetadata([]map[string]interface{}{
+	summary := aggregateMetadataWithTypes([]map[string]interface{}{
 		{
 			"id":    "doc-1",
 			"kb_id": "kb-1",
@@ -4534,7 +4650,7 @@ func TestAggregateMetadataIgnoresNestedEmptyLists(t *testing.T) {
 				"name":  "alice",
 			},
 		},
-	})
+	}, nil)
 
 	scoreField, ok := summary["score"].(map[string]interface{})
 	if !ok {

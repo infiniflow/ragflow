@@ -39,6 +39,7 @@ const {
   listTagByKnowledgeIds,
   listPipelines,
   getMeta,
+  getMetaFieldTypes,
   retrievalTestShare,
 } = api;
 
@@ -69,6 +70,10 @@ const methods = {
   },
   getMeta: {
     url: getMeta,
+    method: 'get',
+  },
+  getMetaFieldTypes: {
+    url: getMetaFieldTypes,
     method: 'get',
   },
   retrievalTestShare: {
@@ -507,6 +512,8 @@ export const updateDocumentsMetadata = ({
   selector,
   updates,
   deletes,
+  // The modal shows a refused save inline, so skip the interceptor's toast.
+  skipGlobalErrorNotification = false,
 }: {
   dataset_id: string;
   selector?: {
@@ -515,9 +522,11 @@ export const updateDocumentsMetadata = ({
   };
   updates?: any[];
   deletes?: any[];
+  skipGlobalErrorNotification?: boolean;
 }) =>
   request.patch(api.updateDocumentsMetadata(dataset_id), {
     data: { selector, updates, deletes },
+    noToast: skipGlobalErrorNotification,
   });
 
 export const updateDocumentMetaDataConfig = ({

@@ -622,6 +622,12 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 		if err := tx.Where("id = ?", kb.ID).Delete(&entity.Knowledgebase{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 		}
+		// The recorded metadata field types are scoped to this dataset: nothing can
+		// write against them once its row is gone, and a dataset recreated under the
+		// same name gets a new id.
+		if err := tx.Where("kb_id = ?", kb.ID).Delete(&entity.DatasetMetadataField{}).Error; err != nil {
+			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+		}
 		// The history names a dataset that no longer exists, so nothing can
 		// restore it; drop it in the same transaction.
 		if err := d.deleteDatasetVersionsTxEE(ctx, tx, kb.ID); err != nil {

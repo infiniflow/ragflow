@@ -1407,6 +1407,9 @@ func (h *DocumentHandler) Ingest(c *gin.Context) {
 		}
 	}
 	if code, err := h.documentService.Ingest(ctx, &req); err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		common.RespondError(c, code, err.Error())
 		return
 	}
@@ -1481,6 +1484,9 @@ func (h *DocumentHandler) StartIngestionTask(c *gin.Context) {
 
 	parseResult, err := h.documentService.IngestDocuments(ctx, datasetID, req.DocumentIDs)
 	if err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		if respondPermissionErrorIf(c, err, false) {
 			return
 		}
@@ -2016,10 +2022,17 @@ func parseMetadataUpdates(raw interface{}) ([]document.MetadataUpdate, string) {
 		if key == "" {
 			return nil, "Each update requires key and value."
 		}
-		valueType, _ := m["valueType"].(string)
+		// An explicit null clears the field; a missing "value" is a malformed
+		// update, not a clear. The two arrive as the same nil here, so the
+		// presence of the key is what tells them apart.
+		value, hasValue := m["value"]
+		if !hasValue {
+			return nil, `Each update requires key and value; send "value": null to clear the field.`
+		}
+		valueType, _ := m["value_type"].(string)
 		updates = append(updates, document.MetadataUpdate{
 			Key:       key,
-			Value:     m["value"],
+			Value:     value,
 			Match:     m["match"],
 			ValueType: valueType,
 		})

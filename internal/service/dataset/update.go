@@ -546,6 +546,23 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			}
 		}
 
+		// The settings form submits the whole parser_config, so this path can
+		// redeclare a field too: a declaration that disagrees with the type the
+		// dataset already recorded for it is refused here as well, not only on
+		// the metadata config endpoint.
+		if declaredConfig := parserConfigJSONMap(updates["parser_config"]); declaredConfig != nil {
+			if err = validateDeclaredMetadataTypeChanges(
+				ctx, tx, lockedKB.ID, common.DeclaredMetadataTypes(map[string]interface{}(declaredConfig)),
+			); err != nil {
+				txCode = common.CodeDataError
+				return err
+			}
+			if err = validateBuiltInMetadataTypes(map[string]interface{}(declaredConfig)); err != nil {
+				txCode = common.CodeDataError
+				return err
+			}
+		}
+
 		if len(updates) > 0 {
 			if err = tx.Model(&entity.Knowledgebase{}).Where("id = ?", lockedKB.ID).Updates(updates).Error; err != nil {
 				if dao.IsDuplicateKeyErr(err) {
