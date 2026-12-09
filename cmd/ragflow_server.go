@@ -329,8 +329,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 			return err
 		}
 	}
+
 	if isStandaloneDeepDocServer(serverType) {
-		return deepdoc.StartServer(ctx, serverName, arguments)
+		return deepdoc.StartServer(ctx, serverName, serverType, arguments)
 	}
 
 	common.Info("Starting RAGFlow", zap.String("server", serverName))
