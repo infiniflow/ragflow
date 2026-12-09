@@ -83,6 +83,7 @@ export function ChatPromptEngine({
         <MetadataFilter></MetadataFilter>
 
         <Collapse
+          className="bg-transparent border border-border-button"
           title={t('chat.naiveSettings')}
           open={naiveSettingOpen}
           onOpenChange={onNaiveSettingOpenChange}
@@ -160,6 +161,7 @@ export function ChatPromptEngine({
         </Collapse>
 
         <Collapse
+          className="bg-transparent border border-border-button"
           title={t('chat.agenticSettings')}
           open={agenticSettingOpen}
           onOpenChange={onAgenticSettingOpenChange}
