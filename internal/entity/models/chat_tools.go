@@ -126,6 +126,20 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		recordCallUsage(ctx, cm, u.PromptTokens, u.CompletionTokens, u.TotalTokens)
 	}
 
+	finish := func(resp *ChatResponse) (string, int, error) {
+		answer := ""
+		if resp.Answer != nil {
+			answer = *resp.Answer
+		}
+		if resp.ReasonContent != nil && *resp.ReasonContent != "" {
+			answer = "<think>" + *resp.ReasonContent + "</think>" + answer
+		}
+		if resp.Usage == nil || resp.Usage.TotalTokens == 0 {
+			totalTokens += tokenizer.NumTokensFromString(answer)
+		}
+		return answer, totalTokens, nil
+	}
+
 	for round := 0; round <= maxRounds; round++ {
 		select {
 		case <-ctx.Done():
@@ -147,19 +161,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		addRoundUsage(resp)
 
 		if len(resp.ToolCalls) == 0 {
-			answer := ""
-			if resp.Answer != nil {
-				answer = *resp.Answer
-			}
-			if resp.ReasonContent != nil && *resp.ReasonContent != "" {
-				answer = "<think>" + *resp.ReasonContent + "</think>" + answer
-			}
-			// Fallback: if the provider didn't return usage info,
-			// estimate from the answer text using tiktoken.
-			if resp.Usage == nil || resp.Usage.TotalTokens == 0 {
-				totalTokens += tokenizer.NumTokensFromString(answer)
-			}
-			return answer, totalTokens, nil
+			return finish(resp)
 		}
 
 		// Execute the round's tool calls and fold their results into history.
@@ -191,15 +193,11 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 	if err != nil {
 		return "", totalTokens, fmt.Errorf("final call: %w", err)
 	}
-	if resp == nil || resp.Answer == nil {
+	if resp == nil || (resp.Answer == nil && (resp.ReasonContent == nil || *resp.ReasonContent == "")) {
 		return "", totalTokens, fmt.Errorf("final call: no answer")
 	}
 	addRoundUsage(resp)
-	// Fallback: use text-based estimation if no authoritative usage.
-	if resp.Usage == nil || resp.Usage.TotalTokens == 0 {
-		totalTokens += tokenizer.NumTokensFromString(*resp.Answer)
-	}
-	return *resp.Answer, totalTokens, nil
+	return finish(resp)
 }
 
 // terminalSet returns the configured terminal-tool name set, or nil when none.

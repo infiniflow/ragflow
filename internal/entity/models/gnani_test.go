@@ -78,3 +78,28 @@ data: [DONE]
 		t.Fatal("missing tool call or usage")
 	}
 }
+
+func TestGnaniEvonReasoningAfterLastToolRound(t *testing.T) {
+	withSSRFBypass(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Tools []any }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(body.Tools) > 0 {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"id":"id1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"length","message":{"reasoning":"partial"}}],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}`))
+	}))
+	defer server.Close()
+	name := "evon-v3.5"
+	driver := gnaniCatalogDriver(t).NewInstance(map[string]string{"default": server.URL})
+	model := NewChatModel(driver, &name, &APIConfig{ApiKey: &testAPIKey})
+	model.ToolConfig = &ToolConfig{Tools: `[{"type":"function","function":{"name":"lookup"}}]`, ToolCallSession: &stubSession{}, MaxRounds: 1, MaxRetries: 1}
+	answer, tokens, err := model.ChatWithTools(t.Context(), "", []Message{{Role: "user", Content: "Look it up."}}, &ChatConfig{})
+	if err != nil || answer != "<think>partial</think>" || tokens != 11 {
+		t.Fatalf("answer = %q, tokens = %d, err = %v", answer, tokens, err)
+	}
+}
