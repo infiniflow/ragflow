@@ -121,7 +121,8 @@ export interface UpdateOperation {
   key: string;
   match: string;
   value: string | string[];
-  valueType?: MetadataValueType;
+  // Sent as-is to the metadata update API, whose body uses snake_case keys.
+  value_type?: MetadataValueType;
 }
 
 export interface MetadataOperations {

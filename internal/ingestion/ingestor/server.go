@@ -209,7 +209,7 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 	if hb := bootstrap.StartHeartbeat(
 		common.ServerTypeIngestion,
 		fmt.Sprintf("ingestor-%s", ingestor.ID()[:8]),
-		0,
+		ingestorPort,
 		globalConfig.GetHeartbeatInterval(),
 	); hb != nil {
 		defer func() {

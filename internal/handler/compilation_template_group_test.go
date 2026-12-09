@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 )
 
@@ -52,6 +53,9 @@ func setupGroupHandlerDB(t *testing.T) *gorm.DB {
 		&entity.Tenant{},
 	); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
+	}
+	if err = testsupport.PrepareEnterprisePermissionFixture(db, "user-1", "user-1"); err != nil {
+		t.Fatalf("prepare compilation template group permission fixture: %v", err)
 	}
 	origDB := dao.DB
 	dao.DB = db

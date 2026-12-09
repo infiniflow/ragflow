@@ -41,13 +41,17 @@ type DocMetaMap map[string]map[string]interface{}
 type MetadataService struct {
 	kbDAO     *dao.KnowledgebaseDAO
 	docEngine engine.DocEngine
+	// metadataFieldDAO reads the recorded field types of hand-added keys, so a
+	// field's type does not have to be re-inferred from its values.
+	metadataFieldDAO *dao.DatasetMetadataFieldDAO
 }
 
 // NewMetadataService creates a new metadata service
 func NewMetadataService() *MetadataService {
 	return &MetadataService{
-		kbDAO:     dao.NewKnowledgebaseDAO(),
-		docEngine: engine.Get(),
+		kbDAO:            dao.NewKnowledgebaseDAO(),
+		docEngine:        engine.Get(),
+		metadataFieldDAO: dao.NewDatasetMetadataFieldDAO(),
 	}
 }
 
@@ -128,9 +132,40 @@ func (s *MetadataService) SearchMetadata(ctx context.Context, kbID, tenantID str
 	}, nil
 }
 
-// SearchMetadataByKBs returns the metadata rows of every document of the
-// knowledge bases, reading each tenant's metadata store.
-func (s *MetadataService) SearchMetadataByKBs(ctx context.Context, kbIDs []string) (*SearchMetadataResponse, error) {
+// SearchMetadataByKBs searches each tenant's metadata store, with size as the
+// per-tenant limit and the KB filter scoped to that tenant. A caller that needs
+// every row, rather than a bounded read whose cut it can observe, reads it with
+// AllMetadataByKBs.
+func (s *MetadataService) SearchMetadataByKBs(ctx context.Context, kbIDs []string, size int) (*SearchMetadataResponse, error) {
+	if len(kbIDs) == 0 {
+		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
+	}
+
+	groups, err := dao.GroupKBIDsByTenant(ctx, dao.DB, kbIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SearchMetadataResponse{MetadataRecords: make([]map[string]interface{}, 0)}
+	for _, group := range groups {
+		searchResult, err := s.docEngine.SearchMetadata(ctx, &types.SearchMetadataRequest{
+			TenantID: group.TenantID,
+			Limit:    size,
+			Filter:   map[string]interface{}{"kb_id": group.KBIDs},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
+		}
+		response.MetadataRecords = append(response.MetadataRecords, searchResult.MetadataRecords...)
+	}
+	return response, nil
+}
+
+// AllMetadataByKBs returns the metadata rows of every document of the knowledge
+// bases, reading each tenant's metadata store. A single read is capped at the
+// engine's result window, which silently drops the documents past it, so the
+// rows are scanned instead.
+func (s *MetadataService) AllMetadataByKBs(ctx context.Context, kbIDs []string) (*SearchMetadataResponse, error) {
 	if len(kbIDs) == 0 {
 		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
 	}
@@ -164,7 +199,13 @@ const metadataScanPage = 5000
 // page by page until a short page.
 func (s *MetadataService) scanMetadata(ctx context.Context, tenantID string, filter map[string]interface{}) ([]map[string]interface{}, error) {
 	records := []map[string]interface{}{}
-	offset, limit := 0, metadataScanPage
+	page := metadataScanPage
+	if engine.Type(s.docEngine) == engine.EngineOpenGauss {
+		// No result window there: read the tenant's complete result in one
+		// repeatable-read snapshot.
+		page = math.MaxInt
+	}
+	offset, limit := 0, page
 	for {
 		searchResult, err := s.docEngine.SearchMetadata(ctx, &types.SearchMetadataRequest{
 			TenantID: tenantID,
@@ -184,7 +225,7 @@ func (s *MetadataService) scanMetadata(ctx context.Context, tenantID string, fil
 		if total := int(searchResult.Total); total > 0 && offset >= total {
 			return records, nil
 		}
-		limit = max(int(searchResult.Total)-offset, metadataScanPage)
+		limit = max(int(searchResult.Total)-offset, page)
 	}
 }
 
@@ -255,7 +296,7 @@ func (s *MetadataService) GetFlattedMetaByKBs(ctx context.Context, kbIDs []strin
 		return make(common.MetaData), nil
 	}
 
-	result, err := s.SearchMetadataByKBs(ctx, kbIDs)
+	result, err := s.AllMetadataByKBs(ctx, kbIDs)
 	if err != nil {
 		return nil, err
 	}

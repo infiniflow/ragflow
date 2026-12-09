@@ -28,6 +28,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { isEmpty, omit } from 'lodash';
 import { useEffect } from 'react';
 import { useForm } from 'react-hook-form';
+import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { z } from 'zod';
 import ChatBasicSetting from './chat-basic-settings';
@@ -39,6 +40,7 @@ import { useRevealSubmitErrors } from './use-reveal-submit-errors';
 import { getWebSearchProvider } from '../web-search-api-key';
 
 export function ChatSettings() {
+  const { t } = useTranslation();
   const { data, loading: chatLoading } = useFetchChat();
   const { data: userInfo } = useFetchUserInfo();
   const { canManageAll: canEditSettings } = useChatSessionAccess(
@@ -214,6 +216,11 @@ export function ChatSettings() {
           >
             <SettingsFormLayout
               data-testid="chat-detail-settings"
+              header={
+                <h2 className="mb-10 text-2xl font-medium text-text-primary">
+                  {t('common.configuration')}
+                </h2>
+              }
               actions={
                 canEditSettings ? (
                   <SavingButton loading={loading}></SavingButton>

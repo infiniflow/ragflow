@@ -52,11 +52,11 @@ func (e *metadataPagesDocEngine) SearchMetadata(_ context.Context, req *types.Se
 	return &types.SearchMetadataResult{MetadataRecords: rows, Total: total}, nil
 }
 
-// TestSearchMetadataByKBsReadsPastTheResultWindow pins that the scan returns
+// TestAllMetadataByKBsReadsPastTheResultWindow pins that the scan returns
 // every document of the datasets, in each tenant's store: a single capped read
 // stopped at 10,000, so a larger dataset lost documents from metadata filters
 // and counts.
-func TestSearchMetadataByKBsReadsPastTheResultWindow(t *testing.T) {
+func TestAllMetadataByKBsReadsPastTheResultWindow(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -78,9 +78,9 @@ func TestSearchMetadataByKBsReadsPastTheResultWindow(t *testing.T) {
 
 	const docs = 12345
 	eng := &metadataPagesDocEngine{n: docs}
-	res, err := NewMetadataServiceForTest(nil, eng).SearchMetadataByKBs(t.Context(), []string{"kb1", "kb2"})
+	res, err := NewMetadataServiceForTest(nil, eng).AllMetadataByKBs(t.Context(), []string{"kb1", "kb2"})
 	if err != nil {
-		t.Fatalf("SearchMetadataByKBs: %v", err)
+		t.Fatalf("AllMetadataByKBs: %v", err)
 	}
 	seen := make(map[string]bool, 2*docs)
 	for _, r := range res.MetadataRecords {
