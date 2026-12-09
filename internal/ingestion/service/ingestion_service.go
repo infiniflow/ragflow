@@ -1143,8 +1143,12 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 					}
 				}()
 				common.Error(fmt.Sprintf("task %s panicked: %v", taskID, r), fmt.Errorf("%v", r))
-				e.markFailed(ctx, taskID, fmt.Sprintf("Task panicked: %v", r))
-				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r))
+				cause := fmt.Errorf("%v", r)
+				if panicErr, ok := r.(error); ok {
+					cause = panicErr
+				}
+				e.markFailed(ctx, taskID, fmt.Sprintf("Task panicked: %v", r), cause)
+				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r), cause)
 			}()
 			terminal = false
 		}
