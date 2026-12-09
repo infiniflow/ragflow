@@ -17,7 +17,7 @@ import (
 // UpdateDocumentMetadataConfig updates the metadata config for a document in a dataset.
 func (d *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, datasetID, documentID string, req map[string]interface{}) (*entity.Document, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
-	if err := service.CheckDatasetWriteRole(ctx); err != nil {
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
 	}
@@ -104,7 +104,7 @@ func (d *DatasetService) GetMetadataConfig(ctx context.Context, datasetID string
 // UpdateMetadataConfig updates the auto-metadata configuration for a dataset.
 func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID string, req *service.MetadataConfigRequest) (map[string]interface{}, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
-	if err := service.CheckDatasetWriteRole(ctx); err != nil {
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
 	}

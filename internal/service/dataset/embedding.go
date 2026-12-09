@@ -49,7 +49,7 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 	if datasetID == "" {
 		return nil, common.CodeDataError, errors.New(`lack of "Dataset ID"`)
 	}
-	if err := service.CheckDatasetWriteRole(ctx); err != nil {
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
 	}

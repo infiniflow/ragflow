@@ -181,7 +181,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	if !requestedAnyUpdate {
 		return nil, common.CodeDataError, errors.New("no properties were modified")
 	}
-	if err := service.CheckDatasetWriteRole(ctx); err != nil {
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
 	}
