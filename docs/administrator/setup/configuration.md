@@ -107,6 +107,11 @@ Kvrocks provides the Redis-compatible cache. It is separate from the NATS JetStr
 - `KVROCKS_TLS_CA_FILE`
   Optional path to a PEM CA bundle added to the system root CAs when TLS is enabled. Leave empty to use the system roots (suitable for publicly trusted certificates such as ElastiCache's).
 
+For an external TLS endpoint in Compose, set `kvrocks.host` in the mounted
+`service_conf.yaml.template` to the external hostname and port. See the
+[Docker README](https://github.com/infiniflow/ragflow/tree/main/docker#kvrocks)
+for the required environment settings and CA mount.
+
 :::tip NOTE
 Kvrocks holds the secret key that signs login tokens (when none is configured), the agent-run lease, distributed locks, and the media cache used during ingestion. The lease, the locks, and the media cache use Lua scripts.
 :::
