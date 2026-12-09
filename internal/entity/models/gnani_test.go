@@ -12,7 +12,7 @@ func gnaniCatalogDriver(t *testing.T) ModelDriver {
 	previous := GetProviderManager()
 	t.Cleanup(func() { setProviderManager(previous) })
 	dir, restore := setupProviderTestDir(t, "gnani.json")
-	t.Cleanup(restore)
+	defer restore()
 	if err := InitProviderManager(dir); err != nil {
 		t.Fatal(err)
 	}

@@ -40,8 +40,6 @@ func (m *gnaniModel) transcribeBatch(ctx context.Context, endpoint string, c *AP
 	if err = request(http.MethodPost, "/start", &job); err != nil {
 		return nil, err
 	}
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
 	for job.Status != "COMPLETED" {
 		switch job.Status {
 		case "CREATED", "STARTING", "QUEUED", "IN_PROGRESS":
@@ -51,7 +49,7 @@ func (m *gnaniModel) transcribeBatch(ctx context.Context, endpoint string, c *AP
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("waiting for Prisma batch job %s: %w", id, ctx.Err())
-		case <-ticker.C:
+		case <-time.After(10 * time.Second):
 		}
 		if err = request(http.MethodGet, "", &job); err != nil {
 			return nil, err
