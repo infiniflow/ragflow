@@ -37,7 +37,7 @@ import (
 
 const (
 	// One project per batch: a project with many task notes can take minutes,
-	// and each committed batch is a checkpoint a timed-out run resumes after.
+	// and each committed batch is a checkpoint a failed run resumes after.
 	taskadeDefaultBatchSize    = 1
 	taskadeAPIBaseURL          = "https://www.taskade.com/api/v1"
 	taskadeProjectURLBase      = "https://www.taskade.com/d/"

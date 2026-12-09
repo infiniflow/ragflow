@@ -463,7 +463,7 @@ The Taskade API has no filter for recently changed projects, so every sync reads
 - **Name**: Enter a name for the connection.
 - **Personal access token**: Enter the Taskade token. It starts with `tskdp_`.
 - **Workspace IDs**: Optional. Comma-separated Taskade workspace IDs. Leave blank to sync every workspace the token can read.
-- **Include task notes**: On by default. Reads the note of every task. This needs one API request for each task, about 2 seconds each, so a large workspace syncs more slowly: raise **Timeout Secs** of the data source for it, or turn this off to sync task text only. Each project is saved as soon as it is read, so a sync that times out continues from the next project.
+- **Include task notes**: On by default. Reads the note of every task. This needs one API request for each task, about 2 seconds each, so a large workspace syncs more slowly. A sync must finish within **Timeout Secs** of the data source: raise it above about 2 seconds per task for a large workspace, or turn this off to sync task text only.
 - **Sync deleted files**: Enable to remove projects that were deleted in Taskade, or that the token can no longer read, from the Dataset. The cleanup is skipped when the selected workspaces list no project.
 
 Click **Test connection** to check the completed settings, then **Confirm** to create the connection.
