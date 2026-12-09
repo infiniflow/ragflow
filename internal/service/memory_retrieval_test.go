@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -811,5 +812,258 @@ func TestMemoryRawQuotaForHonoursAnExplicitQuotaOnASummary(t *testing.T) {
 	}
 	if got := memoryRawQuotaFor(summary, map[string]interface{}{"raw_quota": 20}, 0); got != 20 {
 		t.Fatalf("explicit summary quota = %d, want 20", got)
+	}
+}
+
+// TestSearchFactsWithArmsPreDeductsPrefixChannelsBeforePageShaping pins two
+// failure modes caused when prefix channels were prepended after page shaping:
+//  1. A transcript prefix must not slice off a trailing date bucket after
+//     date balance and chronology grouping ran for the unadjusted topN.
+//  2. A transcript prefix must not slice off consolidated observations placed at
+//     the tail of the fact page by memoryGuardFactPoolBudget.
+func TestSearchFactsWithArmsPreDeductsPrefixChannelsBeforePageShaping(t *testing.T) {
+	t.Run("preserves_date_balance_across_sessions", func(t *testing.T) {
+		dates := []string{"2024-03-01 00:00:00", "2024-04-01 00:00:00", "2024-05-01 00:00:00"}
+		facts := make([]map[string]interface{}, 0, 36)
+		topics := make([]map[string]interface{}, 0, 3)
+		for sessionIdx, validAt := range dates {
+			sessionID := fmt.Sprintf("s%d", sessionIdx+1)
+			topics = append(topics, map[string]interface{}{
+				"id":           fmt.Sprintf("topic-%d", sessionIdx+1),
+				"message_id":   int64(900 + sessionIdx),
+				"message_type": memoryTopicsMessageType,
+				"session_id":   sessionID,
+				"valid_at":     validAt,
+				"content":      "topic " + sessionID,
+			})
+			for i := 0; i < 12; i++ {
+				id := sessionIdx*12 + i + 1
+				facts = append(facts, memoryTestRow(
+					fmt.Sprintf("%d", id),
+					fmt.Sprintf("fact %s-%d", sessionID, i+1),
+					validAt,
+					nil,
+					map[string]interface{}{"session_id": sessionID},
+				))
+			}
+		}
+
+		service := memoryFactsTestService(&armsRecordingEngine{
+			answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+				types, _ := req.Filter["message_type"].([]string)
+				switch {
+				case len(types) == 1 && types[0] == memoryTopicsMessageType:
+					return topics, nil
+				case len(types) == 1 && types[0] == memoryTranscriptMessageType:
+					sid, _ := req.Filter["session_id"].(string)
+					return []map[string]interface{}{
+						memoryTestRow("tx-"+sid+"-1", "transcript 1 "+sid, dates[0], nil, map[string]interface{}{"message_type": memoryTranscriptMessageType, "session_id": sid}),
+						memoryTestRow("tx-"+sid+"-2", "transcript 2 "+sid, dates[0], nil, map[string]interface{}{"message_type": memoryTranscriptMessageType, "session_id": sid}),
+					}, nil
+				default:
+					return facts, nil
+				}
+			},
+		})
+
+		rows, code, err := service.searchFactsWithArms(
+			t.Context(),
+			memoryFactsTestMemories(),
+			map[string]interface{}{"message_type": []string{"memory_facts"}},
+			memoryValidityFilter{},
+			"What targets did I set?",
+			30,
+			0,
+			map[string]interface{}{"arms": "bm25"},
+		)
+		if err != nil || code != 0 || len(rows) != 30 {
+			t.Fatalf("searchFactsWithArms() len=%d code=%v err=%v", len(rows), code, err)
+		}
+		perDate := map[string]int{}
+		transcripts := 0
+		for _, row := range rows {
+			if row["message_type"] == memoryTranscriptMessageType {
+				transcripts++
+				continue
+			}
+			perDate[memoryStringParam(row["valid_at"])]++
+		}
+		if transcripts != 6 {
+			t.Fatalf("transcript rows = %d, want 6", transcripts)
+		}
+		// With factLimit = 30 - 6 = 24, balanceMemoryPageByDate caps each of the
+		// 3 dates at 8 rows (8+8+8) instead of 10+10+10 followed by chopping 6
+		// rows out of the last date bucket.
+		for _, validAt := range dates {
+			if perDate[validAt] != 8 {
+				t.Fatalf("date %s rows = %d, want 8 balanced rows (got=%v)", validAt, perDate[validAt], perDate)
+			}
+		}
+	})
+
+	t.Run("preserves_tail_observations_under_fact_pool_budget", func(t *testing.T) {
+		factsAndObs := make([]map[string]interface{}, 0, 10)
+		// Consolidated observations often rank ahead of individual facts; under the
+		// old un-deducted pageLen=10, memoryGuardFactPoolBudget pushed all 3
+		// observations to [7..9], where prepending 4 transcript rows wiped them
+		// completely out of the returned 10-row page.
+		for i := 1; i <= 3; i++ {
+			factsAndObs = append(factsAndObs, memoryTestRow(
+				fmt.Sprintf("o%d", i),
+				fmt.Sprintf("consolidated observation %d", i),
+				"2024-05-01 00:00:00",
+				nil,
+				map[string]interface{}{"message_type": memoryObservationType, "session_id": "s1"},
+			))
+		}
+		for i := 1; i <= 7; i++ {
+			factsAndObs = append(factsAndObs, memoryTestRow(
+				fmt.Sprintf("f%d", i),
+				fmt.Sprintf("detail fact %d", i),
+				"2024-05-01 00:00:00",
+				nil,
+				map[string]interface{}{"session_id": "s1"},
+			))
+		}
+
+		service := memoryFactsTestService(&armsRecordingEngine{
+			answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+				types, _ := req.Filter["message_type"].([]string)
+				switch {
+				case len(types) == 1 && types[0] == memoryTopicsMessageType:
+					return []map[string]interface{}{
+						{"id": "topic-1", "message_id": int64(901), "message_type": memoryTopicsMessageType, "session_id": "s1", "valid_at": "2024-05-01 00:00:00", "content": "topic s1"},
+					}, nil
+				case len(types) == 1 && types[0] == memoryTranscriptMessageType:
+					return []map[string]interface{}{
+						memoryTestRow("tx1", "session transcript 1", "2024-05-01 00:00:00", nil, map[string]interface{}{"message_type": memoryTranscriptMessageType, "session_id": "s1"}),
+						memoryTestRow("tx2", "session transcript 2", "2024-05-01 00:00:00", nil, map[string]interface{}{"message_type": memoryTranscriptMessageType, "session_id": "s1"}),
+						memoryTestRow("tx3", "session transcript 3", "2024-05-01 00:00:00", nil, map[string]interface{}{"message_type": memoryTranscriptMessageType, "session_id": "s1"}),
+						memoryTestRow("tx4", "session transcript 4", "2024-05-01 00:00:00", nil, map[string]interface{}{"message_type": memoryTranscriptMessageType, "session_id": "s1"}),
+					}, nil
+				default:
+					return factsAndObs, nil
+				}
+			},
+		})
+
+		rows, code, err := service.searchFactsWithArms(
+			t.Context(),
+			memoryFactsTestMemories(),
+			map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}},
+			memoryValidityFilter{},
+			"Give me a project update",
+			10,
+			0,
+			map[string]interface{}{"arms": "bm25", "raw_quota": 4, "observation_quota": 0.4},
+		)
+		if err != nil || code != 0 || len(rows) != 10 {
+			t.Fatalf("searchFactsWithArms() len=%d code=%v err=%v", len(rows), code, err)
+		}
+		observations := 0
+		factsCount := 0
+		transcriptCount := 0
+		for _, row := range rows {
+			switch row["message_type"] {
+			case memoryObservationType:
+				observations++
+			case "memory_facts":
+				factsCount++
+			case memoryTranscriptMessageType:
+				transcriptCount++
+			}
+		}
+		if transcriptCount != 4 || observations != 2 || factsCount != 4 {
+			t.Fatalf("returned transcript=%d facts=%d observations=%d, want 4/4/2", transcriptCount, factsCount, observations)
+		}
+	})
+}
+
+// TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN pins that automatic
+// prefix channels cannot squeeze out the fact page when topN is small (such as
+// AnswerMemory's default top_n=8), while explicit caller quotas remain honored.
+func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
+	topics := []map[string]interface{}{
+		{"id": "t1", "message_id": int64(101), "message_type": memoryTopicsMessageType, "session_id": "s1", "valid_at": "2024-01-01 00:00:00", "content": "topic 1"},
+		{"id": "t2", "message_id": int64(102), "message_type": memoryTopicsMessageType, "session_id": "s2", "valid_at": "2024-02-01 00:00:00", "content": "topic 2"},
+		{"id": "t3", "message_id": int64(103), "message_type": memoryTopicsMessageType, "session_id": "s3", "valid_at": "2024-03-01 00:00:00", "content": "topic 3"},
+	}
+	facts := make([]map[string]interface{}, 0, 8)
+	for i := 1; i <= 8; i++ {
+		facts = append(facts, memoryTestRow(fmt.Sprintf("f%d", i), fmt.Sprintf("fact %d", i), "2024-03-01 00:00:00", nil, nil))
+	}
+
+	service := memoryFactsTestService(&armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			types, _ := req.Filter["message_type"].([]string)
+			switch {
+			case len(types) == 1 && types[0] == memoryTopicsMessageType:
+				return topics, nil
+			case len(types) == 1 && types[0] == memoryTranscriptMessageType:
+				sid, _ := req.Filter["session_id"].(string)
+				return []map[string]interface{}{
+					memoryTestRow("tx-"+sid+"-1", "tx 1", "2024-03-01 00:00:00", nil, map[string]interface{}{"message_type": memoryTranscriptMessageType, "session_id": sid}),
+					memoryTestRow("tx-"+sid+"-2", "tx 2", "2024-03-01 00:00:00", nil, map[string]interface{}{"message_type": memoryTranscriptMessageType, "session_id": sid}),
+				}, nil
+			default:
+				return facts, nil
+			}
+		},
+	})
+
+	// Ordering question at topN=8 triggers 3 auto topics + 6 auto transcript rows (9 > 8).
+	// The auto cap preserves 4 slots for facts (3 topics + 1 transcript + 4 facts).
+	rows, code, err := service.searchFactsWithArms(
+		t.Context(),
+		memoryFactsTestMemories(),
+		map[string]interface{}{"message_type": []string{"memory_facts"}},
+		memoryValidityFilter{},
+		"In which order did I discuss these topics?",
+		8,
+		0,
+		map[string]interface{}{"arms": "bm25"},
+	)
+	if err != nil || code != 0 || len(rows) != 8 {
+		t.Fatalf("searchFactsWithArms() len=%d code=%v err=%v", len(rows), code, err)
+	}
+	factsKept := 0
+	topicsKept := 0
+	transcriptsKept := 0
+	for _, row := range rows {
+		switch row["message_type"] {
+		case "memory_facts":
+			factsKept++
+		case memoryTopicsMessageType:
+			topicsKept++
+		case memoryTranscriptMessageType:
+			transcriptsKept++
+		}
+	}
+	if factsKept != 4 || topicsKept != 3 || transcriptsKept != 1 {
+		t.Fatalf("got facts=%d topics=%d transcripts=%d, want 4/3/1", factsKept, topicsKept, transcriptsKept)
+	}
+
+	// Explicit caller raw_quota=6 on topN=8 stays honored (6 transcript + 2 facts).
+	explicitRows, code, err := service.searchFactsWithArms(
+		t.Context(),
+		memoryFactsTestMemories(),
+		map[string]interface{}{"message_type": []string{"memory_facts"}},
+		memoryValidityFilter{},
+		"What targets did I set?",
+		8,
+		0,
+		map[string]interface{}{"arms": "bm25", "raw_quota": 6},
+	)
+	if err != nil || code != 0 || len(explicitRows) != 8 {
+		t.Fatalf("explicit raw_quota searchFactsWithArms() len=%d code=%v err=%v", len(explicitRows), code, err)
+	}
+	explicitTx := 0
+	for _, row := range explicitRows {
+		if row["message_type"] == memoryTranscriptMessageType {
+			explicitTx++
+		}
+	}
+	if explicitTx != 6 {
+		t.Fatalf("explicit raw_quota=6 kept %d transcript rows, want 6", explicitTx)
 	}
 }

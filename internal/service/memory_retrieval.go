@@ -308,85 +308,54 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// they reorder near-ties and never lift an unjudged row over a judged one.
 	applyMemoryRowBoosts(candidates, params)
 	trace.fused("after_ranking", candidates)
-	// Relevance orders the pool; it does not decide how much of the page one
-	// session may take. Balancing here, before the page is cut, is what keeps a
-	// timeline question from being answered out of the last session only.
-	candidates = balanceMemoryPageByDate(candidates, offset+topN)
-	trace.fused("date_balance", candidates)
-	// Relevance decided which rows are on the page; chronology decides how they
-	// are read. Without this the page is a relevance-sorted sample whose
-	// neighbours come from different sessions, and summary-style questions lose
-	// the narrative a session carries (see groupMemoryPageByChronology).
-	candidates = groupMemoryPageByChronology(candidates, offset+topN)
-	trace.fused("chronology", candidates)
-	// A denial and the claim it contradicts are ranked on their own merits, so
-	// relevance separates them; pairing them is what lets the answer report the
-	// conflict instead of quoting only the half that ranked first.
-	candidates = pairMemoryConflicts(candidates, offset+topN)
-	trace.fused("conflict_pairing", candidates)
-	candidates = applyMemoryContextGuardsTraced(candidates, params, offset+topN, trace)
-	trace.fused("context_guards", candidates)
+	prefix := s.fetchMemoryPrefixChannels(ctx, memories, conditionDict, question, threshold, offset, params)
+	prefix.capAutoBudget(topN, offset, len(candidates))
 
-	// The ordered-aspect sequence is not a relevance row and cannot win a place
-	// on the page: a topic line is a dozen words with none of the question's
-	// keywords, against thousands of fact rows, so every arm ranks it below the
-	// fusion depth. An "in which order did I bring these up" question cannot be
-	// answered from statements at all, so the sequence is read by type and put
-	// ahead of the page when the caller asks for it.
+	// Deduct prefix channel slots before shaping the candidate page so prepending
+	// transcript, entity, or topic rows never slices tail date buckets or
+	// observations off the end of the returned page.
+	factLimit := offset + topN - prefix.count()
+	if factLimit < 0 {
+		factLimit = 0
+	}
+	if factLimit > 0 {
+		// Relevance orders the pool; it does not decide how much of the page one
+		// session may take. Balancing here, before the page is cut, is what keeps a
+		// timeline question from being answered out of the last session only.
+		candidates = balanceMemoryPageByDate(candidates, factLimit)
+		trace.fused("date_balance", candidates)
+		// Relevance decided which rows are on the page; chronology decides how they
+		// are read. Without this the page is a relevance-sorted sample whose
+		// neighbours come from different sessions, and summary-style questions lose
+		// the narrative a session carries (see groupMemoryPageByChronology).
+		candidates = groupMemoryPageByChronology(candidates, factLimit)
+		trace.fused("chronology", candidates)
+		// A denial and the claim it contradicts are ranked on their own merits, so
+		// relevance separates them; pairing them is what lets the answer report the
+		// conflict instead of quoting only the half that ranked first.
+		candidates = pairMemoryConflicts(candidates, factLimit)
+		trace.fused("conflict_pairing", candidates)
+		candidates = applyMemoryContextGuardsTraced(candidates, params, factLimit, trace)
+		trace.fused("context_guards", candidates)
+	}
+
 	page := candidates
-	rawQuota := memoryRawQuotaFor(question, params, offset)
-	if rawQuota > 0 && offset == 0 {
-		// A summary reads whole sessions, unless the caller said how many
-		// transcript rows it wants: an explicit quota is a caller choosing the
-		// retrieval-sized rows over the session itself (a session row is a
-		// hundred and sixty thousand characters, which no window holds).
-		_, explicitRawQuota := params["raw_quota"]
-		preferChunks := !memorySummaryIntent(question) || explicitRawQuota
-		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota, preferChunks); err != nil {
-			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
-		} else if len(raw) > 0 {
-			transcript := make([]*memoryFusionScore, 0, len(raw))
-			for _, row := range raw {
-				transcript = append(transcript, &memoryFusionScore{Row: row})
-			}
-			// A retrieved raw passage may not fit in the answer context. Keep its
-			// facts until the actual context has been assembled.
-			page = append(transcript, page...)
-			trace.fused("after_raw_passages", page)
-		}
+	if len(prefix.transcript) > 0 {
+		// A retrieved raw passage may not fit in the answer context. Keep its
+		// facts until the actual context has been assembled.
+		page = append(prefix.transcript, page...)
+		trace.fused("after_raw_passages", page)
 	}
-	entityQuota := memoryEntityQuotaParam(params)
-	if _, explicit := params["entity_quota"]; !explicit && offset == 0 && memoryYesNoIntent(question) {
-		entityQuota = memoryYesNoEntityQuota
+	if len(prefix.entities) > 0 {
+		page = append(prefix.entities, page...)
+		trace.fused("after_entities", page)
 	}
-
-	if entityQuota > 0 && offset == 0 {
-		if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, entityQuota); err != nil {
-			common.Warn("memory: entity channel unavailable: " + err.Error())
-		} else if len(entities) > 0 {
-			rows := make([]*memoryFusionScore, 0, len(entities))
-			for _, row := range entities {
-				rows = append(rows, &memoryFusionScore{Row: row})
-			}
-			page = append(rows, page...)
-			trace.fused("after_entities", page)
-		}
-	}
-	if quota := memoryTopicQuotaFor(question, params, offset); quota > 0 {
-		// The read has to cover every session of the memory: rows arrive oldest
-		// session first, so a limit of quota*4 was spent entirely on the first
-		// session's aspects and the round-robin below never saw the later ones
-		// (measured: a quota of 3 produced three lines from session 1).
-		limit := memorySessionTopicMaxRows * memoryTopicPageSessions
-		if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, limit); err != nil {
-			common.Warn("memory: ordered topics unavailable: " + err.Error())
-		} else if sequence := memoryTopicPage(topics, quota); len(sequence) > 0 {
-			// Appended onto the page, not onto the fusion: a channel placed ahead
-			// of this block (the verbatim transcript) would be dropped when the
-			// page was rebuilt from `candidates`.
-			page = append(sequence, page...)
-			trace.fused("after_topics", page)
-		}
+	if len(prefix.sequence) > 0 {
+		// Appended onto the page, not onto the fusion: a channel placed ahead
+		// of this block (the verbatim transcript) would be dropped when the
+		// page was rebuilt from `candidates`.
+		page = append(prefix.sequence, page...)
+		trace.fused("after_topics", page)
 	}
 
 	trace.fused("before_page", page)
@@ -407,6 +376,132 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	trace.finalizeFusionDecisions(messages)
 	trace.rows("returned", messages)
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
+}
+
+// memoryPrefixChannels holds non-fact rows (topics, entity names, verbatim
+// transcript passages) read by type and prepended ahead of the ranked facts.
+type memoryPrefixChannels struct {
+	transcript       []*memoryFusionScore
+	entities         []*memoryFusionScore
+	sequence         []*memoryFusionScore
+	transcriptRaw    []map[string]interface{}
+	explicitRaw      bool
+	explicitEntities bool
+	explicitTopics   bool
+}
+
+func (p *memoryPrefixChannels) count() int {
+	return len(p.sequence) + len(p.entities) + len(p.transcript)
+}
+
+// capAutoBudget keeps auto-selected prefix channels from crowding out fact
+// candidates when topN is small (for example AnswerMemory's default top_n=8),
+// while leaving caller-supplied quotas intact.
+func (p *memoryPrefixChannels) capAutoBudget(topN, offset, candidateCount int) {
+	if offset != 0 || topN <= 0 || candidateCount <= 0 {
+		return
+	}
+	autoCeiling := topN - min(candidateCount, topN-topN/2)
+	explicitCount := 0
+	if p.explicitTopics {
+		explicitCount += len(p.sequence)
+	}
+	if p.explicitEntities {
+		explicitCount += len(p.entities)
+	}
+	if p.explicitRaw {
+		explicitCount += len(p.transcript)
+	}
+	autoBudget := autoCeiling - explicitCount
+	if autoBudget < 0 {
+		autoBudget = 0
+	}
+	if !p.explicitTopics {
+		if len(p.sequence) > autoBudget {
+			p.sequence = p.sequence[:autoBudget]
+		}
+		autoBudget -= len(p.sequence)
+	}
+	if !p.explicitEntities {
+		if len(p.entities) > autoBudget {
+			p.entities = p.entities[:autoBudget]
+		}
+		autoBudget -= len(p.entities)
+	}
+	if !p.explicitRaw && len(p.transcript) > autoBudget {
+		if autoBudget <= 0 {
+			p.transcript = nil
+			return
+		}
+		p.transcript = wrapMemoryChannelRows(interleaveRowsBySession(p.transcriptRaw, autoBudget))
+	}
+}
+
+func wrapMemoryChannelRows(rows []map[string]interface{}) []*memoryFusionScore {
+	if len(rows) == 0 {
+		return nil
+	}
+	wrapped := make([]*memoryFusionScore, 0, len(rows))
+	for _, row := range rows {
+		wrapped = append(wrapped, &memoryFusionScore{Row: row})
+	}
+	return wrapped
+}
+
+// fetchMemoryPrefixChannels reads the channel rows that relevance arms cannot
+// rank onto a fact page (transcript, entity names, and ordered aspects).
+func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, question string, threshold float64, offset int, params map[string]interface{}) memoryPrefixChannels {
+	var prefix memoryPrefixChannels
+	rawQuota := memoryRawQuotaFor(question, params, offset)
+	_, prefix.explicitRaw = params["raw_quota"]
+	if rawQuota > 0 && offset == 0 {
+		// A summary reads whole sessions, unless the caller said how many
+		// transcript rows it wants: an explicit quota chooses retrieval-sized
+		// chunks over full sessions.
+		preferChunks := !memorySummaryIntent(question) || prefix.explicitRaw
+		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota, preferChunks); err != nil {
+			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
+		} else if len(raw) > 0 {
+			if len(raw) > rawQuota {
+				raw = interleaveRowsBySession(raw, rawQuota)
+			}
+			prefix.transcriptRaw = raw
+			prefix.transcript = wrapMemoryChannelRows(raw)
+		}
+	}
+
+	var entityQuota int
+	entityQuota, prefix.explicitEntities = memoryEntityQuotaFor(question, params, offset)
+	if entityQuota > 0 && offset == 0 {
+		if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, entityQuota); err != nil {
+			common.Warn("memory: entity channel unavailable: " + err.Error())
+		} else {
+			prefix.entities = wrapMemoryChannelRows(entities)
+		}
+	}
+
+	_, prefix.explicitTopics = params["topic_quota"]
+	if quota := memoryTopicQuotaFor(question, params, offset); quota > 0 {
+		// Cover every session of the memory: rows arrive oldest session first, so
+		// fetching only quota rows would spend the budget on session 1 alone.
+		limit := memorySessionTopicMaxRows * memoryTopicPageSessions
+		if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, limit); err != nil {
+			common.Warn("memory: ordered topics unavailable: " + err.Error())
+		} else {
+			prefix.sequence = memoryTopicPage(topics, quota)
+		}
+	}
+	return prefix
+}
+
+func memoryEntityQuotaFor(question string, params map[string]interface{}, offset int) (int, bool) {
+	if _, explicit := params["entity_quota"]; explicit {
+		return memoryEntityQuotaParam(params), true
+	}
+	if offset != 0 || !memoryYesNoIntent(question) {
+		return 0, false
+	}
+	return memoryYesNoEntityQuota, false
 }
 
 // memorySummaryQuestion matches a question that asks for the whole conversation

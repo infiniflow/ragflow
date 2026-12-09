@@ -931,25 +931,41 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
 		return
 	}
+	filterDict, params, ok := parseListMemoryFactsParams(c)
+	if !ok {
+		return
+	}
+
+	res, code, err := h.memoryService.SearchFacts(c.Request.Context(), memoryID, filterDict, params)
+	if err != nil {
+		common.RespondError(c, code, err.Error())
+		return
+	}
+	common.RespondSuccessList(c, res, "success")
+}
+
+// parseListMemoryFactsParams validates and builds the filter and search parameter
+// maps for GET /api/v1/memories/:memory_id/facts.
+func parseListMemoryFactsParams(c *gin.Context) (map[string]interface{}, map[string]interface{}, bool) {
 	similarityThreshold, err := strconv.ParseFloat(c.DefaultQuery("similarity_threshold", "0.2"), 64)
 	if err != nil || math.IsNaN(similarityThreshold) || math.IsInf(similarityThreshold, 0) || similarityThreshold < 0 || similarityThreshold > 1 {
 		common.RespondError(c, common.CodeArgumentError, "similarity_threshold must be a finite number between 0 and 1")
-		return
+		return nil, nil, false
 	}
 	keywordsSimilarityWeight, err := strconv.ParseFloat(c.DefaultQuery("keywords_similarity_weight", "0.7"), 64)
 	if err != nil || math.IsNaN(keywordsSimilarityWeight) || math.IsInf(keywordsSimilarityWeight, 0) || keywordsSimilarityWeight < 0 || keywordsSimilarityWeight > 1 {
 		common.RespondError(c, common.CodeArgumentError, "keywords_similarity_weight must be a finite number between 0 and 1")
-		return
+		return nil, nil, false
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
 	if limit <= 0 || limit > 100 {
 		common.RespondError(c, common.CodeArgumentError, "limit must be between 1 and 100")
-		return
+		return nil, nil, false
 	}
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
 	if offset < 0 {
 		common.RespondError(c, common.CodeArgumentError, "offset must be greater than or equal to 0")
-		return
+		return nil, nil, false
 	}
 
 	filterDict := map[string]interface{}{
@@ -979,7 +995,7 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 	if fusion := strings.ToLower(strings.TrimSpace(c.Query("fusion"))); fusion != "" {
 		if fusion != "rrf" && fusion != "weighted_sum" {
 			common.RespondError(c, common.CodeArgumentError, "fusion must be rrf or weighted_sum")
-			return
+			return nil, nil, false
 		}
 		params["fusion"] = fusion
 	}
@@ -992,7 +1008,7 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 			number, parseErr := strconv.ParseFloat(value, 64)
 			if parseErr != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number > 1 {
 				common.RespondError(c, common.CodeArgumentError, key+" must be a finite number between 0 and 1")
-				return
+				return nil, nil, false
 			}
 			params[key] = number
 		}
@@ -1004,59 +1020,27 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 		pool, parseErr := strconv.Atoi(value)
 		if parseErr != nil || pool <= 0 {
 			common.RespondError(c, common.CodeArgumentError, "pool must be a positive integer")
-			return
+			return nil, nil, false
 		}
 		params["pool"] = pool
 	}
-	// topic_quota spends part of the page on the ordered-aspect sequence, which
-	// relevance never ranks onto it. Without it an "in which order did I bring
-	// these up" question only has statements to read, and statements carry no
-	// order. 0 (absent) keeps the page relevance-only.
-	if value := strings.TrimSpace(c.Query("topic_quota")); value != "" {
-		quota, parseErr := strconv.Atoi(value)
-		if parseErr != nil || quota < 0 {
-			common.RespondError(c, common.CodeArgumentError, "topic_quota must be a non-negative integer")
-			return
-		}
-		if quota > 0 {
-			params["topic_quota"] = quota
-		}
-	}
-	// entity_quota spends part of the page on the entity names the memory holds,
-	// which relevance never ranks onto it. 0 (absent) keeps the page as it was.
-	if value := strings.TrimSpace(c.Query("entity_quota")); value != "" {
-		quota, parseErr := strconv.Atoi(value)
-		if parseErr != nil || quota < 0 {
-			common.RespondError(c, common.CodeArgumentError, "entity_quota must be a non-negative integer")
-			return
-		}
-		if quota > 0 {
-			params["entity_quota"] = quota
-		}
-	}
-	// raw_quota spends part of the page on the stored transcript, which the
-	// relevance arms never rank onto it. A summary or an ordering question needs
-	// the words themselves; 0 (absent) keeps the page facts-only.
-	if value := strings.TrimSpace(c.Query("raw_quota")); value != "" {
-		quota, parseErr := strconv.Atoi(value)
-		if parseErr != nil || quota < 0 {
-			common.RespondError(c, common.CodeArgumentError, "raw_quota must be a non-negative integer")
-			return
-		}
-		if quota > 0 {
-			params["raw_quota"] = quota
+	// topic_quota, entity_quota, and raw_quota allocate page slots to non-fact
+	// channels. An omitted parameter keeps the channel's default policy, while
+	// an explicit 0 must survive to disable auto-selection on the service path.
+	for _, key := range []string{"topic_quota", "entity_quota", "raw_quota"} {
+		if value := strings.TrimSpace(c.Query(key)); value != "" {
+			quota, parseErr := strconv.Atoi(value)
+			if parseErr != nil || quota < 0 {
+				common.RespondError(c, common.CodeArgumentError, key+" must be a non-negative integer")
+				return nil, nil, false
+			}
+			params[key] = quota
 		}
 	}
 	if traceID := c.GetHeader(memoryFactTraceHeader); traceID != "" {
 		params["fact_trace_id"] = traceID
 	}
-
-	res, code, err := h.memoryService.SearchFacts(c.Request.Context(), memoryID, filterDict, params)
-	if err != nil {
-		common.RespondError(c, code, err.Error())
-		return
-	}
-	common.RespondSuccessList(c, res, "success")
+	return filterDict, params, true
 }
 
 // AnswerMemory handles POST /api/v1/memories/:memory_id/answer.
