@@ -407,16 +407,24 @@ func ExtractDocIDs(esResponse map[string]interface{}) []string {
 	return docIDs
 }
 
-// coerceScalar mirrors ast.literal_eval then str.lower() flow
+// coerceScalar prepares an equality value. A string stays a string, even when
+// it looks numeric: parsing "3.20" as a float would make it equal to the
+// different identifier "3.2". Numeric coercion is only for values that
+// actually arrive as numbers.
 func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 	if value == nil {
 		return nil
 	}
 
-	s := strings.TrimSpace(fmt.Sprintf("%v", value))
-	if dateRegex.MatchString(s) {
-		return s
+	if s, ok := value.(string); ok {
+		s = strings.TrimSpace(s)
+		if dateRegex.MatchString(s) {
+			return s
+		}
+		return strings.ToLower(s)
 	}
+
+	s := strings.TrimSpace(fmt.Sprintf("%v", value))
 
 	// Try to parse as int first (like Python's ast.literal_eval preserves int vs float)
 	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
@@ -426,7 +434,6 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 		return parsed
 	}
 
-	// It's a string - lower case it
 	return strings.ToLower(s)
 }
 

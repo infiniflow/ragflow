@@ -103,6 +103,40 @@ func TestParseJSONArrayDoubleQuotedWithCommas(t *testing.T) {
 	}
 }
 
+// TestBuildMetaFilterQuery_StringEqualityUsesExactKeyword pins that an
+// equality filter whose value is a string stays a string. Coercing "3.20" to
+// the number 3.2 makes the query match the different CHAPTER id "3.2".
+func TestBuildMetaFilterQuery_StringEqualityUsesExactKeyword(t *testing.T) {
+	q, err := BuildMetaFilterQuery(
+		[]map[string]interface{}{{"key": "CHAPTER", "op": "=", "value": "3.20"}},
+		"and",
+		[]string{"kb-1"},
+	)
+	if err != nil {
+		t.Fatalf("BuildMetaFilterQuery failed: %v", err)
+	}
+	gotJSON, err := json.Marshal(q)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(gotJSON, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	filters := decoded["query"].(map[string]any)["bool"].(map[string]any)["filter"].([]any)
+	must := filters[1].(map[string]any)["bool"].(map[string]any)["must"].([]any)
+	term := must[0].(map[string]any)["term"].(map[string]any)
+	wantTerm := map[string]any{
+		"meta_fields.CHAPTER.keyword": map[string]any{
+			"value":            "3.20",
+			"case_insensitive": true,
+		},
+	}
+	if !reflect.DeepEqual(term, wantTerm) {
+		t.Errorf("term clause = %#v, want %#v", term, wantTerm)
+	}
+}
+
 func TestBuildMetaFilterQuery_NonFiniteFloatStringsStayStrings(t *testing.T) {
 	nonFinite := []struct {
 		input      string
@@ -158,11 +192,14 @@ func TestBuildMetaFilterQuery_NonFiniteFloatStringsStayStrings(t *testing.T) {
 		}
 	}
 
-	if got := coerceScalar("42", nil); got != int64(42) {
-		t.Errorf("coerceScalar(\"42\") = %#v (%T), want int64(42)", got, got)
+	if got := coerceScalar("42", nil); got != "42" {
+		t.Errorf("coerceScalar(\"42\") = %#v (%T), want string(\"42\")", got, got)
 	}
-	if got := coerceScalar("-3.5", nil); got != float64(-3.5) {
-		t.Errorf("coerceScalar(\"-3.5\") = %#v (%T), want float64(-3.5)", got, got)
+	if got := coerceScalar("-3.5", nil); got != "-3.5" {
+		t.Errorf("coerceScalar(\"-3.5\") = %#v (%T), want string(\"-3.5\")", got, got)
+	}
+	if got := coerceScalar(float64(-3.5), nil); got != float64(-3.5) {
+		t.Errorf("coerceScalar(float64(-3.5)) = %#v (%T), want float64(-3.5)", got, got)
 	}
 	if got := coerceRangeValue("1.25", nil); got != float64(1.25) {
 		t.Errorf("coerceRangeValue(\"1.25\") = %#v (%T), want float64(1.25)", got, got)

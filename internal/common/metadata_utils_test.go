@@ -326,6 +326,34 @@ func TestMetaFilter_NumberEquals(t *testing.T) {
 	}
 }
 
+// TestMetaFilter_StringEqualsIsExact pins that a string equality filter is an
+// exact string match. CHAPTER values that differ only by a trailing zero
+// ("3.20" vs "3.2" vs "3.200") are distinct identifiers and must not collapse
+// into the same numeric value.
+func TestMetaFilter_StringEqualsIsExact(t *testing.T) {
+	metas := MetaData{
+		"CHAPTER": {"3.20": {"doc-a"}, "3.2": {"doc-b"}, "3.200": {"doc-c"}},
+	}
+	cases := []struct {
+		value string
+		want  string
+	}{
+		{"3.20", "doc-a"},
+		{"3.2", "doc-b"},
+		{"3.200", "doc-c"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			result := MetaFilter(metas, &MetaFilterInput{
+				Conditions: []MetaCondition{{Operator: "=", Key: "CHAPTER", Value: tc.value}},
+			})
+			if len(result) != 1 || result[0] != tc.want {
+				t.Errorf("CHAPTER = %q matched %v, want [%s]", tc.value, result, tc.want)
+			}
+		})
+	}
+}
+
 func TestMetaFilter_GreaterThan(t *testing.T) {
 	metas := MetaData{
 		"score": {"85": {"doc1"}, "92": {"doc2"}, "70": {"doc3"}},
