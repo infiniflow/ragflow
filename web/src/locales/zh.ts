@@ -3655,8 +3655,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       tableRowsPerChunk: '每块行数',
       tableRowsPerChunkUnit: '行',
       tableRowsPerChunkRangeMessage: '请输入 {{min}} 到 {{max}} 之间的整数',
-      tableRowsPerChunkTip:
-        '每个分块包含的非空数据行数，每个分块都会保留完整表头。',
+      tableRowsPerChunkTip: '每个分块包含的非空数据行数。',
+      tableChunkerIncludeHeader: '每个分块携带表头和标题',
+      tableChunkerIncludeHeaderDescription:
+        '为每个表格分块附上完整表头（保留多级合并表头结构）和标题（Caption）；关闭时所有分块仅包含纯数据行。',
       searchMethod: '搜索方法',
       searchMethodTip: `决定该知识库启用的搜索方式，可选择全文、向量，或两者兼有。
 Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,

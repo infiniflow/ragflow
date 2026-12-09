@@ -4200,7 +4200,10 @@ This process aggregates variables from multiple branches into a single variable 
       tableRowsPerChunkRangeMessage:
         'Enter an integer between {{min}} and {{max}}',
       tableRowsPerChunkTip:
-        'Number of non-empty data rows grouped into each chunk. Every chunk retains the full table header.',
+        'Number of non-empty data rows grouped into each chunk.',
+      tableChunkerIncludeHeader: 'Include header and caption in each chunk',
+      tableChunkerIncludeHeaderDescription:
+        'Repeat the table header rows (preserving merged multi-level headers) and caption in every chunk. When off, chunks contain data rows only.',
       searchMethod: 'Search method',
       searchMethodTip: `Defines how the content can be searched — by full-text, embedding, or both.
 The Indexer will store the content in the corresponding data structures for the selected methods.`,

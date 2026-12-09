@@ -302,6 +302,11 @@ func (c *ParserComponent) Check() error {
 			return errors.New("parser: image has no text source: OCR is off and vision enhancement is disabled")
 		}
 	}
+	if ss, ok := c.setups["spreadsheet"]; ok {
+		if err := validateSpreadsheetExtensionSetup(ss); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -489,9 +494,11 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		reportParserWarnings(ctx, []string{warning})
 	}
 	parsePagesOn := pdfPageProgressSupported(fileTypeExt, setups)
+	headerEnhanceOn := spreadsheetHeaderEnhancementEnabled(fileTypeExt, setups)
 	enhanceOn := c.enableVisionEnhancement && !parser.HasParseMethod(fileTypeExt, configuredParserMethod(setups, fileTypeExt))
-	split := progress.NewSplit(parsePagesOn, enhanceOn)
+	split := progress.NewSplit(parsePagesOn, headerEnhanceOn, enhanceOn)
 	pageWin := split.Take(parsePagesOn)
+	headerWin := split.Take(headerEnhanceOn)
 	visionWin := split.Take(enhanceOn)
 
 	dispatched, handledVision, visionErr := maybeDispatchPDFVision(ctx, db, fileTypeExt, filename, binary, inputs, setups)
@@ -543,6 +550,13 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// parsing breaks. Only unknown families keep the raw-text fallback.
 	if dispatched.Err != nil && fileTypeExt != utility.FileTypeOTHER {
 		return nil, dispatched.Err
+	}
+	if headerEnhanceOn && !handledVision && !handledMedia && !handledImage && !handledAudio && dispatched.Err == nil && ctx.Err() == nil {
+		var headerErr error
+		dispatched, headerErr = maybeEnhanceSpreadsheetHeaders(ctx, db, dispatched, inputs, setups, headerWin)
+		if headerErr != nil {
+			return nil, headerErr
+		}
 	}
 	if enhanceOn && !handledMedia && !handledImage && !handledAudio && dispatched.Err == nil && ctx.Err() == nil {
 		// PDF dispatch and ordinary parsers share enhancement after normalization.
