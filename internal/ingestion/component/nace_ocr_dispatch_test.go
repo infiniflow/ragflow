@@ -141,6 +141,11 @@ func TestDispatch_PDFNaceOCR(t *testing.T) {
 			for field, value := range tc.pdf {
 				setups["pdf"][field] = value
 			}
+			if _, hasMethod := tc.pdf["parse_method"]; !hasMethod {
+				// A non-deepdoc engine token keeps the setup Check-valid while
+				// letting the layout selector drive the OCR routing.
+				setups["pdf"]["parse_method"] = "plain_text"
+			}
 			c := &ParserComponent{setups: setups}
 			out, err := c.Invoke(t.Context(), nil, map[string]any{
 				"binary":    []byte("%PDF-1.4"),
