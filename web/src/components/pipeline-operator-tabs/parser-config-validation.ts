@@ -14,12 +14,16 @@
  *  limitations under the License.
  */
 
+import { ParseType } from '@/constants/knowledge';
+import type { DSLComponents } from '@/interfaces/database/agent';
+import { applyExtractorDefinition } from '@/ee/utils/extractor-params-private';
+import isPlainObject from 'lodash/isPlainObject';
 import { Operator } from '@/constants/agent';
 import {
   initialCompilationValues,
   initialGeneralChunkerValues,
-  initialExtractorValues,
   initialParserValues,
+  initialTableChunkerValues,
   initialTitleChunkerValues,
   initialTokenChunkerValues,
   initialTokenizerValues,
@@ -27,6 +31,7 @@ import {
 import { buildCompilationFormSchema } from '@/pages/agent/form/compilation-form';
 import { FormSchema as ExtractorFormSchema } from '@/pages/agent/form/extractor-form';
 import { FormSchema as ParserFormSchema } from '@/pages/agent/form/parser-form';
+import { buildTableChunkerFormSchema } from '@/pages/agent/form/table-chunker-form';
 import { FormSchema as TitleChunkerFormSchema } from '@/pages/agent/form/title-chunker-form';
 import { FormSchema as TokenChunkerFormSchema } from '@/pages/agent/form/token-chunker-form';
 import { FormSchema as TokenizerFormSchema } from '@/pages/agent/form/tokenizer-form';
@@ -34,9 +39,6 @@ import { getOperatorType } from '@/utils/pipeline-operator';
 import type { TFunction } from 'i18next';
 import { z } from 'zod';
 
-// The pipeline operator tabs (and therefore this validation) only render for
-// the Go backend — the Python backend edits the parser config through the
-// legacy chunk-method dialog — so only the Go form schemas are mapped here.
 function getOperatorFormSchema(operatorType: Operator, t: TFunction) {
   switch (operatorType) {
     case Operator.Parser:
@@ -48,6 +50,8 @@ function getOperatorFormSchema(operatorType: Operator, t: TFunction) {
     case Operator.TitleChunker:
     case Operator.ManualChunker:
       return TitleChunkerFormSchema;
+    case Operator.TableChunker:
+      return buildTableChunkerFormSchema(t);
     case Operator.Extractor:
       return ExtractorFormSchema;
     case Operator.Compiler:
@@ -70,8 +74,8 @@ function getOperatorInitialValues(operatorType: Operator) {
     case Operator.TitleChunker:
     case Operator.ManualChunker:
       return initialTitleChunkerValues;
-    case Operator.Extractor:
-      return initialExtractorValues;
+    case Operator.TableChunker:
+      return initialTableChunkerValues;
     case Operator.Compiler:
       return initialCompilationValues;
     case Operator.Tokenizer:
@@ -94,17 +98,27 @@ function getOperatorInitialValues(operatorType: Operator) {
  * missing fields, while edited tabs carry complete form values that override
  * the defaults and get genuinely validated.
  */
-export function addParserConfigIssues(
+export function parseParserConfig(
   parserConfig: Record<string, any> | undefined,
   ctx: z.RefinementCtx,
   t: TFunction,
+  components?: DSLComponents,
+  builtinParserId?: string,
 ) {
   if (!parserConfig) {
     return;
   }
 
+  const parsed = { ...parserConfig };
   for (const [operatorId, config] of Object.entries(parserConfig)) {
-    const operatorType = getOperatorType(operatorId);
+    const operatorType = getOperatorType(operatorId, components);
+    if (
+      operatorType === Operator.Extractor &&
+      (!isPlainObject(config) || (components && !components[operatorId]))
+    ) {
+      delete parsed[operatorId];
+      continue;
+    }
     const schema = getOperatorFormSchema(operatorType, t);
     if (!schema) {
       continue;
@@ -112,9 +126,18 @@ export function addParserConfigIssues(
 
     const result = schema.safeParse({
       ...getOperatorInitialValues(operatorType),
-      ...(config ?? {}),
+      ...(operatorType === Operator.Extractor
+        ? applyExtractorDefinition(
+            config,
+            components?.[operatorId]?.obj?.params,
+            components ? undefined : builtinParserId,
+          )
+        : config),
     });
     if (result.success) {
+      // The outer forms submit their resolver output. Retain model number
+      // coercions even when the extractor tab has never been opened.
+      if (operatorType === Operator.Extractor) parsed[operatorId] = result.data;
       continue;
     }
 
@@ -126,4 +149,49 @@ export function addParserConfigIssues(
       });
     }
   }
+  return parsed;
+}
+
+export function validateParserSelection<
+  T extends {
+    parse_type?: ParseType;
+    parser_id?: string;
+    pipeline_id?: string;
+    pipeline_version_id?: string;
+    parser_config?: Record<string, any>;
+  },
+>(
+  data: T,
+  ctx: z.RefinementCtx,
+  t: TFunction,
+  missing: boolean,
+  components?: DSLComponents,
+) {
+  const isPipeline = data.parse_type === ParseType.Pipeline;
+  const field = isPipeline ? 'pipeline_id' : 'parser_id';
+  const empty = data.parse_type !== undefined && !data[field]?.trim();
+  if (
+    empty ||
+    missing ||
+    (isPipeline && (!data.pipeline_version_id || !components))
+  ) {
+    ctx.addIssue({
+      path: [field],
+      message: empty
+        ? t('common.pleaseSelect')
+        : t('knowledgeConfiguration.parserOptionUnavailableMessage'),
+      code: 'custom',
+    });
+    return z.NEVER;
+  }
+  return {
+    ...data,
+    parser_config: parseParserConfig(
+      data.parser_config,
+      ctx,
+      t,
+      components,
+      data.parse_type === ParseType.BuiltIn ? data.parser_id : undefined,
+    ),
+  };
 }

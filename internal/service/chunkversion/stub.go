@@ -20,6 +20,7 @@ package chunkversion
 
 import (
 	"context"
+
 	"gorm.io/gorm"
 )
 
@@ -37,7 +38,7 @@ func AppendEmptyParseBaseline(context.Context, *gorm.DB, string, int64, string) 
 
 // AppendAddBaseline records nothing: the community edition keeps no chunk
 // history, so a manually added chunk has no timeline to start.
-func AppendAddBaseline(context.Context, *gorm.DB, string, string, string, int64, SnapshotMeta, map[string]interface{}) {
+func AppendAddBaseline(context.Context, *gorm.DB, string, string, string, int64, SnapshotMeta, map[string]interface{}, string) {
 }
 
 // HasEmptyParseMarker has no history to consult: the community edition keeps no
@@ -73,3 +74,19 @@ func HasAnyHistory(context.Context, *gorm.DB, string) (bool, error) {
 // PurgeDocumentHistoryEE purges nothing: the community edition keeps no chunk
 // history, so there is nothing to drop with a removed document.
 func PurgeDocumentHistoryEE(_ context.Context, _ *gorm.DB, _, _ string) error { return nil }
+
+// AppendWikiStagingVersions records nothing: the community edition keeps no
+// chunk history for a restore to read.
+func AppendWikiStagingVersions(context.Context, *gorm.DB, string, int64, SnapshotMeta, []map[string]interface{}) error {
+	return nil
+}
+
+// AppendDatasetArtifactVersions records nothing: the community edition keeps no
+// history for a restore to read.
+func AppendDatasetArtifactVersions(context.Context, *gorm.DB, string, int64, SnapshotMeta, []map[string]interface{}) error {
+	return nil
+}
+
+// AppendDatasetArtifactRemovals records nothing: the community edition keeps no
+// history for a restore to read.
+func AppendDatasetArtifactRemovals(context.Context, *gorm.DB, string, int64, []string) {}

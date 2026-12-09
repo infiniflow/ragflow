@@ -32,6 +32,9 @@ func NewModelFactory() *ModelFactory {
 // CreateModelDriver creates a ModelDriver for the given provider and model
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
 	providerLower := strings.ToLower(providerName)
+	if providerLower == "deepdoc" {
+		return NewDeepDocModel(baseURL, urlSuffix), nil
+	}
 	switch providerLower {
 	case "anthropic":
 		return NewAnthropicModel(baseURL, urlSuffix), nil
@@ -228,6 +231,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewHostingerRouterModel(baseURL, urlSuffix), nil
 	case "wally":
 		return NewWallyModel(baseURL, urlSuffix), nil
+	case "onomeo":
+		return NewOnomeoModel(baseURL, urlSuffix), nil
 	case "synap":
 		return NewSynapModel(baseURL, urlSuffix), nil
 	case "wiro ai":
@@ -240,6 +245,24 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewGreenNodeModel(baseURL, urlSuffix), nil
 	case "morse":
 		return NewMorseModel(baseURL, urlSuffix), nil
+	case "scaleway":
+		return NewScalewayModel(baseURL, urlSuffix), nil
+	case "teamorouter":
+		return NewTeamoRouterModel(baseURL, urlSuffix), nil
+	case "straitly":
+		return NewStraitlyModel(baseURL, urlSuffix), nil
+	case "sarvam":
+		return NewSarvamModel(baseURL, urlSuffix), nil
+	case "uncensoredlabs":
+		return NewUncensoredLabsModel(baseURL, urlSuffix), nil
+	case "lunomi":
+		return NewLunomiModel(baseURL, urlSuffix), nil
+	case "ruapi":
+		return NewRuAPIModel(baseURL, urlSuffix), nil
+	case "infer":
+		return NewInferModel(baseURL, urlSuffix), nil
+	case "atmorouter":
+		return NewAtmoRouterModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}

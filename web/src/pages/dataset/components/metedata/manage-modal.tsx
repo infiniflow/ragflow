@@ -18,6 +18,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { MetadataManagedFieldsHint } from '@/ee/components/metadata-managed-fields-hint';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { useRowSelection } from '@/hooks/logic-hooks/use-row-selection';
 import {
@@ -38,6 +39,7 @@ import {
 import {
   useManageMetaDataModal,
   useOperateData,
+  util,
 } from './hooks/use-manage-modal';
 import {
   IBuiltInMetadataItem,
@@ -57,6 +59,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
     isDeleteSingleValue,
     tableData: originalTableData,
     isCanAdd,
+    readOnly = false,
     type: metadataType,
     otherData,
     isEditField,
@@ -98,6 +101,8 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
     addUpdateValue,
     addDeleteValue,
     handleDeleteBatchRow,
+    saveError,
+    clearSaveError,
   } = useManageMetaDataModal(
     originalTableData,
     metadataType,
@@ -119,12 +124,6 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
     hideManageValuesModal();
   };
 
-  const isSettingsMode =
-    metadataType === MetadataType.Setting ||
-    metadataType === MetadataType.SingleFileSetting ||
-    metadataType === MetadataType.UpdateSingle;
-
-  const showTypeColumn = isSettingsMode;
   const builtInRows = useMemo(
     () => [
       {
@@ -153,6 +152,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
 
   useEffect(() => {
     if (!visible) return;
+    clearSaveError();
     setBuiltInSelection(
       (builtInMetadata || []).map((item) => {
         if (typeof item === 'string') {
@@ -170,7 +170,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
       }),
     );
     setActiveTab('generation');
-  }, [builtInMetadata, builtInTypeByKey, visible]);
+  }, [builtInMetadata, builtInTypeByKey, visible, clearSaveError]);
 
   const builtInSelectionKeys = useMemo(
     () => new Set(builtInSelection.map((item) => item.key)),
@@ -178,6 +178,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
   );
 
   const handAddValueRow = () => {
+    if (readOnly) return;
     setValueData({
       field: '',
       description: '',
@@ -194,23 +195,24 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
   };
   const handleEditValueRow = useCallback(
     (data: IMetaDataTableData, index: number) => {
+      if (readOnly) return;
       setCurrentValueIndex(index);
       setValueData(data);
       showManageValuesModal();
     },
-    [showManageValuesModal],
+    [readOnly, showManageValuesModal],
   );
   const { rowSelection, rowSelectionIsEmpty, setRowSelection, selectedCount } =
     useRowSelection();
   const { columns, deleteDialogContent } = useMetadataColumns({
     isDeleteSingleValue: !!isDeleteSingleValue,
+    readOnly,
     metadataType,
     setTableData,
     handleDeleteSingleValue,
     handleDeleteSingleRow,
     handleEditValueRow,
     isShowDescription,
-    showTypeColumn,
     setShouldSave,
     addUpdateValue,
   });
@@ -230,42 +232,10 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
   });
 
   const handleSaveValues = (data: IMetaDataTableData) => {
-    setTableData((prev) => {
-      let newData;
-      if (currentValueIndex >= prev.length) {
-        // Add operation
-        newData = [...prev, data];
-      } else {
-        // Edit operation
-        newData = prev.map((item, index) => {
-          if (index === currentValueIndex) {
-            return data;
-          }
-          return item;
-        });
-      }
-
-      // Deduplicate by field and merge values
-      const fieldMap = new Map<string, IMetaDataTableData>();
-      newData.forEach((item) => {
-        if (fieldMap.has(item.field)) {
-          // Merge values if field exists
-          const existingItem = fieldMap.get(item.field)!;
-          const mergedValues = [
-            ...new Set([...existingItem.values, ...item.values]),
-          ];
-          fieldMap.set(item.field, {
-            ...existingItem,
-            ...item,
-            values: mergedValues,
-          });
-        } else {
-          fieldMap.set(item.field, item);
-        }
-      });
-
-      return Array.from(fieldMap.values());
-    });
+    if (readOnly) return;
+    setTableData((prev) =>
+      util.upsertMetadataTableData(prev, currentValueIndex, data),
+    );
     // The values dialog only updates the table the reader is looking at. The
     // modal's own Save is the one write: confirming here and then saving again
     // sent the same edit twice, and the server - which reads the metadata before
@@ -274,14 +244,14 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
   };
 
   useEffect(() => {
-    if (shouldSave) {
+    if (shouldSave && !readOnly) {
       const timer = setTimeout(() => {
         handleSave({ callback: () => {}, builtInMetadata: builtInSelection });
         setShouldSave(false);
       }, 0);
       return () => clearTimeout(timer);
     }
-  }, [tableData, shouldSave, handleSave, builtInSelection]);
+  }, [tableData, shouldSave, handleSave, builtInSelection, readOnly]);
 
   const existsKeys = useMemo(() => {
     return tableData.map((item) => item.field);
@@ -299,6 +269,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
       label: t('common.delete'),
       icon: <Trash2 />,
       onClick: async () => {
+        if (readOnly) return;
         await handleDelete();
         setRowSelection({});
         // if (code === 0) {
@@ -307,6 +278,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
       },
     },
   ];
+  const showBulkOperateBar = !readOnly && !rowSelectionIsEmpty;
   return (
     <>
       <Modal
@@ -314,10 +286,15 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
         open={visible}
         onCancel={hideModal}
         maskClosable={false}
+        showfooter={!readOnly}
         okText={t('common.save')}
         testId={testId}
         okButtonTestId={okButtonTestId}
         onOk={async () => {
+          if (readOnly) {
+            hideModal();
+            return;
+          }
           const res = await handleSave({
             callback: hideModal,
             builtInMetadata: builtInSelection,
@@ -326,13 +303,14 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
         }}
       >
         <>
-          <div className="flex flex-col gap-2">
+          <div className="relative flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <div className="w-1/2 text-truncate">
                 {secondTitle || t('knowledgeDetails.metadata.metadata')}
               </div>
               <div>
                 {isCanAdd &&
+                  !readOnly &&
                   activeTab !== 'built-in' &&
                   !(
                     metadataType === MetadataType.Setting ||
@@ -352,13 +330,10 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
               </div>
             </div>
 
-            {rowSelectionIsEmpty || (
-              <BulkOperateBar
-                list={operateList}
-                count={selectedCount}
-                unit={t('knowledgeDetails.metadata.fields')}
-              ></BulkOperateBar>
-            )}
+            <MetadataManagedFieldsHint
+              metadataType={metadataType}
+              doc={otherData}
+            />
             {metadataType === MetadataType.Setting ||
             metadataType === MetadataType.SingleFileSetting ? (
               <Tabs
@@ -388,7 +363,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
                         {t('knowledgeDetails.metadata.toMetadataSetting')}
                       </Button>
                     )} */}
-                    {isCanAdd && activeTab !== 'built-in' && (
+                    {isCanAdd && !readOnly && activeTab !== 'built-in' && (
                       <Button
                         variant="outline"
                         type="button"
@@ -496,6 +471,26 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
                 rowClassName="group"
                 emptyContent={<Empty type={EmptyType.Data} />}
               />
+            )}
+
+            {showBulkOperateBar && (
+              <BulkOperateBar
+                list={operateList}
+                count={selectedCount}
+                unit={t('knowledgeDetails.metadata.fields')}
+              ></BulkOperateBar>
+            )}
+
+            {/* Last line before the footer: a refused save (e.g. a type the
+                dataset declared differently) is explained next to Save. */}
+            {saveError && (
+              <div
+                role="alert"
+                data-testid="metadata-save-error"
+                className="sticky bottom-0 bg-bg-base text-state-error text-sm"
+              >
+                {saveError}
+              </div>
             )}
           </div>
           {metadataType === MetadataType.Manage && (

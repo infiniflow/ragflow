@@ -50,6 +50,13 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 	for _, doc := range documents {
 		documentByID[doc.ID] = doc
 	}
+	inDataset := make([]string, 0, len(documentIDs))
+	for _, id := range documentIDs {
+		if doc := documentByID[id]; doc != nil && doc.KbID == datasetID {
+			inDataset = append(inDataset, id)
+		}
+	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationUpdate, permission.OperationUpdate)
 	accessibleDocuments := make(map[string]*entity.Document, len(documentIDs))
 	var permissionDenied error
 	otherFailures := 0
@@ -61,7 +68,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 			hasError = true
 			continue
 		}
-		if err := service.CheckDocumentAccess(ctx, doc.ID, datasetID, permission.OperationUpdate); err != nil {
+		if err := checkWrite(doc.ID); err != nil {
 			_, normalizedErr := permissionresponse.Normalize(err)
 			result[docID] = map[string]string{"error": normalizedErr.Error()}
 			if permissionresponse.IsPermissionError(err) {
@@ -165,9 +172,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 }
 
 func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, documentID string, req *UpdateDatasetDocumentRequest, present map[string]bool) (*UpdateDatasetDocumentResponse, common.ErrorCode, error) {
-	checker := permission.NewDatabaseChecker(dao.DB)
-	datasetRef := permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}
-	if err := checker.CheckResource(ctx, datasetRef, permission.OperationUpdate); err != nil {
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
 	}
@@ -175,7 +180,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 	kb, err := s.kbDAO.GetByID(ctx, dao.DB, datasetID)
 	if err != nil {
 		if dao.IsNotFoundErr(err) {
-			return nil, common.CodeDataError, errors.New("you don't own the dataset")
+			return nil, common.CodeNotFound, permission.ErrResourceNotFound
 		}
 		return nil, common.CodeDataError, errors.New("can't find this dataset")
 	}
@@ -183,11 +188,11 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 	doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, dao.DB, documentID, datasetID)
 	if err != nil {
 		if dao.IsNotFoundErr(err) {
-			return nil, common.CodeDataError, errors.New("the dataset doesn't own the document")
+			return nil, common.CodeDataError, errors.New("can't find this document")
 		}
 		return nil, common.CodeServerError, err
 	}
-	if err := service.CheckDocumentAccess(ctx, documentID, datasetID, permission.OperationUpdate); err != nil {
+	if err := service.CheckDocumentManage(ctx, documentID, datasetID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
 	}
@@ -276,10 +281,10 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 	}
 
 	if (sel != nil || present["parser_config"]) && isPipeline && effPipelineID != nil && strings.TrimSpace(*effPipelineID) != "" {
-		accessErr := permission.NewDatabaseChecker(dao.DB).CheckDependency(
+		accessErr := permission.NewDatabaseChecker(dao.DB).CheckDependencies(
 			ctx,
 			permission.ResourceRef{Kind: permission.ResourceKindDocument, ID: doc.ID},
-			permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: strings.TrimSpace(*effPipelineID)},
+			[]permission.ResourceRef{{Kind: permission.ResourceKindCanvas, ID: strings.TrimSpace(*effPipelineID)}},
 			permission.OperationUpdate,
 			permission.OperationUse,
 		)
@@ -324,8 +329,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 			}
 			pipelinepkg.ApplyParentChildChunkerConfig(cleaned, parentChildOverrides)
 			llmID := ""
-			if modelInfo, modelErr := service.NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
-				llmID = service.ModelReference(modelInfo)
+			if modelInfo, modelErr := service.NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
+				llmID = modelInfo
 			}
 			cleaned = service.ApplyComponentScopedParserConfig(cleaned, llmID)
 			parserUpdates["parser_config"] = cleaned
@@ -355,8 +360,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 				zap.String("parserID", effParserID), zap.Error(cpErr))
 		} else {
 			llmID := ""
-			if modelInfo, llmErr := service.NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); llmErr == nil {
-				llmID = service.ModelReference(modelInfo)
+			if modelInfo, llmErr := service.NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); llmErr == nil {
+				llmID = modelInfo
 			} else if !errors.Is(llmErr, service.ErrNoDefaultModel) {
 				common.Warn("document pipeline/version switch: failed to resolve default chat model, falling back to no llm binding",
 					zap.String("tenant_id", kb.TenantID), zap.Error(llmErr))
@@ -372,6 +377,12 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		} else {
 			parserUpdates["parser_id"] = effParserID
 			parserUpdates["pipeline_id"] = ""
+			// The pin names a version of the canvas the document just left: it is
+			// dropped with the pipeline, so the row does not keep naming a version
+			// it no longer runs under (the history reads the pair as one change).
+			if doc.PipelineVersionID != nil {
+				parserUpdates["pipeline_version_id"] = nil
+			}
 		}
 	}
 
@@ -384,6 +395,14 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 	}
 
 	if present["meta_fields"] {
+		// A field has one type per dataset, so the submitted values are first
+		// normalized to the type the dataset declares (or already stores).
+		if err = s.coerceDocumentMetadataValues(ctx, doc.KbID, req.MetaFields); err != nil {
+			if isMetadataDataError(err) {
+				return nil, common.CodeDataError, err
+			}
+			return nil, common.CodeServerError, err
+		}
 		// The metadata values live in the metadata store, not on the document row, so
 		// the state being replaced is read from there. A store that is not wired
 		// answers with nothing, and the request is then taken at its word: what was
@@ -391,6 +410,13 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		beforeMetadata := s.documentMetadataForUpdate(ctx, doc.ID)
 		if err = s.replaceDocumentMetadata(ctx, documentID, req.MetaFields); err != nil {
 			return nil, common.CodeDataError, err
+		}
+		// A field the save removed holds no value in this document any more, so
+		// its recorded type goes with it once no other document of the dataset
+		// still holds the field. The scan inside decides that: a stale contract
+		// is recoverable, dropping a live one is not.
+		if cleared := clearedMetadataKeys(beforeMetadata, req.MetaFields); len(cleared) > 0 {
+			s.dropClearedMetadataFieldTypes(ctx, doc.KbID, cleared)
 		}
 		// An edit of the values is a version of its own: the store is not rebuilt by a
 		// restore, so the timeline is what says whose metadata moved and when.
@@ -449,9 +475,9 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		// restore reads to put them back. One record: an edit that lands in the
 		// same millisecond as another still gets its own version number, so a
 		// restore can tell the two apart instead of reading one overwritten row.
-		if err := recordDocumentVersionSettingsTx(ctx, datasetID,
+		if err := recordDocumentVersionSettingsOwnTx(ctx, datasetID,
 			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionUpdate, updatedDoc)},
-			[]*entity.Document{updatedDoc}); err != nil {
+			[]*entity.Document{updatedDoc}, entity.JSONMap(req.ParserConfigDefaults)); err != nil {
 			return nil, common.CodeServerError, fmt.Errorf("failed to record the settings history: %w", err)
 		}
 	}
@@ -621,27 +647,23 @@ func isPresentationFile(name *string) bool {
 	return ext == ".ppt" || ext == ".pptx" || ext == ".pages"
 }
 
+// validateMetaFields rejects the shapes no metadata field can hold: an object, or
+// a list that is not a list of values. The wording is the one this check has
+// always used; which shapes are accepted is common.IsMetadataValueShape, so a
+// whole-document save and an incremental update take exactly the same values.
 func validateMetaFields(meta map[string]any) error {
 	if meta == nil {
 		return nil
 	}
 
 	for _, v := range meta {
-		switch typed := v.(type) {
-		case string, float64, int, int64, float32:
+		if common.IsMetadataValueShape(v) {
 			continue
-		case []any:
-			for _, item := range typed {
-				switch item.(type) {
-				case string, float64, int, int64, float32:
-					continue
-				default:
-					return fmt.Errorf("Field: <meta_fields> - Message: <The type is not supported in list: %s> - Value: <%s>", pyRepr(typed), pyRepr(map[string]interface{}(meta)))
-				}
-			}
-		default:
-			return fmt.Errorf("Field: <meta_fields> - Message: <The type is not supported: %s> - Value: <%s>", pyRepr(v), pyRepr(map[string]interface{}(meta)))
 		}
+		if list, ok := v.([]any); ok {
+			return fmt.Errorf("Field: <meta_fields> - Message: <The type is not supported in list: %s> - Value: <%s>", pyRepr(list), pyRepr(map[string]interface{}(meta)))
+		}
+		return fmt.Errorf("Field: <meta_fields> - Message: <The type is not supported: %s> - Value: <%s>", pyRepr(v), pyRepr(map[string]interface{}(meta)))
 	}
 
 	return nil

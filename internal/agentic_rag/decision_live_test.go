@@ -19,9 +19,12 @@ package agentic_rag
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"ragflow/internal/dao"
+	"ragflow/internal/entity/models"
+	"ragflow/internal/utility"
 )
 
 // TestDecisionLiveAgainstConfiguredModel drives the whole judge path against the
@@ -47,8 +50,12 @@ func TestDecisionLiveAgainstConfiguredModel(t *testing.T) {
 
 	orig := dao.DB
 	t.Cleanup(func() { dao.DB = orig })
-	if err := dao.InitDB(context.Background(), false); err != nil {
+	if err := dao.InitDB(); err != nil {
 		t.Fatalf("init db: %v", err)
+	}
+
+	if err := models.InitProviderManager(filepath.Join(utility.ConfDir(), "models")); err != nil {
+		t.Fatalf("load model providers: %v", err)
 	}
 
 	question := "RAG 的定义是什么？"

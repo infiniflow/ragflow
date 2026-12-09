@@ -93,11 +93,24 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 		return
 	}
 
+	if c.Query("type") == "filter" {
+		result, err := h.searchService.ListSearchFilters(c.Request.Context())
+		if err != nil {
+			if respondPermissionErrorIf(c, err, false) {
+				return
+			}
+			common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
+			return
+		}
+		common.RespondSuccess(c, result, "success")
+		return
+	}
+
 	orderby := c.DefaultQuery("orderby", "create_time")
 
 	desc := true
 	if descStr := c.Query("desc"); descStr != "" {
-		desc = descStr != "false"
+		desc = !strings.EqualFold(descStr, "false")
 	}
 	terms := orderTermsFromQuery(c, orderby, desc)
 
@@ -114,9 +127,15 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 		ownerIDs = req.OwnerIDs
 	}
 
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
 	// List search apps with filtering
 	ctx := c.Request.Context()
-	result, err := h.searchService.ListSearches(ctx, keywords, page, pageSize, terms, ownerIDs)
+	result, err := h.searchService.ListSearches(ctx, keywords, page, pageSize, terms, ownerIDs, permissionFilter)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, false) {
 			return
@@ -210,18 +229,27 @@ func (h *SearchHandler) GetSearch(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
+	operatorPermission, err := h.searchService.GetSearchOperatorPermission(ctx, searchID)
+	if err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
 
 	// Convert to response format (same as Python get_json_result(data=search))
 	result := map[string]interface{}{
-		"id":            search.ID,
-		"user_id":       search.UserID,
-		"tenant_id":     search.TenantID,
-		"name":          search.Name,
-		"description":   search.Description,
-		"created_by":    search.CreatedBy,
-		"create_time":   search.CreateTime,
-		"update_time":   search.UpdateTime,
-		"search_config": service.BuildSearchConfigResponse(search.SearchConfig),
+		"id":                  search.ID,
+		"user_id":             search.UserID,
+		"tenant_id":           search.TenantID,
+		"name":                search.Name,
+		"description":         search.Description,
+		"created_by":          search.CreatedBy,
+		"create_time":         search.CreateTime,
+		"update_time":         search.UpdateTime,
+		"search_config":       service.BuildSearchConfigResponse(search.SearchConfig),
+		"operator_permission": operatorPermission,
 	}
 
 	if search.Avatar != nil {
@@ -404,7 +432,7 @@ func (h *SearchHandler) Completion(c *gin.Context) {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 	ctx = permission.WithTenantID(ctx, plan.TenantID)
-	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: plan.ModelID}
+	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: plan.ModelID, TenantID: plan.TenantID}
 	c.Request = c.Request.WithContext(ctx)
 
 	hadError := false
@@ -412,14 +440,14 @@ func (h *SearchHandler) Completion(c *gin.Context) {
 		var ok bool
 		switch delta.Kind {
 		case service.AskDeltaAnswer:
-			ok = writer.Write(c, sseAnswer(delta.Value, nil, false))
+			ok = writer.Write(c, sseAnswer(delta.Value, nil, false, "success"))
 		case service.AskDeltaMarker:
 			ok = writer.Write(c, sseMarker(delta.Value))
 		case service.AskDeltaError:
 			hadError = true
 			ok = writer.Write(c, sseError(delta.Value))
 		case service.AskDeltaFinal:
-			ok = writer.Write(c, sseAnswer(delta.Value, delta.Refs, true))
+			ok = writer.Write(c, sseAnswer(delta.Value, delta.Refs, true, delta.Message))
 		}
 		if !ok || ctx.Err() != nil {
 			cancel()

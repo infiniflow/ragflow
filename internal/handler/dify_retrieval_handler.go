@@ -181,7 +181,6 @@ func NewDifyRetrievalHandler(
 }
 
 // Retrieval handles POST/GET /api/v1/dify/retrieval.
-// Matches Python: api/apps/restful_apis/dify_retrieval_api.py::retrieval()
 func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 	_, errCode, errMsg := GetUser(c)
 	if errCode != common.CodeSuccess {
@@ -224,7 +223,7 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		return
 	}
 	if err := compliance.ValidateQuestion(c.Request.Context(), req.Query); err != nil {
-		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
+		common.RespondSuccess(c, gin.H{"records": []difyRecord{}}, err.Error())
 		return
 	}
 
@@ -443,6 +442,10 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		})
 	}
 
+	if err := filterDifyRecords(ctx, records); err != nil {
+		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"records": records})
 }
 

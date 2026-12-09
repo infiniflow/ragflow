@@ -76,7 +76,7 @@ func (mt ModelType) String() string {
 		parts = append(parts, "speech2text")
 	}
 	if mt.Has(ModelTypeImage2Text) {
-		parts = append(parts, "image2text")
+		parts = append(parts, "vlm")
 	}
 	if mt.Has(ModelTypeRerank) {
 		parts = append(parts, "rerank")
@@ -112,7 +112,7 @@ func (mt ModelType) HumanReadable() []string {
 		parts = append(parts, "asr")
 	}
 	if mt.Has(ModelTypeImage2Text) {
-		parts = append(parts, "vision")
+		parts = append(parts, "vlm")
 	}
 	if mt.Has(ModelTypeRerank) {
 		parts = append(parts, "rerank")
@@ -141,7 +141,7 @@ func ModelTypeFromString(s string) ModelType {
 		return ModelTypeEmbedding
 	case "asr", "speech2text":
 		return ModelTypeSpeech2Text
-	case "vision", "image2text":
+	case "vlm", "vision", "image2text":
 		return ModelTypeImage2Text
 	case "rerank":
 		return ModelTypeRerank
@@ -155,6 +155,21 @@ func ModelTypeFromString(s string) ModelType {
 		return ModelTypeScoring
 	default:
 		return 0
+	}
+}
+
+// CanonicalModelTypeName maps a model type name to the single spelling this
+// build emits and compares against. Catalog entries and pre-Go rows still
+// carry "vision" and "image2text" for the same capability as "vlm"; converting
+// at the load boundary keeps runtime comparisons in one vocabulary while
+// ModelTypeFromString keeps accepting the legacy spellings.
+func CanonicalModelTypeName(name string) string {
+	name = strings.TrimSpace(name)
+	switch name {
+	case "vision", "image2text":
+		return "vlm"
+	default:
+		return name
 	}
 }
 

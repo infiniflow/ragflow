@@ -17,7 +17,7 @@ jest.mock('@/hooks/use-llm-request', () => ({
         provider_id: 'provider-1',
         instance_name: 'test-instance',
         instance_id: 'instance-1',
-        model_type: ['vision'],
+        model_type: ['vlm'],
       },
     ],
     isFetched: true,
@@ -30,6 +30,10 @@ jest.mock('@/hooks/common-hooks', () => ({
 }));
 
 jest.mock('../../context', () => ({ useResourceTenantId: () => 'tenant-1' }));
+
+jest.mock('@/ee/components/spreadsheet-extension-fields', () => ({
+  SpreadsheetExtensionFields: () => null,
+}));
 
 jest.mock('react-i18next', () => ({
   ...jest.requireActual('react-i18next'),

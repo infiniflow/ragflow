@@ -1,6 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import { AgentCategory } from '@/constants/agent';
-import { FlowType } from '../constant';
+import { AgentCategory, FlowType } from '@/constants/agent';
 import { useCreateAgentOrPipeline } from './use-create-agent';
 
 jest.mock('@/hooks/common-hooks', () => ({

@@ -402,6 +402,7 @@ type MemoryFilterOption struct {
 type MemoryFiltersResponse struct {
 	Filter struct {
 		Owner       []MemoryFilterOption `json:"owner"`
+		Permission  []MemoryFilterOption `json:"permission,omitempty"`
 		MemoryType  []MemoryFilterOption `json:"memory_type"`
 		StorageType []MemoryFilterOption `json:"storage_type"`
 	} `json:"filter"`
@@ -409,54 +410,100 @@ type MemoryFiltersResponse struct {
 }
 
 func (s *MemoryService) ListMemoryFilters(ctx context.Context) (*MemoryFiltersResponse, error) {
-	memoryScope, err := permission.NewDatabaseChecker(s.db).Scope(ctx, permission.ScopeQuery{
+	cachedCtx := permission.WithRequestCache(ctx)
+	checker := permission.NewDatabaseChecker(s.db)
+	memoryScope, err := checker.QueryScope(cachedCtx, permission.ScopeQuery{
 		Kind:      permission.ResourceKindMemory,
 		Operation: permission.OperationRead,
 	})
 	if err != nil {
 		return nil, err
 	}
-	memoryIDs := memoryScope.ResourceIDs
-	if memoryScope.Mode != permission.ScopeIDs {
-		memoryIDs = []string{}
+	query := memoryScope.Apply(s.db.WithContext(cachedCtx).Model(&entity.Memory{}))
+	const ownerColumn = "COALESCE(NULLIF(memory.user_id, ''), memory.tenant_id)"
+	var owners []struct {
+		ID       string
+		Nickname *string
+		Count    int64
 	}
-	if len(memoryIDs) == 0 {
-		return &MemoryFiltersResponse{}, nil
-	}
-	memories, _, err := s.memoryDAO.GetByFilter(ctx, s.db, memoryIDs, nil, nil, "", "", 1, 0)
-	if err != nil {
+	if err := query.Session(&gorm.Session{}).
+		Select(ownerColumn + " AS id, owner.nickname, COUNT(*) AS count").
+		Joins("LEFT JOIN user AS owner ON " + ownerColumn + " = owner.id").
+		Group(ownerColumn + ", owner.nickname").Scan(&owners).Error; err != nil {
 		return nil, err
 	}
-	ownerCounts := map[string]int64{}
-	ownerLabels := map[string]string{}
-	typeCounts := map[string]int64{}
-	storageCounts := map[string]int64{}
-	for _, memory := range memories {
-		owner := memory.UserID
-		if owner == "" {
-			owner = memory.TenantID
-		}
-		label := owner
-		if memory.OwnerName != nil && *memory.OwnerName != "" {
-			label = *memory.OwnerName
-		}
-		ownerCounts[owner]++
-		ownerLabels[owner] = label
-		for _, memoryType := range dao.GetMemoryTypeHuman(memory.MemoryType) {
-			typeCounts[memoryType]++
-		}
-		storageCounts[memory.StorageType]++
-	}
 	resp := &MemoryFiltersResponse{}
-	for id, count := range ownerCounts {
-		resp.Filter.Owner = append(resp.Filter.Owner, MemoryFilterOption{ID: id, Label: ownerLabels[id], Count: count})
+	resp.Filter.Permission = make([]MemoryFilterOption, 0)
+	if len(owners) == 0 {
+		return resp, nil
+	}
+	for _, row := range owners {
+		label := row.ID
+		if row.Nickname != nil && *row.Nickname != "" {
+			label = *row.Nickname
+		}
+		resp.Filter.Owner = append(resp.Filter.Owner, MemoryFilterOption{ID: row.ID, Label: label, Count: row.Count})
+		resp.Total += row.Count
+	}
+	if permission.ResourcePermissionFilterEnabled() {
+		for _, option := range []struct {
+			id         string
+			permission int32
+		}{
+			{"read", permission.ResourcePermissionRead},
+			{"write", permission.ResourcePermissionWrite},
+			{"manage", permission.ResourcePermissionManage},
+			{"owner", permission.ResourcePermissionOwner},
+		} {
+			filterScope, err := checker.QueryScope(cachedCtx, permission.ScopeQuery{
+				Kind:             permission.ResourceKindMemory,
+				Operation:        permission.OperationRead,
+				PermissionFilter: option.permission,
+			})
+			if err != nil {
+				return nil, err
+			}
+			var count int64
+			if err := filterScope.Apply(s.db.WithContext(cachedCtx).Model(&entity.Memory{})).Count(&count).Error; err != nil {
+				return nil, err
+			}
+			if count > 0 {
+				resp.Filter.Permission = append(resp.Filter.Permission, MemoryFilterOption{ID: option.id, Label: option.id, Count: count})
+			}
+		}
+	}
+
+	var memoryTypes []struct {
+		MemoryType int64
+		Count      int64
+	}
+	if err := query.Session(&gorm.Session{}).Select("memory.memory_type, COUNT(*) AS count").
+		Group("memory.memory_type").Scan(&memoryTypes).Error; err != nil {
+		return nil, err
+	}
+	typeCounts := make(map[string]int64)
+	for _, row := range memoryTypes {
+		for _, name := range dao.GetMemoryTypeHuman(row.MemoryType) {
+			typeCounts[name] += row.Count
+		}
+	}
+	var storageTypes []struct {
+		StorageType string
+		Count       int64
+	}
+	if err := query.Select("memory.storage_type, COUNT(*) AS count").
+		Group("memory.storage_type").Scan(&storageTypes).Error; err != nil {
+		return nil, err
+	}
+	storageCounts := make(map[string]int64, len(storageTypes))
+	for _, row := range storageTypes {
+		storageCounts[row.StorageType] = row.Count
 	}
 	resp.Filter.MemoryType = filterOptionsInOrder(typeCounts, dao.MemoryTypeNames())
 	resp.Filter.StorageType = filterOptionsInOrder(storageCounts, []string{"table", "graph"})
 	slices.SortFunc(resp.Filter.Owner, func(a, b MemoryFilterOption) int {
 		return cmp.Or(cmp.Compare(strings.ToLower(a.Label), strings.ToLower(b.Label)), cmp.Compare(a.ID, b.ID))
 	})
-	resp.Total = int64(len(memories))
 	return resp, nil
 }
 
@@ -630,7 +677,17 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 //	resp, err := service.UpdateMemory(ctx, "memory456", req)
 func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *UpdateMemoryRequest) (*CreateMemoryResponse, error) {
 	updateDict := make(map[string]interface{})
-	if err := permission.NewDatabaseChecker(s.db).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindMemory, ID: memoryID}, permission.OperationUpdate); err != nil {
+	checker := permission.NewDatabaseChecker(s.db)
+	if err := checker.CheckFeature(ctx, "memory", permission.ActionWrite); err != nil {
+		return nil, err
+	}
+	memoryRef := permission.ResourceRef{Kind: permission.ResourceKindMemory, ID: memoryID}
+	if err := checker.CheckResourcePermission(ctx, memoryRef, permission.ResourcePermissionManage); err != nil {
+		if ownerErr := checker.CheckResourcePermission(ctx, memoryRef, permission.ResourcePermissionOwner); ownerErr != nil {
+			return nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
@@ -667,7 +724,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 			return nil, fmt.Errorf("unknown permission '%s'", *req.Permissions)
 		}
 		if strings.ToLower(strings.TrimSpace(currentMemory.Permissions)) != string(perm) {
-			if err := permission.NewDatabaseChecker(s.db).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindMemory, ID: memoryID}, permission.OperationShare); err != nil {
+			if err := checker.CheckResource(ctx, memoryRef, permission.OperationShare); err != nil {
 				return nil, err
 			}
 		}
@@ -983,7 +1040,7 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, memoryID string) error
 	}
 
 	// TODO: Delete associated message index - Implementation pending MessageService
-	if s.docEngine != nil && (engine.IsOceanBaseFamily(s.docEngine.GetType()) || engine.IsVastbase(s.docEngine.GetType())) {
+	if s.docEngine != nil && (engine.IsOceanBaseFamily(s.docEngine.GetType()) || engine.IsVastbase(s.docEngine.GetType()) || engine.Type(s.docEngine) == engine.EngineOpenGauss) {
 		if err := s.docEngine.DropChunkStore(ctx, MemoryIndexName(memory.TenantID), memoryID); err != nil {
 			return fmt.Errorf("delete memory messages: %w", err)
 		}
@@ -1020,7 +1077,7 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, mess
 	}
 	// OceanBase/SeekDB/Vastbase memory tables contain forget_at but no
 	// forget_at_flt. Keep the existing companion-field update for other engines.
-	if !engine.IsOceanBaseFamily(s.docEngine.GetType()) && !engine.IsVastbase(s.docEngine.GetType()) {
+	if !engine.IsOceanBaseFamily(s.docEngine.GetType()) && !engine.IsVastbase(s.docEngine.GetType()) && engine.Type(s.docEngine) != engine.EngineOpenGauss {
 		updates["forget_at_flt"] = now.UnixMilli()
 	}
 	condition := map[string]interface{}{
@@ -1693,38 +1750,51 @@ func (s *MemoryService) memoryWithAccess(ctx context.Context, memoryID string, o
 //
 // Example:
 //
-//	resp, err := service.ListMemories(ctx, []string{}, []string{"semantic"}, "table", "test", 1, 10, "")
-func (s *MemoryService) ListMemories(ctx context.Context, ownerIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int, accessUserID string) (*ListMemoryResponse, error) {
-	scope, err := queryScopeForAccessUser(ctx, permission.NewDatabaseChecker(s.db), permission.ScopeQuery{
+//	resp, err := service.ListMemories(ctx, []string{}, []string{"semantic"}, "table", "test", 1, 10, "", 0)
+func (s *MemoryService) ListMemories(ctx context.Context, ownerIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int, accessUserID string, permissionFilter int32) (*ListMemoryResponse, error) {
+	checker := permission.NewDatabaseChecker(s.db)
+	scope, err := queryScopeForAccessUser(ctx, checker, permission.ScopeQuery{
 		Kind:      permission.ResourceKindMemory,
 		Operation: permission.OperationRead,
 	}, accessUserID)
 	if err != nil {
 		return nil, err
 	}
-	var memoryIDs []string
-	if err := scope.Apply(s.db.WithContext(ctx).Model(&entity.Memory{})).Pluck("memory.id", &memoryIDs).Error; err != nil {
-		return nil, fmt.Errorf("list accessible memories: %w", err)
+	if permissionFilter != 0 && permission.ResourcePermissionFilterEnabled() {
+		permissionScope, filterErr := checker.QueryScope(ctx, permission.ScopeQuery{
+			Kind:             permission.ResourceKindMemory,
+			Operation:        permission.OperationRead,
+			PermissionFilter: permissionFilter,
+		})
+		if filterErr != nil {
+			return nil, filterErr
+		}
+		scope = permissionScope.Intersect(scope)
 	}
-	if len(memoryIDs) == 0 {
-		return &ListMemoryResponse{MemoryList: []map[string]interface{}{}}, nil
-	}
-
-	memories, total, err := s.memoryDAO.GetByFilter(ctx, s.db, memoryIDs, ownerIDs, memoryTypes, storageType, keywords, page, pageSize)
+	query := scope.Apply(s.db.WithContext(ctx).Model(&entity.Memory{}))
+	memories, total, err := s.memoryDAO.ListByQuery(query, ownerIDs, memoryTypes, storageType, keywords, page, pageSize)
 	if err != nil {
 		return nil, err
 	}
 
+	refs := make([]permission.ResourceRef, 0, len(memories))
+	for _, memory := range memories {
+		refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindMemory, ID: memory.ID})
+	}
+	accesses, err := checker.ResolveAccesses(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
 	memoryList := make([]map[string]interface{}, 0, len(memories))
 	modelNameCache := make(map[string]string)
-	checker := permission.NewDatabaseChecker(s.db)
-	for _, m := range memories {
-		access, err := checker.ResolveAccess(ctx, permission.ResourceRef{
-			Kind: permission.ResourceKindMemory,
-			ID:   m.ID,
-		})
-		if err != nil {
-			return nil, err
+	for i, m := range memories {
+		ref := refs[i]
+		access, ok := accesses[ref]
+		if !ok {
+			access, err = checker.ResolveAccess(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
 		}
 		resp := formatRetDataFromMemoryListItem(m)
 		var createDateStr *string

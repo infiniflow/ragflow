@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -40,6 +41,9 @@ type docStateSvc interface {
 	GetDocumentMetadataByID(ctx context.Context, docID string) (map[string]any, error)
 	SetDocumentMetadata(ctx context.Context, docID string, meta map[string]any) error
 	ApplyDocCounts(ctx context.Context, docID, kbID string, chunkNum, tokenNum int, duration float64) error
+	// RecordMetadataFieldTypes records the metadata fields a run leaves in the
+	// dataset: a declared key gets its declared type, an undeclared one its value's.
+	RecordMetadataFieldTypes(ctx context.Context, kbID, tenantID string, meta map[string]any) error
 }
 
 // docStateUpdater applies a pipeline run's results to document state: it
@@ -52,14 +56,26 @@ type docStateUpdater struct {
 	// history writers need it, and the orchestration layer must not resolve the
 	// process-wide handle itself (arch_test.go guards that rule).
 	db *gorm.DB
+	// engine drops the rows a re-parse did not produce, so the chunk list stops
+	// showing them. Only their rows go; the history keeps their content and a
+	// document restore rebuilds them from it.
+	engine chunkRowDeleter
+}
+
+// chunkRowDeleter is the slice of the document engine the finalizer needs: it
+// removes the rows a re-parse dropped. Narrowing it keeps the tests free of the
+// whole engine interface.
+type chunkRowDeleter interface {
+	DeleteChunks(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error)
 }
 
 // newDocStateUpdater creates a docStateUpdater with the real DocumentService
 // injected at construction time. Tests inject stubs via the docSvc field.
-func newDocStateUpdater(db *gorm.DB) *docStateUpdater {
+func newDocStateUpdater(db *gorm.DB, docEngine chunkRowDeleter) *docStateUpdater {
 	return &docStateUpdater{
 		docSvc: documentpkg.NewDocumentService(),
 		db:     db,
+		engine: docEngine,
 	}
 }
 
@@ -73,9 +89,15 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	// number is known, so the run leaves one version instead of one per value it
 	// touched.
 	ctx = datasetversion.WithStateSink(ctx)
-	if len(r.Metadata) > 0 {
-		if err := mergeDocMetadata(ctx, u.docSvc, r.DocID, r.Metadata); err != nil {
+	if len(r.Metadata) > 0 || len(r.ManagedMetadataKeys) > 0 {
+		if err := mergeDocMetadata(ctx, u.docSvc, r.DocID, r.Metadata, r.ManagedMetadataKeys); err != nil {
 			common.Warn(fmt.Sprintf("failed to update document metadata: %v", err))
+		} else if len(r.Metadata) > 0 {
+			// Only what the run actually produced is recorded, so a declared field
+			// no document holds yet stays out of the registry.
+			if err := u.docSvc.RecordMetadataFieldTypes(ctx, r.KbID, r.TenantID, r.Metadata); err != nil {
+				common.Warn(fmt.Sprintf("failed to record metadata field types: %v", err))
+			}
 		}
 	}
 	// Built-in metadata (update_time / file_name) is applied on top of the
@@ -85,6 +107,10 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	if r.AutoMetadataEnabled && len(r.BuiltInMetadataConfig) > 0 {
 		if err := applyBuiltInMetadata(ctx, u.docSvc, r.DocID, r.DocName, r.BuiltInMetadataConfig); err != nil {
 			common.Warn(fmt.Sprintf("failed to apply built-in metadata: %v", err))
+		} else if builtIn := builtInMetadataKeys(r.BuiltInMetadataConfig); len(builtIn) > 0 {
+			if err := u.docSvc.RecordMetadataFieldTypes(ctx, r.KbID, r.TenantID, builtIn); err != nil {
+				common.Warn(fmt.Sprintf("failed to record built-in metadata field types: %v", err))
+			}
 		}
 	}
 	if err := u.docSvc.ApplyDocCounts(ctx, r.DocID, r.KbID, r.ChunkCount, r.TokenConsumption, r.Duration); err != nil {
@@ -94,7 +120,52 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	// parent rows and compiled products carry the same document and are
 	// written into the engine by the same run, so treating them as "not kept"
 	// would tombstone them the moment the parse lands.
-	return recordParseVersion(ctx, u.db, r.DocID, r.KbID, r.DocName, r.WrittenChunkIDs, r.DatasetVersion)
+	dropped, err := recordParseVersion(ctx, u.db, r.DocID, r.KbID, r.DocName, r.WrittenChunkIDs, r.DatasetVersion)
+	if err != nil {
+		return err
+	}
+	u.removeDroppedChunks(ctx, r, dropped)
+	return nil
+}
+
+// builtInMetadataKeys names the built-in fields a run writes, so their declared
+// types are recorded once the values are in place. The values stay nil: the type
+// comes from the dataset's declaration, which is where built-in metadata is
+// configured.
+func builtInMetadataKeys(config []any) map[string]any {
+	defs := common.MetadataFieldDefsFromRaw(config)
+	keys := make(map[string]any, len(defs))
+	for _, def := range defs {
+		if key := strings.TrimSpace(def.Key); key != "" {
+			keys[key] = nil
+		}
+	}
+	return keys
+}
+
+// removeDroppedChunks deletes the engine rows of the chunks a re-parse did not
+// produce, so the chunk list and retrieval stop showing them. The history keeps
+// their content: a document version recorded before the parse still describes
+// them, and replaying it rebuilds them from the snapshots.
+//
+// A failure is logged rather than returned: the run already succeeded and its
+// history is written; a stale row that still shows up is better than failing a
+// parse the user watched complete.
+func (u *docStateUpdater) removeDroppedChunks(ctx context.Context, r *taskpkg.PipelineResult, dropped []string) {
+	if u.engine == nil || r == nil || r.TenantID == "" || len(dropped) == 0 {
+		return
+	}
+	indexName := fmt.Sprintf("ragflow_%s", r.TenantID)
+	if _, err := u.engine.DeleteChunks(ctx, map[string]interface{}{
+		"id":     dropped,
+		"kb_id":  r.KbID,
+		"doc_id": r.DocID,
+	}, indexName, r.KbID); err != nil {
+		common.Warn("Ingestion: failed to delete the chunks a re-parse dropped",
+			zap.String("document_id", r.DocID),
+			zap.String("dataset_id", r.KbID),
+			zap.Error(err))
+	}
 }
 
 // recordParseVersion closes a parse run in the dataset history.
@@ -135,15 +206,15 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 // A failure is returned to the run that produced it: the chunks are indexed, so
 // the run reports the failure and is retried, but the history never silently
 // loses the version that would have closed it.
-func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docName string, keptChunkIDs []string, pinnedVersion int64) error {
+func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docName string, keptChunkIDs []string, pinnedVersion int64) ([]string, error) {
 	if docID == "" || datasetID == "" || db == nil {
-		return nil
+		return nil, nil
 	}
 	writeCtx := context.WithoutCancel(ctx)
 
 	openIDs, err := chunkversion.OpenChunkIDs(writeCtx, db, docID)
 	if err != nil {
-		return fmt.Errorf("failed to list the chunk history of document %s: %w", docID, err)
+		return nil, fmt.Errorf("failed to list the chunk history of document %s: %w", docID, err)
 	}
 	dropped := missingIDs(openIDs, keptChunkIDs)
 	// anchor is the one number this run occupies. A run that wrote chunks pinned
@@ -153,7 +224,7 @@ func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docN
 	if anchor <= 0 {
 		reserved, reserveErr := datasetversion.ReserveVersion(writeCtx, db, datasetID)
 		if reserveErr != nil {
-			return fmt.Errorf("failed to reserve a dataset version for document %s: %w", docID, reserveErr)
+			return nil, fmt.Errorf("failed to reserve a dataset version for document %s: %w", docID, reserveErr)
 		}
 		anchor = reserved
 	}
@@ -207,9 +278,9 @@ func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docN
 		)
 	}
 	if err != nil {
-		return err
+		return dropped, err
 	}
-	return datasetversion.FlushStates(writeCtx, db, datasetID, version)
+	return dropped, datasetversion.FlushStates(writeCtx, db, datasetID, version)
 }
 
 // missingIDs returns the ids of `known` that `kept` does not contain.
@@ -232,10 +303,12 @@ func missingIDs(known, kept []string) []string {
 }
 
 // mergeDocMetadata replaces stored keys with the freshly aggregated values,
-// regardless of value type, and retains stored keys absent from this run.
+// removes any key in managedKeys absent from metadata (so re-parsing clears
+// stale extractor-owned values), and retains all other stored keys (such as
+// user-maintained fields).
 // It splits combined string-list values before writing the complete map back.
 // A read failure aborts the merge to avoid losing keys during replacement.
-func mergeDocMetadata(ctx context.Context, svc docStateSvc, docID string, metadata map[string]any) error {
+func mergeDocMetadata(ctx context.Context, svc docStateSvc, docID string, metadata map[string]any, managedKeys []string) error {
 	existing, err := svc.GetDocumentMetadataByID(ctx, docID)
 	if err != nil {
 		return err
@@ -244,8 +317,18 @@ func mergeDocMetadata(ctx context.Context, svc docStateSvc, docID string, metada
 	for key, value := range existing {
 		merged[key] = value
 	}
+	removed := false
+	for _, key := range managedKeys {
+		if _, ok := merged[key]; ok {
+			delete(merged, key)
+			removed = true
+		}
+	}
 	for key, value := range metadata {
 		merged[key] = value
+	}
+	if len(metadata) == 0 && !removed {
+		return nil
 	}
 	merged = common.SplitCombinedMetadataValues(merged)
 	return svc.SetDocumentMetadata(ctx, docID, merged)
@@ -265,7 +348,7 @@ func applyBuiltInMetadata(ctx context.Context, svc docStateSvc, docID, docName s
 		key, _ := item["key"].(string)
 		switch key {
 		case "update_time":
-			builtIn["update_time"] = time.Now().Format("2006-01-02 15:04:05")
+			builtIn["update_time"] = builtInUpdateTime(item)
 		case "file_name":
 			if docName != "" {
 				builtIn["file_name"] = docName
@@ -275,5 +358,28 @@ func applyBuiltInMetadata(ctx context.Context, svc docStateSvc, docID, docName s
 	if len(builtIn) == 0 {
 		return nil
 	}
-	return mergeDocMetadata(ctx, svc, docID, builtIn)
+	return mergeDocMetadata(ctx, svc, docID, builtIn, nil)
+}
+
+// builtInUpdateTime renders the timestamp a run stamps on the document.
+//
+// A built-in field the dataset declares as time gets the shape the rest of the
+// system stores for a time value - 2006-01-02T15:04:05 - not because it reads
+// better but because one field cannot hold two spellings: the metadata index
+// maps it by the first value it sees, its dynamic date detection accepts the "T"
+// spelling and not the space one, and a manual edit of the field is normalized
+// to it. Storing the space spelling would leave a field declared time mapped as
+// text, where the range operators an editor offers would compare values as
+// strings.
+//
+// A field the dataset does not declare keeps the historical space-separated
+// shape: nothing describes it as time, so the run must not be the one to change
+// what the store already holds.
+func builtInUpdateTime(item map[string]any) string {
+	now := time.Now()
+	fieldType, _ := item["type"].(string)
+	if strings.EqualFold(strings.TrimSpace(fieldType), common.MetadataTypeTime) {
+		return now.Format("2006-01-02T15:04:05")
+	}
+	return now.Format("2006-01-02 15:04:05")
 }

@@ -115,8 +115,8 @@ func TestMaybeDispatchImageOCRIndependentOfVision(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			originalResolver := resolveTenantModelByType
-			resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-				return &imagePromptCaptureDriver{}, "vision", &modelModule.APIConfig{}, 0, nil
+			resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+				return &imagePromptCaptureDriver{}, "vision", "", &modelModule.APIConfig{}, 0, nil
 			}
 			t.Cleanup(func() { resolveTenantModelByType = originalResolver })
 			imageSetup["ocr_enabled"] = tc.ocr
@@ -167,18 +167,18 @@ func TestMaybeDispatchImage_ParseMethodModelDoesNotOverrideGlobalEnhancement(t *
 	})
 
 	tenantResolverCalled := false
-	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		tenantResolverCalled = true
-		return nil, "", nil, 0, nil
+		return nil, "", "", nil, 0, nil
 	}
 
 	// The VLM model resolver must not be consulted at all: with enhancement off
 	// nothing is permitted to call a vision model, whichever model parse_method
 	// happens to name.
 	resolveModelConfigCalled := false
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		resolveModelConfigCalled = true
-		return &imagePromptCaptureDriver{}, "custom-vlm", &modelModule.APIConfig{}, 0, nil
+		return &imagePromptCaptureDriver{}, "custom-vlm", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -235,9 +235,9 @@ func TestMaybeDispatchImage_OCRWithoutEnhancementSkipsVision(t *testing.T) {
 	originalModelResolver := resolveModelConfig
 	t.Cleanup(func() { resolveModelConfig = originalModelResolver })
 	resolveModelConfigCalled := false
-	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		resolveModelConfigCalled = true
-		return nil, "", nil, 0, nil
+		return nil, "", "", nil, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -319,8 +319,8 @@ func TestMaybeDispatchImage_UsesSystemPrompt(t *testing.T) {
 	defer func() { resolveTenantModelByType = origResolver }()
 
 	drv := &imagePromptCaptureDriver{}
-	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return drv, "img-model", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "img-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -375,8 +375,8 @@ func TestMaybeDispatchImage_DefaultPromptUsesDatasetLanguage(t *testing.T) {
 	defer func() { resolveTenantModelByType = origResolver }()
 
 	drv := &imagePromptCaptureDriver{}
-	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return drv, "img-model", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "img-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -413,8 +413,8 @@ func TestMaybeDispatchImage_ExplicitLanguageOverridesDatasetLanguage(t *testing.
 	defer func() { resolveTenantModelByType = origResolver }()
 
 	drv := &imagePromptCaptureDriver{}
-	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return drv, "img-model", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "img-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	_, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(),
@@ -487,8 +487,8 @@ func TestMaybeDispatchImage_GlobalVisionPromptDrivesImage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			drv := &imagePromptCaptureDriver{}
-			resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-				return drv, "img-model", &modelModule.APIConfig{}, 0, nil
+			resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+				return drv, "img-model", "", &modelModule.APIConfig{}, 0, nil
 			}
 			setups := defaultSetups()
 			setups["image"]["lang"] = tc.familyLang
@@ -525,8 +525,8 @@ func TestMaybeDispatchImage_ReturnsJSONWithImage(t *testing.T) {
 	defer func() { resolveTenantModelByType = origResolver }()
 
 	drv := &imagePromptCaptureDriver{}
-	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return drv, "img-model", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "img-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -573,8 +573,8 @@ func TestMaybeDispatchImage_HardcodesJSONOutput(t *testing.T) {
 	defer func() { resolveTenantModelByType = origResolver }()
 
 	drv := &imagePromptCaptureDriver{}
-	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return drv, "img-model", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "img-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -622,8 +622,8 @@ func TestMaybeDispatchAudio_JSONCarriesTranscription(t *testing.T) {
 
 	const want = "hello world"
 	drv := &audioTranscribeDriver{transcription: want}
-	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return drv, "asr-model", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "asr-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -665,8 +665,8 @@ func TestMaybeDispatchAudio_DefaultOutputFormatJson(t *testing.T) {
 	drv := &audioTranscribeDriver{transcription: want}
 	orig := resolveTenantModelByType
 	defer func() { resolveTenantModelByType = orig }()
-	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return drv, "asr-model", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "asr-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 	setups := map[string]schema.ParserSetup{"audio": {}}
 	res, dispatched, err := maybeDispatchAudio(
@@ -698,18 +698,18 @@ func TestMaybeDispatchImage_UsesConfiguredVLMModel(t *testing.T) {
 	})
 
 	tenantResolverCalled := false
-	resolveTenantModelByType = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantModelByType = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		tenantResolverCalled = true
-		return nil, "", nil, 0, nil
+		return nil, "", "", nil, 0, nil
 	}
 
 	var gotRef string
 	var gotType entity.ModelType
 	drv := &imagePromptCaptureDriver{}
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		gotRef = ref
 		gotType = modelType
-		return drv, "custom-vlm", &modelModule.APIConfig{}, 0, nil
+		return drv, "custom-vlm", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -750,18 +750,18 @@ func TestMaybeDispatchAudio_UsesConfiguredModel(t *testing.T) {
 	})
 
 	tenantResolverCalled := false
-	resolveTenantModelByType = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantModelByType = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		tenantResolverCalled = true
-		return nil, "", nil, 0, nil
+		return nil, "", "", nil, 0, nil
 	}
 
 	var gotRef string
 	var gotType entity.ModelType
 	drv := &audioTranscribeDriver{transcription: "transcribed"}
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		gotRef = ref
 		gotType = modelType
-		return drv, "custom-asr", &modelModule.APIConfig{}, 0, nil
+		return drv, "custom-asr", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	setups := map[string]schema.ParserSetup{
@@ -929,8 +929,8 @@ func TestMaybeDispatchImageDecodesRasterOnlyForOCR(t *testing.T) {
 		func(io.Reader) (image.Config, error) { return image.Config{Width: 12, Height: 12}, nil })
 	original := resolveModelConfig
 	t.Cleanup(func() { resolveModelConfig = original })
-	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return &imagePromptCaptureDriver{}, "vision", &modelModule.APIConfig{}, 0, nil
+	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return &imagePromptCaptureDriver{}, "vision", "", &modelModule.APIConfig{}, 0, nil
 	}
 	for _, method := range []string{"custom-vlm", "ocr"} {
 		t.Run(method, func(t *testing.T) {
@@ -967,8 +967,8 @@ func TestMaybeDispatchImageOCRSwitch(t *testing.T) {
 	origResolver := resolveTenantModelByType
 	t.Cleanup(func() { resolveTenantModelByType = origResolver })
 	deepdoctype.NativeDocAnalyzerFactory = func() (deepdoctype.DocAnalyzer, bool) { return &pictureOCRAnalyzer{}, true }
-	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return &imagePromptCaptureDriver{}, "vision", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return &imagePromptCaptureDriver{}, "vision", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	ocrSetups := func(on bool) map[string]schema.ParserSetup {
@@ -1043,8 +1043,8 @@ func TestMaybeDispatchImageBlankVisionDescriptionWarns(t *testing.T) {
 	deepdoctype.NativeDocAnalyzerFactory = func() (deepdoctype.DocAnalyzer, bool) {
 		panic("OCR analyzer must not be used with the switch off")
 	}
-	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return blankAnswerVisionDriver{}, "vision", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return blankAnswerVisionDriver{}, "vision", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	res, handled, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), nil, utility.FileTypeVISUAL, "photo.png", picturePNG(t),

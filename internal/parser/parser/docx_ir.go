@@ -27,7 +27,10 @@ package parser
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/tableutil"
@@ -40,8 +43,18 @@ type docxIRDocument struct {
 }
 
 type docxIRSection struct {
-	Title    string          `json:"title"`
-	Elements []docxIRElement `json:"elements"`
+	Title           string             `json:"title"`
+	Elements        []docxIRElement    `json:"elements"`
+	Header          docxIRHeaderFooter `json:"header"`
+	Footer          docxIRHeaderFooter `json:"footer"`
+	FirstPageHeader docxIRHeaderFooter `json:"first_page_header"`
+	FirstPageFooter docxIRHeaderFooter `json:"first_page_footer"`
+	EvenPageHeader  docxIRHeaderFooter `json:"even_page_header"`
+	EvenPageFooter  docxIRHeaderFooter `json:"even_page_footer"`
+}
+
+type docxIRHeaderFooter struct {
+	Content []docxIRElement `json:"content"`
 }
 
 type docxIRElement struct {
@@ -92,10 +105,11 @@ type docxIRList struct {
 }
 
 type docxIRRun struct {
-	Type    string          `json:"type"` // "text", "line_break", "image"
-	Text    string          `json:"text"`
-	Data    []byte          `json:"data"`    // raw image bytes for inline image runs
-	Content []docxIRElement `json:"content"` // nested elements (used in table cells)
+	Type      string          `json:"type"` // "text", "line_break", "image"
+	Text      string          `json:"text"`
+	Hyperlink string          `json:"hyperlink"`
+	Data      []byte          `json:"data"`    // raw image bytes for inline image runs
+	Content   []docxIRElement `json:"content"` // nested elements (used in table cells)
 }
 
 type docxIRRow struct {
@@ -169,19 +183,6 @@ func extractTextFromBlockElements(blocks []docxIRElement) string {
 	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
-// joinCellText concatenates all block texts inside a table cell, joined by
-// newlines. Each block is flattened via docxElementText so non-paragraph
-// blocks (e.g. a nested list) are not silently dropped.
-func joinCellText(cell docxIRCell) string {
-	var parts []string
-	for _, el := range cell.Content {
-		if text := strings.TrimSpace(docxElementText(el, "\n")); text != "" {
-			parts = append(parts, text)
-		}
-	}
-	return strings.Join(parts, "\n")
-}
-
 // officeIRTableData projects native Office rows directly onto the table contract.
 // The row/column spans office_oxide recovers for merged cells are preserved so
 // BuildTableData can rebuild the same grid; header flags mark repeated header
@@ -194,7 +195,7 @@ func officeIRTableData(el docxIRElement, caption string) *entity.TableData {
 		cells := make([]tableutil.CellInput, 0, len(row.Cells))
 		for _, cell := range row.Cells {
 			cells = append(cells, tableutil.CellInput{
-				Text:    joinCellText(cell),
+				Text:    extractTextFromBlockElements(cell.Content),
 				ColSpan: cell.ColSpan,
 				RowSpan: cell.RowSpan,
 			})
@@ -206,17 +207,60 @@ func officeIRTableData(el docxIRElement, caption string) *entity.TableData {
 }
 
 type docxTableImage struct {
-	data   []byte
-	ref    *entity.MediaRef
-	row    int
-	column int
+	context string
+	data    []byte
+	row     int
+	column  int
+}
+
+// A section heading in a form often occupies one merged cell immediately above
+// the fields it labels. Body rows with paragraphs, pictures or prose do not qualify.
+func docxFormHeading(row docxIRRow) string {
+	if len(row.Cells) != 1 {
+		return ""
+	}
+	cell := row.Cells[0]
+	if cell.ColSpan <= 1 || len(cell.Content) != 1 {
+		return ""
+	}
+	block := cell.Content[0]
+	// Word represents an automatically numbered heading as a one-item list.
+	if block.Type == "list" && block.Ordered && len(block.Items) == 1 && len(block.Items[0].Content) == 1 && block.Items[0].Nested == nil {
+		block = block.Items[0].Content[0]
+	} else if !row.IsHeader && block.Type != "heading" {
+		return ""
+	}
+	text := docxPlainParagraphText(block)
+	if utf8.RuneCountInString(text) > 80 || strings.ContainsAny(text, "。；;！？!?\n") {
+		return ""
+	}
+	return text
+}
+
+func docxPlainParagraphText(block docxIRElement) string {
+	if block.Type != "paragraph" && block.Type != "heading" {
+		return ""
+	}
+	runs := block.contentRuns()
+	for _, r := range runs {
+		if (r.Type != "text" && r.Type != "line_break") || len(r.Content) > 0 {
+			return ""
+		}
+	}
+	return strings.TrimSpace(joinDOCXIRRuns(runs))
 }
 
 func forEachDOCXTableImage(el docxIRElement, visit func(docxTableImage) bool) bool {
 	for rowIndex, row := range el.Rows {
 		for columnIndex, cell := range row.Cells {
-			if !forEachDOCXIRImage(cell.Content, func(data []byte) bool {
-				return visit(docxTableImage{data: data, row: rowIndex + 1, column: columnIndex + 1})
+			var previous string
+			if !walkDOCXImages(cell.Content, &previous, func(data []byte, local string) bool {
+				if rowIndex > 0 && (local == "" || strings.HasSuffix(local, ":") || strings.HasSuffix(local, "：")) {
+					if heading := docxFormHeading(el.Rows[rowIndex-1]); heading != "" {
+						local = strings.TrimSpace(heading + "\n" + local)
+					}
+				}
+				return visit(docxTableImage{data: data, row: rowIndex + 1, column: columnIndex + 1, context: local})
 			}) {
 				return false
 			}
@@ -225,34 +269,109 @@ func forEachDOCXTableImage(el docxIRElement, visit func(docxTableImage) bool) bo
 	return true
 }
 
-// forEachDOCXIRImage stops when a visitor reports a fatal failure. Resource
-// omissions keep walking so later text and repeated admitted images survive.
-func forEachDOCXIRImage(elements []docxIRElement, visit func([]byte) bool) bool {
-	for _, el := range elements {
-		switch el.Type {
-		case "image":
-			if len(el.Data) > 0 && !visit(el.Data) {
-				return false
+// Numbered figures and rows of panel labels are common in Word documents
+// whose authors left the caption paragraph in the Normal style.
+var docxFigureLabel = regexp.MustCompile(`(?i)^(?:图\s*[0-9一二三四五六七八九十]+|fig(?:ure)?\.?\s*[0-9]+)(?:[.：:、\s-]|$)`)
+
+const docxPanelLabel = `第[一二三四五六七八九十百零〇两0-9]+\p{Han}`
+
+var docxPanelLabels = regexp.MustCompile(`^` + docxPanelLabel + `(?:\s+` + docxPanelLabel + `)+$`)
+
+// A caption immediately after a figure group applies to every picture in it.
+func docxGroupCaption(elements []docxIRElement, start int, runs []docxIRRun, noPreviousText bool) (int, string) {
+	end := start + 1
+	picturesOnly := docxFigureGroupBlock(elements[start].Type, runs)
+	if picturesOnly {
+		for end < len(elements) {
+			next := elements[end]
+			if next.Type != "image" && (next.Type != "paragraph" || !docxFigureGroupBlock(next.Type, next.contentRuns())) {
+				break
 			}
-		case "paragraph", "heading":
-			for _, run := range el.contentRuns() {
-				if run.Type == "image" && len(run.Data) > 0 && !visit(run.Data) {
+			end++
+		}
+	}
+	if end == len(elements) || elements[end].Type != "paragraph" {
+		return end, ""
+	}
+	el := elements[end]
+	text := strings.Join(strings.Fields(docxPlainParagraphText(el)), " ")
+	if strings.EqualFold(el.Style, "Caption") || docxFigureLabel.MatchString(text) || docxPanelLabels.MatchString(text) {
+		return end, text
+	}
+	// A final short line can caption an otherwise unlabelled group.
+	if picturesOnly && noPreviousText && end+1 == len(elements) && utf8.RuneCountInString(text) <= 80 && !strings.HasSuffix(text, "：") && !strings.HasSuffix(text, ":") {
+		return end, text
+	}
+	return end, ""
+}
+
+// Successive image blocks and whitespace-only paragraphs form a figure group.
+func docxFigureGroupBlock(kind string, runs []docxIRRun) bool {
+	if kind == "image" {
+		return true
+	}
+	if kind != "paragraph" {
+		return false
+	}
+	for _, r := range runs {
+		if len(r.Content) > 0 || strings.TrimSpace(r.Text) != "" {
+			return false
+		}
+		switch r.Type {
+		case "text", "line_break", "image":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// walkDOCXImages keeps the nearest paragraph within a cell. A caption beneath
+// a group describes the group, even when it contains fewer labels than photos.
+func walkDOCXImages(elements []docxIRElement, previous *string, visit func([]byte, string) bool) bool {
+	// Once an image is found, look ahead once for the caption shared by its group.
+	groupEnd := -1
+	var caption string
+	for i, el := range elements {
+		if i == groupEnd && caption != "" {
+			*previous = ""
+			continue
+		}
+		switch el.Type {
+		case "image", "paragraph", "heading":
+			runs := el.contentRuns()
+			emit := func(data []byte, local string) bool {
+				if i >= groupEnd {
+					groupEnd, caption = docxGroupCaption(elements, i, runs, *previous == "")
+				}
+				if caption != "" {
+					local = strings.TrimSpace(caption + "\n" + local)
+				}
+				return visit(data, local)
+			}
+			if el.Type == "image" {
+				if len(el.Data) > 0 && !emit(el.Data, *previous) {
 					return false
 				}
-				if !forEachDOCXIRImage(run.Content, visit) {
-					return false
-				}
+			} else if !walkDOCXParagraphImages(runs, previous, emit) {
+				return false
 			}
 		case "table":
-			if !forEachDOCXTableImage(el, func(image docxTableImage) bool { return visit(image.data) }) {
+			if !forEachDOCXTableImage(el, func(img docxTableImage) bool { return visit(img.data, img.context) }) {
 				return false
 			}
+			*previous = ""
 		case "list":
-			if !forEachDOCXIRListImage(docxIRList{Items: el.Items}, visit) {
-				return false
+			for _, item := range el.Items {
+				if !walkDOCXImages(item.Content, previous, visit) {
+					return false
+				}
+				if item.Nested != nil && !walkDOCXImages([]docxIRElement{{Type: "list", Items: item.Nested.Items}}, previous, visit) {
+					return false
+				}
 			}
 		case "text_box":
-			if !forEachDOCXIRImage(el.contentBlocks(), visit) {
+			if !walkDOCXImages(el.contentBlocks(), previous, visit) {
 				return false
 			}
 		}
@@ -260,16 +379,53 @@ func forEachDOCXIRImage(elements []docxIRElement, visit func([]byte) bool) bool 
 	return true
 }
 
-func forEachDOCXIRListImage(list docxIRList, visit func([]byte) bool) bool {
-	for _, item := range list.Items {
-		if !forEachDOCXIRImage(item.Content, visit) {
-			return false
+// Text between two inline image groups introduces the following group. A
+// trailing text run, on the other hand, describes the last group in this paragraph.
+func walkDOCXParagraphImages(runs []docxIRRun, previous *string, visit func([]byte, string) bool) bool {
+	isMedia := func(r docxIRRun) bool { return r.Type == "image" || len(r.Content) > 0 }
+	for len(runs) > 0 {
+		first := slices.IndexFunc(runs, isMedia)
+		if first < 0 {
+			if text := strings.TrimSpace(joinDOCXIRRuns(runs)); text != "" {
+				*previous = text
+			}
+			break
 		}
-		if item.Nested != nil && !forEachDOCXIRListImage(*item.Nested, visit) {
-			return false
+		prefix := strings.TrimSpace(joinDOCXIRRuns(runs[:first]))
+		if prefix != "" {
+			*previous = prefix
 		}
+		end := first + 1
+		for end < len(runs) && (isMedia(runs[end]) || strings.TrimSpace(runs[end].Text) == "") {
+			end++
+		}
+		local := *previous
+		trailingText := end < len(runs) && !slices.ContainsFunc(runs[end:], isMedia)
+		if trailingText {
+			// When a paragraph starts with a picture, its own trailing caption
+			// takes precedence over a previous paragraph belonging to another sample.
+			local = strings.TrimSpace(prefix + " " + strings.TrimSpace(joinDOCXIRRuns(runs[end:])))
+		}
+		for _, run := range runs[first:end] {
+			if run.Type == "image" && len(run.Data) > 0 && !visit(run.Data, local) {
+				return false
+			}
+			if len(run.Content) > 0 && !walkDOCXImages(run.Content, previous, visit) {
+				return false
+			}
+		}
+		if trailingText {
+			*previous = local
+			break
+		}
+		runs = runs[end:]
 	}
 	return true
+}
+
+func forEachDOCXIRImage(elements []docxIRElement, visit func([]byte) bool) bool {
+	var previous string
+	return walkDOCXImages(elements, &previous, func(data []byte, _ string) bool { return visit(data) })
 }
 
 // docxElementText returns the plain-text rendering of any supported
@@ -293,7 +449,7 @@ func docxElementText(el docxIRElement, cellSep string) string {
 		for _, row := range el.Rows {
 			var cells []string
 			for _, cell := range row.Cells {
-				if t := joinCellText(cell); t != "" {
+				if t := extractTextFromBlockElements(cell.Content); t != "" {
 					cells = append(cells, t)
 				}
 			}
@@ -351,37 +507,34 @@ func docxHeadingLocationCaption(headings []docxHeading) string {
 	return "Table Location: " + strings.Join(titles, " > ")
 }
 
-// buildDOCXJSONSections converts an office_oxide IR JSON string into a
-// slice of structured items compatible with the chunker's JSON input
-// contract. Each item carries at least text and doc_type_kwd.
-//
-// A table carries the heading hierarchy it sits under as its caption,
-// mirroring Python's Docx.__get_nearest_title. office_oxide resolves Word
-// heading styles into element type "heading" plus a level, so the outline
-// is tracked from those elements alone.
-//
-// buildDOCXJSONSections builds sections from an office_oxide IR. The heading
-// hierarchy supplies each table's caption; a "Caption"-styled paragraph that
-// immediately precedes a table overrides that with its own text. (Paragraph-
-// style recovery used to be a temporary stopgap that re-parsed
-// word/document.xml; office_oxide now emits the style directly — see
-// yfedoseev/office_oxide#455.)
-//
-// A nil sink means a text-only parse: embedded images are skipped and no
-// media cache is required. Normal DOCX/DOC parsing always passes a sink.
+// buildDOCXJSONSections renders the body of a Word document as structured items.
 func buildDOCXJSONSections(irJSON string, sink *officeMediaSink) []map[string]any {
-	return buildDOCXJSONSectionsCore(irJSON, sink)
+	return buildDOCXJSONSectionsCore(irJSON, sink, docxSectionOptions{})
 }
 
-// buildDOCXJSONSectionsCore builds sections from an office_oxide IR. The
-// heading hierarchy supplies each table's caption; a "Caption"-styled
-// paragraph that immediately precedes a table overrides that with its own
-// text. (Paragraph-style recovery used to be a temporary stopgap that
-// re-parsed word/document.xml; office_oxide now emits the style directly.)
-func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink) []map[string]any {
+type docxSectionOptions struct {
+	includeHeaderFooter bool
+	removeTOC           bool
+	docxData            []byte
+}
+
+// buildDOCXJSONSectionsCore converts Office IR elements to structured items.
+// The heading hierarchy supplies body table captions, with an explicit
+// Caption-styled paragraph taking precedence. A nil sink skips embedded images.
+func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options docxSectionOptions) []map[string]any {
 	var ir docxIRDocument
 	if err := json.Unmarshal([]byte(irJSON), &ir); err != nil {
 		return nil
+	}
+	var tocFieldEntries map[docxTOCEntryKey]int
+	if options.removeTOC {
+		tocFieldEntries = ir.unambiguousTOCFieldEntries(options.docxData)
+	}
+	removeGeneratedTOC := options.removeTOC && ir.hasTOCEntries(tocFieldEntries)
+	useTOCFallback := options.removeTOC && !removeGeneratedTOC
+	var outlines []docxOutline
+	if useTOCFallback {
+		outlines = ir.outlines()
 	}
 	var sections []map[string]any
 	tableSequence := 0
@@ -399,6 +552,10 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink) []map[strin
 				return
 			}
 			el := elements[ei]
+			if removeGeneratedTOC && topLevel && el.Type == "paragraph" &&
+				(docxTOCTitleStylePattern.MatchString(strings.TrimSpace(el.Style)) || el.isTOCEntry(tocFieldEntries)) {
+				continue
+			}
 			switch el.Type {
 			case "paragraph", "heading":
 				if el.Type == "heading" {
@@ -447,8 +604,40 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink) []map[strin
 			}
 		}
 	}
+	bodyStart := 0
+	filterBodyTOC := func(end int) {
+		body := sections[bodyStart:end]
+		eng := isEnglishItems(body)
+		body, consumed := removeTOCWordOutline(body, outlines)
+		if consumed {
+			outlines = nil
+		}
+		body = removeContentsTable(body, eng)
+		sections = slices.Delete(sections, bodyStart+len(body), end)
+	}
+	emitHeaderFooter := func(parts ...docxIRHeaderFooter) {
+		bodyEnd := len(sections)
+		bodyHeadings := headings
+		headings = nil
+		for _, part := range parts {
+			emitElements(part.Content, false)
+		}
+		headings = bodyHeadings
+		// Filter the preceding body range only when a header or footer
+		// emitted items. The parts stay in their original section order.
+		if useTOCFallback && bodyEnd != len(sections) {
+			filterBodyTOC(bodyEnd)
+			bodyStart = len(sections)
+		}
+	}
 	for _, sec := range ir.Sections {
+		if options.includeHeaderFooter {
+			emitHeaderFooter(sec.FirstPageHeader, sec.Header, sec.EvenPageHeader)
+		}
 		emitElements(sec.Elements, true)
+		if options.includeHeaderFooter {
+			emitHeaderFooter(sec.FirstPageFooter, sec.Footer, sec.EvenPageFooter)
+		}
 	}
 
 	// An orphan Caption-styled paragraph (no following table) is emitted as a
@@ -460,6 +649,9 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink) []map[strin
 			"doc_type_kwd": "text",
 		})
 	}
+	if useTOCFallback && bodyStart < len(sections) {
+		filterBodyTOC(len(sections))
+	}
 
 	return sections
 }
@@ -470,30 +662,31 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink) []map[strin
 func appendOfficeTableSections(sections []map[string]any, el docxIRElement, caption, tableID string, sink *officeMediaSink) []map[string]any {
 	table := NewTableDataJSONItem(officeIRTableData(el, caption), "", nil).ToMap()
 
-	var tableImages []docxTableImage
-	forEachDOCXTableImage(el, func(tableImage docxTableImage) bool {
-		ref, ok := sink.put(tableImage.data, "")
-		if !ok {
-			return sink == nil || sink.err == nil
-		}
-		tableImage.ref = ref
-		tableImages = append(tableImages, tableImage)
-		return true
-	})
-	if len(tableImages) > 0 {
-		table["source_table_id"] = tableID
-	}
 	sections = append(sections, table)
-	for mediaOrder, tableImage := range tableImages {
+	if sink == nil {
+		return sections
+	}
+	var mediaOrder int
+	forEachDOCXTableImage(el, func(img docxTableImage) bool {
+		// Image identity uses the position in the table, including skipped images.
+		mediaOrder++
+		ref, ok := sink.put(img.data, "")
+		if !ok {
+			return sink.err == nil
+		}
+		table["source_table_id"] = tableID
 		metadata := map[string]any{
 			"parent_table_id": tableID,
-			"row_index":       tableImage.row,
-			"column_index":    tableImage.column,
-			"media_order":     mediaOrder + 1,
+			"row_index":       img.row,
+			"column_index":    img.column,
+			"media_order":     mediaOrder,
 		}
-		sections = appendDOCXImagePayload(sections, tableImage.ref, metadata)
-	}
-
+		if sink.cellContext {
+			metadata[entity.DOCXCellContextKey] = img.context
+		}
+		sections = appendDOCXImagePayload(sections, ref, metadata)
+		return true
+	})
 	return sections
 }
 

@@ -26,6 +26,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/server/config"
 
 	"github.com/glebarez/sqlite"
 	"github.com/lib/pq"
@@ -646,4 +647,63 @@ func TestAutoMigrateLeavesEnterpriseEvaluationHistoryUntouched(t *testing.T) {
 			t.Fatalf("OSS altered %s", table)
 		}
 	}
+}
+
+func TestBuildMySQLMetaDSN(t *testing.T) {
+	base := config.MySQLConfig{
+		User:         "ragflow",
+		Password:     "secret",
+		Host:         "mysql",
+		Port:         3306,
+		DatabaseName: "rag_flow",
+		Charset:      "utf8mb4",
+	}
+
+	got, err := buildMySQLMetaDSN(base)
+	if err != nil {
+		t.Fatalf("default DSN: %v", err)
+	}
+	want := "ragflow:secret@tcp(mysql:3306)/rag_flow?charset=utf8mb4&loc=Local&parseTime=True"
+	if got != want {
+		t.Fatalf("default DSN = %q, want %q", got, want)
+	}
+
+	tlsConfig := base
+	tlsConfig.TLS = "skip-verify"
+	got, err = buildMySQLMetaDSN(tlsConfig)
+	if err != nil {
+		t.Fatalf("TLS DSN: %v", err)
+	}
+	want = "ragflow:secret@tcp(mysql:3306)/rag_flow?charset=utf8mb4&loc=Local&parseTime=True&tls=skip-verify"
+	if got != want {
+		t.Fatalf("TLS DSN = %q, want %q", got, want)
+	}
+}
+
+// autoMigrateRuntimeModels sets up the runtime models used in the DAO tests.
+func autoMigrateRuntimeModels(ctx context.Context, db *gorm.DB) error {
+	goRuntimeModels := []interface{}{
+		&entity.IngestionTask{},
+		&entity.IngestionTaskLog{},
+		&entity.MemoryTask{},
+		&entity.KnowledgeCompileBacklog{},
+		&entity.KnowledgeCompileInflight{},
+		&entity.ConversationMessage{},
+		&entity.API4ConversationMessage{},
+		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
+		&entity.CodexThreadMap{},
+	}
+	goRuntimeModels = append(goRuntimeModels, chunkVersionRuntimeModelsEE()...)
+	goRuntimeModels = append(goRuntimeModels, datasetVersionRuntimeModelsEE()...)
+	goRuntimeModels = append(goRuntimeModels, permissionRuntimeModelsEE()...)
+	for _, m := range goRuntimeModels {
+		if err := autoMigrateSafely(ctx, db, m); err != nil {
+			tableName := fmt.Sprintf("%T", m)
+			if named, ok := m.(interface{ TableName() string }); ok {
+				tableName = named.TableName()
+			}
+			return fmt.Errorf("failed to auto-migrate runtime table %s: %w", tableName, err)
+		}
+	}
+	return nil
 }

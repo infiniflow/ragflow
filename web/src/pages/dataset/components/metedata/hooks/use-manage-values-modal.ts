@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   MetadataDeleteMap,
@@ -25,10 +25,15 @@ export const useManageValues = (props: IManageValuesProps) => {
     valueType: data.valueType || metadataValueTypeEnum.string,
     values: data.values || [''],
   });
+  const hasChangedType = metaData.valueType !== data.valueType;
   const [valueError, setValueError] = useState<Record<string, string>>({
     field: '',
     values: '',
   });
+  // A refused save is explained on the last line above Confirm, not as a toast:
+  // it belongs to the field being fixed (`valueError.values` is the
+  // per-keystroke duplicate warning, a different thing).
+  const [saveError, setSaveError] = useState('');
   const [deleteDialogContent, setDeleteDialogContent] = useState({
     visible: false,
     title: '',
@@ -107,50 +112,89 @@ export const useManageValues = (props: IManageValuesProps) => {
       ...data,
       valueType: data.valueType || metadataValueTypeEnum.string,
     });
+    setSaveError('');
   }, [data]);
 
   const handleHideModal = useCallback(() => {
     hideModal();
     setMetaData({} as IMetaDataTableData);
+    setSaveError('');
   }, [hideModal]);
+
+  // The row the confirm hands back to the table. It is captured here rather than
+  // read from metaData when the timer fires, because metaData.values only follows
+  // the input on blur: a Confirm click that races the blur would otherwise put the
+  // pre-blur [''] in the table while the server got the typed value.
+  const pendingRowRef = useRef<IMetaDataTableData | null>(null);
 
   const handleSave = useCallback(() => {
     if (type === MetadataType.Setting && valueError.field) {
       message.error(valueError.field);
       return;
     }
-    if (isAddValueMode || metaData.valueType !== data.valueType) {
-      // tempValues, not metaData.values: the latter only syncs on input blur,
-      // so a Confirm click that races the blur would queue the pre-blur [''].
-      addUpdateValue(metaData.field, '', tempValues, metaData.valueType);
+    // Document metadata cannot hold a blank: the server reads "" and [] as "drop
+    // this key", so an empty row here would delete the field (or an entry) rather
+    // than edit it. Clearing a value goes through the delete action instead.
+    // The field *settings* modes are exempt - a declared field may have no
+    // preset values.
+    const isDocumentValueMode =
+      type === MetadataType.Manage || type === MetadataType.UpdateSingle;
+    let valuesToWrite: string[];
+    if (isDocumentValueMode) {
+      valuesToWrite = [...new Set(tempValues.map((value) => value.trim()))];
+      if (
+        valuesToWrite.length === 0 ||
+        valuesToWrite.some((value) => value === '')
+      ) {
+        setSaveError(t('knowledgeDetails.metadata.valueRequired'));
+        return;
+      }
+    } else {
+      // Settings modes may keep an empty row, but not the same value twice: the
+      // table row is what the settings JSON is built from.
+      valuesToWrite = [...new Set(tempValues)];
     }
+    setSaveError('');
+    if (isAddValueMode || hasChangedType) {
+      // tempValues, not metaData.values: the latter only syncs on input blur, so
+      // a Confirm click that races the blur would queue the pre-blur [''].
+      addUpdateValue(metaData.field, '', valuesToWrite, metaData.valueType);
+    }
+    // The table gets the same values the queue got, so the row a reader sees is
+    // the write that was sent.
+    pendingRowRef.current = { ...metaData, values: valuesToWrite };
     setShouldSave(true);
   }, [
     metaData,
-    data.valueType,
+    hasChangedType,
     tempValues,
     type,
     valueError,
     isAddValueMode,
     addUpdateValue,
+    t,
   ]);
 
   useEffect(() => {
-    if (shouldSave) {
-      const timer = setTimeout(() => {
-        onSave(metaData);
-        setShouldSave(false);
-        clearTimeout(timer);
-        handleHideModal();
-      }, 100);
-    }
+    if (!shouldSave) return;
+    const timer = setTimeout(() => {
+      const row = pendingRowRef.current ?? metaData;
+      pendingRowRef.current = null;
+      setShouldSave(false);
+      onSave(row);
+      handleHideModal();
+    }, 100);
+    // A blur that lands after the click re-renders this effect (metaData is a
+    // dependency); without the cleanup that would schedule a second timer, and the
+    // parent would receive the same confirmation twice.
+    return () => clearTimeout(timer);
   }, [shouldSave, onSave, handleHideModal, metaData]);
 
   // Handle blur event, synchronize to main state
   const handleValueBlur = useCallback(
     (values?: string[]) => {
       const newValues = values || tempValues;
-      if (data.values.length > 0 && !isAddValueMode) {
+      if (data.values.length > 0 && !isAddValueMode && !hasChangedType) {
         newValues.forEach((newValue, index) => {
           if (index < data.values.length) {
             const originalValue = data.values[index];
@@ -171,12 +215,21 @@ export const useManageValues = (props: IManageValuesProps) => {
       }
       handleChange('values', [...new Set([...newValues])]);
     },
-    [handleChange, tempValues, metaData, data, addUpdateValue, isAddValueMode],
+    [
+      handleChange,
+      tempValues,
+      metaData,
+      data,
+      addUpdateValue,
+      isAddValueMode,
+      hasChangedType,
+    ],
   );
 
   // Handle value changes, only update temporary state
   const handleValueChange = useCallback(
     (index: number, value: string, isUpdate: boolean = false) => {
+      setSaveError('');
       setTempValues((prev) => {
         if (prev.includes(value)) {
           setValueError((prev) => {
@@ -208,9 +261,12 @@ export const useManageValues = (props: IManageValuesProps) => {
   // Handle delete operation
   const handleDelete = useCallback(
     (index: number) => {
+      setSaveError('');
+      if (!isAddValueMode && !hasChangedType) {
+        addDeleteValue(metaData.field, tempValues[index]);
+      }
       setTempValues((prev) => {
         const newTempValues = [...prev];
-        addDeleteValue(metaData.field, newTempValues[index]);
         newTempValues.splice(index, 1);
         return newTempValues;
       });
@@ -225,7 +281,13 @@ export const useManageValues = (props: IManageValuesProps) => {
         };
       });
     },
-    [addDeleteValue, metaData],
+    [
+      addDeleteValue,
+      hasChangedType,
+      isAddValueMode,
+      metaData.field,
+      tempValues,
+    ],
   );
 
   const handleClearValues = useCallback(
@@ -235,6 +297,7 @@ export const useManageValues = (props: IManageValuesProps) => {
         ...prev,
         values: isClearInitialValues ? [] : [''],
       }));
+      setSaveError('');
     },
     [setTempValues, setMetaData],
   );
@@ -264,6 +327,7 @@ export const useManageValues = (props: IManageValuesProps) => {
       ...prev,
       values: [...new Set([...prev.values, ''])],
     }));
+    setSaveError('');
   }, []);
 
   return {
@@ -271,6 +335,7 @@ export const useManageValues = (props: IManageValuesProps) => {
     handleClearValues,
     tempValues,
     valueError,
+    saveError,
     deleteDialogContent,
     handleChange,
     handleValueChange,

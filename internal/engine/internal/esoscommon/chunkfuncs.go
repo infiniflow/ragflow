@@ -191,17 +191,6 @@ func CopyFields(m map[string]interface{}) map[string]interface{} {
 	return result
 }
 
-func EsIndexNameForTenant(tenantID string) (string, error) {
-	tenantID = strings.TrimSpace(tenantID)
-	if tenantID == "" {
-		return "", fmt.Errorf("tenant id cannot be empty")
-	}
-	if strings.Contains(tenantID, ",") {
-		return "", fmt.Errorf("regexp search supports exactly one tenant")
-	}
-	return "ragflow_" + tenantID, nil
-}
-
 func FormatOrderedTagFeas(v any) (json.RawMessage, bool) {
 	if v == nil {
 		return nil, false
@@ -778,13 +767,10 @@ func ParseOrderByExpr(orderBy *types.OrderByExpr) []map[string]interface{} {
 			direction = "desc"
 		}
 
-		// Skip id field (cannot order by text field). The logical "id" column is
-		// shimmed from the ES _id in the response path, but ordering on _id
-		// requires indices.id_field_data, which is disabled by default on the
-		// bundled Elasticsearch 8.x deployment and would make every id-ordered
-		// query fail at runtime. Callers that need deep pagination must supply a
-		// real stored, sortable field instead of relying on the logical id.
-		if field.Field == "id" {
+		// The logical id is supplied by _id, which Elasticsearch cannot sort
+		// on by default. The stored id can be sorted when the caller explicitly
+		// requests it for an index that maps id as a keyword.
+		if field.Field == "id" && !field.Stored {
 			continue
 		}
 
@@ -873,6 +859,38 @@ func SortByFields(chunks []map[string]interface{}, expr *types.OrderByExpr) []ma
 		return false
 	})
 	return chunks
+}
+
+func MergeRegexpHits(perIndex [][]map[string]interface{}, maxResults int, sortExpr *types.OrderByExpr) []map[string]interface{} {
+	if sortExpr != nil && len(sortExpr.Fields) > 0 {
+		merged := make([]map[string]interface{}, 0, maxResults)
+		for _, chunks := range perIndex {
+			merged = append(merged, chunks...)
+		}
+		merged = SortByFields(merged, sortExpr)
+		if len(merged) > maxResults {
+			merged = merged[:maxResults]
+		}
+		return merged
+	}
+	merged := make([]map[string]interface{}, 0, maxResults)
+	for i := 0; len(merged) < maxResults; i++ {
+		advanced := false
+		for _, chunks := range perIndex {
+			if i >= len(chunks) {
+				continue
+			}
+			advanced = true
+			merged = append(merged, chunks[i])
+			if len(merged) == maxResults {
+				return merged
+			}
+		}
+		if !advanced {
+			break
+		}
+	}
+	return merged
 }
 
 func SortByScore(chunks []map[string]interface{}, limit int) []map[string]interface{} {

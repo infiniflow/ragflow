@@ -87,8 +87,8 @@ func (h *MCPServerHandler) NewStandalone(ctx context.Context, auth *AuthHandler,
 
 // HandleMCP is the Gin handler for the MCP endpoint. It reads the JSON-RPC
 // request body, creates a connector for the authenticated user, and returns
-// the JSON-RPC response. The endpoint is placed behind BetaAuthMiddleware
-// so the user is already resolved from the Authorization header.
+// the JSON-RPC response. The endpoint is placed behind AuthMiddleware so the
+// user is already resolved from a user token or API key.
 //
 // @Summary MCP Endpoint (JSON-RPC over HTTP)
 // @Tags mcp
@@ -122,7 +122,7 @@ func mcpListDatasets(ctx context.Context, ds *dataset.DatasetService, page, page
 	}
 	data, total, _, err := ds.ListDatasets(ctx,
 		"", "", page, pageSize, []dao.OrderTerm{{Column: orderby, Desc: desc}},
-		"", nil, "", "", nil, "",
+		"", nil, "", "", nil, 0,
 	)
 	return data, total, err
 }
@@ -133,7 +133,7 @@ func mcpListChats(ctx context.Context, chatService *service.ChatService, page, p
 	if permission.UserIDFromContext(ctx) == "" {
 		return nil, 0, permission.ErrUnauthenticated
 	}
-	resp, err := chatService.ListChats(ctx, "1", "", "", "", page, pageSize, []dao.OrderTerm{{Column: orderby, Desc: desc}}, nil)
+	resp, err := chatService.ListChats(ctx, "1", "", "", "", page, pageSize, []dao.OrderTerm{{Column: orderby, Desc: desc}}, nil, 0)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -126,9 +126,9 @@ const multiSelectVariants = cva(
     variants: {
       variant: {
         default:
-          'border-foreground/10 text-foreground bg-card hover:bg-card/80',
+          'border-foreground/10 text-foreground bg-bg-card hover:bg-[color-mix(in_srgb,var(--bg-card)_80%,transparent)]',
         secondary:
-          'border-foreground/10 bg-secondary text-secondary-foreground hover:bg-secondary/80',
+          'border-foreground/10 bg-bg-card text-text-primary hover:bg-border-button',
         destructive:
           'border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/80',
         inverted: 'inverted',
@@ -403,7 +403,7 @@ export const MultiSelect = React.forwardRef<
             id={triggerId}
             onClick={handleTogglePopover}
             className={cn(
-              'flex w-full p-1 rounded-md border border-border-button min-h-10 h-auto placeholder:text-text-disabled items-center justify-between bg-bg-input focus-visible:bg-bg-input hover:bg-bg-input [&_svg]:pointer-events-auto',
+              'flex w-full p-1 rounded-2xl border border-border-button min-h-10 h-auto placeholder:text-text-disabled items-center justify-between bg-bg-input focus-visible:bg-bg-input hover:bg-bg-input [&_svg]:pointer-events-auto',
               className,
             )}
           >
@@ -511,7 +511,7 @@ export const MultiSelect = React.forwardRef<
           </Button>
         </PopoverTrigger>
         <PopoverContent
-          className="w-auto min-w-[var(--radix-popover-trigger-width)] p-0"
+          className="rounded-2xl w-auto min-w-[var(--radix-popover-trigger-width)] p-0"
           align="start"
           onEscapeKeyDown={() => setIsPopoverOpen(false)}
           onFocusOutside={(event) => event.preventDefault()}

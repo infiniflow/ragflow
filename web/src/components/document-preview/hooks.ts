@@ -16,8 +16,7 @@
 
 import { Authorization } from '@/constants/authorization';
 import { useGetKnowledgeSearchParams } from '@/hooks/route-hook';
-import { useGetPipelineResultSearchParams } from '@/pages/dataflow-result/hooks';
-import api, { restAPIv1 } from '@/utils/api';
+import { restAPIv1 } from '@/utils/api';
 import { getAuthorization } from '@/utils/authorization-util';
 import jsPreviewExcel from '@js-preview/excel';
 import { useDebounceFn, useSize } from 'ahooks';
@@ -44,6 +43,15 @@ export const isZipLikeBlob = async (blob: Blob): Promise<boolean> => {
     console.error('Failed to inspect blob header', e);
     return false;
   }
+};
+
+// A legacy binary .xls (OLE2/BIFF) is not a ZIP: its bytes do not start with
+// the "PK" signature. OOXML .xlsx files do. Used to decide whether the
+// previewer needs its xls -> xlsx conversion switched on.
+const isLegacyXlsData = (data: ArrayBuffer): boolean => {
+  if (data.byteLength < 2) return false;
+  const head = new Uint8Array(data, 0, 2);
+  return !(head[0] === ZIP_HEADER_0 && head[1] === ZIP_HEADER_1);
 };
 
 export const useDocumentResizeObserver = () => {
@@ -86,18 +94,9 @@ export const useHighlightText = (searchText: string = '') => {
   return textRenderer;
 };
 
-export const useGetDocumentUrl = (isAgent: boolean) => {
+export const useGetDocumentUrl = () => {
   const { documentId } = useGetKnowledgeSearchParams();
-  const { createdBy, documentId: id } = useGetPipelineResultSearchParams();
-
-  const url = useMemo(() => {
-    if (isAgent) {
-      return api.downloadFile + `?id=${id}&created_by=${createdBy}`;
-    }
-    return `${restAPIv1}/documents/${documentId}/preview`;
-  }, [createdBy, documentId, id, isAgent]);
-
-  return url;
+  return `${restAPIv1}/documents/${documentId}/preview`;
 };
 
 export const useFetchDocument = () => {
@@ -385,7 +384,19 @@ export const useFetchExcel = (filePath: string, positions?: number[][]) => {
       previewerRef.current = null;
     }
 
-    const previewer = jsPreviewExcel.init(containerEl);
+    // @js-preview/excel only converts legacy binary .xls into a workbook it
+    // can parse when its `xls` option is on; otherwise it hands the raw OLE2
+    // bytes to ExcelJS, which rejects. The flag is undocumented in its Options
+    // type but read at runtime. Only enable it for non-ZIP data so .xlsx keeps
+    // the existing (non-converting) path.
+    const previewer = jsPreviewExcel.init(
+      containerEl,
+      isLegacyXlsData(dataRef.current)
+        ? ({ xls: true } as unknown as Parameters<
+            typeof jsPreviewExcel.init
+          >[1])
+        : undefined,
+    );
     previewerRef.current = previewer;
 
     try {

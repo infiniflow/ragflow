@@ -33,6 +33,11 @@ import {
   useDocumentResizeObserver,
   useDocxPreviewZoom,
 } from './hooks';
+import {
+  normalizeDocxDrawingShapes,
+  normalizeDocxPictureFills,
+  normalizeDocxVml,
+} from './docx-vml';
 
 interface DocPreviewerProps {
   className?: string;
@@ -134,21 +139,30 @@ const ensureDefaultLineSpacing = (stylesXml: string): string => {
   );
 };
 
-// Repack the docx with a default line spacing so the preview renders
-// consistent line pitch. Falls back to the original blob on any failure.
-const normalizeDocxLineSpacing = async (blob: Blob): Promise<Blob> => {
+// Normalize only the preview copy; the uploaded document stays untouched.
+const normalizeDocxPreview = async (blob: Blob): Promise<Blob> => {
   try {
     const pkg = await parseDocx(await blob.arrayBuffer());
+    // Run each pass explicitly (not short-circuiting): VML textboxes, picture
+    // fills and DrawingML preset shapes are independent fixes on the same part.
+    // Picture fills run before preset geometry so a callout that becomes a
+    // picture is no longer treated as a bare shape.
+    const vmlChanged = normalizeDocxVml(pkg);
+    const pictureChanged = normalizeDocxPictureFills(pkg);
+    const shapesChanged = normalizeDocxDrawingShapes(pkg);
+    let changed = vmlChanged || pictureChanged || shapesChanged;
     const stylesPart = pkg.parts.get('word/styles.xml');
-    if (!stylesPart) return blob;
-    const patched = ensureDefaultLineSpacing(stylesPart.content);
-    if (patched === stylesPart.content) return blob;
-    stylesPart.content = patched;
+    if (stylesPart) {
+      const patched = ensureDefaultLineSpacing(stylesPart.content);
+      changed ||= patched !== stylesPart.content;
+      stylesPart.content = patched;
+    }
+    if (!changed) return blob;
     return new Blob([packageToArrayBuffer(pkg)], {
       type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     });
   } catch (error) {
-    console.warn('Failed to normalize docx line spacing:', error);
+    console.warn('Failed to normalize DOCX preview:', error);
     return blob;
   }
 };
@@ -223,7 +237,7 @@ export const DocPreviewer: React.FC<DocPreviewerProps> = ({
         return;
       }
 
-      const normalizedBlob = await normalizeDocxLineSpacing(blob);
+      const normalizedBlob = await normalizeDocxPreview(blob);
 
       if (cancelledRef.current) return;
 
@@ -328,11 +342,34 @@ export const DocPreviewer: React.FC<DocPreviewerProps> = ({
 
         {showContent && (
           <div className="flex p-4" style={{ justifyContent: 'safe center' }}>
-            <div style={{ zoom: zoomScale / 100 }}>
+            {/*
+             * @extend-ai/react-docx renders each page into a fixed A4-height
+             * box with an inline `overflow: clip`. The default line spacing we
+             * inject above (see normalizeDocxLineSpacing) makes some pages
+             * render taller than the A4 box, so that clip silently hides the
+             * last lines/table rows of those pages. The viewer can't be told to
+             * re-paginate, so let the page wrappers/surfaces grow to fit their
+             * content instead of clipping it.
+             */}
+            <div
+              className={classNames(
+                '[&_[data-docx-page-wrapper]]:!h-auto',
+                '[&_[data-docx-page-wrapper]]:!overflow-visible',
+                '[&_[data-docx-page-surface]]:!h-auto',
+                '[&_[data-docx-page-surface]]:!overflow-visible',
+              )}
+              style={{ zoom: zoomScale / 100 }}
+            >
               <DocxEditorViewer
                 editor={editor}
                 mode="read-only"
-                pageVirtualization={{ enabled: false }}
+                // The library virtualizes pages by default; upstream disabled
+                // it together with the importDocxFile dependency fix for the
+                // #19464 update loop, but the loop cause was the unstable
+                // callback (already ref'd above). Re-enabled so long DOCXs
+                // only mount pages near the viewport instead of every page
+                // canvas.
+                pageVirtualization={{ overscan: 3 }}
                 loadingState={
                   <div className="flex items-center justify-center p-8">
                     <Spin />
@@ -347,3 +384,9 @@ export const DocPreviewer: React.FC<DocPreviewerProps> = ({
     </div>
   );
 };
+
+// --- enterprise overlay note ---
+// Upstream-file edit in this OSS-synced file: pageVirtualization re-enabled
+// (overscan 3) so large DOCX previews mount a window of pages instead of all
+// pages; the #19464 loop fix that disabled it is the importDocxFile ref,
+// which is kept. Re-apply on upstream re-sync if dropped.

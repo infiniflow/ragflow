@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"gorm.io/gorm"
@@ -62,6 +63,19 @@ type ListSearchAppsResponse struct {
 	Total      int64                    `json:"total"`
 }
 
+type SearchPermissionFilter struct {
+	ID    string `json:"id"`
+	Count int64  `json:"count"`
+}
+
+type SearchFiltersResponse struct {
+	Filter struct {
+		Owner      []*entity.SearchOwnerFilter `json:"owner"`
+		Permission []SearchPermissionFilter    `json:"permission,omitempty"`
+	} `json:"filter"`
+	Total int64 `json:"total"`
+}
+
 type SearchShareDetail struct {
 	ID           string                 `json:"id"`
 	Avatar       *string                `json:"avatar"`
@@ -74,33 +88,42 @@ type SearchShareDetail struct {
 }
 
 // ListSearches list search apps with advanced filtering (equivalent to list_search_app)
-func (s *SearchService) ListSearches(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string) (*ListSearchAppsResponse, error) {
-	scope, err := permission.NewDatabaseChecker(dao.DB).Scope(ctx, permission.ScopeQuery{
-		Kind:      permission.ResourceKindSearchApp,
-		Operation: permission.OperationRead,
+func (s *SearchService) ListSearches(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string, permissionFilter int32) (*ListSearchAppsResponse, error) {
+	checker := permission.NewDatabaseChecker(dao.DB)
+	scope, err := checker.QueryScope(ctx, permission.ScopeQuery{
+		Kind:             permission.ResourceKindSearchApp,
+		Operation:        permission.OperationRead,
+		PermissionFilter: permissionFilter,
 	})
 	if err != nil {
 		return nil, err
 	}
-	var resourceIDs []string
-	if scope.Mode == permission.ScopeIDs {
-		resourceIDs = scope.ResourceIDs
-	}
-	searches, total, err := s.searchDAO.ListByResourceIDs(ctx, dao.DB, resourceIDs, ownerIDs, page, pageSize, terms, keywords)
+	searches, total, err := s.searchDAO.ListByQueryScope(ctx, dao.DB, scope, ownerIDs, page, pageSize, terms, keywords)
 	if err != nil {
 		return nil, err
 	}
 
 	// Convert to response format
 	searchApps := make([]map[string]interface{}, len(searches))
-	checker := permission.NewDatabaseChecker(dao.DB)
-	for i, search := range searches {
-		access, err := checker.ResolveAccess(ctx, permission.ResourceRef{
+	refs := make([]permission.ResourceRef, 0, len(searches))
+	for _, search := range searches {
+		refs = append(refs, permission.ResourceRef{
 			Kind: permission.ResourceKindSearchApp,
 			ID:   search.ID,
 		})
-		if err != nil {
-			return nil, err
+	}
+	accesses, err := checker.ResolveAccesses(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	for i, search := range searches {
+		ref := permission.ResourceRef{Kind: permission.ResourceKindSearchApp, ID: search.ID}
+		access, ok := accesses[ref]
+		if !ok {
+			access, err = checker.ResolveAccess(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
 		}
 		searchApps[i] = s.toSearchAppResponse(search)
 		searchApps[i]["operator_permission"] = access.PermissionMask
@@ -109,6 +132,57 @@ func (s *SearchService) ListSearches(ctx context.Context, keywords string, page,
 		SearchApps: searchApps,
 		Total:      total,
 	}, nil
+}
+
+func (s *SearchService) ListSearchFilters(ctx context.Context) (*SearchFiltersResponse, error) {
+	cachedCtx := permission.WithRequestCache(ctx)
+	checker := permission.NewDatabaseChecker(dao.DB)
+	scopeQuery := permission.ScopeQuery{
+		Kind:      permission.ResourceKindSearchApp,
+		Operation: permission.OperationRead,
+	}
+	scope, err := checker.QueryScope(cachedCtx, scopeQuery)
+	if err != nil {
+		return nil, err
+	}
+	var total int64
+	if err := scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})).Count(&total).Error; err != nil {
+		return nil, err
+	}
+	owners, err := s.searchDAO.GetOwnerFilterByQuery(cachedCtx, scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})))
+	if err != nil {
+		return nil, err
+	}
+	resp := &SearchFiltersResponse{Total: total}
+	resp.Filter.Owner = owners
+	resp.Filter.Permission = make([]SearchPermissionFilter, 0)
+	if !permission.ResourcePermissionFilterEnabled() {
+		return resp, nil
+	}
+	for _, option := range []struct {
+		id         string
+		permission int32
+	}{
+		{"read", permission.ResourcePermissionRead},
+		{"write", permission.ResourcePermissionWrite},
+		{"manage", permission.ResourcePermissionManage},
+		{"owner", permission.ResourcePermissionOwner},
+	} {
+		filterQuery := scopeQuery
+		filterQuery.PermissionFilter = option.permission
+		filterScope, err := checker.QueryScope(cachedCtx, filterQuery)
+		if err != nil {
+			return nil, err
+		}
+		var count int64
+		if err := filterScope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})).Count(&count).Error; err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			resp.Filter.Permission = append(resp.Filter.Permission, SearchPermissionFilter{ID: option.id, Count: count})
+		}
+	}
+	return resp, nil
 }
 
 // toSearchAppResponse converts search model to response format
@@ -145,14 +219,13 @@ func (s *SearchService) toSearchAppResponse(search *entity.SearchListItem) map[s
 }
 
 // CreateSearchResponse create search response
-// Reference: api/apps/restful_apis/search_api.py::create - returns {"search_id": req["id"]}
+// Returns {"search_id": <search id>}.
 type CreateSearchResponse struct {
 	SearchID string `json:"search_id"` // UUID format
 }
 
 // CreateSearch creates a new search app
-// Reference: api/apps/restful_apis/search_api.py::create
-// Python implementation steps:
+// Steps:
 // 1. Get JSON request body with name (required) and description (optional)
 // 2. Validate name is a string, non-empty, and at most 128 characters
 // 3. Generate unique name using duplicate_name(SearchService.query, name, tenant_id)
@@ -238,6 +311,17 @@ func (s *SearchService) GetSearchDetail(ctx context.Context, searchID string) (*
 	return search, nil
 }
 
+func (s *SearchService) GetSearchOperatorPermission(ctx context.Context, searchID string) (int32, error) {
+	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(ctx, permission.ResourceRef{
+		Kind: permission.ResourceKindSearchApp,
+		ID:   searchID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return access.PermissionMask, nil
+}
+
 // GetSearchShareDetail returns the joined share-detail payload for public
 // searchbot pages after verifying the caller can access the search app.
 func (s *SearchService) GetSearchShareDetail(ctx context.Context, searchID string) (*SearchShareDetail, error) {
@@ -289,6 +373,31 @@ type SearchCompletionPlan struct {
 	Options    AskStreamOptions
 }
 
+// newDatasetUseChecker is the seam used by completion-plan authorization.
+var newDatasetUseChecker = func(db *gorm.DB) permission.ResourceChecker {
+	return permission.NewDatabaseChecker(db)
+}
+
+// checkDatasetsUsable maps dataset IDs to resource refs and delegates the
+// batch load plus ordered fallback to the shared permission helper. Reusing
+// that helper keeps completion-plan authorization consistent with every other
+// caller that authorizes a set of datasets.
+func checkDatasetsUsable(ctx context.Context, checker permission.ResourceChecker, datasetIDs []string) error {
+	if len(datasetIDs) == 0 {
+		return nil
+	}
+	refs := make([]permission.ResourceRef, 0, len(datasetIDs))
+	seen := make(map[string]bool, len(datasetIDs))
+	for _, id := range datasetIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: id})
+	}
+	return permission.CheckResources(ctx, checker, refs, permission.OperationUse)
+}
+
 func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, req *SearchCompletionsRequest) (*SearchCompletionPlan, common.ErrorCode, error) {
 	searchID = strings.TrimSpace(searchID)
 	if searchID == "" {
@@ -324,14 +433,9 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, 
 		return nil, common.CodeDataError, fmt.Errorf("`kb_ids` is required")
 	}
 
-	for _, datasetID := range datasetIDs {
-		if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
-			Kind: permission.ResourceKindDataset,
-			ID:   datasetID,
-		}, permission.OperationUse); err != nil {
-			code, permissionErr := permissionresponse.Normalize(err)
-			return nil, code, permissionErr
-		}
+	if err := checkDatasetsUsable(ctx, newDatasetUseChecker(dao.DB), datasetIDs); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
 	}
 	tenantID, _ := searchDetail["tenant_id"].(string)
 	tenantID = strings.TrimSpace(tenantID)
@@ -341,8 +445,20 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, 
 
 	modelID, _ := stringFromSearchConfig(searchConfig["chat_id"])
 	if modelID == "" {
-		if info, infoErr := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat); infoErr == nil {
-			modelID = ModelReference(info)
+		factory := NewModelFactory()
+		tenantCtx := permission.WithTenantID(ctx, tenantID)
+		// A gp- default must keep its group reference: resolving it here
+		// would pin a single member ID into the completion plan and strip
+		// the streaming adapter's ability to fail over across the group.
+		if ref, refErr := factory.defaultModelReference(tenantCtx, entity.ModelTypeChat); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+				modelID = ref
+			}
+		}
+		if modelID == "" {
+			if info, infoErr := factory.ResolveDefaultInfo(tenantCtx, entity.ModelTypeChat); infoErr == nil {
+				modelID = ModelReference(info)
+			}
 		}
 	}
 
@@ -474,33 +590,21 @@ func stringFromSearchConfig(value interface{}) (string, bool) {
 }
 
 func intFromSearchConfig(value interface{}) (int, bool) {
-	switch typed := value.(type) {
-	case int:
-		return typed, true
-	case int64:
-		return int(typed), true
-	case float64:
-		return int(typed), true
-	case float32:
-		return int(typed), true
-	default:
-		return 0, false
-	}
+	return common.ToIntNum(value)
 }
 
 func floatFromSearchConfig(value interface{}) (float64, bool) {
-	switch typed := value.(type) {
-	case float64:
-		return typed, true
-	case float32:
-		return float64(typed), true
-	case int:
-		return float64(typed), true
-	case int64:
-		return float64(typed), true
-	default:
-		return 0, false
+	// Keep the original narrow contract: common.ToFloat also parses strings
+	// (including "NaN" and "Inf"), which would let a persisted llm_setting
+	// value reach the LLM request body and break json.Marshal.
+	switch value.(type) {
+	case float64, float32, int, int64:
+		f, ok := common.ToFloat(value)
+		if ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f, true
+		}
 	}
+	return 0, false
 }
 
 // BuildSearchConfigResponse returns the public search configuration without
@@ -520,7 +624,6 @@ func BuildSearchConfigResponse(searchConfig map[string]interface{}) map[string]i
 }
 
 // UpdateSearchRequest update search request
-// Reference: api/apps/restful_apis/search_api.py::update
 // Required fields: name, search_config
 // Optional fields: description
 // Immutable fields: search_id, tenant_id, created_by, update_time, id (will be removed)
@@ -532,10 +635,7 @@ type UpdateSearchRequest struct {
 }
 
 func (s *SearchService) UpdateSearch(ctx context.Context, searchID string, req *UpdateSearchRequest) (*entity.Search, error) {
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
-		Kind: permission.ResourceKindSearchApp,
-		ID:   searchID,
-	}, permission.OperationUpdate); err != nil {
+	if err := checkSearchUpdatePermission(ctx, searchID); err != nil {
 		return nil, err
 	}
 

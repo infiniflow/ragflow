@@ -81,6 +81,25 @@ export const API_KEY_GATED_LIST_PROVIDERS: string[] = [
   LLMFactory.WorldRouter,
 ];
 
+/**
+ * Providers whose available-model list is served from the bundled provider
+ * catalog (`conf/models/*.json`). The backend's list-models endpoint returns
+ * those catalog models even when no api_key or base_url has been supplied
+ * yet (an unreachable upstream is not fatal while a static catalog exists),
+ * so opening the add-instance (draft) card can fetch the list immediately
+ * instead of gating on credentials.
+ *
+ * MonkeyOCR / MonkeyOCRv2 are local OCR providers whose model is declared
+ * statically in their catalog files; Nace ships its decision + NDI-OCR roster
+ * in `nace.json`. These names are not in {@link LLMFactory}, so they are
+ * matched by their catalog string values.
+ */
+export const STATIC_CATALOG_LIST_PROVIDERS: string[] = [
+  'MonkeyOCR',
+  'MonkeyOCRv2',
+  LLMFactory.Nace,
+];
+
 // ---------------------------------------------------------------------------
 // Pure helpers (no React state, easy to test)
 // ---------------------------------------------------------------------------
@@ -386,6 +405,8 @@ export function useModelsCatalog({
         useStoredCredentials && instance?.is_owner === true;
       const ret = await listProviderModels({
         provider_name: providerName,
+        ...(instance?.provider_id ? { provider_id: instance.provider_id } : {}),
+        ...(instance?.id ? { instance_id: instance.id } : {}),
         ...(!useStoredCredentials ? { api_key: apiKey as any } : {}),
         ...(canOverrideSavedCredentials &&
         apiKeyConfig &&
@@ -445,6 +466,13 @@ export function useModelsCatalog({
       typeof creds.apiKey === 'object' && creds.apiKey !== null
         ? (creds.apiKey as Record<string, unknown>)
         : undefined;
+    // Providers that serve their model list from the bundled catalog get the
+    // list on draft open without waiting for an api_key / base_url (see
+    // STATIC_CATALOG_LIST_PROVIDERS). Saved instances still wait for their
+    // details so the fetch can reuse the stored credentials.
+    const bypassCredentialGate =
+      instanceName === DRAFT_INSTANCE_SENTINEL &&
+      STATIC_CATALOG_LIST_PROVIDERS.includes(providerName);
     const requiresApiKey =
       API_KEY_GATED_LIST_PROVIDERS.includes(providerName) ||
       (providerName === LLMFactory.Bedrock &&
@@ -457,8 +485,9 @@ export function useModelsCatalog({
     const hasBaseUrlField = creds.baseUrl !== undefined;
     const ready =
       !waitingForInstanceDetails &&
-      (!requiresApiKey || hasApiKey) &&
-      (!hasBaseUrlField || !!creds.baseUrl);
+      (bypassCredentialGate ||
+        ((!requiresApiKey || hasApiKey) &&
+          (!hasBaseUrlField || !!creds.baseUrl)));
     if (!ready) return;
     const frame = requestAnimationFrame(() => {
       if (hasAutoFetchedRef.current) return;
@@ -903,7 +932,9 @@ export function useModelVerify({
 
 interface UseModelMutationsArgs {
   providerName: string;
+  providerID?: string;
   instanceName: string;
+  instanceID?: string;
   isDraftInstance: boolean;
   hideActions: boolean;
   resolveCreds: () => ResolvedCreds;
@@ -926,7 +957,9 @@ interface UseModelMutationsArgs {
 
 export function useModelMutations({
   providerName,
+  providerID,
   instanceName,
+  instanceID,
   isDraftInstance,
   hideActions,
   resolveCreds,
@@ -965,6 +998,8 @@ export function useModelMutations({
     await addInstanceModel({
       provider_name: providerName,
       instance_name: instanceName,
+      provider_id: providerID,
+      instance_id: instanceID,
       model_name: model.name,
       model_type: model.model_types ?? [],
       max_tokens: model.max_tokens ?? 0,
@@ -984,6 +1019,8 @@ export function useModelMutations({
     await deleteInstanceModels({
       provider_name: providerName,
       instance_name: instanceName,
+      provider_id: providerID,
+      instance_id: instanceID,
       model_name: [model.name],
     });
   };
@@ -1012,6 +1049,8 @@ export function useModelMutations({
     await addInstanceModel({
       provider_name: providerName,
       instance_name: instanceName,
+      provider_id: providerID,
+      instance_id: instanceID,
       model_name: item.name,
       model_type: item.model_types ?? [],
       max_tokens: item.max_tokens ?? 0,
@@ -1055,7 +1094,9 @@ export function useModelMutations({
     const { apiKey, baseUrl } = resolveCreds();
     await updateProviderInstance({
       provider_name: providerName,
+      provider_id: providerID,
       id: instance!.id,
+      instance_id: instance!.id,
       instance_name: instanceName,
       api_key: apiKey,
       base_url: baseUrl,
@@ -1085,9 +1126,18 @@ export function useModelMutations({
 
 interface UseModelEditArgs {
   providerName: string;
+  providerID?: string;
   instanceName: string;
+  instanceID?: string;
   isModelAdded: (name: string) => boolean;
   isDraftInstance?: boolean;
+  /**
+   * Default tool-calling state for models without an explicit
+   * `extra.is_tools`. Draft instances persist tool calling enabled for
+   * every model (see `buildModelInfo`), so the edit dialog must mirror
+   * that default instead of showing the switch off.
+   */
+  defaultToolsEnabled?: boolean;
   updateCatalogModel: (name: string, item: IProviderModelItem) => void;
   clearCatalogOverride: (name: string) => void;
   updateDraftModel?: (item: IProviderModelItem) => void;
@@ -1095,9 +1145,12 @@ interface UseModelEditArgs {
 
 export function useModelEdit({
   providerName,
+  providerID,
   instanceName,
+  instanceID,
   isModelAdded,
   isDraftInstance,
+  defaultToolsEnabled = false,
   updateCatalogModel,
   clearCatalogOverride,
   updateDraftModel,
@@ -1160,6 +1213,12 @@ export function useModelEdit({
         }
       }
     }
+    // Mirror the persisted default for models that carry no explicit
+    // `extra.is_tools` flag - otherwise the switch reads "off" here but
+    // turns on as soon as the instance is saved.
+    if (defaultToolsEnabled && !featureBooleans.has('is_tools')) {
+      features.push('is_tools');
+    }
     // Remaining extra fields (non-feature: element-format selects, etc.).
     const remainingExtra = Object.fromEntries(
       Object.entries(extra).filter(([k]) => !featureBooleans.has(k)),
@@ -1171,7 +1230,7 @@ export function useModelEdit({
       features,
       ...remainingExtra,
     };
-  }, [editingModel, providerFeatureKeys]);
+  }, [editingModel, providerFeatureKeys, defaultToolsEnabled]);
 
   // Persist edits to an existing model. For drafts the backend has no
   // instance yet, so we update the local `draftModels` list instead of
@@ -1196,6 +1255,8 @@ export function useModelEdit({
     const data = await patchInstanceModel({
       provider_name: providerName,
       instance_name: instanceName,
+      provider_id: providerID,
+      instance_id: instanceID,
       model_name: targetName,
       max_tokens: item.max_tokens ?? 0,
       model_type: item.model_types ?? [],
@@ -1203,7 +1264,10 @@ export function useModelEdit({
     });
     if (data.code === 0) {
       queryClient.setQueryData<IInstanceModel[]>(
-        LlmKeys.instanceModels(providerName, instanceName),
+        LlmKeys.instanceModels(
+          providerID ?? providerName,
+          instanceID ?? instanceName,
+        ),
         (prev) => {
           if (!prev) return prev;
           const idx = prev.findIndex(
