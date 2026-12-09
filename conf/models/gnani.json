@@ -1,0 +1,26 @@
+{
+  "name": "Gnani AI",
+  "url": {
+    "default": "https://api.vachana.ai"
+  },
+  "url_suffix": {
+    "chat": "v1/chat/completions"
+  },
+  "class": "gnani",
+  "models": [
+    {
+      "name": "evon-v3.5",
+      "context_length": 65536,
+      "max_output": 16384,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      },
+      "thinking": {
+        "default_value": true
+      }
+    }
+  ]
+}
