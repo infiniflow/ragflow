@@ -274,8 +274,8 @@ func (a *AI302Model) Rerank(ctx context.Context, modelName *string, request Rera
 		return nil, err
 	}
 
-	var topN int
-	if rerankConfig != nil && rerankConfig.TopN != 0 {
+	topN := len(documents)
+	if rerankConfig != nil && rerankConfig.TopN > 0 {
 		topN = rerankConfig.TopN
 	}
 
