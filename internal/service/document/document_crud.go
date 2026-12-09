@@ -196,10 +196,15 @@ func (s *DocumentService) ApplyDocCounts(ctx context.Context, docID, kbID string
 // the existing progress log cannot be read. It intentionally leaves the log
 // untouched so a later event can retry seeding and append it safely.
 func (s *DocumentService) UpdateRunState(ctx context.Context, docID string, progress float64) error {
+	return s.UpdateRunStateOnDB(ctx, dao.DB, docID, progress)
+}
+
+// UpdateRunStateOnDB writes progress and duration using the caller's database handle.
+func (s *DocumentService) UpdateRunStateOnDB(ctx context.Context, db *gorm.DB, docID string, progress float64) error {
 	updates := map[string]interface{}{
 		"progress": progress,
 	}
-	if doc, err := s.documentDAO.GetByID(ctx, dao.DB, docID); err != nil {
+	if doc, err := s.documentDAO.GetByID(ctx, db, docID); err != nil {
 		return err
 	} else if doc != nil && doc.ProcessBeginAt != nil {
 		duration := time.Since(*doc.ProcessBeginAt).Seconds()
@@ -208,7 +213,7 @@ func (s *DocumentService) UpdateRunState(ctx context.Context, docID string, prog
 		}
 		updates["process_duration"] = duration
 	}
-	return s.documentDAO.UpdateByID(ctx, dao.DB, docID, updates)
+	return s.documentDAO.UpdateByID(ctx, db, docID, updates)
 }
 
 // DeleteDocument delete document — delegates to full cleanup logic.

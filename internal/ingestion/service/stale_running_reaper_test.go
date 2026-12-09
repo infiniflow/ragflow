@@ -17,6 +17,7 @@
 package service
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -75,8 +76,13 @@ func TestReapStaleRunningTasks_ReapsCrashedTask(t *testing.T) {
 	}
 }
 
-func TestReapStaleRunningTasksPreservesTerminalDurationOnRetry(t *testing.T) {
+func TestReapStaleRunningTasksRollsBackWhenTerminalEventFails(t *testing.T) {
 	db := testutil.SetupTestDB(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	defer testutil.ReplaceDBForTest(t, db)()
 	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithTenantID("tenant-1"))
 	started := time.Now().Add(-2 * time.Hour)
@@ -87,15 +93,15 @@ func TestReapStaleRunningTasksPreservesTerminalDurationOnRetry(t *testing.T) {
 		Updates(map[string]any{"status": common.RUNNING, "update_time": started.UnixMilli()}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`CREATE TRIGGER reject_task_status_update BEFORE UPDATE OF status ON ingestion_task
-		BEGIN SELECT RAISE(ABORT, 'reject task status update'); END`).Error; err != nil {
+	if err := db.Exec(`CREATE TRIGGER reject_terminal_event BEFORE INSERT ON ingestion_task_log
+		BEGIN SELECT RAISE(ABORT, 'reject terminal event'); END`).Error; err != nil {
 		t.Fatal(err)
 	}
 
 	ingestor := newUnitIngestor("test", 1)
 	ingestor.staleTaskTimeout = time.Minute
 	if err := ingestor.reapStaleRunningTasks(t.Context()); err == nil {
-		t.Fatal("first sweep succeeded despite the task status update failing")
+		t.Fatal("first sweep succeeded despite the terminal event insert failing")
 	}
 	taskDAO := dao.NewIngestionTaskDAO()
 	running, err := taskDAO.GetByID(t.Context(), db, taskID)
@@ -106,14 +112,21 @@ func TestReapStaleRunningTasksPreservesTerminalDurationOnRetry(t *testing.T) {
 		t.Fatalf("task after failed settlement = %+v", running)
 	}
 	runDAO := dao.NewPipelineOperationLogDAO()
-	finalized, err := runDAO.GetByID(t.Context(), db, *running.PipelineLogID)
+	run, err := runDAO.GetByID(t.Context(), db, *running.PipelineLogID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if finalized.OperationStatus != string(entity.TaskStatusFail) || finalized.ProcessDuration <= 0 {
-		t.Fatalf("run after failed settlement = %s, duration %v", finalized.OperationStatus, finalized.ProcessDuration)
+	if !slices.Contains(dao.OpenPipelineOperationStatuses(), run.OperationStatus) || run.ProcessDuration != 0 {
+		t.Fatalf("run after failed settlement = %s, duration %v", run.OperationStatus, run.ProcessDuration)
 	}
-	if err := db.Exec("DROP TRIGGER reject_task_status_update").Error; err != nil {
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Progress == -1 || doc.ProcessDuration != 0 {
+		t.Fatalf("document after failed settlement: progress %v, duration %v", doc.Progress, doc.ProcessDuration)
+	}
+	if err := db.Exec("DROP TRIGGER reject_terminal_event").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := ingestor.reapStaleRunningTasks(t.Context()); err != nil {
@@ -126,16 +139,16 @@ func TestReapStaleRunningTasksPreservesTerminalDurationOnRetry(t *testing.T) {
 	if settled.Status != common.FAILED {
 		t.Fatalf("task status after retry = %s, want FAILED", settled.Status)
 	}
-	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, docID)
+	doc, err = dao.NewDocumentDAO().GetByID(t.Context(), db, docID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := runDAO.GetByID(t.Context(), db, *running.PipelineLogID)
+	run, err = runDAO.GetByID(t.Context(), db, *running.PipelineLogID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.ProcessDuration != finalized.ProcessDuration || run.ProcessDuration != finalized.ProcessDuration {
-		t.Fatalf("duration after retry: document %v, run %v, want original %v", doc.ProcessDuration, run.ProcessDuration, finalized.ProcessDuration)
+	if run.OperationStatus != string(entity.TaskStatusFail) || doc.Progress != -1 || run.ProcessDuration <= 0 || doc.ProcessDuration != run.ProcessDuration {
+		t.Fatalf("retry settlement: run %s, document progress %v, document duration %v, run duration %v", run.OperationStatus, doc.Progress, doc.ProcessDuration, run.ProcessDuration)
 	}
 }
 

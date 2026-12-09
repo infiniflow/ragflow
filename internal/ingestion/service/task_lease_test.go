@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,5 +159,124 @@ func TestExpiredTaskLeaseCannotReleaseReplacement(t *testing.T) {
 			release()
 		}
 		t.Fatalf("claim after stale release: release=%v, err=%v", release != nil, err)
+	}
+}
+
+// pauseAfterLeaseClaim holds the reaper before it can start its database
+// transaction. Each ingestor still uses the real Redis client and worker path.
+type pauseAfterLeaseClaim struct {
+	claimed chan struct{}
+	resume  <-chan struct{}
+}
+
+func (h pauseAfterLeaseClaim) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h pauseAfterLeaseClaim) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (h pauseAfterLeaseClaim) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		if err == nil && cmd.Name() == "set" {
+			close(h.claimed)
+			<-h.resume
+		}
+		return err
+	}
+}
+
+func TestExpiredReaperCannotSettleReplacementWorker(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	defer testutil.ReplaceDBForTest(t, db)()
+	_, _, docID, taskID := testutil.SeedTestData(t, db)
+	oldTime := time.Now().Add(-2 * time.Hour).UnixMilli()
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Updates(map[string]any{"status": common.RUNNING, "update_time": oldTime}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	kv := miniredis.RunT(t)
+	sweeper := newUnitIngestor("sweeper", 1)
+	sweeper.staleTaskTimeout = time.Minute
+	sweeper.taskLeaseClient = redis.NewClient(&redis.Options{Addr: kv.Addr()})
+	defer sweeper.taskLeaseClient.Close()
+	claimed := make(chan struct{})
+	resume := make(chan struct{})
+	resumeReaper := sync.OnceFunc(func() { close(resume) })
+	sweeper.taskLeaseClient.AddHook(pauseAfterLeaseClaim{claimed: claimed, resume: resume})
+	sweepResult := make(chan error, 1)
+	go func() { sweepResult <- sweeper.reapStaleRunningTasks(t.Context()) }()
+	defer resumeReaper()
+	select {
+	case <-claimed:
+	case err := <-sweepResult:
+		t.Fatalf("reaper exited before claiming the lease: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reaper did not acquire the lease")
+	}
+
+	kv.FastForward(taskLeaseTTL + time.Second)
+	worker := newUnitIngestor("worker", 1)
+	worker.taskLeaseClient = redis.NewClient(&redis.Options{Addr: kv.Addr()})
+	defer worker.taskLeaseClient.Close()
+	started := make(chan struct{})
+	done := make(chan struct{})
+	worker.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	handle := &fakeTaskHandle{msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
+	go func() {
+		defer close(done)
+		worker.handleAndExecute(nil, handle)
+	}()
+	defer func() {
+		worker.cancel()
+		<-done
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("replacement worker settled without starting the pipeline")
+	case <-time.After(5 * time.Second):
+		t.Fatal("replacement worker did not start")
+	}
+
+	resumeReaper()
+	select {
+	case err := <-sweepResult:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reaper did not finish after resuming")
+	}
+	task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != common.RUNNING || task.UpdateTime == nil || *task.UpdateTime <= oldTime {
+		t.Fatalf("replacement task lost its claim: %+v", task)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Progress < 0 {
+		t.Fatalf("reaper changed replacement document progress to %v", doc.Progress)
+	}
+	run, err := dao.NewPipelineOperationLogDAO().GetByID(t.Context(), db, *task.PipelineLogID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.OperationStatus != string(entity.TaskStatusRunning) {
+		t.Fatalf("replacement run status = %s, want running", run.OperationStatus)
 	}
 }

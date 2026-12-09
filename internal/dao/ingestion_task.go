@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 
@@ -71,6 +73,23 @@ func (dao *IngestionTaskDAO) UpdateStatusIfCurrent(ctx context.Context, db *gorm
 		return false, result.Error
 	}
 	return result.RowsAffected == 1, nil
+}
+
+// RefreshRunning records a redelivery's claim before it can start executing.
+// Its write serializes with the stale reaper's conditional transition.
+func (dao *IngestionTaskDAO) RefreshRunning(ctx context.Context, db *gorm.DB, taskID string) error {
+	return db.WithContext(ctx).Model(&entity.IngestionTask{}).
+		Where("id = ? AND status = ?", taskID, common.RUNNING).
+		Update("update_time", time.Now().UnixMilli()).Error
+}
+
+// FailIfStaleRunning claims a stale task for terminal settlement. The caller
+// must hold the transaction open until it has written the run's terminal state.
+func (dao *IngestionTaskDAO) FailIfStaleRunning(ctx context.Context, db *gorm.DB, taskID string, cutoff int64) (bool, error) {
+	result := db.WithContext(ctx).Model(&entity.IngestionTask{}).
+		Where("id = ? AND status = ? AND (update_time IS NULL OR update_time < ?)", taskID, common.RUNNING, cutoff).
+		Update("status", common.FAILED)
+	return result.RowsAffected == 1, result.Error
 }
 
 // UpdateComponentTotal records the number of components in the task's DSL

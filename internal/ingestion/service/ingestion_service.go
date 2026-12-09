@@ -1104,16 +1104,16 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 // status projections without rewriting the legacy progress_msg column. The
 // human-readable explanation is written as a run-scoped terminal event.
 func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask) error {
-	return e.updateTerminalProgress(context.WithoutCancel(e.ctx), task)
+	return updateTerminalProgress(context.WithoutCancel(e.ctx), e.deps.DB, task)
 }
 
-func (e *Ingestor) updateTerminalProgress(ctx context.Context, task *entity.IngestionTask) error {
+func updateTerminalProgress(ctx context.Context, db *gorm.DB, task *entity.IngestionTask) error {
 	if task == nil || task.DocumentID == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := documentpkg.NewDocumentService().UpdateRunState(ctx, task.DocumentID, -1); err != nil {
+	if err := documentpkg.NewDocumentService().UpdateRunStateOnDB(ctx, db, task.DocumentID, -1); err != nil {
 		common.Warn(fmt.Sprintf("mark terminal progress for document %s: %v", task.DocumentID, err))
 		return err
 	}
@@ -1578,19 +1578,27 @@ func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask 
 		return nil
 	}
 	ctx = context.WithoutCancel(ctx)
-	run, err := e.loadTerminalPipelineRun(ctx, ingestionTask)
+	run, err := loadTerminalPipelineRun(ctx, e.deps.DB, ingestionTask)
 	if err != nil {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: %v", ingestionTask.ID, err))
 		return err
 	}
-	return e.writeTerminalPipelineLog(ctx, ingestionTask, run, status, message, causes...)
+	if err := updateTerminalPipelineLog(ctx, e.deps.DB, ingestionTask, run, status); err != nil {
+		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s document %s: %v", ingestionTask.ID, ingestionTask.DocumentID, err))
+		return err
+	}
+	if err := e.ingestionTaskSvc.RecordTerminal(ctx, run.ID, ingestionTask.ID, message, causes...); err != nil {
+		common.Warn(fmt.Sprintf("record terminal event for task %s document %s: %v", ingestionTask.ID, ingestionTask.DocumentID, err))
+		return err
+	}
+	return nil
 }
 
-func (e *Ingestor) loadTerminalPipelineRun(ctx context.Context, task *entity.IngestionTask) (*entity.PipelineOperationLog, error) {
+func loadTerminalPipelineRun(ctx context.Context, db *gorm.DB, task *entity.IngestionTask) (*entity.PipelineOperationLog, error) {
 	if task.PipelineLogID == nil || *task.PipelineLogID == "" {
 		return nil, fmt.Errorf("%w: missing run identity for task %s", errInvalidTerminalRunBinding, task.ID)
 	}
-	run, err := dao.NewPipelineOperationLogDAO().GetByID(ctx, e.deps.DB, *task.PipelineLogID)
+	run, err := dao.NewPipelineOperationLogDAO().GetByID(ctx, db, *task.PipelineLogID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fmt.Errorf("%w: run %s does not exist", errInvalidTerminalRunBinding, *task.PipelineLogID)
 	}
@@ -1603,7 +1611,7 @@ func (e *Ingestor) loadTerminalPipelineRun(ctx context.Context, task *entity.Ing
 	return run, nil
 }
 
-func (e *Ingestor) writeTerminalPipelineLog(ctx context.Context, ingestionTask *entity.IngestionTask, run *entity.PipelineOperationLog, status, message string, causes ...error) error {
+func updateTerminalPipelineLog(ctx context.Context, db *gorm.DB, ingestionTask *entity.IngestionTask, run *entity.PipelineOperationLog, status string) error {
 	// Keep the run's own binding: the document may have been re-bound since.
 	pipelineID := ""
 	if run.PipelineID != nil {
@@ -1621,15 +1629,7 @@ func (e *Ingestor) writeTerminalPipelineLog(ctx context.Context, ingestionTask *
 		Status:            status,
 		PipelineLogID:     *ingestionTask.PipelineLogID,
 	}
-	if err := taskpkg.RecordPipelineLog(ctx, e.deps.DB, input); err != nil {
-		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s document %s: %v", ingestionTask.ID, ingestionTask.DocumentID, err))
-		return err
-	}
-	if err := e.ingestionTaskSvc.RecordTerminal(ctx, *ingestionTask.PipelineLogID, ingestionTask.ID, message, causes...); err != nil {
-		common.Warn(fmt.Sprintf("record terminal event for task %s document %s: %v", ingestionTask.ID, ingestionTask.DocumentID, err))
-		return err
-	}
-	return nil
+	return taskpkg.RecordPipelineLog(ctx, db, input)
 }
 
 // Stop first stops worker registration and the dispatcher's Pull, then cancels
@@ -1773,37 +1773,30 @@ func (e *Ingestor) reapStaleRunningTask(ctx context.Context, taskID string, cuto
 	}
 	defer releaseLease()
 
-	current, err := dao.NewIngestionTaskDAO().GetByID(ctx, e.deps.DB, taskID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if current.Status != common.RUNNING || (current.UpdateTime != nil && *current.UpdateTime > cutoff) {
-		return nil
-	}
-
 	reason := fmt.Sprintf("Task timed out: no update for over %s (stale RUNNING reaper)", timeout)
-	run, err := e.loadTerminalPipelineRun(ctx, current)
-	if err != nil && !errors.Is(err, errInvalidTerminalRunBinding) {
-		return err
+	reaped, err := e.ingestionTaskSvc.ReapStaleRunningTask(ctx, e.deps.DB, taskID, cutoff, reason,
+		func(ctx context.Context, tx *gorm.DB, current *entity.IngestionTask) (string, error) {
+			run, err := loadTerminalPipelineRun(ctx, tx, current)
+			if err != nil && !errors.Is(err, errInvalidTerminalRunBinding) {
+				return "", err
+			}
+			// A run closed before this sweep already has a terminal duration.
+			if run == nil || slices.Contains(dao.OpenPipelineOperationStatuses(), run.OperationStatus) {
+				if err := updateTerminalProgress(ctx, tx, current); err != nil {
+					return "", fmt.Errorf("terminal progress: %w", err)
+				}
+			}
+			if run == nil {
+				common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s without a matching run: %v", taskID, err))
+				return "", nil
+			}
+			if err := updateTerminalPipelineLog(ctx, tx, current, run, string(entity.TaskStatusFail)); err != nil {
+				return "", fmt.Errorf("terminal log: %w", err)
+			}
+			return run.ID, nil
+		})
+	if reaped {
+		common.Warn(fmt.Sprintf("Reaped stale RUNNING task %s: no update since before %s", taskID, time.UnixMilli(cutoff).Format(time.RFC3339)))
 	}
-	// The terminal log snapshots document progress and duration. Once the
-	// log closes, retries must keep the same snapshot in both rows.
-	if run == nil || slices.Contains(dao.OpenPipelineOperationStatuses(), run.OperationStatus) {
-		if err := e.updateTerminalProgress(ctx, current); err != nil {
-			return fmt.Errorf("terminal progress: %w", err)
-		}
-	}
-	if run == nil {
-		common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s without a matching run: %v", taskID, err))
-	} else if err := e.writeTerminalPipelineLog(ctx, current, run, string(entity.TaskStatusFail), reason); err != nil {
-		return fmt.Errorf("terminal log: %w", err)
-	}
-	if err := e.ingestionTaskSvc.MarkFailed(ctx, taskID, reason); err != nil {
-		return err
-	}
-	common.Warn(fmt.Sprintf("Reaped stale RUNNING task %s (document %s): no update since before %s", taskID, current.DocumentID, time.UnixMilli(cutoff).Format(time.RFC3339)))
-	return nil
+	return err
 }

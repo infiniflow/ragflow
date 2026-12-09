@@ -426,11 +426,47 @@ func (s *IngestionTaskService) TransitionTaskToRunning(ctx context.Context, task
 			return nil, err
 		}
 		return s.GetTask(ctx, taskID)
-	case common.RUNNING, common.COMPLETED, common.STOPPED, common.FAILED:
+	case common.RUNNING:
+		if err := s.ingestionTaskDAO.RefreshRunning(ctx, dao.DB, taskID); err != nil {
+			return nil, err
+		}
+		return s.GetTask(ctx, taskID)
+	case common.COMPLETED, common.STOPPED, common.FAILED:
 		return task, nil
 	default:
 		return task, fmt.Errorf("task %s has unsupported status %s", taskID, task.Status)
 	}
+}
+
+// ReapStaleRunningTask commits the stale-task transition together with its run
+// settlement. settleRun writes document progress and the operation log on tx
+// and returns the run ID, or an empty ID if the task has no matching run.
+func (s *IngestionTaskService) ReapStaleRunningTask(ctx context.Context, db *gorm.DB, taskID string, cutoff int64, reason string, settleRun func(context.Context, *gorm.DB, *entity.IngestionTask) (string, error)) (bool, error) {
+	var task *entity.IngestionTask
+	var runID string
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		claimed, err := s.ingestionTaskDAO.FailIfStaleRunning(ctx, tx, taskID, cutoff)
+		if err != nil || !claimed {
+			return err
+		}
+		task, err = s.ingestionTaskDAO.GetByID(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		runID, err = settleRun(ctx, tx, task)
+		if err != nil || runID == "" {
+			return err
+		}
+		return s.ensureTerminalEventOnDB(ctx, tx, runID, taskID, reason, "")
+	})
+	if err != nil || task == nil {
+		return false, err
+	}
+	s.emitLifecycleEvent(ctx, task, common.FAILED, reason)
+	if runID != "" {
+		s.applyTerminalLogRetention(ctx, runID, taskID)
+	}
+	return true, nil
 }
 
 // PrepareValidatedRun performs the document and run-log initialization only
@@ -1444,9 +1480,19 @@ func (s *IngestionTaskService) RecordMessage(ctx context.Context, pipelineLogID,
 // RecordTerminal writes a run's terminal explanation and classifies any supplied causes.
 func (s *IngestionTaskService) RecordTerminal(ctx context.Context, pipelineLogID, taskID, message string, causes ...error) error {
 	errorCode := ingestionErrorCode(errors.Join(causes...))
-	if err := s.ensureTerminalEvent(ctx, pipelineLogID, taskID, message, errorCode); err != nil {
+	if dao.DB == nil {
+		return errors.New("ingestion task: nil database")
+	}
+	if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.ensureTerminalEventOnDB(ctx, tx, pipelineLogID, taskID, message, errorCode)
+	}); err != nil {
 		return err
 	}
+	s.applyTerminalLogRetention(ctx, pipelineLogID, taskID)
+	return nil
+}
+
+func (s *IngestionTaskService) applyTerminalLogRetention(ctx context.Context, pipelineLogID, taskID string) {
 	foldContext := context.WithoutCancel(ctx)
 	foldStarted := time.Now()
 	foldResult, foldErr := s.foldIngestionRun(foldContext, pipelineLogID, s.logSettings.MaxRowsPerRun)
@@ -1458,7 +1504,7 @@ func (s *IngestionTaskService) RecordTerminal(ctx context.Context, pipelineLogID
 	if err != nil {
 		common.Warn(fmt.Sprintf("load terminal ingestion run %s for document trimming: %v", pipelineLogID, err))
 		logIngestionTrimResult("", taskID, pipelineLogID, ingestionDocumentTrimResult{}, 0, err)
-		return nil
+		return
 	}
 	trimStarted := time.Now()
 	trimResult, trimErr := s.trimIngestionDocument(foldContext, run.DocumentID, pipelineLogID, s.logSettings.MaxRowsPerDocument)
@@ -1466,33 +1512,30 @@ func (s *IngestionTaskService) RecordTerminal(ctx context.Context, pipelineLogID
 	if trimErr != nil {
 		common.Warn(fmt.Sprintf("trim ingestion document %s after terminal run %s: %v", run.DocumentID, pipelineLogID, trimErr))
 	}
-	return nil
 }
 
-// ensureTerminalEvent serializes terminal writers on the run row and inserts
-// the terminal event only when one is not already present. This makes retrying
-// settlement safe after the operation status has already advanced.
-func (s *IngestionTaskService) ensureTerminalEvent(ctx context.Context, pipelineLogID, taskID, message, errorCode string) error {
-	if dao.DB == nil {
-		return errors.New("ingestion task: nil database")
+// ensureTerminalEventOnDB serializes writers on the run row and inserts the
+// terminal event only when one is not already present. tx must be a transaction.
+func (s *IngestionTaskService) ensureTerminalEventOnDB(ctx context.Context, tx *gorm.DB, pipelineLogID, taskID, message, errorCode string) error {
+	// The reaper acquires the task row before updating the run ledger.
+	if _, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, taskID); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
 	}
-	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var run entity.PipelineOperationLog
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Take(&run, "id = ?", pipelineLogID).Error; err != nil {
-			return err
-		}
-		var count int64
-		if err := tx.Model(&entity.IngestionTaskLog{}).
-			Where("pipeline_log_id = ? AND event_type = ?", pipelineLogID, dao.EventTypeTerminal).
-			Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			return nil
-		}
-		return s.insertEventOnDB(ctx, tx, ingestionEventTerminal, pipelineLogID, taskID, "", 0, message, errorCode)
-	})
+	var run entity.PipelineOperationLog
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Take(&run, "id = ?", pipelineLogID).Error; err != nil {
+		return err
+	}
+	var count int64
+	if err := tx.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", pipelineLogID, dao.EventTypeTerminal).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	return s.insertEventOnDB(ctx, tx, ingestionEventTerminal, pipelineLogID, taskID, "", 0, message, errorCode)
 }
 
 func rejectIngestionEvent(reason, pipelineLogID, taskID string, err error) error {
