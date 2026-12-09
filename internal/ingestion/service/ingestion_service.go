@@ -1015,7 +1015,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 			return false
 		}
 		common.Info(fmt.Sprintf("Task %s cancelled", task.ID))
-		e.markTerminalProgress(context.WithoutCancel(ctx), task)
+		e.markTerminalProgress(task)
 		// The cancel branch runs with an already-cancelled context. Detach it
 		// without dropping per-task identity (e.g. the observed subject), so
 		// terminal events keep their routing metadata.
@@ -1042,20 +1042,18 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 		})
 	}
 
-	err := e.runDocumentTask(ctx, task)
-	if errors.Is(context.Cause(ctx), errTaskLeaseLost) {
+	if err := e.runDocumentTask(ctx, task); err != nil {
 		e.clearPendingCompileEvent(task.ID)
-		return false
-	}
-	if err != nil {
-		e.clearPendingCompileEvent(task.ID)
+		if errors.Is(context.Cause(ctx), errTaskLeaseLost) {
+			return false
+		}
 		if errors.Is(err, context.Canceled) {
 			if e.ctx.Err() != nil || e.dispatchCtx.Err() != nil {
 				common.Info(fmt.Sprintf("Task %s pipeline interrupted by ingestor shutdown, leaving for redelivery", task.ID))
 				return false
 			}
 			common.Info(fmt.Sprintf("Task %s cancelled during pipeline", task.ID))
-			e.markTerminalProgress(context.WithoutCancel(ctx), task)
+			e.markTerminalProgress(task)
 			stopped := e.markStopped(ctx, task.ID)
 			if stopped {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
@@ -1065,7 +1063,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			common.Info(fmt.Sprintf("Task %s timed out during pipeline", task.ID))
-			e.markTerminalProgress(context.WithoutCancel(ctx), task)
+			e.markTerminalProgress(task)
 			ok := e.markFailed(ctx, task.ID, "Task timed out.")
 			if ok {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), "Task timed out.")
@@ -1082,6 +1080,10 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 		return ok
 	}
 
+	if errors.Is(context.Cause(ctx), errTaskLeaseLost) {
+		e.clearPendingCompileEvent(task.ID)
+		return false
+	}
 	settled, err := e.completeTask(ctx, task.ID)
 	if err != nil {
 		common.Error(fmt.Sprintf("Task %s update status failed", task.ID), err)
@@ -1101,7 +1103,11 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 // markTerminalProgress preserves the numeric document state used by existing
 // status projections without rewriting the legacy progress_msg column. The
 // human-readable explanation is written as a run-scoped terminal event.
-func (e *Ingestor) markTerminalProgress(ctx context.Context, task *entity.IngestionTask) error {
+func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask) error {
+	return e.updateTerminalProgress(context.WithoutCancel(e.ctx), task)
+}
+
+func (e *Ingestor) updateTerminalProgress(ctx context.Context, task *entity.IngestionTask) error {
 	if task == nil || task.DocumentID == "" {
 		return nil
 	}
@@ -1219,11 +1225,12 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 						common.Error(fmt.Sprintf("task %s: failure handler panicked: %v", taskID, r2), fmt.Errorf("%v", r2))
 					}
 				}()
-				common.Error(fmt.Sprintf("task %s panicked: %v", taskID, r), fmt.Errorf("%v", r))
-				if !errors.Is(context.Cause(ctx), errTaskLeaseLost) {
-					e.markFailed(ctx, taskID, fmt.Sprintf("Task panicked: %v", r))
-					e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r))
+				if errors.Is(context.Cause(ctx), errTaskLeaseLost) {
+					return
 				}
+				common.Error(fmt.Sprintf("task %s panicked: %v", taskID, r), fmt.Errorf("%v", r))
+				e.markFailed(ctx, taskID, fmt.Sprintf("Task panicked: %v", r))
+				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r))
 			}()
 			terminal = false
 		}
@@ -1785,7 +1792,7 @@ func (e *Ingestor) reapStaleRunningTask(ctx context.Context, taskID string, cuto
 	// The terminal log snapshots document progress and duration. Once the
 	// log closes, retries must keep the same snapshot in both rows.
 	if run == nil || slices.Contains(dao.OpenPipelineOperationStatuses(), run.OperationStatus) {
-		if err := e.markTerminalProgress(ctx, current); err != nil {
+		if err := e.updateTerminalProgress(ctx, current); err != nil {
 			return fmt.Errorf("terminal progress: %w", err)
 		}
 	}
