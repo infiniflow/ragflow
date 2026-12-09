@@ -491,6 +491,12 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	// tables get longtext.
 	case "pipeline_operation_log.avatar":
 		return "text", ""
+	// migrateIngestionLogRunIdentity adds run_count as int NULL, while the Go
+	// model's *int maps to bigint on MySQL. Keep the stored int so the ADD
+	// COLUMN is not immediately followed by a whole-table-copy MODIFY; fresh
+	// installs still get the declared bigint rendering.
+	case "pipeline_operation_log.run_count":
+		return "integer", ""
 	// pipeline_operation_log progress / process_duration: the Python release
 	// created them as float NOT NULL without a DB-level default while the Go
 	// model declares float64/double with default:0 — a type change MySQL can
