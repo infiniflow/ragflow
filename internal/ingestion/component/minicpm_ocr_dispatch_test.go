@@ -71,7 +71,7 @@ func TestDispatch_PDFMiniCPMOCR_ModelUUID(t *testing.T) {
 
 	for name, pdf := range map[string]map[string]string{
 		"parse_method":      {"parse_method": modelID},
-		"layout_recognizer": {"layout_recognizer": modelID},
+		"layout_recognizer": {"parse_method": "plain_text", "layout_recognizer": modelID},
 		"parse_method beside a built-in layout_recognizer":    {"parse_method": modelID, "layout_recognizer": "deepdoc"},
 		"parse_method beside another layout_recognizer model": {"parse_method": modelID, "layout_recognizer": "0f9e8d7c6b5a49382716051423324150"},
 	} {

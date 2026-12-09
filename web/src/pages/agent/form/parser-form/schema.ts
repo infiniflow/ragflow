@@ -8,6 +8,7 @@ export const SetupSchema = z
   .object({
     fileFormat: z.string().nullish(),
     parse_method: z.string().optional(),
+    layout_recognizer: z.string().optional(),
     deepdoc_instance_id: z.string().optional(),
     mineru_parse_method: z.string().optional(),
     mineru_lang: z.string().optional(),
