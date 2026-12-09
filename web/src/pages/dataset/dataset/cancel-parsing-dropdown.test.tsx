@@ -19,11 +19,7 @@ jest.mock('react-i18next', () => ({
 }));
 
 jest.mock('@/hooks/use-document-request', () => ({
-  useGetDocumentFilter: () => ({
-    statusCounts: mockStatusCounts,
-    parsingCount: mockStatusCounts.RUNNING ?? 0,
-    pendingCount: mockStatusCounts.SCHEDULED ?? 0,
-  }),
+  useFetchDocumentStatusCounts: () => mockStatusCounts,
   useStopAllDocuments: () => ({ stopAllDocuments: mockStopAllDocuments }),
 }));
 

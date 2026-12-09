@@ -9,7 +9,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { IngestionTaskStatus } from '@/constants/knowledge';
 import {
-  useGetDocumentFilter,
+  useFetchDocumentStatusCounts,
   useStopAllDocuments,
 } from '@/hooks/use-document-request';
 import { Pause, SquarePause } from 'lucide-react';
@@ -30,13 +30,13 @@ const CancelScopeStatuses: Record<CancelScope, IngestionTaskStatus[]> = {
 function useCancelParsingTasks() {
   const { t } = useTranslation();
   const { id: datasetId } = useParams();
-  const { parsingCount, pendingCount } = useGetDocumentFilter();
+  const statusCounts = useFetchDocumentStatusCounts();
   const { stopAllDocuments } = useStopAllDocuments();
   const [confirmScope, setConfirmScope] = useState<CancelScope | null>(null);
 
   const counts: Record<CancelScope, number> = {
-    [CancelScope.Parsing]: parsingCount,
-    [CancelScope.Pending]: pendingCount,
+    [CancelScope.Parsing]: statusCounts[IngestionTaskStatus.RUNNING] ?? 0,
+    [CancelScope.Pending]: statusCounts[IngestionTaskStatus.SCHEDULED] ?? 0,
   };
 
   const showConfirm = useCallback((scope: CancelScope) => {
