@@ -19,7 +19,7 @@ func TestPageEdgeMatchesWholeTableAndKeepsRows(t *testing.T) {
 	c := b
 	c.RegionTop, c.RegionBottom = 400, 700
 	heights := map[int]float64{0: 842, 1: 842}
-	marker := pdf.TextBox{PageNumber: 1, HasPageNumber: true, Text: "Table 1 (continued)",
+	marker := pdf.TextBox{PageNumber: 1, HasPageNumber: true, Text: "Table 1 Sample locations (continued)",
 		X0: 110, X1: 260, Top: 55, Bottom: 70}
 	newTitle := pdf.TextBox{PageNumber: 1, HasPageNumber: true, Text: "Table 2: Results",
 		X0: 110, X1: 260, Top: 360, Bottom: 380}
@@ -83,9 +83,9 @@ func TestPageEdgeGridlessTablesKeepCellsAndPageSpans(t *testing.T) {
 	}
 }
 
-func TestPageEdgeContinuationCaptionSupportsHeaderDedupe(t *testing.T) {
-	a := previewTable([]string{"Sample No.", "Map unit", "Lithology", "Location"}, []string{"78", "Taf", "andesite", "sec. 13"})
-	b := previewTable([]string{"Sample No.", "Map unit", "lithologv", "Location"}, []string{"81", "Tr", "rhyolite", "sec. 24"})
+func TestPageEdgeContinuationCaptionKeepsUnclassifiedLeadingRow(t *testing.T) {
+	a := previewTable([]string{"North", "Routine", "Passed", "PumpA"}, []string{"South", "Routine", "Passed", "PumpC"})
+	b := previewTable([]string{"North", "Routine", "Passed", "PumpB"}, []string{"West", "Routine", "Passed", "PumpD"})
 	a.Positions[0] = pdf.Position{PageNumbers: []int{0}, Left: 80, Right: 500, Top: 510, Bottom: 780}
 	b.Positions[0] = pdf.Position{PageNumbers: []int{1}, Left: 81, Right: 501, Top: 75, Bottom: 330}
 	heights := map[int]float64{0: 842, 1: 842}
@@ -93,12 +93,45 @@ func TestPageEdgeContinuationCaptionSupportsHeaderDedupe(t *testing.T) {
 		X0: 85, X1: 250, Top: 55, Bottom: 70}
 
 	got := MergeTablesAcrossPages([]pdf.TableItem{a, b}, nil, heights, []pdf.TextBox{title})
-	if len(got) != 1 || len(got[0].Grid) != 3 || got[0].Grid[2][0].Text != "81" {
-		t.Fatalf("want repeated header removed and sample 81 retained, got %+v", got)
+	if len(got) != 1 || len(got[0].Grid) != 4 ||
+		got[0].Grid[2][3].Text != "PumpB" {
+		t.Fatalf("want both continuation rows retained, got %+v", got)
 	}
-	got = MergeTablesAcrossPages([]pdf.TableItem{a, b}, nil, heights, nil)
-	if len(got) != 1 || len(got[0].Grid) != 4 {
-		t.Fatalf("without an explicit continuation marker, keep the unclassified row, got %+v", got)
+}
+
+func TestContinuationMarkersDoNotRequireATableNumber(t *testing.T) {
+	for _, title := range []string{"Detailed results — continued", "Table 2 Revenue (continued)", "明细（续）", "接上页", "续表"} {
+		if !isContinuationCaption(title) {
+			t.Errorf("continuation marker missed in %q", title)
+		}
+	}
+	for _, title := range []string{"Discontinued contracts", "继续教育费用", "Table 3: Results"} {
+		if isContinuationCaption(title) {
+			t.Errorf("ordinary title treated as continuation in %q", title)
+		}
+	}
+}
+
+func TestPageEdgeUsesPhysicalColumnsWhenGridOmitsEmptyLastColumn(t *testing.T) {
+	a := previewTable([]string{"ID", "Name", "Amount"}, []string{"1", "Alice", "30"})
+	b := previewTable([]string{"2", "Bob"}, []string{"3", "Chris"})
+	a.Positions[0].PageNumbers, b.Positions[0].PageNumbers = []int{0}, []int{1}
+	a.RegionLeft, a.RegionRight, a.RegionTop, a.RegionBottom = 0, 300, 510, 780
+	b.RegionLeft, b.RegionRight, b.RegionTop, b.RegionBottom = 0, 300, 75, 330
+	columns := []pdf.TSRCell{
+		{Label: "table column", X1: 100},
+		{Label: "table column", X0: 100, X1: 200},
+		{Label: "table column", X0: 200, X1: 300},
+	}
+	a.Cells = append(a.Cells, columns...)
+	b.Cells = append(b.Cells, columns...)
+	got := MergeTablesAcrossPages([]pdf.TableItem{a, b}, nil, map[int]float64{0: 842, 1: 842}, nil)
+	if len(got) != 1 {
+		t.Fatalf("matching detected columns should allow continuation, got %d tables", len(got))
+	}
+	want := [][]string{{"ID", "Name", "Amount"}, {"1", "Alice", "30"}, {"2", "Bob", ""}, {"3", "Chris", ""}}
+	if rows := RowsToStrings(got[0].Grid); !slices.EqualFunc(rows, want, slices.Equal) {
+		t.Fatalf("want amounts and names in their original columns, got %v", rows)
 	}
 }
 

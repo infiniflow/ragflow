@@ -3,9 +3,9 @@ package table
 import (
 	"cmp"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
@@ -51,74 +51,19 @@ func hasTableBoundary(boxes []pdf.TextBox, a, b pdf.Position) bool {
 	return false
 }
 
+var continuationMarker = regexp.MustCompile(`(?i)\bcontinued\b|续表|接上页|(?:^|[\s(（\p{Pd}])续(?:$|[\s)）\p{Pd}])`)
+
 func isContinuationCaption(text string) bool {
-	text = strings.ToLower(strings.TrimSpace(text))
-	if marker := reEnglishTableCaptionPrefix.FindStringIndex(text); marker != nil {
-		return reCaptionContinuation.MatchString(strings.TrimSpace(text[marker[1]:]))
-	}
-	return text == "续表" || text == "continued" || reCaptionContinuation.MatchString(text) ||
-		strings.HasSuffix(text, "（续）") || strings.HasSuffix(text, "(continued)")
-}
-
-func continuationCaptionAbove(boxes []pdf.TextBox, region pdf.Position) bool {
-	for _, box := range boxes {
-		if box.X1 > region.Left && box.X0 < region.Right &&
-			box.Bottom >= region.Top-45 && box.Bottom <= region.Top+3 && isContinuationCaption(box.Text) {
-			return true
-		}
-	}
-	return false
-}
-
-// Without inferred header metadata, only an explicit continuation caption and
-// at least three matching labels justify tolerating a one-letter OCR error.
-func sameLeadingHeader(a, b []pdf.TSRCell) bool {
-	if len(a) != len(b) || len(a) < 3 {
-		return false
-	}
-	exact, substitutions := 0, 0
-	for i := range a {
-		left := normalizeTableHeaderCell(a[i].Text)
-		right := normalizeTableHeaderCell(b[i].Text)
-		if left == "" || right == "" {
-			return false
-		}
-		if left == right {
-			exact++
-			continue
-		}
-		l, r := []rune(left), []rune(right)
-		if len(l) < 5 || len(l) != len(r) {
-			return false
-		}
-		for j := range l {
-			if l[j] != r[j] {
-				if !unicode.IsLetter(l[j]) || !unicode.IsLetter(r[j]) || substitutions > 0 {
-					return false
-				}
-				substitutions++
-			}
-		}
-	}
-	return exact >= 3
+	return continuationMarker.MatchString(text) || reCaptionContinuation.MatchString(strings.TrimSpace(text))
 }
 
 func pageColumnsMatch(a, b pdf.TableItem, ar, br pdf.Position) bool {
-	if a.RenderVH || a.RegionRight <= a.RegionLeft || b.RegionRight <= b.RegionLeft {
+	if a.RenderVH || len(a.Grid) == 0 || len(b.Grid) == 0 ||
+		a.RegionRight <= a.RegionLeft || b.RegionRight <= b.RegionLeft {
 		return true
 	}
-	width := func(grid [][]pdf.TSRCell) int {
-		n := 0
-		for _, row := range grid {
-			n = max(n, len(row))
-		}
-		return n
-	}
-	if width(a.Grid) != width(b.Grid) {
-		return false
-	}
 	left, right := pageColumnDividers(a, ar), pageColumnDividers(b, br)
-	if len(left) == 0 && len(right) == 0 {
+	if left == nil || right == nil {
 		return true
 	}
 	if len(left) != len(right) {
@@ -141,6 +86,9 @@ func pageColumnDividers(table pdf.TableItem, region pdf.Position) []float64 {
 		if cell.Label == "table column" && cell.X1 > cell.X0 {
 			columns = append(columns, cell)
 		}
+	}
+	if len(columns) == 0 {
+		return nil
 	}
 	slices.SortFunc(columns, func(a, b pdf.TSRCell) int {
 		return cmp.Compare(a.X0, b.X0)

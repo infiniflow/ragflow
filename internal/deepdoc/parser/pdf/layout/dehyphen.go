@@ -66,9 +66,6 @@ func canDehyphenate(prev, curr pdf.TextBox) bool {
 	if prev.ColID != curr.ColID {
 		return false
 	}
-	if curr.LayoutType == pdf.LayoutTypeTitle {
-		return false
-	}
 	if !endsWithBrokenHyphen(prev.Text) {
 		return false
 	}

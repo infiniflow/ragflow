@@ -10,7 +10,7 @@ import (
 
 // MergeTablesAcrossPages joins table regions that border the break between
 // consecutive pages. A detected boundary or incompatible table structure
-// keeps the regions separate. A repeated header is emitted only once.
+// keeps the regions separate. Matching detected headers are emitted once.
 func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights map[int]float64, boxes []pdf.TextBox) []pdf.TableItem {
 	if len(tables) <= 1 {
 		return tables
@@ -95,10 +95,6 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			if anchorHeaderOK && candidateHeaderOK && candidateHeader.hasText &&
 				candidateHeader.text == anchorHeader.text {
 				cells, grid = dropTableHeaderRows(*right, candidateHeader.rows)
-			} else if (!anchorHeaderOK || !candidateHeaderOK) && !right.RenderVH &&
-				continuationCaptionAbove(boxesByPage[jt.page], jt.region) &&
-				len(anchor.Grid) > 1 && len(grid) > 1 && sameLeadingHeader(anchor.Grid[0], grid[0]) {
-				cells, grid = dropTableHeaderRows(*right, 1)
 			}
 			contStart := len(anchor.Cells)
 			anchor.Cells = append(anchor.Cells, cells...)
