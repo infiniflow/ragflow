@@ -52,7 +52,7 @@ func TestWikiKeywordFilter_Integration(t *testing.T) {
 
 	tenantID := "wikiint_t1"
 	kbID := "wikiint_kb1"
-	idx := wikiIndexName(tenantID)
+	idx := WikiIndexName(tenantID)
 	ctx := t.Context()
 
 	rows := []map[string]interface{}{

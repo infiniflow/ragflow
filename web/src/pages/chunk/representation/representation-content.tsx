@@ -1,3 +1,4 @@
+import { CompilationTemplateKind } from '@/constants/compilation';
 import { ExpandableSearchInput } from '@/components/expandable-search-input';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { KnowledgeGraphView } from '@/components/structure-graph/knowledge-graph-view';
@@ -5,6 +6,8 @@ import {
   type ClickableNode,
   RepresentationRenderer,
 } from '@/components/structure-graph/representation-renderer';
+import { OntologyStats } from '@/components/structure-graph/ontology-model-graph/ontology-stats';
+import { OntologyQualityPanel } from '@/components/structure-graph/ontology-model-graph/quality-panel';
 import { SkeletonCard } from '@/components/skeleton-card';
 import { cn } from '@/lib/utils';
 import { useTranslation } from 'react-i18next';
@@ -13,17 +16,25 @@ import { type useGraphEntitySearch } from './hooks/use-graph-entity-search';
 type RepresentationContentProps = {
   graphSearch: ReturnType<typeof useGraphEntitySearch>;
   onNodeClick: (node: ClickableNode) => void;
+  // The ontology ABox reads the index directly, so it needs the scope the page is
+  // showing: one document, under one dataset. Without them the panel would list
+  // rows from other documents under this document's heading.
+  datasetId?: string;
+  documentId?: string;
 };
 
 export function RepresentationContent({
   graphSearch,
   onNodeClick,
+  datasetId,
+  documentId,
 }: RepresentationContentProps) {
   const { t } = useTranslation();
   const {
     data,
     loading,
     templates,
+    selectedTemplateId,
     selectedTemplate,
     isGraphKind,
     entityOptions,
@@ -86,6 +97,16 @@ export function RepresentationContent({
               {t('knowledgeCompilation.representationEmpty')}
             </div>
           )}
+          {!(loading && !data) &&
+            selectedTemplate?.kind === CompilationTemplateKind.Ontology && (
+              // The ontology's numbers and its ledger are page-level
+              // information, so they sit above the canvas rather than floating
+              // over it.
+              <div className="mt-4 flex shrink-0 flex-col gap-2">
+                <OntologyStats graph={selectedTemplate.ontology} />
+                <OntologyQualityPanel graph={selectedTemplate.ontology} />
+              </div>
+            )}
           {!(loading && !data) && templates.length > 0 && (
             <RepresentationRenderer
               template={selectedTemplate}
@@ -93,6 +114,9 @@ export function RepresentationContent({
               highlightNodeId={highlightNodeId}
               totalEntities={data?.total_entities}
               returnedEntities={data?.returned_entities}
+              datasetId={datasetId}
+              documentId={documentId}
+              templateId={selectedTemplateId}
             />
           )}
         </>

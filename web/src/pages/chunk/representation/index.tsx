@@ -1,4 +1,5 @@
 import { type ClickableNode } from '@/components/structure-graph/representation-renderer';
+import { RepresentationContent } from './representation-content';
 import { CompilationTemplateKind } from '@/constants/compilation';
 import { useFetchDocumentClaims } from '@/hooks/use-document-request';
 import { memo, useCallback, useEffect, useState } from 'react';
@@ -7,7 +8,7 @@ import type {
   EvidencePanelState,
 } from './components/claim-list';
 import { useGraphEntitySearch } from './hooks/use-graph-entity-search';
-import { RepresentationContent } from './representation-content';
+import { useGetKnowledgeSearchParams } from '@/hooks/route-hook';
 
 export type {
   ClaimsPanelState,
@@ -31,6 +32,11 @@ function Representation({
   onClaimsPanelChange,
   onEvidencePanelChange,
 }: RepresentationProps) {
+  // Both halves of the scope: the panel shows ONE document, so the ontology ABox
+  // has to be narrowed the same way. Without the document id the panel would
+  // list rows from other documents under this document's heading.
+  const { knowledgeId: datasetId, documentId } = useGetKnowledgeSearchParams();
+
   const [claimsLeaf, setClaimsLeaf] = useState<ClickableNode | null>(null);
   const [evidenceDetail, setEvidenceDetail] = useState<ClickableNode | null>(
     null,
@@ -175,6 +181,8 @@ function Representation({
     <RepresentationContent
       graphSearch={graphSearch}
       onNodeClick={handleNodeClickWithClaims}
+      datasetId={datasetId}
+      documentId={documentId}
     />
   );
 }

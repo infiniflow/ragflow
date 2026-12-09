@@ -361,7 +361,7 @@ func TestWriteChatbotRunEvent_ErrorCarriesSessionAlias(t *testing.T) {
 	body := rec.body.String()
 	if !strings.Contains(body, `"task_id":"sess-error"`) ||
 		!strings.Contains(body, `"session_id":"sess-error"`) {
-		t.Fatalf("error frame missing session-backed aliases: %s", body)
+		t.Fatalf("error frame missing session-backed Aliases: %s", body)
 	}
 }
 

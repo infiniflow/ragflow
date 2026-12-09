@@ -23,6 +23,12 @@ jest.mock('@/components/expandable-search-input', () => ({
   ExpandableSearchInput: () => <div data-testid="representation-search" />,
 }));
 
+// The ontology ABox needs the page's scope; the hook reads the router, which a
+// bare render() does not provide.
+jest.mock('@/hooks/route-hook', () => ({
+  useGetKnowledgeSearchParams: () => ({ knowledgeId: 'kb', documentId: 'doc' }),
+}));
+
 jest.mock('@/hooks/use-document-request', () => ({
   useFetchDocumentClaims: () => ({ data: undefined, loading: false }),
 }));
