@@ -35,7 +35,6 @@ interface ModelFieldItemProps {
   label: string;
   value: string;
   tooltip?: string;
-  isRequired?: boolean;
   onChange: (id: string, value: string) => void;
 }
 
@@ -44,7 +43,6 @@ function ModelFieldItem({
   value,
   tooltip,
   id,
-  isRequired,
   onChange,
 }: ModelFieldItemProps) {
   const { t } = useTranslate('setting');
@@ -52,7 +50,6 @@ function ModelFieldItem({
   return (
     <div className="flex gap-3 items-center">
       <label className="block text-sm font-normal text-text-secondary w-1/4 max-w-[150px]">
-        {isRequired && <span className="text-state-error">*</span>}
         {label}
         {tooltip && (
           <Tooltip>
@@ -73,7 +70,7 @@ function ModelFieldItem({
           onChange={(val) => onChange(id, val)}
           placeholder={t('selectModelPlaceholder')}
           showSearch
-          allowClear={id !== 'llm_id'}
+          allowClear
         />
       </div>
     </div>
@@ -104,7 +101,6 @@ function SystemSetting() {
       {
         id: 'llm_id',
         label: t('chatModel'),
-        isRequired: true,
         value: defaultModelDictionary.llm_id ?? '',
         tooltip: t('chatModelTip'),
       },

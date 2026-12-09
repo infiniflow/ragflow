@@ -5,7 +5,6 @@
 @layer base {
   :root {
     --background: 0 0% 100%;
-    --foreground: 222.2 47.4% 11.2%;
 
     --muted: 210 40% 96.1%;
     --muted-foreground: 215.4 16.3% 46.9%;
@@ -13,17 +12,10 @@
     --popover: 0 0% 100%;
     --popover-foreground: 222.2 47.4% 11.2%;
 
-    --border: 214.3 31.8% 91.4%;
     --input: 214.3 31.8% 91.4%;
-
-    --card: 0 0% 100%;
-    --card-foreground: 222.2 47.4% 11.2%;
 
     --primary: 222.2 47.4% 11.2%;
     --primary-foreground: 210 40% 98%;
-
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
 
     --accent: 210 40% 96.1%;
     --accent-foreground: 222.2 47.4% 11.2%;
@@ -35,29 +27,12 @@
 
     --radius: 0.5rem;
 
-    --background-inverse-standard: rgba(230, 227, 246, 0.15);
-    --background-inverse-standard-foreground: rgb(92, 81, 81);
-    --colors-background-neutral-standard: white;
-
-    --button-blue-text: rgb(22, 119, 255);
-
-    --colors-outline-sentiment-primary: rgba(127, 105, 255, 1);
-    --colors-outline-neutral-strong: rgba(112, 107, 107, 0.15);
-    --colors-outline-neutral-standard: rgba(53, 51, 65, 0.1);
-
-    --colors-text-neutral-strong: rgba(17, 16, 23, 1);
-    --colors-text-neutral-standard: rgba(152, 148, 176, 1);
-
     --sidebar-background: 0 0% 98%;
     --sidebar-foreground: 240 5.3% 26.1%;
-    --sidebar-primary: 240 5.9% 10%;
-    --sidebar-primary-foreground: 0 0% 98%;
     --sidebar-accent: 240 4.8% 95.9%;
     --sidebar-accent-foreground: 240 5.9% 10%;
     --sidebar-border: 220 13% 91%;
     --sidebar-ring: 217.2 91.2% 59.8%;
-
-    --background-inverse-strong: rgba(255, 255, 255, 0.15);
 
     --text-badge: rgba(151, 154, 171, 1);
 
@@ -130,8 +105,7 @@
   }
 
   .dark {
-    --background: rgba(11, 10, 18, 1);
-    --foreground: 213 31% 91%;
+    --background: 247.5 28.57% 5.49%;
 
     --muted: 223 47% 11%;
     --muted-foreground: 215.4 16.3% 56.9%;
@@ -142,17 +116,10 @@
     --popover: 224 71% 4%;
     --popover-foreground: 215 20.2% 65.1%;
 
-    --border: 216 34% 17%;
     --input: 216 34% 17%;
-
-    --card: 224 71% 4%;
-    --card-foreground: 213 31% 91%;
 
     --primary: 210 40% 98%;
     --primary-foreground: 222.2 47.4% 1.2%;
-
-    --secondary: 222.2 47.4% 11.2%;
-    --secondary-foreground: 210 40% 98%;
 
     --destructive: 0 63% 31%;
     --destructive-foreground: 210 40% 98%;
@@ -161,29 +128,10 @@
 
     --radius: 0.5rem;
 
-    --background-inverse-standard: rgba(230, 227, 246, 0.15);
-    --background-inverse-standard-foreground: rgba(255, 255, 255, 1);
-
-    --background-inverse-strong: rgba(255, 255, 255, 0.15);
-    --background-inverse-strong-foreground: rgba(255, 255, 255, 1);
-
-    --background-core-weak: rgb(101, 75, 248);
-
     --text-badge: rgba(151, 154, 171, 1);
-
-    --colors-background-neutral-standard: rgba(11, 10, 18, 1);
-
-    --colors-outline-sentiment-primary: rgba(146, 118, 255, 1);
-    --colors-outline-neutral-strong: rgba(255, 255, 255, 0.15);
-    --colors-outline-neutral-standard: rgba(230, 227, 246, 0.1);
-
-    --colors-text-neutral-strong: rgba(255, 255, 255, 1);
-    --colors-text-neutral-standard: rgba(230, 227, 246, 1);
 
     --sidebar-background: 240 5.9% 10%;
     --sidebar-foreground: 240 4.8% 95.9%;
-    --sidebar-primary: 224.3 76.3% 48%;
-    --sidebar-primary-foreground: 0 0% 100%;
     --sidebar-accent: 240 3.7% 15.9%;
     --sidebar-accent-foreground: 240 4.8% 95.9%;
     --sidebar-border: 240 3.7% 15.9%;
@@ -237,6 +185,11 @@
     font-feature-settings:
       'rlig' 1,
       'calt' 1;
+  }
+
+  tbody:not(:has(> tr > [rowspan])) > tr {
+    /* Clipping a row would hide cell content that spans into later rows. */
+    clip-path: inset(0 round 12px);
   }
 
   /* https://tailwindcss.com/docs/preflight */

@@ -428,8 +428,8 @@ func TestCrusoeListModelsReadsEndpointMetadata(t *testing.T) {
 	}
 	want := map[string]listed{
 		"openai/gpt-oss-120b":                           {types: "chat", contextLength: 131072, maxOutput: 131072},
-		"google/gemma-4-31b-it":                         {types: "chat,vision", contextLength: 262144, maxOutput: 262141},
-		"nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": {types: "chat,vision", contextLength: 262144, maxOutput: 262144},
+		"google/gemma-4-31b-it":                         {types: "chat,vlm", contextLength: 262144, maxOutput: 262141},
+		"nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": {types: "chat,vlm", contextLength: 262144, maxOutput: 262144},
 		"nvidia/Nemotron-3.5-Lightning-30B-A3B":         {types: "chat", contextLength: 262144, maxOutput: 262143},
 		"zai-org/GLM-5.3":                               {types: "chat", contextLength: 1048576},
 		"example/id-only":                               {types: "chat"},

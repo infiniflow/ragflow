@@ -33,6 +33,7 @@ import (
 	"testing"
 
 	"ragflow/internal/tokenizer"
+	"ragflow/internal/utility"
 )
 
 // joinModelNames extracts model names from a ListModelResponse slice and
@@ -605,8 +606,8 @@ func TestSiliconFlowProviderConfigLoadsCNAndIntlModelUnion(t *testing.T) {
 	if provider.ModelDriver.Name() != "SILICONFLOW" {
 		t.Errorf("ModelDriver.Name()=%q", provider.ModelDriver.Name())
 	}
-	if len(provider.Models) != 111 {
-		t.Fatalf("SILICONFLOW model count=%d, want 111", len(provider.Models))
+	if len(provider.Models) != 113 {
+		t.Fatalf("SILICONFLOW model count=%d, want 113", len(provider.Models))
 	}
 
 	for _, modelName := range []string{
@@ -648,8 +649,8 @@ func TestSiliconFlowProviderConfigLoadsCNAndIntlModelUnion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetModelByName Qwen3.6: %v", err)
 	}
-	if !visionModel.ModelTypeMap["chat"] || !visionModel.ModelTypeMap["vision"] {
-		t.Errorf("Qwen3.6 model types=%v, want chat+vision", visionModel.ModelTypes)
+	if !visionModel.ModelTypeMap["chat"] || !visionModel.ModelTypeMap["vlm"] {
+		t.Errorf("Qwen3.6 model types=%v, want chat+vlm", visionModel.ModelTypes)
 	}
 
 	glm53, err := pm.GetModelByName("SILICONFLOW", "zai-org/GLM-5.3")
@@ -670,8 +671,8 @@ func TestSiliconFlowProviderConfigLoadsCNAndIntlModelUnion(t *testing.T) {
 	if qwen38.ContextLength == nil || *qwen38.ContextLength != 262144 {
 		t.Errorf("Qwen3.8-27B context_length=%v, want 262144", qwen38.ContextLength)
 	}
-	if !qwen38.ModelTypeMap["chat"] || !qwen38.ModelTypeMap["vision"] {
-		t.Errorf("Qwen3.8-27B model types=%v, want chat+vision", qwen38.ModelTypes)
+	if !qwen38.ModelTypeMap["chat"] || !qwen38.ModelTypeMap["vlm"] {
+		t.Errorf("Qwen3.8-27B model types=%v, want chat+vlm", qwen38.ModelTypes)
 	}
 
 	for _, limits := range []struct {
@@ -737,8 +738,8 @@ func TestSiliconFlowProviderConfigLoadsCNAndIntlModelUnion(t *testing.T) {
 	if *kimiK26.MaxOutput != 65536 || *kimiK26.ContextLength != 262144 {
 		t.Errorf("Kimi-K2.6 max_output=%d context_length=%d", *kimiK26.MaxOutput, *kimiK26.ContextLength)
 	}
-	if !kimiK26.ModelTypeMap["chat"] || !kimiK26.ModelTypeMap["vision"] {
-		t.Errorf("Kimi-K2.6 model types=%v, want chat+vision", kimiK26.ModelTypes)
+	if !kimiK26.ModelTypeMap["chat"] || !kimiK26.ModelTypeMap["vlm"] {
+		t.Errorf("Kimi-K2.6 model types=%v, want chat+vlm", kimiK26.ModelTypes)
 	}
 
 	glm51, err := pm.GetModelByName("SiliconFlow", "Pro/zai-org/GLM-5.1")
@@ -770,7 +771,7 @@ func TestAllModelsCatalogHasNoDuplicateKeys(t *testing.T) {
 		t.Fatalf("detector control: got %d duplicates (%v), want 3 (a, c, e)", len(dups), dups)
 	}
 
-	target := filepath.Join(findRepoRoot(), "conf", "all_models.json")
+	target := filepath.Join(utility.ConfDir(), "all_models.json")
 	data, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read %s: %v", target, err)
@@ -874,7 +875,7 @@ func lineAtOffset(data []byte, offset int64) int {
 // definitions, and the duplicate key meant the column the doc-delete fix (#17685) added -
 // with its analyzer - never took effect.
 func TestConfFilesHaveNoDuplicateKeys(t *testing.T) {
-	confDir := filepath.Join(findRepoRoot(), "conf")
+	confDir := utility.ConfDir()
 	var files []string
 	err := filepath.WalkDir(confDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -927,7 +928,7 @@ func TestAllModelsCatalogTokenizerTagsAreKnown(t *testing.T) {
 		t.Fatal("tokenizer.CounterStatuses reports no counters; the check would pass vacuously")
 	}
 
-	target := filepath.Join(findRepoRoot(), "conf", "all_models.json")
+	target := filepath.Join(utility.ConfDir(), "all_models.json")
 	data, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read %s: %v", target, err)

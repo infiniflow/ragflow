@@ -1,0 +1,210 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package service
+
+import (
+	"context"
+	"sort"
+
+	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+)
+
+// MetadataFieldType is the value type of one metadata field, as the retrieval
+// filter UI needs it: the operators it may offer depend on the type.
+type MetadataFieldType struct {
+	// Type is one of common.MetadataTypeString/Number/Time/List, merged from the
+	// dataset's declarations and its recorded rows. A list from either source
+	// wins, because that is what decides membership vs substring. Empty means the
+	// field is unknown, and the caller may offer every operator.
+	Type string `json:"type"`
+}
+
+// MetadataFieldTypesFromRecords infers each field's type from stored metadata
+// records. A field with any list value is a list - a list can hold the scalar
+// values a legacy row wrote, so the collection side wins. Scalar types keep the
+// most common one, with an alphabetical tie-break for determinism.
+//
+// The answer becomes a recorded type when it is backfilled into the registry, so
+// it is an inference (common.InferMetadataValueType), not an observation: a value
+// that only looks like a timestamp counts as text, because a text field declared
+// time would refuse every later value of the key that is not a timestamp. A field
+// that really holds dates is declared as time, and the declaration - not the
+// stored values - is what types it.
+func MetadataFieldTypesFromRecords(records []map[string]interface{}) map[string]MetadataFieldType {
+	counts := make(map[string]map[string]int)
+	multi := make(map[string]bool)
+
+	for _, record := range records {
+		fields, err := ExtractMetaFields(record)
+		if err != nil || len(fields) == 0 {
+			continue
+		}
+		for key, value := range fields {
+			if value == nil {
+				continue
+			}
+			// Inferred, not observed: these answers are written into the registry
+			// by the backfill, so a value that only looks like a timestamp must
+			// not become a time contract the key's next value would fail.
+			switch fieldType := common.InferMetadataValueType(value); fieldType {
+			case "":
+				continue
+			case common.MetadataTypeList:
+				multi[key] = true
+			default:
+				if counts[key] == nil {
+					counts[key] = make(map[string]int)
+				}
+				counts[key][fieldType]++
+			}
+		}
+	}
+
+	out := make(map[string]MetadataFieldType, len(counts)+len(multi))
+	for key, fieldCounts := range counts {
+		fieldType := dominantMetadataType(fieldCounts)
+		if multi[key] {
+			fieldType = common.MetadataTypeList
+		}
+		out[key] = MetadataFieldType{Type: fieldType}
+	}
+	for key := range multi {
+		if _, ok := out[key]; !ok {
+			out[key] = MetadataFieldType{Type: common.MetadataTypeList}
+		}
+	}
+	return out
+}
+
+// dominantMetadataType picks the most frequent type, alphabetically first on a
+// tie so two requests over the same records answer the same thing.
+func dominantMetadataType(counts map[string]int) string {
+	names := make([]string, 0, len(counts))
+	for name := range counts {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	best := common.MetadataTypeString
+	maxCount := 0
+	for _, name := range names {
+		if counts[name] > maxCount {
+			maxCount = counts[name]
+			best = name
+		}
+	}
+	return best
+}
+
+// declaredMetadataTypes merges the metadata types the given datasets declare in
+// their parser config, walking the requested order. Unknown datasets are
+// skipped and fields without a usable declaration are omitted.
+func (s *MetadataService) declaredMetadataTypes(ctx context.Context, kbIDs []string) (map[string]string, error) {
+	declared := make(map[string]string)
+	if s == nil || s.kbDAO == nil || dao.DB == nil || len(kbIDs) == 0 {
+		return declared, nil
+	}
+	// One batched read for the whole request: this runs on retrieval hot paths,
+	// where a per-dataset GetByID would be an N+1. The metadata scan groups the
+	// same IDs by tenant through the same DAO, so the rows are already needed.
+	kbs, err := s.kbDAO.GetByIDs(ctx, dao.DB, kbIDs)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*entity.Knowledgebase, len(kbs))
+	for _, kb := range kbs {
+		if kb != nil {
+			byID[kb.ID] = kb
+		}
+	}
+	// Walk the requested order, not the query's row order, so the same request
+	// resolves the same way.
+	for _, kbID := range kbIDs {
+		kb, ok := byID[kbID]
+		if !ok {
+			continue
+		}
+		for key, fieldType := range common.DeclaredMetadataTypes(kb.ParserConfig) {
+			mergeDeclaredMetadataType(declared, key, fieldType)
+		}
+	}
+	return declared, nil
+}
+
+// GetMetadataFieldTypes returns the type of every metadata field the datasets
+// declare or already recorded, without reading the stored values. A key neither
+// source knows is left out, and the caller treats it as unknown. A list declared
+// or recorded by either source wins, because that is what decides membership vs
+// substring. The set spans all requested datasets.
+func (s *MetadataService) GetMetadataFieldTypes(ctx context.Context, kbIDs []string) (map[string]MetadataFieldType, error) {
+	if len(kbIDs) == 0 {
+		return map[string]MetadataFieldType{}, nil
+	}
+
+	declared, err := s.declaredMetadataTypes(ctx, kbIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Only declarations and existing rows are read: a declared field becomes a row
+	// on its first write, so the registry already covers the fields the datasets
+	// have, and the stored values do not have to be scanned. A key neither source
+	// knows is left out, which the caller reads as "unknown" and offers every
+	// operator for.
+	result := map[string]MetadataFieldType{}
+	if s.metadataFieldDAO != nil {
+		rows, err := s.metadataFieldDAO.ListByKBs(ctx, dao.DB, kbIDs, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			entry := result[row.Key]
+			if entry.Type == common.MetadataTypeList {
+				continue
+			}
+			entry.Type = row.Type
+			result[row.Key] = entry
+		}
+	}
+
+	for key, fieldType := range declared {
+		// A declared scalar loses to a list an older row still holds, because
+		// that is what decides membership vs substring.
+		entry := result[key]
+		if entry.Type != common.MetadataTypeList {
+			entry.Type = fieldType
+		}
+		result[key] = entry
+	}
+	return result, nil
+}
+
+// mergeDeclaredMetadataType folds one dataset's declaration into the merged
+// map. A declared list absorbs a scalar declaration (the list can hold those
+// values); two scalar declarations keep the first one, so the answer stays
+// stable across request ordering.
+func mergeDeclaredMetadataType(merged map[string]string, key, fieldType string) {
+	existing, ok := merged[key]
+	if !ok {
+		merged[key] = fieldType
+		return
+	}
+	if existing == common.MetadataTypeList || fieldType == common.MetadataTypeList {
+		merged[key] = common.MetadataTypeList
+	}
+}

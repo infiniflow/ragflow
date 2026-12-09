@@ -210,7 +210,7 @@ Write in the same language as the source text. Do not translate content.
 Return only markdown.`
 
 const wikiRefineWriterUserTemplate = `## Task
-{action} the following wiki page.
+Generate the complete page as a replacement. Page identity action: {action}.
 
 ## Page specification
 - Slug: {slug}
@@ -223,7 +223,7 @@ const wikiRefineWriterUserTemplate = `## Task
 ## Related KB pages (cross-link only those that are also in the available pages list above)
 {related_kb_pages}
 
-{existing_section}
+{previous_draft_section}
 
 ## Source document text
 {source_context}
@@ -232,21 +232,9 @@ const wikiRefineWriterUserTemplate = `## Task
 {evidence_blocks}
 
 ## Instructions
-Write the complete wiki page in markdown based on the source text above.
+Write the complete wiki page in markdown based on the source text and evidence above. If a previous draft is provided, use it only to retain information from earlier source batches in this run. Replace the previously stored page content; do not append to it.
 Cross-link to other pages using [[slug]] or [[slug|display text]] and only use slugs from the available pages list.
 Return only the markdown content.`
-
-const wikiRefineMergeSystem = `You are a wiki page merger. You receive two versions of the same wiki page:
-- EXISTING: the current version in the knowledge base.
-- INCOMING: a new version generated from a different source document.
-
-Produce one unified page that preserves all factual content from both versions.
-- Keep all facts, numbers, procedures, and named entities from both versions.
-- Remove exact duplicates.
-- Preserve and normalize [[wikilinks]].
-- Keep the same language as the existing page.
-- Do not summarize or condense away factual detail.
-- Return only markdown.`
 
 func formatWikiChunkBatch(docID string, batch []common.Chunk) (string, []string) {
 	var b strings.Builder
@@ -363,6 +351,18 @@ func wikiTemplateCustomRules(parserConfig map[string]any, language string) strin
 func wikiTemplateFields(parserConfig map[string]any, section string) []any {
 	cfg := common.GetMap(parserConfig, section)
 	if len(cfg) == 0 {
+		switch strings.ToLower(section) {
+		case "entity":
+			cfg = configSectionFrom(parserConfig, "entity", "EntitySpecification", "entity_specification", "entitySpecification")
+		case "relation":
+			cfg = configSectionFrom(parserConfig, "relation", "RelationSpecification", "relation_specification", "relationSpecification")
+		case "concept":
+			cfg = configSectionFrom(parserConfig, "concept", "ConceptSpecification", "concept_specification", "conceptSpecification")
+		case "claim":
+			cfg = configSectionFrom(parserConfig, "claim", "ClaimSpecification", "claim_specification", "claimSpecification")
+		}
+	}
+	if len(cfg) == 0 {
 		return nil
 	}
 	if fields, ok := cfg["fields"].([]any); ok {
@@ -374,6 +374,20 @@ func wikiTemplateFields(parserConfig map[string]any, section string) []any {
 			out = append(out, f)
 		}
 		return out
+	}
+	return nil
+}
+
+func configSectionFrom(parserConfig map[string]any, keys ...string) map[string]any {
+	if parserConfig == nil {
+		return nil
+	}
+	for _, k := range keys {
+		if v := common.Get(parserConfig, k); v != nil {
+			if m := common.GetMap(parserConfig, k); m != nil {
+				return m
+			}
+		}
 	}
 	return nil
 }

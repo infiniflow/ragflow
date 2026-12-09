@@ -18,13 +18,18 @@ package agentic_rag
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/session"
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+
+	"ragflow/internal/agent/runtime"
+	"ragflow/internal/entity/models"
 )
 
 // newTestConversation returns a conversation over a fresh in-memory store,
@@ -203,9 +208,9 @@ func TestConversationTurnMessagesSeedsOnce(t *testing.T) {
 func TestConversationLastAssistant(t *testing.T) {
 	conv := newTestConversation()
 	const deliverable = "## Reasoning Chain\n- Clue: b\n\nFinal Answer: **14 人**"
-	// The predicate is local on purpose: this shared test exercises the
-	// conversation's lastAssistant walk, not the edition-specific answer-line
-	// contract (hasAnswerLine lives with the delivery gate in the EE build).
+	// The predicate is local on purpose: this test exercises the
+	// conversation's lastAssistant walk, not any particular answer-line
+	// contract.
 	carriesAnswer := func(s string) bool { return strings.Contains(s, "Final Answer:") }
 	agent := &scriptedSessionAgent{out: func(turn int) string {
 		if turn == 1 {
@@ -240,5 +245,40 @@ func TestConversationHeadOnEmptySession(t *testing.T) {
 	}
 	if got := conv.lastAssistant(context.Background(), func(*schema.Message) bool { return true }); got != "" {
 		t.Errorf("empty conversation has no assistant message, got %q", got)
+	}
+}
+
+func TestRunPreservesUserImageAttachments(t *testing.T) {
+	setupTestConfig(t)
+	runtime.SetRetrievalService(newCaptureService())
+	t.Cleanup(func() { runtime.SetRetrievalService(nil) })
+
+	const uri = "data:image/png;base64,iVBORw0KGgo="
+	var seenImage bool
+	driver := &retrievalToolDriver{respond: func(msgs []models.Message, _ *models.ChatConfig) *models.ChatResponse {
+		raw, _ := json.Marshal(msgs)
+		seenImage = seenImage || strings.Contains(string(raw), uri)
+		answer := "Answer describing the attached image."
+		return &models.ChatResponse{Answer: &answer}
+	}}
+	name := driver.Name()
+
+	userMsg := schema.UserMessage("What is in this image?")
+	userMsg.UserInputMultiContent = []schema.MessageInputPart{
+		{Type: schema.ChatMessagePartTypeText, Text: "What is in this image?"},
+		{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: new(uri)}}},
+	}
+
+	answer, err := Run(t.Context(), Input{
+		Model:         models.NewEinoChatModel(models.NewChatModel(driver, &name, &models.APIConfig{}), nil),
+		TemplateID:    "smart-reasoning",
+		TenantID:      "tenant",
+		Tools:         []tool.BaseTool{NewThinkTool()},
+		Messages:      []*schema.Message{userMsg},
+		MaxIterations: 2,
+		OnDelta:       func(string, string) {},
+	})
+	if err != nil || answer == "" || !seenImage {
+		t.Fatalf("Run: answer=%q err=%v seenImage=%v", answer, err, seenImage)
 	}
 }

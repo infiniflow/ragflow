@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
 	"ragflow/internal/utility"
 )
 
@@ -133,27 +134,13 @@ func requireStringText(ck map[string]any) (string, error) {
 	return text, nil
 }
 
-// cleanupConsumedChunkFields materializes the stored array form of the
-// questions/keywords fields (when the upstream Tokenizer did not already set
-// them) and strips the consumed source fields (questions/keywords/summary)
-// before persist. This is persist-schema mapping, NOT linguistic tokenization:
-// question_tks / important_tks / content_ltks are owned by the Tokenizer
-// component; the executor no longer falls back to producing them.
+// cleanupConsumedChunkFields strips the pipeline-only source fields
+// (questions/keywords/summary) before persist. The stored question_kwd /
+// important_kwd arrays and question_tks / important_tks / content_ltks are
+// owned by the Tokenizer component; the executor does not produce them.
 func cleanupConsumedChunkFields(ck map[string]any) {
-	if q, ok := ck["questions"].(string); ok {
-		if _, has := ck["question_kwd"]; !has {
-			ck["question_kwd"] = utility.SplitQuestions(q)
-		}
-	}
 	delete(ck, "questions")
-
-	if kws, ok := ck["keywords"].(string); ok {
-		if _, has := ck["important_kwd"]; !has {
-			ck["important_kwd"] = utility.SplitKeywords(kws)
-		}
-	}
 	delete(ck, "keywords")
-
 	delete(ck, "summary")
 }
 
@@ -176,7 +163,7 @@ func cleanupConsumedChunkFields(ck map[string]any) {
 // the index.
 var pipelineOnlyFields = []string{
 	"tk_nums", "layout", "layout_type", "layoutno", "image", "media_ref",
-	"context_above", "context_below", "page_number", "_preserve_order",
+	"context_above", "context_below", entity.DOCXCellContextKey, "page_number", "_preserve_order",
 	"table_id", "sheet", "sheet_index", "headers", "cells",
 	"row_start", "row_end", "col_start", "col_end",
 	"embedding_text", "_managed_metadata_keys",

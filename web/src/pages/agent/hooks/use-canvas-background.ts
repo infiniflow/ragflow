@@ -3,6 +3,7 @@ import {
   CanvasBackgroundSetting,
   canvasBackgroundFromGlobals,
   readStoredCanvasBackground,
+  rememberCanvasBackground,
   writeStoredCanvasBackground,
 } from '@/components/canvas/canvas-background';
 import {
@@ -12,7 +13,7 @@ import {
 } from '@/hooks/use-agent-request';
 import { IFlow } from '@/interfaces/database/agent';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useParams } from 'react-router';
 import { useBuildDslData } from './use-build-dsl';
 
@@ -24,13 +25,17 @@ export function useCanvasBackground() {
   const queryClient = useQueryClient();
   const pendingSave = useRef(Promise.resolve());
   const loaded = Boolean(data?.id);
-  const fetched = canvasBackgroundFromGlobals(data?.dsl?.globals);
+  const globals = data?.dsl?.globals;
+  const fetched = useMemo(
+    () => canvasBackgroundFromGlobals(globals),
+    [globals],
+  );
   const setting = loaded ? fetched : (readStoredCanvasBackground(id) ?? null);
 
   useEffect(() => {
     if (!loaded || !id) return;
     writeStoredCanvasBackground(id, fetched);
-  }, [fetched.color, fetched.image, fetched.mode, id, loaded]);
+  }, [fetched, id, loaded]);
 
   const update = useCallback(
     (next: CanvasBackgroundSetting) => {
@@ -42,6 +47,7 @@ export function useCanvasBackground() {
           [CanvasBackgroundGlobalKey]: next,
         };
         writeStoredCanvasBackground(id, next);
+        rememberCanvasBackground(id, next);
         const detailKey = AgentKeys.detail(id);
         const previous = queryClient.getQueryData<IFlow>(detailKey);
         queryClient.setQueryData<IFlow>(detailKey, (current) => {
@@ -58,13 +64,21 @@ export function useCanvasBackground() {
           };
         });
         const restore = () => {
-          queryClient.setQueryData(detailKey, previous);
-          if (previous?.dsl) {
-            writeStoredCanvasBackground(
-              id,
-              canvasBackgroundFromGlobals(previous.dsl.globals),
-            );
+          const current = queryClient.getQueryData<IFlow>(detailKey);
+          const currentSetting = canvasBackgroundFromGlobals(
+            current?.dsl?.globals,
+          );
+          if (
+            currentSetting.mode !== next.mode ||
+            currentSetting.color !== next.color ||
+            currentSetting.image !== next.image
+          ) {
+            return;
           }
+          queryClient.setQueryData(detailKey, previous);
+          const restored = canvasBackgroundFromGlobals(previous?.dsl?.globals);
+          writeStoredCanvasBackground(id, restored);
+          rememberCanvasBackground(id, restored);
         };
         try {
           const response = await saveAgent({ id, title: data.title, dsl });
@@ -81,7 +95,7 @@ export function useCanvasBackground() {
       );
       return task;
     },
-    [buildDslData, data?.title, id, queryClient, saveAgent],
+    [buildDslData, data, id, queryClient, saveAgent],
   );
 
   return { setting, update };

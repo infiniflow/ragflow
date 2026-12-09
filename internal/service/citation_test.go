@@ -20,11 +20,126 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"ragflow/internal/agentic_rag"
+	"ragflow/internal/engine"
+	enginetypes "ragflow/internal/engine/types"
 )
+
+type fakeCitationEngine struct {
+	engine.DocEngine
+	requests []*enginetypes.SearchRequest
+	chunks   []map[string]interface{}
+}
+
+func (e *fakeCitationEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	e.requests = append(e.requests, req)
+	docIDs, _ := req.Filter["doc_id"].([]string)
+	result := &enginetypes.SearchResult{}
+	for _, chunk := range e.chunks {
+		docID, _ := chunk["doc_id"].(string)
+		if docIDs == nil || slices.Contains(docIDs, docID) {
+			result.Chunks = append(result.Chunks, chunk)
+		}
+	}
+	return result, nil
+}
+
+func useCitationTestEngine(t *testing.T, de *fakeCitationEngine) {
+	t.Helper()
+	previous := citationDocEngine
+	citationDocEngine = func() engine.DocEngine { return de }
+	t.Cleanup(func() { citationDocEngine = previous })
+}
+
+func TestFetchChunksByIDsAppliesDocumentScope(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		bindScope  bool
+		docIDs     []string
+		wantSearch bool
+	}{
+		{name: "unbound", wantSearch: true},
+		{name: "nil scope", bindScope: true, wantSearch: true},
+		{name: "empty scope", bindScope: true, docIDs: []string{}},
+		{name: "matching document", bindScope: true, docIDs: []string{"allowed-doc"}, wantSearch: true},
+		{name: "manual no match", bindScope: true, docIDs: []string{NoMatchDocIDSentinel}, wantSearch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			de := &fakeCitationEngine{}
+			useCitationTestEngine(t, de)
+			ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb1": "tenant-1"})
+			if tc.bindScope {
+				ctx = agentic_rag.WithDocumentScope(ctx, tc.docIDs)
+			}
+			datasetIDs, chunkIDs := []string{"kb1"}, []string{"c-pdf", "c-txt"}
+			got := fetchChunksByIDs(ctx, datasetIDs, chunkIDs)
+			if !tc.wantSearch {
+				if got != nil || len(de.requests) != 0 {
+					t.Fatalf("empty scope returned %v and made %d searches", got, len(de.requests))
+				}
+				return
+			}
+			if len(de.requests) != 1 {
+				t.Fatalf("made %d searches, want 1", len(de.requests))
+			}
+			req := de.requests[0]
+			wantFilter := map[string]interface{}{"id": chunkIDs}
+			if tc.docIDs != nil {
+				wantFilter["doc_id"] = tc.docIDs
+			}
+			if !slices.Equal(req.KbIDs, datasetIDs) || !reflect.DeepEqual(req.Filter, wantFilter) {
+				t.Fatalf("search datasets and filter = %v, %v, want %v, %v", req.KbIDs, req.Filter, datasetIDs, wantFilter)
+			}
+		})
+	}
+}
+
+func TestBuildCodexReferenceAppliesDocumentScope(t *testing.T) {
+	useCitationTestEngine(t, &fakeCitationEngine{chunks: []map[string]interface{}{
+		{"id": "c-pdf", "doc_id": "allowed-doc", "docnm_kwd": "allowed.pdf"},
+		{"id": "c-txt", "doc_id": "excluded-doc", "docnm_kwd": "excluded.txt"},
+	}})
+	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb1": "tenant-1"})
+	ctx = agentic_rag.WithDocumentScope(ctx, []string{"allowed-doc"})
+	answer := "PDF evidence. (doc: allowed.pdf, doc_id: allowed-doc, chunk_id: c-pdf, snippet: \"PDF evidence\")\n" +
+		"TXT evidence. (doc: excluded.txt, doc_id: excluded-doc, chunk_id: c-txt, snippet: \"TXT evidence\")"
+
+	ref, marked := (&ChatPipelineService{}).buildCodexReference(ctx, "tenant-1", []string{"kb1"}, answer)
+	chunks, ok := ref["chunks"].([]map[string]interface{})
+	if !ok || len(chunks) != 1 || chunks[0]["id"] != "c-pdf" || chunks[0]["document_name"] != "allowed.pdf" {
+		t.Fatalf("citation chunks = %v, want only the allowed PDF chunk", ref["chunks"])
+	}
+	wantAggs := []interface{}{map[string]interface{}{"doc_id": "allowed-doc", "doc_name": "allowed.pdf", "count": 1}}
+	if !reflect.DeepEqual(ref["doc_aggs"], wantAggs) {
+		t.Fatalf("citation documents = %v, want %v", ref["doc_aggs"], wantAggs)
+	}
+	if !strings.HasPrefix(marked, "PDF evidence. [ID:0]\n") || strings.Count(marked, "[ID:") != 1 {
+		t.Fatalf("citation markers do not match the PDF reference at index 0: %q", marked)
+	}
+}
+
+func TestBuildAgenticReferenceAppliesDocumentScope(t *testing.T) {
+	de := &fakeCitationEngine{chunks: []map[string]interface{}{
+		{"id": "c-pdf", "doc_id": "allowed-doc", "docnm_kwd": "allowed.pdf"},
+	}}
+	useCitationTestEngine(t, de)
+	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb1": "tenant-1"})
+	docIDs := []string{"allowed-doc"}
+	answer := `PDF evidence. (doc: allowed.pdf, doc_id: allowed-doc, chunk_id: c-pdf, snippet: "PDF evidence")`
+	ref, marked := (&ChatPipelineService{}).buildAgenticReference(ctx, []string{"kb1"}, docIDs, answer, agentic_rag.NewEvidenceRegistry())
+	if len(de.requests) != 1 || !reflect.DeepEqual(de.requests[0].Filter["doc_id"], docIDs) {
+		t.Fatalf("citation lookup did not apply document scope %v: %v", docIDs, de.requests)
+	}
+	chunks, ok := ref["chunks"].([]map[string]interface{})
+	if !ok || len(chunks) != 1 || chunks[0]["id"] != "c-pdf" || marked != "PDF evidence. [ID:0]" {
+		t.Fatalf("expected the allowed chunk at citation index 0, got reference %v and answer %q", ref, marked)
+	}
+}
 
 func TestBuildAgenticReferenceRetainsWebChunkCitations(t *testing.T) {
 	for _, answer := range []string{
@@ -38,7 +153,7 @@ func TestBuildAgenticReferenceRetainsWebChunkCitations(t *testing.T) {
 			registry.StampWebResult(web)
 			registry.StampWebResult(agentic_rag.WebResult{URL: "https://example.com/uncited", Content: "Other facts."})
 			s := &ChatPipelineService{}
-			reference, marked := s.buildAgenticReference(t.Context(), []string{"kb"}, answer, registry)
+			reference, marked := s.buildAgenticReference(t.Context(), []string{"kb"}, nil, answer, registry)
 			if !strings.Contains(marked, "[ID:0]") || strings.Contains(marked, "[ID:1]") {
 				t.Errorf("citation was not compacted to its reference position: %q", marked)
 			}

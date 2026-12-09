@@ -8,6 +8,11 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { Paintbrush } from 'lucide-react';
 import { ChangeEvent, useCallback, useState } from 'react';
@@ -18,7 +23,7 @@ export function CanvasBackgroundControl({
   onChange,
 }: {
   setting: CanvasBackgroundSetting;
-  onChange: (next: CanvasBackgroundSetting) => void;
+  onChange: (next: CanvasBackgroundSetting) => void | Promise<unknown>;
 }) {
   const { t } = useTranslation();
   const [imageError, setImageError] = useState(false);
@@ -44,22 +49,32 @@ export function CanvasBackgroundControl({
         setImageError(true);
         return;
       }
-      await onChange({ mode: 'image', image, color: setting.color });
+      try {
+        await onChange({ mode: 'image', image, color: setting.color });
+      } catch {
+        // Conversion succeeded. Save failures roll back in the hook and must
+        // not be reported as an oversized image.
+      }
     },
     [onChange, setting.color],
   );
 
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className="react-flow__controls-button !m-0 !box-border !flex !size-8 !items-center !justify-center !border-y-0 !border-l-0 !border-r !border-solid !border-border-button !bg-transparent !p-0 text-text-primary last:!border-r-0 hover:!bg-bg-base-hover"
-          aria-label={t('flow.canvasBackground')}
-        >
-          <Paintbrush className="!h-3 !w-3 !fill-none" />
-        </button>
-      </PopoverTrigger>
+      <Tooltip>
+        <PopoverTrigger asChild>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              className="react-flow__controls-button"
+              aria-label={t('flow.canvasBackground')}
+            >
+              <Paintbrush className="!fill-none" />
+            </button>
+          </TooltipTrigger>
+        </PopoverTrigger>
+        <TooltipContent>{t('flow.canvasBackground')}</TooltipContent>
+      </Tooltip>
       <PopoverContent side="top" align="end" className="w-64 space-y-3 p-3">
         <p className="text-sm font-medium">{t('flow.canvasBackground')}</p>
         <div className="space-y-2">

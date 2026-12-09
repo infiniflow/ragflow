@@ -89,10 +89,10 @@ function TreeSelectRow({
     <div>
       <div
         className={cn(
-          'flex items-center rounded-sm cursor-pointer text-sm',
-          'hover:bg-accent transition-colors',
+          'flex items-center rounded-xl cursor-pointer text-sm',
+          'hover:bg-card-soft transition-colors',
           !leaf && 'text-text-primary font-medium',
-          selected && 'bg-accent text-accent-foreground',
+          selected && 'bg-bg-card',
           node.disabled && 'opacity-50 pointer-events-none',
         )}
         style={{

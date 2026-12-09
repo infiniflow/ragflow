@@ -131,6 +131,7 @@ const ReadonlyEdgeTypes = {
 };
 
 interface IProps {
+  className?: string;
   drawerVisible?: boolean;
   hideDrawer?: () => void;
   readOnly?: boolean;
@@ -139,6 +140,7 @@ interface IProps {
 const NoopDrawer = () => {};
 
 function AgentCanvas({
+  className,
   drawerVisible = false,
   hideDrawer = NoopDrawer,
   readOnly = false,
@@ -325,7 +327,7 @@ function AgentCanvas({
       currentEventListWithoutMessageById,
     });
   return (
-    <div className={cn(styles.canvasWrapper, 'pr-5 pb-5')}>
+    <div className={cn(styles.canvasWrapper, 'h-[calc(100%-64px)]', className)}>
       <svg
         xmlns="http://www.w3.org/2000/svg"
         style={{ position: 'absolute', top: 10, left: 0 }}
@@ -403,18 +405,17 @@ function AgentCanvas({
             onBeforeDelete={handleBeforeDelete}
             panActivationKeyCode={null}
           >
-            {canvasBackground.setting ? (
-              <AgentBackground
-                setting={canvasBackground.setting}
-              ></AgentBackground>
-            ) : null}
-            {canvasBackground.setting?.mode === 'default' ? (
+            <AgentBackground
+              setting={canvasBackground.setting}
+            ></AgentBackground>
+            {!canvasBackground.setting ||
+            canvasBackground.setting.mode === 'default' ? (
               <Spotlight className="z-0" opcity={0.7} coverage={70} />
             ) : null}
             <Controls
               position={'bottom-center'}
               orientation="horizontal"
-              className="bg-bg-base h-auto w-auto !flex !flex-row !items-stretch !gap-0 rounded-md [&>button]:!m-0 [&>button]:bg-transparent [&>button]:!box-border [&>button]:!flex [&>button]:!size-8 [&>button]:!items-center [&>button]:!justify-center [&>button]:!border-y-0 [&>button]:!border-l-0 [&>button]:!border-r [&>button]:!border-solid [&>button]:!border-border-button [&>button]:!p-0 [&>button]:text-text-primary [&>button]:hover:bg-bg-base-hover [&>button]:hover:text-text-primary [&>button]:active:bg-bg-base-active [&>button]:last:!border-r-0 [&_svg]:!h-3 [&_svg]:!w-3 [&_svg]:!max-h-3 [&_svg]:!max-w-3"
+              className="bg-bg-base px-4 py-2 h-auto w-auto [&>button]:bg-transparent [&>button]:border-0 [&>button]:text-text-primary [&>button]:hover:bg-bg-base-hover [&>button]:hover:text-text-primary [&>button]:active:bg-bg-base-active [&>button]:p-0 [&>button]:size-4 gap-2.5 rounded-md"
             >
               {!readOnly && (
                 <CanvasBackgroundControl

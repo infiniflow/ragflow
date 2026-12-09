@@ -90,7 +90,7 @@ func TestResolveModelConfigForStoredMistralOCRProvider(t *testing.T) {
 		{name: "catalog composite", modelRef: "mistral-ocr-2512@default@Mistral OCR", wantModel: "mistral-ocr-2512"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, modelName, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, tc.modelRef)
+			driver, modelName, _, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, tc.modelRef)
 			if err != nil {
 				t.Fatalf("resolve %q: %v", tc.modelRef, err)
 			}
@@ -144,7 +144,7 @@ func TestResolveModelConfigForStoredUnlimitedOCRProvider(t *testing.T) {
 		{name: "enrolled composite", modelRef: "Unlimited-OCR-2@default@Unlimited-OCR-2", wantModel: "Unlimited-OCR-2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, modelName, apiConfig, _, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, tc.modelRef)
+			driver, modelName, _, apiConfig, _, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, tc.modelRef)
 			if err != nil {
 				t.Fatalf("resolve %q: %v", tc.modelRef, err)
 			}
@@ -174,7 +174,7 @@ func TestResolveModelConfigForStoredUnlimitedOCRProvider(t *testing.T) {
 	})
 
 	t.Run("resolveTenantOCRModelByProvider directly", func(t *testing.T) {
-		driver, modelName, _, _, err := defaultResolveTenantOCRModelByProvider(t.Context(), db, "tenant-1", "Unlimited-OCR-2")
+		driver, modelName, _, _, _, err := defaultResolveTenantOCRModelByProvider(t.Context(), db, "tenant-1", "Unlimited-OCR-2")
 		if err != nil {
 			t.Fatalf("defaultResolveTenantOCRModelByProvider: %v", err)
 		}
@@ -192,7 +192,7 @@ func TestResolveModelConfigForStoredUnlimitedOCRProvider(t *testing.T) {
 		}
 		defer db.Model(&entity.TenantModel{}).Where("id = ?", "model-unlimited-ocr").Update("status", "active")
 
-		_, _, _, _, err := defaultResolveTenantOCRModelByProvider(t.Context(), db, "tenant-1", "Unlimited-OCR-2")
+		_, _, _, _, _, err := defaultResolveTenantOCRModelByProvider(t.Context(), db, "tenant-1", "Unlimited-OCR-2")
 		if err == nil {
 			t.Fatal("expected error for disabled model, got nil")
 		}
@@ -224,8 +224,8 @@ func TestResolveModelConfigInaccessibleIDs(t *testing.T) {
 				}
 			}
 			counts := imageOCRModelLookupCounts(t, db)
-			_, _, _, _, missingErr := defaultResolveModelConfig(t.Context(), db, "tenant-2", entity.ModelTypeOCR, "missing-model")
-			driver, name, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-2", entity.ModelTypeOCR, "model-b")
+			_, _, _, _, _, missingErr := defaultResolveModelConfig(t.Context(), db, "tenant-2", entity.ModelTypeOCR, "missing-model")
+			driver, name, _, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-2", entity.ModelTypeOCR, "model-b")
 			if missingErr == nil || err == nil {
 				t.Fatalf("missing and foreign IDs must be rejected: missing=%v foreign=%v", missingErr, err)
 			}
@@ -268,7 +268,7 @@ func TestResolveModelConfigAuthorizedModelValidation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			driver, name, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, "model-b")
+			driver, name, _, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, "model-b")
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.wantError) {
 					t.Fatalf("authorized model validation changed: %v", err)
@@ -306,7 +306,7 @@ func TestResolveModelConfigLookupFailureIsNotMissing(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, "model-b")
+	_, _, _, _, _, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, "model-b")
 	if !errors.Is(err, lookupErr) {
 		t.Fatalf("database failure was masked as missing/inaccessible or a composite fallback: %v", err)
 	}
@@ -395,7 +395,7 @@ func TestResolveModelConfigChainedDBStatementIsolationFixedOnly(t *testing.T) {
 	}
 	assertCallerUnchanged()
 
-	driver, name, apiConfig, _, err := defaultResolveModelConfig(t.Context(), chainedDB, "tenant-1", entity.ModelTypeOCR, "model-b")
+	driver, name, _, apiConfig, _, err := defaultResolveModelConfig(t.Context(), chainedDB, "tenant-1", entity.ModelTypeOCR, "model-b")
 	if err != nil {
 		t.Fatalf("resolve selected model with chained DB: %v", err)
 	}
@@ -427,7 +427,7 @@ func TestResolveModelConfigChainedDBStatementIsolationFixedOnly(t *testing.T) {
 	assertCallerUnchanged()
 
 	// Isolation must preserve caller scopes, not clear them with NewDB.
-	_, _, _, _, err = defaultResolveModelConfig(t.Context(), db.Where("1 = ?", 0), "tenant-1", entity.ModelTypeOCR, "model-b")
+	_, _, _, _, _, err = defaultResolveModelConfig(t.Context(), db.Where("1 = ?", 0), "tenant-1", entity.ModelTypeOCR, "model-b")
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("resolver dropped the caller's rejecting scope: %v", err)
 	}
@@ -470,7 +470,7 @@ func TestResolveModelConfig_InactiveInstanceIsAnExplicitFailure(t *testing.T) {
 		{name: "legacy two-part reference", modelRef: "gpt-4o@OpenAI"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, modelName, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, tc.modelRef)
+			driver, modelName, _, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, tc.modelRef)
 			if err == nil {
 				t.Fatalf("an inactive instance must fail explicitly, got driver=%v model=%q", driver, modelName)
 			}
@@ -509,7 +509,7 @@ func TestResolveModelConfig_MaxTokensOverrideSetsContextWindowOnly(t *testing.T)
 	}
 
 	// Without an override the catalog context window is used.
-	_, _, _, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, "gpt-4o@default@OpenAI")
+	_, _, _, _, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, "gpt-4o@default@OpenAI")
 	if err != nil {
 		t.Fatalf("resolve model config: %v", err)
 	}
@@ -522,7 +522,7 @@ func TestResolveModelConfig_MaxTokensOverrideSetsContextWindowOnly(t *testing.T)
 		Update("extra", `{"max_tokens": 2000}`).Error; err != nil {
 		t.Fatalf("set model extra: %v", err)
 	}
-	_, _, _, contextLength, err = defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, "gpt-4o@default@OpenAI")
+	_, _, _, _, contextLength, err = defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, "gpt-4o@default@OpenAI")
 	if err != nil {
 		t.Fatalf("resolve model config with override: %v", err)
 	}

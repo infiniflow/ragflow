@@ -37,6 +37,7 @@ type DocumentService struct {
 	ingestionTaskSvc    *service.IngestionTaskService
 	docEngine           engine.DocEngine
 	metadataSvc         *service.MetadataService
+	metadataFieldDAO    *dao.DatasetMetadataFieldDAO
 	taskDAO             *dao.TaskDAO
 	file2DocumentDAO    *dao.File2DocumentDAO
 	fileDAO             *dao.FileDAO
@@ -61,6 +62,7 @@ func NewDocumentService() *DocumentService {
 		kbDAO:               dao.NewKnowledgebaseDAO(),
 		docEngine:           engine.Get(),
 		metadataSvc:         service.NewMetadataService(),
+		metadataFieldDAO:    dao.NewDatasetMetadataFieldDAO(),
 		taskDAO:             dao.NewTaskDAO(),
 		file2DocumentDAO:    dao.NewFile2DocumentDAO(),
 		fileDAO:             dao.NewFileDAO(),
@@ -135,7 +137,12 @@ type UpdateDatasetDocumentRequest struct {
 	Enabled      *int           `json:"enabled"`
 	Progress     *float64       `json:"progress"`
 	ParserConfig map[string]any `json:"parser_config"`
-	MetaFields   map[string]any `json:"meta_fields"`
+	// ParserConfigDefaults is what the settings panel started from for the
+	// parser_config it submits. The state's diff is computed on write, so this is
+	// only read then - it is never stored; a caller with no form sends none and
+	// the template stands in.
+	ParserConfigDefaults map[string]any `json:"parser_config_defaults,omitempty"`
+	MetaFields           map[string]any `json:"meta_fields"`
 	// PipelineVersionID pins the document to a specific dataflow canvas version
 	// (design section 5/C2). Empty/omitted means the latest version is used.
 	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
@@ -278,7 +285,7 @@ type MetadataUpdate struct {
 	Key       string      `json:"key"`
 	Value     interface{} `json:"value"`
 	Match     interface{} `json:"match,omitempty"`
-	ValueType string      `json:"valueType,omitempty"`
+	ValueType string      `json:"value_type,omitempty"`
 }
 
 // MetadataDelete removes a whole key, or a specific value from a list field.

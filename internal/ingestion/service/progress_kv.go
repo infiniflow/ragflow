@@ -18,10 +18,17 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"ragflow/internal/entity"
-	"ragflow/internal/progressstore"
+	"ragflow/internal/service/ingestprogress"
 )
+
+// progressBeginner opens the progress window for one worker execution. It is
+// an interface so the claim-time wiring can be tested without a live KV.
+type progressBeginner interface {
+	BeginAttempt(ctx context.Context, id, docID, datasetID, attemptID string, startedAt time.Time) bool
+}
 
 // phaseLabel maps runtime.ProgressPhase (enter/exit/error) to the vocabulary
 // stored in the progress snapshot. An out-of-range value yields "" so the
@@ -29,11 +36,11 @@ import (
 func phaseLabel(phase uint8) string {
 	switch phase {
 	case 0:
-		return progressstore.PhaseRunning
+		return ingestprogress.PhaseRunning
 	case 1:
-		return progressstore.PhaseDone
+		return ingestprogress.PhaseDone
 	case 2:
-		return progressstore.PhaseFailed
+		return ingestprogress.PhaseFailed
 	default:
 		return ""
 	}
@@ -45,19 +52,34 @@ func phaseLabel(phase uint8) string {
 func progressTerminalStatus(status string) string {
 	switch status {
 	case string(entity.TaskStatusDone):
-		return progressstore.StatusCompleted
+		return ingestprogress.StatusCompleted
 	case string(entity.TaskStatusFail):
-		return progressstore.StatusFailed
+		return ingestprogress.StatusFailed
 	case string(entity.TaskStatusCancel):
-		return progressstore.StatusStopped
+		return ingestprogress.StatusStopped
 	default:
 		return ""
 	}
 }
 
+// beginProgressAttempt opens a fresh KV progress window for the execution
+// identified by the attempt token on ctx. It must run after the worker claims
+// the task and before any component can emit progress, so positions from the
+// previous (crashed) execution can never leak into this one.
+func (e *Ingestor) beginProgressAttempt(ctx context.Context, task *entity.IngestionTask, beginner progressBeginner) {
+	if e == nil || task == nil || task.PipelineLogID == nil || beginner == nil {
+		return
+	}
+	attemptID := ingestprogress.AttemptFromContext(ctx)
+	if attemptID == "" {
+		return
+	}
+	beginner.BeginAttempt(ctx, *task.PipelineLogID, task.DocumentID, task.DatasetID, attemptID, time.Now().UTC())
+}
+
 // markProgressTerminal flips the run's snapshot to terminal. Best-effort:
 // when Kvrocks is unavailable the authoritative MySQL run state still drives
-// the UI, so a failure here is only logged by progressstore.
+// the UI, so a failure here is only logged by ingestprogress.
 func (e *Ingestor) markProgressTerminal(ctx context.Context, task *entity.IngestionTask, status string) {
 	if e == nil || e.deps.KV == nil || task == nil || task.PipelineLogID == nil {
 		return
@@ -66,5 +88,5 @@ func (e *Ingestor) markProgressTerminal(ctx context.Context, task *entity.Ingest
 	if label == "" {
 		return
 	}
-	progressstore.New(e.deps.KV).MarkTerminal(ctx, *task.PipelineLogID, task.DocumentID, task.DatasetID, label)
+	ingestprogress.New(e.deps.KV).MarkTerminal(ctx, *task.PipelineLogID, task.DocumentID, task.DatasetID, label)
 }

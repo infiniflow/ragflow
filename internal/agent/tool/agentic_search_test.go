@@ -22,7 +22,14 @@ import (
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/dao"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/permission"
+
+	einotool "github.com/cloudwego/eino/components/tool"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 )
 
 // TestSplitKeywords_BigramFallback asserts comma terms are used when >=3, and
@@ -152,6 +159,50 @@ func TestAgenticSearchKeywordWeights(t *testing.T) {
 	}
 }
 
+func TestAgenticSearchTenantContext(t *testing.T) {
+	previous := GetRetrievalService()
+	t.Cleanup(func() { SetRetrievalService(previous) })
+
+	search, err := BuildByName(toolHybridSearch, nil)
+	if err != nil {
+		t.Fatalf("BuildByName: %v", err)
+	}
+	for _, tc := range []struct {
+		name             string
+		canvasTenant     string
+		permissionTenant string
+		wantTenant       string
+	}{
+		{name: "missing tenant"},
+		{name: "canvas tenant", canvasTenant: "canvas-tenant", wantTenant: "canvas-tenant"},
+		{name: "permission tenant", permissionTenant: "active-tenant", wantTenant: "active-tenant"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &capturingRetrievalService{}
+			SetRetrievalService(service)
+			state := runtime.NewCanvasState("run-1", "session-1")
+			state.SeedIdentity("user-1", tc.canvasTenant)
+			ctx := permission.WithIdentity(t.Context(), "user-1", tc.permissionTenant)
+			ctx = runtime.WithState(ctx, state)
+
+			out, err := search.(einotool.InvokableTool).InvokableRun(ctx, `{"query":"hello","kb_ids":["kb-1"]}`)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if tc.wantTenant == "" {
+				if service.req.Query != "" {
+					t.Fatalf("retrieval called with tenant %q despite missing tenant context", service.req.TenantID)
+				}
+				if out != jsonChunksEmpty() {
+					t.Errorf("result = %s, want empty chunks", out)
+				}
+			} else if service.req.TenantID != tc.wantTenant {
+				t.Errorf("retrieval tenant = %q, want %q", service.req.TenantID, tc.wantTenant)
+			}
+		})
+	}
+}
+
 // TestNarrowByKeywords_DropsKeywordless asserts chunks without keywords are
 // dropped and deduped by narrowed content hash.
 func TestNarrowByKeywords_DropsKeywordless(t *testing.T) {
@@ -166,5 +217,38 @@ func TestNarrowByKeywords_DropsKeywordless(t *testing.T) {
 	}
 	if out[0].ID != "c1" {
 		t.Errorf("kept chunk = %q, want c1", out[0].ID)
+	}
+}
+
+// TestAgenticSearchForwardsTheApplicationDB pins that the retrieval service is
+// handed the application database. The permission checker behind the NLP
+// retrieval adapter loads memberships and dataset rows from it, and every
+// sibling canvas tool already passes dao.DB.
+func TestAgenticSearchForwardsTheApplicationDB(t *testing.T) {
+	previous := GetRetrievalService()
+	service := &capturingRetrievalService{}
+	SetRetrievalService(service)
+	t.Cleanup(func() { SetRetrievalService(previous) })
+
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	originalDB := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = originalDB })
+
+	state := runtime.NewCanvasState("run-db", "session-db")
+	state.Sys["tenant_id"] = "tenant-1"
+	ctx := runtime.WithState(t.Context(), state)
+
+	if _, err := NewAgenticSearchTool(toolHybridSearch).InvokableRun(ctx, `{"query":"hello","kb_ids":["kb-1"]}`); err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	if service.db == nil {
+		t.Fatal("retrieval service received a nil database")
+	}
+	if service.db != dao.DB {
+		t.Fatal("retrieval service received a database other than the application handle")
 	}
 }

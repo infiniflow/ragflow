@@ -2,7 +2,7 @@ import { Button } from '@/components/ui/button';
 import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import { useVisibleIntegrationChildren } from '@/ee/hooks/use-visible-integration-children';
 import { cn } from '@/lib/utils';
-import { LucideChevronDown, type LucideIcon } from 'lucide-react';
+import { LucideChevronDown } from 'lucide-react';
 import { useCallback, useState, type PropsWithChildren } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
@@ -11,6 +11,7 @@ import {
   IntegrationsNavItem,
   matchesPath,
   NavItem,
+  NavIcon,
   useActiveNavigation,
 } from './navigation';
 import { useSidebarCollapse } from './use-sidebar-collapse';
@@ -42,13 +43,13 @@ export function NavItemLink({ item }: { item: NavItem }) {
     <NavItemTooltip collapsed={collapsed} label={t(item.labelKey)}>
       <Button
         asLink
-        to={item.path}
+        to={`${item.path}${item.search ?? ''}`}
         block={!collapsed}
         variant="ghost"
         aria-label={t(item.labelKey)}
         aria-current={isActive ? 'page' : undefined}
         className={cn(
-          'h-10 justify-start gap-1 p-0 text-base',
+          'h-10 justify-start gap-1 rounded-xl p-0 text-base',
           collapsed
             ? 'size-10 justify-center p-0'
             : 'max-md:size-10 max-md:justify-center max-md:p-0',
@@ -70,12 +71,13 @@ export type NavGroupChild = {
   key: string;
   path: string;
   labelKey: string;
+  icon?: NavIcon;
 };
 
 type CollapsibleNavGroupProps = {
   id: string;
   labelKey: string;
-  icon: LucideIcon;
+  icon: NavIcon;
   items: NavGroupChild[];
 };
 
@@ -125,7 +127,7 @@ export function CollapsibleNavGroup({
           aria-controls={id}
           onClick={toggleExpanded}
           className={cn(
-            'h-10 justify-start gap-1 p-0 text-base',
+            'h-10 justify-start gap-1 rounded-xl p-0 text-base',
             collapsed
               ? 'size-10 justify-center p-0'
               : 'max-md:size-10 max-md:justify-center max-md:p-0',
@@ -157,12 +159,15 @@ export function CollapsibleNavGroup({
         <ul
           id={id}
           className={cn(
-            'mt-1 flex flex-col gap-1',
-            collapsed ? 'items-center' : 'max-md:items-center',
+            'mt-1 flex flex-col gap-1 transition-[padding-inline-start] duration-300 ease-in-out',
+            collapsed
+              ? 'items-start max-md:items-center md:ps-0'
+              : 'max-md:items-center md:ps-2.5',
           )}
         >
           {items.map((child) => {
             const isChildActive = activeChildKey === child.key;
+            const ChildIcon = child.icon;
             return (
               <li key={child.key}>
                 <NavItemTooltip collapsed={collapsed} label={t(child.labelKey)}>
@@ -174,13 +179,14 @@ export function CollapsibleNavGroup({
                     aria-label={t(child.labelKey)}
                     aria-current={isChildActive ? 'page' : undefined}
                     className={cn(
-                      'h-9 justify-start px-3 text-sm',
+                      'h-9 justify-start gap-2.5 rounded-xl px-3 text-sm',
                       collapsed
                         ? 'size-9 justify-center p-0'
-                        : 'max-md:size-9 max-md:justify-center max-md:p-0 md:ps-11',
+                        : 'max-md:size-9 max-md:justify-center max-md:p-0',
                       isChildActive && 'bg-bg-card text-text-primary',
                     )}
                   >
+                    {ChildIcon && <ChildIcon className="size-4 shrink-0" />}
                     <span
                       className={cn(
                         'hidden truncate',
@@ -188,9 +194,6 @@ export function CollapsibleNavGroup({
                       )}
                     >
                       {t(child.labelKey)}
-                    </span>
-                    <span className={cn(!collapsed && 'md:hidden')} aria-hidden>
-                      {t(child.labelKey).charAt(0)}
                     </span>
                   </Button>
                 </NavItemTooltip>
