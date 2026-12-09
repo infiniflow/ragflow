@@ -69,3 +69,5 @@ docker/.env
 # Local model backups / superseded exports in deepdoc_ee_models/.
 deepdoc_ee_models/.bak*/
 deepdoc_ee_models/.superseded*/
+
+web/public/xls-viewer/

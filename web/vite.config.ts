@@ -1,10 +1,25 @@
 import { inspectorServer } from '@react-dev-inspector/vite-plugin';
 import react from '@vitejs/plugin-react';
+import compression from 'compression';
 import path from 'path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type ViteDevServer } from 'vite';
 import { createHtmlPlugin } from 'vite-plugin-html';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { appName } from './src/conf.json';
+
+function compressXlsViewer({
+  middlewares,
+}: Pick<ViteDevServer, 'middlewares'>) {
+  middlewares.use(
+    '/xls-viewer',
+    compression({
+      filter: (req, res) =>
+        res.statusCode === 200 &&
+        // The spreadsheet engine requests fonts by number, with no MIME type.
+        (/\/fonts\/\d+(?:\?|$)/.test(req.url) || compression.filter(req, res)),
+    }),
+  );
+}
 
 // Inject code location data attributes for react-dev-inspector
 const inspectorBabelPlugin = (): import('vite').Plugin => ({
@@ -38,7 +53,7 @@ function resolveMinify(value: string | undefined): MinifyValue {
 }
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   // Load env from .env file (also loads .env.local, .env.[mode], .env.[mode].local)
   const env = loadEnv(mode, process.cwd(), '');
 
@@ -63,6 +78,11 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [
+      {
+        name: 'compress-xls-viewer',
+        configureServer: compressXlsViewer,
+        configurePreviewServer: compressXlsViewer,
+      },
       inspectorBabelPlugin(),
       react(),
       viteStaticCopy({
@@ -85,13 +105,15 @@ export default defineConfig(({ mode }) => {
           },
         ],
       }),
-      createHtmlPlugin({
-        inject: {
-          data: {
-            title: appName,
+      // Its dev middleware rewrites iframe HTML requests to the SPA entry.
+      command === 'build' &&
+        createHtmlPlugin({
+          inject: {
+            data: {
+              title: appName,
+            },
           },
-        },
-      }),
+        }),
       inspectorServer(),
     ],
     resolve: {
