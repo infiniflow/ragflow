@@ -17,6 +17,10 @@ import (
 // UpdateDocumentMetadataConfig updates the metadata config for a document in a dataset.
 func (d *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, datasetID, documentID string, req map[string]interface{}) (*entity.Document, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
 
 	doc, err := d.documentDAO.GetByDocumentIDAndDatasetID(ctx, dao.DB, documentID, datasetID)
 	if err != nil {
@@ -100,6 +104,10 @@ func (d *DatasetService) GetMetadataConfig(ctx context.Context, datasetID string
 // UpdateMetadataConfig updates the auto-metadata configuration for a dataset.
 func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID string, req *service.MetadataConfigRequest) (map[string]interface{}, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
 
 	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationShare); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)

@@ -30,6 +30,9 @@ import (
 )
 
 func (s *DocumentService) ListIngestionTasks(ctx context.Context, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error) {
+	if err := service.CheckDatasetRole(ctx, permission.ActionRead); err != nil {
+		return nil, err
+	}
 	return s.ingestionTaskSvc.List(ctx, datasetID, page, pageSize)
 }
 
@@ -75,6 +78,10 @@ func (s *DocumentService) StopIngestionTasks(ctx context.Context, tasks []string
 }
 
 func (s *DocumentService) RemoveIngestionTasks(ctx context.Context, tasks []string) ([]map[string]string, error) {
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		_, permissionErr := permissionresponse.Normalize(err)
+		return nil, permissionErr
+	}
 	userID := permission.UserIDFromContext(ctx)
 	return s.ingestionTaskSvc.RemoveMany(ctx, tasks, &userID)
 }

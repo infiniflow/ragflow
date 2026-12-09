@@ -437,6 +437,10 @@ func (d *DatasetService) DeleteDatasets(ctx context.Context, ids []string, delet
 		if tenantID == "" {
 			return nil, common.CodeUnauthorized, errors.New("tenant id is required to delete all datasets")
 		}
+		if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+			code, permissionErr := permissionresponse.Normalize(err)
+			return nil, code, permissionErr
+		}
 		if err := checker.CheckTenant(ctx, tenantID, permission.TenantOwner); err != nil {
 			code, permissionErr := permissionresponse.Normalize(err)
 			return nil, code, permissionErr
