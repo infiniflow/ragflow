@@ -77,7 +77,7 @@ type documentServiceIface interface {
 	UploadEmptyDocument(ctx context.Context, kb *entity.Knowledgebase, name string) (map[string]interface{}, common.ErrorCode, error)
 	DownloadDocument(ctx context.Context, datasetID, docID string) (*document.DownloadDocumentResp, error)
 	UpdateDatasetDocument(ctx context.Context, datasetID, documentID string, req *document.UpdateDatasetDocumentRequest, present map[string]bool) (*document.UpdateDatasetDocumentResponse, common.ErrorCode, error)
-	ApplyDatasetParserConfig(ctx context.Context, datasetID string) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error)
+	ApplyDatasetParserConfig(ctx context.Context, datasetID string, parserConfigDefaults entity.JSONMap) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error)
 	BatchUpdateDocumentMetadatas(ctx context.Context, datasetID string, selector *document.MetadataSelector, updates []document.MetadataUpdate, deletes []document.MetadataDelete) (*document.BatchUpdateMetadatasResponse, common.ErrorCode, error)
 	ListIngestionTasks(ctx context.Context, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error)
 	IngestDocuments(ctx context.Context, datasetID string, docIDs []string) ([]*service.ParseDocumentResponse, error)
@@ -307,6 +307,9 @@ func (h *DocumentHandler) GetDocumentPreview(c *gin.Context) {
 	ctx := c.Request.Context()
 	preview, err := h.documentService.GetDocumentPreview(ctx, docID)
 	if err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, document.ErrPreviewDocumentNotFound):
 			common.RespondError(c, common.CodeDataError, "document not found")
@@ -349,9 +352,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -365,16 +366,14 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 		}
 		return
 	}
-	if err := service.CheckDocumentAccess(ctx, doc.ID, doc.KbID, permission.OperationUpdate); err != nil {
+	if err := service.CheckDocumentManage(ctx, doc.ID, doc.KbID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 		respondPermissionError(c, err, false)
 		return
 	}
 
 	var req document.UpdateDocumentRequest
 	if err = c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -406,9 +405,7 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -428,15 +425,11 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	}
 
 	if err = h.documentService.DeleteDocument(ctx, id); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "deleted successfully",
-	})
+	common.RespondSuccess(c, nil, "deleted successfully")
 }
 
 // DeleteDocuments handles DELETE /api/v1/datasets/:dataset_id/documents
@@ -659,6 +652,11 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 	}
 
 	docs := make([]map[string]interface{}, 0, len(documents))
+	operatorPermissions, permissionErr := documentOperatorPermissions(ctx, documents)
+	if permissionErr != nil {
+		common.RespondError(c, common.CodeServerError, "failed to resolve document permissions: "+permissionErr.Error())
+		return
+	}
 	runIDs := make([]string, 0, len(documents))
 	for _, doc := range documents {
 		if doc != nil && doc.PipelineLogID != nil && *doc.PipelineLogID != "" {
@@ -704,7 +702,9 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		if doc.PipelineLogID != nil {
 			latestEvent = latestEventsByRun[*doc.PipelineLogID]
 		}
-		docs = append(docs, mapDocumentListItem(doc, metaFields, latestEvent))
+		item := mapDocumentListItem(doc, metaFields, latestEvent)
+		item["operator_permission"] = operatorPermissions[doc.ID]
+		docs = append(docs, item)
 	}
 
 	hasActiveTasks, err := h.documentService.HasActiveIngestionTasks(ctx, datasetID)
@@ -1289,6 +1289,7 @@ func mapDocumentListItem(doc *entity.DocumentListItem, metaFields map[string]int
 	item := map[string]interface{}{
 		"id":                     doc.ID,
 		"dataset_id":             doc.KbID,
+		"user_id":                doc.UserID,
 		"name":                   stringValue(doc.Name),
 		"thumbnail":              stringValue(doc.Thumbnail),
 		"size":                   doc.Size,
@@ -1474,13 +1475,12 @@ func (h *DocumentHandler) StartIngestionTask(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRun); err != nil {
-		respondPermissionError(c, err, false)
-		return
-	}
 
 	parseResult, err := h.documentService.IngestDocuments(ctx, datasetID, req.DocumentIDs)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
 	}
@@ -1512,6 +1512,9 @@ func (h *DocumentHandler) StopIngestionTasks(c *gin.Context) {
 	ctx := c.Request.Context()
 	parseResult, err := h.documentService.StopIngestionTasks(ctx, req.Tasks)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, IngestionTaskErrorCode(err), err.Error())
 		return
 	}
@@ -1562,13 +1565,11 @@ func (h *DocumentHandler) ParseDocuments(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRun); err != nil {
-		respondPermissionError(c, err, false)
-		return
-	}
-
 	parseResult, err := h.documentService.ParseDocuments(ctx, datasetID, req.Documents)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
 	}
@@ -1619,10 +1620,6 @@ func (h *DocumentHandler) StopParseDocuments(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRun); err != nil {
-		respondPermissionError(c, err, false)
-		return
-	}
 
 	if req.CancelAll {
 		for _, s := range req.RunStatuses {
@@ -1633,6 +1630,9 @@ func (h *DocumentHandler) StopParseDocuments(c *gin.Context) {
 		}
 		result, err := h.documentService.StopParseDocumentsAll(ctx, datasetID, req.RunStatuses)
 		if err != nil {
+			if respondPermissionErrorIf(c, err, false) {
+				return
+			}
 			common.RespondError(c, common.CodeExceptionError, err.Error())
 			return
 		}
@@ -1647,6 +1647,9 @@ func (h *DocumentHandler) StopParseDocuments(c *gin.Context) {
 
 	result, err := h.documentService.StopParseDocuments(ctx, datasetID, req.DocumentIDs)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
 	}
@@ -1900,10 +1903,6 @@ func (h *DocumentHandler) handleBatchUpdateDocumentMetadatas(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationUpdate); err != nil {
-		respondPermissionError(c, err, false)
-		return
-	}
 
 	var rawBody map[string]interface{}
 	if err := c.ShouldBindJSON(&rawBody); err != nil {
@@ -2011,8 +2010,13 @@ func parseMetadataUpdates(raw interface{}) ([]document.MetadataUpdate, string) {
 		if key == "" {
 			return nil, "Each update requires key and value."
 		}
-		value := m["value"]
-		updates = append(updates, document.MetadataUpdate{Key: key, Value: value})
+		valueType, _ := m["valueType"].(string)
+		updates = append(updates, document.MetadataUpdate{
+			Key:       key,
+			Value:     m["value"],
+			Match:     m["match"],
+			ValueType: valueType,
+		})
 	}
 	return updates, ""
 }
@@ -2035,7 +2039,7 @@ func parseMetadataDeletes(raw interface{}) ([]document.MetadataDelete, string) {
 		if key == "" {
 			return nil, "Each delete requires key."
 		}
-		deletes = append(deletes, document.MetadataDelete{Key: key})
+		deletes = append(deletes, document.MetadataDelete{Key: key, Value: m["value"]})
 	}
 	return deletes, ""
 }

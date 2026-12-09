@@ -33,8 +33,8 @@ func TestPDFDispatchNormalizesBeforeOutputsAndEnhancement(t *testing.T) {
 	defer server.Close()
 	previousResolver := resolveTenantOCRModelByProvider
 	t.Cleanup(func() { resolveTenantOCRModelByProvider = previousResolver })
-	resolveTenantOCRModelByProvider = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return &monkeyOCRv2FakeDriver{}, "monkey", &modelModule.APIConfig{}, 0, nil
+	resolveTenantOCRModelByProvider = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return &monkeyOCRv2FakeDriver{}, "monkey", "", &modelModule.APIConfig{}, 0, nil
 	}
 	setup := schema.ParserSetup{"parse_method": "monkeyocrv2", "monkeyocrv2_server_url": server.URL}
 	result, handled, err := maybeDispatchPDFVision(t.Context(), nil, utility.FileTypePDF, "sample.pdf", []byte("pdf"), nil, map[string]schema.ParserSetup{"pdf": setup})

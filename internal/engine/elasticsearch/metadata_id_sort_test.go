@@ -41,9 +41,7 @@ import (
 // capturing every search body it receives.
 func newMetadataSearchStub(t *testing.T, index, mapping string, searchBodies *[]map[string]interface{}) *httptest.Server {
 	t.Helper()
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Elastic-Product", "Elasticsearch")
 		w.Header().Set("Content-Type", "application/json")

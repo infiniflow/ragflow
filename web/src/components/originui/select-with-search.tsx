@@ -53,6 +53,8 @@ export type SelectWithSearchFlagProps = {
   options?: SelectWithSearchFlagOptionType[];
   value?: string;
   onChange?(value: string): void;
+  // Return false to activate the trigger without opening the popover.
+  onTriggerClick?(): boolean | void;
   triggerClassName?: string;
   triggerId?: string;
   allowClear?: boolean;
@@ -138,6 +140,7 @@ export const SelectWithSearch = forwardRef<
     {
       value: val = '',
       onChange,
+      onTriggerClick,
       options = [],
       triggerClassName,
       triggerId,
@@ -224,6 +227,16 @@ export const SelectWithSearch = forwardRef<
       return !values.includes(customValue);
     }, [allowCustomValue, options, searchValue]);
 
+    const handleTriggerClick: MouseEventHandler<HTMLButtonElement> =
+      useCallback(
+        (event) => {
+          if (onTriggerClick?.() === false) {
+            event.preventDefault();
+          }
+        },
+        [onTriggerClick],
+      );
+
     const handleSelect = useCallback(
       (val: string) => {
         setValue(val);
@@ -274,11 +287,12 @@ export const SelectWithSearch = forwardRef<
             variant="outline"
             role="combobox"
             aria-expanded={open}
+            onClick={handleTriggerClick}
             ref={ref}
             disabled={disabled}
             data-testid={testId}
             className={cn(
-              '!bg-bg-input hover:bg-background border-border-button w-full  justify-between px-3 font-normal outline-offset-0 outline-none focus-visible:outline-[3px] [&_svg]:pointer-events-auto group',
+              'rounded-2xl !bg-bg-input hover:bg-background border-border-button w-full  justify-between px-3 font-normal outline-offset-0 outline-none focus-visible:outline-[3px] [&_svg]:pointer-events-auto group',
               triggerClassName,
             )}
           >
@@ -293,7 +307,9 @@ export const SelectWithSearch = forwardRef<
                   : selectLabel || value}
               </span>
             ) : (
-              <span className="text-text-disabled">{resolvedPlaceholder}</span>
+              <span className="min-w-0 flex-1 truncate text-left text-text-disabled">
+                {resolvedPlaceholder}
+              </span>
             )}
             <div className="flex items-center justify-between">
               {value && allowClear && (
@@ -317,7 +333,7 @@ export const SelectWithSearch = forwardRef<
           </Button>
         </PopoverTrigger>
         <PopoverContent
-          className="border-border-button w-full min-w-[var(--radix-popper-anchor-width)] p-0"
+          className="rounded-2xl border-border-button w-full min-w-[var(--radix-popper-anchor-width)] p-0"
           align="start"
         >
           <Command className="p-5" filter={filterFn}>

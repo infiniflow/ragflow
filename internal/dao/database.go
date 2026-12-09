@@ -18,11 +18,16 @@ package dao
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
-	"ragflow/internal/entity/models"
+	"regexp"
 	"strings"
 	"time"
 
@@ -30,6 +35,11 @@ import (
 	"ragflow/internal/server/config"
 
 	"go.uber.org/zap"
+
+	// The desktop build's metadata store. The driver is pure Go, so it needs no
+	// cgo and builds for every platform the desktop binary targets.
+	"github.com/glebarez/sqlite"
+	mysqldriver "github.com/go-sql-driver/mysql"
 
 	// The vastbase metadata connection speaks lib/pq (DriverName "postgres"),
 	// matching the document engine's client; the import registers the
@@ -41,6 +51,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/migrator"
 	"gorm.io/gorm/schema"
 )
@@ -60,6 +71,8 @@ var DB *gorm.DB
 // usually surfacing as a runtime panic mid-migration.
 type migrationAwareDialector struct {
 	*mysql.Dialector
+	column     *schema.Field
+	columnType string
 }
 
 // The capabilities gorm discovers by type assertion on db.Dialector.
@@ -85,16 +98,146 @@ func (d migrationAwareDialector) Migrator(db *gorm.DB) gorm.Migrator {
 		// back, which is what shipped before this wrapper existed.
 		return d.Dialector.Migrator(db)
 	}
-	return namedIndexMigrator{Migrator: migrator}
+	// Keep this dialector's scoped type mapping when the driver builds DDL.
+	migrator.Migrator.Config.Dialector = d
+	return namedIndexMigrator{Migrator: migrator, column: d.column}
 }
 
-// namedIndexMigrator leaves uniqueness to the named indexes declared with
-// uniqueIndex tags and created by the manual migrations.
+func (d migrationAwareDialector) DataTypeOf(field *schema.Field) string {
+	if d.column != nil && field.DBName == d.column.DBName {
+		return d.columnType
+	}
+	if field.Schema == nil {
+		return d.Dialector.DataTypeOf(field)
+	}
+	fieldCopy := *field
+	kind, _ := mysqlColumnPolicy(field.Schema.Table, field.DBName)
+	if kind == "" || !mysqlStoredColumnTypes[kind].MatchString(d.Dialector.DataTypeOf(field)) {
+		return d.Dialector.DataTypeOf(field)
+	}
+	switch kind {
+	case "integer":
+		fieldCopy.Size = 32
+	case "login", "string":
+		fieldCopy.Size = 255
+	}
+	dataType := d.Dialector.DataTypeOf(&fieldCopy)
+	if kind == "integer" && !field.NotNull {
+		dataType += " NOT NULL"
+	}
+	return dataType
+}
+
+// namedIndexMigrator preserves stored datetime precision and leaves uniqueness
+// to the named indexes declared with uniqueIndex tags and manual migrations.
 type namedIndexMigrator struct {
 	mysql.Migrator
+	column *schema.Field
 }
 
 var _ migrator.BuildIndexOptionsInterface = namedIndexMigrator{}
+
+var mysqlDatetimeType = regexp.MustCompile(`(?i)^datetime(?:\([0-6]\))?$`)
+
+// MigrateColumn preserves accepted stored definitions without changing cached
+// fields or the declarations used for new tables and columns.
+func (m namedIndexMigrator) MigrateColumn(dst interface{}, field *schema.Field, columnType gorm.ColumnType) error {
+	storedType, ok := columnType.ColumnType()
+	if field.IgnoreMigration || !ok {
+		return m.Migrator.MigrateColumn(dst, field, columnType)
+	}
+	fieldCopy := *field
+	preserve := mysqlDatetimeType.MatchString(storedType) &&
+		mysqlDatetimeType.MatchString(strings.TrimSuffix(m.Migrator.Migrator.DataTypeOf(&fieldCopy), " NULL"))
+	if err := m.RunWithValue(dst, func(stmt *gorm.Statement) error {
+		kind, defaultValue := mysqlColumnPolicy(stmt.Table, field.DBName)
+		if kind == "" {
+			return nil
+		}
+		types := mysqlStoredColumnTypes[kind]
+		nullable, known := columnType.Nullable()
+		value, hasDefault := columnType.DefaultValue()
+		if !types.MatchString(storedType) || !types.MatchString(m.Dialector.DataTypeOf(field)) {
+			return nil
+		}
+		if !known {
+			return fmt.Errorf("cannot inspect nullability of %s.%s", stmt.Table, field.DBName)
+		}
+		if kind == "integer" {
+			fieldCopy.NotNull = !nullable
+		}
+		if !hasDefault || value == defaultValue {
+			fieldCopy.HasDefaultValue = hasDefault
+			fieldCopy.DefaultValue = value
+			fieldCopy.DefaultValueInterface = nil
+			if hasDefault {
+				fieldCopy.DefaultValueInterface = value
+			}
+		}
+		if length, known := columnType.Length(); known && length > 0 {
+			fieldCopy.Size = int(length)
+		}
+		preserve = true
+		return nil
+	}); err != nil {
+		return err
+	}
+	if preserve {
+		dialector := migrationAwareDialector{Dialector: &m.Dialector, column: &fieldCopy, columnType: storedType}
+		db := m.DB.Session(&gorm.Session{})
+		db.Dialector = dialector
+		m.Migrator.Migrator.Config.DB = db
+		m.Migrator.Migrator.Config.Dialector = dialector
+	}
+	return m.Migrator.MigrateColumn(dst, &fieldCopy, columnType)
+}
+
+// AlterColumn uses the same scoped field for DDL as for comparison; GORM's
+// cached model would otherwise reintroduce the attributes we preserved.
+func (m namedIndexMigrator) AlterColumn(dst any, name string) error {
+	if m.column == nil || name != m.column.DBName {
+		return m.Migrator.AlterColumn(dst, name)
+	}
+	return m.RunWithValue(dst, func(stmt *gorm.Statement) error {
+		definition := m.FullDataTypeOf(m.column)
+		if m.DontSupportRenameColumnUnique {
+			definition.SQL = strings.Replace(definition.SQL, " UNIQUE ", " ", 1)
+		}
+		return m.DB.Exec("ALTER TABLE ? MODIFY COLUMN ? ?",
+			clause.Table{Name: stmt.Table}, clause.Column{Name: name}, definition).Error
+	})
+}
+
+var mysqlStoredColumnTypes = map[string]*regexp.Regexp{
+	"integer":  regexp.MustCompile(`(?i)^(?:int|bigint)(?:\([0-9]+\))?$`),
+	"login":    regexp.MustCompile(`(?i)^varchar\((?:191|255)\)$`),
+	"string":   regexp.MustCompile(`(?i)^(?:varchar\(255\)|longtext)$`),
+	"text":     regexp.MustCompile(`(?i)^(?:text|longtext)$`),
+	"boolean":  regexp.MustCompile(`(?i)^(?:bool|boolean|tinyint\(1\))$`),
+	"category": regexp.MustCompile(`(?i)^varchar\(32\)$`),
+}
+
+func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
+	switch table + "." + column {
+	case "tenant.credit":
+		return "integer", "512"
+	case "file_commit.file_count", "knowledgebase.chunk_num", "api_4_conversation.tokens",
+		"api_4_conversation.round", "api_4_conversation.thumb_up":
+		return "integer", "0"
+	case "chat_channel.status":
+		return "integer", "1"
+	case "user.login_channel":
+		return "login", ""
+	case "canvas_template.avatar", "tenant_llm.api_key":
+		return "text", ""
+	case "user_canvas_version.release":
+		return "boolean", "0"
+	case "user_canvas.canvas_category":
+		return "category", "agent_canvas"
+	default:
+		return mysqlColumnPolicyEE(table, column)
+	}
+}
 
 // MigrateColumnUnique drops a unique constraint only once it exists. The stock
 // implementation equates "this column carries some single-column UNIQUE index"
@@ -212,6 +355,67 @@ func quoteMetaDSNValue(v string) string {
 	return "'" + r + "'"
 }
 
+// customMySQLTLSConfig is the name under which the CA-backed tls.Config is
+// registered with go-sql-driver/mysql.
+const customMySQLTLSConfig = "ragflow-mysql-custom"
+
+// buildMySQLMetaDSN builds the go-sql-driver/mysql DSN for the metadata
+// database. `tls` is optional: managed MySQL offerings often require TLS
+// (issue #22714). The built-in modes are passed through verbatim; `custom`
+// verifies the server certificate against a PEM CA bundle in `tls_ca_file`
+// in addition to the system roots. go-sql-driver has no
+// allowPublicKeyRetrieval option: it requests the RSA public key itself
+// during plaintext caching_sha2_password authentication, and an unknown DSN
+// parameter would be sent as a system variable and rejected.
+func buildMySQLMetaDSN(cfg config.MySQLConfig) (string, error) {
+	params := url.Values{}
+	params.Set("charset", cfg.Charset)
+	params.Set("parseTime", "True")
+	params.Set("loc", "Local")
+	switch cfg.TLS {
+	case "", "false":
+		// No TLS, as before TLS was configurable.
+	case "custom":
+		if cfg.TLSCAFile == "" {
+			return "", errors.New(`mysql.tls "custom" requires mysql.tls_ca_file`)
+		}
+		if err := registerMySQLCATLSConfig(cfg.TLSCAFile); err != nil {
+			return "", err
+		}
+		params.Set("tls", customMySQLTLSConfig)
+	default:
+		// "true", "skip-verify" and "preferred" are recognized directly by
+		// the driver. Anything else would be sent as a system variable.
+		params.Set("tls", cfg.TLS)
+	}
+	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?%s",
+		cfg.User,
+		cfg.Password,
+		cfg.Host,
+		cfg.Port,
+		cfg.DatabaseName,
+		params.Encode(),
+	), nil
+}
+
+// registerMySQLCATLSConfig registers a tls.Config that verifies the MySQL
+// server certificate against the system root CAs plus the PEM bundle in
+// caFile. Registering again on startup replaces the previous registration.
+func registerMySQLCATLSConfig(caFile string) error {
+	pemBytes, err := os.ReadFile(caFile)
+	if err != nil {
+		return fmt.Errorf("read mysql.tls_ca_file: %w", err)
+	}
+	rootCAs, err := x509.SystemCertPool()
+	if err != nil || rootCAs == nil {
+		rootCAs = x509.NewCertPool()
+	}
+	if !rootCAs.AppendCertsFromPEM(pemBytes) {
+		return fmt.Errorf("mysql.tls_ca_file contains no valid PEM certificates: %s", caFile)
+	}
+	return mysqldriver.RegisterTLSConfig(customMySQLTLSConfig, &tls.Config{RootCAs: rootCAs})
+}
+
 // buildVastbaseMetaDSN builds the lib/pq keyword DSN for the Vastbase metadata
 // database, mirroring the document engine's DSN contract: quoted values, an
 // empty ssl_mode resolved by host (disable on loopback, verify-full on every
@@ -287,8 +491,6 @@ func autoMigrateModels() []interface{} {
 		&entity.TenantModelProvider{},
 		&entity.IngestionTask{},
 		&entity.IngestionTaskLog{},
-		&entity.FileCommit{},
-		&entity.FileCommitItem{},
 		&entity.KnowledgeCompileDataset{},
 		&entity.KnowledgeCompileBacklog{},
 		&entity.KnowledgeCompileInflight{},
@@ -298,16 +500,19 @@ func autoMigrateModels() []interface{} {
 		// from these tables at runtime, so the Go side must guarantee they exist.
 		&entity.CompilationTemplate{},
 		&entity.CompilationTemplateGroup{},
+		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
+		&entity.CodexThreadMap{},
 	}
 	dataModels = append(dataModels, permissionDataModelsEE()...)
 	dataModels = append(dataModels, billingDataModelsEE()...)
 	dataModels = append(dataModels, chunkVersionDataModelsEE()...)
+	dataModels = append(dataModels, fileCommitDataModelsEE()...)
 	dataModels = append(dataModels, datasetVersionDataModelsEE()...)
 	return dataModels
 }
 
-// InitDB initialize database connection
-func InitDB(ctx context.Context, migrateDB bool) error {
+// InitDB opens the metadata database.
+func InitDB() error {
 	globalConfig := server.GetConfig()
 
 	// The metadata database dialect: mysql/oceanbase share the MySQL wire
@@ -320,16 +525,30 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 		dialector = newVastbaseDialector(vastbaseConfig)
 		maxConnections = vastbaseConfig.MaxConnections
 		staleTimeout = vastbaseConfig.StaleTimeout
+	case "sqlite":
+		sqliteConfig := globalConfig.GetSQLiteConfig()
+		if sqliteConfig.Path == "" {
+			return fmt.Errorf("sqlite path is empty")
+		}
+		// The DAO's hand-written SQL uses REGEXP for canvas tag filtering;
+		// SQLite has the operator but no implementation.
+		if err := registerSQLiteRegexp(); err != nil {
+			return fmt.Errorf("failed to register the SQLite REGEXP function: %w", err)
+		}
+		// WAL lets a reader proceed while a write is in flight, and the busy
+		// timeout covers the short overlaps that remain; the desktop process is
+		// the only writer.
+		dsn := "file:" + filepath.ToSlash(sqliteConfig.Path) +
+			"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+		dialector = sqlite.Open(dsn)
+		maxConnections = 6
+		staleTimeout = 0
 	default:
 		databaseConfig := globalConfig.GetMySQLConfig()
-		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=%s&parseTime=True&loc=Local",
-			databaseConfig.User,
-			databaseConfig.Password,
-			databaseConfig.Host,
-			databaseConfig.Port,
-			databaseConfig.DatabaseName,
-			databaseConfig.Charset,
-		)
+		dsn, err := buildMySQLMetaDSN(databaseConfig)
+		if err != nil {
+			return fmt.Errorf("build mysql dsn: %w", err)
+		}
 		dialector = newMigrationAwareDialector(dsn)
 		maxConnections = databaseConfig.MaxConnections
 		staleTimeout = databaseConfig.StaleTimeout
@@ -367,61 +586,80 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 	sqlDB.SetMaxOpenConns(maxConnections)
 	sqlDB.SetConnMaxLifetime(time.Duration(staleTimeout) * time.Second)
 
+	return nil
+}
+
+// MigrateLegacy applies the historical metadata schema and data upgrades.
+func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
+	var err error
 	// Auto migrate all dataModels
 	dataModels := autoMigrateModels()
 
-	if migrateDB {
+	if db.Dialector.Name() == "sqlite" {
+		// A desktop store is created by this binary and only ever upgraded by
+		// it, so it needs "create what is missing", not the convergence the
+		// other branches perform. AutoMigrate cannot do that on SQLite: it has
+		// no ALTER COLUMN, so GORM converges an existing table by rebuilding it,
+		// and the rebuild fails as soon as the model and the file disagree.
+		common.Info("Migrating the desktop SQLite store...")
+		if err = migrateSQLiteStore(ctx, db, dataModels); err != nil {
+			return err
+		}
+		if err = migrateAgentSessionVersions(ctx, db); err != nil {
+			return fmt.Errorf("failed to migrate agent session versions: %w", err)
+		}
+	} else {
 		// Mirror the Python flow, where tools/scripts/run_migrations.sh runs before
 		// the ORM creates and converges the schema: the manual migrations have to see
 		// the legacy tables as they are. Running them after AutoMigrate would let
 		// AutoMigrate rewrite tenant_model.model_type from text to int before the
 		// model_type_merge step can read what the Python migration wrote.
-		if err = RunMigrations(ctx, DB); err != nil {
+		if err = RunMigrations(ctx, db); err != nil {
 			return fmt.Errorf("failed to run manual migrations: %w", err)
 		}
-		if err = migrateIngestionLogRunIdentity(ctx, DB); err != nil {
+		if err = migrateIngestionLogRunIdentity(ctx, db); err != nil {
 			return err
 		}
-		if err = migrateUserTenantDuplicates(ctx, DB); err != nil {
+		if err = migrateUserTenantDuplicates(ctx, db); err != nil {
 			return fmt.Errorf("failed to deduplicate user_tenant memberships: %w", err)
 		}
 
 		common.Info("Migrating database schema...")
 		for _, m := range dataModels {
-			if err = autoMigrateSafely(ctx, DB, m); err != nil {
+			if err = autoMigrateSafely(ctx, db, m); err != nil {
 				return fmt.Errorf("failed to migrate model %T: %w", m, err)
 			}
 		}
 
-		if err = migrateBillingSchemaEE(ctx, DB); err != nil {
+		if err = migrateBillingSchemaEE(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate billing schema: %w", err)
 		}
 
 		// Split the conversation message and reference payloads out of their
 		// parent tables. It has to run after AutoMigrate, which unlike
 		// RunMigrations creates the child tables this backfill writes to.
-		if err = migrateConversationHistory(ctx, DB); err != nil {
+		if err = migrateConversationHistory(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate conversation history: %w", err)
 		}
 		// Run ingestion conversion after the conversation split. It invokes the
 		// dataset cleanup last because both use the same version marker.
-		if err = migrateIngestionParserConfigs(ctx, DB); err != nil {
+		if err = migrateIngestionParserConfigs(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate ingestion parser configs: %w", err)
 		}
 
-		if err = migrateTenantModelMaxTokens(ctx, DB); err != nil {
+		if err = migrateTenantModelMaxTokens(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill tenant model max_tokens: %w", err)
 		}
-		if err = migratePermissions(ctx, DB); err != nil {
+		if err = migratePermissions(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate permissions: %w", err)
 		}
-		if err = migrateTenantDefaultModels(ctx, DB); err != nil {
+		if err = migrateTenantDefaultModels(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate tenant default models: %w", err)
 		}
-		if err = migrateTenantModelProviderUserUniqueIndex(ctx, DB); err != nil {
+		if err = migrateTenantModelProviderUserUniqueIndex(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate tenant model provider unique index: %w", err)
 		}
-		if err = migrateKnowledgeCompileQueues(ctx, DB); err != nil {
+		if err = migrateKnowledgeCompileQueues(ctx, db); err != nil {
 			return fmt.Errorf("failed to split knowledge compilation queues: %w", err)
 		}
 
@@ -429,85 +667,62 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 		// version. Runs after the lower-target migrations so the marker advances to
 		// v1.0.0-rc3.dev6 after every lower-target migration (notably the
 		// v1.0.0-rc3.dev5 tenant default-model column drop) has already run.
-		if err = MigrateDSLVersionColumns(ctx, DB); err != nil {
+		if err = MigrateDSLVersionColumns(ctx, db); err != nil {
 			return fmt.Errorf("failed to add DSL version columns: %w", err)
 		}
-		if err = BackfillDSLVersionBindings(ctx, DB); err != nil {
+		if err = BackfillDSLVersionBindings(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill DSL version bindings: %w", err)
 		}
-		if err = migrateConversationReferences(ctx, DB); err != nil {
+		if err = migrateConversationReferences(ctx, db); err != nil {
 			return fmt.Errorf("failed to move references into messages: %w", err)
 		}
-		if err = migrateResourceUserIDs(ctx, DB); err != nil {
+		if err = migrateResourceUserIDs(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill resource user IDs: %w", err)
 		}
 		// Normalize the Python / early-Go ingestion shapes that the earlier
-		// parser-config step deliberately left in component nodes and custom
-		// canvas DSLs. It runs last because its target version sorts above every
-		// other version-gated step.
-		if err = migrateIngestionLegacyConfigs(ctx, DB); err != nil {
+		// parser-config step deliberately left in component nodes and custom canvas DSLs.
+		if err = migrateIngestionLegacyConfigs(ctx, db); err != nil {
 			return fmt.Errorf("failed to normalize legacy ingestion configs: %w", err)
 		}
+		if err = migrateAgentSessionVersions(ctx, db); err != nil {
+			return fmt.Errorf("failed to migrate agent session versions: %w", err)
+		}
 		common.Info("Database schema migrated successfully")
-	} else {
-		for _, column := range []string{"backlog_doc_ids", "inflight_doc_ids"} {
-			if DB.WithContext(ctx).Migrator().HasColumn(&entity.KnowledgeCompileDataset{}, column) {
-				return fmt.Errorf("knowledge compilation queues need migration: stop queue producers and ingestors, then run ragflow_server --migrate")
-			}
-		}
-		if err = migrateIngestionLogRunIdentity(ctx, DB); err != nil {
-			return err
-		}
-		// The version columns are written by every versioned change - a chunk
-		// edit, an upload, a dataset configuration change, a content restore - and
-		// only the full --migrate path creates them. Fail here, while the operator
-		// is watching the start, instead of at the first write with an
-		// unknown-column error.
-		if err = requireDatasetVersionColumnEE(ctx, DB); err != nil {
-			return err
-		}
-		// Ensure the Go-exclusive runtime tables exist. The manual migrations are
-		// performed by the standalone --migrate action, so a server-mode process
-		// only converges the tables it needs itself.
-		if err = autoMigrateRuntimeModels(ctx, DB); err != nil {
-			return fmt.Errorf("failed to auto-migrate runtime models: %w", err)
-		}
 	}
-	if err = SeedSystemSettings(ctx, DB); err != nil {
+	if err = ensureLastLoginTenantColumn(ctx, db); err != nil {
+		return fmt.Errorf("failed to ensure user.last_login_tenant: %w", err)
+	}
+	if err = SeedSystemSettings(ctx, db); err != nil {
 		return fmt.Errorf("failed to seed system settings: %w", err)
 	}
 	// Conversation lists filter by dialog and usually order by update time.
 	for _, table := range []string{"conversation", "api_4_conversation"} {
 		indexName := "idx_" + table + "_dialog_updated"
-		if !DB.WithContext(ctx).Migrator().HasIndex(table, indexName) {
-			if err = DB.WithContext(ctx).Exec("CREATE INDEX " + indexName + " ON " + table + " (dialog_id, update_time, id)").Error; err != nil {
-				common.Warn("Failed to create conversation list index", zap.String("table", table), zap.Error(err))
+		if !db.WithContext(ctx).Migrator().HasIndex(table, indexName) {
+			if err = db.WithContext(ctx).Exec("CREATE INDEX " + indexName + " ON " + table + " (dialog_id, update_time, id)").Error; err != nil {
+				return fmt.Errorf("create conversation list index for %s: %w", table, err)
 			}
 		}
 	}
-	// ingestion_task.pipeline_log_id cannot be added by AutoMigrate (see the
-	// helper for why), and every ingestion_task query selects all columns, so a
-	// missing column fails the whole API with Error 1054. Ensure it on both
-	// startup paths rather than trusting AutoMigrate.
-	if err = migrateIngestionTaskPipelineLogID(ctx, DB); err != nil {
+	// Older databases may still need this column after legacy schema convergence.
+	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
 	}
 	// Seed built-in agent templates so the Go backend can serve the
 	// "create agent from template" catalogue without relying on Python-side
 	// initialization.
-	if err = SeedCanvasTemplates(ctx, DB); err != nil {
-		common.Warn("Failed to seed canvas templates", zap.Error(err))
+	if err = SeedCanvasTemplates(ctx, db); err != nil {
+		return fmt.Errorf("seed canvas templates: %w", err)
 	}
-	common.Info("Database connected and migrated successfully")
-
-	err = models.InitProviderManager("conf/models")
-	if err != nil {
-		common.Fatal("Failed to load model providers", zap.Error(err))
-	}
-
-	common.Info("Model providers loaded successfully")
-
 	return nil
+}
+
+func ensureLastLoginTenantColumn(ctx context.Context, db *gorm.DB) error {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.User{}) || migrator.HasColumn(&entity.User{}, "LastLoginTenant") {
+		return nil
+	}
+	return migrator.AddColumn(&entity.User{}, "LastLoginTenant")
 }
 
 // GetDB get database instance
@@ -517,6 +732,40 @@ func GetDB() *gorm.DB {
 
 // autoMigrateSafely runs AutoMigrate and ignores duplicate index errors
 // This handles cases where indexes already exist (e.g., created by Python backend)
+// migrateSQLiteStore converges the desktop metadata file without ALTER COLUMN:
+// it creates missing tables (with their indexes) and adds columns the model
+// gained. SQLite cannot change a column's type or drop one, and a desktop file
+// is never migrated from another database, so those cases do not arise here.
+func migrateSQLiteStore(ctx context.Context, db *gorm.DB, models []interface{}) error {
+	migrator := db.WithContext(ctx).Migrator()
+	for _, m := range models {
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(m); err != nil {
+			return fmt.Errorf("failed to parse model %T: %w", m, err)
+		}
+		if !migrator.HasTable(m) {
+			// CreateTable issues the table's indexes as well, so there is no
+			// separate index pass here.
+			if err := migrator.CreateTable(m); err != nil {
+				return fmt.Errorf("failed to create table for %T: %w", m, err)
+			}
+			continue
+		}
+		for _, field := range stmt.Schema.Fields {
+			if field.DBName == "" || field.IgnoreMigration {
+				continue
+			}
+			if migrator.HasColumn(m, field.DBName) {
+				continue
+			}
+			if err := migrator.AddColumn(m, field.DBName); err != nil {
+				return fmt.Errorf("failed to add %T.%s: %w", m, field.DBName, err)
+			}
+		}
+	}
+	return nil
+}
+
 func autoMigrateSafely(ctx context.Context, db *gorm.DB, model interface{}) error {
 	//err := db.Debug().AutoMigrate(model) // to print debug info
 	err := db.WithContext(ctx).AutoMigrate(model)
@@ -584,37 +833,4 @@ func isPostgresDuplicateObjectErr(err error) bool {
 		return true
 	}
 	return false
-}
-
-// autoMigrateRuntimeModels ensures the Go-exclusive runtime tables exist. The
-// manual migrations run as the standalone --migrate action, so a server-mode
-// process never runs them itself.
-func autoMigrateRuntimeModels(ctx context.Context, db *gorm.DB) error {
-	goRuntimeModels := []interface{}{
-		&entity.IngestionTask{},
-		&entity.IngestionTaskLog{},
-		&entity.MemoryTask{},
-		&entity.KnowledgeCompileBacklog{},
-		&entity.KnowledgeCompileInflight{},
-		&entity.ConversationMessage{},
-		&entity.API4ConversationMessage{},
-	}
-	// Edition-specific runtime tables: the chunk edit history and the dataset
-	// history are written on every chunk and dataset mutation, but the
-	// data-model migrations only run as the standalone --migrate action.
-	// Without them a server started against a database that never ran the new
-	// --migrate would lose that history silently (the writes are best-effort
-	// and only log).
-	goRuntimeModels = append(goRuntimeModels, chunkVersionRuntimeModelsEE()...)
-	goRuntimeModels = append(goRuntimeModels, datasetVersionRuntimeModelsEE()...)
-	for _, m := range goRuntimeModels {
-		if err := autoMigrateSafely(ctx, db, m); err != nil {
-			tableName := fmt.Sprintf("%T", m)
-			if named, ok := m.(interface{ TableName() string }); ok {
-				tableName = named.TableName()
-			}
-			return fmt.Errorf("failed to auto-migrate runtime table %s: %w", tableName, err)
-		}
-	}
-	return nil
 }

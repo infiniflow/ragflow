@@ -30,9 +30,36 @@ type UserSettingLocationState = {
   returnTo?: string;
 };
 
+type DetailLocationState = {
+  listReturnTo?: string;
+};
+
 type AgentExploreNavigationOptions = {
   sessionId?: string;
   isNew?: boolean;
+};
+
+export const getAgentsListPath = (
+  canvasCategory?: AgentCategory | AgentListItemType,
+) =>
+  canvasCategory
+    ? `${Routes.Agents}?${AgentQuery.CanvasCategory}=${canvasCategory}`
+    : Routes.Agents;
+
+export const useDetailSidebarNavigation = (listPath: string) => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const listReturnTo = (location.state as DetailLocationState | null)
+    ?.listReturnTo;
+
+  const handleBack = useCallback(() => {
+    navigate(listReturnTo || listPath);
+  }, [listPath, listReturnTo, navigate]);
+
+  return {
+    locationState: location.state,
+    onBack: handleBack,
+  };
 };
 
 export const useNavigatePage = () => {
@@ -41,6 +68,32 @@ export const useNavigatePage = () => {
   const [searchParams] = useSearchParams();
   const returnTo = (location.state as UserSettingLocationState | null)
     ?.returnTo;
+  const listReturnTo = (location.state as DetailLocationState | null)
+    ?.listReturnTo;
+
+  const createDetailState = useCallback(
+    (
+      listRoute: Routes,
+      detailRoute: Routes,
+    ): DetailLocationState | undefined => {
+      const isDetailRoute =
+        location.pathname === detailRoute ||
+        location.pathname.startsWith(`${detailRoute}/`);
+
+      if (isDetailRoute && listReturnTo) {
+        return { listReturnTo };
+      }
+
+      if (location.pathname !== listRoute) {
+        return undefined;
+      }
+
+      return {
+        listReturnTo: `${location.pathname}${location.search}${location.hash}`,
+      };
+    },
+    [location.hash, location.pathname, location.search, listReturnTo],
+  );
 
   const navigateToDatasetList = useCallback(
     ({ isCreate = false }: { isCreate?: boolean }) => {
@@ -75,9 +128,11 @@ export const useNavigatePage = () => {
   const navigateToDataset = useCallback(
     (id: string) => () => {
       // navigate(`${Routes.DatasetBase}${Routes.DataSetOverview}/${id}`);
-      navigate(`${Routes.Dataset}/${id}`);
+      navigate(`${Routes.Dataset}/${id}`, {
+        state: createDetailState(Routes.Datasets, Routes.DatasetBase),
+      });
     },
-    [navigate],
+    [createDetailState, navigate],
   );
   const navigateToDatasetSection = useCallback(
     (id: string | undefined, section: Routes, state?: unknown) => () => {
@@ -95,9 +150,11 @@ export const useNavigatePage = () => {
 
   const navigateToDataFile = useCallback(
     (id: string) => () => {
-      navigate(`${Routes.DatasetBase}${Routes.Files}/${id}`);
+      navigate(`${Routes.DatasetBase}${Routes.Files}/${id}`, {
+        state: listReturnTo ? { listReturnTo } : undefined,
+      });
     },
-    [navigate],
+    [listReturnTo, navigate],
   );
 
   const navigateToDatasetSetting = useCallback(
@@ -161,9 +218,11 @@ export const useNavigatePage = () => {
 
   const navigateToChat = useCallback(
     (id: string) => () => {
-      navigate(`${Routes.Chat}/${id}`);
+      navigate(`${Routes.Chat}/${id}`, {
+        state: createDetailState(Routes.Chats, Routes.Chat),
+      });
     },
-    [navigate],
+    [createDetailState, navigate],
   );
 
   // The agents list selects its tab from the canvas_category query param, so
@@ -171,11 +230,7 @@ export const useNavigatePage = () => {
   // matching tab instead of the default workflow tab.
   const navigateToAgents = useCallback(
     (canvasCategory?: AgentCategory | AgentListItemType) => {
-      navigate(
-        canvasCategory
-          ? `${Routes.Agents}?${AgentQuery.CanvasCategory}=${canvasCategory}`
-          : Routes.Agents,
-      );
+      navigate(getAgentsListPath(canvasCategory));
     },
     [navigate],
   );
@@ -197,9 +252,11 @@ export const useNavigatePage = () => {
 
   const navigateToAgent = useCallback(
     (id: string, category?: AgentCategory) => () => {
-      navigate(`${Routes.Agent}/${id}?${AgentQuery.Category}=${category}`);
+      navigate(`${Routes.Agent}/${id}?${AgentQuery.Category}=${category}`, {
+        state: createDetailState(Routes.Agents, Routes.Agent),
+      });
     },
-    [navigate],
+    [createDetailState, navigate],
   );
 
   const navigateToAgentExplore = useCallback(
@@ -229,9 +286,10 @@ export const useNavigatePage = () => {
     (id: string) => () => {
       navigate(
         `${Routes.Pipeline}/${id}?${AgentQuery.Category}=${AgentCategory.DataflowCanvas}`,
+        { state: createDetailState(Routes.Agents, Routes.Pipeline) },
       );
     },
-    [navigate],
+    [createDetailState, navigate],
   );
 
   const navigateToAgentLogs = useCallback(
@@ -260,9 +318,14 @@ export const useNavigatePage = () => {
       const path = id
         ? `${Routes.CompilationTemplatesEditNext}/${id}`
         : Routes.CompilationTemplatesEditNext;
-      navigate(`${path}?${params.toString()}`);
+      navigate(`${path}?${params.toString()}`, {
+        state: createDetailState(
+          Routes.Agents,
+          Routes.CompilationTemplatesEditNext,
+        ),
+      });
     },
-    [navigate],
+    [createDetailState, navigate],
   );
 
   const navigateToSearchList = useCallback(() => {
@@ -271,15 +334,19 @@ export const useNavigatePage = () => {
 
   const navigateToSearch = useCallback(
     (id: string) => () => {
-      navigate(`${Routes.Search}/${id}`);
+      navigate(`${Routes.Search}/${id}`, {
+        state: createDetailState(Routes.Searches, Routes.Search),
+      });
     },
-    [navigate],
+    [createDetailState, navigate],
   );
   const navigateToMemory = useCallback(
     (id: string) => () => {
-      navigate(`${Routes.Memory}${Routes.MemoryMessage}/${id}`);
+      navigate(`${Routes.Memory}${Routes.MemoryMessage}/${id}`, {
+        state: createDetailState(Routes.Memories, Routes.Memory),
+      });
     },
-    [navigate],
+    [createDetailState, navigate],
   );
 
   const navigateToMemorySection = useCallback(
@@ -291,12 +358,11 @@ export const useNavigatePage = () => {
 
   const navigateToChunkParsedResult = useCallback(
     (id: string, knowledgeId?: string) => () => {
-      navigate(
-        `${Routes.ParsedResult}/chunks?id=${knowledgeId}&doc_id=${id}`,
-        // `${Routes.DataflowResult}?id=${knowledgeId}&doc_id=${id}&type=chunk`,
-      );
+      navigate(`${Routes.ParsedResult}/chunks?id=${knowledgeId}&doc_id=${id}`, {
+        state: createDetailState(Routes.Datasets, Routes.DatasetBase),
+      });
     },
-    [navigate],
+    [createDetailState, navigate],
   );
 
   const getQueryString = useCallback(

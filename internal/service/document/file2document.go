@@ -103,16 +103,25 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDa
 	}
 
 	// ── 3. Expand folders to leaf files, then deduplicate ─────────────────────
-	checker := permission.NewDatabaseChecker(dao.DB)
+	userID := permission.UserIDFromContext(ctx)
+	tenantID := permission.TenantIDFromContext(ctx)
+	if tenantID == "" {
+		tenantID = userID
+	}
 	checkFileRead := func(file *entity.File) error {
-		kind := permission.ResourceKindFile
-		if file.Type == "folder" {
-			kind = permission.ResourceKindFolder
+		if userID == "" {
+			return permission.ErrUnauthenticated
 		}
-		return checker.CheckResource(ctx, permission.ResourceRef{
-			Kind: kind,
-			ID:   file.ID,
-		}, permission.OperationRead)
+		if file == nil || file.TenantID != tenantID {
+			return permission.ErrResourceNotFound
+		}
+		if file.ParentID == file.ID || (file.SourceType == string(entity.FileSourceKnowledgebase) && file.UserID == "") {
+			return nil
+		}
+		if file.UserID != userID {
+			return permission.ErrPermissionDenied
+		}
+		return nil
 	}
 	// Mixed folder + direct file inputs (or overlapping folders) can yield the
 	// same leaf file more than once; dedupe so each file is converted exactly
@@ -254,7 +263,7 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 			doc := &entity.Document{
 				ID:                common.GenerateUUID(),
 				KbID:              kb.ID,
-				UserID:            userID,
+				UserID:            datasetOwnerUserID(kb),
 				ParserID:          parserID,
 				PipelineID:        pipelineID,
 				PipelineVersionID: kb.PipelineVersionID,
@@ -330,14 +339,8 @@ func (s *File2DocumentService) getAllInnermostFileIDs(ctx context.Context, folde
 // dedupeStrings returns the input slice with duplicates removed, preserving the
 // first-seen order.
 func dedupeStrings(in []string) []string {
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, v := range in {
-		if _, ok := seen[v]; ok {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
+	if in == nil {
+		return []string{}
 	}
-	return out
+	return common.Deduplicate(in)
 }

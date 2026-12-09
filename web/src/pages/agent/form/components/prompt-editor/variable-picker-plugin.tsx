@@ -132,7 +132,7 @@ const VariablePickerOption = forwardRef(function VariablePickerOption(
       key={option.key}
       onClick={onClick}
       className={cn(
-        'px-2 py-1 text-text-primary rounded-sm flex justify-between items-center',
+        'px-2 py-1 text-text-primary rounded-xl flex justify-between items-center',
         'hover:bg-bg-card focus-visible:bg-bg-card',
         isSelected && 'bg-bg-card',
         className,

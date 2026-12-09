@@ -742,9 +742,7 @@ func TestSearchAfterPaginateSkipErrorsWithoutSortCursor(t *testing.T) {
 // restarted at row 0, and the caller silently got the wrong page (#19649).
 // Adapted from the field report on PR #20408.
 func TestSearchPagesPastResultWindowSortedByID(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	const total = common.MAX_RESULT_WINDOW + 2
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Elastic-Product", "Elasticsearch")
@@ -890,9 +888,7 @@ func TestRewriteIDSortEntries(t *testing.T) {
 // direct field. Uses per-test index names because the resolved form is cached
 // process-wide.
 func TestSearchRewritesIDSortForLegacyMapping(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 
 	for _, tc := range []struct {
 		name        string
@@ -983,9 +979,7 @@ func TestSearchRewritesIDSortForLegacyMapping(t *testing.T) {
 // `id` field and nothing is cached, so a post-creation request resolves
 // normally.
 func TestSearchMissingIndexKeepsDirectIDSort(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	const index = "ragflow_legacy_id_sort_missing"
 	t.Cleanup(func() { idSortFieldCache.Delete(index) })
 
@@ -1040,9 +1034,7 @@ func TestSearchMissingIndexKeepsDirectIDSort(t *testing.T) {
 // index reusing the name can map `id` differently and a stale entry would
 // sort on a field the new index does not have.
 func TestDropIndexClearsIDSortFieldCache(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	const index = "ragflow_legacy_id_sort_dropped"
 	t.Cleanup(func() { idSortFieldCache.Delete(index) })
 
@@ -1078,9 +1070,7 @@ func TestDropIndexClearsIDSortFieldCache(t *testing.T) {
 // the memoized sort field: the index is still there, so its mapping has not
 // changed either.
 func TestDropIndexKeepsIDSortFieldCacheOnFailure(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	const index = "ragflow_legacy_id_sort_drop_failed"
 	t.Cleanup(func() { idSortFieldCache.Delete(index) })
 
@@ -1116,9 +1106,7 @@ func TestDropIndexKeepsIDSortFieldCacheOnFailure(t *testing.T) {
 // by index name, so an entry left behind would outlive the index it was
 // resolved for.
 func TestDropIndexClearsIDSortFieldCacheWhenIndexIsGone(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	const index = "ragflow_legacy_id_sort_already_gone"
 	t.Cleanup(func() { idSortFieldCache.Delete(index) })
 

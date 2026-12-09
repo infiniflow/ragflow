@@ -14,6 +14,7 @@ export default {
       next: '次',
       create: '作成',
       edit: '編集',
+      configuration: '設定',
       upload: 'アップロード',
       english: '英語',
       portugueseBr: 'ポルトガル語 (ブラジル)',
@@ -153,9 +154,8 @@ export default {
       reselectParserAfterUploadHint:
         'アップロードを続行すると、これらのファイルは対応する組み込み解析設定に自動的に切り替わります。',
       dataset: 'データセット',
-      testing: '検索テスト',
+      testing: '検索',
       files: 'ファイル',
-      configuration: '設定',
       name: '名前',
       namePlaceholder: '名前を入力してください',
       doc: 'ドキュメント',
@@ -356,9 +356,9 @@ export default {
       chunkMethodTab: 'チャンク方法',
       testResults: '結果',
       testSetting: '設定',
-      retrievalTesting: '検索テスト',
+      retrievalTesting: '検索',
       retrievalTestingDescription:
-        '検索テストを実行し、RAGFlowがLLMに必要な内容を正しく取得できるかを確認します。',
+        '検索を実行し、RAGFlowがLLMに必要な内容を正しく取得できるかを確認します。',
       Parse: 'パース',
       knowledgeGraph: 'ナレッジグラフ',
       compilation: 'コンパイル',
@@ -1005,6 +1005,57 @@ export default {
     },
 
     setting: {
+      gpustack: {
+        serverUrl: 'GPUStack サーバー URL',
+        serverUrlTip: 'RAGFlow コンテナから到達できる必要があります。',
+        loopbackWarning:
+          'localhost は RAGFlow コンテナ自体を指します。代わりに IP アドレスまたは host.docker.internal を使用してください。',
+        apiKey: 'API キー',
+        apiKeyTip:
+          'GPUStack の「Access Control > API Keys」で作成してください。',
+        apiKeyKeep: '保存済みのキーを使う場合は空欄のままにしてください',
+        connect: '接続',
+        connecting: '接続中...',
+        connected:
+          '接続しました。実行中のモデルが {{count}} 件見つかりました。',
+        connectedShort: '{{count}} 件実行中',
+        errorAuth:
+          'GPUStack がこの API キーを拒否しました。「Access Control > API Keys」でキーを確認してください。',
+        errorUnreachable:
+          'RAGFlow からこのサーバーに到達できません。URL と、ポートが RAGFlow コンテナに対して開いているかを確認してください。',
+        errorOther: 'モデル一覧を取得できませんでした: {{message}}',
+        emptyTitle: '実行中のモデルが見つかりません',
+        emptyBody:
+          'GPUStack は、実行中でルートが有効なモデルだけを公開します。「Enable model route」をオンにしてモデルをデプロイしてから、更新してください。',
+        emptyLink: '連携ガイドを読む',
+        addModels: '{{count}} 件のモデルを追加',
+        addSelected: '選択した {{count}} 件を追加',
+        adding: '追加中...',
+        refresh: '更新',
+        editInstance: 'インスタンスを編集',
+        saveInstance: 'インスタンスを保存',
+        cancel: 'キャンセル',
+        availableTitle: 'GPUStack で利用可能なモデル',
+        addedTitle: '追加済みモデル',
+        modelsLoadFailed:
+          'このインスタンスのモデルを読み込めませんでした。ページを再読み込みして、もう一度お試しください。',
+        notRunning: '停止中',
+        notRunningTip:
+          'GPUStack は現在このモデルを提供していないため、呼び出しは失敗します。',
+        tokens: '{{count}} トークン',
+        changeType: '{{name}} のモデルタイプ',
+        select: '{{name}} を選択',
+        remove: '{{name}} を削除',
+        noAdded: 'まだモデルが追加されていません。',
+        kind_chat: 'チャット',
+        kind_vision: 'チャット + 画像',
+        kind_embedding: '埋め込み',
+        kind_rerank: 'リランク',
+        kind_asr: '音声認識',
+        kind_tts: '音声合成',
+        typeHint:
+          'タイプは GPUStack 由来です。GPUStack はモデルが画像を受け付けるかどうかを判別できないため、画像対応モデルでは「チャット + 画像」を選択してください。',
+      },
       profile: 'プロファイル',
       avatar: 'アバター‌',
       profileDescription: 'ここで写真と個人情報を更新してください。',
@@ -2582,7 +2633,7 @@ export default {
       mergePath: 'パスをマージ',
       mergePathTip:
         '有効にすると、変数の直後にあるドット付きのサフィックスが、{node@result.name}のようなパスクエリにマージされます。',
-      historyVersion: 'バージョン履歴',
+      historyVersion: 'バージョン',
 
       version: {
         created: '作成日時',
@@ -2742,7 +2793,6 @@ export default {
       parserDescription:
         '後続処理のために、ファイルから生のテキストと構造を抽出します。',
       tokenizer: 'インデクサー',
-      tokenizerRequired: '先にインデクサーノードを追加してください',
       tokenizerDescription:
         '選択した検索方法に応じて、テキストを必要なデータ構造(埋め込み検索の場合はベクトル埋め込みなど)に変換します。',
       tokenChunker: 'トークンチャンカー',
@@ -2751,7 +2801,7 @@ export default {
       titleChunkerDescription:
         '見出しの階層構造に基づいてドキュメントをセクションに分割します。正規表現ルールで見出しレベルを定義し、階層モードまたはグループモードを選択してチャンクの構成方法を制御します。',
       titleChunker: 'タイトルチャンカー',
-      extractor: 'トランスフォーマー',
+      extractor: '抽出器',
       extractorDescription:
         'LLMを使用して、ドキュメントチャンクから要約や分類などの構造化された知見を抽出します。',
       compiler: 'コンパイル',
@@ -2792,8 +2842,6 @@ export default {
       markdownImageResponseType: 'Markdown画像レスポンスタイプ',
       systemPromptPlaceholder:
         '画像解析用のシステムプロンプトを入力してください。空欄の場合はシステムのデフォルト値が使用されます',
-      exportJson: 'JSONをエクスポート',
-      viewResult: '結果を表示',
       running: '実行中',
       summary: '要約',
       keywords: 'キーワード',
@@ -3323,7 +3371,6 @@ export default {
 
       sideBar: {
         messages: 'メッセージ',
-        configuration: '設定',
       },
     },
 

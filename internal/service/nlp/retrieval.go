@@ -18,6 +18,7 @@ package nlp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -37,6 +38,17 @@ import (
 	"ragflow/internal/tokenizer"
 
 	"go.uber.org/zap"
+)
+
+// Retrieval-side model failure markers: a gp- failover caller uses these to
+// attribute an invocation failure to the model member behind the group rather
+// than to the document engine or the request itself. Only model-side failures
+// may flip a group member inactive.
+var (
+	// ErrEmbeddingModelSide wraps query-embedding failures from GetVector.
+	ErrEmbeddingModelSide = errors.New("embedding model call failed")
+	// ErrRerankModelSide wraps rerank scoring failures from Retrieval.
+	ErrRerankModelSide = errors.New("rerank model call failed")
 )
 
 // RetrievalService provides retrieval search functionality
@@ -132,9 +144,10 @@ func SplitRetrievalDocIDs(datasetIDs, requestedIDs []string) (documentIDs, datas
 
 // RetrievalResult result from retrieval search
 type RetrievalResult struct {
-	Chunks  []map[string]interface{}
-	DocAggs []map[string]interface{} // Aggregated document counts, sorted by count desc
-	Total   int64                    // Threshold-valid matches across the retrieval candidate set
+	VectorDimension int `json:"-"` // Dimension of the embedding used for this query.
+	Chunks          []map[string]interface{}
+	DocAggs         []map[string]interface{} // Aggregated document counts, sorted by count desc
+	Total           int64                    // Threshold-valid matches across the retrieval candidate set
 }
 
 // Retrieval window limits. They bound the candidate set one request may ask the
@@ -373,6 +386,9 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 		resultChunk := make(map[string]interface{})
 		resultChunk["chunk_id"] = chunkID
+		if original, ok := searchResult.originalIDs[chunkID]; ok {
+			resultChunk["chunk_id"] = original
+		}
 		if v, ok := chunk["content_ltks"]; ok {
 			resultChunk["content_ltks"] = v
 		}
@@ -388,7 +404,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		if v, ok := chunk["kb_id"]; ok {
 			resultChunk["kb_id"] = v
 		}
-		if kind := firstStringValue(chunk["compile_kwd"]); kind != "" {
+		if kind := common.FirstEngineString(chunk["compile_kwd"]); kind != "" {
 			resultChunk["compile_kwd"] = kind
 		}
 		if v, ok := chunk["important_kwd"]; ok {
@@ -537,9 +553,10 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	}
 
 	return &RetrievalResult{
-		Chunks:  filteredChunks,
-		DocAggs: docAggs,
-		Total:   total,
+		VectorDimension: dim,
+		Chunks:          filteredChunks,
+		DocAggs:         docAggs,
+		Total:           total,
 	}, nil
 }
 
@@ -558,7 +575,7 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 	useVastbase := engine.IsVastbase(s.docEngine.GetType())
 
 	if req.RerankModel != nil && searchResult.Total > 0 {
-		return RerankByModel(
+		sim, tsim, vsim, rerankErr := RerankByModel(
 			ctx,
 			req.RerankModel,
 			searchResult.Chunks,
@@ -572,6 +589,13 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 			*req.RankFeature,
 			req.Language,
 		)
+		if rerankErr != nil {
+			// Attribute the failure to the rerank model, not to the document
+			// engine: a gp- failover caller uses the marker to decide whether
+			// a group member should be flipped.
+			return sim, tsim, vsim, fmt.Errorf("%w: rerank failed: %w", ErrRerankModelSide, rerankErr)
+		}
+		return sim, tsim, vsim, nil
 	}
 
 	if useInfinity {
@@ -590,7 +614,7 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 		return sim, sim, sim, nil
 	}
 
-	if useOceanBase || useVastbase {
+	if useOceanBase || useVastbase || (s.docEngine.GetType() == string(engine.EngineOpenGauss) && !req.VectorOnly) {
 		sim, tsim, vsim := RerankStandard(
 			searchResult.Chunks,
 			nil,
@@ -764,6 +788,7 @@ func minMatch(vectorSimilarityWeight *float64, withMatch float64) float64 {
 }
 
 type RetrievalSearchResult struct {
+	originalIDs map[string]string                 // Maps dataset-scoped hit keys back to public chunk IDs.
 	Chunks      []map[string]interface{}          // Search results
 	Total       int64                             // Total number of matches
 	QueryVector []float64                         // Query vector (for hybrid search, used in reranking)
@@ -774,6 +799,31 @@ type RetrievalSearchResult struct {
 	Aggregation []map[string]interface{}          // Doc aggregation by field
 	Options     map[string]interface{}            // Engine-specific options (e.g., total from get_total)
 	IndexNames  []string                          // Index names for second-pass queries (e.g., KNN scores)
+}
+
+// scopeDatasetHits gives duplicate chunk IDs distinct keys for ranking, filtering
+// and highlighting. Keep the stored IDs for citations in the API response.
+func scopeDatasetHits(chunks []map[string]interface{}) ([]map[string]interface{}, map[string]string) {
+	counts := make(map[string]int, len(chunks))
+	for _, chunk := range chunks {
+		id, _ := chunk["id"].(string)
+		counts[id]++
+	}
+	if len(counts) == len(chunks) {
+		return chunks, nil
+	}
+	hits := slices.Clone(chunks)
+	originals := make(map[string]string)
+	for i, chunk := range chunks {
+		id, _ := chunk["id"].(string)
+		if counts[id] > 1 {
+			key := common.FirstEngineString(chunk["kb_id"]) + "\x00" + id
+			hits[i] = maps.Clone(chunk)
+			hits[i]["id"] = key
+			originals[key] = id
+		}
+	}
+	return hits, originals
 }
 
 // Search performs search based on question and EmbeddingModel:
@@ -907,7 +957,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 			searchSrc := make([]string, len(searchRequest.SelectFields))
 			copy(searchSrc, searchRequest.SelectFields)
 			driverType := s.docEngine.GetType()
-			if driverType == string(engine.EngineElasticsearch) || driverType == string(engine.EngineOpenSearch) || engine.IsOceanBaseFamily(driverType) || engine.IsVastbase(driverType) {
+			if driverType == string(engine.EngineElasticsearch) || driverType == string(engine.EngineOpenSearch) || engine.IsOceanBaseFamily(driverType) || engine.IsVastbase(driverType) || driverType == string(engine.EngineOpenGauss) {
 				searchSrc = append(searchSrc, matchDense.VectorColumnName)
 			}
 
@@ -1026,7 +1076,12 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 			zap.Strings("docIDs", req.DocIDs),
 			zap.Int("knnTopN", knnTopN), zap.Any("knnExtra", knnExtra))
 	}
-	ids := s.docEngine.GetChunkIDs(searchResult.Chunks)
+	hits := searchResult.Chunks
+	var originalIDs map[string]string
+	if s.docEngine.GetType() == string(engine.EngineOpenGauss) {
+		hits, originalIDs = scopeDatasetHits(hits)
+	}
+	ids := s.docEngine.GetChunkIDs(hits)
 	common.Info("GetChunkIDs result", zap.Int("count", len(ids)), zap.Strings("ids", ids))
 
 	// Build Keywords list from kwds set
@@ -1035,7 +1090,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		keywordsList = append(keywordsList, k)
 	}
 
-	fieldMap := s.docEngine.GetFields(searchResult.Chunks, src)
+	fieldMap := s.docEngine.GetFields(hits, src)
 	common.Info("GetFields result", zap.Int("count", len(fieldMap)), zap.Strings("keys", func() []string {
 		keys := make([]string, 0, len(fieldMap))
 		for k := range fieldMap {
@@ -1050,11 +1105,12 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 	// Build Highlight using GetHighlight
 	highlight := make(map[string]string)
 	if *req.Highlight {
-		highlight = s.docEngine.GetHighlight(searchResult.Chunks, keywordsList, "content_with_weight")
+		highlight = s.docEngine.GetHighlight(hits, keywordsList, "content_with_weight")
 	}
 
 	return &RetrievalSearchResult{
-		Chunks:      searchResult.Chunks,
+		Chunks:      hits,
+		originalIDs: originalIDs,
 		Total:       searchResult.Total,
 		QueryVector: queryVector,
 		Highlight:   highlight,
@@ -1096,7 +1152,7 @@ func (s *RetrievalService) GetVector(ctx context.Context, txt string, embModel *
 	// the wrong space for those providers.
 	embeddings, err := embModel.Embed(ctx, models.EmbedRequest{Texts: []string{txt}, Query: true}, embeddingConfig, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: query embedding failed: %w", ErrEmbeddingModelSide, err)
 	}
 
 	vector := embeddings[0].Embedding
@@ -1181,6 +1237,7 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	}
 
 	// Fetch parent chunks and aggregate
+	useElasticsearch := docEngine.GetType() == string(engine.EngineElasticsearch)
 	vectorSize := 1024
 	for key, childList := range momChunks {
 		momID := key.momID
@@ -1218,6 +1275,21 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		}
 		totalSim := common.PairwiseSum(simBuf)
 		avgSim := totalSim / float64(len(childList))
+		avgTermSim, avgVectorSim := avgSim, avgSim
+		if useElasticsearch {
+			termSimBuf := simBuf[:0]
+			vectorSimBuf := make([]float64, 0, len(childList))
+			for _, c := range childList {
+				if sim, ok := c.chunk["term_similarity"].(float64); ok {
+					termSimBuf = append(termSimBuf, sim)
+				}
+				if sim, ok := c.chunk["vector_similarity"].(float64); ok {
+					vectorSimBuf = append(vectorSimBuf, sim)
+				}
+			}
+			avgTermSim = common.PairwiseSum(termSimBuf) / float64(len(childList))
+			avgVectorSim = common.PairwiseSum(vectorSimBuf) / float64(len(childList))
+		}
 
 		// Collect content_ltks from children
 		var contentParts []string
@@ -1259,9 +1331,8 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			"important_kwd":       allImportantKwd,
 			"image_id":            imgID,
 			"similarity":          avgSim,
-			"vector_similarity":   avgSim,
-			"term_similarity":     avgSim,
-			"vector":              make([]float64, vectorSize),
+			"vector_similarity":   avgVectorSim,
+			"term_similarity":     avgTermSim,
 			"positions":           parentMap["position_int"],
 			"doc_type_kwd":        docTypeKwd,
 		}
@@ -1273,6 +1344,12 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			aggregated["highlight"] = hl
 		}
 
+		remainingChunks = append(remainingChunks, aggregated)
+		if engine.Type(docEngine) == engine.EngineOpenGauss {
+			aggregated["vector"] = openGaussParentVector(parentMap, childList[0].chunk["vector"])
+			continue
+		}
+		aggregated["vector"] = make([]float64, vectorSize)
 		// Get vector from first child if available
 	childVecLoop:
 		for _, c := range childList {
@@ -1286,8 +1363,6 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 				}
 			}
 		}
-
-		remainingChunks = append(remainingChunks, aggregated)
 	}
 
 	// Sort by similarity descending
@@ -1305,6 +1380,36 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	return remainingChunks
 }
 
+// A tenant table can contain vectors from several embedding models. Use the
+// query dimension when available, otherwise accept one unambiguous stored vector.
+func openGaussParentVector(parent map[string]any, childVector any) []float64 {
+	var dim int
+	switch v := childVector.(type) {
+	case []float64:
+		dim = len(v)
+	case []any:
+		dim = len(v)
+	}
+	var stored []float64
+	var count int
+	for key, value := range parent {
+		vec, ok := value.([]float64)
+		columnDim, isVector := common.VectorColumnDim(key)
+		if !ok || !isVector || len(vec) != columnDim || common.IsZeroVector(vec) {
+			continue
+		}
+		if columnDim == dim {
+			return vec
+		}
+		count++
+		stored = vec
+	}
+	if count != 1 {
+		return nil
+	}
+	return stored
+}
+
 // PruneDeletedChunks keeps source-backed chunks and dataset compilation chunks.
 func (s *RetrievalService) PruneDeletedChunks(ctx context.Context, result *RetrievalSearchResult) (*RetrievalSearchResult, error) {
 	if s.documentDAO == nil {
@@ -1317,7 +1422,7 @@ func (s *RetrievalService) PruneDeletedChunks(ctx context.Context, result *Retri
 		if len(chunk) == 0 || isDatasetCompilationChunk(chunk) {
 			continue
 		}
-		if docID := strings.TrimSpace(firstStringValue(chunk["doc_id"])); docID != "" {
+		if docID := strings.TrimSpace(common.FirstEngineString(chunk["doc_id"])); docID != "" {
 			chunkDocIDs = append(chunkDocIDs, docID)
 		}
 	}
@@ -1356,7 +1461,7 @@ func (s *RetrievalService) PruneDeletedChunks(ctx context.Context, result *Retri
 			continue
 		}
 		if !isDatasetCompilationChunk(chunk) {
-			docID := strings.TrimSpace(firstStringValue(chunk["doc_id"]))
+			docID := strings.TrimSpace(common.FirstEngineString(chunk["doc_id"]))
 			if _, docExists := existingDocIDs[docID]; docID == "" || !docExists {
 				removed++
 				continue
@@ -1399,6 +1504,7 @@ func (s *RetrievalService) PruneDeletedChunks(ctx context.Context, result *Retri
 		Highlight:   filteredHighlight,
 		Field:       filteredField,
 		IDs:         filteredIDs,
+		originalIDs: result.originalIDs,
 		Keywords:    result.Keywords,
 		Aggregation: result.Aggregation,
 		Options:     result.Options,

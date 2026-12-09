@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -49,8 +50,9 @@ type TenantKBIDs struct {
 	KBIDs    []string
 }
 
-// GroupKBIDsByTenant resolves every requested knowledge base and preserves
-// first-seen tenant order. Missing datasets must not yield a partial scope.
+// GroupKBIDsByTenant resolves the requested knowledge bases and preserves
+// first-seen tenant order. Datasets that no longer exist are skipped: a scope is
+// only unusable when the lookup itself fails.
 func GroupKBIDsByTenant(ctx context.Context, db *gorm.DB, kbIDs []string) ([]TenantKBIDs, error) {
 	if len(kbIDs) == 0 {
 		return nil, nil
@@ -66,10 +68,12 @@ func GroupKBIDsByTenant(ctx context.Context, db *gorm.DB, kbIDs []string) ([]Ten
 	}
 	groups := make([]TenantKBIDs, 0)
 	positions := make(map[string]int)
+	missing := make([]string, 0)
 	for _, kbID := range kbIDs {
 		tenantID, ok := tenants[kbID]
 		if !ok || tenantID == "" {
-			return nil, fmt.Errorf("dataset %s has no tenant: %w", kbID, gorm.ErrRecordNotFound)
+			missing = append(missing, kbID)
+			continue
 		}
 		pos, ok := positions[tenantID]
 		if !ok {
@@ -78,6 +82,10 @@ func GroupKBIDsByTenant(ctx context.Context, db *gorm.DB, kbIDs []string) ([]Ten
 			groups = append(groups, TenantKBIDs{TenantID: tenantID})
 		}
 		groups[pos].KBIDs = append(groups[pos].KBIDs, kbID)
+	}
+	if len(missing) > 0 {
+		common.WarnCtx(ctx, "dao: skipping datasets that no longer exist",
+			zap.Strings("dataset_ids", missing))
 	}
 	return groups, nil
 }
@@ -316,17 +324,14 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 	return kbs, total, nil
 }
 
-// GetOwnerFilterByResourceIDs groups permission-filtered datasets by resource owner.
-func (dao *KnowledgebaseDAO) GetOwnerFilterByResourceIDs(ctx context.Context, db *gorm.DB, resourceIDs []string) ([]*entity.DatasetOwnerFilter, error) {
+// GetOwnerFilterByQuery groups the datasets matched by query by resource owner.
+func (dao *KnowledgebaseDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.DatasetOwnerFilter, error) {
 	owners := make([]*entity.DatasetOwnerFilter, 0)
-	if len(resourceIDs) == 0 {
-		return owners, nil
-	}
 
-	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
+	err := query.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Select("knowledgebase.user_id as id, owner.nickname as label, COUNT(knowledgebase.id) as count").
 		Joins("LEFT JOIN user AS owner ON knowledgebase.user_id = owner.id").
-		Where("knowledgebase.id IN ? AND knowledgebase.status = ?", resourceIDs, string(entity.StatusValid)).
+		Where("knowledgebase.status = ?", string(entity.StatusValid)).
 		Group("knowledgebase.user_id, owner.nickname").
 		Scan(&owners).Error
 

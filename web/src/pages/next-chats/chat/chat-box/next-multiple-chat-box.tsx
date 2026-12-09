@@ -324,8 +324,9 @@ export function MultipleChatBox({
     useCreateConversationBeforeUploadDocument();
   const { conversationId } = useGetChatSearchParams();
   const disabled = useGetSendButtonDisabled();
-  const isChannelConversation =
-    conversation.source === ChatSessionSource.ChatChannel;
+  const isReadOnlyConversation =
+    conversation.source === ChatSessionSource.ChatChannel ||
+    conversation.source === ChatSessionSource.EmbedWeb;
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
     useClickDrawer();
 
@@ -403,8 +404,8 @@ export function MultipleChatBox({
       </div>
       <div className="px-[20%]">
         <NextMessageInput
-          disabled={disabled || isChannelConversation}
-          sendDisabled={sendDisabled || isChannelConversation}
+          disabled={disabled || isReadOnlyConversation}
+          sendDisabled={sendDisabled || isReadOnlyConversation}
           sendLoading={isAnyBoxLoading}
           value={value}
           resize="vertical"

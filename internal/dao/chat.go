@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
 
 // ChatDAO chat data access object
@@ -41,6 +42,17 @@ func (dao *ChatDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, resource
 	if len(resourceIDs) == 0 {
 		return []*entity.ChatListItem{}, 0, nil
 	}
+	return dao.listByScope(ctx, db, func(query *gorm.DB) *gorm.DB {
+		return query.Where("dialog.id IN ?", resourceIDs)
+	}, ownerIDs, page, pageSize, terms, keywords, id, name)
+}
+
+// ListByQueryScope applies the permission scope before counting and paginating.
+func (dao *ChatDAO) ListByQueryScope(ctx context.Context, db *gorm.DB, scope permission.QueryScope, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords, id, name string) ([]*entity.ChatListItem, int64, error) {
+	return dao.listByScope(ctx, db, scope.Apply, ownerIDs, page, pageSize, terms, keywords, id, name)
+}
+
+func (dao *ChatDAO) listByScope(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords, id, name string) ([]*entity.ChatListItem, int64, error) {
 
 	var chats []*entity.ChatListItem
 	var total int64
@@ -52,7 +64,8 @@ func (dao *ChatDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, resource
 		`).
 		Joins("LEFT JOIN user AS owner ON dialog.user_id = owner.id").
 		Joins("LEFT JOIN user AS tenant ON dialog.tenant_id = tenant.id").
-		Where("dialog.id IN ? AND dialog.status = ?", resourceIDs, "1")
+		Where("dialog.status = ?", "1")
+	query = applyScope(query)
 	if len(ownerIDs) > 0 {
 		query = query.Where("dialog.user_id IN ?", ownerIDs)
 	}

@@ -12,7 +12,7 @@ import { Routes } from '@/routes';
 import { useCallback, useEffect } from 'react';
 
 import { Outlet, useMatch } from 'react-router';
-import { SideBar } from './sidebar';
+import { DatasetSidebar } from './sidebar';
 
 export default function DatasetWrapper() {
   const { data, loading } = useFetchKnowledgeBaseConfiguration();
@@ -45,9 +45,7 @@ export default function DatasetWrapper() {
 
   return (
     <ModelResourceTenantIdContext.Provider value={data?.tenant_id}>
-      <ModelResourceAccessUserIdContext.Provider
-        value={loading ? null : (data?.user_id ?? null)}
-      >
+      <ModelResourceAccessUserIdContext.Provider value={data?.user_id || null}>
         <ResourceTenantIdContext.Provider value={data?.tenant_id ?? ''}>
           <KnowledgeBaseProvider knowledgeBase={data} loading={loading}>
             <article
@@ -59,14 +57,16 @@ export default function DatasetWrapper() {
               )}
             >
               {!collapsed && (
-                <SideBar
+                <DatasetSidebar
                   dataset={data}
                   onCollapse={collapseSidebars}
                   onMenuSelect={collapsePrimarySidebar}
                 />
               )}
 
-              <div className="min-h-0 min-w-0 pt-3">
+              <div
+                className={cn('min-h-0 min-w-0', !isCompilation && 'pt-2.5')}
+              >
                 <Outlet />
               </div>
             </article>
