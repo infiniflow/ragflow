@@ -72,8 +72,8 @@ type Ingestor struct {
 	heartbeatInterval        time.Duration
 	memoryReconcileInterval  time.Duration
 	memoryReconcileBatchSize int
-	staleReaperInterval     time.Duration
-	staleTaskTimeout        time.Duration
+	staleReaperInterval      time.Duration
+	staleTaskTimeout         time.Duration
 
 	// ingestorTier restricts which ingestion lanes this ingestor consumes. It
 	// is set at construction from --ingestor-tier / RAGFLOW_INGESTOR_TIER and
@@ -230,8 +230,8 @@ func NewIngestor(name string, maxConcurrency int32, tier common.Tier, deps *inge
 		heartbeatInterval:        defaultHeartbeatInterval,
 		memoryReconcileInterval:  defaultMemoryTaskReconcileInterval,
 		memoryReconcileBatchSize: defaultMemoryTaskReconcileBatchSize,
-		staleReaperInterval:     defaultStaleReaperInterval,
-		staleTaskTimeout:        defaultStaleTaskTimeout,
+		staleReaperInterval:      defaultStaleReaperInterval,
+		staleTaskTimeout:         defaultStaleTaskTimeout,
 		deps:                     deps,
 	}
 	ingestor.runDocumentTask = ingestor.defaultRunDocumentTask
@@ -282,11 +282,8 @@ const (
 	defaultStaleTaskTimeout = 1 * time.Hour
 )
 
-// ErrRunBindingMismatch is returned by recordTerminalPipelineLog when the
-// bound run belongs to a different document or dataset than the task. This
-// is a permanent error: the binding will never become valid on a later sweep,
-// so the caller should skip the terminal log and proceed to MarkFailed.
-var ErrRunBindingMismatch = errors.New("run binding mismatch")
+// errInvalidTerminalRunBinding means the task has no matching run to update.
+var errInvalidTerminalRunBinding = errors.New("invalid terminal run binding")
 
 func (e *Ingestor) Start() error {
 	common.Info(fmt.Sprintf("Ingestor %s initialized", e.id))
@@ -1541,16 +1538,19 @@ func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask 
 	ctx = context.WithoutCancel(ctx)
 	if ingestionTask.PipelineLogID == nil || *ingestionTask.PipelineLogID == "" {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: missing run identity", ingestionTask.ID))
-		return fmt.Errorf("missing run identity for task %s", ingestionTask.ID)
+		return fmt.Errorf("%w: missing run identity for task %s", errInvalidTerminalRunBinding, ingestionTask.ID)
 	}
 	run, err := dao.NewPipelineOperationLogDAO().GetByID(ctx, e.deps.DB, *ingestionTask.PipelineLogID)
 	if err != nil {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: load run %s: %v", ingestionTask.ID, *ingestionTask.PipelineLogID, err))
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("%w: run %s does not exist", errInvalidTerminalRunBinding, *ingestionTask.PipelineLogID)
+		}
 		return err
 	}
 	if run.DocumentID != ingestionTask.DocumentID || run.KbID != ingestionTask.DatasetID {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: run %s belongs to document %s/dataset %s, expected %s/%s", ingestionTask.ID, run.ID, run.DocumentID, run.KbID, ingestionTask.DocumentID, ingestionTask.DatasetID))
-		return fmt.Errorf("%w: run %s belongs to document %s/dataset %s, expected %s/%s", ErrRunBindingMismatch, run.ID, run.DocumentID, run.KbID, ingestionTask.DocumentID, ingestionTask.DatasetID)
+		return fmt.Errorf("%w: run %s belongs to document %s/dataset %s, expected %s/%s", errInvalidTerminalRunBinding, run.ID, run.DocumentID, run.KbID, ingestionTask.DocumentID, ingestionTask.DatasetID)
 	}
 	// Keep the run's own binding: the document may have been re-bound since.
 	pipelineID := ""
@@ -1721,6 +1721,9 @@ func (e *Ingestor) reapStaleRunningTasks(ctx context.Context) error {
 		// reaper on one instance from failing a task another instance is
 		// running.
 		current, err := dao.NewIngestionTaskDAO().GetByID(ctx, e.deps.DB, task.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("reap stale task %s: re-query: %w", task.ID, err))
 			continue
@@ -1732,35 +1735,18 @@ func (e *Ingestor) reapStaleRunningTasks(ctx context.Context) error {
 			continue
 		}
 		reason := fmt.Sprintf("Task timed out: no update for over %s (stale RUNNING reaper)", timeout)
-		// Write terminal log and document progress BEFORE transitioning the
-		// task to FAILED. If either write fails, the task stays RUNNING and
-		// the next sweep retries — the task never ends up FAILED without its
-		// terminal state.
-		//
-		// Tasks that predate the pipeline_log_id column (or were created
-		// without a run binding) have a nil/empty PipelineLogID. For those,
-		// recordTerminalPipelineLog returns an error and would leave the task
-		// RUNNING forever. Treat the terminal log as best-effort when no run
-		// binding exists: skip it, log a warning, and proceed to MarkFailed so
-		// the stale task still reaches a terminal state. This mirrors the
-		// worker's invalid-identity branch (mark FAILED first, terminal log
-		// best-effort).
-		hasRunBinding := task.PipelineLogID != nil && *task.PipelineLogID != ""
-		if hasRunBinding {
-			if err := e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), reason); err != nil {
-				if errors.Is(err, ErrRunBindingMismatch) {
-					common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s: run binding mismatch (%v); skipping terminal log and marking FAILED", task.ID, err))
-				} else {
-					errs = append(errs, fmt.Errorf("reap stale task %s: terminal log: %w", task.ID, err))
-					continue
-				}
-			}
-		} else {
-			common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s without pipeline log binding; marking FAILED without terminal log", task.ID))
-		}
-		if err := e.markTerminalProgress(task); err != nil {
+		// The terminal log snapshots the document's progress and duration.
+		// Leave the task RUNNING if either write fails so a sweep can retry it.
+		if err := e.markTerminalProgress(current); err != nil {
 			errs = append(errs, fmt.Errorf("reap stale task %s: terminal progress: %w", task.ID, err))
 			continue
+		}
+		if err := e.recordTerminalPipelineLog(ctx, current, string(entity.TaskStatusFail), reason); err != nil {
+			if !errors.Is(err, errInvalidTerminalRunBinding) {
+				errs = append(errs, fmt.Errorf("reap stale task %s: terminal log: %w", task.ID, err))
+				continue
+			}
+			common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s without a matching run: %v", task.ID, err))
 		}
 		if err := e.ingestionTaskSvc.MarkFailed(ctx, task.ID, reason); err != nil {
 			errs = append(errs, fmt.Errorf("reap stale task %s: %w", task.ID, err))

@@ -34,9 +34,13 @@ func TestReapStaleRunningTasks_ReapsCrashedTask(t *testing.T) {
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
-	_, _, _, taskID := testutil.SeedTestData(t, db,
+	_, _, docID, taskID := testutil.SeedTestData(t, db,
 		testutil.WithTenantID("tenant-1"),
 	)
+	if err := db.Model(&entity.Document{}).Where("id = ?", docID).
+		Update("process_begin_at", time.Now().Add(-2*time.Hour)).Error; err != nil {
+		t.Fatalf("set document start time: %v", err)
+	}
 	// Set the task to RUNNING with an update_time well beyond the stale timeout.
 	db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
 		Update("status", common.RUNNING)
@@ -57,6 +61,17 @@ func TestReapStaleRunningTasks_ReapsCrashedTask(t *testing.T) {
 	}
 	if task.Status != common.FAILED {
 		t.Fatalf("task status = %s, want FAILED", task.Status)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, docID)
+	if err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+	run, err := dao.NewPipelineOperationLogDAO().GetByID(t.Context(), db, *task.PipelineLogID)
+	if err != nil {
+		t.Fatalf("load run: %v", err)
+	}
+	if run.OperationStatus != string(entity.TaskStatusFail) || run.Progress != -1 || run.ProcessDuration <= 0 || run.ProcessDuration != doc.ProcessDuration {
+		t.Fatalf("run status = %s, progress = %v, duration = %v; want failure, -1, and document duration %v", run.OperationStatus, run.Progress, run.ProcessDuration, doc.ProcessDuration)
 	}
 }
 
@@ -207,10 +222,13 @@ func TestListStaleByStatus_Query(t *testing.T) {
 	}
 }
 
-// TestReapStaleRunningTasks_NilPipelineLogIDStillReaped ensures that a stale
-// RUNNING task with a nil PipelineLogID (e.g. created before the column was
-// added) is still transitioned to FAILED instead of being skipped indefinitely.
-func TestReapStaleRunningTasks_NilPipelineLogIDStillReaped(t *testing.T) {
+func TestReapStaleRunningTasksWithoutMatchingRun(t *testing.T) {
+	t.Run("no binding", func(t *testing.T) { testReapStaleTaskWithoutMatchingRun(t, nil) })
+	t.Run("missing run", func(t *testing.T) { testReapStaleTaskWithoutMatchingRun(t, "missing-run") })
+}
+
+func testReapStaleTaskWithoutMatchingRun(t *testing.T, runID any) {
+	t.Helper()
 	db := testutil.SetupTestDB(t)
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
@@ -218,17 +236,13 @@ func TestReapStaleRunningTasks_NilPipelineLogIDStillReaped(t *testing.T) {
 	_, _, _, taskID := testutil.SeedTestData(t, db,
 		testutil.WithTenantID("tenant-1"),
 	)
-	db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
-		Update("status", common.RUNNING)
-	staleTime := time.Now().Add(-2 * time.Hour).UnixMilli()
-	// Clear the pipeline_log_id and set the stale timestamp in one update.
-	// Using a single Updates map avoids BaseModel.BeforeUpdate overwriting
-	// update_time with the current time when pipeline_log_id is cleared.
-	db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
-		Updates(map[string]interface{}{
-			"pipeline_log_id": nil,
-			"update_time":     staleTime,
-		})
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Updates(map[string]any{
+			"pipeline_log_id": runID,
+			"update_time":     time.Now().Add(-2 * time.Hour).UnixMilli(),
+		}).Error; err != nil {
+		t.Fatalf("set stale task binding: %v", err)
+	}
 
 	ingestor := newUnitIngestor("test", 1)
 	ingestor.staleTaskTimeout = 1 * time.Minute
@@ -241,7 +255,6 @@ func TestReapStaleRunningTasks_NilPipelineLogIDStillReaped(t *testing.T) {
 		t.Fatalf("load task: %v", err)
 	}
 	if task.Status != common.FAILED {
-		t.Fatalf("task status = %s, want FAILED (nil PipelineLogID should not block reaping)", task.Status)
+		t.Fatalf("task status = %s, want FAILED despite the missing run", task.Status)
 	}
 }
-
