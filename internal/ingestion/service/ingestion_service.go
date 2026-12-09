@@ -44,6 +44,7 @@ import (
 
 	"github.com/cenkalti/backoff/v5"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
@@ -59,6 +60,8 @@ import (
 const defaultHeartbeatInterval = 2 * time.Second
 
 type Ingestor struct {
+	taskLeaseClient *redis.Client
+
 	id     string
 	name   string
 	ctx    context.Context // execution context for handles already owned by workers
@@ -234,6 +237,9 @@ func NewIngestor(name string, maxConcurrency int32, tier common.Tier, deps *inge
 		staleReaperInterval:      defaultStaleReaperInterval,
 		staleTaskTimeout:         defaultStaleTaskTimeout,
 		deps:                     deps,
+	}
+	if deps.KV != nil {
+		ingestor.taskLeaseClient = deps.KV.GetClient()
 	}
 	ingestor.runDocumentTask = ingestor.defaultRunDocumentTask
 	ingestor.runMemoryTask = ingestor.defaultRunMemoryTask
@@ -622,6 +628,20 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		return
 	}
 
+	// Acquire the shared lease before publishing RUNNING or touching its
+	// document and run. The reaper holds the same lease during settlement.
+	leaseCtx, releaseLease, err := e.tryTaskLease(taskRootCtx, taskMessage.TaskID)
+	if err != nil {
+		common.Error(fmt.Sprintf("claim ingestion execution lease for task %s", taskMessage.TaskID), err)
+		e.nackHandle(hb, handle, taskMessage.TaskID)
+		return
+	}
+	if releaseLease == nil {
+		e.renewDuplicateHandle(hb, handle, taskMessage.TaskID)
+		return
+	}
+	defer releaseLease()
+	taskRootCtx = leaseCtx
 	task, err := e.ingestionTaskSvc.TransitionTaskToRunning(taskRootCtx, taskMessage.TaskID)
 	if err != nil {
 		if errors.Is(err, common.ErrTaskNotFound) {
@@ -666,6 +686,10 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 			return
 		}
 		task = validatedTask
+		if taskRootCtx.Err() != nil {
+			e.nackHandle(hb, handle, taskMessage.TaskID)
+			return
+		}
 		if !e.claimTask(task.ID) {
 			common.Warn(fmt.Sprintf("task %s redelivered while worker still processing, renew lease (task_id=%s doc_id=%s kb_id=%s)",
 				taskMessage.TaskID, task.ID, task.DocumentID, task.DatasetID))
@@ -981,6 +1005,9 @@ func (e *Ingestor) markFailed(ctx context.Context, taskID, reason string) bool {
 // completion — behind the heartbeat. It returns whether the task reached a
 // durably-persisted terminal status.
 func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool {
+	if errors.Is(context.Cause(ctx), errTaskLeaseLost) {
+		return false
+	}
 	select {
 	case <-ctx.Done():
 		if e.ctx.Err() != nil || e.dispatchCtx.Err() != nil {
@@ -988,7 +1015,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 			return false
 		}
 		common.Info(fmt.Sprintf("Task %s cancelled", task.ID))
-		e.markTerminalProgress(task)
+		e.markTerminalProgress(context.WithoutCancel(ctx), task)
 		// The cancel branch runs with an already-cancelled context. Detach it
 		// without dropping per-task identity (e.g. the observed subject), so
 		// terminal events keep their routing metadata.
@@ -1015,7 +1042,12 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 		})
 	}
 
-	if err := e.runDocumentTask(ctx, task); err != nil {
+	err := e.runDocumentTask(ctx, task)
+	if errors.Is(context.Cause(ctx), errTaskLeaseLost) {
+		e.clearPendingCompileEvent(task.ID)
+		return false
+	}
+	if err != nil {
 		e.clearPendingCompileEvent(task.ID)
 		if errors.Is(err, context.Canceled) {
 			if e.ctx.Err() != nil || e.dispatchCtx.Err() != nil {
@@ -1023,7 +1055,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 				return false
 			}
 			common.Info(fmt.Sprintf("Task %s cancelled during pipeline", task.ID))
-			e.markTerminalProgress(task)
+			e.markTerminalProgress(context.WithoutCancel(ctx), task)
 			stopped := e.markStopped(ctx, task.ID)
 			if stopped {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
@@ -1033,7 +1065,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			common.Info(fmt.Sprintf("Task %s timed out during pipeline", task.ID))
-			e.markTerminalProgress(task)
+			e.markTerminalProgress(context.WithoutCancel(ctx), task)
 			ok := e.markFailed(ctx, task.ID, "Task timed out.")
 			if ok {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), "Task timed out.")
@@ -1069,11 +1101,11 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 // markTerminalProgress preserves the numeric document state used by existing
 // status projections without rewriting the legacy progress_msg column. The
 // human-readable explanation is written as a run-scoped terminal event.
-func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask) error {
+func (e *Ingestor) markTerminalProgress(ctx context.Context, task *entity.IngestionTask) error {
 	if task == nil || task.DocumentID == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := documentpkg.NewDocumentService().UpdateRunState(ctx, task.DocumentID, -1); err != nil {
 		common.Warn(fmt.Sprintf("mark terminal progress for document %s: %v", task.DocumentID, err))
@@ -1188,8 +1220,10 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 					}
 				}()
 				common.Error(fmt.Sprintf("task %s panicked: %v", taskID, r), fmt.Errorf("%v", r))
-				e.markFailed(ctx, taskID, fmt.Sprintf("Task panicked: %v", r))
-				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r))
+				if !errors.Is(context.Cause(ctx), errTaskLeaseLost) {
+					e.markFailed(ctx, taskID, fmt.Sprintf("Task panicked: %v", r))
+					e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r))
+				}
 			}()
 			terminal = false
 		}
@@ -1692,15 +1726,8 @@ func (e *Ingestor) staleRunningReaperLoop() {
 	}
 }
 
-// reapStaleRunningTasks finds RUNNING tasks whose update_time is older than
-// the stale timeout and transitions them to FAILED. Tasks currently claimed
-// by this ingestor (in currentTasks) are skipped because they are actively
-// executing — their DB update_time may lag behind real progress. Before
-// transitioning to FAILED, the reaper re-queries each task to verify it is
-// still stale (update_time has not been refreshed by another worker) and
-// writes the terminal pipeline log and document progress so a FAILED task
-// always carries its terminal state. The transition uses MarkFailed, which
-// is idempotent and validates the RUNNING -> FAILED path.
+// reapStaleRunningTasks fails abandoned RUNNING tasks after taking the same
+// shared lease as a worker. It rechecks database staleness under the lease.
 func (e *Ingestor) reapStaleRunningTasks(ctx context.Context) error {
 	if e.deps == nil || e.deps.DB == nil || e.ingestionTaskSvc == nil {
 		return nil
@@ -1716,60 +1743,60 @@ func (e *Ingestor) reapStaleRunningTasks(ctx context.Context) error {
 	}
 	var errs []error
 	for _, task := range tasks {
-		// Skip tasks this ingestor is actively executing.
 		e.tasksMu.RLock()
 		_, active := e.currentTasks[task.ID]
 		e.tasksMu.RUnlock()
 		if active {
 			continue
 		}
-		// Re-query the task to verify it is still stale. This narrows the race
-		// window: another worker may have refreshed update_time between the
-		// initial query and this point. In a single-instance deployment (the
-		// default OSS configuration) the only remaining race is the brief gap
-		// between this re-query and MarkFailed. Multi-instance deployments
-		// should use a distributed lock or worker-ID fence to fully prevent a
-		// reaper on one instance from failing a task another instance is
-		// running.
-		current, err := dao.NewIngestionTaskDAO().GetByID(ctx, e.deps.DB, task.ID)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			continue
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("reap stale task %s: re-query: %w", task.ID, err))
-			continue
-		}
-		if current.Status != common.RUNNING {
-			continue
-		}
-		if current.UpdateTime != nil && *current.UpdateTime > cutoff {
-			continue
-		}
-		reason := fmt.Sprintf("Task timed out: no update for over %s (stale RUNNING reaper)", timeout)
-		run, err := e.loadTerminalPipelineRun(ctx, current)
-		if err != nil && !errors.Is(err, errInvalidTerminalRunBinding) {
+		if err := e.reapStaleRunningTask(ctx, task.ID, cutoff, timeout); err != nil {
 			errs = append(errs, fmt.Errorf("reap stale task %s: %w", task.ID, err))
-			continue
 		}
-		// The terminal log snapshots document progress and duration. Once the
-		// log closes, retries must keep the same snapshot in both rows.
-		if run == nil || slices.Contains(dao.OpenPipelineOperationStatuses(), run.OperationStatus) {
-			if err := e.markTerminalProgress(current); err != nil {
-				errs = append(errs, fmt.Errorf("reap stale task %s: terminal progress: %w", task.ID, err))
-				continue
-			}
-		}
-		if run == nil {
-			common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s without a matching run: %v", task.ID, err))
-		} else if err := e.writeTerminalPipelineLog(context.WithoutCancel(ctx), current, run, string(entity.TaskStatusFail), reason); err != nil {
-			errs = append(errs, fmt.Errorf("reap stale task %s: terminal log: %w", task.ID, err))
-			continue
-		}
-		if err := e.ingestionTaskSvc.MarkFailed(ctx, task.ID, reason); err != nil {
-			errs = append(errs, fmt.Errorf("reap stale task %s: %w", task.ID, err))
-			continue
-		}
-		common.Warn(fmt.Sprintf("Reaped stale RUNNING task %s (document %s): no update since before %s", task.ID, task.DocumentID, time.UnixMilli(cutoff).Format(time.RFC3339)))
 	}
 	return errors.Join(errs...)
+}
+
+func (e *Ingestor) reapStaleRunningTask(ctx context.Context, taskID string, cutoff int64, timeout time.Duration) error {
+	ctx, releaseLease, err := e.tryTaskLease(ctx, taskID)
+	if err != nil {
+		return fmt.Errorf("claim ingestion execution lease: %w", err)
+	}
+	if releaseLease == nil {
+		return nil
+	}
+	defer releaseLease()
+
+	current, err := dao.NewIngestionTaskDAO().GetByID(ctx, e.deps.DB, taskID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.Status != common.RUNNING || (current.UpdateTime != nil && *current.UpdateTime > cutoff) {
+		return nil
+	}
+
+	reason := fmt.Sprintf("Task timed out: no update for over %s (stale RUNNING reaper)", timeout)
+	run, err := e.loadTerminalPipelineRun(ctx, current)
+	if err != nil && !errors.Is(err, errInvalidTerminalRunBinding) {
+		return err
+	}
+	// The terminal log snapshots document progress and duration. Once the
+	// log closes, retries must keep the same snapshot in both rows.
+	if run == nil || slices.Contains(dao.OpenPipelineOperationStatuses(), run.OperationStatus) {
+		if err := e.markTerminalProgress(ctx, current); err != nil {
+			return fmt.Errorf("terminal progress: %w", err)
+		}
+	}
+	if run == nil {
+		common.Warn(fmt.Sprintf("Reaping stale RUNNING task %s without a matching run: %v", taskID, err))
+	} else if err := e.writeTerminalPipelineLog(ctx, current, run, string(entity.TaskStatusFail), reason); err != nil {
+		return fmt.Errorf("terminal log: %w", err)
+	}
+	if err := e.ingestionTaskSvc.MarkFailed(ctx, taskID, reason); err != nil {
+		return err
+	}
+	common.Warn(fmt.Sprintf("Reaped stale RUNNING task %s (document %s): no update since before %s", taskID, current.DocumentID, time.UnixMilli(cutoff).Format(time.RFC3339)))
+	return nil
 }
