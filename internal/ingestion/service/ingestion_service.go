@@ -1088,6 +1088,12 @@ func (e *Ingestor) markFailedOrStopped(ctx context.Context, taskID, runID, reaso
 			// An earlier attempt of this retry loop wrote the terminal row and
 			// lost the response; the status is this run's, so the gauge and the
 			// run ledger must still be closed, with the status that landed.
+			// A status carried by another run's binding is that run's outcome:
+			// this run's entry was already written when it went terminal.
+			if task.RunID() != runID {
+				common.Info(fmt.Sprintf("Task %s now carries run %s; leaving its outcome alone", taskID, task.RunID()))
+				return true, false, false, ""
+			}
 			return true, false, false, task.Status
 		case common.COMPLETED:
 			// Someone completed the run; the success path owns the gauge.
@@ -1270,16 +1276,21 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 		return taskOutcome{terminal: written}
 	}
 
-	settled, err := e.completeTask(ctx, task)
+	settled, owned, err := e.completeTask(ctx, task)
 	if err != nil {
 		common.Error(fmt.Sprintf("Task %s update status failed", task.ID), err)
 		return taskOutcome{}
 	}
 	// completeTask may settle a concurrently stopped task to STOPPED instead of
 	// COMPLETED. Both the run row and the progress snapshot must carry the
-	// status that was actually persisted, not an unconditional DONE.
-	e.recordTerminalPipelineLog(ctx, task, string(settled), "Task completed.")
-	e.markProgressTerminal(ctx, task, string(settled))
+	// status that was actually persisted, not an unconditional DONE. They are
+	// only this run's to write when this delivery settled it: a stop that
+	// another worker wrote, or a run already terminal before this attempt,
+	// keeps its own recorded outcome.
+	if owned {
+		e.recordTerminalPipelineLog(ctx, task, string(settled), "Task completed.")
+		e.markProgressTerminal(ctx, task, string(settled))
+	}
 	e.publishPendingCompileEvent(ctx, task)
 
 	common.Info(fmt.Sprintf("Task %s completed", task.ID))
@@ -1375,30 +1386,34 @@ var gaugeResetRetryDelays = []time.Duration{250 * time.Millisecond, time.Second}
 // terminal transition failure - the task is no longer RUNNING because a
 // concurrent stop (or another worker) moved it - is NOT retried: the pipeline
 // already did the work, so completeOrSettle settles the task to its actual
-// terminal state and the caller Acks instead of redelivering.
-func (e *Ingestor) completeTask(ctx context.Context, task *entity.IngestionTask) (entity.TaskStatus, error) {
+// terminal state and the caller Acks instead of redelivering. owned reports
+// whether this delivery wrote that state for its own run, which is what earns
+// the run ledger and progress snapshot entries.
+func (e *Ingestor) completeTask(ctx context.Context, task *entity.IngestionTask) (entity.TaskStatus, bool, error) {
 	var settled entity.TaskStatus
+	var owned bool
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		var retryErr error
-		settled, retryErr = e.completeOrSettle(ctx, task)
+		settled, owned, retryErr = e.completeOrSettle(ctx, task)
 		return struct{}{}, retryErr
 	}, backoff.WithMaxTries(3))
-	return settled, err
+	return settled, owned, err
 }
 
 // completeOrSettle marks the task COMPLETED, or - if the transition is
 // terminally invalid because the task is no longer RUNNING - settles it to its
 // actual terminal state. It returns the run status corresponding to the state
-// that was persisted once the task is terminal; it returns an empty status and
-// a non-terminal (transient) error only for retry-worthy DB failures.
-func (e *Ingestor) completeOrSettle(ctx context.Context, task *entity.IngestionTask) (entity.TaskStatus, error) {
+// that was persisted once the task is terminal, and whether this delivery wrote
+// it; it returns an empty status and a non-terminal (transient) error only for
+// retry-worthy DB failures.
+func (e *Ingestor) completeOrSettle(ctx context.Context, task *entity.IngestionTask) (entity.TaskStatus, bool, error) {
 	if err := e.ingestionTaskSvc.MarkCompleted(ctx, task.ID); err != nil {
 		if isTerminalTransitionError(err) {
 			return e.settleToTerminal(ctx, task)
 		}
-		return "", err
+		return "", false, err
 	}
-	return entity.TaskStatusDone, nil
+	return entity.TaskStatusDone, true, nil
 }
 
 // isTerminalTransitionError reports whether err is a state-machine transition
@@ -1417,26 +1432,32 @@ func isTerminalTransitionError(err error) bool {
 // unexpected status returns an error so the caller nacks and redelivery
 // settles it. The claimed task is carried through so markStopped can fence its
 // writes to the run this worker executed.
-func (e *Ingestor) settleToTerminal(ctx context.Context, claimed *entity.IngestionTask) (entity.TaskStatus, error) {
+//
+// owned is true only when the STOPPING write landed here. The other outcomes
+// mean another worker already recorded that run's terminal state, and a run
+// that is already terminal keeps the entry it was given: writing CANCEL over it
+// would replace a recorded outcome this delivery does not own.
+func (e *Ingestor) settleToTerminal(ctx context.Context, claimed *entity.IngestionTask) (entity.TaskStatus, bool, error) {
 	taskID := claimed.ID
 	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	switch task.Status {
 	case common.STOPPING:
-		if e.markStopped(ctx, taskID, claimed.RunID()) == stopNotWritten {
-			return "", fmt.Errorf("task %s: settle to STOPPED failed", taskID)
+		outcome := e.markStopped(ctx, taskID, claimed.RunID())
+		if outcome == stopNotWritten {
+			return "", false, fmt.Errorf("task %s: settle to STOPPED failed", taskID)
 		}
-		return entity.TaskStatusCancel, nil
+		return entity.TaskStatusCancel, outcome == stopWritten, nil
 	case common.COMPLETED:
-		return entity.TaskStatusDone, nil
+		return entity.TaskStatusDone, false, nil
 	case common.STOPPED:
-		return entity.TaskStatusCancel, nil
+		return entity.TaskStatusCancel, false, nil
 	case common.FAILED:
-		return entity.TaskStatusFail, nil
+		return entity.TaskStatusFail, false, nil
 	default:
-		return "", fmt.Errorf("task %s in unexpected status %s after transition failure", taskID, task.Status)
+		return "", false, fmt.Errorf("task %s in unexpected status %s after transition failure", taskID, task.Status)
 	}
 }
 

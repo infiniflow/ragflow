@@ -789,3 +789,54 @@ func TestTerminalBookkeepingKeepsRenewingTheLease(t *testing.T) {
 		t.Fatal("the settlement never returned after the worker stopped")
 	}
 }
+
+// A stop that another worker already recorded must not be rewritten as this
+// delivery's outcome. The pipeline finished, but MarkCompleted lost the race to
+// a stop that now belongs to a replacement run: settling reports the status
+// without owning it, so the successful path must leave the old run's recorded
+// failure in place instead of appending a cancellation over it.
+func TestRunTaskLeavesAStoppedReplacementRunAlone(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	ownRun := "run-" + taskID
+	replacementRun := "run-replacement"
+	if err := db.Model(&entity.PipelineOperationLog{}).Where("id = ?", ownRun).
+		Update("operation_status", string(entity.TaskStatusFail)).Error; err != nil {
+		t.Fatalf("settle the old run as FAILED: %v", err)
+	}
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Updates(map[string]any{"status": common.STOPPING, "pipeline_log_id": replacementRun}).Error; err != nil {
+		t.Fatalf("rebind the task to the replacement run: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error { return nil }
+
+	outcome := ingestor.runTask(t.Context(), &entity.IngestionTask{
+		ID: taskID, DocumentID: docID, DatasetID: "kb-1", Status: common.RUNNING,
+		PipelineLogID: testutil.StrPtr(ownRun),
+	})
+	if !outcome.terminal {
+		t.Fatal("a rebound run must settle the message instead of redelivering it")
+	}
+
+	var run entity.PipelineOperationLog
+	if err := db.First(&run, "id = ?", ownRun).Error; err != nil {
+		t.Fatalf("load pipeline log: %v", err)
+	}
+	if run.OperationStatus != string(entity.TaskStatusFail) {
+		t.Fatalf("run status = %q, want the recorded %q kept", run.OperationStatus, entity.TaskStatusFail)
+	}
+	var terminalEvents int64
+	if err := db.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", ownRun, dao.EventTypeTerminal).
+		Count(&terminalEvents).Error; err != nil {
+		t.Fatalf("count terminal events: %v", err)
+	}
+	if terminalEvents != 0 {
+		t.Fatalf("the finished pipeline appended %d terminal entries to a run it no longer owns", terminalEvents)
+	}
+}
