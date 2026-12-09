@@ -484,6 +484,7 @@ export default {
         metadata: '元数据',
         values: '值',
         value: '值',
+        valueRequired: '元数据值不能为空',
         action: '操作',
         field: '字段',
         type: '类型',
