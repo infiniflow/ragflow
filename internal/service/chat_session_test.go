@@ -309,6 +309,7 @@ func (f *fakeSessionStore) FilterResources(ctx context.Context, refs []permissio
 // ---------------------------------------------------------------------------
 
 type fakePipeline struct {
+	chat       *entity.Chat
 	resultChan <-chan AsyncChatResult
 	err        error
 	userID     string
@@ -318,6 +319,7 @@ type fakePipeline struct {
 func (f *fakePipeline) AsyncChat(ctx context.Context, chat *entity.Chat, messages []map[string]interface{}, stream bool, kwargs map[string]interface{}) (<-chan AsyncChatResult, error) {
 	f.userID = permission.UserIDFromContext(ctx)
 	f.messages = messages
+	f.chat = chat
 	return f.resultChan, f.err
 }
 
@@ -1479,6 +1481,52 @@ func TestChatCompletionsModelIDOverrideUsesModelResolver(t *testing.T) {
 	}
 	if store.dialogs["dialog-1"].LLMID != modelID {
 		t.Fatalf("dialog LLMID=%q, want model id %q", store.dialogs["dialog-1"].LLMID, modelID)
+	}
+}
+
+func TestChatCompletionsModelOverrideRepetitionPenalty(t *testing.T) {
+	const savedModel = "saved-model@default@Provider"
+	for _, tt := range []struct {
+		name   string
+		model  string
+		config map[string]any
+		want   *float64
+	}{
+		{name: "same model inherits setting", model: savedModel, want: new(1.15)},
+		{name: "neutral value overrides setting", model: savedModel, config: map[string]any{"repetition_penalty": 1.0}, want: new(1.0)},
+		{name: "different model omits setting", model: "other-model@default@Provider"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newFakeSessionStore()
+			store.dialogs["dialog-1"] = &entity.Chat{
+				ID:           "dialog-1",
+				TenantID:     "tenant-owner",
+				LLMID:        savedModel,
+				LLMSetting:   entity.JSONMap{"repetition_penalty": 1.15},
+				PromptConfig: entity.JSONMap{"parameters": []any{}},
+			}
+			store.dialogExists["tenant-owner|dialog-1"] = true
+			pipeline := &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Answer: "ok", Final: true})}
+			svc := &ChatSessionService{
+				chatSessionDAO:    store,
+				permissionChecker: store,
+				pipeline:          pipeline,
+				modelFactory:      &fakeChatModelConfigResolver{},
+			}
+			ctx := permission.WithIdentity(t.Context(), "tenant-owner", "tenant-owner")
+			_, err := svc.ChatCompletions(ctx, "dialog-1", "", []map[string]any{{"role": "user", "content": "hi"}},
+				"", nil, tt.model, tt.config, map[string]any{"store_history_messages": false}, false, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := BuildChatConfig(pipeline.chat, nil).RepetitionPenalty
+			switch {
+			case tt.want == nil && got != nil:
+				t.Fatalf("repetition penalty = %v, want omitted", *got)
+			case tt.want != nil && (got == nil || *got != *tt.want):
+				t.Fatalf("repetition penalty = %v, want %v", got, *tt.want)
+			}
+		})
 	}
 }
 
