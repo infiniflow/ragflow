@@ -287,19 +287,22 @@ func TestQueryBuilder_Question(t *testing.T) {
 			tbl:      "test",
 			minMatch: 0.5,
 			checkExpr: func(expr *types.MatchTextExpr) bool {
-				return expr != nil && strings.Contains(expr.MatchingText, "bug") && strings.Contains(expr.MatchingText, "1234")
+				return expr != nil && (strings.Contains(expr.MatchingText, `bug\-1234`) ||
+					(strings.Contains(expr.MatchingText, "bug") && strings.Contains(expr.MatchingText, "1234")))
 			},
 			checkKeywords: func(keywords []string) bool {
-				hasBug, hasNum := false, false
+				hasJoined, hasBug, hasNum := false, false, false
 				for _, kw := range keywords {
-					if kw == "bug" {
+					switch kw {
+					case "bug-1234":
+						hasJoined = true
+					case "bug":
 						hasBug = true
-					}
-					if kw == "1234" {
+					case "1234":
 						hasNum = true
 					}
 				}
-				return hasBug && hasNum
+				return hasJoined || (hasBug && hasNum)
 			},
 		},
 		{
@@ -308,20 +311,22 @@ func TestQueryBuilder_Question(t *testing.T) {
 			tbl:      "test",
 			minMatch: 0.5,
 			checkExpr: func(expr *types.MatchTextExpr) bool {
-				return expr != nil && strings.Contains(expr.MatchingText, "key") &&
-					(strings.Contains(expr.MatchingText, "(1^") || strings.Contains(expr.MatchingText, "key-1"))
+				return expr != nil && (strings.Contains(expr.MatchingText, `key\-1`) ||
+					(strings.Contains(expr.MatchingText, "key") && strings.Contains(expr.MatchingText, "(1^")))
 			},
 			checkKeywords: func(keywords []string) bool {
-				hasKey, hasOne := false, false
+				hasJoined, hasKey, hasOne := false, false, false
 				for _, kw := range keywords {
-					if kw == "key" {
+					switch kw {
+					case "key-1":
+						hasJoined = true
+					case "key":
 						hasKey = true
-					}
-					if kw == "1" {
+					case "1":
 						hasOne = true
 					}
 				}
-				return hasKey && hasOne
+				return hasJoined || (hasKey && hasOne)
 			},
 		},
 		{
@@ -595,5 +600,62 @@ func TestQueryBuilder_Question_SynonymQuestionMark(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("keywords missing cleaned synonym %q: %q", "what?cat", keywords)
+	}
+}
+
+// TestQueryBuilder_Question_EnglishIdentifierPreservation ensures English-branch
+// queries (>3 non-stop-word fields) preserve hyphenated identifiers and single-character
+// alphanumeric tokens when Infinity mode keeps internal hyphens intact.
+func TestQueryBuilder_Question_EnglishIdentifierPreservation(t *testing.T) {
+	tokenizer.SetEngineType("infinity")
+	defer tokenizer.SetEngineType("")
+
+	qb := NewQueryBuilder()
+	tests := []struct {
+		name        string
+		txt         string
+		wantClause  string
+		wantKeyword string
+	}{
+		{
+			name:        "Hyphenated bug ID in English sentence",
+			txt:         "search exact ticket BUG-1234 inside release notes",
+			wantClause:  "(bug-1234^",
+			wantKeyword: "bug-1234",
+		},
+		{
+			name:        "Hyphenated key with single char digit in English sentence",
+			txt:         "find issue KEY-1 inside project tracker",
+			wantClause:  "(key-1^",
+			wantKeyword: "key-1",
+		},
+		{
+			name:        "Standalone single-char digit in English sentence",
+			txt:         "check error code 1 inside server logs",
+			wantClause:  "(1^",
+			wantKeyword: "1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			expr, keywords := qb.Question(tt.txt, "test", 0.3, "")
+			if expr == nil {
+				t.Fatal("Question returned nil expr")
+			}
+			if !strings.Contains(expr.MatchingText, tt.wantClause) {
+				t.Errorf("MatchingText = %q, want clause containing %q", expr.MatchingText, tt.wantClause)
+			}
+			found := false
+			for _, kw := range keywords {
+				if kw == tt.wantKeyword {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("keywords = %q, want %q", keywords, tt.wantKeyword)
+			}
+		})
 	}
 }
