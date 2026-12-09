@@ -890,3 +890,78 @@ func TestRunTaskLeavesAnAlreadyStoppedReplacementRunAlone(t *testing.T) {
 		t.Fatalf("a no-op completion appended %d terminal entries to a run it does not own", terminalEvents)
 	}
 }
+
+// A COMPLETED write can land and lose its response. The retry then observes an
+// already-COMPLETED task of this run, writes nothing, and the message is Acked
+// right after - so the run's progress snapshot must be finalized here or it
+// keeps showing an active phase with no later attempt to clear it. The ledger
+// entry is not repeated: the executor already wrote the DONE entry when the
+// pipeline finished.
+func TestCompleteTaskFinalizesTheSnapshotAfterAnUncertainCompletedWrite(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	ownRun := "run-" + taskID
+	// The COMPLETED row already landed in an earlier attempt; only its response
+	// was lost, so this attempt's MarkCompleted is an idempotent no-op.
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("status", common.COMPLETED).Error; err != nil {
+		t.Fatalf("settle the task: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	completion, err := ingestor.completeTask(t.Context(), &entity.IngestionTask{
+		ID: taskID, DocumentID: docID, DatasetID: "kb-1", Status: common.RUNNING,
+		PipelineLogID: testutil.StrPtr(ownRun),
+	})
+	if err != nil {
+		t.Fatalf("completeTask: %v", err)
+	}
+	if completion.status != entity.TaskStatusDone || !completion.snapshot {
+		t.Fatalf("completion = %+v, want DONE with the snapshot left to finalize", completion)
+	}
+	if completion.owned {
+		t.Fatal("a write this attempt did not make must not be claimed as its own ledger entry")
+	}
+}
+
+// A completion retry must not settle the run the task is bound to now. A stop
+// during completion rebinds the task to a replacement run, and a retry that
+// reads its RUNNING status as "still to complete" would mark that run
+// COMPLETED while its pipeline is still running - its later failure is then
+// dropped as an idempotent no-op.
+func TestCompleteTaskRefusesToCompleteAReplacementRun(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	ownRun := "run-" + taskID
+	replacementRun := "run-replacement"
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Updates(map[string]any{"status": common.RUNNING, "pipeline_log_id": replacementRun}).Error; err != nil {
+		t.Fatalf("bind the replacement run: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	completion, err := ingestor.completeTask(t.Context(), &entity.IngestionTask{
+		ID: taskID, DocumentID: docID, DatasetID: "kb-1", Status: common.RUNNING,
+		PipelineLogID: testutil.StrPtr(ownRun),
+	})
+	if err != nil {
+		t.Fatalf("completeTask: %v", err)
+	}
+	if completion.status != "" || completion.owned || completion.snapshot {
+		t.Fatalf("completion = %+v, want nothing written for a run this delivery never executed", completion)
+	}
+
+	task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != common.RUNNING {
+		t.Fatalf("task status = %q, want the replacement run left RUNNING", task.Status)
+	}
+}

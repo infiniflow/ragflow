@@ -607,7 +607,7 @@ func TestIngestionTaskServiceMarkCompletedRejectsNonRunningTask(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if _, err := svc.MarkCompleted(ctx, "task-1"); err == nil {
+	if _, err := svc.MarkCompleted(ctx, "task-1", ""); err == nil {
 		t.Fatal("expected MarkCompleted to reject non-running task")
 	}
 	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
@@ -629,7 +629,7 @@ func TestIngestionTaskServiceMarkCompletedUpdatesTaskStatus(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if _, err := svc.MarkCompleted(ctx, "task-1"); err != nil {
+	if _, err := svc.MarkCompleted(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkCompleted failed: %v", err)
 	}
 	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
@@ -638,6 +638,37 @@ func TestIngestionTaskServiceMarkCompletedUpdatesTaskStatus(t *testing.T) {
 	}
 	if task.Status != common.COMPLETED {
 		t.Fatalf("status = %q, want %q", task.Status, common.COMPLETED)
+	}
+}
+
+// A task rebound to a replacement run must not be completed by the previous
+// delivery: its pipeline has not run yet, and a COMPLETED row would swallow the
+// replacement run's later failure as an idempotent no-op.
+func TestIngestionTaskServiceMarkCompletedRefusesAReplacementRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", "task-1").
+		Updates(map[string]any{"status": common.RUNNING, "pipeline_log_id": "run-replacement"}).Error; err != nil {
+		t.Fatalf("bind the replacement run: %v", err)
+	}
+	ctx := t.Context()
+
+	svc := NewIngestionTaskService()
+	performed, err := svc.MarkCompleted(ctx, "task-1", "run-own")
+	var bindingErr *RunBindingChangedError
+	if !errors.As(err, &bindingErr) {
+		t.Fatalf("expected RunBindingChangedError, got %v (performed = %v)", err, performed)
+	}
+	if performed {
+		t.Fatal("a refused write must not be reported as a performed transition")
+	}
+	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != common.RUNNING {
+		t.Fatalf("status = %q, want the replacement run left %q", task.Status, common.RUNNING)
 	}
 }
 
@@ -694,7 +725,7 @@ func TestIngestionTaskServiceMarkCompletedReturnsTaskIDInTransitionError(t *test
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	_, err := svc.MarkCompleted(ctx, "task-1")
+	_, err := svc.MarkCompleted(ctx, "task-1", "")
 	var transitionErr *InvalidTaskTransitionError
 	if !errors.As(err, &transitionErr) {
 		t.Fatalf("expected InvalidTaskTransitionError, got %T", err)
@@ -1920,7 +1951,7 @@ func TestIngestionTaskServiceMarkCompletedIdempotentOnAlreadyTerminal(t *testing
 
 	ctx := t.Context()
 	svc := NewIngestionTaskService()
-	if performed, err := svc.MarkCompleted(ctx, "task-1"); err != nil {
+	if performed, err := svc.MarkCompleted(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkCompleted on already FAILED task should be idempotent, got: %v", err)
 	} else if performed {
 		t.Fatal("MarkCompleted on an already FAILED task reported a transition it did not make")

@@ -714,7 +714,17 @@ func (s *IngestionTaskService) PrepareDocumentTaskForCleanup(ctx context.Context
 // the same one MarkFailed draws and callers need it for the same reason — a nil
 // error says the task is terminal, not that this delivery is the one that made
 // it terminal, and only the latter earns the run ledger and progress entries.
-func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID string) (bool, error) {
+//
+// runID is the run binding the caller executed. The transition is fenced on it,
+// like MarkFailed and MarkStopped: a re-parse that rebinds the task to a
+// replacement run between the read above and the write below makes the update
+// match no row, and the write must then be reported as RunBindingChangedError
+// rather than retried against the new binding. Without the fence a completion
+// retry would mark the replacement run COMPLETED while its pipeline is still
+// running, and its later failure would be swallowed as an idempotent no-op. An
+// empty runID means the caller has no binding to fence against and keeps the
+// status-only CAS.
+func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID, runID string) (bool, error) {
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
 		return false, err
@@ -722,7 +732,10 @@ func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID string)
 	if task.Status == common.COMPLETED || task.Status == common.STOPPED || task.Status == common.FAILED {
 		return false, nil // already terminal, idempotent — mirrors MarkStopped
 	}
-	updated, err := s.transition(ctx, taskID, common.COMPLETED)
+	if err = runBindingChanged(task, runID); err != nil {
+		return false, err
+	}
+	updated, err := s.transitionRun(ctx, taskID, runID, common.COMPLETED)
 	if err != nil {
 		return false, err
 	}
