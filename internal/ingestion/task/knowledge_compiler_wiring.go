@@ -733,6 +733,12 @@ func dirtyWikiPlannedSlugs(request knowledge_compile.WikiDirtyRequest, states []
 // ("entity/other-template" on a concept page). The recorded page type decides
 // the namespace, so both forms normalize to one identity and a legacy row is
 // not mistaken for the same-slug page of another type.
+//
+// The stored slug is passed to WikiPageStorageSlug as it is: that function is
+// already idempotent for a slug that carries its own type prefix, and stripping
+// the prefix first would make a doubled one ("concept/concept/alpha") collapse
+// to a different identity than the plan key it has to match, so a page the
+// compile never touched would be reported as removed.
 func wikiRowStorageIdentity(row map[string]any) string {
 	slug := anyString(row["slug_kwd"])
 	if slug == "" {
@@ -744,9 +750,6 @@ func wikiRowStorageIdentity(row map[string]any) string {
 	}
 	if pageType == "" {
 		return slug
-	}
-	if prefix, rest, ok := strings.Cut(slug, "/"); ok && strings.EqualFold(prefix, pageType) {
-		slug = rest
 	}
 	return kc.WikiPageStorageSlug(pageType, slug)
 }

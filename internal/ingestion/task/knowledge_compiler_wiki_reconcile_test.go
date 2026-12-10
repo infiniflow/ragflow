@@ -451,6 +451,26 @@ func TestDirtyWikiKeepsAPlannedPageStoredUnderItsNormalizedIdentity(t *testing.T
 	}
 }
 
+// A plan slug that already carries its own page type ("concept/concept/alpha")
+// is stored verbatim, and the row's identity has to come out the same. Stripping
+// the type prefix off the stored slug before normalizing would collapse it to
+// "concept/alpha" and report the untouched page as removed.
+func TestDirtyWikiKeepsAPlannedPageWhoseSlugRepeatsItsTypePrefix(t *testing.T) {
+	eng, publisher, request := dirtyWikiReconcileSetup(t)
+	eng.rows["alpha"] = dirtyWikiReconcileTypedPage("alpha", "concept/concept/alpha", "concept")
+	eng.rows["section"] = dirtyWikiReconcileSection("section", "alpha")
+	states := []kc.WikiMapActiveState{dirtyWikiReconcileTypedState(t, "retained-in-second", "concept", "concept/concept/alpha")}
+	if err := replaceDirtyWikiProducts(t.Context(), request, nil, nil, nil, states, false); err != nil {
+		t.Fatal(err)
+	}
+	if eng.rows["alpha"] == nil || eng.rows["section"] == nil {
+		t.Fatal("a planned page whose slug repeats its type prefix was deleted")
+	}
+	if publisher.calls != 1 {
+		t.Fatalf("pending dirty completion calls = %d, want 1", publisher.calls)
+	}
+}
+
 // The same page can still be stored in the pre-normalization form, where the
 // foreign prefix stayed in the slug. The recorded page type normalizes it to the
 // same identity, so that row survives too.
