@@ -640,11 +640,9 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		task = validatedTask
 		if task.Status != common.RUNNING {
 			if task.Status == common.STOPPING {
-				if err := e.ingestionTaskSvc.FinalizeStoppingTask(taskRootCtx, task.ID); err != nil {
-					common.Error(fmt.Sprintf("finalize stopped task %s before execution", task.ID), err)
-					e.nackHandle(hb, handle, taskMessage.TaskID)
-					return
-				}
+				// The owning worker must observe STOPPING and settle cancellation.
+				e.nackHandle(hb, handle, taskMessage.TaskID)
+				return
 			} else if !common.IsTerminalTaskStatus(task.Status) {
 				e.nackHandle(hb, handle, taskMessage.TaskID)
 				return

@@ -541,6 +541,12 @@ func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm
 	}
 	var transitioned *entity.IngestionTask
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "sqlite" {
+			// SQLite ignores FOR UPDATE; acquire its writer lock before reading.
+			if err := tx.Exec("UPDATE ingestion_task SET id = id WHERE id = ?", task.ID).Error; err != nil {
+				return err
+			}
+		}
 		// Binding and retry also lock this row. Capture identity while holding it.
 		current, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, task.ID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -567,9 +573,9 @@ func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm
 			}
 			return &TaskStatusConflictError{TaskID: task.ID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: current.Status}
 		}
-		current.Status = to
-		transitioned = current
-		return nil
+		// Reload under the lock to include hook-maintained timestamps, never a retry.
+		transitioned, err = s.ingestionTaskDAO.GetByID(ctx, tx, task.ID)
+		return err
 	})
 	return transitioned, err
 }
