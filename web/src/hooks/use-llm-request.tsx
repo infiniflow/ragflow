@@ -366,20 +366,6 @@ export const useAddProvider = () => {
   } = useMutation({
     mutationKey: [LLMApiAction.AddProvider],
     mutationFn: async (params: IAddProviderRequestBody) => {
-      try {
-        const { data: listRes } = await llmService.listProviders(
-          { params: {} },
-          true,
-        );
-        const isProviderAdded = listRes?.data?.some(
-          (p: IAvailableProvider) => p.name === params.provider_name,
-        );
-        if (isProviderAdded) {
-          return { code: 0, data: null };
-        }
-      } catch {
-        // ignore list failure and proceed to add
-      }
       const { data } = await llmService.addProvider(params);
       return data;
     },
