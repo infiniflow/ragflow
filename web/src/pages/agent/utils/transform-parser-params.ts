@@ -48,7 +48,6 @@ export function transformParserParams(params: ParserFormSchemaType) {
             ...filteredSetup,
             parse_method: cur.parse_method,
             layout_recognizer: cur.layout_recognizer,
-            deepdoc_instance_id: cur.deepdoc_instance_id,
             mineru_parse_method: cur.mineru_parse_method,
             mineru_lang: cur.mineru_lang,
             mineru_formula_enable: cur.mineru_formula_enable ?? true,
