@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -126,6 +127,11 @@ func (e *TaskStatusConflictError) Error() string {
 // tier).
 type tierResolver func(ctx context.Context, tenantID string) (common.Tier, error)
 
+type stopFinalizationKey struct {
+	taskID        string
+	pipelineLogID string
+}
+
 type IngestionTaskService struct {
 	documentDAO      *dao.DocumentDAO
 	ingestionTaskDAO *dao.IngestionTaskDAO
@@ -139,6 +145,9 @@ type IngestionTaskService struct {
 	// cache state. Nil resolves to the process-wide implementation.
 	purgeTaskState func(context.Context, string) error
 	tierResolver   tierResolver
+
+	stopRetryMu sync.Mutex
+	stopRetries map[stopFinalizationKey]*entity.IngestionTask
 }
 
 func NewIngestionTaskService() *IngestionTaskService {
@@ -1646,15 +1655,18 @@ func (s *IngestionTaskService) finalizeStoppingTask(ctx context.Context, task *e
 
 	var current *entity.IngestionTask
 	var transitioned bool
-	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	retryable := true
+	txCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	err := dao.DB.WithContext(txCtx).Transaction(func(tx *gorm.DB) error {
 		// Retry locks these rows in the same order. It can only reopen the task
 		// after STOPPED and the document's terminal progress commit together.
-		doc, err := s.documentDAO.GetByIDForUpdate(ctx, tx, task.DocumentID)
+		doc, err := s.documentDAO.GetByIDForUpdate(txCtx, tx, task.DocumentID)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		current, err = s.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, task.ID)
+		current, err = s.ingestionTaskDAO.GetByIDForUpdate(txCtx, tx, task.ID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			retryable = false
 			return common.ErrTaskNotFound
 		}
 		if err != nil {
@@ -1663,6 +1675,7 @@ func (s *IngestionTaskService) finalizeStoppingTask(ctx context.Context, task *e
 		sameRun := task.PipelineLogID == current.PipelineLogID ||
 			(task.PipelineLogID != nil && current.PipelineLogID != nil && *task.PipelineLogID == *current.PipelineLogID)
 		if current.DocumentID != task.DocumentID || !sameRun {
+			retryable = false
 			return fmt.Errorf("task %s changed run during stop finalization", task.ID)
 		}
 
@@ -1670,7 +1683,7 @@ func (s *IngestionTaskService) finalizeStoppingTask(ctx context.Context, task *e
 		case common.COMPLETED, common.FAILED:
 			return nil
 		case common.STOPPING:
-			transitioned, err = s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, tx, current.ID, []string{common.STOPPING}, common.STOPPED)
+			transitioned, err = s.ingestionTaskDAO.UpdateStatusIfCurrent(txCtx, tx, current.ID, []string{common.STOPPING}, common.STOPPED)
 			if err != nil {
 				return err
 			}
@@ -1680,7 +1693,11 @@ func (s *IngestionTaskService) finalizeStoppingTask(ctx context.Context, task *e
 			current.Status = common.STOPPED
 		case common.STOPPED:
 			// Repair progress left behind by an earlier finalization.
+			if doc != nil && doc.Progress == -1 {
+				return nil
+			}
 		default:
+			retryable = false
 			return &TaskStatusConflictError{
 				TaskID: task.ID, ExpectedFrom: common.STOPPING, AttemptedTo: common.STOPPED, ActualCurrent: current.Status,
 			}
@@ -1694,11 +1711,13 @@ func (s *IngestionTaskService) finalizeStoppingTask(ctx context.Context, task *e
 		if doc.ProcessBeginAt != nil {
 			updates["process_duration"] = max(0, time.Since(*doc.ProcessBeginAt).Seconds())
 		}
-		if err := s.documentDAO.UpdateByID(ctx, tx, doc.ID, updates); err != nil {
+		if err := s.documentDAO.UpdateByID(txCtx, tx, doc.ID, updates); err != nil {
 			return fmt.Errorf("reset progress for stopped task %s document %s: %w", current.ID, doc.ID, err)
 		}
 		return nil
 	})
+	cancel()
+	s.trackStopFinalizationRetry(task, err != nil && retryable)
 	if err != nil {
 		return nil, err
 	}
@@ -1708,4 +1727,38 @@ func (s *IngestionTaskService) finalizeStoppingTask(ctx context.Context, task *e
 		s.emitLifecycleEvent(ctx, current, common.STOPPED, "Task stopped by user.")
 	}
 	return current, nil
+}
+
+func (s *IngestionTaskService) trackStopFinalizationRetry(task *entity.IngestionTask, retry bool) {
+	key := stopFinalizationKey{taskID: task.ID}
+	if task.PipelineLogID != nil {
+		key.pipelineLogID = *task.PipelineLogID
+	}
+	s.stopRetryMu.Lock()
+	defer s.stopRetryMu.Unlock()
+	if !retry {
+		delete(s.stopRetries, key)
+		return
+	}
+	if s.stopRetries == nil {
+		s.stopRetries = make(map[stopFinalizationKey]*entity.IngestionTask)
+	}
+	s.stopRetries[key] = task
+}
+
+// RetryStopFinalizations reattempts failed finalizations for their original
+// runs, independently of further broker deliveries.
+func (s *IngestionTaskService) RetryStopFinalizations(ctx context.Context) {
+	s.stopRetryMu.Lock()
+	pending := maps.Clone(s.stopRetries)
+	s.stopRetryMu.Unlock()
+	for _, task := range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		_, err := s.finalizeStoppingTask(ctx, task)
+		if err != nil && ctx.Err() == nil {
+			common.Warn(fmt.Sprintf("retry stop finalization for task %s: %v", task.ID, err))
+		}
+	}
 }
