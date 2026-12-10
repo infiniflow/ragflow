@@ -947,15 +947,7 @@ func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to
 		}
 		return task, err
 	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, dao.DB, taskID, []string{task.Status}, to)
-	if err != nil {
-		return nil, err
-	}
-	if !updated {
-		return nil, s.newTaskStatusConflictError(ctx, taskID, task.Status, to)
-	}
-	task.Status = to
-	return task, nil
+	return s.transitionToWithRun(ctx, dao.DB, taskID, []string{task.Status}, to, "")
 }
 
 func (s *IngestionTaskService) CreateAndEnqueue(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {
