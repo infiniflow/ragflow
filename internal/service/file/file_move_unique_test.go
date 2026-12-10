@@ -20,7 +20,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"unicode/utf8"
 
 	"ragflow/internal/dao"
@@ -128,6 +127,54 @@ func TestMoveFilesKeepsOriginalNameWhenFree(t *testing.T) {
 	}
 }
 
+type interleavedMoveStorage struct {
+	storage.Storage
+	beforeFirstMove func()
+}
+
+func (s *interleavedMoveStorage) Move(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
+	if move := s.beforeFirstMove; move != nil {
+		s.beforeFirstMove = nil
+		move()
+	}
+	return s.Storage.Move(ctx, srcBucket, srcPath, destBucket, destPath)
+}
+
+func TestMoveFilesPreservesBothPayloadsWhenLongNamesSharePrefix(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	insertFolderTestFile(t, "s2", "pf1", "other.txt")
+	if err := store.Put(ctx, "pf1", "other.txt", []byte("other payload")); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := testFileService()
+	prefix := strings.Repeat("界", 90)
+	// Finish the second move after the first selected its key but before it copies.
+	storage.GetStorageFactory().SetStorage(&interleavedMoveStorage{Storage: store, beforeFirstMove: func() {
+		if err := svc.MoveFiles(ctx, []string{"s2"}, "d1", prefix+"B.txt"); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	if err := svc.MoveFiles(ctx, []string{"s1"}, "d1", prefix+"A.txt"); err != nil {
+		t.Fatal(err)
+	}
+
+	for id, want := range map[string]string{"s1": "payload", "s2": "other payload"} {
+		file, err := svc.GetFileContent(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file.ParentID != "d1" || file.Location == nil || len(*file.Location) > utility.StorageKeyMaxBytes || !utf8.ValidString(*file.Location) {
+			t.Fatalf("invalid destination for %s: %+v", id, file)
+		}
+		if got, err := store.Get(ctx, file.ParentID, *file.Location); err != nil || string(got) != want {
+			t.Fatalf("reading %s: got %q, err %v, want %q", id, got, err, want)
+		}
+	}
+}
+
 func TestMoveFilesKeepsLongNameWithinLocationLimit(t *testing.T) {
 	const limit = utility.StorageKeyMaxBytes
 	for label, name := range map[string]string{
@@ -174,23 +221,20 @@ func TestMoveFilesKeepsLongNameWithinLocationLimit(t *testing.T) {
 }
 
 func TestUniqueStorageLocationRepeatedCollisionsAtByteLimit(t *testing.T) {
-	// Freeze the clock so successive calls collide on the timestamp candidate.
-	synctest.Test(t, func(t *testing.T) {
-		store := storage.NewMemoryStorage()
-		name := strings.Repeat("a", utility.StorageKeyMaxBytes)
-		for i := 0; i < 4; i++ {
-			key := uniqueStorageLocation(t.Context(), store, "dest", name)
-			if len(key) > utility.StorageKeyMaxBytes || store.ObjExist(t.Context(), "dest", key) {
-				t.Fatalf("attempt %d: invalid or occupied key %q", i, key)
-			}
-			if i == 0 && key != name {
-				t.Fatalf("free destination: got %q, want original name", key)
-			}
-			if err := store.Put(t.Context(), "dest", key, []byte("taken")); err != nil {
-				t.Fatal(err)
-			}
+	store := storage.NewMemoryStorage()
+	name := strings.Repeat("a", utility.StorageKeyMaxBytes)
+	for i := 0; i < 4; i++ {
+		key := uniqueStorageLocation(t.Context(), store, "dest", "s1", name)
+		if len(key) > utility.StorageKeyMaxBytes || store.ObjExist(t.Context(), "dest", key) {
+			t.Fatalf("attempt %d: invalid or occupied key %q", i, key)
 		}
-	})
+		if i == 0 && key != name {
+			t.Fatalf("free destination: got %q, want original name", key)
+		}
+		if err := store.Put(t.Context(), "dest", key, []byte("taken")); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestMoveFilesProbeCountIsIndependentOfCollisionCount(t *testing.T) {
