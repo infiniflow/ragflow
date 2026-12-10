@@ -349,6 +349,21 @@ func memoryFactRow(payload map[string]any, conversationAt time.Time, context str
 	occurredEnd, _ := normalizeMemoryTime(anyStringValue(payload["occurred_end"]))
 	entities := anyStringList(payload["entities"])
 	content := memoryFactText(statement, payload, entities)
+	// A date the row itself states is a fact about when it happened, and the
+	// model often writes it into `when` without filling occurred_start. Reading
+	// it back deterministically keeps a "when did X happen" question reachable
+	// when the model only described the day. It runs for any fact that names a
+	// day; a preference with no date stays undated.
+	timeSource := ""
+	if occurredStart != "" {
+		timeSource = memoryTimeSourceModel
+	}
+	if occurredStart == "" {
+		if start, end, ok := parseMemoryStatedWindow(anyStringValue(payload["when"]), conversationAt); ok {
+			occurredStart, occurredEnd = start, end
+			timeSource = memoryTimeSourceStated
+		}
+	}
 	// An event whose window the model left empty is not an event without a
 	// date: hindsight fills it from the row's own text (relative expressions
 	// against the turn's date) before storing, and a row with no window is
@@ -357,7 +372,10 @@ func memoryFactRow(payload map[string]any, conversationAt time.Time, context str
 	// is never given a date it does not have.
 	if factKind == "event" {
 		if occurredStart == "" {
-			occurredStart = inferMemoryOccurredStart(content, conversationAt)
+			if inferred := inferMemoryOccurredStart(content, conversationAt); inferred != "" {
+				occurredStart = inferred
+				timeSource = memoryTimeSourceRelative
+			}
 		}
 		// A point event spans the instant it happened, so the window closes on
 		// the same date when the model named only a start.
@@ -379,6 +397,7 @@ func memoryFactRow(payload map[string]any, conversationAt time.Time, context str
 			Evidence:   strings.TrimSpace(anyStringValue(payload["description"])),
 			EntityKeys: entityKeysOf(entities),
 			CausedBy:   anyStringList(payload["caused_by"]),
+			TimeSource: timeSource,
 		},
 	}, true
 }

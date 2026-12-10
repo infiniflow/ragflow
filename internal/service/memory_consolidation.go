@@ -267,6 +267,10 @@ type memoryRowMeta struct {
 	// CausedBy lists the statements from the same extraction that caused this
 	// one; the causal links are derived from it.
 	CausedBy []string `json:"caused_by,omitempty"`
+	// TimeSource records where occurred_start came from: the model's own field
+	// ("model"), the row's stated wording ("stated"), or a relative phrase
+	// resolved against the turn ("relative"). Empty when the row has no window.
+	TimeSource string `json:"time_source,omitempty"`
 
 	// FirstSeen and LastSeen bound an entity row's mention interval.
 	FirstSeen string `json:"first_seen,omitempty"`
@@ -294,6 +298,7 @@ func (m memoryRowMeta) empty() bool {
 		m.FactKind == "" && m.Context == "" && len(m.Entities) == 0 && m.Evidence == "" &&
 		len(m.EntityKeys) == 0 && m.SupersededBy == "" &&
 		len(m.CausedBy) == 0 && m.FirstSeen == "" && m.LastSeen == "" && len(m.Aliases) == 0 &&
+		m.TimeSource == "" &&
 		m.When == "" && m.LinkFrom == 0 && m.LinkTo == 0 && m.LinkType == "" && m.LinkWeight == 0 &&
 		m.TopicSeq == 0
 }
