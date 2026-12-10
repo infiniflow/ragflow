@@ -36,6 +36,112 @@ docker compose --env-file docker/.env -f docker/docker-compose.yml up -d
 - **docker-compose-base.yml**
   Defines the shared dependency services used by the selected document engine, metadata database, object storage, cache, queue, and analytical storage.
 
+## Service architecture
+
+- **Source:** [infiniflow/ragflow@848d5d4](https://github.com/infiniflow/ragflow/tree/848d5d4e98a37a0f7978b9f0fe76e338d53a9f55) · `docker/docker-compose.yml`, `docker/docker-compose-base.yml`
+- **Made with:** The SVG diagrams were drawn with IceShore, an architecture diagram tool, from a description an AI wrote after reading this project's code. They are not generated within this repository; the tables are plain Markdown and can be edited directly.
+
+RAGFlow is software that ingests your own documents (PDFs, Word files, spreadsheets), splits them into searchable chunks and lets AI answer questions grounded in them, with citations (RAG: retrieval-augmented generation).
+It shows RAGFlow deployed with Docker Compose using the default profiles (elasticsearch, cpu, metadata-mysql), with six services: ragflow-cpu, es01 (Elasticsearch), mysql, minio, kvrocks and nats.
+Inside ragflow-cpu, nginx runs alongside one Go process (ragflow_server).
+On start it migrates the database, then runs the admin server, API server, ingestion worker, data source sync and chat channel service (chatter) together in that one process.
+The document engine can be replaced with OpenSearch, Infinity, SereneDB, OceanBase, seekdb, openGauss or Vastbase; the diagram shows Elasticsearch.
+sandbox-executor-manager (code execution), tei-cpu (embedding model), kibana, jaeger and clickhouse are not drawn: the default profiles do not start them.
+Traffic inside the container (nginx and chatter to the API server, nginx to the admin server) is not drawn.
+
+![Overview](./images/service-architecture-overview.svg)
+
+### Parsing and ingesting documents (Parse)
+
+- **Trigger:** Message · HTTP :80 · RAGFlow users → `ragflow-cpu`
+- **Steps:** 18
+
+A user clicks "Parse" (UI: POST /api/v1/documents/ingest; HTTP API and SDK: /api/v1/datasets/\{dataset_id\}/documents/parse).
+The API server creates an ingestion_task in MySQL and queues it on the NATS stream RAGFLOW_TASKS.
+The ingestion worker in ragflow_server parses the file from MinIO with DeepDoc, chunks and embeds it and writes to Elasticsearch.
+Status and stops: MySQL; progress and partial results: kvrocks.
+A re-parse may delete old chunks and images first.
+
+**T** (Trigger) marks the call that starts this use case. The numbers 1, 2, … label the other calls; they are not necessarily the order in which the calls happen. The table below lists the same calls.
+
+![Parsing and ingesting documents (Parse)](./images/service-architecture-document-parse.svg)
+
+#### Processing flow
+
+| # | From → To | Title | Port |
+|---|---|---|---|
+| T | RAGFlow users → `ragflow-cpu` | Message trigger | 80 |
+| 1 | `ragflow-cpu` → `mysql` | MySQL (ingestion_task) | 3306 |
+| 2 | `ragflow-cpu` → `nats` | NATS (RAGFLOW_TASKS) | 4222 |
+| 3 | `ragflow-cpu` → `es01` | Elasticsearch (delete old chunks) | 9200 |
+| 4 | `ragflow-cpu` → `minio` | MinIO (delete chunk images) | 9000 |
+| 5 | `ragflow-cpu` → `nats` | NATS (notify.kc.workers) | 4222 |
+| 6 | `nats` → `ragflow-cpu` | Ingestion worker (in ragflow_server) | 4222 |
+| 7 | `ragflow-cpu` → `mysql` | MySQL (progress) | 3306 |
+| 8 | `ragflow-cpu` → `minio` | MinIO (original file) | 9000 |
+| 9 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank) | Embedding model | 443 |
+| 10 | `ragflow-cpu` → `es01` | Elasticsearch (ragflow_&lt;tenant&gt;) | 9200 |
+| 11 | `ragflow-cpu` → `minio` | MinIO (chunk images) | 9000 |
+| 12 | `ragflow-cpu` → `kvrocks` | kvrocks (progress, intermediate results) | 6379 |
+| 13 | `ragflow-cpu` → `nats` | NATS (notify.kc.workers) | 4222 |
+| 14 | `ragflow-cpu` → `mysql` | MySQL (knowledge_compile_docs_backlog) | 3306 |
+| 15 | `nats` → `ragflow-cpu` | Knowledge compilation (in ragflow_server) | 4222 |
+| 16 | `ragflow-cpu` → `mysql` | MySQL (compilation backlog) | 3306 |
+| 17 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank) | LLM, embedding (compilation) | 443 |
+| 18 | `ragflow-cpu` → `es01` | Elasticsearch (compilation output) | 9200 |
+
+- **T.** One call per parse request: POST /api/v1/documents/ingest (run=1) from the UI, or POST /api/v1/datasets/\{dataset_id\}/documents/parse from the HTTP API and SDK.
+- **1.** Creates ingestion_task and pipeline_operation_log rows and, after queuing, marks the task SCHEDULED and logs it to ingestion_task_log.
+- **2.** Publishes the task ID on subject tasks.RAGFLOW (retention: work queue; storage: file).
+- **3.** Only when re-parsing with the option to delete existing chunks: before queuing, removes the document's chunks and generated products from ragflow_&lt;tenant&gt;.
+- **4.** Under the same condition, removes the document's chunk images from the dataset bucket.
+- **5.** Under the same condition, and only when the document has knowledge compilation output, appends the deletion to the MySQL backlog and tells the compilation workers on the core NATS subject notify.kc.workers.
+- **6.** The ingestion worker pulls tasks through the fixed-name consumer RAGFLOW_CONSUMER (explicit ack; at most 16 delivery attempts, including the first).
+- **7.** Marks the task as running and writes document progress, chunk and token counts, and logs; it also reads the pipeline DSL from MySQL, and reads the task status every 0.5 seconds to see whether a stop was requested.
+- **8.** Reads the document from the bucket named after the dataset ID (documents linked from File are read from the bucket named after the folder ID).
+- **9.** Sends chunks in batches to the embedding model set on the dataset. Depending on settings, it also calls LLMs for keywords, questions, summaries, image descriptions, RAPTOR and knowledge graphs.
+- **10.** Writes chunks and vectors with _bulk; document metadata goes to ragflow_doc_meta_&lt;tenant&gt;.
+- **11.** Puts figure and table images in the dataset bucket under the chunk ID.
+- **12.** Keeps a per-step progress snapshot that the API server reads (ingest:progress:&lt;pipeline_log_id&gt;, expires after 24 hours), the run status mark (agent:run:*), per-chunk model results (so a retry does not call the models again) and images passed between steps; the last two are removed when the task finishes. Stop requests are read from MySQL, not kvrocks.
+- **13.** After appending the parsed document to the MySQL backlog, sends the dataset ID on the core NATS subject notify.kc.workers (not JetStream; nothing is stored) to wake the knowledge compilation workers (tree, structure, wiki, mind map). Only when the dataset uses compilation.
+- **14.** Appends the document to the compilation backlog table.
+- **15.** The compilation worker inside the ingestion worker receives the notification (it also polls the backlog when no notification arrives).
+- **16.** Moves one dataset's worth of work from the backlog (knowledge_compile_docs_backlog) to knowledge_compile_docs_inflight, and clears it when done.
+- **17.** Has the LLM write summaries, structure and wiki pages, and embeds the results with the embedding model.
+- **18.** Writes the rebuilt artifacts to the document engine.
+
+### Talking to a chat assistant
+
+- **Trigger:** Session · HTTP :80 · RAGFlow users → `ragflow-cpu`
+- **Steps:** 5
+
+A user asks a chat assistant under "Chat" (POST /api/v1/chat/completions, SSE).
+The API server keeps the conversation in MySQL, turns the question into a vector with the embedding model, searches the Elasticsearch index ragflow_&lt;tenant&gt; by full text and vector, and optionally reorders the hits with a rerank model.
+The LLM answers from those chunks, with citations.
+Depending on settings it also uses web search (if the user turns it on) and the knowledge graph.
+
+**T** (Trigger) marks the call that starts this use case. The numbers 1, 2, … label the other calls; they are not necessarily the order in which the calls happen. The table below lists the same calls.
+
+![Talking to a chat assistant](./images/service-architecture-assistant-chat.svg)
+
+#### Processing flow
+
+| # | From → To | Title | Port |
+|---|---|---|---|
+| T | RAGFlow users → `ragflow-cpu` | Session trigger | 80 |
+| 1 | `ragflow-cpu` → `mysql` | MySQL (dialog, conversation) | 3306 |
+| 2 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank) | Embedding model | 443 |
+| 3 | `ragflow-cpu` → `es01` | Elasticsearch (ragflow_&lt;tenant&gt;) | 9200 |
+| 4 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank) | LLM (answer generation) | 443 |
+| 5 | `ragflow-cpu` → Tavily (web search) | Tavily (web search) | 443 |
+
+- **T.** Browser use of the Chat pages.
+- **1.** Reads the assistant (dialog) and conversation, and stores questions, answers and citations in conversation_message.
+- **2.** Turns the question into a vector; when the assistant has a rerank model, a second call reorders the hits.
+- **3.** Searches by full text and vector (KNN); may query again to expand child chunks.
+- **4.** Calls the LLM for question rewriting, keyword extraction and the streamed answer.
+- **5.** Only when the assistant has a web search key (Tavily by default; other providers such as Brave, Exa and Perplexity can be chosen) and the user turns on web search for the question, searches the web with the question (embedded chat does the same; the OpenAI-compatible endpoint and chat channels do not send this switch).
+
 ## Docker Environment Variables
 
 The [.env](https://github.com/infiniflow/ragflow/blob/main/docker/.env) file contains the environment variables for the Go Docker deployment.
