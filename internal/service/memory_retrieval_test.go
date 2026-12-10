@@ -1252,3 +1252,69 @@ func TestSearchFactsWithArmsSummaryAndOrderingCoverUpToEightSessions(t *testing.
 		}
 	})
 }
+
+func TestMemoryRetrievalPagesRetainDeferredObservations(t *testing.T) {
+	var input []map[string]interface{}
+	for i, kind := range []string{memoryObservationType, memoryObservationType, "memory_facts", memoryObservationType, memoryObservationType, "memory_facts", memoryObservationType, "memory_facts", memoryObservationType} {
+		id := fmt.Sprintf("pagination-%d", i)
+		input = append(input, memoryTestRow(id, id, "2024-05-01 00:00:00", nil, map[string]interface{}{"message_type": kind, "session_id": "s1"}))
+	}
+	svc := memoryFactsTestService(&armsRecordingEngine{answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+		return input, nil
+	}})
+	params := map[string]interface{}{"arms": "bm25", "raw_quota": 0, "entity_quota": 0, "topic_quota": 0, "observation_quota": 0.25, "fact_pool_tokens": 0}
+	seen := make(map[string]bool)
+	for offset := 0; offset < len(input); offset += 4 {
+		rows, code, err := svc.searchFactsWithArms(t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}}, memoryValidityFilter{}, "project update", 4, offset, params)
+		if err != nil || code != 0 {
+			t.Fatalf("offset %d: code=%v err=%v", offset, code, err)
+		}
+		if len(rows) == 0 {
+			t.Fatalf("offset %d unexpectedly empty", offset)
+		}
+		for _, row := range rows {
+			id := memoryStringParam(row["message_id"])
+			if seen[id] {
+				t.Fatalf("offset %d repeated %q", offset, id)
+			}
+			seen[id] = true
+		}
+	}
+	if len(seen) != len(input) {
+		t.Fatalf("got %d distinct rows, want %d", len(seen), len(input))
+	}
+}
+
+func TestMemoryRetrievalPaginationIncludesPrefixOnlyOnce(t *testing.T) {
+	var facts []map[string]interface{}
+	for i := 0; i < 6; i++ {
+		id := fmt.Sprintf("prefix-fact-%d", i)
+		facts = append(facts, memoryTestRow(id, id, "2024-05-01 00:00:00", nil, nil))
+	}
+	topic := memoryTestRow("topic", "project topic", "2024-05-01 00:00:00", nil, map[string]interface{}{"message_type": memoryTopicsMessageType, "session_id": "s1"})
+	svc := memoryFactsTestService(&armsRecordingEngine{answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+		types, _ := req.Filter["message_type"].([]string)
+		if len(types) == 1 && types[0] == memoryTopicsMessageType {
+			return []map[string]interface{}{topic}, nil
+		}
+		return facts, nil
+	}})
+	params := map[string]interface{}{"arms": "bm25", "raw_quota": 0, "entity_quota": 0, "topic_quota": 1, "fact_pool_tokens": 0}
+	seen := make(map[string]bool)
+	for offset := 0; offset < 7; offset += 3 {
+		rows, code, err := svc.searchFactsWithArms(t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}}, memoryValidityFilter{}, "project update", 3, offset, params)
+		if err != nil || code != 0 {
+			t.Fatalf("offset %d: code=%v err=%v", offset, code, err)
+		}
+		for _, row := range rows {
+			id := memoryStringParam(row["message_id"])
+			if seen[id] {
+				t.Fatalf("offset %d repeated %q", offset, id)
+			}
+			seen[id] = true
+		}
+	}
+	if len(seen) != 7 {
+		t.Fatalf("got %d distinct rows, want topic and all 6 facts", len(seen))
+	}
+}

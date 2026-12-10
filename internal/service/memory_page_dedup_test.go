@@ -53,3 +53,48 @@ func TestMemoryFusionPoolReservesDuplicateAndBackfills(t *testing.T) {
 		t.Fatalf("pool = %+v, want linked pair and extra candidate", got)
 	}
 }
+
+func TestMemoryPageDedupMatchesCompiledFactFacetsAndPreservesInlinePipes(t *testing.T) {
+	statement := `The user updated their headline to "Executive Producer | Digital Storytelling | Caribbean Innovator".`
+	fact := &memoryFusionScore{Row: memoryTestRow("fact", statement+" | When: July 5, 2024 | Involving: user", "2024-07-05 00:00:00", nil,
+		map[string]interface{}{"meta": encodeMemoryRowMeta(memoryRowMeta{
+			ObservationID: "obs",
+			Context:       "career",
+			FactType:      "world",
+			FactKind:      "event",
+		})})}
+	fact.Row["occurred_start"] = "2024-07-05 00:00:00"
+	fact.Row["occurred_end"] = "2024-07-05 00:00:00"
+	obs := &memoryFusionScore{Row: map[string]interface{}{
+		"id": "obs", "message_id": "obs", "message_type": memoryObservationType,
+		"content": statement, "valid_at": "2024-07-05 00:00:00",
+	}}
+	other := &memoryFusionScore{Row: memoryTestRow("other", "Distinct follow-up event", "2024-07-06 00:00:00", nil, nil)}
+	trace := &memoryFactTrace{}
+	got := dedupMemoryPage([]*memoryFusionScore{obs, fact, other}, trace)
+	if len(got) != 2 || memoryRowKey(got[0].Row) != "fact" || memoryRowKey(got[1].Row) != "other" {
+		t.Fatalf("dedup page = %+v; want compiled fact kept and observation removed", got)
+	}
+	if len(trace.DedupDecisions) != 1 || trace.DedupDecisions[0].RemovedID != "obs" {
+		t.Fatalf("dedup decisions = %+v, want obs removed", trace.DedupDecisions)
+	}
+
+	// Ensure inline pipes inside the statement still distinguish different statements.
+	different := &memoryFusionScore{Row: map[string]interface{}{
+		"id": "obs", "message_id": "obs", "message_type": memoryObservationType,
+		"content": `The user updated their headline to "Executive Producer | Film".`, "valid_at": "2024-07-05 00:00:00",
+	}}
+	if got := dedupMemoryPage([]*memoryFusionScore{fact, different}, nil); len(got) != 2 {
+		t.Fatalf("different inline-pipe statements were collapsed: %+v", got)
+	}
+}
+
+func TestMemoryPageDedupPreservesObservationOccurrenceWindow(t *testing.T) {
+	fact := &memoryFusionScore{Row: memoryTestRow("fact", "Same text", "2024-03-15", nil,
+		map[string]interface{}{"meta": encodeMemoryRowMeta(memoryRowMeta{ObservationID: "obs"})})}
+	obs := &memoryFusionScore{Row: map[string]interface{}{"id": "obs", "message_type": memoryObservationType,
+		"content": "Same text", "valid_at": "2024-03-15", "occurred_start": "2024-03-10"}}
+	if got := dedupMemoryPage([]*memoryFusionScore{fact, obs}, nil); len(got) != 2 {
+		t.Fatalf("observation with its own occurrence time was lost: %v", got)
+	}
+}

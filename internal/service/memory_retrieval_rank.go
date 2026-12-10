@@ -351,11 +351,12 @@ func memoryRowHasTime(row map[string]interface{}) bool {
 }
 
 // memoryDuplicateKey marks potential exact duplicates without deleting either
-// candidate. Scope and time are part of the key, and an observation with
-// earlier states cannot be represented by the current fact alone.
+// candidate. Timing and lineage are part of the key, and an observation with
+// earlier states cannot be represented by the current fact alone. Compiled
+// fact facets (" | When:/Where:/Involving:") and fact-only taxonomy fields are
+// excluded because consolidated observations do not carry them.
 type memoryDuplicateKey struct {
-	observationID, content, validAt, invalidAt, occurredStart, occurredEnd string
-	context, factType, factKind                                            string
+	observationID, content, validAt, invalidAt string
 }
 
 func memoryPageDuplicateKey(row map[string]interface{}) (memoryDuplicateKey, bool, bool) {
@@ -367,14 +368,35 @@ func memoryPageDuplicateKey(row map[string]interface{}) (memoryDuplicateKey, boo
 	case fact:
 		id = strings.TrimSpace(meta.ObservationID)
 	case kind == memoryObservationType && memoryEarlierStates(meta) == "":
+		// Current observations do not store an occurrence window. If one does,
+		// retain it: it may carry information absent from the linked fact.
+		if strings.TrimSpace(memoryStringParam(row["occurred_start"])) != "" || strings.TrimSpace(memoryStringParam(row["occurred_end"])) != "" {
+			break
+		}
 		id = memoryRowKey(row)
 	}
-	content := strings.TrimSpace(memoryStringParam(row["content"]))
+	content := memoryDuplicateStatement(memoryStringParam(row["content"]), fact)
 	if id == "" || content == "" {
 		return memoryDuplicateKey{}, false, fact
 	}
-	return memoryDuplicateKey{id, content, memoryStringParam(row["valid_at"]), memoryStringParam(row["invalid_at"]),
-		memoryAnswerOccurredStart(row), memoryAnswerOccurredEnd(row), meta.Context, meta.FactType, meta.FactKind}, true, fact
+	return memoryDuplicateKey{id, content, memoryStringParam(row["valid_at"]), memoryStringParam(row["invalid_at"])}, true, fact
+}
+
+// memoryDuplicateStatement strips the compiled facet suffix (" | When: ...",
+// " | Where: ...", " | Involving: ...", and any trailing why) from memory_facts
+// while keeping inline pipes inside the statement itself intact.
+func memoryDuplicateStatement(content string, fact bool) string {
+	trimmed := strings.TrimSpace(content)
+	if !fact || trimmed == "" {
+		return trimmed
+	}
+	cut := len(trimmed)
+	for _, marker := range []string{" | When: ", " | Where: ", " | Involving: "} {
+		if idx := strings.Index(trimmed, marker); idx >= 0 && idx < cut {
+			cut = idx
+		}
+	}
+	return strings.TrimSpace(trimmed[:cut])
 }
 
 // memoryFusionPool reserves slots for potential duplicates and keeps looking

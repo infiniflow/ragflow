@@ -290,16 +290,24 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// on "no deeper than the page", so the balance never ran on the default
 	// configuration. Both paths therefore fetch past the page; the arms already
 	// cap at memoryArmCandidateCap, so this only moves the truncation point.
-	depth := memoryFusionDepth(offset, topN, memoryRerankEnabled(memories[0]))
+	depth := memoryFusionDepth(0, topN, memoryRerankEnabled(memories[0]))
 
-	fused := fuseMemoryArms(arms, memoryRRFDefaultK, depth, trace)
+	// Keep the fused tail for later offsets, but rerank only the same bounded
+	// head on every request for a given page size.
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, memoryRerankPoolCap, trace)
 	trace.fused("rrf", fused)
-	candidates := make([]*memoryFusionScore, 0, len(fused))
-	for _, entry := range fused {
+	head := memoryFusionPool(fused, depth)
+	candidates := make([]*memoryFusionScore, 0, len(head))
+	tail := make([]*memoryFusionScore, 0, len(fused)-len(head))
+	for i, entry := range fused {
 		if validity.active() && !validity.matches(entry.Row) {
 			continue
 		}
-		candidates = append(candidates, entry)
+		if i < len(head) {
+			candidates = append(candidates, entry)
+		} else {
+			tail = append(tail, entry)
+		}
 	}
 	trace.fused("validity", candidates)
 	candidates = s.rerankMemoryRows(ctx, memories[0], question, candidates)
@@ -308,13 +316,13 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// they reorder near-ties and never lift an unjudged row over a judged one.
 	applyMemoryRowBoosts(candidates, params)
 	trace.fused("after_ranking", candidates)
-	prefix := s.fetchMemoryPrefixChannels(ctx, memories, conditionDict, question, threshold, offset, params)
-	prefix.capAutoBudget(topN, offset, len(candidates))
+	prefix := s.fetchMemoryPrefixChannels(ctx, memories, conditionDict, question, threshold, 0, params)
+	prefix.capAutoBudget(topN, 0, len(candidates))
 
 	// Deduct prefix channel slots before shaping the candidate page so prepending
 	// transcript, entity, or topic rows never slices tail date buckets or
 	// observations off the end of the returned page.
-	factLimit := offset + topN - prefix.count()
+	factLimit := topN - prefix.count()
 	if factLimit < 0 {
 		factLimit = 0
 	}
@@ -335,9 +343,14 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		// conflict instead of quoting only the half that ranked first.
 		candidates = pairMemoryConflicts(candidates, factLimit)
 		trace.fused("conflict_pairing", candidates)
+		// The guard can backfill from the entire pool, including the unranked
+		// tail, while the expensive reranking and page shaping stay bounded.
+		candidates = append(candidates, tail...)
+		tail = nil
 		candidates = applyMemoryContextGuardsTraced(candidates, params, factLimit, trace)
 		trace.fused("context_guards", candidates)
 	}
+	candidates = append(candidates, tail...)
 
 	page := candidates
 	if len(prefix.transcript) > 0 {

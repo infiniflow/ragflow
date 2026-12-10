@@ -100,26 +100,13 @@ func applyMemoryContextGuardsTraced(rows []*memoryFusionScore, params map[string
 	if pageLen <= 0 || pageLen > len(rows) {
 		pageLen = len(rows)
 	}
-	if pageLen == len(rows) {
-		before = rows
-		rows = memoryGuardObservationQuota(rows, params)
-		trace.guardChanges(before, rows, "observation_quota")
-		trace.fused("guard_observation_quota", rows)
-		before = rows
-		rows = memoryGuardFactPoolBudget(rows, params)
-		trace.guardChanges(before, rows, "fact_pool_budget")
-		trace.fused("guard_fact_pool_budget", rows)
-		return rows
-	}
-	page := make([]*memoryFusionScore, 0, len(rows))
-	page = append(page, rows[:pageLen]...)
-	page = memoryGuardObservationQuota(page, params)
-	stage := append(append([]*memoryFusionScore(nil), page...), rows[pageLen:]...)
+	page, rest := memoryGuardObservationQuotaPage(rows, params, pageLen)
+	stage := append(append([]*memoryFusionScore(nil), page...), rest...)
 	trace.guardChanges(rows, stage, "observation_quota")
 	trace.fused("guard_observation_quota", stage)
 	before = stage
 	page = memoryGuardFactPoolBudget(page, params)
-	stage = append(page, rows[pageLen:]...)
+	stage = append(page, rest...)
 	trace.guardChanges(before, stage, "fact_pool_budget")
 	trace.fused("guard_fact_pool_budget", stage)
 	return stage
@@ -156,27 +143,51 @@ func memoryGuardEvidenceFloor(rows []*memoryFusionScore, params map[string]inter
 	return rows
 }
 
-func memoryGuardObservationQuota(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {
+// memoryGuardObservationQuotaPage builds a leading page of up to pageLen rows
+// that respects the observation share quota when enough facts are available.
+// Excess observations are deferred, not deleted; if facts cannot fill the page,
+// they fill the remaining slots so small pages can still return useful results.
+func memoryGuardObservationQuotaPage(rows []*memoryFusionScore, params map[string]interface{}, pageLen int) ([]*memoryFusionScore, []*memoryFusionScore) {
+	if pageLen <= 0 || pageLen > len(rows) {
+		pageLen = len(rows)
+	}
 	quota, ok := memoryGuardParam(params, "observation_quota")
 	if !ok {
 		quota = memoryGuardDefaultObservationQuota
 	}
 	if quota < 0 || quota >= 1 {
-		return rows
+		return append([]*memoryFusionScore(nil), rows[:pageLen]...), rows[pageLen:]
 	}
-	allowed := int(float64(len(rows)) * quota)
+	if quota == 0 {
+		filtered := make([]*memoryFusionScore, 0, len(rows))
+		for _, row := range rows {
+			if !strings.EqualFold(memoryStringParam(row.Row["message_type"]), memoryObservationType) {
+				filtered = append(filtered, row)
+			}
+		}
+		cut := min(pageLen, len(filtered))
+		return filtered[:cut], filtered[cut:]
+	}
+	allowed := int(float64(pageLen) * quota)
 	kept := 0
-	out := make([]*memoryFusionScore, 0, len(rows))
-	for _, row := range rows {
+	page := make([]*memoryFusionScore, 0, pageLen)
+	deferred := make([]*memoryFusionScore, 0)
+	for index, row := range rows {
+		if len(page) >= pageLen {
+			return page, append(deferred, rows[index:]...)
+		}
 		if strings.EqualFold(memoryStringParam(row.Row["message_type"]), memoryObservationType) {
 			if kept >= allowed {
+				deferred = append(deferred, row)
 				continue
 			}
 			kept++
 		}
-		out = append(out, row)
+		page = append(page, row)
 	}
-	return out
+	missing := min(pageLen-len(page), len(deferred))
+	page = append(page, deferred[:missing]...)
+	return page, deferred[missing:]
 }
 
 // memoryGuardFactPoolBudget splits the page into source facts and consolidated
