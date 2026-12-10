@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,6 +72,11 @@ type Ingestor struct {
 	heartbeatInterval        time.Duration
 	memoryReconcileInterval  time.Duration
 	memoryReconcileBatchSize int
+
+	// Stranded-SCHEDULED recovery. See startTaskReconciler.
+	taskReconcileInterval  time.Duration
+	taskStaleAge           time.Duration
+	taskReconcileBatchSize int
 
 	// ingestorTier restricts which ingestion lanes this ingestor consumes. It
 	// is set at construction from --ingestor-tier / RAGFLOW_INGESTOR_TIER and
@@ -125,6 +131,7 @@ type Ingestor struct {
 
 	compileWg         sync.WaitGroup
 	memoryReconcileWg sync.WaitGroup
+	taskReconcileWg   sync.WaitGroup
 
 	// runDocumentTask dispatches to the migrated task handler path.
 	// Tests may override this to verify branch routing without invoking
@@ -259,6 +266,21 @@ const (
 	defaultMemoryTaskReconcileBatchSize = 100
 )
 
+const (
+	// defaultTaskReconcileInterval paces the stranded-SCHEDULED sweep. It is
+	// cheap: one indexed query and, normally, no republish.
+	defaultTaskReconcileInterval = 30 * time.Second
+	// defaultStaleTaskAge is how long a SCHEDULED row must sit untouched before
+	// it counts as stranded. It exceeds the broker's 60s AckWait so a task
+	// mid-delivery is never touched, gives two ack cycles of margin for clock
+	// skew in update_time, and stays well below the roughly 14 minutes
+	// MaxDeliver takes to exhaust a message.
+	defaultStaleTaskAge = 2 * time.Minute
+	// defaultTaskReconcileBatchSize bounds one sweep so a large outage cannot
+	// produce an unbounded republish burst.
+	defaultTaskReconcileBatchSize = 100
+)
+
 func (e *Ingestor) Start() error {
 	common.Info(fmt.Sprintf("Ingestor %s initialized", e.id))
 	e.startOnce.Do(func() {
@@ -298,6 +320,7 @@ func (e *Ingestor) start() error {
 	e.startWorkerPool()
 	e.startWorkerScaling()
 	e.startMemoryTaskReconciler()
+	e.startTaskReconciler()
 	e.startEvaluationTaskReconciler()
 	e.startDatasetKnowledgeCompile()
 
@@ -344,6 +367,95 @@ func (e *Ingestor) memoryTaskReconcileLoop() {
 			reconcile()
 		}
 	}
+}
+
+// startTaskReconciler starts the owned loop that republishes SCHEDULED tasks
+// whose broker message no longer exists.
+func (e *Ingestor) startTaskReconciler() {
+	if e.deps == nil || e.deps.DB == nil || e.deps.MQ == nil || e.ingestionTaskSvc == nil {
+		return
+	}
+	e.taskReconcileWg.Add(1)
+	go e.taskReconcileLoop()
+}
+
+// taskReconcileLoop polls until the ingestor execution context is canceled.
+// There is no startup pass: a republish before the consumer's first pull would
+// race the messages already in the stream, and the idle gate would decline it
+// anyway.
+func (e *Ingestor) taskReconcileLoop() {
+	defer e.taskReconcileWg.Done()
+	interval := e.taskReconcileInterval
+	if interval <= 0 {
+		interval = defaultTaskReconcileInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-ticker.C:
+			if err := e.reconcileStaleTasks(e.ctx); err != nil && !errors.Is(err, context.Canceled) {
+				common.Warn(fmt.Sprintf("reconcile stranded SCHEDULED tasks: %v", err))
+			}
+		}
+	}
+}
+
+// reconcileStaleTasks republishes SCHEDULED rows whose message is gone.
+//
+// It runs only while the broker is idle. A SCHEDULED row that is still waiting
+// in a backlog is legitimate, and republishing it would let a second ingestor
+// execute the same document, because the claim guard is per process and
+// TransitionTaskToRunning treats an already-RUNNING task as its own success.
+func (e *Ingestor) reconcileStaleTasks(ctx context.Context) error {
+	idle, err := e.brokerIdle()
+	if err != nil {
+		return err
+	}
+	if !idle {
+		return nil
+	}
+
+	staleAge := e.taskStaleAge
+	if staleAge <= 0 {
+		staleAge = defaultStaleTaskAge
+	}
+	batchSize := e.taskReconcileBatchSize
+	if batchSize <= 0 {
+		batchSize = defaultTaskReconcileBatchSize
+	}
+	beforeMillis := time.Now().Add(-staleAge).UnixMilli()
+	_, err = e.ingestionTaskSvc.RepublishStaleScheduledTasks(ctx, beforeMillis, batchSize, nil)
+	return err
+}
+
+// brokerIdle reports whether the broker holds no undelivered and no
+// unacknowledged task messages.
+//
+// waiting_count is deliberately ignored: an idle dispatcher keeps a pull
+// outstanding, so it stays above zero even when the queue is empty, and gating
+// on it would mean the recovery never fires. A stat the broker cannot report is
+// treated as busy, so an unanswerable broker never triggers a republish.
+func (e *Ingestor) brokerIdle() (bool, error) {
+	stats, err := e.deps.MQ.ShowMessageQueue()
+	if err != nil {
+		return false, err
+	}
+	consumers, err := strconv.Atoi(stats["consumer_count"])
+	if err != nil || consumers == 0 {
+		return false, nil
+	}
+	pending, err := strconv.Atoi(stats["pending_count"])
+	if err != nil {
+		return false, nil
+	}
+	ackPending, err := strconv.Atoi(stats["ack_pending_count"])
+	if err != nil {
+		return false, nil
+	}
+	return pending == 0 && ackPending == 0, nil
 }
 
 // defaultReconcileMemoryTasks publishes one bounded batch of due wake-ups.
@@ -1544,6 +1656,7 @@ func (e *Ingestor) Stop(ctx context.Context) {
 		e.workerWg.Wait()
 		e.compileWg.Wait()
 		e.memoryReconcileWg.Wait()
+		e.taskReconcileWg.Wait()
 		close(waitDone)
 	}()
 

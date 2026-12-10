@@ -234,6 +234,11 @@ type fakeDocumentService struct {
 	metadataByKBs          map[string]interface{}
 	hasActiveTasks         bool
 	hasActiveTasksErr      error
+	resyncCalled           bool
+	resyncDatasetID        string
+	resyncResult           *document.ResyncDatasetResponse
+	resyncCode             common.ErrorCode
+	resyncErr              error
 	imageData              []byte
 	imageErr               error
 	imageUserID            string
@@ -418,6 +423,12 @@ func (f *fakeDocumentService) GetMetadataSummary(ctx context.Context, kbID strin
 }
 func (f *fakeDocumentService) HasActiveIngestionTasks(ctx context.Context, datasetID string) (bool, error) {
 	return f.hasActiveTasks, f.hasActiveTasksErr
+}
+
+func (f *fakeDocumentService) ResyncDataset(ctx context.Context, datasetID string, req *document.ResyncDatasetRequest) (*document.ResyncDatasetResponse, common.ErrorCode, error) {
+	f.resyncCalled = true
+	f.resyncDatasetID = datasetID
+	return f.resyncResult, f.resyncCode, f.resyncErr
 }
 
 func (f *fakeDocumentService) GetDocumentMetadataByID(ctx context.Context, docID string) (map[string]interface{}, error) {
@@ -2449,5 +2460,45 @@ func TestGetDocumentPreviewFeatureDisabled(t *testing.T) {
 	}
 	if body.Code != common.CodeForbidden || !strings.Contains(body.Message, license.ErrFeatureDisabled.Error()) {
 		t.Fatalf("body=%+v", body)
+	}
+}
+
+// TestResyncDatasetHandler pins the route contract: the dataset id reaches the
+// service and the response carries its counts.
+func TestResyncDatasetHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fake := &fakeDocumentService{
+		resyncResult: &document.ResyncDatasetResponse{
+			DatasetID: "kb-1", Total: 7, Authorized: 6, Started: 6, Batches: []document.ResyncBatch{{Offset: 0, Started: 6}},
+		},
+	}
+	h := NewDocumentHandler(fake, nil, nil)
+	r := gin.New()
+	r.POST("/api/v1/datasets/:dataset_id/documents/resync", func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: "user-1"})
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "tenant-1"))
+		h.ResyncDataset(c)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/datasets/kb-1/documents/resync", strings.NewReader(`{"delete":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	var body struct {
+		Code int                             `json:"code"`
+		Data *document.ResyncDatasetResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Code != 0 || body.Data == nil {
+		t.Fatalf("response = %s", rec.Body.String())
+	}
+	if !fake.resyncCalled || fake.resyncDatasetID != "kb-1" {
+		t.Fatalf("service called=%t dataset=%q", fake.resyncCalled, fake.resyncDatasetID)
+	}
+	if body.Data.Started != 6 || body.Data.Total != 7 {
+		t.Fatalf("data = %#v", body.Data)
 	}
 }
