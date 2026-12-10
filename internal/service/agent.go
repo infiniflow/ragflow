@@ -2316,16 +2316,20 @@ func checkAgentSessionRunPermission(ctx context.Context, session *entity.API4Con
 		session.Source != nil && *session.Source == string(entity.AgentSessionSourceChatChannel) {
 		return nil
 	}
-	err := permission.NewDatabaseChecker(dao.DB).CheckResource(
+	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(
 		ctx,
 		permission.ResourceRef{Kind: permission.ResourceKindAgentSession, ID: session.ID},
-		permission.OperationRun,
 	)
 	if errors.Is(err, permission.ErrPermissionDenied) || errors.Is(err, permission.ErrResourceNotFound) {
 		return dao.ErrUserCanvasNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("check agent session run permission: %w: %w", err, ErrAgentStorageError)
+	}
+	creator := session.UserID != "" && session.UserID == permission.UserIDFromContext(ctx)
+	if !access.Allows(permission.OperationRun) ||
+		(!creator && access.PermissionMask&(permission.ResourcePermissionManage|permission.ResourcePermissionOwner) == 0) {
+		return dao.ErrUserCanvasNotFound
 	}
 	return nil
 }
@@ -2957,13 +2961,12 @@ func (s *AgentService) persistAgentRunQuestion(ctx context.Context, agentID, ses
 	if sessionID == "" || s == nil || s.api4ConversationDAO == nil || dao.DB == nil {
 		return nil
 	}
-	userID := agentSessionHistoryUserID(ctx, agentID, sessionID)
 	text := stringifyAgentUserInput(agentRunQuery(userInput))
 	if text == "" {
 		return nil
 	}
 	message := map[string]interface{}{"role": "user", "content": text, "id": messageID, "created_at": receivedAt}
-	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, agentID, userID, nil, dao.ConversationHistoryUpdate{Message: message})
+	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, agentID, nil, dao.ConversationHistoryUpdate{Message: message})
 }
 
 func (s *AgentService) persistAgentRunSession(
@@ -2982,7 +2985,6 @@ func (s *AgentService) persistAgentRunSession(
 		return nil
 	}
 	answer, thinking, reference = filterAgentOutput(ctx, answer, thinking, reference)
-	userID := agentSessionHistoryUserID(ctx, agentID, sessionID)
 	history := dao.ConversationHistoryUpdate{}
 	if stringifyAgentUserInput(agentRunQuery(userInput)) != "" {
 		history.QuestionID = messageID
@@ -2997,7 +2999,7 @@ func (s *AgentService) persistAgentRunSession(
 	if state != nil {
 		updates["runtime_state"] = buildAgentSessionState(runDSL, state)
 	}
-	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, agentID, userID, updates, history)
+	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, agentID, updates, history)
 }
 
 func buildAgentSessionState(runDSL map[string]any, state *canvas.CanvasState) entity.JSONMap {
@@ -3395,8 +3397,7 @@ func (s *AgentService) markAgentSessionFailed(ctx context.Context, canvasID, ses
 	if s == nil || s.api4ConversationDAO == nil || dao.DB == nil || sessionID == "" {
 		return
 	}
-	userID := agentSessionHistoryUserID(ctx, canvasID, sessionID)
-	if err := s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, canvasID, userID,
+	if err := s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, sessionID, canvasID,
 		map[string]interface{}{"errors": reason}, dao.ConversationHistoryUpdate{}); err != nil {
 		common.Warn("agent run: persist failed session status failed",
 			zap.String("session_id", sessionID), zap.Error(err))

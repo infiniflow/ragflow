@@ -184,14 +184,18 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 		}
 
 		toStart := make([]validatedDoc, 0, len(validated))
+		skippedActive := make([]string, 0)
 		for _, vd := range validated {
 			task := taskMap[vd.doc.ID]
 			if task != nil && common.IsActiveTaskStatus(task.Status) {
 				common.Debug(fmt.Sprintf("skip document %s ingestion, active task status: %s", vd.doc.ID, task.Status))
+				skippedActive = append(skippedActive, fmt.Sprintf("%s(%s)", vd.doc.ID, task.Status))
+				req.Outcome.skip(vd.doc.ID)
 				continue
 			}
 			if !req.Delete && task != nil && task.Status == common.COMPLETED {
 				common.Debug(fmt.Sprintf("skip document %s ingestion, already completed and delete is false", vd.doc.ID))
+				req.Outcome.skip(vd.doc.ID)
 				continue
 			}
 			toStart = append(toStart, vd)
@@ -202,6 +206,21 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 		}
 
 		if len(toStart) == 0 {
+			// A row stuck in CREATED or SCHEDULED counts as active, so a request
+			// that names only such documents starts nothing. The caller still
+			// receives success for compatibility, so log the reason loudly. A
+			// CREATED row is unblocked by the startup recovery pass
+			// (ScheduleCreatedTasks); the stranded-task reconciler only
+			// republishes SCHEDULED rows, so it will not touch one left behind,
+			// for example after its run-identity check failed.
+			if len(skippedActive) > 0 {
+				const maxLogged = 20
+				shown := skippedActive
+				if len(shown) > maxLogged {
+					shown = shown[:maxLogged]
+				}
+				common.Warn(fmt.Sprintf("ingest started no task: %d document(s) already hold an active task %v", len(skippedActive), shown))
+			}
 			return common.CodeSuccess, nil
 		}
 
@@ -218,6 +237,7 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 				}
 				return common.CodeExceptionError, err
 			}
+			req.Outcome.start(doc.ID)
 		}
 		return common.CodeSuccess, nil
 	}

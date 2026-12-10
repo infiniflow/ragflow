@@ -43,8 +43,8 @@ export function PdfFormFields({ prefix }: CommonProps) {
       <ParserMethodFormField
         prefix={prefix}
         showMineruOptions
-        deepDocInstanceField={buildFieldNameWithPrefix(
-          'deepdoc_instance_id',
+        layoutRecognizerField={buildFieldNameWithPrefix(
+          'layout_recognizer',
           prefix,
         )}
       />

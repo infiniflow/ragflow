@@ -690,7 +690,7 @@ func doclingPageCount(docs []doclingDocument, sourcePages int) int {
 		case []any:
 			count = len(pages)
 		}
-		for _, entry := range doclingTextEntries(doc.JSONContent) {
+		for _, entry := range doclingProvEntries(doc.JSONContent) {
 			for _, prov := range doclingProvs(entry) {
 				if page, ok := numericAny(prov["page_no"]); ok && int(page) > count {
 					count = int(page)
@@ -747,6 +747,19 @@ func doclingReaderPageCount(data []byte) int {
 		return pages
 	}
 	return 0
+}
+
+func doclingProvEntries(content map[string]any) []map[string]any {
+	var entries []map[string]any
+	for _, key := range []string{"texts", "tables", "pictures"} {
+		rawEntries, _ := content[key].([]any)
+		for _, raw := range rawEntries {
+			if entry, ok := raw.(map[string]any); ok {
+				entries = append(entries, entry)
+			}
+		}
+	}
+	return entries
 }
 
 func doclingTextEntries(content map[string]any) []map[string]any {

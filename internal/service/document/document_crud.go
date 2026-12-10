@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
+
+	"go.uber.org/zap"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -231,12 +234,10 @@ func (s *DocumentService) DeleteDocument(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err = s.deleteDocumentFull(ctx, id); err != nil {
-		return err
-	}
-	// The history is part of the delete: a version that cannot be stored fails
-	// the request, so a removal is never silent to a restore.
-	return recordDeleteVersion(ctx, kb.ID, version, []entity.DatasetVersionChange{change})
+	// The history is part of the delete: the version is written in the same
+	// transaction as the row, so a removal is never silent to a restore and a
+	// failure leaves the document where it was.
+	return s.removeDocumentVersioned(ctx, id, version, []entity.DatasetVersionChange{change})
 }
 
 // DeleteDocuments deletes multiple documents under a dataset.
@@ -297,7 +298,14 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 		}
 	}
 
-	// 5. Delete each document (non-critical failures are tolerated per doc)
+	// 5. Prepare every removal, then commit them together.
+	//
+	// Preparation is per document and tolerates a failure: it writes the restorable
+	// copy and settles the task, and a document that cannot be prepared is skipped
+	// rather than failing the batch. The rows themselves commit in one transaction
+	// below, so a document is either gone with the version that names it or left
+	// exactly as it was.
+	//
 	// The names are read before the rows go: the version's change set shows
 	// which documents were removed, and a removed row has no name left to read.
 	// The open-source build keeps no history, so it reads no names either.
@@ -305,32 +313,60 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	if documentHistoryEnabled {
 		names = documentNamesByID(ctx, dao.DB, ids)
 	}
-	deleted := 0
 	var changes []entity.DatasetVersionChange
 	if documentHistoryEnabled {
 		changes = make([]entity.DatasetVersionChange, 0, len(ids))
 	}
 	// The number is reserved just before the first removal, for the same reason a
-	// single delete reserves it: the row is written after the removals and has to
-	// carry the number they were made under. A request whose deletions all fail
+	// single delete reserves it: the rows are written after the removals and have
+	// to carry the number they were made under. A request whose deletions all fail
 	// therefore leaves the number unrecorded, which ReserveVersion documents as
 	// harmless - nothing selects a gap as an anchor.
 	var deleteVersion int64
 	versionReserved := false
+
+	type preparedRemoval struct {
+		doc       *entity.Document
+		kb        *entity.Knowledgebase
+		variants  []string
+		taskTypes []string
+		fileIDs   []string
+	}
+	prepared := make([]preparedRemoval, 0, len(ids))
+	// Preparation holds each document's parse lock until the batch commits, so the
+	// ids are sorted first: two batches covering the same documents in different
+	// orders would otherwise wait on each other.
+	sort.Strings(ids)
+	var unlocks []func()
+	releaseLocks := func() {
+		for i := len(unlocks) - 1; i >= 0; i-- {
+			unlocks[i]()
+		}
+		unlocks = nil
+	}
+	defer releaseLocks()
+
 	for _, docID := range ids {
 		if !versionReserved && documentHistoryEnabled && recordVersion {
 			reserved, verr := datasetversion.ReserveVersion(ctx, dao.DB, datasetID)
 			if verr != nil {
-				return deleted, verr
+				return 0, verr
 			}
 			deleteVersion = reserved
 			versionReserved = true
 		}
-		if err := s.deleteDocumentFull(ctx, docID); err != nil {
-			common.Warn(fmt.Sprintf("DeleteDocuments: failed to delete %s: %v", docID, err))
+		doc, kb, err := s.resolveDocAndKB(ctx, docID)
+		if err != nil {
+			common.Warn(fmt.Sprintf("DeleteDocuments: failed to load %s: %v", docID, err))
 			continue
 		}
-		deleted++
+		unlocks = append(unlocks, lockDocumentParse(docID))
+		variants, taskTypes, prepErr := s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
+		if prepErr != nil {
+			common.Warn(fmt.Sprintf("DeleteDocuments: failed to prepare the removal of %s: %v", docID, prepErr))
+			continue
+		}
+		prepared = append(prepared, preparedRemoval{doc: doc, kb: kb, variants: variants, taskTypes: taskTypes})
 		if documentHistoryEnabled {
 			changes = append(changes, entity.DatasetVersionChange{
 				Entity: entity.DatasetVersionChangeEntityDocument,
@@ -341,23 +377,115 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 		}
 	}
 
-	// One version per request: the caller asked for one deletion, and the
-	// history records that the dataset's content changed; the change set names
-	// the documents it took with it. A restore-driven removal is skipped: the
-	// restore's own version already describes where the dataset ended up.
-	if documentHistoryEnabled && recordVersion && deleted > 0 {
-		if err := recordDeleteVersion(ctx, datasetID, deleteVersion, changes); err != nil {
-			return deleted, err
+	// One transaction for the batch: the rows and the version that names them
+	// commit together, so the history never describes a removal whose rows are
+	// still there and a failure leaves every row where it was. One version per
+	// request, because the caller asked for one deletion - the change set names
+	// the documents it took with it. A restore-driven removal writes no version:
+	// the restore's own version already describes where the dataset ended up.
+	if len(prepared) > 0 {
+		txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for i := range prepared {
+				fileIDs, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, prepared[i].doc, prepared[i].kb.ID, true)
+				if delErr != nil {
+					return delErr
+				}
+				prepared[i].fileIDs = fileIDs
+			}
+			if documentHistoryEnabled && recordVersion {
+				return recordDeleteVersionTx(ctx, tx, datasetID, deleteVersion, changes)
+			}
+			return nil
+		})
+		if txErr != nil {
+			return 0, txErr
 		}
 	}
 
-	return deleted, nil
+	// The rows are committed, so the parse locks have done their job. They are
+	// released before the engine cleanup, which can take a while and has nothing
+	// left to protect.
+	releaseLocks()
+
+	// The engine cleanup is best effort and never reports an error: a refusal leaves
+	// chunks nothing can reach, which a later pass can count, instead of a removal
+	// that is reported as not having happened while the rows are gone.
+	cleanupCtx := context.WithoutCancel(ctx)
+	for _, removal := range prepared {
+		if engineErr := s.deleteDocEngineData(cleanupCtx, removal.doc.ID, removal.kb.TenantID,
+			removal.doc.KbID, removal.variants, removal.taskTypes); engineErr != nil {
+			common.Warn("document removal: the row is gone but the engine cleanup failed, leaving unreachable chunks",
+				zap.String("documentID", removal.doc.ID), zap.String("kbID", removal.doc.KbID), zap.Error(engineErr))
+		}
+		cleanupPreviewArtifacts(cleanupCtx, removal.doc)
+		s.cleanupDocumentFiles(cleanupCtx, removal.doc.KbID, removal.fileIDs)
+	}
+
+	return len(prepared), nil
 }
 
-// deleteDocumentFull performs full document cleanup. Non-critical failures
-// are tolerated (logged and continue). Critical failures (e.g. document or
-// KB not found) return an error immediately.
+// deleteDocumentFull performs full document cleanup, for a caller that records no
+// version of its own. A failure that stops the row from going - document or KB not
+// found, a refused transaction - is returned; the engine cleanup after the commit is
+// best effort and only warns.
+//
+// A build that records no version passes none: the row still commits alone, and
+// the engine is still cleaned up behind it.
 func (s *DocumentService) deleteDocumentFull(ctx context.Context, docID string) error {
+	return s.removeDocumentVersioned(ctx, docID, 0, nil)
+}
+
+// prepareDocumentRemoval settles everything that has to happen before the row is
+// deleted and cannot be undone by rolling the deletion back: the restorable copy,
+// the task, and an uncommitted billing hold. The caller holds the document's parse
+// lock. The returned types are what the engine cleanup needs once the row is gone.
+func (s *DocumentService) prepareDocumentRemoval(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, terminalMessage string) ([]string, []string, error) {
+	// Keep the row and its files restorable before anything irreversible runs.
+	// A failure aborts the delete: the content history promises this document
+	// can be put back, and it cannot be if its row was never copied.
+	if err := recordDocumentRemovalEE(ctx, doc, kb); err != nil {
+		return nil, nil, err
+	}
+
+	// Settle and delete the task before purging its cache state. A conditional
+	// delete failure leaves the document and the newly active run intact.
+	if err := s.cleanupDocumentTask(ctx, doc.ID, terminalMessage); err != nil {
+		return nil, nil, err
+	}
+
+	// Release an uncommitted parse hold before the document disappears.
+	if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
+		if releaseErr := billingService.ReleaseDocumentHold(ctx, doc.ID); releaseErr != nil {
+			common.Warn(fmt.Sprintf("failed to release billing hold for doc %s: %v", doc.ID, releaseErr))
+		}
+	}
+
+	variants, taskTypes, typeErr := s.documentKnowledgeCompileTypes(ctx, kb.TenantID, kb.ID, doc.ID)
+	if typeErr != nil {
+		return nil, nil, fmt.Errorf("resolve knowledge compile types for document %s: %w", doc.ID, typeErr)
+	}
+	return variants, taskTypes, nil
+}
+
+// removeDocumentVersioned removes a document's row and history in one transaction,
+// then cleans the engine up behind it.
+//
+// The row goes first. Both systems cannot be written in one transaction, so the
+// order decides what a process that dies in between leaves behind: with the row
+// first, the worst case is chunks nothing can reach any more - the document is gone
+// from the list, and retrieval never looks at a document the list does not have.
+// The other order leaves the reverse, a document in the list whose content is
+// gone, which is what the note and its sweep existed to repair.
+//
+// The version commits with the row for the same reason. It is written inside the
+// transaction, so a committed removal always carries the number it was made under,
+// and a failure rolls both back - there is nothing left for a later repair to
+// finish.
+//
+// The engine cleanup afterwards is best effort. Reporting its failure would be
+// wrong: the document is already gone and the retry cannot reach it, so the error
+// would describe a removal that did happen as one that did not.
+func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID string, version int64, changes []entity.DatasetVersionChange) error {
 	doc, kb, err := s.resolveDocAndKB(ctx, docID)
 	if err != nil {
 		return err
@@ -365,50 +493,46 @@ func (s *DocumentService) deleteDocumentFull(ctx context.Context, docID string) 
 	unlock := lockDocumentParse(docID)
 	defer unlock()
 
-	// Keep the row and its files restorable before anything irreversible runs.
-	// A failure aborts the delete: the content history promises this document
-	// can be put back, and it cannot be if its row was never copied.
-	if err := recordDocumentRemovalEE(ctx, doc, kb); err != nil {
-		return err
+	variants, taskTypes, prepErr := s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
+	if prepErr != nil {
+		return prepErr
 	}
 
-	// Settle and delete the task before purging its cache state. A conditional
-	// delete failure leaves the document and the newly active run intact.
-	if err := s.cleanupDocumentTask(ctx, docID, taskTerminalMessageDocumentDeleted); err != nil {
-		return err
-	}
-
-	// Release an uncommitted parse hold before the document disappears.
-	if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
-		if releaseErr := billingService.ReleaseDocumentHold(ctx, docID); releaseErr != nil {
-			common.Warn(fmt.Sprintf("failed to release billing hold for doc %s: %v", docID, releaseErr))
+	var fileIDs []string
+	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		ids, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, true)
+		if delErr != nil {
+			return delErr
 		}
+		fileIDs = ids
+		return recordDeleteVersionTx(ctx, tx, kb.ID, version, changes)
+	})
+	if txErr != nil {
+		return txErr
 	}
 
-	variants, taskTypes, typeErr := s.documentKnowledgeCompileTypes(ctx, kb.TenantID, kb.ID, docID)
-	if typeErr != nil {
-		return fmt.Errorf("resolve knowledge compile types for document %s: %w", docID, typeErr)
-	}
-	if err := s.deleteDocEngineData(ctx, docID, kb.TenantID, doc.KbID, variants, taskTypes); err != nil {
-		return err
-	}
-	fileIDs, err := s.deleteDocRecordWithCounters(ctx, doc, kb.ID, true)
-	if err != nil {
-		return err
+	// Past this point the document is gone, so every step is best effort and none
+	// of them reports an error. A dead client must not skip the cleanup either.
+	cleanupCtx := context.WithoutCancel(ctx)
+
+	// The engine rows are the only part that can be left behind: they are
+	// unreachable once the list no longer shows the document, but they still
+	// occupy the index. The warning is what makes the leftovers countable.
+	if engineErr := s.deleteDocEngineData(cleanupCtx, docID, kb.TenantID, doc.KbID, variants, taskTypes); engineErr != nil {
+		common.Warn("document removal: the row is gone but the engine cleanup failed, leaving unreachable chunks",
+			zap.String("documentID", docID), zap.String("kbID", doc.KbID), zap.Error(engineErr))
 	}
 
-	fileCleanupCtx := context.WithoutCancel(ctx)
 	// Preview artifacts are independent of the source-file cleanup. Remove them
 	// before the fallible file cleanup so a file cleanup failure cannot orphan
 	// them after the document row is gone.
-	cleanupPreviewArtifacts(fileCleanupCtx, doc)
+	cleanupPreviewArtifacts(cleanupCtx, doc)
 
 	// The mappings went with the document row, so what is left is best-effort:
 	// removing the file rows and blobs no mapping references any more. A failure
-	// here leaves an unreferenced file behind, which is recoverable; reporting an
-	// error would not be, because the document is already gone and the retry
-	// cannot reach it. EE keeps the blob for restore via keepFileBlobForDocumentRestore.
-	s.cleanupDocumentFiles(fileCleanupCtx, doc.KbID, fileIDs)
+	// here leaves an unreferenced file behind, which is recoverable. EE keeps the
+	// blob for restore via keepFileBlobForDocumentRestore.
+	s.cleanupDocumentFiles(cleanupCtx, doc.KbID, fileIDs)
 
 	return nil
 }
@@ -453,19 +577,31 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 		}
 		common.Warn(fmt.Sprintf("RemoveDocumentKeepFile: failed to delete tasks for %s: %v", docID, delErr))
 	}
-	if err := s.deleteDocEngineData(ctx, docID, kb.TenantID, doc.KbID, variants, taskTypes); err != nil {
-		return err
+	// The row and the version commit first, exactly as in the full removal, and the
+	// engine is cleaned up behind them. The difference from that path is only where
+	// the cleanup stops: the mappings stay, because the caller removes them
+	// separately and this path keeps the file row and blob alive.
+	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// The mappings stay: the caller is expected to remove them separately, and
+		// this path keeps the file row and blob alive.
+		if _, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, false); delErr != nil {
+			return delErr
+		}
+		return recordDeleteVersionTx(ctx, tx, kb.ID, version,
+			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionDelete, doc)})
+	})
+	if txErr != nil {
+		return txErr
 	}
-	// The mappings stay: the caller is expected to remove them separately, and
-	// this path keeps the file row and blob alive.
-	if _, err := s.deleteDocRecordWithCounters(ctx, doc, kb.ID, false); err != nil {
-		return err
+
+	cleanupCtx := context.WithoutCancel(ctx)
+	// Same as the full removal: the row is gone, so a refused engine write leaves
+	// unreachable chunks rather than an error the retry could act on.
+	if engineErr := s.deleteDocEngineData(cleanupCtx, docID, kb.TenantID, doc.KbID, variants, taskTypes); engineErr != nil {
+		common.Warn("document removal (keeping the file): the row is gone but the engine cleanup failed, leaving unreachable chunks",
+			zap.String("documentID", docID), zap.String("kbID", doc.KbID), zap.Error(engineErr))
 	}
-	if err := recordDeleteVersion(ctx, kb.ID, version,
-		[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionDelete, doc)}); err != nil {
-		return err
-	}
-	cleanupPreviewArtifacts(context.WithoutCancel(ctx), doc)
+	cleanupPreviewArtifacts(cleanupCtx, doc)
 	return nil
 }
 
@@ -474,43 +610,52 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 // updates dataset/document counters on insert. The document's ID and timestamps
 // are populated by the caller / model hooks before insertion.
 func (s *DocumentService) InsertDocument(ctx context.Context, doc *entity.Document) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.insertDocumentTx(ctx, tx, doc)
+	})
+}
+
+// insertDocumentTx writes the document row, the dataset counter and the parked
+// first states inside the caller's transaction.
+//
+// The states are parked rather than written: they belong to the version that
+// records the addition, and a caller that writes that version in the same
+// transaction (an upload) gives them their number when it commits.
+func (s *DocumentService) insertDocumentTx(ctx context.Context, tx *gorm.DB, doc *entity.Document) error {
 	if doc.UserID == "" {
 		doc.UserID = doc.CreatedBy
 	}
-	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(doc).Error; err != nil {
-			return fmt.Errorf("failed to create document: %w", err)
-		}
-		// Guard the counter bump with RowsAffected: documents.kb_id has no DB-level
-		// FK, so Create can succeed against a non-existent KB and the Update would
-		// then report a nil error with 0 rows touched, silently desyncing doc_num.
-		// Roll the whole transaction back in that case (mirrors the counter checks
-		// in deleteDocRecordWithCounters).
-		result := tx.Model(&entity.Knowledgebase{}).
-			Where("id = ?", doc.KbID).
-			Update("doc_num", gorm.Expr("doc_num + 1"))
-		if result.Error != nil {
-			return fmt.Errorf("failed to increment doc_num for KB %s: %w", doc.KbID, result.Error)
-		}
-		if result.RowsAffected == 0 {
-			return fmt.Errorf("knowledgebase %s not found", doc.KbID)
-		}
-		if err := grantDocumentOwnerEE(ctx, tx, doc); err != nil {
-			return fmt.Errorf("grant document owner: %w", err)
-		}
-		// The settings the document is created with are its first recorded state:
-		// without them a restore to a version that predates the next edit would
-		// have nothing to put back. They are parked for the upload version this
-		// flow records at the end - written here, inside the insert transaction,
-		// they would have no number to carry.
-		parkDocumentParserSettingStates(ctx, tx, []*entity.Document{doc})
-		// The metadata is the other half of that first state, and it is empty: a
-		// document is created without values, so a restore to the version that
-		// added it has to put an empty map back instead of leaving whatever a
-		// later edit wrote.
-		parkDocumentMetadataState(ctx, []*entity.Document{doc})
-		return nil
-	})
+	if err := tx.Create(doc).Error; err != nil {
+		return fmt.Errorf("failed to create document: %w", err)
+	}
+	// Guard the counter bump with RowsAffected: documents.kb_id has no DB-level
+	// FK, so Create can succeed against a non-existent KB and the Update would
+	// then report a nil error with 0 rows touched, silently desyncing doc_num.
+	// Roll the whole transaction back in that case (mirrors the counter checks
+	// in deleteDocRecordWithCounters).
+	result := tx.Model(&entity.Knowledgebase{}).
+		Where("id = ?", doc.KbID).
+		Update("doc_num", gorm.Expr("doc_num + 1"))
+	if result.Error != nil {
+		return fmt.Errorf("failed to increment doc_num for KB %s: %w", doc.KbID, result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("knowledgebase %s not found", doc.KbID)
+	}
+	if err := grantDocumentOwnerEE(ctx, tx, doc); err != nil {
+		return fmt.Errorf("grant document owner: %w", err)
+	}
+	// The settings the document is created with are its first recorded state:
+	// without them a restore to a version that predates the next edit would
+	// have nothing to put back. They are parked for the version that records the
+	// addition - written here they would have no number to carry.
+	parkDocumentParserSettingStates(ctx, tx, []*entity.Document{doc})
+	// The metadata is the other half of that first state, and it is empty: a
+	// document is created without values, so a restore to the version that
+	// added it has to put an empty map back instead of leaving whatever a
+	// later edit wrote.
+	parkDocumentMetadataState(ctx, []*entity.Document{doc})
+	return nil
 }
 
 // UniqueDocumentName returns a non-colliding document name within the dataset,
@@ -564,10 +709,8 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 	// from that history. The removed-document cleanup drops both when the owner
 	// deletes the removal row.
 	if len(variants) == 0 {
-		if s.metadataSvc != nil {
-			if err := s.DeleteDocumentAllMetadata(ctx, docID); err != nil {
-				return err
-			}
+		if err := s.deleteDocumentAllMetadataInKB(ctx, docID, kbID); err != nil {
+			return err
 		}
 		return nil
 	}
@@ -583,10 +726,8 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 	if err := knowledge_compile.PublishDeleted(pubCtx, tenantID, kbID, docID, variants, taskTypes); err != nil {
 		common.Warn(fmt.Sprintf("deleteDocEngineData: publish doc_deleted for %s failed: %v", docID, err))
 	}
-	if s.metadataSvc != nil {
-		if err := s.DeleteDocumentAllMetadata(ctx, docID); err != nil {
-			return err
-		}
+	if err := s.deleteDocumentAllMetadataInKB(ctx, docID, kbID); err != nil {
+		return err
 	}
 	return nil
 }
@@ -606,45 +747,9 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 func (s *DocumentService) deleteDocRecordWithCounters(ctx context.Context, doc *entity.Document, kbID string, dropMappings bool) ([]string, error) {
 	var fileIDs []string
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		fileIDs = nil
-		if dropMappings {
-			mappings, mapErr := s.file2DocumentDAO.GetByDocumentID(ctx, tx, doc.ID)
-			if mapErr != nil {
-				return fmt.Errorf("load the file mappings of document %s: %w", doc.ID, mapErr)
-			}
-			fileIDs = uniqueFileIDs(mappings)
-		}
-
-		result := tx.Where("id = ?", doc.ID).Delete(&entity.Document{})
-		if result.Error != nil {
-			return fmt.Errorf("failed to delete document %s: %w", doc.ID, result.Error)
-		}
-
-		if result.RowsAffected > 0 {
-			result = tx.Model(&entity.Knowledgebase{}).
-				Where("id = ?", kbID).
-				Updates(map[string]interface{}{
-					"doc_num":   gorm.Expr("doc_num - 1"),
-					"chunk_num": gorm.Expr("chunk_num - ?", doc.ChunkNum),
-					"token_num": gorm.Expr("token_num - ?", doc.TokenNum),
-				})
-			if result.Error != nil {
-				return fmt.Errorf("failed to decrement counters for KB %s: %w", kbID, result.Error)
-			}
-			if result.RowsAffected == 0 {
-				return fmt.Errorf("knowledgebase %s not found", kbID)
-			}
-		}
-
-		if dropMappings {
-			// Idempotent, and still right when the row was already gone: the
-			// mappings have to go either way, otherwise nothing references the
-			// file rows and nothing can find them again.
-			if delErr := s.file2DocumentDAO.DeleteByDocumentID(ctx, tx, doc.ID); delErr != nil {
-				return fmt.Errorf("delete the file mappings of document %s: %w", doc.ID, delErr)
-			}
-		}
-		return nil
+		var delErr error
+		fileIDs, delErr = s.deleteDocRecordWithCountersTx(ctx, tx, doc, kbID, dropMappings)
+		return delErr
 	})
 	if err != nil {
 		return nil, err
@@ -652,13 +757,51 @@ func (s *DocumentService) deleteDocRecordWithCounters(ctx context.Context, doc *
 	return fileIDs, nil
 }
 
-func (s *DocumentService) rollbackAddFileFromKBError(ctx context.Context, doc *entity.Document, kbID string, err error) error {
-	// The rollback runs before the mapping is created, so there is nothing to
-	// drop beyond the document row and its counters.
-	if _, cleanupErr := s.deleteDocRecordWithCounters(ctx, doc, kbID, false); cleanupErr != nil {
-		return fmt.Errorf("%w; rollback cleanup failed: %w", err, cleanupErr)
+// deleteDocRecordWithCountersTx is the row work without a transaction of its own,
+// for the removals that must commit the row together with the version that names
+// it. A removal commits the row first now: the engine is cleaned up after the
+// commit, so the row and its history are the only things that have to agree
+// atomically.
+func (s *DocumentService) deleteDocRecordWithCountersTx(ctx context.Context, tx *gorm.DB, doc *entity.Document, kbID string, dropMappings bool) ([]string, error) {
+	var fileIDs []string
+	if dropMappings {
+		mappings, mapErr := s.file2DocumentDAO.GetByDocumentID(ctx, tx, doc.ID)
+		if mapErr != nil {
+			return nil, fmt.Errorf("load the file mappings of document %s: %w", doc.ID, mapErr)
+		}
+		fileIDs = uniqueFileIDs(mappings)
 	}
-	return err
+
+	result := tx.Where("id = ?", doc.ID).Delete(&entity.Document{})
+	if result.Error != nil {
+		return nil, fmt.Errorf("failed to delete document %s: %w", doc.ID, result.Error)
+	}
+
+	if result.RowsAffected > 0 {
+		result = tx.Model(&entity.Knowledgebase{}).
+			Where("id = ?", kbID).
+			Updates(map[string]interface{}{
+				"doc_num":   gorm.Expr("doc_num - 1"),
+				"chunk_num": gorm.Expr("chunk_num - ?", doc.ChunkNum),
+				"token_num": gorm.Expr("token_num - ?", doc.TokenNum),
+			})
+		if result.Error != nil {
+			return nil, fmt.Errorf("failed to decrement counters for KB %s: %w", kbID, result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return nil, fmt.Errorf("knowledgebase %s not found", kbID)
+		}
+	}
+
+	if dropMappings {
+		// Idempotent, and still right when the row was already gone: the
+		// mappings have to go either way, otherwise nothing references the
+		// file rows and nothing can find them again.
+		if delErr := s.file2DocumentDAO.DeleteByDocumentID(ctx, tx, doc.ID); delErr != nil {
+			return nil, fmt.Errorf("delete the file mappings of document %s: %w", doc.ID, delErr)
+		}
+	}
+	return fileIDs, nil
 }
 
 // uniqueFileIDs lists the distinct file ids a document's mappings point at.
