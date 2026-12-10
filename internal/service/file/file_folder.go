@@ -20,8 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
-	"time"
+	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -29,7 +28,6 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
-	"strings"
 
 	"gorm.io/gorm"
 )
@@ -733,22 +731,21 @@ func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName
 	})
 }
 
-// uniqueStorageLocation prefers the display name, then a timestamp to avoid
-// probing a long sequence of occupied names. Each suffix shares the same byte
-// budget as the filename, including on retries after a timestamp collision.
-func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, name string) string {
+// Keep a free display name when it fits. Put generated keys under the file ID
+// so concurrent moves can truncate identical stems without sharing an object.
+func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, fileID, name string) string {
 	const limit = utility.StorageKeyMaxBytes
-	key := utility.StorageObjectName(name, 0, limit)
-	if !store.ObjExist(ctx, bucket, key) {
-		return key
+	if len(name) <= limit && !store.ObjExist(ctx, bucket, name) {
+		return name
 	}
 
-	suffix := "_" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	key = utility.StorageObjectName(name, 0, limit-len(suffix)) + suffix
-	for attempt := 1; store.ObjExist(ctx, bucket, key); attempt++ {
-		key = utility.StorageObjectName(name, attempt, limit)
+	prefix := fileID + "/"
+	for attempt := 0; ; attempt++ {
+		key := prefix + utility.StorageObjectName(name, attempt, limit-len(prefix))
+		if !store.ObjExist(ctx, bucket, key) {
+			return key
+		}
 	}
-	return key
 }
 
 // moveEntryRecursive recursively moves a file or folder entry
@@ -810,7 +807,7 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 		}
 
 		// Calculate new location
-		newLocation := uniqueStorageLocation(ctx, storageImpl, destFolder.ID, effectiveName)
+		newLocation := uniqueStorageLocation(ctx, storageImpl, destFolder.ID, sourceFile.ID, effectiveName)
 
 		// Perform storage move (copy + delete)
 		if sourceFile.Location == nil || *sourceFile.Location == "" {
