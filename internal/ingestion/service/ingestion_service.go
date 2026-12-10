@@ -638,6 +638,20 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 			return
 		}
 		task = validatedTask
+		if task.Status != common.RUNNING {
+			if task.Status == common.STOPPING {
+				if err := e.ingestionTaskSvc.FinalizeStoppingTask(taskRootCtx, task.ID); err != nil {
+					common.Error(fmt.Sprintf("finalize stopped task %s before execution", task.ID), err)
+					e.nackHandle(hb, handle, taskMessage.TaskID)
+					return
+				}
+			} else if !common.IsTerminalTaskStatus(task.Status) {
+				e.nackHandle(hb, handle, taskMessage.TaskID)
+				return
+			}
+			e.ackHandle(hb, handle, taskMessage.TaskID)
+			return
+		}
 		if !e.claimTask(task.ID) {
 			common.Warn(fmt.Sprintf("task %s redelivered while worker still processing, renew lease (task_id=%s doc_id=%s kb_id=%s)",
 				taskMessage.TaskID, task.ID, task.DocumentID, task.DatasetID))
