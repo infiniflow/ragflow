@@ -72,10 +72,9 @@ func handleImageOnlyPDFs(tables []pdf.TableItem) []pdf.TextBox {
 	return out
 }
 
-// findTableAnchors finds the best insertion position for each table by finding
-// the spatially nearest non-table text box. Returns a list of (tableIndex, position)
-// pairs sorted by position.
-func findTableAnchors(boxes []pdf.TextBox, tables []pdf.TableItem) []struct{ ti, pos int } {
+// findTableAnchors maps each table index to its insertion position near the
+// closest non-table text box.
+func findTableAnchors(boxes []pdf.TextBox, tables []pdf.TableItem) map[int]int {
 	replacedByTable := make(map[int]int)
 
 	for ti := range tables {
@@ -122,7 +121,7 @@ func findTableAnchors(boxes []pdf.TextBox, tables []pdf.TableItem) []struct{ ti,
 		}
 	}
 
-	return buildAndSortAnchors(replacedByTable)
+	return replacedByTable
 }
 
 // buildTableHTMLs constructs HTML for each table, converting cells to page space first.
@@ -474,12 +473,7 @@ func processTablesWithReplacements(
 func findTableAnchorsWithReplacements(boxes []pdf.TextBox, tables []pdf.TableItem,
 	replacements []replacement) map[int]int {
 
-	// First get anchors from findTableAnchors
-	anchorList := findTableAnchors(boxes, tables)
-	result := make(map[int]int, len(anchorList))
-	for _, a := range anchorList {
-		result[a.ti] = a.pos
-	}
+	result := findTableAnchors(boxes, tables)
 
 	// Fill in any missing tables using replacements
 	for ti := range tables {

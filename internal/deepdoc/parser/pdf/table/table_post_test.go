@@ -29,8 +29,8 @@ func TestFindTableAnchors_SingleTable(t *testing.T) {
 	if len(anchors) != 1 {
 		t.Errorf("expected 1 anchor, got %d", len(anchors))
 	}
-	if anchors[0].pos != 1 {
-		t.Errorf("expected anchor at pos 1, got %d", anchors[0].pos)
+	if pos := anchors[0]; pos != 1 {
+		t.Errorf("expected anchor at pos 1, got %d", pos)
 	}
 }
 
@@ -92,8 +92,8 @@ func TestFindTableAnchors_AnchorAboveTable(t *testing.T) {
 	if len(anchors) != 1 {
 		t.Errorf("expected 1 anchor, got %d", len(anchors))
 	}
-	if anchors[0].pos != 1 {
-		t.Errorf("expected anchor at pos 1 (insert after above text), got %d", anchors[0].pos)
+	if pos := anchors[0]; pos != 1 {
+		t.Errorf("expected anchor at pos 1 (insert after above text), got %d", pos)
 	}
 }
 
@@ -115,8 +115,8 @@ func TestFindTableAnchors_DifferentPage(t *testing.T) {
 		t.Errorf("expected 1 anchor, got %d", len(anchors))
 	}
 	// The text box is above the table, so pos is incremented to 1
-	if anchors[0].pos != 1 {
-		t.Errorf("expected anchor at pos 1, got %d", anchors[0].pos)
+	if pos := anchors[0]; pos != 1 {
+		t.Errorf("expected anchor at pos 1, got %d", pos)
 	}
 }
 
