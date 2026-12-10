@@ -208,6 +208,22 @@ func hasKoreanWordEvidence(text string, syllables int) bool {
 	return matchedSyllables*2 >= syllables
 }
 
+func hasRepeatedKoreanWordEvidence(text string) bool {
+	text = strings.TrimRightFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsPunct(r)
+	})
+	words := strings.Fields(text)
+	if len(words) < 2 || !strings.Contains(repeatedKoreanWords, " "+words[0]+" ") {
+		return false
+	}
+	for _, word := range words[1:] {
+		if word != words[0] {
+			return false
+		}
+	}
+	return true
+}
+
 func hasThreeDistinctHangulSyllables(text string) bool {
 	var first, second rune
 	for _, r := range text {
@@ -423,7 +439,8 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 		chinese, _ = decodeWithCharset(data, "gb18030")
 	}
 	shortAmbiguity := chinese != "" && syllables < minFrequencySampleSyllables
-	koreanWordEvidence := shortAmbiguity && hasKoreanWordEvidence(korean, syllables)
+	koreanWordEvidence := shortAmbiguity && (hasKoreanWordEvidence(korean, syllables) ||
+		hasRepeatedKoreanWordEvidence(korean))
 	canUseKoreanFrequency := chinese != "" && !koreanWordEvidence && syllables > 2 && hasThreeDistinctHangulSyllables(korean)
 	if shortAmbiguity && canUseKoreanFrequency {
 		sample = bytes.Repeat(data, min(minFrequencySampleSyllables, charsetSampleSize/len(data)))

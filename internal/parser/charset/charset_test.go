@@ -181,6 +181,7 @@ func TestDecodeToUTF8_UndeclaredKoreanAndChinese(t *testing.T) {
 		{"똠방각하", korean.EUCKR, "euc-kr"},
 		{"완료", korean.EUCKR, "euc-kr"},
 		{"완료,완료", korean.EUCKR, "euc-kr"},
+		{"사랑 사랑 사랑 사랑 사랑。\n", korean.EUCKR, "euc-kr"},
 		{"검토완료", korean.EUCKR, "euc-kr"},
 		{"제품", korean.EUCKR, "euc-kr"},
 		{"계약", korean.EUCKR, "euc-kr"},
