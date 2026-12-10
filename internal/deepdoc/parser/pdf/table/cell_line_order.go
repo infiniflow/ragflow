@@ -48,12 +48,19 @@ func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]string 
 		if cell.Empty() {
 			continue
 		}
-		// A split model cell can still contain exactly two lines. Compare
-		// membership against all text centres in the original printed cell.
+		// Other text boxes can extend into the printed cell from a neighbouring
+		// model cell, even when their centres lie outside.
 		complete := true
 		for i, b := range boxes {
-			center := image.Pt(int((b.X0+b.X1)/2), int((b.Top+b.Bottom)/2))
-			if center.In(cell) != (i == p.first || i == p.last) {
+			var conflicts bool
+			if i == p.first || i == p.last {
+				center := image.Pt(int((b.X0+b.X1)/2), int((b.Top+b.Bottom)/2))
+				conflicts = !center.In(cell)
+			} else {
+				conflicts = max(b.X0, float64(cell.Min.X)) < min(b.X1, float64(cell.Max.X)) &&
+					max(b.Top, float64(cell.Min.Y)) < min(b.Bottom, float64(cell.Max.Y))
+			}
+			if conflicts {
 				complete = false
 				break
 			}

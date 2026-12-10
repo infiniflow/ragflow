@@ -458,6 +458,10 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 	crossing := upper
 	crossing.X1 = 113
 	pair := []pdf.TextBox{upper, lower}
+	// The third box's centre is past x=100, but its left edge overlaps the cell.
+	overlapping := pdf.TextBox{Text: "wide", X0: 75, X1: 145, Top: 18, Bottom: 30}
+	touching := overlapping
+	touching.X0 = 100
 	for _, tc := range []struct {
 		name      string
 		sourceRow []int
@@ -476,6 +480,8 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 		{"source order already reversed", []int{10, 70}, []pdf.TextBox{lower, upper}, "", "lower upper"},
 		{"three fragments", []int{10, 70}, []pdf.TextBox{upper, lower, {Text: "extra", X0: 24, X1: 60, Top: 37, Bottom: 43}}, "", "lower extra upper"},
 		{"part of the cell assigned elsewhere", []int{10, 70}, []pdf.TextBox{upper, lower, straddling}, "", "lower upper"},
+		{"third box overlaps from outside", []int{10, 70}, []pdf.TextBox{upper, lower, overlapping}, "", "lower upper"},
+		{"third box touches the cell border", []int{10, 70}, []pdf.TextBox{upper, lower, touching}, "", "upper lower"},
 		{"header", []int{10, 70}, pair, "table column header", "lower upper"},
 		{"span", []int{10, 70}, pair, "table spanning cell", "lower upper"},
 	} {
@@ -502,6 +508,12 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 			boxes = append(boxes, pdf.TextBox{Text: "adjacent", X0: 109, X1: 145, Top: 20, Bottom: 35})
 			for _, b := range boxes {
 				y := int((b.Top + b.Bottom) / 2)
+				if tc.name == "third box overlaps from outside" && b.Text == "wide" {
+					// Inside the cell, the third box's ink falls within the upper box.
+					draw.Draw(page, image.Rect(77, y, 79, y+2), image.Black, image.Point{}, draw.Src)
+					draw.Draw(page, image.Rect(103, y, 143, y+2), image.Black, image.Point{}, draw.Src)
+					continue
+				}
 				draw.Draw(page, image.Rect(int(b.X0)+2, y, int(b.X1)-2, y+2), image.Black, image.Point{}, draw.Src)
 			}
 			doc := &MockDocAnalyzer{TSRCells: []pdf.TSRCell{
@@ -522,7 +534,8 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 			}
 			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), page, boxes, 0, doc, tbl.NewDeepDocTableBuilder(doc), match, 1)
 			want := [][]string{{tc.want, "adjacent"}}
-			if tc.name == "part of the cell assigned elsewhere" {
+			switch tc.name {
+			case "part of the cell assigned elsewhere", "third box overlaps from outside", "third box touches the cell border":
 				want[0][1] = "wide adjacent"
 			}
 			if got := tbl.RowsToStrings(item.Grid); !reflect.DeepEqual(got, want) {
