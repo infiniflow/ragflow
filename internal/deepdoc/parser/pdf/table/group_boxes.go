@@ -260,7 +260,7 @@ func cellPosFromBox(b pdf.TextBox) (x0, y0, x1, y1 float64, label string) {
 // collectBoxesPerRow collects boxes into row groups, merging boxes in the same cell.
 // rowOf holds the row index assigned to each box by assignRows.
 // Returns cmap (row → col → entry).
-func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int, orders map[[2]int]cellTextOrder) map[int]map[int]*rb {
+func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int, orders map[[2]int]string) map[int]map[int]*rb {
 	cmap := make(map[int]map[int]*rb) // row → col → entry
 	for i, b := range boxes {
 		t := strings.TrimSpace(b.Text)
@@ -277,9 +277,10 @@ func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int, orders map[[2]int]cell
 		x0, y0, x1, y1, label := cellPosFromBox(b)
 		if v, ok := cmap[r][c]; ok {
 			if t != "" {
-				v.txt += " " + t
-				if order, ok := orders[[2]int{b.R, b.C}]; ok && v.txt == order.reversed {
-					v.txt = order.original
+				if orderedText, ok := orders[[2]int{b.R, b.C}]; ok {
+					v.txt = orderedText
+				} else {
+					v.txt += " " + t
 				}
 			}
 			// Keep the spanning label if any box in this cell is a span;

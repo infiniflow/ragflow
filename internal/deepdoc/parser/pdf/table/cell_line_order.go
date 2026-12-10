@@ -9,10 +9,8 @@ import (
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
 
-type cellTextOrder struct{ reversed, original string }
-
 // Capture incoming order before sortRFirstly sorts every annotated row by X.
-func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]cellTextOrder {
+func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]string {
 	pixels, ok := crop.(image.RGBA64Image)
 	if !ok {
 		return nil
@@ -28,7 +26,7 @@ func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]cellTex
 		p.last, p.count = i, p.count+1
 		pairs[key] = p
 	}
-	orders := make(map[[2]int]cellTextOrder)
+	orders := make(map[[2]int]string)
 	for key, p := range pairs {
 		if p.count != 2 {
 			continue
@@ -62,7 +60,7 @@ func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]cellTex
 		}
 		if complete {
 			a, b := strings.TrimSpace(upper.Text), strings.TrimSpace(lower.Text)
-			orders[key] = cellTextOrder{reversed: b + " " + a, original: a + " " + b}
+			orders[key] = a + " " + b
 		}
 	}
 	return orders
@@ -129,6 +127,12 @@ func printedCell(crop image.RGBA64Image, upper, lower pdf.TextBox, margin int) i
 		return image.Rect(int(math.Floor(b.X0)), int(math.Floor(b.Top)), int(math.Ceil(b.X1)), int(math.Ceil(b.Bottom)))
 	}
 	a, b := textRect(upper), textRect(lower)
+	// Allow for rounding at the raster border.
+	const textBoundsTolerancePx = 2
+	bounds := cell.Inset(-textBoundsTolerancePx)
+	if !a.In(bounds) || !b.In(bounds) {
+		return image.Rectangle{}
+	}
 	white := color.RGBA64{R: 0xffff, G: 0xffff, B: 0xffff, A: 0xffff}
 	for y := interior.Min.Y; y < interior.Max.Y; y++ {
 		inGap := y >= min(y0, y1) && y <= max(y0, y1)

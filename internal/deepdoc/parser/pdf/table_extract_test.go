@@ -454,6 +454,9 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 	// Its centre is inside the printed cell, but the right edge matches
 	// the other model column exactly.
 	straddling := pdf.TextBox{Text: "wide", X0: 20, X1: 150, Top: 16, Bottom: 30}
+	// The centre is inside the cell, while the text box extends past x=100.
+	crossing := upper
+	crossing.X1 = 113
 	pair := []pdf.TextBox{upper, lower}
 	for _, tc := range []struct {
 		name      string
@@ -463,6 +466,7 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 		want      string
 	}{
 		{"first row and first column", []int{10, 70}, pair, "", "upper lower"},
+		{"text box crosses into the next cell", []int{10, 70}, []pdf.TextBox{crossing, lower}, "", "lower upper"},
 		{"model merged two cells", []int{10, 40, 70}, pair, "", "lower upper"},
 		{"faint dashed divider", []int{10, 70}, pair, "", "lower upper"},
 		{"interior column divider", []int{10, 70}, pair, "", "lower upper"},
