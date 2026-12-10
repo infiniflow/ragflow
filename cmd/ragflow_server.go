@@ -52,6 +52,8 @@ import (
 	"ragflow/internal/server/desktop"
 	"ragflow/internal/server/local"
 	"ragflow/internal/service/billing"
+	"ragflow/internal/service/dataset"
+	"ragflow/internal/service/document"
 	"ragflow/internal/storage"
 	"ragflow/internal/syncer"
 	"ragflow/internal/utility"
@@ -418,6 +420,24 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		if err = billing.Start(ctx); err != nil {
 			return fmt.Errorf("start billing: %w", err)
 		}
+		// A metadata write touches the document engine before it can record the
+		// version that describes it, and the two cannot commit together. What a dead
+		// process left between them is repaired once here, and afterwards by the next
+		// write to the same document - so this is a sweep, not a loop.
+		document.SweepMetadataIntentsOnce(ctx)
+		// A derived write (visibility, title) touches the engine before the row that
+		// owns the value, and the same holds: what a dead process left is put back
+		// once here, and afterwards when those documents are written again.
+		document.SweepProjectionIntentsOnce(ctx)
+		// An upload writes its object before the row that names it commits, and
+		// object storage cannot join that transaction. What a dead process left is
+		// removed once here; a build that keeps no such record runs no sweep.
+		document.SweepBlobIntentsOnce(ctx)
+		// A dataset's derived columns (its ranking weight) are rewritten across
+		// every chunk outside the transaction that changed the row. A debt an
+		// earlier process left is refreshed once here from the row, which is the
+		// only truth both stores share.
+		dataset.SweepDatasetEngineIntentsOnce(ctx)
 	}
 
 	if err = server.StartServer(ctx, cancel, serverName, serverType); err != nil {

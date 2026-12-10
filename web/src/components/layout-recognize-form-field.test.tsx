@@ -84,9 +84,7 @@ function Fixture({
   defaultSelector = false,
   explicit = false,
   optionsWithoutLLM,
-  deepDocInstanceField,
   layoutRecognizerField,
-  instanceId = '',
   layoutRecognizer = '',
 }: {
   method: string;
@@ -94,9 +92,7 @@ function Fixture({
   defaultSelector?: boolean;
   explicit?: boolean;
   optionsWithoutLLM?: { value: string; label: string }[];
-  deepDocInstanceField?: string;
   layoutRecognizerField?: string;
-  instanceId?: string;
   layoutRecognizer?: string;
 }) {
   const options = explicit
@@ -109,7 +105,6 @@ function Fixture({
           setups: [
             {
               parse_method: method,
-              deepdoc_instance_id: instanceId,
               layout_recognizer: layoutRecognizer,
               ...options,
             },
@@ -131,7 +126,6 @@ function Fixture({
           showMineruOptions={showOptions}
           showPaddleocrOptions={false}
           optionsWithoutLLM={optionsWithoutLLM}
-          deepDocInstanceField={deepDocInstanceField}
           layoutRecognizerField={layoutRecognizerField}
         />
         <output data-testid="form-values">{JSON.stringify(values)}</output>
@@ -377,7 +371,7 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     render(
       <Fixture
         method="DeepDOC"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        layoutRecognizerField="setups.0.layout_recognizer"
       />,
     );
     const ids = (mockTreeProps.current.data as Array<{ id: string }>).map(
@@ -391,7 +385,7 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     render(
       <Fixture
         method="DeepDOC"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        layoutRecognizerField="setups.0.layout_recognizer"
       />,
     );
     expect(mockTreeProps.current.value).toBe('deepdoc');
@@ -406,35 +400,20 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
       render(
         <Fixture
           method="deepdoc"
-          deepDocInstanceField="setups.0.deepdoc_instance_id"
-          instanceId={instanceId}
+          layoutRecognizerField="setups.0.layout_recognizer"
+          layoutRecognizer={instanceId}
         />,
       );
       expect(mockTreeProps.current.value).toBe(nodeId);
     },
   );
 
-  it('clears layout_recognizer when a DeepDoc instance node is selected', async () => {
-    render(
-      <Fixture
-        method="mineru"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
-        layoutRecognizerField="setups.0.layout_recognizer"
-        layoutRecognizer="stale-mineru-model"
-      />,
-    );
-    await act(async () => {
-      await mockTreeProps.current.onChange!('tenant-model-id');
-    });
-    expect(values().setups[0].layout_recognizer).toBe('');
-  });
-
   it('does not treat a stored model_id as a valid instance selection', () => {
     render(
       <Fixture
         method="deepdoc"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
-        instanceId="tenant-model-id"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="tenant-model-id"
       />,
     );
     expect(mockTreeProps.current.value).not.toBe('tenant-model-id');
@@ -444,8 +423,8 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     render(
       <Fixture
         method="mineru-uuid"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
-        instanceId="tenant-model-id"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="tenant-model-id"
       />,
     );
     expect(mockTreeProps.current.value).toBe('mineru-uuid');
@@ -456,7 +435,7 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     render(
       <Fixture
         method="deepdoc"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        layoutRecognizerField="setups.0.layout_recognizer"
       />,
     );
     expect(mockTreeProps.current.value).toBe('deepdoc@default@infiniflow');
@@ -466,7 +445,7 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     render(
       <Fixture
         method="model@instance@MinerU"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        layoutRecognizerField="setups.0.layout_recognizer"
       />,
     );
     expect(mockTreeProps.current.value).toBe('model@instance@MinerU');
@@ -476,7 +455,7 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     render(
       <Fixture
         method="deepdoc"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        layoutRecognizerField="setups.0.layout_recognizer"
       />,
     );
     const provider = (mockTreeProps.current.data as Array<any>).find(
@@ -556,7 +535,7 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     render(
       <Fixture
         method="deepdoc"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
+        layoutRecognizerField="setups.0.layout_recognizer"
       />,
     );
     const nodes = mockTreeProps.current.data as Array<{ id: string }>;
@@ -567,8 +546,8 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     render(
       <Fixture
         method="deepdoc"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
-        instanceId="tenant-model-id"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="tenant-model-id"
       />,
     );
     await act(async () => {
@@ -576,23 +555,7 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     });
     expect(values().setups[0]).toMatchObject({
       parse_method: 'mineru',
-      deepdoc_instance_id: '',
-    });
-  });
-
-  it('does not touch the instance field when a non-DeepDoc node is selected', async () => {
-    render(
-      <Fixture
-        method="DeepDOC"
-        deepDocInstanceField="setups.0.deepdoc_instance_id"
-      />,
-    );
-    await act(async () => {
-      await mockTreeProps.current.onChange!('mineru-uuid');
-    });
-    expect(values().setups[0]).toMatchObject({
-      parse_method: 'mineru-uuid',
-      deepdoc_instance_id: '',
+      layout_recognizer: '',
     });
   });
 
@@ -607,6 +570,6 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
       await mockTreeProps.current.onChange!('deepdoc');
     });
     expect(values().setups[0].parse_method).toBe('deepdoc');
-    expect(values().setups[0].deepdoc_instance_id).toBe('');
+    expect(values().setups[0].layout_recognizer).toBe('');
   });
 });

@@ -39,6 +39,15 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		}
 		last[item.page] = i
 	}
+	// An inner detection can have a later top than the surrounding table.
+	// Use the enclosing region as the page tail when they cover the same columns.
+	for i, item := range items {
+		tail := items[last[item.page]].region
+		if item.region.Top <= tail.Top && item.region.Bottom > tail.Bottom &&
+			hasTableWidthOverlap(item.region, tail) {
+			last[item.page] = i
+		}
+	}
 	boxesByPage := make(map[int][]pdf.TextBox)
 	for _, box := range boxes {
 		if box.HasPageNumber {

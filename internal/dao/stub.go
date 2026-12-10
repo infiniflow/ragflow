@@ -46,11 +46,6 @@ func permissionDataModelsEE() []interface{} { return nil }
 // billingDataModelsEE returns no billing tables in the community edition.
 func billingDataModelsEE() []interface{} { return nil }
 
-// requireDatasetVersionColumnEE requires nothing in the community edition: it
-// keeps no dataset versions, so knowledgebase carries no version column and a
-// server started without --migrate is a supported state.
-func requireDatasetVersionColumnEE(context.Context, *gorm.DB) error { return nil }
-
 // chunkVersionDataModelsEE returns no chunk history table in the community
 // edition.
 func chunkVersionDataModelsEE() []interface{} { return nil }
@@ -66,6 +61,11 @@ func datasetVersionDataModelsEE() []interface{} { return nil }
 // datasetVersionRuntimeModelsEE returns no dataset history table in the
 // community edition: it keeps no dataset versions.
 func datasetVersionRuntimeModelsEE() []interface{} { return nil }
+
+// intentDataModelsEE returns no write-intent tables in the community edition:
+// this build opens no intent, so there is nothing for a sweep to repair and no
+// table to keep.
+func intentDataModelsEE() []interface{} { return nil }
 
 // permissionRuntimeModelsEE adds no runtime authorization tables in OSS.
 func permissionRuntimeModelsEE() []interface{} { return nil }

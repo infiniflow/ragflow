@@ -267,15 +267,15 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 	if !ok {
 		return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
 	}
-	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(ctx, permission.ResourceRef{
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResourcePermission(ctx, permission.ResourceRef{
 		Kind: permission.ResourceKindCanvas,
 		ID:   agentID,
-	})
-	if err != nil {
-		return nil, common.CodeServerError, fmt.Errorf("failed to resolve agent permission: %w", err)
-	}
-	if !access.Allows(permission.OperationUpdate) {
-		req.ExpUserID = permission.UserIDFromContext(ctx)
+	}, permission.ResourcePermissionWrite); err != nil {
+		if errors.Is(err, permission.ErrPermissionDenied) {
+			req.ExpUserID = permission.UserIDFromContext(ctx)
+		} else {
+			return nil, common.CodeServerError, fmt.Errorf("failed to check access to other users' agent sessions: %w", err)
+		}
 	}
 
 	sessionDAO := dao.NewChatSessionDAO()
