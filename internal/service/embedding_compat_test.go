@@ -25,6 +25,24 @@ func TestEmbeddingVectorPairSimilarity(t *testing.T) {
 			wantSim: 0,
 		},
 		{
+			name: "title does not replace content",
+			pair: EmbeddingVectorPair{
+				CandidateTitle:   []float64{1, 0},
+				CandidateContent: []float64{-1, 0},
+				Reference:        []float64{1, 0},
+			},
+			wantSim: -1,
+		},
+		{
+			name: "content dimension mismatch is not hidden by title",
+			pair: EmbeddingVectorPair{
+				CandidateTitle:   []float64{1, 0},
+				CandidateContent: []float64{1, 0, 0},
+				Reference:        []float64{1, 0},
+			},
+			wantMismatch: true,
+		},
+		{
 			name: "title and content mix wins",
 			pair: EmbeddingVectorPair{
 				CandidateTitle:   []float64{1, 0},

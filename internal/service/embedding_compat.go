@@ -51,12 +51,13 @@ type EmbeddingVectorPair struct {
 	Reference        []float64
 }
 
-// Similarity returns the cosine similarity of one pair. When both candidate
-// title and content are present it returns the better of content-only and the
-// title+content mix. The boolean reports whether the mix won.
+// Similarity returns the cosine similarity of one pair. Content is the
+// baseline when present; title is used alone only when content is absent. When
+// both are present it returns the better of content-only and the title+content
+// mix. The boolean reports whether the mix won.
 func (p EmbeddingVectorPair) Similarity() (float64, bool, error) {
 	candidate := p.CandidateContent
-	if len(p.CandidateTitle) > 0 {
+	if len(candidate) == 0 && len(p.CandidateTitle) > 0 {
 		candidate = p.CandidateTitle
 	}
 	if len(candidate) == 0 || len(candidate) != len(p.Reference) {
