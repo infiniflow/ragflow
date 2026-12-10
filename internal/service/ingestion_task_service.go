@@ -539,29 +539,39 @@ func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm
 			return nil, &InvalidTaskTransitionError{TaskID: task.ID, From: from, To: to}
 		}
 	}
-	query := db
-	if pipelineLogID != "" {
-		query = query.Where("pipeline_log_id = ?", pipelineLogID)
-	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, task.ID, fromStatuses, to)
-	if err != nil {
-		return nil, err
-	}
-	if !updated {
-		// A transaction may own the only connection, so read through its handle.
-		current, err := s.ingestionTaskDAO.GetByID(ctx, db, task.ID)
+	var transitioned *entity.IngestionTask
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Binding and retry also lock this row. Capture identity while holding it.
+		current, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, task.ID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, common.ErrTaskNotFound
+			return common.ErrTaskNotFound
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return nil, &TaskStatusConflictError{TaskID: task.ID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: current.Status}
-	}
-	updatedTask := *task
-	updatedTask.Status = to
-	task = &updatedTask
-	return task, nil
+		query := tx
+		if pipelineLogID != "" {
+			query = query.Where("pipeline_log_id = ?", pipelineLogID)
+		}
+		updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, task.ID, fromStatuses, to)
+		if err != nil {
+			return err
+		}
+		if !updated {
+			current, err = s.ingestionTaskDAO.GetByID(ctx, tx, task.ID)
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return common.ErrTaskNotFound
+			}
+			if err != nil {
+				return err
+			}
+			return &TaskStatusConflictError{TaskID: task.ID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: current.Status}
+		}
+		current.Status = to
+		transitioned = current
+		return nil
+	})
+	return transitioned, err
 }
 
 func (s *IngestionTaskService) finishQueuedTaskStop(ctx context.Context, task *entity.IngestionTask) {
