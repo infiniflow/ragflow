@@ -78,24 +78,28 @@ func TestAnswerMemoryReportsAMissingChatModel(t *testing.T) {
 }
 
 // TestMemoryAnswerContextRendersRankedRows pins the rendering the model sees:
-// recall order preserved, one numbered line per row, with the validity date and
-// fact type appended where present, and the same fields available as citations.
+// recall order preserved, one numbered line per row, with the occurrence window,
+// the said clock and the fact type appended where present, and the same fields
+// available as citations.
 func TestMemoryAnswerContextRendersRankedRows(t *testing.T) {
 	rows := []map[string]interface{}{
 		{
-			"message_id":   "1001",
-			"source_id":    "conversation-7",
-			"message_type": "memory_facts",
-			"content":      "Alice joined Acme in March 2021.",
-			"valid_at":     "2021-03-01T00:00:00Z",
-			"score":        0.91,
-			"rerank_score": 0.77,
-			"retrieval":    "semantic,bm25",
+			"message_id":     "1001",
+			"source_id":      "conversation-7",
+			"message_type":   "memory_facts",
+			"content":        "Alice joined Acme in March 2021.",
+			"valid_at":       "2021-03-01T00:00:00Z",
+			"occurred_start": "2021-03-01T00:00:00Z",
+			"mentioned_at":   "2021-03-02T10:00:00Z",
+			"score":          0.91,
+			"rerank_score":   0.77,
+			"retrieval":      "semantic,bm25",
 		},
 		{
 			"message_id":   "1002",
 			"message_type": "observation",
 			"content":      "Alice left Acme in June 2023.",
+			"mentioned_at": "2021-06-01T00:00:00Z",
 			"score":        0.42,
 		},
 	}
@@ -126,8 +130,8 @@ func TestMemoryAnswerContextRendersRankedRows(t *testing.T) {
 	// The row renders its statement, the window it occurred in, when it was said
 	// and its type, one facet per line: folding them into one line made the model
 	// read the date as part of the statement.
-	if len(lines) != 6 {
-		t.Fatalf("context lines = %d, want 6: %q", len(lines), contextText)
+	if len(lines) != 7 {
+		t.Fatalf("context lines = %d, want 7: %q", len(lines), contextText)
 	}
 	if lines[0] != "[1] Alice joined Acme in March 2021." {
 		t.Fatalf("first line = %q", lines[0])
@@ -135,16 +139,42 @@ func TestMemoryAnswerContextRendersRankedRows(t *testing.T) {
 	if lines[1] != "Occurred: 2021-03-01T00:00:00Z" {
 		t.Fatalf("occurred line = %q", lines[1])
 	}
-	if lines[2] != "Type: memory_facts" {
-		t.Fatalf("type line = %q", lines[2])
+	if lines[2] != "Said: 2021-03-02T10:00:00Z" {
+		t.Fatalf("said line = %q", lines[2])
+	}
+	if lines[3] != "Type: memory_facts" {
+		t.Fatalf("type line = %q", lines[3])
 	}
 	// An observation's mentioned_at is the consolidation clock, not the
 	// conversation's, so it is not rendered at all.
-	if strings.Contains(contextText, "Mentioned: ") {
+	if strings.Contains(contextText, "Said: 2021-06-01T00:00:00Z") {
 		t.Fatalf("an observation rendered a mentioned_at: %q", contextText)
 	}
-	if lines[4] != "[2] Alice left Acme in June 2023." || lines[5] != "Type: observation" {
-		t.Fatalf("observation lines = %q", lines[4:])
+	if lines[5] != "[2] Alice left Acme in June 2023." || lines[6] != "Type: observation" {
+		t.Fatalf("observation lines = %q", lines[5:])
+	}
+}
+
+// TestMemoryAnswerContextDoesNotFakeOccurredFromValidAt pins the contract that a
+// statement with no occurrence window renders no Occurred line: valid_at is when
+// the conversation said the statement, so printing it as Occurred made the model
+// read the mention clock as the event clock.
+func TestMemoryAnswerContextDoesNotFakeOccurredFromValidAt(t *testing.T) {
+	rows := []map[string]interface{}{
+		{
+			"message_id":   "2001",
+			"message_type": "memory_facts",
+			"content":      "Mason suggested adding a game night on May 11.",
+			"valid_at":     "2024-05-03 03:00:28",
+			"mentioned_at": "2024-05-03 03:00:28",
+		},
+	}
+	_, contextText, _ := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens)
+	if strings.Contains(contextText, "Occurred:") {
+		t.Fatalf("a row without an occurrence window rendered Occurred: %q", contextText)
+	}
+	if !strings.Contains(contextText, "Said: 2024-05-03 03:00:28") {
+		t.Fatalf("the said clock was not rendered: %q", contextText)
 	}
 }
 
@@ -235,6 +265,9 @@ func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
 		"strictly applying every",
 		"Session identifier",
 		"direct totals, differences, or spans",
+		"dates in the text",
+		"resolve relative dates using Said",
+		"never treat Said itself as the event date",
 		"lack of a stored total",
 		"chronological ordering lists",
 		"requested item count",

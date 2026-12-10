@@ -142,13 +142,13 @@ Rules:
 - For counting questions, never refuse for lack of a stored total: list the distinct recorded items
   (using Session and context to merge duplicates while keeping distinct cross-session items) and
   count each once.
-- A row's Occurred window is when it happened; its Mentioned date is when the conversation said
-  it. Two rows about the same thing are ordered by Mentioned, and a span is computed from Occurred.
+- Occurred is when it happened; Said is when it was said. Order by Said. Compute spans from
+  Occurred or dates in the text; resolve relative dates using Said, but never treat Said itself as the event date.
 - When the question asks what is true now and rows state different values for the same facet, give
   the newest value and say the older one is history.
 - When the question asks about a past moment, or about what was said, planned or asked for, report
   each value with its date instead of keeping only the newest one.
-- When a denial and a claim about the same topic conflict without clear Mentioned order, say the
+- When a denial and a claim about the same topic conflict without clear Said order, say the
   memory is inconsistent, quote both statements, and ask which one is correct without silently
   picking a side.
 - Answer in the language of the question; keep direct answers concise, but for summaries, overviews,
@@ -243,11 +243,12 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 				continue
 			}
 			line := fmt.Sprintf("[%d] %s\n", index+1, text)
-			// Occurred answers "when did it happen"; Mentioned answers "when was
-			// it said". They are separate lines because a row can carry both and
-			// conflating them made every observation look like the newest
-			// statement. Old rows only have valid_at/invalid_at, which are the
-			// same window when occurred_* was not written yet.
+			// Occurred answers "when did it happen"; Said answers "when was it
+			// said". They stay separate lines because a row can carry both, and
+			// conflating them made the model read the conversation clock as the
+			// event clock. A row without an occurrence window prints no Occurred
+			// line at all: its event time is unknown, and valid_at must not stand
+			// in for it.
 			occurredStart := memoryAnswerOccurredStart(row)
 			occurredEnd := memoryAnswerOccurredEnd(row)
 			if occurredStart != "" || occurredEnd != "" {
@@ -258,7 +259,7 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 			// newest statement. Only statements carry a usable mentioned_at.
 			mentionedAt := strings.TrimSpace(memoryStringParam(row["mentioned_at"]))
 			if mentionedAt != "" && !strings.EqualFold(memoryStringParam(row["message_type"]), memoryObservationType) {
-				line += "Mentioned: " + mentionedAt + "\n"
+				line += "Said: " + mentionedAt + "\n"
 			}
 			sessionID := strings.TrimSpace(memoryStringParam(row["session_id"]))
 			if sessionID != "" {
@@ -312,22 +313,17 @@ func partitionMemoryAnswerRows(rows []map[string]interface{}) (facts, observatio
 	return
 }
 
-// memoryAnswerOccurredStart reads the event's start, falling back to valid_at
-// for rows written before the occurrence window had its own column.
+// memoryAnswerOccurredStart reads the event's own start. A row without an
+// occurrence window returns "", because valid_at is when the statement was said
+// or became true, not when the event happened.
 func memoryAnswerOccurredStart(row map[string]interface{}) string {
-	if start := strings.TrimSpace(memoryStringParam(row["occurred_start"])); start != "" {
-		return start
-	}
-	return strings.TrimSpace(memoryStringParam(row["valid_at"]))
+	return strings.TrimSpace(memoryStringParam(row["occurred_start"]))
 }
 
-// memoryAnswerOccurredEnd reads the event's end, falling back to invalid_at for
-// rows written before the occurrence window had its own column.
+// memoryAnswerOccurredEnd reads the event's own end, and stays empty when the
+// row has none: an open-ended event must not borrow invalid_at.
 func memoryAnswerOccurredEnd(row map[string]interface{}) string {
-	if end := strings.TrimSpace(memoryStringParam(row["occurred_end"])); end != "" {
-		return end
-	}
-	return strings.TrimSpace(memoryStringParam(row["invalid_at"]))
+	return strings.TrimSpace(memoryStringParam(row["occurred_end"]))
 }
 
 // occurredSpan renders a window ("A to B") or a single instant.
