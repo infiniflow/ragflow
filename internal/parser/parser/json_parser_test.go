@@ -213,6 +213,30 @@ func TestJSONParser_PrettyPrintedStream(t *testing.T) {
 			want:     []string{`{"a":1}`, `[1,2]`, "text"},
 		},
 		{
+			name:     "jsonl file mixing compact and pretty-printed values",
+			filename: "people.jsonl",
+			input:    "{\"name\":\"alice\"}\n{\n  \"name\": \"bob\"\n}\n",
+			want:     []string{`{"name":"alice"}`, `{"name":"bob"}`},
+		},
+		{
+			name:     "jsonl file with a malformed line keeps the other lines",
+			filename: "people.jsonl",
+			input:    "{\"name\":\"alice\"}\n{\"name\":\n{\"name\":\"carol\"}\n",
+			want:     []string{`{"name":"alice"}`, `{"name":"carol"}`},
+		},
+		{
+			name:     "several values on one line",
+			filename: "values.json",
+			input:    `{"a":1} {"a":2}`,
+			want:     []string{`{"a":1}`, `{"a":2}`},
+		},
+		{
+			name:     "several values on one line of a jsonl file",
+			filename: "values.jsonl",
+			input:    "{\"a\":1} {\"a\":2}\n{\"a\":3}\n",
+			want:     []string{`{"a":1}`, `{"a":2}`, `{"a":3}`},
+		},
+		{
 			name:     "raw text when the stream is malformed",
 			filename: "broken.json",
 			input:    "{\n  \"a\": 1\n}\n{\n  \"b\": \n}\n",

@@ -63,8 +63,14 @@ func (p *JSONParser) ParseWithResult(ctx context.Context, filename string, data 
 	var items []map[string]any
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".jsonl", ".ldjson":
-		// A line can hold any JSON value, including an array or scalar.
-		items = parseJSONLines(text)
+		// Read the file as a stream of values first, so a pretty-printed value
+		// among compact lines is kept. When the stream has a malformed value,
+		// fall back to one value per line, which skips the lines that do not
+		// parse. A line can hold any JSON value, including an array or scalar.
+		items = parseJSONStream(text)
+		if items == nil {
+			items = parseJSONLines(text)
+		}
 	}
 	if items == nil {
 		items = parseJSONContent(text, file)
@@ -163,26 +169,7 @@ func parseJSONArray(text string) []map[string]any {
 	}
 	items := make([]map[string]any, 0, len(arr))
 	for _, elem := range arr {
-		if s, ok := elem.(string); ok {
-			items = append(items, map[string]any{
-				"text":         s,
-				"doc_type_kwd": "text",
-			})
-		} else {
-			// Re-marshal non-string elements.
-			b, err := marshalJSON(elem)
-			if err != nil {
-				items = append(items, map[string]any{
-					"text":         fmt.Sprintf("%v", elem),
-					"doc_type_kwd": "text",
-				})
-			} else {
-				items = append(items, map[string]any{
-					"text":         string(b),
-					"doc_type_kwd": "text",
-				})
-			}
-		}
+		items = append(items, jsonValueItem(elem))
 	}
 	return items
 }
@@ -232,7 +219,10 @@ func jsonValueItem(val any) map[string]any {
 	if s, ok := val.(string); ok {
 		return map[string]any{"text": s, "doc_type_kwd": "text"}
 	}
-	b, _ := marshalJSON(val)
+	b, err := marshalJSON(val)
+	if err != nil {
+		return map[string]any{"text": fmt.Sprintf("%v", val), "doc_type_kwd": "text"}
+	}
 	return map[string]any{"text": string(b), "doc_type_kwd": "text"}
 }
 
