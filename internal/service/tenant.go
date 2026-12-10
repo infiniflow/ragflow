@@ -553,9 +553,9 @@ func (s *TenantService) AcceptInvite(ctx context.Context, tenantID string) (comm
 	return common.CodeSuccess, nil
 }
 
-// legacyTenantMembershipStatusLeft is the value earlier releases wrote for a
-// member who left. TenantMembershipStatusLeft was later merged into Removed
-// ("0") without migrating existing rows, so reads must normalize it.
+// legacyTenantMembershipStatusLeft is read as TenantMembershipStatusRemoved.
+// Rows that carry it stay as they are, so every read goes through
+// tenantMembershipStatus.
 const legacyTenantMembershipStatusLeft = "5"
 
 func tenantMembershipStatus(status *string) string {
