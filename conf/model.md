@@ -214,6 +214,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Synap** | Linkrra's OpenAI-compatible router for open-weight models served on self-operated GPUs |
 | **TeamoRouter** | OpenAI-compatible gateway: one key for GLM, Kimi, DeepSeek, Qwen, Claude, GPT and Gemini |
 | **AtmoRouter** | Prepaid OpenAI- and Anthropic-compatible gateway for many hosted models |
+| **Atlas Cloud** | OpenAI-compatible gateway for hosted LLMs including DeepSeek, Kimi, GLM and Qwen |
 | **TogetherAI** | Open-source model hosting |
 | **TokenHub** | Multi-provider aggregator |
 | **TrustedRouter** | OpenAI-compatible router |
