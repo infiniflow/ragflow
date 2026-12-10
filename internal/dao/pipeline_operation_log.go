@@ -298,10 +298,14 @@ func (dao *PipelineOperationLogDAO) AdvanceOpenLog(ctx context.Context, db *gorm
 
 // UpdateCompletedProgress refreshes only the progress snapshot of a completed
 // run after the progress sink has flushed its final document state.
-func (dao *PipelineOperationLogDAO) UpdateCompletedProgress(ctx context.Context, db *gorm.DB, logID string, progress float64) error {
-	return db.WithContext(ctx).Model(&entity.PipelineOperationLog{}).
-		Where("id = ? AND operation_status = ?", logID, entity.TaskStatusDone).
-		Update("progress", progress).Error
+func (dao *PipelineOperationLogDAO) UpdateCompletedProgress(ctx context.Context, db *gorm.DB, logID string, progress float64) (bool, error) {
+	result := db.WithContext(ctx).Model(&entity.PipelineOperationLog{}).
+		Where("id = ?", logID).
+		Update("progress", progress)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
 }
 
 // SetResolvedPipeline records the pipeline and version a run resolved.

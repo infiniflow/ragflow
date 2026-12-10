@@ -156,3 +156,40 @@ func TestSetResolvedPipelineOnlyUpdatesOpenRuns(t *testing.T) {
 		t.Fatalf("terminal pipeline identity = (%v, %v), want both nil", reloaded.PipelineID, reloaded.PipelineVersionID)
 	}
 }
+
+func TestUpdateCompletedProgressScopesByRunID(t *testing.T) {
+	db := setupPipelineOperationLogTestDB(t)
+	dao := NewPipelineOperationLogDAO()
+	ctx := context.Background()
+	for _, run := range []*entity.PipelineOperationLog{
+		{ID: "done-run", OperationStatus: string(entity.TaskStatusDone), Progress: 0.4},
+		{ID: "open-run", OperationStatus: string(entity.TaskStatusRunning), Progress: 0.2},
+	} {
+		if err := db.Create(run).Error; err != nil {
+			t.Fatalf("seed run %s: %v", run.ID, err)
+		}
+	}
+
+	updated, err := dao.UpdateCompletedProgress(ctx, db, "done-run", 1)
+	if err != nil || !updated {
+		t.Fatalf("UpdateCompletedProgress(done-run) = %v, %v; want true, nil", updated, err)
+	}
+	updated, err = dao.UpdateCompletedProgress(ctx, db, "open-run", 0.7)
+	if err != nil || !updated {
+		t.Fatalf("UpdateCompletedProgress(open-run) = %v, %v; want true, nil", updated, err)
+	}
+	updated, err = dao.UpdateCompletedProgress(ctx, db, "missing-run", 0.5)
+	if err != nil || updated {
+		t.Fatalf("UpdateCompletedProgress(missing-run) = %v, %v; want false, nil", updated, err)
+	}
+
+	for id, want := range map[string]float64{"done-run": 1, "open-run": 0.7} {
+		var run entity.PipelineOperationLog
+		if err := db.First(&run, "id = ?", id).Error; err != nil {
+			t.Fatalf("load run %s: %v", id, err)
+		}
+		if run.Progress != want {
+			t.Errorf("run %s progress = %v, want %v", id, run.Progress, want)
+		}
+	}
+}
