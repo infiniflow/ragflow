@@ -1511,6 +1511,56 @@ func TestUploadLocalDocuments_MirrorsPythonCoreFields(t *testing.T) {
 	assertKBDocNum(t, kb.ID, 2)
 }
 
+func TestUploadLocalDocumentsKeepsValidFilesWhenOneIsRejected(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+
+	mockStorage := newFakeUploadStorage()
+	factory := storage.GetStorageFactory()
+	origStorage := factory.GetStorage()
+	factory.SetStorage(mockStorage)
+	t.Cleanup(func() { factory.SetStorage(origStorage) })
+
+	ensureTestTenantOwner(t, "user-1", "tenant-1")
+	valid := string(entity.StatusValid)
+	kb := &entity.Knowledgebase{
+		ID:           "kb-partial",
+		TenantID:     "tenant-1",
+		CreatedBy:    "user-1",
+		Name:         "kb-partial",
+		ParserID:     "naive",
+		ParserConfig: entity.JSONMap{},
+		Status:       &valid,
+	}
+	if err := dao.DB.Create(kb).Error; err != nil {
+		t.Fatalf("insert kb: %v", err)
+	}
+
+	ctx := permission.WithIdentity(t.Context(), "user-1", "")
+	svc := testDocumentService(t)
+	files := []*multipart.FileHeader{
+		makeTestFileHeader(t, "file", "same.txt", []byte("first content")),
+		makeTestFileHeader(t, "file", "same.txt", []byte("second content is longer")),
+		makeTestFileHeader(t, "file", "bad.exe", []byte("not executable")),
+	}
+	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil)
+	if len(got) != 2 {
+		t.Fatalf("accepted=%d want=2 (the rejected file must not drop the batch)", len(got))
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0], "bad.exe") || !strings.Contains(errs[0], "not been supported") {
+		t.Fatalf("errs=%v want one bad.exe rejection", errs)
+	}
+	// Names are handed out against the batch as well as the database: the two
+	// same.txt rows only become visible to NameExistsInKB when the request commits.
+	if got[0]["name"] != "same.txt" || got[1]["name"] != "same(1).txt" {
+		t.Fatalf("names=%v,%v want same.txt,same(1).txt", got[0]["name"], got[1]["name"])
+	}
+	if got[1]["location"] != "same(1).txt" {
+		t.Fatalf("location=%v want same(1).txt", got[1]["location"])
+	}
+	assertKBDocNum(t, kb.ID, 2)
+}
+
 func TestUploadLocalDocumentsKeepsStorageKeyWithinByteLimit(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)

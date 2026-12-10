@@ -84,7 +84,12 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 		prepared    []preparedUpload
 		staged      []stagedBlob
 		blobIntents []string
+		errMsgs     []string
 	)
+	// Names handed out earlier in this request: rows only become visible to
+	// NameExistsInKB when the transaction commits, so without this a batch
+	// carrying two "same.txt" would name both of them "same.txt".
+	reservedNames := make(map[string]bool, len(files))
 	// discardBlobs removes the objects this request staged and settles only the
 	// intents whose object is actually gone: an intent that outlives its object is
 	// what lets the sweep finish a removal this process could not.
@@ -100,22 +105,25 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	for _, fh := range files {
 		blob, readErr := readFileHeaderBytes(fh)
 		if readErr != nil {
-			discardBlobs()
-			return nil, []string{fh.Filename + ": " + readErr.Error()}
+			errMsgs = append(errMsgs, fh.Filename+": "+readErr.Error())
+			continue
 		}
 
 		filename, nameErr := common.UniqueFileName(fh.Filename, common.NameLimit255, func(candidate string) (bool, error) {
+			if reservedNames[candidate] {
+				return true, nil
+			}
 			return s.documentDAO.NameExistsInKB(ctx, dao.DB, kb.ID, candidate)
 		})
 		if nameErr != nil {
-			discardBlobs()
-			return nil, []string{fh.Filename + ": " + nameErr.Error()}
+			errMsgs = append(errMsgs, fh.Filename+": "+nameErr.Error())
+			continue
 		}
 
 		filetype := utility.FilenameType(filename)
 		if filetype == utility.FileTypeOTHER {
-			discardBlobs()
-			return nil, []string{fh.Filename + ": This type of file has not been supported yet!"}
+			errMsgs = append(errMsgs, fh.Filename+": This type of file has not been supported yet!")
+			continue
 		}
 
 		var location string
@@ -138,20 +146,31 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 			OwnerKind: blobOwnerDocument,
 		}})
 		if intentErr != nil {
-			discardBlobs()
-			return nil, []string{fh.Filename + ": " + intentErr.Error()}
+			errMsgs = append(errMsgs, fh.Filename+": "+intentErr.Error())
+			continue
 		}
 		if putErr := storageImpl.Put(ctx, kb.ID, location, blob); putErr != nil {
+			// This file never reached storage, so its intent has no object to
+			// outlive; the files already staged stay, they are still part of the
+			// batch the transaction below commits.
 			blobIntentDiscard(ctx, intentIDs)
-			discardBlobs()
-			return nil, []string{fh.Filename + ": " + putErr.Error()}
+			errMsgs = append(errMsgs, fh.Filename+": "+putErr.Error())
+			continue
 		}
 		staged = append(staged, stagedBlob{location: location, intents: intentIDs})
 		blobIntents = append(blobIntents, intentIDs...)
+		reservedNames[filename] = true
 
 		selection, parserConfig := resolveDocumentParser(ctx, kb, filename, filetype, merged)
 		doc := s.newDatasetDocument(kb, userID, filename, location, string(filetype), selection, parserConfig, "local", int64(len(blob)), blob)
 		prepared = append(prepared, preparedUpload{name: filename, location: location, doc: doc})
+	}
+
+	// A rejected file does not take the rest of the request with it: the batch
+	// that survives still becomes one version, and the failures ride along as
+	// messages (Python upload_document reports the same shape).
+	if len(prepared) == 0 {
+		return nil, errMsgs
 	}
 
 	// The whole request is one change: every document it carries, their file
@@ -167,9 +186,6 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 			if err := s.addFileFromKBTx(ctx, tx, p.doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
 				return fmt.Errorf("%s: %w", p.name, err)
 			}
-		}
-		if len(prepared) == 0 {
-			return nil
 		}
 		// One version per request, not per file: a batch upload is one change to the
 		// dataset's content, and one row per file would bury the configuration
@@ -197,14 +213,14 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 		// wrote have to be removed by hand once the database has rolled back, and
 		// each removal settles its own intent (see discardBlobs).
 		discardBlobs()
-		return nil, []string{txErr.Error()}
+		return nil, append(errMsgs, txErr.Error())
 	}
 
 	results := make([]map[string]interface{}, 0, len(prepared))
 	for _, p := range prepared {
 		results = append(results, docToRawMap(p.doc))
 	}
-	return results, nil
+	return results, errMsgs
 }
 
 // storageObjectPath builds the persisted object key for an upload. Display
