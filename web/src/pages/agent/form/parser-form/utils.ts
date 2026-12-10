@@ -127,20 +127,25 @@ export function normalizeParserFormValues<T extends Record<string, any>>(
       // the backend. Do not translate the token into a fake VLM ref ("deepdoc")
       // and materialize a switch that would make the schema accept it. Leave
       // ocr_enabled undefined so the schema's missing-switch rule fires.
-      const needsSwitch =
-        isEngineToken &&
-        !isEmpty(method) &&
-        (layout !== '' || explicitVLM !== '');
+      // The legacy "ocr" token is NOT a unified engine token: the backend
+      // accepts it as OCR-on even with a sibling reference, so keep it out of
+      // this guard.
+      const unifiedToken = lower === 'deepdoc' || lower === 'paddleocr';
+      const needsSwitch = unifiedToken && (layout !== '' || explicitVLM !== '');
       const vlmRef =
         needsSwitch || isEmpty(method) || lower === 'ocr' ? '' : method;
       ocrEnabled = needsSwitch ? undefined : vlmRef === '';
       engine = 'deepdoc';
       if (vlmRef && !perImageVLM) perImageVLM = vlmRef;
     }
-    // C6: only apply the legacy ocr_model_id fallback when the engine token is
-    // legitimate (missing / "ocr" / an engine token). An invalid token must not
-    // be overwritten into paddleocr, which would hide the backend's rejection.
-    if (ocrModel && (isEmpty(method) || isEngineToken)) {
+    // C6: apply the legacy ocr_model_id fallback for every no-switch setup —
+    // including a genuine legacy VLM reference — so the backend's paddleocr +
+    // model selection is preserved. Only an explicit-switch setup with an
+    // invalid engine token is shielded from the fallback, otherwise the
+    // rewrite into paddleocr would hide the backend's rejection.
+    const invalidTokenWithSwitch =
+      hasSwitch && !isEmpty(method) && !isEngineToken;
+    if (ocrModel && !invalidTokenWithSwitch) {
       engine = 'paddleocr';
       if (!modelRef) modelRef = ocrModel;
     } else if (engine === 'deepdoc' && !modelRef) {

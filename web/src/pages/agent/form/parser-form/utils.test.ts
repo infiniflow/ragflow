@@ -422,6 +422,7 @@ describe('parser-form utils', () => {
             fileFormat: FileType.Image,
             parse_method: 'deepdoc',
             layout_recognizer: 'inst-1',
+            image_vision_model_id: '',
           },
         ],
       });
@@ -445,6 +446,52 @@ describe('parser-form utils', () => {
       } as any);
       expect(normalized.setups[0].parse_method).toBe('invalid');
       expect(FormSchema.safeParse(normalized).success).toBe(false);
+    });
+
+    // Regression: the legacy "ocr" token is not a unified engine token. A
+    // no-switch setup with parse_method "ocr" must keep OCR on like the backend
+    // (resolveImageEngine returns useOCR=true for "ocr"), even with a sibling
+    // layout reference. The missing-switch guard applies only to deepdoc and
+    // paddleocr.
+    it('keeps legacy ocr setups OCR-on outside the missing-switch guard', () => {
+      const normalized = normalizeParserFormValues({
+        setups: [
+          {
+            fileFormat: FileType.Image,
+            parse_method: 'ocr',
+            layout_recognizer: 'inst-1',
+          },
+        ],
+      });
+      expect(normalized.setups[0]).toMatchObject({
+        ocr_enabled: true,
+        parse_method: 'deepdoc',
+        layout_recognizer: 'inst-1',
+        image_vision_model_id: '',
+      });
+      expect(FormSchema.safeParse(normalized).success).toBe(true);
+    });
+
+    // Regression: a no-switch legacy VLM reference with an ocr_model_id is a
+    // valid combined setup — the backend keeps paddleocr + the model id. The
+    // ocr_model_id fallback must apply for all no-switch legacy inputs; the
+    // invalid-engine safeguard belongs only to explicit-switch setups.
+    it('preserves the OCR model for a no-switch legacy VLM reference', () => {
+      const normalized = normalizeParserFormValues({
+        setups: [
+          {
+            fileFormat: FileType.Image,
+            parse_method: 'gpt-4o@OpenAI',
+            ocr_model_id: 'model-b',
+          },
+        ],
+      } as any);
+      expect(normalized.setups[0]).toMatchObject({
+        ocr_enabled: false,
+        parse_method: 'paddleocr',
+        layout_recognizer: 'model-b',
+        image_vision_model_id: 'gpt-4o@OpenAI',
+      });
     });
 
     it('drops the retired per-setup preprocess, output_format and suffix from every family', () => {
