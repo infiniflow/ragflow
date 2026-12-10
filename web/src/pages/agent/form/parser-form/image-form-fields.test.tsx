@@ -26,6 +26,7 @@ jest.mock('react-i18next', () => ({
 }));
 
 jest.mock('@/hooks/use-llm-request', () => ({
+  useFetchProviderInstances: jest.fn(() => ({ data: [] })),
   useFetchAllAddedModels: jest.fn(() => ({
     data: [],
     isFetched: true,
@@ -35,11 +36,40 @@ jest.mock('@/hooks/use-llm-request', () => ({
 
 jest.mock('@/hooks/use-user-setting-request', () => ({
   useFetchTenantInfo: () => ({ data: {} }),
+  useFetchUserInfo: () => ({ data: { id: 'canvas-owner' } }),
 }));
 
 jest.mock('../../context', () => ({
   useResourceTenantId: () => 'canvas-owner',
 }));
+
+jest.mock('@/components/model-tree-select', () => {
+  const actual = jest.requireActual('@/components/model-tree-select');
+  return {
+    ...actual,
+    // A silent <div> mock hid the whole per-image VLM path. Use a real
+    // controller-bound stub so tests can assert both visibility and the value
+    // written into the form.
+    ModelTreeSelectFormField: ({ name }: { name: string }) => {
+      const { Controller, useFormContext } = require('react-hook-form');
+      const { control } = useFormContext();
+      return (
+        <Controller
+          name={name}
+          control={control}
+          render={({ field }: any) => (
+            <input
+              data-testid={`vlm-field-${name}`}
+              value={field.value ?? ''}
+              onChange={(e) => field.onChange(e.target.value)}
+            />
+          )}
+        />
+      );
+    },
+    ModelTypeMap: { img2txt_id: ['image2text'] },
+  };
+});
 
 jest.mock('@/components/llm-select/llm-label', () => ({
   __esModule: true,
@@ -90,7 +120,8 @@ function ParserImageForm({
         {
           fileFormat: FileType.Image,
           ocr_enabled: ocrEnabled,
-          ocr_model_id: modelId,
+          parse_method: modelId ? 'paddleocr' : 'deepdoc',
+          layout_recognizer: modelId,
         },
       ],
     },
@@ -154,6 +185,7 @@ describe('image OCR engine selection', () => {
     expect(useFetchAllAddedModels).toHaveBeenCalledWith(
       undefined,
       'canvas-owner',
+      undefined,
     );
   });
 
@@ -171,22 +203,22 @@ describe('image OCR engine selection', () => {
     render(<ParserImageForm />);
     fireEvent.click(screen.getByRole('radio', { name: 'External OCR model' }));
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"ocr_model_id":"local-b"',
+      '"parse_method":"paddleocr","layout_recognizer":"local-b"',
     );
     fireEvent.click(screen.getByTestId('image-ocr-model'));
     fireEvent.click(screen.getByText('PaddleOCR-VL-1.5'));
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"ocr_model_id":"cloud-b"',
+      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
     );
     fireEvent.click(screen.getByRole('radio', { name: 'DeepDoc' }));
     expect(screen.getByRole('radio', { name: 'DeepDoc' })).toBeChecked();
     expect(screen.queryByTestId('image-ocr-model')).not.toBeInTheDocument();
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"ocr_model_id":""',
+      '"parse_method":"deepdoc","layout_recognizer":""',
     );
     fireEvent.click(screen.getByRole('radio', { name: 'External OCR model' }));
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"ocr_model_id":"cloud-b"',
+      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
     );
   });
 
@@ -230,12 +262,12 @@ describe('image OCR engine selection', () => {
       'Missing: deleted-model',
     );
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"ocr_model_id":"deleted-model"',
+      '"parse_method":"paddleocr","layout_recognizer":"deleted-model"',
     );
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('radio', { name: 'DeepDoc' }));
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"ocr_model_id":""',
+      '"parse_method":"deepdoc","layout_recognizer":""',
     );
   });
 
@@ -253,7 +285,7 @@ describe('image OCR engine selection', () => {
       'PaddleOCR-VL-1.5',
     );
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"ocr_model_id":"cloud-b"',
+      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
     );
     expect(screen.queryByText('Missing: cloud-b')).not.toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
@@ -275,7 +307,7 @@ describe('image OCR engine selection', () => {
       screen.getByRole('radio', { name: 'External OCR model' }),
     ).toBeDisabled();
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"ocr_model_id":""',
+      '"parse_method":"deepdoc","layout_recognizer":""',
     );
   });
 
@@ -290,7 +322,7 @@ describe('image OCR engine selection', () => {
     expect(screen.queryByText('Not an OCR model')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('PP-OCRv6'));
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"ocr_model_id":"local-b"',
+      '"parse_method":"paddleocr","layout_recognizer":"local-b"',
     );
   });
 
@@ -304,7 +336,7 @@ describe('image OCR engine selection', () => {
     expect(screen.queryByRole('radio')).not.toBeInTheDocument();
     expect(screen.queryByTestId('image-ocr-model')).not.toBeInTheDocument();
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"ocr_model_id":"cloud-b"',
+      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
     );
     fireEvent.click(screen.getByRole('switch'));
     expect(
@@ -352,5 +384,24 @@ describe('image OCR switch guard', () => {
 
     expect(warningMock).not.toHaveBeenCalled();
     expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
+  });
+});
+
+describe('per-image vision model control', () => {
+  const fieldTestId = 'vlm-field-setups.0.image_vision_model_id';
+
+  it('is hidden while OCR is on', () => {
+    render(<ParserImageForm ocrEnabled={true} visionEnabled={true} />);
+    expect(screen.queryByTestId(fieldTestId)).not.toBeInTheDocument();
+  });
+
+  it('appears when OCR is off and writes the model into the image setup', () => {
+    render(<ParserImageForm ocrEnabled={false} visionEnabled={true} />);
+    const input = screen.getByTestId(fieldTestId) as HTMLInputElement;
+    expect(input).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'per-image@Provider' } });
+    expect(screen.getByTestId('saved-values')).toHaveTextContent(
+      '"image_vision_model_id":"per-image@Provider"',
+    );
   });
 });

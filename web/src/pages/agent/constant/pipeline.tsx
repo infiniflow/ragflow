@@ -108,7 +108,9 @@ export const initialParserValues = {
     {
       fileFormat: FileType.Image,
       ocr_enabled: true,
-      deepdoc_instance_id: '',
+      parse_method: 'deepdoc',
+      layout_recognizer: '',
+      image_vision_model_id: '',
     },
     {
       fileFormat: FileType.Email,

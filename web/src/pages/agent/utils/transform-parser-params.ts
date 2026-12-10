@@ -96,11 +96,15 @@ export function transformParserParams(params: ParserFormSchemaType) {
           }
           break;
         case FileType.Image:
+          // The unified image contract must survive the save boundary. This is
+          // a whitelist serializer: every contract field has to be listed here
+          // or it is silently dropped after the form writes it.
           filteredSetup = {
             ...filteredSetup,
             ocr_enabled: cur.ocr_enabled || false,
-            ocr_model_id: cur.ocr_model_id,
-            deepdoc_instance_id: cur.deepdoc_instance_id,
+            parse_method: cur.parse_method,
+            layout_recognizer: cur.layout_recognizer,
+            image_vision_model_id: cur.image_vision_model_id,
           };
           break;
         case FileType.Email:

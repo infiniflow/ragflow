@@ -99,7 +99,9 @@ describe('transformParserParams MinerU settings', () => {
           },
           image: {
             ocr_enabled: ocrEnabled,
-            ocr_model_id: modelId,
+            parse_method: modelId ? 'paddleocr' : 'deepdoc',
+            layout_recognizer: modelId,
+            image_vision_model_id: '',
           },
         },
       };
@@ -241,13 +243,17 @@ describe('transformParserParams vision settings', () => {
           {
             fileFormat: FileType.Image,
             ocr_enabled: true,
-            ocr_model_id: modelId,
+            parse_method: modelId ? 'paddleocr' : 'deepdoc',
+            layout_recognizer: modelId,
+            image_vision_model_id: '',
           },
         ],
       } as any);
       expect(result.image).toMatchObject({
         ocr_enabled: true,
-        ocr_model_id: modelId,
+        parse_method: modelId ? 'paddleocr' : 'deepdoc',
+        layout_recognizer: modelId,
+        image_vision_model_id: '',
       });
       expect(result.vlm.llm_id).toBe('');
       const reloaded = transformApiConfigToForm(
@@ -322,8 +328,10 @@ describe('transformParserParams vision settings', () => {
   });
 
   it('writes the image OCR switch without retired vision fields', () => {
-    // The saved shape is the contract the Go parser reads, so pin it: the
-    // switch out, and the retired per-family keys never written back.
+    // The saved shape is the contract the Go parser reads. An invalid engine
+    // token is preserved verbatim (never silently rewritten to deepdoc) so the
+    // schema/backend can reject it explicitly; retired per-family keys are
+    // still dropped.
     const result: Record<string, any> = transformParserParams({
       enable_vision_enhancement: false,
       vlm: { llm_id: '', system_prompt: '' },
@@ -339,8 +347,10 @@ describe('transformParserParams vision settings', () => {
       ],
     } as any);
 
-    expect(result.image).toMatchObject({ ocr_enabled: false });
-    expect(result.image).not.toHaveProperty('parse_method');
+    expect(result.image).toMatchObject({
+      ocr_enabled: false,
+      parse_method: 'stale-model@provider',
+    });
     expect(result.image).not.toHaveProperty('lang');
     expect(result.image).not.toHaveProperty('system_prompt');
     // output_format is retired: the Go Parser normalizes every family to
@@ -698,11 +708,13 @@ describe('transformParserParams DeepDoc instance selection', () => {
       'Parser:primary': {
         pdf: {
           parse_method: 'deepdoc',
-          deepdoc_instance_id: 'tenant-model-id',
+          layout_recognizer: 'tenant-model-id',
         },
         image: {
           ocr_enabled: true,
-          deepdoc_instance_id: 'deepdoc@default@infiniflow',
+          parse_method: 'deepdoc',
+          layout_recognizer: 'deepdoc@default@infiniflow',
+          image_vision_model_id: '',
         },
       },
     };
@@ -714,5 +726,73 @@ describe('transformParserParams DeepDoc instance selection', () => {
     };
     const stored = JSON.parse(JSON.stringify(normalizeParserConfig(saved)));
     expect(stored).toMatchObject(config);
+  });
+});
+
+describe('transformParserParams unified image contract', () => {
+  // The save serializer is a whitelist. A new field can be loaded and rendered
+  // correctly yet silently dropped here — the fixture below makes that failure
+  // observable by asserting the full unified contract survives save + reload.
+  it('round-trips every unified image field and retires the legacy keys', () => {
+    const result: Record<string, any> = transformParserParams({
+      enable_vision_enhancement: false,
+      setups: [
+        {
+          fileFormat: FileType.Image,
+          ocr_enabled: true,
+          parse_method: 'paddleocr',
+          layout_recognizer: 'model-b',
+          image_vision_model_id: '',
+        },
+      ],
+    } as any);
+    expect(result.image).toMatchObject({
+      ocr_enabled: true,
+      parse_method: 'paddleocr',
+      layout_recognizer: 'model-b',
+      image_vision_model_id: '',
+    });
+    // Adversarial: the retired keys must not be re-emitted by the serializer.
+    expect(result.image).not.toHaveProperty('ocr_model_id');
+    expect(result.image).not.toHaveProperty('deepdoc_instance_id');
+
+    const reloaded = transformApiConfigToForm(
+      Operator.Parser,
+      JSON.parse(JSON.stringify(result)),
+    );
+    const savedAgain: Record<string, any> = transformParserParams(
+      reloaded as any,
+    );
+    expect(savedAgain.image).toEqual(result.image);
+  });
+
+  // Coupled-field pair: a per-image VLM override only makes sense with OCR off.
+  // Assert both halves of the pair survive a full save/reload cycle.
+  it('preserves a per-image VLM override with OCR off through save and reload', () => {
+    const result: Record<string, any> = transformParserParams({
+      enable_vision_enhancement: true,
+      setups: [
+        {
+          fileFormat: FileType.Image,
+          ocr_enabled: false,
+          parse_method: 'deepdoc',
+          layout_recognizer: '',
+          image_vision_model_id: 'per-image@Provider',
+        },
+      ],
+    } as any);
+    expect(result.image).toMatchObject({
+      ocr_enabled: false,
+      parse_method: 'deepdoc',
+      image_vision_model_id: 'per-image@Provider',
+    });
+    const reloaded = transformApiConfigToForm(
+      Operator.Parser,
+      JSON.parse(JSON.stringify(result)),
+    );
+    const savedAgain: Record<string, any> = transformParserParams(
+      reloaded as any,
+    );
+    expect(savedAgain.image).toEqual(result.image);
   });
 });

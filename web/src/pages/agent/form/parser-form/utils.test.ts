@@ -192,18 +192,28 @@ describe('parser-form utils', () => {
       expect(normalized.setups[0]).toEqual({
         fileFormat: FileType.Image,
         ocr_enabled: true,
+        parse_method: 'deepdoc',
+        layout_recognizer: '',
+        image_vision_model_id: '',
       });
       // An empty parse_method also selects OCR.
       expect(
         normalizeParserFormValues({
           setups: [{ fileFormat: FileType.Image, parse_method: '' }],
         }).setups[0],
-      ).toEqual({ fileFormat: FileType.Image, ocr_enabled: true });
+      ).toEqual({
+        fileFormat: FileType.Image,
+        ocr_enabled: true,
+        parse_method: 'deepdoc',
+        layout_recognizer: '',
+        image_vision_model_id: '',
+      });
     });
 
-    it('ignores a stale parse_method once the switch shape is present', () => {
-      // Mirrors the backend: ocr_enabled present means parse_method is dead
-      // data. Hoisting it would overwrite the model the user picked globally.
+    it('preserves an invalid engine token instead of silently rewriting it', () => {
+      // An invalid token is a contract violation that the schema and backend
+      // reject. Silently rewriting it to deepdoc would hide the error, so the
+      // normalizer keeps it verbatim and the global model stays untouched.
       const normalized = normalizeParserFormValues({
         vlm: { llm_id: 'qwen-vl@DashScope', system_prompt: '' },
         setups: [
@@ -221,26 +231,72 @@ describe('parser-form utils', () => {
       expect(normalized.setups[0]).toEqual({
         fileFormat: FileType.Image,
         ocr_enabled: true,
+        parse_method: 'abandoned-model@provider',
+        layout_recognizer: '',
+        image_vision_model_id: '',
       });
     });
 
-    it('lifts a legacy image model reference onto the global vlm and turns OCR off', () => {
+    it('moves a legacy image model reference into the per-image field and leaves the global model untouched', () => {
       const normalized = normalizeParserFormValues({
+        vlm: { llm_id: 'global-vlm@Provider', system_prompt: '' },
         setups: [
           { fileFormat: FileType.Image, parse_method: 'gpt-4o@OpenAI' },
           { fileFormat: FileType.PDF },
         ],
       });
-      // Deliberate precedence: the canvas encodes a model choice, so it wins
-      // even over an already-selected global model rather than being dropped.
+      // The legacy reference was always a per-image override; hoisting it onto
+      // the global model made families fight over one field. Keep the global
+      // choice and store the override on the image setup itself.
       expect(normalized.vlm).toEqual({
-        llm_id: 'gpt-4o@OpenAI',
+        llm_id: 'global-vlm@Provider',
         system_prompt: '',
       });
       expect(normalized.setups[0]).toEqual({
         fileFormat: FileType.Image,
         ocr_enabled: false,
+        parse_method: 'deepdoc',
+        layout_recognizer: '',
+        image_vision_model_id: 'gpt-4o@OpenAI',
       });
+    });
+
+    it('migrates a legacy ocr_model_id onto the paddleocr engine and keeps no retired keys', () => {
+      const normalized = normalizeParserFormValues({
+        setups: [
+          {
+            fileFormat: FileType.Image,
+            ocr_enabled: true,
+            ocr_model_id: 'model-b',
+            deepdoc_instance_id: 'inst-42',
+          },
+        ],
+      });
+      expect(normalized.setups[0]).toEqual({
+        fileFormat: FileType.Image,
+        ocr_enabled: true,
+        parse_method: 'paddleocr',
+        layout_recognizer: 'model-b',
+        image_vision_model_id: '',
+      });
+    });
+
+    it('preserves new-contract fields through a load/save round-trip', () => {
+      const values = {
+        vlm: { llm_id: 'global-vlm@Provider', system_prompt: '' },
+        setups: [
+          {
+            fileFormat: FileType.Image,
+            ocr_enabled: false,
+            parse_method: 'deepdoc',
+            layout_recognizer: 'inst-1',
+            image_vision_model_id: 'per-image@Provider',
+          },
+        ],
+      };
+      const normalized = normalizeParserFormValues(values);
+      expect(normalized.setups[0]).toEqual(values.setups[0]);
+      expect(normalizeParserFormValues(normalized)).toEqual(normalized);
     });
 
     it('drops a legacy image language: nothing reads it any more', () => {
@@ -264,6 +320,9 @@ describe('parser-form utils', () => {
       expect(normalized.setups[0]).toEqual({
         fileFormat: FileType.Image,
         ocr_enabled: true,
+        parse_method: 'deepdoc',
+        layout_recognizer: '',
+        image_vision_model_id: '',
       });
       expect(normalizeParserFormValues(normalized)).toEqual(normalized);
     });
@@ -278,6 +337,9 @@ describe('parser-form utils', () => {
       expect(normalized.setups[0]).toEqual({
         fileFormat: FileType.Image,
         ocr_enabled: true,
+        parse_method: 'deepdoc',
+        layout_recognizer: '',
+        image_vision_model_id: '',
       });
     });
 
@@ -298,6 +360,9 @@ describe('parser-form utils', () => {
       expect(normalized.setups[0]).toEqual({
         fileFormat: FileType.Image,
         ocr_enabled: true,
+        parse_method: 'deepdoc',
+        layout_recognizer: '',
+        image_vision_model_id: '',
       });
     });
 
@@ -316,6 +381,9 @@ describe('parser-form utils', () => {
       expect(normalized.setups[0]).toEqual({
         fileFormat: FileType.Image,
         ocr_enabled: false,
+        parse_method: 'deepdoc',
+        layout_recognizer: '',
+        image_vision_model_id: '',
       });
     });
 
