@@ -66,7 +66,7 @@ const DocumentViewer = () => {
       <CadPreview className="!h-dvh p-5" fileType={ext ?? ''} url={api} />
       <VisioPreview className="!h-dvh p-5" fileType={ext ?? ''} url={api} />
       {(ext === 'xlsx' || ext === 'xls') && (
-        <ExcelCsvPreviewer fileType={ext} url={api} />
+        <ExcelCsvPreviewer url={api}></ExcelCsvPreviewer>
       )}
       {ext === 'csv' && (
         <section className="m-1">

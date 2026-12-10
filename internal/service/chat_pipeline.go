@@ -253,7 +253,11 @@ type TurnUsage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
-	LLMCalls         int `json:"llm_calls"`
+	// CachedInputTokens is the part of PromptTokens the provider served from its
+	// prompt cache. Omitted when the backend does not report the split, rather
+	// than written as a zero that reads like "nothing was cached".
+	CachedInputTokens int `json:"cached_input_tokens,omitempty"`
+	LLMCalls          int `json:"llm_calls"`
 	// LLMTurns is the per-call split the aggregate above sums up: one entry per
 	// LLM call (ReAct iteration, repair turn, audit pass, synthesis), with its
 	// input/output tokens, the model that served it and when it started. A

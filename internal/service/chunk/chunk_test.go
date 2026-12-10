@@ -2060,6 +2060,33 @@ func TestRemoveChunksReturnsStatsError(t *testing.T) {
 	}
 }
 
+// TestRemoveChunksLeavesNoNoteWithoutDatasetHistory pins what the note is for: a
+// removal is only repairable where a timeline exists, so a build that keeps no
+// dataset history reserves no number and leaves nothing pending.
+func TestRemoveChunksLeavesNoNoteWithoutDatasetHistory(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+
+	svc := &ChunkService{
+		docEngine: &parseTestDocEngine{deleteChunksCount: 1},
+		kbDAO:     dao.NewKnowledgebaseDAO(),
+	}
+	if _, err := svc.RemoveChunks(chunkTestContext(t, "user-1", "tenant-1"), &service.RemoveChunksRequest{
+		DatasetID: "kb-1",
+		DocID:     "doc-1",
+		ChunkIDs:  []string{"chunk-1"},
+	}); err != nil {
+		t.Fatalf("RemoveChunks() error = %v", err)
+	}
+
+	if pending := testPendingProjectionIntents(t, db); pending != 0 {
+		t.Fatalf("pending intents = %d, want none without a dataset history", pending)
+	}
+}
+
 func TestDecrementChunkStatsClampsCounters(t *testing.T) {
 	db := setupChunkTestDB(t)
 	pushChunkTestDB(t, db)
@@ -2123,13 +2150,17 @@ func setupChunkTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(
+	models := []interface{}{
 		&entity.UserTenant{},
 		&entity.Knowledgebase{},
 		&entity.Document{},
 		&entity.Task{},
 		&entity.IngestionTask{},
-	); err != nil {
+	}
+	// The visibility switch leaves its notes in the projection table before the
+	// engine write, and only an enterprise build has that table.
+	models = append(models, chunkIntentTestModels()...)
+	if err := db.AutoMigrate(models...); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
 	migrateChunkVersionTableEE(t, db)
@@ -2635,7 +2666,9 @@ func TestSwitchChunksUpdatesDocEngineWithAvailableInt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
+	models := []interface{}{&entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}}
+	models = append(models, chunkIntentTestModels()...)
+	if err := db.AutoMigrate(models...); err != nil {
 		t.Fatalf("failed to migrate sqlite: %v", err)
 	}
 	migrateChunkVersionTableEE(t, db)

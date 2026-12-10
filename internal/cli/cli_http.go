@@ -579,6 +579,8 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.DevCreateChunkStoreCommand(commandCount, cmd)
 	case "dev_drop_chunk_store":
 		return c.DevDropChunkStoreCommand(commandCount, cmd)
+	case "api_resync_dataset":
+		return c.APIResyncDatasetCommand(commandCount, cmd)
 	case "dev_create_metadata_store":
 		return c.DevCreateMetadataStoreCommand(commandCount, cmd)
 	case "dev_drop_metadata_store":

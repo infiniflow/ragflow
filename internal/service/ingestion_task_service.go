@@ -488,7 +488,7 @@ func (s *IngestionTaskService) RequestStop(ctx context.Context, taskID string) (
 func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.IngestionTask, allowed []string) (*entity.IngestionTask, error) {
 	switch stopTargetStatus(task.Status) {
 	case common.STOPPED:
-		stopped, err := s.transitionToWithRun(ctx, dao.DB, task.ID, []string{common.CREATED, common.SCHEDULED}, common.STOPPED, "")
+		stopped, err := s.transitionToWithRun(ctx, dao.DB, task, []string{common.CREATED, common.SCHEDULED}, common.STOPPED, "")
 		if err != nil {
 			// The CAS can lose a race with the worker promoting the task to
 			// RUNNING between the caller's read and this transition. The
@@ -530,22 +530,47 @@ func stopTargetStatus(status string) string {
 }
 
 // transitionToWithRun applies the shared status CAS, optionally bound to one run.
-func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm.DB, taskID string, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
+func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm.DB, task *entity.IngestionTask, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
+	if task == nil {
+		return nil, errors.New("cannot transition a nil ingestion task")
+	}
+	var transitioned *entity.IngestionTask
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "sqlite" {
+			// SQLite ignores FOR UPDATE; acquire its writer lock before reading.
+			if err := tx.Exec("UPDATE ingestion_task SET id = id WHERE id = ?", task.ID).Error; err != nil {
+				return err
+			}
+		}
+		current, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, task.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return common.ErrTaskNotFound
+		}
+		if err != nil {
+			return err
+		}
+		transitioned, err = s.transitionLockedTask(ctx, tx, current, fromStatuses, to, pipelineLogID)
+		return err
+	})
+	return transitioned, err
+}
+
+// transitionLockedTask requires the caller to hold the task row lock.
+func (s *IngestionTaskService) transitionLockedTask(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
 	for _, from := range fromStatuses {
 		if err := validateTransition(from, to); err != nil {
-			return nil, &InvalidTaskTransitionError{TaskID: taskID, From: from, To: to}
+			return nil, &InvalidTaskTransitionError{TaskID: task.ID, From: from, To: to}
 		}
 	}
-	query := db
+	query := tx
 	if pipelineLogID != "" {
 		query = query.Where("pipeline_log_id = ?", pipelineLogID)
 	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, taskID, fromStatuses, to)
+	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, task.ID, fromStatuses, to)
 	if err != nil {
 		return nil, err
 	}
-	// Read through the supplied handle: a transaction may own the only connection.
-	task, err := s.ingestionTaskDAO.GetByID(ctx, db, taskID)
+	current, err := s.ingestionTaskDAO.GetByID(ctx, tx, task.ID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.ErrTaskNotFound
 	}
@@ -553,9 +578,9 @@ func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm
 		return nil, err
 	}
 	if !updated {
-		return nil, &TaskStatusConflictError{TaskID: taskID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: task.Status}
+		return nil, &TaskStatusConflictError{TaskID: task.ID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: current.Status}
 	}
-	return task, nil
+	return current, nil
 }
 
 func (s *IngestionTaskService) finishQueuedTaskStop(ctx context.Context, task *entity.IngestionTask) {
@@ -932,7 +957,11 @@ func (s *IngestionTaskService) newTaskStatusConflictError(ctx context.Context, t
 }
 
 func (s *IngestionTaskService) transitionFrom(ctx context.Context, taskID string, fromStatuses []string, to string) (*entity.IngestionTask, error) {
-	return s.transitionToWithRun(ctx, dao.DB, taskID, fromStatuses, to, "")
+	task, err := s.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return s.transitionToWithRun(ctx, dao.DB, task, fromStatuses, to, "")
 }
 
 func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to string) (*entity.IngestionTask, error) {
@@ -947,15 +976,7 @@ func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to
 		}
 		return task, err
 	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, dao.DB, taskID, []string{task.Status}, to)
-	if err != nil {
-		return nil, err
-	}
-	if !updated {
-		return nil, s.newTaskStatusConflictError(ctx, taskID, task.Status, to)
-	}
-	task.Status = to
-	return task, nil
+	return s.transitionToWithRun(ctx, dao.DB, task, []string{task.Status}, to, "")
 }
 
 func (s *IngestionTaskService) CreateAndEnqueue(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {
@@ -1159,6 +1180,57 @@ func (s *IngestionTaskService) ScheduleCreatedTasks(ctx context.Context) error {
 		}
 	}
 	return recoveryErr
+}
+
+// RepublishStaleScheduledTasks republishes SCHEDULED tasks whose last status
+// write predates beforeMillis.
+//
+// A SCHEDULED row can outlive its broker message: JetStream stops redelivering
+// after MaxDeliver, or the row was routed to a lane no ingestor drains. The row
+// is then stranded — no consumer will ever see it again, and the document
+// cannot be re-parsed because the ingest path treats SCHEDULED as in-flight.
+//
+// The caller must only invoke this while the broker holds no pending or
+// unacknowledged messages. A SCHEDULED row that is merely waiting in a backlog
+// is legitimate, and claimTask deduplicates only within one process, so
+// republishing it would let a second ingestor execute the same document.
+//
+// ClaimStaleStatus makes the republish exclusive across ingestor replicas.
+func (s *IngestionTaskService) RepublishStaleScheduledTasks(ctx context.Context, beforeMillis int64, batchSize int, kbCache map[string]*entity.Knowledgebase) (int, error) {
+	tasks, err := s.ingestionTaskDAO.ListByStatusUpdatedBefore(ctx, dao.DB, common.SCHEDULED, beforeMillis, batchSize)
+	if err != nil {
+		return 0, err
+	}
+	if kbCache == nil {
+		kbCache = make(map[string]*entity.Knowledgebase)
+	}
+
+	republished := 0
+	for _, task := range tasks {
+		// Read the clock per task: a batch can spend time publishing earlier
+		// rows, and a claim stamped with the batch start would already look
+		// stale to another ingestor by the time it was written.
+		nowMillis := time.Now().UnixMilli()
+		won, err := s.ingestionTaskDAO.ClaimStaleStatus(ctx, dao.DB, task.ID, common.SCHEDULED, beforeMillis, nowMillis)
+		if err != nil {
+			common.Warn(fmt.Sprintf("claim stranded SCHEDULED task %s: %v", task.ID, err))
+			continue
+		}
+		if !won {
+			continue
+		}
+		subject, err := s.enqueueTask(ctx, task, kbCache)
+		if err != nil {
+			// Keep the row SCHEDULED. The claim already pushed update_time
+			// forward, which spaces retries out, and a transient broker outage
+			// must not mark queued work FAILED.
+			common.Warn(fmt.Sprintf("republish stranded SCHEDULED task %s: %v", task.ID, err))
+			continue
+		}
+		republished++
+		common.Warn(fmt.Sprintf("republished stranded SCHEDULED task %s for document %s on subject %s", task.ID, task.DocumentID, subject))
+	}
+	return republished, nil
 }
 
 // settlePublishFailure closes the already-numbered run after a broker publish

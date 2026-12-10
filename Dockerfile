@@ -16,11 +16,13 @@ FROM ubuntu:24.04 AS base
 USER root
 SHELL ["/bin/bash", "-c"]
 
-ARG NEED_MIRROR=0
+ARG NEED_MIRROR=1
 
 #Optional parameter
-#If set NEED_MIRROR=1, and set GITEE_TOKEN="xxxxx" , donwload source from gitee.
-#If don't set GITEE_TOKEN , download from github
+#NEED_MIRROR=1 (the default) points apt at mirrors.aliyun.com and clones the resource
+#repository from gitee. Set NEED_MIRROR=0 to use the upstream origins instead.
+#GITEE_TOKEN is optional: gitee only needs it when it stops serving the repository
+#anonymously.
 ARG GITEE_TOKEN
 
 WORKDIR /ragflow
@@ -94,7 +96,14 @@ RUN --mount=type=bind,from=infiniflow/ragflow_deps:latest,source=/NotoSansCJKsc-
     cp /tmp/NotoSansCJKsc-VF.ttf /usr/local/share/fonts/truetype/noto/NotoSansCJKsc-VF.ttf
 
 # Setup apt
+#
+# The package indexes and the downloaded .deb files live in cache mounts, so the
+# later apt steps in this stage reuse them instead of fetching them again. Because
+# both directories are cache mounts, nothing from them is committed to the image
+# and no cleanup is needed at the end of a step; an `apt-get clean` would empty the
+# archives cache and defeat the reuse.
 RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=ragflow_apt_lists,target=/var/lib/apt/lists,sharing=locked \
     if [ "$NEED_MIRROR" == "1" ]; then \
         # CI runners may inject a proxy whose TLS certificate is not trusted inside
         # the fresh Ubuntu base image yet. Keep the Ubuntu mirror on HTTP here so
@@ -107,8 +116,7 @@ RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
     chmod 1777 /tmp && \
     apt update && \
     apt --no-install-recommends install -y ca-certificates curl vim unzip iproute2 fonts-dejavu fonts-crosextra-carlito fonts-liberation fontconfig && \
-    fc-cache -f && \
-    rm -rf /var/lib/apt/lists/* && apt-get clean
+    fc-cache -f
 
 # Download resource from GitHub to /usr/share/infinity
 # Ship only the directories required by the runtime tokenizer:
@@ -116,28 +124,32 @@ RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
 #   opencc  - Traditional/Simplified Chinese conversion
 #   wordnet - WordNet resources
 RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=ragflow_apt_lists,target=/var/lib/apt/lists,sharing=locked \
     apt-get update && \
     apt-get install -y --no-install-recommends git && \
     mkdir -p /usr/share/infinity/resource && \
     if [ "$NEED_MIRROR" == "1" ]; then \
+        # Mirror mode means the GitHub origin is slow or unreachable from here, so take
+        # the domestic mirror. GITEE_TOKEN is optional: it is only needed if gitee
+        # stops serving the repository anonymously.
+        repo="https://gitee.com/infiniflow/resource"; \
         if [ -n "$GITEE_TOKEN" ]; then \
-            git clone --depth 1 --single-branch "https://oauth2:${GITEE_TOKEN}@gitee.com/infiniflow/resource" /tmp/resource; \
-        else \
-            git clone --depth 1 --single-branch https://github.com/infiniflow/resource.git /tmp/resource; \
+            repo="https://oauth2:${GITEE_TOKEN}@gitee.com/infiniflow/resource"; \
         fi; \
     else \
-        git clone --depth 1 --single-branch https://github.com/infiniflow/resource.git /tmp/resource; \
+        repo="https://github.com/infiniflow/resource.git"; \
     fi && \
+    git clone --depth 1 --single-branch "$repo" /tmp/resource && \
     for d in rag opencc wordnet; do \
         cp -r "/tmp/resource/$d" /usr/share/infinity/resource/; \
     done && \
     rm -rf /tmp/resource && \
     apt-get purge -y git && \
-    apt-get autoremove -y && \
-    rm -rf /var/lib/apt/lists/* && apt-get clean
+    apt-get autoremove -y
 
 ARG NGINX_VERSION=1.31.10-1~noble
 RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=ragflow_apt_lists,target=/var/lib/apt/lists,sharing=locked \
     apt -o Acquire::Retries=5 update && \
     apt -o Acquire::Retries=5 install -y --no-install-recommends gnupg && \
     mkdir -p /etc/apt/keyrings && \
@@ -147,8 +159,7 @@ RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
     apt -o Acquire::Retries=5 install -y --no-install-recommends nginx=${NGINX_VERSION} && \
     apt-mark hold nginx && \
     apt-get purge -y gnupg && \
-    apt-get autoremove -y && \
-    rm -rf /var/lib/apt/lists/* && apt-get clean
+    apt-get autoremove -y
 
 
 # ── web-builder stage ──
