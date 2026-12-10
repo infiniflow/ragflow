@@ -534,11 +534,6 @@ func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm
 	if task == nil {
 		return nil, errors.New("cannot transition a nil ingestion task")
 	}
-	for _, from := range fromStatuses {
-		if err := validateTransition(from, to); err != nil {
-			return nil, &InvalidTaskTransitionError{TaskID: task.ID, From: from, To: to}
-		}
-	}
 	var transitioned *entity.IngestionTask
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "sqlite" {
@@ -547,7 +542,6 @@ func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm
 				return err
 			}
 		}
-		// Binding and retry also lock this row. Capture identity while holding it.
 		current, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, task.ID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return common.ErrTaskNotFound
@@ -555,29 +549,38 @@ func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm
 		if err != nil {
 			return err
 		}
-		query := tx
-		if pipelineLogID != "" {
-			query = query.Where("pipeline_log_id = ?", pipelineLogID)
-		}
-		updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, task.ID, fromStatuses, to)
-		if err != nil {
-			return err
-		}
-		if !updated {
-			current, err = s.ingestionTaskDAO.GetByID(ctx, tx, task.ID)
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return common.ErrTaskNotFound
-			}
-			if err != nil {
-				return err
-			}
-			return &TaskStatusConflictError{TaskID: task.ID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: current.Status}
-		}
-		// Reload under the lock to include hook-maintained timestamps, never a retry.
-		transitioned, err = s.ingestionTaskDAO.GetByID(ctx, tx, task.ID)
+		transitioned, err = s.transitionLockedTask(ctx, tx, current, fromStatuses, to, pipelineLogID)
 		return err
 	})
 	return transitioned, err
+}
+
+// transitionLockedTask requires the caller to hold the task row lock.
+func (s *IngestionTaskService) transitionLockedTask(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
+	for _, from := range fromStatuses {
+		if err := validateTransition(from, to); err != nil {
+			return nil, &InvalidTaskTransitionError{TaskID: task.ID, From: from, To: to}
+		}
+	}
+	query := tx
+	if pipelineLogID != "" {
+		query = query.Where("pipeline_log_id = ?", pipelineLogID)
+	}
+	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, task.ID, fromStatuses, to)
+	if err != nil {
+		return nil, err
+	}
+	current, err := s.ingestionTaskDAO.GetByID(ctx, tx, task.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.ErrTaskNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !updated {
+		return nil, &TaskStatusConflictError{TaskID: task.ID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: current.Status}
+	}
+	return current, nil
 }
 
 func (s *IngestionTaskService) finishQueuedTaskStop(ctx context.Context, task *entity.IngestionTask) {
