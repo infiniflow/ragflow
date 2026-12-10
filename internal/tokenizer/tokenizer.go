@@ -495,30 +495,16 @@ func Close() {
 // withAnalyzer acquires an analyzer instance, applies the given language
 // (with "" mapping to defaultLanguage), and executes fn.
 func withAnalyzer(lang string, fn func(*rag.Analyzer) error) error {
-	// Load the pool once and use that pointer for both acquire and release, so a
-	// concurrent Init cannot swap the global pool between the two.
-	pool := globalPool.Load()
-	if pool == nil {
-		return fmt.Errorf("tokenizer pool not initialized")
-	}
-
-	instance, err := pool.acquire()
-	if err != nil {
-		return err
-	}
-	defer pool.release(instance)
-
-	if lang == "" {
-		lang = defaultLanguage
-	}
-	instance.analyzer.SetLanguage(lang)
-
-	return fn(instance.analyzer)
+	_, err := withAnalyzerResult(lang, func(analyzer *rag.Analyzer) (struct{}, error) {
+		return struct{}{}, fn(analyzer)
+	})
+	return err
 }
 
 // withAnalyzerResult is the result-returning variant of withAnalyzer.
 func withAnalyzerResult[T any](lang string, fn func(*rag.Analyzer) (T, error)) (T, error) {
 	var result T
+	// Pin the pool so a concurrent Init cannot separate acquisition and release.
 	pool := globalPool.Load()
 	if pool == nil {
 		return result, fmt.Errorf("tokenizer pool not initialized")
@@ -530,10 +516,12 @@ func withAnalyzerResult[T any](lang string, fn func(*rag.Analyzer) (T, error)) (
 	}
 	defer pool.release(instance)
 
-	if lang == "" {
-		lang = defaultLanguage
+	// The C ABI leaves the current language in place for unsupported languages.
+	// Reset the pooled instance so such requests always get English.
+	instance.analyzer.SetLanguage(defaultLanguage)
+	if lang != "" && lang != defaultLanguage {
+		instance.analyzer.SetLanguage(lang)
 	}
-	instance.analyzer.SetLanguage(lang)
 
 	return fn(instance.analyzer)
 }

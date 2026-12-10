@@ -35,10 +35,10 @@ find_source() {
   local candidate
   for candidate in \
     "${RAGFLOW_RESOURCE_DIR:-}" \
+    "$repo_root/bin/resource" \
     "$repo_root/resource" \
     "$repo_root/../resource" \
     "$repo_root/../../resource" \
-    "$repo_root/bin/resource" \
     "$HOME/.ragflow/resource" \
     /usr/share/infinity/resource; do
     [ -n "$candidate" ] && [ -f "$candidate/$marker" ] || continue
@@ -56,14 +56,12 @@ Looked for a directory containing $marker in:
     \$RAGFLOW_RESOURCE_DIR, $repo_root/{resource,bin/resource,../resource,../../resource},
     ~/.ragflow/resource, /usr/share/infinity/resource
 
-This tree is not one of the downloads: deps/download_deps.py fetches DeepDoc
-weights and tokenizer assets, and the Go native libraries come from the release
-bundles, but the analyzer dictionaries (rag/, wordnet/, opencc/) are a separate
-data checkout. Clone it next to this repository (or into ./resource) and retry:
+On Linux/macOS, build.sh --desktop provisions dictionaries from infinity-dev
+and links bin/resource. For a source build, set RAGFLOW_RESOURCE_DIR or clone
+the dictionaries into ./resource and retry:
 
     git clone --depth 1 https://gitee.com/infiniflow/resource.git resource
 
-Or point RAGFLOW_RESOURCE_DIR at an existing tree.
 EOF
   exit 1
 fi
