@@ -1341,7 +1341,7 @@ func TestDecodeSearchAPIWebSearchResultsAcceptsMissingResults(t *testing.T) {
 
 // The response bodies follow the shapes returned by the live /search endpoint.
 func TestRetrieveOctenWebSearchSendsBearerKeyAndUsesHighlights(t *testing.T) {
-	var requestBody map[string]interface{}
+	requestBodies := make(chan map[string]interface{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			t.Errorf("method = %q, want POST", r.Method)
@@ -1352,13 +1352,15 @@ func TestRetrieveOctenWebSearchSendsBearerKeyAndUsesHighlights(t *testing.T) {
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
 			t.Errorf("Content-Type = %q, want application/json", got)
 		}
-		if got := r.Header.Get("User-Agent"); got == "" {
-			t.Error("User-Agent is empty")
+		if got := r.Header.Get("User-Agent"); got != "ragflow-web-search" {
+			t.Errorf("User-Agent = %q, want ragflow-web-search", got)
 		}
+		var requestBody map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
 			t.Errorf("decode request: %v", err)
 			return
 		}
+		requestBodies <- requestBody
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"code": 0,
@@ -1380,6 +1382,7 @@ func TestRetrieveOctenWebSearchSendsBearerKeyAndUsesHighlights(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retrieve Octen web search: %v", err)
 	}
+	requestBody := <-requestBodies
 	if requestBody["query"] != "What is RAGFlow?" {
 		t.Fatalf("query = %#v", requestBody["query"])
 	}
@@ -1394,11 +1397,13 @@ func TestRetrieveOctenWebSearchSendsBearerKeyAndUsesHighlights(t *testing.T) {
 }
 
 func TestRetrieveOctenWebSearchTruncatesLongQueries(t *testing.T) {
-	var requestBody map[string]interface{}
+	requestBodies := make(chan map[string]interface{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var requestBody map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
+		requestBodies <- requestBody
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":0,"msg":"success","data":{"results":[]}}`))
 	}))
@@ -1410,7 +1415,7 @@ func TestRetrieveOctenWebSearchTruncatesLongQueries(t *testing.T) {
 		t.Fatalf("retrieve Octen web search: %v", err)
 	}
 	// 500 is the Octen /search limit; a literal keeps the test tied to the API, not the constant.
-	sent, _ := requestBody["query"].(string)
+	sent, _ := (<-requestBodies)["query"].(string)
 	if sent != strings.Repeat("€", 500) {
 		t.Fatalf("query has %d runes, valid UTF-8 = %v; want 500 whole runes", utf8.RuneCountInString(sent), utf8.ValidString(sent))
 	}
@@ -1497,6 +1502,7 @@ func TestDecodeOctenWebSearchResultsRejectsMalformedContainers(t *testing.T) {
 		{name: "null response", body: `null`},
 		{name: "non-zero code", body: `{"code":500,"msg":"Internal error","data":{"results":[]}}`},
 		{name: "string code", body: `{"code":"0","data":{"results":[]}}`},
+		{name: "null code", body: `{"code":null,"data":{"results":[]}}`},
 		{name: "string data", body: `{"code":0,"data":"nope"}`},
 		{name: "null results", body: `{"code":0,"data":{"results":null}}`},
 		{name: "object results", body: `{"code":0,"data":{"results":{}}}`},
@@ -1512,12 +1518,20 @@ func TestDecodeOctenWebSearchResultsRejectsMalformedContainers(t *testing.T) {
 				t.Fatal("error is nil")
 			}
 			// Decode errors must not echo response data into the logs.
-			for _, leaked := range []string{"98765432109876543210987", "nope"} {
+			for _, leaked := range []string{"98765432109876543210987", "nope", "Internal error"} {
 				if strings.Contains(err.Error(), leaked) {
 					t.Fatalf("error %q contains response data %q", err, leaked)
 				}
 			}
 		})
+	}
+}
+
+// A 2xx body with a non-zero code keeps only the integer code; msg stays out of the error.
+func TestDecodeOctenWebSearchResultsReportsOnlyBusinessCode(t *testing.T) {
+	_, err := decodeOctenWebSearchResults([]byte(`{"code":4031,"msg":"msg-marker","data":{"results":[]}}`))
+	if err == nil || err.Error() != "octen: search failed (code 4031)" {
+		t.Fatalf("error = %v, want %q", err, "octen: search failed (code 4031)")
 	}
 }
 

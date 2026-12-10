@@ -1036,12 +1036,12 @@ func decodeOctenWebSearchResults(responseBody []byte) ([]octenWebSearchResult, e
 		return nil, fmt.Errorf("octen: response must be an object")
 	}
 	if codeValue, exists := envelope["code"]; exists {
-		var code int
-		if err := json.Unmarshal(codeValue, &code); err != nil {
+		var code *int
+		if err := json.Unmarshal(codeValue, &code); err != nil || code == nil {
 			return nil, fmt.Errorf("octen: response field code must be an integer")
 		}
-		if code != 0 {
-			return nil, fmt.Errorf("octen: search failed (code %d)", code)
+		if *code != 0 {
+			return nil, fmt.Errorf("octen: search failed (code %d)", *code)
 		}
 	}
 

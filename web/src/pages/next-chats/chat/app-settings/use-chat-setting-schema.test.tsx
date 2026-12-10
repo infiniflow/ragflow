@@ -100,3 +100,44 @@ describe('AnySearch settings schema', () => {
     }
   });
 });
+
+describe('Octen settings schema', () => {
+  it('preserves the Octen provider and key through save and reload', () => {
+    const { result } = renderHook(useChatSettingSchema);
+    const validated = result.current.parse({
+      ...DefaultSettings,
+      prompt_config: {
+        ...DefaultSettings.prompt_config,
+        web_search_provider: WebSearchProvider.Octen,
+        octen_api_key: 'octen-test',
+      },
+    });
+    const reloaded = JSON.parse(
+      JSON.stringify(removeUselessFieldsFromValues(validated, 'llm_setting.')),
+    );
+    expect(reloaded.prompt_config.web_search_provider).toBe(
+      WebSearchProvider.Octen,
+    );
+    expect(reloaded.prompt_config.octen_api_key).toBe('octen-test');
+    expect(result.current.safeParse(reloaded).success).toBe(true);
+    expect(hasWebSearchProvider(reloaded.prompt_config)).toBe(true);
+  });
+
+  it('rejects Octen without its own key even when another key is set', () => {
+    const { result } = renderHook(useChatSettingSchema);
+    const saved = result.current.safeParse({
+      ...DefaultSettings,
+      prompt_config: {
+        ...DefaultSettings.prompt_config,
+        web_search_provider: WebSearchProvider.Octen,
+        tavily_api_key: 'other-provider-key',
+      },
+    });
+    expect(saved.success).toBe(false);
+    if (!saved.success) {
+      expect(saved.error.issues).toContainEqual(
+        expect.objectContaining({ path: ['prompt_config', 'octen_api_key'] }),
+      );
+    }
+  });
+});
