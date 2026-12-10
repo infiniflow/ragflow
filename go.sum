@@ -440,8 +440,8 @@ github.com/hashicorp/vault-client-go v0.4.3/go.mod h1:4tDw7Uhq5XOxS1fO+oMtotHL7j
 github.com/hpcloud/tail v1.0.0/go.mod h1:ab1qPbhIpdTxEkNHXyeSf5vhxWSCs/tWer42PpOxQnU=
 github.com/infiniflow/gomsg v0.0.0-20260407083308-985c3a1a76b7 h1:/4UAJqF04Rs8bPfJHEUvOpmv6cxX2hKXHscMktRiskU=
 github.com/infiniflow/gomsg v0.0.0-20260407083308-985c3a1a76b7/go.mod h1:TCjWm+lo7de/zYHb8rHfVSaKxOP4tZNrnRUzkqV4r28=
-github.com/infiniflow/infinity/go v0.0.0-20261105024148-2fffa346354f h1:j2/H+/PoB1nrd2QcRUCYDB8pw4SGXa7Dv3lcIYn/2aQ=
-github.com/infiniflow/infinity/go v0.0.0-20261105024148-2fffa346354f/go.mod h1:hw3z5AwNFsGy1cdrE0Mfjot2y9jqVHTxBufUx9VzZ+0=
+github.com/infiniflow/infinity/go v0.0.0-20261210120121-448d5caba0c8 h1:qbYfDCK4KTlY2k8NGvtQxedjmBIjZLKoZdkLHn1yUrU=
+github.com/infiniflow/infinity/go v0.0.0-20261210120121-448d5caba0c8/go.mod h1:hw3z5AwNFsGy1cdrE0Mfjot2y9jqVHTxBufUx9VzZ+0=
 github.com/infiniflow/onnxruntime_go v1.29.0 h1:pI6v4Bcc7BJdKRF+ZZZkaf4HV6Of6Kl6XryaW2aGbGQ=
 github.com/infiniflow/onnxruntime_go v1.29.0/go.mod h1:dFFL0KdgeeEDXoE9cjrg/ipQg0wEvD0tkGIg2UH0jdE=
 github.com/infiniflow/pebbis v0.1.2 h1:RG1eNPTY6UmjbWC8+17rtI+vDkZrQSqB1/RvAe+PLOw=
