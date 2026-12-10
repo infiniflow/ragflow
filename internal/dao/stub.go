@@ -26,6 +26,16 @@ import (
 	"gorm.io/gorm"
 )
 
+// restoredParseMarkerExists answers false: the community edition keeps no chunk
+// history, so a restored document with no chunks has no parse marker to read.
+const restoredParseMarkerExists = "1 = 0"
+
+func mysqlColumnPolicyEE(table, column string) (kind, defaultValue string) { return "", "" }
+
+// mysqlFollowStoredNullabilityEE is empty in the community edition; the
+// enterprise-only group tables it covers do not exist here.
+var mysqlFollowStoredNullabilityEE = map[string]bool{}
+
 // tenantDAOTestExtraModels adds no tables beyond the community schema.
 func tenantDAOTestExtraModels() []interface{} { return nil }
 
@@ -36,6 +46,30 @@ func permissionDataModelsEE() []interface{} { return nil }
 // billingDataModelsEE returns no billing tables in the community edition.
 func billingDataModelsEE() []interface{} { return nil }
 
+// chunkVersionDataModelsEE returns no chunk history table in the community
+// edition.
+func chunkVersionDataModelsEE() []interface{} { return nil }
+
+// chunkVersionRuntimeModelsEE returns no chunk history table in the community
+// edition: it keeps no per-chunk edit history.
+func chunkVersionRuntimeModelsEE() []interface{} { return nil }
+
+// datasetVersionDataModelsEE returns no dataset history table in the community
+// edition.
+func datasetVersionDataModelsEE() []interface{} { return nil }
+
+// datasetVersionRuntimeModelsEE returns no dataset history table in the
+// community edition: it keeps no dataset versions.
+func datasetVersionRuntimeModelsEE() []interface{} { return nil }
+
+// intentDataModelsEE returns no write-intent tables in the community edition:
+// this build opens no intent, so there is nothing for a sweep to repair and no
+// table to keep.
+func intentDataModelsEE() []interface{} { return nil }
+
+// permissionRuntimeModelsEE adds no runtime authorization tables in OSS.
+func permissionRuntimeModelsEE() []interface{} { return nil }
+
 // migrateBillingSchemaEE is a no-op in the community edition.
 func migrateBillingSchemaEE(ctx context.Context, db *gorm.DB) error { return nil }
 
@@ -44,11 +78,6 @@ func migratePermissionDataEE(ctx context.Context, db *gorm.DB) error { return ni
 
 // initializeTenantDefaultRoleEE is a no-op in the community edition.
 func initializeTenantDefaultRoleEE(ctx context.Context, db *gorm.DB, tenant *entity.Tenant) error {
-	return nil
-}
-
-// ApplyDefaultTenantInviteEnabled is a no-op in the community edition.
-func ApplyDefaultTenantInviteEnabled(ctx context.Context, db *gorm.DB, tenant *entity.Tenant) error {
 	return nil
 }
 
@@ -78,3 +107,9 @@ type BillingSubscriptionDAO struct{}
 
 // NewBillingSubscriptionDAO creates the billing subscription DAO.
 func NewBillingSubscriptionDAO() *BillingSubscriptionDAO { return &BillingSubscriptionDAO{} }
+
+// fileCommitDataModelsEE returns no models in the community edition: the
+// workspace commit tables back wiki page history, which is enterprise-only.
+func fileCommitDataModelsEE() []interface{} {
+	return nil
+}

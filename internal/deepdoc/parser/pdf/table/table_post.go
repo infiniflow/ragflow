@@ -49,6 +49,7 @@ func createTableBoxFromItem(tbl *pdf.TableItem, html string) pdf.TextBox {
 		PageNumber:    pg,
 		HasPageNumber: len(tbl.Positions) > 0 && len(tbl.Positions[0].PageNumbers) > 0,
 		Pages:         mergedTablePages(tbl),
+		Positions:     tableRegionPositions(*tbl),
 		LayoutType:    pdf.LayoutTypeTable,
 	}
 }
@@ -71,10 +72,9 @@ func handleImageOnlyPDFs(tables []pdf.TableItem) []pdf.TextBox {
 	return out
 }
 
-// findTableAnchors finds the best insertion position for each table by finding
-// the spatially nearest non-table text box. Returns a list of (tableIndex, position)
-// pairs sorted by position.
-func findTableAnchors(boxes []pdf.TextBox, tables []pdf.TableItem) []struct{ ti, pos int } {
+// findTableAnchors maps each table index to its insertion position near the
+// closest non-table text box.
+func findTableAnchors(boxes []pdf.TextBox, tables []pdf.TableItem) map[int]int {
 	replacedByTable := make(map[int]int)
 
 	for ti := range tables {
@@ -121,13 +121,7 @@ func findTableAnchors(boxes []pdf.TextBox, tables []pdf.TableItem) []struct{ ti,
 		}
 	}
 
-	// Build the anchor list and sort by position
-	anchorList := make([]struct{ ti, pos int }, 0, len(replacedByTable))
-	for ti, pos := range replacedByTable {
-		anchorList = append(anchorList, struct{ ti, pos int }{ti, pos})
-	}
-	sort.Slice(anchorList, func(i, j int) bool { return anchorList[i].pos < anchorList[j].pos })
-	return anchorList
+	return replacedByTable
 }
 
 // buildTableHTMLs constructs HTML for each table, converting cells to page space first.
@@ -336,59 +330,6 @@ func indexTablePositions(tables []pdf.TableItem) (byPage map[int][]pagePosition,
 	return byPage, noPage, all
 }
 
-// MarkNoMergeTables traverses boxes in page order. When a caption, title, or
-// reference immediately follows a table, the preceding table is marked NoMerge
-// to prevent cross-page merge. Matches Python's nomerge_lout_no.
-func MarkNoMergeTables(boxes []pdf.TextBox, tables []pdf.TableItem) {
-	byPage, noPage, all := indexTablePositions(tables)
-	var lastTableTI int = -1
-	for i := range boxes {
-		lt := boxes[i].LayoutType
-		if lt == pdf.LayoutTypeTable {
-			// Restrict candidates to positions on this box's page, plus the
-			// page-agnostic positions. A box without page metadata (HasPageNumber
-			// false) falls back to the full set (boxOverlapsPositionPage skips
-			// the page check for it). Note we key on HasPageNumber, not on
-			// PageNumber == 0: page numbers are 0-based, so the legitimate first
-			// page carries PageNumber == 0 and must still be scoped to its page.
-			// The original cross-product keeps the highest-indexed table a box
-			// overlaps as lastTableTI. Candidates are not strictly ordered by
-			// table index here (page-specific positions on this page precede the
-			// page-agnostic noPage positions, which are appended last), so we must
-			// not blindly overwrite lastTableTI on every match: a lower-indexed
-			// page-agnostic table sitting at the tail would otherwise win over a
-			// higher-indexed page-specific table. Keep the maximum index instead,
-			// which is order-independent and reproduces the original semantics
-			// exactly. seen avoids re-testing a table whose positions span
-			// several slots on the page.
-			var cands []pagePosition
-			if !boxes[i].HasPageNumber {
-				cands = all
-			} else {
-				cands = append(cands, byPage[boxes[i].PageNumber]...)
-				cands = append(cands, noPage...)
-			}
-			lastTableTI = -1
-			seen := make(map[int]bool)
-			for _, c := range cands {
-				if seen[c.tableIdx] {
-					continue
-				}
-				if boxOverlapsPositionPage(boxes[i], tables[c.tableIdx].Positions[c.posIdx]) {
-					seen[c.tableIdx] = true
-					if c.tableIdx > lastTableTI {
-						lastTableTI = c.tableIdx
-					}
-				}
-			}
-			continue
-		}
-		if lastTableTI >= 0 && (lt == pdf.LayoutTypeTitle || lt == pdf.DLALabelTableCaption || lt == pdf.DLALabelFigureCaption || lt == pdf.LayoutTypeReference || IsCaptionBox(boxes[i].Text, lt)) {
-			tables[lastTableTI].NoMerge = true
-		}
-	}
-}
-
 // boxes must be post-TextMerge + post-VerticalMerge.  pdf.TableItem.Cells are in
 // crop pixel space; boxes are in PDF point space — conversion via Scale/CropOff.
 // replacement pairs a table index with the box index it replaces.
@@ -468,8 +409,6 @@ func ExtractTableAndReplace(boxes []pdf.TextBox, tables []pdf.TableItem) []pdf.T
 		return FilterBoxesByRemoveSet(boxes, removeSet)
 	}
 
-	MarkNoMergeTables(boxes, tables)
-
 	// Do NOT re-run MergeTablesAcrossPages here. The caller (Parser.buildLayout,
 	// parser.go:540) already merged tables with page-absolute Y coordinates and
 	// the real per-page medianHeights. Re-merging with nil page metadata would
@@ -489,13 +428,19 @@ func ExtractTableAndReplace(boxes []pdf.TextBox, tables []pdf.TableItem) []pdf.T
 	return processTablesWithReplacements(boxes, tables, removeSet, replacements)
 }
 
-// buildAndSortAnchors creates and sorts anchor list
+// buildAndSortAnchors orders tables by insertion position, using input table order for ties.
 func buildAndSortAnchors(anchors map[int]int) []struct{ ti, pos int } {
 	result := make([]struct{ ti, pos int }, 0, len(anchors))
 	for ti, pos := range anchors {
 		result = append(result, struct{ ti, pos int }{ti: ti, pos: pos})
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i].pos < result[j].pos })
+	sort.Slice(result, func(i, j int) bool {
+		a, b := result[i], result[j]
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		return a.ti < b.ti
+	})
 	return result
 }
 
@@ -528,12 +473,7 @@ func processTablesWithReplacements(
 func findTableAnchorsWithReplacements(boxes []pdf.TextBox, tables []pdf.TableItem,
 	replacements []replacement) map[int]int {
 
-	// First get anchors from findTableAnchors
-	anchorList := findTableAnchors(boxes, tables)
-	result := make(map[int]int, len(anchorList))
-	for _, a := range anchorList {
-		result[a.ti] = a.pos
-	}
+	result := findTableAnchors(boxes, tables)
 
 	// Fill in any missing tables using replacements
 	for ti := range tables {

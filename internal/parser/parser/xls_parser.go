@@ -58,7 +58,6 @@ func (p *XLSParser) ConfigureFromSetup(setup map[string]any) {
 	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
 	}
-	deprecatedHTML4Excel(setup, p.String())
 	deprecatedChunkRows(setup, p.String())
 	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
 		p.TCADPAPIServer = v
@@ -75,6 +74,9 @@ func (p *XLSParser) ConfigureFromSetup(setup map[string]any) {
 }
 
 func (p *XLSParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := checkWPSLicense(ctx, filename); err != nil {
+		return ParseResult{Err: err}
+	}
 	method := normalizeXLSXParseMethod(p.ParseMethod)
 	switch method {
 	case "tcadp":
@@ -83,12 +85,13 @@ func (p *XLSParser) ParseWithResult(ctx context.Context, filename string, data [
 			p.TCADPAPIServer, p.TCADPAPIKey,
 			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
 		)
-	case "", "excelize":
-		// Continue with the local Excelize parser.
+	case "", "excelize", "biff", "biff8":
+		// Continue with the local BIFF8 parser.
 	default:
-		return ParseResult{
-			Err: fmt.Errorf("unsupported XLS parse method: %q", p.ParseMethod),
-		}
+		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
+		// are meaningless for XLS; treat them as the default BIFF8 path,
+		// matching Python's behaviour where parse_method is irrelevant
+		// for spreadsheet processing.
 	}
 
 	items, sheetsCount, err := parseBIFF8Bytes(ctx, data)
@@ -112,17 +115,22 @@ func parseBIFF8Bytes(ctx context.Context, data []byte) ([]map[string]any, int, e
 	}
 	defer reader.Close()
 
+	mergesBySheet := biff8ReadWorksheetMerges(ctx, data)
 	sheetCount := reader.SheetCount()
 	items := make([]map[string]any, 0, sheetCount)
 	for sheetIndex := 0; reader.NextSheet(); sheetIndex++ {
 		if err := ctx.Err(); err != nil {
 			return nil, sheetCount, err
 		}
-		records, dataRows, headerRow := readBIFF8Records(ctx, reader)
+		var ranges []mergeRange
+		if sheetIndex < len(mergesBySheet) {
+			ranges = mergesBySheet[sheetIndex]
+		}
+		records, dataRows, headerRow := readBIFF8Records(ctx, reader, ranges)
 		if err := ctx.Err(); err != nil {
 			return nil, sheetCount, err
 		}
-		items = append(items, buildSheetItems(records, reader.SheetName(), sheetIndex+1, headerRow, dataRows, nil, nil)...)
+		items = append(items, buildSheetItems(records, reader.SheetName(), sheetIndex+1, headerRow, dataRows, nil, ranges)...)
 	}
 	if err := reader.Err(); err != nil {
 		return nil, sheetCount, fmt.Errorf("read BIFF workbook: %w", err)
@@ -130,11 +138,11 @@ func parseBIFF8Bytes(ctx context.Context, data []byte) ([]map[string]any, int, e
 	return items, sheetCount, nil
 }
 
-func readBIFF8Records(ctx context.Context, reader excel.Reader) ([][]string, []int, int) {
-	// The BIFF reader exposes cell values but not merged ranges, so .xls rows
-	// are emitted without ColSpan/RowSpan geometry. A vertical merge in a
-	// legacy workbook therefore stays a dense row with an empty slave cell;
-	// xlsx is the format that carries full merge geometry into TableData.
+func readBIFF8Records(ctx context.Context, reader excel.Reader, ranges []mergeRange) ([][]string, []int, int) {
+	// Skip leading blank rows so the first non-empty row remains the header,
+	// then retain subsequent empty rows so buildSheetItems / clampMergeRanges
+	// can keep vertical merge geometry intact across spacer rows inside a merge.
+	// Unmerged empty rows are dropped later by buildSheetItems.
 	type numberedRow struct {
 		number int
 		cells  []string
@@ -149,13 +157,18 @@ func readBIFF8Records(ctx context.Context, reader excel.Reader) ([][]string, []i
 		for col := range cells {
 			cells[col] = SpreadsheetCellString(reader.GetValue(col))
 		}
-		if rowIsEmpty(cells) {
+		if len(rows) == 0 && rowIsEmpty(cells) {
 			continue
 		}
 		rows = append(rows, numberedRow{number: reader.RowIndex() + 1, cells: cells})
 	}
 	if len(rows) == 0 {
 		return nil, nil, 0
+	}
+
+	headerRow := rows[0].number
+	if mergeTouchesRow(ranges, headerRow) {
+		padRowToWidth(&rows[0].cells, mergeExtentCol(ranges))
 	}
 
 	records := make([][]string, 0, len(rows))
@@ -166,7 +179,7 @@ func readBIFF8Records(ctx context.Context, reader excel.Reader) ([][]string, []i
 		dataRows = append(dataRows, row.number)
 	}
 	records = trimTrailingEmptyColumns(cleanIllegalControlChars(records))
-	return records, dataRows, rows[0].number
+	return records, dataRows, headerRow
 }
 
 // SpreadsheetCellString renders one BIFF cell as text: times use RFC3339,

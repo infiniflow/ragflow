@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"ragflow/internal/common"
+	"ragflow/internal/permission"
 	"strconv"
 	"strings"
 
@@ -87,6 +88,19 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 		return
 	}
 
+	if c.Query("type") == "filter" {
+		result, err := h.chatService.ListChatFilters(c.Request.Context())
+		if err != nil {
+			if respondPermissionErrorIf(c, err, false) {
+				return
+			}
+			common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
+			return
+		}
+		common.RespondSuccess(c, result, "success")
+		return
+	}
+
 	// `sort` supersedes the older pair, so a request it can order is not rejected
 	// for the spelling of an `orderby` that will not be read.
 	sortTerms := sortTermsFromQuery(c)
@@ -107,10 +121,15 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 	terms := orderTerms(sortTerms, orderBy, desc)
 
 	ownerIDs := getOwnerIDs(c)
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
 	ctx := c.Request.Context()
 
 	// List chats - default to valid status "1" (same as Python StatusEnum.VALID.value)
-	result, err := h.chatService.ListChats(ctx, "1", keywords, id, name, page, pageSize, terms, ownerIDs)
+	result, err := h.chatService.ListChats(ctx, "1", keywords, id, name, page, pageSize, terms, ownerIDs, permissionFilter)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, false) {
 			return
@@ -130,6 +149,9 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/chats [post]
 func (h *ChatHandler) Create(c *gin.Context) {
+	common.StartOperationLog(c, "create_chat")
+	defer common.FinishOperationLog(c)
+
 	user, errorCode, err := billingQuotaUser(c)
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
@@ -157,6 +179,7 @@ func (h *ChatHandler) Create(c *gin.Context) {
 		return
 	}
 
+	common.SetOperationResource(c, "chat_id", result["id"])
 	common.RespondSuccess(c, result, "success")
 }
 
@@ -174,6 +197,12 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
+	if strings.TrimSpace(req.SearchID) != "" {
+		common.StartOperationLog(c, "request_search_mindmap")
+		defer common.FinishOperationLog(c)
+		common.SetOperationResource(c, "search_id", req.SearchID)
+	}
+
 	if strings.TrimSpace(req.Question) == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "kb_ids and question are required")
 		return
@@ -207,6 +236,14 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 		return
 	}
 
+	var finishCompletion func(any, error)
+	if req.SearchID != "" {
+		logCtx := ctx
+		if modelTenantID != "" {
+			logCtx = permission.WithTenantID(ctx, modelTenantID)
+		}
+		finishCompletion = service.StartSearchCompletionLog(logCtx, req.SearchID, req.Question)
+	}
 	mindMap, err := runMindMap(ctx, mindMapRunConfig{
 		Question:      req.Question,
 		KbIDs:         kbIDs,
@@ -217,6 +254,9 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 		LLM:           h.modelFactory,
 		TenantSvc:     h.tenantSvc,
 	})
+	if finishCompletion != nil {
+		finishCompletion(mindMap, err)
+	}
 	if err != nil {
 		common.Warn("mindmap failed", zap.String("error", err.Error()))
 		common.RespondError(c, common.CodeOperatingError, err.Error())
@@ -226,6 +266,10 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 }
 
 func (h *ChatHandler) DeleteChat(c *gin.Context) {
+	common.StartOperationLog(c, "delete_chat")
+	defer common.FinishOperationLog(c)
+	common.SetOperationResource(c, "chat_id", c.Param("chat_id"))
+
 	chatID := c.Param("chat_id")
 	if chatID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "chat_id is required")
@@ -246,6 +290,9 @@ func (h *ChatHandler) DeleteChat(c *gin.Context) {
 
 // BulkDeleteChats soft deletes multiple chats owned by the current user.
 func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
+	common.StartOperationLog(c, "delete_chats")
+	defer common.FinishOperationLog(c)
+
 	if c.Request.Body == nil || c.Request.ContentLength == 0 {
 		common.RespondSuccess(c, map[string]interface{}{}, "success")
 		return
@@ -257,9 +304,12 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 		return
 	}
 
+	common.SetOperationResource(c, "chat_ids", req.IDs)
+	common.SetOperationResource(c, "delete_all", req.DeleteAll)
 	ctx := c.Request.Context()
 	if len(req.IDs) == 0 && !req.DeleteAll {
 		if req.ChatID != "" {
+			common.SetOperationResource(c, "chat_id", req.ChatID)
 			if err := h.chatService.DeleteChat(ctx, req.ChatID); err != nil {
 				if respondPermissionErrorIf(c, err, true) {
 					return
@@ -299,9 +349,6 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 // @Param chat_id path string true "chat ID"
 // @Success 200 {object} service.GetChatResponse
 // @Router /api/v1/chats/{chat_id} [get]
-// Reference: api/apps/restful_apis/chat_api.py::get_chat
-// Python implementation details:
-// - Route: @manager.route("/chats/<chat_id>", methods=["GET"])
 func (h *ChatHandler) GetChat(c *gin.Context) {
 	// Get chat_id from path parameter (same as Python <chat_id>)
 	chatID := c.Param("chat_id")
@@ -326,7 +373,9 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 	// The service already returns GetChatResponse with DatasetIDs and KBNames
 	result := map[string]interface{}{
 		"id":                         chat.ID,
+		"user_id":                    chat.UserID,
 		"tenant_id":                  chat.TenantID,
+		"operator_permission":        chat.OperatorPermission,
 		"name":                       chat.Name,
 		"description":                chat.Description,
 		"icon":                       chat.Icon,
@@ -391,6 +440,10 @@ func (h *ChatHandler) PatchChat(c *gin.Context) {
 }
 
 func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
+	common.StartOperationLog(c, "update_chat")
+	defer common.FinishOperationLog(c)
+	common.SetOperationResource(c, "chat_id", c.Param("chat_id"))
+
 	chatID := c.Param("chat_id")
 	if chatID == "" {
 		common.RespondError(c, common.CodeBadRequest, "chat_id is required")

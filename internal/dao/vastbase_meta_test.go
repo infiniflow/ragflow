@@ -146,8 +146,9 @@ func TestVastbaseInsertSQLShape(t *testing.T) {
 }
 
 // TestVastbaseWithoutReturningEscapeHatch pins the config escape hatch: with
-// disable_returning set, no statement carries RETURNING — mirroring peewee's
-// returning_clause=False for Vastbase builds that reject it outright.
+// disable_returning set, no statement carries RETURNING, matching the
+// returning_clause=false behavior needed by Vastbase builds that reject it
+// outright.
 func TestVastbaseWithoutReturningEscapeHatch(t *testing.T) {
 	db, err := gorm.Open(newVastbaseDialector(config.VastbaseMetaConfig{
 		DatabaseName: "rag_flow", Host: "vastbase", Port: 5432,

@@ -24,22 +24,21 @@ import (
 	"io"
 	"mime/multipart"
 	"ragflow/internal/engine/kvrocks"
+	"ragflow/internal/license"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"ragflow/internal/agent/canvas"
+	"ragflow/internal/agent/runlog"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/engine"
 	"ragflow/internal/entity"
-	"ragflow/internal/ingestion"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
-	"ragflow/internal/ingestion/task"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/file"
 
@@ -72,8 +71,13 @@ type chatAgentService interface {
 	RunAgent(ctx context.Context, canvasID, sessionID, version string, userInput any, files []map[string]interface{}) (<-chan canvas.RunEvent, error)
 }
 
+type agentLogStore interface {
+	Set(ctx context.Context, key, value string, ttl time.Duration) bool
+}
+
 // AgentHandler agent handler
 type AgentHandler struct {
+	pipelinePreviewHandler
 	agentService       *service.AgentService
 	chatRunner         chatAgentService
 	fileService        agentFileService
@@ -83,70 +87,40 @@ type AgentHandler struct {
 	// client (kvrocks.Get) so production behaviour is unchanged; tests inject
 	// a miniredis-backed getter to exercise Agent log endpoints without a
 	// live Redis (mirrors the newExecutor injection pattern).
-	redisGet func(key string) (string, error)
-	// redisStore writes the debug-run log array. Defaults to the global
-	// client (kvrocks.Get, which satisfies task.DebugLogStore); tests inject a
-	// miniredis-backed writer so runCanvasPipelineDebug can be exercised without a
-	// live Redis.
-	redisStore task.DebugLogStore
+	redisGet func(ctx context.Context, key string) (string, error)
+	// redisStore writes ordinary agent tool traces and EE preview logs.
+	redisStore agentLogStore
 	// webhookTraceAppender records webhook test-run events. Production uses
 	// appendWebhookTrace; tests inject a recorder without mutating global Redis.
 	webhookTraceAppender func(context.Context, string, time.Time, canvas.RunEvent)
-	// newExecutor builds the pipeline executor for a debug run. Defaults to
-	// task.NewPipelineExecutor; tests inject a fake so the debug path can be
-	// driven without a real canvas/DSL.
-	newExecutor func(taskCtx *task.TaskContext, canvasID string, docBulkSize int) (debugExecutor, error)
-}
-
-// debugExecutor is the minimal executor surface runCanvasPipelineDebug needs. It is an
-// interface (not *task.PipelineExecutor) so tests can substitute a fake that
-// emits progress through the attached sink. *task.PipelineExecutor satisfies it.
-type debugExecutor interface {
-	WithProgressSink(sink pipelinepkg.ProgressSink) *task.PipelineExecutor
-	Execute(ctx context.Context) (*task.PipelineResult, error)
 }
 
 // NewAgentHandler create agent handler
 
 func NewAgentHandler(ctx context.Context, agentService *service.AgentService, fileService *file.FileService) *AgentHandler {
-	return &AgentHandler{
+	h := &AgentHandler{
 		agentService: agentService,
 		chatRunner:   agentService,
 		fileService:  fileService,
 		loader:       agentService,
-		redisGet:     func(key string) (string, error) { return kvrocks.Get().Get(ctx, key) },
+		redisGet:     func(ctx context.Context, key string) (string, error) { return kvrocks.Get().Get(ctx, key) },
 		redisStore:   kvrocks.Get(),
-		newExecutor: func(taskCtx *task.TaskContext, canvasID string, docBulkSize int) (debugExecutor, error) {
-			return task.NewPipelineExecutor(taskCtx, canvasID, docBulkSize, &ingestion.Deps{
-				Engine: engine.Get(),
-				DB:     dao.DB,
-				MQ:     engine.GetMessageQueueEngine(),
-				KV:     kvrocks.Get(),
-			})
-		},
 	}
+	h.initPipelinePreview()
+	return h
 }
 
 // WithRedisGetter overrides the Redis string getter used by Agent log endpoints.
 // Tests pass a miniredis-backed getter so polling can be exercised end-to-end
 // without a live Redis.
-func (h *AgentHandler) WithRedisGetter(f func(key string) (string, error)) *AgentHandler {
+func (h *AgentHandler) WithRedisGetter(f func(ctx context.Context, key string) (string, error)) *AgentHandler {
 	h.redisGet = f
 	return h
 }
 
-// WithRedisStore overrides the Redis writer used by runCanvasPipelineDebug to persist
-// the debug-run log. Tests pass a miniredis-backed writer.
-func (h *AgentHandler) WithRedisStore(s task.DebugLogStore) *AgentHandler {
+// WithRedisStore overrides the execution log writer.
+func (h *AgentHandler) WithRedisStore(s agentLogStore) *AgentHandler {
 	h.redisStore = s
-	return h
-}
-
-// WithNewExecutor overrides the pipeline executor factory used by
-// runCanvasPipelineDebug. Tests inject a fake that emits progress through the
-// attached sink without a real canvas/DSL.
-func (h *AgentHandler) WithNewExecutor(f func(taskCtx *task.TaskContext, canvasID string, docBulkSize int) (debugExecutor, error)) *AgentHandler {
-	h.newExecutor = f
 	return h
 }
 
@@ -161,7 +135,7 @@ func (h *AgentHandler) WithNewExecutor(f func(taskCtx *task.TaskContext, canvasI
 // @Param orderby query string false "Order-by field (default: create_time)"
 // @Param sort query string false "Ordered terms, column:direction separated by commas, such as name:asc,create_time:desc. Takes precedence over orderby and desc"
 // @Param desc query bool false "Descending order (default: true)"
-// @Param owner_ids query string false "Comma-separated owner IDs to filter (default: all authorised tenants)"
+// @Param owner_ids query string false "Comma-separated resource owner user IDs"
 // @Param canvas_category query string false "Canvas category (default: agent_canvas)"
 // @Success 200 {object} service.ListAgentsResponse
 // @Router /api/v1/agents [get]
@@ -216,6 +190,11 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 			}
 		}
 	}
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
 	ctx := c.Request.Context()
 
 	result, code, err := h.agentService.ListAgents(
@@ -228,6 +207,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		canvasCategory,
 		canvasType,
 		tags,
+		permissionFilter,
 	)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -243,18 +223,19 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 // Three classes:
 //   - service.ErrAgentNotOwner  -> "Only the owner..."        (DELETE only, 103)
 //   - dao.ErrUserCanvasNotFound -> "Make sure you have permission..."  (103)
-//   - service.ErrAgentStorageError -> "Internal storage error"  (500)
+//   - service.ErrAgentStorageError -> "Internal storage error" (500)
 //
 // The first two surface as OPERATING_ERROR(103) so the front-end
 // cannot use the response code to enumerate other users' canvases
 // (IDOR mitigation). ErrAgentStorageError maps to SERVER_ERROR(500)
-// with a sanitized message — the raw DAO / DB error string MUST
-// NOT reach the client (DSNs, table names, gorm stack frames would
-// otherwise leak). Everything else becomes CodeDataError so the
+// with a safe message. Everything else becomes CodeDataError so the
 // front-end can surface the message verbatim.
 func mapAgentError(err error) (common.ErrorCode, string) {
 	if err == nil {
 		return common.CodeSuccess, ""
+	}
+	if errors.Is(err, license.ErrFeatureDisabled) {
+		return common.CodeForbidden, err.Error()
 	}
 	if errors.Is(err, service.ErrAgentNotOwner) {
 		return common.CodeOperatingError, "Only the owner of the agent is authorized for this operation."
@@ -264,7 +245,8 @@ func mapAgentError(err error) (common.ErrorCode, string) {
 		return common.CodeOperatingError, "Make sure you have permission to access the agent."
 	}
 	if errors.Is(err, service.ErrAgentStorageError) {
-		return common.CodeServerError, "Internal storage error while accessing the agent."
+		common.Error("Failed to access agent storage", err)
+		return common.CodeServerError, canvas.InternalRunErrorMessage
 	}
 	return common.CodeDataError, err.Error()
 }
@@ -278,6 +260,9 @@ func mapAgentError(err error) (common.ErrorCode, string) {
 // @Success 200 {object} entity.UserCanvas
 // @Router /api/v1/agents [post]
 func (h *AgentHandler) CreateAgent(c *gin.Context) {
+	common.StartOperationLog(c, "create_agent")
+	defer common.FinishOperationLog(c)
+
 	user, errorCode, err := billingQuotaUser(c)
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
@@ -296,6 +281,9 @@ func (h *AgentHandler) CreateAgent(c *gin.Context) {
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
+	}
+	if row != nil {
+		common.SetOperationResource(c, "agent_id", row.ID)
 	}
 	common.RespondSuccess(c, row, "success")
 }
@@ -364,6 +352,9 @@ func decodeJSONWithNumber(body io.Reader, target any) error {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/agents/{canvas_id} [put]
 func (h *AgentHandler) UpdateAgent(c *gin.Context) {
+	common.StartOperationLog(c, "update_agent")
+	defer common.FinishOperationLog(c)
+
 	canvasID := c.Param("canvas_id")
 	var req map[string]interface{}
 	if err := decodeJSONWithNumber(c.Request.Body, &req); err != nil && !errors.Is(err, io.EOF) {
@@ -373,6 +364,16 @@ func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 	if req == nil {
 		req = map[string]interface{}{}
 	}
+	release, _ := req["release"].(bool)
+	if value, ok := req["release"].(string); ok {
+		release = value != ""
+	}
+	common.SetOperationResource(c, "release_requested", release)
+	autosave, _ := req["autosave"].(bool)
+	if value, ok := req["autosave"].(string); ok {
+		autosave = value != "" && value != "false"
+	}
+	common.SetOperationResource(c, "autosave", autosave)
 	if err := h.agentService.UpdateAgent(c.Request.Context(), canvasID, req); err != nil {
 		ec, em := mapAgentError(err)
 		common.RespondError(c, ec, em)
@@ -396,6 +397,9 @@ func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/agents/{canvas_id} [delete]
 func (h *AgentHandler) DeleteAgent(c *gin.Context) {
+	common.StartOperationLog(c, "delete_agent")
+	defer common.FinishOperationLog(c)
+
 	canvasID := c.Param("canvas_id")
 	if err := h.agentService.DeleteAgent(c.Request.Context(), canvasID); err != nil {
 		ec, em := mapAgentError(err)
@@ -439,6 +443,9 @@ func (h *AgentHandler) ListTemplates(c *gin.Context) {
 // @Success 200 {string} string "SSE: data: {...}\\n\\n"
 // @Router /api/v1/agents/{canvas_id}/run [post]
 func (h *AgentHandler) RunAgent(c *gin.Context) {
+	common.StartOperationLog(c, "request_agent_run")
+	defer common.FinishOperationLog(c)
+
 	canvasID := c.Param("canvas_id")
 	version := c.Query("version")
 	sessionID := c.Query("session_id")
@@ -448,6 +455,8 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 		sessionID = common.GenerateToken()
 		c.Request = c.Request.WithContext(service.WithAgentSessionID(c.Request.Context(), sessionID))
 	}
+	common.SetOperationResource(c, "session_id", sessionID)
+	common.SetOperationResource(c, "version_id", version)
 	userInput, err := readUserInput(c)
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
@@ -458,13 +467,18 @@ func (h *AgentHandler) RunAgent(c *gin.Context) {
 	defer cancel()
 	events, err := h.chatRunner.RunAgent(ctx, canvasID, sessionID, version, userInput, nil)
 	if err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		ec, em := mapAgentError(err)
 		common.RespondError(c, ec, em)
 		return
 	}
+	clearResponseWriteDeadline(c)
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")
+	common.FinishOperationLog(c)
 	doneSent := false
 	for ev := range events {
 		if ev.Type == "done" {
@@ -519,115 +533,6 @@ func readUserInput(c *gin.Context) (string, error) {
 	return c.Query("user_input"), nil
 }
 
-// runCanvasPipelineDebug runs a canvas in pipeline dry-run (debug) mode: it builds
-// an in-memory debug TaskContext and executes the pipeline synchronously,
-// returning the produced chunks. The run is fully synchronous: the complete
-// debug log (including the terminal END marker) is flushed to Redis BEFORE
-// this method returns, so the message_id it yields is for *replay* —
-// re-fetching the log after a page refresh or from a shared link — not for
-// incremental streaming; the front-end's poll therefore receives a finished
-// log on the first request.
-//
-// It performs no persistence (no MinIO upload, index insert, or pipeline_log)
-// because the debug context carries no KB (KB.ID == ""), which is the single
-// debug signal used across the ingestion pipeline: the tokenizer skips
-// embedding and the executor skips the persist stage. kb_id == "" occurs ONLY
-// in debug mode; production ingestion always supplies a KB, so this path is
-// never taken in normal operation. Debug takes no kb_id at all: it never
-// resolves an embedder or writes to a KB, and parse/chunk work without it.
-// Callers extract the (fileName, fileData) pair from their own request shape
-// and pass them in.
-func (h *AgentHandler) runCanvasPipelineDebug(ctx context.Context, user *entity.User,
-	canvasID, fileName string, fileData []byte) (*task.PipelineResult, error) {
-	// messageID is the polling key the front-end reads from the run response
-	// (see web/src/pages/agent/hooks/use-run-dataflow.ts:40) to fetch the debug
-	// log. It is generated up-front so the response always carries a stable key.
-	messageID := uuid.New().String()
-
-	// Force an empty KB: a debug context has no knowledgebase, so kb_id == ""
-	// holds and the debug signal is unambiguous.
-	taskCtx := task.NewDebugTaskContext(user.ID, canvasID, fileName, fileData)
-
-	exec, err := h.newExecutor(taskCtx, canvasID, 0)
-	if err != nil {
-		return nil, err
-	}
-
-	// Attach a sink that records component progress into the
-	// [{component_id, trace}] array the front-end polls for.
-	sink := task.NewDebugLogSink(canvasID, messageID, h.redisStore)
-	exec.WithProgressSink(sink)
-
-	result, runErr := exec.Execute(ctx)
-	// Flush even on error so the front-end can poll the failure log; the END
-	// marker carries the error and keeps the run detectable as finished.
-	sink.Flush(ctx, runErr)
-	if result == nil {
-		// The executor may return (nil, err) on failure; synthesize a result so
-		// the polling key survives to the response and the front-end can still
-		// reach the failure log written just above.
-		result = &task.PipelineResult{}
-	}
-	result.MessageID = messageID
-	return result, runErr
-}
-
-// respondWithDebugResult writes the outcome of a dataflow debug run. On success
-// it returns the message_id (the polling key) together with the produced chunks.
-// Empty chunk slices become `[]` rather than `null` so the response shape stays stable.
-// This is the single wire-shape helper for the chat/completions DataFlow debug
-// entry point, and it matches the contract the front-end expects:
-// `data.data.message_id` drives the log-poll loop and `data.data.chunks`
-// renders the debug output.
-func respondWithDebugResult(c *gin.Context, result *task.PipelineResult, err error) {
-	if err != nil {
-		common.RespondError(c, common.CodeServerError, err.Error())
-		return
-	}
-	messageID := ""
-	var chunks []map[string]any
-	if result != nil {
-		messageID = result.MessageID
-		chunks = result.Chunks
-	}
-	if len(chunks) == 0 {
-		chunks = []map[string]any{}
-	}
-	common.RespondSuccess(c, gin.H{"message_id": messageID, "chunks": chunks}, "success")
-}
-
-// extractChatDebugFile pulls the first uploaded file from a chat/completions
-// request into (fileName, bytes) for a dataflow debug run. Unlike a debug
-// multipart upload, chat/completions `files` are storage references
-// (id/name/created_by); the raw bytes are fetched from the per-user downloads
-// bucket via the file service. When no usable file is present it returns a
-// default name and a nil slice so the pipeline can still run file-less.
-func (h *AgentHandler) extractChatDebugFile(ctx context.Context, files []map[string]interface{}) (string, []byte) {
-	if len(files) == 0 {
-		return "debug", nil
-	}
-	fd := files[0]
-	name, _ := fd["name"].(string)
-	id, _ := fd["id"].(string)
-	if id == "" {
-		if name == "" {
-			return "debug", nil
-		}
-		return name, nil
-	}
-	data, err := h.fileService.DownloadAgentFile(ctx, id)
-	if err != nil || len(data) == 0 {
-		if name == "" {
-			return "debug", nil
-		}
-		return name, nil
-	}
-	if name == "" {
-		name = "debug"
-	}
-	return name, data
-}
-
 // CancelSessionRun cancels one ordinary Agent run by session id.
 // @Summary Cancel Agent Session Run
 // @Tags agents
@@ -636,6 +541,12 @@ func (h *AgentHandler) extractChatDebugFile(ctx context.Context, files []map[str
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/tasks/{session_id}/cancel [post]
 func (h *AgentHandler) CancelSessionRun(c *gin.Context) {
+	common.StartOperationLog(c, "request_agent_run_cancel")
+	defer common.FinishOperationLog(c)
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
+
 	if h.agentService == nil {
 		common.RespondError(c, common.CodeServerError, "agent service unavailable")
 		return
@@ -666,6 +577,9 @@ type publishAgentRequest struct {
 // @Success 200 {object} entity.UserCanvasVersion
 // @Router /api/v1/agents/{canvas_id}/publish [post]
 func (h *AgentHandler) PublishAgent(c *gin.Context) {
+	common.StartOperationLog(c, "publish_agent")
+	defer common.FinishOperationLog(c)
+
 	canvasID := c.Param("canvas_id")
 	var req publishAgentRequest
 	if err := decodeJSONWithNumber(c.Request.Body, &req); err != nil && !errors.Is(err, io.EOF) {
@@ -684,6 +598,7 @@ func (h *AgentHandler) PublishAgent(c *gin.Context) {
 		return
 	}
 	if row != nil {
+		common.SetOperationResource(c, "version_id", row.ID)
 		row.DSL = dslpkg.NormalizeForCanvas(row.DSL)
 	}
 	common.RespondSuccess(c, row, "success")
@@ -756,6 +671,9 @@ func (h *AgentHandler) GetVersion(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/agents/{canvas_id}/versions/{version_id} [delete]
 func (h *AgentHandler) DeleteVersion(c *gin.Context) {
+	common.StartOperationLog(c, "delete_agent_version")
+	defer common.FinishOperationLog(c)
+
 	if _, code, msg := GetUser(c); code != common.CodeSuccess {
 		common.RespondError(c, code, msg)
 		return
@@ -783,6 +701,9 @@ func (h *AgentHandler) DeleteVersion(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/agents/{canvas_id}/versions/{version_id} [patch]
 func (h *AgentHandler) PatchVersion(c *gin.Context) {
+	common.StartOperationLog(c, "update_agent_version")
+	defer common.FinishOperationLog(c)
+
 	if _, code, msg := GetUser(c); code != common.CodeSuccess {
 		common.RespondError(c, code, msg)
 		return
@@ -816,6 +737,9 @@ func (h *AgentHandler) PatchVersion(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/agents/{canvas_id}/versions/{version_id}/apply [post]
 func (h *AgentHandler) ApplyVersion(c *gin.Context) {
+	common.StartOperationLog(c, "apply_agent_version")
+	defer common.FinishOperationLog(c)
+
 	if _, code, msg := GetUser(c); code != common.CodeSuccess {
 		common.RespondError(c, code, msg)
 		return
@@ -869,6 +793,9 @@ func (h *AgentHandler) ListAgentTags(c *gin.Context) {
 
 // UpdateAgentTags PUT /api/v1/agents/:canvas_id/tags
 func (h *AgentHandler) UpdateAgentTags(c *gin.Context) {
+	common.StartOperationLog(c, "update_agent_tags")
+	defer common.FinishOperationLog(c)
+
 	canvasID := c.Param("canvas_id")
 	var body struct {
 		Tags interface{} `json:"tags"`
@@ -900,10 +827,9 @@ func (h *AgentHandler) ListAgentSessions(c *gin.Context) {
 	toDate := c.Query("to_date")
 	orderby := c.DefaultQuery("orderby", "update_time")
 	descParam := c.Query("desc")
-	desc := descParam != "false" && descParam != "False"
+	desc := !strings.EqualFold(descParam, "false")
 	sessionID := c.Query("id")
 	queryUserID := c.Query("user_id")
-	expUserID := c.Query("exp_user_id")
 	dslParam := c.Query("dsl")
 	includeDSL := dslParam != "false" && dslParam != "False"
 	ctx := c.Request.Context()
@@ -922,7 +848,6 @@ func (h *AgentHandler) ListAgentSessions(c *gin.Context) {
 		Desc:             desc,
 		SessionID:        sessionID,
 		UserID:           queryUserID,
-		ExpUserID:        expUserID,
 		IncludeDSL:       includeDSL,
 		IncludeReference: options.IncludeReference,
 		IncludePrompt:    options.IncludePrompt,
@@ -937,11 +862,15 @@ func (h *AgentHandler) ListAgentSessions(c *gin.Context) {
 
 // CreateAgentSession POST /api/v1/agents/:canvas_id/sessions
 func (h *AgentHandler) CreateAgentSession(c *gin.Context) {
+	common.StartOperationLog(c, "create_agent_session")
+	defer common.FinishOperationLog(c)
+
 	canvasID := c.Param("canvas_id")
 	var body struct {
-		Name   string          `json:"name"`
-		Source string          `json:"source"`
-		DSL    json.RawMessage `json:"dsl"`
+		Name           string          `json:"name"`
+		Source         string          `json:"source"`
+		DSL            json.RawMessage `json:"dsl"`
+		AgentVersionID *string         `json:"agent_version_id"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
 		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
@@ -949,15 +878,17 @@ func (h *AgentHandler) CreateAgentSession(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	row, code, err := h.agentService.CreateAgentSession(ctx, &service.CreateAgentSessionRequest{
-		AgentID: canvasID,
-		Name:    body.Name,
-		Source:  body.Source,
-		DSL:     body.DSL,
+		AgentID:        canvasID,
+		Name:           body.Name,
+		Source:         body.Source,
+		DSL:            body.DSL,
+		AgentVersionID: body.AgentVersionID,
 	})
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
 	}
+	common.SetOperationResource(c, "session_id", row.ID)
 	common.RespondSuccess(c, struct {
 		*entity.API4Conversation
 		AgentID string `json:"agent_id"`
@@ -993,6 +924,12 @@ func (h *AgentHandler) GetAgentSession(c *gin.Context) {
 //   - /sessions/:session_id   -> single item delete
 //   - /sessions              -> JSON ids/delete_all, or query parameters without a body
 func (h *AgentHandler) DeleteAgentSession(c *gin.Context) {
+	operation := "delete_agent_sessions"
+	if c.Param("session_id") != "" {
+		operation = "delete_agent_session"
+	}
+	common.StartOperationLog(c, operation)
+	defer common.FinishOperationLog(c)
 	ctx := c.Request.Context()
 	canvasID := c.Param("canvas_id")
 	sessionID := c.Param("session_id")
@@ -1025,6 +962,8 @@ func (h *AgentHandler) DeleteAgentSession(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
 		return
 	}
+	common.SetOperationResource(c, "session_ids", ids)
+	common.SetOperationResource(c, "delete_all", deleteAll)
 	result, code, err := h.agentService.DeleteAgentSessions(ctx, canvasID, ids, deleteAll)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -1035,33 +974,30 @@ func (h *AgentHandler) DeleteAgentSession(c *gin.Context) {
 
 // AgentChatCompletions POST /api/v1/agents/chat/completions
 //
-// Runs the canvas against `agent_id`. Mirrors the Python contract in
-// api/db/services/canvas_service.py:313 (`completion()`) and
-// api/apps/restful_apis/agent_api.py:1440-1676.
+// Runs the canvas against `agent_id`.
 //
 //   - When `stream` is true: streams SSE — one `data: {...}\n\n` frame per
 //     canvas RunEvent, terminated by `data:[DONE]\n\n`.
-//   - When `stream` is omitted or false (default, matches the Python
-//     agent_chat_completion contract where `req.get("stream", False)`
-//     defaults to non-streaming): collects all canvas events and returns a
-//     plain JSON response with `data.content` set to the concatenated
-//     message content (matching Python's final_ans["data"]["content"]).
+//   - When `stream` is omitted or false (default): collects all canvas
+//     events and returns a plain JSON response with `data.content` set to the
+//     concatenated message content.
 //   - OpenAI-compatible path: requires `messages` and returns the direct
 //     OpenAI chat-completion wire format, including streaming deltas,
 //     references, token usage, and the `[DONE]` terminator. The protocol
 //     adapter lives in agent_openai.go so the regular Agent event contract
 //     remains unchanged.
 type agentChatCompletionsRequest struct {
-	Question     string                   `json:"question,omitempty"`
-	AgentID      string                   `json:"agent_id"`
-	Query        string                   `json:"query"`
-	Inputs       map[string]interface{}   `json:"inputs"`
-	SessionID    string                   `json:"session_id"`
-	Stream       bool                     `json:"stream"`
-	OpenAICompat bool                     `json:"openai-compatible"`
-	Model        string                   `json:"model"`
-	Messages     []map[string]interface{} `json:"messages"`
-	ReturnTrace  bool                     `json:"return_trace"`
+	ChannelContext *service.ChatChannelExecutionContext `json:"channel_context,omitempty"`
+	Question       string                               `json:"question,omitempty"`
+	AgentID        string                               `json:"agent_id"`
+	Query          string                               `json:"query"`
+	Inputs         map[string]interface{}               `json:"inputs"`
+	SessionID      string                               `json:"session_id"`
+	Stream         bool                                 `json:"stream"`
+	OpenAICompat   bool                                 `json:"openai-compatible"`
+	Model          string                               `json:"model"`
+	Messages       []map[string]interface{}             `json:"messages"`
+	ReturnTrace    bool                                 `json:"return_trace"`
 	// Files carries the uploaded file references for a run, normalized to
 	// the 1D file-dict list. See agentFiles for the two accepted wire
 	// shapes.
@@ -1156,7 +1092,17 @@ func userInputMeta(userInput any) []zap.Field {
 	return fields
 }
 
+// AgentChatCompletions POST /api/v1/agents/chat/completions
+//
+// Runs one agent turn and answers either with JSON (`stream: false`) or with an
+// SSE stream of `data: {...}` frames terminated by `data:[DONE]`. The streaming
+// branch clears the server write deadline first: http.Server.WriteTimeout bounds
+// the whole response rather than idle time, so a long agent run would otherwise
+// be cut off mid-stream (issue #21649).
 func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
+	common.StartOperationLog(c, "request_agent_chat_completion")
+	defer common.FinishOperationLog(c)
+
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
 		common.RespondError(c, code, msg)
@@ -1167,6 +1113,8 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
 		return
 	}
+	common.SetOperationResource(c, "agent_id", req.AgentID)
+	common.SetOperationResource(c, "session_id", req.SessionID)
 	question, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
@@ -1187,6 +1135,25 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, "at least one message is required in openai-compatible mode.")
 		return
 	}
+	if req.ChannelContext != nil {
+		if req.OpenAICompat {
+			common.RespondError(c, common.CodeArgumentError, "channel_context requires the regular completion format")
+			return
+		}
+		ctx, sessionID, err := service.PrepareChatChannelCompletion(c.Request.Context(), *req.ChannelContext, req.AgentID, question, true)
+		if err != nil {
+			if !respondPermissionErrorIf(c, err, true) {
+				common.RespondError(c, common.CodeArgumentError, err.Error())
+			}
+			return
+		}
+		if req.SessionID != "" && req.SessionID != sessionID {
+			common.RespondError(c, common.CodeArgumentError, "session_id does not match the chat channel conversation")
+			return
+		}
+		req.SessionID = sessionID
+		c.Request = c.Request.WithContext(ctx)
+	}
 	common.Debug("agent chat completions: request received",
 		zap.String("user_id", user.ID),
 		zap.String("agent_id", req.AgentID),
@@ -1205,26 +1172,16 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// DataFlow agent: run a synchronous, side-effect-free debug (dry-run)
-	// and return the parsed chunks inline — reusing this existing
-	// chat/completions endpoint instead of a dedicated dataflow/debug route.
-	// This mirrors the Python agent_api.py:1569 DataFlow branch, which is
-	// reached only on the non-openai, non-session path (openai-compatible
-	// requests return their choices shape above and never enter debug). The
-	// The canvas is loaded only to read its category, and the debug path is
-	// skipped when the loader is absent or the canvas is not a DataFlow. No
-	// kb_id is involved: the debug context always runs KB-less (see
-	// runCanvasPipelineDebug).
-	if h.loader != nil {
-		if cv, lerr := h.loader.LoadCanvasByID(c.Request.Context(), req.AgentID); lerr == nil && cv.CanvasCategory == "dataflow_canvas" {
-			fileName, fileData := h.extractChatDebugFile(c.Request.Context(), req.Files)
-			if len(fileData) == 0 {
-				common.RespondError(c, common.CodeDataError, "dataflow debug requires an uploaded file")
+	if req.ChannelContext == nil {
+		if isBuiltinPipelineCanvas(req.AgentID) {
+			h.runPipelinePreview(c, user, &req)
+			return
+		}
+		if h.loader != nil {
+			if cv, err := h.loader.LoadCanvasByID(c.Request.Context(), req.AgentID); err == nil && cv != nil && service.IsIngestionCanvas(cv) {
+				h.runPipelinePreview(c, user, &req)
 				return
 			}
-			result, derr := h.runCanvasPipelineDebug(c.Request.Context(), user, req.AgentID, fileName, fileData)
-			respondWithDebugResult(c, result, derr)
-			return
 		}
 	}
 
@@ -1251,6 +1208,8 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		c.Request = c.Request.WithContext(service.WithAgentSessionID(c.Request.Context(), req.SessionID))
 	}
 
+	common.SetOperationResource(c, "session_id", req.SessionID)
+
 	// req.Files is already normalized to the 1D file list by the
 	// agentFiles unmarshaler. A nil/empty list reaches RunAgent as-is so
 	// its `len(files) > 0` guard sees a file-less run.
@@ -1258,6 +1217,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	defer cancel()
 	events, err := h.chatRunner.RunAgent(ctx, req.AgentID, req.SessionID, "", userInput, req.Files)
 	if err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		common.Warn("agent chat completions: RunAgent failed",
 			append([]zap.Field{
 				zap.String("user_id", user.ID),
@@ -1272,11 +1234,13 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 
 	if req.Stream {
+		common.FinishOperationLog(c)
 		// SSE streaming: one `data: {...}\n\n` frame per canvas RunEvent,
 		// terminated by `data:[DONE]\n\n`. We do NOT emit an SSE `event:`
 		// line — the front-end's use-send-message.ts parser feeds each
 		// `data:` line directly into JSON.parse and expects the event type
 		// in the JSON object's top-level `event` field.
+		clearResponseWriteDeadline(c)
 		c.Writer.Header().Set("Content-Type", "text/event-stream")
 		c.Writer.Header().Set("Cache-Control", "no-cache")
 		c.Writer.Header().Set("Connection", "keep-alive")
@@ -1284,7 +1248,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		doneSent := false
 		for ev := range events {
 			h.persistAgentToolInvocations(c.Request.Context(), req.AgentID, ev)
-			if ev.Type == "error" {
+			if ev.Type == "error" && req.ChannelContext == nil {
 				ev = convertAgentRunErrorToMessage(ev)
 			}
 			emitted = true
@@ -1340,6 +1304,13 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	// Non-streaming: collect all canvas events, accumulate message
 	// content and reference, then return a plain JSON response matching
 	// Python's get_result(data=final_ans) contract (agent_api.py:1616-1676).
+	//
+	// This path computes the whole answer before its first — and only — write,
+	// so it is bounded by http.Server.WriteTimeout just like the stream branch.
+	// Clear the deadline here too, otherwise a long agent run loses its JSON
+	// response with "write tcp ... i/o timeout" (issue #21649). Same reasoning
+	// as the non-stream branch of chat_session.go.
+	clearResponseWriteDeadline(c)
 	var fullContent string
 	reference := map[string]any{}
 	structuredOutput := map[string]any{}
@@ -1350,6 +1321,10 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		h.persistAgentToolInvocations(c.Request.Context(), req.AgentID, ev)
 		hasEvents = true
 		if ev.Type == "error" {
+			if req.ChannelContext != nil {
+				common.RespondError(c, common.CodeServerError, canvas.InternalRunErrorMessage)
+				return
+			}
 			ev = convertAgentRunErrorToMessage(ev)
 			copy := ev
 			finalAns = &copy
@@ -1456,12 +1431,27 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 
 // TestDBConnection POST /api/v1/agents/test-db-connection
 func (h *AgentHandler) TestDBConnection(c *gin.Context) {
+	common.StartOperationLog(c, "test_agent_db_connection")
+	defer common.FinishOperationLog(c)
+
 	var req service.TestDBConnectionRequest
 	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
 		return
 	}
 	ctx := c.Request.Context()
+	if strings.TrimSpace(req.CanvasID) == "" {
+		common.RespondError(c, common.CodeArgumentError, "`canvas_id` is required.")
+		return
+	}
+	if _, err := h.loader.LoadCanvasByID(ctx, req.CanvasID); err != nil {
+		if errors.Is(err, dao.ErrUserCanvasNotFound) {
+			common.RespondError(c, common.CodeOperatingError, canvasNoAccessMessage)
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
 	code, err := h.agentService.TestDBConnection(ctx, &req)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -1471,13 +1461,11 @@ func (h *AgentHandler) TestDBConnection(c *gin.Context) {
 }
 
 // parseAgentLogs decodes the debug-log payload stored in Redis by the pipeline
-// run. The Python pipeline (rag/flow/pipeline.py callback) writes a JSON
-// *array* ([{component_id, trace:[...]}]) that the front-end's
-// useFetchMessageTrace (web/src/hooks/use-agent-request.ts) requires as
-// response.data. A missing, empty, or corrupt payload collapses to an empty
-// object so the contract from get_agent_logs (api/apps/restful_apis/agent_api.py:1087)
-// — `code == 0` and `data` is a (possibly empty) dict/array — stays satisfied
-// instead of 500ing on bad bytes.
+// run. The pipeline writes a JSON *array* ([{component_id, trace:[...]}]) that
+// the front-end's useFetchMessageTrace (web/src/hooks/use-agent-request.ts)
+// requires as response.data. A missing, empty, or corrupt payload collapses to
+// an empty object so the get_agent_logs contract — `code == 0` and `data` is a
+// (possibly empty) dict/array — stays satisfied instead of 500ing on bad bytes.
 func parseAgentLogs(payload string) interface{} {
 	if strings.TrimSpace(payload) == "" {
 		return map[string]interface{}{}
@@ -1503,10 +1491,10 @@ func (h *AgentHandler) persistAgentToolInvocations(ctx context.Context, canvasID
 	if json.Unmarshal([]byte(ev.Data), &event) != nil || len(event.Outputs.Invocations) == 0 {
 		return
 	}
-	key := fmt.Sprintf("%s-%s-logs", canvasID, ev.MessageID)
+	key := runlog.Key(canvasID, ev.MessageID)
 	var entries []map[string]any
 	if h.redisGet != nil {
-		if payload, err := h.redisGet(key); err == nil {
+		if payload, err := h.redisGet(ctx, key); err == nil {
 			_ = json.Unmarshal([]byte(payload), &entries)
 		}
 	}
@@ -1538,53 +1526,77 @@ func (h *AgentHandler) persistAgentToolInvocations(ctx context.Context, canvasID
 			}
 			payload, err := json.Marshal(entries)
 			if err == nil {
-				h.redisStore.Set(ctx, key, string(payload), task.DebugLogTTL)
+				h.redisStore.Set(ctx, key, string(payload), runlog.TTL)
 			}
 			return
 		}
 	}
 	entries = append(entries, map[string]any{"component_id": event.ComponentID, "trace": traces})
 	if payload, err := json.Marshal(entries); err == nil {
-		h.redisStore.Set(ctx, key, string(payload), task.DebugLogTTL)
+		h.redisStore.Set(ctx, key, string(payload), runlog.TTL)
 	}
 }
 
-// GetAgentLogs GET /api/v1/agents/:canvas_id/logs/:message_id
-//
-// Reads "{agent_id}-{message_id}-logs" from Redis (same key format
-// used by the Python agent API in api/apps/restful_apis/agent_api.py) and
-// returns it as-is. Because runCanvasPipelineDebug flushes the ENTIRE log (including
-// the END marker) before returning the run response, this endpoint returns a
-// completed snapshot on the first poll — it is a replay/fetch of an already
-// finished debug log, not a streaming subscription. Missing key returns an
-// empty dict so the test contract `data is dict` and `code == 0` are both
-// satisfied when nothing has been written yet.
+// GetAgentLogs returns the execution timeline for an accessible canvas.
+func isBuiltinPipelineCanvas(canvasID string) bool {
+	registry, err := pipelinepkg.DefaultRegistry()
+	if err != nil {
+		return false
+	}
+	_, ok := registry.Get(canvasID)
+	return ok
+}
+
 func (h *AgentHandler) GetAgentLogs(c *gin.Context) {
-	canvasID := c.Param("canvas_id")
-	messageID := c.Param("message_id")
-	ok, errCode, errMsg := h.checkCanvasAccessForHandler(c, canvasID)
-	if !ok {
-		common.RespondError(c, errCode, errMsg)
+	canvasID, messageID := c.Param("canvas_id"), c.Param("message_id")
+	isPipeline := isBuiltinPipelineCanvas(canvasID)
+	if !isPipeline {
+		ok, errCode, errMsg := h.checkCanvasAccessForHandler(c, canvasID)
+		if !ok {
+			common.RespondError(c, errCode, errMsg)
+			return
+		}
+		if h.loader == nil {
+			common.RespondError(c, common.CodeServerError, "canvas loader unavailable")
+			return
+		}
+		cv, err := h.loader.LoadCanvasByID(c.Request.Context(), canvasID)
+		if err != nil || cv == nil {
+			common.RespondError(c, common.CodeOperatingError, canvasNoAccessMessage)
+			return
+		}
+		isPipeline = service.IsIngestionCanvas(cv)
+	}
+	if isPipeline && !service.IngestionPipelinePreviewEnabled() {
+		respondFeatureDisabled(c, license.ErrFeatureDisabled)
 		return
 	}
-
-	key := fmt.Sprintf("%s-%s-logs", canvasID, messageID)
-	payload, rerr := h.redisGet(key)
-	var data interface{} = map[string]interface{}{}
+	logCanvasID := canvasID
+	if isBuiltinPipelineCanvas(canvasID) {
+		user, code, msg := GetUser(c)
+		if code != common.CodeSuccess {
+			common.RespondError(c, code, msg)
+			return
+		}
+		logCanvasID = user.ID + "-" + canvasID
+	}
+	payload, rerr := h.redisGet(c.Request.Context(), runlog.Key(logCanvasID, messageID))
+	var data any = map[string]any{}
 	if rerr == nil {
 		data = parseAgentLogs(payload)
+		if isPipeline {
+			h.mergePipelinePreviewResult(c.Request.Context(), logCanvasID, messageID, data)
+		}
 	}
 	common.RespondSuccess(c, data, "success")
 }
 
 // GetAgentWebhookLogs GET /api/v1/agents/:canvas_id/webhook/logs
 //
-// The Python agent API returns 102 "Canvas not found." when the agent
-// id does not resolve to a canvas owned by the caller (see
-// api/apps/restful_apis/agent_api.py webhook_trace). We replicate
-// that envelope here so the front-end poll does not surface a 500
-// for unknown / foreign canvas ids. Polling follows the same cursor
-// protocol: establish since_ts, discover a run, then fetch events by
+// The handler returns 102 "Canvas not found." when the agent id does not
+// resolve to a canvas owned by the caller, so the front-end poll does not
+// surface a 500 for unknown / foreign canvas ids. Polling follows the same
+// cursor protocol: establish since_ts, discover a run, then fetch events by
 // webhook_id until a finished event arrives.
 func (h *AgentHandler) GetAgentWebhookLogs(c *gin.Context) {
 	canvasID := c.Param("canvas_id")
@@ -1612,7 +1624,7 @@ func (h *AgentHandler) GetAgentWebhookLogs(c *gin.Context) {
 		jsonInternalError(c, errors.New("agent webhook trace: redis getter not configured"))
 		return
 	}
-	payload, err := h.redisGet(fmt.Sprintf("webhook-trace-%s-logs", canvasID))
+	payload, err := h.redisGet(ctx, fmt.Sprintf("webhook-trace-%s-logs", canvasID))
 	if err != nil {
 		jsonInternalError(c, fmt.Errorf("read agent webhook trace: %w", err))
 		return
@@ -1651,18 +1663,14 @@ func (h *AgentHandler) checkCanvasAccessForHandler(c *gin.Context, canvasID stri
 }
 
 // ResetAgent clears the per-run state of a canvas (history, retrieval,
-// memory, path) and zeroes every "sys.*" / "env.*" global. Mirrors
-// POST /api/v1/agents/:canvas_id/reset from the Python backend at
-// api/apps/restful_apis/agent_api.py:992 — but unlike the Python
-// implementation this handler does not sync a Canvas replica.
-// `api.apps.services.canvas_replica_service.CanvasReplicaService` is
-// the Python Kvrocks-backed runtime replica (distributed lock + 3h TTL);
-// it is intentionally NOT ported to Go. The Go agent port runs every
-// agent through eino's compose.Workflow.Invoke, which is reconstructed
-// from the DSL on each run, so the replica's read-side acceleration
-// is unnecessary and its write-side adds an out-of-band DB/cache sync
-// for no benefit. UpdateAgent / CreateAgent follow the same convention — DSL write only, no Redis replica. See the
-// "canvas-replica-not-porting" project memory for the design rationale.
+// memory, path) and zeroes every "sys.*" / "env.*" global. The handler
+// serves POST /api/v1/agents/:canvas_id/reset and does not sync a Canvas
+// replica: the Kvrocks-backed runtime replica (distributed lock + 3h TTL)
+// is intentionally not used. The Go agent port runs every agent through
+// eino's compose.Workflow.Invoke, which is reconstructed from the DSL on
+// each run, so the replica's read-side acceleration is unnecessary and its
+// write-side adds an out-of-band DB/cache sync for no benefit. UpdateAgent /
+// CreateAgent follow the same convention — DSL write only, no Redis replica.
 //
 // The reset DSL is returned in the response body so the front-end
 // can render the new state without an extra GET, matching the
@@ -1674,6 +1682,9 @@ func (h *AgentHandler) checkCanvasAccessForHandler(c *gin.Context, canvasID stri
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/agents/{canvas_id}/reset [post]
 func (h *AgentHandler) ResetAgent(c *gin.Context) {
+	common.StartOperationLog(c, "reset_agent")
+	defer common.FinishOperationLog(c)
+
 	canvasID := c.Param("canvas_id")
 	dsl, err := h.agentService.ResetAgent(c.Request.Context(), canvasID)
 	if err != nil {

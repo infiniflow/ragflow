@@ -23,6 +23,7 @@ export default {
       next: 'Suivant',
       create: 'Créer',
       edit: 'Modifier',
+      configuration: 'Configuration',
       upload: 'Télécharger',
       english: 'Anglais',
       portugueseBr: 'Portugais (Brésil)',
@@ -348,7 +349,6 @@ export default {
       },
       sideBar: {
         messages: 'Messages',
-        configuration: 'Configuration',
       },
     },
     knowledgeList: {
@@ -368,9 +368,8 @@ export default {
       reselectParserAfterUploadHint:
         'Poursuivez le téléversement ; le système basculera automatiquement ces fichiers vers une configuration d’analyse intégrée compatible.',
       dataset: 'Ensemble de données',
-      testing: 'Test de récupération',
+      testing: 'Récupération',
       files: 'Fichiers',
-      configuration: 'Configuration',
       knowledgeGraph: 'Graphe de connaissances',
       name: 'Nom',
       namePlaceholder: 'Veuillez saisir un nom !',
@@ -395,7 +394,7 @@ export default {
       processDuration: 'Durée',
       progressMsg: 'Progression',
       testingDescription:
-        'Effectuez un test de récupération pour vérifier si RAGFlow peut retrouver le contenu pertinent pour le LLM. Si vous avez modifié les paramètres par défaut, comme le poids de similarité ou le seuil de similarité, ces changements ne seront pas automatiquement sauvegardés. Vous devez les appliquer dans les paramètres de votre assistant de chat ou dans le composant agent de récupération.',
+        'Effectuez une récupération pour vérifier si RAGFlow peut retrouver le contenu pertinent pour le LLM. Si vous avez modifié les paramètres par défaut, comme le poids de similarité ou le seuil de similarité, ces changements ne seront pas automatiquement sauvegardés. Vous devez les appliquer dans les paramètres de votre assistant de chat ou dans le composant agent de récupération.',
       similarityThreshold: 'Seuil de similarité',
       similarityThresholdTip:
         'Lors de la récupération, RAGFlow utilise soit une combinaison de similarité pondérée par mots-clés et de similarité cosinus vectorielle pondérée, soit, lorsqu’un modèle de reranking est sélectionné, une combinaison de similarité pondérée par mots-clés et de score de reranking pondéré. Ce paramètre définit le seuil de similarité entre la requête de l’utilisateur et les segments. Tout segment dont le score de similarité est inférieur à ce seuil sera exclu des résultats. Par défaut, le seuil est défini sur 20. Cela signifie que seuls les segments dont le score de similarité hybride est supérieur ou égal à 20 seront récupérés. Si le poids de la similarité vectorielle est défini sur 0, ce seuil ne s’applique pas.',
@@ -429,10 +428,6 @@ export default {
       layoutRecognize: 'Analyseur PDF',
       layoutRecognizeTip:
         "Utilise un modèle visuel pour détecter les titres, blocs de texte, images et tableaux dans les PDF. Si l'option naïve est choisie, seul le texte brut est extrait. Ne fonctionne que sur les fichiers PDF.",
-      taskPageSize: 'Taille de page par tâche',
-      taskPageSizeMessage: 'Veuillez saisir une taille de page pour la tâche !',
-      taskPageSizeTip:
-        'Pendant la reconnaissance, un fichier PDF est divisé en segments traités en parallèle. Une taille plus grande réduit les coupures de texte entre pages.',
       addPage: 'Ajouter une page',
       greaterThan: 'La valeur actuelle doit être supérieure à "à" !',
       greaterThanPrevious:
@@ -453,9 +448,6 @@ export default {
       delimiter: 'Délimiteur de texte',
       delimiterTip:
         'Un délimiteur peut être un ou plusieurs caractères spéciaux. Pour plusieurs caractères, encadrez-les de backticks (``). Ex : \\n`##`;',
-      html4excel: 'Excel vers HTML',
-      html4excelTip:
-        'Utilisé avec la méthode "générale". Si désactivé, les tableaux sont convertis en paires clé-valeur. Sinon, ils deviennent des tableaux HTML divisés toutes les 12 lignes.',
       autoKeywords: 'Mots-clés automatiques',
       autoKeywordsTip:
         'Extrait automatiquement N mots-clés par segment. Consomme des tokens. Voir la documentation : https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration.',
@@ -569,9 +561,9 @@ export default {
       chunkMethodTab: 'Méthode de segmentation',
       testResults: 'Résultats',
       testSetting: 'Paramètres',
-      retrievalTesting: 'Test de récupération',
+      retrievalTesting: 'Récupération',
       retrievalTestingDescription:
-        'Effectuez un test de récupération pour vérifier si RAGFlow peut retrouver le contenu pertinent pour le LLM.',
+        'Effectuez une récupération pour vérifier si RAGFlow peut retrouver le contenu pertinent pour le LLM.',
       Parse: 'Analyser',
       noTestResultsForRuned:
         "Aucun résultat pertinent trouvé. Essayez d'ajuster votre requête ou les paramètres.",
@@ -1392,8 +1384,6 @@ Applicable lorsque vous avez besoin que le LLM résume le document entier.
       modelsToBeAddedTooltip:
         'Si votre fournisseur de modèle n\\\'est pas listé mais prétend être "compatible OpenAI", sélectionnez la carte compatible OpenAI-API pour ajouter le(s) modèle(s) pertinent(s).',
       mcp: 'MCP',
-      dingtalkAITableDescription:
-        "Connectez-vous à Dingtalk AI Table et synchronisez les enregistrements d'une table spécifiée.",
       Verify: 'Vérifier',
       keyValid: 'Votre clé API est valide.',
       keyInvalid: 'Votre clé API est invalide.',
@@ -1479,6 +1469,18 @@ Exemple : Virtual Hosted Style`,
         "Adresse e-mail disposant d'un accès au contenu Drive à synchroniser",
       zendeskDescription:
         'Connectez votre Zendesk pour synchroniser les tickets, articles et autres contenus.',
+      maydayDescription:
+        'Connectez votre base de connaissances Mayday pour synchroniser les articles et collections du service client.',
+      dataSourceFieldMaydayClientId: 'Identifiant client (Client ID)',
+      dataSourceFieldMaydayClientSecret: 'Secret client (Client secret)',
+      dataSourceFieldMaydayBaseUrl: "URL de base de l'API",
+      dataSourceFieldMaydayTokenUrl: 'URL du jeton OAuth',
+      dataSourceFieldMaydayCollections: 'Collections',
+      dataSourceFieldMaydayCollectionsTip:
+        'Facultatif. Identifiants ou noms de collections séparés par des virgules ; les sous-collections sont incluses. Laissez vide pour synchroniser toutes les collections.',
+      dataSourceFieldMaydayLanguages: 'Langues',
+      dataSourceFieldMaydayLanguagesTip:
+        'Facultatif. Langues Mayday séparées par des virgules, par exemple fr-fr ou en-gb. Laissez vide pour synchroniser toutes les langues ayant des articles publiés.',
       google_driveMyDriveEmailsTip:
         'E-mails séparés par des virgules dont le contenu "Mon Drive" doit être indexé (inclure l\'administrateur principal).',
       google_driveSharedFoldersTip:
@@ -1827,7 +1829,7 @@ Exemple : Virtual Hosted Style`,
         rerank: 'Rerank',
         sequence2text: 'ASR',
         tts: 'TTS',
-        image2text: 'OCR',
+        image2text: 'VLM',
         speech2text: 'ASR',
         decision: 'Decision',
       },
@@ -1955,6 +1957,20 @@ Exemple : Virtual Hosted Style`,
         'Un composant qui demande au LLM de générer des réponses. Assurez-vous que le prompt est correctement configuré.',
       categorizeDescription:
         'Un composant qui utilise le LLM pour classer les entrées utilisateur en catégories prédéfinies. Assurez-vous de spécifier le nom, la description et les exemples pour chaque catégorie, ainsi que le composant suivant correspondant.',
+      scoredSwitchQuestionRequired:
+        'Chaque question supplémentaire doit avoir des instructions',
+      scoredSwitchLevelMinimum: 'Ajoutez au moins deux niveaux',
+      scoredSwitchFieldMinimum: 'Ajoutez au moins un champ',
+      scoredSwitchFieldNameInvalid:
+        'Le nom du champ doit commencer par une lettre ou un tiret bas',
+      scoredSwitchListItemsRequired:
+        'Une liste doit indiquer le type de ses elements',
+      scoredSwitchEstimateBoundsRequired:
+        'Une estimation doit avoir un minimum et un maximum',
+      scoredSwitchForecastRequired:
+        'Une prevision doit avoir un horizon et un intervalle',
+      scoredSwitchDecimalsRange:
+        'Les décimales doivent être comprises entre 0 et 6',
       relevantDescription:
         "Un composant qui utilise le LLM pour évaluer si la sortie en amont est pertinente par rapport à la dernière requête de l'utilisateur. Assurez-vous de spécifier le composant suivant pour chaque résultat de jugement.",
       rewriteQuestionDescription:
@@ -2397,7 +2413,7 @@ Exemple : Virtual Hosted Style`,
       }`,
       datatype: 'Type MIME de la requête HTTP',
       insertVariableTip: `Entrer / Insérer des variables`,
-      historyVersion: 'Historique des versions',
+      historyVersion: 'Versions',
       version: {
         created: 'Créé',
         details: 'Détails de la version',
@@ -2469,13 +2485,6 @@ Exemple : Virtual Hosted Style`,
       seconds: 'Secondes',
       subject: 'Sujet',
       // --- clés manquantes ajoutées ---
-      preprocess: {
-        preprocess: 'Prétraitement',
-        mainContent: 'Contenu principal',
-        abstract: 'Résumé',
-        author: 'Auteur',
-        sectionTitle: 'Titre de section',
-      },
       editTags: 'Modifier les étiquettes',
       editTagsDescription:
         'Ajoutez des étiquettes pour organiser et filtrer vos agents. Appuyez sur Entrée ou virgule pour ajouter.',
@@ -2551,9 +2560,6 @@ Idéal pour : les documents avec un contenu fluide et contextuellement lié — 
       oneChunkTitle: 'Note',
       oneChunkDescription:
         'Toutes les sections analysées seront fusionnées dans un seul bloc.',
-      flattenMediaToText: 'Désactiver le modèle de vision',
-      flattenMediaToTextTip:
-        "Traite les sections d'images et de tableaux comme du texte brut et ignore l'amélioration par vision.",
       enableChildrenDelimiters:
         'Les blocs enfants sont utilisés pour la récupération',
       merge: 'Fusionner',
@@ -2627,7 +2633,6 @@ Idéal pour : les documents avec un contenu fluide et contextuellement lié — 
       parserDescription:
         'Extrait le texte brut et la structure des fichiers pour le traitement en aval.',
       tokenizer: 'Indexeur',
-      tokenizerRequired: "Veuillez d'abord ajouter le nœud Indexeur",
       tokenizerDescription:
         "Transforme le texte en structure de données requise (ex. : vecteurs d'embedding pour la recherche vectorielle) selon la méthode de recherche choisie.",
       tokenChunker: 'Découpeur par tokens',
@@ -2636,7 +2641,7 @@ Idéal pour : les documents avec un contenu fluide et contextuellement lié — 
       titleChunkerDescription:
         'Divise les documents en sections par hiérarchie de titres. Définissez les niveaux de titre avec des règles regex, puis choisissez le mode Hiérarchie ou Groupe pour contrôler la structure des blocs.',
       titleChunker: 'Découpeur par titres',
-      extractor: 'Transformateur',
+      extractor: 'Extracteur',
       extractorDescription:
         'Utilise un LLM pour extraire des informations structurées des blocs de document — telles que des résumés, classifications, etc.',
       outputFormat: 'Format de sortie',
@@ -2672,8 +2677,6 @@ L'indexeur stockera le contenu dans les structures de données correspondantes p
       markdownImageResponseType: "Type de réponse d'image Markdown",
       systemPromptPlaceholder:
         "Saisissez l'invite système pour l'analyse d'image ; si vide, la valeur système par défaut sera utilisée",
-      exportJson: 'Exporter JSON',
-      viewResult: 'Voir le résultat',
       running: 'En cours',
       summary: 'Résumé',
       keywords: 'Mots-clés',

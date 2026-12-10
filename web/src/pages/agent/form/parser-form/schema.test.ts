@@ -47,13 +47,45 @@ describe('parser FormSchema', () => {
     },
   );
 
-  it('keeps the explicit image OCR model through schema save/readback', () => {
+  it('retains and validates Unlimited-OCR-2 setup options', () => {
+    const valid = FormSchema.parse({
+      setups: [
+        {
+          fileFormat: FileType.PDF,
+          unlimited_ocr_crop_mode: 'gundam',
+          unlimited_ocr_no_repeat_ngram_size: 35,
+          unlimited_ocr_page_guard: true,
+        },
+      ],
+    });
+    expect(valid.setups[0]).toMatchObject({
+      unlimited_ocr_crop_mode: 'gundam',
+      unlimited_ocr_no_repeat_ngram_size: 35,
+      unlimited_ocr_page_guard: true,
+    });
+
+    for (const invalidNgram of [-1, 0, 1.5, '35']) {
+      const result = FormSchema.safeParse({
+        setups: [
+          {
+            fileFormat: FileType.PDF,
+            unlimited_ocr_no_repeat_ngram_size: invalidNgram,
+          },
+        ],
+      });
+      expect(result.success).toBe(false);
+    }
+  });
+
+  it('keeps the explicit image engine and model through schema save/readback', () => {
     const values = {
       setups: [
         {
           fileFormat: FileType.Image,
           ocr_enabled: true,
-          ocr_model_id: 'model-b',
+          parse_method: 'paddleocr',
+          layout_recognizer: 'model-b',
+          image_vision_model_id: '',
         },
       ],
     };
@@ -62,11 +94,26 @@ describe('parser FormSchema', () => {
     ).toEqual(values);
   });
 
-  it('rejects non-string image OCR model IDs', () => {
+  it('rejects non-string image layout/model references', () => {
     expect(
       FormSchema.safeParse({
         setups: [
-          { fileFormat: FileType.Image, ocr_enabled: true, ocr_model_id: 123 },
+          {
+            fileFormat: FileType.Image,
+            ocr_enabled: true,
+            layout_recognizer: 123,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      FormSchema.safeParse({
+        setups: [
+          {
+            fileFormat: FileType.Image,
+            ocr_enabled: false,
+            image_vision_model_id: 123,
+          },
         ],
       }).success,
     ).toBe(false);

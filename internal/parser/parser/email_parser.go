@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -27,11 +28,16 @@ import (
 	"mime/quotedprintable"
 	"net/mail"
 	"path/filepath"
+	"ragflow/internal/license"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AkmalOt/gomsg"
 	"go.uber.org/zap"
+	htmlcharset "golang.org/x/net/html/charset"
+	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
 
 	"ragflow/internal/common"
@@ -116,12 +122,12 @@ func (p *EmailParser) parseEmail(ctx context.Context, filename string, data []by
 		}
 	}
 
-	// Re-chunk attachments so their content becomes retrievable within the
-	// same document (user-oriented; mirrors Python legacy rag/app/email.py
-	// naive_chunk). Each attachment is re-parsed by its file extension via
-	// the shared parser registry; a single unparseable/skipped attachment
-	// never breaks the whole email.
-	extraItems := p.rechunkEmailAttachments(ctx, content, depth)
+	// Re-parse attachments into the same searchable document. Malformed
+	// attachments are skipped; license denial fails the parent operation.
+	extraItems, err := p.rechunkEmailAttachments(ctx, content, depth)
+	if err != nil {
+		return ParseResult{Err: err}
+	}
 
 	// Attachments have been consumed by rechunkEmailAttachments, which
 	// re-parses each one by extension into a searchable item. Keeping their
@@ -172,24 +178,87 @@ func targetFieldsSet(fields []string) map[string]bool {
 
 // rfc2047Decoder decodes RFC 2047 encoded-words (e.g. "=?utf-8?B?...?=") in
 // header values. utf-8 is handled natively by mime; the CharsetReader covers
-// the non-UTF-8 charsets via charsetEncoding.
+// the non-UTF-8 charsets via charsetEncoding, and every other WHATWG label
+// (windows-1250 to windows-1258, iso-8859-2 to iso-8859-16, koi8-r, ...) via
+// htmlcharset.Lookup, as decodeWithCharset does for mail bodies. Three labels
+// need more than that:
+//   - every ISO-8859-1 alias (iso_8859-1, iso8859-1, l1, ...) is read as
+//     windows-1252, like the label mime decodes itself (see latin1EncodedWordRe);
+//   - a bare utf-16 starts with a byte order mark and is big-endian without one
+//     (RFC 2781), where WHATWG reads it as little-endian and skips the mark;
+//   - WHATWG maps iso-2022-kr, iso-2022-cn and the like to its replacement
+//     decoder, which turns the whole word into U+FFFD, so those stay undecoded.
 var rfc2047Decoder = &mime.WordDecoder{
 	CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
+		htmlEnc, htmlName := htmlcharset.Lookup(charset)
+		if htmlName == "windows-1252" {
+			return transform.NewReader(input, htmlEnc.NewDecoder()), nil
+		}
+		if strings.EqualFold(strings.TrimSpace(charset), "utf-16") {
+			return transform.NewReader(input, unicode.UTF16(unicode.BigEndian, unicode.UseBOM).NewDecoder()), nil
+		}
 		if enc, ok := charsetlib.CharsetEncoding(charset); ok {
 			return transform.NewReader(input, enc.NewDecoder()), nil
+		}
+		if htmlEnc != nil && htmlName != "replacement" {
+			return transform.NewReader(input, htmlEnc.NewDecoder()), nil
 		}
 		return nil, fmt.Errorf("email: unsupported header charset %q", charset)
 	},
 }
 
+// latin1EncodedWordRe matches the charset of an RFC 2047 encoded-word
+// labelled ISO-8859-1, with an optional RFC 2231 language suffix. Go's mime
+// package decodes iso-8859-1 itself, byte for byte, without asking the
+// CharsetReader, so the curly quotes, dashes and euro sign that Outlook writes
+// under that label came out as C1 control characters.
+var latin1EncodedWordRe = regexp.MustCompile(`(?i)=\?(?:iso-8859-1|latin1)(\*[^?]*)?\?`)
+
 // decodeHeaderWord decodes any RFC 2047 encoded-words in a header value,
-// leaving undecodable values untouched.
+// leaving undecodable values untouched. An ISO-8859-1 encoded-word is read as
+// windows-1252, as WHATWG specifies for that label and as the HTML path
+// already reads it; the two differ only in bytes 0x80-0x9F.
 func decodeHeaderWord(val string) string {
-	decoded, err := rfc2047Decoder.DecodeHeader(val)
+	decoded, err := rfc2047Decoder.DecodeHeader(latin1EncodedWordRe.ReplaceAllString(val, "=?windows-1252$1?"))
 	if err != nil {
 		return val
 	}
 	return decoded
+}
+
+// encodedWordRe matches an RFC 2047 encoded-word. Its tokens are printable
+// ASCII other than "?", so a malformed word holding raw 8-bit bytes is not
+// matched and goes through charset conversion with the text around it.
+var encodedWordRe = regexp.MustCompile(`=\?[\x21-\x3E\x40-\x7E]+\?[BbQq]\?[\x21-\x3E\x40-\x7E]*\?=`)
+
+// decodeRawHeaderSpans converts the raw 8-bit text of a header value from
+// charset to UTF-8 and leaves its encoded-words as they are, so that
+// decodeHeaderWord can still find them. Converting the whole value would
+// turn an ASCII encoded-word into other text when the charset is not
+// ASCII-compatible, such as UTF-16. For the same reason, the ASCII linear
+// whitespace between two encoded-words is kept as it is, so that
+// decodeHeaderWord still joins the words (RFC 2047 section 6.2).
+func decodeRawHeaderSpans(v, charset string) string {
+	var out strings.Builder
+	last := 0
+	convert := func(span string) {
+		if span == "" {
+			return
+		}
+		decoded, _ := charsetlib.DecodeToUTF8([]byte(span), charset)
+		out.Write(decoded)
+	}
+	for i, loc := range encodedWordRe.FindAllStringIndex(v, -1) {
+		if gap := v[last:loc[0]]; i > 0 && strings.Trim(gap, " \t\r\n") == "" {
+			out.WriteString(gap)
+		} else {
+			convert(gap)
+		}
+		out.WriteString(v[loc[0]:loc[1]])
+		last = loc[1]
+	}
+	convert(v[last:])
+	return out.String()
 }
 
 // -- .eml parsing (RFC 5322 with multipart support) --
@@ -207,12 +276,34 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	// each value explicitly; otherwise a non-ASCII subject/from arrives as
 	// an unreadable "=?utf-8?B?...?=" blob that chunk delimiters then shred
 	// at the "?" characters.
+	//
+	// Older mail clients (common in Korea, China and Japan) write non-ASCII
+	// header text as raw 8-bit bytes in the message charset instead of as
+	// encoded-words. Such a value is not valid UTF-8; it is converted with
+	// the charset the message declares before encoded-words are decoded.
+	// Reading that charset may need the multipart part headers. Only the
+	// bytes read up to the first part that declares one are kept, and they
+	// are put back in front of the rest of the body for readMailBody.
+	var body io.Reader = msg.Body
+	headerCharset, headerCharsetRead := "", false
+	decodeHeaderValue := func(v string) string {
+		if !utf8.ValidString(v) {
+			if !headerCharsetRead {
+				var consumed bytes.Buffer
+				headerCharset = declaredMessageCharset(msg.Header.Get("Content-Type"), io.TeeReader(msg.Body, &consumed))
+				body = io.MultiReader(&consumed, msg.Body)
+				headerCharsetRead = true
+			}
+			v = decodeRawHeaderSpans(v, headerCharset)
+		}
+		return decodeHeaderWord(v)
+	}
 	meta := map[string]any{}
 	for key, vals := range msg.Header {
 		keyLower := strings.ToLower(key)
 		decoded := make([]string, len(vals))
 		for i, v := range vals {
-			decoded[i] = decodeHeaderWord(v)
+			decoded[i] = decodeHeaderValue(v)
 		}
 		val := strings.Join(decoded, ", ")
 		switch keyLower {
@@ -242,7 +333,7 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	if target["body"] || needAttachments {
 		contentType := msg.Header.Get("Content-Type")
 		cte := msg.Header.Get("Content-Transfer-Encoding")
-		bodyText, bodyHTML, attachments := readMailBody(msg.Body, contentType, cte, needAttachments)
+		bodyText, bodyHTML, attachments := readMailBody(body, contentType, cte, needAttachments)
 		// Always emit text/text_html when "body" is requested, to match the
 		// Python flow parser contract (rag/flow/parser/parser.py:_email),
 		// which sets both unconditionally (empty string for a missing part)
@@ -257,6 +348,35 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	}
 
 	return content, nil
+}
+
+// declaredMessageCharset returns the charset a message declares for its text:
+// the charset parameter of its Content-Type, or else that of the first part
+// (searched depth first through nested multiparts) that declares one. It
+// returns "" when nothing is declared. The body is read only when the
+// Content-Type itself declares no charset, and only up to the part that
+// does; nested multiparts are read through their part readers, not copied.
+func declaredMessageCharset(contentType string, body io.Reader) string {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return ""
+	}
+	if cs := params["charset"]; cs != "" {
+		return cs
+	}
+	if !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
+		return ""
+	}
+	mr := multipart.NewReader(body, params["boundary"])
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			return ""
+		}
+		if cs := declaredMessageCharset(part.Header.Get("Content-Type"), part); cs != "" {
+			return cs
+		}
+	}
 }
 
 // readMailBody reads the body of an email message, handling
@@ -333,6 +453,11 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 			continue
 		}
 
+		// An untyped body part defaults to text/plain, except inside
+		// multipart/digest where the default is message/rfc822 (RFC 2046 §5.1).
+		if partCT == "" && mediaType != "multipart/digest" && !isAttachmentPart(part) {
+			partMedia = "text/plain"
+		}
 		raw, _ := io.ReadAll(part)
 		raw = decodeCTE(raw, part.Header.Get("Content-Transfer-Encoding"))
 		decoded := decodeMailPayload(raw, partParams["charset"])
@@ -620,8 +745,8 @@ func recoverParse(fn func() ParseResult) (res ParseResult, panicked bool) {
 // video) are skipped: they carry no plain text in this pipeline and would
 // require vision/speech models that are out of scope here. A single
 // unparseable, empty, unsupported, or panicking attachment is skipped
-// without failing the whole email (mirrors email.py's per-attachment
-// try/except).
+// without failing the whole email. License denial is propagated so a parent
+// operation cannot silently succeed after a denied attachment parse.
 //
 // The function returns structured JSON items (one per non-empty text
 // segment), each carrying only "text" and "doc_type_kwd".
@@ -631,19 +756,19 @@ func recoverParse(fn func() ParseResult) (res ParseResult, panicked bool) {
 // avoid unbounded recursion through attachments-of-attachments.
 const maxRechunkPayloadBytes = 32 << 20 // 32 MiB
 
-func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[string]any, depth int) []map[string]any {
+func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[string]any, depth int) ([]map[string]any, error) {
 	if depth > 0 {
-		return nil
+		return nil, nil
 	}
 	// Honor task cancellation so a long attachment list does not keep
 	// re-parsing after the ingestion task has been stopped/aborted.
 	if ctx.Err() != nil {
-		return nil
+		return nil, nil
 	}
 
 	raw, ok := content["attachments"].([]map[string]any)
 	if !ok || len(raw) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var extra []map[string]any
@@ -689,6 +814,9 @@ func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[s
 			})
 		} else {
 			np, actual, err := GetTextOnlyParser(ft, []byte(payload))
+			if errors.Is(err, license.ErrFeatureDisabled) {
+				return nil, fmt.Errorf("email attachment %q: %w", fn, err)
+			}
 			if err != nil {
 				continue
 			}
@@ -705,6 +833,9 @@ func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[s
 			// bad file can't fail the whole email — mirrors the .msg
 			// parseMSG recover.
 			common.Warn("email: attachment re-parse panicked, skipping", zap.String("file", fn))
+		}
+		if errors.Is(res.Err, license.ErrFeatureDisabled) {
+			return nil, fmt.Errorf("email attachment %q: %w", fn, res.Err)
 		}
 		if panicked || res.Err != nil {
 			continue
@@ -728,5 +859,5 @@ func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[s
 			})
 		}
 	}
-	return extra
+	return extra, nil
 }

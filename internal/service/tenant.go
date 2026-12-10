@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -95,8 +96,8 @@ func resolveTenantInviteRole(tx *gorm.DB, tenantID string) (tenantInviteRole, er
 	return tenantInviteRole{value: TenantRoleNormal}, nil
 }
 
-func (s *TenantService) checkTenantInviteEnabled(ctx context.Context, tenantID string) (common.ErrorCode, error) {
-	code, handled, err := s.checkTenantInviteEnabledEE(ctx, tenantID)
+func (s *TenantService) checkTenantInviteEnabled(ctx context.Context, db *gorm.DB, tenantID string) (common.ErrorCode, error) {
+	code, handled, err := s.checkTenantInviteEnabledEE(ctx, db.WithContext(ctx), tenantID)
 	if err != nil || handled {
 		return code, err
 	}
@@ -269,29 +270,36 @@ const (
 
 // TenantMemberResponse is one entry in the member list response.
 type TenantMemberResponse struct {
-	ID              string  `json:"id"`
-	UserID          string  `json:"user_id"`
-	Role            string  `json:"role"`
-	Status          string  `json:"status"`
-	Nickname        string  `json:"nickname"`
-	Email           string  `json:"email"`
-	Avatar          string  `json:"avatar"`
-	IsAuthenticated bool    `json:"is_authenticated"`
-	IsActive        string  `json:"is_active"`
-	IsAnonymous     bool    `json:"is_anonymous"`
-	IsSuperuser     bool    `json:"is_superuser"`
-	UpdateDate      string  `json:"update_date"`
-	DeltaSeconds    float64 `json:"delta_seconds"`
+	ID              string     `json:"id"`
+	UserID          string     `json:"user_id"`
+	Role            string     `json:"role"`
+	Status          string     `json:"status"`
+	Nickname        string     `json:"nickname"`
+	Email           string     `json:"email"`
+	Avatar          string     `json:"avatar"`
+	IsAuthenticated bool       `json:"is_authenticated"`
+	IsActive        string     `json:"is_active"`
+	IsAnonymous     bool       `json:"is_anonymous"`
+	IsSuperuser     bool       `json:"is_superuser"`
+	UpdateDate      string     `json:"update_date"`
+	LastLoginTime   *time.Time `json:"last_login_time,omitempty"`
+	DeltaSeconds    float64    `json:"delta_seconds"`
 }
 
-// ListMembers returns all non-owner members of tenantID.
+// ListMembers returns tenant members visible to the current caller.
 func (s *TenantService) ListMembers(ctx context.Context, tenantID string) ([]*TenantMemberResponse, common.ErrorCode, error) {
-	if _, _, err := tenantMemberPermission(ctx, dao.DB.WithContext(ctx), tenantID, entity.TenantPermissionManageMembers); err != nil {
-		return nil, tenantRoleErrorCode(err), err
-	}
-	rows, err := s.userTenantDAO.GetMembersByTenantID(ctx, dao.DB, tenantID)
+	rows, code, handled, err := s.listTenantMembersEE(ctx, tenantID)
 	if err != nil {
-		return nil, common.CodeServerError, err
+		return nil, code, err
+	}
+	if !handled {
+		if _, _, err := tenantMemberPermission(ctx, dao.DB.WithContext(ctx), tenantID, entity.TenantPermissionManageMembers); err != nil {
+			return nil, tenantRoleErrorCode(err), err
+		}
+		rows, err = s.userTenantDAO.GetMembersByTenantID(ctx, dao.DB, tenantID)
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
 	}
 	result := make([]*TenantMemberResponse, 0, len(rows))
 	for _, r := range rows {
@@ -309,6 +317,7 @@ func (s *TenantService) ListMembers(ctx context.Context, tenantID string) ([]*Te
 			IsAnonymous:     r.IsAnonymous,
 			IsSuperuser:     r.IsSuperuser,
 			UpdateDate:      r.UpdateDate,
+			LastLoginTime:   r.LastLoginTime,
 			DeltaSeconds:    delta,
 		})
 	}
@@ -350,7 +359,7 @@ func (s *TenantService) AddMember(ctx context.Context, tenantID string, req *Add
 	if strings.TrimSpace(req.Email) == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("email is required")
 	}
-	if code, err := s.checkTenantInviteEnabled(ctx, tenantID); err != nil {
+	if code, err := s.checkTenantInviteEnabled(ctx, dao.DB.WithContext(ctx), tenantID); err != nil {
 		return nil, code, err
 	}
 
@@ -387,7 +396,7 @@ func (s *TenantService) AddMember(ctx context.Context, tenantID string, req *Add
 			return common.NewCodedError(common.CodeDataError, "user is already a member")
 		case entity.TenantMembershipStatusInvited:
 			return common.NewCodedError(common.CodeDataError, "user already has a pending invitation")
-		case entity.TenantMembershipStatusRequested, entity.TenantMembershipStatusRejected, entity.TenantMembershipStatusLeft, entity.TenantMembershipStatusRemoved:
+		case entity.TenantMembershipStatusRequested, entity.TenantMembershipStatusRejected, entity.TenantMembershipStatusRemoved:
 		default:
 			return common.NewCodedError(common.CodeConflict, "Tenant membership has an unsupported status")
 		}
@@ -431,11 +440,20 @@ func (s *TenantService) RemoveMember(ctx context.Context, tenantID, targetUserID
 			return fmt.Errorf("load Tenant membership: %w", err)
 		}
 		oldStatus := tenantMembershipStatus(membership.Status)
-		if oldStatus == entity.TenantMembershipStatusRemoved || oldStatus == entity.TenantMembershipStatusRejected || oldStatus == entity.TenantMembershipStatusLeft {
+		if oldStatus == entity.TenantMembershipStatusRemoved || oldStatus == entity.TenantMembershipStatusRejected {
 			return nil
 		}
 		if membership.Role == TenantRoleOwner {
 			return common.NewCodedError(common.CodeArgumentError, "cannot remove or leave the tenant owner")
+		}
+		if oldStatus == entity.TenantMembershipStatusJoined {
+			handled, err := markJoinedTenantMemberLeftEE(ctx, tx, tenantID, targetUserID, &membership)
+			if err != nil {
+				return err
+			}
+			if handled {
+				return nil
+			}
 		}
 
 		newStatus := entity.TenantMembershipStatusRemoved
@@ -504,6 +522,9 @@ func (s *TenantService) AcceptInvite(ctx context.Context, tenantID string) (comm
 		if tenantMembershipStatus(membership.Status) != entity.TenantMembershipStatusInvited {
 			return common.NewCodedError(common.CodeArgumentError, "no pending invitation to accept")
 		}
+		if code, err := s.checkTenantInviteEnabled(ctx, tx, tenantID); err != nil {
+			return common.NewCodedError(code, err.Error())
+		}
 		role, err := resolveTenantInviteRole(tx, tenantID)
 		if err != nil {
 			return err
@@ -519,7 +540,7 @@ func (s *TenantService) AcceptInvite(ctx context.Context, tenantID string) (comm
 		before := map[string]interface{}{"user_id": userID, "role": membership.Role, "status": tenantMembershipStatus(membership.Status)}
 		after := map[string]interface{}{"user_id": userID, "role": role.value, "status": status}
 		if role.roleID != nil {
-			after["role_id"] = *role.roleID
+			after["default_role_id"] = *role.roleID
 		}
 		if role.roleName != "" {
 			after["role_name"] = role.roleName

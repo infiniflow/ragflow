@@ -153,6 +153,23 @@ export const buildConfigFromBuiltin = (
   return sections;
 };
 
+export const buildFormFromLockedTemplate = (
+  builtinTemplate: ICompilationTemplateBuiltin,
+): FormSchemaType => ({
+  name: builtinTemplate.display_name,
+  description: builtinTemplate.description,
+  avatar: '',
+  templates: [
+    {
+      ...DefaultTemplateValues,
+      name: builtinTemplate.display_name,
+      description: builtinTemplate.description,
+      kind: builtinTemplate.kind,
+      config: buildConfigFromBuiltin(builtinTemplate, builtinTemplate.kind),
+    },
+  ],
+});
+
 export const transformDetailToForm = (
   detail: ICompilationTemplate,
 ): TemplateSchemaType => {

@@ -69,7 +69,30 @@ func TestMarkdownParserPreservesWideTableWithInlineHeaderAndReference(t *testing
 	if res.Err != nil || len(res.JSON) != 1 {
 		t.Fatalf("result=%+v", res)
 	}
-	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"Field", "Value", ""}, {"Owner", "team", "TAIL"}})
+	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"Field", "Value", ""}, {"Owner", "team (https://example.org)", "TAIL"}})
+}
+
+func TestMarkdownParserPreservesLinkDestinationsInTableCells(t *testing.T) {
+	p, _ := NewMarkdownParser(GoMarkdown)
+	md := "| [**Product** catalog](https://example.org/products?lang=en&sort=id) | Contact |\n" +
+		"| --- | --- |\n" +
+		"| [](/guide#setup) | [Email support](mailto:support@example.org) |\n" +
+		"| <https://example.org> | <support@example.org> |\n" +
+		"| [Download](https://example.org/?a=1&copy=2) | [Search](https://example.org/?q=&amp;copy;) |\n" +
+		"| [Guide](&#32;https://example.org/guide&#32;) | [https://example.org/?a=1&b=2](https://example.org/?a=1&amp;b=2) |\n" +
+		"| [inline file](data:text/plain;base64,SGVsbG8=) | [encoded file](d&#97;ta:text/plain;base64,SGVsbG8=) |"
+	res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("result=%+v", res)
+	}
+	requireTableRows(t, res.JSON[0].ToMap(), [][]string{
+		{"Product catalog (https://example.org/products?lang=en&sort=id)", "Contact"},
+		{"/guide#setup", "Email support (mailto:support@example.org)"},
+		{"https://example.org", "support@example.org"},
+		{"Download (https://example.org/?a=1&copy=2)", "Search (https://example.org/?q=&copy;)"},
+		{"Guide (https://example.org/guide)", "https://example.org/?a=1&b=2"},
+		{"inline file", "encoded file"},
+	})
 }
 
 func TestMarkdownParserPreservesEscapedPipesInHTMLAttributes(t *testing.T) {
@@ -98,7 +121,7 @@ func TestMarkdownTableImageTimeoutDoesNotConsumeBudget(t *testing.T) {
 	doc := markdownNew().Parse([]byte("| A | B |\n|---|---|\n| Logo | ![logo](http://127.0.0.1/logo.png) |\n"))
 	budget := newMediaBudgetForTest()
 	var items []map[string]any
-	unresolved := walkMarkdownBlocksWithImages(ctx, doc, &items, false, true, &htmlWalkState{budget: budget})
+	unresolved := walkMarkdownBlocksWithImages(ctx, doc, &items, true, &htmlWalkState{budget: budget})
 	if budget.Count() != 0 || unresolved != 0 {
 		t.Fatalf("timed out image consumed budget: attempts=%d unresolved=%d", budget.Count(), unresolved)
 	}

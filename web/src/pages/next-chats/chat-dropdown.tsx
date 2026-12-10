@@ -10,7 +10,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { ChatDropdownGuard } from '@/ee/pages/next-chats/chat-dropdown-guard';
+import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import { useDeleteChat } from '@/hooks/use-chat-request';
+import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IDialog } from '@/interfaces/database/chat';
 import { PenLine, Trash2 } from 'lucide-react';
 import { MouseEventHandler, PropsWithChildren, useCallback } from 'react';
@@ -29,6 +31,11 @@ export function ChatDropdown({
   }) {
   const { t } = useTranslation();
   const { deleteChat } = useDeleteChat();
+  const { data: userInfo } = useFetchUserInfo();
+  const { canManageAll, canDeleteChat, canShareChat } = useChatSessionAccess(
+    chat,
+    userInfo?.id,
+  );
 
   const handleShowChatRenameModal: MouseEventHandler<HTMLDivElement> =
     useCallback(
@@ -43,16 +50,25 @@ export function ChatDropdown({
     deleteChat(chat.id);
   }, [chat.id, deleteChat]);
 
+  if (!canManageAll && !canDeleteChat && !canShareChat) {
+    return null;
+  }
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent>
         <ChatDropdownGuard
-          chat={chat}
           showPrivilegeModal={showPrivilegeModal}
+          canManage={canManageAll}
+          canDelete={canDeleteChat}
+          canShare={canShareChat}
           manageItems={
-            <DropdownMenuItem onClick={handleShowChatRenameModal}>
-              {t('common.rename')} <PenLine />
+            <DropdownMenuItem
+              justifyBetween={false}
+              onClick={handleShowChatRenameModal}
+            >
+              <PenLine /> {t('common.rename')}
             </DropdownMenuItem>
           }
           deleteItems={
@@ -71,6 +87,7 @@ export function ChatDropdown({
                 }}
               >
                 <DropdownMenuItem
+                  justifyBetween={false}
                   className="text-state-error"
                   onSelect={(e) => {
                     e.preventDefault();
@@ -79,7 +96,7 @@ export function ChatDropdown({
                     e.stopPropagation();
                   }}
                 >
-                  {t('common.delete')} <Trash2 />
+                  <Trash2 /> {t('common.delete')}
                 </DropdownMenuItem>
               </ConfirmDeleteDialog>
             </>

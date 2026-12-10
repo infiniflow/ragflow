@@ -2,6 +2,8 @@ package table
 
 import (
 	"html"
+	"math"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -406,78 +408,32 @@ func findNearestParent(caption pdf.Section, sections []pdf.Section, captionType 
 	return -1
 }
 
-// findTables returns the nearest table section within maxGapY of the caption's
-// vertical edge. Restricting to table sections (not all sections) prevents a
-// caption sitting in the left margin — far from the table's horizontal centre —
-// from matching a nearer non-table section (e.g. another caption) and being
-// wrongly dropped. The vertical limit is applied BEFORE ranking: a table
-// beyond it must not win the ranking and then be rejected, because an eligible
-// table further away in the combined metric would never be considered. Gap
-// alone gates tables (any horizontal offset is allowed), so ranking then only
-// breaks ties between tables that are all in range.
-//
-// Ranking uses captionGapDistance, whose vertical part is edge-based: a
-// cross-page table is one tall merged section, so its CENTRE is far from a
-// caption sitting just above/below it — centre distance exceeded
-// maxCaptionGap and the caption was dropped (real content loss, e.g. 13's
-// 'Extended Financial Report' / 14's 'Table 1: Revenue'). A caption just above
-// the table (gap to its top) or just below (gap to its bottom) has a small
-// edge gap and attaches; one that vertically overlaps the table has gap 0.
+// findTables ranks table regions on the caption's page by their edge-to-edge
+// gap. Regions beyond maxGapY are excluded before ranking.
 func findTables(sections []pdf.Section, caption pdf.Section, maxGapY float64) int {
 	bestIdx := -1
-	bestDist := 1e9
+	bestGap, bestCenterDist := math.Inf(1), math.Inf(1)
 	if len(caption.Positions) == 0 {
 		return bestIdx
 	}
 	cp := caption.Positions[0]
-	// Page-scope guard: a caption attaches to a table only on its OWN page (a
-	// table whose page set includes the caption's page — a genuine cross-page
-	// merged table carries multiple Position entries, one per spanned page, so
-	// a caption on any of those pages is on-page). A caption on a DIFFERENT
-	// page may attach ONLY to such a cross-page merged table when it vertically
-	// overlaps the table's Y band (gapY==0) — the cross-page continuation case
-	// (13's later-page caption 'Table: Monthly financial summary FY2024' lands
-	// inside the merged table's Y band in page-local coordinates). A caption on
-	// a different page that merely repeats a single-page table's page-local Y
-	// (page-local Y ranges repeat every page) is a FALSE attachment and must be
-	// rejected: this was the icbccs bug where a page-3 caption wrongly attached
-	// to a page-5 table and was concatenated into the <caption>, duplicating it
-	// ("请求参数 请求参数").
-	capKnown := len(cp.PageNumbers) > 0
-	capPage := 0
-	if capKnown {
-		capPage = cp.PageNumbers[0]
-	}
 	for i, t := range sections {
-		if t.LayoutType != pdf.LayoutTypeTable || len(t.Positions) == 0 {
+		if t.LayoutType != pdf.LayoutTypeTable {
 			continue
 		}
-		tp := t.Positions[0]
-		if capKnown {
-			// Page-scope guard: a caption attaches to a table only on a page
-			// the table actually occupies. A genuine cross-page MERGED table
-			// carries every spanned page in its Position.PageNumbers (set by
-			// tableRegionBox/createTableBoxFromItem from the merged TableItem's
-			// Positions), so a caption on any of those pages is on-page and
-			// attaches. A caption on a DIFFERENT page that merely repeats a
-			// single-page table's page-local Y (page-local Y ranges repeat
-			// every page) is a FALSE attachment and is rejected — this was the
-			// icbccs bug where a page-3 caption wrongly attached to a page-5
-			// table and was concatenated into the <caption>, duplicating it
-			// ("请求参数 请求参数").
-			// A table whose positions carry no page metadata is rejected,
-			// matching the pre-existing behavior (see occupiesPage).
-			if onPage, _ := occupiesPage(t, capPage); !onPage {
+		for _, position := range t.Positions {
+			// Page-local coordinates only describe the region on that page.
+			if len(cp.PageNumbers) > 0 && !slices.Contains(position.PageNumbers, cp.PageNumbers[0]) {
 				continue
 			}
-		}
-		dist, gapY := captionGapDistance(cp, tp)
-		if gapY > maxGapY {
-			continue
-		}
-		if dist < bestDist {
-			bestDist = dist
-			bestIdx = i
+			centerDist, gapY := captionGapDistance(cp, position)
+			gapX := max(0, cp.Left-position.Right, position.Left-cp.Right)
+			gap := gapX*gapX + gapY*gapY
+			// A left-aligned title can be far from the center of its own table.
+			// Rank by the gap between the rectangles and use centers for ties.
+			if gapY <= maxGapY && (gap < bestGap || gap == bestGap && centerDist < bestCenterDist) {
+				bestGap, bestCenterDist, bestIdx = gap, centerDist, i
+			}
 		}
 	}
 	return bestIdx
@@ -530,7 +486,8 @@ func appendRawCaptions(target *pdf.Section, captions []string) {
 // earlier in the loop cannot widen what a later one is allowed to claim.
 //
 // Appending (not prepending) keeps Positions[0] as the primary box, which
-// reading-order sorting and the proximity searches elsewhere depend on.
+// reading-order sorting and the proximity searches elsewhere depend on. The
+// appended tail is then put back in page/reading order.
 func extendCaptionPositions(target *pdf.Section, entries []captionText) {
 	base := make([]pdf.Position, len(target.Positions))
 	copy(base, target.Positions)
@@ -546,6 +503,32 @@ func extendCaptionPositions(target *pdf.Section, entries []captionText) {
 			target.Positions = append(target.Positions, p)
 		}
 	}
+	// Captions arrive ordered by top edge only, so a caption on an earlier
+	// page of a cross-page table would stay after the later page's row in the
+	// serialized _pdf_positions. Sort the tail (Positions[0] stays primary) so
+	// the metadata matches page and reading order.
+	if len(target.Positions) > 1 {
+		tail := target.Positions[1:]
+		sort.SliceStable(tail, func(i, j int) bool {
+			a, b := tail[i], tail[j]
+			if ap, bp := positionSortPage(a), positionSortPage(b); ap != bp {
+				return ap < bp
+			}
+			if a.Top != b.Top {
+				return a.Top < b.Top
+			}
+			return a.Left < b.Left
+		})
+	}
+}
+
+// positionSortPage ranks a position's first page for ordering. A position
+// with no page metadata sorts after every placed one.
+func positionSortPage(p pdf.Position) int {
+	if len(p.PageNumbers) == 0 {
+		return math.MaxInt
+	}
+	return p.PageNumbers[0]
 }
 
 // sharedPageNumbers returns the page numbers p and have have in common.

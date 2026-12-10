@@ -24,6 +24,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/server"
 	"ragflow/internal/server/local"
+	"strings"
 	"time"
 
 	"ragflow/internal/service"
@@ -103,6 +104,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 		return
 	}
 	operationLog.UserID = user.ID
+	operationLog.Resources = map[string]any{"user_name": user.Email}
 
 	secretKey, err := server.GetSecretKey(ctx, kvrocks.Get())
 	if err != nil {
@@ -111,9 +113,9 @@ func (h *UserHandler) Register(c *gin.Context) {
 		operationLog.Error = err
 		return
 	}
-	authToken, err := issueUserAccessToken(user, secretKey)
+	authToken, err := issueUserAccessToken(ctx, user, secretKey)
 	if err != nil {
-		common.RespondError(c, common.CodeServerError, "Failed to generate auth token")
+		common.RespondError(c, common.CodeServerError, "Failed to generate auth token: "+err.Error())
 		operationLog.Code = int(common.CodeBadRequest)
 		operationLog.Error = err
 		return
@@ -121,10 +123,6 @@ func (h *UserHandler) Register(c *gin.Context) {
 
 	c.Header("Authorization", authToken)
 	setOAuthAuthCookie(c, authToken)
-	c.Header("Access-Control-Allow-Origin", "*")
-	c.Header("Access-Control-Allow-Methods", "*")
-	c.Header("Access-Control-Allow-Headers", "*")
-	c.Header("Access-Control-Expose-Headers", "Authorization")
 
 	profile := h.userService.GetUserProfile(ctx, user)
 	common.RespondSuccess(c, profile, fmt.Sprintf("%s, welcome aboard!", req.Nickname))
@@ -180,9 +178,9 @@ func (h *UserHandler) Login(c *gin.Context) {
 		operationLog.Error = errMessage
 		return
 	}
-	authToken, err := issueUserAccessToken(user, secretKey)
+	authToken, err := issueUserAccessToken(ctx, user, secretKey)
 	if err != nil {
-		common.RespondError(c, common.CodeServerError, "Failed to generate auth token")
+		common.RespondError(c, common.CodeServerError, "Failed to generate auth token: "+err.Error())
 		operationLog.Code = int(common.CodeServerError)
 		operationLog.Error = err
 		return
@@ -191,11 +189,6 @@ func (h *UserHandler) Login(c *gin.Context) {
 	// Set Authorization header with signed token
 	c.Header("Authorization", authToken)
 	setOAuthAuthCookie(c, authToken)
-	// Set CORS headers
-	c.Header("Access-Control-Allow-Origin", "*")
-	c.Header("Access-Control-Allow-Methods", "*")
-	c.Header("Access-Control-Allow-Headers", "*")
-	c.Header("Access-Control-Expose-Headers", "Authorization")
 
 	profile := h.userService.GetUserProfile(ctx, user)
 	common.RespondSuccess(c, profile, "Welcome back!")
@@ -265,19 +258,15 @@ func (h *UserHandler) LoginByEmail(c *gin.Context) {
 		operationLog.Error = errorMessage
 		return
 	}
-	authToken, err := issueUserAccessToken(user, secretKey)
+	authToken, err := issueUserAccessToken(ctx, user, secretKey)
 	if err != nil {
-		common.RespondError(c, common.CodeServerError, "Failed to generate auth token")
+		common.RespondError(c, common.CodeServerError, "Failed to generate auth token: "+err.Error())
 		operationLog.Code = int(common.CodeServerError)
 		operationLog.Error = err
 		return
 	}
 	setOAuthAuthCookie(c, authToken)
 	c.Header("Authorization", authToken)
-	c.Header("Access-Control-Allow-Origin", "*")
-	c.Header("Access-Control-Allow-Methods", "*")
-	c.Header("Access-Control-Allow-Headers", "*")
-	c.Header("Access-Control-Expose-Headers", "Authorization")
 
 	profile := h.userService.GetUserProfile(ctx, user)
 	common.RespondSuccess(c, profile, "Welcome back!")
@@ -312,18 +301,8 @@ func (h *UserHandler) GetUserByID(c *gin.Context) {
 // @Router /v1/user/logout [post]
 func (h *UserHandler) Logout(c *gin.Context) {
 	ctx := c.Request.Context()
-	startAt := time.Now()
-	operationLog := &common.OperationLog{
-		EventTime:  startAt,
-		Operation:  "logout",
-		APIPath:    c.FullPath(),
-		HTTPMethod: c.Request.Method,
-		IPAddress:  c.ClientIP(),
-	}
-	defer func() {
-		operationLog.DurationMS = time.Since(startAt).Milliseconds()
-		common.Audit(operationLog)
-	}()
+	common.StartOperationLog(c, "logout")
+	defer common.FinishOperationLog(c)
 
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     oauthAuthCookie,
@@ -340,8 +319,6 @@ func (h *UserHandler) Logout(c *gin.Context) {
 	if token == "" {
 		common.Respond(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "missing authorization header")
 		c.Abort()
-		operationLog.Code = int(common.CodeUnauthorized)
-		operationLog.Error = fmt.Errorf("missing authorization header")
 		return
 	}
 
@@ -350,19 +327,14 @@ func (h *UserHandler) Logout(c *gin.Context) {
 	if err != nil {
 		common.Respond(c, http.StatusUnauthorized, code, nil, "Invalid access token")
 		c.Abort()
-		operationLog.Code = int(code)
-		operationLog.Error = err
 		return
 	}
 	user := identity.User
-	operationLog.UserID = user.ID
 
 	// Logout user
 	code, err = h.userService.Logout(ctx, user)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
-		operationLog.Code = int(code)
-		operationLog.Error = err
 		return
 	}
 
@@ -399,6 +371,8 @@ func (h *UserHandler) Info(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/users/me [patch]
 func (h *UserHandler) Setting(c *gin.Context) {
+	common.StartOperationLog(c, "update_user_settings")
+	defer common.FinishOperationLog(c)
 	ctx := c.Request.Context()
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
@@ -466,27 +440,14 @@ func (h *UserHandler) ChangePassword(c *gin.Context) {
 // @Router /v1/user/set_tenant_info [post]
 func (h *UserHandler) SetTenantInfo(c *gin.Context) {
 	ctx := c.Request.Context()
-	startAt := time.Now()
-	operationLog := &common.OperationLog{
-		EventTime:  startAt,
-		Operation:  "set_tenant_info",
-		APIPath:    c.FullPath(),
-		HTTPMethod: c.Request.Method,
-		IPAddress:  c.ClientIP(),
-	}
-	defer func() {
-		operationLog.DurationMS = time.Since(startAt).Milliseconds()
-		common.Audit(operationLog)
-	}()
+	common.StartOperationLog(c, "set_tenant_info")
+	defer common.FinishOperationLog(c)
 
-	user, errorCode, errorMessage := GetUser(c)
+	_, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		common.RespondError(c, errorCode, errorMessage)
-		operationLog.Code = int(errorCode)
-		operationLog.Error = errors.New(errorMessage)
 		return
 	}
-	operationLog.UserID = user.ID
 
 	requiredKeys := []string{"tenant_id", "asr_id", "embd_id", "img2txt_id", "llm_id"}
 	missingArgumentMessage := "required argument are missing: tenant_id,asr_id,embd_id,img2txt_id,llm_id; "
@@ -494,8 +455,6 @@ func (h *UserHandler) SetTenantInfo(c *gin.Context) {
 	var payload map[string]interface{}
 	if err := c.ShouldBindBodyWith(&payload, binding.JSON); err != nil {
 		common.RespondError(c, common.CodeArgumentError, missingArgumentMessage)
-		operationLog.Code = int(common.CodeArgumentError)
-		operationLog.Error = err
 		return
 	}
 
@@ -506,9 +465,7 @@ func (h *UserHandler) SetTenantInfo(c *gin.Context) {
 		}
 	}
 	if len(missing) > 0 {
-		common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("required argument are missing: %s; ", joinStrings(missing)))
-		operationLog.Code = int(common.CodeArgumentError)
-		operationLog.Error = errors.New(fmt.Sprintf("required argument are missing: %s; ", joinStrings(missing)))
+		common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("required argument are missing: %s; ", strings.Join(missing, ",")))
 		return
 	}
 
@@ -538,21 +495,8 @@ func (h *UserHandler) SetTenantInfo(c *gin.Context) {
 	code, err := h.userTenantService.SetModelSettings(ctx, &req)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
-		operationLog.Code = int(code)
-		operationLog.Error = err
 		return
 	}
 
 	common.RespondSuccess(c, nil, "success")
-}
-
-func joinStrings(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	result := values[0]
-	for i := 1; i < len(values); i++ {
-		result += "," + values[i]
-	}
-	return result
 }

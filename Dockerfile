@@ -16,12 +16,8 @@ FROM ubuntu:24.04 AS base
 USER root
 SHELL ["/bin/bash", "-c"]
 
-ARG NEED_MIRROR=0
-
-#Optional parameter
-#If set NEED_MIRROR=1, and set GITEE_TOKEN="xxxxx" , donwload source from gitee.
-#If don't set GITEE_TOKEN , download from github
-ARG GITEE_TOKEN
+# NEED_MIRROR=1 selects the apt mirror.
+ARG NEED_MIRROR=1
 
 WORKDIR /ragflow
 
@@ -94,7 +90,14 @@ RUN --mount=type=bind,from=infiniflow/ragflow_deps:latest,source=/NotoSansCJKsc-
     cp /tmp/NotoSansCJKsc-VF.ttf /usr/local/share/fonts/truetype/noto/NotoSansCJKsc-VF.ttf
 
 # Setup apt
+#
+# The package indexes and the downloaded .deb files live in cache mounts, so the
+# later apt steps in this stage reuse them instead of fetching them again. Because
+# both directories are cache mounts, nothing from them is committed to the image
+# and no cleanup is needed at the end of a step; an `apt-get clean` would empty the
+# archives cache and defeat the reuse.
 RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=ragflow_apt_lists,target=/var/lib/apt/lists,sharing=locked \
     if [ "$NEED_MIRROR" == "1" ]; then \
         # CI runners may inject a proxy whose TLS certificate is not trusted inside
         # the fresh Ubuntu base image yet. Keep the Ubuntu mirror on HTTP here so
@@ -106,38 +109,12 @@ RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
     echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache && \
     chmod 1777 /tmp && \
     apt update && \
-    apt --no-install-recommends install -y ca-certificates curl vim unzip iproute2 fonts-dejavu fontconfig && \
-    fc-cache -f && \
-    rm -rf /var/lib/apt/lists/* && apt-get clean
+    apt --no-install-recommends install -y ca-certificates curl vim unzip iproute2 fonts-dejavu fonts-crosextra-carlito fonts-liberation fontconfig && \
+    fc-cache -f
 
-# Download resource from GitHub to /usr/share/infinity
-# Ship only the directories required by the runtime tokenizer:
-#   rag     - base analyzer dictionaries (mandatory)
-#   opencc  - Traditional/Simplified Chinese conversion
-#   wordnet - WordNet resources
+ARG NGINX_VERSION=1.31.10-1~noble
 RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
-    apt-get update && \
-    apt-get install -y --no-install-recommends git && \
-    mkdir -p /usr/share/infinity/resource && \
-    if [ "$NEED_MIRROR" == "1" ]; then \
-        if [ -n "$GITEE_TOKEN" ]; then \
-            git clone --depth 1 --single-branch "https://oauth2:${GITEE_TOKEN}@gitee.com/infiniflow/resource" /tmp/resource; \
-        else \
-            git clone --depth 1 --single-branch https://github.com/infiniflow/resource.git /tmp/resource; \
-        fi; \
-    else \
-        git clone --depth 1 --single-branch https://github.com/infiniflow/resource.git /tmp/resource; \
-    fi && \
-    for d in rag opencc wordnet; do \
-        cp -r "/tmp/resource/$d" /usr/share/infinity/resource/; \
-    done && \
-    rm -rf /tmp/resource && \
-    apt-get purge -y git && \
-    apt-get autoremove -y && \
-    rm -rf /var/lib/apt/lists/* && apt-get clean
-
-ARG NGINX_VERSION=1.31.3-1~noble
-RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=ragflow_apt_lists,target=/var/lib/apt/lists,sharing=locked \
     apt -o Acquire::Retries=5 update && \
     apt -o Acquire::Retries=5 install -y --no-install-recommends gnupg && \
     mkdir -p /etc/apt/keyrings && \
@@ -147,8 +124,7 @@ RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
     apt -o Acquire::Retries=5 install -y --no-install-recommends nginx=${NGINX_VERSION} && \
     apt-mark hold nginx && \
     apt-get purge -y gnupg && \
-    apt-get autoremove -y && \
-    rm -rf /var/lib/apt/lists/* && apt-get clean
+    apt-get autoremove -y
 
 
 # ── web-builder stage ──
@@ -179,6 +155,14 @@ RUN --mount=type=bind,source=.git,target=/ragflow/.git \
     echo "$version_info" > /ragflow/VERSION
 
 
+
+# Native static-lib cache supplied by CI as a named build context
+# (--build-context native-libs=<host cache dir>). Named contexts take priority
+# over stages, so the host cache wins when passed. With no context this empty
+# stage keeps go-builder's bind mount valid and build.sh falls back to its
+# auto-download path — local builds and the GitHub-hosted release builds have
+# no mounted cache.
+FROM scratch AS native-libs
 
 # ── go-builder stage ──
 FROM runner-${TARGETARCH} AS go-builder
@@ -226,30 +210,57 @@ RUN --mount=type=cache,id=ragflow_gomod,target=/root/.cache/gomod,sharing=locked
 
 COPY internal internal
 COPY cmd cmd
-COPY build.sh ./
+COPY build.sh build_ee.sh ./
+COPY tools/scripts tools/scripts
 COPY Dockerfile ./
 
-# ONNX Runtime static archives: build.sh's _seed_from_system copies the ORT
-# static libs from the runner's pre-baked /opt/ragflow-native-libs/onnxruntime
-# (arch-correct per TARGETARCH) into the user-cache path ONNXRUNTIME_STATIC_PREFIX
-# before linking. These .a files are consumed at link time only and do NOT enter
-# the final image (only the compiled /ragflow/bin is COPY --from=go-builder).
-# The Dockerfile no longer pre-copies them here: pre-creating the user-cache dir
-# would make _seed_from_system treat it as "already cached" and skip the copy on
-# the non-matching architecture (e.g. the arm64 runner has no x64 dir), so we
-# rely on build.sh to seed ORT for both amd64 and arm64. ARG ORT_VERSION stays
-# because build.sh's check_ort_version_consistency greps it to cross-check the
-# pinned ORT release against internal/common/environments.go.
+# ONNX Runtime static archives are provisioned by build.sh from the versioned
+# user cache at ONNXRUNTIME_STATIC_PREFIX (${RAGFLOW_NATIVE_LIBS_DIR:-$HOME/
+# ragflow-native-libs}/onnxruntime/static_lib). There is NO /opt pre-bake: CI
+# supplies the host cache as a named build context (--build-context
+# native-libs=<dir>), and builds without a host cache let build.sh fall back to
+# _ensure_native_libs_installed, which runs `uv run
+# tools/scripts/download_dev_deps.py`. That downloader fetches the native
+# archives on demand and self-creates its deps/ workdir when absent (see
+# download_dev_deps.py::ensure_deps_dir), so it no longer crashes on a bare
+# go-builder checkout. These .a files are consumed at link time only and do NOT
+# enter the final image (only the compiled /ragflow/bin is COPY --from=go-builder).
+# ARG ORT_VERSION stays because build.sh's check_ort_version_consistency greps it
+# to cross-check the pinned ORT release against internal/common/environments.go.
 ARG ORT_VERSION=1.29.0
 
-RUN git config --global safe.directory "*" && \
-    cd /ragflow && ./build.sh --cpp
+# CI sets this to 1 so a missing --build-context fails instead of silently
+# falling back to downloading the native archives from GitHub.
+ARG NATIVE_LIBS_REQUIRED=0
 
+# type=bind is read-only by default, but a partial cache is fine: build.sh fills
+# any missing version-keyed archive via its controlled auto-download into
+# RAGFLOW_NATIVE_LIBS_DIR. rw lets that downloader complete the cache inside
+# this RUN. Writes are discarded when the RUN finishes and never enter the image
+# layer; the named context is a copy of the host dir, so the runner's cache is
+# unaffected. Copy the dictionaries out while this cache mount is available.
 RUN --mount=type=cache,id=ragflow_gomod,target=/root/.cache/gomod,sharing=locked \
     --mount=type=cache,id=ragflow_gobuild,target=/root/.cache/gobuild \
-    GOMODCACHE=/root/.cache/gomod GOCACHE=/root/.cache/gobuild \
-    git config --global safe.directory "*" && \
-    ./build.sh --go
+    --mount=type=bind,from=native-libs,target=/ragflow/.native-libs,rw \
+    set -euo pipefail; \
+    export GOMODCACHE=/root/.cache/gomod GOCACHE=/root/.cache/gobuild; \
+    git config --global safe.directory "*"; \
+    NATIVE_LIBS_CONTEXT_PASSED=1; \
+    for lib in office_oxide pdfium-static pdf_oxide onnxruntime; do \
+      [ -d "/ragflow/.native-libs/${lib}" ] || NATIVE_LIBS_CONTEXT_PASSED=0; \
+    done; \
+    if [ "${NATIVE_LIBS_CONTEXT_PASSED}" = "1" ]; then \
+      export RAGFLOW_NATIVE_LIBS_DIR=/ragflow/.native-libs; \
+    elif [ "${NATIVE_LIBS_REQUIRED:-0}" = "1" ]; then \
+      echo "ERROR: --build-context native-libs=<host cache dir> was not passed." >&2; \
+      echo "       Re-run with the native static-lib cache from the build host." >&2; \
+      exit 1; \
+    else \
+      export RAGFLOW_NATIVE_LIBS_DIR=/root/ragflow-native-libs; \
+    fi; \
+    ./build.sh --go; \
+    mkdir -p /ragflow/analyzer-resource; \
+    cp -aL bin/resource/{rag,opencc,wordnet} /ragflow/analyzer-resource/
 
 
 ##### production stage
@@ -260,6 +271,7 @@ WORKDIR /ragflow
 
 # Copy the compiled Go backend binaries (set exec bits at copy time to avoid a redundant chmod layer)
 COPY --from=go-builder --chmod=755 /ragflow/bin/ragflow_server /ragflow/bin/ragflow_server
+COPY --from=go-builder /ragflow/analyzer-resource /usr/share/infinity/resource
 
 ENV PYTHONPATH=/ragflow/
 
@@ -277,6 +289,7 @@ RUN rm -f /etc/nginx/sites-enabled/default
 
 COPY conf conf
 COPY internal/agent/templates agent/templates
+COPY internal/rag/res/ner.json internal/rag/res/synonym.json ./internal/rag/res/
 
 # Wiki page-structure presets read at runtime by the Go backend
 # (CompilationTemplateService.LoadWikiPresets).

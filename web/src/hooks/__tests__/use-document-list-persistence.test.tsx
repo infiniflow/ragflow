@@ -389,6 +389,8 @@ it("does not reuse another dataset's filter catalog on parameter routes", async 
   );
   expect(catalog.result.current.filterLoaded).toBe(true);
   expect(catalog.result.current.statusCounts).toEqual({ RUNNING: 2 });
+  expect(catalog.result.current.parsingCount).toBe(2);
+  expect(catalog.result.current.pendingCount).toBe(0);
 
   mockDatasetId = 'dataset-b';
   catalog.rerender();
@@ -398,6 +400,8 @@ it("does not reuse another dataset's filter catalog on parameter routes", async 
   );
   expect(catalog.result.current.filterLoaded).toBe(true);
   expect(catalog.result.current.statusCounts).toEqual({ SCHEDULED: 3 });
+  expect(catalog.result.current.parsingCount).toBe(0);
+  expect(catalog.result.current.pendingCount).toBe(3);
 
   mockDatasetId = 'dataset-a';
   catalog.rerender();

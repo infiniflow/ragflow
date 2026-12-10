@@ -29,6 +29,35 @@ it('keeps the value reference when counts change without removing selections', (
   expect(pruneFilterValue(value, Filters)).toBe(value);
 });
 
+it.each([undefined, null])(
+  'treats a missing nested selection (%s) as empty',
+  (missing) => {
+    expect(
+      pruneFilterValue({ metadata: { author: missing! } }, Filters),
+    ).toEqual({
+      metadata: { author: [] },
+    });
+  },
+);
+
+it('does not duplicate selections when status and metadata options share an ID', () => {
+  const value = { run: ['3'], metadata: { q: ['3'] } };
+  expect(
+    pruneFilterValue(value, [
+      {
+        field: 'run',
+        label: 'Status',
+        list: [{ id: '3', label: 'Completed' }],
+      },
+      {
+        field: 'metadata',
+        label: 'Metadata',
+        list: [{ id: 'q', label: 'q', list: [{ id: '3', label: '3' }] }],
+      },
+    ]),
+  ).toBe(value);
+});
+
 it('keeps selections before filter options have loaded', () => {
   const value = { type: ['pdf'] };
   expect(pruneFilterValue(value, [])).toBe(value);

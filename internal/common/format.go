@@ -46,13 +46,22 @@ func IsCompositeModelName(modelName string) bool {
 	return !slices.Contains(parts, "")
 }
 
+var emailRe = regexp.MustCompile(`^[\w\._-]+@([\w_-]+\.)+[\w-]{2,}$`)
+
+// IsValidEmail reports whether s matches the shared email address shape used
+// by admin and service paths.
+func IsValidEmail(s string) bool {
+	return emailRe.MatchString(s)
+}
+
+var uuidCharsRe = regexp.MustCompile(`^[a-z0-9]+$`)
+
 func IsUUID(uuid string) bool {
 	// only lower case letters and numbers, length is 32
 	if len(uuid) != 32 {
 		return false
 	}
-	uuidRegex := regexp.MustCompile(`^[a-z0-9]+$`)
-	if uuidRegex.MatchString(uuid) {
+	if uuidCharsRe.MatchString(uuid) {
 		return true
 	}
 	return false
@@ -60,9 +69,9 @@ func IsUUID(uuid string) bool {
 
 // BaseModelName returns the bare model name of a (possibly composite) model
 // reference by stripping the trailing "@instance@provider" (or "@provider")
-// segments. The split is right-anchored so model names that legitimately
-// contain '@' (e.g. LM Studio quant suffixes) are preserved. Mirrors Python's
-// api/db/services/knowledgebase_service.py _base_model_name (rsplit("@", 2)[0]).
+// segments. The split is right-anchored (rsplit("@", 2)[0] semantics) so
+// model names that legitimately contain '@' (e.g. LM Studio quant suffixes)
+// are preserved.
 func BaseModelName(modelName string) string {
 	if idx := strings.LastIndex(modelName, "@"); idx > 0 {
 		base := modelName[:idx]

@@ -29,9 +29,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// ListAPIKeys resolves the caller's tenant scope before loading its API keys.
 func (h *SystemHandler) ListAPIKeys(c *gin.Context) {
 	ctx := c.Request.Context()
-	code, err := currentAPIKeyOwner(c)
+	code, err := requireAPIKeyMember(c)
 	if err != nil {
 		respondAPIKeyContextError(c, code, err)
 		return
@@ -40,18 +41,24 @@ func (h *SystemHandler) ListAPIKeys(c *gin.Context) {
 	// Get keys for the tenant
 	keys, err := h.systemService.ListAPIKeys(ctx)
 	if err != nil {
-		common.Respond(c, http.StatusInternalServerError, 500, nil, "Failed to list keys")
+		common.Respond(c, http.StatusInternalServerError, 500, nil, "Failed to list keys: "+err.Error())
 		return
 	}
 
 	common.RespondSuccessList(c, keys, "success")
 }
 
+// CreateKey accepts an empty request body and binds the new key to the caller's tenant.
 func (h *SystemHandler) CreateKey(c *gin.Context) {
+	common.StartOperationLog(c, "create_api_key")
+	defer common.FinishOperationLog(c)
 	ctx := c.Request.Context()
-	code, err := currentAPIKeyOwner(c)
+	code, err := requireAPIKeyMember(c)
 	if err != nil {
 		respondAPIKeyContextError(c, code, err)
+		return
+	}
+	if !allowAPIKeyCreation(c) {
 		return
 	}
 
@@ -59,23 +66,30 @@ func (h *SystemHandler) CreateKey(c *gin.Context) {
 	// ShouldBind reports io.EOF for it.
 	var req service.CreateAPIKeyRequest
 	if err = c.ShouldBind(&req); err != nil && !errors.Is(err, io.EOF) {
-		common.Respond(c, http.StatusBadRequest, 400, nil, "Invalid request")
+		common.Respond(c, http.StatusBadRequest, 400, nil, "Invalid request: "+err.Error())
 		return
 	}
 
 	// Create key
 	key, err := h.systemService.CreateAPIKey(ctx, &req)
 	if err != nil {
-		common.Respond(c, http.StatusInternalServerError, 500, nil, "Failed to create key")
+		if errors.Is(err, dao.ErrAPITokenLimitReached) {
+			common.Respond(c, http.StatusBadRequest, 400, nil, err.Error())
+			return
+		}
+		common.Respond(c, http.StatusInternalServerError, 500, nil, "Failed to create key: "+err.Error())
 		return
 	}
 
 	common.RespondSuccess(c, key, "success")
 }
 
+// DeleteKey requires a tenant identity before deleting the requested key.
 func (h *SystemHandler) DeleteKey(c *gin.Context) {
+	common.StartOperationLog(c, "delete_api_key")
+	defer common.FinishOperationLog(c)
 	ctx := c.Request.Context()
-	code, err := currentAPIKeyOwner(c)
+	code, err := requireAPIKeyMember(c)
 	if err != nil {
 		respondAPIKeyContextError(c, code, err)
 		return
@@ -90,14 +104,14 @@ func (h *SystemHandler) DeleteKey(c *gin.Context) {
 
 	// Delete key
 	if err = h.systemService.DeleteAPIKey(ctx, key); err != nil {
-		common.Respond(c, http.StatusInternalServerError, 500, nil, "Failed to delete key")
+		common.Respond(c, http.StatusInternalServerError, 500, nil, "Failed to delete key: "+err.Error())
 		return
 	}
 
 	common.RespondSuccess(c, nil, "success")
 }
 
-func currentAPIKeyOwner(c *gin.Context) (common.ErrorCode, error) {
+func requireAPIKeyMember(c *gin.Context) (common.ErrorCode, error) {
 	userValue, exists := c.Get("user")
 	if !exists {
 		return common.CodeUnauthorized, errors.New("Unauthorized")
@@ -112,9 +126,8 @@ func currentAPIKeyOwner(c *gin.Context) (common.ErrorCode, error) {
 		// Community Edition keeps the single-tenant user ID as its scope.
 		tenantID = user.ID
 	}
-	membership, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(c.Request.Context(), dao.DB, user.ID, tenantID)
-	if err != nil || membership.Role != "owner" {
-		return common.CodeForbidden, errors.New("Only the tenant owner can manage API keys")
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(c.Request.Context(), dao.DB, user.ID, tenantID); err != nil {
+		return common.CodeForbidden, errors.New("Only active tenant members can manage their API keys")
 	}
 	return common.CodeSuccess, nil
 }

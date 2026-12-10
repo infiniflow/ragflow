@@ -49,11 +49,15 @@ func setupServiceTestDB(t *testing.T) *gorm.DB {
 		&entity.TenantModelInstance{},
 		&entity.TenantModel{},
 		&entity.UserCanvas{},
+		// A dataset delete drops its recorded metadata field types in the same
+		// transaction, so the table has to exist here.
+		&entity.DatasetMetadataField{},
 	}
 	models = append(models, datasetTestExtraModels()...)
 	if err = db.AutoMigrate(models...); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
+	installDatasetTestChunkHistory(t)
 	return db
 }
 

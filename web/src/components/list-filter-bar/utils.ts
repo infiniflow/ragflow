@@ -65,7 +65,7 @@ export function pruneFilterValue(
           options
             .find((option) => option.id === nestedKey)
             ?.list?.flatMap(getFilterIds) ?? [];
-        nestedValue[nestedKey] = fieldValue[nestedKey].filter((id) =>
+        nestedValue[nestedKey] = (fieldValue[nestedKey] || []).filter((id) =>
           allowedIds.includes(id),
         );
       }

@@ -45,7 +45,7 @@ func TestDelimiterLossless_BoundaryReconstruction(t *testing.T) {
 		lines = append(lines, fmt.Sprintf("This is sentence number %d of the document.", i))
 	}
 	src := strings.Join(lines, "\n")
-	input := map[string]any{"name": "t", "output_format": "text", "text": src}
+	input := map[string]any{"name": "t", "json": []map[string]any{{"text": src, "doc_type_kwd": "text"}}}
 	chunks := driveChunker(t, map[string]any{
 		"chunk_token_size": float64(24),
 		"delimiter":        "\n",
@@ -98,7 +98,7 @@ func TestApplyChildrenDelimTextKeepsWhitespaceOnlyPiece(t *testing.T) {
 // internal one ("firstSEPsecond") yields "first"/"second".
 func TestChunkPerSegmentDropsCustomDelimiter(t *testing.T) {
 	t.Run("leading", func(t *testing.T) {
-		input := map[string]any{"name": "t", "output_format": "text", "text": "SEPsecond line"}
+		input := map[string]any{"name": "t", "json": []map[string]any{{"text": "SEPsecond line", "doc_type_kwd": "text"}}}
 		chunks := driveChunker(t, map[string]any{
 			"chunk_token_size": float64(512),
 			"delimiters":       []string{"`SEP`"},
@@ -108,7 +108,7 @@ func TestChunkPerSegmentDropsCustomDelimiter(t *testing.T) {
 		}
 	})
 	t.Run("internal", func(t *testing.T) {
-		input := map[string]any{"name": "t", "output_format": "text", "text": "firstSEPsecond"}
+		input := map[string]any{"name": "t", "json": []map[string]any{{"text": "firstSEPsecond", "doc_type_kwd": "text"}}}
 		chunks := driveChunker(t, map[string]any{
 			"chunk_token_size": float64(512),
 			"delimiters":       []string{"`SEP`"},

@@ -4,13 +4,19 @@ title: Migration Guide
 sidebar_label: Start Here
 slug: /migration_overview
 sidebar_custom_props: {
-  categoryIcon: LucideLocateFixed
+  categoryIcon: LucideBookOpen
 }
 ---
 
 # Migration Guide
 
 Use this page to identify the correct path, prepare a recoverable backup, and then open the procedure for your task.
+
+:::warning Database migration is mandatory
+Database migration prepares existing data for the target release. It is required even when startup runs it automatically; skipping it can prevent the new version from using existing data correctly.
+
+Do not skip, disable, or interrupt migration. At each required checkpoint, start the target release and confirm successful migration in the application logs before proceeding to the next version or resuming data-writing tasks. Changing image tags or copying persistent volumes alone does not perform this work.
+:::
 
 :::danger Mandatory and irreversible v0.x to v1.x upgrade
 Every `v0.x` deployment must successfully start and pass verification on `v0.27.2`, and must then be upgraded to `v1.0.0-rc1`. Do not skip either version or upgrade directly from `v0.x` to a later `v1.x` release.
@@ -67,8 +73,8 @@ Use a separate test host so the test deployment cannot connect to production vol
 
 ## 4. Complete the migration safely
 
-For a version upgrade, start and verify every checkpoint in the route. Merely changing image tags or copying volumes does not run the checkpoint's data migration.
+For a version upgrade, start every required checkpoint in the route and check the application logs to confirm that its database migration has completed successfully. Keep data-writing tasks stopped until migration succeeds.
 
-At each checkpoint, verify sign-in, existing files, retrieval, a new document upload and parse, model configuration, and a representative Agent run. Continue only after the current checkpoint passes these checks.
+After migration succeeds at each checkpoint, verify sign-in, existing files, retrieval, a new document upload and parse, model configuration, and a representative Agent run. Continue to the next version or resume normal data-writing tasks only after the current checkpoint passes these checks.
 
 The `v0.27.2` to `v1.0.0-rc1` migration is irreversible. If it fails, stop `v1.0.0-rc1` and restore the application version, configuration, and all persistent data from the same `v0.27.2` recovery point. Do not retry against partially migrated data.

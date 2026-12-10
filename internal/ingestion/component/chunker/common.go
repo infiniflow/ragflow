@@ -42,7 +42,7 @@ import (
 func newChunkerByName(name string, params map[string]any) (runtime.Component, error) {
 	switch name {
 	case ComponentNameTokenChunker:
-		// The DSL contract (shared by the web UI and the Python runtime)
+		// The DSL contract (shared by the web UI and the runtime)
 		// expresses single-chunk mode as TokenChunker delimiter_mode "one";
 		// in Go that behaviour lives in the OneChunker component.
 		if mode, _ := params["delimiter_mode"].(string); mode == "one" {
@@ -92,9 +92,9 @@ func stringListFromAny(in []any) []string {
 
 // compileDelimPattern compiles a TokenChunker-style []string delimiter list.
 // Every non-empty entry is active, including bare (non-backtick) delimiters,
-// mirroring Python naive_merge / rag/nlp/delim where bare single-character
-// delimiters still split. Backtick-wrapped entries contribute their inner
-// content. invokeTextPayload decides whether an active delimiter yields one
+// and bare single-character delimiters still split the text. Backtick-wrapped
+// entries contribute their inner content. invokeTextPayload decides whether an
+// active delimiter yields one
 // chunk per segment (custom/backtick, no merge) or splits into paragraphs that
 // are merged by token size (bare). Canonical single-string parser_config.delimiter
 // Legacy single-string parsing is performed by GeneralChunker at its
@@ -297,8 +297,7 @@ func toString(v any) string {
 // emptyOutputs returns the canonical no-chunks payload.
 func emptyOutputs() map[string]any {
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        []map[string]any{},
+		"chunks": []map[string]any{},
 	}
 }
 
@@ -306,13 +305,11 @@ func emptyOutputs() map[string]any {
 // payload, shared by every chunker variant's decode step.
 func inputErrorOutput(err error) map[string]any {
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        []map[string]any{},
-		"_ERROR":        fmt.Sprintf("Input error: %v", err),
+		"chunks": []map[string]any{},
+		"_ERROR": fmt.Sprintf("Input error: %v", err),
 	}
 }
 
-// chunkOutputs builds the canonical chunker output (output_format="chunks" +
 // chunks). The Go runtime passes only this explicit output to the next node,
 // so the run-level metadata that downstream components still need (e.g.
 // `name` for Tokenizer title embedding, or tenant_id/kb_id for embedding
@@ -324,18 +321,19 @@ func inputErrorOutput(err error) map[string]any {
 // step: every variant passes through this builder, so the folded text is what
 // the chunk id, the extractor, the tokenizer and the index write all see.
 func chunkOutputs(chunks []schema.ChunkDoc) map[string]any {
-	materialized := make([]schema.ChunkDoc, len(chunks))
-	for i := range chunks {
-		materialized[i] = materializeMediaContext(chunks[i])
+	wire := make([]map[string]any, len(chunks))
+	for i, ck := range chunks {
+		ck = materializeMediaContext(ck)
 		// Structural layout is chunker-internal: it is consumed by merge,
 		// split, and crop, and must not cross the output boundary. PDF model
 		// layouts (title/figure/equation/...) are not structural and pass
 		// through unchanged.
-		clearStructuralLayout(&materialized[i])
+		clearStructuralLayout(&ck)
+		wire[i] = ck.ToMap()
+		delete(wire[i], entity.DOCXCellContextKey)
 	}
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        schema.ChunkDocsToMaps(materialized),
+		"chunks": wire,
 	}
 }
 
@@ -450,14 +448,14 @@ func mediaChunkIdentity(image, imgID string, ref *entity.MediaRef) string {
 }
 
 // materializeMediaContext folds a media chunk's surrounding context into its
-// body and clears the two fields that carried it. Python's chunker emits the
+// body and clears the two fields that carried it. chunker emits the
 // same shape — its finalize builds remove_tag(context_above + text +
-// context_below) and drops the fields (rag/flow/chunker/token_chunker.py:343-
-// 359) — which is why Python persists the context inside the chunk body.
+// context_below) and drops the fields — which is why persists the context
+// inside the chunk body
 // Folding here also puts the context into the chunk id (ChunkID hashes the
-// body), matching Python's id, which hashes the context-bearing body.
+// body), matching id, which hashes the context-bearing body
 //
-// Tag stripping runs after the merge, as in Python: the payload was already
+// Tag stripping runs after the merge, as in : the payload was already
 // stripped by the chunker, so this only covers the context, which is collected
 // from neighbouring units.
 //

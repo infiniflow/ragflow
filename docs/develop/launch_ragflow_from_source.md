@@ -25,7 +25,8 @@ All long-running RAGFlow processes started below use `bin/ragflow_server`.
 - A recommended starting configuration of 4 CPU cores, 16 GB RAM, and 50 GB free disk space. Actual requirements depend on the selected document engine, local models, data volume, parsing workload, and concurrency.
 - Docker 24.0.0 or later and Docker Compose v2.26.1 or later.
 - Go 1.27 or later, as declared in `go.mod` (check `go version`).
-- CMake 4.0 or later, Clang 20, LLD 20, and PCRE2 development headers.
+- Linux ARM64 or an x86-64-v3 CPU with AVX2 and FMA3 for the packaged Infinity analyzer.
+- A cgo toolchain, LLD 20, and binutils.
 - Node.js 18.20.4 or later and npm for the frontend.
 - Python 3.10 or later for `tools/scripts/download_dev_deps.py` and `deps/download_deps.py`, which download the native libraries and model resources required by the Go build.
 
@@ -37,22 +38,20 @@ See the [Docker installation guide](https://docs.docker.com/engine/install/) if 
 git clone https://github.com/infiniflow/ragflow.git
 cd ragflow
 go version
-cmake --version
-clang++ --version
 ld.lld --version
 ```
 
-Install Go 1.27 or later if needed; make sure the Go executable selected by your shell meets the requirement in `go.mod`. Install `uv` as well; the dependency downloaders run through it. On Ubuntu, install the compiler, linker, PCRE2 headers, Python 3, and command-line tools used by the build with:
+Install Go 1.27 or later if needed; make sure the Go executable selected by your shell meets the requirement in `go.mod`. Install `uv` as well; the dependency downloaders run through it. On Ubuntu, install the compiler, linker, Python 3, and command-line tools used by the build with:
 
 ```bash
 sudo apt update
-sudo apt install -y clang-20 lld-20 libpcre2-dev python3-venv \
+sudo apt install -y clang-20 lld-20 python3-venv \
   build-essential binutils pkg-config curl ca-certificates
 ```
 
 Ubuntu's enabled repositories may not provide `clang-20` and `lld-20`. If APT cannot locate them, configure the official LLVM APT repository for LLVM 20, then run the installation command again. Follow the repository instructions at [apt.llvm.org](https://apt.llvm.org/) rather than substituting an older LLVM release.
 
-Make `clang++` resolve to Clang 20 and `ld.lld` to LLD 20 before building. Installing `lld-20` alone does not necessarily replace an older system default `ld.lld`. Check both versions above: an older LLD can produce a binary that builds successfully but fails before the Go server starts. Install CMake 4.0 or later separately if your distribution package is older; the Go development guide includes the Ubuntu 24.04 Kitware repository setup. The `binutils` package supplies `objcopy` and `nm`; do not ignore a missing-`objcopy` warning because skipping the RE2 symbol-renaming step can cause a runtime crash.
+Make `ld.lld` resolve to LLD 20 before building. Installing `lld-20` alone does not necessarily replace an older system default `ld.lld`. An older LLD can produce a binary that builds successfully but fails before the Go server starts. The `binutils` package supplies `objcopy` and `nm` for preparing the static archives.
 
 Download the native static libraries and the runtime model / tokenizer resources with the two dependency downloaders (`uv run` installs each script's declared Python dependencies):
 
@@ -64,7 +63,7 @@ uv run tools/scripts/download_dev_deps.py   # local-dev one-stop: native .a + cl
 
 Skip either script if you have prepared the same resources by other means.
 
-Build the C++ bindings and Go binaries:
+Build the Go server and CLI. The build installs the pinned `infinity-dev` package and links its Rust analyzer.
 
 ```bash
 bash build.sh --all
@@ -76,15 +75,15 @@ For a smaller production binary, use `bash build.sh --strip --all` instead. The 
 curl -fsSL -o deps/cl100k_base.tiktoken https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken
 ```
 
-Check that the newly built executable can load and parse API arguments:
+Check that the newly built executable can load and parse its arguments:
 
 ```bash
-./bin/ragflow_server --api --help
+./bin/ragflow_server --help
 ```
 
-It should print API usage information and may exit with status 1. This command only checks that the binary can load and parse arguments; it does not initialize DeepDoc, connect to dependencies, or prove that the API can start. Complete the runtime checks in section 5 after starting the dependencies and Go processes.
+It should print server usage information and exit successfully. This command only checks that the binary can load and parse arguments; it does not initialize DeepDoc, connect to dependencies, or prove that the API can start. Complete the runtime checks in section 5 after starting the dependencies and Go processes.
 
-The Go/C++ build requires LLD 20. Confirm that `ld.lld --version` reports LLD 20 before building; merely installing `lld-20` is insufficient when an older `ld.lld` remains the system default. If the binary builds successfully but exits or crashes before reaching Go `main`, verify the selected linker and rebuild with LLD 20.
+The Go build requires LLD 20. Confirm that `ld.lld --version` reports LLD 20 before building; merely installing `lld-20` is insufficient when an older `ld.lld` remains the system default. If the binary builds successfully but exits or crashes before reaching Go `main`, verify the selected linker and rebuild with LLD 20.
 
 To prepare the resource image used by the Go Dockerfile, first run `uv run deps/download_deps.py` (above) to populate `deps/`, then build from `deps/`:
 
@@ -118,42 +117,32 @@ The base Compose file also defines an unprofiled Redis service. Starting every s
 
 Check that the services are ready before migrating. For this host-run setup, edit **`conf/service_conf.yaml`** if you changed the published ports or credentials in `docker/.env`. The defaults include MySQL at `localhost:3306`, Elasticsearch at `localhost:1200`, MinIO at `localhost:9000`, Kvrocks at `localhost:6379`, NATS at `localhost:4222`, and ClickHouse at `localhost:9900`. Do not edit `docker/service_conf.yaml.template` for a Go process launched directly on the host, and no `/etc/hosts` entries for Docker service names are needed.
 
-## 3. Migrate and launch the Go backend
+## 3. Launch the Go backend
 
-Run the migration once before starting any server process:
-
-```bash
-./bin/ragflow_server --migrate
-```
-
-Then start each Go mode in a separate terminal from the repository root. These four modes are the complete backend service chain. The source-development commands below use `RAGFLOW_DEV_MODE=true` to bypass the code and database version downgrade check; this setting does not run migrations or change the schema. Do not set it in production. Start Admin first so API, Ingestor, and Syncer can report their heartbeats:
+From the repository root:
 
 ```bash
-# Terminal 1: admin (target port 9381)
-RAGFLOW_DEV_MODE=true ./bin/ragflow_server --admin
+./bin/ragflow_server
 ```
 
-```bash
-# Terminal 2: API (target port 9380)
-RAGFLOW_DEV_MODE=true ./bin/ragflow_server --api
-```
+The OSS server runs all services in one Go process. It runs database migrations first, starts Admin and initializes the
+superuser, waits for API readiness, then starts Ingestor, Syncer and Chatter.
+Services run as goroutines with shared connections, model resources and tokenizers.
+All services stop together on cancellation or a service failure.
+Admin defaults to `9381` and API to `9380`. `bash build.sh --run` builds and
+starts the same server.
 
-```bash
-# Terminal 3: document ingestion
-RAGFLOW_DEV_MODE=true ./bin/ragflow_server --ingestor
-```
+Use `-f` / `--config` to select a configuration file. Other common options are
+`-v` / `--version`, `--log-level`, `--profile`, and `-h` / `--help`.
+Set service names with `<service>.name` or `RAGFLOW_<SERVICE>_NAME`.
+Set admin discovery with `admin.host` / `admin.http_port` or
+`RAGFLOW_ADMIN_HOST` / `RAGFLOW_ADMIN_HTTP_PORT`.
+Set worker and page concurrency with `ingestor.concurrent_workers` /
+`ingestor.page_concurrency` or `RAGFLOW_INGESTOR_CONCURRENT_WORKERS` /
+`RAGFLOW_INGESTOR_PAGE_CONCURRENCY`. Environment variables override the file.
 
-Start the Go syncer in another terminal:
-
-```bash
-RAGFLOW_DEV_MODE=true ./bin/ragflow_server --syncer
-```
-
-After the migration completes, `RAGFLOW_DEV_MODE=true bash build.sh --run` can be used as a shortcut to start the Go Admin, Ingestor, and API modes. The shortcut does not start Syncer; run the Syncer command above separately when the complete service chain is required. It does not replace the standalone migration step.
-
-If you changed a dependency's published port or credentials, update `conf/service_conf.yaml` before starting the Go processes. In particular, `kvrocks.host` is a single `host:port` value; the default source configuration is `localhost:6379`. Do not rely on `KVROCKS_HOST` and `KVROCKS_PORT` to override this source configuration.
-
-`RAGFLOW_DEV_MODE=true` bypasses the code-versus-database version check. Use it only for development, not to run an older production binary against a newer database. The standalone `--migrate` action must still complete first.
+Update `conf/service_conf.yaml` for host-run dependency ports and credentials.
+`kvrocks.host` is a single `host:port` value, defaulting to `localhost:6379`.
 
 If startup reports `no in-process DeepDoc backend serving`, check that all five model files above are in `internal/rag/res/deepdoc/`, then re-run the Go dependency downloader and rebuild if necessary. If the tokenizer reports a missing `cl100k_base.tiktoken`, ensure the BPE table is in `deps/`.
 

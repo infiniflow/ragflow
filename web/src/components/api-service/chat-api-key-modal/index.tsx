@@ -68,9 +68,9 @@ const ChatApiKeyModal = ({
                   {tokenList?.map((tokenItem) => (
                     <TableRow key={tokenItem.token}>
                       <TableCell className="font-medium break-all">
-                        {tokenItem.token}
+                        {`${tokenItem.token.slice(0, 12)}*******${tokenItem.token.slice(-4)}`}
                       </TableCell>
-                      <TableCell>{formatDate(tokenItem.create_date)}</TableCell>
+                      <TableCell>{formatDate(tokenItem.create_time)}</TableCell>
                       <TableCell>
                         <div className="flex items-center gap-2">
                           <CopyToClipboard text={tokenItem.token} />

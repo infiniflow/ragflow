@@ -180,7 +180,17 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		})
 	}
 	var grid [][]pdf.TSRCell
-	if len(cells) > 0 && len(boxInCrop) > 0 {
+	// A builder that renders its own HTML from assembled cells (the EE V/H
+	// builder) needs no OSS cross-product grid or R/C annotation. Skip the
+	// grid path for it so item.Grid stays nil and its grid-free cell stream
+	// is preserved. OSS builders do not implement RendersOwnHTML, so their
+	// behavior is unchanged.
+	type htmlRenderingBuilder interface{ RendersOwnHTML() bool }
+	renderOwn := false
+	if vh, ok := tb.(htmlRenderingBuilder); ok {
+		renderOwn = vh.RendersOwnHTML()
+	}
+	if len(cells) > 0 && len(boxInCrop) > 0 && !renderOwn {
 		// Cross-product grid (structure lines, de-duplicated like Python's
 		// gather) is used ONLY to derive per-box R/C annotations.
 		annotGrid := tb.GroupCells(cells)
@@ -194,7 +204,10 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 			// Python's construct_table groups boxes by their R/C labels —
 			// rows are produced only for R values that carry boxes. Fall back
 			// to the cross-product grid when no box carries annotations.
-			if rcGrid := tbl.GroupBoxesByRC(boxInCrop); len(rcGrid) > 0 {
+			if bestAngle != 0 {
+				cropped = nil // Rotated text has a different reading direction.
+			}
+			if rcGrid := tbl.GroupCropBoxesByRC(boxInCrop, cropped); len(rcGrid) > 0 {
 				grid = rcGrid
 			} else {
 				grid = annotGrid
@@ -205,12 +218,21 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 	// overlay). The DeepDoc builder is the identity function, so OSS keeps its
 	// current behavior unchanged.
 	grid = tb.FinalizeGrid(grid, boxInCrop)
+	// An empty leading row must not hide the real header row from the merge
+	// guard. ConstructTable applies the same cleanup before rendering, so
+	// normalizing here also keeps HeaderRows aligned with the rendered grid.
+	grid = tbl.DropAllEmptyRows(grid)
+	headerRows := 0
+	if len(grid) > 0 {
+		headerRows = leadingHeaderRows(tbl.HeaderSetWithBlockType(grid, boxInCrop))
+	}
 	item := pdf.TableItem{
 		Cells: cells, Grid: grid, Positions: positions,
 		Scale: scale, CropOffX: cropOffX, CropOffY: cropOffY,
 		RegionLeft: tm.Region.X0 / scale, RegionRight: tm.Region.X1 / scale,
 		RegionTop: tm.Region.Y0 / scale, RegionBottom: tm.Region.Y1 / scale,
-		Page: pageNum,
+		HeaderRows: headerRows,
+		Page:       pageNum,
 	}
 	tbl.WriteTableAnnotations(boxes, tm.BoxIdx, cells, scale, cropOffX, cropOffY, tb)
 	// Let the active builder attach builder-specific span geometry onto the
@@ -285,4 +307,15 @@ func dedupSameCellOCRBoxes(boxes []pdf.TextBox) []pdf.TextBox {
 		}
 	}
 	return out
+}
+
+// leadingHeaderRows counts the leading consecutive rows flagged as headers.
+// HeaderSetWithBlockType may flag a non-leading row; only the leading run is
+// the table's header block, matching ToTableData's semantics.
+func leadingHeaderRows(headers map[int]bool) int {
+	rows := 0
+	for headers[rows] {
+		rows++
+	}
+	return rows
 }

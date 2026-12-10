@@ -122,7 +122,7 @@ func (e *Engine) createChunkStoreWithDB(db *infinity.Database, baseName, dataset
 	}
 
 	// Determine vector column name
-	vectorColName := fmt.Sprintf("q_%d_vec", vecSize)
+	vectorColName := common.VectorColumnName(vecSize)
 
 	// Check if table already exists
 	exists, err := e.tableExistsWithDB(db, tableName)
@@ -1285,7 +1285,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 
 			// Add vector match if provided
 			if hasVectorMatch {
-				vecFieldName := fmt.Sprintf("q_%d_vec", len(vectorData))
+				vecFieldName := common.VectorColumnName(len(vectorData))
 				dataType := "float"
 				distanceType := "cosine"
 
@@ -1334,15 +1334,18 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 						threshold = s
 					}
 				}
+				denseEF := resolveDenseEF(matchDense, vectorTopN)
 				extraOptions := map[string]string{
 					"threshold": threshold,
 					"filter":    denseFilterStr,
+					"ef":        strconv.Itoa(denseEF),
 				}
 
 				common.Debug("MatchDense for hybrid search",
 					zap.String("fieldName", vecFieldName),
 					zap.String("distanceType", distanceType),
 					zap.Int("topN", vectorTopN),
+					zap.Int("ef", denseEF),
 					zap.Bool("hasFusion", fusionExpr != nil))
 
 				table = table.MatchDense(vecFieldName, vectorData, dataType, distanceType, vectorTopN, extraOptions)
@@ -1528,6 +1531,32 @@ func shouldDefaultAvailableFilter(req *types.SearchRequest, isSkillIndex bool) b
 	return !isSkillIndex && !req.IncludeUnavailable
 }
 
+// defaultDenseEF floors the HNSW candidate pool ("ef") for Infinity dense
+// search. Chunk tables are HNSW-indexed (see createChunkStoreWithDB), and
+// Infinity defaults ef to topN when the caller passes none, which degrades
+// to near-greedy descent on large graphs and silently loses recall: on a
+// 60k-row HNSW graph top-10 self-hit was 54% with the default and 94.5%
+// at ef=200 (#22161).
+const defaultDenseEF = 200
+
+// resolveDenseEF picks the ef for a MatchDense call. An explicit
+// ExtraOptions["ef"] wins when it parses to a positive integer; otherwise
+// the default floor applies, and ef never drops below the requested topN
+// (an ef smaller than topN cannot return topN rows).
+func resolveDenseEF(matchDense *types.MatchDenseExpr, topN int) int {
+	ef := defaultDenseEF
+	if matchDense != nil && matchDense.ExtraOptions != nil {
+		if n, ok := common.GetInt(matchDense.ExtraOptions["ef"]); ok && n > 0 {
+			ef = n
+		} else if s, ok := matchDense.ExtraOptions["ef"].(string); ok {
+			if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n > 0 {
+				ef = n
+			}
+		}
+	}
+	return max(ef, topN)
+}
+
 const (
 	// regexpSearchDefaultLimit caps a regexp search, matching the Elasticsearch
 	// engine so grep_chunks returns the same page on either backend.
@@ -1548,13 +1577,8 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 	if strings.TrimSpace(req.Pattern) == "" {
 		return nil, fmt.Errorf("regexp pattern cannot be empty")
 	}
-	tenantID := strings.TrimSpace(req.TenantID)
-	if tenantID == "" {
-		return nil, fmt.Errorf("tenant id cannot be empty")
-	}
-	// One index per tenant; a list would fan out to unrelated tables.
-	if strings.Contains(tenantID, ",") {
-		return nil, fmt.Errorf("regexp search supports exactly one tenant")
+	if len(req.IndexNames) == 0 {
+		return nil, fmt.Errorf("index names cannot be empty")
 	}
 	// Chunk tables are per dataset: an unscoped request would read the bare
 	// ragflow_<tenant>, which holds no chunks, and report an empty result.
@@ -1580,14 +1604,21 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 	}
 	defer release()
 
-	// Chunk tables are per dataset: ragflow_<tenant>_<datasetID>.
-	baseName := fmt.Sprintf("ragflow_%s", tenantID)
-	tableNames := make([]string, 0, len(req.KbIDs))
-	for _, kbID := range req.KbIDs {
-		if kbID == "" {
-			tableNames = append(tableNames, baseName)
-		} else {
-			tableNames = append(tableNames, fmt.Sprintf("%s_%s", baseName, kbID))
+	// Chunk tables are per dataset: ragflow_<tenant>_<datasetID>. Every index
+	// name is one tenant, and req.KbIDs carries the datasets, so the table list
+	// is index × dataset; a table that does not exist is skipped below.
+	tableNames := make([]string, 0, len(req.IndexNames)*len(req.KbIDs))
+	for _, indexName := range req.IndexNames {
+		indexName = strings.TrimSpace(indexName)
+		if indexName == "" {
+			continue
+		}
+		for _, kbID := range req.KbIDs {
+			if kbID == "" {
+				tableNames = append(tableNames, indexName)
+			} else {
+				tableNames = append(tableNames, fmt.Sprintf("%s_%s", indexName, kbID))
+			}
 		}
 	}
 
@@ -1988,6 +2019,12 @@ func (e *Engine) GetChunk(ctx context.Context, tableName, chunkID string, datase
 
 	if val, ok := chunk["tag_kwd"].(string); ok {
 		chunk["tag_kwd"], _ = splitKeywordList("tag_kwd", val)
+	}
+
+	// Drop the storage-column aliases the mappings derived from, as GetFields
+	// does: an editor echoing "a,b" back as a keyword list gets a 400.
+	for _, col := range []string{"docnm", "important_keywords", "questions", "content", "authors"} {
+		delete(chunk, col)
 	}
 
 	return chunk, nil
@@ -3162,7 +3199,8 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 
 	var cond []string
 
-	for k, v := range condition {
+	for _, k := range slices.Sorted(maps.Keys(condition)) {
+		v := condition[k]
 		if k == "and" || k == "or" {
 			var children []string
 			for _, child := range types.FilterClauses(v) {
@@ -3185,11 +3223,27 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 
 		if memIndex && k == "session_id_contains" {
 			if text, ok := v.(string); ok {
-				pattern := strings.NewReplacer("'", `\x27`, `"`, `\x22`).Replace(regexp.QuoteMeta(text))
-				cond = append(cond, infinity.RegexFilter("session_id", pattern))
+				cond = append(cond, infinity.RegexFilter("session_id", regexp.QuoteMeta(text)))
 			}
 			continue
 		}
+		// A prefix needs an anchored regex: `id IN (...)` only names whole ids.
+		if k == "id_prefix" {
+			var prefixConditions []string
+			for _, prefix := range utility.ConvertToStringSlice(v) {
+				prefix = strings.TrimSpace(strings.ToLower(prefix))
+				if prefix == "" {
+					continue
+				}
+				pattern := "^" + regexp.QuoteMeta(prefix)
+				prefixConditions = append(prefixConditions, infinity.RegexFilter("id", pattern))
+			}
+			if len(prefixConditions) > 0 {
+				cond = append(cond, joinBalanced(prefixConditions, " OR "))
+			}
+			continue
+		}
+
 		// Handle must_not specially
 		if k == "must_not" {
 			if m, ok := v.(map[string]interface{}); ok {
@@ -3446,6 +3500,9 @@ func decodeVarcharJSONFields(chunk map[string]interface{}) {
 		}
 		var decoded interface{}
 		if err := json.Unmarshal([]byte(text), &decoded); err == nil {
+			if fieldName == common.TAG_FLD {
+				decoded = normalizeTagFeasValue(decoded)
+			}
 			chunk[fieldName] = decoded
 		}
 	}
@@ -3745,6 +3802,99 @@ func numericSlice(v interface{}) ([]interface{}, bool) {
 	return out, true
 }
 
+// encodeTagFeasColumn renders tag_feas as a JSON array of single-key objects,
+// e.g. [{"finance":4},{"travel":8}].
+//
+// Infinity's `rankfeatures` analyzer reads the root of the value as an array
+// and only inspects object items; a root object fails with INCORRECT_TYPE, so
+// `{"finance":4}` never built ft_tag_feas_rankfeatures. Every table holding
+// tagged chunks was re-inverted and re-failed on each startup, and the
+// tag_feas^<feature>^<weight> boost searched an empty index — tags had no
+// effect on ranking without a rerank model (#22454).
+//
+// The pairs keep the order the caller marshaled (OrderedTagWeights emits them
+// by descending weight), so the column stays byte-stable for tests and diffs.
+func encodeTagFeasColumn(value interface{}) (string, bool) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", false
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return "", false
+	}
+	type taggedWeight struct {
+		name  string
+		value float64
+	}
+	pairs := make([]taggedWeight, 0, 8)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return "", false
+		}
+		name, ok := token.(string)
+		if !ok {
+			return "", false
+		}
+		// Decode into interface{} rather than float64: json.Unmarshal leaves a
+		// float64 untouched and reports no error for JSON null, so
+		// {"finance":null} would be rewritten as {"finance":0}.
+		var decodedWeight interface{}
+		if err := decoder.Decode(&decodedWeight); err != nil {
+			return "", false
+		}
+		weight, ok := decodedWeight.(float64)
+		if !ok {
+			return "", false
+		}
+		pairs = append(pairs, taggedWeight{name: name, value: weight})
+	}
+	if _, err := decoder.Token(); err != nil {
+		return "", false
+	}
+
+	var out strings.Builder
+	out.WriteByte('[')
+	for i, pair := range pairs {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		nameJSON, err := json.Marshal(pair.name)
+		if err != nil {
+			return "", false
+		}
+		out.WriteByte('{')
+		out.Write(nameJSON)
+		out.WriteByte(':')
+		out.WriteString(strconv.FormatFloat(pair.value, 'f', -1, 64))
+		out.WriteByte('}')
+	}
+	out.WriteByte(']')
+	return out.String(), true
+}
+
+// normalizeTagFeasValue folds the array form back into the map every reader of
+// tag_feas expects. Rows written before #22454 hold the object form and are
+// returned unchanged.
+func normalizeTagFeasValue(decoded interface{}) interface{} {
+	entries, ok := decoded.([]interface{})
+	if !ok {
+		return decoded
+	}
+	out := make(map[string]interface{}, len(entries))
+	for _, entry := range entries {
+		pair, ok := entry.(map[string]interface{})
+		if !ok || len(pair) != 1 {
+			return decoded
+		}
+		for name, weight := range pair {
+			out[name] = weight
+		}
+	}
+	return out
+}
+
 // transformChunkFields converts chunk field names to Infinity format.
 // Converts internal field names (like docnm_kwd) to Infinity column names (docnm).
 // Also handles:
@@ -3881,8 +4031,16 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 			if fieldJSON(k) {
 				d[k] = encodeJSONField(k, v)
 			} else if fieldVarcharJSON(k) {
-				jsonBytes, _ := json.Marshal(v)
-				d[k] = string(jsonBytes)
+				encoded, encodedOK := "", false
+				if k == common.TAG_FLD {
+					encoded, encodedOK = encodeTagFeasColumn(v)
+				}
+				if encodedOK {
+					d[k] = encoded
+				} else {
+					jsonBytes, _ := json.Marshal(v)
+					d[k] = string(jsonBytes)
+				}
 			} else if fieldKeyword(k) {
 				// keyword fields with list values -> ### joined; accept the
 				// Go-native []string as well as []interface{}.

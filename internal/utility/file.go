@@ -94,6 +94,8 @@ func normalizeFilename(filename string) (string, bool) {
 	return strings.ToLower(base), true
 }
 
+var pdfSuffixRe = regexp.MustCompile(`.*\.pdf$`)
+
 // GetFileType classifies a filename by its case-insensitive extension.
 // It returns FileTypeOTHER when the extension is missing or unsupported.
 func GetFileType(filename string) FileType {
@@ -106,6 +108,10 @@ func GetFileType(filename string) FileType {
 		suffix = strings.ToLower(ext)
 	}
 
+	if ft, ok := extensionFileTypes[suffix]; ok {
+		return ft
+	}
+
 	if IsVideoExtension(suffix) {
 		return FileTypeVIDEO
 	}
@@ -113,17 +119,17 @@ func GetFileType(filename string) FileType {
 	switch suffix {
 	case "pdf":
 		return FileTypePDF
-	case "xls", "et", "ett":
+	case "xls":
 		return FileTypeXLS
 	case "xlsx":
 		return FileTypeXLSX
 	case "csv":
 		return FileTypeCSV
-	case "doc", "wps", "wpt":
+	case "doc":
 		return FileTypeDOC
 	case "docx":
 		return FileTypeDOCX
-	case "ppt", "dps", "dpt":
+	case "ppt":
 		return FileTypePPT
 	case "pptx":
 		return FileTypePPTX
@@ -147,11 +153,29 @@ func GetFileType(filename string) FileType {
 		return FileTypeVISUAL
 	case "tiff", "tif", "webp", "svg", "ico":
 		return FileTypeVISUAL
-	case "avif", "heic", "apng":
+	case "avif", "heic", "apng", "wmf", "emf", "wmz", "emz":
 		return FileTypeVISUAL
 	default:
 		return FileTypeOTHER
 	}
+}
+
+// extensionFileTypes holds extra extension→FileType mappings registered by
+// editions (e.g. enterprise) that the community build does not know about.
+// Lookups consult this map before the built-in switch, so an edition can add
+// brand-new types or redirect an existing extension without the community
+// switch changing.
+var extensionFileTypes = map[string]FileType{}
+
+// RegisterExtensionFileType registers an additional extension→FileType mapping.
+// Intended for enterprise editions to extend the community file-type set. The
+// suffix is matched case-insensitively by GetFileType and FilenameType.
+func RegisterExtensionFileType(suffix string, ft FileType) {
+	normalized := strings.ToLower(strings.TrimPrefix(suffix, "."))
+	if normalized == "" {
+		return
+	}
+	extensionFileTypes[normalized] = ft
 }
 
 // FilenameType returns the upload category for a filename.
@@ -163,6 +187,20 @@ func FilenameType(filename string) FileType {
 		return FileTypeOTHER
 	}
 
+	// Editions may register an extension→type mapping, including overriding a
+	// built-in extension. Honor it before the community upload-bucket logic;
+	// registered Office types still share the document upload bucket.
+	if ext := strings.TrimPrefix(filepath.Ext(normalized), "."); ext != "" {
+		if ft, ok := extensionFileTypes[strings.ToLower(ext)]; ok {
+			// Office parsers use distinct types, but uploads share the document bucket.
+			switch ft {
+			case FileTypeDOC, FileTypeDOCX, FileTypeXLS, FileTypeXLSX, FileTypePPT, FileTypePPTX:
+				return FileTypeDOC
+			}
+			return ft
+		}
+	}
+
 	// Video is admitted at upload in the legacy visual bucket and routed to the
 	// picture pipeline; parsing is blocked later (no parser implements video
 	// analysis). Keep the admission here so every video container in the shared
@@ -172,13 +210,13 @@ func FilenameType(filename string) FileType {
 		return FileTypeVISUAL
 	}
 
-	if matched, _ := regexp.MatchString(`.*\.pdf$`, normalized); matched {
+	if pdfSuffixRe.MatchString(normalized) {
 		return FileTypePDF
 	}
 
 	docExtensions := []string{
 		"msg", "eml", "doc", "docx", "ppt", "pptx", "yml", "xml", "htm", "json", "jsonl", "ldjson",
-		"csv", "txt", "ini", "xls", "xlsx", "wps", "wpt", "et", "ett", "dps", "dpt", "rtf", "hlp", "pages", "numbers", "key",
+		"csv", "txt", "ini", "xls", "xlsx", "rtf", "hlp", "pages", "numbers", "key",
 		"md", "markdown", "mdx", "py", "js", "java", "c", "cpp", "h", "php", "go", "ts", "sh", "cs", "kt",
 		"html", "sql", "epub",
 	}
@@ -199,7 +237,7 @@ func FilenameType(filename string) FileType {
 
 	visualExtensions := []string{
 		"jpg", "jpeg", "png", "tif", "tiff", "gif", "bmp", "pcx", "tga", "exif", "fpx", "svg", "psd", "cdr",
-		"pcd", "dxf", "ufo", "eps", "ai", "raw", "wmf", "webp", "avif", "apng", "icon", "ico",
+		"pcd", "dxf", "ufo", "eps", "ai", "raw", "wmf", "emf", "wmz", "emz", "webp", "avif", "apng", "icon", "ico",
 	}
 	for _, ext := range visualExtensions {
 		if strings.HasSuffix(normalized, "."+ext) {
@@ -209,6 +247,29 @@ func FilenameType(filename string) FileType {
 
 	return FileTypeOTHER
 }
+
+// forbiddenFSChars are filesystem-forbidden characters replaced with underscore.
+const forbiddenFSChars = "\\/:*?\"<>|"
+
+// SanitizeFileNameComponent strips control characters and replaces
+// filesystem-forbidden characters with underscore. It does NOT handle
+// extensions, length caps, or empty fallbacks - callers apply those.
+func SanitizeFileNameComponent(name string) string {
+	name = strings.TrimSpace(name)
+	var b strings.Builder
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if strings.ContainsRune(forbiddenFSChars, r) {
+			r = '_'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+var unsafeFilenameCharsRe = regexp.MustCompile(`[^A-Za-z0-9_\-/]`)
 
 func SanitizeFilename(filename string) string {
 	if filename == "" {
@@ -230,9 +291,8 @@ func SanitizeFilename(filename string) string {
 		}
 	}
 
-	unsafeRegex := regexp.MustCompile(`[^A-Za-z0-9_\-/]`)
 	for i, part := range sanitizedParts {
-		sanitizedParts[i] = unsafeRegex.ReplaceAllString(part, "")
+		sanitizedParts[i] = unsafeFilenameCharsRe.ReplaceAllString(part, "")
 	}
 
 	result := strings.Join(sanitizedParts, "/")

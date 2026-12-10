@@ -11,7 +11,8 @@ export interface MemoryListParams {
   page_size?: number;
   orderby?: string;
   desc?: boolean;
-  tenant_id?: string;
+  owner_ids?: string[];
+  permissions?: string;
 }
 export type MemoryType = 'raw' | 'semantic' | 'episodic' | 'procedural';
 export type StorageType = 'table' | 'graph';
@@ -28,8 +29,8 @@ export interface IMemory extends ICreateMemoryProps {
   avatar: string;
   operator_permission?: number;
   tenant_id: string;
+  user_id?: string;
   nickname?: string;
-  owner_name?: string;
   storage_type: StorageType;
   permissions: Permissions;
   description: string;
@@ -53,6 +54,7 @@ export interface MemoryListResponse {
 export interface MemoryFiltersResponse {
   filter: {
     owner: Array<{ id: string; label: string; count: number }>;
+    permission?: Array<{ id: string; label: string; count: number }>;
     memory_type: Array<{ id: string; label: string; count: number }>;
     storage_type: Array<{ id: string; label: string; count: number }>;
   };

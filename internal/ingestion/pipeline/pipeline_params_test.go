@@ -159,6 +159,46 @@ func TestBuildParserConfig_DropsUnknownParamKey(t *testing.T) {
 	}
 }
 
+func TestBuildParserConfig_DropsRetiredParserFamilySuffix(t *testing.T) {
+	dslJSON := generalDSL(t)
+	raw := map[string]any{
+		"Parser:HipSignsRhyme": map[string]any{
+			"pdf": map[string]any{
+				"parse_method": "deepdoc",
+				"suffix":       []any{"pdf"},
+			},
+			"docx": map[string]any{"suffix": []any{"docx"}},
+		},
+	}
+	result := buildTestParserConfig(t, dslJSON, raw)
+	params := result["Parser:HipSignsRhyme"].(map[string]any)
+
+	pdf, ok := params["pdf"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected pdf family, got %T", params["pdf"])
+	}
+	if _, found := pdf["suffix"]; found {
+		t.Errorf("pdf suffix must not survive: %#v", pdf)
+	}
+	if pdf["parse_method"] != "deepdoc" {
+		t.Errorf("pdf parse_method = %v, want deepdoc", pdf["parse_method"])
+	}
+
+	docx, ok := params["docx"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected docx family, got %T", params["docx"])
+	}
+	if _, found := docx["suffix"]; found {
+		t.Errorf("docx suffix must not survive: %#v", docx)
+	}
+
+	// The cleanup must not mutate the caller's request map.
+	originalPDF := raw["Parser:HipSignsRhyme"].(map[string]any)["pdf"].(map[string]any)
+	if _, found := originalPDF["suffix"]; !found {
+		t.Error("BuildParserConfig mutated the caller's parser config")
+	}
+}
+
 // --- BuildParserConfig ---
 
 func TestBuildParserConfig_ShallowMerge_NestedParam(t *testing.T) {
@@ -687,7 +727,7 @@ func TestBuildParserConfig_ExtractorBuiltInMetadataRetained(t *testing.T) {
 	}
 }
 
-func TestNormalizeExtractorParams_TableDriven(t *testing.T) {
+func TestNormalizeExtractorOverrides_TableDriven(t *testing.T) {
 	tests := []struct {
 		name     string
 		input    map[string]any
@@ -794,7 +834,7 @@ func TestNormalizeExtractorParams_TableDriven(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			out := NormalizeExtractorParams(tc.input)
+			out := normalizeExtractorOverrides(tc.input)
 			tc.validate(t, out)
 		})
 	}
@@ -1069,8 +1109,9 @@ var operatorFormParamKeys = map[string][]string{
 		"chunk_token_size", "overlapped_percent", "delimiters", "children_delimiters",
 		"enable_children", "table_context_size", "image_context_size",
 	},
-	"Tokenizer": {"search_method", "filename_embd_weight", "fields"},
-	"Extractor": {"llm_id", "keywords", "questions", "tags", "summary", "metadata"},
+	"TableChunker": {"rows_per_chunk", "include_header"},
+	"Tokenizer":    {"search_method", "filename_embd_weight", "fields"},
+	"Extractor":    {"llm_id", "keywords", "questions", "tags", "summary", "metadata"},
 }
 
 func TestBuildParserConfig_AcceptsOperatorFormParams(t *testing.T) {
@@ -1131,7 +1172,6 @@ var componentParamWhitelistExemptions = map[string]string{
 	"QAChunker":      "no operator form; param struct is not in the schema package",
 	"OneChunker":     "no user-editable params",
 	"PageChunker":    "no user-editable params",
-	"TableChunker":   "no user-editable params",
 	"Extractor":      "covered by the cpnID-prefixed dynamic whitelist",
 	"Compiler":       "covered by the cpnID-prefixed dynamic whitelist",
 }
@@ -1198,5 +1238,39 @@ func TestBuildParserConfig_TitleFamilyStillDropsUnknownKeys(t *testing.T) {
 	}
 	if _, ok := params["method"]; !ok {
 		t.Errorf("declared key must survive, got %#v", params)
+	}
+}
+
+func TestBuildParserConfig_TableChunkerWhitelistAcceptsRowsPerChunkAndDropsUnknown(t *testing.T) {
+	// Stale canvas snapshot without rows_per_chunk baked into the template still
+	// accepts rows_per_chunk via componentParamSchemaKeys and drops unknown keys.
+	dslJSON := []byte(`{
+		"components": {
+			"TableChunker:LegacyTable": {
+				"obj": {
+					"component_name": "TableChunker",
+					"params": {
+						"outputs": {"chunks": {"type": "Array<Object>", "value": []}}
+					}
+				}
+			}
+		}
+	}`)
+	raw := map[string]any{
+		"TableChunker:LegacyTable": map[string]any{
+			"rows_per_chunk":      5,
+			"rows_per_chunk_typo": 9,
+		},
+	}
+	result := buildTestParserConfig(t, dslJSON, raw)
+	params, ok := result["TableChunker:LegacyTable"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected TableChunker params to survive, got %#v", result)
+	}
+	if params["rows_per_chunk"] != 5 {
+		t.Errorf("rows_per_chunk = %v, want 5", params["rows_per_chunk"])
+	}
+	if _, ok := params["rows_per_chunk_typo"]; ok {
+		t.Errorf("unknown key must be dropped, got %#v", params)
 	}
 }
