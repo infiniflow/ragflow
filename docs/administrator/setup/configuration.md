@@ -76,18 +76,18 @@ A re-parse may delete old chunks and images first.
 | 3 | `ragflow-cpu` → `es01` | Elasticsearch (delete old chunks) | 9200 |
 | 4 | `ragflow-cpu` → `minio` | MinIO (delete chunk images) | 9000 |
 | 5 | `ragflow-cpu` → `nats` | NATS (notify.kc.workers) | 4222 |
-| 6 | `nats` → `ragflow-cpu` | Ingestion worker (in ragflow_server) | 4222 |
+| 6 | `nats` → `ragflow-cpu` | Ingestion worker (pulls from NATS on 4222) | 4222 |
 | 7 | `ragflow-cpu` → `mysql` | MySQL (progress) | 3306 |
 | 8 | `ragflow-cpu` → `minio` | MinIO (original file) | 9000 |
-| 9 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank) | Embedding model | 443 |
+| 9 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | Embedding model | 443 |
 | 10 | `ragflow-cpu` → `es01` | Elasticsearch (ragflow_&lt;tenant&gt;) | 9200 |
 | 11 | `ragflow-cpu` → `minio` | MinIO (chunk images) | 9000 |
 | 12 | `ragflow-cpu` → `kvrocks` | kvrocks (progress, intermediate results) | 6379 |
 | 13 | `ragflow-cpu` → `nats` | NATS (notify.kc.workers) | 4222 |
 | 14 | `ragflow-cpu` → `mysql` | MySQL (knowledge_compile_docs_backlog) | 3306 |
-| 15 | `nats` → `ragflow-cpu` | Knowledge compilation (in ragflow_server) | 4222 |
+| 15 | `nats` → `ragflow-cpu` | Knowledge compilation (subscribes on NATS 4222) | 4222 |
 | 16 | `ragflow-cpu` → `mysql` | MySQL (compilation backlog) | 3306 |
-| 17 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank) | LLM, embedding (compilation) | 443 |
+| 17 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | LLM, embedding (compilation) | 443 |
 | 18 | `ragflow-cpu` → `es01` | Elasticsearch (compilation output) | 9200 |
 
 - **T.** One call per parse request: POST /api/v1/documents/ingest (run=1) from the UI, or POST /api/v1/datasets/\{dataset_id\}/documents/parse from the HTTP API and SDK.
@@ -96,16 +96,16 @@ A re-parse may delete old chunks and images first.
 - **3.** Only when re-parsing with the option to delete existing chunks: before queuing, removes the document's chunks and generated products from ragflow_&lt;tenant&gt;.
 - **4.** Under the same condition, removes the document's chunk images from the dataset bucket.
 - **5.** Under the same condition, and only when the document has knowledge compilation output, appends the deletion to the MySQL backlog and tells the compilation workers on the core NATS subject notify.kc.workers.
-- **6.** The ingestion worker pulls tasks through the fixed-name consumer RAGFLOW_CONSUMER (explicit ack; at most 16 delivery attempts, including the first).
+- **6.** Delivers the task to the ingestion worker. The arrow shows the message delivery: the worker connects to NATS on port 4222 and pulls tasks through the fixed-name pull consumer RAGFLOW_CONSUMER (explicit ack; at most 16 delivery attempts, including the first).
 - **7.** Marks the task as running and writes document progress, chunk and token counts, and logs; it also reads the pipeline DSL from MySQL, and reads the task status every 0.5 seconds to see whether a stop was requested.
 - **8.** Reads the document from the bucket named after the dataset ID (documents linked from File are read from the bucket named after the folder ID).
 - **9.** Sends chunks in batches to the embedding model set on the dataset. Depending on settings, it also calls LLMs for keywords, questions, summaries, image descriptions, RAPTOR and knowledge graphs.
 - **10.** Writes chunks and vectors with _bulk; document metadata goes to ragflow_doc_meta_&lt;tenant&gt;.
 - **11.** Puts figure and table images in the dataset bucket under the chunk ID.
-- **12.** Keeps a per-step progress snapshot that the API server reads (ingest:progress:&lt;pipeline_log_id&gt;, expires after 24 hours), the run status mark (agent:run:*), per-chunk model results (so a retry does not call the models again) and images passed between steps; the last two are removed when the task finishes. Stop requests are read from MySQL, not kvrocks.
+- **12.** Keeps a per-step progress snapshot that the API server reads (ingest:progress:&lt;pipeline_log_id&gt;, expires after 24 hours), the run status mark (agent:run:*), per-chunk model results (so a retry does not call the models again) and images passed between steps; the last two are removed when the task finishes successfully; after a failure they stay for a retry until they expire (7 days for model results, 24 hours for images). Stop requests are read from MySQL, not kvrocks.
 - **13.** After appending the parsed document to the MySQL backlog, sends the dataset ID on the core NATS subject notify.kc.workers (not JetStream; nothing is stored) to wake the knowledge compilation workers (tree, structure, wiki, mind map). Only when the dataset uses compilation.
 - **14.** Appends the document to the compilation backlog table.
-- **15.** The compilation worker inside the ingestion worker receives the notification (it also polls the backlog when no notification arrives).
+- **15.** The compilation worker inside the ingestion worker receives the notification through its subscription to the core NATS subject notify.kc.workers (the arrow shows the message delivery; the worker connects to NATS on port 4222). It also polls the backlog when no notification arrives.
 - **16.** Moves one dataset's worth of work from the backlog (knowledge_compile_docs_backlog) to knowledge_compile_docs_inflight, and clears it when done.
 - **17.** Has the LLM write summaries, structure and wiki pages, and embeds the results with the embedding model.
 - **18.** Writes the rebuilt artifacts to the document engine.
@@ -130,9 +130,9 @@ Depending on settings it also uses web search (if the user turns it on) and the 
 |---|---|---|---|
 | T | RAGFlow users → `ragflow-cpu` | Session trigger | 80 |
 | 1 | `ragflow-cpu` → `mysql` | MySQL (dialog, conversation) | 3306 |
-| 2 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank) | Embedding model | 443 |
+| 2 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | Embedding model | 443 |
 | 3 | `ragflow-cpu` → `es01` | Elasticsearch (ragflow_&lt;tenant&gt;) | 9200 |
-| 4 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank) | LLM (answer generation) | 443 |
+| 4 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | LLM (answer generation) | 443 |
 | 5 | `ragflow-cpu` → Tavily (web search) | Tavily (web search) | 443 |
 
 - **T.** Browser use of the Chat pages.
@@ -140,7 +140,7 @@ Depending on settings it also uses web search (if the user turns it on) and the 
 - **2.** Turns the question into a vector; when the assistant has a rerank model, a second call reorders the hits.
 - **3.** Searches by full text and vector (KNN); may query again to expand child chunks.
 - **4.** Calls the LLM for question rewriting, keyword extraction and the streamed answer.
-- **5.** Only when the assistant has a web search key (Tavily by default; other providers such as Brave, Exa and Perplexity can be chosen) and the user turns on web search for the question, searches the web with the question (embedded chat does the same; the OpenAI-compatible endpoint and chat channels do not send this switch).
+- **5.** Only when the assistant has a web search provider set (Tavily by default; others such as Brave, Exa and Perplexity can be chosen; all except You.com and AnySearch need a key) and the user turns on web search for the question, searches the web with the question (embedded chat does the same; the OpenAI-compatible endpoint and chat channels do not send this switch).
 
 ## Docker Environment Variables
 

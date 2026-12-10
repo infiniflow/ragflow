@@ -26,7 +26,7 @@
 <g id="NDID_docker&#45;compose.yml#/resources/ragflow&#45;cpu" class="cluster">
 <title>cluster_docker&#45;compose.yml#/resources/ragflow&#45;cpu</title>
 <g id="a_NDID_docker&#45;compose.yml#/resources/ragflow&#45;cpu"><a xlink:title=" ">
-<polygon fill="transparent" stroke="transparent" points="588,-179 588,-297.2 766,-297.2 766,-179 588,-179"/>
+<polygon fill="transparent" stroke="transparent" points="591,-179 591,-297.2 763,-297.2 763,-179 591,-179"/>
 <text text-anchor="middle" x="677" y="-252.3" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">RAGFlow web app (nginx, :80)</text>
 <text text-anchor="middle" x="677" y="-239.1" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">•</text>
 <text text-anchor="middle" x="677" y="-225.9" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">+2 more</text>
@@ -111,7 +111,7 @@
 <g id="NDID_docker&#45;compose.yml#/resources/ragflow&#45;cpu" class="node">
 <title>docker&#45;compose.yml#/resources/ragflow&#45;cpu</title>
 <g id="a_NDID_docker&#45;compose.yml#/resources/ragflow&#45;cpu"><a xlink:title=" ">
-<polygon fill="transparent" stroke="transparent" points="764,-295.2 590,-295.2 590,-268.2 764,-268.2 764,-295.2"/>
+<polygon fill="transparent" stroke="transparent" points="761,-295.2 593,-295.2 593,-268.2 761,-268.2 761,-295.2"/>
 <use xlink:href="#i1" x="663.5" y="-295.2"/>
 </a>
 </g>
@@ -135,7 +135,7 @@
 <g id="edge&#45;docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;docker&#45;compose&#45;base.yml#/resources/mysql" class="edge">
 <title>docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;&gt;docker&#45;compose&#45;base.yml#/resources/mysql</title>
 <g id="a_edge&#45;docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;docker&#45;compose&#45;base.yml#/resources/mysql"><a xlink:title=" ">
-<path fill="none" stroke="#fb8c00" stroke-width="1.5" stroke-opacity="0.549020" d="M588.0049,-255.3254C468.1553,-219.8067 258.2964,-157.6128 157.3865,-127.7071"/>
+<path fill="none" stroke="#fb8c00" stroke-width="1.5" stroke-opacity="0.549020" d="M591.0007,-256.2132C471.6823,-220.852 259.1425,-157.8636 157.3865,-127.7071"/>
 <polygon fill="#fb8c00" fill-opacity="0.549020" stroke="#fb8c00" stroke-width="1.5" stroke-opacity="0.549020" points="158.462,-123.6453 145.7632,-124.2624 156.0752,-131.6991 158.462,-123.6453"/>
 </a>
 </g>
@@ -151,7 +151,7 @@
 <g id="edge&#45;docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;docker&#45;compose&#45;base.yml#/resources/nats" class="edge">
 <title>docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;&gt;docker&#45;compose&#45;base.yml#/resources/nats</title>
 <g id="a_edge&#45;docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;docker&#45;compose&#45;base.yml#/resources/nats"><a xlink:title=" ">
-<path fill="none" stroke="#fb8c00" stroke-width="1.5" stroke-opacity="0.549020" d="M588.0038,-224.5516C524.4989,-191.2354 441.9392,-151.4427 387.7478,-128.8159"/>
+<path fill="none" stroke="#fb8c00" stroke-width="1.5" stroke-opacity="0.549020" d="M591.0001,-226.1261C527.1153,-192.4974 442.7956,-151.8003 387.7478,-128.8159"/>
 <polygon fill="#fb8c00" fill-opacity="0.549020" stroke="#fb8c00" stroke-width="1.5" stroke-opacity="0.549020" points="389.2678,-124.8998 376.5715,-124.2325 386.0805,-132.6717 389.2678,-124.8998"/>
 </a>
 </g>
@@ -199,7 +199,7 @@
 <g id="edge&#45;docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;docker&#45;compose&#45;base.yml#/resources/es01" class="edge">
 <title>docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;&gt;docker&#45;compose&#45;base.yml#/resources/es01</title>
 <g id="a_edge&#45;docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;docker&#45;compose&#45;base.yml#/resources/es01"><a xlink:title=" ">
-<path fill="none" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" d="M765.9979,-238.5877C838.5022,-203.4652 937.3782,-155.5678 991.202,-129.4945"/>
+<path fill="none" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" d="M762.9963,-240.0418C835.7506,-204.7981 936.6317,-155.9294 991.202,-129.4945"/>
 <polygon fill="#d81b60" fill-opacity="0.549020" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" points="993.0342,-133.2739 1002.0027,-124.2624 989.3721,-125.7141 993.0342,-133.2739"/>
 </a>
 </g>
@@ -215,7 +215,7 @@
 <g id="edge&#45;docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;docker&#45;compose&#45;base.yml#/resources/kvrocks" class="edge">
 <title>docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;&gt;docker&#45;compose&#45;base.yml#/resources/kvrocks</title>
 <g id="a_edge&#45;docker&#45;compose.yml#/resources/ragflow&#45;cpu&#45;docker&#45;compose&#45;base.yml#/resources/kvrocks"><a xlink:title=" ">
-<path fill="none" stroke="#fb8c00" stroke-width="1.5" stroke-opacity="0.549020" d="M765.9996,-255.3697C886.0318,-219.8584 1096.3873,-157.6252 1197.514,-127.7071"/>
+<path fill="none" stroke="#fb8c00" stroke-width="1.5" stroke-opacity="0.549020" d="M762.9975,-256.2578C882.4942,-220.905 1095.5388,-157.8762 1197.514,-127.7071"/>
 <polygon fill="#fb8c00" fill-opacity="0.549020" stroke="#fb8c00" stroke-width="1.5" stroke-opacity="0.549020" points="1198.842,-131.6942 1209.1575,-124.2624 1196.4589,-123.6394 1198.842,-131.6942"/>
 </a>
 </g>
@@ -223,19 +223,19 @@
 <g id="edge&#45;docker&#45;compose&#45;base.yml#/resources/nats&#45;docker&#45;compose.yml#/resources/ragflow&#45;cpu" class="edge">
 <title>docker&#45;compose&#45;base.yml#/resources/nats&#45;&gt;docker&#45;compose.yml#/resources/ragflow&#45;cpu</title>
 <g id="a_edge&#45;docker&#45;compose&#45;base.yml#/resources/nats&#45;docker&#45;compose.yml#/resources/ragflow&#45;cpu"><a xlink:title=" ">
-<path fill="none" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" d="M348.7581,-126.199C389.9141,-152.4425 495.8691,-206.3689 576.9693,-243.2821"/>
-<polygon fill="#d81b60" fill-opacity="0.549020" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" points="575.3375,-247.1536 588.0024,-248.2673 578.7963,-239.4987 575.3375,-247.1536"/>
+<path fill="none" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" d="M348.7562,-126.1979C390.4141,-152.7617 498.4688,-207.6913 579.933,-244.6285"/>
+<polygon fill="#d81b60" fill-opacity="0.549020" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" points="578.335,-248.515 591.0017,-249.609 581.7819,-240.8548 578.335,-248.515"/>
 </a>
 </g>
 </g>
 <g class="step"><rect x="669.0" y="-362.7" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="677.0" y="-350.9" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">T</text></g>
-<g class="step"><rect x="330.1" y="-197.4" width="71" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="365.6" y="-185.6" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">1,7,14,16</text></g>
-<g class="step"><rect x="459.4" y="-180.7" width="50" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="484.4" y="-168.9" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">2,5,13</text></g>
+<g class="step"><rect x="332.1" y="-198.0" width="71" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="367.6" y="-186.2" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">1,7,14,16</text></g>
+<g class="step"><rect x="461.1" y="-181.5" width="50" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="486.1" y="-169.7" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">2,5,13</text></g>
 <g class="step"><rect x="564.7" y="-163.2" width="50" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="589.7" y="-151.4" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">4,8,11</text></g>
 <g class="step"><rect x="747.0" y="-163.2" width="36" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="765.0" y="-151.4" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">9,17</text></g>
-<g class="step"><rect x="857.1" y="-188.6" width="57" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="885.6" y="-176.8" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">3,10,18</text></g>
-<g class="step"><rect x="977.8" y="-197.4" width="22" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="988.8" y="-185.6" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">12</text></g>
-<g class="step"><rect x="452.5" y="-200.2" width="36" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="470.5" y="-188.4" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">6,15</text></g>
+<g class="step"><rect x="855.4" y="-189.5" width="57" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="883.9" y="-177.7" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">3,10,18</text></g>
+<g class="step"><rect x="975.8" y="-198.0" width="22" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="986.8" y="-186.2" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">12</text></g>
+<g class="step"><rect x="454.1" y="-201.0" width="36" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="472.1" y="-189.2" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">6,15</text></g>
 </g>
 <g class="band">
 <line x1="11.00" y1="501.40" x2="1337.00" y2="501.40" stroke="#0B2545" stroke-width="0.79"/>
