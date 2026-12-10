@@ -33,13 +33,13 @@ The baseline uses the historical `system_settings` marker. Migration `000001`
 deletes the `mysql_migration.database.version` setting after the baseline
 completes. Other system settings are preserved.
 
-Migrations `000004` and `000005` rewrite stored `parser_config` in `knowledgebase`
+Migrations `000004` and `000006` rewrite stored `parser_config` in `knowledgebase`
 and `document`. `000004` normalizes the PDF family onto a `parse_method` engine
-token plus `layout_recognizer` instance. `000005` normalizes the image family
+token plus `layout_recognizer` instance. `000006` normalizes the image family
 onto the `ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`
 reference, and `image_vision_model_id` override; it consumes the retired
 `ocr_model_id` and `deepdoc_instance_id` keys. Both are idempotent. A row whose
-image setup has a wrong-typed legacy field is left untouched by `000005` and
+image setup has a wrong-typed legacy field is left untouched by `000006` and
 reports an explicit error at parser construction time. Apply both before
 starting services that read these configs.
 
@@ -103,7 +103,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000001`          | Delete the historical `mysql_migration.database.version` setting                                             | Highest applied `database_version.id` is below `1` |
 | `000002` | Preserve identity snapshots in `sync_logs` and fill existing rows from surviving resources | Explicit migration runner |
 | `000004` | Normalize stored PDF `parser_config` setups (`parse_method` engine token + `layout_recognizer` instance) | Explicit migration runner |
-| `000005` | Normalize stored image `parser_config` setups (`ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`, `image_vision_model_id`) | Explicit migration runner |
+| `000006` | Normalize stored image `parser_config` setups (`ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`, `image_vision_model_id`) | Explicit migration runner |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
 
