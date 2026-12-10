@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/utility"
@@ -48,12 +49,17 @@ func TestMaybeDispatchPDFVision_UnifiedDeepDocDoesNotEnterVLM(t *testing.T) {
 		return nil, "", "", nil, context.Canceled
 	}
 
+	db := openDispatchModelTestDB(t)
+	instance := entity.TenantModelInstance{ID: "0123456789abcdef0123456789abcdef", ProviderID: "deepdoc", InstanceName: "ee", Status: "active"}
+	if err := db.Create(&instance).Error; err != nil {
+		t.Fatal(err)
+	}
 	setup := schema.ParserSetup{
 		"parse_method":      "deepdoc",
-		"layout_recognizer": "0123456789abcdef0123456789abcdef",
+		"layout_recognizer": instance.ID,
 	}
 	_, handled, err := maybeDispatchPDFVision(
-		t.Context(), nil, utility.FileTypePDF, "sample.pdf", []byte("pdf"),
+		t.Context(), db, utility.FileTypePDF, "sample.pdf", []byte("pdf"),
 		map[string]any{"tenant_id": "tenant-1"},
 		map[string]schema.ParserSetup{"pdf": setup},
 	)

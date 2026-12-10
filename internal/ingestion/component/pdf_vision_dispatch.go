@@ -129,9 +129,10 @@ func maybeDispatchPDFVision(
 	if !ok {
 		return parser.ParseResult{}, false, nil
 	}
-	if method := getStringOr(setup, "parse_method", ""); parser.HasParseMethod(utility.FileTypePDF, method) {
-		// A template-pinned parser owns the whole PDF path; tenant OCR/VLM
-		// backends must not intercept it.
+	method := strings.TrimSpace(getStringOr(setup, "parse_method", ""))
+	// DeepDoc resolves layout_recognizer as an instance ID. Both DeepDoc and
+	// template-pinned parsers handle the whole file through the ordinary PDF path.
+	if strings.EqualFold(method, "deepdoc") || parser.HasParseMethod(utility.FileTypePDF, method) {
 		return parser.ParseResult{}, false, nil
 	}
 	tenantID := getStringOr(inputs, "tenant_id", "")
@@ -171,15 +172,6 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 	method := getStringOr(setup, "parse_method", "")
 	layout := getStringOr(setup, "layout_recognizer", "")
 	layoutLower := strings.ToLower(strings.TrimSpace(layout))
-
-	// A unified parse_method owns the engine choice end to end. In particular
-	// deepdoc is the native parser: its layout_recognizer is a DeepDoc instance
-	// reference, not a model selector. Without this guard the VLM fallback below
-	// would reinterpret a bare instance UUID as an image2text model and describe
-	// the page instead of parsing it. Hand deepdoc back to the native parser.
-	if strings.EqualFold(strings.TrimSpace(method), "deepdoc") {
-		return parser.ParseResult{}, false, nil
-	}
 
 	monkeySelector := layout
 	if strings.TrimSpace(monkeySelector) == "" {
