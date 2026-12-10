@@ -321,6 +321,7 @@ const (
 	EnvDisablePasswordLogin              = "DISABLE_PASSWORD_LOGIN"
 	EnvMinioHost                         = "MINIO_HOST"
 	EnvMinioRegion                       = "MINIO_REGION"
+	EnvMinioHealthPath                   = "MINIO_HEALTH_PATH"
 	EnvLang                              = "LANG"
 	EnvLanguage                          = "LANGUAGE"
 	EnvChunkFeedbackEnabled              = "CHUNK_FEEDBACK_ENABLED"
