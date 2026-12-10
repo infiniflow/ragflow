@@ -441,6 +441,103 @@ def _sha256_of(path):
     return h.hexdigest()
 
 
+def infinity_package_formats(goos):
+    if goos == "linux":
+        try:
+            release = platform.freedesktop_os_release()
+        except OSError:
+            release = {}
+        distro = {release.get("ID", ""), *release.get("ID_LIKE", "").split()}
+        if distro & {"debian", "ubuntu"} and shutil.which("dpkg-deb"):
+            return ("deb", "tar.gz", "tgz")
+        rpm_distros = {"fedora", "rhel", "centos", "rocky", "almalinux", "suse", "opensuse", "opensuse-tumbleweed"}
+        if distro & rpm_distros and shutil.which("rpm2archive"):
+            return ("rpm", "tar.gz", "tgz")
+    return ("tar.gz", "tgz")
+
+
+def infinity_package_asset(tag, goos, goarch, checksums, formats):
+    version, _, suffix = tag[1:].partition("-")
+    suffix = suffix.replace("-", ".")
+    filename_version = version + (f"-{suffix}" if suffix else "")
+    legacy_version = version + (f".{suffix}" if suffix else "")
+    arch = {("linux", "amd64"): "x86_64-v3", ("darwin", "amd64"): "x86_64"}.get((goos, goarch), "arm64")
+    legacy_arch = "aarch64" if (goos, goarch) == ("linux", "arm64") else arch
+    asset_os = "macos" if goos == "darwin" else goos
+    for extension in formats:
+        for name in (
+            f"infinity-dev-{asset_os}-{arch}-{filename_version}.{extension}",
+            f"infinity-dev-{legacy_arch}-{legacy_version}.{extension}",
+        ):
+            if name in checksums:
+                return name, extension
+    raise RuntimeError(f"Infinity {tag} has no checksummed development package for {goos}/{goarch}")
+
+
+INFINITY_REQUIRED_FILES = (
+    "usr/lib/libinfinity_embedded.a",
+    "usr/lib/librag_analyzer.a",
+    "usr/include/infinity/infinity_embedded.h",
+    "usr/include/infinity/rag_analyzer_c_api.h",
+    "usr/share/infinity-dev/resource/rag/huqie.trie",
+    "usr/share/infinity-dev/resource/opencc/zht2zhs.ini",
+    "usr/share/infinity-dev/resource/wordnet/index.noun",
+)
+
+
+def download_infinity_dev(tag, goos, goarch):
+    import fcntl  # Linux and macOS downloader path.
+
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?", tag):
+        raise RuntimeError(f"Invalid Infinity release tag {tag!r}; expected a version such as v0.7.6-dev2")
+    target = os.path.join(native_libs_dir(), "infinity-embedded", tag, f"{goos}-{goarch}")
+    if native_lib_provisioned(target, INFINITY_REQUIRED_FILES):
+        return target
+
+    url = f"{gh_proxy()}https://github.com/infiniflow/infinity/releases/download/{tag}"
+    with requests.get(f"{url}/SHA256SUMS", timeout=(15, 60)) as response:
+        response.raise_for_status()
+        checksums = {}
+        for line in response.text.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and re.fullmatch(r"[0-9a-f]{64}", fields[0]):
+                # GitHub used dots for tildes in the older download filenames.
+                name = fields[1].lstrip("*").removeprefix("./").replace("~", ".")
+                checksums[name] = fields[0]
+    name, extension = infinity_package_asset(tag, goos, goarch, checksums, infinity_package_formats(goos))
+    print(f"Downloading Infinity {tag}: {name}", flush=True)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(target)) as work:
+        package = os.path.join(work, name)
+        download_with_progress(f"{url}/{name}", package)
+        if _sha256_of(package) != checksums[name]:
+            raise RuntimeError(f"SHA-256 mismatch for {name}")
+
+        payload = package
+        if extension in {"deb", "rpm"}:
+            command = ["dpkg-deb", "--fsys-tarfile", package] if extension == "deb" else ["rpm2archive", "--nocompression", "-"]
+            payload = os.path.join(work, "payload.tar")
+            with open(package, "rb") as source, open(payload, "wb") as output:
+                subprocess.run(command, stdin=source, stdout=output, check=True)
+
+        extracted = os.path.join(work, "extracted")
+        extract_safe_native_tar(payload, extracted)
+        if extension in {"tar.gz", "tgz"}:
+            (top_dir,) = os.listdir(extracted)
+            extracted = os.path.join(extracted, top_dir)
+        if not native_lib_provisioned(extracted, INFINITY_REQUIRED_FILES):
+            raise RuntimeError(f"{name} is missing an Infinity library, header, or dictionaries")
+        # Serialize publication so concurrent downloads cannot replace a valid cache.
+        with open(f"{target}.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if native_lib_provisioned(target, INFINITY_REQUIRED_FILES):
+                return target
+            if os.path.lexists(target):
+                os.rename(target, os.path.join(work, "incomplete"))
+            os.rename(extracted, target)
+    return target
+
+
 def download_with_progress(url, filename):
     """Download URL to FILENAME atomically (temp file, then move on success).
 
@@ -568,6 +665,15 @@ def native_lib_provisioned(directory, required_files, version=None, stamp_format
     return True
 
 
+def extract_safe_native_tar(archive_path, target):
+    with tarfile.open(archive_path) as archive:
+        members = archive.getmembers()
+        for member in members:
+            if os.path.isabs(member.name) or ".." in member.name.split("/") or not (member.isfile() or member.isdir()):
+                raise tarfile.TarError(f"Unsafe native archive member: {member.name}")
+        archive.extractall(target, members=members)
+
+
 def _extract_native_archive(archive_path, target, required_files, version=None, stamp_format="null", *, platform=None, archive_hash=None):
     """Extract ARCHIVE_PATH into TARGET, verifying REQUIRED_FILES (and, for .a
     files, an optional VERSION stamp) before promoting the staged tree.
@@ -590,12 +696,7 @@ def _extract_native_archive(archive_path, target, required_files, version=None, 
     os.makedirs(os.path.dirname(target), exist_ok=True)
     staging = tempfile.mkdtemp(dir=os.path.dirname(target))
     try:
-        with tarfile.open(archive_path) as archive:
-            members = archive.getmembers()
-            for member in members:
-                if os.path.isabs(member.name) or ".." in member.name.split("/") or not (member.isfile() or member.isdir()):
-                    raise tarfile.TarError(f"Unsafe native archive member: {member.name}")
-            archive.extractall(staging, members=members)
+        extract_safe_native_tar(archive_path, staging)
         if not native_lib_provisioned(staging, required_files, version, stamp_format):
             raise RuntimeError(f"{archive_path} is missing required native files or version {version}")
         if platform_token is not None or archive_hash is not None:
@@ -1079,6 +1180,7 @@ def main():
     This is the local-dev one-stop: one invocation readies the environment."""
     parser = argparse.ArgumentParser(description="Download the native static libraries and runtime resources the local Go dev server needs")
     parser.add_argument("--china-mirrors", action="store_true", help="Use China-accessible mirrors for downloads")
+    parser.add_argument("--infinity-only", metavar="TAG", help="Install only the specified Infinity development package")
     parser.add_argument(
         "--target-os",
         default=os.environ.get("RAGFLOW_TARGET_OS"),
@@ -1094,6 +1196,13 @@ def main():
         os.environ["GH_PROXY"] = "https://gh-proxy.com/"
 
     goos, goarch = host_platform(args.target_os, args.target_arch)
+    if args.infinity_only:
+        try:
+            target = download_infinity_dev(args.infinity_only, goos, goarch)
+        except (OSError, RuntimeError, ValueError, requests.RequestException, subprocess.CalledProcessError, tarfile.TarError) as exc:
+            parser.exit(1, f"Infinity development package: {exc}\n")
+        print(f"Infinity development package ready at {target}")
+        return
     print(f"Target platform: {goos}/{goarch}")
     # Validate the variant before any download/extraction so a misconfiguration
     # fails immediately rather than after a pointless network round-trip.
