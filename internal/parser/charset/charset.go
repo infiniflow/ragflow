@@ -208,6 +208,24 @@ func hasKoreanWordEvidence(text string, syllables int) bool {
 	return matchedSyllables*2 >= syllables
 }
 
+func hasThreeDistinctHangulSyllables(text string) bool {
+	var first, second rune
+	for _, r := range text {
+		if !isHangulSyllable(r) || r == first || r == second {
+			continue
+		}
+		switch {
+		case first == 0:
+			first = r
+		case second == 0:
+			second = r
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 func prefersKorean(chinese string, koreanWordEvidence bool, results []chardet.Result) bool {
 	var koreanScore, chineseScore int
 	for _, result := range results {
@@ -406,7 +424,8 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 	}
 	shortAmbiguity := chinese != "" && syllables < minFrequencySampleSyllables
 	koreanWordEvidence := shortAmbiguity && hasKoreanWordEvidence(korean, syllables)
-	if shortAmbiguity && syllables > 2 && !koreanWordEvidence {
+	canUseKoreanFrequency := chinese != "" && !koreanWordEvidence && syllables > 2 && hasThreeDistinctHangulSyllables(korean)
+	if shortAmbiguity && canUseKoreanFrequency {
 		sample = bytes.Repeat(data, min(minFrequencySampleSyllables, charsetSampleSize/len(data)))
 	}
 	results, _ := chardet.NewTextDetector().DetectAll(sample)
@@ -420,7 +439,7 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 
 	// 7. Fallback chain: gb18030 -> big5 -> shift_jis -> euc-kr -> iso-8859-1
 	if chinese != "" {
-		if (syllables > 2 || koreanWordEvidence) && prefersKorean(chinese, koreanWordEvidence, results) {
+		if (canUseKoreanFrequency || koreanWordEvidence) && prefersKorean(chinese, koreanWordEvidence, results) {
 			return []byte(korean), "euc-kr"
 		}
 		return []byte(chinese), "gb18030"
