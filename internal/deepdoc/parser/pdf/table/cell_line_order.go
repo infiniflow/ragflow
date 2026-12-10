@@ -1,0 +1,143 @@
+package table
+
+import (
+	"image"
+	"image/color"
+	"math"
+	"strings"
+
+	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+)
+
+type cellTextOrder struct{ reversed, original string }
+
+// Capture incoming order before sortRFirstly sorts every annotated row by X.
+func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]cellTextOrder {
+	pixels, ok := crop.(image.RGBA64Image)
+	if !ok {
+		return nil
+	}
+	type pair struct{ first, last, count int }
+	pairs := make(map[[2]int]pair)
+	for i, b := range boxes {
+		key := [2]int{b.R, b.C}
+		p := pairs[key]
+		if p.count == 0 {
+			p.first = i
+		}
+		p.last, p.count = i, p.count+1
+		pairs[key] = p
+	}
+	orders := make(map[[2]int]cellTextOrder)
+	for key, p := range pairs {
+		if p.count != 2 {
+			continue
+		}
+		upper, lower := boxes[p.first], boxes[p.last]
+		if !upper.HasTableAnnotations || !lower.HasTableAnnotations || upper.R < 0 || upper.C < 0 ||
+			upper.H != 0 || lower.H != 0 || upper.SP != 0 || lower.SP != 0 || upper.PageNumber != lower.PageNumber ||
+			lower.X0 >= upper.X0 || upper.X0 >= min(upper.X1, lower.X1) {
+			continue
+		}
+		height := min(upper.Bottom-upper.Top, lower.Bottom-lower.Top)
+		// Their centres must be on distinct lines, with no room for another
+		// line above, below or between them in the model row.
+		if height <= 0 || upper.Bottom-lower.Top >= height/2 ||
+			max(upper.Top-upper.RTop, upper.RBott-lower.Bottom, lower.Top-upper.Bottom) >= height {
+			continue
+		}
+		cell := printedCell(pixels, upper, lower, max(1, int(height/2)))
+		if cell.Empty() {
+			continue
+		}
+		// A split model cell can still contain exactly two lines. Compare
+		// membership against all text centres in the original printed cell.
+		complete := true
+		for i, b := range boxes {
+			center := image.Pt(int((b.X0+b.X1)/2), int((b.Top+b.Bottom)/2))
+			if center.In(cell) != (i == p.first || i == p.last) {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			a, b := strings.TrimSpace(upper.Text), strings.TrimSpace(lower.Text)
+			orders[key] = cellTextOrder{reversed: b + " " + a, original: a + " " + b}
+		}
+	}
+	return orders
+}
+
+// printedCell verifies a single model rectangle in an upright crop. Each axis
+// must have exactly two distinct dark rules near the supplied edges.
+func printedCell(crop image.RGBA64Image, upper, lower pdf.TextBox, margin int) image.Rectangle {
+	model := image.Rectangle{
+		Min: image.Pt(int(math.Round(upper.CLeft)), int(math.Round(upper.RTop))),
+		Max: image.Pt(int(math.Round(upper.CRight)), int(math.Round(upper.RBott))),
+	}
+	core := model.Inset(margin)
+	if model.Empty() || core.Empty() || !model.In(crop.Bounds()) {
+		return image.Rectangle{}
+	}
+	area := model.Inset(-margin).Intersect(crop.Bounds())
+	band := func(lo, hi, start, end, near, far int, vertical bool) (int, int) {
+		var rules [2]struct{ first, last int }
+		n := 0
+		for i := lo; i < hi; i++ {
+			j := start
+			for ; j < end; j++ {
+				x, y := j, i
+				if vertical {
+					x, y = i, j
+				}
+				c := crop.RGBA64At(x, y)
+				if c.A != 0xffff || max(c.R, c.G, c.B) >= 0x8000 {
+					break
+				}
+			}
+			if j < end {
+				continue
+			}
+			if n == 0 || i > rules[n-1].last+1 {
+				if n == len(rules) {
+					return 0, 0
+				}
+				rules[n].first = i
+				n++
+			}
+			rules[n-1].last = i
+		}
+		if n != 2 || rules[0].last > near || rules[1].first < far {
+			return 0, 0
+		}
+		return rules[0].last + 1, rules[1].first
+	}
+	top, bottom := band(area.Min.Y, area.Max.Y, core.Min.X, core.Max.X, core.Min.Y, core.Max.Y, false)
+	if bottom == 0 {
+		return image.Rectangle{}
+	}
+	left, right := band(area.Min.X, area.Max.X, top, bottom, core.Min.X, core.Max.X, true)
+	cell := image.Rect(left, top, right, bottom)
+	// A faint or dashed divider may not register as a solid rule. Ink in
+	// the line gap or outside both text boxes makes the assignment ambiguous.
+	y0, y1 := int(math.Floor(upper.Bottom)), int(math.Ceil(lower.Top))
+	interior := cell.Inset(1)
+	if interior.Empty() || max(y0, y1) < interior.Min.Y || min(y0, y1) >= interior.Max.Y {
+		return image.Rectangle{}
+	}
+	textRect := func(b pdf.TextBox) image.Rectangle {
+		return image.Rect(int(math.Floor(b.X0)), int(math.Floor(b.Top)), int(math.Ceil(b.X1)), int(math.Ceil(b.Bottom)))
+	}
+	a, b := textRect(upper), textRect(lower)
+	white := color.RGBA64{R: 0xffff, G: 0xffff, B: 0xffff, A: 0xffff}
+	for y := interior.Min.Y; y < interior.Max.Y; y++ {
+		inGap := y >= min(y0, y1) && y <= max(y0, y1)
+		for x := interior.Min.X; x < interior.Max.X; x++ {
+			p := image.Pt(x, y)
+			if (inGap || (!p.In(a) && !p.In(b))) && crop.RGBA64At(x, y) != white {
+				return image.Rectangle{}
+			}
+		}
+	}
+	return cell
+}

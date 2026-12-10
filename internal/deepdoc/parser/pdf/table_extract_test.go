@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
+	"image/draw"
 	"math"
 	"reflect"
 	"strings"
@@ -438,6 +440,95 @@ func TestProcessOneTable_DeduplicatesSameCellOCR(t *testing.T) {
 			tbl.ConstructTable(item.Cells, nil, "", &item)
 			if !reflect.DeepEqual(item.Rows, tc.want) {
 				t.Fatalf("rows = %v, want %v", item.Rows, tc.want)
+			}
+		})
+	}
+}
+
+func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
+	// The same model row and column can describe either a real cell or
+	// two printed cells that TSR merged. Only the former has a reading
+	// order to restore. The lower line starts farther to the left.
+	upper := pdf.TextBox{Text: "upper", X0: 33, X1: 80, Top: 15, Bottom: 36}
+	lower := pdf.TextBox{Text: "lower", X0: 20, X1: 88, Top: 44, Bottom: 65}
+	// Its centre is inside the printed cell, but the right edge matches
+	// the other model column exactly.
+	straddling := pdf.TextBox{Text: "wide", X0: 20, X1: 150, Top: 16, Bottom: 30}
+	pair := []pdf.TextBox{upper, lower}
+	for _, tc := range []struct {
+		name      string
+		sourceRow []int
+		boxes     []pdf.TextBox
+		label     string
+		want      string
+	}{
+		{"first row and first column", []int{10, 70}, pair, "", "upper lower"},
+		{"model merged two cells", []int{10, 40, 70}, pair, "", "lower upper"},
+		{"faint dashed divider", []int{10, 70}, pair, "", "lower upper"},
+		{"interior column divider", []int{10, 70}, pair, "", "lower upper"},
+		{"unassigned ink in the cell", []int{10, 70}, pair, "", "lower upper"},
+		{"model split a taller cell", []int{10, 110}, pair, "", "lower upper"},
+		{"no printed row boundaries", nil, pair, "", "lower upper"},
+		{"source order already reversed", []int{10, 70}, []pdf.TextBox{lower, upper}, "", "lower upper"},
+		{"three fragments", []int{10, 70}, []pdf.TextBox{upper, lower, {Text: "extra", X0: 24, X1: 60, Top: 37, Bottom: 43}}, "", "lower extra upper"},
+		{"part of the cell assigned elsewhere", []int{10, 70}, []pdf.TextBox{upper, lower, straddling}, "", "lower upper"},
+		{"header", []int{10, 70}, pair, "table column header", "lower upper"},
+		{"span", []int{10, 70}, pair, "table spanning cell", "lower upper"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := image.NewGray(image.Rect(0, 0, 180, 120))
+			draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+			for _, y := range tc.sourceRow {
+				draw.Draw(page, image.Rect(10, y, 151, y+1), image.Black, image.Point{}, draw.Src)
+			}
+			for _, x := range []int{10, 100, 150} {
+				draw.Draw(page, image.Rect(x, 10, x+1, 111), image.Black, image.Point{}, draw.Src)
+			}
+			switch tc.name {
+			case "faint dashed divider":
+				for x := 12; x < 99; x += 4 {
+					page.SetGray(x, 40, color.Gray{Y: 200})
+				}
+			case "interior column divider":
+				draw.Draw(page, image.Rect(55, 10, 56, 70), image.Black, image.Point{}, draw.Src)
+			case "unassigned ink in the cell":
+				draw.Draw(page, image.Rect(12, 22, 18, 25), image.Black, image.Point{}, draw.Src)
+			}
+			boxes := append([]pdf.TextBox(nil), tc.boxes...)
+			boxes = append(boxes, pdf.TextBox{Text: "adjacent", X0: 109, X1: 145, Top: 20, Bottom: 35})
+			for _, b := range boxes {
+				y := int((b.Top + b.Bottom) / 2)
+				draw.Draw(page, image.Rect(int(b.X0)+2, y, int(b.X1)-2, y+2), image.Black, image.Point{}, draw.Src)
+			}
+			doc := &MockDocAnalyzer{TSRCells: []pdf.TSRCell{
+				{Label: "table row", X0: 10, X1: 150, Y0: 10, Y1: 70},
+				{Label: "table column", X0: 10, X1: 100, Y0: 10, Y1: 70},
+				{Label: "table column", X0: 100, X1: 150, Y0: 10, Y1: 70},
+			}}
+			if tc.label != "" {
+				right := 100.0
+				if tc.label == "table column header" {
+					right = 150
+				}
+				doc.TSRCells = append(doc.TSRCells, pdf.TSRCell{Label: tc.label, X0: 10, X1: right, Y0: 10, Y1: 70})
+			}
+			match := tbl.TableMatch{Region: pdf.DLARegion{X0: 0, Y0: 0, X1: 160, Y1: 115}}
+			for i := range boxes {
+				match.BoxIdx = append(match.BoxIdx, i)
+			}
+			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), page, boxes, 0, doc, tbl.NewDeepDocTableBuilder(doc), match, 1)
+			want := [][]string{{tc.want, "adjacent"}}
+			if tc.name == "part of the cell assigned elsewhere" {
+				want[0][1] = "wide adjacent"
+			}
+			if got := tbl.RowsToStrings(item.Grid); !reflect.DeepEqual(got, want) {
+				t.Fatalf("rows = %v, want %v", got, want)
+			}
+			if tc.label == "" {
+				cell := item.Grid[0][0]
+				if cell.X0 != lower.X0 || cell.X1 != lower.X1 || cell.Y0 != lower.Top || cell.Y1 != lower.Bottom || cell.Label != "" {
+					t.Errorf("cell geometry or label changed: %+v", cell)
+				}
 			}
 		})
 	}
