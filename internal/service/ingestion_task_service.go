@@ -419,7 +419,7 @@ func (s *IngestionTaskService) TransitionTaskToRunning(ctx context.Context, task
 	}
 	switch task.Status {
 	case common.CREATED, common.SCHEDULED:
-		task, err = s.transitionFrom(ctx, taskID, []string{common.CREATED, common.SCHEDULED}, common.RUNNING)
+		task, err = s.transitionFrom(ctx, task, []string{common.CREATED, common.SCHEDULED}, common.RUNNING)
 		if err != nil {
 			return nil, err
 		}
@@ -488,7 +488,7 @@ func (s *IngestionTaskService) RequestStop(ctx context.Context, taskID string) (
 func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.IngestionTask, allowed []string) (*entity.IngestionTask, error) {
 	switch stopTargetStatus(task.Status) {
 	case common.STOPPED:
-		stopped, err := s.transitionToWithRun(ctx, dao.DB, task.ID, []string{common.CREATED, common.SCHEDULED}, common.STOPPED, "")
+		stopped, err := s.transitionToWithRun(ctx, dao.DB, task, []string{common.CREATED, common.SCHEDULED}, common.STOPPED, "")
 		if err != nil {
 			// The CAS can lose a race with the worker promoting the task to
 			// RUNNING between the caller's read and this transition. The
@@ -530,31 +530,37 @@ func stopTargetStatus(status string) string {
 }
 
 // transitionToWithRun applies the shared status CAS, optionally bound to one run.
-func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm.DB, taskID string, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
+func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm.DB, task *entity.IngestionTask, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
+	if task == nil {
+		return nil, errors.New("cannot transition a nil ingestion task")
+	}
 	for _, from := range fromStatuses {
 		if err := validateTransition(from, to); err != nil {
-			return nil, &InvalidTaskTransitionError{TaskID: taskID, From: from, To: to}
+			return nil, &InvalidTaskTransitionError{TaskID: task.ID, From: from, To: to}
 		}
 	}
 	query := db
 	if pipelineLogID != "" {
 		query = query.Where("pipeline_log_id = ?", pipelineLogID)
 	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, taskID, fromStatuses, to)
-	if err != nil {
-		return nil, err
-	}
-	// Read through the supplied handle: a transaction may own the only connection.
-	task, err := s.ingestionTaskDAO.GetByID(ctx, db, taskID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, common.ErrTaskNotFound
-	}
+	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, task.ID, fromStatuses, to)
 	if err != nil {
 		return nil, err
 	}
 	if !updated {
-		return nil, &TaskStatusConflictError{TaskID: taskID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: task.Status}
+		// A transaction may own the only connection, so read through its handle.
+		current, err := s.ingestionTaskDAO.GetByID(ctx, db, task.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, common.ErrTaskNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, &TaskStatusConflictError{TaskID: task.ID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: current.Status}
 	}
+	updatedTask := *task
+	updatedTask.Status = to
+	task = &updatedTask
 	return task, nil
 }
 
@@ -931,8 +937,8 @@ func (s *IngestionTaskService) newTaskStatusConflictError(ctx context.Context, t
 	}
 }
 
-func (s *IngestionTaskService) transitionFrom(ctx context.Context, taskID string, fromStatuses []string, to string) (*entity.IngestionTask, error) {
-	return s.transitionToWithRun(ctx, dao.DB, taskID, fromStatuses, to, "")
+func (s *IngestionTaskService) transitionFrom(ctx context.Context, task *entity.IngestionTask, fromStatuses []string, to string) (*entity.IngestionTask, error) {
+	return s.transitionToWithRun(ctx, dao.DB, task, fromStatuses, to, "")
 }
 
 func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to string) (*entity.IngestionTask, error) {
@@ -947,7 +953,7 @@ func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to
 		}
 		return task, err
 	}
-	return s.transitionToWithRun(ctx, dao.DB, taskID, []string{task.Status}, to, "")
+	return s.transitionToWithRun(ctx, dao.DB, task, []string{task.Status}, to, "")
 }
 
 func (s *IngestionTaskService) CreateAndEnqueue(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {
