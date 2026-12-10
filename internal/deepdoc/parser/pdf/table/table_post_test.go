@@ -333,6 +333,24 @@ func TestExtractTableAndReplace_Integration(t *testing.T) {
 	}
 }
 
+func TestExtractTableAndReplaceTablesSharingAnchorKeepOrder(t *testing.T) {
+	box := pdf.TextBox{Text: "table box", LayoutType: pdf.LayoutTypeTable, HasPageNumber: true,
+		X0: 10, X1: 150, Top: 20, Bottom: 40}
+
+	// Both tables replace the same box. Repeat to catch order changes caused
+	// by map iteration, which can produce the expected order by chance.
+	for range 64 {
+		tables := []pdf.TableItem{
+			previewTable([]string{"ID", "Name"}, []string{"1", "Alice"}),
+			previewTable([]string{"ID", "Name"}, []string{"2", "Bob"}),
+		}
+		got := ExtractTableAndReplace([]pdf.TextBox{box}, tables)
+		if len(got) != 2 || !strings.Contains(got[0].Text, "Alice") || !strings.Contains(got[1].Text, "Bob") {
+			t.Fatalf("tables sharing an anchor should follow their input order, got %+v", got)
+		}
+	}
+}
+
 func TestExtractTableAndReplace_NoTables(t *testing.T) {
 	boxes := []pdf.TextBox{
 		{Text: "text1", PageNumber: 0},
