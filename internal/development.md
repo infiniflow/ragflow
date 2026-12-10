@@ -90,6 +90,8 @@ Install `uv` before running the downloaders; it installs each script's declared 
 
 On Linux and macOS, `build.sh` installs the pinned `infinity-dev` release when needed for any Go build or test. It uses a DEB or RPM where the matching extractor is available on Linux, and a tarball on macOS or as a fallback. The static libraries, headers, and dictionaries are cached under `~/ragflow-native-libs/infinity-embedded/<tag>/<os>-<arch>/usr`. The server and desktop link the Rust analyzer from this package, and Desktop also links its embedded engine. Set `RAGFLOW_INFINITY_VERSION` to use another release. `RAGFLOW_INFINITY_EMBEDDED_LIB` and `RAGFLOW_INFINITY_DIR` override the Desktop engine. Windows uses the MinGW tokenizer DLL, which the build prepares automatically.
 
+The packages support Linux ARM64, Linux x86-64-v3, and Apple Silicon. Linux amd64 binaries require x86-64-v3, including AVX2 and FMA3. The Go runtime checks the CPU at startup. Intel macOS is unsupported by the published packages.
+
 `download_dev_deps.py` is the local-dev one-stop: it provisions the Go native libraries under `~/ragflow-native-libs` AND the `.ort` weights, embedding tokenizer assets, and `cl100k_base.tiktoken` into `internal/rag/res/deepdoc/` and `deps/huggingface.co/`. Run it once and the local environment is ready. The image-facing `deps/download_deps.py` provisions the same runtime resources and skips the native `.a`; run it only when building the dependency image or in CI. Native archives are fetched per target platform (linux/darwin on amd64/arm64; override with `RAGFLOW_TARGET_OS` / `RAGFLOW_TARGET_ARCH`).
 
 Build the Go resource image from `deps/` after preparing these files:

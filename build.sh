@@ -952,29 +952,25 @@ rename_archive_symbols() {
     "$objcopy_bin" --redefine-syms="$map" "$archive"
 }
 
-# Windows releases do not publish infinity-dev. Build the MinGW DLL once
-# when its import library or runtime DLL is missing.
+# Windows uses a MinGW tokenizer DLL. Let CMake rebuild it incrementally.
 prepare_windows_tokenizer() (
-    local import_lib="$BUILD_DIR/librag_tokenizer_c_api.dll.a"
     local dll="$BUILD_DIR/librag_tokenizer_c_api.dll"
     local pcre2="${RAGFLOW_PCRE2_STATIC_LIB:-${PCRE2_STATIC_PREFIX}/lib/libpcre2-8.a}"
-    if [ ! -f "$import_lib" ] || [ ! -f "$dll" ]; then
-        if [ ! -f "$pcre2" ]; then
-            echo "Error: missing $pcre2. Run bash tools/scripts/build_windows_native_dlls.sh." >&2
-            return 1
-        fi
-        print_section "Building the Windows tokenizer DLL"
-        local cmake_args=(-DCMAKE_BUILD_TYPE=Release "-DPCRE2_STATIC_LIB=$pcre2")
-        if command -v ninja >/dev/null 2>&1; then
-            cmake_args=(-G Ninja "${cmake_args[@]}")
-        fi
-        if [ -n "${RAGFLOW_CMAKE_ARGS:-}" ]; then
-            # shellcheck disable=SC2206 # extra CMake flags are space-separated
-            cmake_args+=(${RAGFLOW_CMAKE_ARGS})
-        fi
-        cmake -S "$CPP_DIR" -B "$BUILD_DIR" "${cmake_args[@]}" || return 1
-        cmake --build "$BUILD_DIR" --target rag_tokenizer_c_api --parallel || return 1
+    if [ ! -f "$pcre2" ]; then
+        echo "Error: missing $pcre2. Run bash tools/scripts/build_windows_native_dlls.sh." >&2
+        return 1
     fi
+    print_section "Building the Windows tokenizer DLL"
+    local cmake_args=(-DCMAKE_BUILD_TYPE=Release "-DPCRE2_STATIC_LIB=$pcre2")
+    if [ ! -f "$BUILD_DIR/CMakeCache.txt" ] && command -v ninja >/dev/null 2>&1; then
+        cmake_args=(-G Ninja "${cmake_args[@]}")
+    fi
+    if [ -n "${RAGFLOW_CMAKE_ARGS:-}" ]; then
+        # shellcheck disable=SC2206 # extra CMake flags are space-separated
+        cmake_args+=(${RAGFLOW_CMAKE_ARGS})
+    fi
+    cmake -S "$CPP_DIR" -B "$BUILD_DIR" "${cmake_args[@]}" || return 1
+    cmake --build "$BUILD_DIR" --target rag_tokenizer_c_api --parallel || return 1
     mkdir -p "$PROJECT_ROOT/bin"
     cp -f "$dll" "$PROJECT_ROOT/bin/"
 )
@@ -1361,6 +1357,10 @@ build_infinity_embedded() {
 
 ensure_infinity_dev() {
     [ "$TARGET_OS" != "windows" ] || return 0
+    if [ "$TARGET_OS-$TARGET_ARCH" = "darwin-amd64" ]; then
+        echo "Error: infinity-dev supports Apple Silicon on macOS. There is no Intel macOS package." >&2
+        return 1
+    fi
     [ -z "$INFINITY_DEV_PREFIX" ] || return 0
     if [[ ! "$INFINITY_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]; then
         echo "Error: invalid RAGFLOW_INFINITY_VERSION '$INFINITY_VERSION'; expected a tag such as v0.7.6-dev2." >&2
@@ -1910,6 +1910,13 @@ setup_cgo_env() {
     if [ "$TARGET_OS" = "windows" ]; then
         prepare_windows_tokenizer || return 1
     else
+        if [ "$TARGET_OS-$TARGET_ARCH" = "linux-amd64" ]; then
+            # Match the native archive baseline. Go checks this before main,
+            # including when the binary runs on a different host from the build.
+            case "${GOAMD64:-}" in
+                ""|v1|v2) export GOAMD64=v3 ;;
+            esac
+        fi
         local analyzer_archive
         analyzer_archive="$(stage_infinity_analyzer)" || return 1
         export CGO_CPPFLAGS="\"-I$INFINITY_DEV_PREFIX/include/infinity\"${CGO_CPPFLAGS:+ $CGO_CPPFLAGS}"
@@ -2177,7 +2184,7 @@ DEPENDENCIES:
         - Linux/macOS: uv run tools/scripts/download_dev_deps.py
         - Windows:     bash tools/scripts/build_windows_native_dlls.sh
     - lld (Linux only): sudo apt install lld-20 && sudo ln -s /usr/bin/ld.lld-20 /usr/bin/ld.lld
-    - uv: installs infinity-dev for Linux/macOS Go builds and tests.
+    - uv: installs infinity-dev for Linux (x86-64-v3 or ARM64) and Apple Silicon.
     - Windows: CMake and MinGW for the tokenizer DLL.
     - Rust/cargo: required when building Infinity from a source checkout.
 

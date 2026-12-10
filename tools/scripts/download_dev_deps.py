@@ -456,12 +456,22 @@ def infinity_package_formats(goos):
     return ("tar.gz", "tgz")
 
 
+INFINITY_PACKAGE_ARCHES = {("linux", "amd64"): "x86_64-v3", ("linux", "arm64"): "arm64", ("darwin", "arm64"): "arm64"}
+
+
+def infinity_package_arch(goos, goarch):
+    arch = INFINITY_PACKAGE_ARCHES.get((goos, goarch))
+    if arch is None:
+        raise RuntimeError(f"Unsupported Infinity development package target {goos}/{goarch}; expected Linux x86-64-v3, Linux ARM64, or Apple Silicon")
+    return arch
+
+
 def infinity_package_asset(tag, goos, goarch, checksums, formats):
     version, _, suffix = tag[1:].partition("-")
     suffix = suffix.replace("-", ".")
     filename_version = version + (f"-{suffix}" if suffix else "")
     legacy_version = version + (f".{suffix}" if suffix else "")
-    arch = {("linux", "amd64"): "x86_64-v3", ("darwin", "amd64"): "x86_64"}.get((goos, goarch), "arm64")
+    arch = infinity_package_arch(goos, goarch)
     legacy_arch = "aarch64" if (goos, goarch) == ("linux", "arm64") else arch
     asset_os = "macos" if goos == "darwin" else goos
     for extension in formats:
@@ -488,6 +498,7 @@ INFINITY_REQUIRED_FILES = (
 def download_infinity_dev(tag, goos, goarch):
     import fcntl  # Linux and macOS downloader path.
 
+    infinity_package_arch(goos, goarch)
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?", tag):
         raise RuntimeError(f"Invalid Infinity release tag {tag!r}; expected a version such as v0.7.6-dev2")
     target = os.path.join(native_libs_dir(), "infinity-embedded", tag, f"{goos}-{goarch}")

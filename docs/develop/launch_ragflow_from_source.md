@@ -25,6 +25,7 @@ All long-running RAGFlow processes started below use `bin/ragflow_server`.
 - A recommended starting configuration of 4 CPU cores, 16 GB RAM, and 50 GB free disk space. Actual requirements depend on the selected document engine, local models, data volume, parsing workload, and concurrency.
 - Docker 24.0.0 or later and Docker Compose v2.26.1 or later.
 - Go 1.27 or later, as declared in `go.mod` (check `go version`).
+- Linux ARM64 or an x86-64-v3 CPU with AVX2 and FMA3 for the packaged Infinity analyzer.
 - A cgo toolchain, LLD 20, and binutils.
 - Node.js 18.20.4 or later and npm for the frontend.
 - Python 3.10 or later for `tools/scripts/download_dev_deps.py` and `deps/download_deps.py`, which download the native libraries and model resources required by the Go build.
