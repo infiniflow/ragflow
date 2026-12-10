@@ -88,6 +88,12 @@ func (c *Config) parseMinioConfig(v *viper.Viper) {
 	c.storageEngine.Minio.Verify = false
 	c.storageEngine.Minio.Region = ""
 	c.storageEngine.Minio.HealthPath = common.DefaultMinioHealthPath
+	// Read MINIO_HEALTH_PATH outside the optional minio section so native
+	// (non-Docker) deployments can override the probe path without a YAML
+	// health_path entry; the early returns below must not bypass it.
+	if envPath := common.GetEnv(common.EnvMinioHealthPath); envPath != "" {
+		c.storageEngine.Minio.HealthPath = envPath
+	}
 
 	if !v.IsSet("minio") {
 		return
