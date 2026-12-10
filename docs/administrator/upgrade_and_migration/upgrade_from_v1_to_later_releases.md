@@ -41,6 +41,8 @@ Install the target release files and merge the required settings into its `docke
 docker compose -p docker -f docker/docker-compose.yml up -d
 ```
 
+Migration updates existing data for the target release. Do not manually change the database migration version to skip this work. See [Database Change Log](./database_change_log.md) for details.
+
 To apply migrations separately, ensure the metadata backend is ready and run `docker compose -p docker -f docker/docker-compose.yml run --rm ragflow-cpu --migrate` before starting the services.
 
 ### 3. Monitor the migration
@@ -52,6 +54,8 @@ docker compose -p docker -f docker/docker-compose.yml logs -f ragflow-cpu
 ```
 
 Keep the log view open until the migration finishes and the application starts. Press `Ctrl+C` to leave the log view; the containers continue running. Review warnings as well as errors before allowing users, ingestion workers, or synchronization jobs to write data.
+
+A running container does not mean migration has finished. Keep other data-writing tasks stopped to avoid changing data while it is being migrated.
 
 If the logs report a migration failure, stop the deployment and preserve the logs. For a parser-config conversion error, follow the instructions below. For other failures, follow [Roll back after a failed migration](#roll-back-after-a-failed-migration).
 
