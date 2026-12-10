@@ -406,7 +406,7 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 	}
 	shortAmbiguity := chinese != "" && syllables < minFrequencySampleSyllables
 	koreanWordEvidence := shortAmbiguity && hasKoreanWordEvidence(korean, syllables)
-	if shortAmbiguity && !koreanWordEvidence {
+	if shortAmbiguity && syllables > 2 && !koreanWordEvidence {
 		sample = bytes.Repeat(data, min(minFrequencySampleSyllables, charsetSampleSize/len(data)))
 	}
 	results, _ := chardet.NewTextDetector().DetectAll(sample)
@@ -420,7 +420,7 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 
 	// 7. Fallback chain: gb18030 -> big5 -> shift_jis -> euc-kr -> iso-8859-1
 	if chinese != "" {
-		if prefersKorean(chinese, koreanWordEvidence, results) {
+		if (syllables > 2 || koreanWordEvidence) && prefersKorean(chinese, koreanWordEvidence, results) {
 			return []byte(korean), "euc-kr"
 		}
 		return []byte(chinese), "gb18030"

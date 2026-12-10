@@ -199,6 +199,11 @@ func TestDecodeToUTF8_UndeclaredKoreanAndChinese(t *testing.T) {
 		{"老化", simplifiedchinese.GBK, "gb18030"},
 		{"地老", simplifiedchinese.GBK, "gb18030"},
 		{"工老", simplifiedchinese.GBK, "gb18030"},
+		{"父亲", simplifiedchinese.GBK, "gb18030"},
+		{"积极", simplifiedchinese.GBK, "gb18030"},
+		{"困难", simplifiedchinese.GBK, "gb18030"},
+		{"古老", simplifiedchinese.GBK, "gb18030"},
+		{"酒店", simplifiedchinese.GBK, "gb18030"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.text, func(t *testing.T) {
