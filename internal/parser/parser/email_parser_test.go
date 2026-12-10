@@ -1244,6 +1244,8 @@ func TestEmailParser_RechunkAttachmentTextPath(t *testing.T) {
 		"attachments": []map[string]any{
 			{"filename": "note.txt", "payload": "hello from attachment"},
 			{"filename": "pic.jpg", "payload": "<binary bytes>"},
+			{"filename": "notice.eml", "payload": "Content-Type: text/html; charset=utf-8\r\n\r\n" +
+				`<table><tr><th>Depot</th></tr><tr><td>Hangzhou</td></tr></table>`},
 		},
 	}
 
@@ -1253,14 +1255,17 @@ func TestEmailParser_RechunkAttachmentTextPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(extra) != 1 {
-		t.Fatalf("expected 1 indexed attachment, got %d: %#v", len(extra), extra)
+	if len(extra) != 2 {
+		t.Fatalf("expected text and table attachment items, got %d: %#v", len(extra), extra)
 	}
 	if v, _ := extra[0]["text"].(string); v != "hello from attachment" {
 		t.Errorf("text = %q, want hello from attachment", v)
 	}
-	// The flat text return was removed; verify the binary attachment is not
-	// indexed as a separate text item (only the .txt attachment should appear).
+	table, ok := DocItemFromMap(extra[1]).(TableItem)
+	if !ok || table.Table == nil || len(table.Table.Grid) != 2 || table.Table.Grid[1][0].Text != "Hangzhou" {
+		t.Errorf("nested HTML email table was lost: %#v", extra[1])
+	}
+	// Binary attachments must not appear in searchable items.
 	for _, item := range extra {
 		if s, _ := item["text"].(string); strings.Contains(s, "<binary bytes>") {
 			t.Errorf("binary payload leaked into indexed text: %q", s)

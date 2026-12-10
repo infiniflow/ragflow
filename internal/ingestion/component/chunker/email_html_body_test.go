@@ -25,7 +25,7 @@ func TestGeneralChunkerKeepsHTMLOnlyEmailBody(t *testing.T) {
 	const body = `<html><head><style>style-noise</style></head><body>` +
 		`<p>Shipment FX0225 arrives on Friday.</p><p>Contact: Alice &amp; Bob.</p>` +
 		`<table><tr><th>Depot</th><th>Units</th></tr><tr><td>Hangzhou</td><td>22393</td></tr></table>` +
-		`<script>script-noise</script></body></html>`
+		`<p>Please confirm receipt.</p><script>script-noise</script></body></html>`
 	for _, message := range []struct{ name, headers, payload string }{
 		{"single part", "Content-Type: text/html; charset=utf-8", body},
 		{"multipart related", "Content-Type: multipart/related; boundary=parts",
@@ -36,6 +36,12 @@ func TestGeneralChunkerKeepsHTMLOnlyEmailBody(t *testing.T) {
 			parsed := parser.NewEmailParser().ParseWithResult(t.Context(), "notice.eml", []byte(eml))
 			if parsed.Err != nil {
 				t.Fatal(parsed.Err)
+			}
+			if len(parsed.JSON) < 2 {
+				t.Fatal("expected a separate table item")
+			}
+			if table, ok := parsed.JSON[1].(parser.TableItem); !ok || table.Table == nil {
+				t.Fatalf("expected structured table, got %#v", parsed.JSON[1])
 			}
 			component, err := NewGeneralChunker(map[string]any{"chunk_token_size": 512})
 			if err != nil {
@@ -48,10 +54,14 @@ func TestGeneralChunkerKeepsHTMLOnlyEmailBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := strings.Join(outputTexts(t, out), "\n")
-			for _, want := range []string{"Shipment FX0225 arrives on Friday.", "Contact: Alice & Bob.", "Hangzhou", "22393"} {
+			for _, want := range []string{"Shipment FX0225 arrives on Friday.", "Contact: Alice & Bob.", "Hangzhou", "22393", "Please confirm receipt."} {
 				if !strings.Contains(text, want) {
 					t.Errorf("indexed text missing %q: %q", want, text)
 				}
+			}
+			if strings.Index(text, "Shipment FX0225") >= strings.Index(text, "Hangzhou") ||
+				strings.Index(text, "Hangzhou") >= strings.Index(text, "Please confirm receipt.") {
+				t.Errorf("body order changed: %q", text)
 			}
 			for _, noise := range []string{"style-noise", "script-noise", "<p>", "&amp;"} {
 				if strings.Contains(text, noise) {
