@@ -88,6 +88,7 @@ jest.mock('@/components/ragflow-form', () => ({
     const { control } = useFormContext();
     return (
       <>
+        <span data-testid={`form-item-${name}`} />
         <Controller
           name={name}
           control={control}
@@ -403,5 +404,29 @@ describe('per-image vision model control', () => {
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
       '"image_vision_model_id":"per-image@Provider"',
     );
+  });
+});
+
+describe('PaddleOCR model field binding', () => {
+  it('binds the model selector to its own layout_recognizer form item', () => {
+    (useFetchAllAddedModels as jest.Mock).mockReturnValue({
+      data: [
+        {
+          model_id: 'model-b',
+          name: 'PP-OCRv6',
+          provider_name: 'PaddleOCR.local',
+          model_type: ['ocr'],
+        },
+      ],
+      isFetched: true,
+      isError: false,
+    });
+    render(<ParserImageForm ocrEnabled={true} modelId="" />);
+    fireEvent.click(screen.getByRole('radio', { name: 'External OCR model' }));
+    // The validation error for an empty paddleocr model is emitted on
+    // layout_recognizer; its form item must exist so the message can show.
+    expect(
+      screen.getByTestId('form-item-setups.0.layout_recognizer'),
+    ).toBeInTheDocument();
   });
 });

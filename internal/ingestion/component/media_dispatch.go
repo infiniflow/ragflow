@@ -229,13 +229,17 @@ func maybeDispatchImage(
 		// Vision providers take raster images; raw SVG is not sent to them.
 		parsed.Warnings = append(parsed.Warnings, "image VLM enhancement skipped: SVG is not rasterized for vision models")
 	} else if enableVisionEnhancement {
-		// The per-image VLM reference overrides the global model. Empty means
-		// "use the global vlm.llm_id"; parse_method is an engine token now and
-		// is never a VLM selector. describeImage resolves the tenant default
-		// when neither reference is set.
+		// The per-image VLM reference overrides the global model only while OCR
+		// is off — that is what the control's help text promises, and OCR-on
+		// captions should follow the global choice. The stored override is kept
+		// so turning OCR off again restores it. Empty means "use the global
+		// vlm.llm_id"; parse_method is an engine token, never a VLM selector.
+		// describeImage resolves the tenant default when neither is set.
 		imageVision := vision
-		if ref := strings.TrimSpace(getStringOr(setup, "image_vision_model_id", "")); ref != "" {
-			imageVision.modelID = ref
+		if !useOCR {
+			if ref := strings.TrimSpace(getStringOr(setup, "image_vision_model_id", "")); ref != "" {
+				imageVision.modelID = ref
+			}
 		}
 		description, warnings := describeImage(ctx, db, imageData, getStringOr(inputs, "tenant_id", ""), setup, inputs, imageVision)
 		parsed.Warnings = append(parsed.Warnings, warnings...)

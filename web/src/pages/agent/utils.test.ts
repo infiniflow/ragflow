@@ -728,7 +728,9 @@ describe('transformParserParams DeepDoc instance selection', () => {
     expect(stored).toMatchObject(config);
     // The retired key must not be re-emitted: the backend PDF reader only
     // consumes layout_recognizer, so writing it back keeps a dead field alive.
-    expect(stored['Parser:primary'].pdf).not.toHaveProperty('deepdoc_instance_id');
+    expect(stored['Parser:primary'].pdf).not.toHaveProperty(
+      'deepdoc_instance_id',
+    );
   });
 });
 

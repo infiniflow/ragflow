@@ -58,12 +58,18 @@ func TestMaybeDispatchImage_VisionModelPriority(t *testing.T) {
 		name       string
 		perImage   string
 		global     string
+		ocrOn      bool
 		wantRef    string
 		wantTenant bool
 	}{
 		{
 			name: "per-image overrides global", perImage: "per-image@Provider",
 			global: "global@Provider", wantRef: "per-image@Provider",
+		},
+		{ // C1: the per-image override is for OCR-off captioning only. With OCR
+			// on the global model must win, even though the stored override remains.
+			name: "OCR on ignores the per-image override", perImage: "per-image@Provider",
+			global: "global@Provider", ocrOn: true, wantRef: "global@Provider",
 		},
 		{
 			name: "empty per-image falls back to global", perImage: "",
@@ -83,7 +89,7 @@ func TestMaybeDispatchImage_VisionModelPriority(t *testing.T) {
 			gotRef = ""
 			tenantCalled = false
 			setups := defaultSetups()
-			setups["image"]["ocr_enabled"] = false
+			setups["image"]["ocr_enabled"] = tc.ocrOn
 			setups["image"]["image_vision_model_id"] = tc.perImage
 			_, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), dao.DB,
 				utility.FileTypeVISUAL, "test.png", picturePNG(t),

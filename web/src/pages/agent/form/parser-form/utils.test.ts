@@ -1,6 +1,7 @@
 import { FileType } from '@/constants/file';
 import { ModelTypeToField } from '@/constants/llm';
 import { initialParserValues } from '../../constant/pipeline';
+import { FormSchema } from './schema';
 import {
   buildInitialParserSetup,
   buildInitialParserValues,
@@ -392,6 +393,58 @@ describe('parser-form utils', () => {
         setups: [{ fileFormat: FileType.Image, parse_method: 'ocr' }],
       });
       expect(normalizeParserFormValues(once)).toEqual(once);
+    });
+
+    // C4: a wrong-typed reference must survive normalization so the schema
+    // rejects it, instead of being stringified into a plausible model id.
+    it('keeps an invalid image_vision_model_id type for schema rejection', () => {
+      const normalized = normalizeParserFormValues({
+        setups: [
+          {
+            fileFormat: FileType.Image,
+            ocr_enabled: false,
+            image_vision_model_id: 123,
+          },
+        ],
+      } as any);
+      expect(normalized.setups[0].image_vision_model_id).toBe(123);
+      expect(FormSchema.safeParse(normalized).success).toBe(false);
+    });
+
+    // C5: an engine token plus a new field without the switch is rejected by
+    // the backend; the frontend must not translate the token into a fake VLM
+    // reference named 'deepdoc' and materialize a switch to pass validation.
+    it('does not fabricate a VLM reference from an engine token missing the switch', () => {
+      const normalized = normalizeParserFormValues({
+        enable_vision_enhancement: true,
+        setups: [
+          {
+            fileFormat: FileType.Image,
+            parse_method: 'deepdoc',
+            layout_recognizer: 'inst-1',
+          },
+        ],
+      });
+      expect(normalized.setups[0].image_vision_model_id).toBe('');
+      expect(normalized.setups[0].parse_method).toBe('deepdoc');
+      expect(FormSchema.safeParse(normalized).success).toBe(false);
+    });
+
+    // C6: an invalid engine token must not be overwritten by the legacy
+    // ocr_model_id fallback into paddleocr, which would hide the error.
+    it('does not let the ocr_model_id fallback overwrite an invalid engine token', () => {
+      const normalized = normalizeParserFormValues({
+        setups: [
+          {
+            fileFormat: FileType.Image,
+            ocr_enabled: true,
+            parse_method: 'invalid',
+            ocr_model_id: 'model-b',
+          },
+        ],
+      } as any);
+      expect(normalized.setups[0].parse_method).toBe('invalid');
+      expect(FormSchema.safeParse(normalized).success).toBe(false);
     });
 
     it('drops the retired per-setup preprocess, output_format and suffix from every family', () => {

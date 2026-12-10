@@ -92,9 +92,21 @@ export function normalizeParserFormValues<T extends Record<string, any>>(
     const ocrModel = String(x.ocr_model_id ?? '').trim();
     const instance = String(x.deepdoc_instance_id ?? '').trim();
     const layout = String(x.layout_recognizer ?? '').trim();
-    const explicitVLM = String(x.image_vision_model_id ?? '').trim();
+    // C4: never stringify a wrong-typed reference — keep it so the schema
+    // rejects it instead of persisting a fabricated model id like "123".
+    // A missing field still normalizes to the empty-string default.
+    const explicitVLM =
+      x.image_vision_model_id === undefined
+        ? ''
+        : typeof x.image_vision_model_id === 'string'
+          ? x.image_vision_model_id.trim()
+          : x.image_vision_model_id;
 
-    let ocrEnabled: boolean;
+    const engineTokens = ['', 'ocr', 'deepdoc', 'paddleocr'];
+    const lower = method.toLowerCase();
+    const isEngineToken = engineTokens.includes(lower);
+
+    let ocrEnabled: boolean | undefined;
     let engine: string;
     let modelRef = layout;
     let perImageVLM = explicitVLM;
@@ -104,7 +116,6 @@ export function normalizeParserFormValues<T extends Record<string, any>>(
       // engine tokens canonical. Do NOT silently rewrite an invalid token to
       // deepdoc: both the schema and the backend reject it, and rewriting it
       // here would hide the contract violation from the user.
-      const lower = method.toLowerCase();
       engine =
         lower === '' || lower === 'ocr'
           ? 'deepdoc'
@@ -112,13 +123,24 @@ export function normalizeParserFormValues<T extends Record<string, any>>(
             ? lower
             : method;
     } else {
+      // C5: an engine token plus a new field without the switch is rejected by
+      // the backend. Do not translate the token into a fake VLM ref ("deepdoc")
+      // and materialize a switch that would make the schema accept it. Leave
+      // ocr_enabled undefined so the schema's missing-switch rule fires.
+      const needsSwitch =
+        isEngineToken &&
+        !isEmpty(method) &&
+        (layout !== '' || explicitVLM !== '');
       const vlmRef =
-        !isEmpty(method) && method.toLowerCase() !== 'ocr' ? method : '';
-      ocrEnabled = vlmRef === '';
+        needsSwitch || isEmpty(method) || lower === 'ocr' ? '' : method;
+      ocrEnabled = needsSwitch ? undefined : vlmRef === '';
       engine = 'deepdoc';
       if (vlmRef && !perImageVLM) perImageVLM = vlmRef;
     }
-    if (ocrModel) {
+    // C6: only apply the legacy ocr_model_id fallback when the engine token is
+    // legitimate (missing / "ocr" / an engine token). An invalid token must not
+    // be overwritten into paddleocr, which would hide the backend's rejection.
+    if (ocrModel && (isEmpty(method) || isEngineToken)) {
       engine = 'paddleocr';
       if (!modelRef) modelRef = ocrModel;
     } else if (engine === 'deepdoc' && !modelRef) {

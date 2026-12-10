@@ -559,7 +559,6 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
     });
   });
 
-
   it('leaves the tree and single-field writes untouched without the opt-in prop', async () => {
     render(<Fixture method="DeepDOC" />);
     const provider = (mockTreeProps.current.data as Array<any>).find(

@@ -224,19 +224,21 @@ function ImageOcrEngineFields({ prefix }: CommonProps) {
               />
             </RadioGroup>
             {engine === ImageOcrEngine.External && (
-              <TreeSelect
-                data={modelTree}
-                value={selectedModel ?? ''}
-                onChange={(value) =>
-                  form.setValue(layoutField, value, { shouldDirty: true })
-                }
-                placeholder={t('flow.imageOcrModelPlaceholder')}
-                loading={!isFetched}
-                renderMissingValue={renderMissingModel}
-                showSearch
-                defaultExpandAll
-                testId="image-ocr-model"
-              />
+              <RAGFlowFormItem name={layoutField}>
+                {(modelField) => (
+                  <TreeSelect
+                    data={modelTree}
+                    value={modelField.value ?? ''}
+                    onChange={modelField.onChange}
+                    placeholder={t('flow.imageOcrModelPlaceholder')}
+                    loading={!isFetched}
+                    renderMissingValue={renderMissingModel}
+                    showSearch
+                    defaultExpandAll
+                    testId="image-ocr-model"
+                  />
+                )}
+              </RAGFlowFormItem>
             )}
             {engine === ImageOcrEngine.DeepDoc && (
               <DeepDocInstanceFormField
