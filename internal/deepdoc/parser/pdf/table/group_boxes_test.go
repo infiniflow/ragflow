@@ -290,7 +290,7 @@ func TestCollectBoxesPerRow(t *testing.T) {
 	}
 	sortRFirstly(boxes)
 	rowOf := assignRows(boxes)
-	cmap := collectBoxesPerRow(boxes, rowOf)
+	cmap := collectBoxesPerRow(boxes, rowOf, nil)
 
 	if len(cmap) != 2 {
 		t.Errorf("cmap has %d rows, want 2", len(cmap))
@@ -310,7 +310,7 @@ func TestCollectBoxesPerRow_MergeSameCell(t *testing.T) {
 	}
 	sortRFirstly(boxes)
 	rowOf := assignRows(boxes)
-	cmap := collectBoxesPerRow(boxes, rowOf)
+	cmap := collectBoxesPerRow(boxes, rowOf, nil)
 
 	if cmap[0][0].txt != "Hello World" {
 		t.Errorf("merged text incorrect: %q", cmap[0][0].txt)
@@ -374,7 +374,7 @@ func TestBuildGrid(t *testing.T) {
 	sortRFirstly(boxes)
 	rowOf := assignRows(boxes)
 	compressed := rowOf[len(rowOf)-1]
-	cmap := collectBoxesPerRow(boxes, rowOf)
+	cmap := collectBoxesPerRow(boxes, rowOf, nil)
 	cCompressed, maxCol := compressColIndices(boxes, rowOf, compressed)
 
 	rows := buildGrid(cmap, cCompressed, maxCol, compressed)
