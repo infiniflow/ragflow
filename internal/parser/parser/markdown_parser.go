@@ -874,15 +874,17 @@ func containsMarkdownTable(node ast.Node) bool {
 	return found
 }
 
-// writeListItems emits a list's items separated by a newline. Without the separator the item texts
-// run together ("bullet onebullet two"), because the marker lives in the list structure rather than
-// in the item's leaf text - the same defect that merged table rows showed as "ChinaChina" in the
+// writeListItems emits a list's items one per line, each with its marker. The marker lives in the
+// list structure rather than in the item's leaf text, so without it a nested list's items read as
+// continuation lines of the parent item, and without the separator the item texts run together
+// ("bullet onebullet two") - the same defect that merged table rows showed as "ChinaChina" in the
 // indexed chunks.
 func writeListItems(list *ast.List, buf *bytes.Buffer) {
 	for i, item := range list.GetChildren() {
 		if i > 0 {
 			buf.WriteByte('\n')
 		}
+		buf.WriteString(markdownListMarker(list, i, item))
 		walkLeaf(item, buf)
 	}
 }

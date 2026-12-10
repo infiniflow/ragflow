@@ -50,7 +50,7 @@ func TestMarkdownParser_BlockquoteKeepsItsBlocksApart(t *testing.T) {
 	}{
 		{"> First quote\n>\n> Second quote\n", "First quote\nSecond quote"},
 		{"> One\n>\n> Two\n>\n> Three\n", "One\nTwo\nThree"},
-		{"> Intro\n>\n> - item one\n> - item two\n", "Intro\nitem one\nitem two"},
+		{"> Intro\n>\n> - item one\n> - item two\n", "Intro\n- item one\n- item two"},
 	} {
 		res := p.ParseWithResult(t.Context(), "test.md", []byte(tc.md))
 		if res.Err != nil {
@@ -157,6 +157,11 @@ func TestMarkdownParser_OrderedListKeepsNumbers(t *testing.T) {
 			name: "starts at one",
 			md:   "1. first item\n2. second item\n",
 			want: []string{"1. first item", "2. second item"},
+		},
+		{
+			name: "nested list keeps its own numbers",
+			md:   "1. Install\n   1. Download the archive\n   2. Run the installer\n2. Configure\n",
+			want: []string{"1. Install\n1. Download the archive\n2. Run the installer", "2. Configure"},
 		},
 	}
 	for _, tc := range cases {
