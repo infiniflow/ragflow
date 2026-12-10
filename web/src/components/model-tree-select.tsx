@@ -163,14 +163,22 @@ export function buildModelTree(
               id,
               title: modelName,
               label: (
-                <span className="flex items-center gap-1.5 truncate">
+                // Mirrors the selected-value display (LLMLabel): provider icon,
+                // medium-weight model name, then the instance name in the
+                // secondary color, so an option looks identical open or chosen.
+                <span className="flex min-w-0 items-center gap-1.5">
                   <LlmIcon
                     name={m.provider_name}
                     width={22}
                     height={22}
                     imgClass="size-[22px] flex-shrink-0"
                   />
-                  <span className="truncate">{modelName}</span>
+                  <span className="font-medium truncate">{modelName}</span>
+                  {m.instance_name && (
+                    <span className="text-text-secondary truncate flex-shrink-0">
+                      {m.instance_name}
+                    </span>
+                  )}
                 </span>
               ),
               data: {
@@ -526,3 +534,12 @@ export function ModelTreeSelectFormField({
     />
   );
 }
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * The default tree leaf label in `buildModelTree` now renders the model name
+ * with `font-medium` to match the selected-value display (`LLMLabel`), so a
+ * dropdown option looks the same open as it does after selection. This is an
+ * unavoidable edit to an OSS-synced file (no enterprise overlay seam exists
+ * for the default leaf label); preserve it when merging from upstream.
+ */
