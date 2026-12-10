@@ -1057,6 +1057,42 @@ func TestUploadDocumentsHandler_PassesTheRequestedCreationStatus(t *testing.T) {
 	if fake.uploadLocalStatus != "" {
 		t.Fatalf("a refused status must not reach the service, got %q", fake.uploadLocalStatus)
 	}
+
+	// An explicitly blank status is a supplied value, not an omission: the
+	// advertised contract enables the default only for requests that omit the
+	// field, and promises CodeArgumentError for anything supplied that is not
+	// "0" or "1". Whitespace-only is as invalid as "2" — the default must not
+	// silently kick in for a caller who went out of their way to send a blank.
+	for _, blank := range []string{"", "   "} {
+		fake.uploadLocalStatus = ""
+		c, w = setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{
+			"status": blank,
+		}, "a.txt", []byte("abc"))
+		h.UploadDocuments(c)
+		var refusedBlank map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &refusedBlank); err != nil {
+			t.Fatalf("decode refusal for blank %q: %v", blank, err)
+		}
+		if refusedBlank["code"] != float64(common.CodeArgumentError) {
+			t.Fatalf("explicit blank status %q must be refused with code %d, got %v: %s", blank, common.CodeArgumentError, refusedBlank["code"], w.Body.String())
+		}
+		if fake.uploadLocalStatus != "" {
+			t.Fatalf("a refused blank status %q must not reach the service, got %q", blank, fake.uploadLocalStatus)
+		}
+	}
+
+	// An omitted status keeps the old default: the request succeeds and the
+	// empty status reaches the service, which is where the "enabled" default
+	// has always been applied.
+	fake.uploadLocalStatus = ""
+	c, w = setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{}, "a.txt", []byte("abc"))
+	h.UploadDocuments(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for omitted status, got %d: %s", w.Code, w.Body.String())
+	}
+	if fake.uploadLocalStatus != "" {
+		t.Fatalf("omitted status must reach the service unchanged, got %q", fake.uploadLocalStatus)
+	}
 }
 
 func TestUploadDocumentsHandler_LocalPartialFailureReturnsUploadedDocuments(t *testing.T) {

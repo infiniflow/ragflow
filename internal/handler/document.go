@@ -1140,13 +1140,19 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 	// caller that never sets it keeps the old behaviour; a caller that sets it to
 	// anything else is refused here rather than stored, because the column is a flag
 	// other components read, and a third value would be treated as "enabled" by every
-	// existing comparison while looking disabled in the row.
-	status := strings.TrimSpace(c.PostForm("status"))
-	switch status {
-	case "", "0", "1":
-	default:
-		common.RespondError(c, common.CodeArgumentError, `"status" must be "0" or "1".`)
-		return
+	// existing comparison while looking disabled in the row. GetPostForm
+	// distinguishes an omitted field (defaults to enabled) from an explicitly
+	// blank one: a staging caller that sends status= should not silently get an
+	// enabled upload it asked to keep quarantined.
+	status := ""
+	if raw, ok := c.GetPostForm("status"); ok {
+		switch strings.TrimSpace(raw) {
+		case "0", "1":
+			status = strings.TrimSpace(raw)
+		default:
+			common.RespondError(c, common.CodeArgumentError, `"status" must be "0" or "1".`)
+			return
+		}
 	}
 	ctx := c.Request.Context()
 	data, errMsgs := h.documentService.UploadLocalDocuments(ctx, kb, files, c.PostForm("parent_path"), override, status)
