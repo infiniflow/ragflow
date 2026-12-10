@@ -470,6 +470,11 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 		want      string
 	}{
 		{"first row and first column", []int{10, 70}, pair, "", "upper lower"},
+		{"ink on first interior row", []int{10, 70}, pair, "", "lower upper"},
+		{"ink on first interior column", []int{10, 70}, pair, "", "lower upper"},
+		{"antialiased border fringe", []int{10, 70}, pair, "", "upper lower"},
+		{"ink over border fringe", []int{10, 70}, pair, "", "lower upper"},
+		{"ink over a fringe corner", []int{10, 70}, pair, "", "lower upper"},
 		{"text box crosses into the next cell", []int{10, 70}, []pdf.TextBox{crossing, lower}, "", "lower upper"},
 		{"model merged two cells", []int{10, 40, 70}, pair, "", "lower upper"},
 		{"faint dashed divider", []int{10, 70}, pair, "", "lower upper"},
@@ -495,6 +500,20 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 				draw.Draw(page, image.Rect(x, 10, x+1, 111), image.Black, image.Point{}, draw.Src)
 			}
 			switch tc.name {
+			case "ink on first interior row":
+				draw.Draw(page, image.Rect(20, 11, 24, 12), image.Black, image.Point{}, draw.Src)
+			case "ink on first interior column":
+				draw.Draw(page, image.Rect(11, 40, 12, 44), image.Black, image.Point{}, draw.Src)
+			case "antialiased border fringe", "ink over border fringe", "ink over a fringe corner":
+				draw.Draw(page, image.Rect(11, 11, 100, 12), image.NewUniform(color.Gray{Y: 160}), image.Point{}, draw.Src)
+				draw.Draw(page, image.Rect(11, 12, 12, 70), image.NewUniform(color.Gray{Y: 192}), image.Point{}, draw.Src)
+				page.SetGray(11, 11, color.Gray{Y: 120})
+				switch tc.name {
+				case "ink over border fringe":
+					page.SetGray(11, 40, color.Gray{})
+				case "ink over a fringe corner":
+					page.SetGray(11, 11, color.Gray{})
+				}
 			case "faint dashed divider":
 				for x := 12; x < 99; x += 4 {
 					page.SetGray(x, 40, color.Gray{Y: 200})

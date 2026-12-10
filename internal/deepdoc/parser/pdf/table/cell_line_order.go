@@ -150,5 +150,51 @@ func printedCell(crop image.RGBA64Image, upper, lower pdf.TextBox, margin int) i
 			}
 		}
 	}
+	if !hasCleanCellFringe(crop, cell) {
+		return image.Rectangle{}
+	}
 	return cell
+}
+
+// hasCleanCellFringe allows the uniform antialiasing of straight borders in
+// the first interior row and column on each side.
+func hasCleanCellFringe(crop image.RGBA64Image, cell image.Rectangle) bool {
+	left, right := cell.Min.X, cell.Max.X-1
+	top, bottom := cell.Min.Y, cell.Max.Y-1
+	topShade, bottomShade := crop.RGBA64At(left+1, top), crop.RGBA64At(left+1, bottom)
+	leftShade, rightShade := crop.RGBA64At(left, top+1), crop.RGBA64At(right, top+1)
+
+	const maxChannel = 0xffff
+	isOpaqueGray := func(c color.RGBA64) bool {
+		return c.A == maxChannel && c.R == c.G && c.R == c.B
+	}
+	for _, shade := range [...]color.RGBA64{topShade, bottomShade, leftShade, rightShade} {
+		if !isOpaqueGray(shade) {
+			return false
+		}
+	}
+	for x := left + 1; x < right; x++ {
+		if crop.RGBA64At(x, top) != topShade || crop.RGBA64At(x, bottom) != bottomShade {
+			return false
+		}
+	}
+	for y := top + 1; y < bottom; y++ {
+		if crop.RGBA64At(left, y) != leftShade || crop.RGBA64At(right, y) != rightShade {
+			return false
+		}
+	}
+
+	// At a corner, two black borders darken the same white pixel. Their
+	// remaining brightness multiplies, with rounding to the raster's 8-bit channels.
+	const rasterGrayStep = 0x101
+	matchesCorner := func(x, y int, horizontal, vertical color.RGBA64) bool {
+		pixel := crop.RGBA64At(x, y)
+		shade := uint32(horizontal.R) * uint32(vertical.R) / maxChannel
+		delta := int(pixel.R) - int(shade)
+		return isOpaqueGray(pixel) && delta >= -rasterGrayStep && delta <= rasterGrayStep
+	}
+	return matchesCorner(left, top, topShade, leftShade) &&
+		matchesCorner(right, top, topShade, rightShade) &&
+		matchesCorner(left, bottom, bottomShade, leftShade) &&
+		matchesCorner(right, bottom, bottomShade, rightShade)
 }
