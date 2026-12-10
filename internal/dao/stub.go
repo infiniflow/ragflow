@@ -32,6 +32,10 @@ const restoredParseMarkerExists = "1 = 0"
 
 func mysqlColumnPolicyEE(table, column string) (kind, defaultValue string) { return "", "" }
 
+// mysqlFollowStoredNullabilityEE is empty in the community edition; the
+// enterprise-only group tables it covers do not exist here.
+var mysqlFollowStoredNullabilityEE = map[string]bool{}
+
 // tenantDAOTestExtraModels adds no tables beyond the community schema.
 func tenantDAOTestExtraModels() []interface{} { return nil }
 

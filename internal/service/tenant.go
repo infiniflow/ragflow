@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -269,19 +270,20 @@ const (
 
 // TenantMemberResponse is one entry in the member list response.
 type TenantMemberResponse struct {
-	ID              string  `json:"id"`
-	UserID          string  `json:"user_id"`
-	Role            string  `json:"role"`
-	Status          string  `json:"status"`
-	Nickname        string  `json:"nickname"`
-	Email           string  `json:"email"`
-	Avatar          string  `json:"avatar"`
-	IsAuthenticated bool    `json:"is_authenticated"`
-	IsActive        string  `json:"is_active"`
-	IsAnonymous     bool    `json:"is_anonymous"`
-	IsSuperuser     bool    `json:"is_superuser"`
-	UpdateDate      string  `json:"update_date"`
-	DeltaSeconds    float64 `json:"delta_seconds"`
+	ID              string     `json:"id"`
+	UserID          string     `json:"user_id"`
+	Role            string     `json:"role"`
+	Status          string     `json:"status"`
+	Nickname        string     `json:"nickname"`
+	Email           string     `json:"email"`
+	Avatar          string     `json:"avatar"`
+	IsAuthenticated bool       `json:"is_authenticated"`
+	IsActive        string     `json:"is_active"`
+	IsAnonymous     bool       `json:"is_anonymous"`
+	IsSuperuser     bool       `json:"is_superuser"`
+	UpdateDate      string     `json:"update_date"`
+	LastLoginTime   *time.Time `json:"last_login_time,omitempty"`
+	DeltaSeconds    float64    `json:"delta_seconds"`
 }
 
 // ListMembers returns tenant members visible to the current caller.
@@ -315,6 +317,7 @@ func (s *TenantService) ListMembers(ctx context.Context, tenantID string) ([]*Te
 			IsAnonymous:     r.IsAnonymous,
 			IsSuperuser:     r.IsSuperuser,
 			UpdateDate:      r.UpdateDate,
+			LastLoginTime:   r.LastLoginTime,
 			DeltaSeconds:    delta,
 		})
 	}

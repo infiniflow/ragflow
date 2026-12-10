@@ -129,9 +129,10 @@ func maybeDispatchPDFVision(
 	if !ok {
 		return parser.ParseResult{}, false, nil
 	}
-	if method := getStringOr(setup, "parse_method", ""); parser.HasParseMethod(utility.FileTypePDF, method) {
-		// A template-pinned parser owns the whole PDF path; tenant OCR/VLM
-		// backends must not intercept it.
+	method := strings.TrimSpace(getStringOr(setup, "parse_method", ""))
+	// DeepDoc resolves layout_recognizer as an instance ID. Both DeepDoc and
+	// template-pinned parsers handle the whole file through the ordinary PDF path.
+	if strings.EqualFold(method, "deepdoc") || parser.HasParseMethod(utility.FileTypePDF, method) {
 		return parser.ParseResult{}, false, nil
 	}
 	tenantID := getStringOr(inputs, "tenant_id", "")
@@ -556,7 +557,7 @@ func defaultIsUnlimitedOCRLayoutModelID(ctx context.Context, db *gorm.DB, tenant
 	if db == nil || strings.TrimSpace(modelID) == "" {
 		return false
 	}
-	resolved, err := resolveModelConfigByID(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
+	resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 	return err == nil && isUnlimitedOCRDriver(resolved.driver)
 }
 

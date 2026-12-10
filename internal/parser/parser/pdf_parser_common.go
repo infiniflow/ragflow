@@ -260,8 +260,13 @@ func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
 	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
 	}
-	if v, ok := setup["deepdoc_instance_id"].(string); ok && v != "" {
-		p.DeepDocInstanceID = v
+	// Under the unified contract the DeepDoc engine is named by parse_method
+	// and its instance is carried by layout_recognizer. The retired
+	// deepdoc_instance_id key is intentionally ignored.
+	if strings.EqualFold(strings.TrimSpace(p.ParseMethod), "deepdoc") {
+		if v, ok := setup["layout_recognizer"].(string); ok && v != "" {
+			p.DeepDocInstanceID = v
+		}
 	}
 	if v, ok := setup["mineru_apiserver"].(string); ok && v != "" {
 		p.MinerUAPIServer = v

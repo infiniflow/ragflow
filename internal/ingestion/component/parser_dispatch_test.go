@@ -1378,6 +1378,7 @@ func TestDispatch_PDFPaddleOCR_BareModelUUID_UsesExactModel(t *testing.T) {
 	}
 
 	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "plain_text"
 	setups["pdf"]["layout_recognizer"] = modelID
 	c := &ParserComponent{setups: setups}
 
@@ -1644,7 +1645,7 @@ func TestDispatch_PDFMinerU_BareModelUUID_InLayoutRecognizer(t *testing.T) {
 	}
 
 	setups := defaultSetups()
-	setups["pdf"]["parse_method"] = "deepdoc"
+	setups["pdf"]["parse_method"] = "plain_text"
 	setups["pdf"]["layout_recognizer"] = modelID
 	c := &ParserComponent{setups: setups}
 
@@ -1839,7 +1840,7 @@ func TestDispatch_PDFMinerU_CompositeSelector_ResolvesThroughRealResolver(t *tes
 	db, _ := setupMinerUVisionDispatchDB(t, server.URL)
 
 	setups := defaultSetups()
-	setups["pdf"]["parse_method"] = "deepdoc"
+	setups["pdf"]["parse_method"] = "plain_text"
 	setups["pdf"]["layout_recognizer"] = "MinerU-model@default@MinerU"
 
 	out := invokeMinerUDispatch(t, db, setups)

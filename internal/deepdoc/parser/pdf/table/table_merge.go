@@ -8,51 +8,47 @@ import (
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
 
-// MergeTablesAcrossPages merges TableItems on consecutive pages with
-// overlapping X and close Y proximity.  Matches Python's
-// _extract_table_figure table merge (pdf_parser.py:1061-1080), with an
-// additional header guard: geometry only supplies candidates, and tables whose
-// detected headers disagree are kept separate. A repeated continuation header
-// is dropped before the grids are stacked.
-//
-// pageHeights maps each 0-based page number to its PDF-point page height. It
-// is required to measure the cross-page Y gap in a page-absolute frame: the
-// continuation table's page-local Top must be offset by the anchor page's
-// height, otherwise two tables whose page-local Y merely repeats every page
-// look adjacent and get wrongly merged.
-func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights map[int]float64) []pdf.TableItem {
+// MergeTablesAcrossPages joins table regions that border the break between
+// consecutive pages. A detected boundary or incompatible table structure
+// keeps the regions separate. Matching detected headers are emitted once.
+func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights map[int]float64, boxes []pdf.TextBox) []pdf.TableItem {
 	if len(tables) <= 1 {
 		return tables
 	}
-	// Sort by position for deterministic adjacency.
 	type indexed struct {
-		idx int
-		pg  int
-		top float64
+		idx, page int
+		region    pdf.Position
 	}
 	var items []indexed
-	for i, tbl := range tables {
-		if len(tbl.Positions) == 0 {
-			continue
+	for i, table := range tables {
+		regions := tableRegionPositions(table)
+		if len(regions) > 0 && len(regions[0].PageNumbers) > 0 {
+			items = append(items, indexed{i, regions[0].PageNumbers[0], regions[0]})
 		}
-		p := tbl.Positions[0]
-		pg := 0
-		if len(p.PageNumbers) > 0 {
-			pg = p.PageNumbers[0]
-		}
-		items = append(items, indexed{i, pg, p.Top})
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].pg != items[j].pg {
-			return items[i].pg < items[j].pg
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].page != items[j].page {
+			return items[i].page < items[j].page
 		}
-		return items[i].top < items[j].top
+		return items[i].region.Top < items[j].region.Top
 	})
-
+	first, last := make(map[int]int), make(map[int]int)
+	for i, item := range items {
+		if _, ok := first[item.page]; !ok {
+			first[item.page] = i
+		}
+		last[item.page] = i
+	}
+	boxesByPage := make(map[int][]pdf.TextBox)
+	for _, box := range boxes {
+		if box.HasPageNumber {
+			boxesByPage[box.PageNumber] = append(boxesByPage[box.PageNumber], box)
+		}
+	}
 	merged := make([]bool, len(tables))
 	var result []pdf.TableItem
 
-	for _, it := range items {
+	for index, it := range items {
 		if merged[it.idx] {
 			continue
 		}
@@ -68,112 +64,43 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		var hasContSpan bool
 		if len(anchor.Cells) > 0 {
 			vhSpans = append(vhSpans, pdf.VHPageSpan{
-				Page: it.pg, CellStart: 0, CellEnd: len(anchor.Cells),
+				Page: it.page, CellStart: 0, CellEnd: len(anchor.Cells),
 				Scale: anchor.Scale, CropOffX: anchor.CropOffX, CropOffY: anchor.CropOffY,
 			})
 		}
 
-		// Python nomerge_lout_no: tables whose box is followed by a
-		// caption/title/reference should not be merged cross-page.
-		if anchor.NoMerge {
-			result = append(result, anchor)
-			continue
-		}
-
-		anchorPg := it.pg
-		anchorBtm := anchor.Positions[0].Bottom
 		anchorHeader, anchorHeaderOK := tableHeaderOf(&anchor)
-
-		// Look for consecutive-page continuations.
-		for _, jt := range items {
-			if merged[jt.idx] || jt.pg <= anchorPg {
-				continue
+		for last[it.page] == index {
+			next, ok := first[it.page+1]
+			if !ok || merged[items[next].idx] {
+				break
 			}
-			// Python nomerge_lout_no: skip continuation candidates
-			// tagged as no-merge.
-			if tables[jt.idx].NoMerge {
-				continue
+			jt := items[next]
+			right := &tables[jt.idx]
+			if !pageEdgeTablesMatch(it.region, jt.region, pageHeights, medianHeights) ||
+				anchor.RenderVH != right.RenderVH ||
+				hasTableBoundary(boxesByPage[it.page], it.region, jt.region) ||
+				hasTableBoundary(boxesByPage[jt.page], it.region, jt.region) {
+				break
 			}
-			if jt.pg-anchorPg > 1 {
-				break // pages must be consecutive
-			}
-			if len(tables[jt.idx].Positions) == 0 {
-				continue
-			}
-			bp := tables[jt.idx].Positions[0]
-			bpg := 0
-			if len(bp.PageNumbers) > 0 {
-				bpg = bp.PageNumbers[0]
-			}
-			if bpg != anchorPg+1 {
-				continue
-			}
-			// Check X overlap.
-			ap := anchor.Positions[0]
-			if ap.Right < bp.Left || bp.Right < ap.Left {
-				continue
-			}
-			// Check Y proximity: page 1 table top should be close below
-			// page 0 table bottom.  Python: y_dis <= mh * 23.
-			mh := 10.0
-			if medianHeights != nil {
-				if h, ok := medianHeights[anchorPg]; ok && h > 0 {
-					mh = h
-				}
-			}
-			// page-local yDis (Y resets to 0 on each page). A genuine
-			// cross-page continuation sits at the TOP of the next page, which
-			// in page-local coordinates is "above" the anchor, so yDis is
-			// NEGATIVE — merge it as-is. Two separate tables that merely
-			// repeat their page-local Y every page have a POSITIVE yDis; only
-			// then shift into the page-absolute frame (by the anchor page
-			// height) so the over-merge is rejected. This restates the
-			// icbccs-crosspage-table-overmerge guard from #18688 without also
-			// rejecting legitimate continuations.
-			yDis := (bp.Top + bp.Bottom - anchorBtm - ap.Bottom) / 2
-			if yDis >= 0 {
-				if anchorPageH, ok := pageHeights[anchorPg]; ok && anchorPageH > 0 {
-					yDis += anchorPageH
-				}
-				if yDis > mh*23 {
-					continue
-				}
-			} else {
-				// A NEGATIVE page-local yDis means the continuation sits at the
-				// TOP of the next page (in page-local coordinates it is "above"
-				// the anchor). A genuine cross-page split is cut off at the page
-				// boundary, so its anchor must END NEAR THE BOTTOM of its page.
-				// Two independent tables that merely both start near the top of
-				// consecutive pages (e.g. ZoomNeXt's R3→R5) also produce a
-				// negative yDis but their anchor ends high on its page — merging
-				// them wrongly collapses the second table into the first and
-				// silently drops it. Reject the merge unless the anchor bottom is
-				// within mh*23 of the page bottom (the same proximity used for
-				// the Y gate), so only real page-boundary continuations merge.
-				if anchorPageH, ok := pageHeights[anchorPg]; ok && anchorPageH > 0 {
-					if maxBottomOnPage(anchor.Positions, anchorPg) < anchorPageH-mh*23 {
-						continue
-					}
-				}
-			}
-			candidateHeader, candidateHeaderOK := tableHeaderOf(&tables[jt.idx])
-			if !canMergeTableHeader(anchorHeader, anchorHeaderOK, candidateHeader, candidateHeaderOK) {
-				continue
+			candidateHeader, candidateHeaderOK := tableHeaderOf(right)
+			if !canMergeTableHeader(anchorHeader, anchorHeaderOK, candidateHeader, candidateHeaderOK) ||
+				!pageColumnsMatch(tables[it.idx], *right, it.region, jt.region) {
+				break
 			}
 			// Merge: combine cells and positions. A continuation page that
 			// repeats the anchor's header must not contribute a second header
 			// block to the merged grid.
-			cells := tables[jt.idx].Cells
-			grid := tables[jt.idx].Grid
+			cells, grid := right.Cells, right.Grid
 			if anchorHeaderOK && candidateHeaderOK && candidateHeader.hasText &&
 				candidateHeader.text == anchorHeader.text {
-				cells, grid = dropTableHeaderRows(tables[jt.idx], candidateHeader.rows)
+				cells, grid = dropTableHeaderRows(*right, candidateHeader.rows)
 			}
 			contStart := len(anchor.Cells)
 			anchor.Cells = append(anchor.Cells, cells...)
 			if len(cells) > 0 {
 				vhSpans = append(vhSpans, pdf.VHPageSpan{
-					Page: bpg, CellStart: contStart, CellEnd: len(anchor.Cells),
+					Page: jt.page, CellStart: contStart, CellEnd: len(anchor.Cells),
 					Scale: tables[jt.idx].Scale, CropOffX: tables[jt.idx].CropOffX, CropOffY: tables[jt.idx].CropOffY,
 				})
 				hasContSpan = true
@@ -190,9 +117,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 				anchor.Caption += tables[jt.idx].Caption
 			}
 			merged[jt.idx] = true
-			anchorPg = bpg
-			anchorBtm = bp.Bottom
-			ap = anchor.Positions[len(anchor.Positions)-1]
+			it, index = jt, next
 		}
 		// Rebuild the merged Grid from the per-page grids so ConstructTable
 		// emits rows from every merged page, not just the stale anchor
@@ -314,31 +239,6 @@ func tableRegionPositions(item pdf.TableItem) []pdf.Position {
 		positions = append(positions, pos)
 	}
 	return positions
-}
-
-// maxBottomOnPage returns the largest Bottom among the table's positions that
-// carry page number pg. Page-local Y resets to 0 at each page top, so a
-// multi-page anchor's positions across different pages are not directly
-// comparable; this isolates the anchor's extent on the specific page it is
-// being tested against for a cross-page continuation.
-func maxBottomOnPage(positions []pdf.Position, pg int) float64 {
-	var mb float64
-	for _, p := range positions {
-		onPage := false
-		for _, pn := range p.PageNumbers {
-			if pn == pg {
-				onPage = true
-				break
-			}
-		}
-		if !onPage {
-			continue
-		}
-		if p.Bottom > mb {
-			mb = p.Bottom
-		}
-	}
-	return mb
 }
 
 // tableHeaderSignature is the normalized header block used by the cross-page
@@ -511,8 +411,11 @@ func shiftGridY(g [][]pdf.TSRCell, dy float64) [][]pdf.TSRCell {
 		nr := make([]pdf.TSRCell, len(row))
 		for j, c := range row {
 			nc := c
-			nc.Y0 += dy
-			nc.Y1 += dy
+			// Positionless grid placeholders must stay out of span geometry.
+			if c.X0 != 0 || c.X1 != 0 || c.Y0 != 0 || c.Y1 != 0 {
+				nc.Y0 += dy
+				nc.Y1 += dy
+			}
 			nr[j] = nc
 		}
 		out[i] = nr

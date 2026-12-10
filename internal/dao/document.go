@@ -407,6 +407,26 @@ func (dao *DocumentDAO) ListIDsByKBIDWithOptions(ctx context.Context, db *gorm.D
 	return ids, nil
 }
 
+// ListValidDocumentIDsByKBID pages the enabled documents of one dataset in
+// ascending id order.
+//
+// It deliberately does not join file2document: a resync must cover documents
+// that carry no file attachment, which the list-with-options query would drop.
+func (dao *DocumentDAO) ListValidDocumentIDsByKBID(ctx context.Context, db *gorm.DB, kbID string, offset, limit int) ([]string, error) {
+	var ids []string
+	query := db.WithContext(ctx).Table("document").
+		Select("document.id").
+		Where("document.kb_id = ? AND document.status = ?", kbID, string(entity.StatusValid)).
+		Order("document.id ASC")
+	if limit > 0 {
+		query = query.Offset(offset).Limit(limit)
+	}
+	if err := query.Scan(&ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 func applyDocumentListFilters(query *gorm.DB, opts DocumentListOptions, qualified bool, ingestionStatus string) *gorm.DB {
 	column := func(name string) string {
 		if qualified {
