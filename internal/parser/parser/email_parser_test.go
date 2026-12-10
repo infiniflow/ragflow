@@ -70,6 +70,44 @@ func TestEmailParserMultipartDefaultBodyType(t *testing.T) {
 	}
 }
 
+func TestEmailParserHTMLBodySelection(t *testing.T) {
+	const htmlBody = `<html><head><meta charset="windows-1252"><style>noise</style></head>` +
+		`<body><p>仓库 &amp; dispatch</p><p>Next line<br>Friday</p></body></html>`
+	for _, tc := range []struct {
+		name, plain, want string
+		fields            []string
+	}{
+		{"plain alternative", "Keep the plain body.", "Keep the plain body.", []string{"body"}},
+		{"blank alternative", " \t ", "仓库 & dispatch\nNext line\nFriday", []string{"body"}},
+		{"body not selected", "", "", []string{"subject"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := "Subject: Dispatch\r\nContent-Type: multipart/alternative; boundary=parts\r\n\r\n" +
+				"--parts\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + tc.plain + "\r\n" +
+				"--parts\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + htmlBody + "\r\n--parts--\r\n"
+			p := NewEmailParser()
+			p.ConfigureFromSetup(map[string]any{"fields": tc.fields})
+			result := p.ParseWithResult(t.Context(), "dispatch.eml", []byte(message))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			item := result.JSON[0].ToMap()
+			if got, _ := item["text"].(string); got != tc.want {
+				t.Errorf("text = %q, want %q", got, tc.want)
+			}
+			if tc.name == "body not selected" {
+				for _, key := range []string{"text", "text_html"} {
+					if _, ok := item[key]; ok {
+						t.Errorf("unselected body field %q is present", key)
+					}
+				}
+			} else if got := item["text_html"]; got != htmlBody {
+				t.Errorf("text_html = %q, want original HTML %q", got, htmlBody)
+			}
+		})
+	}
+}
+
 func TestEmailParser_EmlJSON(t *testing.T) {
 	ctx := t.Context()
 	raw := strings.Join([]string{
@@ -1696,6 +1734,7 @@ func TestParseEML_SinglePartTransferEncoding(t *testing.T) {
 			name:     "base64 text/html",
 			headers:  "Content-Type: text/html; charset=\"utf-8\"\r\nContent-Transfer-Encoding: base64",
 			body:     htmlB64,
+			wantText: "Quarterly revenue",
 			wantHTML: html,
 		},
 		{

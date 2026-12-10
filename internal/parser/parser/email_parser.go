@@ -42,6 +42,7 @@ import (
 
 	"ragflow/internal/common"
 	charsetlib "ragflow/internal/parser/charset"
+	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/utility"
 )
 
@@ -119,6 +120,26 @@ func (p *EmailParser) parseEmail(ctx context.Context, filename string, data []by
 		content, err = parseEMLWithError(bytes.NewReader(data), p.fields)
 		if err != nil {
 			return ParseResult{Err: fmt.Errorf("email: .eml: %w", err)}
+		}
+		// Only text is indexed downstream. An HTML-only email must supply a
+		// searchable body too, while a plain/HTML alternative is indexed once.
+		text, _ := content["text"].(string)
+		htmlBody, _ := content["text_html"].(string)
+		if strings.TrimSpace(text) == "" && strings.TrimSpace(htmlBody) != "" {
+			body := NewHTMLTextParser().ParseWithResult(ctx, filename, []byte(htmlBody))
+			if body.Err != nil {
+				return ParseResult{Err: fmt.Errorf("email: HTML body: %w", body.Err)}
+			}
+			var parts []string
+			for _, item := range body.JSON {
+				switch item := item.(type) {
+				case TextItem:
+					parts = append(parts, item.Text)
+				case TableItem:
+					parts = append(parts, tableutil.RenderTableHTML(item.Table))
+				}
+			}
+			content["text"] = strings.Join(parts, "\n")
 		}
 	}
 
