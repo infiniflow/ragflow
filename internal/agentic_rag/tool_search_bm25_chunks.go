@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	einotool "github.com/cloudwego/eino/components/tool"
@@ -31,6 +30,7 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/utility/cjk"
 )
 
 const searchBm25ChunksToolName = "search_bm25_chunks"
@@ -212,14 +212,7 @@ func bm25TermTokens(queries []string) []string {
 // hasCJK reports whether s contains a CJK rune (Han, Hangul, Hiragana or
 // Katakana). In these scripts a single character is often a whole word
 // (法, 법, ね), so such terms are kept even below the two-rune minimum.
-func hasCJK(s string) bool {
-	for _, r := range s {
-		if unicode.In(r, unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana) {
-			return true
-		}
-	}
-	return false
-}
+var hasCJK = cjk.HasCJK
 
 // snippetHitsFor renders pre-computed match_snippets for a located chunk set,
 // centred on the whole span of term hits (earliest start − N .. latest end + N,
