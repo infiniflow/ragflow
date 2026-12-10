@@ -79,7 +79,7 @@ A re-parse may delete old chunks and images first.
 | 6 | `nats` → `ragflow-cpu` | Ingestion worker (pulls from NATS on 4222) | 4222 |
 | 7 | `ragflow-cpu` → `mysql` | MySQL (progress) | 3306 |
 | 8 | `ragflow-cpu` → `minio` | MinIO (original file) | 9000 |
-| 9 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | Embedding model | 443 |
+| 9 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | Embedding model |  |
 | 10 | `ragflow-cpu` → `es01` | Elasticsearch (ragflow_&lt;tenant&gt;) | 9200 |
 | 11 | `ragflow-cpu` → `minio` | MinIO (chunk images) | 9000 |
 | 12 | `ragflow-cpu` → `kvrocks` | kvrocks (progress, intermediate results) | 6379 |
@@ -87,7 +87,7 @@ A re-parse may delete old chunks and images first.
 | 14 | `ragflow-cpu` → `mysql` | MySQL (knowledge_compile_docs_backlog) | 3306 |
 | 15 | `nats` → `ragflow-cpu` | Knowledge compilation (subscribes on NATS 4222) | 4222 |
 | 16 | `ragflow-cpu` → `mysql` | MySQL (compilation backlog) | 3306 |
-| 17 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | LLM, embedding (compilation) | 443 |
+| 17 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | LLM, embedding (compilation) |  |
 | 18 | `ragflow-cpu` → `es01` | Elasticsearch (compilation output) | 9200 |
 
 - **T.** One call per parse request: POST /api/v1/documents/ingest (run=1) from the UI, or POST /api/v1/datasets/\{dataset_id\}/documents/parse from the HTTP API and SDK.
@@ -130,9 +130,9 @@ Depending on settings it also uses web search (if the user turns it on) and the 
 |---|---|---|---|
 | T | RAGFlow users → `ragflow-cpu` | Session trigger | 80 |
 | 1 | `ragflow-cpu` → `mysql` | MySQL (dialog, conversation) | 3306 |
-| 2 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | Embedding model | 443 |
+| 2 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | Embedding model |  |
 | 3 | `ragflow-cpu` → `es01` | Elasticsearch (ragflow_&lt;tenant&gt;) | 9200 |
-| 4 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | LLM (answer generation) | 443 |
+| 4 | `ragflow-cpu` → Model APIs (LLM, embedding, rerank; port set by the provider URL) | LLM (answer generation) |  |
 | 5 | `ragflow-cpu` → Tavily (web search) | Tavily (web search) | 443 |
 
 - **T.** Browser use of the Chat pages.
