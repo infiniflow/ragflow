@@ -553,6 +553,45 @@ func TestMarkStoppedLeavesAnAlreadyTerminalRunAlone(t *testing.T) {
 	}
 }
 
+// A replacement run that already finished is not the stale worker's outcome to
+// report. The stop has nothing to write either way, so the only evidence that
+// the task moved on is the binding: without it the caller reads the other run's
+// COMPLETED as "my run was already settled" and can still record a cancellation
+// against the run it never owned.
+func TestMarkStoppedLeavesATerminalReplacementRunAlone(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, _, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	replacementRun := "run-replacement"
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Updates(map[string]any{"status": common.COMPLETED, "pipeline_log_id": replacementRun}).Error; err != nil {
+		t.Fatalf("complete the replacement run: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	if outcome := ingestor.markStopped(t.Context(), taskID, "run-"+taskID); outcome != stopRebound {
+		t.Fatalf("a stale stop of a finished replacement run reported %v, want stopRebound", outcome)
+	}
+	final, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if final.Status != common.COMPLETED {
+		t.Fatalf("task status = %s, want the replacement run's %s", final.Status, common.COMPLETED)
+	}
+	var cancelEntries int64
+	if err := db.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", replacementRun, dao.EventTypeTerminal).
+		Count(&cancelEntries).Error; err != nil {
+		t.Fatalf("count terminal events: %v", err)
+	}
+	if cancelEntries != 0 {
+		t.Fatalf("the stale stop wrote %d terminal entries into the finished replacement run", cancelEntries)
+	}
+}
+
 // A retry can rebind the document between this delivery's terminal write and
 // the progress reset. The reset carries the stamp the delivery read while it
 // still owned the run, so it must leave the replacement run's gauge alone.

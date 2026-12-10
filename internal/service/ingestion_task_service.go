@@ -571,6 +571,13 @@ func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.
 	case common.STOPPING:
 		return s.stopRunningTask(ctx, task.ID, runID)
 	default:
+		// Nothing to write, but the snapshot still has to belong to the caller's
+		// run: a terminal task left behind by a replacement run would otherwise
+		// be reported as this caller's successful stop, and the caller would
+		// write that other run's outcome into its own ledger.
+		if err := runBindingChanged(task, runID); err != nil {
+			return nil, err
+		}
 		return task, nil
 	}
 }
@@ -624,6 +631,13 @@ func (s *IngestionTaskService) stopRunningTask(ctx context.Context, taskID, runI
 			live, getErr := s.GetTask(ctx, taskID)
 			if getErr != nil {
 				return nil, getErr
+			}
+			// The terminal task found here is the same no-op the branch above
+			// reports, so it carries the same requirement: it must still belong
+			// to the caller's run, otherwise the caller would read another
+			// run's outcome as its own stop.
+			if bindErr := runBindingChanged(live, runID); bindErr != nil {
+				return nil, bindErr
 			}
 			return live, nil
 		}
@@ -809,15 +823,20 @@ func (s *IngestionTaskService) MarkStopped(ctx context.Context, taskID, runID st
 	if err != nil {
 		return false, err
 	}
+	// The binding is checked before the terminal no-op: a terminal task may
+	// belong to a replacement run, and answering "already terminal, wrote
+	// nothing" would let the caller count that run's outcome as this run's own
+	// stop. The caller only writes the cancellation entry when this run was the
+	// one stopped, so a rebind has to surface as RunBindingChangedError here.
+	if err := runBindingChanged(task, runID); err != nil {
+		return false, err
+	}
 	// An already-terminal task needs no write, and saying so is not the same as
 	// writing STOPPED: the caller uses that answer to decide whether it owns
 	// the run's cancellation entry, and a run that already reached its own
 	// outcome must not receive one.
 	if common.IsTerminalTaskStatus(task.Status) {
 		return false, nil
-	}
-	if err := runBindingChanged(task, runID); err != nil {
-		return false, err
 	}
 	updated, err := s.transitionRun(ctx, taskID, runID, common.STOPPED)
 	if err != nil {

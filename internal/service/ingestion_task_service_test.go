@@ -3345,3 +3345,46 @@ func TestRequestStopForRunStopsItsOwnQueuedRun(t *testing.T) {
 		t.Fatalf("status = %q, want %q", got.Status, common.STOPPED)
 	}
 }
+
+// A terminal task left behind by a replacement run is a no-write stop either
+// way, so the binding is the only thing that can tell the caller the task moved
+// on. Reporting that snapshot as a successful stop would let the previous
+// worker settle its own ledger with the replacement run's outcome.
+func TestRequestStopForRunRejectsATerminalReplacementRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.COMPLETED, "run-b")
+
+	svc := NewIngestionTaskService()
+	got, err := svc.RequestStopForRun(t.Context(), "task-1", "run-a")
+	var bindingErr *RunBindingChangedError
+	if !errors.As(err, &bindingErr) {
+		t.Fatalf("RequestStopForRun of a terminal replacement run = (%v, %v), want RunBindingChangedError", got, err)
+	}
+	if bindingErr.ActualRun != "run-b" {
+		t.Fatalf("reported run = %q, want run-b", bindingErr.ActualRun)
+	}
+}
+
+// MarkStopped answers "was this run stopped by me", and a terminal task that
+// belongs to another run answers "no" for the wrong reason: the caller would
+// read it as its own run being already settled.
+func TestMarkStoppedRejectsATerminalReplacementRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.COMPLETED, "run-b")
+
+	svc := NewIngestionTaskService()
+	changed, err := svc.MarkStopped(t.Context(), "task-1", "run-a")
+	var bindingErr *RunBindingChangedError
+	if !errors.As(err, &bindingErr) {
+		t.Fatalf("MarkStopped of a terminal replacement run = (%v, %v), want RunBindingChangedError", changed, err)
+	}
+	if changed {
+		t.Fatalf("MarkStopped reported a write for a run it does not own")
+	}
+}
