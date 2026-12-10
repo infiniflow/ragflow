@@ -122,9 +122,7 @@ describe('useAddProviderInstance', () => {
     mockListProviderInstances.mockResolvedValue({
       data: {
         code: 0,
-        data: [
-          { id: 'shared', instance_name: 'shared', is_owner: false },
-        ],
+        data: [{ id: 'shared', instance_name: 'shared', is_owner: false }],
       },
     });
     mockAddProviderInstance.mockResolvedValue({
@@ -146,7 +144,11 @@ describe('useAddProviderInstance', () => {
         api_key: 'sk-test',
         max_tokens: 8192,
         model_info: [
-          { model_name: 'deepseek-chat', model_type: ['chat'], max_tokens: 8192 },
+          {
+            model_name: 'deepseek-chat',
+            model_type: ['chat'],
+            max_tokens: 8192,
+          },
         ],
       });
     });
@@ -181,7 +183,11 @@ describe('useAddProviderInstance', () => {
         api_key: 'sk-test',
         max_tokens: 8192,
         model_info: [
-          { model_name: 'deepseek-chat', model_type: ['chat'], max_tokens: 8192 },
+          {
+            model_name: 'deepseek-chat',
+            model_type: ['chat'],
+            max_tokens: 8192,
+          },
         ],
       });
     });
