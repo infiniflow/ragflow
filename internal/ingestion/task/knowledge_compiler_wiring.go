@@ -676,13 +676,21 @@ func dirtyWikiPlannedSlugs(request knowledge_compile.WikiDirtyRequest, states []
 			if strings.TrimSpace(page.Slug) == "" {
 				return nil, fmt.Errorf("Wiki dirty compile: planned page has no slug")
 			}
-			// Match the chunk writer's full <page_type>/<slug> identity. Plans
-			// already normalize an omitted page type to concept.
-			pageType := strings.TrimSpace(page.PageType)
-			if pageType == "" {
-				pageType = "concept"
+			// Match the chunk writer's full <page_type>/<slug> identity. A plan
+			// slug that already carries a path is the stored form: prefixing it
+			// again with the page type would name a page no row carries, so every
+			// planned page would look unplanned and the cleanup would delete the
+			// pages another template still owns. Only a bare slug needs the
+			// omitted page type, which plans normalize to concept.
+			slug := strings.TrimSpace(page.Slug)
+			if !strings.Contains(slug, "/") {
+				pageType := strings.TrimSpace(page.PageType)
+				if pageType == "" {
+					pageType = "concept"
+				}
+				slug = kc.WikiPageStorageSlug(pageType, slug)
 			}
-			slugs[kc.WikiPageStorageSlug(pageType, page.Slug)] = struct{}{}
+			slugs[slug] = struct{}{}
 		}
 	}
 	return slugs, nil
