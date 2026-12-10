@@ -11,9 +11,7 @@ import (
 )
 
 func pageEdgeTablesMatch(a, b pdf.Position, pageHeights, medianHeights map[int]float64) bool {
-	width := max(a.Right-a.Left, b.Right-b.Left)
-	overlap := min(a.Right, b.Right) - max(a.Left, b.Left)
-	if width <= 0 || overlap < .75*width {
+	if !hasTableWidthOverlap(a, b) {
 		return false
 	}
 
@@ -27,6 +25,12 @@ func pageEdgeTablesMatch(a, b pdf.Position, pageHeights, medianHeights map[int]f
 		gap += max(0, height-a.Bottom)
 	}
 	return gap <= 23*lineHeight
+}
+
+func hasTableWidthOverlap(a, b pdf.Position) bool {
+	width := max(a.Right-a.Left, b.Right-b.Left)
+	overlap := min(a.Right, b.Right) - max(a.Left, b.Left)
+	return width > 0 && overlap >= .75*width
 }
 
 // A heading only blocks a link when it lies between the two table regions.

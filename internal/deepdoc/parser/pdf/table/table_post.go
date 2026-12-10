@@ -72,10 +72,9 @@ func handleImageOnlyPDFs(tables []pdf.TableItem) []pdf.TextBox {
 	return out
 }
 
-// findTableAnchors finds the best insertion position for each table by finding
-// the spatially nearest non-table text box. Returns a list of (tableIndex, position)
-// pairs sorted by position.
-func findTableAnchors(boxes []pdf.TextBox, tables []pdf.TableItem) []struct{ ti, pos int } {
+// findTableAnchors maps each table index to its insertion position near the
+// closest non-table text box.
+func findTableAnchors(boxes []pdf.TextBox, tables []pdf.TableItem) map[int]int {
 	replacedByTable := make(map[int]int)
 
 	for ti := range tables {
@@ -122,13 +121,7 @@ func findTableAnchors(boxes []pdf.TextBox, tables []pdf.TableItem) []struct{ ti,
 		}
 	}
 
-	// Build the anchor list and sort by position
-	anchorList := make([]struct{ ti, pos int }, 0, len(replacedByTable))
-	for ti, pos := range replacedByTable {
-		anchorList = append(anchorList, struct{ ti, pos int }{ti, pos})
-	}
-	sort.Slice(anchorList, func(i, j int) bool { return anchorList[i].pos < anchorList[j].pos })
-	return anchorList
+	return replacedByTable
 }
 
 // buildTableHTMLs constructs HTML for each table, converting cells to page space first.
@@ -435,13 +428,19 @@ func ExtractTableAndReplace(boxes []pdf.TextBox, tables []pdf.TableItem) []pdf.T
 	return processTablesWithReplacements(boxes, tables, removeSet, replacements)
 }
 
-// buildAndSortAnchors creates and sorts anchor list
+// buildAndSortAnchors orders tables by insertion position, using input table order for ties.
 func buildAndSortAnchors(anchors map[int]int) []struct{ ti, pos int } {
 	result := make([]struct{ ti, pos int }, 0, len(anchors))
 	for ti, pos := range anchors {
 		result = append(result, struct{ ti, pos int }{ti: ti, pos: pos})
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i].pos < result[j].pos })
+	sort.Slice(result, func(i, j int) bool {
+		a, b := result[i], result[j]
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		return a.ti < b.ti
+	})
 	return result
 }
 
@@ -474,12 +473,7 @@ func processTablesWithReplacements(
 func findTableAnchorsWithReplacements(boxes []pdf.TextBox, tables []pdf.TableItem,
 	replacements []replacement) map[int]int {
 
-	// First get anchors from findTableAnchors
-	anchorList := findTableAnchors(boxes, tables)
-	result := make(map[int]int, len(anchorList))
-	for _, a := range anchorList {
-		result[a.ti] = a.pos
-	}
+	result := findTableAnchors(boxes, tables)
 
 	// Fill in any missing tables using replacements
 	for ti := range tables {

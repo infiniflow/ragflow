@@ -34,6 +34,52 @@ func TestPageEdgeMatchesWholeTableAndKeepsRows(t *testing.T) {
 	}
 }
 
+func TestPageEdgePrefersEnclosingRegionOverNestedTail(t *testing.T) {
+	header := []string{"ID", "Name"}
+	tableAt := func(page int, left, right, top, bottom float64, row []string) pdf.TableItem {
+		item := previewTable(header, row)
+		item.HeaderRows = 1
+		item.Positions[0] = pdf.Position{PageNumbers: []int{page}, Left: left, Right: right, Top: top, Bottom: bottom}
+		return item
+	}
+	next := tableAt(1, 60, 280, 60, 760, []string{"2", "Bob"})
+
+	for _, tt := range []struct {
+		name   string
+		anchor pdf.TableItem
+		other  pdf.TableItem
+	}{
+		{
+			name:   "nested region with a slightly different crop",
+			anchor: tableAt(0, 60, 280, 30, 790, []string{"1", "Alice"}),
+			other:  tableAt(0, 63, 287, 43, 150, []string{"3", "Metadata"}),
+		},
+		{
+			name:   "lower bottom in a different column",
+			anchor: tableAt(0, 60, 280, 650, 790, []string{"1", "Alice"}),
+			other:  tableAt(0, 350, 550, 300, 800, []string{"3", "Other column"}),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := MergeTablesAcrossPages([]pdf.TableItem{tt.anchor, tt.other, next}, nil, map[int]float64{0: 842, 1: 842}, nil)
+			if len(got) != 2 {
+				t.Fatalf("got %d tables, want one merged table and one independent table", len(got))
+			}
+			for _, item := range got {
+				if !slices.Equal(mergedTablePages(&item), []int{0, 1}) {
+					continue
+				}
+				want := [][]string{{"ID", "Name"}, {"1", "Alice"}, {"2", "Bob"}}
+				if rows := RowsToStrings(item.Grid); !slices.EqualFunc(rows, want, slices.Equal) {
+					t.Fatalf("merged rows = %v, want %v", rows, want)
+				}
+				return
+			}
+			t.Fatal("expected a table spanning both pages")
+		})
+	}
+}
+
 func TestPageEdgeContinuationMarkersAndNewHeadings(t *testing.T) {
 	header := []string{"ID", "Name"}
 	a := previewTable(header, []string{"1", "Alice"})
