@@ -262,6 +262,14 @@ func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEdite
 				if label != "" {
 					blocks = append(blocks, notionTextBlock{ID: block.ID, Text: notionBlockLabel(block.Type) + ": " + label, Prefix: "\n"})
 				}
+			case "table_row":
+				if cells, _ := blockObject["cells"].([]any); len(cells) > 0 {
+					texts := make([]string, len(cells))
+					for i, cell := range cells {
+						texts[i] = extractNotionRichText(cell)
+					}
+					blocks = append(blocks, notionTextBlock{ID: block.ID, Text: "| " + strings.Join(texts, " | ") + " |", Prefix: "\n"})
+				}
 			case "child_database":
 				databaseBlocks, databaseChildren, err := c.readPagesFromDatabase(ctx, block.ID)
 				if err != nil {
