@@ -29,6 +29,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/korean"
 )
 
@@ -105,6 +106,28 @@ func TestEmailParserHTMLBodySelection(t *testing.T) {
 				t.Errorf("text_html = %q, want original HTML %q", got, htmlBody)
 			}
 		})
+	}
+}
+
+func TestEmailParserHTMLBodyDecodedOnce(t *testing.T) {
+	// The XML declaration still names the source encoding after MIME
+	// decoding. It must not be applied to the resulting UTF-8 again.
+	const htmlBody = `<?xml version="1.0" encoding="iso-8859-1"?><html><body><p>café</p></body></html>`
+	raw, err := charmap.ISO8859_1.NewEncoder().Bytes([]byte(htmlBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := append([]byte("Content-Type: text/html; charset=iso-8859-1\r\n\r\n"), raw...)
+	result := NewEmailParser().ParseWithResult(t.Context(), "notice.eml", message)
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	item := result.JSON[0].ToMap()
+	if got := item["text"]; got != "café" {
+		t.Errorf("text = %q, want café", got)
+	}
+	if got := item["text_html"]; got != htmlBody {
+		t.Errorf("text_html = %q, want decoded HTML %q", got, htmlBody)
 	}
 }
 

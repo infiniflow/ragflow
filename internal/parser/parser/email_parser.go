@@ -36,6 +36,7 @@ import (
 
 	"github.com/AkmalOt/gomsg"
 	"go.uber.org/zap"
+	"golang.org/x/net/html"
 	htmlcharset "golang.org/x/net/html/charset"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
@@ -126,12 +127,18 @@ func (p *EmailParser) parseEmail(ctx context.Context, filename string, data []by
 		text, _ := content["text"].(string)
 		htmlBody, _ := content["text_html"].(string)
 		if strings.TrimSpace(text) == "" && strings.TrimSpace(htmlBody) != "" {
-			body := NewHTMLTextParser().ParseWithResult(ctx, filename, []byte(htmlBody))
-			if body.Err != nil {
-				return ParseResult{Err: fmt.Errorf("email: HTML body: %w", body.Err)}
+			// MIME decoding has already converted the body to UTF-8.
+			doc, err := html.Parse(strings.NewReader(htmlBody))
+			if err != nil {
+				return ParseResult{Err: fmt.Errorf("email: HTML body: %w", err)}
+			}
+			var body []map[string]any
+			walkHTMLBlocksWithState(doc, &body, &htmlWalkState{ctx: ctx, skipImages: true})
+			if err := ctx.Err(); err != nil {
+				return ParseResult{Err: fmt.Errorf("email: HTML body: %w", err)}
 			}
 			var parts []string
-			for _, item := range body.JSON {
+			for _, item := range MapsToItems(body) {
 				switch item := item.(type) {
 				case TextItem:
 					parts = append(parts, item.Text)
