@@ -108,7 +108,6 @@ export function LayoutRecognizeFormField({
   showPaddleocrOptions = true,
   testId,
   resourceTenantId,
-  deepDocInstanceField,
   layoutRecognizerField,
 }: {
   name?: string;
@@ -119,16 +118,12 @@ export function LayoutRecognizeFormField({
   showPaddleocrOptions?: boolean;
   testId?: string;
   resourceTenantId?: string;
-  deepDocInstanceField?: string;
   layoutRecognizerField?: string;
 }) {
   const form = useFormContext();
-  // A PDF form uses layout_recognizer as the single instance field for both
-  // DeepDoc and MinerU; an image form keeps its dedicated deepdoc_instance_id.
-  // The instance lives in a sibling field, so the tree selection must be
-  // derived from it when the parser method is DeepDoc.
-  const instanceField =
-    deepDocInstanceField || layoutRecognizerField || '__instance_unused__';
+  // The instance lives in layout_recognizer for both DeepDoc and MinerU, so
+  // the tree selection must be derived from it when the method is DeepDoc.
+  const instanceField = layoutRecognizerField || '__instance_unused__';
   const watchedInstanceID = useWatch({
     control: form.control,
     name: instanceField,
@@ -316,12 +311,6 @@ export function LayoutRecognizeFormField({
             }
             // A parser that is not DeepDoc must not keep a stale instance
             // reference; otherwise the backend would route it back to DeepDoc.
-            if (deepDocInstanceField) {
-              form.setValue(deepDocInstanceField, '', {
-                shouldDirty: true,
-                shouldValidate: true,
-              });
-            }
             return;
           }
           form.setValue(name, ParseDocumentType.DeepDOC.toLowerCase(), {
@@ -332,14 +321,6 @@ export function LayoutRecognizeFormField({
             shouldDirty: true,
             shouldValidate: true,
           });
-          // Independent-field mode (image forms): clearing an unrelated
-          // layout_recognizer prevents a stale selector routing back.
-          if (deepDocInstanceField && layoutRecognizerField) {
-            form.setValue(layoutRecognizerField, '', {
-              shouldDirty: true,
-              shouldValidate: true,
-            });
-          }
         };
         return (
           <>
