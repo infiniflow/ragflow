@@ -261,8 +261,15 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			}
 		}
 	}
+	// coveredAllDocuments is set only when the readable list provably equals
+	// every document row of the datasets, read in the same snapshot. The checks
+	// below only narrow docIDs further, so a narrowed list can no longer stand
+	// for the whole dataset and the flag is dropped when the length changes.
+	coveredAllDocuments := false
+	listedDocuments := 0
 	if !metadataApplied {
-		docIDs, err = service.ListReadableDocumentIDs(ctx, datasetIDs, docIDs)
+		docIDs, coveredAllDocuments, err = service.ListReadableDocumentScope(ctx, datasetIDs, docIDs)
+		listedDocuments = len(docIDs)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
 		}
@@ -307,15 +314,10 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	// doc_id terms filter, which exceeds the terms-query ceiling on a large
 	// corpus. When the readable set provably covers the whole dataset, the id
 	// list says nothing the kb_id filter does not already say, so drop it. A
-	// partial grant keeps the list and with it the per-document restriction.
-	elideDocScope := false
-	if len(docIDs) > 0 {
-		elideDocScope, err = service.DocumentScopeCoversAllDocuments(ctx, datasetIDs, docIDs)
-		if err != nil {
-			common.Warn("Skip document-scope elision: coverage check failed", zap.Error(err))
-			elideDocScope = false
-		}
-	}
+	// partial grant keeps the list and with it the per-document restriction, and
+	// so does any narrowing applied above: it can only shrink docIDs, so a
+	// changed length means the list no longer stands for the dataset.
+	elideDocScope := coveredAllDocuments && len(docIDs) == listedDocuments
 
 	// Apply cross_languages and keyword extraction
 	modifiedQuestion := question

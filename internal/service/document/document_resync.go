@@ -63,7 +63,9 @@ type ResyncDatasetResponse struct {
 	Authorized int `json:"authorized"`
 	// Started is how many documents were enqueued. Zero for a dry run.
 	Started int `json:"started"`
-	// Failed counts the documents in batches the ingest call rejected.
+	// Failed counts the documents whose parse could not be started. A rejected
+	// ingest call stops at the first such document and the run retries the rest
+	// of that batch one by one, so the count names documents, not batches.
 	Failed int `json:"failed"`
 	// Truncated reports that Limit stopped the run before the dataset ended.
 	Truncated bool          `json:"truncated"`
@@ -120,6 +122,15 @@ func (s *DocumentService) ResyncDataset(ctx context.Context, datasetID string, r
 
 	response := &ResyncDatasetResponse{DatasetID: datasetID, DryRun: dryRun, Batches: []ResyncBatch{}}
 
+	// planned is what a real run would submit, so a dry run reports the same
+	// truncation the rebuild would hit. It advances on a dry run too, while
+	// Started stays zero.
+	planned := 0
+	var (
+		failCode common.ErrorCode
+		failErr  error
+	)
+
 	offset := 0
 	for {
 		page, err := s.documentDAO.ListValidDocumentIDsByKBID(ctx, dao.DB, datasetID, offset, resyncPageSize)
@@ -141,7 +152,7 @@ func (s *DocumentService) ResyncDataset(ctx context.Context, datasetID string, r
 		response.Authorized += len(allowed)
 
 		if limit > 0 {
-			remaining := limit - response.Started
+			remaining := limit - planned
 			if remaining <= 0 {
 				response.Truncated = true
 				break
@@ -152,32 +163,59 @@ func (s *DocumentService) ResyncDataset(ctx context.Context, datasetID string, r
 			}
 		}
 
-		if !dryRun {
+		if dryRun {
+			planned += len(allowed)
+		} else {
 			for start := 0; start < len(allowed); start += resyncIngestBatchSize {
 				end := start + resyncIngestBatchSize
 				if end > len(allowed) {
 					end = len(allowed)
 				}
 				batch := allowed[start:end]
+				// Count what the call started, not what it asked for: the ingest
+				// path skips a document that already holds an active task, and a
+				// completed one when delete is false.
+				outcome := &IngestOutcome{}
 				code, err := s.Ingest(ctx, &IngestDocumentRequest{
-					DocIDs: batch,
-					Run:    string(entity.TaskStatusRunning),
-					Delete: deletePrevious,
+					DocIDs:  batch,
+					Run:     string(entity.TaskStatusRunning),
+					Delete:  deletePrevious,
+					Outcome: outcome,
 				})
+				started, skipped := len(outcome.Started), len(outcome.Skipped)
 				if err != nil {
-					// One unreadable document must not abandon the rebuild, so
-					// the batch is counted as failed and the next one proceeds.
-					// The error code is kept for the caller when nothing at all
-					// could be started.
-					common.Warn(fmt.Sprintf("resync dataset %s batch at offset %d failed: %v", datasetID, pageOffset+start, err))
-					response.Failed += len(batch)
-					if response.Started == 0 {
-						return response, code, err
+					// Ingest stops at the first document it cannot start, so the
+					// ones behind it in this batch never ran. Retry them one at a
+					// time: one unreadable document must cost one document, not
+					// the rest of its batch, and every later batch still runs.
+					common.Warn(fmt.Sprintf("resync dataset %s batch at offset %d stopped at document %d: %v", datasetID, pageOffset+start, start+started+skipped, err))
+					if failErr == nil {
+						failCode, failErr = code, err
 					}
-					continue
+					for _, docID := range batch[started+skipped:] {
+						single := &IngestOutcome{}
+						singleCode, singleErr := s.Ingest(ctx, &IngestDocumentRequest{
+							DocIDs:  []string{docID},
+							Run:     string(entity.TaskStatusRunning),
+							Delete:  deletePrevious,
+							Outcome: single,
+						})
+						started += len(single.Started)
+						skipped += len(single.Skipped)
+						if singleErr != nil {
+							common.Warn(fmt.Sprintf("resync dataset %s document %s failed: %v", datasetID, docID, singleErr))
+							if failErr == nil {
+								failCode, failErr = singleCode, singleErr
+							}
+						}
+					}
 				}
-				response.Started += len(batch)
-				response.Batches = append(response.Batches, ResyncBatch{Offset: pageOffset + start, Started: len(batch)})
+				response.Started += started
+				response.Failed += len(batch) - started - skipped
+				planned += started
+				if started > 0 {
+					response.Batches = append(response.Batches, ResyncBatch{Offset: pageOffset + start, Started: started})
+				}
 			}
 		}
 
@@ -186,6 +224,12 @@ func (s *DocumentService) ResyncDataset(ctx context.Context, datasetID string, r
 		}
 	}
 
+	// The batches all ran, so a failure is the answer only when the rebuild
+	// started nothing; otherwise Failed already reports it and the caller gets
+	// the counts of what did run.
+	if failErr != nil && response.Started == 0 {
+		return response, failCode, failErr
+	}
 	return response, common.CodeSuccess, nil
 }
 

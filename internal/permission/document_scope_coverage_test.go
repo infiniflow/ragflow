@@ -136,3 +136,53 @@ func TestDocumentScopeCoversAllDocuments(t *testing.T) {
 		}
 	})
 }
+
+// TestListReadableDocumentScope pins the coupling the elision rests on: the ids
+// and the coverage answer come from one call, and a candidate list — the other
+// way a caller narrows the readable set — never proves coverage.
+func TestListReadableDocumentScope(t *testing.T) {
+	valid := string(entity.StatusValid)
+	db := newDocumentScopeTestDB(t)
+	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.UserTenant{}); err != nil {
+		t.Fatalf("migrate permission tables: %v", err)
+	}
+	dataset := entity.Knowledgebase{
+		ID: "kb-1", UserID: "user-1", TenantID: "tenant-1", CreatedBy: "user-1",
+		Permission: string(entity.TenantPermissionMe), Status: &valid,
+	}
+	membership := entity.UserTenant{
+		ID: "membership-1", UserID: "user-1", TenantID: dataset.TenantID,
+		Role: string(RoleOwner), Status: &valid,
+	}
+	if err := db.Create(&dataset).Error; err != nil {
+		t.Fatalf("create dataset: %v", err)
+	}
+	if err := db.Create(&membership).Error; err != nil {
+		t.Fatalf("create membership: %v", err)
+	}
+	insertScopeTestDocument(t, db, "doc-1", dataset.ID, valid)
+	insertScopeTestDocument(t, db, "doc-2", dataset.ID, valid)
+
+	ctx := WithIdentity(context.Background(), "user-1", "tenant-1")
+	ids, covered, err := listReadableDocumentScope(ctx, db, []string{dataset.ID}, nil, 1)
+	if err != nil {
+		t.Fatalf("readable scope: %v", err)
+	}
+	if len(ids) != 2 {
+		t.Fatalf("ids = %v, want both readable documents", ids)
+	}
+	if !covered {
+		t.Fatal("every document row is readable, so the list covers the dataset")
+	}
+
+	ids, covered, err = listReadableDocumentScope(ctx, db, []string{dataset.ID}, []string{"doc-1"}, 1)
+	if err != nil {
+		t.Fatalf("readable scope with candidates: %v", err)
+	}
+	if len(ids) != 1 {
+		t.Fatalf("ids = %v, want the one candidate", ids)
+	}
+	if covered {
+		t.Fatal("a candidate list narrows the set, so it must not prove coverage")
+	}
+}

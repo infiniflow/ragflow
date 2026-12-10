@@ -185,3 +185,83 @@ func TestResyncDatasetSkipsDisabledDocuments(t *testing.T) {
 		t.Fatalf("disabled document got %d ingestion task(s), want 0", taskCount)
 	}
 }
+
+// TestResyncDatasetContinuesAfterAFailedBatch pins the promise that one
+// unreadable document does not abandon the rebuild. The failing row has no
+// storage location, and it sorts first, so it opens the first batch: a
+// stop-on-first-failure rule would never reach the 101 documents behind it.
+func TestResyncDatasetContinuesAfterAFailedBatch(t *testing.T) {
+	resyncTestSetup(t)
+	// insertTestDoc leaves the location empty, which the ingest path rejects
+	// before it queues a parse.
+	insertTestDoc(t, "doc-000-bad", "kb-1", 0, 0)
+	const good = 101
+	for i := 1; i <= good; i++ {
+		insertResyncDoc(t, fmt.Sprintf("doc-%03d", i))
+	}
+
+	svc, publisher := resyncTestService(t)
+	resp, code, err := svc.ResyncDataset(documentTestContext(t.Context()), "kb-1", &ResyncDatasetRequest{})
+	if err != nil {
+		t.Fatalf("ResyncDataset: %v", err)
+	}
+	if code != common.CodeSuccess {
+		t.Fatalf("code = %v, want success: one bad document must not fail the rebuild", code)
+	}
+	if resp.Started != good {
+		t.Fatalf("started = %d, want %d: the batches after the failure must still run", resp.Started, good)
+	}
+	if resp.Failed != 1 {
+		t.Fatalf("failed = %d, want 1", resp.Failed)
+	}
+	if len(publisher.messages) != good {
+		t.Fatalf("published %d messages, want %d", len(publisher.messages), good)
+	}
+}
+
+// TestResyncDatasetRefusesWhenNothingCanStart keeps the other half of that
+// promise: a rebuild that enqueued nothing still answers with the error.
+func TestResyncDatasetRefusesWhenNothingCanStart(t *testing.T) {
+	resyncTestSetup(t)
+	insertTestDoc(t, "doc-000-bad", "kb-1", 0, 0)
+
+	svc, publisher := resyncTestService(t)
+	resp, _, err := svc.ResyncDataset(documentTestContext(t.Context()), "kb-1", &ResyncDatasetRequest{})
+	if err == nil {
+		t.Fatal("expected an error when no document could be started")
+	}
+	if resp == nil || resp.Started != 0 || resp.Failed != 1 {
+		t.Fatalf("response = %+v, want started=0 failed=1 so the caller sees the counts", resp)
+	}
+	if len(publisher.messages) != 0 {
+		t.Fatalf("published %d messages, want none", len(publisher.messages))
+	}
+}
+
+// TestResyncDatasetDryRunReportsTruncationAcrossPages covers the limit budget:
+// the second page has to see the documents the first one already planned, or a
+// dry run reads the whole dataset and calls it complete.
+func TestResyncDatasetDryRunReportsTruncationAcrossPages(t *testing.T) {
+	resyncTestSetup(t)
+	const docs = 501 // just past resyncPageSize, so the run reaches a second page
+	for i := 0; i < docs; i++ {
+		insertResyncDoc(t, fmt.Sprintf("doc-%03d", i))
+	}
+
+	svc, publisher := resyncTestService(t)
+	dryRun := true
+	limit := 500
+	resp, code, err := svc.ResyncDataset(documentTestContext(t.Context()), "kb-1", &ResyncDatasetRequest{DryRun: &dryRun, Limit: &limit})
+	if err != nil {
+		t.Fatalf("ResyncDataset: %v", err)
+	}
+	if code != common.CodeSuccess {
+		t.Fatalf("code = %v, want success", code)
+	}
+	if !resp.Truncated {
+		t.Fatal("a limit of 500 over 501 documents truncates the run")
+	}
+	if resp.Started != 0 || len(publisher.messages) != 0 {
+		t.Fatalf("dry run started %d documents and published %d messages, want none", resp.Started, len(publisher.messages))
+	}
+}

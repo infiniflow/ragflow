@@ -609,6 +609,13 @@ func (h *DocumentHandler) ResyncDataset(c *gin.Context) {
 
 	result, code, err := h.documentService.ResyncDataset(ctx, datasetID, &req)
 	if err != nil {
+		// A rebuild that enqueued nothing still read the dataset and counted
+		// what it authorized and failed; the error envelope carries those counts
+		// in detail so the caller can see how far it got.
+		if result != nil {
+			common.RespondError(c, code, err.Error(), common.ResponseOptions{Detail: result})
+			return
+		}
 		common.RespondError(c, code, err.Error())
 		return
 	}

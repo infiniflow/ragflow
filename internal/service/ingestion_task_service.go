@@ -1149,9 +1149,12 @@ func (s *IngestionTaskService) RepublishStaleScheduledTasks(ctx context.Context,
 		kbCache = make(map[string]*entity.Knowledgebase)
 	}
 
-	nowMillis := time.Now().UnixMilli()
 	republished := 0
 	for _, task := range tasks {
+		// Read the clock per task: a batch can spend time publishing earlier
+		// rows, and a claim stamped with the batch start would already look
+		// stale to another ingestor by the time it was written.
+		nowMillis := time.Now().UnixMilli()
 		won, err := s.ingestionTaskDAO.ClaimStaleStatus(ctx, dao.DB, task.ID, common.SCHEDULED, beforeMillis, nowMillis)
 		if err != nil {
 			common.Warn(fmt.Sprintf("claim stranded SCHEDULED task %s: %v", task.ID, err))
