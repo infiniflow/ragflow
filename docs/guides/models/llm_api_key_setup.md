@@ -58,12 +58,6 @@ Bedrock API key authentication does not support rerank models.
 
 Use short-term Bedrock API keys for production whenever possible. Long-term keys remain valid until they expire or are deleted, so store them as secrets, restrict access to the RAGFlow instance, and rotate them regularly.
 
-#### XunFei Spark MaaS
-
-Select **XunFei Spark** and enter an API key from the [MaaS platform](https://maas.xfyun.cn/apikey). Keep the default endpoint, then add `spark-x2.6` or `spark-x2.6-4b` and verify the models available to your key.
-
-Both models support text chat, tool calling, and switching thinking on or off. Their sampling settings are fixed by the service at temperature `1` and top-p `0.95`; changing these settings in RAGFlow does not change sampling for these models. The output token limit includes reasoning tokens as well as the final answer. See the [official Chat API reference](https://maas.xfyun.cn/doc/guide/3%E3%80%81API%20%E6%8E%A5%E5%8F%A3/3.1%20%E6%98%9F%E7%81%AB%E6%A8%A1%E5%9E%8B%20API/3.1.1%20Chat.html) for details.
-
 ## Add Models to an Instance
 
 In the provider instance card, add and configure the models required by your business, such as large language models (LLMs), embedding models, vision-language models (VLMs), automatic speech recognition models (ASR), rerank models, and text-to-speech models (TTS).
