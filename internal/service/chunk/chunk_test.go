@@ -810,6 +810,25 @@ func TestListBuildsMatchTextExprForKeywords(t *testing.T) {
 	if got := matchText.ExtraOptions["minimum_should_match"]; got != 0.3 {
 		t.Fatalf("minimum_should_match = %#v, want 0.3", got)
 	}
+
+	engine.engineType = "infinity"
+	if _, err := svc.List(ctx, &service.ListChunksRequest{
+		DatasetID: datasetID,
+		DocID:     documentID,
+		Keywords:  "galaxies",
+	}); err != nil {
+		t.Fatalf("List() with Infinity: %v", err)
+	}
+	if len(engine.searchReq.MatchExprs) != 1 {
+		t.Fatalf("Infinity MatchExprs length = %d, want 1", len(engine.searchReq.MatchExprs))
+	}
+	matchText, ok = engine.searchReq.MatchExprs[0].(*types.MatchTextExpr)
+	if !ok {
+		t.Fatalf("Infinity MatchExprs[0] = %T, want *types.MatchTextExpr", engine.searchReq.MatchExprs[0])
+	}
+	if got := matchText.ExtraOptions["minimum_should_match"]; got != 0.0 {
+		t.Fatalf("Infinity minimum_should_match = %#v, want 0", got)
+	}
 }
 
 // TestListPassesChunkIDPrefixToTheEngine pins the partial id search: the prefix
@@ -2480,7 +2499,8 @@ func (e *addChunkTestEngine) Search(_ context.Context, req *types.SearchRequest)
 
 type listChunksSearchEngine struct {
 	parseTestDocEngine
-	searchReq *types.SearchRequest
+	engineType string
+	searchReq  *types.SearchRequest
 	// chunks optionally overrides the canned list rows.
 	chunks []map[string]interface{}
 }
@@ -2506,6 +2526,8 @@ func (e *getChunkTestEngine) GetChunk(_ context.Context, baseName, chunkID strin
 	}
 	return e.chunk, nil
 }
+
+func (e *listChunksSearchEngine) GetType() string { return e.engineType }
 
 func (e *listChunksSearchEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.searchReq = req

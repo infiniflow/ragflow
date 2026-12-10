@@ -973,7 +973,13 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 		if queryBuilder == nil {
 			queryBuilder = nlp.NewQueryBuilder()
 		}
-		if matchText, _ := queryBuilder.Question(keywords, "", 0.3, datasetLanguageOf(kb)); matchText != nil {
+		minMatch := 0.3
+		if engine.Type(s.docEngine) == engine.EngineInfinity {
+			// Infinity counts synonyms and field expansions as separate clauses.
+			// A keyword in any searchable field is enough to list the chunk.
+			minMatch = 0
+		}
+		if matchText, _ := queryBuilder.Question(keywords, "", minMatch, datasetLanguageOf(kb)); matchText != nil {
 			matchExprs = append(matchExprs, matchText)
 		}
 	}
