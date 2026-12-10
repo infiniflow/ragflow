@@ -1553,11 +1553,8 @@ func (s *ChatPipelineService) AsyncChat(
 				}
 				return nil
 			}
-			// Failover: a gp- group reference whose invocation fails before
-			// any delta reached the client (canRetry sees fullAnswer) flips
-			// its current member inactive and retries once on the next
-			// member. Once deltas have streamed the answer cannot be replayed
-			// on another model, so the error surfaces as-is.
+			// A group may fail over before emitting output or attempting
+			// tools. A tool-only round can leave fullAnswer empty.
 			driverErr = dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
 				func(context.Context) (*modelModule.ChatModel, error) { return chatDriver, nil },
 				func(ctx context.Context) (*modelModule.ChatModel, error) {
@@ -1577,7 +1574,7 @@ func (s *ChatPipelineService) AsyncChat(
 					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
 				},
 				func(m *modelModule.ChatModel) string { return m.ModelID },
-				func(error) bool { return fullAnswer == "" })
+				func(err error) bool { return fullAnswer == "" && !modelModule.IsToolChatReplayUnsafe(err) })
 			if driverErr != nil {
 				if ctx.Err() != nil {
 					return
@@ -1648,8 +1645,7 @@ func (s *ChatPipelineService) AsyncChat(
 			final.AudioBinary = nil
 			send(final)
 		} else {
-			// Non-streaming: get the answer synchronously, with gp- group
-			// failover (flip + re-resolve + retry once on invocation error).
+			// Non-streaming group failover is safe before tool dispatch.
 			var answer string
 			err := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
 				func(context.Context) (*modelModule.ChatModel, error) { return chatDriver, nil },
@@ -1676,7 +1672,7 @@ func (s *ChatPipelineService) AsyncChat(
 					return nil
 				},
 				func(m *modelModule.ChatModel) string { return m.ModelID },
-				nil)
+				func(err error) bool { return !modelModule.IsToolChatReplayUnsafe(err) })
 			timer.Exit(common.PhaseGenerateAnswer)
 
 			if err != nil {
