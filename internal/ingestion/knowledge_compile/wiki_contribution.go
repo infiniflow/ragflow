@@ -276,11 +276,11 @@ func buildWikiDocumentContribution(documentID string, products []kccommon.Produc
 func diffWikiDocumentContribution(previous, current wikiDocumentContribution) (map[string]struct{}, map[string]struct{}) {
 	previousByKey := make(map[string]wikiContributionPage, len(previous.Pages))
 	for _, page := range previous.Pages {
-		previousByKey[page.Key] = page
+		previousByKey[wikiContributionIdentity(page)] = page
 	}
 	currentByKey := make(map[string]wikiContributionPage, len(current.Pages))
 	for _, page := range current.Pages {
-		currentByKey[page.Key] = page
+		currentByKey[wikiContributionIdentity(page)] = page
 	}
 	affectedKeys := make(map[string]struct{})
 	affectedSlugs := make(map[string]struct{})
@@ -304,6 +304,22 @@ func diffWikiDocumentContribution(previous, current wikiDocumentContribution) (m
 		}
 	}
 	return affectedKeys, affectedSlugs
+}
+
+// wikiContributionIdentity returns the key a stored contribution page is
+// compared under. The identity is rebuilt from the recorded page type and slug
+// when both are present, so a page persisted under the old bare-slug key still
+// matches the same page after the storage slug gained its type prefix. Records
+// that predate the recorded fields keep their stored key: without a page type
+// there is nothing to rebuild from, and inventing one could hide a real removal.
+func wikiContributionIdentity(page wikiContributionPage) string {
+	if strings.TrimSpace(page.PageType) == "" {
+		return page.Key
+	}
+	if key := wikiPageIdentityKey(page.PageType, page.Slug); key != "" {
+		return key
+	}
+	return page.Key
 }
 
 func wikiContributionSignature(product kccommon.Product) string {

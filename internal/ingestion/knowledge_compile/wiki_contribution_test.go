@@ -128,3 +128,32 @@ func TestProcessBatchSkipsUnchangedWikiOnlyEvent(t *testing.T) {
 		t.Fatal("unchanged Wiki-only event initialized the dataset merge path")
 	}
 }
+
+func TestDiffWikiDocumentContributionMatchesALegacyBareSlugKey(t *testing.T) {
+	current := buildWikiDocumentContribution("doc-1", []kccommon.Product{wikiContributionTestProduct("cao-cao", "same content", "chunk-1")})
+	legacy := wikiDocumentContribution{DocumentID: "doc-1", Pages: []wikiContributionPage{{
+		Key:       "entity\x00cao-cao",
+		Slug:      "cao-cao",
+		PageType:  "entity",
+		Signature: current.Pages[0].Signature,
+	}}}
+	keys, slugs := diffWikiDocumentContribution(legacy, current)
+	if len(keys) != 0 || len(slugs) != 0 {
+		t.Fatalf("a legacy bare-slug key produced a phantom diff: keys=%v slugs=%v", keys, slugs)
+	}
+}
+
+func TestDiffWikiDocumentContributionKeepsAnUnreadableLegacyKey(t *testing.T) {
+	// Without a recorded page type the identity cannot be rebuilt, so the stored
+	// key stays authoritative: hiding a real removal would leave the page in the
+	// index after its contribution disappeared.
+	previous := wikiDocumentContribution{DocumentID: "doc-1", Pages: []wikiContributionPage{{
+		Key:       "entity\x00removed",
+		Slug:      "removed",
+		Signature: "old",
+	}}}
+	keys, _ := diffWikiDocumentContribution(previous, wikiDocumentContribution{DocumentID: "doc-1"})
+	if _, ok := keys["entity\x00removed"]; !ok || len(keys) != 1 {
+		t.Fatalf("a removal recorded under an unrebuilt key was not reported: keys=%v", keys)
+	}
+}

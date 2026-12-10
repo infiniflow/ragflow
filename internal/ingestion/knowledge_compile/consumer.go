@@ -1393,11 +1393,24 @@ func rewriteMergedWikiPages(ctx context.Context, tenant string, pages []kccommon
 func floatPtr(value float64) *float64 { return &value }
 
 func wikiPageMergeKey(product kccommon.Product) string {
-	slug := strings.TrimSpace(kccommon.MetaString(product.Meta, "slug"))
+	return wikiPageIdentityKey(
+		kccommon.MetaString(product.Meta, "page_type"),
+		kccommon.MetaString(product.Meta, "slug"),
+	)
+}
+
+// wikiPageIdentityKey builds the merge identity of a page from its page type and
+// slug. Callers that hold a stored contribution rebuild the identity from the
+// recorded fields instead of trusting the persisted key: a contribution written
+// before the storage slug carried its type prefix holds the old bare-slug key,
+// and comparing that against the prefixed key would classify a page that still
+// exists as vanished.
+func wikiPageIdentityKey(pageType, slug string) string {
+	slug = strings.TrimSpace(slug)
 	if slug == "" {
 		return ""
 	}
-	pageType := strings.TrimSpace(kccommon.MetaString(product.Meta, "page_type"))
+	pageType = strings.TrimSpace(pageType)
 	slug = kccommon.WikiPageStorageSlug(pageType, slug)
 	return strings.ToLower(pageType) + "\x00" + strings.ToLower(strings.Join(strings.Fields(slug), " "))
 }
