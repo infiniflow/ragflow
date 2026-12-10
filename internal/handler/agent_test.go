@@ -1224,6 +1224,30 @@ func TestAgentChatCompletions_NonStreamingReturnsTrace(t *testing.T) {
 	}
 }
 
+// A trace is passed through to the client, so its numbers have to survive the
+// round trip: an id above 2^53 would be rounded once it goes through float64.
+func TestAgentChatCompletions_TraceKeepsLargeIntegers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const bigID = "11099848653006015581"
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	body := `{"agent_id":"a1","query":"hello","stream":false,"return_trace":true}`
+	c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("user", &entity.User{ID: "u1"})
+	c.Set("user_id", "u1")
+
+	runner := &stubChatRunner{events: []canvas.RunEvent{
+		{Type: "node_finished", MessageID: "msg-1", SessionID: "sess-1", Data: `{"component_id":"c1","outputs":{"id":` + bigID + `}}`},
+		{Type: "message_end", MessageID: "msg-1", SessionID: "sess-1", Data: `{}`},
+	}}
+	(&AgentHandler{chatRunner: runner}).AgentChatCompletions(c)
+
+	if got := w.Body.String(); !strings.Contains(got, bigID) {
+		t.Fatalf("response body = %s, want the id %s kept verbatim", got, bigID)
+	}
+}
+
 type emptySessionCaptureRunner struct {
 	sessionID        string
 	trustedSessionID string

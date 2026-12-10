@@ -1331,7 +1331,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			finalAns = &copy
 		}
 		var evData map[string]any
-		if err := json.Unmarshal([]byte(ev.Data), &evData); err == nil {
+		if err := decodeJSONWithNumber(strings.NewReader(ev.Data), &evData); err == nil {
 			if ev.Type == "message" {
 				if c, ok := evData["content"].(string); ok {
 					fullContent += c
