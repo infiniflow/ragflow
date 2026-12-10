@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as XLSX from 'xlsx';
 
@@ -54,7 +55,6 @@ import {
 
 import {
   createWhitelistEntry,
-  deleteWhitelistEntry,
   importWhitelistFromExcel,
   listWhitelist,
   updateWhitelistEntry,
@@ -70,15 +70,24 @@ import useImportExcelForm, {
   ImportExcelFormData,
 } from './forms/import-excel-form';
 
-import NotFound from '@/ee/pages/admin/404';
-import useAdminVariables from '@/ee/pages/admin/hooks/use-admin-variables';
+import WhitelistPage from '@/ee/pages/admin/whitelist';
 
 const columnHelper = createColumnHelper<AdminService.ListWhitelistItem>();
 const globalFilterFn = createFuzzySearchFn<AdminService.ListWhitelistItem>([
   'email',
 ]);
 
-function AdminWhitelist() {
+export type AdminWhitelistProps = {
+  settings: ReactNode;
+  readOnly: boolean;
+  deleteEntry: (item: AdminService.ListWhitelistItem) => Promise<unknown>;
+};
+
+function AdminWhitelist({
+  settings,
+  readOnly,
+  deleteEntry,
+}: AdminWhitelistProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
 
@@ -132,7 +141,7 @@ function AdminWhitelist() {
   });
 
   const deleteWhitelistEntryMutation = useMutation({
-    mutationFn: (data: { email: string }) => deleteWhitelistEntry(data.email),
+    mutationFn: deleteEntry,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin/listWhitelist'] });
       setDeleteModalOpen(false);
@@ -195,6 +204,8 @@ function AdminWhitelist() {
               variant="transparent"
               size="icon"
               className="border-0"
+              aria-label={t('admin.editEmail')}
+              disabled={readOnly}
               onClick={() => {
                 setItemToMakeAction(row.original);
                 setEditModalOpen(true);
@@ -206,6 +217,8 @@ function AdminWhitelist() {
               variant="danger"
               size="icon"
               className="border-0"
+              aria-label={t('admin.deleteEmail')}
+              disabled={readOnly}
               onClick={() => {
                 setItemToMakeAction(row.original);
                 setDeleteModalOpen(true);
@@ -217,7 +230,7 @@ function AdminWhitelist() {
         ),
       }),
     ],
-    [t],
+    [readOnly, t],
   );
 
   const table = useReactTable({
@@ -240,10 +253,13 @@ function AdminWhitelist() {
         <Spotlight />
 
         <ScrollArea className="size-full">
-          <CardHeader className="space-y-0 flex flex-row justify-between items-center">
-            <CardTitle>{t('admin.whitelistManagement')}</CardTitle>
+          <CardHeader className="space-y-0 flex flex-row flex-wrap justify-between items-center gap-4">
+            <div className="flex flex-wrap items-center gap-4">
+              <CardTitle>{t('admin.whitelistManagement')}</CardTitle>
+              {settings}
+            </div>
 
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-4">
               <SearchInput
                 className="w-56 h-10 bg-bg-input border-border-button"
                 placeholder={t('header.search')}
@@ -264,6 +280,7 @@ function AdminWhitelist() {
               <Button
                 variant="outline"
                 className="h-10 px-4 dark:bg-bg-input dark:border-border-button text-text-secondary"
+                disabled={readOnly}
                 onClick={() => setImportModalOpen(true)}
               >
                 <LucideDownload />
@@ -272,6 +289,7 @@ function AdminWhitelist() {
 
               <Button
                 className="h-10 px-4"
+                disabled={readOnly}
                 onClick={() => setCreateModalOpen(true)}
               >
                 <LucidePlus />
@@ -354,7 +372,10 @@ function AdminWhitelist() {
       </Card>
 
       {/* Delete Confirmation Modal */}
-      <Dialog open={deleteModalOpen} onOpenChange={setDeleteModalOpen}>
+      <Dialog
+        open={!readOnly && deleteModalOpen}
+        onOpenChange={setDeleteModalOpen}
+      >
         <DialogContent
           onAnimationEnd={() => {
             if (!deleteModalOpen) {
@@ -391,9 +412,7 @@ function AdminWhitelist() {
               variant="destructive"
               onClick={() => {
                 if (itemToMakeAction) {
-                  deleteWhitelistEntryMutation.mutate({
-                    email: itemToMakeAction?.email,
-                  });
+                  deleteWhitelistEntryMutation.mutate(itemToMakeAction);
                 }
               }}
               disabled={deleteWhitelistEntryMutation.isPending}
@@ -406,7 +425,10 @@ function AdminWhitelist() {
       </Dialog>
 
       {/* Create Email Modal */}
-      <Dialog open={createModalOpen} onOpenChange={setCreateModalOpen}>
+      <Dialog
+        open={!readOnly && createModalOpen}
+        onOpenChange={setCreateModalOpen}
+      >
         <DialogContent
           onAnimationEnd={() => {
             if (!createModalOpen) {
@@ -450,7 +472,7 @@ function AdminWhitelist() {
       </Dialog>
 
       {/* Edit Email Modal */}
-      <Dialog open={editModalOpen} onOpenChange={setEditModalOpen}>
+      <Dialog open={!readOnly && editModalOpen} onOpenChange={setEditModalOpen}>
         <DialogContent
           onAnimationEnd={() => {
             if (!editModalOpen) {
@@ -502,7 +524,10 @@ function AdminWhitelist() {
       </Dialog>
 
       {/* Import Excel Modal */}
-      <Dialog open={importModalOpen} onOpenChange={setImportModalOpen}>
+      <Dialog
+        open={!readOnly && importModalOpen}
+        onOpenChange={setImportModalOpen}
+      >
         <DialogContent
           onAnimationEnd={() => {
             if (!importModalOpen) {
@@ -548,16 +573,6 @@ function AdminWhitelist() {
   );
 }
 
-function AdminWhitelistGuard() {
-  const { variables } = useAdminVariables();
-
-  const isWhitelistEnabled = !!variables.enable_whitelist?.value;
-
-  if (!isWhitelistEnabled) {
-    return <NotFound />;
-  }
-
-  return <AdminWhitelist />;
+export default function AdminWhitelistPage() {
+  return <WhitelistPage Page={AdminWhitelist} />;
 }
-
-export default AdminWhitelistGuard;
