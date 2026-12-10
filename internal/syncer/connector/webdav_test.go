@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -217,6 +218,24 @@ func TestWebDAVDownloadKeepsAProgressingBodyAlive(t *testing.T) {
 	}
 	if string(blob) != "ababababab" {
 		t.Fatalf("blob = %q, want %q", string(blob), "ababababab")
+	}
+}
+
+func TestWebDAVDownloadReadsWhenTheLimitIsMaxInt64(t *testing.T) {
+	withConnectorLoopbackTestHook(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "payload")
+	}))
+	defer server.Close()
+	client := &webdavClient{baseURL: server.URL, httpClient: &http.Client{}}
+
+	blob, err := client.download(context.Background(), server.URL+"/file", math.MaxInt64)
+	if err != nil {
+		t.Fatalf("download failed with an unbounded limit: %v", err)
+	}
+	if string(blob) != "payload" {
+		t.Fatalf("blob = %q, want %q", string(blob), "payload")
 	}
 }
 

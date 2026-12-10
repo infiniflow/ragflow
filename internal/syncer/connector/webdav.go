@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -55,7 +56,7 @@ var (
 	// arriving completes while a server that sends headers and then stalls is
 	// cut off instead of holding the sync run.
 	webdavBodyIdleTimeout = webdavRequestTimeout
-	webdavTextExtensions        = map[string]struct{}{
+	webdavTextExtensions  = map[string]struct{}{
 		".txt": {}, ".md": {}, ".mdx": {}, ".conf": {}, ".log": {}, ".json": {},
 		".csv": {}, ".tsv": {}, ".xml": {}, ".yml": {}, ".yaml": {}, ".sql": {},
 	}
@@ -477,7 +478,14 @@ func (c *webdavClient) download(ctx context.Context, fileURL string, limit int64
 	}
 	body := newIdleTimeoutReader(resp.Body, webdavBodyIdleTimeout, cancelDownload)
 	defer body.Stop()
-	blob, err := io.ReadAll(io.LimitReader(body, limit+1))
+	// One byte past the limit is what proves a body is oversized. At
+	// math.MaxInt64 that extra byte cannot exist, and limit+1 would overflow to
+	// a negative count, which makes LimitReader report EOF before reading.
+	readLimit := limit
+	if limit < math.MaxInt64 {
+		readLimit = limit + 1
+	}
+	blob, err := io.ReadAll(io.LimitReader(body, readLimit))
 	if err != nil {
 		return nil, err
 	}
