@@ -286,7 +286,15 @@ func diffWikiDocumentContribution(previous, current wikiDocumentContribution) (m
 	affectedSlugs := make(map[string]struct{})
 	for key, page := range currentByKey {
 		old, exists := previousByKey[key]
-		if exists && old.Signature == page.Signature {
+		// An unchanged page is a no-op only when it was also persisted under the
+		// identity it is compared by. A record stored before the storage slug
+		// gained its type prefix still carries the bare-slug key, so its row is
+		// keyed differently from the page the next merge writes: skipping it would
+		// leave the old row in place forever, and a read for the normalized slug
+		// would keep answering "page not found". Marking the normalized key as
+		// affected re-merges the page, which writes the replacement and then
+		// supersedes the legacy row.
+		if exists && old.Signature == page.Signature && old.Key == key {
 			continue
 		}
 		affectedKeys[key] = struct{}{}

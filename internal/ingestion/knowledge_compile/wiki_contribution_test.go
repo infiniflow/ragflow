@@ -129,7 +129,7 @@ func TestProcessBatchSkipsUnchangedWikiOnlyEvent(t *testing.T) {
 	}
 }
 
-func TestDiffWikiDocumentContributionMatchesALegacyBareSlugKey(t *testing.T) {
+func TestDiffWikiDocumentContributionMigratesALegacyBareSlugKey(t *testing.T) {
 	current := buildWikiDocumentContribution("doc-1", []kccommon.Product{wikiContributionTestProduct("cao-cao", "same content", "chunk-1")})
 	legacy := wikiDocumentContribution{DocumentID: "doc-1", Pages: []wikiContributionPage{{
 		Key:       "entity\x00cao-cao",
@@ -138,8 +138,31 @@ func TestDiffWikiDocumentContributionMatchesALegacyBareSlugKey(t *testing.T) {
 		Signature: current.Pages[0].Signature,
 	}}}
 	keys, slugs := diffWikiDocumentContribution(legacy, current)
+	// The stored row still answers to the bare-slug key while the next merge
+	// writes "entity/cao-cao": the page has to be re-merged, so the normalized
+	// key is affected work. The legacy key is not reported as vanished — its page
+	// still exists, it only needs to be re-keyed.
+	if _, ok := keys["entity\x00entity/cao-cao"]; !ok || len(keys) != 1 {
+		t.Fatalf("a legacy bare-slug key did not schedule its own migration: keys=%v", keys)
+	}
+	if _, ok := keys["entity\x00cao-cao"]; ok {
+		t.Fatalf("the legacy key was reported as vanished: keys=%v", keys)
+	}
+	if _, ok := slugs["entity/cao-cao"]; !ok || len(slugs) != 1 {
+		t.Fatalf("a legacy bare-slug key did not carry its storage slug: slugs=%v", slugs)
+	}
+}
+
+func TestDiffWikiDocumentContributionKeepsAnUnchangedCurrentKeyQuiet(t *testing.T) {
+	// The migration above must not fire for a page already persisted under its
+	// normalized identity: re-merging every unchanged page would rewrite the whole
+	// dataset on each event.
+	product := wikiContributionTestProduct("cao-cao", "same content", "chunk-1")
+	previous := buildWikiDocumentContribution("doc-1", []kccommon.Product{product})
+	current := buildWikiDocumentContribution("doc-1", []kccommon.Product{product})
+	keys, slugs := diffWikiDocumentContribution(previous, current)
 	if len(keys) != 0 || len(slugs) != 0 {
-		t.Fatalf("a legacy bare-slug key produced a phantom diff: keys=%v slugs=%v", keys, slugs)
+		t.Fatalf("an up-to-date key produced diff: keys=%v slugs=%v", keys, slugs)
 	}
 }
 
