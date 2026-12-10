@@ -1,6 +1,8 @@
 package charset
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -177,6 +179,15 @@ func TestDecodeToUTF8_UndeclaredKoreanAndChinese(t *testing.T) {
 		{"회의록: 2027 예산안 검토 완료", korean.EUCKR, "euc-kr"},
 		{"안녕하세요. 오늘 회의는 3시에 시작합니다. 참석자는 모두 자료를 미리 읽어 주세요.", korean.EUCKR, "euc-kr"},
 		{"똠방각하", korean.EUCKR, "euc-kr"},
+		{"완료", korean.EUCKR, "euc-kr"},
+		{"검토완료", korean.EUCKR, "euc-kr"},
+		{"제품", korean.EUCKR, "euc-kr"},
+		{"계약", korean.EUCKR, "euc-kr"},
+		{"날짜", korean.EUCKR, "euc-kr"},
+		{"대구", korean.EUCKR, "euc-kr"},
+		{"울산", korean.EUCKR, "euc-kr"},
+		{"세종", korean.EUCKR, "euc-kr"},
+		{"충북", korean.EUCKR, "euc-kr"},
 		{"中文", simplifiedchinese.GBK, "gb18030"},
 		{"北京", simplifiedchinese.GBK, "gb18030"},
 		{"价格", simplifiedchinese.GBK, "gb18030"},
@@ -184,6 +195,10 @@ func TestDecodeToUTF8_UndeclaredKoreanAndChinese(t *testing.T) {
 		{"你好，世界！", simplifiedchinese.GBK, "gb18030"},
 		{"版本", simplifiedchinese.GBK, "gb18030"},
 		{"登录", simplifiedchinese.GBK, "gb18030"},
+		{"面积", simplifiedchinese.GBK, "gb18030"},
+		{"老化", simplifiedchinese.GBK, "gb18030"},
+		{"地老", simplifiedchinese.GBK, "gb18030"},
+		{"工老", simplifiedchinese.GBK, "gb18030"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.text, func(t *testing.T) {
@@ -196,6 +211,13 @@ func TestDecodeToUTF8_UndeclaredKoreanAndChinese(t *testing.T) {
 				t.Errorf("DecodeToUTF8 = (%q, %q), want (%q, %q)", out, label, tt.text, tt.label)
 			}
 		})
+	}
+}
+
+func TestCommonAmbiguousHan(t *testing.T) {
+	const want = "c8f7a90155318c4eb44d01bd8bd6a8cda5bb651fc360af88c1af52566fc9eb6f"
+	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(commonAmbiguousHan))); got != want {
+		t.Errorf("commonAmbiguousHan SHA-256 = %s, want %s", got, want)
 	}
 }
 
