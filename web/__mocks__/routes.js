@@ -73,7 +73,6 @@ const Routes = {
   AdminServices: '/admin/services',
   AdminUserManagement: '/admin/users',
   AdminSandboxSettings: '/admin/sandbox-settings',
-  AdminWhitelist: '/admin/whitelist',
   AdminRoles: '/admin/roles',
   AdminMonitoring: '/admin/monitoring',
 };
