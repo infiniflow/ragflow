@@ -3124,14 +3124,17 @@ func TestTransitionFromRunReturnsTheRunItsCASStopped(t *testing.T) {
 	// callback is the only way to hit this window deterministically; the guard
 	// keeps the rebind itself from re-entering it.
 	rebound := false
+	var rebindErr error
+	var rebindRows int64
 	if err := db.Callback().Update().After("gorm:update").Register("test:rebind_after_stop", func(tx *gorm.DB) {
 		if rebound || tx.Statement.Table != "ingestion_task" {
 			return
 		}
 		rebound = true
-		tx.Session(&gorm.Session{NewDB: true}).Model(&entity.IngestionTask{}).
+		result := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.IngestionTask{}).
 			Where("id = ?", "task-1").
 			Updates(map[string]any{"status": common.CREATED, "pipeline_log_id": "run-b"})
+		rebindErr, rebindRows = result.Error, result.RowsAffected
 	}); err != nil {
 		t.Fatalf("register rebind callback: %v", err)
 	}
@@ -3146,6 +3149,19 @@ func TestTransitionFromRunReturnsTheRunItsCASStopped(t *testing.T) {
 	}
 	if !rebound {
 		t.Fatal("the rebind never ran: the test did not reach the window")
+	}
+	// Without these checks a failed rebind leaves the row at STOPPED/run-a, and
+	// an implementation that reloads the live row would pass the assertions
+	// below for the wrong reason.
+	if rebindErr != nil || rebindRows != 1 {
+		t.Fatalf("injected rebind = %d rows, err %v; want the live row rebound", rebindRows, rebindErr)
+	}
+	live, err := svc.GetTask(t.Context(), "task-1")
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if live.Status != common.CREATED || live.RunID() != "run-b" {
+		t.Fatalf("live task = %q/%q, want the replacement run CREATED/run-b", live.Status, live.RunID())
 	}
 	if stopped.Status != common.STOPPED {
 		t.Fatalf("snapshot status = %q, want %q", stopped.Status, common.STOPPED)

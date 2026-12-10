@@ -21,6 +21,19 @@ type transientTaskHandle struct {
 	limit       uint64
 	budgetKnown bool
 	delays      []time.Duration
+	// renewed receives one token on the first InProgress call, so a test can
+	// stop the worker only after the retry loop has renewed the delivery.
+	renewed chan struct{}
+}
+
+func (h *transientTaskHandle) InProgress() error {
+	if h.renewed != nil {
+		select {
+		case h.renewed <- struct{}{}:
+		default:
+		}
+	}
+	return h.fakeTaskHandle.InProgress()
 }
 
 func (h *transientTaskHandle) NackWithDelay(delay time.Duration) error {
@@ -194,12 +207,26 @@ func TestDeferTransientTaskKeepsMessageWhenTerminalWriteNeverLands(t *testing.T)
 	defer testutil.ReplaceDBForTest(t, nil)()
 
 	ingestor := newUnitIngestor("test", 1)
-	handle := &transientTaskHandle{delivered: 16, limit: 16, budgetKnown: true}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	handle := &transientTaskHandle{delivered: 16, limit: 16, budgetKnown: true, renewed: make(chan struct{}, 1)}
+	// The worker is stopped explicitly once the retry loop has renewed the
+	// delivery. A deadline can expire before the loop even starts on a loaded
+	// CI host, which would take the final attempt and Nack without renewing -
+	// the assertion below would then fail on a correct implementation.
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	taskCtx := newTransientTaskCtx(ctx, "task-1", "doc-1", handle)
 
-	if handled := ingestor.deferTransientTask(ctx, taskCtx, nil, errors.New("Infinity is initing")); !handled {
+	done := make(chan bool, 1)
+	go func() {
+		done <- ingestor.deferTransientTask(ctx, taskCtx, nil, errors.New("Infinity is initing"))
+	}()
+	select {
+	case <-handle.renewed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the retry loop never renewed the delivery")
+	}
+	cancel()
+	if handled := <-done; !handled {
 		t.Fatal("expected the nack fallback when the FAILED write cannot land")
 	}
 	if handle.nacks.Load() != 1 || handle.acks.Load() != 0 {
@@ -963,6 +990,44 @@ func TestCompleteTaskFinalizesTheSnapshotAfterAnUncertainCompletedWrite(t *testi
 	}
 	if completion.owned {
 		t.Fatal("a write this attempt did not make must not be claimed as its own ledger entry")
+	}
+}
+
+// The executor's DONE ledger write is best-effort. When it fails, the run's row
+// stays open while the status write lands; the retry that finds the task
+// COMPLETED must close that row, because nothing else will and the detail page
+// keeps showing a running entry for a finished run.
+func TestRunTaskClosesARunRowLeftOpenByALostCompletionResponse(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+
+	ownRun := "run-" + taskID
+	// The earlier attempt committed the status and lost its response; the
+	// executor never got to write the DONE row.
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("status", common.COMPLETED).Error; err != nil {
+		t.Fatalf("settle the task: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error { return nil }
+
+	outcome := ingestor.runTask(t.Context(), &entity.IngestionTask{
+		ID: taskID, DocumentID: docID, DatasetID: "kb-1", Status: common.RUNNING,
+		PipelineLogID: testutil.StrPtr(ownRun),
+	})
+	if !outcome.terminal {
+		t.Fatal("an already completed task must Ack instead of redelivering the message")
+	}
+
+	var run entity.PipelineOperationLog
+	if err := db.First(&run, "id = ?", ownRun).Error; err != nil {
+		t.Fatalf("load pipeline log: %v", err)
+	}
+	if run.OperationStatus != string(entity.TaskStatusDone) {
+		t.Fatalf("run operation status = %q, want %q", run.OperationStatus, entity.TaskStatusDone)
 	}
 }
 

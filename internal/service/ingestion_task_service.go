@@ -1121,33 +1121,87 @@ func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to
 // actually failed, so the caller can tell "the status moved on" (retry or
 // settle by status) from "the run is gone" (leave the task alone).
 func (s *IngestionTaskService) transitionRun(ctx context.Context, taskID, runID, to string) (*entity.IngestionTask, error) {
-	task, err := s.GetTask(ctx, taskID)
-	if err != nil {
-		return nil, err
+	attempts := 1
+	if runID == "" {
+		attempts = unboundTransitionAttempts
 	}
-	if err = validateTransition(task.Status, to); err != nil {
-		var transitionErr *InvalidTaskTransitionError
-		if errors.As(err, &transitionErr) {
-			return task, &InvalidTaskTransitionError{TaskID: taskID, From: transitionErr.From, To: transitionErr.To}
+	var task *entity.IngestionTask
+	for attempt := 0; attempt < attempts; attempt++ {
+		loaded, err := s.GetTask(ctx, taskID)
+		if err != nil {
+			return nil, err
 		}
-		return task, err
-	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrentAndRun(ctx, dao.DB, taskID, []string{task.Status}, runID, to)
-	if err != nil {
-		return nil, err
-	}
-	if !updated {
+		task = loaded
+		if err = validateTransition(task.Status, to); err != nil {
+			var transitionErr *InvalidTaskTransitionError
+			if errors.As(err, &transitionErr) {
+				return task, &InvalidTaskTransitionError{TaskID: taskID, From: transitionErr.From, To: transitionErr.To}
+			}
+			return task, err
+		}
+		// Fence on the binding the snapshot was read with, not only on the
+		// status: a re-parse that rebinds the task between the read above and
+		// this write would otherwise have its replacement run transitioned by
+		// a caller that never named it, while the returned snapshot still names
+		// the old run.
+		fence := task.PipelineLogID
 		if runID != "" {
-			if current, getErr := s.GetTask(ctx, taskID); getErr == nil {
-				if bindingErr := runBindingChanged(current, runID); bindingErr != nil {
-					return nil, bindingErr
+			fence = &runID
+		}
+		updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrentAndBinding(ctx, dao.DB, taskID, []string{task.Status}, fence, to)
+		if err != nil {
+			return nil, err
+		}
+		if !updated {
+			if runID != "" {
+				if current, getErr := s.GetTask(ctx, taskID); getErr == nil {
+					if bindingErr := runBindingChanged(current, runID); bindingErr != nil {
+						return nil, bindingErr
+					}
+				}
+				return nil, s.newTaskStatusConflictError(ctx, taskID, task.Status, to)
+			}
+			// Unfenced caller: a zero-row write means the row moved under the
+			// snapshot. A status change is the caller's answer; a binding change
+			// alone is not, so re-read and act on the run that is there now.
+			current, getErr := s.GetTask(ctx, taskID)
+			if getErr != nil {
+				return nil, getErr
+			}
+			if !statusInSet(current.Status, []string{task.Status}) {
+				return nil, &TaskStatusConflictError{
+					TaskID:        taskID,
+					ExpectedFrom:  task.Status,
+					AttemptedTo:   to,
+					ActualCurrent: current.Status,
 				}
 			}
+			continue
 		}
-		return nil, s.newTaskStatusConflictError(ctx, taskID, task.Status, to)
+		// The CAS also refreshed the row's update timestamps, and the stop API
+		// returns them to its caller. Re-read them only while the row still
+		// points at the binding this write moved: a re-parse that bound a
+		// replacement run in between would hand back that run's row.
+		if refreshed, getErr := s.GetTask(ctx, taskID); getErr == nil && bindingStillIs(refreshed, fence) {
+			refreshed.Status = to
+			return refreshed, nil
+		}
+		task.Status = to
+		return task, nil
 	}
-	task.Status = to
-	return task, nil
+	return nil, s.newTaskStatusConflictError(ctx, taskID, task.Status, to)
+}
+
+// bindingStillIs reports whether the task still points at the given binding. A
+// nil binding means "still unbound".
+func bindingStillIs(task *entity.IngestionTask, binding *string) bool {
+	if task == nil {
+		return false
+	}
+	if binding == nil {
+		return task.PipelineLogID == nil
+	}
+	return task.PipelineLogID != nil && *task.PipelineLogID == *binding
 }
 
 func (s *IngestionTaskService) CreateAndEnqueue(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {

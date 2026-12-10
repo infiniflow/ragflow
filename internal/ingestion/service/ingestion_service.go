@@ -1423,6 +1423,12 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 	if completion.owned {
 		e.recordTerminalPipelineLog(ctx, task, string(completion.status), "Task completed.")
 	}
+	// A run completed by an earlier attempt whose ledger row never closed gets
+	// that row closed now, with the duration measured from this run's claim:
+	// the executor's DONE write is the one that would have carried it.
+	if completion.closeRunLog {
+		e.recordTerminalPipelineLogAt(ctx, task, string(completion.status), "Task completed.", terminalDuration(claimAt))
+	}
 	if completion.owned || completion.snapshot {
 		e.markProgressTerminal(ctx, task, string(completion.status))
 	}
@@ -1475,14 +1481,7 @@ func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask, claimAt *tim
 	// Only a stamp read while the delivery still owned the run yields a
 	// measured duration. Without it the elapsed time is unknown, and writing
 	// zero would erase a duration an earlier progress flush already stored.
-	var duration *float64
-	if claimAt != nil {
-		elapsed := time.Since(*claimAt).Seconds()
-		if elapsed < 0 {
-			elapsed = 0
-		}
-		duration = &elapsed
-	}
+	duration := terminalDuration(claimAt)
 	changed, err := dao.NewDocumentDAO().ResetRunProgress(ctx, e.deps.DB, task.DocumentID, dao.RunProgressFence{
 		TaskID:  task.ID,
 		RunID:   task.RunID(),
@@ -1496,6 +1495,21 @@ func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask, claimAt *tim
 		common.Info(fmt.Sprintf("document %s no longer carries the claim of task %s; leaving its progress alone", task.DocumentID, task.ID))
 	}
 	return true
+}
+
+// terminalDuration converts a claim stamp read while the delivery still owned
+// the run into the run's measured duration. Nil means the elapsed time is
+// unknown, and writing zero would erase a value an earlier progress flush
+// already stored.
+func terminalDuration(claimAt *time.Time) *float64 {
+	if claimAt == nil {
+		return nil
+	}
+	elapsed := time.Since(*claimAt).Seconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	return &elapsed
 }
 
 // resetRunGauge clears the gauge before the message is settled. The delivery
@@ -1521,10 +1535,18 @@ var gaugeResetRetryDelays = []time.Duration{250 * time.Millisecond, time.Second}
 // this delivery has nothing left to settle; owned reports that this delivery
 // wrote the run's terminal ledger entry; snapshot reports that the progress
 // snapshot for the claimed run still has to be finalized to status.
+// completionOutcome reports what a completion attempt wrote and what it still
+// has to finalize.
 type completionOutcome struct {
 	status   entity.TaskStatus
 	owned    bool
 	snapshot bool
+	// closeRunLog marks a run whose status was already COMPLETED by an earlier
+	// attempt but whose ledger row may still be open: the executor's DONE write
+	// is best-effort, so a failed one leaves the row open while the status
+	// write still lands. Closing it is a CAS on the open status, so it is
+	// idempotent and never adds a second entry when the executor did write.
+	closeRunLog bool
 }
 
 // completeTask persists the task's terminal status after a successful pipeline.
@@ -1636,8 +1658,10 @@ func (e *Ingestor) settleToTerminal(ctx context.Context, claimed *entity.Ingesti
 		// and lost its response, or a duplicate delivery of the same message
 		// landed first. Both leave the snapshot to finalize for this run, and
 		// neither earns a second ledger entry - the executor already wrote the
-		// DONE entry when the pipeline finished.
-		return completionOutcome{status: entity.TaskStatusDone, snapshot: true}, nil
+		// DONE entry when the pipeline finished. That write is best-effort
+		// though, so the row is closed again here: the write is a CAS on the
+		// open status, which leaves an entry the executor did write untouched.
+		return completionOutcome{status: entity.TaskStatusDone, snapshot: true, closeRunLog: true}, nil
 	case common.STOPPED:
 		return completionOutcome{status: entity.TaskStatusCancel}, nil
 	case common.FAILED:
@@ -1702,6 +1726,10 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 		if e.leaseAbandoned(hb) {
 			// Lease abandoned at shutdown: Nack explicitly so the broker
 			// redelivers promptly (BackOff) instead of idling until AckWait.
+			// The heartbeat is joined first for the same reason the ordinary
+			// settlement joins it: a renewal still in flight would otherwise
+			// race the Nack and could extend a lease this worker is giving up.
+			hb.Stop()
 			if taskCtx.Handle != nil {
 				if err := taskCtx.Handle.Nack(); err != nil {
 					common.Error(fmt.Sprintf("nack task %s after lease abandonment", taskCtx.IngestionTask.ID), err)
@@ -1805,7 +1833,11 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 				settledStatus, settledMessage = string(entity.TaskStatusCancel), "Task stopped by user."
 			}
 			if settledStatus != "" {
-				e.recordTerminalPipelineLog(ctx, task, settledStatus, settledMessage)
+				// The duration comes from the claim stamp read above, not from
+				// the document: this branch can settle a run that never flushed
+				// progress, and the row would then record zero for a run that
+				// ran for minutes.
+				e.recordTerminalPipelineLogAt(ctx, task, settledStatus, settledMessage, terminalDuration(claimAt))
 				// The snapshot store rejects a terminal write whose attempt
 				// token does not match the one the run opened, and that token
 				// lives on taskCtx.Ctx - not on the root context this
@@ -2232,6 +2264,16 @@ func (e *Ingestor) publishPendingCompileEvent(ctx context.Context, task *entity.
 }
 
 func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, causes ...error) {
+	e.recordTerminalPipelineLogAt(ctx, ingestionTask, status, message, nil, causes...)
+}
+
+// recordTerminalPipelineLogAt is recordTerminalPipelineLog with the run's
+// measured duration. The log row otherwise copies the document's current
+// process_duration, which a run that never flushed progress leaves at zero -
+// and once the run is terminal the progress API reads the row's value, so the
+// row has to carry the duration the terminal reset is about to write to the
+// document. A nil duration keeps the document's value.
+func (e *Ingestor) recordTerminalPipelineLogAt(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, duration *float64, causes ...error) {
 	if ingestionTask == nil || status == "" {
 		return
 	}
@@ -2265,6 +2307,7 @@ func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask 
 		PipelineVersionID: versionID,
 		Status:            status,
 		PipelineLogID:     *ingestionTask.PipelineLogID,
+		TerminalDuration:  duration,
 	}
 	if err := taskpkg.RecordPipelineLog(ctx, e.deps.DB, input); err != nil {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s document %s: %v", ingestionTask.ID, ingestionTask.DocumentID, err))

@@ -399,7 +399,13 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 	var info *jetstream.ConsumerInfo
 	var infoErr error
 	if info, infoErr = consumer.Info(ctx); infoErr != nil {
+		// The handle caches the consumer info it was created or looked up with,
+		// and that copy carries the broker's own delivery limit. Falling back to
+		// it keeps a reattached consumer's budget known when only the live read
+		// failed; reporting zero there would make the runner treat the lane as
+		// unbudgeted and never settle a task at its limit.
 		common.Warn(fmt.Sprintf("failed to read consumer delivery limit: %v", infoErr))
+		info = consumer.CachedInfo()
 	}
 	return consumer, resolveDeliveryLimit(confirmed, info), nil
 }
