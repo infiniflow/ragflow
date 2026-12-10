@@ -181,7 +181,6 @@ func NewDifyRetrievalHandler(
 }
 
 // Retrieval handles POST/GET /api/v1/dify/retrieval.
-// Matches Python: api/apps/restful_apis/dify_retrieval_api.py::retrieval()
 func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 	_, errCode, errMsg := GetUser(c)
 	if errCode != common.CodeSuccess {

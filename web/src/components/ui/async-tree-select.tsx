@@ -214,7 +214,7 @@ export function AsyncTreeSelect({
             >
               <div
                 className={cn(
-                  'flex justify-between items-center hover:bg-accent py-0.5 px-1 rounded-md',
+                  'flex justify-between items-center hover:bg-card-soft py-0.5 px-1 rounded-xl',
                   { 'bg-bg-card': value === x.id },
                 )}
               >

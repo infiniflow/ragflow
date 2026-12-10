@@ -27,7 +27,7 @@ import (
 )
 
 // BaseModel base model
-// All time fields are nullable to match Python Peewee model (null=True)
+// All time fields are nullable to represent unset timestamps.
 type BaseModel struct {
 	CreateTime *int64     `gorm:"column:create_time;index" json:"create_time,omitempty"`
 	CreateDate *time.Time `gorm:"column:create_date;index" json:"create_date,omitempty"`

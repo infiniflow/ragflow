@@ -27,6 +27,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"ragflow/internal/license"
+	"strings"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/dsl"
@@ -41,28 +43,23 @@ import (
 )
 
 // BotService coordinates chatbot + agentbot reads and the matching
-// completion paths. Mirrors the Python
-// `api/db/services/conversation_service.py::async_iframe_completion`
-// + `api/db/services/canvas_service.py::completion` flow but stays
-// stateless — it does not own the LLM or canvas runner; it just
-// sequences them.
+// completion paths. It stays stateless — it does not own the LLM or
+// canvas runner; it just sequences them.
 type BotService struct {
-	chatDAO             *dao.ChatSessionDAO
-	canvasDAO           *dao.UserCanvasDAO
-	api4ConversationDAO *dao.API4ConversationDAO
-	agentService        *AgentService
-	pipeline            *ChatPipelineService
+	chatDAO      *dao.ChatSessionDAO
+	canvasDAO    *dao.UserCanvasDAO
+	agentService *AgentService
+	pipeline     chatPipelineRunner
 }
 
 // NewBotService wires a fresh BotService. agentSvc is required for
 // AgentbotCompletion and is nullable in unit tests.
 func NewBotService(agentSvc *AgentService) *BotService {
 	return &BotService{
-		chatDAO:             dao.NewChatSessionDAO(),
-		canvasDAO:           dao.NewUserCanvasDAO(),
-		api4ConversationDAO: dao.NewAPI4ConversationDAO(),
-		agentService:        agentSvc,
-		pipeline:            NewChatPipelineService(),
+		chatDAO:      dao.NewChatSessionDAO(),
+		canvasDAO:    dao.NewUserCanvasDAO(),
+		agentService: agentSvc,
+		pipeline:     NewChatPipelineService(),
 	}
 }
 
@@ -88,10 +85,9 @@ func (s *BotService) ChatbotInfo(ctx context.Context, dialogID string) (
 		return "", "", "", "", false, ec, err
 	}
 	pc := dialog.PromptConfig
-	// Defensive lookups mirroring python's
-	// dialog.prompt_config.get("prologue", "") and
-	// resolveWebSearchProvider(dialog.prompt_config) != nil
-	// semantics. A hard type assertion here would panic on a missing
+	// Defensive lookups mirror dialog.prompt_config.get("prologue", "")
+	// and resolveWebSearchProvider(dialog.prompt_config) != nil semantics.
+	// A hard type assertion here would panic on a missing
 	// or non-string prologue field — this endpoint is public over
 	// persisted JSON config and the schema is not guaranteed.
 	prologue = stringFromMap(pc, "prologue")
@@ -101,8 +97,7 @@ func (s *BotService) ChatbotInfo(ctx context.Context, dialogID string) (
 
 // AgentbotInputs returns the public metadata of an agentbot canvas.
 //
-// Mirrors the python `bot_api.py::agentbot_inputs` handler. The
-// authorisation check is the same IDOR guard the production
+// The authorisation check is the same IDOR guard the production
 // AgentService uses (canvas must be visible to the requesting user).
 func (s *BotService) AgentbotInputs(ctx context.Context, agentID string) (
 	title, avatar, prologue, mode string, inputs map[string]any,
@@ -157,6 +152,7 @@ func (s *BotService) AgentbotCompletion(
 		return nil, common.CodeDataError, err
 	}
 	userInput := NormalizeAgentInput(question, req.UserInput)
+	ctx = context.WithValue(ctx, agentEmbedWebContextKey{}, true)
 	var ch <-chan canvas.RunEvent
 	if req.Release != nil && *req.Release {
 		ch, err = s.agentService.runReleasedAgent(ctx, agentID,
@@ -171,6 +167,20 @@ func (s *BotService) AgentbotCompletion(
 	return ch, common.CodeSuccess, nil
 }
 
+type agentEmbedWebContextKey struct{}
+
+var errEmbedWebSessionReadOnly = errors.New("web embed sessions are read-only")
+
+const embedWebSessionNamePrefix = "(embed web)"
+
+func embedWebSessionName(subject string) string {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return embedWebSessionNamePrefix
+	}
+	return utility.TruncateRunes(embedWebSessionNamePrefix+" "+subject, common.NameLimit255)
+}
+
 // AgentbotLogs returns the stored execution timeline for an agentbot run.
 // Access is scoped to the caller's accessible tenants, matching the Python
 // agent_bot_logs endpoint.
@@ -180,7 +190,7 @@ func (s *BotService) AgentbotLogs(ctx context.Context, agentID, messageID string
 		return nil, common.CodeDataError, err
 	}
 	if IsIngestionCanvas(cv) && !IngestionPipelinePreviewEnabled() {
-		return nil, common.CodeForbidden, utility.ErrFeatureDisabled
+		return nil, common.CodeForbidden, license.ErrFeatureDisabled
 	}
 	payload, err := kvrocks.Get().Get(ctx, runlog.Key(agentID, messageID))
 	if err != nil {
@@ -199,8 +209,7 @@ func (s *BotService) AgentbotLogs(ctx context.Context, agentID, messageID string
 // AgentbotCompletionRequest is the request body for
 // /api/v1/agentbots/<agent_id>/completions. We intentionally accept
 // the same fields the production /agents/chat/completions handler
-// accepts; the URL-bound agent_id is the authoritative canvas id
-// (matches python bot_api.py:159).
+// accepts; the URL-bound agent_id is the authoritative canvas id.
 type AgentbotCompletionRequest struct {
 	Messages  []map[string]interface{} `json:"messages,omitempty"`
 	SessionID string                   `json:"session_id"`
@@ -229,9 +238,8 @@ type ChatbotCompletionRequest struct {
 	Question  string                   `json:"question"`
 	Stream    bool                     `json:"stream"`
 	Inputs    map[string]any           `json:"inputs"`
-	// Quote controls citation generation. Nil means "absent" —
-	// python bot_api.py defaults it to False for chatbot
-	// completions, so the service layer mirrors that.
+	// Quote controls citation generation. Nil means "absent" and
+	// defaults to false for chatbot completions.
 	Quote *bool `json:"quote"`
 	// Reasoning / Internet arrive as bool OR 0/1 number depending on the
 	// widget. Internet is normalised by normalizeInternetFlag before reaching

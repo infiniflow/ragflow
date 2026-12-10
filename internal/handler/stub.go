@@ -22,11 +22,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"ragflow/internal/license"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
-	"ragflow/internal/utility"
 
 	"github.com/gin-gonic/gin"
 )
@@ -34,6 +34,8 @@ import (
 func filterSearchResponse(*gin.Context, *[]map[string]interface{}, *[]map[string]interface{}) bool {
 	return true
 }
+
+func (*ProviderHandler) requireModelProviderFeature(*gin.Context) bool { return true }
 
 func filterDifyRecords(context.Context, []difyRecord) error { return nil }
 
@@ -105,12 +107,6 @@ func (h *ProviderHandler) RemoveModelFromGroup(c *gin.Context) {
 func (h *StatsHandler) GetModelStats(c *gin.Context) { eeNotImplemented(c, "GetModelStats") }
 func (h *StatsHandler) GetGroupStats(c *gin.Context) { eeNotImplemented(c, "GetGroupStats") }
 
-// eeDocAnalyzers is the provider hook consumed by docAnalyzers. This tree
-// contributes no additional backends, so it reports an empty list.
-func eeDocAnalyzers(_ context.Context) []DocAnalyzerInfo {
-	return nil
-}
-
 func documentOperatorPermissions(context.Context, []*entity.DocumentListItem) (map[string]int32, error) {
 	return nil, nil
 }
@@ -124,7 +120,7 @@ type pipelinePreviewHandler struct{}
 func (h *AgentHandler) initPipelinePreview() {}
 
 func (h *AgentHandler) runPipelinePreview(c *gin.Context, _ *entity.User, _ *agentChatCompletionsRequest) {
-	respondFeatureDisabled(c, utility.ErrFeatureDisabled)
+	respondFeatureDisabled(c, license.ErrFeatureDisabled)
 }
 
 func (h *AgentHandler) mergePipelinePreviewResult(context.Context, string, string, any) {}
@@ -138,4 +134,11 @@ func filterLicensedPipelines(catalog *pipelinepkg.BuiltinPipelineListResponse) *
 // and the request body is not read at all.
 func parserConfigDefaultsFromRequest(_ *gin.Context) (entity.JSONMap, error) {
 	return nil, nil
+}
+
+// recordWikiPageEditVersionEE does nothing in the community edition: wiki page
+// history is an enterprise feature, and the page body itself was already saved
+// by the caller.
+func recordWikiPageEditVersionEE(_ context.Context, _ wikiPageEditVersionInput) error {
+	return nil
 }

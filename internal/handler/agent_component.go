@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"ragflow/internal/license"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -44,9 +45,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/permission"
 	"ragflow/internal/service"
-	"ragflow/internal/utility"
 )
 
 // GetComponentInputForm GET /api/v1/agents/:canvas_id/components/:component_id/input-form
@@ -113,8 +112,8 @@ func (h *AgentHandler) componentInputForm(ctx context.Context, dslMap map[string
 
 // DebugComponent handles POST /api/v1/agents/:canvas_id/components/:component_id/debug.
 // It flattens params.*.value into component inputs and returns the debug outputs.
-// An Agent request with include_model_inputs=true requires update permission and
-// wraps outputs with request-local model-input diagnostics, including on failure.
+// Agent debug requires read access. include_model_inputs adds request-local
+// model-input diagnostics without requiring write access.
 func (h *AgentHandler) DebugComponent(c *gin.Context) {
 	common.StartOperationLog(c, "request_agent_component_debug")
 	defer common.FinishOperationLog(c)
@@ -128,6 +127,15 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 	componentID := c.Param("component_id")
 	if canvasID == "" || componentID == "" {
 		common.RespondError(c, common.CodeArgumentError, "`canvas_id` and `component_id` are required.")
+		return
+	}
+	cv, err := h.loader.LoadCanvasByID(c.Request.Context(), canvasID)
+	if err != nil {
+		if errors.Is(err, dao.ErrUserCanvasNotFound) {
+			common.RespondError(c, common.CodeOperatingError, canvasNoAccessMessage)
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
 		return
 	}
 
@@ -153,18 +161,8 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		return
 	}
 
-	cv, err := h.loader.LoadCanvasByID(c.Request.Context(), canvasID)
-	if err != nil {
-		if errors.Is(err, dao.ErrUserCanvasNotFound) {
-			common.RespondError(c, common.CodeOperatingError, canvasNoAccessMessage)
-			return
-		}
-		common.RespondError(c, common.CodeServerError, err.Error())
-		return
-	}
-
 	if service.IsIngestionCanvas(cv) && !service.IngestionPipelinePreviewEnabled() {
-		respondFeatureDisabled(c, utility.ErrFeatureDisabled)
+		respondFeatureDisabled(c, license.ErrFeatureDisabled)
 		return
 	}
 
@@ -209,14 +207,6 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 	if includeModelInputs {
 		if _, ok := comp.(*component.AgentComponent); !ok {
 			common.RespondError(c, common.CodeArgumentError, "Model inputs are available only for Agent components.")
-			return
-		}
-		if err := permission.NewDatabaseChecker(dao.DB).CheckResource(c.Request.Context(), permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID}, permission.OperationUpdate); err != nil {
-			if errors.Is(err, permission.ErrResourceNotFound) || errors.Is(err, permission.ErrPermissionDenied) {
-				common.RespondError(c, common.CodeOperatingError, canvasNoAccessMessage)
-			} else {
-				common.RespondError(c, common.CodeServerError, err.Error())
-			}
 			return
 		}
 	}

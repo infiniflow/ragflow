@@ -15,6 +15,7 @@
  */
 
 import classNames from 'classnames';
+import { XlsPreview } from './xls-preview';
 import { useFetchExcel } from './hooks';
 
 interface ExcelCsvPreviewerProps {
@@ -24,7 +25,7 @@ interface ExcelCsvPreviewerProps {
   positions?: number[][];
 }
 
-export const ExcelCsvPreviewer: React.FC<ExcelCsvPreviewerProps> = ({
+const WorkbookPreview: React.FC<ExcelCsvPreviewerProps> = ({
   className,
   url,
   positions,
@@ -41,3 +42,14 @@ export const ExcelCsvPreviewer: React.FC<ExcelCsvPreviewerProps> = ({
     ></div>
   );
 };
+
+export function ExcelCsvPreviewer({
+  fileType,
+  ...props
+}: ExcelCsvPreviewerProps & { fileType: string }) {
+  return fileType === 'xls' ? (
+    <XlsPreview key={props.url} {...props} />
+  ) : (
+    <WorkbookPreview {...props} />
+  );
+}

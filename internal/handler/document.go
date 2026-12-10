@@ -352,9 +352,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -375,9 +373,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 
 	var req document.UpdateDocumentRequest
 	if err = c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -409,9 +405,7 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -431,15 +425,11 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	}
 
 	if err = h.documentService.DeleteDocument(ctx, id); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "deleted successfully",
-	})
+	common.RespondSuccess(c, nil, "deleted successfully")
 }
 
 // DeleteDocuments handles DELETE /api/v1/datasets/:dataset_id/documents
@@ -1417,6 +1407,9 @@ func (h *DocumentHandler) Ingest(c *gin.Context) {
 		}
 	}
 	if code, err := h.documentService.Ingest(ctx, &req); err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		common.RespondError(c, code, err.Error())
 		return
 	}
@@ -1446,6 +1439,9 @@ func (h *DocumentHandler) ListIngestionTasks(c *gin.Context) {
 	}
 	parseResult, err = h.documentService.ListIngestionTasks(ctx, req.DatasetID, 0, 0)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, IngestionTaskErrorCode(err), err.Error())
 		return
 	}
@@ -1488,6 +1484,9 @@ func (h *DocumentHandler) StartIngestionTask(c *gin.Context) {
 
 	parseResult, err := h.documentService.IngestDocuments(ctx, datasetID, req.DocumentIDs)
 	if err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		if respondPermissionErrorIf(c, err, false) {
 			return
 		}
@@ -1555,6 +1554,9 @@ func (h *DocumentHandler) RemoveIngestionTasks(c *gin.Context) {
 
 	deletedTasks, err := h.documentService.RemoveIngestionTasks(ctx, req.Tasks)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, IngestionTaskErrorCode(err), err.Error())
 		return
 	}
@@ -2020,10 +2022,17 @@ func parseMetadataUpdates(raw interface{}) ([]document.MetadataUpdate, string) {
 		if key == "" {
 			return nil, "Each update requires key and value."
 		}
-		valueType, _ := m["valueType"].(string)
+		// An explicit null clears the field; a missing "value" is a malformed
+		// update, not a clear. The two arrive as the same nil here, so the
+		// presence of the key is what tells them apart.
+		value, hasValue := m["value"]
+		if !hasValue {
+			return nil, `Each update requires key and value; send "value": null to clear the field.`
+		}
+		valueType, _ := m["value_type"].(string)
 		updates = append(updates, document.MetadataUpdate{
 			Key:       key,
-			Value:     m["value"],
+			Value:     value,
 			Match:     m["match"],
 			ValueType: valueType,
 		})

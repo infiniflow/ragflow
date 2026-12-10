@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -49,7 +50,10 @@ func (f *fakeSearchDatasetsService) SearchDatasets(ctx context.Context, req *ser
 
 func TestDatasetsHandlerSearchDataset(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	fake := &fakeSearchDatasetService{resp: &service.SearchDatasetsResponse{Total: 1}}
+	fake := &fakeSearchDatasetService{resp: &service.SearchDatasetsResponse{
+		Chunks: []map[string]interface{}{{"content": "chunk text", "content_ltks": "chunk text tokens", "content_sm_ltks": "fine tokens"}},
+		Total:  1,
+	}}
 	h := &DatasetsHandler{searchDatasetService: fake}
 
 	rec := httptest.NewRecorder()
@@ -91,6 +95,10 @@ func TestDatasetsHandlerSearchDataset(t *testing.T) {
 	}
 	if body["code"] != float64(common.CodeSuccess) {
 		t.Fatalf("code=%v want=%d", body["code"], common.CodeSuccess)
+	}
+	data, _ := body["data"].(map[string]interface{})
+	if !reflect.DeepEqual(data["chunks"], []interface{}{map[string]interface{}{"content": "chunk text"}}) {
+		t.Fatalf("unexpected response chunks: %v", data["chunks"])
 	}
 }
 
@@ -166,7 +174,10 @@ func TestDatasetsHandlerSearchDatasetParseErrorUsesArgumentEnvelope(t *testing.T
 
 func TestDatasetsHandlerSearchDatasetsSuccess(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	fake := &fakeSearchDatasetsService{resp: &service.SearchDatasetsResponse{Total: 2}}
+	fake := &fakeSearchDatasetsService{resp: &service.SearchDatasetsResponse{
+		Chunks: []map[string]interface{}{{"content": "chunk text", "content_ltks": "chunk text tokens", "content_sm_ltks": "fine tokens"}},
+		Total:  2,
+	}}
 	h := &DatasetsHandler{searchDatasetsService: fake}
 
 	rec := httptest.NewRecorder()
@@ -197,6 +208,10 @@ func TestDatasetsHandlerSearchDatasetsSuccess(t *testing.T) {
 	body := decodeSearchResponse(t, rec)
 	if body["code"] != float64(common.CodeSuccess) {
 		t.Fatalf("code=%v want=%d body=%s", body["code"], common.CodeSuccess, rec.Body.String())
+	}
+	data, _ := body["data"].(map[string]interface{})
+	if !reflect.DeepEqual(data["chunks"], []interface{}{map[string]interface{}{"content": "chunk text"}}) {
+		t.Fatalf("unexpected response chunks: %v", data["chunks"])
 	}
 }
 

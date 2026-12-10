@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
 )
@@ -50,11 +51,32 @@ type SearchDetailRow struct {
 
 // ListByResourceIDs lists authorized Search Apps with optional resource-owner filtering and pagination.
 func (dao *SearchDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, resourceIDs, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string) ([]*entity.SearchListItem, int64, error) {
-	var searches []*entity.SearchListItem
-	var total int64
 	if len(resourceIDs) == 0 {
 		return []*entity.SearchListItem{}, 0, nil
 	}
+	return dao.listByScope(ctx, db, func(query *gorm.DB) *gorm.DB {
+		return query.Where("search.id IN ?", resourceIDs)
+	}, ownerIDs, page, pageSize, terms, keywords)
+}
+
+// ListByQueryScope applies the permission scope before counting and paginating.
+func (dao *SearchDAO) ListByQueryScope(ctx context.Context, db *gorm.DB, scope permission.QueryScope, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string) ([]*entity.SearchListItem, int64, error) {
+	return dao.listByScope(ctx, db, scope.Apply, ownerIDs, page, pageSize, terms, keywords)
+}
+
+func (dao *SearchDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.SearchOwnerFilter, error) {
+	owners := make([]*entity.SearchOwnerFilter, 0)
+	err := query.WithContext(ctx).Model(&entity.Search{}).
+		Select("search.user_id as id, owner.nickname as label, COUNT(*) as count").
+		Joins("LEFT JOIN user AS owner ON search.user_id = owner.id").
+		Group("search.user_id, owner.nickname").
+		Scan(&owners).Error
+	return owners, err
+}
+
+func (dao *SearchDAO) listByScope(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string) ([]*entity.SearchListItem, int64, error) {
+	var searches []*entity.SearchListItem
+	var total int64
 
 	// Load the resource owner's nickname and the tenant avatar independently.
 	query := db.WithContext(ctx).Model(&entity.Search{}).
@@ -66,7 +88,7 @@ func (dao *SearchDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, resour
 		Joins("LEFT JOIN user AS owner ON search.user_id = owner.id").
 		Joins("LEFT JOIN user AS tenant ON search.tenant_id = tenant.id")
 
-	query = query.Where("search.id IN ? AND search.status = ?", resourceIDs, "1")
+	query = applyScope(query.Where("search.status = ?", "1"))
 	if len(ownerIDs) > 0 {
 		query = query.Where("search.user_id IN ?", ownerIDs)
 	}

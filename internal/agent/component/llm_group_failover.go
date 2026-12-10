@@ -51,12 +51,12 @@ type chatGroupFailover struct {
 // name and credentials. Messages and sampling parameters are carried over
 // unchanged — only the endpoint identity is swapped.
 func reresolveChatRequest(ctx context.Context, db *gorm.DB, fo chatGroupFailover, base ChatInvokeRequest) (ChatInvokeRequest, error) {
-	modelName, driver, apiKey, baseURL, err := resolveChatModelRef(ctx, db, fo.modelRef, fo.driver, fo.apiKey, fo.baseURL)
+	modelName, driver, apiKey, baseURL, memberID, err := resolveChatModelRef(ctx, db, fo.modelRef, fo.driver, fo.apiKey, fo.baseURL)
 	if err != nil {
 		return ChatInvokeRequest{}, err
 	}
 	next := base
-	next.ModelName, next.Driver, next.APIKey, next.BaseURL = modelName, driver, apiKey, baseURL
+	next.ModelName, next.Driver, next.APIKey, next.BaseURL, next.ModelID = modelName, driver, apiKey, baseURL, memberID
 	return next, nil
 }
 
@@ -88,6 +88,7 @@ func invokeChatWithGroupFailover(
 			}
 			return ierr
 		},
+		func(r ChatInvokeRequest) string { return r.ModelID },
 		canRetry,
 	)
 	return resp, usedReq, err
@@ -142,6 +143,7 @@ func streamChatWithGroupFailover(
 			}
 			return ierr
 		},
+		func(r ChatInvokeRequest) string { return r.ModelID },
 		func(error) bool { return !delivered },
 	)
 	return resp, usedReq, err
@@ -170,18 +172,30 @@ type agentModelGroup struct {
 // while no delta reached the caller.
 type groupFailoverChatModel struct {
 	inner model.ToolCallingChatModel // current member, tool-bound when tools were applied
-	group agentModelGroup
-	build func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error)
-	tools []*schema.ToolInfo
-	mu    sync.Mutex
+	// currentID is the tenant-model ID of inner — the gp- member this wrapper
+	// would invoke right now; the failover flip retires exactly it.
+	currentID string
+	group     agentModelGroup
+	build     func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error)
+	tools     []*schema.ToolInfo
+	mu        sync.Mutex
 }
 
 func newGroupFailoverChatModel(
 	inner model.ToolCallingChatModel,
+	currentID string,
 	group agentModelGroup,
 	build func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error),
 ) *groupFailoverChatModel {
-	return &groupFailoverChatModel{inner: inner, group: group, build: build}
+	return &groupFailoverChatModel{inner: inner, currentID: currentID, group: group, build: build}
+}
+
+// memberID reports the tenant-model ID of the member a new invocation would
+// use.
+func (w *groupFailoverChatModel) memberID() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.currentID
 }
 
 func (w *groupFailoverChatModel) current() model.ToolCallingChatModel {
@@ -196,10 +210,11 @@ func (w *groupFailoverChatModel) WithTools(tools []*schema.ToolInfo) (model.Tool
 		return nil, err
 	}
 	return &groupFailoverChatModel{
-		inner: bound,
-		group: w.group,
-		build: w.build,
-		tools: tools,
+		inner:     bound,
+		currentID: w.currentID,
+		group:     w.group,
+		build:     w.build,
+		tools:     tools,
 	}, nil
 }
 
@@ -223,6 +238,7 @@ func (w *groupFailoverChatModel) Generate(ctx context.Context, input []*schema.M
 			msg, gerr = member.Generate(ctx, input, opts...)
 			return gerr
 		},
+		func(model.ToolCallingChatModel) string { return w.memberID() },
 		failoverCanRetry)
 	return msg, err
 }
@@ -238,6 +254,7 @@ func (w *groupFailoverChatModel) Stream(ctx context.Context, input []*schema.Mes
 			func(ctx context.Context, member model.ToolCallingChatModel) error {
 				return w.copyModelStream(ctx, member, input, writer, &delivered, opts)
 			},
+			func(model.ToolCallingChatModel) string { return w.memberID() },
 			func(err error) bool { return !delivered && ctx.Err() == nil && failoverCanRetry(err) },
 		)
 		if err != nil {
@@ -290,7 +307,7 @@ func (w *groupFailoverChatModel) copyModelStream(
 // over via withSwappedModel when the current member sits behind the round
 // limiter.
 func (w *groupFailoverChatModel) rebuildMember(ctx context.Context) (model.ToolCallingChatModel, error) {
-	modelName, driver, apiKey, baseURL, err := resolveChatModelRef(ctx, w.group.db, w.group.modelRef, w.group.driver, w.group.apiKey, w.group.baseURL)
+	modelName, driver, apiKey, baseURL, memberID, err := resolveChatModelRef(ctx, w.group.db, w.group.modelRef, w.group.driver, w.group.apiKey, w.group.baseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -310,6 +327,7 @@ func (w *groupFailoverChatModel) rebuildMember(ctx context.Context) (model.ToolC
 	}
 	w.mu.Lock()
 	w.inner = member
+	w.currentID = memberID
 	w.mu.Unlock()
 	return member, nil
 }

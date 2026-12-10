@@ -8,6 +8,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { SearchInput } from '@/components/ui/input';
+import { ChatSessionSource } from '@/constants/chat';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import {
   useFetchChat,
@@ -19,6 +20,7 @@ import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IConversation } from '@/interfaces/database/chat';
 import { useChatSidebarCollapse } from '@/hooks/use-chat-sidebar-collapse';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
+import { Routes } from '@/routes';
 import {
   LucideActivity,
   LucideCopyX,
@@ -57,7 +59,7 @@ export function ChatSidebar({
   onShowSingleChat,
 }: ChatSidebarProps) {
   const { t } = useTranslation();
-  const { onBack } = useDetailSidebarNavigation();
+  const { onBack } = useDetailSidebarNavigation(Routes.Chats);
   const {
     list: conversationList,
     total,
@@ -73,7 +75,7 @@ export function ChatSidebar({
   const {
     canAccessChatSettings,
     canCreateSession,
-    canManageAll: canManageAllSessions,
+    canManageAllSessions,
     canDeleteOwnSession,
   } = useChatSessionAccess(data, userInfo.id);
   const { collapsed, setCollapsed } = useChatSidebarCollapse();
@@ -114,34 +116,30 @@ export function ChatSidebar({
     });
   }, []);
 
+  const canDeleteConversation = useCallback(
+    (conversation: IConversation) =>
+      conversation.source !== ChatSessionSource.EmbedWeb &&
+      (canManageAllSessions ||
+        (canDeleteOwnSession &&
+          (conversation.user_id === userInfo.id || conversation.is_new))),
+    [canManageAllSessions, canDeleteOwnSession, userInfo.id],
+  );
+
   // Selected items that are still visible under the current search filter.
   // Batch deletion and the selected count must act on this set — selectedIds
   // alone would include items filtered out of view by the search.
   const visibleSelectedIds = useMemo(
     () =>
       conversationList
-        .filter(
-          (x) =>
-            selectedIds.has(x.id) &&
-            (canManageAllSessions ||
-              (canDeleteOwnSession && (x.user_id === userInfo.id || x.is_new))),
-        )
+        .filter((x) => selectedIds.has(x.id) && canDeleteConversation(x))
         .map((x) => x.id),
-    [
-      conversationList,
-      selectedIds,
-      canManageAllSessions,
-      canDeleteOwnSession,
-      userInfo.id,
-    ],
+    [conversationList, selectedIds, canDeleteConversation],
   );
 
   // Toggle select all
   const toggleSelectAll = useCallback(() => {
     const deletableConversations = conversationList.filter(
-      (item) =>
-        canManageAllSessions ||
-        (canDeleteOwnSession && (item.user_id === userInfo.id || item.is_new)),
+      canDeleteConversation,
     );
     setSelectedIds((prev) => {
       const allVisibleSelected =
@@ -152,12 +150,7 @@ export function ChatSidebar({
       }
       return new Set(deletableConversations.map((x) => x.id));
     });
-  }, [
-    conversationList,
-    canManageAllSessions,
-    canDeleteOwnSession,
-    userInfo.id,
-  ]);
+  }, [conversationList, canDeleteConversation]);
 
   // Batch delete
   const handleBatchDelete = useCallback(async () => {
@@ -232,12 +225,7 @@ export function ChatSidebar({
 
   const renderConversationActions = useCallback(
     (conversation: IConversation, trigger: ReactNode) => {
-      const canDelete =
-        canManageAllSessions ||
-        (canDeleteOwnSession &&
-          (conversation.user_id === userInfo.id || conversation.is_new));
-
-      if (!canDelete) {
+      if (!canDeleteConversation(conversation)) {
         return null;
       }
 
@@ -250,12 +238,7 @@ export function ChatSidebar({
         </ConversationDropdown>
       );
     },
-    [
-      canDeleteOwnSession,
-      canManageAllSessions,
-      removeTemporaryConversation,
-      userInfo.id,
-    ],
+    [canDeleteConversation, removeTemporaryConversation],
   );
 
   const collapseSidebars = useCallback(() => {
@@ -272,7 +255,7 @@ export function ChatSidebar({
       {
         key: 'settings',
         icon: <LucideSettings className="size-4 shrink-0" />,
-        label: t('chat.settings'),
+        label: t('common.configuration'),
         active: settingsActive,
         onSelect: onOpenSettings,
         testId: 'chat-settings',
@@ -411,11 +394,7 @@ export function ChatSidebar({
                     <Checkbox
                       checked={selectedIds.has(x.id)}
                       onCheckedChange={() => toggleSelection(x.id)}
-                      disabled={
-                        !canManageAllSessions &&
-                        (!canDeleteOwnSession ||
-                          (x.user_id !== userInfo.id && !x.is_new))
-                      }
+                      disabled={!canDeleteConversation(x)}
                       data-testid="chat-detail-session-checkbox"
                       data-session-id={x.id}
                     />

@@ -156,21 +156,22 @@ describe('Chat layout navigation', () => {
 
     expect(screen.getByText('Chat app')).toBeInTheDocument();
     expect(screen.getByTestId('mock-single-chat-box')).toBeInTheDocument();
-    const embedButton = screen.getByTestId('chat-detail-embed-open');
     const contentFrame = screen.getByTestId('chat-detail-content-frame');
 
-    fireEvent.click(screen.getByTestId('chat-settings'));
+    const configurationButton = screen.getByRole('button', {
+      name: 'common.configuration',
+    });
+    fireEvent.click(configurationButton);
 
-    expect(screen.getByTestId('chat-settings')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    expect(configurationButton).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('chat-detail-sessions')).toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-settings')).toBeInTheDocument();
     expect(
       screen.queryByTestId('mock-single-chat-box'),
     ).not.toBeInTheDocument();
-    expect(screen.getByTestId('chat-detail-embed-open')).toBe(embedButton);
+    expect(
+      screen.queryByTestId('chat-detail-embed-open'),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-content-frame')).toBe(contentFrame);
 
     fireEvent.click(screen.getByTestId('chat-detail-session-new'));
@@ -236,7 +237,6 @@ describe('Chat layout navigation', () => {
   it('replaces multiple models with settings without replacing the shared layout', () => {
     renderChat();
 
-    const embedButton = screen.getByTestId('chat-detail-embed-open');
     const contentFrame = screen.getByTestId('chat-detail-content-frame');
     fireEvent.click(screen.getByTestId('chat-detail-multimodel-toggle'));
     fireEvent.click(screen.getByTestId('chat-settings'));
@@ -245,7 +245,9 @@ describe('Chat layout navigation', () => {
       screen.queryByTestId('mock-single-chat-box'),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-settings')).toBeInTheDocument();
-    expect(screen.getByTestId('chat-detail-embed-open')).toBe(embedButton);
+    expect(
+      screen.queryByTestId('chat-detail-embed-open'),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-content-frame')).toBe(contentFrame);
     expect(
       screen.queryByTestId('mock-multiple-chat-box'),
@@ -269,6 +271,14 @@ describe('Chat layout navigation', () => {
 
   it('returns to the chat list from the secondary sidebar header', () => {
     renderChat('/chats');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Chat list')).toBeInTheDocument();
+  });
+
+  it('returns to the chat list when opened without a list return location', () => {
+    renderChat();
 
     fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
 

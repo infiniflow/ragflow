@@ -358,7 +358,7 @@ func (d *decisionProbeDriver) Decide(_ context.Context, modelName *string, _ *mo
 	if d.decideErr != nil {
 		return nil, d.decideErr
 	}
-	return &modelModule.DecideResponse{}, nil
+	return &modelModule.DecideResponse{Answers: map[string]modelModule.DecisionAnswer{decisionProbeQuestionID: {Type: "noul", Noul: new(0.5)}}}, nil
 }
 
 func TestVerifyProviderModelVerifiesDecisionModels(t *testing.T) {

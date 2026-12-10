@@ -112,12 +112,12 @@ describe('Search detail layout', () => {
     const embedButton = screen.getByTestId('search-detail-embed-open');
     const contentFrame = screen.getByTestId('search-detail-content-frame');
 
-    fireEvent.click(screen.getByTestId('search-menu-settings'));
+    const configurationButton = screen.getByRole('button', {
+      name: 'common.configuration',
+    });
+    fireEvent.click(configurationButton);
 
-    expect(screen.getByTestId('search-menu-settings')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    expect(configurationButton).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('search-detail-settings')).toBeInTheDocument();
     expect(screen.queryByTestId('mock-search-home')).not.toBeInTheDocument();
     expect(screen.getByTestId('search-detail-embed-open')).toBe(embedButton);
@@ -156,6 +156,14 @@ describe('Search detail layout', () => {
 
   it('returns to the search list from the secondary sidebar header', () => {
     renderSearchPage('/searches');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Search list')).toBeInTheDocument();
+  });
+
+  it('returns to the search list when opened without a list return location', () => {
+    renderSearchPage();
 
     fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
 

@@ -51,7 +51,6 @@ type Router struct {
 	difyRetrievalHandler *handler.DifyRetrievalHandler
 	pluginHandler        *handler.PluginHandler
 	modelHandler         *handler.ModelHandler
-	fileCommitHandler    *handler.FileCommitHandler
 	botHandler           *handler.BotHandler
 	componentsHandler    *handler.ComponentsHandler
 	pipelineHandler      *handler.PipelineHandler
@@ -88,7 +87,6 @@ func NewRouter(
 	difyRetrievalHandler *handler.DifyRetrievalHandler,
 	pluginHandler *handler.PluginHandler,
 	modelHandler *handler.ModelHandler,
-	fileCommitHandler *handler.FileCommitHandler,
 	openaiChatHandler *handler.OpenAIChatHandler,
 	botHandler *handler.BotHandler,
 	componentsHandler *handler.ComponentsHandler,
@@ -124,7 +122,6 @@ func NewRouter(
 		difyRetrievalHandler: difyRetrievalHandler,
 		pluginHandler:        pluginHandler,
 		modelHandler:         modelHandler,
-		fileCommitHandler:    fileCommitHandler,
 		botHandler:           botHandler,
 		componentsHandler:    componentsHandler,
 		pipelineHandler:      pipelineHandler,
@@ -193,8 +190,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		RegisterEENoAuthRouter(engine, apiNoAuth, r)
 	}
 
-	// Beta-token routes. Mirrors python's
-	// @login_required(auth_types=AUTH_BETA) on bot_api.py bot endpoints.
+	// Beta-token routes. Bot endpoints require AUTH_BETA.
 	apiBetaAuth := engine.Group("/api/v1")
 	apiBetaAuth.Use(r.authHandler.BetaAuthMiddleware())
 	{
@@ -241,6 +237,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// deployment can actually serve. Requires auth so the availability
 			// of internal backends is not exposed to anonymous clients.
 			v1.GET("/system/doc-analyzers", r.systemHandler.DocAnalyzers)
+			v1.GET("/recent-apps", handler.ListRecentApps)
 
 			// Auth routes
 			auth := v1.Group("/auth")
@@ -372,6 +369,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.POST("/search", r.datasetsHandler.SearchDatasets)
 				datasets.POST("/:dataset_id/search", r.datasetsHandler.SearchDataset)
 				datasets.GET("/metadata/flattened", r.datasetsHandler.ListMetadataFlattened)
+				datasets.GET("/metadata/field-types", r.datasetsHandler.ListMetadataFieldTypes)
 				datasets.GET("/:dataset_id/metadata/summary", r.documentHandler.MetadataSummaryByDataset)
 
 				// Dataset ingestion logs
@@ -438,50 +436,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 				files.GET("/:id", r.fileHandler.Download)
 			}
 
-			workspaceFiles := v1.Group("/workspace-files", ToggleFile())
-			{
-				workspaceFiles.GET("/:file_id/versions", r.fileCommitHandler.GetFileVersionHistory)
-			}
-
-			// File commit routes — /folders/ takes folder_id directly
-			commitFolders := v1.Group("/folders", ToggleFile())
-			{
-				commitFolders.POST("/:folder_id/commits", r.fileCommitHandler.CreateCommit)
-				commitFolders.GET("/:folder_id/commits", r.fileCommitHandler.ListCommits)
-				commitFolders.GET("/:folder_id/commits/diff", r.fileCommitHandler.DiffCommits)
-				commitFolders.GET("/:folder_id/commits/:commit_id", r.fileCommitHandler.GetCommit)
-				commitFolders.GET("/:folder_id/commits/:commit_id/files", r.fileCommitHandler.ListCommitFiles)
-				commitFolders.GET("/:folder_id/commits/:commit_id/tree", r.fileCommitHandler.GetCommitTree)
-				commitFolders.GET("/:folder_id/commits/:commit_id/files/:file_id/content", r.fileCommitHandler.GetCommitFileContent)
-				commitFolders.GET("/:folder_id/changes", r.fileCommitHandler.GetUncommittedChanges)
-			}
-
-			// /workspaces/{workspace_id}/commits — alias for /folders/ (workspace_id == folder_id)
-			commitWorkspaces := v1.Group("/workspaces", ToggleFile())
-			{
-				commitWorkspaces.POST("/:workspace_id/commits", r.fileCommitHandler.CreateCommit)
-				commitWorkspaces.GET("/:workspace_id/commits", r.fileCommitHandler.ListCommits)
-				commitWorkspaces.GET("/:workspace_id/commits/diff", r.fileCommitHandler.DiffCommits)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id", r.fileCommitHandler.GetCommit)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id/files", r.fileCommitHandler.ListCommitFiles)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id/tree", r.fileCommitHandler.GetCommitTree)
-				commitWorkspaces.GET("/:workspace_id/commits/:commit_id/files/:file_id/content", r.fileCommitHandler.GetCommitFileContent)
-				commitWorkspaces.GET("/:workspace_id/changes", r.fileCommitHandler.GetUncommittedChanges)
-			}
-
-			// /datasets/{dataset_id}/commits — resolve dataset_id → folder_id via middleware
-			commitDatasets := v1.Group("/datasets/:dataset_id", ToggleDataset())
-			commitDatasets.Use(handler.CommitFolderResolver(r.fileCommitHandler, "datasets", "dataset_id"))
-			{
-				commitDatasets.POST("/commits", r.fileCommitHandler.CreateCommit)
-				commitDatasets.GET("/commits", r.fileCommitHandler.ListCommits)
-				commitDatasets.GET("/commits/diff", r.fileCommitHandler.DiffCommits)
-				commitDatasets.GET("/commits/:commit_id", r.fileCommitHandler.GetCommit)
-				commitDatasets.GET("/commits/:commit_id/files", r.fileCommitHandler.ListCommitFiles)
-				commitDatasets.GET("/commits/:commit_id/tree", r.fileCommitHandler.GetCommitTree)
-				commitDatasets.GET("/commits/:commit_id/files/:file_id/content", r.fileCommitHandler.GetCommitFileContent)
-				commitDatasets.GET("/changes", r.fileCommitHandler.GetUncommittedChanges)
-			}
+			// Wiki page history and workspace commit routes are enterprise-only.
+			registerWikiPageVersionRoutesEE(v1)
 
 			// Memory routes
 			memory := v1.Group("/memories", ToggleMemory())

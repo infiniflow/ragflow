@@ -24,6 +24,7 @@ import (
 	"io"
 	"mime/multipart"
 	"ragflow/internal/engine/kvrocks"
+	"ragflow/internal/license"
 	"strconv"
 	"strings"
 	"time"
@@ -37,9 +38,9 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/file"
-	"ragflow/internal/utility"
 
 	dslpkg "ragflow/internal/agent/dsl"
 )
@@ -189,6 +190,11 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 			}
 		}
 	}
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
 	ctx := c.Request.Context()
 
 	result, code, err := h.agentService.ListAgents(
@@ -201,6 +207,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		canvasCategory,
 		canvasType,
 		tags,
+		permissionFilter,
 	)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -227,7 +234,7 @@ func mapAgentError(err error) (common.ErrorCode, string) {
 	if err == nil {
 		return common.CodeSuccess, ""
 	}
-	if errors.Is(err, utility.ErrFeatureDisabled) {
+	if errors.Is(err, license.ErrFeatureDisabled) {
 		return common.CodeForbidden, err.Error()
 	}
 	if errors.Is(err, service.ErrAgentNotOwner) {
@@ -536,6 +543,9 @@ func readUserInput(c *gin.Context) (string, error) {
 func (h *AgentHandler) CancelSessionRun(c *gin.Context) {
 	common.StartOperationLog(c, "request_agent_run_cancel")
 	defer common.FinishOperationLog(c)
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
 
 	if h.agentService == nil {
 		common.RespondError(c, common.CodeServerError, "agent service unavailable")
@@ -857,9 +867,10 @@ func (h *AgentHandler) CreateAgentSession(c *gin.Context) {
 
 	canvasID := c.Param("canvas_id")
 	var body struct {
-		Name   string          `json:"name"`
-		Source string          `json:"source"`
-		DSL    json.RawMessage `json:"dsl"`
+		Name           string          `json:"name"`
+		Source         string          `json:"source"`
+		DSL            json.RawMessage `json:"dsl"`
+		AgentVersionID *string         `json:"agent_version_id"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
 		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
@@ -867,10 +878,11 @@ func (h *AgentHandler) CreateAgentSession(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	row, code, err := h.agentService.CreateAgentSession(ctx, &service.CreateAgentSessionRequest{
-		AgentID: canvasID,
-		Name:    body.Name,
-		Source:  body.Source,
-		DSL:     body.DSL,
+		AgentID:        canvasID,
+		Name:           body.Name,
+		Source:         body.Source,
+		DSL:            body.DSL,
+		AgentVersionID: body.AgentVersionID,
 	})
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -962,17 +974,13 @@ func (h *AgentHandler) DeleteAgentSession(c *gin.Context) {
 
 // AgentChatCompletions POST /api/v1/agents/chat/completions
 //
-// Runs the canvas against `agent_id`. Mirrors the Python contract in
-// api/db/services/canvas_service.py:313 (`completion()`) and
-// api/apps/restful_apis/agent_api.py:1440-1676.
+// Runs the canvas against `agent_id`.
 //
 //   - When `stream` is true: streams SSE — one `data: {...}\n\n` frame per
 //     canvas RunEvent, terminated by `data:[DONE]\n\n`.
-//   - When `stream` is omitted or false (default, matches the Python
-//     agent_chat_completion contract where `req.get("stream", False)`
-//     defaults to non-streaming): collects all canvas events and returns a
-//     plain JSON response with `data.content` set to the concatenated
-//     message content (matching Python's final_ans["data"]["content"]).
+//   - When `stream` is omitted or false (default): collects all canvas
+//     events and returns a plain JSON response with `data.content` set to the
+//     concatenated message content.
 //   - OpenAI-compatible path: requires `messages` and returns the direct
 //     OpenAI chat-completion wire format, including streaming deltas,
 //     references, token usage, and the `[DONE]` terminator. The protocol
@@ -1432,6 +1440,18 @@ func (h *AgentHandler) TestDBConnection(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	if strings.TrimSpace(req.CanvasID) == "" {
+		common.RespondError(c, common.CodeArgumentError, "`canvas_id` is required.")
+		return
+	}
+	if _, err := h.loader.LoadCanvasByID(ctx, req.CanvasID); err != nil {
+		if errors.Is(err, dao.ErrUserCanvasNotFound) {
+			common.RespondError(c, common.CodeOperatingError, canvasNoAccessMessage)
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
 	code, err := h.agentService.TestDBConnection(ctx, &req)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -1441,13 +1461,11 @@ func (h *AgentHandler) TestDBConnection(c *gin.Context) {
 }
 
 // parseAgentLogs decodes the debug-log payload stored in Redis by the pipeline
-// run. The Python pipeline (rag/flow/pipeline.py callback) writes a JSON
-// *array* ([{component_id, trace:[...]}]) that the front-end's
-// useFetchMessageTrace (web/src/hooks/use-agent-request.ts) requires as
-// response.data. A missing, empty, or corrupt payload collapses to an empty
-// object so the contract from get_agent_logs (api/apps/restful_apis/agent_api.py:1087)
-// — `code == 0` and `data` is a (possibly empty) dict/array — stays satisfied
-// instead of 500ing on bad bytes.
+// run. The pipeline writes a JSON *array* ([{component_id, trace:[...]}]) that
+// the front-end's useFetchMessageTrace (web/src/hooks/use-agent-request.ts)
+// requires as response.data. A missing, empty, or corrupt payload collapses to
+// an empty object so the get_agent_logs contract — `code == 0` and `data` is a
+// (possibly empty) dict/array — stays satisfied instead of 500ing on bad bytes.
 func parseAgentLogs(payload string) interface{} {
 	if strings.TrimSpace(payload) == "" {
 		return map[string]interface{}{}
@@ -1550,7 +1568,7 @@ func (h *AgentHandler) GetAgentLogs(c *gin.Context) {
 		isPipeline = service.IsIngestionCanvas(cv)
 	}
 	if isPipeline && !service.IngestionPipelinePreviewEnabled() {
-		respondFeatureDisabled(c, utility.ErrFeatureDisabled)
+		respondFeatureDisabled(c, license.ErrFeatureDisabled)
 		return
 	}
 	logCanvasID := canvasID
@@ -1575,12 +1593,10 @@ func (h *AgentHandler) GetAgentLogs(c *gin.Context) {
 
 // GetAgentWebhookLogs GET /api/v1/agents/:canvas_id/webhook/logs
 //
-// The Python agent API returns 102 "Canvas not found." when the agent
-// id does not resolve to a canvas owned by the caller (see
-// api/apps/restful_apis/agent_api.py webhook_trace). We replicate
-// that envelope here so the front-end poll does not surface a 500
-// for unknown / foreign canvas ids. Polling follows the same cursor
-// protocol: establish since_ts, discover a run, then fetch events by
+// The handler returns 102 "Canvas not found." when the agent id does not
+// resolve to a canvas owned by the caller, so the front-end poll does not
+// surface a 500 for unknown / foreign canvas ids. Polling follows the same
+// cursor protocol: establish since_ts, discover a run, then fetch events by
 // webhook_id until a finished event arrives.
 func (h *AgentHandler) GetAgentWebhookLogs(c *gin.Context) {
 	canvasID := c.Param("canvas_id")
@@ -1647,18 +1663,14 @@ func (h *AgentHandler) checkCanvasAccessForHandler(c *gin.Context, canvasID stri
 }
 
 // ResetAgent clears the per-run state of a canvas (history, retrieval,
-// memory, path) and zeroes every "sys.*" / "env.*" global. Mirrors
-// POST /api/v1/agents/:canvas_id/reset from the Python backend at
-// api/apps/restful_apis/agent_api.py:992 — but unlike the Python
-// implementation this handler does not sync a Canvas replica.
-// `api.apps.services.canvas_replica_service.CanvasReplicaService` is
-// the Python Kvrocks-backed runtime replica (distributed lock + 3h TTL);
-// it is intentionally NOT ported to Go. The Go agent port runs every
-// agent through eino's compose.Workflow.Invoke, which is reconstructed
-// from the DSL on each run, so the replica's read-side acceleration
-// is unnecessary and its write-side adds an out-of-band DB/cache sync
-// for no benefit. UpdateAgent / CreateAgent follow the same convention — DSL write only, no Redis replica. See the
-// "canvas-replica-not-porting" project memory for the design rationale.
+// memory, path) and zeroes every "sys.*" / "env.*" global. The handler
+// serves POST /api/v1/agents/:canvas_id/reset and does not sync a Canvas
+// replica: the Kvrocks-backed runtime replica (distributed lock + 3h TTL)
+// is intentionally not used. The Go agent port runs every agent through
+// eino's compose.Workflow.Invoke, which is reconstructed from the DSL on
+// each run, so the replica's read-side acceleration is unnecessary and its
+// write-side adds an out-of-band DB/cache sync for no benefit. UpdateAgent /
+// CreateAgent follow the same convention — DSL write only, no Redis replica.
 //
 // The reset DSL is returned in the response body so the front-end
 // can render the new state without an extra GET, matching the

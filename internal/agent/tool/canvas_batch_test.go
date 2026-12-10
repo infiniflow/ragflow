@@ -19,6 +19,7 @@ package tool
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -97,6 +98,12 @@ func TestCheckCanvasDependenciesRejectsUnauthorizedDependency(t *testing.T) {
 	db, ids := setupCanvasBatchDB(t, 2)
 	status := string(entity.StatusValid)
 	foreign := "canvas-foreign-kb"
+	if err := db.Create(&entity.UserTenant{
+		ID: "foreign-membership", UserID: "foreign", TenantID: "foreign",
+		Role: string(permission.RoleOwner), Status: &status,
+	}).Error; err != nil {
+		t.Fatalf("create foreign tenant owner: %v", err)
+	}
 	if err := db.Create(&entity.Knowledgebase{
 		ID: foreign, TenantID: "foreign", Name: foreign,
 		Permission: string(entity.TenantPermissionMe), CreatedBy: "foreign", Status: &status,
@@ -107,5 +114,8 @@ func TestCheckCanvasDependenciesRejectsUnauthorizedDependency(t *testing.T) {
 	err := CheckCanvasDependencies(canvasBatchContext(t), db, permission.ResourceKindDataset, []string{ids[0], foreign, ids[1]})
 	if err == nil {
 		t.Fatal("expected permission error for foreign dependency")
+	}
+	if !strings.Contains(err.Error(), fmt.Sprintf("dataset %q", foreign)) {
+		t.Fatalf("expected error to name the rejected dataset, got %v", err)
 	}
 }

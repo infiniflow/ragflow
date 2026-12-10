@@ -24,31 +24,37 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
-	"golang.org/x/sync/errgroup"
 
+	"ragflow/internal/admin"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/kvrocks"
+	"ragflow/internal/entity/models"
+	"ragflow/internal/ingestion/ingestor"
 	_ "ragflow/internal/ingestion/wire"
+	"ragflow/internal/migration"
 	"ragflow/internal/server"
-	"ragflow/internal/server/admin"
 	apipkg "ragflow/internal/server/api"
 	"ragflow/internal/server/bootstrap"
 	chatterpkg "ragflow/internal/server/chatter"
 	"ragflow/internal/server/config"
+	"ragflow/internal/server/deepdoc"
 	deepdocpkg "ragflow/internal/server/deepdoc"
-	ingestorpkg "ragflow/internal/server/ingestor"
+	"ragflow/internal/server/desktop"
 	"ragflow/internal/server/local"
-	syncerpkg "ragflow/internal/server/syncer"
 	"ragflow/internal/service/billing"
 	"ragflow/internal/storage"
+	"ragflow/internal/syncer"
+	"ragflow/internal/utility"
 )
 
 func isStandaloneDeepDocServer(serverType common.ServerType) bool {
@@ -72,6 +78,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	var logLevelSet, portSet bool
 	args.LogLevel = app.Flag("log-level", "Log level").IsSetByUser(&logLevelSet).String()
 	args.Port = app.Flag("port", "HTTP port (API by default, admin with --admin)").IsSetByUser(&portSet).Int()
+	allowNewerDatabase := app.Flag("not-check-database", "Start against a newer metadata database").Hidden().Bool()
 	validateFlags := registerEEFlags(app, args)
 
 	modes := []string{"admin", "api", "ingestor", "syncer", "chatter", "migrate"}
@@ -106,6 +113,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	if _, err := app.Parse(rest[1:]); err != nil {
 		return nil, err
 	}
+	args.AllowNewerDatabase = *allowNewerDatabase
 	if help || version {
 		return args, nil
 	}
@@ -195,7 +203,7 @@ func main() {
 	// What the build tag changes: the desktop build boots its in-process
 	// backends here, before the configuration is read, and stops them on the way
 	// out. The server build starts none, so its stop function does nothing.
-	stopBackends, err := startDesktopBackends(ctx, arguments)
+	stopBackends, err := desktop.StartDesktopBackends(ctx, arguments)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to start the desktop backends: %v\n", err)
 		os.Exit(1)
@@ -212,7 +220,7 @@ func main() {
 				return err
 			}
 		}
-		return startUIServer(ctx, arguments)
+		return desktop.StartUIServer(ctx, arguments)
 	}
 
 	if err = runServer(ctx, cancel, arguments); err != nil {
@@ -321,8 +329,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 			return err
 		}
 	}
+
 	if isStandaloneDeepDocServer(serverType) {
-		return runDeepDoc(ctx, serverName, arguments)
+		return deepdoc.StartServer(ctx, serverName, serverType, arguments)
 	}
 
 	common.Info("Starting RAGFlow", zap.String("server", serverName))
@@ -344,16 +353,30 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 	}()
 
-	if err = dao.InitDB(ctx, serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate); err != nil {
+	if err = dao.InitDB(); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}
-	// Migration mode exits before initializing dependencies used only by services.
-	if serverType == common.ServerTypeMigrate {
+	allowNewerDatabase := serverType != common.ServerTypeMigrate && arguments.AllowNewerDatabase
+	needsMigration, err := migration.NeedsMigration(ctx, dao.DB, allowNewerDatabase)
+	if err != nil {
+		return err
+	}
+	requireMigration := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate
+	if needsMigration {
+		if !requireMigration {
+			return errors.New("database migration required. Run ragflow_server --migrate before starting")
+		}
+		err = migration.Migrate(ctx, dao.DB)
+		if err != nil {
+			return err
+		}
 		common.Info("Database migrations completed")
+	}
+	if serverType == common.ServerTypeMigrate {
 		return nil
 	}
-	if err = checkDatabaseVersion(ctx); err != nil {
-		return err
+	if err = models.InitProviderManager(filepath.Join(utility.ConfDir(), "models")); err != nil {
+		return fmt.Errorf("load model providers: %w", err)
 	}
 	if err = engine.InitDocEngine(ctx); err != nil {
 		return fmt.Errorf("initialize doc engine: %w", err)
@@ -433,9 +456,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeAPI:
 		return apipkg.Run(ctx, serverName, arguments, services)
 	case common.ServerTypeIngestion:
-		return ingestorpkg.Run(ctx, serverType, cancel, arguments, services)
+		return ingestor.Run(ctx, serverType, serverName, cancel, arguments, services)
 	case common.ServerTypeFileSyncer:
-		return syncerpkg.Run(ctx, serverType, cancel, arguments)
+		return syncer.Run(ctx, serverType, serverName, cancel, arguments)
 	case common.ServerTypeChatter:
 		return chatterpkg.Run(ctx, serverType, arguments)
 	default:
@@ -443,130 +466,97 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	}
 }
 
-func standaloneRun(ctx context.Context, cancel context.CancelFunc, args *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
-	group, serviceCtx := errgroup.WithContext(ctx)
-	var workerReady []<-chan struct{}
-	waitReady := func(mode string, ready <-chan struct{}) error {
-		timer := time.NewTimer(5 * time.Minute)
-		defer timer.Stop()
-		select {
-		case <-ready:
-			return nil
-		case <-serviceCtx.Done():
-			return serviceCtx.Err()
-		case <-timer.C:
-			return fmt.Errorf("%s startup timed out", mode)
-		}
-	}
-	var startupErr error
-	startService := func(mode string, run func(context.Context, *bootstrap.ServerArgs) error) {
-		if startupErr != nil || serviceCtx.Err() != nil {
-			return
-		}
-		serviceArgs := *args
-		serviceArgs.Mode = &mode
-		serviceArgs.InitSuperUser = mode == "admin"
-		var port int
-		globalConfig := server.GetConfig()
-		if mode == "admin" {
-			port = globalConfig.GetAdminServerConfig().HTTPPort
-		} else if mode == "api" {
-			port = globalConfig.GetAPIServerConfig().HTTPPort
-		}
-		name, err := bootstrap.ResolveServerName(mode, globalConfig.GetServerName(mode), port)
-		if err != nil {
-			startupErr = err
-			return
-		}
-		serviceArgs.Name = &name
-		ready := make(chan struct{})
-		serviceArgs.Ready = func() error { close(ready); return nil }
-		group.Go(func() error {
-			err := run(serviceCtx, &serviceArgs)
-			if err != nil {
-				if errors.Is(err, context.Canceled) && serviceCtx.Err() != nil {
-					return nil
-				}
-				return fmt.Errorf("%s: %w", mode, err)
-			}
-			if serviceCtx.Err() == nil {
-				return fmt.Errorf("%s exited unexpectedly", mode)
-			}
-			return nil
-		})
-		if mode == "admin" || mode == "api" {
-			startupErr = waitReady(mode, ready)
-		} else {
-			workerReady = append(workerReady, ready)
-		}
-	}
-	startService("admin", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return admin.Run(ctx, common.ServerTypeStandalone, "standalone_admin", args)
-	})
-	startService("api", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return apipkg.Run(ctx, "standalone_api", args, services)
-	})
-	startService("ingestor", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return ingestorpkg.Run(ctx, common.ServerTypeStandalone, cancel, args, services)
-	})
-	startService("syncer", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return syncerpkg.Run(ctx, common.ServerTypeStandalone, cancel, args)
-	})
-	startService("chatter", func(ctx context.Context, args *bootstrap.ServerArgs) error {
-		return chatterpkg.Run(ctx, common.ServerTypeStandalone, args)
-	})
-	if startupErr == nil {
-		for _, ready := range workerReady {
-			if startupErr = waitReady("worker", ready); startupErr != nil {
-				break
-			}
-		}
-	}
-	if startupErr == nil && serviceCtx.Err() == nil && args.Ready != nil {
-		startupErr = args.Ready()
-	}
-	if startupErr != nil {
+func standaloneRun(ctx context.Context, cancel context.CancelFunc, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
+	runCtx, failCause := context.WithCancelCause(ctx)
+	fail := func(err error) {
 		cancel()
+		failCause(err)
 	}
-	if err := group.Wait(); err != nil {
-		return err
+	defer fail(nil)
+
+	var wg sync.WaitGroup
+
+	for _, mode := range []string{"admin", "api", "ingestor", "syncer", "chatter"} {
+		if runCtx.Err() != nil {
+			break
+		}
+		if err := startStandaloneService(runCtx, fail, cancel, &wg, arguments, services, mode); err != nil {
+			fail(err)
+			break
+		}
 	}
-	if errors.Is(startupErr, context.Canceled) {
+	if runCtx.Err() == nil && arguments.Ready != nil {
+		if err := arguments.Ready(); err != nil {
+			fail(err)
+		}
+	}
+
+	<-runCtx.Done()
+	wg.Wait()
+
+	cause := context.Cause(runCtx)
+	if errors.Is(cause, context.Canceled) {
 		return nil
 	}
-	return startupErr
+	return cause
 }
 
-func checkDatabaseVersion(ctx context.Context) error {
-	if common.DevModeEnabled() {
-		common.Warn("Development mode is enabled, skipping the database downgrade check",
-			zap.String("env", common.EnvRAGFlowDevMode))
-		return nil
-	}
+func startStandaloneService(ctx context.Context, fail func(error), cancel context.CancelFunc, wg *sync.WaitGroup, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices, mode string) error {
+	serviceArgs := *arguments
+	serviceArgs.Mode = &mode
+	serviceArgs.InitSuperUser = mode == "admin"
 
-	databaseVersion, err := dao.GetDatabaseMigrationVersion(ctx, dao.DB)
+	globalConfig := server.GetConfig()
+
+	var port int
+	switch mode {
+	case "admin":
+		port = globalConfig.GetAdminServerConfig().HTTPPort
+	case "api":
+		port = globalConfig.GetAPIServerConfig().HTTPPort
+	}
+	name, err := bootstrap.ResolveServerName(mode, globalConfig.GetServerName(mode), port)
 	if err != nil {
-		return fmt.Errorf("read database version marker: %w", err)
+		return err
 	}
-	if databaseVersion == "" {
-		return nil
-	}
+	serviceArgs.Name = &name
 
-	codeVersion := common.GetRAGFlowVersion()
-	older, comparableVersion := common.IsOlderReleaseThan(codeVersion, databaseVersion)
-	if !comparableVersion {
-		common.Warn("Cannot compare code version with database version, skipping the downgrade check",
-			zap.String("code_version", codeVersion),
-			zap.String("database_version", databaseVersion))
-		return nil
-	}
-	if older {
-		return fmt.Errorf("code version %s is older than database version %s: upgrade this deployment to %s or newer before starting",
-			codeVersion, databaseVersion, databaseVersion)
-	}
+	ready := make(chan struct{})
+	serviceArgs.Ready = func() error { close(ready); return nil }
 
-	common.Info("Database version check passed",
-		zap.String("code_version", codeVersion),
-		zap.String("database_version", databaseVersion))
-	return nil
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var runErr error
+		switch mode {
+		case "admin":
+			runErr = admin.Run(ctx, common.ServerTypeStandalone, "standalone_admin", &serviceArgs)
+		case "api":
+			runErr = apipkg.Run(ctx, "standalone_api", &serviceArgs, services)
+		case "ingestor":
+			runErr = ingestor.Run(ctx, common.ServerTypeStandalone, "standalone_ingestor", cancel, &serviceArgs, services)
+		case "syncer":
+			runErr = syncer.Run(ctx, common.ServerTypeStandalone, "standalone_syncer", cancel, &serviceArgs)
+		case "chatter":
+			runErr = chatterpkg.Run(ctx, common.ServerTypeStandalone, &serviceArgs)
+		}
+		if runErr != nil {
+			if !(errors.Is(runErr, context.Canceled) && ctx.Err() != nil) {
+				fail(fmt.Errorf("%s: %w", mode, runErr))
+			}
+		} else if ctx.Err() == nil {
+			fail(fmt.Errorf("%s exited unexpectedly", mode))
+		}
+	}()
+
+	timer := time.NewTimer(5 * time.Minute)
+	defer timer.Stop()
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return fmt.Errorf("%s startup timed out", mode)
+	}
 }

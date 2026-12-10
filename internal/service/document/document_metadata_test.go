@@ -61,6 +61,203 @@ func TestBatchUpdateDocumentMetadatasDeleteScalarAndAddList(t *testing.T) {
 	}
 }
 
+func TestBatchUpdateDocumentMetadatasTreatsBlankOnlyListAsAClear(t *testing.T) {
+	// An editor submits [""] for "no values". It must clear the field like [] does
+	// instead of storing a list that holds an empty string.
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"doc-1": {"tags": []interface{}{"a", "b"}, "keep": "x"},
+	}, map[string]string{"doc-1": "kb-1"})
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	if err := svc.registerMetadataFieldTypes(context.Background(), "kb-1", "tenant-1",
+		map[string]string{"tags": "list"}); err != nil {
+		t.Fatalf("register field types: %v", err)
+	}
+
+	result, code, err := svc.BatchUpdateDocumentMetadatas(documentTestContext(t.Context()), "kb-1",
+		&MetadataSelector{DocumentIDs: []string{"doc-1"}},
+		[]MetadataUpdate{{Key: "tags", Value: []interface{}{""}, ValueType: "list"}},
+		nil)
+	if err != nil || code != common.CodeSuccess || result.Updated != 1 {
+		t.Fatalf("write: result=%#v code=%v err=%v", result, code, err)
+	}
+	if want := map[string]interface{}{"keep": "x"}; !reflect.DeepEqual(engine.records["doc-1"], want) {
+		t.Fatalf("doc-1 metadata = %#v, want %#v", engine.records["doc-1"], want)
+	}
+	// The field is gone from the dataset, so its recorded type goes with it.
+	types, err := dao.NewDatasetMetadataFieldDAO().GetTypesByKB(context.Background(), dao.DB, "kb-1", nil)
+	if err != nil {
+		t.Fatalf("GetTypesByKB: %v", err)
+	}
+	if _, ok := types["tags"]; ok {
+		t.Fatalf("types = %#v, want tags dropped with the field", types)
+	}
+}
+
+func TestBatchUpdateDocumentMetadatasTreatsNullAsAClear(t *testing.T) {
+	// An explicit null is how a caller says "remove this field": it reaches the
+	// service as a nil value and must be split into a delete before validation,
+	// or the request is refused as a malformed update.
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"doc-1": {"author": "alice", "keep": "x"},
+	}, map[string]string{"doc-1": "kb-1"})
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	if err := svc.registerMetadataFieldTypes(context.Background(), "kb-1", "tenant-1",
+		map[string]string{"author": "string"}); err != nil {
+		t.Fatalf("register field types: %v", err)
+	}
+
+	result, code, err := svc.BatchUpdateDocumentMetadatas(documentTestContext(t.Context()), "kb-1",
+		&MetadataSelector{DocumentIDs: []string{"doc-1"}},
+		[]MetadataUpdate{{Key: "author", Value: nil}}, nil)
+	if err != nil || code != common.CodeSuccess || result.Updated != 1 {
+		t.Fatalf("null clear: result=%#v code=%v err=%v", result, code, err)
+	}
+	if want := map[string]interface{}{"keep": "x"}; !reflect.DeepEqual(engine.records["doc-1"], want) {
+		t.Fatalf("doc-1 metadata = %#v, want %#v", engine.records["doc-1"], want)
+	}
+	types, err := dao.NewDatasetMetadataFieldDAO().GetTypesByKB(context.Background(), dao.DB, "kb-1", nil)
+	if err != nil {
+		t.Fatalf("GetTypesByKB: %v", err)
+	}
+	if _, ok := types["author"]; ok {
+		t.Fatalf("types = %#v, want author dropped with the field", types)
+	}
+}
+
+func TestMetadataDeleteKeysDedupesAndTrims(t *testing.T) {
+	got := metadataDeleteKeys([]MetadataDelete{
+		{Key: " character "},
+		{Key: "character", Value: "a"},
+		{Key: ""},
+		{Key: "  "},
+		{Key: "year"},
+	})
+	want := []string{"character", "year"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("metadataDeleteKeys = %#v, want %#v", got, want)
+	}
+}
+
+func TestMetadataKeysHeldInRecords(t *testing.T) {
+	// A key only counts when some record holds a non-blank value: an empty list
+	// or a whitespace string is a field the document does not have, and the
+	// meta_fields value may arrive as a map or as a JSON string.
+	records := []map[string]interface{}{
+		{"meta_fields": map[string]interface{}{"character": []interface{}{}, "year": "  "}},
+		{"meta_fields": `{"character":["a"]}`},
+		{"meta_fields": map[string]interface{}{"other": "x"}},
+	}
+	held := metadataKeysHeldInRecords(records, []string{"character", "year", "missing"})
+	if !held["character"] {
+		t.Errorf("character should be held: a JSON-string record carries it")
+	}
+	if held["year"] {
+		t.Errorf("year should not be held: the only value is blank")
+	}
+	if held["missing"] {
+		t.Errorf("missing should not be held: no record mentions it")
+	}
+}
+
+func TestBatchUpdateDocumentMetadatasDropsClearedFieldType(t *testing.T) {
+	// Deleting the field from every document removes the field from the dataset,
+	// so its recorded type goes too and a later add may choose a different one.
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 2, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+	insertNamedTestDoc(t, "doc-2", "kb-1", "doc2.txt", 0, 0)
+
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"doc-1": {"character": []interface{}{"a", "b"}, "year": float64(2026)},
+		"doc-2": {"character": []interface{}{"c"}},
+	}, map[string]string{"doc-1": "kb-1", "doc-2": "kb-1"})
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	if err := svc.registerMetadataFieldTypes(context.Background(), "kb-1", "tenant-1",
+		map[string]string{"character": "list", "year": "number"}); err != nil {
+		t.Fatalf("register field types: %v", err)
+	}
+
+	result, code, err := svc.BatchUpdateDocumentMetadatas(documentTestContext(t.Context()), "kb-1",
+		&MetadataSelector{DocumentIDs: []string{"doc-1", "doc-2"}},
+		nil,
+		[]MetadataDelete{{Key: "character"}})
+	if err != nil || code != common.CodeSuccess || result.Updated != 2 {
+		t.Fatalf("delete: result=%#v code=%v err=%v", result, code, err)
+	}
+
+	types, err := dao.NewDatasetMetadataFieldDAO().GetTypesByKB(context.Background(), dao.DB, "kb-1", nil)
+	if err != nil {
+		t.Fatalf("GetTypesByKB: %v", err)
+	}
+	if _, ok := types["character"]; ok {
+		t.Fatalf("types = %#v, want character gone with the dataset's last value", types)
+	}
+	if types["year"] != "number" {
+		t.Fatalf("types = %#v, want year kept", types)
+	}
+	if !reflect.DeepEqual(engine.records["doc-1"], map[string]interface{}{"year": float64(2026)}) {
+		t.Fatalf("doc-1 metadata = %#v, want only year", engine.records["doc-1"])
+	}
+	if _, ok := engine.records["doc-2"]; ok {
+		t.Fatalf("doc-2 metadata = %#v, want the row gone once its only key was deleted", engine.records["doc-2"])
+	}
+}
+
+func TestBatchUpdateDocumentMetadatasKeepsFieldTypeWhileAnotherDocumentHoldsIt(t *testing.T) {
+	// Clearing the field on one document does not end the field: another document
+	// still holds it, so its type contract must stay.
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 2, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+	insertNamedTestDoc(t, "doc-2", "kb-1", "doc2.txt", 0, 0)
+
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"doc-1": {"character": []interface{}{"a"}, "year": float64(2026)},
+		"doc-2": {"character": []interface{}{"c"}},
+	}, map[string]string{"doc-1": "kb-1", "doc-2": "kb-1"})
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	if err := svc.registerMetadataFieldTypes(context.Background(), "kb-1", "tenant-1",
+		map[string]string{"character": "list"}); err != nil {
+		t.Fatalf("register field types: %v", err)
+	}
+
+	result, code, err := svc.BatchUpdateDocumentMetadatas(documentTestContext(t.Context()), "kb-1",
+		&MetadataSelector{DocumentIDs: []string{"doc-1"}},
+		nil,
+		[]MetadataDelete{{Key: "character"}})
+	if err != nil || code != common.CodeSuccess || result.Updated != 1 {
+		t.Fatalf("delete: result=%#v code=%v err=%v", result, code, err)
+	}
+
+	types, err := dao.NewDatasetMetadataFieldDAO().GetTypesByKB(context.Background(), dao.DB, "kb-1", nil)
+	if err != nil {
+		t.Fatalf("GetTypesByKB: %v", err)
+	}
+	if types["character"] != "list" {
+		t.Fatalf("types = %#v, want character kept while doc-2 still holds it", types)
+	}
+}
+
 func TestCloneDocumentMetadata(t *testing.T) {
 	if got := cloneDocumentMetadata(nil); got == nil {
 		t.Fatal("nil input should return a non-nil empty map")
@@ -93,6 +290,97 @@ func TestDocumentMetadataValuesEqual(t *testing.T) {
 	}
 	if documentMetadataValuesEqual("a", "b") {
 		t.Error("distinct values should differ")
+	}
+}
+
+// TestApplyDocumentMetadataDeletesPerValue pins the delete contract the
+// metadata modal submits: a delete without a value drops the whole key, one
+// with a value removes only that entry from a list, and on a scalar field it
+// drops the key only when the value is the one stored. A value delete that
+// matches nothing must leave the metadata untouched.
+func TestApplyDocumentMetadataDeletesPerValue(t *testing.T) {
+	cases := []struct {
+		name    string
+		before  map[string]interface{}
+		deletes []MetadataDelete
+		want    map[string]interface{}
+		changed bool
+	}{
+		{
+			name:    "list value removes one item",
+			before:  map[string]interface{}{"tags": []interface{}{"a", "b", "c"}, "keep": "x"},
+			deletes: []MetadataDelete{{Key: "tags", Value: "b"}},
+			want:    map[string]interface{}{"tags": []interface{}{"a", "c"}, "keep": "x"},
+			changed: true,
+		},
+		{
+			name:    "list last value removes the key",
+			before:  map[string]interface{}{"tags": []interface{}{"a"}, "keep": "x"},
+			deletes: []MetadataDelete{{Key: "tags", Value: "a"}},
+			want:    map[string]interface{}{"keep": "x"},
+			changed: true,
+		},
+		{
+			name:    "list delete without value removes the key",
+			before:  map[string]interface{}{"tags": []interface{}{"a", "b"}, "keep": "x"},
+			deletes: []MetadataDelete{{Key: "tags"}},
+			want:    map[string]interface{}{"keep": "x"},
+			changed: true,
+		},
+		{
+			name:    "list value missing leaves it untouched",
+			before:  map[string]interface{}{"tags": []interface{}{"a", "b"}},
+			deletes: []MetadataDelete{{Key: "tags", Value: "zzz"}},
+			want:    map[string]interface{}{"tags": []interface{}{"a", "b"}},
+			changed: false,
+		},
+		{
+			name:    "scalar matching value removes the key",
+			before:  map[string]interface{}{"status": "old", "keep": "x"},
+			deletes: []MetadataDelete{{Key: "status", Value: "old"}},
+			want:    map[string]interface{}{"keep": "x"},
+			changed: true,
+		},
+		{
+			name:    "scalar different value leaves it untouched",
+			before:  map[string]interface{}{"status": "old"},
+			deletes: []MetadataDelete{{Key: "status", Value: "new"}},
+			want:    map[string]interface{}{"status": "old"},
+			changed: false,
+		},
+		{
+			name:    "scalar delete without value removes the key",
+			before:  map[string]interface{}{"status": "old"},
+			deletes: []MetadataDelete{{Key: "status"}},
+			want:    map[string]interface{}{},
+			changed: true,
+		},
+		{
+			name:    "unknown key is a no-op",
+			before:  map[string]interface{}{"status": "old"},
+			deletes: []MetadataDelete{{Key: "missing", Value: "old"}},
+			want:    map[string]interface{}{"status": "old"},
+			changed: false,
+		},
+		{
+			name:    "numeric stored value matches the string the client sends",
+			before:  map[string]interface{}{"year": []interface{}{float64(2026), float64(2027)}},
+			deletes: []MetadataDelete{{Key: "year", Value: "2026"}},
+			want:    map[string]interface{}{"year": []interface{}{float64(2027)}},
+			changed: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := tc.before
+			if got := applyDocumentMetadataDeletes(meta, tc.deletes); got != tc.changed {
+				t.Fatalf("changed = %v, want %v", got, tc.changed)
+			}
+			if !reflect.DeepEqual(meta, tc.want) {
+				t.Fatalf("metadata = %#v, want %#v", meta, tc.want)
+			}
+		})
 	}
 }
 
@@ -170,7 +458,7 @@ func TestAggregateMetadata(t *testing.T) {
 		{"meta_fields": map[string]interface{}{"author": "bob"}},
 		{"meta_fields": map[string]interface{}{"author": "alice"}},
 	}
-	result := aggregateMetadata(chunks)
+	result := aggregateMetadataWithTypes(chunks, nil)
 
 	field, ok := result["author"].(map[string]interface{})
 	if !ok {

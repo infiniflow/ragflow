@@ -91,7 +91,7 @@ func (c *ScoredSwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs 
 		return nil, err
 	}
 	originalModelID := p.ModelID
-	p.ModelID, p.Driver, p.APIKey, p.BaseURL, err = resolveTypedModelRef(ctx, db, entity.ModelTypeScoring, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
+	p.ModelID, p.Driver, p.APIKey, p.BaseURL, _, err = resolveTypedModelRef(ctx, db, entity.ModelTypeScoring, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
 	if err != nil {
 		return nil, err
 	}

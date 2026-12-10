@@ -69,7 +69,7 @@ describe('MemorySidebar', () => {
       screen.getByRole('link', { name: 'memory.sideBar.messages' }),
     ).toHaveAttribute('href', '/memory/memory-message/memory-1');
     expect(
-      screen.getByRole('link', { name: 'memory.sideBar.configuration' }),
+      screen.getByRole('link', { name: 'common.configuration' }),
     ).toHaveAttribute('href', '/memory/memory-setting/memory-1');
   });
 
@@ -81,12 +81,12 @@ describe('MemorySidebar', () => {
     expect(screen.getByText('Memory list')).toBeInTheDocument();
   });
 
-  it('does not show the back button without a list return location', () => {
+  it('returns to the memory list without a list return location', () => {
     renderSidebar();
 
-    expect(
-      screen.queryByRole('button', { name: 'common.back' }),
-    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Memory list')).toBeInTheDocument();
   });
 
   it('marks the active route and forwards menu and collapse actions', () => {
@@ -96,7 +96,7 @@ describe('MemorySidebar', () => {
       name: 'memory.sideBar.messages',
     });
     const settings = screen.getByRole('link', {
-      name: 'memory.sideBar.configuration',
+      name: 'common.configuration',
     });
 
     expect(messages).not.toHaveAttribute('aria-current');

@@ -188,6 +188,8 @@ const apiEndpoints = {
 
   chatsTranscriptions: `${restAPIv1}/chat/audio/transcription`,
 
+  recentApps: `${restAPIv1}/recent-apps`,
+
   // knowledge base
 
   checkEmbedding: (datasetId: string) =>
@@ -205,6 +207,7 @@ const apiEndpoints = {
   deleteKnowledgeGraph: (knowledgeId: string) =>
     `${restAPIv1}/datasets/${knowledgeId}/graph`,
   getMeta: `${restAPIv1}/datasets/metadata/flattened`,
+  getMetaFieldTypes: `${restAPIv1}/datasets/metadata/field-types`,
   getKnowledgeBasicInfo: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/ingestions/summary`,
   artifactsList: (datasetId: string) =>
@@ -215,10 +218,6 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/artifacts/topics`,
   getArtifactPage: (datasetId: string, pageType: string, slug: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/${pageType}/${slug}`,
-  listWikiCommits: (datasetId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits`,
-  getWikiCommit: (datasetId: string, commitId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits/${commitId}`,
   getArtifactGraph: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/graph`,
   artifactsStructure: (datasetId: string) =>
@@ -545,7 +544,7 @@ const apiEndpoints = {
   adminGetUserPermissions: (username: string) =>
     `${restAPIv1}/admin/users/${username}/permissions`,
 
-  adminListResources: `${restAPIv1}/admin/roles/resource`,
+  adminListResources: `${restAPIv1}/admin/roles/resources`,
 
   adminListWhitelist: `${restAPIv1}/admin/whitelist`,
   adminCreateWhitelistEntry: `${restAPIv1}/admin/whitelist/add`,

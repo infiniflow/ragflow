@@ -92,10 +92,10 @@ func newListDatasetsTestRouter() *gin.Engine {
 }
 
 type listDatasetsTestResponse struct {
-	Code          int                      `json:"code"`
-	Data          []map[string]interface{} `json:"data"`
-	Message       string                   `json:"message"`
-	TotalDatasets int64                    `json:"total_datasets"`
+	Code    int                      `json:"code"`
+	Data    []map[string]interface{} `json:"data"`
+	Message string                   `json:"message"`
+	Total   int64                    `json:"total"`
 }
 
 func getListDatasets(t *testing.T, r *gin.Engine, rawQuery string) listDatasetsTestResponse {
@@ -126,8 +126,8 @@ func TestDatasetsHandlerListDatasetsFiltersByIDs(t *testing.T) {
 	if body.Code != int(common.CodeSuccess) {
 		t.Fatalf("code=%d message=%q", body.Code, body.Message)
 	}
-	if body.TotalDatasets != 1 || len(body.Data) != 1 {
-		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.TotalDatasets, len(body.Data))
+	if body.Total != 1 || len(body.Data) != 1 {
+		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.Total, len(body.Data))
 	}
 	if body.Data[0]["id"] != listDatasetsTestKBID {
 		t.Fatalf("expected dataset id %q, got %#v", listDatasetsTestKBID, body.Data[0]["id"])
@@ -144,8 +144,8 @@ func TestDatasetsHandlerListDatasetsFiltersMissingIDs(t *testing.T) {
 	if body.Code != int(common.CodeSuccess) {
 		t.Fatalf("code=%d message=%q", body.Code, body.Message)
 	}
-	if body.TotalDatasets != 1 || len(body.Data) != 1 {
-		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.TotalDatasets, len(body.Data))
+	if body.Total != 1 || len(body.Data) != 1 {
+		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.Total, len(body.Data))
 	}
 	if body.Data[0]["id"] != listDatasetsTestKBID {
 		t.Fatalf("expected dataset id %q, got %#v", listDatasetsTestKBID, body.Data[0]["id"])
@@ -191,8 +191,8 @@ func TestDatasetsHandlerListDatasetsAcceptsSort(t *testing.T) {
 	if body.Code != int(common.CodeSuccess) {
 		t.Fatalf("code=%d message=%q", body.Code, body.Message)
 	}
-	if body.TotalDatasets != 1 {
-		t.Fatalf("expected the dataset to be listed, got total=%d", body.TotalDatasets)
+	if body.Total != 1 {
+		t.Fatalf("expected the dataset to be listed, got total=%d", body.Total)
 	}
 }
 

@@ -86,13 +86,14 @@ const ChunkCreatingModal: React.FC<IModalProps<any> & kFProps> = ({
         image_base64: await fileToBase64(values.image?.[0] as File),
         tag_feas: transformTagFeaturesArrayToObject(values.tag_feas),
         available_int: checked ? 1 : 0,
+        originalChunk: data?.data,
       } as FieldValues;
 
       Reflect.deleteProperty(prunedValues, 'image');
 
       onOk?.(prunedValues);
     },
-    [checked, onOk],
+    [checked, onOk, data?.data],
   );
 
   const handleOk = form.handleSubmit(onSubmit);

@@ -24,6 +24,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -108,9 +109,6 @@ func TestTokenizerComponent_Invoke_HappyPath(t *testing.T) {
 			t.Errorf("chunk[%d].%s[0] = %v, want non-zero", i, key, v[0])
 		}
 	}
-	if out["output_format"] != "chunks" {
-		t.Errorf("output_format = %v, want chunks", out["output_format"])
-	}
 	if out["embedding_token_consumption"] == nil {
 		t.Error("embedding_token_consumption missing")
 	}
@@ -167,9 +165,8 @@ func TestTokenizerComponent_Invoke_TextPayload(t *testing.T) {
 		"search_method": []any{"full_text"},
 	})
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
-		"name":          "note.txt",
-		"output_format": "text",
-		"text":          "plain payload",
+		"name":   "note.txt",
+		"chunks": []map[string]any{{"text": "plain payload", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -261,21 +258,17 @@ func TestTokenizerComponent_Invoke_FullTextOnly(t *testing.T) {
 	}
 }
 
-// TestTokenizerComponent_Invoke_KeywordSplitCommaOnly verifies important_kwd
-// is split on the ENGLISH COMMA ONLY, matching the DSL tokenizer
-// (rag/flow/tokenizer/tokenizer.py:153 `keywords.split(",")`) and the
-// keyword_prompt contract ("delimited by ENGLISH COMMA"). CJK commas,
-// semicolons, and newlines are NOT delimiters — they stay part of the
-// keyword. This keeps the Go index byte-compatible with the
-// Python-DSL-built index (A2 alignment).
-func TestTokenizerComponent_Invoke_KeywordSplitCommaOnly(t *testing.T) {
+// TestTokenizerComponent_Invoke_KeywordListExport verifies each keyword list
+// item becomes one important_kwd entry with no further splitting, against the
+// real analyzer pool.
+func TestTokenizerComponent_Invoke_KeywordListExport(t *testing.T) {
 	requireTokenizerPool(t)
 	_, stub := withStubEmbedder(t, 4)
 	c, _ := NewTokenizerComponent(map[string]any{
 		"search_method": []any{"full_text"},
 	})
 
-	check := func(keywords string, want []string) {
+	check := func(keywords []string, want []string) {
 		t.Helper()
 		out, err := c.Invoke(t.Context(), nil, map[string]any{
 			"output_format": "chunks",
@@ -292,27 +285,17 @@ func TestTokenizerComponent_Invoke_KeywordSplitCommaOnly(t *testing.T) {
 		if !ok {
 			t.Fatalf("important_kwd should be []string, got %T", got[0]["important_kwd"])
 		}
-		if len(kwd) != len(want) {
+		if !slices.Equal(kwd, want) {
 			t.Errorf("important_kwd(%q) = %v, want %v", keywords, kwd, want)
-			return
-		}
-		for i := range want {
-			if kwd[i] != want[i] {
-				t.Errorf("important_kwd(%q) = %v, want %v", keywords, kwd, want)
-				return
-			}
 		}
 	}
 
 	if stub.calls.Load() != 0 {
 		t.Errorf("embedder should not be called in full_text-only mode, got %d", stub.calls.Load())
 	}
-	// Only the English comma splits.
-	check("kw1,kw2,kw3", []string{"kw1", "kw2", "kw3"})
-	// CJK commas and semicolons are NOT delimiters.
-	check("kwA，kwB；kwC", []string{"kwA，kwB；kwC"})
-	// Empty middle elements are preserved, matching Python "a,,b".split(",").
-	check("a,,b", []string{"a", "", "b"})
+	check([]string{"kw1", "kw2", "kw3"}, []string{"kw1", "kw2", "kw3"})
+	check([]string{"kwA，kwB；kwC", "x, y"}, []string{"kwA，kwB；kwC", "x, y"})
+	check([]string{"a", "", "b"}, []string{"a", "b"})
 }
 
 func TestTokenizerComponent_Invoke_FullTextAndEmbedding(t *testing.T) {

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"ragflow/internal/agent/runtime"
-	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
@@ -142,25 +141,19 @@ func TestPDFPageProgressSupported(t *testing.T) {
 	}
 }
 
-// TestPDFPageProgressSupported_RegisteredAnalyzer reports the RED regression
-// in an edition-neutral way: any parse method backed by a registered external
-// DeepDoc analyzer runs the per-page worker loop and must report page progress,
-// while whole-document engines and unregistered methods must not.
-func TestPDFPageProgressSupported_RegisteredAnalyzer(t *testing.T) {
-	const probe = "probe_progress_analyzer"
-	// Registration is process-local to this test binary and the method name is
-	// unique, so the throwaway entry cannot collide with other cases.
-	parser.RegisterAnalyzerFactory(probe, func(string) (deepdoctype.DocAnalyzer, error) { return nil, nil })
-
+// TestPDFPageProgressSupported_MethodPolicy pins that only the per-page
+// DeepDoc path drives the progress bridge. Whole-document engines and unknown
+// methods must stay off; there is no external-analyzer escape hatch any more.
+func TestPDFPageProgressSupported_MethodPolicy(t *testing.T) {
 	tests := []struct {
 		name   string
 		method string
 		want   bool
 	}{
-		{"registered analyzer", probe, true},
-		{"registered analyzer normalized", "  PROBE_PROGRESS_ANALYZER  ", true},
+		{"deepdoc", "deepdoc", true},
+		{"deepdoc normalized", "  DeepDOC  ", true},
 		{"whole-document mineru stays off", "mineru", false},
-		{"unregistered method stays off", "never_registered_progress_analyzer", false},
+		{"unknown method stays off", "unknown_progress_analyzer", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

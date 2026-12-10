@@ -24,6 +24,7 @@ import { IChunk, IKnowledgeFile } from '@/interfaces/database/dataset';
 import kbService from '@/services/knowledge-service';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
+import isEqual from 'lodash/isEqual';
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -82,10 +83,48 @@ export const useDeleteChunk = () => {
   return { data, loading, deleteChunk: mutateAsync };
 };
 
+export type CreateChunkAction = 'noop' | 'failed' | 'submitted';
+
+export interface CreateChunkResult {
+  code: number;
+  action: CreateChunkAction;
+  chunkId?: string;
+}
+
+// The editable fields, expressed in the shape GET returns. Comparing this
+// projection keeps an edit from being submitted when the user changed nothing,
+// without comparing engine-owned fields the editor never writes.
+const EDITABLE_FIELDS = [
+  'content_with_weight',
+  'important_kwd',
+  'question_kwd',
+  'available_int',
+  'tag_kwd',
+  'tag_feas',
+] as const;
+
+const isNoopEdit = (payload: any): boolean => {
+  const original = payload.originalChunk;
+  if (!original || payload.image_base64) {
+    return false;
+  }
+  const submitted = {
+    content_with_weight: payload.content ?? payload.content_with_weight ?? '',
+    important_kwd: payload.important_kwd ?? payload.important_keywords ?? [],
+    question_kwd: payload.question_kwd ?? payload.questions ?? [],
+    available_int:
+      payload.available_int ??
+      (payload.available === undefined ? undefined : payload.available ? 1 : 0),
+    tag_kwd: payload.tag_kwd ?? [],
+    tag_feas: payload.tag_feas ?? {},
+  };
+  return EDITABLE_FIELDS.every((field) =>
+    isEqual(original[field], submitted[field]),
+  );
+};
+
 export const useCreateChunk = () => {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const { invalidateAfterEdit } = useChunkHistoryCache();
   const { knowledgeId } = useGetKnowledgeSearchParams();
 
   const {
@@ -94,36 +133,46 @@ export const useCreateChunk = () => {
     mutateAsync,
   } = useMutation({
     mutationKey: ['createChunk'],
-    mutationFn: async (payload: any) => {
-      let service = kbService.createChunk;
-      if (payload.chunk_id) {
-        service = kbService.setChunk;
+    mutationFn: async (payload: any): Promise<CreateChunkResult> => {
+      const isEdit = Boolean(payload.chunk_id);
+      if (isNoopEdit(payload)) {
+        message.info(t('chunk.noChange'));
+        return { code: 0, action: 'noop' };
       }
-      const { data } = await service({
-        ...payload,
-        kb_id: payload.kb_id || knowledgeId,
-      });
-      if (data.code === 0) {
-        message.success(t('message.created'));
-        const updatedChunkId = payload.chunk_id || payload.id;
-        const updatedDatasetId = payload.kb_id || knowledgeId;
-        if (payload.image_base64 && updatedChunkId && updatedDatasetId) {
-          // The UI renders a chunk image under the backend's img_id,
-          // `<dataset_id>-<chunk_id>` (see the Go/Python chunk APIs). That id
-          // survives an image replacement, so it is the cache entry to drop.
-          evictDocumentImage(
-            `${updatedDatasetId}-${updatedChunkId}`,
-            payload.doc_id || payload.document_id,
-          );
-        }
-        // The write may have recorded a version; editions that keep one refresh
-        // their history here, editions that do not have nothing to invalidate.
-        invalidateAfterEdit();
-        setTimeout(() => {
-          queryClient.invalidateQueries({ queryKey: ['fetchChunkList'] });
-        }, 1000); // Delay to ensure the list is updated
+
+      const datasetId = payload.kb_id || knowledgeId;
+      // originalChunk was the baseline for the removed poll; never forward it
+      // to the API, which only accepts editable fields.
+      const rest = { ...payload };
+      delete rest.originalChunk;
+      const { data: resp } = await (
+        isEdit ? kbService.setChunk : kbService.createChunk
+      )({ ...rest, kb_id: datasetId });
+
+      if (resp?.code !== 0) {
+        return { code: resp?.code ?? -1, action: 'failed' };
       }
-      return data?.code;
+      if (resp?.data?.status !== 'processing') {
+        return { code: resp.code, action: 'failed' };
+      }
+
+      const chunkId = isEdit
+        ? payload.chunk_id
+        : (resp?.data?.chunk?.id ?? payload.id);
+      // The write is asynchronous and fire-and-forget: acknowledge it and let
+      // the user reload to see the result. Polling the chunk back would guess
+      // at when the background write became visible — the race that produced
+      // a "chunk not found" error toast for a just-added chunk.
+      if (payload.image_base64 && chunkId && datasetId) {
+        // An edited image replaces the stored one; its cached URL is now stale
+        // even though the write is still in flight.
+        evictDocumentImage(
+          `${datasetId}-${chunkId}`,
+          payload.doc_id || payload.document_id,
+        );
+      }
+      message.info(t('chunk.processingTip'));
+      return { code: resp.code, action: 'submitted', chunkId };
     },
   });
 

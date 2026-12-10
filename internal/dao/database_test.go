@@ -679,3 +679,31 @@ func TestBuildMySQLMetaDSN(t *testing.T) {
 		t.Fatalf("TLS DSN = %q, want %q", got, want)
 	}
 }
+
+// autoMigrateRuntimeModels sets up the runtime models used in the DAO tests.
+func autoMigrateRuntimeModels(ctx context.Context, db *gorm.DB) error {
+	goRuntimeModels := []interface{}{
+		&entity.IngestionTask{},
+		&entity.IngestionTaskLog{},
+		&entity.MemoryTask{},
+		&entity.KnowledgeCompileBacklog{},
+		&entity.KnowledgeCompileInflight{},
+		&entity.ConversationMessage{},
+		&entity.API4ConversationMessage{},
+		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
+		&entity.CodexThreadMap{},
+	}
+	goRuntimeModels = append(goRuntimeModels, chunkVersionRuntimeModelsEE()...)
+	goRuntimeModels = append(goRuntimeModels, datasetVersionRuntimeModelsEE()...)
+	goRuntimeModels = append(goRuntimeModels, permissionRuntimeModelsEE()...)
+	for _, m := range goRuntimeModels {
+		if err := autoMigrateSafely(ctx, db, m); err != nil {
+			tableName := fmt.Sprintf("%T", m)
+			if named, ok := m.(interface{ TableName() string }); ok {
+				tableName = named.TableName()
+			}
+			return fmt.Errorf("failed to auto-migrate runtime table %s: %w", tableName, err)
+		}
+	}
+	return nil
+}

@@ -29,28 +29,13 @@ import (
 	"ragflow/internal/agentic_rag/decisionhead"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 	"ragflow/internal/utility"
 )
 
-// The decision-model backend answers the filter's per-passage question over
-// HTTP instead of with the local decision head. The two are the same model family
-// — same question types, same noul/choice/score vocabulary, same instructions
-// and criteria fields — and the head is a distillation of it, so the swap is a
-// change of judge, not of question.
-//
-// What it buys, measured on the same 68 labelled passages
-// (plans/20261016-decision-model-judge-task.md §9):
-//
-//	judge                     precision  recall
-//	local head (threshold 0.9)     0.62     0.36
-//	MiniMax-M2                    1.00     0.17   (says NO to nearly everything)
-//	MiniMax-M3                    0.75     0.43
-//	decision model, relevance     0.80     0.71   <- this backend
-//
-// and, decisively, the head does not react to a passage that states what is
-// missing (0.978 with the sentence, 0.979 without) while this one does
-// (0.71 -> 0.01), which is the difference between "judged the form" and
-// "judged the content".
+// The decision backend asks the selected provider to judge passage relevance.
+// The retained thresholds come from the original judge's calibration; a new
+// provider needs its own evaluation before those operating points are assumed.
 
 // decisionRelevanceTemplates are the four phrasings asked per passage, mean
 // averaged. They are the decision contract's own relevance wording
@@ -95,8 +80,6 @@ var decisionStepTemplates = []string{
 }
 
 const (
-	defaultDecisionURL   = "https://maas.qianwenaiapi.com/compatible-mode/v1/systemone"
-	defaultDecisionModel = "decision-model-preview"
 	// defaultDecisionPhrasings is one, not all four.
 	//
 	// Each extra phrasing costs one more question in the batch request, so four
@@ -111,15 +94,20 @@ const (
 	defaultDecisionTimeoutMS = 8000
 )
 
-// decisionBackend is the client. One per process: the filter asks about one
-// passage at a time and the endpoint is stateless.
+// decisionBackend holds one configured judge and its failure breaker.
 type decisionBackend struct {
-	url      string
-	key      string
-	model    string
-	minProb  float64
-	maxChars int
-	driver   *models.SystemOneModel
+	url       string
+	key       string
+	model     string
+	minProb   float64
+	maxChars  int
+	driver    models.ModelDriver
+	apiConfig *models.APIConfig
+	// Model attribution, filled when the backend is resolved from a configured
+	// model. The env backend has no provider/instance record and leaves these
+	// empty; call identity is resolved per request in usageForCall instead.
+	providerName string
+	instanceID   string
 	// breaker switches the gate off when the endpoint stops answering: past a
 	// few consecutive failures the verdicts are all "keep" anyway, so the only
 	// thing still being paid for is the timeout, per passage.
@@ -147,8 +135,12 @@ func decisionBackendFromEnv() *decisionBackend {
 			common.WarnCtx(context.Background(), "agentic_rag: decision backend selected without a key, filter disabled")
 			return
 		}
-		url := envStringDefault(common.EnvDecisionURL, defaultDecisionURL)
-		model := envStringDefault(common.EnvDecisionModel, defaultDecisionModel)
+		url := strings.TrimSpace(common.GetEnv(common.EnvDecisionURL))
+		model := strings.TrimSpace(common.GetEnv(common.EnvDecisionModel))
+		if url == "" || model == "" {
+			common.WarnCtx(context.Background(), "agentic_rag: decision backend requires an explicit URL and model, filter disabled")
+			return
+		}
 		b := newDecisionBackend(url, key, model)
 		common.InfoCtx(context.Background(), "agentic_rag: decision backend ready",
 			zap.String("endpoint", url),
@@ -181,8 +173,36 @@ func newDecisionBackend(url, key, model string) *decisionBackend {
 		maxChars: envIntDefault(common.EnvDecisionMaxChars, defaultDecisionMaxChars),
 		// This configuration supplies the complete endpoint, including any
 		// custom path, rather than the provider's base URL.
-		driver:  models.NewSystemOneModel(map[string]string{"default": url}, models.URLSuffix{Decision: "/"}),
-		breaker: newDecisionBreaker(),
+		driver:    models.NewSystemOneModel(map[string]string{"default": url}, models.URLSuffix{Decision: "/"}),
+		apiConfig: &models.APIConfig{ApiKey: new(key)},
+		breaker:   newDecisionBreaker(),
+	}
+}
+
+// usageForCall builds the attribution for one judge call. Identity is per-call:
+// the env backend is shared by every tenant, so it must come from the request
+// context rather than from the backend instance. The decision scope published by
+// the agent is authoritative; the permission identity is the fallback for runs
+// that never published a scope.
+func (b *decisionBackend) usageForCall(ctx context.Context) *common.ModelUsage {
+	scope := decisionScopeFrom(ctx)
+	userID := scope.userID
+	if userID == "" {
+		userID = permission.UserIDFromContext(ctx)
+	}
+	tenantID := scope.tenantID
+	if tenantID == "" {
+		tenantID = permission.TenantIDFromContext(ctx)
+	}
+	return &common.ModelUsage{
+		UserID:       userID,
+		TenantID:     tenantID,
+		ProviderName: b.providerName,
+		InstanceID:   b.instanceID,
+		APIKey:       b.key,
+		ModelName:    b.model,
+		Type:         "decision",
+		StartAt:      time.Now(),
 	}
 }
 
@@ -404,14 +424,14 @@ func (b *decisionBackend) askBatch(ctx context.Context, question, intent string,
 	defer cancel()
 	parsed, err := b.driver.Decide(ctx, &b.model, &models.DecideRequest{
 		State: map[string]string{"passage": ""}, Questions: questions,
-	}, &models.APIConfig{ApiKey: &b.key}, nil)
+	}, b.apiConfig, b.usageForCall(ctx))
 	if err != nil {
 		return res, err
 	}
 	sums := make([]float64, len(passages))
 	counts := make([]int, len(passages))
 	for key, answer := range parsed.Answers {
-		if answer.Noul == nil {
+		if answer.Type != "noul" || answer.Noul == nil {
 			continue
 		}
 		var i, j int
@@ -461,14 +481,6 @@ func firstRunes(s string, n int) string {
 		return truncated + "..."
 	}
 	return trimmed
-}
-
-// envStringDefault reads a string env var.
-func envStringDefault(name, def string) string {
-	if v := strings.TrimSpace(common.GetEnv(name)); v != "" {
-		return v
-	}
-	return def
 }
 
 // envFloatDefault reads a float env var, returning def when unset or

@@ -10,7 +10,6 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	ingestionpipeline "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/observability"
@@ -199,7 +198,7 @@ const emitIngestLogTimeout = 3 * time.Second
 // inside it (slow sink, DB error, panic). The caller snapshots the identity
 // scalars and returns immediately; enrichment + emit run on a detached,
 // panic-recovered goroutine.
-func (s *IngestionTaskService) emitLifecycleEvent(ctx context.Context, task *entity.IngestionTask, status, errorInfo string) {
+func (s *IngestionTaskService) emitLifecycleEvent(ctx context.Context, task *entity.IngestionTask, status, errorInfo string, causes ...error) {
 	if s.eventEmitter == nil || task == nil {
 		return
 	}
@@ -220,6 +219,7 @@ func (s *IngestionTaskService) emitLifecycleEvent(ctx context.Context, task *ent
 		pipelineLogID: task.PipelineLogID,
 		status:        status,
 		errorInfo:     errorInfo,
+		errorCode:     ingestionErrorCode(errors.Join(causes...)),
 	}
 	go s.emitLifecycleEventAsync(ctx, snap, db)
 }
@@ -236,6 +236,7 @@ type ingestEventSnapshot struct {
 	pipelineLogID *string
 	status        string
 	errorInfo     string
+	errorCode     string
 }
 
 // emitLifecycleEventAsync performs the actual enrichment + emit off the business
@@ -280,7 +281,11 @@ func (s *IngestionTaskService) emitLifecycleEventAsync(parentCtx context.Context
 	ctx = s.enrichIngestIdentity(ctx, db, task, doc)
 	// event_type now carries the event scope, which for lifecycle events is
 	// always "task"; the lifecycle state itself is carried by status.
-	s.eventEmitter.EmitIngestLog(ctx, observability.BuildIngestLog(ctx, task, doc, run, "task", snap.status, snap.errorInfo))
+	log := observability.BuildIngestLog(ctx, task, doc, run, "task", snap.status, snap.errorInfo)
+	if snap.errorCode != "" {
+		log.Operation = map[string]any{"error_code": snap.errorCode}
+	}
+	s.eventEmitter.EmitIngestLog(ctx, log)
 }
 
 // enrichIngestIdentity attaches the owning user and tenant display names to the
@@ -476,9 +481,9 @@ func (s *IngestionTaskService) RequestStop(ctx context.Context, taskID string) (
 // set means no scope restriction; otherwise a redirect to RUNNING is permitted
 // only when RUNNING is in the caller's scope.
 func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.IngestionTask, allowed []string) (*entity.IngestionTask, error) {
-	switch task.Status {
-	case common.CREATED, common.SCHEDULED:
-		stopped, err := s.transitionFrom(ctx, task.ID, []string{common.CREATED, common.SCHEDULED}, common.STOPPED)
+	switch stopTargetStatus(task.Status) {
+	case common.STOPPED:
+		stopped, err := s.transitionToWithRun(ctx, dao.DB, task.ID, []string{common.CREATED, common.SCHEDULED}, common.STOPPED, "")
 		if err != nil {
 			// The CAS can lose a race with the worker promoting the task to
 			// RUNNING between the caller's read and this transition. The
@@ -498,21 +503,66 @@ func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.
 		// The stop finalizes without a worker (no RUNNING phase, so no
 		// terminal pipeline-log writer will run). Advance the open row to
 		// CANCEL here, otherwise the detail page keeps a queued entry.
-		s.advanceOpenLog(ctx, stopped, logFromUnstartOrScheduled, string(entity.TaskStatusCancel))
-		s.recordRunTerminal(ctx, stopped, "Task stopped by user.")
-		s.emitLifecycleEvent(ctx, stopped, common.STOPPED, "Task stopped by user.")
+		s.finishQueuedTaskStop(ctx, stopped)
 		return stopped, nil
-	case common.RUNNING:
+	case common.STOPPING:
 		return s.stopRunningTask(ctx, task.ID)
 	default:
 		return task, nil
 	}
 }
 
-// stopRunningTask moves an already-running task to STOPPING and raises the
-// cancel flag the worker polls. It serves both the direct RUNNING branch and
-// the redirect taken when a queued-stop CAS loses the race to the worker's
-// RUNNING transition.
+// stopTargetStatus owns the cancellation transition policy; empty means inactive.
+func stopTargetStatus(status string) string {
+	switch status {
+	case common.CREATED, common.SCHEDULED:
+		return common.STOPPED
+	case common.RUNNING:
+		return common.STOPPING
+	default:
+		return ""
+	}
+}
+
+// transitionToWithRun applies the shared status CAS, optionally bound to one run.
+func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm.DB, taskID string, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
+	for _, from := range fromStatuses {
+		if err := validateTransition(from, to); err != nil {
+			return nil, &InvalidTaskTransitionError{TaskID: taskID, From: from, To: to}
+		}
+	}
+	query := db
+	if pipelineLogID != "" {
+		query = query.Where("pipeline_log_id = ?", pipelineLogID)
+	}
+	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, taskID, fromStatuses, to)
+	if err != nil {
+		return nil, err
+	}
+	// Read through the supplied handle: a transaction may own the only connection.
+	task, err := s.ingestionTaskDAO.GetByID(ctx, db, taskID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.ErrTaskNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !updated {
+		return nil, &TaskStatusConflictError{TaskID: taskID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: task.Status}
+	}
+	return task, nil
+}
+
+func (s *IngestionTaskService) finishQueuedTaskStop(ctx context.Context, task *entity.IngestionTask) {
+	s.advanceOpenLog(ctx, task, logFromUnstartOrScheduled, string(entity.TaskStatusCancel))
+	s.recordRunTerminal(ctx, task, "Task stopped by user.")
+	s.emitLifecycleEvent(ctx, task, common.STOPPED, "Task stopped by user.")
+}
+
+// stopRunningTask moves an already-running task to STOPPING, the single
+// cancel signal the worker polls. It serves both the direct RUNNING branch
+// and the redirect taken when a queued-stop CAS loses the race to the
+// worker's RUNNING transition.
 func (s *IngestionTaskService) stopRunningTask(ctx context.Context, taskID string) (*entity.IngestionTask, error) {
 	task, err := s.transition(ctx, taskID, common.STOPPING)
 	if err != nil {
@@ -536,12 +586,6 @@ func (s *IngestionTaskService) stopRunningTask(ctx context.Context, taskID strin
 			return live, nil
 		}
 		return nil, err
-	}
-	// Mirror Python's cancel_all_task_of: set Redis cancel flag so the
-	// running worker's pollCancel detects the stop on its next 500ms
-	// tick instead of the slower DB fallback path.
-	if rc := kvrocks.Get(); rc != nil {
-		rc.Set(ctx, fmt.Sprintf("%s-cancel", task.ID), "x", 1*time.Hour)
 	}
 	return task, nil
 }
@@ -663,16 +707,17 @@ func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID string)
 // MarkFailed transitions a task to FAILED and emits a lifecycle event carrying
 // the terminal reason. This is the public entry point used by the ingestor,
 // which has the failure reason (timeout/panic/run-identity error) available at
-// the call site; passing it here is what populates the event's ErrorInfo.
-func (s *IngestionTaskService) MarkFailed(ctx context.Context, taskID, reason string) error {
-	return s.markFailed(ctx, taskID, reason)
+// the call site. Causes preserve structured classification independently of
+// the event's ErrorInfo text.
+func (s *IngestionTaskService) MarkFailed(ctx context.Context, taskID, reason string, causes ...error) error {
+	return s.markFailed(ctx, taskID, reason, causes...)
 }
 
 // markFailed transitions a task to FAILED and emits a lifecycle event carrying
 // the terminal reason. The public MarkFailed forwards the reason supplied by
 // the ingestor (timeout/panic/run-identity error); internal paths such as
 // settlePublishFailure pass an explicit reason too.
-func (s *IngestionTaskService) markFailed(ctx context.Context, taskID, reason string) error {
+func (s *IngestionTaskService) markFailed(ctx context.Context, taskID, reason string, causes ...error) error {
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
 		return err
@@ -684,7 +729,7 @@ func (s *IngestionTaskService) markFailed(ctx context.Context, taskID, reason st
 	if err != nil {
 		return err
 	}
-	s.emitLifecycleEvent(ctx, updated, common.FAILED, reason)
+	s.emitLifecycleEvent(ctx, updated, common.FAILED, reason, causes...)
 	return nil
 }
 
@@ -882,24 +927,7 @@ func (s *IngestionTaskService) newTaskStatusConflictError(ctx context.Context, t
 }
 
 func (s *IngestionTaskService) transitionFrom(ctx context.Context, taskID string, fromStatuses []string, to string) (*entity.IngestionTask, error) {
-	for _, from := range fromStatuses {
-		if err := validateTransition(from, to); err != nil {
-			var transitionErr *InvalidTaskTransitionError
-			if errors.As(err, &transitionErr) {
-				return nil, &InvalidTaskTransitionError{TaskID: taskID, From: transitionErr.From, To: transitionErr.To}
-			}
-			return nil, err
-		}
-	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, dao.DB, taskID, fromStatuses, to)
-	if err != nil {
-		return nil, err
-	}
-	if !updated {
-		expected := strings.Join(fromStatuses, "/")
-		return nil, s.newTaskStatusConflictError(ctx, taskID, expected, to)
-	}
-	return s.GetTask(ctx, taskID)
+	return s.transitionToWithRun(ctx, dao.DB, taskID, fromStatuses, to, "")
 }
 
 func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to string) (*entity.IngestionTask, error) {
@@ -947,11 +975,12 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 				return nil, fmt.Errorf("ensure run identity for task %s: %w", existing.ID, err)
 			}
 			s.emitLifecycleEvent(ctx, existing, common.CREATED, "")
-			if err = s.enqueueTask(ctx, existing, kbCache); err != nil {
+			subject, err := s.enqueueTask(ctx, existing, kbCache)
+			if err != nil {
 				s.settlePublishFailure(ctx, existing)
 				return nil, err
 			}
-			return s.markScheduledAfterPublish(ctx, existing.ID)
+			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing.ID)
 		case common.FAILED, common.STOPPED:
 			boundLogID, err := s.retryWithFreshRunIdentity(ctx, existing, kbCache)
 			if err != nil {
@@ -959,24 +988,19 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 			}
 			existing.PipelineLogID = &boundLogID
 			existing.Status = common.CREATED
-			// The previous run is terminal, so any leftover Redis cancel flag
-			// is stale: a genuine cancel of the new run can only come through
-			// RequestStop once the task is RUNNING again. Clear it after the
-			// run identity commits so the re-queued task is not cancelled at
-			// the worker's pre-start check.
-			clearCancelFlag(ctx, existing.ID)
 			s.emitLifecycleEvent(ctx, existing, common.CREATED, "")
-			if err = s.enqueueTask(ctx, existing, kbCache); err != nil {
+			subject, err := s.enqueueTask(ctx, existing, kbCache)
+			if err != nil {
 				s.settlePublishFailure(ctx, existing)
 				return nil, err
 			}
-			return s.markScheduledAfterPublish(ctx, existing.ID)
+			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing.ID)
 		default:
 			return nil, fmt.Errorf("document id %s already exists, status: %s, task id: %s", task.DocumentID, existing.Status, existing.ID)
 		}
 	}
 	task.Status = common.CREATED
-	created, err := s.ingestionTaskDAO.Create(ctx, dao.DB, task)
+	created, err := s.createDocumentIngestionTask(ctx, task)
 	if err != nil {
 		return nil, err
 	}
@@ -987,11 +1011,12 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 		return nil, fmt.Errorf("ensure run identity for task %s: %w", created.ID, err)
 	}
 	s.emitLifecycleEvent(ctx, created, common.CREATED, "")
-	if err = s.enqueueTask(ctx, created, kbCache); err != nil {
+	subject, err := s.enqueueTask(ctx, created, kbCache)
+	if err != nil {
 		s.settlePublishFailure(ctx, created)
 		return nil, err
 	}
-	return s.markScheduledAfterPublish(ctx, created.ID)
+	return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), created.ID)
 }
 
 // retryWithFreshRunIdentity reopens a terminal task for a new run. The status
@@ -1011,6 +1036,9 @@ func (s *IngestionTaskService) retryWithFreshRunIdentity(ctx context.Context, ta
 	input.OperationStatus = string(entity.TaskStatusUnstart)
 	var boundLogID string
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDatasetForDocumentIngestion(ctx, tx, task.DatasetID); err != nil {
+			return err
+		}
 		lockedDocument, err := s.documentDAO.GetByIDForUpdate(ctx, tx, task.DocumentID)
 		if err != nil {
 			return err
@@ -1115,12 +1143,13 @@ func (s *IngestionTaskService) ScheduleCreatedTasks(ctx context.Context) error {
 			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("ensure run identity for created task %s: %w", task.ID, err))
 			continue
 		}
-		if err := s.enqueueTask(ctx, task, kbCache); err != nil {
+		subject, err := s.enqueueTask(ctx, task, kbCache)
+		if err != nil {
 			s.settlePublishFailure(ctx, task)
 			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("schedule created task %s: %w", task.ID, err))
 			continue
 		}
-		if _, err := s.markScheduledAfterPublish(ctx, task.ID); err != nil {
+		if _, err := s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), task.ID); err != nil {
 			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("mark task %s scheduled: %w", task.ID, err))
 		}
 	}
@@ -1141,15 +1170,6 @@ func (s *IngestionTaskService) settlePublishFailure(ctx context.Context, task *e
 	task.Status = common.FAILED
 	s.advanceOpenLog(ctx, task, dao.OpenPipelineOperationStatuses(), string(entity.TaskStatusFail))
 	s.recordRunTerminal(ctx, task, "Task publish failed.")
-}
-
-// clearCancelFlag removes the Redis cancel marker ({task_id}-cancel) that
-// RequestStop sets for a RUNNING task. No-op when Redis is unavailable —
-// the DB STOPPING status remains the fallback cancel signal.
-func clearCancelFlag(ctx context.Context, taskID string) {
-	if rc := kvrocks.Get(); rc != nil {
-		rc.Delete(ctx, fmt.Sprintf("%s-cancel", taskID))
-	}
 }
 
 // resolveTier determines the priority lane for a task by resolving the tenant
@@ -1184,20 +1204,23 @@ func (s *IngestionTaskService) resolveTier(ctx context.Context, datasetID string
 	return resolver(ctx, kb.TenantID)
 }
 
-func (s *IngestionTaskService) enqueueTask(ctx context.Context, task *entity.IngestionTask, kbCache map[string]*entity.Knowledgebase) error {
+func (s *IngestionTaskService) enqueueTask(ctx context.Context, task *entity.IngestionTask, kbCache map[string]*entity.Knowledgebase) (string, error) {
 	tier, err := s.resolveTier(ctx, task.DatasetID, kbCache)
 	if err != nil {
-		return err
+		return "", err
 	}
 	subject, err := common.SubjectForTier(tier)
 	if err != nil {
-		return err
+		return "", err
 	}
 	taskMessage := common.TaskMessage{
 		TaskID:   task.ID,
-		TaskType: common.TaskTypeIngestionTask,
+		TaskType: ingestionMessageType(task),
 	}
-	return s.taskPublisher.PublishTaskMessage(subject, taskMessage)
+	if err := s.taskPublisher.PublishTaskMessage(subject, taskMessage); err != nil {
+		return "", err
+	}
+	return subject, nil
 }
 
 // logFromUnstart and logFromUnstartOrScheduled are the operation_status values
@@ -1218,6 +1241,9 @@ var (
 func (s *IngestionTaskService) ensureRunIdentity(ctx context.Context, task *entity.IngestionTask, kbCache map[string]*entity.Knowledgebase) error {
 	if task == nil || task.ID == "" || task.DocumentID == "" || s.pipelineLogDAO == nil {
 		return errors.New("run identity requires a task, document, and pipeline log DAO")
+	}
+	if datasetRun, err := s.hasDatasetRunIdentity(ctx, task); datasetRun {
+		return err
 	}
 	input, err := s.buildOpenLogInput(ctx, task, kbCache)
 	if err != nil {
@@ -1606,6 +1632,10 @@ func (s *IngestionTaskService) FinalizeStoppingTask(ctx context.Context, taskID 
 }
 
 func (s *IngestionTaskService) finalizeStoppingTask(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {
+	if ingestionMessageType(task) != common.TaskTypeIngestionTask {
+		// Its worker must settle the dataset log and undo any partial writes.
+		return task, nil
+	}
 	switch task.Status {
 	case common.COMPLETED, common.FAILED:
 		return task, nil
@@ -1673,7 +1703,6 @@ func (s *IngestionTaskService) finalizeStoppingTask(ctx context.Context, task *e
 		return nil, err
 	}
 	if transitioned {
-		clearCancelFlag(ctx, current.ID)
 		s.advanceOpenLog(ctx, current, dao.OpenPipelineOperationStatuses(), string(entity.TaskStatusCancel))
 		s.recordRunTerminal(ctx, current, "Task stopped by user.")
 		s.emitLifecycleEvent(ctx, current, common.STOPPED, "Task stopped by user.")

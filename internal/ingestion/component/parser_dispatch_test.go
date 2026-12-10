@@ -78,9 +78,6 @@ func (c *captureSetupConfigurer) ConfigureFromSetup(setup map[string]any) {
 
 func requireJSONText(t *testing.T, out map[string]any, want string) {
 	t.Helper()
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
-	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	items := parser.ItemsToMaps(jsonDocs)
 	if !ok || len(items) == 0 {
@@ -145,9 +142,6 @@ func TestLogParserOutputReportsNormalizationSource(t *testing.T) {
 		t.Fatalf("parser output log count = %d, want 1", len(entries))
 	}
 	fields := entries[0].ContextMap()
-	if _, ok := fields["output_format"]; ok {
-		t.Errorf("output_format must be omitted because it is always json: %v", fields)
-	}
 	if got := fields["normalized_from"]; got != "json" {
 		t.Errorf("normalized_from = %v, want json", got)
 	}
@@ -167,9 +161,6 @@ func TestDispatch_JSONOutput(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, want := out["output_format"], "json"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
 	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	jsonItems := parser.ItemsToMaps(jsonDocs)
@@ -197,9 +188,6 @@ func TestDispatchNormalizesConfiguredOutputFormatToJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
-	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	items := parser.ItemsToMaps(jsonDocs)
 	if !ok || len(items) == 0 {
@@ -223,9 +211,6 @@ func TestDispatch_TextPageMode_NoFileType(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, want := out["output_format"], "json"; got != want {
-		t.Errorf("output_format = %v, want %v (raw-text mode)", got, want)
 	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	jsonItems := parser.ItemsToMaps(jsonDocs)
@@ -327,9 +312,6 @@ func TestDispatch_PDFLegacyMarkdownConfigurationEmitsJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
-	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	items := parser.ItemsToMaps(jsonDocs)
 	if !ok || len(items) == 0 {
@@ -418,11 +400,11 @@ func TestDispatch_PDFVisionJSON_UsesTenantAwareModel(t *testing.T) {
 			{PageNumber: 2, WidthPts: 120, HeightPts: 240, ImageURL: "data:image/png;base64,bbb"},
 		}, nil
 	}
-	pdfVisionModelResolver = func(ctx context.Context, db *gorm.DB, tenantID string, modelID string) (models.ModelDriver, string, *models.APIConfig, error) {
+	pdfVisionModelResolver = func(ctx context.Context, db *gorm.DB, tenantID string, modelID string) (models.ModelDriver, string, string, *models.APIConfig, error) {
 		if tenantID != "tenant-1" || modelID != "CustomVLM" {
-			return nil, "", nil, fmt.Errorf("resolver got tenant/model %q/%q", tenantID, modelID)
+			return nil, "", "", nil, fmt.Errorf("resolver got tenant/model %q/%q", tenantID, modelID)
 		}
-		return nil, "resolved-vlm", nil, nil
+		return nil, "resolved-vlm", "", nil, nil
 	}
 	pdfVisionChatInvoker = func(ctx context.Context, _ models.ModelDriver, modelName string, messages []models.Message, _ *models.APIConfig) (*models.ChatResponse, error) {
 		if modelName != "resolved-vlm" {
@@ -497,8 +479,8 @@ func TestDispatch_PDFVisionJSON_PreservesEmptyPages(t *testing.T) {
 			{PageNumber: 2, WidthPts: 120, HeightPts: 240, ImageURL: "data:image/png;base64,bbb"},
 		}, nil
 	}
-	pdfVisionModelResolver = func(ctx context.Context, db *gorm.DB, tenantID string, modelID string) (models.ModelDriver, string, *models.APIConfig, error) {
-		return nil, "resolved-vlm", nil, nil
+	pdfVisionModelResolver = func(ctx context.Context, db *gorm.DB, tenantID string, modelID string) (models.ModelDriver, string, string, *models.APIConfig, error) {
+		return nil, "resolved-vlm", "", nil, nil
 	}
 	call := 0
 	pdfVisionChatInvoker = func(ctx context.Context, _ models.ModelDriver, _ string, _ []models.Message, _ *models.APIConfig) (*models.ChatResponse, error) {
@@ -558,8 +540,8 @@ func TestDispatch_PDFVisionJSON_HonorsPageRanges(t *testing.T) {
 			{PageNumber: 3, WidthPts: 100, HeightPts: 200, ImageURL: "data:image/png;base64,ccc"},
 		}, nil
 	}
-	pdfVisionModelResolver = func(ctx context.Context, db *gorm.DB, tenantID string, modelID string) (models.ModelDriver, string, *models.APIConfig, error) {
-		return nil, "resolved-vlm", nil, nil
+	pdfVisionModelResolver = func(ctx context.Context, db *gorm.DB, tenantID string, modelID string) (models.ModelDriver, string, string, *models.APIConfig, error) {
+		return nil, "resolved-vlm", "", nil, nil
 	}
 	pdfVisionChatInvoker = func(ctx context.Context, _ models.ModelDriver, _ string, _ []models.Message, _ *models.APIConfig) (*models.ChatResponse, error) {
 		answer := "page text"
@@ -643,11 +625,11 @@ func TestDispatch_PDFMinerUMarkdown_UsesConfiguredBackend(t *testing.T) {
 	defer func() { resolveTenantOCRModelByProvider = origResolver }()
 	baseURL := server.URL
 	apiKey := ""
-	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (models.ModelDriver, string, *models.APIConfig, int, error) {
+	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
 		if got, want := providerName, "MinerU"; got != want {
 			t.Fatalf("providerName = %q, want %q", got, want)
 		}
-		return &mineruTestDriver{}, "mineru-model", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
+		return &mineruTestDriver{}, "mineru-model", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -662,9 +644,6 @@ func TestDispatch_PDFMinerUMarkdown_UsesConfiguredBackend(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
 	}
 	requireJSONText(t, out, "Title")
 }
@@ -690,11 +669,11 @@ func TestDispatch_PDFMinerUJSON_ParsesMarkdownToStructuredItems(t *testing.T) {
 	defer func() { resolveTenantOCRModelByProvider = origResolver }()
 	baseURL := server.URL
 	apiKey := ""
-	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (models.ModelDriver, string, *models.APIConfig, int, error) {
+	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
 		if got, want := providerName, "MinerU"; got != want {
 			t.Fatalf("providerName = %q, want %q", got, want)
 		}
-		return &mineruTestDriver{}, "mineru-model", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
+		return &mineruTestDriver{}, "mineru-model", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -709,9 +688,6 @@ func TestDispatch_PDFMinerUJSON_ParsesMarkdownToStructuredItems(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, want := out["output_format"], "json"; got != want {
-		t.Fatalf("output_format = %v, want %v", got, want)
 	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	items := parser.ItemsToMaps(jsonDocs)
@@ -750,8 +726,8 @@ func TestDispatch_PDFMinerUMarkdown_SendsServerURLFromProviderConfig(t *testing.
 	defer func() { resolveMinerUModelForDispatch = origResolver }()
 	baseURL := server.URL
 	apiKey := `{"mineru_backend":"vlm-http-client","mineru_server_url":"http://vllm-host:30000"}`
-	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, *models.APIConfig, error) {
-		return &mineruTestDriver{}, "mineru-model", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, string, *models.APIConfig, error) {
+		return &mineruTestDriver{}, "mineru-model", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	setups := defaultSetups()
@@ -776,9 +752,6 @@ func TestDispatch_PDFMinerUMarkdown_SendsServerURLFromProviderConfig(t *testing.
 	if gotAuth != "" {
 		t.Fatalf("Authorization = %q, want empty for provider JSON api_key", gotAuth)
 	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
-	}
 	requireJSONText(t, out, "http-client")
 }
 
@@ -791,8 +764,8 @@ func TestDispatch_PDFMinerUMarkdown_RequiresServerURLForHTTPClientBackend(t *tes
 	defer func() { resolveMinerUModelForDispatch = origResolver }()
 	baseURL := server.URL
 	apiKey := `{"mineru_backend":"hybrid-http-client"}`
-	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, *models.APIConfig, error) {
-		return &mineruTestDriver{}, "mineru-model", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, string, *models.APIConfig, error) {
+		return &mineruTestDriver{}, "mineru-model", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	setups := defaultSetups()
@@ -822,8 +795,8 @@ func TestDispatch_PDFMinerUV1_WiresParseAndExtract(t *testing.T) {
 		t.Cleanup(func() { resolveMinerUModelForDispatch = origResolver })
 		baseURL := serverURL
 		apiKey := ""
-		resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, *models.APIConfig, error) {
-			return &mineruTestDriver{}, "mineru-model", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+		resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, string, *models.APIConfig, error) {
+			return &mineruTestDriver{}, "mineru-model", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 		}
 		setups := defaultSetups()
 		setups["pdf"]["parse_method"] = "mineru"
@@ -975,8 +948,8 @@ func TestDispatch_PDFMinerUV1_WiresParseAndExtract(t *testing.T) {
 		t.Cleanup(func() { resolveMinerUModelForDispatch = origResolver })
 		baseURL := server.URL
 		apiKey := ""
-		resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, *models.APIConfig, error) {
-			return &mineruTestDriver{}, "mineru-model", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+		resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, string, *models.APIConfig, error) {
+			return &mineruTestDriver{}, "mineru-model", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 		}
 		setups := defaultSetups()
 		setups["pdf"]["parse_method"] = "mineru"
@@ -1027,11 +1000,11 @@ func TestDispatch_PDFMonkeyOCRv2Markdown_UsesNativeParseEndpoint(t *testing.T) {
 
 	original := resolveTenantOCRModelByProvider
 	t.Cleanup(func() { resolveTenantOCRModelByProvider = original })
-	resolveTenantOCRModelByProvider = func(_ context.Context, _ *gorm.DB, tenantID, providerName string) (models.ModelDriver, string, *models.APIConfig, int, error) {
+	resolveTenantOCRModelByProvider = func(_ context.Context, _ *gorm.DB, tenantID, providerName string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
 		if tenantID != "test-tenant" || providerName != "MonkeyOCRv2" {
 			t.Fatalf("tenant=%q provider=%q", tenantID, providerName)
 		}
-		return &monkeyOCRv2FakeDriver{}, "MonkeyOCRv2-Parsing", &models.APIConfig{BaseURL: &server.URL}, 0, nil
+		return &monkeyOCRv2FakeDriver{}, "MonkeyOCRv2-Parsing", "", &models.APIConfig{BaseURL: &server.URL}, 0, nil
 	}
 
 	component, err := NewParserComponent(map[string]any{
@@ -1087,14 +1060,14 @@ func TestDispatch_PDFMonkeyOCRMarkdown_UsesFileParseEndpoint(t *testing.T) {
 	if factoryDriver.Name() != "monkeyocr" {
 		t.Fatalf("factory driver Name()=%q, want monkeyocr", factoryDriver.Name())
 	}
-	resolveMonkeyOCRModelForDispatch = func(_ context.Context, _ *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, *models.APIConfig, error) {
+	resolveMonkeyOCRModelForDispatch = func(_ context.Context, _ *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, string, *models.APIConfig, error) {
 		if tenantID != "test-tenant" {
 			t.Fatalf("tenant=%q", tenantID)
 		}
 		if modelID != "" {
 			t.Fatalf("modelID = %q, want empty for the named selector", modelID)
 		}
-		return factoryDriver, "MonkeyOCR-model", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+		return factoryDriver, "MonkeyOCR-model", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	component, err := NewParserComponent(map[string]any{
@@ -1151,11 +1124,11 @@ func TestDispatch_PDFMonkeyOCR_CompositeSelectorInParseMethod(t *testing.T) {
 	if factoryDriver.Name() != "monkeyocr" {
 		t.Fatalf("factory driver Name()=%q, want monkeyocr", factoryDriver.Name())
 	}
-	resolveMonkeyOCRModelForDispatch = func(_ context.Context, _ *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, *models.APIConfig, error) {
+	resolveMonkeyOCRModelForDispatch = func(_ context.Context, _ *gorm.DB, tenantID, modelID string) (models.ModelDriver, string, string, *models.APIConfig, error) {
 		if got, want := modelID, selector; got != want {
 			t.Fatalf("modelID = %q, want %q", got, want)
 		}
-		return factoryDriver, "MonkeyOCR-model", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+		return factoryDriver, "MonkeyOCR-model", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	component, err := NewParserComponent(map[string]any{
@@ -1253,11 +1226,11 @@ func TestDispatch_PDFPaddleOCRMarkdown_UsesTenantModel(t *testing.T) {
 	defer func() { resolveTenantOCRModelByProvider = origResolver }()
 	baseURL := server.URL
 	apiKey := "paddle-secret"
-	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (models.ModelDriver, string, *models.APIConfig, int, error) {
+	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
 		if got, want := providerName, "PaddleOCR"; got != want {
 			t.Fatalf("providerName = %q, want %q", got, want)
 		}
-		return models.NewPaddleOCRLocalModel(nil, models.URLSuffix{OCR: "layout-parsing"}), "PaddleOCR-VL", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
+		return models.NewPaddleOCRLocalModel(nil, models.URLSuffix{OCR: "layout-parsing"}), "PaddleOCR-VL", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -1272,9 +1245,6 @@ func TestDispatch_PDFPaddleOCRMarkdown_UsesTenantModel(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
 	}
 	requireJSONText(t, out, "Paddle Title")
 }
@@ -1314,11 +1284,11 @@ func TestDispatch_PDFPaddleOCRMarkdown_UsesAPIKeyPayload(t *testing.T) {
 		`{"paddleocr_api_url":%q,"paddleocr_access_token":"tok-123","paddleocr_algorithm":"PaddleOCR-VL"}`,
 		server.URL+"/api")
 	emptyBaseURL := ""
-	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (models.ModelDriver, string, *models.APIConfig, int, error) {
+	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
 		if got, want := providerName, "PaddleOCR"; got != want {
 			t.Fatalf("providerName = %q, want %q", got, want)
 		}
-		return models.NewPaddleOCRModel(nil, models.URLSuffix{OCR: "v2/ocr/jobs"}), "PaddleOCR-VL", &models.APIConfig{ApiKey: &apiKey, BaseURL: &emptyBaseURL}, 0, nil
+		return models.NewPaddleOCRModel(nil, models.URLSuffix{OCR: "v2/ocr/jobs"}), "PaddleOCR-VL", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &emptyBaseURL}, 0, nil
 	}
 
 	setups := defaultSetups()
@@ -1341,8 +1311,8 @@ func TestDispatch_PDFPaddleOCR_NoTenantModel_HardErrors(t *testing.T) {
 	withSSRFBypass(t)
 	origResolver := resolveTenantOCRModelByProvider
 	defer func() { resolveTenantOCRModelByProvider = origResolver }()
-	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (models.ModelDriver, string, *models.APIConfig, int, error) {
-		return nil, "", nil, 0, fmt.Errorf("no active PaddleOCR OCR model")
+	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (models.ModelDriver, string, string, *models.APIConfig, int, error) {
+		return nil, "", "", nil, 0, fmt.Errorf("no active PaddleOCR OCR model")
 	}
 
 	setups := defaultSetups()
@@ -1400,14 +1370,15 @@ func TestDispatch_PDFPaddleOCR_BareModelUUID_UsesExactModel(t *testing.T) {
 	}
 	baseURL := server.URL
 	apiKey := "paddle-secret"
-	resolvePaddleOCRModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, *models.APIConfig, error) {
+	resolvePaddleOCRModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, string, *models.APIConfig, error) {
 		if got, want := mid, modelID; got != want {
 			t.Fatalf("modelID = %q, want %q", got, want)
 		}
-		return models.NewPaddleOCRLocalModel(nil, models.URLSuffix{OCR: "layout-parsing"}), "PaddleOCR-VL", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+		return models.NewPaddleOCRLocalModel(nil, models.URLSuffix{OCR: "layout-parsing"}), "PaddleOCR-VL", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "plain_text"
 	setups["pdf"]["layout_recognizer"] = modelID
 	c := &ParserComponent{setups: setups}
 
@@ -1419,9 +1390,6 @@ func TestDispatch_PDFPaddleOCR_BareModelUUID_UsesExactModel(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
 	}
 	requireJSONText(t, out, "Cloud Paddle Title")
 }
@@ -1463,11 +1431,11 @@ func TestDispatch_PDFPaddleOCR_BareModelUUID_InParseMethod(t *testing.T) {
 	}
 	baseURL := server.URL
 	apiKey := "paddle-secret"
-	resolvePaddleOCRModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, *models.APIConfig, error) {
+	resolvePaddleOCRModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, string, *models.APIConfig, error) {
 		if got, want := mid, modelID; got != want {
 			t.Fatalf("modelID = %q, want %q", got, want)
 		}
-		return models.NewPaddleOCRLocalModel(nil, models.URLSuffix{OCR: "layout-parsing"}), "PaddleOCR-VL", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+		return models.NewPaddleOCRLocalModel(nil, models.URLSuffix{OCR: "layout-parsing"}), "PaddleOCR-VL", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	setups := defaultSetups()
@@ -1482,9 +1450,6 @@ func TestDispatch_PDFPaddleOCR_BareModelUUID_InParseMethod(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
 	}
 	requireJSONText(t, out, "Cloud Paddle Title")
 }
@@ -1537,11 +1502,11 @@ func TestDispatch_PDFMinerU_BareModelUUID_InParseMethod(t *testing.T) {
 	}
 	baseURL := server.URL
 	apiKey := "mineru-secret"
-	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, *models.APIConfig, error) {
+	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, string, *models.APIConfig, error) {
 		if got, want := mid, modelID; got != want {
 			t.Fatalf("modelID = %q, want %q", got, want)
 		}
-		return &mineruTestDriver{}, "vlm", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+		return &mineruTestDriver{}, "vlm", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	setups := defaultSetups()
@@ -1603,8 +1568,8 @@ func TestDispatch_PDFMinerU_LanguageChain(t *testing.T) {
 			defer func() { resolveMinerUModelForDispatch = origResolve }()
 			baseURL := server.URL
 			apiKey := "mineru-secret"
-			resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, *models.APIConfig, error) {
-				return &mineruTestDriver{}, "vlm", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+			resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, string, *models.APIConfig, error) {
+				return &mineruTestDriver{}, "vlm", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 			}
 
 			setups := defaultSetups()
@@ -1672,15 +1637,15 @@ func TestDispatch_PDFMinerU_BareModelUUID_InLayoutRecognizer(t *testing.T) {
 	}
 	baseURL := server.URL
 	apiKey := "mineru-secret"
-	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, *models.APIConfig, error) {
+	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, string, *models.APIConfig, error) {
 		if got, want := mid, modelID; got != want {
 			t.Fatalf("modelID = %q, want %q", got, want)
 		}
-		return &mineruTestDriver{}, "vlm", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+		return &mineruTestDriver{}, "vlm", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	setups := defaultSetups()
-	setups["pdf"]["parse_method"] = "deepdoc"
+	setups["pdf"]["parse_method"] = "plain_text"
 	setups["pdf"]["layout_recognizer"] = modelID
 	c := &ParserComponent{setups: setups}
 
@@ -1787,11 +1752,11 @@ func TestDispatch_PDFMinerU_HonorsMinerUParseMethodOption(t *testing.T) {
 	defer func() { resolveMinerUModelForDispatch = origResolve }()
 	baseURL := server.URL
 	apiKey := "mineru-secret"
-	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, *models.APIConfig, error) {
+	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, string, *models.APIConfig, error) {
 		if mid != "" {
 			t.Fatalf("modelID = %q, want empty for the named selector", mid)
 		}
-		return &mineruTestDriver{}, "mineru-model", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+		return &mineruTestDriver{}, "mineru-model", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	setups := defaultSetups()
@@ -1816,11 +1781,11 @@ func TestDispatch_PDFMinerU_CompositeSelectorInParseMethod(t *testing.T) {
 	defer func() { resolveMinerUModelForDispatch = origResolve }()
 	baseURL := server.URL
 	apiKey := "mineru-secret"
-	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, *models.APIConfig, error) {
+	resolveMinerUModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, string, *models.APIConfig, error) {
 		if got, want := mid, selector; got != want {
 			t.Fatalf("modelID = %q, want %q", got, want)
 		}
-		return &mineruTestDriver{}, "mineru-model", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+		return &mineruTestDriver{}, "mineru-model", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
 	}
 
 	setups := defaultSetups()
@@ -1875,7 +1840,7 @@ func TestDispatch_PDFMinerU_CompositeSelector_ResolvesThroughRealResolver(t *tes
 	db, _ := setupMinerUVisionDispatchDB(t, server.URL)
 
 	setups := defaultSetups()
-	setups["pdf"]["parse_method"] = "deepdoc"
+	setups["pdf"]["parse_method"] = "plain_text"
 	setups["pdf"]["layout_recognizer"] = "MinerU-model@default@MinerU"
 
 	out := invokeMinerUDispatch(t, db, setups)
@@ -1904,7 +1869,7 @@ func TestResolveTenantOCRModelByProvider_MinerUProviderAlias(t *testing.T) {
 		}
 	}
 
-	driver, modelName, _, _, err := resolveTenantOCRModelByProvider(t.Context(), db, "test-tenant", "MinerU")
+	driver, modelName, _, _, _, err := resolveTenantOCRModelByProvider(t.Context(), db, "test-tenant", "MinerU")
 	if err != nil {
 		t.Fatalf("resolveTenantOCRModelByProvider: %v", err)
 	}
@@ -1974,9 +1939,6 @@ func TestDispatch_PDFDoclingMarkdown_UsesConfiguredBackend(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got := out["output_format"]; got != "json" {
-		t.Fatalf("output_format = %v, want json", got)
 	}
 	requireJSONText(t, out, "Docling Title")
 	if got, want := requestCount, 3; got != want {
@@ -2218,4 +2180,20 @@ func TestDispatchUsesRegisteredPDFMethod(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireJSONText(t, out, "registered parser, language: German")
+}
+
+func TestConfigureParserFromSetups_EPUB(t *testing.T) {
+	p := parser.NewEPUBParser()
+	configureParserFromSetups(p, utility.FileTypeEPUB, defaultSetups())
+	if p.RemoveTOC {
+		t.Error("default FileTypeEPUB remove_toc = true, want false")
+	}
+
+	setups := defaultSetups()
+	setups["epub"]["remove_toc"] = true
+	enabled := parser.NewEPUBParser()
+	configureParserFromSetups(enabled, utility.FileTypeEPUB, setups)
+	if !enabled.RemoveTOC {
+		t.Error("FileTypeEPUB remove_toc = false after the setup enabled it")
+	}
 }

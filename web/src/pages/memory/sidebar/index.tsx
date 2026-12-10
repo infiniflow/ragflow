@@ -24,7 +24,7 @@ export function MemorySidebar({
   const { id } = useParams();
   const { data } = useFetchMemoryBaseConfiguration();
   const { t } = useTranslation();
-  const { locationState, onBack } = useDetailSidebarNavigation();
+  const { locationState, onBack } = useDetailSidebarNavigation(Routes.Memories);
 
   const items = useMemo(
     () =>
@@ -36,7 +36,7 @@ export function MemorySidebar({
         },
         {
           icon: <Settings className="size-4 shrink-0" />,
-          label: t('memory.sideBar.configuration'),
+          label: t('common.configuration'),
           key: Routes.MemorySetting,
         },
       ].map((item) => ({
