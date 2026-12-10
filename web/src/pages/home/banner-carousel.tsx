@@ -53,7 +53,7 @@ function BannerSlide({ image, title, description }: BannerSlideProps) {
           <img
             src={imageUrl!}
             alt={title}
-            className="size-full object-cover"
+            className="size-full max-h-[180px] object-cover"
             onError={handleImageError}
           />
         </div>

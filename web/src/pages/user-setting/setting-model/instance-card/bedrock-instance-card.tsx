@@ -28,6 +28,7 @@ import { Input } from '@/components/ui/input';
 import { MultiSelect } from '@/components/ui/multi-select';
 import message from '@/components/ui/message';
 import { Segmented } from '@/components/ui/segmented';
+import { ModelInstanceOwnerBadge } from '@/ee/components/model-instance-owner-badge';
 import { useTranslate } from '@/hooks/common-hooks';
 import { useBuildModelTypeOptions } from '@/hooks/logic-hooks/use-build-options';
 import {
@@ -955,6 +956,11 @@ export const BedrockInstanceCard = forwardRef<
                 >
                   {draftName || instance.instance_name}
                 </span>
+                <ModelInstanceOwnerBadge
+                  isOwner={instance.is_owner}
+                  userId={instance.user_id}
+                  nickname={instance.nickname}
+                />
               </div>
               {canManage && (
                 <ConfirmDeleteDialog onOk={handleDelete}>
@@ -1016,3 +1022,10 @@ export default BedrockInstanceCard;
 // generic card (keeps the dispatch in provider-instance-card.tsx happy
 // when forwarding props + ref).
 export type { ProviderInstanceCardProps };
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * The saved Bedrock instance header now shows `ModelInstanceOwnerBadge` next to
+ * the instance name so shared instances show their owner. Preserve this when
+ * merging from upstream.
+ */

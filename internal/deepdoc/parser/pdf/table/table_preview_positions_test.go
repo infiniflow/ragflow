@@ -16,7 +16,7 @@ func TestMergedTablePreviewKeepsEachPageRegion(t *testing.T) {
 			next.RegionLeft, next.RegionRight, next.RegionTop, next.RegionBottom = 20, 260, 5, 30
 			anchor.Positions = []pdf.Position{{PageNumbers: []int{0}, Left: 10, Right: 250, Top: 40, Bottom: 90}}
 			next.Positions = []pdf.Position{{PageNumbers: []int{1}, Left: 20, Right: 260, Top: 5, Bottom: 30}}
-			merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, next}, nil, map[int]float64{0: 100})
+			merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, next}, nil, map[int]float64{0: 100}, nil)
 			if len(merged) != 1 {
 				t.Fatalf("want a merged table, got %d", len(merged))
 			}

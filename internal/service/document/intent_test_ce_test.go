@@ -14,19 +14,22 @@
 //  limitations under the License.
 //
 
-package entity
+//go:build !ee
 
-// LLMFactories LLM factory model
-type LLMFactories struct {
-	Name   string  `gorm:"column:name;primaryKey;size:128" json:"name"`
-	Logo   *string `gorm:"column:logo;type:longtext" json:"logo,omitempty"`
-	Tags   string  `gorm:"column:tags;size:255;not null;index" json:"tags"`
-	Rank   int64   `gorm:"column:rank;default:0" json:"rank"`
-	Status *string `gorm:"column:status;size:1;index" json:"status,omitempty"`
-	BaseModel
-}
+package document
 
-// TableName specify table name
-func (LLMFactories) TableName() string {
-	return "llm_factories"
-}
+import (
+	"testing"
+
+	"gorm.io/gorm"
+)
+
+// documentIntentTestModels adds no tables: this build keeps no write-intent
+// tables (their row types are enterprise-only), so its fixtures cannot migrate
+// what it never writes.
+func documentIntentTestModels() []interface{} { return nil }
+
+// testPendingProjectionIntents is always zero here: no intent row can exist
+// without the enterprise tables, so a test asserting "nothing is pending" needs
+// no query.
+func testPendingProjectionIntents(*testing.T, *gorm.DB) int64 { return 0 }
