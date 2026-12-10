@@ -30,6 +30,14 @@ var ErrDocumentNotFound = errors.New("document not found")
 // tolerable no-op, mirroring Python's docStoreConn behavior.
 var ErrIndexNotFound = errors.New("index does not exist")
 
+// ErrInsertOutcomeUnknown marks an insert error raised after the write request
+// was handed to the engine, so the rows may or may not be stored: a bulk
+// request that reached the cluster can be applied even when reading its
+// response fails. Callers must not undo state reserved for the write on this
+// error, and cannot probe the store to settle it - a no-refresh insert stays
+// invisible to search until the next refresh.
+var ErrInsertOutcomeUnknown = errors.New("insert outcome unknown")
+
 // SearchRequest unified search request for all engines
 type SearchRequest struct {
 	// Search target
