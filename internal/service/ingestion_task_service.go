@@ -419,7 +419,7 @@ func (s *IngestionTaskService) TransitionTaskToRunning(ctx context.Context, task
 	}
 	switch task.Status {
 	case common.CREATED, common.SCHEDULED:
-		task, err = s.transitionFrom(ctx, task, []string{common.CREATED, common.SCHEDULED}, common.RUNNING)
+		task, err = s.transitionFrom(ctx, taskID, []string{common.CREATED, common.SCHEDULED}, common.RUNNING)
 		if err != nil {
 			return nil, err
 		}
@@ -937,7 +937,11 @@ func (s *IngestionTaskService) newTaskStatusConflictError(ctx context.Context, t
 	}
 }
 
-func (s *IngestionTaskService) transitionFrom(ctx context.Context, task *entity.IngestionTask, fromStatuses []string, to string) (*entity.IngestionTask, error) {
+func (s *IngestionTaskService) transitionFrom(ctx context.Context, taskID string, fromStatuses []string, to string) (*entity.IngestionTask, error) {
+	task, err := s.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
 	return s.transitionToWithRun(ctx, dao.DB, task, fromStatuses, to, "")
 }
 
