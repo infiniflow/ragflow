@@ -160,6 +160,11 @@ func TestListReadableDocumentScope(t *testing.T) {
 	if err := db.Create(&membership).Error; err != nil {
 		t.Fatalf("create membership: %v", err)
 	}
+	// The enterprise edition resolves reads through tenants, roles and resource
+	// ACLs; the stub is a no-op in the community build.
+	if err := prepareEnterpriseDatabaseSourceFixture(db, dataset.TenantID); err != nil {
+		t.Fatalf("prepare permission fixture: %v", err)
+	}
 	insertScopeTestDocument(t, db, "doc-1", dataset.ID, valid)
 	insertScopeTestDocument(t, db, "doc-2", dataset.ID, valid)
 
