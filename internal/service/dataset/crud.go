@@ -178,9 +178,8 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	}
 	isPipeline := pipelineID != nil && strings.TrimSpace(*pipelineID) != ""
 	if isPipeline && hasFlatDelimiter {
-		return nil, common.CodeArgumentError, fmt.Errorf(
-			"a flat parser_config delimiter cannot be applied to a canvas dataset; set it on the %q component instead",
-			service.GeneralChunkerNodeID)
+		return nil, common.CodeArgumentError, errors.New(
+			"a flat parser_config delimiter cannot be applied to a canvas dataset; set the delimiter on the chunker component in the canvas pipeline instead")
 	}
 	// design C5/G3: an empty version in Pipeline mode is no longer auto-backfilled
 	// to the canvas latest; the Save is rejected so the UI can show the red Missing
@@ -205,8 +204,16 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 			return nil, common.CodeArgumentError, buildErr
 		}
 		if hasFlatDelimiter {
+			if _, ok := service.GeneralChunkerNode(parserConfig); !ok {
+				return nil, common.CodeArgumentError, errors.New(
+					"a flat parser_config delimiter cannot be applied to this parser: its pipeline has no general chunker component to receive it; set the delimiter on the component that chunks the text instead")
+			}
 			service.BridgeFlatDelimiterOntoGeneralChunker(parserConfig, flatDelimiter)
 		}
+	}
+	if dslErr != nil && hasFlatDelimiter {
+		return nil, common.CodeArgumentError, errors.New(
+			"a flat parser_config delimiter cannot be applied: the parser pipeline could not be loaded")
 	}
 
 	// Preserve the public default shape without overriding pipeline delimiters

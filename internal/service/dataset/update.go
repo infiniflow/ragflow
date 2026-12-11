@@ -394,9 +394,8 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			isPipeline, effParserID, effPipelineID := eff.Effective()
 			if isPipeline && hasFlatDelimiter {
 				txCode = common.CodeArgumentError
-				return fmt.Errorf(
-					"a flat parser_config delimiter cannot be applied to a canvas dataset; set it on the %q component instead",
-					service.GeneralChunkerNodeID)
+				return errors.New(
+					"a flat parser_config delimiter cannot be applied to a canvas dataset; set the delimiter on the chunker component in the canvas pipeline instead")
 			}
 			// Thread the effective pipeline version (design §5): use the §5 fallback
 			// requestedVersion (explicit pin when supplied, else the persisted
@@ -410,23 +409,33 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				common.Warn("failed to load pipeline DSL for building parser_config",
 					zap.String("parserID", effParserID), zap.Error(dslErr))
 			}
-			// A delimiter-only PATCH that leaves the selection alone must not
-			// rebuild the whole parser_config from the DSL: that would reset
+			// A delimiter-only PATCH that leaves the effective selection alone must
+			// not rebuild the whole parser_config from the DSL: that would reset
 			// overrides the dataset already carries (chunk size, parent-child,
-			// and so on). Apply the delimiter onto the persisted config instead.
-			delimiterOnly := hasFlatDelimiter && len(req.ParserConfig) == 0 && sel == nil && pipelineID == nil && !parserIDProvided
+			// and so on). The selection counts as unchanged when it was omitted or
+			// repeated as-is, so the test is on parseSelectionChanged rather than
+			// on which fields the request happened to carry. Apply the delimiter
+			// onto the persisted config instead of re-deriving it.
+			delimiterOnly := hasFlatDelimiter && len(req.ParserConfig) == 0 && !parseSelectionChanged
 			if delimiterOnly {
 				merged := cloneJSONMap(lockedKB.ParserConfig)
 				if merged == nil {
 					merged = entity.JSONMap{}
 				}
+				if _, ok := service.GeneralChunkerNode(merged); !ok {
+					txCode = common.CodeArgumentError
+					return errors.New(
+						"a flat parser_config delimiter cannot be applied to this parser: its pipeline has no general chunker component to receive it; set the delimiter on the component that chunks the text instead")
+				}
 				service.BridgeFlatDelimiterOntoGeneralChunker(merged, flatDelimiter)
-				// Same rule as the rebuild below: only a config that differs from the
-				// stored one is a change, so re-sending a delimiter the dataset
+				// The persisted config is written back as-is apart from the delimiter:
+				// preserveDatasetParserConfigState would re-derive children_delimiters
+				// from parent_child and could overwrite an explicit child delimiter
+				// the dataset already carries. Only a config that differs from the
+				// stored one is a change, so re-sending the delimiter a dataset
 				// already carries cannot version its parsing settings.
-				applied := preserveDatasetParserConfigState(merged, lockedKB.ParserConfig, nil)
-				if !datasetJSONEqual(applied, lockedKB.ParserConfig) {
-					updates["parser_config"] = applied
+				if !datasetJSONEqual(merged, lockedKB.ParserConfig) {
+					updates["parser_config"] = merged
 				}
 			} else if dslJSON != nil {
 				parserConfig, buildErr := pipelinepkg.BuildParserConfig(dslJSON, map[string]interface{}(req.ParserConfig))
@@ -435,6 +444,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 					return buildErr
 				}
 				if hasFlatDelimiter {
+					if _, ok := service.GeneralChunkerNode(parserConfig); !ok {
+						txCode = common.CodeArgumentError
+						return errors.New(
+							"a flat parser_config delimiter cannot be applied to this parser: its pipeline has no general chunker component to receive it; set the delimiter on the component that chunks the text instead")
+					}
 					service.BridgeFlatDelimiterOntoGeneralChunker(parserConfig, flatDelimiter)
 				}
 				rebuilt := preserveDatasetParserConfigState(parserConfig, lockedKB.ParserConfig, req.ParserConfig)
@@ -452,6 +466,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				if !datasetJSONEqual(rebuilt, lockedKB.ParserConfig) {
 					updates["parser_config"] = rebuilt
 				}
+			} else if hasFlatDelimiter {
+				txCode = common.CodeArgumentError
+				return errors.New(
+					"a flat parser_config delimiter cannot be applied: the parser pipeline could not be loaded")
 			}
 		}
 		if pagerankRequested {

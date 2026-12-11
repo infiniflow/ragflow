@@ -9,42 +9,82 @@ import (
 	"ragflow/internal/service"
 )
 
-// chunkerDelimiters reads the canonical delimiters value persisted on the
-// General chunker node of a parser_config map.
-func chunkerDelimiters(t *testing.T, parserConfig any) any {
+// delimiterList reads the canonical delimiter list stored on the General
+// chunker node of a parser_config, accepting both the in-memory []string form
+// and the []any form a JSON round trip produces. A bare string is a failure:
+// the settings page maps over this value, so it must be stored as a list.
+func delimiterList(t *testing.T, parserConfig any) []string {
 	t.Helper()
 	config, ok := parserConfig.(entity.JSONMap)
 	if !ok {
-		if m, isMap := parserConfig.(map[string]any); isMap {
-			config = entity.JSONMap(m)
-		} else {
+		m, isMap := parserConfig.(map[string]any)
+		if !isMap {
 			t.Fatalf("parser_config type = %T, want entity.JSONMap", parserConfig)
 		}
+		config = entity.JSONMap(m)
 	}
 	node, ok := config[service.GeneralChunkerNodeID].(map[string]any)
 	if !ok {
 		t.Fatalf("no %s node in parser_config: %#v", service.GeneralChunkerNodeID, config)
 	}
-	return node["delimiters"]
+	switch value := node["delimiters"].(type) {
+	case []string:
+		return value
+	case []any:
+		out := make([]string, 0, len(value))
+		for _, item := range value {
+			text, ok := item.(string)
+			if !ok {
+				t.Fatalf("delimiters entry = %#v, want a string", item)
+			}
+			out = append(out, text)
+		}
+		return out
+	case string:
+		t.Fatalf("delimiters stored as the bare string %q; the canonical form is a list", value)
+	}
+	t.Fatalf("delimiters = %#v, want a list", node["delimiters"])
+	return nil
 }
 
-// TestCreateDataset_BridgesFlatDelimiter pins #20497 Defect 1: a flat
-// parser_config delimiter submitted to POST /api/v1/datasets must be persisted
-// on the canonical chunker node instead of being dropped by validation and
-// replaced with the template default.
+// chunkerParams reads the General chunker node's params map out of a
+// parser_config, in memory or after a JSON round trip.
+func chunkerParams(t *testing.T, parserConfig entity.JSONMap) map[string]any {
+	t.Helper()
+	node, ok := parserConfig[service.GeneralChunkerNodeID].(map[string]any)
+	if !ok {
+		t.Fatalf("no %s node in parser_config: %#v", service.GeneralChunkerNodeID, parserConfig)
+	}
+	return node
+}
+
+// loadStoredDataset reads the dataset row back so assertions run against what
+// was persisted, not against the response map.
+func loadStoredDataset(t *testing.T, datasetID string) entity.Knowledgebase {
+	t.Helper()
+	var stored entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", datasetID).Take(&stored).Error; err != nil {
+		t.Fatalf("load persisted dataset: %v", err)
+	}
+	return stored
+}
+
+// TestCreateDataset_BridgesFlatDelimiter pins #20497 Defect 1 on the create
+// path: a flat parser_config delimiter must reach the canonical chunker node,
+// stored as the canonical delimiter list rather than the raw string.
 func TestCreateDataset_BridgesFlatDelimiter(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertCreateDatasetTenant(t, "tenant-1")
 	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 
-	chunkMethod := "naive"
+	chunkMethod := "general"
 	parseType := 1
 	result, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
 		Name:         "ds-flat-delimiter",
 		ParserID:     &chunkMethod,
 		ParseType:    &parseType,
-		ParserConfig: map[string]interface{}{"delimiter": "\n##\n"},
+		ParserConfig: map[string]interface{}{"delimiter": "。"},
 	})
 	if err != nil {
 		t.Fatalf("CreateDataset failed: %v", err)
@@ -52,27 +92,28 @@ func TestCreateDataset_BridgesFlatDelimiter(t *testing.T) {
 	if code != common.CodeSuccess {
 		t.Fatalf("expected success code, got %d", code)
 	}
-	if got := chunkerDelimiters(t, result["parser_config"]); got != "\n##\n" {
-		t.Fatalf("persisted delimiters = %#v, want the submitted flat value", got)
+	got := delimiterList(t, result["parser_config"])
+	if len(got) != 1 || got[0] != "。" {
+		t.Fatalf("persisted delimiters = %#v, want the canonical list [\"。\"]", got)
 	}
 }
 
 // TestUpdateDataset_BridgesFlatDelimiterOverExistingValue pins the update path:
-// a flat singular delimiter must replace an existing persisted delimiter even
-// though validation empties the request map before the rebuild.
+// a flat singular delimiter must replace an existing persisted delimiter and
+// land as the canonical list.
 func TestUpdateDataset_BridgesFlatDelimiterOverExistingValue(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertCreateDatasetTenant(t, "tenant-1")
 	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 
-	chunkMethod := "naive"
+	chunkMethod := "general"
 	parseType := 1
 	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
 		Name:         "ds-flat-delimiter-update",
 		ParserID:     &chunkMethod,
 		ParseType:    &parseType,
-		ParserConfig: map[string]interface{}{"delimiter": "\n##\n"},
+		ParserConfig: map[string]interface{}{"delimiter": "。"},
 	})
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("CreateDataset failed: code=%d err=%v", code, err)
@@ -83,18 +124,16 @@ func TestUpdateDataset_BridgesFlatDelimiterOverExistingValue(t *testing.T) {
 	}
 
 	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
-		ParserConfig:         map[string]interface{}{"delimiter": "\n--\n"},
+		ParserConfig:         map[string]interface{}{"delimiter": "？"},
 		ParserConfigProvided: true,
 	}); err != nil || code != common.CodeSuccess {
 		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
 	}
 
-	var stored entity.Knowledgebase
-	if err := dao.DB.Where("id = ?", datasetID).Take(&stored).Error; err != nil {
-		t.Fatalf("load persisted dataset: %v", err)
-	}
-	if got := chunkerDelimiters(t, stored.ParserConfig); got != "\n--\n" {
-		t.Fatalf("persisted delimiters = %#v, want the flat update value", got)
+	stored := loadStoredDataset(t, datasetID)
+	got := delimiterList(t, stored.ParserConfig)
+	if len(got) != 1 || got[0] != "？" {
+		t.Fatalf("persisted delimiters = %#v, want the canonical list [\"？\"]", got)
 	}
 }
 
@@ -115,7 +154,7 @@ func TestCreateDataset_RejectsFlatDelimiterForCanvas(t *testing.T) {
 		Name:         "ds-flat-delimiter-canvas",
 		PipelineID:   &pipelineID,
 		ParseType:    &parseType,
-		ParserConfig: map[string]interface{}{"delimiter": "\n##\n"},
+		ParserConfig: map[string]interface{}{"delimiter": "。"},
 	})
 	if err == nil {
 		t.Fatal("expected an argument error for a flat delimiter on a canvas dataset")
@@ -125,16 +164,43 @@ func TestCreateDataset_RejectsFlatDelimiterForCanvas(t *testing.T) {
 	}
 }
 
+// TestCreateDataset_RejectsFlatDelimiterWithoutGeneralChunker pins the parser
+// case: a built-in parser whose pipeline chunks with some other component has
+// no General chunker node, so accepting the delimiter would persist a value
+// that never takes effect.
+func TestCreateDataset_RejectsFlatDelimiterWithoutGeneralChunker(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	chunkMethod := "book"
+	parseType := 1
+	_, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:         "ds-flat-delimiter-book",
+		ParserID:     &chunkMethod,
+		ParseType:    &parseType,
+		ParserConfig: map[string]interface{}{"delimiter": "。"},
+	})
+	if err == nil {
+		t.Fatal("expected an argument error for a flat delimiter on a parser with no general chunker")
+	}
+	if code != common.CodeArgumentError {
+		t.Fatalf("code = %d, want %d", code, common.CodeArgumentError)
+	}
+}
+
 // TestUpdateDataset_FlatDelimiterKeepsExistingOverrides guards the path a
-// delimiter-only PATCH takes: it must change the delimiter without resetting
-// the other component overrides the dataset already carries.
+// delimiter-only PATCH takes when the request omits the selection: it must
+// change the delimiter without resetting the other component overrides the
+// dataset already carries.
 func TestUpdateDataset_FlatDelimiterKeepsExistingOverrides(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertCreateDatasetTenant(t, "tenant-1")
 	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 
-	chunkMethod := "naive"
+	chunkMethod := "general"
 	parseType := 1
 	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
 		Name:      "ds-flat-delimiter-overrides",
@@ -150,24 +216,112 @@ func TestUpdateDataset_FlatDelimiterKeepsExistingOverrides(t *testing.T) {
 	datasetID, _ := created["id"].(string)
 
 	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
-		ParserConfig:         map[string]interface{}{"delimiter": "\n##\n"},
+		ParserConfig:         map[string]interface{}{"delimiter": "。"},
 		ParserConfigProvided: true,
 	}); err != nil || code != common.CodeSuccess {
 		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
 	}
 
-	var stored entity.Knowledgebase
-	if err := dao.DB.Where("id = ?", datasetID).Take(&stored).Error; err != nil {
-		t.Fatalf("load persisted dataset: %v", err)
-	}
-	node, ok := stored.ParserConfig[service.GeneralChunkerNodeID].(map[string]any)
-	if !ok {
-		t.Fatalf("no chunker node after the delimiter update: %#v", stored.ParserConfig)
-	}
-	if got := node["delimiters"]; got != "\n##\n" {
-		t.Fatalf("delimiters = %#v, want the flat update value", got)
+	stored := loadStoredDataset(t, datasetID)
+	node := chunkerParams(t, stored.ParserConfig)
+	if got := delimiterList(t, stored.ParserConfig); len(got) != 1 || got[0] != "。" {
+		t.Fatalf("delimiters = %#v, want the canonical list [\"。\"]", got)
 	}
 	if got, _ := node["chunk_token_size"].(float64); got != 300 {
 		t.Fatalf("chunk_token_size = %#v, want the existing 300 preserved", node["chunk_token_size"])
+	}
+}
+
+// TestUpdateDataset_RepeatedSelectionKeepsExistingOverrides pins the same rule
+// when the caller repeats the selection it already has: the selection did not
+// change, so the update is still delimiter-only and must not rebuild the config
+// from the DSL.
+func TestUpdateDataset_RepeatedSelectionKeepsExistingOverrides(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	chunkMethod := "general"
+	parseType := 1
+	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-flat-delimiter-repeated-selection",
+		ParserID:  &chunkMethod,
+		ParseType: &parseType,
+		ParserConfig: map[string]interface{}{
+			service.GeneralChunkerNodeID: map[string]interface{}{"chunk_token_size": 300},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("CreateDataset failed: code=%d err=%v", code, err)
+	}
+	datasetID, _ := created["id"].(string)
+
+	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
+		ParseType:            &parseType,
+		ParserID:             &chunkMethod,
+		ParserConfig:         map[string]interface{}{"delimiter": "。"},
+		ParserConfigProvided: true,
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
+	}
+
+	stored := loadStoredDataset(t, datasetID)
+	node := chunkerParams(t, stored.ParserConfig)
+	if got := delimiterList(t, stored.ParserConfig); len(got) != 1 || got[0] != "。" {
+		t.Fatalf("delimiters = %#v, want the canonical list [\"。\"]", got)
+	}
+	if got, _ := node["chunk_token_size"].(float64); got != 300 {
+		t.Fatalf("chunk_token_size = %#v, want the existing 300 preserved when the selection is only repeated", node["chunk_token_size"])
+	}
+}
+
+// TestUpdateDataset_FlatDelimiterKeepsChildDelimiters pins that the
+// delimiter-only path writes the delimiter onto the persisted config instead of
+// re-deriving it, so an explicit child delimiter survives.
+func TestUpdateDataset_FlatDelimiterKeepsChildDelimiters(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	chunkMethod := "general"
+	parseType := 1
+	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-flat-delimiter-children",
+		ParserID:  &chunkMethod,
+		ParseType: &parseType,
+		ParserConfig: map[string]interface{}{
+			service.GeneralChunkerNodeID: map[string]interface{}{
+				"chunk_token_size":    300,
+				"parent_child":        true,
+				"children_delimiters": []string{"\n\n"},
+			},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("CreateDataset failed: code=%d err=%v", code, err)
+	}
+	datasetID, _ := created["id"].(string)
+
+	before := chunkerParams(t, loadStoredDataset(t, datasetID).ParserConfig)
+	beforeChildren, hadChildren := before["children_delimiters"]
+	if !hadChildren {
+		t.Fatalf("create did not persist children_delimiters: %#v", before)
+	}
+
+	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
+		ParserConfig:         map[string]interface{}{"delimiter": "。"},
+		ParserConfigProvided: true,
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
+	}
+
+	after := chunkerParams(t, loadStoredDataset(t, datasetID).ParserConfig)
+	if !datasetJSONEqual(after["children_delimiters"], beforeChildren) {
+		t.Fatalf("children_delimiters = %#v, want the saved value %#v preserved", after["children_delimiters"], beforeChildren)
+	}
+	if got, _ := after["chunk_token_size"].(float64); got != 300 {
+		t.Fatalf("chunk_token_size = %#v, want 300 preserved", after["chunk_token_size"])
 	}
 }

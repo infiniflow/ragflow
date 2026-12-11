@@ -5,6 +5,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	parserchunk "ragflow/internal/parser/chunk"
 )
 
 // ApplyComponentScopedParserConfig scopes a dataset-level modular metadata
@@ -146,24 +147,65 @@ func TakeFlatDelimiter(parserConfig entity.JSONMap) (any, bool) {
 	return nil, false
 }
 
+// GeneralChunkerNode returns the General chunker node's params map when the
+// config carries one. A config built from a DSL whose chunker is some other
+// component (Book and its TitleChunker, for instance) has no General chunker
+// node, so a flat delimiter has nowhere to take effect in that pipeline.
+func GeneralChunkerNode(parserConfig entity.JSONMap) (map[string]any, bool) {
+	if parserConfig == nil {
+		return nil, false
+	}
+	node, ok := parserConfig[GeneralChunkerNodeID].(map[string]any)
+	return node, ok
+}
+
+// NormalizeDelimiterList converts a flat delimiter value into the canonical
+// delimiter list the component-scoped write path stores: a string goes through
+// the legacy delimiter grammar (ParseDelimiterField), an array is kept as a
+// list of strings.
+func NormalizeDelimiterList(value any) ([]string, bool) {
+	switch typed := value.(type) {
+	case string:
+		return parserchunk.ParseDelimiterField(typed), true
+	case []string:
+		return typed, true
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			text, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, text)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
 // BridgeFlatDelimiterOntoGeneralChunker writes a flat delimiter value onto the
-// canonical General chunker node, creating the node when the config does not
-// carry it yet.
+// canonical General chunker node as the canonical delimiter list. It is a no-op
+// when the config has no General chunker node; callers that must not silently
+// drop the value check GeneralChunkerNode first.
 func BridgeFlatDelimiterOntoGeneralChunker(parserConfig entity.JSONMap, value any) {
 	bridgeFlatDelimiter(parserConfig, value)
 }
 
-// bridgeFlatDelimiter writes a single delimiter value (either a string or a
-// JSON-array of strings) into the canonical GeneralChunker node's params map
-// under the canonical delimiters key, creating the node if it does not exist.
-// Called once per parser_config by ApplyComponentScopedParserConfig.
+// bridgeFlatDelimiter writes a single delimiter value into the canonical
+// GeneralChunker node's params map under the canonical delimiters key as the
+// canonical list, creating the node if it does not exist. Called once per
+// parser_config by ApplyComponentScopedParserConfig.
 func bridgeFlatDelimiter(parserConfig entity.JSONMap, value any) {
+	delimiters, ok := NormalizeDelimiterList(value)
+	if !ok {
+		return
+	}
 	node, ok := parserConfig[GeneralChunkerNodeID].(map[string]any)
 	if !ok {
 		node = map[string]any{}
 		parserConfig[GeneralChunkerNodeID] = node
 	}
-	node["delimiters"] = value
+	node["delimiters"] = delimiters
 	delete(node, "delimiter")
 	delete(parserConfig, "delimiter")
 	delete(parserConfig, "delimiters")
