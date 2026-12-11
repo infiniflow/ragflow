@@ -1,6 +1,5 @@
 import { AgentGlobals, AgentStructuredOutputField } from '@/constants/agent';
 import { useFetchAgent } from '@/hooks/use-agent-request';
-import { DefaultOptionType } from '@/interfaces/antd-compat';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import {
   buildNodeOutputOptions,
@@ -194,13 +193,15 @@ function splitOperatorOutputValue(value?: string) {
   return { nodeId, output };
 }
 
-function filterDocGeneratorDownloadOutputOptions(
-  groups: Array<{
+function filterDocGeneratorDownloadOutputOptions<
+  Group extends {
     options: Array<{ value?: string } & Record<string, any>>;
-  }>,
+  },
+>(
+  groups: Group[],
   allowDocGeneratorDownloadOutput: boolean,
   getOperatorTypeFromId: (nodeId?: string) => string | undefined,
-) {
+): Group[] {
   return groups.map((group) => ({
     ...group,
     options: group.options.filter((option) => {
@@ -458,9 +459,7 @@ export const useGetComponentLabelByValue = (nodeId: string) => {
   const options = useBuildComponentIdAndBeginOptions(nodeId);
 
   const flattenOptions = useMemo(() => {
-    return options.reduce<DefaultOptionType[]>((pre, cur) => {
-      return [...pre, ...cur.options];
-    }, []);
+    return flatOptions(options);
   }, [options]);
 
   const getLabel = useCallback(
@@ -472,8 +471,10 @@ export const useGetComponentLabelByValue = (nodeId: string) => {
   return getLabel;
 };
 
-export function flatOptions(options: DefaultOptionType[]) {
-  return options.reduce<DefaultOptionType[]>((pre, cur) => {
+export function flatOptions<
+  Option extends { value?: string } & Record<string, any>,
+>(groups: Array<{ options: Option[] }>) {
+  return groups.reduce<Option[]>((pre, cur) => {
     return [...pre, ...cur.options];
   }, []);
 }
