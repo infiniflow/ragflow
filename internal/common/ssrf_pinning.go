@@ -18,9 +18,11 @@ package common
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/net/idna"
 )
@@ -132,23 +134,96 @@ func (p *PinTable) WrapDialContext(inner func(ctx context.Context, network, addr
 			return inner(ctx, network, addr)
 		}
 		if ips := p.LookupAll(host); len(ips) > 0 {
-			// Try the validated addresses in resolution order: a hostname whose
-			// first address refuses the connection can still be served by the
-			// next one, without a second lookup and without ever dialing an
-			// address that failed validation.
-			var lastErr error
-			for _, ip := range ips {
-				conn, err := inner(ctx, network, net.JoinHostPort(ip, port))
-				if err == nil {
-					return conn, nil
-				}
-				lastErr = err
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return nil, ctxErr
-				}
-			}
-			return nil, lastErr
+			// Try the validated addresses under one shared budget: a hostname whose
+			// first address refuses or stalls can still be served by the next one,
+			// without a second lookup and without ever dialing an address that
+			// failed validation.
+			return dialValidatedAddresses(ctx, inner, network, ips, port)
 		}
 		return inner(ctx, network, addr)
 	}
+}
+
+const (
+	// strictDialBudget bounds every attempt for one connection, matching the
+	// overall budget the standard dialer spends across resolved addresses.
+	strictDialBudget = 30 * time.Second
+	// strictFallbackDelay is how long the first address may stall before the
+	// next validated address is started, matching the standard dialer's
+	// dual-stack fallback delay.
+	strictFallbackDelay = 300 * time.Millisecond
+)
+
+// dialValidatedAddresses connects to the first validated address that answers,
+// spending one connection budget across all of them. The next address starts as
+// soon as the current one fails, or after strictFallbackDelay if it has not
+// answered yet, so a stalled address cannot consume the budget a healthy one
+// needs. Every attempt is confined to the validated list.
+func dialValidatedAddresses(ctx context.Context, inner func(context.Context, string, string) (net.Conn, error), network string, addresses []string, port string) (net.Conn, error) {
+	if inner == nil {
+		inner = (&net.Dialer{}).DialContext
+	}
+	deadline := time.Now().Add(strictDialBudget)
+	if requestDeadline, ok := ctx.Deadline(); ok && requestDeadline.Before(deadline) {
+		deadline = requestDeadline
+	}
+	dialCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
+	type dialResult struct {
+		conn net.Conn
+		err  error
+	}
+	results := make(chan dialResult, len(addresses))
+	started := 0
+	startNext := func() bool {
+		if started >= len(addresses) {
+			return false
+		}
+		address := addresses[started]
+		started++
+		go func() {
+			conn, err := inner(dialCtx, network, net.JoinHostPort(address, port))
+			results <- dialResult{conn: conn, err: err}
+		}()
+		return true
+	}
+
+	startNext()
+	pending := 1
+	var lastErr error
+	fallback := time.NewTimer(strictFallbackDelay)
+	defer fallback.Stop()
+	for pending > 0 {
+		select {
+		case result := <-results:
+			pending--
+			if result.err == nil {
+				// The other attempts are abandoned: the context is cancelled when
+				// this function returns, and the buffered channel keeps a late
+				// sender from blocking.
+				return result.conn, nil
+			}
+			lastErr = result.err
+			if startNext() {
+				pending++
+			}
+		case <-fallback.C:
+			// The current address has not answered in time: start the next one
+			// instead of waiting for its own timeout.
+			if startNext() {
+				pending++
+			}
+			fallback.Reset(strictFallbackDelay)
+		case <-dialCtx.Done():
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, dialCtx.Err()
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, errors.New("no validated address could be dialed")
 }

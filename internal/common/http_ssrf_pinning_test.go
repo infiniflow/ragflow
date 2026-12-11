@@ -25,6 +25,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -278,9 +280,12 @@ func TestStrictSSRFTransportFallsBackToNextValidatedAddress(t *testing.T) {
 		return []string{"127.0.0.2", "127.0.0.1"}, nil
 	})
 
+	var attemptsMu sync.Mutex
 	var attempts []string
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		attemptsMu.Lock()
 		attempts = append(attempts, addr)
+		attemptsMu.Unlock()
 		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, addr)
 	}
 
@@ -299,8 +304,89 @@ func TestStrictSSRFTransportFallsBackToNextValidatedAddress(t *testing.T) {
 		t.Fatalf("body = %q, want ok", body)
 	}
 	want := []string{"127.0.0.2:" + port, "127.0.0.1:" + port}
-	if len(attempts) != len(want) || attempts[0] != want[0] || attempts[1] != want[1] {
-		t.Fatalf("dial attempts = %v, want %v", attempts, want)
+	attemptsMu.Lock()
+	gotAttempts := append([]string(nil), attempts...)
+	attemptsMu.Unlock()
+	if len(gotAttempts) != len(want) || gotAttempts[0] != want[0] || gotAttempts[1] != want[1] {
+		t.Fatalf("dial attempts = %v, want %v", gotAttempts, want)
+	}
+	if got := lookups.Load(); got != 1 {
+		t.Fatalf("hostname lookups = %d, want exactly 1 (validation only, no re-resolution)", got)
+	}
+}
+
+// TestStrictSSRFClientKeepsOneBudgetAcrossAStalledAddress covers the case where
+// the first validated address accepts the connection attempt but never answers.
+// The strict client built by newSSRFHTTPClient must still serve the request from
+// the next validated address inside one connection budget: the stalled attempt
+// may not consume the budget the healthy address needs. Before the shared
+// budget and the fallback delay, the serial dial spent the whole request
+// deadline on the stalled address and the request failed.
+func TestStrictSSRFClientKeepsOneBudgetAcrossAStalledAddress(t *testing.T) {
+	t.Setenv(EnvAllowAnyHost, "1")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	port := strconv.Itoa(srv.Listener.Addr().(*net.TCPAddr).Port)
+
+	const host = "stalled-primary.example"
+	var lookups atomic.Int64
+	stubLookupHost(t, func(h string, _ int64) ([]string, error) {
+		lookups.Add(1)
+		if h != host {
+			return nil, &net.DNSError{Err: "no such host", Name: h}
+		}
+		// 127.0.0.2 is the stalled address, 127.0.0.1 serves the request.
+		return []string{"127.0.0.2", "127.0.0.1"}, nil
+	})
+
+	var stalled atomic.Int64
+	innerDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "127.0.0.2:") {
+			stalled.Add(1)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+
+	// The factory clones http.DefaultTransport, so installing a clone with the
+	// stubbed dialer exercises newSSRFHTTPClient itself rather than a hand-built
+	// transport.
+	originalTransport := http.DefaultTransport
+	baseTransport := originalTransport.(*http.Transport).Clone()
+	baseTransport.DialContext = innerDial
+	http.DefaultTransport = baseTransport
+	defer func() {
+		http.DefaultTransport = originalTransport
+		baseTransport.CloseIdleConnections()
+	}()
+
+	client := newSSRFHTTPClient()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+":"+port+"/", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+
+	started := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request failed although a second validated address could serve it: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if string(body) != "ok" {
+		t.Fatalf("body = %q, want ok", body)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("request took %s; the stalled address consumed the shared connection budget", elapsed)
+	}
+	if stalled.Load() == 0 {
+		t.Fatal("the stalled address was never attempted")
 	}
 	if got := lookups.Load(); got != 1 {
 		t.Fatalf("hostname lookups = %d, want exactly 1 (validation only, no re-resolution)", got)
