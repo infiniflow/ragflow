@@ -150,9 +150,6 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	// delimiter together with the rest of the submission instead of skipping it.
 	// A canvas dataset cannot express it.
 	flatDelimiter, hasFlatDelimiter := service.TakeFlatDelimiter(req.ParserConfig)
-	// Whether the request carried parser_config beyond the flat alias: a
-	// delimiter-only PATCH is exactly the case where it did not.
-	otherParserConfigSubmitted := len(req.ParserConfig) > 0
 	if hasFlatDelimiter {
 		req.ParserConfig = service.ScopeFlatDelimiter(req.ParserConfig, flatDelimiter)
 	}
@@ -172,6 +169,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			return nil, common.CodeDataError, err
 		}
 	}
+	// Whether the request carried parser settings beyond the flat delimiter: a
+	// delimiter-only PATCH is exactly the case where it did not. This is decided
+	// from the config that survives validation, so a retired flat key the
+	// validator drops cannot turn a delimiter-only update into a full rebuild.
+	otherParserConfigSubmitted := parserConfigHasSettingsBeyondDelimiter(req.ParserConfig, hasFlatDelimiter)
 
 	var requestedPagerank int64
 	pagerankRequested := req.Pagerank != nil
@@ -369,7 +371,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		// edit into a parser_config change in the dataset's history. Rebuild only
 		// when the parse selection moves, or when the submitted config is not a
 		// verbatim copy of the stored one.
-		parseSelectionChanged := parserIDProvided && parserID != lockedKB.ParserID
+		// Compare resolved parser IDs, not raw ones: a migrated row stores "naive"
+		// while the API reports "general", so repeating "general" is not a change.
+		parserIDChanged := parserIDProvided && !sameBuiltinParserID(parserID, lockedKB.ParserID)
+		parseSelectionChanged := parserIDChanged
 		// C3 (T26/V5): an explicit, non-empty version that differs from the
 		// currently pinned version is a version switch even when the pipeline
 		// canvas is unchanged. Such a switch must reset the component params to
@@ -405,7 +410,9 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			// API reports "general". Compare the resolved selections rather than the
 			// raw IDs, or a repeated selection would rebuild the config from the DSL
 			// and reset saved overrides.
-			selectionUnchanged := !isPipeline && lockedKB.PipelineID == nil && !versionChanged &&
+			// current.Mode is the resolved persisted selection: a stored empty
+			// pipeline_id is built-in, so it must not read as a selection change.
+			selectionUnchanged := !isPipeline && current.Mode == service.ParseModeBuiltIn && !versionChanged &&
 				sameBuiltinParserID(effParserID, lockedKB.ParserID)
 			if isPipeline && hasFlatDelimiter {
 				txCode = common.CodeArgumentError
@@ -527,7 +534,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				}
 			}
 		}
-		if parserIDProvided && parserID != lockedKB.ParserID {
+		if parserIDChanged {
 			if _, ok := updates["parser_config"]; !ok {
 				if resolved, cpErr := service.ResolveComponentParamsDefaults(ctx, parserID, nil, nil); cpErr != nil {
 					common.Warn("failed to resolve component params defaults on parser_id switch",
@@ -879,4 +886,32 @@ func (d *DatasetService) lockAccessibleDatasetForUpdate(ctx context.Context, tx 
 	}
 
 	return &kb, common.CodeSuccess, nil
+}
+
+// parserConfigHasSettingsBeyondDelimiter reports whether a submitted
+// parser_config carries anything besides the delimiter that a flat alias was
+// scoped into. It is asked after validation, so keys the validator drops are
+// not counted as edits.
+func parserConfigHasSettingsBeyondDelimiter(parserConfig entity.JSONMap, hasFlatDelimiter bool) bool {
+	if len(parserConfig) == 0 {
+		return false
+	}
+	if !hasFlatDelimiter {
+		return true
+	}
+	for key, value := range parserConfig {
+		if key != service.GeneralChunkerNodeID {
+			return true
+		}
+		params, ok := value.(map[string]any)
+		if !ok {
+			return true
+		}
+		for param := range params {
+			if param != "delimiters" {
+				return true
+			}
+		}
+	}
+	return false
 }

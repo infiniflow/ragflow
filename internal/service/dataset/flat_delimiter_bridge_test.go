@@ -325,3 +325,135 @@ func TestUpdateDataset_FlatDelimiterKeepsChildDelimiters(t *testing.T) {
 		t.Fatalf("chunk_token_size = %#v, want 300 preserved", after["chunk_token_size"])
 	}
 }
+
+// TestUpdateDataset_StoredNaiveRowKeepsOverridesOnRepeatedGeneral pins the
+// resolved-selection comparison: a migrated row stores "naive" while the API
+// reports "general", so repeating "general" with the delimiter the row already
+// carries is a no-op. The later parser-switch fallback must not read that raw ID
+// difference as a switch and rebuild the config from defaults.
+func TestUpdateDataset_StoredNaiveRowKeepsOverridesOnRepeatedGeneral(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	chunkMethod := "general"
+	parseType := 1
+	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-flat-delimiter-naive-row",
+		ParserID:  &chunkMethod,
+		ParseType: &parseType,
+		ParserConfig: map[string]interface{}{
+			"delimiter":                  "。",
+			service.GeneralChunkerNodeID: map[string]interface{}{"chunk_token_size": 300},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("CreateDataset failed: code=%d err=%v", code, err)
+	}
+	datasetID, _ := created["id"].(string)
+	// A migrated row keeps the legacy parser ID that the API canonicalises.
+	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", datasetID).
+		Update("parser_id", "naive").Error; err != nil {
+		t.Fatalf("seed legacy parser_id: %v", err)
+	}
+
+	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
+		ParseType:            &parseType,
+		ParserID:             &chunkMethod,
+		ParserConfig:         map[string]interface{}{"delimiter": "。"},
+		ParserConfigProvided: true,
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
+	}
+
+	node := chunkerParams(t, loadStoredDataset(t, datasetID).ParserConfig)
+	if got, _ := node["chunk_token_size"].(float64); got != 300 {
+		t.Fatalf("chunk_token_size = %#v, want the existing 300 preserved when the selection only repeats", node["chunk_token_size"])
+	}
+}
+
+// TestUpdateDataset_EmptyStoredPipelineIDKeepsOverrides pins the second
+// resolved-selection case: a stored empty pipeline_id resolves to the built-in
+// selection, so a delimiter-only update with the selection omitted must not read
+// it as a mode change and rebuild the config.
+func TestUpdateDataset_EmptyStoredPipelineIDKeepsOverrides(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	chunkMethod := "general"
+	parseType := 1
+	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-flat-delimiter-empty-pipeline",
+		ParserID:  &chunkMethod,
+		ParseType: &parseType,
+		ParserConfig: map[string]interface{}{
+			service.GeneralChunkerNodeID: map[string]interface{}{"chunk_token_size": 300},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("CreateDataset failed: code=%d err=%v", code, err)
+	}
+	datasetID, _ := created["id"].(string)
+	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", datasetID).
+		Update("pipeline_id", "").Error; err != nil {
+		t.Fatalf("seed empty pipeline_id: %v", err)
+	}
+
+	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
+		ParserConfig:         map[string]interface{}{"delimiter": "。"},
+		ParserConfigProvided: true,
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
+	}
+
+	node := chunkerParams(t, loadStoredDataset(t, datasetID).ParserConfig)
+	if got, _ := node["chunk_token_size"].(float64); got != 300 {
+		t.Fatalf("chunk_token_size = %#v, want 300 preserved for an empty stored pipeline_id", node["chunk_token_size"])
+	}
+}
+
+// TestUpdateDataset_RetiredFlatKeyDoesNotResetOverrides pins that a retired flat
+// key dropped by validation does not count as a settings edit: the request is
+// still delimiter-only, so the saved overrides survive.
+func TestUpdateDataset_RetiredFlatKeyDoesNotResetOverrides(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	chunkMethod := "general"
+	parseType := 1
+	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-flat-delimiter-retired-key",
+		ParserID:  &chunkMethod,
+		ParseType: &parseType,
+		ParserConfig: map[string]interface{}{
+			service.GeneralChunkerNodeID: map[string]interface{}{"chunk_token_size": 300},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("CreateDataset failed: code=%d err=%v", code, err)
+	}
+	datasetID, _ := created["id"].(string)
+
+	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
+		ParserConfig: map[string]interface{}{
+			"delimiter":       "。",
+			"chunk_token_num": 100,
+		},
+		ParserConfigProvided: true,
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
+	}
+
+	node := chunkerParams(t, loadStoredDataset(t, datasetID).ParserConfig)
+	if got := delimiterList(t, loadStoredDataset(t, datasetID).ParserConfig); len(got) != 1 || got[0] != "。" {
+		t.Fatalf("delimiters = %#v, want the canonical list [\"。\"]", got)
+	}
+	if got, _ := node["chunk_token_size"].(float64); got != 300 {
+		t.Fatalf("chunk_token_size = %#v, want 300 preserved when only a retired flat key accompanied the delimiter", node["chunk_token_size"])
+	}
+}
