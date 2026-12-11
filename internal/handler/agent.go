@@ -342,6 +342,22 @@ func decodeJSONWithNumber(body io.Reader, target any) error {
 	return decoder.Decode(target)
 }
 
+// decodeJSONStringWithNumber is decodeJSONWithNumber for an in-memory payload.
+// Tool invocation records carry 64-bit ids (retrieval ids, timestamps) that a
+// float64 round trip would round; json.Number keeps the original literal.
+// Trailing bytes are rejected so a corrupt record is skipped, not half-read.
+func decodeJSONStringWithNumber(payload string, target any) error {
+	decoder := json.NewDecoder(strings.NewReader(payload))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("unexpected data after the JSON value")
+	}
+	return nil
+}
+
 // UpdateAgent applies a partial update to the canvas draft.
 // @Summary Update Agent
 // @Tags agents
@@ -1360,10 +1376,10 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 						}
 					}
 				}
-				// `return_trace` was read from the request but never consumed, so the
-				// documented `data.trace` never reached the client. Mirror Python
-				// agent_api.py: each finished node contributes its own event data as
-				// {component_id, trace: [data]}.
+				// Each finished node contributes its own event data as
+				// {component_id, trace: [data]}, matching Python agent_api.py.
+				// The aggregate is attached to the answer only when the request
+				// sets return_trace.
 				if req.ReturnTrace {
 					traceItems = append(traceItems, map[string]any{
 						"component_id": evData["component_id"],
@@ -1503,14 +1519,14 @@ func (h *AgentHandler) persistAgentToolInvocations(ctx context.Context, canvasID
 			Invocations []map[string]any `json:"tool_invocations"`
 		} `json:"outputs"`
 	}
-	if json.Unmarshal([]byte(ev.Data), &event) != nil || len(event.Outputs.Invocations) == 0 {
+	if decodeJSONStringWithNumber(ev.Data, &event) != nil || len(event.Outputs.Invocations) == 0 {
 		return
 	}
 	key := runlog.Key(canvasID, ev.MessageID)
 	var entries []map[string]any
 	if h.redisGet != nil {
 		if payload, err := h.redisGet(ctx, key); err == nil {
-			_ = json.Unmarshal([]byte(payload), &entries)
+			_ = decodeJSONStringWithNumber(payload, &entries)
 		}
 	}
 	if entries == nil {

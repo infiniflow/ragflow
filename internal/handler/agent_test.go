@@ -1146,10 +1146,8 @@ func TestAgentChatCompletions_NonStreamingPreservesThinkMarkers(t *testing.T) {
 }
 
 // TestAgentChatCompletions_NonStreamingReturnsTrace covers `return_trace`: the
-// request field is documented (http_api_reference.md) and Python's agent_api.py
-// aggregated every finished node's event data into final_ans["data"]["trace"]
-// as {component_id, trace: [data]}. The Go handler parsed the flag but never
-// read it, so the aggregated response silently omitted the trace.
+// documented (http_api_reference.md) field makes the non-streaming response
+// carry data.trace, one {component_id, trace: [data]} entry per finished node.
 func TestAgentChatCompletions_NonStreamingReturnsTrace(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tt := range []struct {
