@@ -110,13 +110,18 @@ func (s *Scanner) scanFile(filename, content string) []Finding {
 	var findings []Finding
 	// A commented-out example such as "# Example: rm -rf $TARGET" is not a
 	// command, but a destructive-rm finding makes the skill uninstallable for
-	// community sources, so match against the code-only view of each logical
-	// line.
+	// community sources, so match against the code-only view of each line.
+	//
+	// The threat rules keep physical lines: they were written against one line
+	// of text, and folding continuations first would join two unrelated
+	// commands into one string, letting a rule span the inserted separator
+	// (`curl ...; printf $API_VERSION` reads as credential exfiltration). Only
+	// the quoted-operand pass below needs the folded command, because an
+	// operand may be written on a continued line.
 	prose := isProseFile(filename)
-	lines := logicalLines(content, prose)
-
+	physical := physicalLines(content)
 	for _, pattern := range s.patterns {
-		for _, line := range lines {
+		for _, line := range physical {
 			target := line.text
 			if !prose {
 				target = maskShellComments(target)
@@ -137,7 +142,7 @@ func (s *Scanner) scanFile(filename, content string) []Finding {
 		}
 	}
 
-	for _, line := range lines {
+	for _, line := range logicalLines(content, prose) {
 		if line.data {
 			// A here-document body is literal input to a program, not a
 			// command the shell runs.
@@ -969,6 +974,15 @@ func scanQuotedRmExpansionDepth(line string, depth int) (quotedRmHit, bool) {
 					continue
 				}
 			}
+			if line[i] == '&' {
+				// A descriptor duplication (`2>&1`) or a `&>file` redirect is
+				// part of the command, not a boundary: ending the segment there
+				// would drop the operands written after it.
+				if end, ok := redirectionAmpersand(line, i); ok {
+					i = end - 1
+					continue
+				}
+			}
 			switch line[i] {
 			case ';', '|', '&', '(', ')':
 			default:
@@ -1084,6 +1098,27 @@ type parenFrame struct {
 	attached     bool
 }
 
+// redirectionAmpersand reports whether the `&` at pos belongs to a
+// redirection instead of separating commands, and where that redirection ends.
+// `2>&1` duplicates a descriptor and `&>file` redirects both streams; in both
+// the `&` is syntax of one redirection word.
+func redirectionAmpersand(line string, pos int) (int, bool) {
+	if pos > 0 && line[pos-1] == '>' {
+		end := pos + 1
+		for end < len(line) && (line[end] >= '0' && line[end] <= '9' || line[end] == '-') {
+			end++
+		}
+		if end > pos+1 {
+			return end, true
+		}
+		return 0, false
+	}
+	if pos+1 < len(line) && line[pos+1] == '>' {
+		return pos + 2, true
+	}
+	return 0, false
+}
+
 // isWordBreak reports whether c ends the word it follows inside a command.
 func isWordBreak(c byte) bool {
 	switch c {
@@ -1104,13 +1139,14 @@ func scanCommandSegment(line string, start, end int, chain prefixChain, inCase, 
 	first := true
 	sawCase := false
 	lastWordEnd := 0
-	// A substitution is one word of the outer command. Mask the blanks and
-	// separators inside it before tokenizing, so a body such as
-	// `printf ok; true` cannot end the outer command before an operand written
-	// after the substitution.
-	scanText := maskSubstitutionBodies(line, start, end)
-	for _, word := range shellWordSpans(scanText, start, end) {
-		lastWordEnd = word.end
+	// A substitution is one word of the outer command, so the blanks and
+	// separators inside it must not end the command (`printf ok; true`). Mask
+	// them in a copy of this segment only: masking the whole line per segment
+	// would copy the line once per simple command, which is quadratic on a long
+	// line of separate commands. Offsets stay absolute through base.
+	scanText := maskSubstitutionBodies(line[start:end], 0, end-start)
+	for _, word := range shellWordSpans(scanText, 0, len(scanText)) {
+		lastWordEnd = start + word.end
 		if skipWord {
 			skipWord = false
 			continue
@@ -1130,7 +1166,7 @@ func scanCommandSegment(line string, start, end int, chain prefixChain, inCase, 
 			for _, v := range split {
 				words = append(words, cmdWord{text: v, literal: true})
 			}
-			for _, span := range shellWordSpans(scanText, word.end, end) {
+			for _, span := range shellWordSpans(scanText, word.end, len(scanText)) {
 				words = append(words, cmdWord{text: span.text})
 			}
 			// At the recursion bound the rebuilt argv is not inspected, so it
@@ -1146,8 +1182,9 @@ func scanCommandSegment(line string, start, end int, chain prefixChain, inCase, 
 			continue
 		}
 		if !chain.broken && !chain.wrapperConsumes(word.text) {
+			word.start, word.end = start+word.start, start+word.end
 			if after, ok := rmExecutable(line, word); ok {
-				if hit, found := quotedRmOperand(line, scanText, after, end); found {
+				if hit, found := quotedRmOperand(line, scanText, start, after, end); found {
 					return hit, true, lastWordEnd, chain, inCase
 				}
 			}
@@ -1207,10 +1244,10 @@ func isRedirection(word string) bool {
 // whose operand hides an expansion behind a separator inside a quoted span.
 // Word boundaries come from scan, the line with substitution bodies masked;
 // the operand itself is returned from line.
-func quotedRmOperand(line, scan string, after, end int) (quotedRmHit, bool) {
+func quotedRmOperand(line, scan string, base, after, end int) (quotedRmHit, bool) {
 	recursive, endOfOptions, target := false, false, false
 	var operands []quotedRmHit
-	for _, span := range shellWordSpans(scan[after:end], 0, end-after) {
+	for _, span := range shellWordSpans(scan[after-base:end-base], 0, end-after) {
 		word := span.text
 		if target {
 			target = false
@@ -1702,11 +1739,17 @@ func wrapperOptionTakesValue(wrapper, option string) bool {
 		}
 		return takesValue(wrapper, option[2:])
 	}
-	// An attached short value (`-uroot`) leaves nothing to consume.
-	if len(option) > 2 {
-		return false
+	// A grouped word may end with an option that still needs its own value
+	// (`sudo -Eu root`). Read it left to right: the first value-taking option
+	// consumes the rest of the word as an attached value (`-uroot`), and only
+	// an option at the last position consumes the next word.
+	for i := 1; i < len(option); i++ {
+		if !takesValue(wrapper, option[i:i+1]) {
+			continue
+		}
+		return i == len(option)-1
 	}
-	return takesValue(wrapper, option[1:])
+	return false
 }
 
 func takesValue(wrapper, name string) bool {
