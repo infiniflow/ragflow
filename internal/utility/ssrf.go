@@ -36,9 +36,9 @@ import (
 // calling DialContext, so the guard compares against the Punycode form of
 // the validated host and lets Unicode URLs through unchanged.
 //
-// The single-host one-shot pattern is kept separate from
-// common.PinTable (which the strict SSRF transport uses to pin a
-// dynamic set of validated IPs in its shared DialContext).
+// The single-host one-shot pattern is kept separate from the strict
+// SSRF transport, which carries the validated addresses of each request
+// in that request's dial context.
 var PinnedHTTPClient = func(hostname, resolvedIP string, timeout time.Duration) *http.Client {
 	asciiHostname := hostname
 	var idnaErr error

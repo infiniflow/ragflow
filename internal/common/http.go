@@ -121,11 +121,10 @@ func newSSRFHTTPClient() *http.Client {
 	t.ResponseHeaderTimeout = llmHTTPResponseHeaderTimeout(ssrfResponseHeaderTimeoutDefault)
 	t.TLSHandshakeTimeout = 30 * time.Second
 
-	pinTable := NewPinTable()
-	t.DialContext = pinTable.WrapDialContext(t.DialContext)
+	t.DialContext = newPinnedDialContext(t.DialContext)
 
 	var rt http.RoundTripper = t
-	rt = &strictSSRFTransport{base: rt, pins: pinTable}
+	rt = &strictSSRFTransport{base: rt}
 	rt = NewProviderLoggingTransport(rt)
 	return &http.Client{Transport: rt}
 }
@@ -479,18 +478,18 @@ func (t *schemeSafeTransport) RoundTrip(req *http.Request) (*http.Response, erro
 // strictSSRFTransport wraps an http.RoundTripper so every outgoing request is
 // validated by the SSRF guard unless ALLOW_ANY_HOST is enabled.
 // Validated hostnames are pinned so the dial does not resolve them again.
-type strictSSRFTransport struct {
-	base http.RoundTripper
-	pins *PinTable
-}
+type strictSSRFTransport struct{ base http.RoundTripper }
 
 func (t *strictSSRFTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	hostname, resolvedIPs, err := AssertURLSafeAddresses(req.URL.String())
 	if err != nil {
 		return nil, err
 	}
-	if t.pins != nil {
-		t.pins.PinAll(hostname, resolvedIPs)
+	if len(resolvedIPs) > 0 {
+		// The validated addresses travel with this request only, so the dialer can
+		// reach them without resolving the hostname again and the client holds no
+		// hostname table between requests.
+		req = req.WithContext(withPinnedAddresses(req.Context(), hostname, resolvedIPs))
 	}
 	return t.base.RoundTrip(req)
 }

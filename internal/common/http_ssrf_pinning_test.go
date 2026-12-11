@@ -99,13 +99,12 @@ func TestStrictSSRFTransportDialsValidatedIP(t *testing.T) {
 		return []string{rebound}, nil
 	})
 
-	pinTable := NewPinTable()
 	rec := &recordingAddrDialer{}
 
 	transport := &http.Transport{
-		DialContext: pinTable.WrapDialContext(rec.DialContext),
+		DialContext: newPinnedDialContext(rec.DialContext),
 	}
-	rt := &strictSSRFTransport{base: transport, pins: pinTable}
+	rt := &strictSSRFTransport{base: transport}
 
 	req, err := http.NewRequest(http.MethodGet, "http://rebinding.example/", nil)
 	if err != nil {
@@ -121,11 +120,6 @@ func TestStrictSSRFTransportDialsValidatedIP(t *testing.T) {
 	if want := validated + ":80"; rec.addrs[0] != want {
 		t.Fatalf("dialer saw %s; want %s (rebound to loopback instead of validated IP)", rec.addrs[0], want)
 	}
-
-	stored, ok := pinTable.Lookup("rebinding.example")
-	if !ok || stored != validated {
-		t.Fatalf("pin table missing entry for rebinding.example: ip=%q ok=%v", stored, ok)
-	}
 }
 
 // TestStrictSSRFTransportRejectsPrivateRebind ensures the validation
@@ -137,11 +131,10 @@ func TestStrictSSRFTransportRejectsPrivateRebind(t *testing.T) {
 		return []string{"127.0.0.1"}, nil
 	})
 
-	pinTable := NewPinTable()
 	transport := &http.Transport{
-		DialContext: pinTable.WrapDialContext((&recordingAddrDialer{}).DialContext),
+		DialContext: newPinnedDialContext((&recordingAddrDialer{}).DialContext),
 	}
-	rt := &strictSSRFTransport{base: transport, pins: pinTable}
+	rt := &strictSSRFTransport{base: transport}
 
 	req, err := http.NewRequest(http.MethodGet, "http://private.example.com/", nil)
 	if err != nil {
@@ -149,9 +142,6 @@ func TestStrictSSRFTransportRejectsPrivateRebind(t *testing.T) {
 	}
 	if _, err := rt.RoundTrip(req); err == nil {
 		t.Fatal("expected AssertURLSafe to reject private rebind, got no error")
-	}
-	if _, ok := pinTable.Lookup("private.example.com"); ok {
-		t.Fatal("rejected requests must not populate the pin table")
 	}
 }
 
@@ -189,11 +179,10 @@ func TestDriverHTTPClientStrictPinsReboundHost(t *testing.T) {
 		return []string{"127.0.0.1"}, nil
 	})
 
-	pinTable := NewPinTable()
 	transport := &http.Transport{
-		DialContext: pinTable.WrapDialContext(lookupHostDialer()),
+		DialContext: newPinnedDialContext(lookupHostDialer()),
 	}
-	client := &http.Client{Transport: &strictSSRFTransport{base: transport, pins: pinTable}}
+	client := &http.Client{Transport: &strictSSRFTransport{base: transport}}
 
 	resp, err := client.Get("http://" + reboundHost + ":" + port + "/")
 	if err == nil {
@@ -202,17 +191,20 @@ func TestDriverHTTPClientStrictPinsReboundHost(t *testing.T) {
 	}
 }
 
-func TestPinTableNormalizesIDNA(t *testing.T) {
+func TestPinnedAddressesNormalizeIDNAHostnames(t *testing.T) {
 	for _, names := range [][2]string{
 		{"bücher.example", "xn--bcher-kva.example"},
 		{"xn--bcher-kva.example", "bücher.example"},
 		{"BÜCHER.example", "xn--bcher-kva.example"},
 		{"EXAMPLE.COM", "example.com"},
 	} {
-		pins := NewPinTable()
-		pins.Pin(names[0], "93.184.216.34")
-		if got, ok := pins.Lookup(names[1]); !ok || got != "93.184.216.34" {
-			t.Errorf("pin %q lookup %q: ip=%q ok=%v", names[0], names[1], got, ok)
+		ctx := withPinnedAddresses(context.Background(), names[0], []string{"93.184.216.34"})
+		pinned, ok := pinnedAddressesFromContext(ctx)
+		if !ok {
+			t.Fatalf("no pinned addresses for %q", names[0])
+		}
+		if want := normalizePinHostname(names[1]); pinned.hostname != want {
+			t.Errorf("pin %q normalized to %q, want %q", names[0], pinned.hostname, want)
 		}
 	}
 }
@@ -221,11 +213,10 @@ func TestStrictSSRFTransportPinsUnicodeHost(t *testing.T) {
 	stubLookupHost(t, func(_ string, _ int64) ([]string, error) {
 		return []string{"93.184.216.34"}, nil
 	})
-	pins := NewPinTable()
 	rec := &recordingAddrDialer{}
-	transport := &http.Transport{DialContext: pins.WrapDialContext(rec.DialContext)}
+	transport := &http.Transport{DialContext: newPinnedDialContext(rec.DialContext)}
 	defer transport.CloseIdleConnections()
-	rt := &strictSSRFTransport{base: transport, pins: pins}
+	rt := &strictSSRFTransport{base: transport}
 	req, _ := http.NewRequest(http.MethodGet, "http://bücher.example/", nil)
 	_, _ = rt.RoundTrip(req)
 	if len(rec.addrs) != 1 || rec.addrs[0] != "93.184.216.34:80" {
@@ -289,10 +280,9 @@ func TestStrictSSRFTransportFallsBackToNextValidatedAddress(t *testing.T) {
 		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, addr)
 	}
 
-	pins := NewPinTable()
-	transport := &http.Transport{DialContext: pins.WrapDialContext(dial)}
+	transport := &http.Transport{DialContext: newPinnedDialContext(dial)}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: &strictSSRFTransport{base: transport, pins: pins}}
+	client := &http.Client{Transport: &strictSSRFTransport{base: transport}}
 
 	resp, err := client.Get("http://" + host + ":" + port + "/")
 	if err != nil {
@@ -407,8 +397,9 @@ func (c *trackedDialConn) Close() error {
 
 // TestDialValidatedAddressesClosesTheLoserOfTheRace pins the ownership rule: a
 // dial that connects after the race is decided must close its connection
-// instead of leaving it open. The fixture keeps the first attempt in flight past
-// the fallback delay, lets the second one win, then completes the first.
+// instead of leaving it open. The preferred address connects only after the
+// fallback has started the other family and that family has won, which is the
+// case where the winner returns while the other dial is still in flight.
 func TestDialValidatedAddressesClosesTheLoserOfTheRace(t *testing.T) {
 	var mu sync.Mutex
 	conns := map[string]*trackedDialConn{}
@@ -417,9 +408,9 @@ func TestDialValidatedAddressesClosesTheLoserOfTheRace(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		if host == "127.0.0.1" {
+		if host == "2001:db8::5" {
 			// Started first, answers after the race has been decided.
-			time.Sleep(500 * time.Millisecond)
+			time.Sleep(600 * time.Millisecond)
 		}
 		client, server := net.Pipe()
 		_ = server.Close()
@@ -430,7 +421,7 @@ func TestDialValidatedAddressesClosesTheLoserOfTheRace(t *testing.T) {
 		return conn, nil
 	}
 
-	conn, err := dialValidatedAddresses(context.Background(), inner, "tcp", []string{"127.0.0.1", "127.0.0.2"}, "443")
+	conn, err := dialValidatedAddresses(context.Background(), inner, "tcp", []string{"2001:db8::5", "127.0.0.1"}, "443")
 	if err != nil {
 		t.Fatalf("dial failed: %v", err)
 	}
@@ -440,7 +431,7 @@ func TestDialValidatedAddressesClosesTheLoserOfTheRace(t *testing.T) {
 	defer conn.Close()
 
 	mu.Lock()
-	winner := conns["127.0.0.2"]
+	winner := conns["127.0.0.1"]
 	mu.Unlock()
 	if winner == nil || net.Conn(winner) != conn {
 		t.Fatalf("the returned connection is not the second address's connection")
@@ -449,7 +440,7 @@ func TestDialValidatedAddressesClosesTheLoserOfTheRace(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		mu.Lock()
-		loser := conns["127.0.0.1"]
+		loser := conns["2001:db8::5"]
 		mu.Unlock()
 		if loser != nil && loser.closed.Load() {
 			return
@@ -461,72 +452,149 @@ func TestDialValidatedAddressesClosesTheLoserOfTheRace(t *testing.T) {
 	}
 }
 
-// TestDialValidatedAddressesStartsOneAddressPerFamily pins the happy-eyeballs
-// ordering: the first round starts one address from each family, so a stalled
-// IPv6 set cannot delay a healthy IPv4 address by one fallback delay per
-// preceding address.
-func TestDialValidatedAddressesStartsOneAddressPerFamily(t *testing.T) {
+// TestStrictSSRFClientStartsTheOtherAddressFamilyAfterTheFallbackDelay covers
+// the dual-stack case through the client the package actually builds: three
+// stalled IPv6 addresses ahead of a healthy IPv4 one. The preferred family gets
+// its grace period, and the other family is started once, after that delay, so
+// the delay is one fallback period rather than one per stalled address.
+func TestStrictSSRFClientStartsTheOtherAddressFamilyAfterTheFallbackDelay(t *testing.T) {
+	t.Setenv(EnvAllowAnyHost, "1")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	port := strconv.Itoa(srv.Listener.Addr().(*net.TCPAddr).Port)
+
+	const host = "stalled-v6.example"
+	stubLookupHost(t, func(h string, _ int64) ([]string, error) {
+		if h != host {
+			return nil, &net.DNSError{Err: "no such host", Name: h}
+		}
+		return []string{"2001:db8::1", "2001:db8::2", "2001:db8::3", "127.0.0.1"}, nil
+	})
+
 	var mu sync.Mutex
-	var order []string
-	release := make(chan struct{})
-	inner := func(ctx context.Context, network, addr string) (net.Conn, error) {
+	var v6Starts []time.Duration
+	var v4Start time.Duration
+	started := time.Now()
+	innerDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		mu.Lock()
-		order = append(order, addr)
-		mu.Unlock()
 		if strings.HasPrefix(addr, "[2001:db8::") {
+			v6Starts = append(v6Starts, time.Since(started))
+			mu.Unlock()
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		<-release
-		client, server := net.Pipe()
-		_ = server.Close()
-		return client, nil
+		if v4Start == 0 {
+			v4Start = time.Since(started)
+		}
+		mu.Unlock()
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
 
-	type result struct {
-		conn net.Conn
-		err  error
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	done := make(chan result, 1)
-	go func() {
-		conn, err := dialValidatedAddresses(ctx, inner, "tcp",
-			[]string{"2001:db8::1", "2001:db8::2", "2001:db8::3", "127.0.0.1"}, "443")
-		done <- result{conn, err}
+	originalTransport := http.DefaultTransport
+	baseTransport := originalTransport.(*http.Transport).Clone()
+	baseTransport.DialContext = innerDial
+	http.DefaultTransport = baseTransport
+	defer func() {
+		http.DefaultTransport = originalTransport
+		baseTransport.CloseIdleConnections()
 	}()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		mu.Lock()
-		n := len(order)
-		mu.Unlock()
-		if n >= 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("only %d addresses were started", n)
-		}
-		time.Sleep(5 * time.Millisecond)
+	client := newSSRFHTTPClient()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+":"+port+"/", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
 	}
-	close(release)
-
-	res := <-done
-	if res.err != nil {
-		t.Fatalf("dial failed although a healthy IPv4 address was in the list: %v", res.err)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request failed although a healthy IPv4 address was in the validated list: %v", err)
 	}
-	_ = res.conn.Close()
+	defer resp.Body.Close()
+	if body, _ := io.ReadAll(resp.Body); string(body) != "ok" {
+		t.Fatalf("body = %q, want ok", body)
+	}
 
 	mu.Lock()
-	first := append([]string(nil), order[:2]...)
+	gotV4 := v4Start
+	gotV6 := append([]time.Duration(nil), v6Starts...)
 	mu.Unlock()
-	started := false
-	for _, addr := range first {
-		if strings.HasPrefix(addr, "127.0.0.1:") {
-			started = true
-		}
+	if gotV4 == 0 {
+		t.Fatal("the IPv4 address was never dialed")
 	}
-	if !started {
-		t.Fatalf("first started addresses = %v, want the IPv4 address among them", first)
+	if gotV4 < strictFallbackDelay*4/5 {
+		t.Fatalf("IPv4 started after %s; the preferred family must get its grace period before the other family is tried", gotV4)
+	}
+	if gotV4 > strictFallbackDelay*3 {
+		t.Fatalf("IPv4 started after %s; one fallback period should start the other family, not one per stalled address", gotV4)
+	}
+	if len(gotV6) != 1 {
+		t.Fatalf("started %d IPv6 attempts before the IPv4 one; the dialer runs one attempt at a time within a family", len(gotV6))
+	}
+}
+
+// TestStrictSSRFClientKeepsThePreferredFamilyInsideTheGracePeriod covers the
+// other side of the ordering: when the preferred family answers inside the
+// grace period, the other family is never tried, so a faster alternate
+// connection cannot win the race and fail the TLS handshake in its place.
+func TestStrictSSRFClientKeepsThePreferredFamilyInsideTheGracePeriod(t *testing.T) {
+	t.Setenv(EnvAllowAnyHost, "1")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	port := strconv.Itoa(srv.Listener.Addr().(*net.TCPAddr).Port)
+
+	const host = "preferred-v4.example"
+	stubLookupHost(t, func(h string, _ int64) ([]string, error) {
+		if h != host {
+			return nil, &net.DNSError{Err: "no such host", Name: h}
+		}
+		return []string{"127.0.0.1", "2001:db8::9"}, nil
+	})
+
+	var alternate atomic.Int64
+	innerDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2001:db8::") {
+			alternate.Add(1)
+			return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("alternate family must not be tried")}
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+
+	originalTransport := http.DefaultTransport
+	baseTransport := originalTransport.(*http.Transport).Clone()
+	baseTransport.DialContext = innerDial
+	http.DefaultTransport = baseTransport
+	defer func() {
+		http.DefaultTransport = originalTransport
+		baseTransport.CloseIdleConnections()
+	}()
+
+	client := newSSRFHTTPClient()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+":"+port+"/", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	start := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request failed although the preferred address answers immediately: %v", err)
+	}
+	defer resp.Body.Close()
+	if body, _ := io.ReadAll(resp.Body); string(body) != "ok" {
+		t.Fatalf("body = %q, want ok", body)
+	}
+	if elapsed := time.Since(start); elapsed >= strictFallbackDelay {
+		t.Fatalf("request took %s; the preferred address answered immediately", elapsed)
+	}
+	if got := alternate.Load(); got != 0 {
+		t.Fatalf("the alternate family was dialed %d times although the preferred family answered inside the grace period", got)
 	}
 }

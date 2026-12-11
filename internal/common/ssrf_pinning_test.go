@@ -21,129 +21,78 @@ import (
 	"testing"
 )
 
-func TestPinTableLookupMissReturnsFalse(t *testing.T) {
-	pt := NewPinTable()
-	if ip, ok := pt.Lookup("never.listened"); ok {
-		t.Fatalf("expected miss, got %q", ip)
+func TestPinnedAddressesFromContextMissReturnsFalse(t *testing.T) {
+	if pinned, ok := pinnedAddressesFromContext(context.Background()); ok {
+		t.Fatalf("expected miss, got %v", pinned.addresses)
 	}
 }
 
-func TestPinTableLookupEmptyHostname(t *testing.T) {
-	pt := NewPinTable()
-	pt.Pin("real.example", "93.184.216.34")
-	if ip, ok := pt.Lookup(""); ok {
-		t.Fatalf("empty hostname must not match, got %q", ip)
+func TestPinnedAddressesFromContextRejectsEmptyList(t *testing.T) {
+	ctx := withPinnedAddresses(context.Background(), "real.example", nil)
+	if pinned, ok := pinnedAddressesFromContext(ctx); ok {
+		t.Fatalf("a request with no validated addresses must not count as pinned, got %v", pinned.addresses)
 	}
 }
 
-func TestPinTablePinEmptyIgnored(t *testing.T) {
-	pt := NewPinTable()
-	pt.Pin("", "93.184.216.34")
-	pt.Pin("real.example", "")
-	if ip, ok := pt.Lookup("real.example"); ok {
-		t.Fatalf("empty pin must not store, got %q", ip)
+func TestPinnedAddressesDropEmptyEntries(t *testing.T) {
+	ctx := withPinnedAddresses(context.Background(), "real.example", []string{"", "93.184.216.34", ""})
+	pinned, ok := pinnedAddressesFromContext(ctx)
+	if !ok {
+		t.Fatal("expected pinned addresses")
 	}
-	if ip, ok := pt.Lookup(""); ok {
-		t.Fatalf("empty hostname must not match, got %q", ip)
-	}
-}
-
-func TestPinTableLookupIsCaseInsensitive(t *testing.T) {
-	pt := NewPinTable()
-	pt.Pin("Example.COM", "93.184.216.34")
-	cases := []string{"example.com", "EXAMPLE.com", "Example.COM"}
-	for _, h := range cases {
-		ip, ok := pt.Lookup(h)
-		if !ok {
-			t.Fatalf("expected hit for %q", h)
-		}
-		if ip != "93.184.216.34" {
-			t.Fatalf("got %q, want 93.184.216.34", ip)
-		}
+	if len(pinned.addresses) != 1 || pinned.addresses[0] != "93.184.216.34" {
+		t.Fatalf("pinned addresses = %v, want [93.184.216.34]", pinned.addresses)
 	}
 }
 
-func TestPinTableWrapDialContextPinsValidatedIP(t *testing.T) {
-	pt := NewPinTable()
-	pt.Pin("rebinding.example", "93.184.216.34")
-
+func TestPinnedDialContextDialsValidatedAddress(t *testing.T) {
 	rec := &recordingAddrDialer{}
-	wrapped := pt.WrapDialContext(rec.DialContext)
-	if _, err := wrapped(context.Background(), "tcp", "rebinding.example:80"); err == nil {
+	dial := newPinnedDialContext(rec.DialContext)
+	ctx := withPinnedAddresses(context.Background(), "rebinding.example", []string{"93.184.216.34"})
+	if _, err := dial(ctx, "tcp", "rebinding.example:80"); err == nil {
 		t.Fatal("expected recording dialer to return its sentinel error")
 	}
 	if len(rec.addrs) != 1 || rec.addrs[0] != "93.184.216.34:80" {
-		t.Fatalf("dialer saw %v; want [93.184.216.34:80] (the pinned IP, not the rebinding hostname)", rec.addrs)
+		t.Fatalf("dialer saw %v; want [93.184.216.34:80] (the validated IP, not the rebinding hostname)", rec.addrs)
 	}
 }
 
-func TestPinTableWrapDialContextFallsThroughWhenUnpinned(t *testing.T) {
-	pt := NewPinTable()
-	pt.Pin("pinned.example", "93.184.216.34")
-
+// TestPinnedDialContextRejectsMissingPin pins the refusal that keeps the guard
+// honest: a dial that carries no validated addresses must fail instead of
+// resolving the hostname again, which is the DNS-rebinding window itself.
+func TestPinnedDialContextRejectsMissingPin(t *testing.T) {
 	rec := &recordingAddrDialer{}
-	wrapped := pt.WrapDialContext(rec.DialContext)
-	if _, err := wrapped(context.Background(), "tcp", "other.example:80"); err == nil {
-		t.Fatal("expected recording dialer to return its sentinel error")
+	dial := newPinnedDialContext(rec.DialContext)
+	if _, err := dial(context.Background(), "tcp", "unpinned.example:80"); err == nil {
+		t.Fatal("a dial without validated addresses must be refused")
 	}
-	if len(rec.addrs) != 1 || rec.addrs[0] != "other.example:80" {
-		t.Fatalf("dialer saw %v; want [other.example:80] (unchanged, no pin)", rec.addrs)
+	if len(rec.addrs) != 0 {
+		t.Fatalf("dialer ran for an unpinned host: %v", rec.addrs)
 	}
 }
 
-func TestPinTableWrapDialContextSkipsLiteralIP(t *testing.T) {
-	pt := NewPinTable()
-	pt.Pin("127.0.0.1", "93.184.216.34") // would never happen in practice, but the wrapper must not consult the table for IP literals
-
+// TestPinnedDialContextRejectsMismatchedPin covers the other refusal: addresses
+// validated for one hostname must never be spent on a different hostname.
+func TestPinnedDialContextRejectsMismatchedPin(t *testing.T) {
 	rec := &recordingAddrDialer{}
-	wrapped := pt.WrapDialContext(rec.DialContext)
-	if _, err := wrapped(context.Background(), "tcp", "127.0.0.1:80"); err == nil {
-		t.Fatal("expected recording dialer to return its sentinel error")
+	dial := newPinnedDialContext(rec.DialContext)
+	ctx := withPinnedAddresses(context.Background(), "validated.example", []string{"93.184.216.34"})
+	if _, err := dial(ctx, "tcp", "other.example:80"); err == nil {
+		t.Fatal("a dial for a hostname that was not validated must be refused")
 	}
-	if len(rec.addrs) != 1 || rec.addrs[0] != "127.0.0.1:80" {
-		t.Fatalf("dialer saw %v; want [127.0.0.1:80] (IP literals must not be pinned)", rec.addrs)
+	if len(rec.addrs) != 0 {
+		t.Fatalf("dialer ran with another hostname's addresses: %v", rec.addrs)
 	}
 }
 
-func TestPinTableWrapDialContextRejectsInvalidAddr(t *testing.T) {
-	pt := NewPinTable()
+func TestPinnedDialContextRejectsInvalidAddr(t *testing.T) {
 	rec := &recordingAddrDialer{}
-	wrapped := pt.WrapDialContext(rec.DialContext)
-	if _, err := wrapped(context.Background(), "tcp", "no-port"); err == nil {
+	dial := newPinnedDialContext(rec.DialContext)
+	ctx := withPinnedAddresses(context.Background(), "real.example", []string{"93.184.216.34"})
+	if _, err := dial(ctx, "tcp", "no-port"); err == nil {
 		t.Fatal("expected split-host-port to fail")
 	}
 	if len(rec.addrs) != 0 {
 		t.Fatalf("dialer must not run for malformed addr, got %v", rec.addrs)
-	}
-}
-
-func TestPinTableConcurrentPinLookup(t *testing.T) {
-	pt := NewPinTable()
-	// Readers may run before any writer goroutine. Seed the key first.
-	pt.Pin("h.example", "10.0.0.1")
-	const writers, reader = 50, 50
-	done := make(chan struct{}, writers+reader)
-
-	for i := 0; i < writers; i++ {
-		go func(i int) {
-			defer func() { done <- struct{}{} }()
-			host := "h.example"
-			ip := "10.0.0.1"
-			if i%2 == 0 {
-				ip = "10.0.0.2"
-			}
-			pt.Pin(host, ip)
-		}(i)
-	}
-	for i := 0; i < reader; i++ {
-		go func() {
-			defer func() { done <- struct{}{} }()
-			if ip, ok := pt.Lookup("h.example"); !ok || ip == "" {
-				t.Errorf("missed pinned value: ip=%q ok=%v", ip, ok)
-			}
-		}()
-	}
-	for i := 0; i < writers+reader; i++ {
-		<-done
 	}
 }
