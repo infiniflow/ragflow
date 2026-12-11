@@ -46,11 +46,12 @@
 //     same (bucket, fnm) argument resolves to different keys on different
 //     backends. Treat the engine as fixed per deployment.
 //   - In shared-bucket mode OSS cannot scope a removal to a logical bucket,
-//     so RemoveBucket/RemoveEmptyBucket refuse rather than guess.
+//     so ListObjects/RemoveBucket/RemoveEmptyBucket refuse rather than guess.
 //
 // # Deliberately non-uniform health checks
 //
-// MinioStorage.Health sends HEAD /minio/health/live and requires HTTP 200
+// MinioStorage.Health sends HEAD to the configured liveness path
+// (minio.health_path, default /minio/health/live) and requires HTTP 200
 // to confirm endpoint liveness without issuing S3 bucket requests. The
 // s3Base health check uploads a probe object to
 // <bucket or "health-check-bucket">/<prefix>/txtxtxtxt1, matching the

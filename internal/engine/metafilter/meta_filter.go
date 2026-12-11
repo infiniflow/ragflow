@@ -17,7 +17,9 @@
 package metafilter
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -421,7 +423,7 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return parsed
 	}
-	if parsed, err := strconv.ParseFloat(s, 64); err == nil {
+	if parsed, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
 		return parsed
 	}
 
@@ -440,8 +442,13 @@ func coerceRangeValue(value interface{}, flt map[string]interface{}) interface{}
 		return s
 	}
 
+	// Preserve integer boundaries before trying floating-point values.
+	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return parsed
+	}
+
 	// Try to parse as number
-	if parsed, err := strconv.ParseFloat(s, 64); err == nil {
+	if parsed, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
 		return parsed
 	}
 
@@ -598,9 +605,16 @@ func parseJSONArray(s string) []interface{} {
 		if p == "" {
 			continue
 		}
-		// Remove quotes if present
 		if len(p) >= 2 {
-			if (p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'') {
+			if p[0] == '"' && p[len(p)-1] == '"' {
+				var decoded string
+				if err := json.Unmarshal([]byte(p), &decoded); err == nil {
+					result = append(result, decoded)
+					continue
+				}
+				// Not a valid JSON string (e.g. an unknown escape such as `\D`): use the text between the quotes.
+				p = p[1 : len(p)-1]
+			} else if p[0] == '\'' && p[len(p)-1] == '\'' {
 				p = p[1 : len(p)-1]
 			}
 		}

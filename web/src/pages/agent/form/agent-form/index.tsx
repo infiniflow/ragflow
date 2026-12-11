@@ -32,7 +32,7 @@ import {
   NodeHandleId,
   VariableType,
 } from '../../constant';
-import { useOwnerTenantId } from '../../context';
+import { useResourceTenantId } from '../../context';
 import { INextOperatorForm } from '../../interface';
 import useGraphStore from '../../store';
 import { hasSubAgentOrTool, isBottomSubAgent } from '../../utils';
@@ -67,12 +67,15 @@ const FormSchema = z.object({
   //     }),
   //   )
   //   .optional(),
-  message_history_window_size: z.coerce.number(),
+  message_history_window_size: z.coerce
+    .number()
+    .int()
+    .max(Number.MAX_SAFE_INTEGER),
   ...LlmSettingSchema,
-  max_retries: z.coerce.number(),
+  max_retries: z.coerce.number().int(),
   delay_after_error: z.coerce.number().optional(),
   visual_files_var: z.string().optional(),
-  max_rounds: z.coerce.number().optional(),
+  max_rounds: z.coerce.number().int().optional(),
   exception_method: z.string().optional(),
   exception_goto: z.array(z.string()).optional(),
   exception_default_value: z.string().optional(),
@@ -94,10 +97,10 @@ function AgentForm({ node }: INextOperatorForm) {
 
   const defaultValues = useValues(node);
 
-  const ownerTenantId = useOwnerTenantId();
+  const resourceTenantId = useResourceTenantId();
   const { formSchema, modelsFetched } = useUnavailableModelFormSchema(
     FormSchema,
-    { ownerTenantId },
+    { resourceTenantId },
   );
 
   const { extraOptions } = useBuildPromptExtraPromptOptions(edges, node?.id);
@@ -172,8 +175,8 @@ function AgentForm({ node }: INextOperatorForm) {
       <Form {...form}>
         <FormWrapper>
           {isSubAgent && <DescriptionField></DescriptionField>}
-          <LargeModelFormField ownerTenantId={ownerTenantId} />
-          {findLlmByUuid(llmId)?.model_type?.includes('vision') && (
+          <LargeModelFormField resourceTenantId={resourceTenantId} />
+          {findLlmByUuid(llmId)?.model_type?.includes('vlm') && (
             <QueryVariable
               name="visual_files_var"
               label={t('flow.visualInputFile')}
@@ -216,7 +219,7 @@ function AgentForm({ node }: INextOperatorForm) {
                   label={t('flow.maxRounds')}
                   className="flex-1"
                 >
-                  <NumberInput min={0} className="w-full" />
+                  <NumberInput min={0} integer className="w-full" />
                 </RAGFlowFormItem>
               )}
               <MessageHistoryWindowSizeFormField></MessageHistoryWindowSizeFormField>
@@ -225,7 +228,7 @@ function AgentForm({ node }: INextOperatorForm) {
                 label={t('flow.maxRetries')}
                 className="flex-1"
               >
-                <NumberInput max={8} min={0} className="w-full" />
+                <NumberInput max={8} min={0} integer className="w-full" />
               </RAGFlowFormItem>
               <RAGFlowFormItem
                 name="delay_after_error"

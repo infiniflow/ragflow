@@ -147,12 +147,6 @@ const {
 
   adminListResources,
 
-  adminListWhitelist,
-  adminCreateWhitelistEntry,
-  adminUpdateWhitelistEntry,
-  adminDeleteWhitelistEntry,
-  adminImportWhitelist,
-
   adminGetSystemVersion,
 
   adminListSandboxProviders,
@@ -174,10 +168,15 @@ export const logout = () => request.post<ResponseData<void>>(adminLogout);
 export const listUsers = () =>
   request.get<ResponseData<AdminService.ListUsersItem[]>>(adminListUsers, {});
 
-export const createUser = (email: string, password: string) =>
+export const createUser = (
+  email: string,
+  password: string,
+  nickname?: string,
+) =>
   request.post<ResponseData<Record<string, unknown>>>(adminCreateUser, {
     username: email,
     password,
+    nickname,
   });
 
 export const grantSuperuser = (email: string) =>
@@ -265,31 +264,6 @@ export const getUserPermissions = (username: string) =>
   );
 export const listResources = () =>
   request.get<ResponseData<AdminService.ResourceType>>(adminListResources);
-
-export const listWhitelist = () =>
-  request.get<
-    ResponseData<{
-      total: number;
-      white_list: AdminService.ListWhitelistItem[];
-    }>
-  >(adminListWhitelist);
-
-export const createWhitelistEntry = (email: string) =>
-  request.post<ResponseData<never>>(adminCreateWhitelistEntry, { email });
-
-export const updateWhitelistEntry = (id: number, email: string) =>
-  request.put<ResponseData<never>>(adminUpdateWhitelistEntry(id), { email });
-
-export const deleteWhitelistEntry = (email: string) =>
-  request.delete<ResponseData<never>>(adminDeleteWhitelistEntry(email));
-
-export const importWhitelistFromExcel = (file: File) => {
-  const fd = new FormData();
-
-  fd.append('file', file);
-
-  return request.post<ResponseData<never>>(adminImportWhitelist, fd);
-};
 
 export const getSystemVersion = () =>
   request.get<ResponseData<{ version: string }>>(adminGetSystemVersion);

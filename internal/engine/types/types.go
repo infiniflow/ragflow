@@ -66,9 +66,10 @@ type SearchResult struct {
 // match expressions) because regex matching is a distinct retrieval mode with
 // no vector or text relevance scoring.
 type RegexpSearchRequest struct {
-	// TenantID is the single tenant whose chunks are searched. Multi-tenant
-	// regexp requests are unsupported.
-	TenantID string
+	// IndexNames are the physical chunk indexes searched, one per dataset
+	// tenant (e.g. ragflow_<tenant>). Mapping a dataset to its tenant index is
+	// the caller's job, exactly as it is for SearchRequest.IndexNames.
+	IndexNames []string
 	// KbIDs are the knowledge base IDs to filter the search to.
 	KbIDs []string // Knowledge base IDs filter
 
@@ -115,8 +116,9 @@ type OrderByExpr struct {
 
 // OrderByField represents a single field ordering.
 type OrderByField struct {
-	Field string
-	Type  OrderByType
+	Field  string
+	Type   OrderByType
+	Stored bool
 }
 
 // OrderByType represents ascending or descending order.
@@ -132,6 +134,12 @@ const (
 // Asc adds an ascending order field.
 func (o *OrderByExpr) Asc(field string) *OrderByExpr {
 	o.Fields = append(o.Fields, OrderByField{Field: field, Type: SortAsc})
+	return o
+}
+
+// AscStored adds a sort on a field the caller knows is mapped in the index.
+func (o *OrderByExpr) AscStored(field string) *OrderByExpr {
+	o.Fields = append(o.Fields, OrderByField{Field: field, Type: SortAsc, Stored: true})
 	return o
 }
 

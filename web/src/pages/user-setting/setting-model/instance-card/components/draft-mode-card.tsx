@@ -46,13 +46,15 @@ export function DraftModeCard({
   modelInfoRef,
   draftName,
   setDraftName,
+  draftNameError,
   verifyTransform,
 }: DraftModeCardProps) {
   return (
-    <div className="px-5 py-3 flex flex-col gap-4 bg-bg-card rounded-xl ">
+    <div className="px-5 py-3 flex flex-col gap-4 border border-border-button rounded-xl">
       <InstanceNameSection
         draftName={draftName}
         setDraftName={setDraftName}
+        error={draftNameError}
         handleDelete={handleDelete}
         handleSave={handleSave}
         saving={saving}
@@ -65,7 +67,7 @@ export function DraftModeCard({
         onSubmit={() => undefined}
         defaultValues={formDefaultValues}
         labelClassName="font-normal"
-        resetOptions={{ keepDirtyValues: true }}
+        resetOptions={{ keepDirtyValues: true, keepErrors: true }}
       />
 
       {providerName === LLMFactory.AIMLAPI && <AimlapiGetKeyButton />}
@@ -98,3 +100,10 @@ export function DraftModeCard({
     </div>
   );
 }
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * Card container uses a transparent fill + hairline border
+ * (`border border-border-button` instead of `bg-bg-card`) to match the design
+ * spec. No overlay seam for the className; preserve this when merging upstream.
+ */

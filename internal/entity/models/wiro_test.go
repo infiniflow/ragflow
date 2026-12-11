@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"ragflow/internal/common"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -86,7 +87,7 @@ func TestWiroProviderConfig(t *testing.T) {
 		t.Fatal("Wiro AI catalog is empty")
 	}
 	for _, model := range provider.Models {
-		if !containsModelType(model.ModelTypes, "chat") {
+		if !slices.ContainsFunc(model.ModelTypes, func(t string) bool { return strings.EqualFold(t, "chat") }) {
 			t.Errorf("%s types=%v, want chat", model.Name, model.ModelTypes)
 		}
 		if model.ContextLength == nil || model.MaxOutput == nil {
@@ -372,7 +373,7 @@ func TestWiroListModelsReadsGatewayMetadata(t *testing.T) {
 		maxOutput     int
 	}
 	want := map[string]listed{
-		"openai/gpt-5-4-nano": {types: "chat,vision", contextLength: 400000, maxOutput: 65536},
+		"openai/gpt-5-4-nano": {types: "chat,vlm", contextLength: 400000, maxOutput: 65536},
 		"deepseek/v4-flash":   {types: "chat", contextLength: 1048576, maxOutput: 384000},
 		"example/limit-unset": {types: "chat", maxOutput: 128000},
 		"example/id-only":     {types: "chat"},

@@ -25,9 +25,11 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // systemSettingSeed mirrors one entry of conf/system_settings.json.
@@ -61,16 +63,9 @@ func SeedSystemSettings(ctx context.Context, db *gorm.DB) error {
 }
 
 func findSystemSettingsSeedFile() string {
-	candidates := []string{
-		"conf/system_settings.json",
-		filepath.Join("..", "conf", "system_settings.json"),
-		filepath.Join("..", "..", "conf", "system_settings.json"),
-		filepath.Join("..", "..", "..", "conf", "system_settings.json"),
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
-		}
+	path := filepath.Join(utility.ConfDir(), "system_settings.json")
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		return path
 	}
 	return ""
 }
@@ -106,27 +101,13 @@ func insertMissingSystemSettings(ctx context.Context, db *gorm.DB, seeds []entit
 	if len(seeds) == 0 {
 		return nil
 	}
-	var existingNames []string
-	if err := db.WithContext(ctx).Model(&entity.SystemSettings{}).Pluck("name", &existingNames).Error; err != nil {
-		return fmt.Errorf("failed to list existing system settings: %w", err)
+	result := db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "name"}},
+		DoNothing: true,
+	}).Create(&seeds)
+	if result.Error != nil {
+		return fmt.Errorf("failed to insert system settings: %w", result.Error)
 	}
-	existing := make(map[string]struct{}, len(existingNames))
-	for _, name := range existingNames {
-		existing[name] = struct{}{}
-	}
-	toInsert := make([]entity.SystemSettings, 0, len(seeds))
-	for _, seed := range seeds {
-		if _, ok := existing[seed.Name]; ok {
-			continue
-		}
-		toInsert = append(toInsert, seed)
-	}
-	if len(toInsert) == 0 {
-		return nil
-	}
-	if err := db.WithContext(ctx).Create(&toInsert).Error; err != nil {
-		return fmt.Errorf("failed to insert system settings: %w", err)
-	}
-	common.Info("Seeded system settings", zap.Int("count", len(toInsert)))
+	common.Info("Seeded system settings", zap.Int64("rows_affected", result.RowsAffected))
 	return nil
 }

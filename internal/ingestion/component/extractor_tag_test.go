@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -655,7 +656,7 @@ func TestParseTagSourceByFilename(t *testing.T) {
 	}
 }
 
-// rag/app/tag.py's .csv path switches to TAB as soon as the file contains one,
+// A TAB separated .csv reads with TAB,
 // while the tags column stays comma-separated.
 func TestParseTagSourceByFilename_TabSeparatedCSV(t *testing.T) {
 	data := []byte("Document Title\tTag1,Tag2\nAnother Document\tTag3\n")
@@ -671,6 +672,75 @@ func TestParseTagSourceByFilename_TabSeparatedCSV(t *testing.T) {
 	}
 	if got[1].Content != "Another Document" || len(got[1].Tags) != 1 || got[1].Tags[0] != "Tag3" {
 		t.Errorf("csv[1] = %+v", got[1])
+	}
+}
+
+// A comma separated .csv stays comma separated when one field holds a TAB,
+// quoted, not quoted, or with a trailing empty column.
+func TestParseTagSourceByFilename_CommaCSVWithTabInField(t *testing.T) {
+	want := []schema.TagLabel{
+		{Content: "first line", Tags: []string{"alpha"}},
+		{Content: "press\tTab", Tags: []string{"keys"}},
+		{Content: "last line", Tags: []string{"omega"}},
+	}
+	for _, data := range []string{
+		"first line,alpha\n\"press\tTab\",keys\nlast line,omega",
+		"first line,alpha\npress\tTab,keys\nlast line,omega",
+		"first line,alpha,\n\"press\tTab\",keys,\nlast line,omega,",
+	} {
+		got, err := parseTagSourceByFilename([]byte(data), "tags.csv")
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: got %+v (err=%v), want %+v", data, got, err, want)
+		}
+	}
+}
+
+// Pin the delimiter rule's known limitations.
+func TestParseTagSourceByFilename_KnownDelimiterLimits(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		want []schema.TagLabel
+	}{
+		// A TAB file with two comma lines before the first record reads with comma.
+		{"Animal tags, part one\nMore tags, part two\ncontent\ttag1,tag2", []schema.TagLabel{
+			{Content: "Animal tags", Tags: []string{"part one"}},
+			{Content: "More tags", Tags: []string{"part two"}},
+			{Content: "content\ttag1", Tags: []string{"tag2"}},
+		}},
+		// One comma pair cannot outnumber the TAB row, so the file reads with TAB.
+		{"first line,alpha\npress\tTab,keys", []schema.TagLabel{
+			{Content: "first line,alpha\npress", Tags: []string{"Tab", "keys"}},
+		}},
+		// A TAB in the first row selects TAB, and the comma row is dropped.
+		{"press\tTab,keys\nlast,omega", []schema.TagLabel{
+			{Content: "press", Tags: []string{"Tab", "keys"}},
+		}},
+	} {
+		got, err := parseTagSourceByFilename([]byte(tc.data), "tags.csv")
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: got %+v (err=%v), want %+v", tc.data, got, err, tc.want)
+		}
+	}
+}
+
+func TestCSVTagSourceDelimiter(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		want rune
+	}{
+		{"RAGFlow guide\nfor beginners\nRAGFlow intro,RAG", ','},
+		{"first line,alpha\n,\n\"press\tTab\",keys\n,\nlast line,omega", ','},
+		{"the quick, brown fox\tanimal,fox", '\t'},
+		{"hello world\tgreeting,demo", '\t'},
+		{"hello world\tgreeting,demo\t", '\t'},
+		{"Animal tags\ncat on a mat\tanimal,cat\ndog in a park\tanimal,dog", '\t'},
+		{"Animal tags, part one\ncat on a mat\tanimal,cat", '\t'},
+		{"Animal tags, part one\nMore tags, part two\nthe quick, brown fox\tanimal,fox", '\t'},
+		{"the quick, brown fox\tanimal\nlazy, sleepy dog\nin the park, at noon\nunder a tree, in shade\nthe cat, the mat\tpet", '\t'},
+	} {
+		if got := csvTagSourceDelimiter([]byte(tc.data)); got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.data, got, tc.want)
+		}
 	}
 }
 
@@ -829,35 +899,27 @@ func TestGetChunkText_Enrichment(t *testing.T) {
 			want: "parsed_title",
 		},
 		{
-			name: "important_kwd string slice",
+			name: "keywords string slice",
 			chunk: map[string]any{
-				"important_kwd": []string{"Bidding", "Tender"},
-				"text":          "body",
+				"keywords": []string{"Bidding", "Tender"},
+				"text":     "body",
 			},
 			want: "body Bidding Tender",
 		},
 		{
-			name: "important_kwd any slice",
+			name: "keywords any slice",
 			chunk: map[string]any{
-				"important_kwd": []any{"Alpha", "Beta"},
-				"text":          "body",
+				"keywords": []any{"Alpha", "Beta"},
+				"text":     "body",
 			},
 			want: "body Alpha Beta",
 		},
 		{
-			name: "important_kwd string",
-			chunk: map[string]any{
-				"important_kwd": "SingleKey",
-				"text":          "body",
-			},
-			want: "body SingleKey",
-		},
-		{
 			name: "all sources combined ignores title when content present",
 			chunk: map[string]any{
-				"docnm_kwd":     "Project_Tender_Specification.pdf",
-				"important_kwd": []string{"Procurement", "Compliance"},
-				"text":          "All bidders must follow instructions.",
+				"docnm_kwd": "Project_Tender_Specification.pdf",
+				"keywords":  []string{"Procurement", "Compliance"},
+				"text":      "All bidders must follow instructions.",
 			},
 			want: "All bidders must follow instructions. Procurement Compliance",
 		},
@@ -871,9 +933,9 @@ func TestGetChunkText_Enrichment(t *testing.T) {
 		{
 			name: "all fields empty or whitespace",
 			chunk: map[string]any{
-				"docnm_kwd":     "   ",
-				"important_kwd": []string{"  ", ""},
-				"text":          "   ",
+				"docnm_kwd": "   ",
+				"keywords":  []string{"  ", ""},
+				"text":      "   ",
 			},
 			want: "",
 		},
@@ -1199,11 +1261,11 @@ func TestGetChunkText_NoTitlePollution(t *testing.T) {
 		t.Errorf("getChunkText with text = %q, want %q", gotText, wantText)
 	}
 
-	// Case 3: When important_kwd is present alongside content, keywords are appended but title is ignored
+	// Case 3: When keywords are present alongside content, keywords are appended but title is ignored
 	chunkWithKwds := map[string]any{
-		"docnm_kwd":     "Internal_Guidelines.pdf",
-		"important_kwd": []string{"Security", "Compliance"},
-		"text":          "All employees must follow access protocols.",
+		"docnm_kwd": "Internal_Guidelines.pdf",
+		"keywords":  []string{"Security", "Compliance"},
+		"text":      "All employees must follow access protocols.",
 	}
 	gotKwds := getChunkText(chunkWithKwds)
 	wantKwds := "All employees must follow access protocols. Security Compliance"

@@ -38,14 +38,29 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 	if !ok {
 		return nil, fmt.Errorf("email not provided")
 	}
-	password, ok := cmd.Params["password"].(string)
-	if !ok {
-		password = ""
-	}
 
-	err := c.LoginUserInteractive(email, password)
-	if err != nil {
-		return nil, err
+	maxAttempts := 3
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		fmt.Printf("Please input your password: ")
+
+		password, err := ReadPassword()
+
+		if password == "" {
+			if attempt < maxAttempts {
+				fmt.Println("Password cannot be empty, please try again")
+				continue
+			}
+			return nil, fmt.Errorf("no password provided after 3 attempts")
+		}
+
+		if err = c.VerifyAuth(email, password); err != nil {
+			if attempt < maxAttempts {
+				fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
+				continue
+			}
+			return nil, fmt.Errorf("authentication failed after %d attempts", maxAttempts)
+		}
+		break
 	}
 
 	var result SimpleResponse
@@ -83,6 +98,9 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 	case APIMode:
 		baseURL = "/auth/login"
 		httpClient = c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
+	case IngestorMode:
+		baseURL = "/ingestor/login"
+		httpClient = c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
 	default:
 		return fmt.Errorf("invalid server type")
 	}
@@ -106,6 +124,10 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken = &token
 		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserName = &email
 		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserPassword = &password
+	case IngestorMode:
+		c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].LoginToken = &token
+		c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer].AdminName = &email
+		c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer].AdminPassword = &password
 	default:
 		return fmt.Errorf("invalid server type")
 	}
@@ -129,6 +151,14 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		pingPath = "/system/ping"
 		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
+	case IngestorMode:
+		pingPath = "/ingestor/system/healthz"
+		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
+	case SyncerMode:
+		pingPath = "/syncer/system/healthz"
+		httpClient := c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -148,7 +178,7 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 	switch c.Config.CLIMode {
 	case AdminMode:
 		if err = json.Unmarshal(resp.Body, &result); err != nil {
-			return nil, fmt.Errorf("ping failed: invalid JSON (%w)", err)
+			return nil, fmt.Errorf("ping admin failed: invalid JSON (%w)", err)
 		}
 	case APIMode:
 		if string(resp.Body) == "pong" {
@@ -157,6 +187,14 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		} else {
 			result.Code = 1
 			result.Message = "Ping failed"
+		}
+	case IngestorMode:
+		if err = json.Unmarshal(resp.Body, &result); err != nil {
+			return nil, fmt.Errorf("ping ingestor failed: invalid JSON (%w)", err)
+		}
+	case SyncerMode:
+		if err = json.Unmarshal(resp.Body, &result); err != nil {
+			return nil, fmt.Errorf("ping syncer failed: invalid JSON (%w)", err)
 		}
 	default:
 		return nil, fmt.Errorf("invalid server type")
@@ -225,6 +263,18 @@ func (c *CLI) Logout() (ResponseIf, error) {
 			return nil, fmt.Errorf("not logged in")
 		}
 		resp, err = httpClient.Request(1, "POST", "/auth/logout", httpClient.AuthKind(), nil, nil)
+	case IngestorMode:
+		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		if httpClient.LoginToken == nil {
+			return nil, fmt.Errorf("not logged in")
+		}
+		resp, err = httpClient.Request(1, "POST", "/ingestor/logout", httpClient.AuthKind(), nil, nil)
+	case SyncerMode:
+		httpClient := c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+		if httpClient.LoginToken == nil {
+			return nil, fmt.Errorf("not logged in")
+		}
+		resp, err = httpClient.Request(1, "POST", "/syncer/logout", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -248,9 +298,20 @@ func (c *CLI) Logout() (ResponseIf, error) {
 		c.Config.AdminClientConfig.AdminName = nil
 		c.Config.AdminClientConfig.AdminPassword = nil
 	case APIMode:
-		c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken = nil
-		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserName = nil
-		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserPassword = nil
+		apiServerName := c.Config.APIClientConfig.CurrentAPIServer
+		c.APIServerClientMap[apiServerName].LoginToken = nil
+		c.Config.APIClientConfig.APIServerMap[apiServerName].UserName = nil
+		c.Config.APIClientConfig.APIServerMap[apiServerName].UserPassword = nil
+	case IngestorMode:
+		ingestorServerName := c.Config.IngestorClientConfig.CurrentIngestorServer
+		c.IngestorServerClientMap[ingestorServerName].LoginToken = nil
+		c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName].AdminName = nil
+		c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName].AdminPassword = nil
+	case SyncerMode:
+		syncerServerName := c.Config.FileSyncerClientConfig.CurrentFileSyncerServer
+		c.FileSyncerServerClientMap[syncerServerName].LoginToken = nil
+		c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName].AdminName = nil
+		c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName].AdminPassword = nil
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -954,6 +1015,18 @@ func (c *CLI) CommonShowCurrentCommand(commandCount int, cmd *Command) (Response
 			result.Data["model_instance"] = c.CurrentModel.Instance
 			result.Data["model_model"] = c.CurrentModel.Model
 		}
+	case IngestorMode:
+		response, err := c.GetIngestorServerInfo(c.Config.IngestorClientConfig.CurrentIngestorServer)
+		if err != nil {
+			return nil, err
+		}
+		result = response.(*CommonDataResponse)
+	case SyncerMode:
+		response, err := c.GetFileSyncerServerInfo(c.Config.FileSyncerClientConfig.CurrentFileSyncerServer)
+		if err != nil {
+			return nil, err
+		}
+		result = response.(*CommonDataResponse)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -973,16 +1046,52 @@ func (c *CLI) CommonShowCurrentCommand(commandCount int, cmd *Command) (Response
 	return result, nil
 }
 
-func (c *CLI) CommonShowAdminServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowAdmin(commandCount int, cmd *Command) (ResponseIf, error) {
 	return c.GetAdminServerInfo()
 }
 
-func (c *CLI) CommonShowAPIServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["api_server_name"].(string)
+func (c *CLI) CommonShowAPI(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["api_client_name"].(string)
 	if !ok {
-		return nil, fmt.Errorf("api_server_name not provided")
+		return nil, fmt.Errorf("api_client_name not provided")
 	}
 	result, err := c.GetAPIServerInfo(apiServerName)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (c *CLI) CommonShowIngestorServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["ingestor_client_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("ingestor_client_name not provided")
+	}
+	result, err := c.GetIngestorServerInfo(apiServerName)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (c *CLI) CommonShowSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["syncer_client_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("syncer_client_name not provided")
+	}
+	result, err := c.GetFileSyncerServerInfo(apiServerName)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (c *CLI) CommonShowFileSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["syncer_client_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("syncer_client_name not provided")
+	}
+	result, err := c.GetFileSyncerServerInfo(apiServerName)
 	if err != nil {
 		return nil, err
 	}
@@ -999,6 +1108,12 @@ func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (Respons
 	case APIMode:
 		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 		resp, err = httpClient.Request(commandCount, "GET", "/system/hardware", httpClient.AuthKind(), nil, nil)
+	case IngestorMode:
+		httpClient := c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		resp, err = httpClient.Request(commandCount, "GET", "/ingestor/hardware", httpClient.AuthKind(), nil, nil)
+	case SyncerMode:
+		httpClient := c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+		resp, err = httpClient.Request(commandCount, "GET", "/syncer/hardware", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -1023,10 +1138,49 @@ func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (Respons
 	return &result, nil
 }
 
-func (c *CLI) CommonListAPIServersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowDeployCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	var resp *Response
+	var err error
+	switch c.Config.CLIMode {
+	case AdminMode:
+		httpClient := c.AdminServerClient
+		resp, err = httpClient.Request(commandCount, "GET", "/admin/system/deployment-type", httpClient.AuthKind(), nil, nil)
+	case APIMode:
+		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
+		resp, err = httpClient.Request(commandCount, "GET", "/system/deployment-type", httpClient.AuthKind(), nil, nil)
+	default:
+		return nil, fmt.Errorf("invalid server type")
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to show deploy: %w", err)
+	}
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("failed to show deploy: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
+	}
+
+	var result CommonDataResponse
+	if err = json.Unmarshal(resp.Body, &result); err != nil {
+		return nil, fmt.Errorf("failed to show deploy: invalid JSON (%w)", err)
+	}
+
+	if result.Code != 0 {
+		return nil, fmt.Errorf("%s", result.Message)
+	}
+	result.Duration = resp.Duration
+	return &result, nil
+}
+
+func (c *CLI) CommonListAPIClients(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
+	result.OutputFormat = OutputFormatTable
+
+	if c.Config.APIClientConfig == nil {
+		return &result, nil
+	}
 
 	for serverName, apiServerConfig := range c.Config.APIClientConfig.APIServerMap {
 		element := map[string]interface{}{
@@ -1043,6 +1197,77 @@ func (c *CLI) CommonListAPIServersCommand(commandCount int, cmd *Command) (Respo
 		if c.APIServerClientMap[serverName].LoginToken != nil {
 			element["auth"] = "login"
 		} else if c.APIServerClientMap[serverName].APIKey != nil {
+			element["auth"] = "api key"
+		} else {
+			element["auth"] = "no auth"
+		}
+		result.Data = append(result.Data, element)
+	}
+
+	return &result, nil
+}
+
+func (c *CLI) CommonListIngestorClients(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	var result CommonResponse
+	result.Data = make([]map[string]interface{}, 0)
+	result.OutputFormat = OutputFormatTable
+
+	if c.Config.IngestorClientConfig == nil {
+		return &result, nil
+	}
+
+	for serverName, ingesterServerConfig := range c.Config.IngestorClientConfig.IngestorServerMap {
+		element := map[string]interface{}{
+			"ingestor_server": serverName,
+		}
+		element["ingestor_server_host"] = ingesterServerConfig.IngestorHost
+		element["ingestor_server_port"] = ingesterServerConfig.IngestorPort
+		if ingesterServerConfig.AdminName != nil {
+			element["admin_name"] = *ingesterServerConfig.AdminName
+		}
+		if ingesterServerConfig.AdminPassword != nil {
+			element["user_password"] = strings.Repeat("*", len(*ingesterServerConfig.AdminPassword))
+		}
+		element["auth"] = "no auth"
+		if client := c.IngestorServerClientMap[serverName]; client != nil {
+			if client.LoginToken != nil {
+				element["auth"] = "login"
+			} else if client.APIKey != nil {
+				element["auth"] = "api key"
+			}
+		}
+		result.Data = append(result.Data, element)
+	}
+
+	return &result, nil
+}
+
+func (c *CLI) CommonListSyncerClients(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	var result CommonResponse
+	result.Data = make([]map[string]interface{}, 0)
+	result.OutputFormat = OutputFormatTable
+
+	if c.Config.FileSyncerClientConfig == nil {
+		return &result, nil
+	}
+
+	for serverName, syncerServerConfig := range c.Config.FileSyncerClientConfig.SyncerServerMap {
+		element := map[string]interface{}{
+			"file_syncer_server": serverName,
+		}
+		element["file_syncer_server_host"] = syncerServerConfig.SyncerHost
+		element["file_syncer_server_port"] = syncerServerConfig.SyncerPort
+		if syncerServerConfig.AdminName != nil {
+			element["admin_name"] = *syncerServerConfig.AdminName
+		}
+		if syncerServerConfig.AdminName != nil {
+			element["user_password"] = strings.Repeat("*", len(*syncerServerConfig.AdminPassword))
+		}
+		if c.FileSyncerServerClientMap[serverName].LoginToken != nil {
+			element["auth"] = "login"
+		} else if c.FileSyncerServerClientMap[serverName].APIKey != nil {
 			element["auth"] = "api key"
 		} else {
 			element["auth"] = "no auth"
@@ -1263,7 +1488,8 @@ func (c *CLI) GetAPIServerInfo(serverName string) (ResponseIf, error) {
 	var result CommonDataResponse
 	result.Data = make(map[string]interface{})
 
-	if c.Config.APIClientConfig.APIServerMap == nil || c.Config.APIClientConfig.APIServerMap[serverName] == nil {
+	// Ingestor and syncer modes start without an API client config.
+	if c.Config.APIClientConfig == nil || c.Config.APIClientConfig.APIServerMap[serverName] == nil {
 		result.Data["api_server"] = "N/A"
 	} else {
 		result.Data["api_server"] = serverName
@@ -1284,6 +1510,74 @@ func (c *CLI) GetAPIServerInfo(serverName string) (ResponseIf, error) {
 			if c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken != nil {
 				result.Data["auth"] = "login"
 			} else if c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].APIKey != nil {
+				result.Data["auth"] = "api key"
+			} else {
+				result.Data["auth"] = "no auth"
+			}
+		}
+	}
+	return &result, nil
+}
+
+func (c *CLI) GetIngestorServerInfo(serverName string) (ResponseIf, error) {
+	var result CommonDataResponse
+	result.Data = make(map[string]interface{})
+
+	if c.Config.IngestorClientConfig.IngestorServerMap == nil || c.Config.IngestorClientConfig.IngestorServerMap[serverName] == nil {
+		result.Data["ingestor_server"] = "N/A"
+	} else {
+		result.Data["ingestor_server"] = serverName
+		ingesterServerConfig := c.Config.IngestorClientConfig.IngestorServerMap[serverName]
+		result.Data["ingestor_server_host"] = ingesterServerConfig.IngestorHost
+		result.Data["ingestor_server_port"] = ingesterServerConfig.IngestorPort
+		if ingesterServerConfig.AdminName != nil {
+			result.Data["admin_name"] = *ingesterServerConfig.AdminName
+		}
+
+		if ingesterServerConfig.AdminPassword != nil {
+			result.Data["admin_password"] = strings.Repeat("*", len(*ingesterServerConfig.AdminPassword))
+		}
+
+		if c.Config.IngestorClientConfig.CurrentIngestorServer == "" {
+			result.Data["auth"] = "unknown"
+		} else {
+			if c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].LoginToken != nil {
+				result.Data["auth"] = "login"
+			} else if c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].APIKey != nil {
+				result.Data["auth"] = "api key"
+			} else {
+				result.Data["auth"] = "no auth"
+			}
+		}
+	}
+	return &result, nil
+}
+
+func (c *CLI) GetFileSyncerServerInfo(serverName string) (ResponseIf, error) {
+	var result CommonDataResponse
+	result.Data = make(map[string]interface{})
+
+	if c.Config.FileSyncerClientConfig.SyncerServerMap == nil || c.Config.FileSyncerClientConfig.SyncerServerMap[serverName] == nil {
+		result.Data["syncer_server"] = "N/A"
+	} else {
+		result.Data["syncer_server"] = serverName
+		syncerServerConfig := c.Config.FileSyncerClientConfig.SyncerServerMap[serverName]
+		result.Data["syncer_server_host"] = syncerServerConfig.SyncerHost
+		result.Data["syncer_server_port"] = syncerServerConfig.SyncerPort
+		if syncerServerConfig.AdminName != nil {
+			result.Data["admin_name"] = *syncerServerConfig.AdminName
+		}
+
+		if syncerServerConfig.AdminPassword != nil {
+			result.Data["admin_password"] = strings.Repeat("*", len(*syncerServerConfig.AdminPassword))
+		}
+
+		if c.Config.FileSyncerClientConfig.CurrentFileSyncerServer == "" {
+			result.Data["auth"] = "unknown"
+		} else {
+			if c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].LoginToken != nil {
+				result.Data["auth"] = "login"
+			} else if c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].APIKey != nil {
 				result.Data["auth"] = "api key"
 			} else {
 				result.Data["auth"] = "no auth"
@@ -1491,21 +1785,164 @@ func (c *CLI) CommonUseAdminServerCommand(commandCount int, cmd *Command) (Respo
 	return &result, nil
 }
 
+func (c *CLI) CommonUseIngestorServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	serverName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server_name not provided")
+	}
+
+	if c.Config.CLIMode == IngestorMode {
+		if c.Config.IngestorClientConfig.CurrentIngestorServer == serverName {
+			return nil, fmt.Errorf("ingestor server %s is already used", serverName)
+		}
+	}
+
+	var httpClient *HTTPClient
+	httpClient, ok = c.IngestorServerClientMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("ingestor server %s not found", serverName)
+	}
+	if httpClient == nil {
+		return nil, fmt.Errorf("ingestor server %s is nil", serverName)
+	}
+	var ingestorServerConfig *IngestorServerConfig
+	ingestorServerConfig, ok = c.Config.IngestorClientConfig.IngestorServerMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("ingestor server %s not found in config", serverName)
+	}
+	if ingestorServerConfig == nil {
+		return nil, fmt.Errorf("ingestor server %s is nil", serverName)
+	}
+
+	c.Config.IngestorClientConfig.CurrentIngestorServer = serverName
+	c.Config.CLIMode = IngestorMode
+
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = fmt.Sprintf("switch to ingestor server %s", serverName)
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonUseSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	serverName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server_name not provided")
+	}
+
+	if c.Config.CLIMode == SyncerMode {
+		if c.Config.FileSyncerClientConfig.CurrentFileSyncerServer == serverName {
+			return nil, fmt.Errorf("syncer server %s is already used", serverName)
+		}
+	}
+
+	var httpClient *HTTPClient
+	httpClient, ok = c.FileSyncerServerClientMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("syncer server %s not found", serverName)
+	}
+	if httpClient == nil {
+		return nil, fmt.Errorf("syncer server %s is nil", serverName)
+	}
+	var syncerServerConfig *FileSyncerServerConfig
+	syncerServerConfig, ok = c.Config.FileSyncerClientConfig.SyncerServerMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("syncer server %s not found in config", serverName)
+	}
+	if syncerServerConfig == nil {
+		return nil, fmt.Errorf("syncer server %s is nil", serverName)
+	}
+
+	c.Config.FileSyncerClientConfig.CurrentFileSyncerServer = serverName
+	c.Config.CLIMode = SyncerMode
+
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = fmt.Sprintf("switch to syncer server %s", serverName)
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonListFeaturesCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	var resp *Response
+	var err error
+	var httpClient *HTTPClient
+	switch c.Config.CLIMode {
+	case AdminMode:
+		baseURL := fmt.Sprintf("/admin/system/features")
+		httpClient = c.AdminServerClient
+		resp, err = httpClient.Request(commandCount, "GET", baseURL, httpClient.AuthKind(), nil, nil)
+	case APIMode:
+		baseURL := fmt.Sprintf("/system/features")
+		httpClient = c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
+		resp, err = httpClient.Request(commandCount, "GET", baseURL, httpClient.AuthKind(), nil, nil)
+	default:
+		return nil, fmt.Errorf("invalid server type")
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to list features: %w", err)
+	}
+
+	return HandleCommonDataResponse(resp, "list features")
+}
+
+// getDatasetIDByName resolves a dataset name to its ID.
+//
+// The request carries the exact name so a match beyond the first page is still
+// found, and a name that matches more than one dataset is rejected. Dataset
+// names are unique per tenant only, while this list spans every tenant the user
+// belongs to: picking the first match would silently target the wrong dataset,
+// which matters because the caller may go on to rebuild or delete it.
 func (c *CLI) getDatasetIDByName(datasetName string) (string, error) {
-	response, err := c.APIListDatasetsCommand(1, nil)
+	httpClient, err := c.apiModeClient()
 	if err != nil {
 		return "", err
 	}
-	commonResponse, ok := response.(*CommonResponse)
-	if !ok {
-		return "", fmt.Errorf("invalid response")
-	}
-	for _, dataset := range commonResponse.Data {
-		if dataset["name"] == datasetName {
-			return dataset["id"].(string), nil
+	query := url.Values{}
+	query.Set("name", datasetName)
+	query.Set("page_size", strconv.Itoa(common.MaxPageSize))
+	var matches []string
+	for page := common.DefaultPage; ; page++ {
+		query.Set("page", strconv.Itoa(page))
+		resp, err := httpClient.Request(1, http.MethodGet, "/datasets?"+query.Encode(), httpClient.AuthKind(), nil, nil)
+		if err != nil {
+			return "", err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("failed to list datasets: HTTP %d", resp.StatusCode)
+		}
+		var result CommonResponse
+		if err := json.Unmarshal(resp.Body, &result); err != nil {
+			return "", fmt.Errorf("invalid response: %w", err)
+		}
+		if result.Code != 0 {
+			return "", fmt.Errorf("%s", result.Message)
+		}
+		for _, dataset := range result.Data {
+			if dataset["name"] != datasetName {
+				continue
+			}
+			id, ok := dataset["id"].(string)
+			if !ok || id == "" {
+				return "", fmt.Errorf("invalid dataset ID in response")
+			}
+			matches = append(matches, id)
+		}
+		if len(result.Data) < common.MaxPageSize {
+			break
 		}
 	}
-	return "", fmt.Errorf("dataset %s not found", datasetName)
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("dataset %q not found", datasetName)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("dataset name %q matches %d datasets (%s): the name is unique only within a tenant, so rename it or target one explicitly",
+			datasetName, len(matches), strings.Join(matches, ", "))
+	}
 }
 
 func (c *CLI) getAgentIDByName(agentName string) (string, error) {

@@ -13,6 +13,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/storage"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -208,6 +209,7 @@ func setupFolderTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -246,6 +248,7 @@ func insertFolderTestFile(t *testing.T, id, parentID, name string) {
 	f := &entity.File{
 		ID:        id,
 		ParentID:  parentID,
+		UserID:    "tenant-1",
 		TenantID:  "tenant-1",
 		CreatedBy: "tenant-1",
 		Name:      name,
@@ -266,7 +269,7 @@ func TestFileService_ListFilesMissingParentReturnsNotFound(t *testing.T) {
 	}
 
 	svc := testFileService()
-	_, err := svc.ListFilesForTenant(fileTestContext(t, "tenant-1", "tenant-1"), "tenant-1", "missing-folder", 1, 10, nil, "")
+	_, err := svc.ListFilesForTenant(fileTestContext(t, "tenant-1", "tenant-1"), "tenant-1", "tenant-1", "missing-folder", 1, 10, nil, "")
 	var coded *common.CodedError
 	if !errors.As(err, &coded) || coded.Code != common.CodeNotFound {
 		t.Fatalf("ListFiles error = %v, want CodeNotFound CodedError", err)
@@ -303,7 +306,10 @@ func TestFileService_DatabaseErrorIsNotReportedAsNotFound(t *testing.T) {
 	svc := testFileService()
 	ctx := permission.WithIdentity(t.Context(), "user-1", "tenant-1")
 	for name, call := range map[string]func() error{
-		"ListFilesForTenant":  func() error { _, err := svc.ListFilesForTenant(ctx, "tenant-1", "any", 1, 10, nil, ""); return err },
+		"ListFilesForTenant": func() error {
+			_, err := svc.ListFilesForTenant(ctx, "tenant-1", "user-1", "any", 1, 10, nil, "")
+			return err
+		},
 		"GetParentFolder":     func() error { _, err := svc.GetParentFolder(ctx, "any"); return err },
 		"GetAllParentFolders": func() error { _, err := svc.GetAllParentFolders(ctx, "any"); return err },
 	} {
@@ -348,7 +354,7 @@ func TestFileService_ListFilesRejectsInaccessibleParent(t *testing.T) {
 		t.Fatalf("seed foreign folder: %v", err)
 	}
 
-	_, err := testFileService().ListFilesForTenant(fileTestContext(t, "user-1", "user-1"), "user-1", foreignFolder.ID, 1, 15, nil, "")
+	_, err := testFileService().ListFilesForTenant(fileTestContext(t, "user-1", "user-1"), "user-1", "user-1", foreignFolder.ID, 1, 15, nil, "")
 	if !errors.Is(err, permission.ErrResourceNotFound) {
 		t.Fatalf("ListFiles error = %v, want resource not found", err)
 	}
@@ -382,8 +388,8 @@ func TestFileService_MoveFilesRejectsInaccessibleSource(t *testing.T) {
 	}
 
 	err := testFileService().MoveFiles(fileTestContext(t, "user-1", "user-1"), []string{foreignFile.ID}, "", "renamed.pdf")
-	if !errors.Is(err, permission.ErrPermissionDenied) {
-		t.Fatalf("MoveFiles error = %v, want permission denied", err)
+	if !errors.Is(err, permission.ErrResourceNotFound) {
+		t.Fatalf("MoveFiles error = %v, want resource not found for a cross-tenant file", err)
 	}
 	stored, err := dao.NewFileDAO().GetByID(t.Context(), db, foreignFile.ID)
 	if err != nil {

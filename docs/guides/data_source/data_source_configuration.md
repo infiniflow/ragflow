@@ -450,6 +450,24 @@ Click **Test connection** to check the completed settings, then **Confirm** to c
 
 ![Asana](https://raw.githubusercontent.com/infiniflow/ragflow-docs/2ee87008723d56cb6ebf0e9c92f6ef2ad1a45254/images/Asana.jpg)
 
+## Taskade
+
+The Taskade data source connects to the [Taskade REST API](https://www.taskade.com/api/documentation/v1) and synchronizes projects to a RAGFlow Dataset. Each project is stored as one Markdown document: the project title, its tasks as a nested list with completed tasks marked `[x]`, and the note of each task under that task. Each document carries the metadata `project_id`, `workspace_id`, `workspace_name`, `folder_id`, `folder_name`, `completed` (`"true"` or `"false"`), and `url`.
+
+The Taskade API has no filter for recently changed projects, so every sync reads every project in the selected workspaces. RAGFlow skips the projects whose content did not change. The connector reads only. Every Taskade connection on a server shares one request pace of one request every 2 seconds, to stay within the Taskade rate limit, and a rate-limited request holds all of them back for the time in `Retry-After`.
+
+**Requirements**: A Taskade personal access token. Create it in Taskade under **Settings > API**. The token reads what its owner can read.
+
+**Configuration parameters**:
+
+- **Name**: Enter a name for the connection.
+- **Personal access token**: Enter the Taskade token. It starts with `tskdp_`.
+- **Workspace IDs**: Optional. Comma-separated Taskade workspace IDs. Leave blank to sync every workspace the token can read.
+- **Include task notes**: On by default. Reads the note of every task. This needs one API request for each task, about 2 seconds each, so a large workspace syncs more slowly. A sync must finish within **Timeout Secs** of the data source: raise it above about 2 seconds per task for a large workspace, or turn this off to sync task text only.
+- **Sync deleted files**: Enable to remove projects that were deleted in Taskade, or that the token can no longer read, from the Dataset. The cleanup is skipped when the selected workspaces list no project.
+
+Click **Test connection** to check the completed settings, then **Confirm** to create the connection.
+
 ## Gmail
 
 The Gmail data source is used to synchronize Gmail email content to a RAGFlow Dataset. After configuration, customer service emails, business correspondence, and historical communication records can be queried and reused.
@@ -629,7 +647,12 @@ The REST API data source is used to synchronize data returned by custom business
 - **Query Parameters**: Enter query parameters as `key=value`, one per line.
 - **Items Path**: Specify the path to the records in the response, such as `$.items`.
 - **ID Field**: Specify the field that uniquely identifies each record.
-- **Auth Type**: Select the authentication method and complete the fields that appear.
+- **Auth Type**: Select the authentication method and complete the fields that appear. For APIs that use the OAuth 2.0 client credentials grant, select **OAuth 2.0 client credentials** and enter:
+  - **Token URL**: The token endpoint. It must use HTTPS, be reachable from the RAGFlow server, and not redirect. RAGFlow applies the same address checks as for **Base URL**, which must also use HTTPS with this auth type.
+  - **Client ID** and **Client Secret**: The client credentials. RAGFlow requests an access token before the first API call, caches it, requests a new one shortly before it expires, and retries a request once with a new token when the API returns `401`. Only Bearer access tokens are supported.
+  - **Scope** (optional): Space-separated scopes to request.
+  - **Client authentication**: Send the credentials in the request body (default) or as an HTTP Basic header. With HTTP Basic, RAGFlow form-encodes the client ID and secret first, as RFC 6749 requires; if the provider rejects a secret that contains `+`, `/`, or `=`, use the request body option.
+  - **Extra token parameters** (optional): Additional token request parameters as `key=value`, one per line, such as `audience=https://api.example.com`. These values are not encrypted, so do not put secrets here.
 - **Content Fields**: Specify the fields to use as document content.
 - **Metadata Fields**: Specify the fields to retain as metadata.
 - **Pagination Type**: Select the pagination method and complete its settings.
@@ -678,13 +701,14 @@ The RSS data source is used to subscribe public websites, blogs, announcements, 
 
 The Sitemap data source is used to synchronize the web pages listed in a public `sitemap.xml` to a RAGFlow Dataset. It is the simplest way to index a documentation site, a corporate website, or a blog without writing a crawler: the site itself declares which pages exist and when they were last modified.
 
-**Requirements**: Provide a public sitemap and web pages accessible over HTTP or HTTPS from the RAGFlow server. Private and loopback addresses are not supported. Both sitemap files and sitemap indexes are supported; see the [sitemap protocol](https://www.sitemaps.org/protocol.html).
+**Requirements**: Provide a public sitemap and web pages accessible over HTTP or HTTPS from the RAGFlow server. Private and loopback addresses are not supported. Sitemap files, sitemap indexes, and gzip-compressed `.xml.gz` sitemaps are supported; see the [sitemap protocol](https://www.sitemaps.org/protocol.html).
 
 **Configuration parameters**:
 
 - **Name**: Customize the name in RAGFlow to identify this Sitemap connection.
 - **Sitemap URL**: The URL of the `sitemap.xml` or sitemap index to crawl, for example `https://example.com/sitemap.xml`.
 - **URL filter (regex)**: Optionally limit synchronization to matching URLs, for example, `^https://example\.com/docs/`. The connection test fails if no URL matches.
+- **URL exclude filter (regex)**: Optionally skip matching URLs, for example, `/(tags|archive|changelog)/`. It is applied after the URL filter, and also to PDF links discovered inside pages.
 - **Follow PDF links**: When enabled, PDF files linked from the crawled HTML pages are indexed as well. Each PDF is indexed once even when several pages link to it.
 - **Restrict PDFs to sitemap domain**: When enabled (default), only PDF links hosted on the same domain as the sitemap are followed.
 - **User-Agent**: The `User-Agent` header sent with every request. Leave empty to use `RAGFlow-SitemapConnector/1.0`. Set it when the target site filters unknown crawlers.
@@ -769,3 +793,24 @@ Use Zotero to synchronize PDF attachments from a Zotero library into a RAGFlow D
 Click **Test connection** with the completed settings, then **Confirm** to create the connection. Link it to a Dataset using [Add to a Dataset and Sync](./add_to_knowledge_base_and_sync.md). Check synchronization logs and document parsing results on a small sample before importing a large library.
 
 ![Zotero connector configuration](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/data_source_zotero_configuration.jpg)
+
+## Mayday
+
+The Mayday data source connects to the [Mayday Public API](https://mayday-hq.gitbook.io/mayday-public-api) and synchronizes published knowledge base articles to a RAGFlow Dataset. Each language version of an article is stored as a separate Markdown document, titled with the article label; when several languages are synced, the locale is added to the title, for example `Contact (fr-fr)`. Articles without text are skipped. Diagnostics (decision trees) and other content types are not synchronized.
+
+Each document carries metadata that metadata filters can use: `content_id`, `locale`, `content_type`, `knowledge_id`, `selfcare_id`, `collection_ids`, and `is_outdated` (`"true"` when the article is marked outdated in Mayday, otherwise `"false"`). For example, the condition `is_outdated` `=` `false` keeps outdated articles out of retrieval.
+
+**Permission requirements**: Mayday API credentials with the `contents:read` permission. Filtering by collection name also requires `collections:read`.
+
+**Account version requirements**: A Mayday plan with Public API access. Ask your Mayday Customer Success Manager to enable the API, then have an administrator create client credentials under **Admin > Preferences > Integration Catalog > Mayday API**.
+
+**Configuration parameters**:
+
+- **Name**: Customize the name in RAGFlow to identify this Mayday connection.
+- **Client ID**: Fill in the Mayday API client ID.
+- **Client secret**: Fill in the Mayday API client secret.
+- **API base URL**: Optional. The Mayday Public API URL. The default value is `https://public-api.mayday.fr`.
+- **OAuth token URL**: Optional. The Mayday OAuth 2.0 token endpoint. The default value is `https://public-api.mayday.fr/auth/oauth2/token`.
+- **Collections**: Optional. Comma-separated collection IDs or collection names; IDs and names can be mixed. Articles in sub-collections are included. Names are matched case-insensitively against each language's collection labels. When Languages is set, every name must exist in every listed language. When Languages is blank, a language whose labels contain none of the names is skipped, and each name must exist in at least one language. Leave blank to sync all collections.
+- **Languages**: Optional. Comma-separated Mayday locales, for example `fr-fr, en-gb` (`fr_FR` is accepted too). Supported locales: `fr-fr`, `en-gb`, `en-us`, `de-de`, `es-es`, `it-it`, `pt-pt`, `nl-nl`, `pl-pl`, `ja-jp`, `pt-br`, `hr-hr`, `cs-cz`, `hu-hu`, `en-in`, `es-mx`, `ro-ro`, `ru-ru`, `uk-ua`, `tr-tr`, `sr-rs`, and `sk-sk`. Leave blank to sync every language that has published articles; RAGFlow detects them at every sync and every deleted-file cleanup. Changing Languages or Collections applies to articles edited afterwards; rebuild the data source in the Dataset to import the existing articles of a newly added language or collection.
+- **Sync deleted files**: After this is enabled, articles that are deleted, unpublished, moved out of the configured collections, or left without text in Mayday are removed from the Dataset. To protect the Dataset from an empty response during a Mayday outage, the cleanup is skipped when no synced language lists a published article.

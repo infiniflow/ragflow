@@ -9,6 +9,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // TestEmitLifecycleEventResolvesUserAndTenantName verifies that emitLifecycleEvent
@@ -18,7 +19,7 @@ import (
 // which tenant triggered the ingestion. This is the OSS-side resolution that the
 // sink consumes via observability.BuildIngestLog.
 func TestEmitLifecycleEventResolvesUserAndTenantName(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -47,7 +48,7 @@ func TestEmitLifecycleEventResolvesUserAndTenantName(t *testing.T) {
 	svc := &IngestionTaskService{documentDAO: &dao.DocumentDAO{}, eventEmitter: rec}
 	task := &entity.IngestionTask{ID: "task1", DocumentID: "doc1", UserID: "u1", PipelineLogID: &runX}
 
-	svc.emitLifecycleEvent(context.Background(), task, "completed", "COMPLETED", "")
+	svc.emitLifecycleEvent(context.Background(), task, "COMPLETED", "")
 
 	if !waitForEmitCount(rec.count, 1) {
 		t.Fatalf("event not emitted (async) within timeout")
@@ -70,7 +71,7 @@ func TestEmitLifecycleEventResolvesUserAndTenantName(t *testing.T) {
 // still resolves, the tenant name stays empty, and the emit must not panic or partially
 // populate.
 func TestEmitLifecycleEventMissingTenantStillResolvesUser(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -97,7 +98,7 @@ func TestEmitLifecycleEventMissingTenantStillResolvesUser(t *testing.T) {
 	svc := &IngestionTaskService{documentDAO: &dao.DocumentDAO{}, eventEmitter: rec}
 	task := &entity.IngestionTask{ID: "task1", DocumentID: "doc1", UserID: "u1", PipelineLogID: &runX}
 
-	svc.emitLifecycleEvent(context.Background(), task, "completed", "COMPLETED", "")
+	svc.emitLifecycleEvent(context.Background(), task, "COMPLETED", "")
 
 	if !waitForEmitCount(rec.count, 1) {
 		t.Fatalf("event not emitted (async) within timeout")
@@ -123,7 +124,7 @@ func TestEmitLifecycleEventMissingIdentityIsNoop(t *testing.T) {
 	svc := &IngestionTaskService{eventEmitter: rec}
 	task := &entity.IngestionTask{ID: "task1"}
 
-	svc.emitLifecycleEvent(context.Background(), task, "completed", "COMPLETED", "")
+	svc.emitLifecycleEvent(context.Background(), task, "COMPLETED", "")
 
 	if !waitForEmitCount(rec.count, 1) {
 		t.Fatalf("event not emitted (async) within timeout")

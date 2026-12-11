@@ -18,6 +18,7 @@ package handler
 
 import (
 	"ragflow/internal/common"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -59,6 +60,9 @@ func (h *CompilationTemplateHandler) ListBuiltins(c *gin.Context) {
 //	@Success 200 {object} map[string]interface{}
 //	@Router /v1/compilation-templates/wiki-presets [get]
 func (h *CompilationTemplateHandler) ListWikiPresets(c *gin.Context) {
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
 	presets, err := h.compilationTemplateService.LoadWikiPresets()
 	if err != nil {
 		common.RespondError(c, common.CodeExceptionError, err.Error())

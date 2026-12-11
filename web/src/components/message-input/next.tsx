@@ -48,6 +48,7 @@ import {
   ThinkingMode,
   useThinkingLevel,
 } from '@/hooks/use-thinking-level';
+import { extraThinkingOptions } from '@/ee/hooks/use-thinking-modes';
 import { SelectWithSearch } from '../originui/select-with-search';
 import { AudioButton } from '../ui/audio-button';
 import {
@@ -70,10 +71,16 @@ interface NextMessageInputProps {
   value: string;
   sendDisabled: boolean;
   sendLoading: boolean;
-  conversationId: string;
+  conversationId?: string;
   uploadMethod?: string;
   isShared?: boolean;
+  /** Hide the attach action and the whole file-upload surface (dropzone, list). */
+  showFileUpload?: boolean;
   showUploadIcon?: boolean;
+  /** Hide the voice-to-text button when the caller only needs text input. */
+  showAudio?: boolean;
+  /** Overrides the default chat placeholder. */
+  placeholder?: string;
   isUploading?: boolean;
   onPressEnter({
     enableThinking,
@@ -95,7 +102,10 @@ export function NextMessageInput({
   sendDisabled,
   sendLoading,
   disabled,
+  showFileUpload = true,
   showUploadIcon = true,
+  showAudio = true,
+  placeholder,
   resize = 'none',
   onUpload,
   onInputChange,
@@ -166,22 +176,24 @@ export function NextMessageInput({
 
   // Level 5 is not a deeper step on the same ladder: the backend hands it to
   // the agentic RAG agent, which runs its own retrieval instead of the
-  // pipeline's.
+  // pipeline's. The edition overlay contributes further engine levels (e.g. 8)
+  // and renders them ahead of these, highest effort first.
   const thinkingOptions = [
+    ...extraThinkingOptions.map((option) => ({
+      label: t(option.labelKey),
+      value: option.value,
+    })),
     {
       label: t('chat.thinkingLevelAgentic'),
       value: '5',
-      description: t('chat.thinkingLevelAgenticDescription'),
     },
     { label: t('chat.thinkingLevelNone'), value: '0' },
   ];
 
   const handleThinkingChange = useCallback((value: string) => {
-    setThinkingLevel(
-      value === ThinkingMode.Agentic
-        ? ThinkingMode.Agentic
-        : ThinkingMode.Naive,
-    );
+    // Storage sanitizes anything outside the accepted set on read, so the
+    // selector's own option values pass through unchanged here.
+    setThinkingLevel(value as ThinkingMode);
   }, []);
 
   const handleInternetSelect = useCallback(() => {
@@ -230,10 +242,11 @@ export function NextMessageInput({
     // Mirror the send button's disabled condition so pressing Enter with an
     // empty message does nothing — previously it cleared the uploaded file
     // list without sending anything.
-    if (sendDisabled || isUploading || sendLoading || !value.trim()) return;
+    if (disabled || sendDisabled || isUploading || sendLoading || !value.trim())
+      return;
     pressEnter();
     setFiles([]);
-  }, [sendDisabled, isUploading, sendLoading, value, pressEnter]);
+  }, [disabled, sendDisabled, isUploading, sendLoading, value, pressEnter]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -256,6 +269,207 @@ export function NextMessageInput({
     },
     [removeFile],
   );
+
+  const composer = (
+    <form
+      onSubmit={onSubmit}
+      className="
+          relative flex w-full flex-col gap-2 rounded-[28px]
+          border-0.5 border-border-default bg-bg-card p-2 outline-none
+          has-[textarea:focus]:outline-accent-primary has-[textarea:focus]:outline-1 has-[textarea:focus]:outline-offset-2
+        "
+    >
+      {resize === 'vertical' && (
+        <button
+          type="button"
+          onMouseDown={handleResizeStart}
+          aria-label="Drag to resize height"
+          className="absolute -top-0.5 left-1/2 z-10 flex h-1 w-12 -translate-x-1/2 cursor-ns-resize items-center justify-center rounded-full border border-border-default bg-bg-card transition-colors hover:border-accent-primary"
+        >
+          <span className="h-0.5 w-full rounded-full bg-border-button" />
+        </button>
+      )}
+      {showFileUpload && (
+        <FileUploadList
+          orientation="horizontal"
+          className="overflow-x-auto px-0 py-1"
+        >
+          {files.map((file, index) => (
+            <FileUploadItem key={index} value={file} className="max-w-52 p-1.5">
+              <FileUploadItemPreview className="size-8 [&>svg]:size-5">
+                <FileUploadItemProgress variant="fill" />
+              </FileUploadItemPreview>
+              <FileUploadItemMetadata size="sm" />
+              <FileUploadItemDelete asChild>
+                <Button
+                  variant="secondary"
+                  size="icon"
+                  className="-top-1 -right-1 absolute size-4 shrink-0 cursor-pointer rounded-full"
+                  onClick={handleRemoveFile(file)}
+                >
+                  <X className="size-2.5" />
+                </Button>
+              </FileUploadItemDelete>
+            </FileUploadItem>
+          ))}
+        </FileUploadList>
+      )}
+      <div className="flex items-end gap-2">
+        {(showInternet || (showFileUpload && showUploadIcon)) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                size="icon-lg"
+                variant="transparent"
+                className="rounded-full border-0"
+                disabled={
+                  disabled || ((isUploading || sendLoading) && !showInternet)
+                }
+                data-testid="chat-detail-add-menu"
+              >
+                <Plus className="size-5" />
+                <span className="sr-only">{t('common.add')}</span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              side="top"
+              align="start"
+              sideOffset={8}
+              className="min-w-52 rounded-[20px]"
+            >
+              {showFileUpload && showUploadIcon && (
+                <FileUploadTrigger asChild>
+                  <DropdownMenuItem
+                    justifyBetween={false}
+                    disabled={disabled || isUploading || sendLoading}
+                    data-testid="chat-detail-attach"
+                    className="items-center justify-start gap-2 px-3 py-2"
+                  >
+                    <Paperclip />
+                    <span>{t('chat.addPhotosAndFiles')}</span>
+                  </DropdownMenuItem>
+                </FileUploadTrigger>
+              )}
+              {showInternet && (
+                <DropdownMenuItem
+                  justifyBetween={false}
+                  disabled={disabled}
+                  onClick={handleInternetSelect}
+                  data-testid="chat-detail-internet-toggle"
+                  className="items-center justify-start gap-2 px-3 py-2"
+                >
+                  <Globe className="size-4" />
+                  <span>{t('chat.webSearch')}</span>
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+
+        {showInternet && enableInternet && (
+          <div
+            data-testid="chat-detail-internet-active"
+            className="flex h-10 min-w-0 max-w-40 shrink items-center gap-1.5 self-start text-accent-primary"
+          >
+            <Globe className="size-4 shrink-0" />
+            <span className="truncate" title={t('chat.webSearch')}>
+              {t('chat.webSearch')}
+            </span>
+            <Button
+              type="button"
+              variant="transparent"
+              size="icon-xs"
+              className="size-5 shrink-0 rounded-full border-0 text-accent-primary hover:bg-accent-primary-5 hover:text-accent-primary focus-visible:bg-accent-primary-5 focus-visible:text-accent-primary"
+              disabled={disabled}
+              onClick={handleInternetRemove}
+              data-testid="chat-detail-internet-remove"
+              aria-label={`${t('common.delete')} ${t('chat.webSearch')}`}
+            >
+              <X className="size-3" />
+            </Button>
+          </div>
+        )}
+
+        <Textarea
+          ref={textareaRef}
+          data-testid="chat-textarea"
+          value={value}
+          onChange={onInputChange}
+          placeholder={placeholder ?? t('chat.messagePlaceholder')}
+          className="
+              min-h-10 max-h-[400px] w-full min-w-0 flex-1 px-0 py-2 overflow-auto
+              !outline-none !border-transparent !bg-transparent !shadow-none !ring-transparent !ring-offset-transparent
+            "
+          disabled={isUploading || disabled || sendLoading}
+          onKeyDown={handleKeyDown}
+          resize={resize === 'vertical' ? 'none' : resize}
+          autoSize={isManualMode ? undefined : { minRows: 1, maxRows: 8 }}
+        />
+
+        <div className="flex h-10 shrink-0 items-center gap-2">
+          {showReasoning && (
+            <>
+              <SelectWithSearch
+                value={enableThinking}
+                options={thinkingOptions}
+                onChange={handleThinkingChange}
+                disabled={disabled}
+                triggerClassName="h-9 w-fit border-0 !bg-transparent px-2 text-sm shadow-none hover:!bg-transparent focus-visible:!bg-transparent"
+                testId="chat-detail-thinking-toggle"
+              />
+              <Separator orientation="vertical" className="h-5" />
+            </>
+          )}
+
+          {sendLoading && stopOutputMessage ? (
+            <Button
+              type="button"
+              data-testid="chat-stream-status"
+              onClick={stopOutputMessage}
+              size="icon-lg"
+              className="rounded-full"
+            >
+              <CircleStop className="size-5" />
+            </Button>
+          ) : (
+            <>
+              {showAudio && (
+                <fieldset disabled={disabled} className="contents">
+                  <AudioButton
+                    onOk={setAudioInputValue}
+                    testId="chat-detail-audio-toggle"
+                  />
+                </fieldset>
+              )}
+
+              <Button
+                type="submit"
+                size="icon-lg"
+                className="rounded-full"
+                loading={sendLoading}
+                disabled={
+                  disabled ||
+                  sendDisabled ||
+                  isUploading ||
+                  sendLoading ||
+                  !value.trim()
+                }
+                data-testid="chat-detail-send"
+              >
+                {!sendLoading && <ArrowUp className="size-5" />}
+                <span className="sr-only">Send message</span>
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </form>
+  );
+
+  if (!showFileUpload) {
+    return composer;
+  }
 
   return (
     <FileUpload
@@ -282,185 +496,7 @@ export function NextMessageInput({
           </p>
         </div>
       </FileUploadDropzone>
-
-      <form
-        onSubmit={onSubmit}
-        className="
-          relative flex w-full flex-col gap-2 rounded-[28px]
-          border-0.5 border-border-default bg-bg-card p-2 outline-none
-          has-[textarea:focus]:outline-accent-primary has-[textarea:focus]:outline-1 has-[textarea:focus]:outline-offset-2
-        "
-      >
-        {resize === 'vertical' && (
-          <button
-            type="button"
-            onMouseDown={handleResizeStart}
-            aria-label="Drag to resize height"
-            className="absolute -top-0.5 left-1/2 z-10 flex h-1 w-12 -translate-x-1/2 cursor-ns-resize items-center justify-center rounded-full border border-border-default bg-bg-card transition-colors hover:border-accent-primary"
-          >
-            <span className="h-0.5 w-full rounded-full bg-border-button" />
-          </button>
-        )}
-        <FileUploadList
-          orientation="horizontal"
-          className="overflow-x-auto px-0 py-1"
-        >
-          {files.map((file, index) => (
-            <FileUploadItem key={index} value={file} className="max-w-52 p-1.5">
-              <FileUploadItemPreview className="size-8 [&>svg]:size-5">
-                <FileUploadItemProgress variant="fill" />
-              </FileUploadItemPreview>
-              <FileUploadItemMetadata size="sm" />
-              <FileUploadItemDelete asChild>
-                <Button
-                  variant="secondary"
-                  size="icon"
-                  className="-top-1 -right-1 absolute size-4 shrink-0 cursor-pointer rounded-full"
-                  onClick={handleRemoveFile(file)}
-                >
-                  <X className="size-2.5" />
-                </Button>
-              </FileUploadItemDelete>
-            </FileUploadItem>
-          ))}
-        </FileUploadList>
-        <div className="flex items-end gap-2">
-          {(showUploadIcon || showInternet) && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  size="icon-lg"
-                  variant="transparent"
-                  className="rounded-full border-0"
-                  disabled={(isUploading || sendLoading) && !showInternet}
-                  data-testid="chat-detail-add-menu"
-                >
-                  <Plus className="size-5" />
-                  <span className="sr-only">{t('common.add')}</span>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                side="top"
-                align="start"
-                sideOffset={8}
-                className="min-w-52 rounded-[20px]"
-              >
-                {showUploadIcon && (
-                  <FileUploadTrigger asChild>
-                    <DropdownMenuItem
-                      justifyBetween={false}
-                      disabled={isUploading || sendLoading}
-                      data-testid="chat-detail-attach"
-                      className="items-center justify-start gap-2 px-3 py-2"
-                    >
-                      <Paperclip />
-                      <span>{t('chat.addPhotosAndFiles')}</span>
-                    </DropdownMenuItem>
-                  </FileUploadTrigger>
-                )}
-                {showInternet && (
-                  <DropdownMenuItem
-                    justifyBetween={false}
-                    onClick={handleInternetSelect}
-                    data-testid="chat-detail-internet-toggle"
-                    className="items-center justify-start gap-2 px-3 py-2"
-                  >
-                    <Globe className="size-4" />
-                    <span>{t('chat.webSearch')}</span>
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-
-          {showInternet && enableInternet && (
-            <div
-              data-testid="chat-detail-internet-active"
-              className="flex h-10 min-w-0 max-w-40 shrink items-center gap-1.5 self-start text-accent-primary"
-            >
-              <Globe className="size-4 shrink-0" />
-              <span className="truncate" title={t('chat.webSearch')}>
-                {t('chat.webSearch')}
-              </span>
-              <Button
-                type="button"
-                variant="transparent"
-                size="icon-xs"
-                className="size-5 shrink-0 rounded-full border-0 text-accent-primary hover:bg-accent-primary-5 hover:text-accent-primary focus-visible:bg-accent-primary-5 focus-visible:text-accent-primary"
-                onClick={handleInternetRemove}
-                data-testid="chat-detail-internet-remove"
-                aria-label={`${t('common.delete')} ${t('chat.webSearch')}`}
-              >
-                <X className="size-3" />
-              </Button>
-            </div>
-          )}
-
-          <Textarea
-            ref={textareaRef}
-            data-testid="chat-textarea"
-            value={value}
-            onChange={onInputChange}
-            placeholder={t('chat.messagePlaceholder')}
-            className="
-              min-h-10 max-h-[400px] w-full min-w-0 flex-1 px-0 py-2 overflow-auto
-              !outline-none !border-transparent !bg-transparent !shadow-none !ring-transparent !ring-offset-transparent
-            "
-            disabled={isUploading || disabled || sendLoading}
-            onKeyDown={handleKeyDown}
-            resize={resize === 'vertical' ? 'none' : resize}
-            autoSize={isManualMode ? undefined : { minRows: 1, maxRows: 8 }}
-          />
-
-          <div className="flex h-10 shrink-0 items-center gap-2">
-            {showReasoning && (
-              <>
-                <SelectWithSearch
-                  value={enableThinking}
-                  options={thinkingOptions}
-                  onChange={handleThinkingChange}
-                  triggerClassName="h-9 w-fit border-0 !bg-transparent px-2 text-sm shadow-none hover:!bg-transparent focus-visible:!bg-transparent"
-                  testId="chat-detail-thinking-toggle"
-                />
-                <Separator orientation="vertical" className="h-5" />
-              </>
-            )}
-
-            {sendLoading ? (
-              <Button
-                type="button"
-                data-testid="chat-stream-status"
-                onClick={stopOutputMessage}
-                size="icon-lg"
-                className="rounded-full"
-              >
-                <CircleStop className="size-5" />
-              </Button>
-            ) : (
-              <>
-                <AudioButton
-                  onOk={setAudioInputValue}
-                  testId="chat-detail-audio-toggle"
-                />
-
-                <Button
-                  type="submit"
-                  size="icon-lg"
-                  className="rounded-full"
-                  disabled={
-                    sendDisabled || isUploading || sendLoading || !value.trim()
-                  }
-                  data-testid="chat-detail-send"
-                >
-                  <ArrowUp className="size-5" />
-                  <span className="sr-only">Send message</span>
-                </Button>
-              </>
-            )}
-          </div>
-        </div>
-      </form>
+      {composer}
     </FileUpload>
   );
 }

@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,12 @@ import (
 type EinoChatModel struct {
 	chain  []*ChatModel
 	labels []string // human-readable tag per chain entry (model @ instance), logs only
+	// onMemberFailure, when set, is invoked for every chain entry that
+	// failed a provider-wide failure while carrying a tenant-model ID. The
+	// service layer wires it to the model-group flip so an agentic/codex
+	// failure persists into group membership — the same convergence the
+	// regular chat path gets from dao.InvokeWithGroupFailover.
+	onMemberFailure func(ctx context.Context, memberID string, err error)
 	// sweep caches the outcome of the last FULL-CHAIN failure. A provider
 	// quota wall does not recover within one question, and an agentic turn
 	// issues tens of Generate calls — without this, one dead roster costs
@@ -140,6 +147,21 @@ func NewFailoverEinoChatModel(models []*ChatModel, chatConfig *ChatConfig) (*Ein
 	return NewFailoverEinoChatModelWithLabels(models, nil, chatConfig)
 }
 
+// NewFailoverEinoChatModelWithFlip is NewFailoverEinoChatModel plus a flip
+// callback: every chain entry that fails a provider-wide failure while
+// carrying a tenant-model ID reports that ID to onMemberFailure, which the
+// service layer binds to the model-group flip (dao.MarkGroupMemberInactive).
+// Entries without a tenant-model ID — hand-picked drivers in tests — never
+// trigger it.
+func NewFailoverEinoChatModelWithFlip(models []*ChatModel, labels []string, chatConfig *ChatConfig, onMemberFailure func(ctx context.Context, memberID string, err error)) (*EinoChatModel, error) {
+	m, err := NewFailoverEinoChatModelWithLabels(models, labels, chatConfig)
+	if err != nil {
+		return nil, err
+	}
+	m.onMemberFailure = onMemberFailure
+	return m, nil
+}
+
 // NewFailoverEinoChatModelWithLabels is NewFailoverEinoChatModel plus a
 // human-readable label per entry (e.g. "MiniMax-M3 @ zyf"). Chain entries are
 // frequently the same model name on different provider instances, so the
@@ -200,7 +222,7 @@ func toInternalMessages(msgs []*schema.Message) []Message {
 		if role == "" {
 			role = "user"
 		}
-		msg := Message{Role: role, Content: mm.Content}
+		msg := Message{Role: role, Content: mm.Content, ReasoningContent: mm.ReasoningContent}
 		if len(mm.UserInputMultiContent) > 0 {
 			if blocks := openAIContentBlocksFromEino(mm.UserInputMultiContent); len(blocks) > 0 {
 				msg.Content = blocks
@@ -354,6 +376,7 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 		}
 		lastErr = err
 		cacheable = cacheable && cacheableSweepFailure(err)
+		m.reportMemberFailure(ctx, cm, err)
 		next := (idx + 1) % len(m.chain)
 		common.WarnCtx(ctx, "models: eino generate failed, failing over to next model",
 			zap.String("failed_model", m.labelOf(idx)),
@@ -377,6 +400,37 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 		zap.Int("models", len(m.chain)), zap.Duration("cooldown", failoverCooldown),
 		zap.Bool("cached", cached), zap.Error(lastErr))
 	return nil, lastErr
+}
+
+// flipWorthyFailure reports whether a failed chain entry may retire its
+// model-group member. It applies the same criterion as every other
+// model-call flip path (AuxChatFailoverCanRetry, groupModelFailoverCanRetry,
+// both built on IsRequestRejected): transport failures, the member-health
+// rejections 401/402/403 (bad or expired key, quota, permission), the
+// transient 408/429 and 5xx flip; the remaining 4xx are request-level
+// rejections that would fail identically on any member. A cancelled context
+// is the caller's doing, not the member's health.
+func flipWorthyFailure(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	return !IsRequestRejected(err)
+}
+
+// reportMemberFailure forwards a chain-entry failure to the model-group flip
+// callback when the failure says something about the member's health (see
+// flipWorthyFailure). A finished caller context — cancelled or past its
+// deadline — is the caller's budget running out, not the member's health, so
+// the flip is skipped; a member's OWN timeout still flips, because the caller
+// context is alive while the driver reports its deadline. Request-specific
+// rejections (bad payload, context overflow) never reach the callback either:
+// they fail identically on every member and flipping would retire a healthy
+// provider.
+func (m *EinoChatModel) reportMemberFailure(ctx context.Context, cm *ChatModel, err error) {
+	if m.onMemberFailure == nil || cm == nil || cm.ModelID == "" || ctx.Err() != nil || !flipWorthyFailure(err) {
+		return
+	}
+	m.onMemberFailure(ctx, cm.ModelID, err)
 }
 
 // labelOf returns the human-readable chain entry tag (model @ instance).
@@ -414,7 +468,7 @@ func (m *EinoChatModel) generateOnce(ctx context.Context, cm *ChatModel, msgs []
 	// prose. Code-exec agents pin tool_choice to "required"/execute_code, and
 	// keeping that pin on the follow-up turn would loop forever instead of
 	// returning the answer. Explicit per-call choices can require further tools.
-	if chatCfg != nil && containsToolResult(internal) && model.GetCommonOptions(nil, opts...).ToolChoice == nil {
+	if chatCfg != nil && slices.ContainsFunc(internal, func(m Message) bool { return m.Role == "tool" }) && model.GetCommonOptions(nil, opts...).ToolChoice == nil {
 		choice := "auto"
 		chatCfg.ToolChoice = &choice
 		chatCfg.ToolChoiceValue = nil
@@ -432,7 +486,7 @@ func (m *EinoChatModel) generateOnce(ctx context.Context, cm *ChatModel, msgs []
 	common.Debug("models: eino generate message skeleton",
 		zap.String("skeleton", describeInternalMessages(internal)))
 	captureModelInput(ctx, *cm.ModelName, internal)
-	resp, err := cm.ModelDriver.ChatWithMessages(ctx, *cm.ModelName, internal, cm.APIConfig, chatCfg, nil)
+	resp, err := cm.ChatWithMessages(ctx, internal, chatCfg, nil)
 	if err != nil {
 		// The chat paths surface this to the user as `**ERROR**: <err>`
 		// (errorAnswerText in agentic-rag/agentic_rag_graph.go, chat_pipeline.go),
@@ -771,17 +825,12 @@ func toolCallsFromInternal(calls []map[string]interface{}) []schema.ToolCall {
 	return out
 }
 
-// containsToolResult reports whether any message already carries a tool
-// result. Initial-turn constraints are released after a result, while an
-// explicit per-call choice may still require another retrieval step.
-func containsToolResult(messages []Message) bool {
-	for _, message := range messages {
-		if message.Role == "tool" {
-			return true
-		}
-	}
-	return false
-}
+// errStreamReceiverClosed reports that the pipe's receiving side closed while
+// the driver was still streaming — the caller stopped consuming the response.
+// It is a local delivery artifact, never evidence of provider health: another
+// member would hit the same closed pipe, so it must not retire a chain member
+// through the flip callback.
+var errStreamReceiverClosed = errors.New("models: stream closed before send completed")
 
 // Stream returns a schema.StreamReader that yields message chunks
 // incrementally. Uses the existing ChatStreamlyWithSender pathway; the
@@ -802,7 +851,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 	// endpoint) stream tool intent as ordinary prose. Use the provider's
 	// non-streaming parser for tool-bound turns so structured tool_calls are
 	// preserved; ReAct still streams the final answer turn normally.
-	if len(m.tools) > 0 && !containsToolResult(internalMessage) {
+	if len(m.tools) > 0 && !slices.ContainsFunc(internalMessage, func(m Message) bool { return m.Role == "tool" }) {
 		msg, err := m.Generate(ctx, msgs, opts...)
 		if err != nil {
 			return nil, err
@@ -822,7 +871,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 	// Same tool_choice release as generateOnce: a turn carrying tool results
 	// must be able to produce the final text instead of being forced to call
 	// a tool again, unless an explicit per-call choice requires it.
-	if chatCfg != nil && containsToolResult(internalMessage) && model.GetCommonOptions(nil, opts...).ToolChoice == nil {
+	if chatCfg != nil && slices.ContainsFunc(internalMessage, func(m Message) bool { return m.Role == "tool" }) && model.GetCommonOptions(nil, opts...).ToolChoice == nil {
 		choice := "auto"
 		chatCfg.ToolChoice = &choice
 		chatCfg.ToolChoiceValue = nil
@@ -862,7 +911,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			msg.ReasoningContent = *reasoning
 		}
 		if closed := sw.Send(msg, nil); closed {
-			return fmt.Errorf("models: stream closed before send completed")
+			return errStreamReceiverClosed
 		}
 		sentAny = true
 		return nil
@@ -923,7 +972,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			attemptCfg.ToolCallsResult = nil
 			attemptCfg.UsageResult = nil
 			captureModelInput(ctx, *cm.ModelName, internalMessage)
-			err := cm.ModelDriver.ChatStreamlyWithSender(ctx, *cm.ModelName, internalMessage, cm.APIConfig, attemptCfg, nil, sender)
+			err := cm.ChatStreamlyWithSender(ctx, internalMessage, attemptCfg, nil, sender)
 			if err != nil {
 				// Same user-visible shape as generateOnce's error: lead with the
 				// model name and keep the provider's own sentence. Tagging it HERE
@@ -960,6 +1009,11 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			}
 			lastErr = err
 			cacheable = cacheable && cacheableSweepFailure(err)
+			// A closed receiving side is the caller stopping consumption, not
+			// the member failing: retiring it would retire a healthy provider.
+			if !errors.Is(err, errStreamReceiverClosed) {
+				m.reportMemberFailure(ctx, cm, err)
+			}
 			sendMu.Lock()
 			sentAfter := sentAny
 			sendMu.Unlock()
@@ -1010,13 +1064,18 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 	cursor := m.cursor
 	m.mu.Unlock()
 	// Field-by-field copy: EinoChatModel contains a sync.Mutex, which must
-	// never be copied (go vet copylocks).
+	// never be copied (go vet copylocks). onMemberFailure MUST travel with the
+	// copy: the ReAct agent binds tools through WithTools per call, so the
+	// instance that actually issues Generate/Stream is the copy — dropping the
+	// callback here silently disabled the model-group flip for every
+	// tool-bound turn.
 	cp := EinoChatModel{
-		chain:      m.chain,
-		labels:     m.labels,
-		chatCfg:    m.chatCfg,
-		toolChoice: m.toolChoice,
-		cursor:     cursor,
+		chain:           m.chain,
+		labels:          m.labels,
+		chatCfg:         m.chatCfg,
+		toolChoice:      m.toolChoice,
+		onMemberFailure: m.onMemberFailure,
+		cursor:          cursor,
 	}
 	cp.tools = append([]*schema.ToolInfo(nil), tools...)
 	return &cp, nil
@@ -1035,11 +1094,12 @@ func (m *EinoChatModel) WithToolChoice(choice string) *EinoChatModel {
 	// the sync.Mutex (go vet copylocks) and could hand back a model whose mutex
 	// is permanently locked, deadlocking its next Generate/Stream/WithTools.
 	cp := EinoChatModel{
-		chain:   m.chain,
-		labels:  m.labels,
-		chatCfg: m.chatCfg,
-		tools:   append([]*schema.ToolInfo(nil), m.tools...),
-		cursor:  cursor,
+		chain:           m.chain,
+		labels:          m.labels,
+		chatCfg:         m.chatCfg,
+		tools:           append([]*schema.ToolInfo(nil), m.tools...),
+		onMemberFailure: m.onMemberFailure,
+		cursor:          cursor,
 	}
 	if choice == "" {
 		cp.toolChoice = nil
@@ -1071,4 +1131,10 @@ func (m *EinoChatModel) Inner() *ChatModel {
 // Name returns the wrapped model name (used by tools / debugging).
 func (m *EinoChatModel) Name() string {
 	return m.name()
+}
+
+// StreamingDisabled reports whether ChatConfig explicitly disables streaming
+// (stream=false), in which case provider drivers reject ChatStreamlyWithSender.
+func (m *EinoChatModel) StreamingDisabled() bool {
+	return m != nil && m.chatCfg != nil && m.chatCfg.Stream != nil && !*m.chatCfg.Stream
 }

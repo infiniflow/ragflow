@@ -1,16 +1,19 @@
+import { AgentQuery } from '@/constants/agent';
+import { AgentListItemType } from '@/interfaces/database/agent';
 import { Routes } from '@/routes';
 import {
-  LucideBoxes,
+  LucideBotMessageSquare,
   LucideHome,
-  LucideLibrary,
-  LucideMessagesSquare,
+  LucideLayoutGrid,
+  LucideLibraryBig,
   LucidePlug,
+  LucideServer,
   LucideSparkles,
-  LucideUsers,
-  type LucideIcon,
+  LucideUserGroup,
 } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, type ComponentType } from 'react';
 import { useLocation } from 'react-router';
+import { ContextIcon, McpIcon, ModelIcon } from './nav-icons';
 
 // Match on path-segment boundaries, not a loose substring, so e.g.
 // "/user-setting/chat-channel" does not match the "/chat" prefix.
@@ -28,11 +31,14 @@ export enum NavItemKey {
   Team = 'team',
 }
 
+export type NavIcon = ComponentType<{ className?: string }>;
+
 export interface NavItem {
   key: NavItemKey;
   path: string;
+  search?: string;
   labelKey: string;
-  icon: LucideIcon;
+  icon: NavIcon;
   // Path prefixes (besides the destination itself) that keep this item
   // highlighted, e.g. detail pages living outside the list route.
   activeAliases: string[];
@@ -50,19 +56,20 @@ export const NavItems: NavItem[] = [
     key: NavItemKey.Context,
     path: Routes.Datasets,
     labelKey: 'sidebar.context',
-    icon: LucideBoxes,
+    icon: ContextIcon,
     activeAliases: [Routes.DatasetBase, Routes.Memories, Routes.Memory],
   },
   {
     key: NavItemKey.Application,
     path: Routes.Chats,
     labelKey: 'sidebar.application',
-    icon: LucideMessagesSquare,
+    icon: LucideLayoutGrid,
     activeAliases: [Routes.Chat, Routes.Searches, Routes.Search],
   },
   {
     key: NavItemKey.Studio,
     path: Routes.Agents,
+    search: `?${AgentQuery.CanvasCategory}=${AgentListItemType.CompilationTemplateGroup}`,
     labelKey: 'sidebar.studio',
     icon: LucideSparkles,
     activeAliases: [
@@ -77,14 +84,14 @@ export const NavItems: NavItem[] = [
     key: NavItemKey.Library,
     path: Routes.Files,
     labelKey: 'sidebar.library',
-    icon: LucideLibrary,
+    icon: LucideLibraryBig,
     activeAliases: [],
   },
   {
     key: NavItemKey.Team,
     path: Routes.Team,
     labelKey: 'sidebar.team',
-    icon: LucideUsers,
+    icon: LucideUserGroup,
     activeAliases: [],
   },
 ];
@@ -93,28 +100,34 @@ export interface IntegrationChild {
   key: string;
   path: string;
   labelKey: string;
+  icon: NavIcon;
+  children?: Omit<IntegrationChild, 'children'>[];
 }
 
 export const IntegrationChildren: IntegrationChild[] = [
   {
     key: 'model',
     path: `${Routes.Integrations}${Routes.Model}`,
-    labelKey: 'sidebar.models',
+    labelKey: 'setting.model',
+    icon: ModelIcon,
   },
   {
     key: 'data-source',
     path: `${Routes.Integrations}${Routes.DataSource}`,
     labelKey: 'setting.dataSources',
+    icon: LucideServer,
   },
   {
     key: 'chat-channel',
     path: `${Routes.Integrations}${Routes.ChatChannel}`,
     labelKey: 'setting.chatChannels',
+    icon: LucideBotMessageSquare,
   },
   {
     key: 'mcp',
     path: `${Routes.Integrations}${Routes.Mcp}`,
     labelKey: 'sidebar.mcp',
+    icon: McpIcon,
   },
 ];
 

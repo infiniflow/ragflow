@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"ragflow/internal/common"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,7 +88,7 @@ func TestCrusoeProviderConfig(t *testing.T) {
 		t.Fatal("Crusoe catalog is empty")
 	}
 	for _, model := range provider.Models {
-		if !containsModelType(model.ModelTypes, "chat") {
+		if !slices.ContainsFunc(model.ModelTypes, func(t string) bool { return strings.EqualFold(t, "chat") }) {
 			t.Errorf("%s types=%v, want chat", model.Name, model.ModelTypes)
 		}
 		if model.ContextLength == nil || model.MaxOutput == nil {
@@ -427,8 +428,8 @@ func TestCrusoeListModelsReadsEndpointMetadata(t *testing.T) {
 	}
 	want := map[string]listed{
 		"openai/gpt-oss-120b":                           {types: "chat", contextLength: 131072, maxOutput: 131072},
-		"google/gemma-4-31b-it":                         {types: "chat,vision", contextLength: 262144, maxOutput: 262141},
-		"nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": {types: "chat,vision", contextLength: 262144, maxOutput: 262144},
+		"google/gemma-4-31b-it":                         {types: "chat,vlm", contextLength: 262144, maxOutput: 262141},
+		"nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": {types: "chat,vlm", contextLength: 262144, maxOutput: 262144},
 		"nvidia/Nemotron-3.5-Lightning-30B-A3B":         {types: "chat", contextLength: 262144, maxOutput: 262143},
 		"zai-org/GLM-5.3":                               {types: "chat", contextLength: 1048576},
 		"example/id-only":                               {types: "chat"},

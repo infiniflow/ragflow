@@ -3,6 +3,7 @@ package indexdoc
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -245,28 +246,6 @@ func TestProcessChunksForPipeline_TableHTMLIDMatchesContent(t *testing.T) {
 	}
 }
 
-func TestProcessChunksForPipeline_QuestionsProcessing(t *testing.T) {
-	chunks := []map[string]any{{"text": "hello", "questions": "Q1\nQ2\nQ3"}}
-	_, err := ProcessChunksForPipeline(chunks, "doc-1", "test-doc.pdf", time.Now())
-	if err != nil {
-		t.Fatalf("ProcessChunksForPipeline: %v", err)
-	}
-
-	if _, exists := chunks[0]["questions"]; exists {
-		t.Error("questions key should be removed")
-	}
-	kwd, ok := chunks[0]["question_kwd"].([]string)
-	if !ok {
-		t.Fatalf("question_kwd should be []string, got %T", chunks[0]["question_kwd"])
-	}
-	if len(kwd) != 3 {
-		t.Errorf("question_kwd len = %d, want 3", len(kwd))
-	}
-	if _, ok := chunks[0]["question_tks"]; ok {
-		t.Errorf("question_tks must NOT be produced by executor (owned by Tokenizer), got %T", chunks[0]["question_tks"])
-	}
-}
-
 // TestProcessChunksForPipeline_MetadataMapAggregated pins the normal contract:
 // ck["metadata"] produced by the Extractor (the merge of enable_metadata +
 // field_name="metadata") is a map[string]any and is aggregated into the
@@ -319,34 +298,26 @@ func TestProcessChunksForPipeline_MetadataNonMapDropped(t *testing.T) {
 	}
 }
 
-func TestProcessChunksForPipeline_KeywordsProcessing(t *testing.T) {
-	chunks := []map[string]any{{"text": "hello", "keywords": "kw1,kw2;kw3"}}
+func TestProcessChunksForPipeline_RemovesConsumedExtractorFields(t *testing.T) {
+	chunks := []map[string]any{{
+		"text":          "hello",
+		"summary":       "This is a summary.",
+		"questions":     []string{"Q1"},
+		"keywords":      []string{"kw1"},
+		"important_kwd": []string{"kw1"},
+	}}
 	_, err := ProcessChunksForPipeline(chunks, "doc-1", "test-doc.pdf", time.Now())
 	if err != nil {
 		t.Fatalf("ProcessChunksForPipeline: %v", err)
 	}
 
-	if _, exists := chunks[0]["keywords"]; exists {
-		t.Error("keywords key should be removed")
+	for _, key := range []string{"summary", "questions", "keywords"} {
+		if _, exists := chunks[0][key]; exists {
+			t.Errorf("%s key should be removed", key)
+		}
 	}
-	kwd, ok := chunks[0]["important_kwd"].([]string)
-	if !ok || len(kwd) == 0 {
-		t.Errorf("important_kwd should be non-empty []string, got %v", chunks[0]["important_kwd"])
-	}
-	if _, ok := chunks[0]["important_tks"]; ok {
-		t.Errorf("important_tks must NOT be produced by executor (owned by Tokenizer), got %T", chunks[0]["important_tks"])
-	}
-}
-
-func TestProcessChunksForPipeline_SummaryProcessing(t *testing.T) {
-	chunks := []map[string]any{{"text": "hello", "summary": "This is a summary."}}
-	_, err := ProcessChunksForPipeline(chunks, "doc-1", "test-doc.pdf", time.Now())
-	if err != nil {
-		t.Fatalf("ProcessChunksForPipeline: %v", err)
-	}
-
-	if _, exists := chunks[0]["summary"]; exists {
-		t.Error("summary key should be removed")
+	if kwd, _ := chunks[0]["important_kwd"].([]string); !slices.Equal(kwd, []string{"kw1"}) {
+		t.Errorf("important_kwd = %v, want the Tokenizer export untouched", chunks[0]["important_kwd"])
 	}
 	if _, ok := chunks[0]["content_ltks"]; ok {
 		t.Errorf("content_ltks must NOT be produced by executor (owned by Tokenizer), got %T", chunks[0]["content_ltks"])
@@ -364,10 +335,10 @@ func TestProcessChunksForPipeline_SummaryProcessing(t *testing.T) {
 func TestProcessChunksForPipeline_PreservesTokenizerProducedFields(t *testing.T) {
 	chunks := []map[string]any{{
 		"text":            "hello",
-		"questions":       "Q1\nQ2",
+		"questions":       []string{"Q1", "Q2"},
 		"question_tks":    "tokenizer-output-tks",
 		"question_kwd":    []string{"preset-q-kwd"},
-		"keywords":        "kw1,kw2",
+		"keywords":        []string{"kw1", "kw2"},
 		"important_tks":   "tokenizer-output-itks",
 		"important_kwd":   []string{"preset-i-kwd"},
 		"summary":         "a summary",
@@ -624,70 +595,6 @@ func TestProcessChunkPositions_NoPositions(t *testing.T) {
 	}
 }
 
-// TestCleanupConsumedChunkFields_ImportantKwdMultiDelimiter pins the executor
-// fallback's important_kwd materialization. When the Tokenizer component did
-// NOT pre-produce important_kwd, the executor falls back to
-// utility.SplitKeywords, which splits on the full delimiter set
-// (ASCII + CJK comma/semicolon/ideographic-comma/newline) and DROPS empty
-// parts. This is intentionally different from the Tokenizer component path
-// (internal/ingestion/component/tokenizer.go:690), which splits on the ENGLISH
-// COMMA ONLY and PRESERVES empty elements to match the DSL
-// (rag/flow/tokenizer/tokenizer.py:153 `keywords.split(",")`).
-//
-// The two layers deliberately diverge: the component aligns to the DSL keyword
-// contract ("delimited by ENGLISH COMMA"); the executor fallback mirrors
-// Python task_executor.run_dataflow:879 and tolerates mixed delimiters from
-// older upstream producers. Neither side should be "unified" to the other —
-// changing one without the other silently breaks the documented parity
-// boundary. The component-side half of this contract is locked by
-// TestTokenizerComponent_ImportantKwd_CommaOnly in the component package.
-func TestCleanupConsumedChunkFields_ImportantKwdMultiDelimiter(t *testing.T) {
-	ck := map[string]any{"text": "hello", "keywords": "kw1,kw2;kw3，kw4"}
-
-	cleanupConsumedChunkFields(ck)
-
-	kwd, ok := ck["important_kwd"].([]string)
-	if !ok {
-		t.Fatalf("important_kwd should be []string, got %T", ck["important_kwd"])
-	}
-	// Executor fallback splits on comma/semicolon/CJK-comma and drops empties:
-	// "kw1,kw2;kw3，kw4" -> ["kw1","kw2","kw3","kw4"], NOT the component's
-	// ["kw1","kw2;kw3，kw4"].
-	want := []string{"kw1", "kw2", "kw3", "kw4"}
-	if len(kwd) != len(want) {
-		t.Fatalf("executor important_kwd = %v, want %v (multi-delimiter, empties dropped)", kwd, want)
-	}
-	for i := range want {
-		if kwd[i] != want[i] {
-			t.Errorf("executor important_kwd[%d] = %q, want %q", i, kwd[i], want[i])
-		}
-	}
-	if _, exists := ck["keywords"]; exists {
-		t.Error("keywords source field should be consumed/removed")
-	}
-}
-
-// TestCleanupConsumedChunkFields_ImportantKwdDropsEmptyParts documents that the
-// executor fallback drops empty parts (e.g. the middle empty token in
-// "a,,b"), diverging from the component path which PRESERVES it as ["a","","b"].
-// Together with the component CommaOnly test this locks the intentional
-// divergence: same input, different important_kwd arrays per layer.
-func TestCleanupConsumedChunkFields_ImportantKwdDropsEmptyParts(t *testing.T) {
-	ck := map[string]any{"text": "hello", "keywords": "a,,b"}
-
-	cleanupConsumedChunkFields(ck)
-
-	kwd, ok := ck["important_kwd"].([]string)
-	if !ok {
-		t.Fatalf("important_kwd should be []string, got %T", ck["important_kwd"])
-	}
-	// Executor drops the empty middle part: ["a","b"], NOT ["a","","b"].
-	want := []string{"a", "b"}
-	if len(kwd) != len(want) || kwd[0] != "a" || kwd[1] != "b" {
-		t.Fatalf("executor important_kwd = %v, want %v (empty parts dropped)", kwd, want)
-	}
-}
-
 // TestProcessChunksForPipeline_StripsPipelineOnlyFields pins the index boundary
 // against the parser/chunker bookkeeping keys: none of them is a chunk-store
 // column, and a strict engine rejects the whole insert over one of them (e.g.
@@ -887,5 +794,31 @@ func TestProcessChunksForPipeline_SpreadsheetPositionsKeepRowIndex(t *testing.T)
 	}
 	if top, ok := ck["top_int"].([]int); !ok || len(top) != 1 || top[0] != 41 {
 		t.Errorf("top_int = %v, want the chunk's own row index [41]", ck["top_int"])
+	}
+}
+
+func TestProcessChunksForPipeline_StripsPipelineOnlyBookkeepingFields(t *testing.T) {
+	chunks := []map[string]any{{
+		"text":                   "完整简历原文",
+		"embedding_text":         "职位方向: 后端\n\n完整简历原文",
+		"_managed_metadata_keys": []string{"highest_degree", "work_experience_years"},
+		"metadata":               map[string]any{"highest_degree": "硕士", "work_experience_years": 6.0},
+	}}
+	meta, err := ProcessChunksForPipeline(chunks, "doc-resume-1", "resume.pdf", time.Now())
+	if err != nil {
+		t.Fatalf("ProcessChunksForPipeline: %v", err)
+	}
+	ck := chunks[0]
+	if _, exists := ck["embedding_text"]; exists {
+		t.Fatalf("embedding_text must be stripped before indexing: %v", ck["embedding_text"])
+	}
+	if _, exists := ck["_managed_metadata_keys"]; exists {
+		t.Fatalf("_managed_metadata_keys must be stripped before indexing: %v", ck["_managed_metadata_keys"])
+	}
+	if ck["content_with_weight"] != "完整简历原文" {
+		t.Fatalf("content_with_weight = %v, want 完整简历原文", ck["content_with_weight"])
+	}
+	if meta["highest_degree"] != "硕士" || meta["work_experience_years"] != 6.0 {
+		t.Fatalf("merged metadata = %#v, want highest_degree=硕士 and work_experience_years=6.0", meta)
 	}
 }

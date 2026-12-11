@@ -1,9 +1,6 @@
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover';
+import { PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
+import * as PopoverPrimitive from '@radix-ui/react-popover';
 import {
   ChevronDown,
   ChevronRight,
@@ -92,10 +89,10 @@ function TreeSelectRow({
     <div>
       <div
         className={cn(
-          'flex items-center rounded-sm cursor-pointer text-sm',
-          'hover:bg-accent transition-colors',
+          'flex items-center rounded-xl cursor-pointer text-sm',
+          'hover:bg-card-soft transition-colors',
           !leaf && 'text-text-primary font-medium',
-          selected && 'bg-accent text-accent-foreground',
+          selected && 'bg-bg-card',
           node.disabled && 'opacity-50 pointer-events-none',
         )}
         style={{
@@ -148,6 +145,7 @@ function TreeSelectNodeList(props: TreeSelectRowsProps) {
 }
 
 interface TreeSelectDropdownProps {
+  dropdownHeader?: React.ReactNode;
   showSearch?: boolean;
   searchTerm: string;
   onSearchTermChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -159,6 +157,7 @@ interface TreeSelectDropdownProps {
 }
 
 function TreeSelectDropdown({
+  dropdownHeader,
   showSearch,
   searchTerm,
   onSearchTermChange,
@@ -177,16 +176,19 @@ function TreeSelectDropdown({
 
   return (
     <>
+      {dropdownHeader}
       {showSearch && (
-        <div className="flex items-center border-b px-3 py-2">
-          <Search className="h-4 w-4 mr-2 flex-shrink-0 text-text-disabled" />
-          <input
-            type="text"
-            className="flex-1 bg-transparent text-sm outline-none placeholder:text-text-disabled"
-            placeholder={t('common.search')}
-            value={searchTerm}
-            onChange={onSearchTermChange}
-          />
+        <div className="px-3 pt-2 pb-1">
+          <div className="flex h-9 items-center gap-2 rounded-md border border-border-button bg-bg-input px-3">
+            <Search className="h-4 w-4 flex-shrink-0 text-text-secondary" />
+            <input
+              type="text"
+              className="flex-1 bg-transparent text-sm outline-none placeholder:text-text-secondary"
+              placeholder={t('common.search')}
+              value={searchTerm}
+              onChange={onSearchTermChange}
+            />
+          </div>
         </div>
       )}
       <div className="max-h-60 overflow-auto p-1" onWheel={handleWheel}>
@@ -211,6 +213,9 @@ function TreeSelectDropdown({
 
 interface TreeSelectProps {
   data: TreeSelectNode[];
+  dropdownHeader?: React.ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   value?: string;
   onChange?: (value: string) => void;
   placeholder?: string;
@@ -263,6 +268,9 @@ export const TreeSelect = forwardRef<HTMLButtonElement, TreeSelectProps>(
   function TreeSelect(
     {
       data,
+      dropdownHeader,
+      open: controlledOpen,
+      onOpenChange,
       value,
       onChange,
       placeholder,
@@ -283,7 +291,15 @@ export const TreeSelect = forwardRef<HTMLButtonElement, TreeSelectProps>(
     },
     ref,
   ) {
-    const [open, setOpen] = useState(false);
+    const [internalOpen, setInternalOpen] = useState(false);
+    const open = controlledOpen ?? internalOpen;
+    const handleOpenChange = useCallback(
+      (nextOpen: boolean) => {
+        if (controlledOpen === undefined) setInternalOpen(nextOpen);
+        onOpenChange?.(nextOpen);
+      },
+      [controlledOpen, onOpenChange],
+    );
     const [searchTerm, setSearchTerm] = useState('');
     // Mount with defaultExpandAll means expanded from the first paint: the
     // render-phase adjustment below only fires on a data identity change, so
@@ -355,11 +371,11 @@ export const TreeSelect = forwardRef<HTMLButtonElement, TreeSelectProps>(
           handleToggle(node.id);
         } else {
           onChange?.(node.id);
-          setOpen(false);
+          handleOpenChange(false);
           setSearchTerm('');
         }
       },
-      [onChange, handleToggle],
+      [onChange, handleToggle, handleOpenChange],
     );
 
     const handleClear = useCallback(
@@ -398,14 +414,14 @@ export const TreeSelect = forwardRef<HTMLButtonElement, TreeSelectProps>(
     );
 
     return (
-      <Popover open={open} onOpenChange={setOpen}>
+      <PopoverPrimitive.Root open={open} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild disabled={disabled}>
           <button
             ref={ref}
             type="button"
             data-testid={testId}
             className={cn(
-              'flex items-center justify-between border border-border-button rounded-md px-3 py-1.5 w-full',
+              'flex items-center justify-between border border-border-button rounded-2xl px-3 py-1.5 w-full',
               'bg-bg-input text-sm',
               'hover:bg-border-button transition-colors',
               disabled && 'opacity-50 cursor-not-allowed',
@@ -433,11 +449,12 @@ export const TreeSelect = forwardRef<HTMLButtonElement, TreeSelectProps>(
           </button>
         </PopoverTrigger>
         <PopoverContent
-          className="p-0 w-auto min-w-[var(--radix-popover-trigger-width)]"
+          className="rounded-2xl p-0 w-auto min-w-[var(--radix-popover-trigger-width)]"
           align="start"
           sideOffset={4}
         >
           <TreeSelectDropdown
+            dropdownHeader={dropdownHeader}
             showSearch={showSearch}
             searchTerm={searchTerm}
             onSearchTermChange={handleSearchTermChange}
@@ -448,7 +465,15 @@ export const TreeSelect = forwardRef<HTMLButtonElement, TreeSelectProps>(
             onSelectNode={handleSelect}
           />
         </PopoverContent>
-      </Popover>
+      </PopoverPrimitive.Root>
     );
   },
 );
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * The dropdown search field is restyled as a rounded pill (border + bg-input,
+ * magnifier and placeholder in the secondary color) to match the model-pop
+ * design. This is an OSS-synced file; preserve the change when merging from
+ * upstream.
+ */

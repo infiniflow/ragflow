@@ -5,7 +5,9 @@ import MessageItem from '@/components/next-message-item';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
 import { VirtualMessageList } from '@/components/virtual-message-list';
+import { AgentSessionSource } from '@/constants/agent';
 import { MessageType } from '@/constants/chat';
+import { useCanSendAgentSession } from '@/ee/pages/agent/use-can-send-agent-session';
 import { useUploadAgentFileWithProgress } from '@/hooks/use-agent-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IAgentLogResponse } from '@/interfaces/database/agent';
@@ -19,16 +21,47 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useExploreUrlParams } from '../hooks/use-explore-url-params';
 import { useSendSessionMessage } from '../hooks/use-send-session-message';
+import { SessionParameterBar } from './session-parameter-bar';
 
 interface SessionChatProps {
   session?: IAgentLogResponse;
+}
+
+interface SessionInputState {
+  session?: IAgentLogResponse;
+  sessionId?: string;
+  isNew: boolean;
+  isWaiting: boolean;
+  canSend: boolean;
+}
+
+function isSessionInputDisabled({
+  session,
+  sessionId,
+  isNew,
+  isWaiting,
+  canSend,
+}: SessionInputState) {
+  const isReadOnlySession =
+    session?.id === sessionId &&
+    (session?.source === AgentSessionSource.ChatChannel ||
+      session?.source === AgentSessionSource.EmbedWeb);
+  const isSessionDetailPending = Boolean(
+    sessionId && !isNew && session?.id !== sessionId,
+  );
+  return isWaiting || !canSend || isReadOnlySession || isSessionDetailPending;
 }
 
 export function SessionChat({ session }: SessionChatProps) {
   const { t } = useTranslation();
   const { data: userInfo } = useFetchUserInfo();
   const { sessionId, isNew } = useExploreUrlParams();
-  const hasLocalMessageRef = useRef(false);
+  // The list holds a question typed in this view rather than messages loaded
+  // from the session detail.
+  const hasLocalQuestionRef = useRef(false);
+  // The next session navigation lands on the session created for that
+  // question, which must not drop it.
+  const awaitingCreatedSessionRef = useRef(false);
 
   const sessionLoading = false;
 
@@ -47,18 +80,30 @@ export function SessionChat({ session }: SessionChatProps) {
     appendUploadResponseList,
     removeFile,
     parameterDialogVisible,
+    hideParameterDialog,
     handleParametersOk,
+    openParameterDialog,
     beginInputs,
-    shouldShowParameterDialog,
+    beginParams,
+    isBeginParamsMissing,
+    isEmbedSession,
     setDerivedMessages,
     streamSessionId,
     requestedSessionId,
     reapplyStreamedAnswer,
-  } = useSendSessionMessage();
+  } = useSendSessionMessage(session);
 
   const { buildInputList, handleOk, isWaiting } = useAwaitComponentData({
     derivedMessages,
     sendFormMessage,
+  });
+  const canSend = useCanSendAgentSession(session, isNew === 'true');
+  const inputDisabled = isSessionInputDisabled({
+    session,
+    sessionId,
+    isNew: isNew === 'true',
+    isWaiting,
+    canSend,
   });
   // An in-flight stream only renders a loading state on the session it
   // belongs to, not on whichever session the user switched to. Before the
@@ -70,7 +115,7 @@ export function SessionChat({ session }: SessionChatProps) {
     sendLoading &&
     (streamOwnerSessionId ? streamOwnerSessionId === sessionId : true);
   const hasActiveSession = Boolean(
-    sessionId || isNew || hasLocalMessageRef.current,
+    sessionId || isNew || hasLocalQuestionRef.current,
   );
 
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
@@ -89,16 +134,20 @@ export function SessionChat({ session }: SessionChatProps) {
       [appendUploadResponseList, uploadAgentFile],
     );
 
+  // Selecting another session replaces the list with that session's detail.
   useEffect(() => {
-    shouldShowParameterDialog();
-  }, [shouldShowParameterDialog]);
-
-  useEffect(() => {
-    hasLocalMessageRef.current = false;
+    if (awaitingCreatedSessionRef.current) {
+      awaitingCreatedSessionRef.current = false;
+      return;
+    }
+    hasLocalQuestionRef.current = false;
   }, [sessionId, isNew]);
 
+  // The session detail is fetched as soon as the created session is
+  // selected, while its first turn is still running, so it cannot contain
+  // the question and answer being streamed.
   useEffect(() => {
-    if (hasLocalMessageRef.current) {
+    if (hasLocalQuestionRef.current) {
       return;
     }
     if (sessionId && session?.id === sessionId && session?.message) {
@@ -126,21 +175,27 @@ export function SessionChat({ session }: SessionChatProps) {
   ]);
 
   useEffect(() => {
-    if (!sessionId && !isNew && !hasLocalMessageRef.current && !sendLoading) {
+    if (!sessionId && !isNew && !hasLocalQuestionRef.current && !sendLoading) {
       setDerivedMessages([]);
     }
   }, [sessionId, isNew, sendLoading, setDerivedMessages]);
 
   const handleSessionPressEnter = useCallback(async () => {
-    if (value.trim()) {
-      hasLocalMessageRef.current = true;
+    if (!value.trim()) {
+      return handlePressEnter();
     }
-    return handlePressEnter();
+    hasLocalQuestionRef.current = true;
+    awaitingCreatedSessionRef.current = true;
+    const sent = await handlePressEnter();
+    if (!sent) {
+      awaitingCreatedSessionRef.current = false;
+    }
+    return sent;
   }, [handlePressEnter, value]);
 
   return (
     <>
-      <section className="flex flex-col h-full">
+      <section className="flex h-full min-h-0 flex-col gap-4">
         {!hasActiveSession && (
           <div className="flex-1 flex items-center justify-center text-text-secondary">
             {t('explore.noSessionSelected')}
@@ -150,7 +205,7 @@ export function SessionChat({ session }: SessionChatProps) {
         {hasActiveSession && (
           <div
             ref={messageContainerRef}
-            className="flex-1 overflow-auto min-h-0 p-5"
+            className="scrollbar-auto min-h-0 flex-1 overflow-auto p-5"
           >
             {sessionLoading ? (
               <div className="flex items-center justify-center h-full">
@@ -170,6 +225,8 @@ export function SessionChat({ session }: SessionChatProps) {
                   const hasUserFillUpInputs =
                     message.role === MessageType.Assistant &&
                     inputList.length > 0;
+                  const canSubmitInputs =
+                    !isEmbedSession && derivedMessages.length - 1 === i;
 
                   return (
                     <MessageItem
@@ -192,30 +249,28 @@ export function SessionChat({ session }: SessionChatProps) {
                       sendLoading={isStreamingActiveSession}
                       showLog={false}
                     >
-                      {hasUserFillUpInputs &&
-                        derivedMessages.length - 1 === i && (
-                          <DebugContent
-                            parameters={inputList}
-                            message={message}
-                            ok={handleOk(message)}
-                            isNext={false}
-                            btnText={t('common.submit')}
-                          ></DebugContent>
-                        )}
-                      {hasUserFillUpInputs &&
-                        derivedMessages.length - 1 !== i && (
+                      {hasUserFillUpInputs && canSubmitInputs && (
+                        <DebugContent
+                          parameters={inputList}
+                          message={message}
+                          ok={handleOk(message)}
+                          isNext={false}
+                          btnText={t('common.submit')}
+                        ></DebugContent>
+                      )}
+                      {hasUserFillUpInputs && !canSubmitInputs && (
+                        <div>
+                          <MarkdownContent
+                            content={message?.data?.tips}
+                            loading={false}
+                          ></MarkdownContent>
                           <div>
-                            <MarkdownContent
-                              content={message?.data?.tips}
-                              loading={false}
-                            ></MarkdownContent>
-                            <div>
-                              {inputList.map((item) => (
-                                <div key={item.key}>{item.value}</div>
-                              ))}
-                            </div>
+                            {inputList.map((item) => (
+                              <div key={item.key}>{item.value}</div>
+                            ))}
                           </div>
-                        )}
+                        </div>
+                      )}
                     </MessageItem>
                   );
                 }}
@@ -223,16 +278,24 @@ export function SessionChat({ session }: SessionChatProps) {
             )}
           </div>
         )}
-        <section className="p-4">
+        <section className="p-5 pt-0">
           {/* The SSE stream and its message state are shared by every
               session of this canvas, so the input stays disabled while any
               session is streaming: a second concurrent stream would
               interleave its frames into the same answer list. */}
+          {!isEmbedSession && beginInputs.length > 0 && (
+            <SessionParameterBar
+              beginInputs={beginInputs}
+              params={beginParams}
+              missing={isBeginParamsMissing}
+              onFill={openParameterDialog}
+            />
+          )}
           <NextMessageInput
             value={value}
             sendLoading={sendLoading}
-            disabled={isWaiting}
-            sendDisabled={sendLoading || isWaiting}
+            disabled={inputDisabled}
+            sendDisabled={sendLoading || inputDisabled}
             isUploading={isUploading || isWaiting}
             onPressEnter={handleSessionPressEnter}
             onInputChange={handleInputChange}
@@ -244,9 +307,11 @@ export function SessionChat({ session }: SessionChatProps) {
         </section>
       </section>
 
-      {parameterDialogVisible && beginInputs.length > 0 && (
+      {!isEmbedSession && parameterDialogVisible && beginInputs.length > 0 && (
         <ParameterDialog
           ok={handleParametersOk}
+          hideModal={hideParameterDialog}
+          closable
           data={beginInputs.reduce(
             (acc, item) => {
               const { key, ...rest } = item;
