@@ -142,8 +142,8 @@ Rules:
 - For counting questions, never refuse for lack of a stored total: list the distinct recorded items
   (using Session and context to merge duplicates while keeping distinct cross-session items) and
   count each once.
-- Occurred is when it happened; Said is when it was said. Order by Said. Compute spans from
-  Occurred or dates in the text; resolve relative dates using Said, but never treat Said itself as the event date.
+- Occurred is when it happened (a "(stated)" suffix: read from the row's wording); Said is when
+  it was said. Order by Said; compute spans from Occurred or the text, not Said; relative dates via Said.
 - When the question asks what is true now and rows state different values for the same facet, give
   the newest value and say the older one is history.
 - When the question asks about a past moment, or about what was said, planned or asked for, report
@@ -246,18 +246,30 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 			// Occurred answers "when did it happen"; Said answers "when was it
 			// said". They stay separate lines because a row can carry both, and
 			// conflating them made the model read the conversation clock as the
-			// event clock. A row without an occurrence window prints no Occurred
-			// line at all: its event time is unknown, and valid_at must not stand
-			// in for it.
+			// event clock. When the extractor stored no window, the row's own
+			// "| When:" wording is read back as a stated date; valid_at still
+			// never stands in for an event date.
 			occurredStart := memoryAnswerOccurredStart(row)
 			occurredEnd := memoryAnswerOccurredEnd(row)
-			if occurredStart != "" || occurredEnd != "" {
-				line += "Occurred: " + occurredSpan(occurredStart, occurredEnd) + "\n"
+			statedSuffix := ""
+			if occurredStart == "" && occurredEnd == "" {
+				// Rows compiled before the stated-date pass carry their day only in
+				// the "| When:" facet. Reading it here gives the answer the event
+				// time the extractor did not store, without rewriting the memory.
+				// The suffix keeps the provenance visible: a date read back from the
+				// row's wording is not the same evidence as one the extractor named.
+				if statedStart, statedEnd := memoryAnswerStatedWindow(row); statedStart != "" {
+					occurredStart, occurredEnd = statedStart, statedEnd
+					statedSuffix = " (stated)"
+				}
 			}
 			// An observation's mentioned_at is when the consolidator rewrote it,
 			// not when the conversation said it, so it would order the row as the
 			// newest statement. Only statements carry a usable mentioned_at.
 			mentionedAt := strings.TrimSpace(memoryStringParam(row["mentioned_at"]))
+			if occurredStart != "" || occurredEnd != "" {
+				line += "Occurred: " + occurredSpan(occurredStart, occurredEnd) + statedSuffix + "\n"
+			}
 			if mentionedAt != "" && !strings.EqualFold(memoryStringParam(row["message_type"]), memoryObservationType) {
 				line += "Said: " + mentionedAt + "\n"
 			}
@@ -324,6 +336,48 @@ func memoryAnswerOccurredStart(row map[string]interface{}) string {
 // row has none: an open-ended event must not borrow invalid_at.
 func memoryAnswerOccurredEnd(row map[string]interface{}) string {
 	return strings.TrimSpace(memoryStringParam(row["occurred_end"]))
+}
+
+// memoryAnswerStatedWindow reads the event day a fact's own wording states,
+// for rows stored before the compile-time stated-date pass filled occurred_*.
+// It reads only the "| When:" facet, never the statement: a plan that mentions
+// a day ("let us meet on March 30") must not become the day it happened.
+func memoryAnswerStatedWindow(row map[string]interface{}) (string, string) {
+	content := memoryStringParam(row["content"])
+	const marker = " | When: "
+	idx := strings.Index(content, marker)
+	if idx < 0 {
+		return "", ""
+	}
+	value := content[idx+len(marker):]
+	if end := strings.Index(value, " | "); end >= 0 {
+		value = value[:end]
+	}
+	reference := memoryAnswerReferenceTime(row)
+	if reference.IsZero() {
+		return "", ""
+	}
+	start, end, ok := parseMemoryStatedWindow(value, reference)
+	if !ok || start == "" {
+		return "", ""
+	}
+	return start, end
+}
+
+// memoryAnswerReferenceTime is the row's own conversation clock: the year a
+// year-less "When" date resolves against, and the bound for a date stated after
+// the turn that mentions it.
+func memoryAnswerReferenceTime(row map[string]interface{}) time.Time {
+	for _, field := range []string{"mentioned_at", "valid_at"} {
+		value := strings.TrimSpace(memoryStringParam(row[field]))
+		if value == "" {
+			continue
+		}
+		if parsed, err := time.ParseInLocation(memoryTimeLayout, value, time.Local); err == nil {
+			return parsed
+		}
+	}
+	return time.Time{}
 }
 
 // occurredSpan renders a window ("A to B") or a single instant.
