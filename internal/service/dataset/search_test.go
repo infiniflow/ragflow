@@ -297,6 +297,7 @@ func TestSearchDatasetsRequestDocumentMetadataSelection(t *testing.T) {
 		{name: "top-level keys override nested", body: `{"include_metadata":false,"metadata_fields":["author"],"reference_metadata":{"include":true,"fields":["year"]}}`, wantFields: []string{"author"}},
 		{name: "empty field list selects every field", body: `{"include_metadata":true,"metadata_fields":[]}`, wantInclude: true},
 		{name: "empty nested field list selects every field", body: `{"reference_metadata":{"include":true,"fields":[]}}`, wantInclude: true},
+		{name: "search_id alone stays off", body: `{"search_id":"app"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -304,7 +305,7 @@ func TestSearchDatasetsRequestDocumentMetadataSelection(t *testing.T) {
 			if err := json.Unmarshal([]byte(tt.body), &req); err != nil {
 				t.Fatalf("unmarshal: %v", err)
 			}
-			include, fields := req.DocumentMetadataSelection(nil)
+			include, fields := req.DocumentMetadataSelection()
 			if include != tt.wantInclude {
 				t.Fatalf("include = %v, want %v", include, tt.wantInclude)
 			}
@@ -315,40 +316,28 @@ func TestSearchDatasetsRequestDocumentMetadataSelection(t *testing.T) {
 	}
 }
 
-func TestSearchDatasetsRequestDocumentMetadataSelectionFallsBackToSearchConfig(t *testing.T) {
-	saved := func(referenceMetadata map[string]interface{}) map[string]interface{} {
-		return map[string]interface{}{"reference_metadata": referenceMetadata}
+// TestSearchDatasetsSearchIDCannotAttachDocumentMetadata pins that a saved
+// search app cannot turn the selection on. The Search page sends its search_id
+// with no metadata options and has neither a setting to switch document
+// metadata off nor code to show it, so a saved reference_metadata.include left
+// over from a removed setting must not reach ordinary page responses.
+func TestSearchDatasetsSearchIDCannotAttachDocumentMetadata(t *testing.T) {
+	savedConfig := map[string]interface{}{
+		"reference_metadata": map[string]interface{}{"include": true, "fields": []interface{}{"year"}},
+		"top_k":              float64(1024),
 	}
-	tests := []struct {
-		name         string
-		body         string
-		searchConfig map[string]interface{}
-		wantInclude  bool
-		wantFields   []string
-	}{
-		{name: "saved setting applies", body: `{}`, searchConfig: saved(map[string]interface{}{"include": true, "fields": []interface{}{"year"}}), wantInclude: true, wantFields: []string{"year"}},
-		{name: "saved empty field list selects every field", body: `{}`, searchConfig: saved(map[string]interface{}{"include": true, "fields": []interface{}{}}), wantInclude: true},
-		{name: "saved fields without include stay off", body: `{}`, searchConfig: saved(map[string]interface{}{"fields": []interface{}{"year"}}), wantFields: []string{"year"}},
-		{name: "search config without reference_metadata stays off", body: `{}`, searchConfig: map[string]interface{}{"top_k": float64(1024)}},
-		{name: "request include wins", body: `{"include_metadata":false}`, searchConfig: saved(map[string]interface{}{"include": true, "fields": []interface{}{"year"}}), wantFields: []string{"year"}},
-		{name: "request fields win", body: `{"reference_metadata":{"fields":["author"]}}`, searchConfig: saved(map[string]interface{}{"include": true, "fields": []interface{}{"year"}}), wantInclude: true, wantFields: []string{"author"}},
-		{name: "request empty field list wins", body: `{"metadata_fields":[]}`, searchConfig: saved(map[string]interface{}{"include": true, "fields": []interface{}{"year"}}), wantInclude: true},
-		{name: "request turns it on over a saved off", body: `{"reference_metadata":{"include":true}}`, searchConfig: saved(map[string]interface{}{"include": false, "fields": []interface{}{"year"}}), wantInclude: true, wantFields: []string{"year"}},
+	var req service.SearchDatasetsRequest
+	if err := json.Unmarshal([]byte(`{"search_id":"app","question":"q","dataset_ids":["kb"]}`), &req); err != nil {
+		t.Fatalf("unmarshal: %v", err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var req service.SearchDatasetsRequest
-			if err := json.Unmarshal([]byte(tt.body), &req); err != nil {
-				t.Fatalf("unmarshal: %v", err)
-			}
-			include, fields := req.DocumentMetadataSelection(tt.searchConfig)
-			if include != tt.wantInclude {
-				t.Fatalf("include = %v, want %v", include, tt.wantInclude)
-			}
-			if !reflect.DeepEqual(fields, tt.wantFields) {
-				t.Fatalf("fields = %#v, want %#v", fields, tt.wantFields)
-			}
-		})
+	if include, fields := req.DocumentMetadataSelection(); include || fields != nil {
+		t.Fatalf("include = %v, fields = %#v, want off and nil for a request carrying only search_id", include, fields)
+	}
+	// The saved config is the one SearchDatasets loads for such a request; no
+	// signature it can be handed to exists, and reading it back would restore
+	// the removed behaviour.
+	if include, _ := common.ResolveReferenceMetadata(nil, savedConfig); !include {
+		t.Fatal("fixture must carry a saved flag that would have switched the selection on")
 	}
 }
 
@@ -427,7 +416,7 @@ func TestAttachDocumentMetadataFieldSelection(t *testing.T) {
 			if err := json.Unmarshal([]byte(tt.body), &req); err != nil {
 				t.Fatalf("unmarshal: %v", err)
 			}
-			include, fields := req.DocumentMetadataSelection(nil)
+			include, fields := req.DocumentMetadataSelection()
 			if !include {
 				t.Fatal("expected document metadata to be requested")
 			}

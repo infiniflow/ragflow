@@ -146,7 +146,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 
 	// Override request fields with values from saved search config
 	var chatID string
-	var searchConfig map[string]interface{}
 	rerankCtx := permission.WithTenantID(ctx, tenantIDs[0])
 	rerankFailoverTenantID := tenantIDs[0]
 	if searchID != "" {
@@ -169,8 +168,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			common.Warn("Invalid search_id", zap.String("searchID", searchID))
 			return nil, fmt.Errorf("invalid search_id")
 		}
-		searchConfig, _ = searchDetail["search_config"].(map[string]interface{})
-		if searchConfig != nil {
+		if searchConfig, ok := searchDetail["search_config"].(map[string]interface{}); ok && searchConfig != nil {
 			rerankCandidatesCount = 100
 			if scMetadataFilter, ok := searchConfig["meta_data_filter"].(map[string]interface{}); ok {
 				metadataFilter = scMetadataFilter
@@ -380,7 +378,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 
 		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
 
-		if includeMetadata, metadataFields := req.DocumentMetadataSelection(searchConfig); includeMetadata {
+		if includeMetadata, metadataFields := req.DocumentMetadataSelection(); includeMetadata {
 			attachDocumentMetadata(ctx, metadataSvc, filteredChunks, kbRecords, metadataFields)
 		}
 

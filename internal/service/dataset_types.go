@@ -83,11 +83,11 @@ type ReferenceMetadata struct {
 
 // DocumentMetadataSelection reports whether retrieved chunks get a
 // document_metadata object and which metadata keys it keeps (nil keeps every
-// key). include_metadata and metadata_fields take precedence over
-// reference_metadata, and the request takes precedence key by key over the
-// reference_metadata saved in searchConfig, the config of the request's
-// search_id.
-func (req *SearchDatasetsRequest) DocumentMetadataSelection(searchConfig map[string]interface{}) (bool, []string) {
+// key). The selection is read from the request alone: include_metadata and
+// metadata_fields take precedence over the nested reference_metadata, and a
+// search_id contributes nothing, so a saved search app cannot attach metadata
+// to a page that has no way to ask for it or to show it.
+func (req *SearchDatasetsRequest) DocumentMetadataSelection() (bool, []string) {
 	payload := map[string]interface{}{}
 	if ref := req.ReferenceMetadata; ref != nil {
 		nested := map[string]interface{}{}
@@ -95,7 +95,7 @@ func (req *SearchDatasetsRequest) DocumentMetadataSelection(searchConfig map[str
 			nested["include"] = *ref.Include
 		}
 		if ref.Fields != nil {
-			nested["fields"] = ref.Fields
+			nested["fields"] = metadataFieldSelection(ref.Fields)
 		}
 		payload["reference_metadata"] = nested
 	}
@@ -103,9 +103,19 @@ func (req *SearchDatasetsRequest) DocumentMetadataSelection(searchConfig map[str
 		payload["include_metadata"] = *req.IncludeMetadata
 	}
 	if req.MetadataFields != nil {
-		payload["metadata_fields"] = req.MetadataFields
+		payload["metadata_fields"] = metadataFieldSelection(req.MetadataFields)
 	}
-	return common.ResolveReferenceMetadata(payload, searchConfig)
+	return common.ResolveReferenceMetadata(payload, nil)
+}
+
+// metadataFieldSelection is the shape ResolveReferenceMetadata reads a field
+// selection in.
+func metadataFieldSelection(fields []string) []interface{} {
+	out := make([]interface{}, len(fields))
+	for i, field := range fields {
+		out[i] = field
+	}
+	return out
 }
 
 // SearchDatasetsResponse is the response structure for dataset search results.

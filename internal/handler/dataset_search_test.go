@@ -120,7 +120,7 @@ func TestDatasetsHandlerSearchDatasetBindsDocumentMetadataSelection(t *testing.T
 	if fake.req == nil {
 		t.Fatalf("service not called, body=%s", rec.Body.String())
 	}
-	include, fields := fake.req.ToSearchDatasetsRequest("ds-1").DocumentMetadataSelection(nil)
+	include, fields := fake.req.ToSearchDatasetsRequest("ds-1").DocumentMetadataSelection()
 	if !include || len(fields) != 1 || fields[0] != "year" {
 		t.Fatalf("document metadata selection = %v %v", include, fields)
 	}
@@ -256,7 +256,7 @@ func TestDatasetsHandlerSearchDatasetsBindsDocumentMetadataSelection(t *testing.
 	if fake.req == nil {
 		t.Fatalf("service not called, body=%s", rec.Body.String())
 	}
-	include, fields := fake.req.DocumentMetadataSelection(nil)
+	include, fields := fake.req.DocumentMetadataSelection()
 	if !include || len(fields) != 1 || fields[0] != "author" {
 		t.Fatalf("document metadata selection = %v %v", include, fields)
 	}
