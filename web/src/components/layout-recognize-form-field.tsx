@@ -99,6 +99,12 @@ function isMinerUProviderName(provider: string): boolean {
   );
 }
 
+function isPaddleOCRProviderName(provider: string): boolean {
+  return [LLMFactory.PaddleOCR, LLMFactory.PaddleOCRLocal].some(
+    (factory) => factory.toLowerCase() === provider.toLowerCase(),
+  );
+}
+
 export function LayoutRecognizeFormField({
   name = 'parser_config.layout_recognize',
   horizontal = true,
@@ -260,7 +266,8 @@ export function LayoutRecognizeFormField({
                   : ParseDocumentType.DeepDOC.toLowerCase()
             : layoutRecognizerField &&
                 typeof field.value === 'string' &&
-                field.value.toLowerCase() === 'mineru' &&
+                (field.value.toLowerCase() === 'mineru' ||
+                  field.value.toLowerCase() === 'paddleocr') &&
                 typeof watchedLayoutRecognizer === 'string' &&
                 watchedLayoutRecognizer.trim() !== ''
               ? (() => {
@@ -281,18 +288,21 @@ export function LayoutRecognizeFormField({
             // engine via parse_method and the concrete instance via
             // layout_recognizer, instead of putting the model id in
             // parse_method.
-            const selectedProvider = allAddedModels.find(
-              (model) => model.model_id === value,
-            )?.provider_name;
-            if (
-              layoutRecognizerField &&
-              isMinerUProviderName(
-                selectedProvider ??
-                  parseModelValue(value)?.model_provider ??
-                  '',
-              )
-            ) {
-              form.setValue(name, 'mineru', {
+            const selectedProvider =
+              allAddedModels.find((model) => model.model_id === value)
+                ?.provider_name ??
+              parseModelValue(value)?.model_provider ??
+              '';
+            // Both MinerU and PaddleOCR model nodes map onto the unified
+            // contract: parse_method names the engine and layout_recognizer
+            // names the selected instance/model.
+            const engine = isMinerUProviderName(selectedProvider)
+              ? 'mineru'
+              : isPaddleOCRProviderName(selectedProvider)
+                ? 'paddleocr'
+                : '';
+            if (layoutRecognizerField && engine) {
+              form.setValue(name, engine, {
                 shouldDirty: true,
                 shouldValidate: true,
               });

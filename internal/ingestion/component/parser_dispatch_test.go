@@ -1455,6 +1455,65 @@ func TestDispatch_PDFPaddleOCR_BareModelUUID_InParseMethod(t *testing.T) {
 	requireJSONText(t, out, "Cloud Paddle Title")
 }
 
+// TestDispatch_PDFPaddleOCR_EngineTokenUsesLayoutInstance pins the unified
+// contract for PaddleOCR: parse_method names the engine ("paddleocr") and
+// layout_recognizer names the selected tenant model. The engine token must not
+// hide the instance selection; otherwise a tenant with several PaddleOCR
+// models silently parses with whichever model happens to be first.
+func TestDispatch_PDFPaddleOCR_EngineTokenUsesLayoutInstance(t *testing.T) {
+	withSSRFBypass(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/layout-parsing" {
+			http.NotFound(w, r)
+			return
+		}
+		if got, want := r.Header.Get("Authorization"), "Bearer paddle-secret"; got != want {
+			t.Errorf("Authorization = %q, want %q", got, want)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":"# Selected Paddle Title\n\nSelected body.\n"}}]}}`))
+	}))
+	defer server.Close()
+
+	origIsLayout := isPaddleOCRLayoutModelID
+	origResolve := resolvePaddleOCRModelForDispatch
+	defer func() {
+		isPaddleOCRLayoutModelID = origIsLayout
+		resolvePaddleOCRModelForDispatch = origResolve
+	}()
+
+	modelID := "d13ffec6c1e34b1abc30e540b692d83d"
+	isPaddleOCRLayoutModelID = func(ctx context.Context, db *gorm.DB, tenantID, layout string) bool {
+		t.Fatalf("isPaddleOCRLayoutModelID(%q) called; an explicit paddleocr engine must pass layout_recognizer to the resolver", layout)
+		return false
+	}
+	baseURL := server.URL
+	apiKey := "paddle-secret"
+	resolvePaddleOCRModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, mid string) (models.ModelDriver, string, string, *models.APIConfig, error) {
+		if got, want := mid, modelID; got != want {
+			t.Fatalf("modelID = %q, want layout_recognizer %q", got, want)
+		}
+		return models.NewPaddleOCRLocalModel(nil, models.URLSuffix{OCR: "layout-parsing"}), "PaddleOCR-VL", "", &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, nil
+	}
+
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "paddleocr"
+	setups["pdf"]["layout_recognizer"] = modelID
+	c := &ParserComponent{setups: setups}
+
+	out, err := c.Invoke(t.Context(), nil, map[string]any{
+		"binary":    []byte("%PDF-1.4"),
+		"file_type": "pdf",
+		"name":      "sample.pdf",
+		"tenant_id": "test-tenant",
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	requireJSONText(t, out, "Selected Paddle Title")
+}
+
 // TestDispatch_PDFMinerU_BareModelUUID_InParseMethod pins the routing of a
 // bare tenant model UUID in parse_method — the value stored when a user picks
 // an OCR model for PDF parsing — to the MinerU dispatch path using that exact

@@ -304,6 +304,7 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 	// which converts the raw model UUID into model@instance@provider before
 	// choosing the dispatch path.
 	isPaddleOCRMatch := methodLower == "paddleocr" ||
+		selectorNamesParser(methodLower, false, parserPrefix("paddleocr")) ||
 		selectorNamesParser(layoutLower, true, parserPrefix("paddleocr"))
 	// The UUID may be placed in either parse_method or layout_recognizer;
 	// probe the non-empty one (layout takes precedence, then parse_method).
@@ -325,12 +326,19 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 			return parser.ParseResult{}, true,
 				fmt.Errorf("parser: PaddleOCR requires tenant_id")
 		}
-		// Only a resolved UUID may be passed to the model resolver; a string
-		// match keeps the empty modelID so the tenant's PaddleOCR model is
-		// resolved by provider instead.
+		// A bare UUID resolved from either field pins the exact model. Under
+		// the unified contract an explicit paddleocr engine keeps its instance
+		// in layout_recognizer, so that reference must reach the resolver too;
+		// otherwise a tenant with several PaddleOCR models silently uses the
+		// first one. Engine tokens in layout (or no layout at all) continue to
+		// resolve by provider.
 		dispatchModelID := ""
-		if isPaddleOCRByUUID {
+		layoutSelector := strings.TrimSpace(layout)
+		switch {
+		case isPaddleOCRByUUID:
 			dispatchModelID = paddleOCRSelector
+		case layoutSelector != "" && !parser.IsPDFParseMethod(layoutSelector):
+			dispatchModelID = layoutSelector
 		}
 		res, err := dispatchPaddleOCRPdf(ctx, db, filename, binary, tenantID, setup, dispatchModelID)
 		if err != nil {
