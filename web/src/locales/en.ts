@@ -3453,6 +3453,17 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      octenSearch: 'Octen',
+      octenSearchDescription:
+        'Search the live web with the Octen Web Search API. Each result carries a title, URL, an excerpt relevant to the query and, when known, a publication date. Requires an API Key.',
+      octenTimeRange: 'Time range',
+      octenTimeRangeTip: 'Restrict results to a recent time window.',
+      octenTimeRangeAny: 'Any time',
+      octenTimeRangeDay: 'Past day',
+      octenTimeRangeWeek: 'Past week',
+      octenTimeRangeMonth: 'Past month',
+      octenTimeRangeYear: 'Past year',
+      octenApiKeyTip: 'Required. Create an API Key at octen.ai.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',

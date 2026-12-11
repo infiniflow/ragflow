@@ -13,6 +13,7 @@ jest.mock('@/constants/agent', () => ({
     Search1APISearch: 'Search1APISearch',
     Search1APICrawl: 'Search1APICrawl',
     SearchApiSearch: 'SearchApiSearch',
+    OctenSearch: 'OctenSearch',
     Begin: 'Begin',
     SpecStreamSearch: 'SpecStreamSearch',
     SpecStreamExtract: 'SpecStreamExtract',
@@ -309,6 +310,78 @@ describe('clearSensitiveFields', () => {
       expect(sanitized.tools[0].params.api_key).toBe('');
       expect(sanitized.tools[0].params.top_n).toBe(5);
       expect(dsl.tools[0].params.api_key).toBe('searchapi-tool-secret');
+    },
+  );
+
+  it.each([
+    'OctenSearch',
+    'octensearch',
+    'octen',
+    'octen_search',
+    ' OctenSearch ',
+  ])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: {
+                  api_key: 'octen-graph-secret',
+                  top_n: 5,
+                },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: {
+              api_key: 'octen-tool-secret',
+              top_n: 5,
+            },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form.api_key).toBe('');
+      expect(sanitized.graph.nodes[0].data.form.top_n).toBe(5);
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.graph.nodes[0].data.form.api_key).toBe('octen-graph-secret');
+      expect(dsl.tools[0].params.api_key).toBe('octen-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'OctenSearch' }],
+    ['name', { name: 'octen_search' }],
+    [
+      'blank component_name then tool_name',
+      { component_name: '', tool_name: 'OctenSearch' },
+    ],
+  ])(
+    'clears an Octen tool record named through %s, like the backend resolves it',
+    (_label, discriminator) => {
+      const dsl = {
+        tools: [
+          {
+            ...discriminator,
+            params: { api_key: 'octen-tool-secret', top_n: 5 },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.tools[0].params.api_key).toBe('octen-tool-secret');
     },
   );
 
