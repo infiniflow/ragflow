@@ -270,6 +270,8 @@ func splitDocumentTable(unit schema.ChunkDoc, maxTokens int, docID string) []sch
 	last := len(parts) - 1
 	for i, part := range parts {
 		piece := cloneChunkDoc(unit)
+		piece.ID = ""
+		delete(piece.Extra, "id")
 		piece.Text = tableutil.RenderTableHTML(&part)
 		piece.TableData = nil
 		if i > 0 {

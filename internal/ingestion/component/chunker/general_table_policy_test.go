@@ -379,4 +379,58 @@ func TestGeneralChunkerStructuredTableEdgeCases(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("split_parts_clear_upstream_id_while_whole_table_keeps_it", func(t *testing.T) {
+		component, err := NewGeneralChunker(map[string]any{"chunk_token_size": 128})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		smallTD := buildStructuredDocumentTable(2, func(row int) string {
+			return fmt.Sprintf("short-%d", row)
+		})
+		smallOut, err := component.Invoke(context.Background(), nil, map[string]any{
+			"name":          "small-id.docx",
+			"file_type":     "docx",
+			"output_format": "json",
+			"chunks": []map[string]any{{
+				"id":           "table-origin",
+				"table":        smallTD,
+				"doc_type_kwd": "table",
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		smallChunks := outputChunks(t, smallOut)
+		if len(smallChunks) != 1 || smallChunks[0]["id"] != "table-origin" {
+			t.Fatalf("whole table should preserve upstream id, got %+v", smallChunks)
+		}
+
+		largeTD := buildStructuredDocumentTable(30, func(row int) string {
+			return fmt.Sprintf("entry %02d with enough text to exceed the 128 token budget", row)
+		})
+		largeOut, err := component.Invoke(context.Background(), nil, map[string]any{
+			"name":          "large-id.docx",
+			"file_type":     "docx",
+			"output_format": "json",
+			"chunks": []map[string]any{{
+				"id":           "table-origin",
+				"table":        largeTD,
+				"doc_type_kwd": "table",
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		largeChunks := outputChunks(t, largeOut)
+		if len(largeChunks) < 2 {
+			t.Fatalf("chunks = %d, want >= 2", len(largeChunks))
+		}
+		for i, ck := range largeChunks {
+			if got, _ := ck["id"].(string); got != "" {
+				t.Fatalf("split chunk[%d] retained stale upstream id %q", i, got)
+			}
+		}
+	})
 }
