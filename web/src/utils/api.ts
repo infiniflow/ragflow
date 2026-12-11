@@ -31,7 +31,8 @@ const apiEndpoints = {
   userInfo: `${restAPIv1}/users/me`,
   tenantInfo: `${restAPIv1}/users/me/models`,
   loginChannels: `${restAPIv1}/auth/login/channels`,
-  loginChannel: (channel: string) => `${restAPIv1}/auth/login/${channel}`,
+  loginChannel: (channel: string) =>
+    `${restAPIv1}/auth/login/${encodeURIComponent(channel)}`,
 
   // team
   addTenantUser: (tenantId: string) => `${restAPIv1}/tenants/${tenantId}/users`,

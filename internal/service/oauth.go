@@ -27,6 +27,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -91,6 +92,14 @@ type OAuthCallbackResult struct {
 // redirect to the IdP and the callback.
 const oauthStateTTL = 10 * time.Minute
 
+// oauthHTTPTimeout bounds one identity-provider request, response body included.
+const oauthHTTPTimeout = 30 * time.Second
+
+// oauthHTTPClient talks to the configured identity provider. The provider may
+// sit on a private network, and the payloads carry client secrets and tokens,
+// so the client applies no private-host block and logs no payloads.
+var oauthHTTPClient = &http.Client{Timeout: oauthHTTPTimeout}
+
 // ---------------------------------------------------------------------------
 // OIDC discovery + JWKS caches
 // ---------------------------------------------------------------------------
@@ -103,6 +112,7 @@ type oidcMetadata struct {
 	UserinfoEndpoint      string   `json:"userinfo_endpoint"`
 	JWKSURI               string   `json:"jwks_uri"`
 	SigningAlgsSupported  []string `json:"id_token_signing_alg_values_supported"`
+	TokenAuthMethods      []string `json:"token_endpoint_auth_methods_supported"`
 }
 
 type cachedMetadata struct {
@@ -227,6 +237,9 @@ type resolvedProvider struct {
 	userinfoURL string
 	jwksURI     string
 	signingAlgs []string
+	// tokenAuthBasic sends the client credentials as HTTP Basic auth
+	// (client_secret_basic) instead of in the form body (client_secret_post).
+	tokenAuthBasic bool
 }
 
 func (s *UserService) resolveProvider(ctx context.Context, channel string) (*resolvedProvider, common.ErrorCode, error) {
@@ -262,6 +275,7 @@ func (s *UserService) resolveProvider(ctx context.Context, channel string) (*res
 		r.userinfoURL = m.UserinfoEndpoint
 		r.jwksURI = m.JWKSURI
 		r.signingAlgs = resolveSigningAlgs(m.SigningAlgsSupported)
+		r.tokenAuthBasic = useClientSecretBasic(m.TokenAuthMethods)
 	}
 	if r.authURL == "" || r.tokenURL == "" {
 		return nil, common.CodeExceptionError, fmt.Errorf("channel %q has no usable endpoints", channel)
@@ -372,8 +386,10 @@ type tokenResponse struct {
 
 func exchangeCode(ctx context.Context, r *resolvedProvider, code string) (*tokenResponse, error) {
 	form := url.Values{}
-	form.Set("client_id", r.provider.ClientID)
-	form.Set("client_secret", r.provider.ClientSecret)
+	if !r.tokenAuthBasic {
+		form.Set("client_id", r.provider.ClientID)
+		form.Set("client_secret", r.provider.ClientSecret)
+	}
 	form.Set("code", code)
 	form.Set("redirect_uri", r.provider.RedirectURI)
 	form.Set("grant_type", "authorization_code")
@@ -384,8 +400,12 @@ func exchangeCode(ctx context.Context, r *resolvedProvider, code string) (*token
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	if r.tokenAuthBasic {
+		// RFC 6749 §2.3.1: both values are form-encoded before Basic encoding.
+		req.SetBasicAuth(url.QueryEscape(r.provider.ClientID), url.QueryEscape(r.provider.ClientSecret))
+	}
 
-	resp, err := common.GetSSRFHTTPClient().Do(req)
+	resp, err := oauthHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}
@@ -435,7 +455,10 @@ func fetchUserInfo(ctx context.Context, r *resolvedProvider, tok *tokenResponse)
 		}
 	}
 
+	idTokenEmail := normalizeUser(claims, r.provider).Email
+
 	// Userinfo endpoint (authoritative back-channel over TLS).
+	var ui map[string]interface{}
 	if r.userinfoURL != "" {
 		body, err := httpGet(ctx, r.userinfoURL, map[string]string{
 			"Authorization": "Bearer " + tok.AccessToken,
@@ -443,7 +466,6 @@ func fetchUserInfo(ctx context.Context, r *resolvedProvider, tok *tokenResponse)
 		if err != nil {
 			return nil, fmt.Errorf("fetch userinfo: %w", err)
 		}
-		var ui map[string]interface{}
 		if err := json.Unmarshal(body, &ui); err != nil {
 			return nil, fmt.Errorf("decode userinfo: %w", err)
 		}
@@ -458,7 +480,13 @@ func fetchUserInfo(ctx context.Context, r *resolvedProvider, tok *tokenResponse)
 		}
 	}
 
-	return normalizeUser(claims, r.provider), nil
+	user := normalizeUser(claims, r.provider)
+	// email_verified describes the email it was issued with: a userinfo email
+	// that differs from the ID token's needs its own verification claim.
+	if _, verifiedByUserinfo := ui["email_verified"]; ui != nil && !verifiedByUserinfo && user.Email != idTokenEmail {
+		user.EmailVerified = false
+	}
+	return user, nil
 }
 
 func verifyIDToken(ctx context.Context, r *resolvedProvider, idToken string) (jwt.MapClaims, error) {
@@ -468,18 +496,18 @@ func verifyIDToken(ctx context.Context, r *resolvedProvider, idToken string) (jw
 	}
 	keyfunc := func(t *jwt.Token) (interface{}, error) {
 		kid, _ := t.Header["kid"].(string)
-		keys := set.Key(kid)
+		keys := signingKeys(set, kid)
 		if len(keys) == 0 {
 			// The kid may be new because the IdP rotated its signing key after we
 			// cached the JWKS. Force one rate-limited refresh and retry before
 			// failing, so logins survive key rotation instead of breaking for up
 			// to discoveryTTL.
 			if fresh, ferr := fetchJWKS(ctx, r.jwksURI, true); ferr == nil {
-				keys = fresh.Key(kid)
+				keys = signingKeys(fresh, kid)
 			}
 		}
 		if len(keys) == 0 {
-			return nil, fmt.Errorf("no signing key for kid %q", kid)
+			return nil, fmt.Errorf("no unique signing key for kid %q", kid)
 		}
 		return keys[0].Key, nil
 	}
@@ -496,6 +524,31 @@ func verifyIDToken(ctx context.Context, r *resolvedProvider, idToken string) (jw
 		return nil, err
 	}
 	return claims, nil
+}
+
+// useClientSecretBasic reports whether the token request authenticates with
+// client_secret_basic. OIDC Discovery 1.0 §3 makes it the default when the
+// provider lists no methods.
+func useClientSecretBasic(supported []string) bool {
+	return len(supported) == 0 || slices.Contains(supported, "client_secret_basic")
+}
+
+// signingKeys returns the JWKS keys for kid. A token without kid is accepted
+// only when the set holds exactly one signing key (OIDC Core 1.0 §10.1).
+func signingKeys(set *jose.JSONWebKeySet, kid string) []jose.JSONWebKey {
+	if kid != "" {
+		return set.Key(kid)
+	}
+	var keys []jose.JSONWebKey
+	for _, k := range set.Keys {
+		if k.Use == "" || k.Use == "sig" {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) != 1 {
+		return nil
+	}
+	return keys
 }
 
 // normalizeUser maps OIDC/OAuth2 claims to a user identity using the provider's
@@ -601,17 +654,15 @@ func (s *UserService) upsertOAuthUser(ctx context.Context, channel string, info 
 		return nil, false, common.CodeServerError, fmt.Errorf("lookup user by email: %w", err)
 	}
 	if existing != nil {
-		if existing.Status == nil || *existing.Status != "1" {
-			return nil, false, common.CodeForbidden, fmt.Errorf("user is disabled")
+		if existing.IsActive == "0" || existing.Status == nil || *existing.Status != "1" {
+			return nil, false, common.CodeForbidden, errOAuthUserDisabled
 		}
-		token := common.GenerateToken()
-		existing.AccessToken = &token
-		now := time.Now().Truncate(time.Second)
-		existing.LastLoginTime = &now
-		if err := s.userDAO.Update(ctx, dao.DB, existing); err != nil {
-			return nil, false, common.CodeServerError, fmt.Errorf("update user: %w", err)
+		if code, err := validateLoginTenant(ctx, existing); err != nil {
+			return nil, false, code, err
 		}
-		return existing, false, common.CodeSuccess, nil
+		user, code, err := completeLogin(ctx, existing, common.CodeForbidden, errOAuthUserDisabled,
+			"id = ? AND is_active <> ? AND status = ?", existing.ID, "0", "1")
+		return user, false, code, err
 	}
 
 	// EnableRegister() gates password self-signup only; an identity vouched for
@@ -635,6 +686,8 @@ func (s *UserService) upsertOAuthUser(ctx context.Context, channel string, info 
 // helpers
 // ---------------------------------------------------------------------------
 
+var errOAuthUserDisabled = errors.New("user is disabled")
+
 func oauthStateKey(channel, state string) string {
 	return fmt.Sprintf("oauth_state:%s:%s", channel, state)
 }
@@ -650,7 +703,7 @@ func httpGet(ctx context.Context, rawURL string, headers map[string]string) ([]b
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := common.GetSSRFHTTPClient().Do(req)
+	resp, err := oauthHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,7 @@
  */
 
 import SvgIcon from '@/components/svg-icon';
+import { TruncatedText } from '@/components/truncated-text';
 import { Button } from '@/components/ui/button';
 import {
   type ILoginChannel,
@@ -30,6 +31,7 @@ function LoginChannelButton({ channel }: { channel: ILoginChannel }) {
   const handleClick = useCallback(() => {
     loginWithChannel(channel.channel);
   }, [loginWithChannel, channel.channel]);
+  const label = t('signInWith', { name: channel.display_name });
 
   return (
     <Button
@@ -39,9 +41,9 @@ function LoginChannelButton({ channel }: { channel: ILoginChannel }) {
       onClick={handleClick}
     >
       <SvgIcon name={channel.icon || 'sso'} width={20} height={20} />
-      <span className="truncate">
-        {t('signInWith', { name: channel.display_name })}
-      </span>
+      <TruncatedText as="span" className="min-w-0 truncate" tooltip={label}>
+        {label}
+      </TruncatedText>
     </Button>
   );
 }

@@ -30,6 +30,7 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/server"
 )
@@ -82,7 +83,7 @@ oauth:
 // OAuthCallback (rotate) → CSRF rejection.
 func TestOIDCFullLoopWithConfig(t *testing.T) {
 	setupOIDCServerConfig(t)
-	oidcAllowLoopback(t)
+	resetOIDCCaches(t)
 
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -226,7 +227,7 @@ func TestOIDCFullLoopWithConfig(t *testing.T) {
 func newOIDCLoopFixture(t *testing.T) (*UserService, *mockIdP) {
 	t.Helper()
 	setupOIDCServerConfig(t)
-	oidcAllowLoopback(t)
+	resetOIDCCaches(t)
 	pushServiceDB(t, setupServiceTestDB(t))
 	m := newMockIdP(t)
 	prov := server.GetConfig().GetOAuthConfig().Providers["oidc"]
@@ -281,5 +282,24 @@ func TestOIDCRejectsSubMismatch(t *testing.T) {
 	_, _, err := svc.OAuthCallback(context.Background(), "oidc", "c", "s", "s", nil)
 	if err == nil {
 		t.Fatal("expected sub mismatch between id_token and userinfo to be rejected")
+	}
+}
+
+// TestOIDCRejectsDeactivatedUser checks that an account an administrator
+// deactivated cannot sign in through SSO.
+func TestOIDCRejectsDeactivatedUser(t *testing.T) {
+	svc, m := newOIDCLoopFixture(t)
+	ctx := context.Background()
+	m.idTokClaim = jwt.MapClaims{"sub": "s-off", "email": "off@example.com", "email_verified": true}
+	m.userinfo = map[string]any{"sub": "s-off", "email": "off@example.com", "email_verified": true}
+	if _, _, err := svc.OAuthCallback(ctx, "oidc", "c1", "s", "s", nil); err != nil {
+		t.Fatalf("first login: %v", err)
+	}
+	if err := dao.DB.Model(&entity.User{}).Where("email = ?", "off@example.com").Update("is_active", "0").Error; err != nil {
+		t.Fatalf("deactivate user: %v", err)
+	}
+	_, code, err := svc.OAuthCallback(ctx, "oidc", "c2", "s", "s", nil)
+	if err == nil || code != common.CodeForbidden {
+		t.Fatalf("deactivated login: code = %v, err = %v; want CodeForbidden", code, err)
 	}
 }

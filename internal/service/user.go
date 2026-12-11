@@ -341,17 +341,25 @@ func (s *UserService) LoginByEmail(ctx context.Context, req *EmailLoginRequest) 
 }
 
 func completePasswordLogin(ctx context.Context, user *entity.User) (*entity.User, common.ErrorCode, error) {
+	// A login that checked the old password must not issue a session after a password change.
+	return completeLogin(ctx, user, common.CodeAuthenticationError, fmt.Errorf("invalid email or password"),
+		"id = ? AND password = ?", user.ID, user.Password)
+}
+
+// completeLogin issues a new access token for user. The token is stored only
+// while the user row still matches guard; otherwise the login fails with
+// rejectCode and rejectErr.
+func completeLogin(ctx context.Context, user *entity.User, rejectCode common.ErrorCode, rejectErr error, guard string, guardArgs ...any) (*entity.User, common.ErrorCode, error) {
 	token := common.GenerateToken()
 	now := time.Now().Truncate(time.Second)
-	// A login that checked the old password must not issue a session after a password change.
 	result := dao.DB.WithContext(ctx).Model(&entity.User{}).
-		Where("id = ? AND password = ?", user.ID, user.Password).
+		Where(guard, guardArgs...).
 		Updates(map[string]any{"access_token": token, "last_login_time": now})
 	if result.Error != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to update user: %w", result.Error)
 	}
 	if result.RowsAffected != 1 {
-		return nil, common.CodeAuthenticationError, fmt.Errorf("invalid email or password")
+		return nil, rejectCode, rejectErr
 	}
 	user.AccessToken = &token
 	user.LastLoginTime = &now

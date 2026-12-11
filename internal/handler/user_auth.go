@@ -112,8 +112,8 @@ func (h *UserHandler) OAuthLogin(c *gin.Context) {
 
 // OAuthChannelCallback completes the SSO flow: it verifies the CSRF state,
 // exchanges the authorization code, provisions or updates the user, mints the
-// signed access token, and redirects into the SPA with `?auth=<token>` plus the
-// ragflow_auth cookie.
+// signed access token into the ragflow_auth cookie, and redirects into the SPA
+// with the ?sso_login=1 marker. The token never appears in a URL.
 func (h *UserHandler) OAuthChannelCallback(c *gin.Context) {
 	ctx := c.Request.Context()
 	channel := c.Param("channel")
@@ -157,5 +157,5 @@ func (h *UserHandler) OAuthChannelCallback(c *gin.Context) {
 	}
 
 	setOAuthAuthCookie(c, authToken)
-	c.Redirect(http.StatusFound, "/?auth="+url.QueryEscape(authToken))
+	c.Redirect(http.StatusFound, "/?sso_login=1")
 }

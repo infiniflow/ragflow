@@ -31,15 +31,13 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
 
-	"ragflow/internal/common"
 	"ragflow/internal/server/config"
 )
 
-// oidcAllowLoopback enables the SSRF allow-any-host override so the OIDC HTTP
-// helpers (fetchOIDCMetadata/fetchJWKS/exchangeCode/fetchUserInfo, all of which
-// go through the strict SSRF client) can reach the httptest mock IdP bound to
-// 127.0.0.1. Mirrors internal/entity/models' withSSRFBypass.
-func oidcAllowLoopback(t *testing.T) {
+// resetOIDCCaches clears the package-level discovery and JWKS caches. They are
+// keyed by URL with a 1h TTL, and an httptest server can reuse a just-closed
+// port, so a stale key set would otherwise leak between tests.
+func resetOIDCCaches(t *testing.T) {
 	t.Helper()
 	// Reset the package-level discovery/JWKS caches: they are keyed by URL with a
 	// 1h TTL, and an httptest server can reuse a just-closed port, so a stale key
@@ -52,7 +50,6 @@ func oidcAllowLoopback(t *testing.T) {
 	jwksCache = map[string]*cachedJWKS{}
 	jwksMu.Unlock()
 
-	t.Setenv(common.EnvAllowAnyHost, "true")
 }
 
 const (
@@ -72,6 +69,10 @@ type mockIdP struct {
 	signKey    *rsa.PrivateKey // key the JWKS advertises
 	idTokClaim jwt.MapClaims   // claims minted into the id_token by /token
 	userinfo   map[string]any  // body returned by /userinfo
+
+	authMethods []string // advertised token_endpoint_auth_methods_supported; nil omits the field
+	omitKID     bool     // mint id_tokens without a kid header
+	tokenAuth   string   // how the last /token call authenticated: "basic" or "post"
 }
 
 // issuerValue is the issuer the IdP advertises in discovery AND stamps into the
@@ -102,6 +103,7 @@ func newMockIdP(t *testing.T) *mockIdP {
 			"userinfo_endpoint":                     m.baseURL + "/userinfo",
 			"jwks_uri":                              m.baseURL + "/jwks",
 			"id_token_signing_alg_values_supported": []string{"RS256", "HS256", "none"},
+			"token_endpoint_auth_methods_supported": m.authMethods,
 		})
 	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
@@ -113,7 +115,15 @@ func newMockIdP(t *testing.T) *mockIdP {
 		}}}
 		writeJSON(w, set)
 	})
-	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if id, secret, ok := r.BasicAuth(); ok && id == testClientID && secret == testClientSecret {
+			m.tokenAuth = "basic"
+		} else if r.PostFormValue("client_id") == testClientID && r.PostFormValue("client_secret") == testClientSecret {
+			m.tokenAuth = "post"
+		} else {
+			http.Error(w, "invalid client", http.StatusUnauthorized)
+			return
+		}
 		idToken := m.mintIDToken(t, m.signKey, "RS256", m.idTokClaim)
 		writeJSON(w, map[string]any{
 			"access_token": "mock-access-token",
@@ -160,7 +170,9 @@ func (m *mockIdP) mintIDToken(t *testing.T, key *rsa.PrivateKey, alg string, cla
 		return s
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, full)
-	tok.Header["kid"] = testKID
+	if !m.omitKID {
+		tok.Header["kid"] = testKID
+	}
 	s, err := tok.SignedString(key)
 	if err != nil {
 		t.Fatalf("sign RS256: %v", err)
@@ -185,12 +197,13 @@ func (m *mockIdP) resolved(t *testing.T) *resolvedProvider {
 			Issuer:       m.baseURL,
 			RedirectURI:  "https://ragflow.example.com/api/v1/auth/oauth/oidc/callback",
 		},
-		issuer:      meta.Issuer,
-		authURL:     meta.AuthorizationEndpoint,
-		tokenURL:    meta.TokenEndpoint,
-		userinfoURL: meta.UserinfoEndpoint,
-		jwksURI:     meta.JWKSURI,
-		signingAlgs: resolveSigningAlgs(meta.SigningAlgsSupported),
+		issuer:         meta.Issuer,
+		authURL:        meta.AuthorizationEndpoint,
+		tokenURL:       meta.TokenEndpoint,
+		userinfoURL:    meta.UserinfoEndpoint,
+		jwksURI:        meta.JWKSURI,
+		signingAlgs:    resolveSigningAlgs(meta.SigningAlgsSupported),
+		tokenAuthBasic: useClientSecretBasic(meta.TokenAuthMethods),
 	}
 }
 
@@ -202,7 +215,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 // --- discovery -------------------------------------------------------------
 
 func TestOIDCDiscoveryAndSigningAlgs(t *testing.T) {
-	oidcAllowLoopback(t)
+	resetOIDCCaches(t)
 	m := newMockIdP(t)
 
 	meta, err := fetchOIDCMetadata(context.Background(), m.baseURL)
@@ -224,7 +237,7 @@ func TestOIDCDiscoveryAndSigningAlgs(t *testing.T) {
 // --- full happy-path callback pipeline -------------------------------------
 
 func TestOIDCCallbackPipeline(t *testing.T) {
-	oidcAllowLoopback(t)
+	resetOIDCCaches(t)
 	m := newMockIdP(t)
 	// Example SSO shape: no "username" claim, so preferred_username wins; the
 	// avatar arrives only via userinfo's "picture", which must override.
@@ -278,7 +291,7 @@ func TestOIDCCallbackPipeline(t *testing.T) {
 // --- adversarial ID-token verification -------------------------------------
 
 func TestVerifyIDTokenRejections(t *testing.T) {
-	oidcAllowLoopback(t)
+	resetOIDCCaches(t)
 
 	t.Run("valid token passes", func(t *testing.T) {
 		m := newMockIdP(t)
@@ -354,7 +367,7 @@ func TestVerifyIDTokenRejections(t *testing.T) {
 // the slash. Verification must use the DISCOVERED issuer, not the config string,
 // or real logins fail with "token has invalid issuer".
 func TestVerifyIDTokenDiscoveredIssuerTrailingSlash(t *testing.T) {
-	oidcAllowLoopback(t)
+	resetOIDCCaches(t)
 	m := newMockIdP(t)
 	m.issuer = m.baseURL + "/" // discovery + id_token iss carry the trailing slash
 
@@ -443,5 +456,78 @@ func TestNormalizeUserClaims(t *testing.T) {
 				t.Errorf("avatar = %q, want %q", got.Avatar, tc.wantAvatar)
 			}
 		})
+	}
+}
+
+// TestExchangeCodeTokenAuthMethod checks that the token request uses
+// client_secret_basic unless the provider supports only client_secret_post.
+func TestExchangeCodeTokenAuthMethod(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		methods []string
+		want    string
+	}{
+		{"absent defaults to basic", nil, "basic"},
+		{"basic advertised", []string{"client_secret_post", "client_secret_basic"}, "basic"},
+		{"post only", []string{"client_secret_post"}, "post"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetOIDCCaches(t)
+			m := newMockIdP(t)
+			m.authMethods = tc.methods
+			if _, err := exchangeCode(context.Background(), m.resolved(t), "code"); err != nil {
+				t.Fatalf("exchangeCode: %v", err)
+			}
+			if m.tokenAuth != tc.want {
+				t.Errorf("token auth = %q, want %q", m.tokenAuth, tc.want)
+			}
+		})
+	}
+}
+
+// TestUserinfoEmailNeedsOwnVerification checks that email_verified from the ID
+// token does not carry over to a different email returned by userinfo.
+func TestUserinfoEmailNeedsOwnVerification(t *testing.T) {
+	resetOIDCCaches(t)
+	m := newMockIdP(t)
+	r := m.resolved(t)
+	ctx := context.Background()
+	m.idTokClaim = jwt.MapClaims{"sub": "u1", "email": "owned@example.com", "email_verified": true}
+
+	for _, tc := range []struct {
+		name     string
+		userinfo map[string]any
+		want     bool
+	}{
+		{"different email without claim", map[string]any{"sub": "u1", "email": "victim@example.com"}, false},
+		{"same email without claim", map[string]any{"sub": "u1", "email": "owned@example.com"}, true},
+		{"different email verified by userinfo", map[string]any{"sub": "u1", "email": "new@example.com", "email_verified": true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m.userinfo = tc.userinfo
+			tok, err := exchangeCode(ctx, r, "code")
+			if err != nil {
+				t.Fatalf("exchangeCode: %v", err)
+			}
+			user, err := fetchUserInfo(ctx, r, tok)
+			if err != nil {
+				t.Fatalf("fetchUserInfo: %v", err)
+			}
+			if user.EmailVerified != tc.want {
+				t.Errorf("email %q verified = %v, want %v", user.Email, user.EmailVerified, tc.want)
+			}
+		})
+	}
+}
+
+// TestVerifyIDTokenWithoutKIDUsesSoleSigningKey checks that a token without kid
+// verifies against a JWKS that holds exactly one signing key.
+func TestVerifyIDTokenWithoutKIDUsesSoleSigningKey(t *testing.T) {
+	resetOIDCCaches(t)
+	m := newMockIdP(t)
+	m.omitKID = true
+	token := m.mintIDToken(t, m.signKey, "RS256", jwt.MapClaims{"sub": "no-kid"})
+	if _, err := verifyIDToken(context.Background(), m.resolved(t), token); err != nil {
+		t.Fatalf("verifyIDToken without kid: %v", err)
 	}
 }
