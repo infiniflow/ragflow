@@ -33,6 +33,11 @@ jest.mock('./model-tree-select', () => ({
     allAddedModels: [
       { model_id: 'mineru-uuid', provider_name: 'MinerU' },
       { model_id: 'minerunet-uuid', provider_name: 'MinerU.Net' },
+      {
+        model_id: 'opendataloader-uuid',
+        provider_name: 'OpenDataLoader',
+        instance_id: 'opendataloader-instance',
+      },
       { model_id: 'other-uuid', provider_name: 'Other' },
     ],
     isFetched: true,
@@ -273,6 +278,15 @@ const deepDocModels = [
     instance_name: 'mineru-instance',
     model_type: ['ocr'],
   },
+  {
+    model_id: 'opendataloader-uuid',
+    name: 'opendataloader',
+    provider_name: 'OpenDataLoader',
+    provider_id: 'odl-provider',
+    instance_id: 'opendataloader-instance',
+    instance_name: 'opendataloader-instance',
+    model_type: ['ocr'],
+  },
 ];
 
 const deepDocTree = [
@@ -305,6 +319,17 @@ const deepDocTree = [
         id: 'MinerU||p||i',
         title: 'mineru-instance',
         children: [{ id: 'mineru-uuid', title: 'mineru' }],
+      },
+    ],
+  },
+  {
+    id: 'OpenDataLoader',
+    title: 'OpenDataLoader',
+    children: [
+      {
+        id: 'OpenDataLoader||odl-provider||opendataloader-instance',
+        title: 'opendataloader-instance',
+        children: [{ id: 'opendataloader-uuid', title: 'opendataloader' }],
       },
     ],
   },
@@ -359,6 +384,33 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       parse_method: 'mineru',
       layout_recognizer: 'mineru-uuid',
     });
+  });
+
+  it('writes an OpenDataLoader model node as engine token plus instance selector', async () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('opendataloader-uuid');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'opendataloader',
+      layout_recognizer: 'opendataloader-uuid',
+    });
+  });
+
+  it('restores the selected OpenDataLoader node from a stored instance_id', () => {
+    render(
+      <Fixture
+        method="opendataloader"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="opendataloader-instance"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('opendataloader-uuid');
   });
 });
 

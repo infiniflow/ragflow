@@ -583,6 +583,29 @@ func TestTenantPDFParserSelectorPrecedence(t *testing.T) {
 	}
 }
 
+// TestTenantPDFParserOpenDataLoaderUnifiedSelection pins the unified contract
+// for OpenDataLoader: parse_method is the engine token and layout_recognizer
+// carries the selected instance. The result metadata reports the engine, not
+// the instance selector.
+func TestTenantPDFParserOpenDataLoaderUnifiedSelection(t *testing.T) {
+	db, ref, requests := tenantPDFParserFixture(t, "OpenDataLoader")
+	res, handled, err := maybeDispatchTenantPDFParser(t.Context(), db, "sample.pdf", []byte("pdf"),
+		"tenant-1", schema.ParserSetup{"parse_method": "opendataloader", "layout_recognizer": ref})
+	if !handled || err != nil {
+		t.Fatalf("explicit OpenDataLoader engine not dispatched: handled=%v err=%v", handled, err)
+	}
+	if got := res.File["parse_method"]; got != "opendataloader" {
+		t.Fatalf("result parse_method = %v, want the engine token opendataloader", got)
+	}
+	body, _ := json.Marshal(res.JSON)
+	if !strings.Contains(string(body), "Selected instance B.") {
+		t.Fatalf("selected parser output missing: %s", body)
+	}
+	if len(requests) == 0 {
+		t.Fatal("selected OpenDataLoader instance never received a parser request")
+	}
+}
+
 // TestTenantPDFParserExplicitOptions keeps non-secret overrides while ignoring
 // pipeline endpoint/key values in favor of the explicitly selected instance.
 func TestTenantPDFParserExplicitOptions(t *testing.T) {
